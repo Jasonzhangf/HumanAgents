@@ -716,7 +716,7 @@ fn op_agent_session_rerun((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
                 .rerun_session_from_seq(&id, seq, &input, provider_id.as_deref(), images)
                 .await;
             if res.is_ok() {
-                let _ = rt.record_successful_request();
+                let _req_count = rt.record_successful_request();
             }
             res
         })
@@ -771,7 +771,7 @@ fn op_agent_comm((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
 fn op_chat_queue_steer((st, id, _body): ResourceOpCall) -> ResourceOpOutcome {
     async_op(async move {
         super::json_ok_or_bad_request(st.runtime.promote_queued_prompt_to_steer(&id).await.inspect(|_| {
-            let _ = st.runtime.record_successful_request();
+            let _req_count = st.runtime.record_successful_request();
         }))
     })
 }
@@ -1097,7 +1097,7 @@ fn op_zterm_login((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
         let password = opt_str(&body, "password").unwrap_or("").to_string();
         match st.runtime.zterm_login(relay.as_deref(), &username, &password).await {
             Ok(val) => {
-                let _ = st.runtime.record_successful_request();
+                let _req_count = st.runtime.record_successful_request();
                 Json(val).into_response()
             }
             Err(err) => super::json_ok_or_bad_request::<String>(Err(err.to_string())),
@@ -1109,7 +1109,7 @@ fn op_zterm_logout((st, _id, _body): ResourceOpCall) -> ResourceOpOutcome {
     async_op(async move {
         match st.runtime.zterm_logout().await {
             Ok(val) => {
-                let _ = st.runtime.record_successful_request();
+                let _req_count = st.runtime.record_successful_request();
                 Json(val).into_response()
             }
             Err(err) => super::json_ok_or_bad_request::<String>(Err(err.to_string())),
@@ -1730,6 +1730,30 @@ mod tests {
             .expect_err("oversized payload must be rejected");
         assert!(err.contains("25MB"));
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn resource_op_catalog_matches_http_ui_op_contract_table() {
+        let catalog = resource_op_catalog();
+        let mut seen_ops = std::collections::BTreeSet::new();
+        
+        for row in ha_config::HTTP_UI_OP_CONTRACT_TABLE {
+            assert!(
+                catalog.resolve(row.route).is_some(),
+                "HTTP_UI_OP_CONTRACT_TABLE route `{}` has no registered operation in resource_op_catalog() (orphan table declaration)",
+                row.route
+            );
+            if let Some((resource, op)) = row.route.split_once('.') {
+                assert!(
+                    seen_ops.insert((resource, op)),
+                    "duplicate (resource, op) registration: {} / {}",
+                    resource,
+                    op
+                );
+            } else {
+                panic!("invalid route format in HTTP_UI_OP_CONTRACT_TABLE: {}", row.route);
+            }
+        }
     }
 }
 

@@ -7,14 +7,21 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+fn json_ok_or_status<T: serde::Serialize, E: std::fmt::Display>(
+    res: Result<T, E>,
+    err_status: StatusCode,
+) -> Response {
+    match res {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => api_error(err_status, e.to_string()),
+    }
+}
+
 pub async fn post_cluster_envelope(
     State(st): State<AppState>,
     Json(env): Json<ha_operators::cluster_op::ClusterEnvelope>,
 ) -> Response {
-    match st.runtime.receive_cluster_envelope(env) {
-        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(e) => api_error(StatusCode::CONFLICT, e.to_string()),
-    }
+    json_ok_or_status(st.runtime.receive_cluster_envelope(env), StatusCode::CONFLICT)
 }
 
 pub async fn post_cluster_provider_error(
@@ -22,20 +29,20 @@ pub async fn post_cluster_provider_error(
     Json(body): Json<Value>,
 ) -> Response {
     match serde_json::from_value::<ha_runtime::cluster::ProviderErrorReport>(body) {
-        Ok(report) => match st.runtime.receive_provider_error_report(report) {
-            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-            Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-        },
+        Ok(report) => json_ok_or_status(
+            st.runtime.receive_provider_error_report(report),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
         Err(e) => api_error(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
 
 pub async fn post_qqbot_inbound(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     match serde_json::from_value::<ha_runtime::qqbot::QqbotInboundPayload>(body) {
-        Ok(payload) => match st.runtime.qqbot_receive_inbound(payload).await {
-            Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-            Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-        },
+        Ok(payload) => json_ok_or_status(
+            st.runtime.qqbot_receive_inbound(payload).await,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
         Err(e) => api_error(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
@@ -57,10 +64,10 @@ pub async fn post_browser_op(
     State(st): State<AppState>,
     Json(body): Json<BrowserOpApiBody>,
 ) -> Response {
-    match st.runtime.browser_exec(body.device.as_deref(), body.req).await {
-        Ok(resp) => Json(resp).into_response(),
-        Err(err) => api_error(StatusCode::BAD_GATEWAY, err),
-    }
+    json_ok_or_status(
+        st.runtime.browser_exec(body.device.as_deref(), body.req).await,
+        StatusCode::BAD_GATEWAY,
+    )
 }
 
 #[derive(Deserialize)]
@@ -82,7 +89,7 @@ pub async fn post_browser_takeover_intent(
         .await
     {
         Ok(val) => {
-            let _ = st.runtime.record_successful_request();
+            st.runtime.record_successful_request();
             Json(val).into_response()
         }
         Err(err) => api_error(StatusCode::BAD_REQUEST, err),
@@ -108,10 +115,10 @@ pub async fn get_browser_frame(
         session_id: q.session_id,
         quality: q.quality,
     };
-    match st.runtime.browser_capture_frame(q.device.as_deref(), req).await {
-        Ok(resp) => Json(resp).into_response(),
-        Err(err) => api_error(StatusCode::BAD_GATEWAY, err),
-    }
+    json_ok_or_status(
+        st.runtime.browser_capture_frame(q.device.as_deref(), req).await,
+        StatusCode::BAD_GATEWAY,
+    )
 }
 
 #[derive(Deserialize)]
@@ -151,13 +158,11 @@ pub async fn post_patrol_project_receive(
 ) -> Response {
     let payload = body.map(|b| b.0).unwrap_or_default();
     let job_id = payload.dedup_key.clone();
-    match st
-        .runtime
-        .receive_project_patrol_event(&project_id, job_id.as_deref(), payload)
-    {
-        Ok(v) => Json(v).into_response(),
-        Err(e) => api_error(StatusCode::BAD_REQUEST, e.to_string()),
-    }
+    super::json_ok_or_bad_request(st.runtime.receive_project_patrol_event(
+        &project_id,
+        job_id.as_deref(),
+        payload,
+    ))
 }
 
 #[derive(Debug, Deserialize)]

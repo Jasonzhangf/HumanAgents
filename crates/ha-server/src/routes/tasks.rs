@@ -83,8 +83,7 @@ fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn json_with_etag(body: Value, etag: &str) -> Response {
-    let mut resp = Json(body).into_response();
+fn with_etag_headers(mut resp: Response, etag: &str) -> Response {
     if let Ok(val) = HeaderValue::from_str(etag) {
         resp.headers_mut().insert(header::ETAG, val);
     }
@@ -93,14 +92,12 @@ fn json_with_etag(body: Value, etag: &str) -> Response {
     resp
 }
 
+fn json_with_etag(body: Value, etag: &str) -> Response {
+    with_etag_headers(Json(body).into_response(), etag)
+}
+
 fn not_modified_with_etag(etag: &str) -> Response {
-    let mut resp = StatusCode::NOT_MODIFIED.into_response();
-    if let Ok(val) = HeaderValue::from_str(etag) {
-        resp.headers_mut().insert(header::ETAG, val);
-    }
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    resp
+    with_etag_headers(StatusCode::NOT_MODIFIED.into_response(), etag)
 }
 
 pub async fn list_tasks(
@@ -290,6 +287,11 @@ struct ComputedAgentContextBudget {
     used_tokens: usize,
 }
 
+fn is_task_owned_by(task: &ha_runtime::ProjectedTask, key: &str) -> bool {
+    task.snapshot.agent_key.as_deref() == Some(key)
+        || task.snapshot.current_owner.as_deref() == Some(key)
+}
+
 fn select_latest_own_task_for_context(
     rt: &ha_runtime::KernelRuntime,
     key: &str,
@@ -299,10 +301,7 @@ fn select_latest_own_task_for_context(
         .0;
     let own: Vec<&ha_runtime::ProjectedTask> = tasks
         .iter()
-        .filter(|t| {
-            t.snapshot.agent_key.as_deref() == Some(key)
-                || t.snapshot.current_owner.as_deref() == Some(key)
-        })
+        .filter(|t| is_task_owned_by(t, key))
         .collect();
     own.iter()
         .copied()
@@ -525,10 +524,7 @@ pub async fn get_agent_debug_context(
 ) -> Json<Value> {
     let tasks = st.runtime.list_tasks_for_agent(Some(&key));
     let latest = if let Some(tid) = q.task_id.as_deref().filter(|s| !s.trim().is_empty()) {
-        st.runtime.get_task(tid).filter(|task| {
-            task.snapshot.agent_key.as_deref() == Some(key.as_str())
-                || task.snapshot.current_owner.as_deref() == Some(key.as_str())
-        })
+        st.runtime.get_task(tid).filter(|task| is_task_owned_by(task, &key))
     } else {
         tasks.first().cloned()
     };
@@ -675,6 +671,14 @@ pub async fn get_agent_debug_context(
         { "order": 8, "layer": "Active (当前活动轮次)", "role": "live", "bytes": 0, "summary": directive_title, "content": latest.as_ref().map(|t| format!("task={}", t.snapshot.task_id)).unwrap_or_default() },
         { "order": 9, "layer": "CheckpointPointer (尾部指针)", "role": "pointer", "bytes": pointer_content.len(), "summary": active_ckpt_id.clone().unwrap_or_else(|| "无活跃交接".into()), "content": pointer_content },
     ]);
+    let abandoned_branches = latest
+        .as_ref()
+        .map(|t| {
+            ha_operators::checkpoint_tree_op::project_abandoned_branches_json(
+                &t.snapshot.checkpoints,
+            )
+        })
+        .unwrap_or_default();
     Json(json!({
         "agentKey": key,
         "totalRequests": total_requests,
@@ -694,8 +698,8 @@ pub async fn get_agent_debug_context(
             },
             "contextBudget": computed.context_budget,
             "checkpoints": compact_ckpts,
-            "failedAttempts": latest.as_ref().map(|t| ha_operators::checkpoint_tree_op::project_abandoned_branches_json(&t.snapshot.checkpoints)).unwrap_or_default(),
-            "abandonedBranches": latest.as_ref().map(|t| ha_operators::checkpoint_tree_op::project_abandoned_branches_json(&t.snapshot.checkpoints)).unwrap_or_default(),
+            "failedAttempts": abandoned_branches.clone(),
+            "abandonedBranches": abandoned_branches,
             "liveTurn": [],
         }
     }))
@@ -791,9 +795,9 @@ pub async fn get_chat_history(
         };
         let timeline_cutoff_ts = folded.timeline_cutoff_ts.clone();
         if timeline_cutoff_ts.is_some() && !raw_tasks.is_empty() {
-            let _ = rt.retain_tasks_for_chat_timeline(q.agent_key.as_deref(), &mut raw_tasks);
+            rt.retain_tasks_for_chat_timeline(q.agent_key.as_deref(), &mut raw_tasks);
         }
-        if q.active_tasks_only.unwrap_or(false) {
+        if active_only {
             raw_tasks.retain(|pt| task_matches_status_group(&pt.snapshot, Some("active")));
         }
         if let Some(lim) = q.task_limit {
@@ -929,10 +933,12 @@ pub async fn steer_task(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<SteerBody>,
 ) -> Response {
-    match st.runtime.steer_task(&id, &body.directive, body.images).await {
-        Ok(t) => Json(json!(t)).into_response(),
-        Err(err) => api_error(StatusCode::BAD_REQUEST, err.to_string()),
-    }
+    super::json_ok_or_bad_request(
+        st.runtime
+            .steer_task(&id, &body.directive, body.images)
+            .await
+            .map(|t| json!(t)),
+    )
 }
 
 fn journal_projection_error(err: KernelError) -> (StatusCode, Json<Value>) {
@@ -986,28 +992,26 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
     let images = body.images;
     let provider_id = body.provider_id;
     let mode = body.mode;
-    match run_detached_kernel_call(async move {
-        let res = rt
-            .receive_chat_with_provider_and_delivery_id(
-                &text,
-                agent_key.as_deref(),
-                task_id.as_deref(),
-                images,
-                provider_id.as_deref(),
-                mode.as_deref(),
-                delivery_id.as_deref(),
-            )
-            .await;
-        if res.is_ok() {
-            let _ = rt.record_successful_request();
-        }
-        res
-    })
-    .await
-    {
-        Ok(val) => Json(val).into_response(),
-        Err(err) => api_error(StatusCode::BAD_REQUEST, err),
-    }
+    super::json_ok_or_bad_request(
+        run_detached_kernel_call(async move {
+            let res = rt
+                .receive_chat_with_provider_and_delivery_id(
+                    &text,
+                    agent_key.as_deref(),
+                    task_id.as_deref(),
+                    images,
+                    provider_id.as_deref(),
+                    mode.as_deref(),
+                    delivery_id.as_deref(),
+                )
+                .await;
+            if res.is_ok() {
+                rt.record_successful_request();
+            }
+            res
+        })
+        .await,
+    )
 }
 
 #[cfg(test)]

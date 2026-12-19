@@ -77,7 +77,9 @@ pub async fn post_daemon_upgrade(
         &uuid::Uuid::new_v4().simple().to_string()[..8]
     ));
     if let Some(parent) = tmp_bin.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        if let Err(err) = std::fs::create_dir_all(parent) {
+            eprintln!("[ha-server][remote_mgmt] create_dir_all failed: {err}");
+        }
     }
     if let Err(e) = std::fs::write(&tmp_bin, &bytes) {
         return (
@@ -91,7 +93,11 @@ pub async fn post_daemon_upgrade(
         &tmp_bin,
         body.version.as_deref(),
     );
-    let _ = std::fs::remove_file(&tmp_bin);
+    if let Err(err) = std::fs::remove_file(&tmp_bin) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("[ha-server][remote_mgmt] remove_file failed: {err}");
+        }
+    }
     match staged {
         Ok(val) => {
             let auto_perm = if body.auto_permissions {
@@ -118,10 +124,14 @@ pub async fn post_daemon_upgrade(
                         .map(|h| !h.is_null())
                         .unwrap_or(false);
                     if !healthy && can_rb {
-                        let _ = crate::daemon::rollback_daemon_release(&data_root);
-                        let _ = crate::daemon::run_daemon_subcommand(
+                        if let Err(err) = crate::daemon::rollback_daemon_release(&data_root) {
+                            eprintln!("[ha-server][remote_mgmt] rollback_daemon_release failed: {err}");
+                        }
+                        if let Err(err) = crate::daemon::run_daemon_subcommand(
                             "restart", &data_root, &ui_root, port, None, None,
-                        );
+                        ) {
+                            eprintln!("[ha-server][remote_mgmt] rollback restart failed: {err}");
+                        }
                     }
                 });
             }

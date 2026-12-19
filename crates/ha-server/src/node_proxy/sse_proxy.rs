@@ -377,7 +377,9 @@ pub async fn put_release_artifact(
     };
     let dest = artifact_binary_path(st.runtime.data_root(), &os, &arch);
     if let Some(parent) = dest.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        if let Err(err) = std::fs::create_dir_all(parent) {
+            eprintln!("[ha-server][sse_proxy] create_dir_all failed: {err}");
+        }
     }
     let tmp = dest.with_extension(format!("tmp.{}", std::process::id()));
     if let Err(err) = std::fs::write(&tmp, &bytes) {
@@ -388,7 +390,11 @@ pub async fn put_release_artifact(
             .into_response();
     }
     if let Err(err) = std::fs::rename(&tmp, &dest) {
-        let _ = std::fs::remove_file(&tmp);
+        if let Err(rm_err) = std::fs::remove_file(&tmp) {
+            if rm_err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-server][sse_proxy] remove temp artifact failed: {rm_err}");
+            }
+        }
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "ok": false, "error": format!("commit failed: {err}") })),
@@ -422,10 +428,12 @@ pub async fn put_release_artifact(
         "notes": q.notes.as_deref().map(str::trim).filter(|s| !s.is_empty()),
         "sizeBytes": bytes.len(),
     });
-    let _ = std::fs::write(
+    if let Err(err) = std::fs::write(
         artifact_meta_path(st.runtime.data_root(), &os, &arch),
         serde_json::to_string_pretty(&meta_val).unwrap_or_default(),
-    );
+    ) {
+        eprintln!("[ha-server][sse_proxy] write artifact meta failed: {err}");
+    }
     Json(json!({
         "ok": true,
         "os": os,
@@ -784,7 +792,9 @@ pub async fn run_wifi_ota_auto_download_once(
         &uuid::Uuid::new_v4().simple().to_string()[..8]
     ));
     if let Some(parent) = tmp_bin.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        if let Err(err) = std::fs::create_dir_all(parent) {
+            eprintln!("[ha-server][sse_proxy] create_dir_all failed: {err}");
+        }
     }
     if std::fs::write(&tmp_bin, &bytes).is_err() {
         return None;
@@ -798,7 +808,11 @@ pub async fn run_wifi_ota_auto_download_once(
         "wifi_auto_download",
         best.published_at,
     );
-    let _ = std::fs::remove_file(&tmp_bin);
+    if let Err(err) = std::fs::remove_file(&tmp_bin) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("[ha-server][sse_proxy] remove temp wifi ota binary failed: {err}");
+        }
+    }
     if let Ok(entry) = staged {
         runtime.broadcast_update(
             "daemon.update_ready",
@@ -932,7 +946,9 @@ pub async fn post_daemon_update_stage(
             &uuid::Uuid::new_v4().simple().to_string()[..8]
         ));
         if let Some(parent) = tmp.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if let Err(err) = std::fs::create_dir_all(parent) {
+                eprintln!("[ha-server][sse_proxy] create_dir_all failed: {err}");
+            }
         }
         if let Err(e) = std::fs::write(&tmp, &bytes) {
             return (
@@ -964,7 +980,11 @@ pub async fn post_daemon_update_stage(
         body.published_at,
     );
     if let Some(tmp) = temp_file {
-        let _ = std::fs::remove_file(tmp);
+        if let Err(err) = std::fs::remove_file(tmp) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-server][sse_proxy] remove temp stage binary failed: {err}");
+            }
+        }
     }
     match res {
         Ok(entry) => {

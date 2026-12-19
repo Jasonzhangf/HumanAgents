@@ -378,7 +378,14 @@ pub async fn run_acp_stdio(runtime: Arc<KernelRuntime>, auth: Arc<dyn AuthPolicy
             if stdout.write_all(out.as_bytes()).await.is_err() {
                 break;
             }
-            let _ = stdout.flush().await;
+            if let Err(err) = stdout.flush().await {
+                if !matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::BrokenPipe
+                ) {
+                    eprintln!("[ha-server][acp] stdout flush failed: {err}");
+                }
+            }
         }
     }
 }

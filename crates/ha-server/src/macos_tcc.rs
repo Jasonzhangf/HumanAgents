@@ -115,7 +115,7 @@ mod imp {
                 TYPE_WILD_CARD,
                 ask_user,
             );
-            let _ = AEDisposeDesc(&mut desc);
+            let _ignored = AEDisposeDesc(&mut desc);
             status
         }
     }

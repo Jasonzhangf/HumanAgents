@@ -83,7 +83,11 @@ struct RuntimeLockGuard {
 
 impl Drop for RuntimeLockGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if let Err(err) = std::fs::remove_file(&self.path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-server][main] remove runtime lock failed: {err}");
+            }
+        }
     }
 }
 
@@ -116,7 +120,8 @@ fn is_process_alive(pid: u32) -> bool {
 }
 
 fn acquire_runtime_lock(data_root: &Path) -> Result<RuntimeLockGuard, String> {
-    let _ = std::fs::create_dir_all(data_root);
+    std::fs::create_dir_all(data_root)
+        .map_err(|e| format!("failed to create {}: {e}", data_root.display()))?;
     let lock_path = data_root.join("runtime.lock");
     if lock_path.exists() {
         if let Ok(raw) = std::fs::read_to_string(&lock_path) {
@@ -129,7 +134,11 @@ fn acquire_runtime_lock(data_root: &Path) -> Result<RuntimeLockGuard, String> {
                 }
             }
         }
-        let _ = std::fs::remove_file(&lock_path);
+        if let Err(err) = std::fs::remove_file(&lock_path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-server][main] remove stale lock failed: {err}");
+            }
+        }
     }
     let mut f = std::fs::OpenOptions::new()
         .write(true)
@@ -137,7 +146,8 @@ fn acquire_runtime_lock(data_root: &Path) -> Result<RuntimeLockGuard, String> {
         .open(&lock_path)
         .map_err(|e| format!("failed to create {}: {e}", lock_path.display()))?;
     use std::io::Write;
-    let _ = writeln!(f, "{}", std::process::id());
+    writeln!(f, "{}", std::process::id())
+        .map_err(|e| format!("failed to write {}: {e}", lock_path.display()))?;
     Ok(RuntimeLockGuard { path: lock_path })
 }
 
@@ -157,7 +167,7 @@ fn release_unused_allocator_pages() {
     }
     #[cfg(target_os = "macos")]
     unsafe {
-        let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        let _ignored = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
     }
 }
 
@@ -266,7 +276,9 @@ async fn run_daemon_cli(args: &[String], cfg: &KernelRuntimeConfig, ui_root: &Pa
                                         }
                                         let dest = ui_root.join(rel);
                                         if let Some(parent) = dest.parent() {
-                                            let _ = std::fs::create_dir_all(parent);
+                                            if let Err(err) = std::fs::create_dir_all(parent) {
+                                                eprintln!("[ha-server][main] create_dir_all failed: {err}");
+                                            }
                                         }
                                         if let Err(e) = std::fs::write(&dest, content) {
                                             eprintln!(
@@ -374,14 +386,16 @@ async fn run_daemon_cli(args: &[String], cfg: &KernelRuntimeConfig, ui_root: &Pa
                             .unwrap_or(false)
                     {
                         let rb = ha_server::daemon::rollback_daemon_release(&cfg.data_root).ok();
-                        let _ = ha_server::daemon::run_daemon_subcommand(
+                        if let Err(err) = ha_server::daemon::run_daemon_subcommand(
                             "restart",
                             &cfg.data_root,
                             ui_root,
                             cfg.port,
                             None,
                             None,
-                        );
+                        ) {
+                            eprintln!("[ha-server][main] rollback restart failed: {err}");
+                        }
                         println!(
                             "{}",
                             serde_json::to_string_pretty(&serde_json::json!({
@@ -438,7 +452,9 @@ async fn run_daemon_cli(args: &[String], cfg: &KernelRuntimeConfig, ui_root: &Pa
 }
 
 async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
-    let _ = ha_server::daemon::ensure_node_identity(&cfg.data_root, None, None, cfg.port);
+    if let Err(err) = ha_server::daemon::ensure_node_identity(&cfg.data_root, None, None, cfg.port) {
+        eprintln!("[ha-server][main] ensure_node_identity failed: {err}");
+    }
     let _runtime_lock = acquire_runtime_lock(&cfg.data_root).unwrap_or_else(|e| {
         eprintln!("Fatal: {e}");
         std::process::exit(1);
@@ -452,14 +468,16 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
         } else {
             eprintln!("System disaster crash-loop detected; rolled back to LKG backup: {recovered}");
             drop(_runtime_lock);
-            let _ = ha_server::daemon::run_daemon_subcommand(
+            if let Err(err) = ha_server::daemon::run_daemon_subcommand(
                 "restart",
                 &cfg.data_root,
                 &ui_root,
                 cfg.port,
                 None,
                 None,
-            );
+            ) {
+                eprintln!("[ha-server][main] disaster recovery restart failed: {err}");
+            }
             return;
         }
     }
@@ -488,7 +506,7 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(15)).await;
             loop {
-                let _ = ha_server::node_proxy::run_wifi_ota_auto_download_once(&rt_ota).await;
+                drop(ha_server::node_proxy::run_wifi_ota_auto_download_once(&rt_ota).await);
                 tokio::time::sleep(std::time::Duration::from_secs(120)).await;
             }
         });

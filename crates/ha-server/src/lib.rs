@@ -189,6 +189,26 @@ mod tests {
     use serde_json::{json, Value};
     use std::collections::BTreeSet;
     use std::fs;
+    use std::path::Path;
+
+    fn spawn_test_server(
+        listener: tokio::net::TcpListener,
+        app: Router,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            if let Err(err) = axum::serve(listener, app).await {
+                eprintln!("[ha-server][lib] test server exited with error: {err}");
+            }
+        })
+    }
+
+    fn cleanup_test_dir(dir: &Path) {
+        if let Err(err) = fs::remove_dir_all(dir) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[ha-server][lib] remove_dir_all failed: {err}");
+            }
+        }
+    }
 
     #[test]
     fn every_http_gateway_route_and_acp_method_is_covered_by_permission_matrix() {
@@ -302,9 +322,7 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let handle = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let handle = spawn_test_server(listener, app);
 
         let client = reqwest::Client::new();
         let base = format!("http://{addr}");
@@ -390,7 +408,7 @@ mod tests {
         assert!(ws_del.status().is_success());
 
         handle.abort();
-        let _ = fs::remove_dir_all(&dir);
+        cleanup_test_dir(&dir);
     }
 
     #[tokio::test]
@@ -420,9 +438,7 @@ mod tests {
         let app_ceo = build_router_with_options(rt_ceo.clone(), None, Arc::new(auth::AllowAllPolicy));
         let listener_ceo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let ceo_base = format!("http://{}", listener_ceo.local_addr().unwrap());
-        let h_ceo = tokio::spawn(async move {
-            let _ = axum::serve(listener_ceo, app_ceo).await;
-        });
+        let h_ceo = spawn_test_server(listener_ceo, app_ceo);
 
         let client = reqwest::Client::new();
         // 1. Headless root & /api/meta return JSON descriptor + CORS headers without any UI dir
@@ -474,9 +490,7 @@ mod tests {
         }));
         let rt_worker = KernelRuntime::new(cfg_worker, false);
         let app_worker = build_router_with_options(rt_worker.clone(), None, Arc::new(auth::AllowAllPolicy));
-        let h_worker = tokio::spawn(async move {
-            let _ = axum::serve(listener_worker, app_worker).await;
-        });
+        let h_worker = spawn_test_server(listener_worker, app_worker);
 
         let sync_res = rt_worker.sync_with_ceo_url(&ceo_base).await.unwrap();
         assert_eq!(sync_res["ok"], true);
@@ -563,8 +577,8 @@ mod tests {
 
         h_worker.abort();
         h_ceo.abort();
-        let _ = fs::remove_dir_all(&dir_ceo);
-        let _ = fs::remove_dir_all(&dir_worker);
+        cleanup_test_dir(&dir_ceo);
+        cleanup_test_dir(&dir_worker);
     }
 
     #[tokio::test]
@@ -581,9 +595,7 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let handle = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let handle = spawn_test_server(listener, app);
 
         let client = reqwest::Client::new();
         let base = format!("http://{addr}");
@@ -656,7 +668,7 @@ mod tests {
         assert!(health["roleFallbackChains"].is_object());
 
         handle.abort();
-        let _ = fs::remove_dir_all(&dir);
+        cleanup_test_dir(&dir);
     }
 
     #[tokio::test]
@@ -716,9 +728,7 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let handle = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let handle = spawn_test_server(listener, app);
 
         let client = reqwest::Client::new();
         let base = format!("http://{addr}");
@@ -791,7 +801,7 @@ mod tests {
             .any(|b| b["title"] == "cache invalidation check"));
 
         handle.abort();
-        let _ = fs::remove_dir_all(&dir);
+        cleanup_test_dir(&dir);
     }
 
     #[tokio::test]
@@ -809,9 +819,7 @@ mod tests {
         let app = build_router_with_options(rt, Some(dir.join("ui")), Arc::new(auth::AllowAllPolicy));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let handle = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let handle = spawn_test_server(listener, app);
 
         let client = reqwest::Client::new();
         let base = format!("http://{addr}");
@@ -929,7 +937,7 @@ mod tests {
             .any(|a| a["os"] == "macos" && a["arch"] == "aarch64" && a["version"] == "0.1.51"));
 
         handle.abort();
-        let _ = fs::remove_dir_all(&dir);
+        cleanup_test_dir(&dir);
     }
 
     #[tokio::test]
@@ -1220,7 +1228,7 @@ mod tests {
         assert!(j_entries.iter().any(|e| e["kind"] == "task.waiting"));
         assert!(j_entries.iter().any(|e| e["kind"] == "task.approval_resolved"));
 
-        let _ = fs::remove_dir_all(&dir);
+        cleanup_test_dir(&dir);
     }
 
     #[tokio::test]
@@ -1301,6 +1309,98 @@ mod tests {
         ).await;
         assert_eq!(other.0["view"]["contextBudget"]["liveTurnTokens"], 0);
         assert_eq!(other.0["view"]["contextBudget"]["usageSource"], "unavailable");
-        let _ = fs::remove_dir_all(&dir);
+        cleanup_test_dir(&dir);
+    }
+
+    #[test]
+    fn http_ui_op_contract_table_and_gateway_route_table_contracts_are_consistent() {
+        let mut seen_ui_ops = BTreeSet::new();
+        for row in ha_config::HTTP_UI_OP_CONTRACT_TABLE {
+            assert!(
+                !row.route.is_empty() && row.route.contains('.'),
+                "HTTP_UI_OP_CONTRACT_TABLE route `{}` must be `<resource>.<op>`",
+                row.route
+            );
+            assert!(
+                !row.guard.is_empty(),
+                "HTTP_UI_OP_CONTRACT_TABLE route `{}` must declare a non-empty guard",
+                row.route
+            );
+            assert!(
+                seen_ui_ops.insert(row.route),
+                "duplicate route `{}` in HTTP_UI_OP_CONTRACT_TABLE",
+                row.route
+            );
+            assert!(
+                ha_config::lookup_http_ui_op_contract(row.route).is_some(),
+                "lookup_http_ui_op_contract failed for `{}`",
+                row.route
+            );
+            assert!(
+                ha_config::authorize_route_permission("human", "http_api", row.route).is_ok(),
+                "HTTP_UI_OP_CONTRACT_TABLE route `{}` is not authorized in ROUTE_PERMISSION_MATRIX_TABLE",
+                row.route
+            );
+        }
+        assert!(
+            ha_config::validate_http_ui_op_args("unknown.nonexistent_op", &json!({})).is_err(),
+            "unregistered HTTP UI op must fail contract validation"
+        );
+        assert!(
+            ha_config::validate_http_ui_op_args("task.close", &json!({})).is_err(),
+            "task.close without required `actor` must fail contract validation"
+        );
+        assert!(
+            ha_config::validate_http_ui_op_args("task.close", &json!({ "actor": "human" })).is_ok(),
+            "task.close with required `actor` must pass contract validation"
+        );
+
+        let registered_paths: BTreeSet<&str> =
+            HTTP_PROTOCOL_ROUTE_TABLE.iter().map(|r| r.path).collect();
+        for row in HTTP_PROTOCOL_ROUTE_TABLE {
+            assert!(
+                row.path.starts_with('/'),
+                "HTTP_PROTOCOL_ROUTE_TABLE path `{}` must start with `/`",
+                row.path
+            );
+            assert!(
+                ha_config::authorize_route_permission("http_client", "http_gateway", row.path)
+                    .is_ok(),
+                "HTTP_PROTOCOL_ROUTE_TABLE path `{}` is not authorized in ROUTE_PERMISSION_MATRIX_TABLE",
+                row.path
+            );
+        }
+        for perm in ha_config::ROUTE_PERMISSION_MATRIX_TABLE
+            .iter()
+            .filter(|r| r.channel == "http_gateway")
+        {
+            assert!(
+                registered_paths.contains(perm.target),
+                "ROUTE_PERMISSION_MATRIX_TABLE http_gateway target `{}` is missing from HTTP_PROTOCOL_ROUTE_TABLE",
+                perm.target
+            );
+        }
+
+        assert_eq!(
+            acp::acp_supported_methods().into_iter().collect::<BTreeSet<_>>(),
+            acp::ACP_METHOD_TABLE.iter().map(|r| r.method).collect::<BTreeSet<_>>(),
+            "acp_supported_methods() drifted from ACP_METHOD_TABLE"
+        );
+        assert!(
+            ha_config::validate_acp_op_args("unknown/method", &json!({})).is_err(),
+            "unregistered ACP method must fail contract validation"
+        );
+        assert!(
+            ha_config::validate_acp_op_args("session/permission_response", &json!({})).is_err(),
+            "session/permission_response without required `taskId` must fail contract validation"
+        );
+        assert!(
+            ha_config::validate_acp_op_args(
+                "session/permission_response",
+                &json!({ "taskId": "task-1", "decision": "approve" })
+            )
+            .is_ok(),
+            "session/permission_response with required `taskId` must pass contract validation"
+        );
     }
 }
