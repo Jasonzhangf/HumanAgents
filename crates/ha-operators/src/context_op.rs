@@ -42,33 +42,6 @@ pub fn render_history(checkpoints: &[CheckpointData], boundary: usize) -> String
     render_references(checkpoints, boundary, false, &[])
 }
 
-pub fn turn_history_for_active<'a>(
-    checkpoints: &'a [CheckpointData],
-    active_checkpoint_id: Option<&'a str>,
-    boundary: usize,
-    entries: &[ha_types::JournalEntry],
-) -> (Option<String>, Option<&'a CheckpointData>) {
-    let current = layers::active_handoff(entries)
-        .and_then(|id| checkpoints.iter().rev().find(|c| c.checkpoint_id == id));
-    let Some(current) = current else {
-        let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
-            checkpoints,
-            active_checkpoint_id,
-        );
-        let mut msg = wrap_history(render_references(
-            lineage.active_spine.iter().copied(),
-            boundary,
-            false,
-            entries,
-        ))
-        .unwrap_or_default();
-        append_abandoned_branches_tail(&mut msg, &lineage);
-        let out = if msg.is_empty() { None } else { Some(msg) };
-        return (out, None);
-    };
-    (Some(render_handoff(checkpoints, current, entries)), Some(current))
-}
-
 pub fn extract_clean_human_input_text(entry: &ha_types::JournalEntry) -> &str {
     entry
         .data
@@ -242,22 +215,6 @@ pub fn render_history_index_only<'a>(
     };
     let (history, _) = render_handoff_parts(checkpoints, current, entries);
     (history, Some(current))
-}
-
-pub fn render_handoff(
-    checkpoints: &[CheckpointData],
-    current: &CheckpointData,
-    entries: &[ha_types::JournalEntry],
-) -> String {
-    let (history, pointer) = render_handoff_parts(checkpoints, current, entries);
-    match history {
-        Some(mut msg) => {
-            msg.push_str("\n\n");
-            msg.push_str(&pointer);
-            msg
-        }
-        None => pointer,
-    }
 }
 
 fn append_abandoned_branches_tail(
@@ -668,18 +625,6 @@ pub fn lookup_local_web_search_strategy_rule_in_table(
     .ok_or_else(|| format!("LOCAL_WEB_SEARCH_STRATEGY_TABLE matched no rule for {facts:?}"))
 }
 
-pub fn lookup_local_web_search_strategy_rule(
-    facts: LocalWebSearchStrategyFacts,
-) -> Result<&'static LocalWebSearchStrategyRule, String> {
-    lookup_local_web_search_strategy_rule_in_table(LOCAL_WEB_SEARCH_STRATEGY_TABLE, facts)
-}
-
-pub fn evaluate_local_web_search_strategy(
-    facts: LocalWebSearchStrategyFacts,
-) -> Result<LocalWebSearchStrategy, String> {
-    Ok(lookup_local_web_search_strategy_rule(facts)?.strategy)
-}
-
 struct AdjudicatedLocalBrowserPort {
     caps: LocalBrowserCapabilities,
     rule: &'static LocalWebSearchStrategyRule,
@@ -763,7 +708,7 @@ pub fn s5_local_browser_strategy_plan() -> impl pipeline_runtime::ontology::Comp
     )
 }
 
-pub fn resolve_local_browser_strategy_with_table(
+fn resolve_local_browser_strategy_with_table(
     table: &LocalBrowserStrategyTable,
     caps: &LocalBrowserCapabilities,
 ) -> Result<LocalBrowserStrategyResolution, String> {
@@ -1446,25 +1391,6 @@ pub fn inspect_workspace_instructions(workspace_cwd: Option<&str>) -> WorkspaceI
     )
 }
 
-/// Pure context loader operator: reads bounded global/local `AGENTS.md` and standard `skills/*/SKILL.md`
-/// frontmatter descriptions so every turn inherits project conventions and available skills.
-pub fn load_workspace_instructions(workspace_cwd: Option<&str>) -> String {
-    let bd = inspect_workspace_instructions(workspace_cwd);
-    let mut sections: Vec<String> = Vec::new();
-    for a in &bd.agents_md {
-        sections.push(format!("## {}\n{}", a.scope, a.content));
-    }
-    if !bd.skills.is_empty() {
-        let lines: Vec<String> = bd
-            .skills
-            .iter()
-            .map(|s| format!("- {}: {} — `{}`", s.name, s.description, s.path))
-            .collect();
-        sections.push(format!("## Available Skills\n{}", lines.join("\n")));
-    }
-    sections.join("\n\n")
-}
-
 /// Pure frozen static system prompt composer following strict KV-cache prefix layering:
 ///   1. Compile-time frozen `role_prompt` AT BYTE 0 (shared invariant prefix across roles & projects;
 ///      zero host-disk churn can ever invalidate byte 0!)
@@ -1788,29 +1714,6 @@ pub fn wrap_history(ckpt_ctx: String) -> Option<String> {
     }
 }
 
-/// Pure historical reference message builder (Memory + Checkpoints) kept for compatibility.
-pub fn build_historical_reference_message(
-    memory_context: &str,
-    checkpoints: &[CheckpointData],
-) -> Option<String> {
-    let ckpt_ctx = build_checkpoints_context_prompt(checkpoints);
-    let mut parts = Vec::new();
-    if !memory_context.trim().is_empty() {
-        parts.push(memory_context.trim().to_string());
-    }
-    if !ckpt_ctx.is_empty() {
-        parts.push(ckpt_ctx);
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(format!(
-            "<historical-context-reference>\n{}\n</historical-context-reference>",
-            parts.join("\n\n")
-        ))
-    }
-}
-
 /// Lightweight step/clock anchor injected at turn start or when elapsed >= 10 minutes.
 pub fn build_step_clock_anchor(turn: u64, step: usize, now_iso: &str, elapsed_secs: Option<u64>) -> String {
     let ts = if now_iso.len() >= 16 {
@@ -2088,14 +1991,17 @@ mod tests {
         };
         let ckpts = [c1, c2_abandoned];
         let (rendered_opt, handoff) =
-            turn_history_for_active(&ckpts, Some("ckpt-c1"), 0, &[]);
+            render_history_index_only(&ckpts, Some("ckpt-c1"), 0, &[]);
         assert!(handoff.is_none());
         let rendered = rendered_opt.expect("history rendered");
         assert!(rendered.contains("ref:ckpt-c1"));
         assert!(!rendered.contains("ckpt #2"), "abandoned node must not appear inline in active spine");
-        assert!(rendered.contains("<abandoned-branches>"));
-        assert!(rendered.contains("ref:ckpt-ab-2"));
-        assert!(rendered.contains("不能沿策略 A 继续"));
+        assert!(!rendered.contains("<abandoned-branches>"));
+        let tail = render_abandoned_branches_for_active(&ckpts, Some("ckpt-c1"))
+            .expect("abandoned branches tail rendered");
+        assert!(tail.contains("<abandoned-branches>"));
+        assert!(tail.contains("ref:ckpt-ab-2"));
+        assert!(tail.contains("不能沿策略 A 继续"));
     }
 
     #[test]
@@ -2420,12 +2326,16 @@ mod tests {
         for nn in [false, true] {
             for ego in [false, true] {
                 for chrome in [false, true] {
-                    let strat = evaluate_local_web_search_strategy(LocalWebSearchStrategyFacts {
-                        has_nn_browser: nn,
-                        has_ego_browser: ego,
-                        has_system_chrome: chrome,
-                    })
-                    .expect("unique match required for every boolean combination");
+                    let strat = lookup_local_web_search_strategy_rule_in_table(
+                        LOCAL_WEB_SEARCH_STRATEGY_TABLE,
+                        LocalWebSearchStrategyFacts {
+                            has_nn_browser: nn,
+                            has_ego_browser: ego,
+                            has_system_chrome: chrome,
+                        },
+                    )
+                    .expect("unique match required for every boolean combination")
+                    .strategy;
                     let expected = match (nn, ego, chrome) {
                         (true, true, _) => LocalWebSearchStrategy::NnBrowserOverEgo,
                         (true, false, true) => LocalWebSearchStrategy::NnBrowserOverSystemChrome,
