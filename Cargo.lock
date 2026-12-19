@@ -50,7 +50,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 [[package]]
 name = "appsdk-chip-compiler"
 version = "0.1.0"
-source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=c78e563a9585b92b9e939cf144fdfd437fb9449d#c78e563a9585b92b9e939cf144fdfd437fb9449d"
+source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=c553ed2b2489c0f9f5ae3fde929b6b48402f2f5c#c553ed2b2489c0f9f5ae3fde929b6b48402f2f5c"
 dependencies = [
  "pipeline_runtime",
  "quote",
@@ -1273,7 +1273,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 [[package]]
 name = "pipeline_runtime"
 version = "0.4.0"
-source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=c78e563a9585b92b9e939cf144fdfd437fb9449d#c78e563a9585b92b9e939cf144fdfd437fb9449d"
+source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=c553ed2b2489c0f9f5ae3fde929b6b48402f2f5c#c553ed2b2489c0f9f5ae3fde929b6b48402f2f5c"
 dependencies = [
  "appsdk-table-engine",
  "serde",
