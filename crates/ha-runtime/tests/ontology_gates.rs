@@ -4699,7 +4699,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
         )
         .await
         .unwrap();
-    assert!(ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug_plan.bug_id, Some(ha_types::BugStatus::Resolved), Some("try close"), None, Some("plan done"), None, false, None, &explicit_key)
+    assert!(ha_runtime::bugs::update_bug_via_chip(&rt, &bug_plan.bug_id, Some(ha_types::BugStatus::Resolved), Some("try close"), None, Some("plan done"), None, false, None, &explicit_key)
         .is_err());
 
     let chat_before = rt.read_chat_history(Some(&explicit_key)).len();
@@ -4841,7 +4841,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
     rt.close_task_by_actor_with_outcome(&task.task_id, "user", Some("accepted"), None)
         .unwrap();
     // Resolve with closure note
-    let resolved = ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Resolved), Some("fixed in commit 1"), None, Some("旧结案说明"), None, false, None, "gp-mvp:explicit")
+    let resolved = ha_runtime::bugs::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Resolved), Some("fixed in commit 1"), None, Some("旧结案说明"), None, false, None, "gp-mvp:explicit")
         .expect("resolve bug");
     assert_eq!(resolved.status, ha_types::BugStatus::Resolved);
     assert_eq!(resolved.resolution.as_deref(), Some("旧结案说明"));
@@ -4869,7 +4869,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
     );
 
     assert!(
-        ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Resolved), Some("old delivery must not resolve reopened bug"), None, Some("stale"), None, false, None, "gp-mvp:explicit")
+        ha_runtime::bugs::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Resolved), Some("old delivery must not resolve reopened bug"), None, Some("stale"), None, false, None, "gp-mvp:explicit")
         .is_err(),
         "a verified delivery recorded before reopen must not resolve the reopened bug"
     );
@@ -4939,7 +4939,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
     let tkt = rt
         .create_structured_ticket_with_wakeup_status_admitted(ha_types::DEFAULT_GLOBAL_PROJECT_ID, "debug", "obsolete sibling ticket", "old attempt", Some(ha_types::DEFAULT_CEO_AGENT_KEY), "user", None, std::slice::from_ref(&bug.bug_id), None, false, None).map(|(rec, _)| rec)
         .expect("create_structured_ticket_with_bugs");
-    let _ = ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Resolved), Some("fixed in commit 2"), None, Some("最终结案说明"), None, false, None, "gp-mvp:explicit")
+    let _ = ha_runtime::bugs::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Resolved), Some("fixed in commit 2"), None, Some("最终结案说明"), None, false, None, "gp-mvp:explicit")
         .expect("re-resolve bug");
 
     let _ = rt
@@ -4959,7 +4959,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
     assert_eq!(after.resolution.as_deref(), Some("最终结案说明"));
 
     // Requesting Open from a resolved Bug follows the authoritative reopen transition.
-    let back_open = ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Open), Some("manual rollback to open"), None, None, None, false, None, "user")
+    let back_open = ha_runtime::bugs::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Open), Some("manual rollback to open"), None, None, None, false, None, "user")
         .expect("reopen resolved bug");
     assert_eq!(back_open.status, ha_types::BugStatus::Reopened);
     assert_eq!(back_open.reopen_count, 2);
@@ -5028,7 +5028,7 @@ fn gate_bug_global_state_reconciler_converges_zombie_tickets_and_orphaned_bugs()
             None,
         )
         .expect("mark ticket in_progress");
-    let _ = ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::InProgress), None, None, None, Some(&tkt.ticket_id), false, None, "gp-mvp:explicit")
+    let _ = ha_runtime::bugs::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::InProgress), None, None, None, Some(&tkt.ticket_id), false, None, "gp-mvp:explicit")
         .expect("mark bug in_progress");
 
     // Pass 1 (PurgedOrMissing task on open Bug):
@@ -5090,7 +5090,7 @@ fn gate_bug_global_state_reconciler_converges_zombie_tickets_and_orphaned_bugs()
 
     // Distinct attribution check: once linked Bug is explicitly Closed (`obsolete`), an InProgress
     // ticket with PurgedOrMissing task converges to `Rejected`!
-    ha_runtime::subjects::s2_archive::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Closed), Some("superseded"), None, None, None, true, None, "user")
+    ha_runtime::bugs::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Closed), Some("superseded"), None, None, None, true, None, "user")
         .unwrap();
     rt.update_structured_ticket(
         &tkt.ticket_id,

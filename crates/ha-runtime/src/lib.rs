@@ -8,7 +8,7 @@ mod pi_backend;
 use std::path::PathBuf;
 mod boot_graph;
 mod boot_recovery;
-mod bugs;
+pub mod bugs;
 mod checkpoint_mgmt;
 pub mod cluster;
 pub mod qqbot;
