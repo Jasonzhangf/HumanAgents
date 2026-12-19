@@ -340,7 +340,7 @@ impl KernelRuntime {
                     name: kernel_name.clone(),
                     arguments,
                 };
-                let is_meta_call = kernel_name == "tool.call";
+                let _is_meta_call = kernel_name == "tool.call";
                 let call = match ha_operators::fsm::turn_tool_policy_op::unwrap_meta_tool_call(&raw_call) {
                     Ok(c) => c,
                     Err(denied) => {
