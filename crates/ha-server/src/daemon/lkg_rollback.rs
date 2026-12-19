@@ -147,8 +147,7 @@ pub fn reverse_rollback_release(data_root: &Path) -> Result<Value, String> {
 pub fn check_and_trigger_startup_disaster_recovery(data_root: &Path) -> Option<Value> {
     let execute_live = std::env::var("HUMANAGENT_AUTO_ROLLBACK_EXECUTE")
         .ok()
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false);
+        .is_some_and(|v| ha_types::is_truthy_flag(&v));
     check_and_trigger_startup_disaster_recovery_with_mode(data_root, !execute_live)
 }
 

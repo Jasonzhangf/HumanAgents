@@ -4,12 +4,15 @@ use ha_types::{
 use serde_json::{json, Value};
 
 pub fn truncate_chars_with_suffix(s: &str, max_chars: usize, suffix: &str) -> String {
-    if s.chars().count() <= max_chars {
-        return s.to_string();
+    match s.char_indices().nth(max_chars) {
+        None => s.to_string(),
+        Some((byte_idx, _)) => {
+            let mut out = String::with_capacity(byte_idx + suffix.len());
+            out.push_str(&s[..byte_idx]);
+            out.push_str(suffix);
+            out
+        }
     }
-    let mut out: String = s.chars().take(max_chars).collect();
-    out.push_str(suffix);
-    out
 }
 
 pub fn truncate_chars(s: &str, max_chars: usize) -> String {

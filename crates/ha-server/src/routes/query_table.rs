@@ -69,7 +69,7 @@ fn opt_q<'a>(q: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
 }
 
 fn bool_q(q: &BTreeMap<String, String>, key: &str) -> bool {
-    matches!(opt_q(q, key), Some("1" | "true" | "yes"))
+    opt_q(q, key).is_some_and(ha_types::is_truthy_flag)
 }
 
 fn q_daemon_permissions((st, _q): ResourceQueryCall) -> QueryFuture {

@@ -112,8 +112,7 @@ pub fn resolve_sample_capture_dir() -> Option<PathBuf> {
     }
     let enabled = std::env::var("HUMANAGENT_CAPTURE_MODEL_SAMPLES")
         .ok()
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-        .unwrap_or(false);
+        .is_some_and(|v| ha_types::is_truthy_flag(&v));
     if !enabled {
         return None;
     }

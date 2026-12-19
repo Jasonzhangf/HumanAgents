@@ -591,12 +591,8 @@ fn detect_startup_low_power(args: &[String]) -> bool {
         return true;
     }
     if let Ok(val) = std::env::var("HUMANAGENT_LOW_POWER") {
-        let v = val.trim().to_ascii_lowercase();
-        if matches!(v.as_str(), "1" | "true" | "yes" | "on") {
-            return true;
-        }
-        if matches!(v.as_str(), "0" | "false" | "no" | "off") {
-            return false;
+        if let Some(enabled) = ha_types::parse_bool_flag(&val) {
+            return enabled;
         }
     }
     let data_root = read_arg(args, "--data-root")

@@ -86,14 +86,11 @@ struct ScalarConfigState {
 }
 
 fn parse_env_bool_true(raw: &str) -> bool {
-    matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+    ha_types::is_truthy_flag(raw)
 }
 
 fn parse_env_bool_not_false(raw: &str) -> bool {
-    !matches!(
-        raw.trim().to_ascii_lowercase().as_str(),
-        "0" | "false" | "no" | "off"
-    )
+    ha_types::parse_bool_flag(raw) != Some(false)
 }
 
 fn val_as_str(v: &Value) -> Option<&str> {

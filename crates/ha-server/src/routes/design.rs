@@ -30,7 +30,7 @@ pub async fn get_design_document(
 ) -> Response {
     match state.runtime.read_design_document(&design_id) {
         Ok((filename, _abs_path, content)) => {
-            let as_download = matches!(q.download.as_deref(), Some("1" | "true" | "yes"));
+            let as_download = q.download.as_deref().is_some_and(ha_types::is_truthy_flag);
             let disp = if as_download {
                 format!("attachment; filename=\"{filename}\"")
             } else {

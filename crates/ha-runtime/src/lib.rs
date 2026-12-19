@@ -274,12 +274,7 @@ impl KernelRuntime {
         let initial_inference_pause = pause_control::load_inference_pause_state(&config.data_root);
         let save_success_logs = std::env::var("HA_SAVE_SUCCESS_LOGS")
             .ok()
-            .map(|v| {
-                matches!(
-                    v.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            })
+            .and_then(|v| ha_types::parse_bool_flag(&v))
             .unwrap_or(saved_save_success_logs);
         let initial_cluster = cluster::load_initial_cluster_state(&config.data_root);
         let initial_power_mode = system_metrics::load_initial_power_mode(
