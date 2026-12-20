@@ -695,6 +695,11 @@ fn synthesize_board_catchup_and_review_ok_notices(
         evaluate_turn_end_user_delivery(port.req.effect, port.req.emit_user_chat);
     let conclusion_body = (user_delivery_mode == TurnEndUserDeliveryMode::StructuredConclusionCard)
         .then(|| {
+            if ctx.admitted.explicit_user_summary_provided
+                && !ctx.admitted.user_summary.trim().is_empty()
+            {
+                return ctx.admitted.user_summary.trim().to_string();
+            }
             ctx.committed
                 .checkpoint
                 .as_ref()
@@ -1017,6 +1022,7 @@ mod tests {
             ui_conclusion_outcome: "succeeded".into(),
             summary: "阶段小结".into(),
             user_summary: "用户可见交付摘要".into(),
+            explicit_user_summary_provided: true,
             effective_user_delivery: "用户可见交付摘要".into(),
             stop_reason: None,
             next_step: None,

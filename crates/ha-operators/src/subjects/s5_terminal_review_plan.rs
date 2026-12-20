@@ -982,12 +982,9 @@ impl L0DagCascade<CascadeCloseContext<'_>> for CascadeCloseRequest {
     let mut found: Vec<(usize, String)> = Vec::new();
     let parent_top_level_orchestrator = ctx.tasks.get(ctx.parent_task_id).filter(|p| {
         p.parent_task_id.is_none()
-            && p.agent_key.as_deref().is_some_and(|k| {
-                matches!(
-                    ConsoleAgentRole::from_agent_key(k),
-                    ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
-                )
-            })
+            && p.agent_key
+                .as_deref()
+                .is_some_and(|k| crate::stats_op::is_user_facing_role(ConsoleAgentRole::from_agent_key(k)))
     });
     if let Some(parent) = parent_top_level_orchestrator {
         let parent_proj = parent

@@ -2594,6 +2594,7 @@ pub struct TaskConclusionChatDedupeFacts {
     pub same_checkpoint_id: bool,
     pub same_owner_epoch: bool,
     pub same_trimmed_body: bool,
+    pub has_distinct_checkpoint_ids: bool,
     pub legacy_both_unversioned_same_task_conclusion: bool,
 }
 
@@ -2603,32 +2604,46 @@ pub struct TaskConclusionChatDedupeRule {
     pub same_checkpoint_id: Option<bool>,
     pub same_owner_epoch: Option<bool>,
     pub same_trimmed_body: Option<bool>,
+    pub has_distinct_checkpoint_ids: Option<bool>,
     pub legacy_both_unversioned_same_task_conclusion: Option<bool>,
     pub action: TaskConclusionChatDedupeAction,
 }
 
 /// @table:decisions object=TaskConclusionChatDedupe module=cross_object_lifecycle
-/// Deduplicates conclusion chat writes per `(conclusionCheckpointId, conclusionOwnerEpoch, trimmedBody)`
-/// so reopened shared main sessions across distinct epochs emit their new replies instead of being dropped.
+/// Deduplicates conclusion chat writes per `(conclusionCheckpointId, trimmedBody, conclusionOwnerEpoch)`
+/// so reopened shared main sessions within the same owner epoch still emit conclusions that carry
+/// a distinct checkpoint ID and a new body, while same-checkpoint / identical-body / uncheckpointed
+/// same-epoch duplicates are skipped.
 pub const TASK_CONCLUSION_CHAT_DEDUPE_TABLE: &[TaskConclusionChatDedupeRule] = &[
     TaskConclusionChatDedupeRule {
         same_checkpoint_id: Some(true),
         same_owner_epoch: None,
         same_trimmed_body: None,
+        has_distinct_checkpoint_ids: None,
         legacy_both_unversioned_same_task_conclusion: None,
         action: TaskConclusionChatDedupeAction::SkipDuplicate,
+    },
+    TaskConclusionChatDedupeRule {
+        same_checkpoint_id: Some(false),
+        same_owner_epoch: None,
+        same_trimmed_body: Some(true),
+        has_distinct_checkpoint_ids: None,
+        legacy_both_unversioned_same_task_conclusion: None,
+        action: TaskConclusionChatDedupeAction::SkipDuplicate,
+    },
+    TaskConclusionChatDedupeRule {
+        same_checkpoint_id: Some(false),
+        same_owner_epoch: None,
+        same_trimmed_body: Some(false),
+        has_distinct_checkpoint_ids: Some(true),
+        legacy_both_unversioned_same_task_conclusion: None,
+        action: TaskConclusionChatDedupeAction::Emit,
     },
     TaskConclusionChatDedupeRule {
         same_checkpoint_id: Some(false),
         same_owner_epoch: Some(true),
-        same_trimmed_body: None,
-        legacy_both_unversioned_same_task_conclusion: None,
-        action: TaskConclusionChatDedupeAction::SkipDuplicate,
-    },
-    TaskConclusionChatDedupeRule {
-        same_checkpoint_id: Some(false),
-        same_owner_epoch: Some(false),
-        same_trimmed_body: Some(true),
+        same_trimmed_body: Some(false),
+        has_distinct_checkpoint_ids: Some(false),
         legacy_both_unversioned_same_task_conclusion: None,
         action: TaskConclusionChatDedupeAction::SkipDuplicate,
     },
@@ -2636,6 +2651,7 @@ pub const TASK_CONCLUSION_CHAT_DEDUPE_TABLE: &[TaskConclusionChatDedupeRule] = &
         same_checkpoint_id: Some(false),
         same_owner_epoch: Some(false),
         same_trimmed_body: Some(false),
+        has_distinct_checkpoint_ids: Some(false),
         legacy_both_unversioned_same_task_conclusion: Some(true),
         action: TaskConclusionChatDedupeAction::SkipDuplicate,
     },
@@ -2643,6 +2659,7 @@ pub const TASK_CONCLUSION_CHAT_DEDUPE_TABLE: &[TaskConclusionChatDedupeRule] = &
         same_checkpoint_id: Some(false),
         same_owner_epoch: Some(false),
         same_trimmed_body: Some(false),
+        has_distinct_checkpoint_ids: Some(false),
         legacy_both_unversioned_same_task_conclusion: Some(false),
         action: TaskConclusionChatDedupeAction::Emit,
     },
@@ -2656,6 +2673,10 @@ pub fn evaluate_task_conclusion_chat_dedupe(
         m(r.same_checkpoint_id, facts.same_checkpoint_id)
             && m(r.same_owner_epoch, facts.same_owner_epoch)
             && m(r.same_trimmed_body, facts.same_trimmed_body)
+            && m(
+                r.has_distinct_checkpoint_ids,
+                facts.has_distinct_checkpoint_ids,
+            )
             && m(
                 r.legacy_both_unversioned_same_task_conclusion,
                 facts.legacy_both_unversioned_same_task_conclusion,
@@ -2735,48 +2756,58 @@ mod task_conclusion_dedupe_and_commit_table_tests {
 
     #[test]
     fn task_conclusion_dedupe_allows_new_epoch_and_checkpoint_and_skips_duplicates() {
-        assert_eq!(
-            evaluate_task_conclusion_chat_dedupe(TaskConclusionChatDedupeFacts {
-                same_checkpoint_id: false,
-                same_owner_epoch: false,
-                same_trimmed_body: false,
-                legacy_both_unversioned_same_task_conclusion: false,
-            }),
-            TaskConclusionChatDedupeAction::Emit
-        );
-        assert_eq!(
-            evaluate_task_conclusion_chat_dedupe(TaskConclusionChatDedupeFacts {
-                same_checkpoint_id: true,
-                same_owner_epoch: false,
-                same_trimmed_body: false,
-                legacy_both_unversioned_same_task_conclusion: false,
-            }),
-            TaskConclusionChatDedupeAction::SkipDuplicate
-        );
+        for same_checkpoint_id in [false, true] {
+            for same_owner_epoch in [false, true] {
+                for same_trimmed_body in [false, true] {
+                    for has_distinct_checkpoint_ids in [false, true] {
+                        for legacy_both_unversioned_same_task_conclusion in [false, true] {
+                            let actual =
+                                evaluate_task_conclusion_chat_dedupe(TaskConclusionChatDedupeFacts {
+                                    same_checkpoint_id,
+                                    same_owner_epoch,
+                                    same_trimmed_body,
+                                    has_distinct_checkpoint_ids,
+                                    legacy_both_unversioned_same_task_conclusion,
+                                });
+                            let expected = if same_checkpoint_id || same_trimmed_body {
+                                TaskConclusionChatDedupeAction::SkipDuplicate
+                            } else if has_distinct_checkpoint_ids {
+                                TaskConclusionChatDedupeAction::Emit
+                            } else if same_owner_epoch
+                                || legacy_both_unversioned_same_task_conclusion
+                            {
+                                TaskConclusionChatDedupeAction::SkipDuplicate
+                            } else {
+                                TaskConclusionChatDedupeAction::Emit
+                            };
+                            assert_eq!(
+                                actual, expected,
+                                "mismatch for ({same_checkpoint_id}, {same_owner_epoch}, {same_trimmed_body}, {has_distinct_checkpoint_ids}, {legacy_both_unversioned_same_task_conclusion})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // Reopened same-epoch conclusion with distinct checkpoint IDs and new body MUST emit.
         assert_eq!(
             evaluate_task_conclusion_chat_dedupe(TaskConclusionChatDedupeFacts {
                 same_checkpoint_id: false,
                 same_owner_epoch: true,
                 same_trimmed_body: false,
+                has_distinct_checkpoint_ids: true,
                 legacy_both_unversioned_same_task_conclusion: false,
             }),
-            TaskConclusionChatDedupeAction::SkipDuplicate
+            TaskConclusionChatDedupeAction::Emit
         );
+        // Uncheckpointed same-epoch duplicate MUST skip.
         assert_eq!(
             evaluate_task_conclusion_chat_dedupe(TaskConclusionChatDedupeFacts {
                 same_checkpoint_id: false,
-                same_owner_epoch: false,
-                same_trimmed_body: true,
-                legacy_both_unversioned_same_task_conclusion: false,
-            }),
-            TaskConclusionChatDedupeAction::SkipDuplicate
-        );
-        assert_eq!(
-            evaluate_task_conclusion_chat_dedupe(TaskConclusionChatDedupeFacts {
-                same_checkpoint_id: false,
-                same_owner_epoch: false,
+                same_owner_epoch: true,
                 same_trimmed_body: false,
-                legacy_both_unversioned_same_task_conclusion: true,
+                has_distinct_checkpoint_ids: false,
+                legacy_both_unversioned_same_task_conclusion: false,
             }),
             TaskConclusionChatDedupeAction::SkipDuplicate
         );

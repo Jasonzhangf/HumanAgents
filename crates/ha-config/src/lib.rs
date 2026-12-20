@@ -885,6 +885,32 @@ model = "claude-sonnet-4-6"
     }
 
     #[test]
+    fn tech_master_and_explicit_prompts_enforce_unified_closeout_summary_contract() {
+        use ha_types::ConsoleAgentRole;
+        let tm = prompt_profile(ConsoleAgentRole::TechMaster, None).prompt;
+        let exp = prompt_profile(ConsoleAgentRole::Explicit, None).prompt;
+        for (label, prompt) in [("tech_master", &tm), ("explicit", &exp)] {
+            for anchor in [
+                "Mandatory Closeout Summary (结束总结",
+                "userReply",
+                "userSummary",
+                "user.present",
+                "complete, self-contained final",
+            ] {
+                assert!(
+                    prompt.contains(anchor),
+                    "{label} compiled prompt missing closeout summary anchor `{anchor}`"
+                );
+            }
+        }
+        assert!(
+            tm.contains("ALWAYS call `task.close(taskId=\"\", ...)`")
+                && tm.contains("NEVER pass `<projectId>:tech_master` as `taskId`"),
+            "tech_master prompt must enforce taskId=\"\" self-close contract"
+        );
+    }
+
+    #[test]
     fn default_kernel_config_disables_automatic_provider_probes() {
         let dir = std::env::temp_dir().join(format!("ha-cfg-probe-default-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
