@@ -33,7 +33,7 @@ fn whitebox_shared_task_card_projection_chip_composes_lifecycle_role_and_review(
         .run(&policy, SharedTaskCardProjectionRequest { snapshot: &rev_task })
         .expect("reviewer card");
     assert_eq!(rev_card.task_id, "t-rev");
-    assert_eq!(rev_card.role_label, "Reviewer");
+    assert_eq!(rev_card.role_label, "reviewer");
     assert!(rev_card.lifecycle.is_live);
     assert!(!rev_card.lifecycle.is_terminal);
     assert!(!rev_card.is_control_plane);
@@ -57,7 +57,7 @@ fn whitebox_shared_task_card_projection_chip_composes_lifecycle_role_and_review(
     let eng_card = shared_task_card_projection_chip()
         .run(&policy, SharedTaskCardProjectionRequest { snapshot: &eng_task })
         .expect("eng card");
-    assert_eq!(eng_card.role_label, "Worker");
+    assert_eq!(eng_card.role_label, "worker");
     assert!(eng_card.is_awaiting_review);
     assert!(eng_card.has_valid_approved_review);
 }

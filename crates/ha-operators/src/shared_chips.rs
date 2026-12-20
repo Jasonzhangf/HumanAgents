@@ -990,20 +990,33 @@ fn shared_task_card_project(
 ) -> Result<SharedTaskCardSummary, String> {
     let snap = r.snapshot;
     let lifecycle = shared_task_lifecycle_flags(snap.status);
-    let actor_key = crate::fsm::effective_runtime_slot(snap);
+    let actor_key = snap
+        .current_owner
+        .as_deref()
+        .or(snap.agent_key.as_deref())
+        .unwrap_or("");
     let role_id = shared_actor_role_identity(actor_key, snap.subagent_role, snap.is_design_member());
-    let role_label = if role_id.is_reviewer {
-        "Reviewer"
-    } else if role_id.is_worker {
-        "Worker"
+    let role_label = if role_id.is_worker {
+        "worker"
+    } else if role_id.is_reviewer {
+        "reviewer"
+    } else if matches!(snap.subagent_role, Some(ha_types::SubagentRole::Auditor)) {
+        "auditor"
     } else if role_id.is_ceo {
-        "CEO"
+        "ceo"
     } else if role_id.is_explicit {
-        "Explicit"
+        "explicit"
     } else if role_id.is_implicit {
-        "Implicit"
+        "implicit"
     } else {
-        "Agent"
+        match ha_types::ConsoleAgentRole::from_agent_key(actor_key) {
+            ha_types::ConsoleAgentRole::Ceo => "ceo",
+            ha_types::ConsoleAgentRole::Explicit => "explicit",
+            ha_types::ConsoleAgentRole::Implicit => "implicit",
+            ha_types::ConsoleAgentRole::Patrol => "patrol",
+            ha_types::ConsoleAgentRole::Memory => "memory",
+            ha_types::ConsoleAgentRole::Auditor => "auditor",
+        }
     };
     let has_valid_approved_review = snap.review_receipts.iter().any(|rcpt| {
         shared_evaluate_review_receipt(rcpt, &snap.task_id, snap.delivery_version).is_valid_approval
