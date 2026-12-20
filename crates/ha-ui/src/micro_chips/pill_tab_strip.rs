@@ -4,7 +4,83 @@
 //! 1. Two-segment tier switchers (`.settings-tier-seg`, e.g. `1. App 端 · 连接与账号` vs `2. 远端 · 服务器与 Provider`);
 //! 2. Horizontal scrollable monochrome pill tab strips (`.pill-tabs` -> `.pill-tab.is-active` pure white fill + black text).
 
-use crate::ops::escape_html;
+use crate::ops::{
+    escape_html, ui_l0_dom_projection, ui_l0_view_guard, UiL0DomProjection, UiL0ViewGuard,
+    UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+};
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+
+pub enum PillTabStripSpec<'a> {
+    TwoTier {
+        attr_name: &'a str,
+        left: TabOption<'a>,
+        right: TabOption<'a>,
+        active_key: &'a str,
+    },
+    Strip {
+        attr_name: &'a str,
+        tabs: &'a [TabOption<'a>],
+        active_key: &'a str,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub struct PillTabStripReq<'a>(pub &'a PillTabStripSpec<'a>);
+#[derive(Clone, Copy)]
+pub struct ValidatedPillTabStripReq<'a>(&'a PillTabStripSpec<'a>);
+
+impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for PillTabStripReq<'a> {
+    type Output = ValidatedPillTabStripReq<'a>;
+    fn guard(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<Self::Output, String> {
+        Ok(ValidatedPillTabStripReq(req.0))
+    }
+}
+
+impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedPillTabStripReq<'a> {
+    type Output = String;
+    fn project(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<String, String> {
+        Ok(match *req.0 {
+            PillTabStripSpec::TwoTier {
+                attr_name,
+                left,
+                right,
+                active_key,
+            } => emit_two_tier_switcher(attr_name, left, right, active_key),
+            PillTabStripSpec::Strip {
+                attr_name,
+                tabs,
+                active_key,
+            } => emit_pill_tab_strip(attr_name, tabs, active_key),
+        })
+    }
+}
+
+#[compile_chips(typed)]
+pub fn ui_v2_pill_tab_strip_chip<'a>(
+) -> impl CompositeChip<UiV2ChipPolicyTable, PillTabStripReq<'a>, String> {
+    StaticChain::bind_chips(
+        "UiV2PillTabStripChip",
+        "pill_tab_req",
+        "pill_tab_html",
+        [
+            Chip::new(
+                "ui_l0_view_guard",
+                "pill_tab_req",
+                "validated_pill_tab",
+                Effect::Pure,
+                ui_l0_view_guard,
+            ),
+            Chip::new(
+                "ui_l0_dom_projection",
+                "validated_pill_tab",
+                "pill_tab_html",
+                Effect::Pure,
+                ui_l0_dom_projection,
+            ),
+        ],
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TabOption<'a> {
@@ -14,6 +90,24 @@ pub struct TabOption<'a> {
 
 /// Renders a 2-column monochrome tier switcher (`.settings-tier-seg`).
 pub fn render_two_tier_switcher(
+    attr_name: &str,
+    left: TabOption<'_>,
+    right: TabOption<'_>,
+    active_key: &str,
+) -> String {
+    let spec = PillTabStripSpec::TwoTier {
+        attr_name,
+        left,
+        right,
+        active_key,
+    };
+    let rendered = ui_v2_pill_tab_strip_chip()
+        .run(&UI_V2_CHIP_POLICY_TABLE, PillTabStripReq(&spec))
+        .unwrap_or_default();
+    rendered
+}
+
+fn emit_two_tier_switcher(
     attr_name: &str,
     left: TabOption<'_>,
     right: TabOption<'_>,
@@ -37,6 +131,18 @@ pub fn render_two_tier_switcher(
 
 /// Renders a horizontal scrollable monochrome pill tab strip (`.pill-tabs`).
 pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_key: &str) -> String {
+    let spec = PillTabStripSpec::Strip {
+        attr_name,
+        tabs,
+        active_key,
+    };
+    let rendered = ui_v2_pill_tab_strip_chip()
+        .run(&UI_V2_CHIP_POLICY_TABLE, PillTabStripReq(&spec))
+        .unwrap_or_default();
+    rendered
+}
+
+fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_key: &str) -> String {
     if tabs.is_empty() {
         return String::new();
     }

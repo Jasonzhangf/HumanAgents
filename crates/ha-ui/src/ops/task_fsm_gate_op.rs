@@ -1,8 +1,7 @@
 //! Tier-0 Operator `O11 task_fsm_gate_op`: Direct `TaskSnapshot` Status, Lane & Action Gate Operator.
 //!
 //! Directly consumes `ha_types::{TaskSnapshot, TaskStatus}` in Rust so the frontend never guesses
-//! task status strings, board swimlanes, or enabled action chips. Replaces `status-selector.js`
-//! (258L), `task-tree.js` (380L), `task-activity.js` (444L), and `ui-state-dag.js` (300L).
+//! task status strings, board swimlanes, or enabled action chips.
 
 use crate::icons::DotSemantic;
 use ha_types::{TaskSnapshot, TaskStatus};
@@ -38,8 +37,10 @@ pub enum UiTaskAction {
     AskInteract,
     InstructSteer,
     InspectSession,
+    JumpOwnerSession,
     OpenGraph,
     StopTask,
+    ResumeTask,
     AcceptClose,
     ResolveApproval,
     AnswerPendingAsk,
@@ -51,9 +52,11 @@ impl UiTaskAction {
         match self {
             Self::AskInteract => "询问交互",
             Self::InstructSteer => "指示处理",
-            Self::InspectSession => "查看会话",
+            Self::InspectSession => "任务详情",
+            Self::JumpOwnerSession => "进入会话",
             Self::OpenGraph => "拓扑图",
             Self::StopTask => "停止",
+            Self::ResumeTask => "恢复执行",
             Self::AcceptClose => "验收关闭",
             Self::ResolveApproval => "审批裁决",
             Self::AnswerPendingAsk => "回答提问",
@@ -78,9 +81,6 @@ pub fn project_task_board_lane(snap: &TaskSnapshot) -> BoardLaneId {
 }
 
 /// Derives the UI V2 green-normal / red-abnormal / neutral micro-dot for `TaskSnapshot`.
-/// - Red (`Abnormal`): failed, blocked, pending approval/human ask, or awaiting manager review/acceptance;
-/// - Green (`Normal`): actively running healthy or succeeded cleanly;
-/// - Neutral (`None`): queued/created/stopped/archived.
 pub fn derive_task_semantic_dot(snap: &TaskSnapshot) -> DotSemantic {
     if snap.pending_approval.is_some()
         || snap.pending_ask.is_some()
@@ -108,7 +108,7 @@ pub fn derive_task_semantic_dot(snap: &TaskSnapshot) -> DotSemantic {
 
 /// Derives the ordered list of permitted `UiTaskAction` chips for `TaskSnapshot`.
 pub fn derive_task_actions(snap: &TaskSnapshot) -> Vec<UiTaskAction> {
-    let mut actions = Vec::with_capacity(6);
+    let mut actions = Vec::with_capacity(8);
     if snap.pending_approval.is_some() {
         actions.push(UiTaskAction::ResolveApproval);
     }
@@ -120,12 +120,17 @@ pub fn derive_task_actions(snap: &TaskSnapshot) -> Vec<UiTaskAction> {
         actions.push(UiTaskAction::InstructSteer);
     }
     actions.push(UiTaskAction::InspectSession);
+    if snap.agent_key.as_deref().is_some_and(|k| !k.trim().is_empty()) {
+        actions.push(UiTaskAction::JumpOwnerSession);
+    }
     actions.push(UiTaskAction::OpenGraph);
     if !snap.review_receipts.is_empty() {
         actions.push(UiTaskAction::ViewReviewReceipt);
     }
     if snap.status == TaskStatus::ReadyForReview
-        || (snap.requires_manager_acceptance && snap.status == TaskStatus::Succeeded && snap.closed_at.is_none())
+        || (snap.requires_manager_acceptance
+            && snap.status == TaskStatus::Succeeded
+            && snap.closed_at.is_none())
     {
         actions.push(UiTaskAction::AcceptClose);
     }
@@ -138,6 +143,8 @@ pub fn derive_task_actions(snap: &TaskSnapshot) -> Vec<UiTaskAction> {
             | TaskStatus::Blocked
     ) {
         actions.push(UiTaskAction::StopTask);
+    } else if !snap.archived && matches!(snap.status, TaskStatus::Stopped | TaskStatus::Failed) {
+        actions.push(UiTaskAction::ResumeTask);
     }
     actions
 }
@@ -154,7 +161,10 @@ where
         }
         if t.pending_approval.is_some()
             || t.pending_ask.is_some()
-            || matches!(t.status, TaskStatus::Blocked | TaskStatus::ReadyForReview | TaskStatus::Failed)
+            || matches!(
+                t.status,
+                TaskStatus::Blocked | TaskStatus::ReadyForReview | TaskStatus::Failed
+            )
         {
             attention_count = attention_count.saturating_add(1);
         }
@@ -178,6 +188,7 @@ mod tests {
             "taskId": "task-1",
             "title": "WASM 算子测试",
             "directive": "run",
+            "agentKey": "proj-1:explicit",
             "ownerEpoch": 1,
             "status": status,
             "createdAt": "2026-12-19T00:00:00Z",
@@ -205,6 +216,7 @@ mod tests {
         assert_eq!(project_task_board_lane(&running), BoardLaneId::Running);
         assert_eq!(derive_task_semantic_dot(&running), DotSemantic::Normal);
         assert!(derive_task_actions(&running).contains(&UiTaskAction::StopTask));
+        assert!(derive_task_actions(&running).contains(&UiTaskAction::JumpOwnerSession));
         assert!(!derive_task_actions(&running).contains(&UiTaskAction::AcceptClose));
 
         let review = sample_task("ready_for_review", false, true);
@@ -213,6 +225,9 @@ mod tests {
         let acts = derive_task_actions(&review);
         assert!(acts.contains(&UiTaskAction::AcceptClose));
         assert!(acts.contains(&UiTaskAction::ViewReviewReceipt));
+
+        let stopped = sample_task("stopped", false, false);
+        assert!(derive_task_actions(&stopped).contains(&UiTaskAction::ResumeTask));
 
         let asking = sample_task("waiting", true, false);
         let (ceo_dot, cnt) = aggregate_ceo_pulse([&running, &asking], false);

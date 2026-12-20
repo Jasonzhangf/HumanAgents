@@ -1,67 +1,349 @@
 //! Dependency-free WebAssembly C-ABI Host Boundary (`wasm32-unknown-unknown`).
 //!
 //! Compiles directly with `cargo build --target wasm32-unknown-unknown -p ha-ui` without requiring
-//! `npm`, `node_modules`, or version-fragile JS bundler shims. Exposes a minimal JSON command/patch
-//! ring buffer so any WebView host (Web, macOS/iOS `WKWebView`, Android `WebView`, Harmony `ArkWeb`)
-//! can drive `UiV2AppStore`, render all 7 composite chips (`C1`..`C7`), and apply incremental
-//! `DomPatch` batches from a ~15-line host loader.
+//! `npm`, `node_modules`, or JS bundler shims. Exposes a minimal JSON command/patch ring buffer +
+//! typed `HostHttpEffect` / `BridgeCommand` / `sseUrl` descriptors so `/v2/` and all 4 native
+//! WebView hosts drive `UiV2AppStore`, render `C1`..`C7`, and sync live with `ha-server`.
+//! Uses a direct zero-float JSON serializer for `WasmUiResponse` so `serde_json::ser` and `flt2dec`
+//! never bloat the WASM binary.
 
 use crate::chips::{
     render_app_shell_chip, render_borderless_stream_chip, render_ceo_pulse_ckpt_chip,
     render_composer_dock_chip, render_composer_inject_drawer_chip, render_dual_layer_settings_chip,
     render_project_global_panels_chip, render_space_index_chip,
 };
-use crate::icons::{lookup_icon_by_key, render_icon_svg, DotSemantic, IconId};
+use crate::icons::{lookup_icon_by_key, lookup_icon_glyph, render_icon_svg, DotSemantic, IconId};
+use crate::live_sync::{enable_live_sync_and_queue_hydration, parse_client_bootstrap_value};
 use crate::ops::{
-    classify_endpoint_profile, normalize_daemon_endpoint, DomPatch, DrawerKind, PrimaryScene,
-    SettingsLayer, ShellProjection,
+    classify_endpoint_profile, normalize_daemon_endpoint, BridgeCommand, ConnProfileKind, DomPatch,
+    DrawerKind, HostHttpEffect, HttpMethod, PrimaryScene, SettingsLayer, ShellFormFactor,
+    ShellProjection,
 };
 use crate::store::{UiV2Action, UiV2AppStore};
-use serde::Serialize;
 use serde_json::Value;
 use std::cell::RefCell;
 
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default)]
 pub struct WasmUiPayload {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub projection: Option<ShellProjection>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub ceo_pulse_dot: Option<DotSemantic>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_approvals: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_agent_key: Option<String>,
+    pub active_project_id: Option<String>,
     pub drawer_kind: Option<DrawerKind>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub panel_tab: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub settings_layer: Option<SettingsLayer>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub patches: Vec<DomPatch>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_effects: Vec<HostHttpEffect>,
+    pub bridge_commands: Vec<BridgeCommand>,
+    pub sse_url: Option<String>,
     pub shell_html: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub surface: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub html: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub normalized_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub profile: Option<crate::ops::ConnProfileKind>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ConnProfileKind>,
     pub label: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub svg: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct WasmUiResponse {
     pub ok: bool,
     pub scene: PrimaryScene,
     pub form_factor: &'static str,
     pub payload: WasmUiPayload,
     pub error: Option<String>,
+}
+
+fn push_json_str(out: &mut String, raw: &str) {
+    out.push('"');
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                let code = c as u32;
+                out.push_str("\\u00");
+                let hi = (code >> 4) & 0x0f;
+                let lo = code & 0x0f;
+                out.push(char::from(if hi < 10 {
+                    b'0' + hi as u8
+                } else {
+                    b'a' + (hi as u8 - 10)
+                }));
+                out.push(char::from(if lo < 10 {
+                    b'0' + lo as u8
+                } else {
+                    b'a' + (lo as u8 - 10)
+                }));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn scene_wire(s: PrimaryScene) -> &'static str {
+    match s {
+        PrimaryScene::CeoOriginHome => "ceo_origin_home",
+        PrimaryScene::ProjectExplicitSession => "project_explicit_session",
+        PrimaryScene::ImplicitReadonlyDrill => "implicit_readonly_drill",
+    }
+}
+
+fn dot_wire(d: DotSemantic) -> &'static str {
+    match d {
+        DotSemantic::None => "none",
+        DotSemantic::Normal => "normal",
+        DotSemantic::Abnormal => "abnormal",
+    }
+}
+
+fn drawer_kind_wire(k: DrawerKind) -> &'static str {
+    match k {
+        DrawerKind::BentoHub => "bento_hub",
+        DrawerKind::ComposerInject => "composer_inject",
+        DrawerKind::CeoPulseApprovals => "ceo_pulse_approvals",
+        DrawerKind::ContextLayers => "context_layers",
+        DrawerKind::MediaPreview => "media_preview",
+        DrawerKind::HtmlPreview => "html_preview",
+        DrawerKind::MarkdownPreview => "markdown_preview",
+        DrawerKind::ChangesDiff => "changes_diff",
+        DrawerKind::ProjectOrGlobalPanel => "project_or_global_panel",
+        DrawerKind::DualLayerSettings => "dual_layer_settings",
+    }
+}
+
+fn settings_layer_wire(l: SettingsLayer) -> &'static str {
+    match l {
+        SettingsLayer::ClientConnectionAndAccount => "client_connection_and_account",
+        SettingsLayer::RemoteServerAndProviders => "remote_server_and_providers",
+    }
+}
+
+fn profile_wire(p: ConnProfileKind) -> &'static str {
+    match p {
+        ConnProfileKind::Tailscale => "tailscale",
+        ConnProfileKind::Lan => "lan",
+        ConnProfileKind::Localhost => "localhost",
+        ConnProfileKind::Relay => "relay",
+    }
+}
+
+fn push_dom_patch_json(out: &mut String, p: &DomPatch) {
+    out.push_str("{\"op\":");
+    match p {
+        DomPatch::ToggleClass {
+            selector,
+            class_name,
+            enabled,
+        } => {
+            out.push_str("\"toggle_class\",\"selector\":");
+            push_json_str(out, selector);
+            out.push_str(",\"class_name\":");
+            push_json_str(out, class_name);
+            out.push_str(if *enabled {
+                ",\"enabled\":true"
+            } else {
+                ",\"enabled\":false"
+            });
+        }
+        DomPatch::SetInputValue { selector, value } => {
+            out.push_str("\"set_input_value\",\"selector\":");
+            push_json_str(out, selector);
+            out.push_str(",\"value\":");
+            push_json_str(out, value);
+        }
+    }
+    out.push('}');
+}
+
+fn push_bridge_cmd_json(out: &mut String, cmd: &BridgeCommand) {
+    out.push_str("{\"action\":");
+    push_json_str(out, cmd.action_name());
+    match cmd {
+        BridgeCommand::SwitchEndpoint { base_url } => {
+            out.push_str(",\"baseUrl\":");
+            push_json_str(out, base_url);
+        }
+    }
+    out.push('}');
+}
+
+impl WasmUiResponse {
+    #[inline(never)]
+    pub fn to_json_string(&self) -> String {
+        let approx = self
+            .payload
+            .shell_html
+            .as_ref()
+            .map_or(512, |s| s.len() + 512);
+        let mut out = String::with_capacity(approx);
+        out.push_str(if self.ok {
+            "{\"ok\":true,\"scene\":"
+        } else {
+            "{\"ok\":false,\"scene\":"
+        });
+        push_json_str(&mut out, scene_wire(self.scene));
+        out.push_str(",\"formFactor\":");
+        push_json_str(&mut out, self.form_factor);
+        out.push_str(",\"payload\":{");
+
+        let mut sep = false;
+        let mut comma = |buf: &mut String| {
+            if sep {
+                buf.push(',');
+            }
+            sep = true;
+        };
+
+        let p = &self.payload;
+        if let Some(proj) = p.projection {
+            comma(&mut out);
+            out.push_str("\"projection\":{\"formFactor\":");
+            push_json_str(&mut out, form_factor_name(proj));
+            out.push_str(if proj.left_space_docked {
+                ",\"leftSpaceDocked\":true"
+            } else {
+                ",\"leftSpaceDocked\":false"
+            });
+            out.push_str(if proj.left_sheet_overlay_open {
+                ",\"leftSheetOverlayOpen\":true"
+            } else {
+                ",\"leftSheetOverlayOpen\":false"
+            });
+            out.push_str(if proj.right_drawer_docked {
+                ",\"rightDrawerDocked\":true"
+            } else {
+                ",\"rightDrawerDocked\":false"
+            });
+            out.push_str(if proj.right_drawer_overlay_open {
+                ",\"rightDrawerOverlayOpen\":true"
+            } else {
+                ",\"rightDrawerOverlayOpen\":false"
+            });
+            out.push_str(if proj.bottom_drawer_sheet_open {
+                ",\"bottomDrawerSheetOpen\":true}"
+            } else {
+                ",\"bottomDrawerSheetOpen\":false}"
+            });
+        }
+        if let Some(dot) = p.ceo_pulse_dot {
+            comma(&mut out);
+            out.push_str("\"ceoPulseDot\":");
+            push_json_str(&mut out, dot_wire(dot));
+        }
+        if let Some(cnt) = p.pending_approvals {
+            comma(&mut out);
+            out.push_str("\"pendingApprovals\":");
+            out.push_str(&cnt.to_string());
+        }
+        if let Some(dk) = p.drawer_kind {
+            comma(&mut out);
+            out.push_str("\"drawerKind\":");
+            push_json_str(&mut out, drawer_kind_wire(dk));
+        }
+        if let Some(sl) = p.settings_layer {
+            comma(&mut out);
+            out.push_str("\"settingsLayer\":");
+            push_json_str(&mut out, settings_layer_wire(sl));
+        }
+        if let Some(pr) = p.profile {
+            comma(&mut out);
+            out.push_str("\"profile\":");
+            push_json_str(&mut out, profile_wire(pr));
+        }
+        for (k, opt_v) in [
+            ("activeAgentKey", p.active_agent_key.as_deref()),
+            ("activeProjectId", p.active_project_id.as_deref()),
+            ("panelTab", p.panel_tab.as_deref()),
+            ("sseUrl", p.sse_url.as_deref()),
+            ("shellHtml", p.shell_html.as_deref()),
+            ("surface", p.surface.as_deref()),
+            ("html", p.html.as_deref()),
+            ("normalizedUrl", p.normalized_url.as_deref()),
+            ("label", p.label.as_deref()),
+            ("svg", p.svg.as_deref()),
+        ] {
+            if let Some(val) = opt_v {
+                comma(&mut out);
+                push_json_str(&mut out, k);
+                out.push(':');
+                push_json_str(&mut out, val);
+            }
+        }
+        if !p.patches.is_empty() {
+            comma(&mut out);
+            out.push_str("\"patches\":[");
+            for (i, patch) in p.patches.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                push_dom_patch_json(&mut out, patch);
+            }
+            out.push(']');
+        }
+        if !p.http_effects.is_empty() {
+            comma(&mut out);
+            out.push_str("\"httpEffects\":[");
+            for (i, ef) in p.http_effects.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str("{\"tag\":");
+                push_json_str(&mut out, &ef.tag);
+                out.push_str(",\"request\":{\"method\":");
+                out.push_str(match ef.request.method {
+                    HttpMethod::Get => "\"GET\"",
+                    HttpMethod::Post => "\"POST\"",
+                    HttpMethod::Put => "\"PUT\"",
+                });
+                out.push_str(",\"url\":");
+                push_json_str(&mut out, &ef.request.url);
+                out.push_str(",\"routeKey\":");
+                push_json_str(&mut out, &ef.request.route_key);
+                out.push_str(",\"headers\":[");
+                for (hi, (hk, hv)) in ef.request.headers.iter().enumerate() {
+                    if hi > 0 {
+                        out.push(',');
+                    }
+                    out.push('[');
+                    push_json_str(&mut out, hk);
+                    out.push(',');
+                    push_json_str(&mut out, hv);
+                    out.push(']');
+                }
+                out.push(']');
+                if let Some(ref b) = ef.request.body_json {
+                    out.push_str(",\"bodyJson\":");
+                    push_json_str(&mut out, b);
+                }
+                out.push_str("}}");
+            }
+            out.push(']');
+        }
+        if !p.bridge_commands.is_empty() {
+            comma(&mut out);
+            out.push_str("\"bridgeCommands\":[");
+            for (i, bc) in p.bridge_commands.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                push_bridge_cmd_json(&mut out, bc);
+            }
+            out.push(']');
+        }
+        out.push_str("},\"error\":");
+        match &self.error {
+            Some(e) => push_json_str(&mut out, e),
+            None => out.push_str("null"),
+        }
+        out.push('}');
+        out
+    }
 }
 
 struct WasmRuntimeCell {
@@ -84,8 +366,8 @@ thread_local! {
 
 fn form_factor_name(proj: ShellProjection) -> &'static str {
     match proj.form_factor {
-        crate::ops::ShellFormFactor::MobileFourCorner => "MobileFourCorner",
-        crate::ops::ShellFormFactor::DesktopDockedSplit => "DesktopDockedSplit",
+        ShellFormFactor::MobileFourCorner => "MobileFourCorner",
+        ShellFormFactor::DesktopDockedSplit => "DesktopDockedSplit",
     }
 }
 
@@ -114,14 +396,24 @@ fn err_response(store: &UiV2AppStore, msg: String) -> WasmUiResponse {
     }
 }
 
+fn drain_effects(
+    store: &mut UiV2AppStore,
+) -> (Vec<HostHttpEffect>, Vec<BridgeCommand>, Option<String>) {
+    let http_effects = std::mem::take(&mut store.pending_http_effects);
+    let bridge_commands = std::mem::take(&mut store.pending_bridge_commands);
+    let sse_url = store.sse_stream_url.clone();
+    (http_effects, bridge_commands, sse_url)
+}
+
 /// Pure Rust command dispatcher shared by both native unit tests and the `wasm32` C-ABI entrypoint.
+#[inline(never)]
 pub fn dispatch_ui_command_json(input_json: &str) -> String {
     let parsed: Result<Value, _> = serde_json::from_str(input_json);
     let resp = WASM_CELL.with(|cell| {
         let mut rt = cell.borrow_mut();
         let val = match parsed {
             Ok(v) => v,
-            Err(e) => return err_response(&rt.store, e.to_string()),
+            Err(_) => return err_response(&rt.store, "invalid command json".to_string()),
         };
         let Some(cmd) = val.get("cmd").and_then(Value::as_str) else {
             return err_response(&rt.store, "missing `cmd` field".to_string());
@@ -135,8 +427,27 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                     .and_then(|n| u32::try_from(n).ok())
                     .unwrap_or(392);
                 rt.store = UiV2AppStore::new(width);
+                let live_sync = val
+                    .get("live_sync")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if live_sync {
+                    let base_override = val.get("daemon_base_url").and_then(Value::as_str);
+                    let bearer_override = val.get("bearer_token").and_then(Value::as_str);
+                    let bootstrap = val
+                        .get("bootstrap")
+                        .filter(|b| b.is_object())
+                        .map(parse_client_bootstrap_value);
+                    enable_live_sync_and_queue_hydration(
+                        &mut rt.store,
+                        base_override,
+                        bearer_override,
+                        bootstrap,
+                    );
+                }
                 let proj = rt.store.drawer.project();
                 let shell_html = render_app_shell_chip(&rt.store).ok();
+                let (http_effects, bridge_commands, sse_url) = drain_effects(&mut rt.store);
                 WasmUiResponse {
                     ok: true,
                     scene: rt.store.scene,
@@ -145,6 +456,11 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                         projection: Some(proj),
                         ceo_pulse_dot: Some(rt.store.ceo_pulse_dot()),
                         pending_approvals: Some(rt.store.pending_approval_count()),
+                        active_agent_key: Some(rt.store.active_agent_key.clone()),
+                        active_project_id: Some(rt.store.active_project_id.clone()),
+                        http_effects,
+                        bridge_commands,
+                        sse_url,
                         shell_html,
                         ..WasmUiPayload::default()
                     },
@@ -160,16 +476,22 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                 match rt.store.apply_action(UiV2Action::Route { action_key }) {
                     Ok(patches) => {
                         let proj = rt.store.drawer.project();
+                        let (http_effects, bridge_commands, sse_url) = drain_effects(&mut rt.store);
                         WasmUiResponse {
                             ok: true,
                             scene: rt.store.scene,
                             form_factor: form_factor_name(proj),
                             payload: WasmUiPayload {
                                 projection: Some(proj),
+                                active_agent_key: Some(rt.store.active_agent_key.clone()),
+                                active_project_id: Some(rt.store.active_project_id.clone()),
                                 drawer_kind: Some(rt.store.drawer.drawer_kind),
                                 panel_tab: Some(rt.store.drawer.active_panel_tab.clone()),
                                 settings_layer: Some(rt.store.drawer.settings_layer),
                                 patches,
+                                http_effects,
+                                bridge_commands,
+                                sse_url,
                                 ..WasmUiPayload::default()
                             },
                             error: None,
@@ -198,6 +520,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                         } else {
                             None
                         };
+                        let (http_effects, bridge_commands, sse_url) = drain_effects(&mut rt.store);
                         WasmUiResponse {
                             ok: true,
                             scene: rt.store.scene,
@@ -206,7 +529,12 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                                 projection: Some(proj),
                                 ceo_pulse_dot: Some(rt.store.ceo_pulse_dot()),
                                 pending_approvals: Some(rt.store.pending_approval_count()),
+                                active_agent_key: Some(rt.store.active_agent_key.clone()),
+                                active_project_id: Some(rt.store.active_project_id.clone()),
                                 patches,
+                                http_effects,
+                                bridge_commands,
+                                sse_url,
                                 shell_html,
                                 ..WasmUiPayload::default()
                             },
@@ -292,16 +620,16 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                     "abnormal" => DotSemantic::Abnormal,
                     _ => DotSemantic::None,
                 };
-                let id = lookup_icon_by_key(icon_key)
-                    .map(|r| r.id)
-                    .unwrap_or(IconId::AppMark);
-                let svg = render_icon_svg(id, size_px, dot);
+                let row = lookup_icon_by_key(icon_key)
+                    .unwrap_or_else(|| lookup_icon_glyph(IconId::AppMark));
+                let svg = render_icon_svg(row.id, size_px, dot);
                 let proj = rt.store.drawer.project();
                 WasmUiResponse {
                     ok: true,
                     scene: rt.store.scene,
                     form_factor: form_factor_name(proj),
                     payload: WasmUiPayload {
+                        label: Some(row.label.to_string()),
                         svg: Some(svg),
                         ..WasmUiPayload::default()
                     },
@@ -311,7 +639,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
             other => err_response(&rt.store, format!("unknown command `{other}`")),
         }
     });
-    serde_json::to_string(&resp).unwrap_or_else(|_| String::from(r#"{"ok":false}"#))
+    resp.to_json_string()
 }
 
 #[no_mangle]
@@ -364,15 +692,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dispatches_boot_full_shell_actions_surfaces_and_icons_via_json_abi() {
-        let boot = dispatch_ui_command_json(r#"{"cmd":"boot","viewport_width_px":392}"#);
+    fn dispatches_boot_full_shell_actions_surfaces_live_effects_and_icons_via_json_abi() {
+        let boot = dispatch_ui_command_json(
+            r#"{"cmd":"boot","viewport_width_px":392,"live_sync":true}"#,
+        );
         let boot_v: Value = serde_json::from_str(&boot).unwrap();
         assert_eq!(boot_v["ok"], true);
         assert_eq!(boot_v["scene"], "ceo_origin_home");
-        assert!(boot_v["payload"]["shellHtml"]
-            .as_str()
-            .unwrap()
-            .contains("ha-ui-v2-shell"));
+        let shell_str = boot_v["payload"]["shellHtml"].as_str().unwrap();
+        assert!(shell_str.contains("ha-ui-v2-shell"));
+        assert!(!shell_str.contains("RouteCodex V3"));
+        assert!(!shell_str.contains("TKT-204"));
+        assert!(boot_v["payload"]["httpEffects"].as_array().unwrap().len() >= 10);
+        assert_eq!(boot_v["payload"]["sseUrl"], "/api/events");
 
         let nav =
             dispatch_ui_command_json(r#"{"cmd":"navigate","action_key":"nav.settings.client"}"#);
@@ -384,15 +716,12 @@ mod tests {
         );
 
         let act = dispatch_ui_command_json(
-            r#"{"cmd":"dispatch_action","action":{"act":"select_project","project_id":"humanagent"},"include_shell_html":true}"#,
+            r#"{"cmd":"dispatch_action","action":{"act":"select_project","project_id":"proj-live-1"},"include_shell_html":true}"#,
         );
         let act_v: Value = serde_json::from_str(&act).unwrap();
         assert_eq!(act_v["ok"], true);
         assert_eq!(act_v["scene"], "project_explicit_session");
-        assert!(act_v["payload"]["shellHtml"]
-            .as_str()
-            .unwrap()
-            .contains("HumanAgent · 交互主会话"));
+        assert_eq!(act_v["payload"]["activeAgentKey"], "proj-live-1:explicit");
 
         for surf in ["c1", "c2", "c3", "c4", "c5", "c6", "c7"] {
             let s_res = dispatch_ui_command_json(&format!(
@@ -417,6 +746,7 @@ mod tests {
             r#"{"cmd":"render_icon","icon_key":"tool_bash","size_px":18,"dot":"normal"}"#,
         );
         let ic_v: Value = serde_json::from_str(&ic).unwrap();
+        assert_eq!(ic_v["payload"]["label"], "命令执行");
         assert!(ic_v["payload"]["svg"].as_str().unwrap().contains("#22c55e"));
     }
 }

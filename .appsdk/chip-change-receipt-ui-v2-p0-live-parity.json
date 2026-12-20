@@ -1,0 +1,70 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/ui-v2-wave5-live-sync-and-clients-20261219",
+  "phase": "verified_green",
+  "bug_id": "BUG-UI-V2-P0-LIVE-PARITY-01",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-ui/src/chips/dual_layer_settings_chip.rs",
+    "crates/ha-ui/src/chips/project_global_panels_chip.rs",
+    "crates/ha-ui/src/live_sync.rs",
+    "crates/ha-ui/src/ops/http_op_client.rs",
+    "crates/ha-ui/src/store.rs",
+    "crates/ha-ui/src/wasm_abi.rs",
+    "crates/ha-ui/tests/p0_live_parity_whitebox.rs",
+    "docs/ui/v2/ha_ui.wasm",
+    "docs/ui/v2/index.html",
+    "docs/ui/v2/ui-version.json",
+    "tests/release/multi-client-wasm-sync.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/tmp/ha-ui-p0-target cargo test --offline -p ha-ui --test p0_live_parity_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest p0_live_parity_whitebox_contracts ... FAILED\n\nfailures:\n\n---- p0_live_parity_whitebox_contracts stdout ----\n\nthread 'p0_live_parity_whitebox_contracts' (26566872) panicked at crates/ha-ui/tests/p0_live_parity_whitebox.rs:50:5:\nassertion `left == right` failed\n  left: Null\n right: \"image/png\"\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    p0_live_parity_whitebox_contracts\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "ate)\n   Compiling syn v3.0.10\n   Compiling syn v2.0.119\n   Compiling serde_derive v1.0.229\n   Compiling thiserror-impl v2.0.21\n   Compiling appsdk-table-engine v0.1.0 (https://github.com/Jasonzhangf/routecodex.git?rev=ae45194cbfd7a55b6878e9078e9730a4e0630902#ae45194c)\n   Compiling pipeline_runtime v0.4.0 (https://github.com/Jasonzhangf/appsdk.git?rev=c553ed2b2489c0f9f5ae3fde929b6b48402f2f5c#c553ed2b)\n   Compiling ha-types v0.1.0 (/Volumes/extension/worktrees/humanagent/ui-v2-wave5-live-sync-and-clients-20261219/crates/ha-types)\n   Compiling ha-config v0.1.0 (/Volumes/extension/worktrees/humanagent/ui-v2-wave5-live-sync-and-clients-20261219/crates/ha-config)\n   Compiling appsdk-chip-compiler v0.1.0 (https://github.com/Jasonzhangf/appsdk.git?rev=c553ed2b2489c0f9f5ae3fde929b6b48402f2f5c#c553ed2b)\n   Compiling ha-ui v0.1.0 (/Volumes/extension/worktrees/humanagent/ui-v2-wave5-live-sync-and-clients-20261219/crates/ha-ui)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.04s\n     Running tests/p0_live_parity_whitebox.rs (/tmp/ha-ui-p0-target/debug/deps/p0_live_parity_whitebox-faf827d9c92e5e83)\nerror: test failed, to rerun pass `-p ha-ui --test p0_live_parity_whitebox`\n",
+    "ran_at": "2026-12-20T06:47:39Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/multi-client-wasm-sync.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "ovider, ticket kind without fake NEW, focus-safe debounced SSE, and real permissions/safety-guard/diff\n  ---\n  duration_ms: 0.71325\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/ui-v2-wave5-live-sync-and-clients-20261219/tests/release/multi-client-wasm-sync.test.mjs:328:1'\n  failureType: 'testCodeFailure'\n  error: 'dispatchAction must never unconditionally blur active drawer inputs on background HTTP/SSE responses'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/ui-v2-wave5-live-sync-and-clients-20261219/tests/release/multi-client-wasm-sync.test.mjs:330:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n    Test.postRun (node:internal/test_runner/test:1173:19)\n    Test.run (node:internal/test_runner/test:1101:12)\n    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)\n  ...\n1..6\n# tests 6\n# suites 0\n# pass 5\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2909.8425\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-20T06:47:42Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/tmp/ha-ui-p0-target cargo test --offline -p ha-ui --test p0_live_parity_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest p0_live_parity_whitebox_contracts ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/p0_live_parity_whitebox.rs (/tmp/ha-ui-p0-target/debug/deps/p0_live_parity_whitebox-faf827d9c92e5e83)\n",
+    "ran_at": "2026-12-20T07:25:29Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/multi-client-wasm-sync.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "@table:chips and pass chip-netlist strict reuse audit with zero dead chips\n  ---\n  duration_ms: 2903.834417\n  type: 'test'\n  ...\n# Subtest: thin iOS Swift shell and offline WASM sync script adhere to PROTOCOL_V1\nok 4 - thin iOS Swift shell and offline WASM sync script adhere to PROTOCOL_V1\n  ---\n  duration_ms: 10.938542\n  type: 'test'\n  ...\n# Subtest: shipped docs/ui/v2/ha_ui.wasm executes zero-mock live_sync hydration, session/task navigation, /api/chat mutation, 401 self-healing, and SSE merge\nok 5 - shipped docs/ui/v2/ha_ui.wasm executes zero-mock live_sync hydration, session/task navigation, /api/chat mutation, 401 self-healing, and SSE merge\n  ---\n  duration_ms: 10.843875\n  type: 'test'\n  ...\n# Subtest: P0 cutover-blocker parity: multi-image dataUrl, defaultProvider, ticket kind without fake NEW, focus-safe debounced SSE, and real permissions/safety-guard/diff\nok 6 - P0 cutover-blocker parity: multi-image dataUrl, defaultProvider, ticket kind without fake NEW, focus-safe debounced SSE, and real permissions/safety-guard/diff\n  ---\n  duration_ms: 2.64825\n  type: 'test'\n  ...\n1..6\n# tests 6\n# suites 0\n# pass 6\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3029.431208\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-20T07:25:32Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 513,
+    "circuits": 139,
+    "chips": 303,
+    "registered_chips": 151,
+    "objects": 29,
+    "relations": 21,
+    "transitions": 234,
+    "permissions": 200,
+    "sealed_refs": 8,
+    "indexed_files": 194,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-20T07:25:34Z",
+  "bug_bound_at": "2026-12-20T06:47:42Z",
+  "verified_at": "2026-12-20T07:25:34Z"
+}

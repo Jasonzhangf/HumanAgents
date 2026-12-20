@@ -12,9 +12,73 @@ use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::planar_group_list::{render_planar_group_box, PlanarGroupRow};
 use crate::micro_chips::status_semantic::render_dot_label;
 use crate::ops::{
-    escape_html, lookup_remote_auth_issue_meta, ClientConnectionState, ConnProfileKind,
-    RemoteAuthIssueKind,
+    escape_html, lookup_remote_auth_issue_meta, ui_l0_dom_projection, ui_l0_view_guard,
+    ClientConnectionState, ConnProfileKind, RemoteAuthIssueKind, UiL0DomProjection, UiL0ViewGuard,
+    UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+
+#[derive(Clone, Copy)]
+pub struct EndpointAccountReq<'a> {
+    pub conn: &'a ClientConnectionState,
+    pub hosts: &'a [DiscoveredHostNode],
+    pub active_auth_issue: Option<RemoteAuthIssueKind>,
+}
+#[derive(Clone, Copy)]
+pub struct ValidatedEndpointAccountReq<'a> {
+    conn: &'a ClientConnectionState,
+    hosts: &'a [DiscoveredHostNode],
+    active_auth_issue: Option<RemoteAuthIssueKind>,
+}
+
+impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for EndpointAccountReq<'a> {
+    type Output = ValidatedEndpointAccountReq<'a>;
+    fn guard(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<Self::Output, String> {
+        Ok(ValidatedEndpointAccountReq {
+            conn: req.conn,
+            hosts: req.hosts,
+            active_auth_issue: req.active_auth_issue,
+        })
+    }
+}
+
+impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedEndpointAccountReq<'a> {
+    type Output = String;
+    fn project(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<String, String> {
+        Ok(emit_endpoint_account_chip(
+            req.conn,
+            req.hosts,
+            req.active_auth_issue,
+        ))
+    }
+}
+
+#[compile_chips(typed)]
+pub fn ui_v2_endpoint_account_chip<'a>(
+) -> impl CompositeChip<UiV2ChipPolicyTable, EndpointAccountReq<'a>, String> {
+    StaticChain::bind_chips(
+        "UiV2EndpointAccountChip",
+        "endpoint_account_req",
+        "endpoint_account_html",
+        [
+            Chip::new(
+                "ui_l0_view_guard",
+                "endpoint_account_req",
+                "validated_endpoint_account",
+                Effect::Pure,
+                ui_l0_view_guard,
+            ),
+            Chip::new(
+                "ui_l0_dom_projection",
+                "validated_endpoint_account",
+                "endpoint_account_html",
+                Effect::Pure,
+                ui_l0_dom_projection,
+            ),
+        ],
+    )
+}
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +92,23 @@ pub struct DiscoveredHostNode {
 }
 
 pub fn render_endpoint_account_chip(
+    conn: &ClientConnectionState,
+    hosts: &[DiscoveredHostNode],
+    active_auth_issue: Option<RemoteAuthIssueKind>,
+) -> String {
+    ui_v2_endpoint_account_chip()
+        .run(
+            &UI_V2_CHIP_POLICY_TABLE,
+            EndpointAccountReq {
+                conn,
+                hosts,
+                active_auth_issue,
+            },
+        )
+        .unwrap_or_default()
+}
+
+fn emit_endpoint_account_chip(
     conn: &ClientConnectionState,
     hosts: &[DiscoveredHostNode],
     active_auth_issue: Option<RemoteAuthIssueKind>,

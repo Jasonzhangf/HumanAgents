@@ -11,6 +11,6 @@
   "bootstrapV1": {
     "requiredKeys": ["protocolVersion", "platform", "mode", "capabilities", "activeEndpoint", "endpoints"],
     "capabilities": ["remoteUiOnly", "canHostLocalDaemon", "supportsNativeNotifications", "supportsClipboardImages", "supportsEndpointSwitcher", "supportsExternalLinks"],
-    "platforms": ["web", "macos", "android", "harmony"]
+    "platforms": ["web", "macos", "ios", "android", "harmony"]
   }
 }

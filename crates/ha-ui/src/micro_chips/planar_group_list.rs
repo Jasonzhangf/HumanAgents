@@ -6,7 +6,57 @@
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::status_semantic::render_dot_label;
-use crate::ops::escape_html;
+use crate::ops::{
+    escape_html, ui_l0_dom_projection, ui_l0_view_guard, UiL0DomProjection, UiL0ViewGuard,
+    UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+};
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+
+#[derive(Clone, Copy)]
+pub struct PlanarGroupListReq<'a>(pub &'a [PlanarGroupRow]);
+#[derive(Clone, Copy)]
+pub struct ValidatedPlanarGroupListReq<'a>(&'a [PlanarGroupRow]);
+
+impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for PlanarGroupListReq<'a> {
+    type Output = ValidatedPlanarGroupListReq<'a>;
+    fn guard(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<Self::Output, String> {
+        Ok(ValidatedPlanarGroupListReq(req.0))
+    }
+}
+
+impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedPlanarGroupListReq<'a> {
+    type Output = String;
+    fn project(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<String, String> {
+        Ok(emit_planar_group_box(req.0))
+    }
+}
+
+#[compile_chips(typed)]
+pub fn ui_v2_planar_group_list_chip<'a>(
+) -> impl CompositeChip<UiV2ChipPolicyTable, PlanarGroupListReq<'a>, String> {
+    StaticChain::bind_chips(
+        "UiV2PlanarGroupListChip",
+        "planar_group_req",
+        "planar_group_html",
+        [
+            Chip::new(
+                "ui_l0_view_guard",
+                "planar_group_req",
+                "validated_planar_group",
+                Effect::Pure,
+                ui_l0_view_guard,
+            ),
+            Chip::new(
+                "ui_l0_dom_projection",
+                "validated_planar_group",
+                "planar_group_html",
+                Effect::Pure,
+                ui_l0_dom_projection,
+            ),
+        ],
+    )
+}
 
 #[derive(Debug, Clone)]
 pub struct PlanarGroupRow {
@@ -56,6 +106,12 @@ impl PlanarGroupRow {
 
 /// Renders a `.group-box` rounded container holding one or more `PlanarGroupRow` items.
 pub fn render_planar_group_box(rows: &[PlanarGroupRow]) -> String {
+    ui_v2_planar_group_list_chip()
+        .run(&UI_V2_CHIP_POLICY_TABLE, PlanarGroupListReq(rows))
+        .unwrap_or_default()
+}
+
+fn emit_planar_group_box(rows: &[PlanarGroupRow]) -> String {
     if rows.is_empty() {
         return String::new();
     }

@@ -3,18 +3,48 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>HumanAgent · CEO 全局总控</title>
+  <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
+  <input type="file" id="ha-image-file-input" accept="image/*" multiple hidden />
   <div id="ha-ui-v2-root" aria-live="polite"></div>
   <script type="module">
+    const DAEMON_URL_KEY = 'ha.daemonBaseUrl';
+    const DAEMON_TOKEN_KEY = 'ha.daemonToken';
+    const SSE_GET_DEBOUNCE_MS = 220;
     const rootEl = document.getElementById('ha-ui-v2-root');
+    const imgInputEl = document.getElementById('ha-image-file-input');
     const enc = new TextEncoder();
     const dec = new TextDecoder();
     let wasmExports = null;
+    let activeSse = null;
+    let activeSseUrl = '';
+    const sseGetTimers = new Map();
+    const inFlightGets = new Set();
+    const queuedFollowupGets = new Map();
+
+    function readStored(key) {
+      try {
+        return String(window.localStorage?.getItem(key) || '').trim();
+      } catch {
+        return '';
+      }
+    }
+
+    function writeStored(key) {
+      return (val) => {
+        try {
+          const clean = String(val || '').trim();
+          if (!clean || clean === 'local') window.localStorage?.removeItem(key);
+          else window.localStorage?.setItem(key, clean);
+        } catch {}
+      };
+    }
+    const saveUrl = writeStored(DAEMON_URL_KEY);
+    const saveTok = writeStored(DAEMON_TOKEN_KEY);
 
     function postNativeBridge(cmd) {
       try {
@@ -25,7 +55,10 @@
         }
         if (window.HumanAgentAndroid) {
           const fn = window.HumanAgentAndroid[cmd.action];
-          if (typeof fn === 'function') { fn.call(window.HumanAgentAndroid, JSON.stringify(cmd)); return true; }
+          if (typeof fn === 'function') {
+            fn.call(window.HumanAgentAndroid, JSON.stringify(cmd));
+            return true;
+          }
         }
         if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.humanagent) {
           window.webkit.messageHandlers.humanagent.postMessage(cmd);
@@ -65,24 +98,59 @@
       }
     }
 
+    function isEditingDrawerInput(el) {
+      if (!el || !el.closest || !el.closest('#ha-active-drawer')) return false;
+      const tag = String(el.tagName || '').toUpperCase();
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    }
+
+    function blurDrawerInputOnUserCommit() {
+      if (document.activeElement && isEditingDrawerInput(document.activeElement)) {
+        document.activeElement.blur();
+      }
+    }
+
     function mountShellHtml(shellHtml) {
       if (!shellHtml) return;
       const existingShell = rootEl.querySelector('.ha-ui-v2-shell');
       if (!existingShell) {
         rootEl.innerHTML = shellHtml;
+        bindStreamScrollListener();
         return;
       }
+      const prevStream = document.getElementById('ha-stream-scroll');
+      const prevDrawerBody = document.querySelector('#ha-active-drawer .drawer-scroll-body');
+      const prevLeft = document.getElementById('ha-left-space-slot');
+      const streamTop = prevStream ? prevStream.scrollTop : 0;
+      const wasAtBottom = prevStream
+        ? (prevStream.scrollHeight - prevStream.scrollTop - prevStream.clientHeight < 48)
+        : true;
+      const drawerTop = prevDrawerBody ? prevDrawerBody.scrollTop : 0;
+      const leftTop = prevLeft ? prevLeft.scrollTop : 0;
+
+      const activeEl = document.activeElement;
+      const activeId = activeEl && activeEl.id ? activeEl.id : '';
+      const skipDrawerSwap = isEditingDrawerInput(activeEl);
+
       const tpl = document.createElement('template');
       tpl.innerHTML = shellHtml.trim();
       const nextShell = tpl.content.firstElementChild;
       if (!nextShell) return;
       existingShell.className = nextShell.className;
 
+      const curBackdrop = existingShell.querySelector('.ha-overlay-backdrop');
+      const nxtBackdrop = nextShell.querySelector('.ha-overlay-backdrop');
+      if (curBackdrop && nxtBackdrop) {
+        if (nxtBackdrop.hasAttribute('hidden')) curBackdrop.setAttribute('hidden', '');
+        else curBackdrop.removeAttribute('hidden');
+      }
+
       const curLeft = document.getElementById('ha-left-space-slot');
       const nxtLeft = nextShell.querySelector('#ha-left-space-slot');
       if (curLeft && nxtLeft) {
         curLeft.className = nxtLeft.className;
         curLeft.innerHTML = nxtLeft.innerHTML;
+        curLeft.scrollTop = leftTop;
       }
 
       const curStage = document.getElementById('ha-center-stage');
@@ -94,32 +162,164 @@
 
         const curStream = curStage.querySelector('#ha-stream-scroll');
         const nxtStream = nxtStage.querySelector('#ha-stream-scroll');
-        if (curStream && nxtStream) curStream.innerHTML = nxtStream.innerHTML;
+        if (curStream && nxtStream) {
+          curStream.innerHTML = nxtStream.innerHTML;
+          if (wasAtBottom) curStream.scrollTop = curStream.scrollHeight;
+          else curStream.scrollTop = streamTop;
+        }
 
-        const activeTag = document.activeElement && document.activeElement.id;
         const curDock = curStage.querySelector('.ha-composer-zone');
         const nxtDock = nxtStage.querySelector('.ha-composer-zone');
-        if (curDock && nxtDock && activeTag !== 'ha-composer-input') {
+        if (curDock && nxtDock && activeId !== 'ha-composer-input') {
           curDock.innerHTML = nxtDock.innerHTML;
+        } else if (curDock && nxtDock && activeId === 'ha-composer-input') {
+          const curPopup = curDock.querySelector('.slash-popup');
+          const nxtPopup = nxtDock.querySelector('.slash-popup');
+          if (!curPopup && nxtPopup) curDock.insertBefore(nxtPopup, curDock.firstChild);
+          else if (curPopup && !nxtPopup) curPopup.remove();
         }
       }
 
       const curDrawer = document.getElementById('ha-active-drawer');
       const nxtDrawer = nextShell.querySelector('#ha-active-drawer');
-      if (curDrawer && nxtDrawer) {
+      if (curDrawer && nxtDrawer && !skipDrawerSwap) {
         curDrawer.className = nxtDrawer.className;
         if (nxtDrawer.hasAttribute('hidden')) curDrawer.setAttribute('hidden', '');
         else curDrawer.removeAttribute('hidden');
         curDrawer.innerHTML = nxtDrawer.innerHTML;
+        const newDrawerBody = curDrawer.querySelector('.drawer-scroll-body');
+        if (newDrawerBody) newDrawerBody.scrollTop = drawerTop;
+      }
+      bindStreamScrollListener();
+    }
+
+    async function runHttpEffect(effect) {
+      if (!effect || !effect.request) return;
+      const req = effect.request;
+      const method = String(req.method || 'GET').toUpperCase();
+      const isGet = method === 'GET';
+      const tag = String(effect.tag || '');
+
+      if (isGet && tag) {
+        if (inFlightGets.has(tag)) {
+          queuedFollowupGets.set(tag, effect);
+          return;
+        }
+        inFlightGets.add(tag);
+      }
+
+      const headers = {};
+      if (Array.isArray(req.headers)) {
+        for (const [k, v] of req.headers) headers[k] = v;
+      }
+      const tok = readStored(DAEMON_TOKEN_KEY);
+      if (tok && !headers.Authorization && !headers.authorization) {
+        headers.Authorization = `Bearer ${tok}`;
+      }
+      try {
+        const res = await fetch(req.url, {
+          method,
+          headers,
+          ...(req.bodyJson ? { body: req.bodyJson } : {}),
+        });
+        const ct = res.headers.get('content-type') || '';
+        const text = await res.text();
+        dispatchAction(
+          {
+            act: 'ingest_http_response',
+            tag: effect.tag,
+            status_code: res.status,
+            content_type: ct,
+            body: text,
+          },
+          true,
+        );
+      } catch (err) {
+        dispatchAction(
+          {
+            act: 'ingest_http_response',
+            tag: effect.tag,
+            status_code: 0,
+            content_type: 'text/plain',
+            body: String(err && err.message ? err.message : err),
+          },
+          true,
+        );
+      } finally {
+        if (isGet && tag) {
+          inFlightGets.delete(tag);
+          const followup = queuedFollowupGets.get(tag);
+          if (followup) {
+            queuedFollowupGets.delete(tag);
+            scheduleHttpEffect(followup, true);
+          }
+        }
       }
     }
 
-    function dispatchAction(action, includeShell = true) {
-      const res = callWasm({ cmd: 'dispatch_action', action, include_shell_html: includeShell });
-      if (!res || !res.ok) return res;
-      if (res.payload && res.payload.shellHtml) mountShellHtml(res.payload.shellHtml);
-      if (res.payload && res.payload.patches) applyDomPatches(res.payload.patches);
-      if (res.payload && res.payload.ceoPulseDot) {
+    function scheduleHttpEffect(effect, debounceGet = false) {
+      if (!effect || !effect.request) return;
+      const method = String(effect.request.method || 'GET').toUpperCase();
+      const tag = String(effect.tag || '');
+      if (method !== 'GET' || !debounceGet || !tag) {
+        if (tag && sseGetTimers.has(tag)) {
+          clearTimeout(sseGetTimers.get(tag));
+          sseGetTimers.delete(tag);
+        }
+        void runHttpEffect(effect);
+        return;
+      }
+      if (sseGetTimers.has(tag)) {
+        clearTimeout(sseGetTimers.get(tag));
+      }
+      const timerId = setTimeout(() => {
+        sseGetTimers.delete(tag);
+        void runHttpEffect(effect);
+      }, SSE_GET_DEBOUNCE_MS);
+      sseGetTimers.set(tag, timerId);
+    }
+
+    function ensureSseConnected(sseUrl) {
+      if (!sseUrl || typeof EventSource === 'undefined') return;
+      const tok = readStored(DAEMON_TOKEN_KEY);
+      const fullUrl = tok && !sseUrl.includes('token=')
+        ? `${sseUrl}${sseUrl.includes('?') ? '&' : '?'}token=${encodeURIComponent(tok)}`
+        : sseUrl;
+      if (activeSse && activeSseUrl === fullUrl) return;
+      if (activeSse) {
+        try { activeSse.close(); } catch {}
+        activeSse = null;
+      }
+      activeSseUrl = fullUrl;
+      try {
+        const es = new EventSource(fullUrl);
+        activeSse = es;
+        const onFrame = (eventName) => (ev) => {
+          const seqNum = ev.lastEventId ? Number(ev.lastEventId) : null;
+          dispatchAction(
+            {
+              act: 'ingest_sse_event',
+              event_name: eventName,
+              ...(Number.isFinite(seqNum) ? { seq: seqNum } : {}),
+              data_json: String(ev.data || '{}'),
+            },
+            true,
+          );
+        };
+        es.addEventListener('snapshot', onFrame('snapshot'));
+        es.addEventListener('update', onFrame('update'));
+        es.onmessage = onFrame('message');
+      } catch {}
+    }
+
+    function processWasmResponse(res, debounceGets = false) {
+      if (!res || !res.ok || !res.payload) return res;
+      if (res.payload.shellHtml) mountShellHtml(res.payload.shellHtml);
+      if (res.payload.patches) applyDomPatches(res.payload.patches);
+      if (Array.isArray(res.payload.bridgeCommands)) {
+        for (const cmd of res.payload.bridgeCommands) postNativeBridge(cmd);
+      }
+      if (res.payload.ceoPulseDot) {
         const stateId = res.payload.ceoPulseDot === 'abnormal' ? 'problem' : 'running';
         postNativeBridge({
           action: 'syncCeoFloatingState',
@@ -127,78 +327,390 @@
           badgeCount: Number(res.payload.pendingApprovals || 0),
         });
       }
+      if (res.payload.sseUrl) ensureSseConnected(res.payload.sseUrl);
+      if (Array.isArray(res.payload.httpEffects)) {
+        for (const ef of res.payload.httpEffects) {
+          scheduleHttpEffect(ef, debounceGets);
+        }
+      }
       return res;
     }
 
+    function dispatchAction(action, includeShell = true) {
+      const isBackgroundSse = Boolean(action && action.act === 'ingest_sse_event');
+      const res = callWasm({ cmd: 'dispatch_action', action, include_shell_html: includeShell });
+      return processWasmResponse(res, isBackgroundSse);
+    }
+
+    function attachImageFile(file) {
+      if (!file || !String(file.type || '').startsWith('image/')) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result || '').trim();
+        if (dataUrl) {
+          dispatchAction(
+            {
+              act: 'attach_image',
+              media_type: file.type || 'image/png',
+              data_base64: dataUrl,
+            },
+            true,
+          );
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+
+    imgInputEl?.addEventListener('change', () => {
+      for (const f of Array.from(imgInputEl.files || [])) attachImageFile(f);
+      imgInputEl.value = '';
+    });
+
+    function bindStreamScrollListener() {
+      const streamEl = document.getElementById('ha-stream-scroll');
+      if (!streamEl || streamEl.dataset.scrollBound === '1') return;
+      streamEl.dataset.scrollBound = '1';
+      streamEl.addEventListener('scroll', () => {
+        const res = callWasm({
+          cmd: 'dispatch_action',
+          action: {
+            act: 'user_scroll',
+            scroll_top: Math.round(streamEl.scrollTop),
+            client_height: Math.round(streamEl.clientHeight),
+            scroll_height: Math.round(streamEl.scrollHeight),
+          },
+          include_shell_html: false,
+        });
+        processWasmResponse(res, false);
+      }, { passive: true });
+    }
+
     window.__HA_OPEN_CEO_DRAWER__ = function openCeoQuickDrawer() {
+      blurDrawerInputOnUserCommit();
       return dispatchAction({ act: 'route', action_key: 'nav.ceo_pulse' }, true);
     };
 
+    function openExternalOrRawUrl(url) {
+      if (!url) return;
+      if (!postNativeBridge({ action: 'openExternalUrl', url })) {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+    }
+
+    function buildRawFileDownloadUrl(filePath) {
+      const base = readStored(DAEMON_URL_KEY).replace(/\/+$/, '');
+      const rel = `/api/query/fs/raw?path=${encodeURIComponent(filePath)}&download=true`;
+      return base ? `${base}${rel}` : rel;
+    }
+
+    function valOf(id) {
+      const el = document.getElementById(id);
+      return el ? String(el.value || '').trim() : '';
+    }
+
+    function clearEl(id) {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    }
+
     rootEl.addEventListener('click', (ev) => {
-      const btn = ev.target.closest('button, [data-open-media], input[data-triage-chk]');
+      const anchor = ev.target.closest('a[href]');
+      if (anchor) return;
+
+      const brImg = ev.target.closest('#ha-v2-browser-img');
+      if (brImg && brImg.dataset.brHuman === '1') {
+        const rect = brImg.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const w = Number(brImg.dataset.brW || 1280);
+          const h = Number(brImg.dataset.brH || 800);
+          const x = Math.round(((ev.clientX - rect.left) / rect.width) * w);
+          const y = Math.round(((ev.clientY - rect.top) / rect.height) * h);
+          dispatchAction({
+            act: 'backend_op',
+            resource: 'browser',
+            target_id: 'local',
+            op: 'click',
+            arg1: String(x),
+            arg2: String(y),
+            arg3: '',
+          });
+        }
+        return;
+      }
+
+      const btn = ev.target.closest(
+        'button, [data-open-media], [data-ui-act], [data-bop], [data-bop-form], [data-bop-busy], [data-bop-proj-pause], input[data-triage-chk], .live-del-row[data-task-card]',
+      );
       if (!btn) return;
       const ds = btn.dataset;
-      if (ds.route) return void dispatchAction({ act: 'route', action_key: ds.route });
-      if (ds.action) return void dispatchAction({ act: 'route', action_key: ds.action });
-      if (ds.selectProject) return void dispatchAction({ act: 'select_project', project_id: ds.selectProject });
-      if (ds.gotoPanel) return void dispatchAction({ act: 'open_panel', panel_tab: ds.gotoPanel });
-      if (ds.pTab) return void dispatchAction({ act: 'open_panel', panel_tab: ds.pTab });
-      if (ds.openPulse) return void dispatchAction({ act: 'route', action_key: 'nav.ceo_pulse' });
-      if (ds.drillTask) return void dispatchAction({ act: 'drill_task', task_id: ds.drillTask });
-      if (ds.toggleFold) return void dispatchAction({ act: 'toggle_fold', fold_key: ds.toggleFold });
-      if (ds.triageChk) {
-        const [domain, item_id] = ds.triageChk.split(':');
-        return void dispatchAction({ act: 'toggle_triage_item', domain, item_id });
+
+      if (btn.classList.contains('live-del-row') && ds.taskCard && !ds.drillTask && !ds.taskAct) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'drill_task', task_id: ds.taskCard });
       }
-      if (ds.triageTop5) return void dispatchAction({ act: 'select_top5_bugs' });
-      if (ds.triageSubmit) return void dispatchAction({ act: 'submit_triage', domain: ds.triageSubmit, approve: true });
-      if (ds.triageReject) return void dispatchAction({ act: 'submit_triage', domain: ds.triageReject, approve: false });
+      if (ds.bopBusy) {
+        return void dispatchAction({
+          act: 'backend_op',
+          resource: 'runtime',
+          target_id: 'global',
+          op: 'set_busy_input_mode',
+          arg1: ds.bopBusy,
+          arg2: '',
+          arg3: '',
+        });
+      }
+      if (ds.bopProjPause) {
+        const sep = ds.bopProjPause.lastIndexOf(':');
+        if (sep > 0) {
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({
+            act: 'backend_op',
+            resource: 'project',
+            target_id: ds.bopProjPause.slice(0, sep),
+            op: 'pause',
+            arg1: ds.bopProjPause.slice(sep + 1),
+            arg2: '',
+            arg3: '',
+          });
+        }
+      }
+      if (ds.bop) {
+        const p1 = ds.bop.indexOf(':');
+        const p2 = ds.bop.lastIndexOf(':');
+        if (p1 > 0 && p2 > p1) {
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({
+            act: 'backend_op',
+            resource: ds.bop.slice(0, p1),
+            target_id: ds.bop.slice(p1 + 1, p2),
+            op: ds.bop.slice(p2 + 1),
+            arg1: ds.bopArg1 || '',
+            arg2: ds.bopArg2 || '',
+            arg3: ds.bopArg3 || '',
+          });
+        }
+      }
+      if (ds.bopForm) {
+        const f = ds.bopForm;
+        if (f === 'bug-create') {
+          const title = valOf('input-bug-title');
+          if (!title) return;
+          const sev = valOf('input-bug-sev') || 'P1';
+          const kind = valOf('input-bug-kind') || 'bug';
+          clearEl('input-bug-title');
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'bug', target_id: 'new', op: 'create', arg1: sev, arg2: title, arg3: kind });
+        }
+        if (f === 'ticket-create') {
+          const title = valOf('input-ticket-title');
+          if (!title) return;
+          const kind = valOf('input-ticket-kind') || 'feature';
+          clearEl('input-ticket-title');
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'agent', target_id: 'local', op: 'add_ticket', arg1: title, arg2: kind, arg3: '' });
+        }
+        if (f === 'design-create') {
+          const title = valOf('input-design-title');
+          const goal = valOf('input-design-goal');
+          if (!goal) return;
+          clearEl('input-design-title');
+          clearEl('input-design-goal');
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'design', target_id: 'new', op: 'create', arg1: title, arg2: goal, arg3: '' });
+        }
+        if (f.startsWith('design-continue:')) {
+          const did = f.slice('design-continue:'.length);
+          const msg = valOf(`input-design-msg-${did}`);
+          clearEl(`input-design-msg-${did}`);
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'design', target_id: did, op: 'continue', arg1: msg, arg2: '', arg3: '' });
+        }
+        if (f === 'agent-comm') {
+          const toAk = valOf('input-comm-to');
+          const body = valOf('input-comm-body');
+          if (!toAk || !body) return;
+          clearEl('input-comm-body');
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'agent', target_id: 'local', op: 'comm', arg1: toAk, arg2: body, arg3: '' });
+        }
+        if (f.startsWith('project-create:')) {
+          const wid = f.slice('project-create:'.length);
+          const pname = valOf(`input-proj-name-${wid}`);
+          clearEl(`input-proj-name-${wid}`);
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'workspace', target_id: wid, op: 'create_project', arg1: pname, arg2: '', arg3: '' });
+        }
+        if (f === 'vault-save') {
+          const dk = valOf('input-vault-dev');
+          const user = valOf('input-vault-user');
+          const pw = valOf('input-vault-pw');
+          if (!dk || !pw) return;
+          clearEl('input-vault-pw');
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'vault', target_id: dk, op: 'save', arg1: user, arg2: pw, arg3: 'login' });
+        }
+        if (f === 'browser-open') {
+          const u = valOf('input-browser-url');
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'browser', target_id: 'local', op: 'open', arg1: u, arg2: '', arg3: '' });
+        }
+      }
+
+      if (ds.route) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'route', action_key: ds.route });
+      }
+      if (ds.action) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'route', action_key: ds.action });
+      }
+      if (ds.selectProject) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'select_project', project_id: ds.selectProject });
+      }
+      if (ds.selectSession) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'select_session', agent_key: ds.selectSession });
+      }
+      if (ds.gotoPanel) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'open_panel', panel_tab: ds.gotoPanel });
+      }
+      if (ds.pTab) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'open_panel', panel_tab: ds.pTab });
+      }
+      if (ds.openPulse) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'route', action_key: 'nav.ceo_pulse' });
+      }
+      if (ds.drillTask) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'drill_task', task_id: ds.drillTask });
+      }
+      if (ds.toggleFold) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'toggle_fold', fold_key: ds.toggleFold });
+      }
+      if (ds.triageChk) {
+        const idx = ds.triageChk.indexOf(':');
+        if (idx > 0) {
+          return void dispatchAction({
+            act: 'toggle_triage_item',
+            domain: ds.triageChk.slice(0, idx),
+            item_id: ds.triageChk.slice(idx + 1),
+          });
+        }
+      }
+      if (ds.triageTop5) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'select_top5_bugs' });
+      }
+      if (ds.triageSubmit) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'submit_triage', domain: ds.triageSubmit, approve: true });
+      }
+      if (ds.triageReject) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'submit_triage', domain: ds.triageReject, approve: false });
+      }
       if (ds.sLayer) {
+        blurDrawerInputOnUserCommit();
         const layer = ds.sLayer === 'server' || ds.sLayer === 'remote_server_and_providers'
           ? 'remote_server_and_providers'
           : 'client_connection_and_account';
         return void dispatchAction({ act: 'set_settings_layer', layer });
       }
-      if (ds.serverTab) return void dispatchAction({ act: 'set_server_settings_tab', tab: ds.serverTab });
-      if (ds.connRaw) return void dispatchAction({ act: 'pick_endpoint', raw_endpoint: ds.connRaw });
-      if (ds.pickHost) return void dispatchAction({ act: 'select_host', host_id: ds.pickHost });
+      if (ds.serverTab) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'set_server_settings_tab', tab: ds.serverTab });
+      }
+      if (ds.connRaw) {
+        blurDrawerInputOnUserCommit();
+        const res = dispatchAction({ act: 'pick_endpoint', raw_endpoint: ds.connRaw });
+        if (res && res.ok) saveUrl(ds.connRaw);
+        return;
+      }
+      if (ds.pickHost) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'select_host', host_id: ds.pickHost });
+      }
       if (ds.slashCmd) return void dispatchAction({ act: 'execute_slash', command: ds.slashCmd });
-      if (ds.taskAct && ds.tid) return void dispatchAction({ act: 'task_op', task_id: ds.tid, op: ds.taskAct });
+      if (ds.taskAct && ds.tid) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'task_op', task_id: ds.tid, op: ds.taskAct });
+      }
       if (ds.delRef && ds.tid) {
-        return void dispatchAction({ act: 'set_target_task_ref', mode: ds.delRef, task_id: ds.tid, title: ds.ttitle || ds.tid });
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({
+          act: 'set_target_task_ref',
+          mode: ds.delRef,
+          task_id: ds.tid,
+          title: ds.ttitle || ds.tid,
+        });
       }
       if (ds.askTurn && ds.askChoice) {
         return void dispatchAction({ act: 'resolve_ask_user', turn_id: ds.askTurn, chosen_option: ds.askChoice });
       }
-      if (ds.remoteFlag) return void dispatchAction({ act: 'toggle_remote_flag', flag: ds.remoteFlag });
-      if (ds.openDiff) return void dispatchAction({ act: 'open_preview', kind: 'changes_diff', target: 'latest' });
-      if (ds.openHtml || ds.openInlineHtml) return void dispatchAction({ act: 'open_preview', kind: 'html_preview', target: ds.openHtml || 'inline' });
-      if (ds.openMedia) return void dispatchAction({ act: 'open_preview', kind: 'media_preview', target: ds.openMedia });
-      if (ds.bridgePick) return void postNativeBridge({ action: 'pickMedia', kind: ds.bridgePick });
+      if (ds.remoteFlag) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'toggle_remote_flag', flag: ds.remoteFlag });
+      }
+      if (ds.openMd) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'open_preview', kind: 'markdown_preview', target: ds.openMd });
+      }
+      if (ds.openDiff) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'open_preview', kind: 'changes_diff', target: 'latest' });
+      }
+      if (ds.openHtml || ds.openInlineHtml) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'open_preview', kind: 'html_preview', target: ds.openHtml || 'inline' });
+      }
+      if (ds.openMedia) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'open_preview', kind: 'media_preview', target: ds.openMedia });
+      }
+      if (ds.openRawFile) return void openExternalOrRawUrl(buildRawFileDownloadUrl(ds.openRawFile));
+      if (ds.openExtUrl) return void openExternalOrRawUrl(ds.openExtUrl);
+      if (ds.rerunTurn) return void dispatchAction({ act: 'rerun_turn', turn_id: ds.rerunTurn });
+      if (ds.copyTurn) {
+        const art = btn.closest('article.stream-turn-block');
+        const prose = art ? art.querySelector('.ai-borderless-prose') : null;
+        const text = prose ? prose.innerText : '';
+        if (text && navigator.clipboard && navigator.clipboard.writeText) {
+          void navigator.clipboard.writeText(text);
+        }
+        return;
+      }
+      if (ds.bridgePick) {
+        if (ds.bridgePick === 'pick_photo') {
+          if (!postNativeBridge({ action: 'pickMedia', kind: 'pick_photo' })) {
+            imgInputEl?.click();
+          }
+          return;
+        }
+        if (ds.bridgePick === 'grant_folder') {
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'open_panel', panel_tab: 'inbox' });
+        }
+        return void postNativeBridge({ action: 'pickMedia', kind: ds.bridgePick });
+      }
 
       if (ds.uiAct) {
-        const map = {
-          'close-overlays': { act: 'close_overlays' },
-          'toggle-drawer-full': { act: 'toggle_drawer_fullscreen' },
-          'toggle-voice': { act: 'toggle_voice' },
-          'toggle-global-pause': { act: 'toggle_global_pause' },
-          'toggle-token-mask': { act: 'toggle_token_visibility' },
-          'switch-account': { act: 'switch_account' },
-          'cycle-provider': { act: 'cycle_provider' },
-          'cycle-model': { act: 'cycle_model' },
-          'toggle-proj-override': { act: 'toggle_project_override' },
-          'toggle-turbo': { act: 'toggle_turbo' },
-          'clear-target-ref': { act: 'clear_target_task_ref' },
-          'merge-steer': { act: 'merge_steer_queue' },
-          'jump-bottom': { act: 'jump_to_bottom' },
-        };
-        if (ds.uiAct === 'save-probe-endpoint') {
-          const epIn = document.getElementById('ha-ep-url-input');
-          const tkIn = document.getElementById('ha-ep-token-input');
+        if (ds.uiAct === 'save-probe-conn' || ds.uiAct === 'save-probe-endpoint') {
+          const epIn = document.getElementById('input-daemon-url') || document.getElementById('ha-ep-url-input');
+          const tkIn = document.getElementById('input-daemon-token') || document.getElementById('ha-ep-token-input');
+          const rawUrl = epIn ? epIn.value.trim() : '';
+          const rawTok = tkIn ? tkIn.value.trim() : '';
+          saveUrl(rawUrl);
+          if (!rawTok.includes('•')) saveTok(rawTok);
+          blurDrawerInputOnUserCommit();
           return void dispatchAction({
             act: 'save_and_probe_endpoint',
-            raw_url: epIn ? epIn.value : '',
-            bearer_token: tkIn ? tkIn.value : '',
+            raw_url: rawUrl,
+            bearer_token: rawTok,
           });
         }
         if (ds.uiAct === 'submit-prompt') {
@@ -207,49 +719,128 @@
           if (inp) inp.value = '';
           return void dispatchAction({ act: 'submit_prompt', text });
         }
-        if (ds.uiAct === 'open-native-picker') {
-          return void postNativeBridge({ action: 'openEndpointPicker' });
+        if (ds.uiAct === 'create-workspace') {
+          const name = valOf('input-ws-name');
+          const cwd = valOf('input-ws-cwd');
+          if (!cwd) return;
+          clearEl('input-ws-name');
+          clearEl('input-ws-cwd');
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'create_workspace', name, cwd });
         }
-        if (map[ds.uiAct]) return void dispatchAction(map[ds.uiAct]);
+        if (ds.uiAct === 'add-allowed-path') {
+          const pathVal = valOf('input-allowed-path');
+          if (!pathVal) return;
+          clearEl('input-allowed-path');
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'add_allowed_path', path: pathVal });
+        }
+        const map = {
+          'close-overlays': { act: 'close_overlays' },
+          'exit-drill': { act: 'exit_drill' },
+          'load-older-chat': { act: 'load_older_chat' },
+          'clear-images': { act: 'clear_images' },
+          'refresh-live': { act: 'refresh_live_state' },
+          'takeover-browser': { act: 'open_panel', panel_tab: 'browser' },
+          'client-check-update': { act: 'refresh_live_state' },
+          'toggle-drawer-full': { act: 'toggle_drawer_fullscreen' },
+          'toggle-voice': { act: 'toggle_voice' },
+          'toggle-global-pause': { act: 'toggle_global_pause' },
+          'toggle-token-vis': { act: 'toggle_token_visibility' },
+          'toggle-token-mask': { act: 'toggle_token_visibility' },
+          'switch-account': { act: 'switch_account' },
+          'cycle-provider': { act: 'cycle_provider' },
+          'cycle-model': { act: 'cycle_model' },
+          'toggle-proj-override': { act: 'toggle_project_override' },
+          'toggle-turbo': { act: 'toggle_turbo' },
+          'clear-target-ref': { act: 'clear_target_task_ref' },
+          'merge-steer-queue': { act: 'merge_steer_queue' },
+          'merge-steer': { act: 'merge_steer_queue' },
+          'jump-bottom': { act: 'jump_to_bottom' },
+        };
+        if (map[ds.uiAct]) {
+          blurDrawerInputOnUserCommit();
+          dispatchAction(map[ds.uiAct]);
+          if (ds.uiAct === 'jump-bottom') {
+            const streamEl = document.getElementById('ha-stream-scroll');
+            if (streamEl) streamEl.scrollTop = streamEl.scrollHeight;
+          }
+        }
+      }
+    });
+
+    rootEl.addEventListener('paste', (ev) => {
+      const items = ev.clipboardData && ev.clipboardData.items ? Array.from(ev.clipboardData.items) : [];
+      for (const it of items) {
+        if (it.kind === 'file' && String(it.type || '').startsWith('image/')) {
+          ev.preventDefault();
+          attachImageFile(it.getAsFile());
+        }
       }
     });
 
     rootEl.addEventListener('input', (ev) => {
       if (ev.target && ev.target.id === 'ha-composer-input') {
-        const val = ev.target.value || '';
-        dispatchAction({ act: 'composer_input', text: val }, val.startsWith('/'));
+        const res = callWasm({
+          cmd: 'dispatch_action',
+          action: { act: 'composer_input', text: ev.target.value },
+          include_shell_html: true,
+        });
+        processWasmResponse(res, false);
       }
     });
 
     rootEl.addEventListener('keydown', (ev) => {
-      if (ev.target && ev.target.id === 'ha-composer-input' && ev.key === 'Enter' && !ev.shiftKey) {
+      if (ev.target && ev.target.id === 'ha-composer-input' && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
         ev.preventDefault();
-        const text = ev.target.value || '';
+        const text = ev.target.value;
         ev.target.value = '';
         dispatchAction({ act: 'submit_prompt', text }, true);
       }
     });
 
+    let resizeTimer = null;
     window.addEventListener('resize', () => {
-      dispatchAction({ act: 'resize', viewport_width_px: Math.max(320, Math.round(window.innerWidth || 392)) }, true);
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        dispatchAction({ act: 'resize', viewport_width_px: Math.round(window.innerWidth) }, true);
+      }, 80);
     });
 
-    async function bootWasmUi() {
-      const resp = await fetch('./ha_ui.wasm');
-      const buf = await resp.arrayBuffer();
-      const { instance } = await WebAssembly.instantiate(buf, {});
-      wasmExports = instance.exports;
-      const boot = callWasm({
-        cmd: 'boot',
-        viewport_width_px: Math.max(320, Math.round(window.innerWidth || 392)),
-      });
-      if (boot && boot.ok && boot.payload && boot.payload.shellHtml) {
-        mountShellHtml(boot.payload.shellHtml);
+    async function bootUiV2() {
+      const params = new URLSearchParams(window.location.search || '');
+      if (params.has('daemon')) {
+        saveUrl(params.get('daemon'));
       }
+      const wasmUrl = new URL('./ha_ui.wasm', import.meta.url);
+      let instance;
+      if (WebAssembly.instantiateStreaming) {
+        try {
+          const out = await WebAssembly.instantiateStreaming(fetch(wasmUrl), {});
+          instance = out.instance;
+        } catch {
+          const bytes = await (await fetch(wasmUrl)).arrayBuffer();
+          instance = (await WebAssembly.instantiate(bytes, {})).instance;
+        }
+      } else {
+        const bytes = await (await fetch(wasmUrl)).arrayBuffer();
+        instance = (await WebAssembly.instantiate(bytes, {})).instance;
+      }
+      wasmExports = instance.exports;
+      const bootRes = callWasm({
+        cmd: 'boot',
+        viewport_width_px: Math.round(window.innerWidth || 1280),
+        live_sync: true,
+        daemon_base_url: readStored(DAEMON_URL_KEY),
+        bearer_token: readStored(DAEMON_TOKEN_KEY),
+        ...(window.__HA_CLIENT_BOOTSTRAP__ ? { bootstrap: window.__HA_CLIENT_BOOTSTRAP__ } : {}),
+      });
+      processWasmResponse(bootRes, false);
     }
 
-    bootWasmUi();
+    bootUiV2().catch((err) => {
+      rootEl.innerHTML = `<div style="padding:24px;color:#ffffff;font-family:monospace;">UI V2 WASM 初始化失败: ${String(err)}</div>`;
+    });
   </script>
-  <a href="/" style="position:fixed;right:12px;bottom:12px;z-index:9999;padding:5px 10px;border-radius:999px;background:rgba(255,255,255,0.12);border:1px solid rgba(255,255,255,0.22);color:#e5e5e5;font-size:11px;text-decoration:none;backdrop-filter:blur(6px);">← 返回原版</a>
 </body>
 </html>

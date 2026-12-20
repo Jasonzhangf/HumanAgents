@@ -87,16 +87,16 @@ class MainActivity : AppCompatActivity() {
         // display cutout, navigation gesture bar, or soft keyboard.
         WindowCompat.setDecorFitsSystemWindows(window, false)
         @Suppress("DEPRECATION")
-        window.statusBarColor = Color.parseColor("#111113")
+        window.statusBarColor = Color.parseColor("#000000")
         @Suppress("DEPRECATION")
-        window.navigationBarColor = Color.parseColor("#111113")
+        window.navigationBarColor = Color.parseColor("#000000")
         WindowInsetsControllerCompat(window, window.decorView).apply {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
         }
 
         val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#111113"))
+            setBackgroundColor(Color.parseColor("#000000"))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -122,7 +122,7 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
-            setBackgroundColor(Color.parseColor("#111113"))
+            setBackgroundColor(Color.parseColor("#000000"))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.allowFileAccess = true
@@ -411,19 +411,19 @@ class MainActivity : AppCompatActivity() {
     private fun renderOfflinePage(endpoint: String, desc: String) {
         val candidates = EndpointStore.loadCandidates(this)
         val candHtml = if (candidates.size > 1) {
-            "<p style=\"color:#94a3b8;font-size:12px;\">已自动探测候选地址（${candidates.joinToString("、")}）均暂不可达。</p>"
+            "<p style=\"color:#a3a3a3;font-size:12px;\">已自动探测候选地址（${candidates.joinToString("、")}）均暂不可达。</p>"
         } else {
             ""
         }
         val html = """
-            <html><body style="background:#111113;color:#e2e8f0;font-family:sans-serif;padding:28px;">
+            <html><body style="background:#000000;color:#ffffff;font-family:sans-serif;padding:28px;">
             <h3 style="margin:0 0 10px;">无法连接远端节点</h3>
-            <p style="color:#94a3b8;font-size:14px;word-break:break-all;">${endpoint}<br/>$desc</p>
+            <p style="color:#a3a3a3;font-size:14px;word-break:break-all;">${endpoint}<br/>$desc</p>
             $candHtml
-            <p style="color:#94a3b8;font-size:13px;">请确认宿主机 humanagent-rs 已启动且局域网 / Tailscale 可达。</p>
+            <p style="color:#a3a3a3;font-size:13px;">请确认宿主机 humanagent-rs 已启动且局域网 / Tailscale 可达。</p>
             <div style="display:flex;gap:10px;margin-top:16px;">
-              <button onclick="HumanAgentAndroid.openEndpointPicker()" style="padding:8px 14px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#f8fafc;font-size:13px;">切换节点</button>
-              <button onclick="location.reload()" style="padding:8px 14px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#f8fafc;font-size:13px;">重新连接</button>
+              <button onclick="HumanAgentAndroid.openEndpointPicker()" style="padding:8px 14px;border-radius:8px;border:1px solid #2e2e2e;background:#ffffff;color:#000000;font-weight:600;font-size:13px;">切换节点</button>
+              <button onclick="location.reload()" style="padding:8px 14px;border-radius:8px;border:1px solid #2e2e2e;background:#181818;color:#ffffff;font-size:13px;">重新连接</button>
             </div>
             </body></html>
         """.trimIndent()

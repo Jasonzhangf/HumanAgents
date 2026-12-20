@@ -1,16 +1,18 @@
-//! Tier-0 Operator `O09 drawer_sheet_op`: Adaptive Four-Corner Bottom Drawer ↔ Widescreen Side-Dock Projection.
+//! Tier-0 Operator `O09 drawer_sheet_op`: Adaptive Three-Tier Responsive Projection.
 //!
-//! Single declarative `UI_SHELL_PROJECTION_TABLE` driving both:
-//! - Mobile / Narrow Floating Window (`<= 820px`): Pure `#000000` borderless canvas + Four-Corner
+//! Single declarative responsive projection driving:
+//! - Mobile / Narrow Window (`< 880px`): Pure `#000000` borderless 1-column canvas + Four-Corner
 //!   origin entrypoints + half/full bottom sheet drawer;
-//! - Desktop Widescreen (`> 820px`): Same Rust WASM state projected into docked left space column
-//!   + center stream + optional docked right inspector/settings column.
-//!
-//! Replaces `panel-lifecycle.js`, `mobile-select-sheet.js`, and 7 separate modal controllers.
+//! - Medium Desktop (`880px .. 1319px`): Docked left `C2 SpaceIndex` (`256px`) + full-width center
+//!   conversation stream (`minmax(480px, 1fr)`) + floating right overlay drawer (`right_drawer_overlay_open`)
+//!   so sidebars never crush the center conversation stream;
+//! - Widescreen Desktop (`>= 1320px`): Docked 3-column (`264px` left + `minmax(480px, 1fr)` center +
+//!   `416px` right inspector/settings, collapsible to 2-column on close).
 
 use serde::{Deserialize, Serialize};
 
-pub const DESKTOP_DOCK_BREAKPOINT_PX: u32 = 821;
+pub const DESKTOP_DOCK_BREAKPOINT_PX: u32 = 880;
+pub const DESKTOP_THREE_COL_BREAKPOINT_PX: u32 = 1320;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -30,6 +32,7 @@ pub enum DrawerKind {
     ContextLayers,
     MediaPreview,
     HtmlPreview,
+    MarkdownPreview,
     ChangesDiff,
     ProjectOrGlobalPanel,
     DualLayerSettings,
@@ -50,6 +53,7 @@ pub struct ShellProjection {
     pub left_space_docked: bool,
     pub left_sheet_overlay_open: bool,
     pub right_drawer_docked: bool,
+    pub right_drawer_overlay_open: bool,
     pub bottom_drawer_sheet_open: bool,
     pub bottom_drawer_fullscreen: bool,
 }
@@ -68,13 +72,13 @@ pub struct DrawerSheetState {
 
 impl DrawerSheetState {
     pub fn new(viewport_width_px: u32) -> Self {
-        let is_desktop = viewport_width_px >= DESKTOP_DOCK_BREAKPOINT_PX;
+        let auto_open_right = viewport_width_px >= DESKTOP_THREE_COL_BREAKPOINT_PX;
         Self {
             viewport_width_px,
             left_sheet_open: false,
-            drawer_open: is_desktop,
+            drawer_open: auto_open_right,
             drawer_fullscreen: false,
-            drawer_kind: if is_desktop {
+            drawer_kind: if viewport_width_px >= DESKTOP_DOCK_BREAKPOINT_PX {
                 DrawerKind::ProjectOrGlobalPanel
             } else {
                 DrawerKind::BentoHub
@@ -110,15 +114,27 @@ impl DrawerSheetState {
         self.drawer_fullscreen = false;
     }
 
-    /// Evaluates the responsive shell projection from current viewport width and open state.
+    /// Evaluates the 3-tier responsive shell projection from current viewport width and open state.
     pub const fn project(&self) -> ShellProjection {
-        if self.viewport_width_px >= DESKTOP_DOCK_BREAKPOINT_PX {
+        if self.viewport_width_px >= DESKTOP_THREE_COL_BREAKPOINT_PX {
             ShellProjection {
                 form_factor: ShellFormFactor::DesktopDockedSplit,
                 show_top_left_trigger: false,
                 left_space_docked: true,
                 left_sheet_overlay_open: false,
                 right_drawer_docked: self.drawer_open,
+                right_drawer_overlay_open: false,
+                bottom_drawer_sheet_open: false,
+                bottom_drawer_fullscreen: false,
+            }
+        } else if self.viewport_width_px >= DESKTOP_DOCK_BREAKPOINT_PX {
+            ShellProjection {
+                form_factor: ShellFormFactor::DesktopDockedSplit,
+                show_top_left_trigger: false,
+                left_space_docked: true,
+                left_sheet_overlay_open: false,
+                right_drawer_docked: false,
+                right_drawer_overlay_open: self.drawer_open,
                 bottom_drawer_sheet_open: false,
                 bottom_drawer_fullscreen: false,
             }
@@ -129,6 +145,7 @@ impl DrawerSheetState {
                 left_space_docked: false,
                 left_sheet_overlay_open: self.left_sheet_open,
                 right_drawer_docked: false,
+                right_drawer_overlay_open: false,
                 bottom_drawer_sheet_open: self.drawer_open,
                 bottom_drawer_fullscreen: self.drawer_open && self.drawer_fullscreen,
             }
@@ -141,7 +158,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn projects_same_state_to_mobile_bottom_drawer_and_desktop_docked_columns() {
+    fn projects_mobile_medium_desktop_overlay_and_widescreen_docked_columns() {
         let mut mobile = DrawerSheetState::new(392);
         assert_eq!(mobile.project().form_factor, ShellFormFactor::MobileFourCorner);
         assert!(!mobile.project().bottom_drawer_sheet_open);
@@ -149,18 +166,26 @@ mod tests {
         mobile.toggle_left_space_sheet();
         assert!(mobile.project().left_sheet_overlay_open);
 
-        // Opening settings on mobile closes left sheet and opens bottom drawer on Client layer
         mobile.open_settings(SettingsLayer::ClientConnectionAndAccount);
         let mp = mobile.project();
         assert!(!mp.left_sheet_overlay_open);
         assert!(mp.bottom_drawer_sheet_open);
 
-        // Expanding viewport to desktop 1280px docks left space & right drawer automatically
-        mobile.viewport_width_px = 1280;
+        // Medium desktop (960px): left docked, right drawer overlays without squeezing center chat
+        mobile.viewport_width_px = 960;
+        let med = mobile.project();
+        assert_eq!(med.form_factor, ShellFormFactor::DesktopDockedSplit);
+        assert!(med.left_space_docked);
+        assert!(!med.right_drawer_docked);
+        assert!(med.right_drawer_overlay_open);
+
+        // Widescreen desktop (1440px): both left space and right drawer dock cleanly
+        mobile.viewport_width_px = 1440;
         let dp = mobile.project();
         assert_eq!(dp.form_factor, ShellFormFactor::DesktopDockedSplit);
         assert!(dp.left_space_docked);
         assert!(dp.right_drawer_docked);
+        assert!(!dp.right_drawer_overlay_open);
         assert!(!dp.show_top_left_trigger);
     }
 }

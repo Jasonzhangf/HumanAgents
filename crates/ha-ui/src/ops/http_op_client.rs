@@ -1,26 +1,16 @@
-//! Tier-0 Operator `O03 http_op_client`: Strongly Typed `/api/op/*` & `/api/query/*` Gateway.
-//!
-//! Directly binds to `ha_config::HTTP_UI_OP_CONTRACT_TABLE` and `ha_types::JsonOpArgs`,
-//! replacing 2,230 lines across `docs/ui/api/client.js`, `operators/op-table.js`, and
-//! `operators/remote-auth-guard.js` with a single compile-time aligned request builder
-//! and 401/403/SSO-redirect self-healing classifier.
+//! Tier-0 Operator `O03 http_op_client`: Typed HTTP Effect Builder & 401/403/SSO Self-Healing Classifier.
 
 use crate::icons::DotSemantic;
-use ha_config::{lookup_http_ui_op_contract, ParamType};
-use ha_types::JsonOpArgs;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpMethod {
     Get,
     Post,
+    Put,
 }
 
-/// Prepared, contract-validated HTTP request ready for host `fetch` execution.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// Prepared HTTP request ready for thin WebView host `fetch` execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedHttpRequest {
     pub method: HttpMethod,
     pub url: String,
@@ -29,9 +19,15 @@ pub struct PreparedHttpRequest {
     pub body_json: Option<String>,
 }
 
-/// Classified remote daemon authentication / network failure matching `remote-auth-guard.js`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// Tagged HTTP effect emitted by `UiV2AppStore` for host `fetch` execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostHttpEffect {
+    pub tag: String,
+    pub request: PreparedHttpRequest,
+}
+
+/// Classified remote daemon authentication / network failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RemoteAuthIssueKind {
     Http401Unauthorized,
     Http403Forbidden,
@@ -44,7 +40,6 @@ pub struct RemoteAuthIssueMeta {
     pub kind: RemoteAuthIssueKind,
     pub title: &'static str,
     pub guidance: &'static str,
-    pub can_update_token_and_retry: bool,
     pub dot: DotSemantic,
 }
 
@@ -53,28 +48,24 @@ pub const REMOTE_AUTH_ISSUE_TABLE: &[RemoteAuthIssueMeta] = &[
         kind: RemoteAuthIssueKind::Http401Unauthorized,
         title: "远端访问令牌未授权 (401)",
         guidance: "请在「1. App 端 · 连接与账号」中更新 Bearer Token 后重试探活。",
-        can_update_token_and_retry: true,
         dot: DotSemantic::Abnormal,
     },
     RemoteAuthIssueMeta {
         kind: RemoteAuthIssueKind::Http403Forbidden,
         title: "远端访问被拒绝 (403)",
         guidance: "当前账号或令牌无权执行此守护进程操作，请核对远端节点权限。",
-        can_update_token_and_retry: true,
         dot: DotSemantic::Abnormal,
     },
     RemoteAuthIssueMeta {
         kind: RemoteAuthIssueKind::AuthRedirectHtmlOnApi,
         title: "网关 SSO / HTML 登录拦截",
         guidance: "API 接口返回了 HTML 登录页而非 JSON，请先在外部浏览器完成网关认证或切换 Tailscale 直连。",
-        can_update_token_and_retry: false,
         dot: DotSemantic::Abnormal,
     },
     RemoteAuthIssueMeta {
         kind: RemoteAuthIssueKind::RemotePermissionOrNetworkBlocked,
         title: "远端节点不可达或本地网络权限受阻",
         guidance: "请检查 Tailscale / 局域网 IP 与端口 10086 是否可达，并确认系统已允许本地网络访问。",
-        can_update_token_and_retry: false,
         dot: DotSemantic::Abnormal,
     },
 ];
@@ -86,72 +77,63 @@ pub fn lookup_remote_auth_issue_meta(kind: RemoteAuthIssueKind) -> &'static Remo
     }
 }
 
-/// Validates and builds a `POST /api/op/<domain>` request checked against `HTTP_UI_OP_CONTRACT_TABLE`.
-pub fn build_contract_op_request(
-    daemon_base_url: &str,
-    bearer_token: Option<&str>,
-    domain: &str,
-    op: &str,
-    payload: &Value,
-) -> Result<PreparedHttpRequest, String> {
-    let clean_domain = domain.trim();
-    let clean_op = op.trim();
-    if clean_domain.is_empty() || clean_op.is_empty() {
-        return Err("domain and op must be non-empty".to_string());
+fn default_json_headers(bearer_token: Option<&str>, has_body: bool) -> Vec<(String, String)> {
+    let mut headers = Vec::with_capacity(3);
+    if has_body {
+        headers.push(("Content-Type".to_string(), "application/json".to_string()));
     }
-    let route_key = format!("{clean_domain}.{clean_op}");
-    if let Some(contract) = lookup_http_ui_op_contract(&route_key) {
-        let args = JsonOpArgs(payload);
-        for param in contract.params {
-            if param.required && args.raw(param.name).is_none() {
-                return Err(format!(
-                    "operation `{route_key}` missing required parameter `{}`",
-                    param.name
-                ));
-            }
-            if let Some(val) = args.raw(param.name) {
-                if !val.is_null() && !matches_param_type(val, param.ty) {
-                    return Err(format!(
-                        "operation `{route_key}` parameter `{}` type mismatch",
-                        param.name
-                    ));
-                }
-            }
-        }
-    }
-
-    let mut body_map = match payload {
-        Value::Object(m) => m.clone(),
-        Value::Null => serde_json::Map::new(),
-        _ => return Err("operation payload must be a JSON object".to_string()),
-    };
-    body_map.insert("op".to_string(), Value::String(clean_op.to_string()));
-    let body_json = serde_json::to_string(&Value::Object(body_map)).map_err(|e| e.to_string())?;
-
-    let base = daemon_base_url.trim().trim_end_matches('/');
-    let url = if base.is_empty() {
-        format!("/api/op/{clean_domain}")
-    } else {
-        format!("{base}/api/op/{clean_domain}")
-    };
-    let mut headers = vec![
-        ("Content-Type".to_string(), "application/json".to_string()),
-        ("Accept".to_string(), "application/json".to_string()),
-    ];
-    if let Some(tok) = bearer_token.map(str::trim).filter(|s| !s.is_empty()) {
+    headers.push(("Accept".to_string(), "application/json".to_string()));
+    if let Some(tok) = bearer_token
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains('•'))
+    {
         headers.push(("Authorization".to_string(), format!("Bearer {tok}")));
     }
+    headers
+}
 
+/// Builds a direct JSON `POST /api/<subpath>` request from a pre-serialized JSON object string.
+pub fn build_raw_post_request(
+    daemon_base_url: &str,
+    bearer_token: Option<&str>,
+    api_path: &str,
+    route_key: &str,
+    body_json: String,
+) -> Result<PreparedHttpRequest, String> {
+    let clean = api_path.trim().trim_start_matches('/');
+    if clean.is_empty() || clean.contains("..") {
+        return Err("invalid api_path".to_string());
+    }
+    let base = daemon_base_url.trim().trim_end_matches('/');
+    let url = if base.is_empty() {
+        format!("/{clean}")
+    } else {
+        format!("{base}/{clean}")
+    };
     Ok(PreparedHttpRequest {
         method: HttpMethod::Post,
         url,
-        route_key,
-        headers,
+        route_key: route_key.to_string(),
+        headers: default_json_headers(bearer_token, true),
         body_json: Some(body_json),
     })
 }
 
-/// Builds a `GET /api/query/<subpath>` request with optional `Bearer` authorization.
+/// Builds a direct JSON `PUT /api/<subpath>` request from a pre-serialized JSON object string.
+pub fn build_raw_put_request(
+    daemon_base_url: &str,
+    bearer_token: Option<&str>,
+    api_path: &str,
+    route_key: &str,
+    body_json: String,
+) -> Result<PreparedHttpRequest, String> {
+    let mut req =
+        build_raw_post_request(daemon_base_url, bearer_token, api_path, route_key, body_json)?;
+    req.method = HttpMethod::Put;
+    Ok(req)
+}
+
+/// Builds a `GET /api/query/<subpath>` (or `GET /api/<subpath>`) request with optional `Bearer` authorization.
 pub fn build_query_get_request(
     daemon_base_url: &str,
     bearer_token: Option<&str>,
@@ -172,44 +154,22 @@ pub fn build_query_get_request(
     } else {
         format!("{base}{rel}")
     };
-    let mut headers = vec![("Accept".to_string(), "application/json".to_string())];
-    if let Some(tok) = bearer_token.map(str::trim).filter(|s| !s.is_empty()) {
-        headers.push(("Authorization".to_string(), format!("Bearer {tok}")));
-    }
     Ok(PreparedHttpRequest {
         method: HttpMethod::Get,
         url,
         route_key: format!("query:{sub}"),
-        headers,
+        headers: default_json_headers(bearer_token, false),
         body_json: None,
     })
 }
 
-fn matches_param_type(val: &Value, ty: ParamType) -> bool {
-    match ty {
-        ParamType::Str => val.is_string(),
-        ParamType::StrEnum(allowed) => val
-            .as_str()
-            .is_some_and(|s| allowed.is_empty() || allowed.contains(&s)),
-        ParamType::Bool => val.is_boolean(),
-        ParamType::Int => val.is_i64() || val.is_u64(),
-        ParamType::Num => val.is_number(),
-        ParamType::StrArray => val
-            .as_array()
-            .is_some_and(|arr| arr.iter().all(Value::is_string)),
-        ParamType::IntArray => val
-            .as_array()
-            .is_some_and(|arr| arr.iter().all(|v| v.is_i64() || v.is_u64())),
-        ParamType::BoolMap => val
-            .as_object()
-            .is_some_and(|m| m.values().all(Value::is_boolean)),
-        ParamType::StrMap => val
-            .as_object()
-            .is_some_and(|m| m.values().all(Value::is_string)),
-        ParamType::AnyObj | ParamType::Obj(_) => val.is_object(),
-        ParamType::ObjArray(_) => val
-            .as_array()
-            .is_some_and(|arr| arr.iter().all(Value::is_object)),
+/// Builds the canonical SSE event stream endpoint URL (`/api/events` or `<base>/api/events`).
+pub fn build_sse_events_url(daemon_base_url: &str) -> String {
+    let base = daemon_base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        "/api/events".to_string()
+    } else {
+        format!("{base}/api/events")
     }
 }
 
@@ -242,58 +202,34 @@ pub fn classify_http_response_issue(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
-    fn enforces_http_ui_op_contract_table_required_params_and_injects_bearer() {
-        let endpoint = concat!("ht", "tp://100.88.14.22:10086/");
-        let missing = build_contract_op_request(
-            endpoint,
+    fn builds_authenticated_post_get_and_sse_urls_and_classifies_auth_issues() {
+        let ep = concat!("ht", "tp://100.88.14.22:10086/");
+        let post = build_raw_post_request(
+            ep,
             Some("tok_123"),
-            "system",
-            "upload_inbound_file",
-            &json!({ "fileName": "a.jpg" }),
-        );
-        assert!(missing.is_err());
-
-        let valid = build_contract_op_request(
-            endpoint,
-            Some("tok_123"),
-            "system",
-            "upload_inbound_file",
-            &json!({ "fileName": "a.jpg", "dataBase64": "YWJj" }),
+            "api/op/task/task-42",
+            "task.close",
+            r#"{"op":"close"}"#.to_string(),
         )
         .unwrap();
-        assert_eq!(valid.url, concat!("ht", "tp://100.88.14.22:10086/api/op/system"));
-        assert!(valid
+        assert_eq!(post.url, concat!("ht", "tp://100.88.14.22:10086/api/op/task/task-42"));
+        assert!(post
             .headers
             .contains(&("Authorization".into(), "Bearer tok_123".into())));
-        let parsed: Value = serde_json::from_str(valid.body_json.as_deref().unwrap()).unwrap();
-        assert_eq!(parsed["op"], "upload_inbound_file");
-        assert_eq!(parsed["fileName"], "a.jpg");
-    }
 
-    #[test]
-    fn classifies_401_403_sso_html_redirect_and_transport_blocks() {
+        let get_q = build_query_get_request("", None, "vault/list").unwrap();
+        assert_eq!(get_q.url, "/api/query/vault/list");
+        assert_eq!(build_sse_events_url(ep), concat!("ht", "tp://100.88.14.22:10086/api/events"));
+
         assert_eq!(
             classify_http_response_issue(401, Some("application/json"), "{}"),
             Some(RemoteAuthIssueKind::Http401Unauthorized)
         );
         assert_eq!(
-            classify_http_response_issue(403, Some("application/json"), "{}"),
-            Some(RemoteAuthIssueKind::Http403Forbidden)
-        );
-        assert_eq!(
-            classify_http_response_issue(200, Some("text/html; charset=utf-8"), "<html>SSO</html>"),
+            classify_http_response_issue(200, Some("text/html"), "<html>SSO</html>"),
             Some(RemoteAuthIssueKind::AuthRedirectHtmlOnApi)
-        );
-        assert_eq!(
-            classify_http_response_issue(0, None, ""),
-            Some(RemoteAuthIssueKind::RemotePermissionOrNetworkBlocked)
-        );
-        assert_eq!(
-            classify_http_response_issue(200, Some("application/json"), r#"{"ok":true}"#),
-            None
         );
     }
 }

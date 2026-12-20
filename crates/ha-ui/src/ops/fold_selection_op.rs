@@ -1,14 +1,9 @@
 //! Tier-0 Operator `O07 fold_selection_op`: Unified Fold State & Multi-Select Batch Triage Operator.
-//!
-//! Eliminates 7 separate ad-hoc `Set` / `Map` selection & fold implementations across
-//! `fold-state.js`, `approval-inbox.js` (grouped Ticket batch approval), `inspector-panels.js`
-//! (`P0..P3` Top-5 un-dispatched Bug selection), `memory-approvals.js`, and inline tool-trace folds.
 
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 /// Deterministic fold/expand state registry keyed by logical domain IDs (e.g. `"tool-trace:turn-18"`).
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct FoldSet {
     expanded: BTreeSet<String>,
 }
@@ -22,6 +17,7 @@ impl FoldSet {
         self.expanded.contains(key)
     }
 
+    #[cfg(test)]
     pub fn set_open(&mut self, key: impl Into<String>, open: bool) {
         let k = key.into();
         if open {
@@ -40,23 +36,17 @@ impl FoldSet {
             true
         }
     }
-
-    /// Closes all keys matching `prefix` (e.g. collapsing all inline drawers on project switch).
-    pub fn close_prefix(&mut self, prefix: &str) {
-        self.expanded.retain(|k| !k.starts_with(prefix));
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrioritizedCandidate {
     pub id: String,
-    /// Lower numeric rank = higher priority (`0` for `P0`, `1` for `P1`, `2` for `P2`, `3` for `P3`).
     pub priority_rank: u8,
     pub eligible: bool,
 }
 
-/// Shared multi-checkbox batch selection operator supporting grouped toggle and priority Top-N selection.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Shared multi-checkbox batch selection operator supporting priority Top-N selection.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BatchSelection {
     selected: BTreeSet<String>,
 }
@@ -68,10 +58,6 @@ impl BatchSelection {
 
     pub fn len(&self) -> usize {
         self.selected.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.selected.is_empty()
     }
 
     pub fn contains(&self, id: &str) -> bool {
@@ -95,28 +81,7 @@ impl BatchSelection {
         }
     }
 
-    /// Toggles an entire group (e.g. all pending approvals under one `Ticket`):
-    /// if all members are already selected, unselects them; otherwise selects all members.
-    pub fn toggle_group(&mut self, member_ids: &[String]) -> bool {
-        if member_ids.is_empty() {
-            return false;
-        }
-        let all_selected = member_ids.iter().all(|id| self.selected.contains(id));
-        if all_selected {
-            for id in member_ids {
-                self.selected.remove(id);
-            }
-            false
-        } else {
-            for id in member_ids {
-                self.selected.insert(id.clone());
-            }
-            true
-        }
-    }
-
     /// Replaces current selection with up to `limit` eligible candidates ordered by `(priority_rank, original_order)`.
-    /// Directly powers the Bugs ledger's "选中前 5 项待派发" (`P0 -> P3`) one-tap batch action.
     pub fn select_top_n(&mut self, candidates: &[PrioritizedCandidate], limit: usize) -> Vec<String> {
         self.selected.clear();
         if limit == 0 {
@@ -151,20 +116,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fold_set_and_batch_selection_handle_group_toggle_and_p0_to_p3_top5() {
+    fn fold_set_and_batch_selection_handle_toggle_and_p0_to_p3_top_n() {
         let mut folds = FoldSet::new();
         assert!(folds.toggle("trace:18"));
         assert!(folds.is_open("trace:18"));
-        folds.close_prefix("trace:");
-        assert!(!folds.is_open("trace:18"));
+        assert!(!folds.toggle("trace:18"));
 
         let mut batch = BatchSelection::new();
-        let grp = vec!["ap-1".to_string(), "ap-2".to_string()];
-        assert!(batch.toggle_group(&grp));
-        assert_eq!(batch.len(), 2);
-        assert!(!batch.toggle_group(&grp));
-        assert!(batch.is_empty());
-
         let bugs = vec![
             PrioritizedCandidate { id: "B-P2".into(), priority_rank: severity_priority_rank("P2"), eligible: true },
             PrioritizedCandidate { id: "B-P0".into(), priority_rank: severity_priority_rank("P0"), eligible: true },

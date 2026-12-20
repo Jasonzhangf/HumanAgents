@@ -7,7 +7,9 @@
 //!   - `DotSemantic::Abnormal` -> `#ef4444` (red: abnormal, error, blocked awaiting approval, offline)
 //!   - `DotSemantic::None` -> pure black/white/gray base (zero blue anywhere).
 
-use ha_config::{tool_display_row, TOOL_DISPLAY_TABLE};
+use ha_config::tool_display_row;
+#[cfg(test)]
+use ha_config::TOOL_DISPLAY_TABLE;
 use serde::{Deserialize, Serialize};
 
 pub const DOT_GREEN_HEX: &str = "#22c55e";
@@ -489,11 +491,13 @@ pub fn render_icon_svg(id: IconId, size_px: u16, dot: DotSemantic) -> String {
 }
 
 /// Returns total count of registered bespoke glyphs in `HA_ICON_TABLE`.
+#[cfg(test)]
 pub const fn registered_icon_count() -> usize {
     HA_ICON_TABLE.len()
 }
 
 /// Validates at test/audit time that every row in `TOOL_DISPLAY_TABLE` resolves cleanly.
+#[cfg(test)]
 pub fn all_tool_display_bindings() -> Vec<(&'static str, IconId, &'static str)> {
     TOOL_DISPLAY_TABLE
         .iter()

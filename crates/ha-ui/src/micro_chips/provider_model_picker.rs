@@ -9,6 +9,73 @@
 
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::planar_group_list::{render_planar_group_box, PlanarGroupRow};
+use crate::ops::{
+    ui_l0_dom_projection, ui_l0_view_guard, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
+    UI_V2_CHIP_POLICY_TABLE,
+};
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+
+#[derive(Clone, Copy)]
+pub struct ProviderModelPickerReq<'a> {
+    pub state: &'a ProviderModelViewState,
+    pub include_auditor_lock_row: bool,
+    pub include_context_budget_card: bool,
+}
+#[derive(Clone, Copy)]
+pub struct ValidatedProviderModelPickerReq<'a> {
+    state: &'a ProviderModelViewState,
+    include_auditor_lock_row: bool,
+    include_context_budget_card: bool,
+}
+
+impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for ProviderModelPickerReq<'a> {
+    type Output = ValidatedProviderModelPickerReq<'a>;
+    fn guard(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<Self::Output, String> {
+        Ok(ValidatedProviderModelPickerReq {
+            state: req.state,
+            include_auditor_lock_row: req.include_auditor_lock_row,
+            include_context_budget_card: req.include_context_budget_card,
+        })
+    }
+}
+
+impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedProviderModelPickerReq<'a> {
+    type Output = String;
+    fn project(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<String, String> {
+        Ok(emit_provider_model_picker(
+            req.state,
+            req.include_auditor_lock_row,
+            req.include_context_budget_card,
+        ))
+    }
+}
+
+#[compile_chips(typed)]
+pub fn ui_v2_provider_model_picker_chip<'a>(
+) -> impl CompositeChip<UiV2ChipPolicyTable, ProviderModelPickerReq<'a>, String> {
+    StaticChain::bind_chips(
+        "UiV2ProviderModelPickerChip",
+        "provider_picker_req",
+        "provider_picker_html",
+        [
+            Chip::new(
+                "ui_l0_view_guard",
+                "provider_picker_req",
+                "validated_provider_picker",
+                Effect::Pure,
+                ui_l0_view_guard,
+            ),
+            Chip::new(
+                "ui_l0_dom_projection",
+                "validated_provider_picker",
+                "provider_picker_html",
+                Effect::Pure,
+                ui_l0_dom_projection,
+            ),
+        ],
+    )
+}
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +111,23 @@ impl Default for ProviderModelViewState {
 
 /// Renders the shared 2-step Provider -> Model picker + quota + project override + context budget cards.
 pub fn render_provider_model_picker(
+    st: &ProviderModelViewState,
+    include_auditor_lock_row: bool,
+    include_context_budget_card: bool,
+) -> String {
+    ui_v2_provider_model_picker_chip()
+        .run(
+            &UI_V2_CHIP_POLICY_TABLE,
+            ProviderModelPickerReq {
+                state: st,
+                include_auditor_lock_row,
+                include_context_budget_card,
+            },
+        )
+        .unwrap_or_default()
+}
+
+fn emit_provider_model_picker(
     st: &ProviderModelViewState,
     include_auditor_lock_row: bool,
     include_context_budget_card: bool,
@@ -123,7 +207,7 @@ pub fn render_provider_model_picker(
         } else {
             (u64::from(st.context_used_tokens) * 100 / u64::from(st.context_limit_tokens)).min(100)
         };
-        let used_k = f64::from(st.context_used_tokens) / 1000.0;
+        let used_tenths = u64::from(st.context_used_tokens) / 100;
         let limit_k = st.context_limit_tokens / 1000;
         let ctx_dot = if pct >= 85 {
             DotSemantic::Abnormal
@@ -133,7 +217,11 @@ pub fn render_provider_model_picker(
         let ctx_rows = vec![
             PlanarGroupRow::static_kv(
                 format!("上下文窗口占用（实测 {limit_k}K）"),
-                format!("{pct}% · {used_k:.1}K / {limit_k}K"),
+                format!(
+                    "{pct}% · {}.{}K / {limit_k}K",
+                    used_tenths / 10,
+                    used_tenths % 10
+                ),
                 ctx_dot,
             ),
             PlanarGroupRow::static_kv(

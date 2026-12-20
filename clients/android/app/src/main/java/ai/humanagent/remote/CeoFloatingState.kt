@@ -39,9 +39,9 @@ object CeoFloatingState {
         ),
         CeoFloatingVisualSpec(
             id = "running",
-            accentColor = Color.parseColor("#3B82F6"),
-            haloColor = Color.parseColor("#60A5FA"),
-            bgColor = Color.parseColor("#0F172A"),
+            accentColor = Color.parseColor("#22C55E"),
+            haloColor = Color.parseColor("#4ADE80"),
+            bgColor = Color.parseColor("#121212"),
             pulseDurationMs = 1600L,
             defaultTitle = "CEO 执行中",
         ),
