@@ -287,6 +287,13 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
     RoutePermissionRow {
         actor: "human",
         channel: "http_query",
+        target: "tech_master_evolution.*",
+        effect: "allow",
+        guard: "http_query_readonly_gate",
+    },
+    RoutePermissionRow {
+        actor: "human",
+        channel: "http_query",
         target: "vault.*",
         effect: "allow",
         guard: "http_query_readonly_gate",
@@ -449,6 +456,13 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
         actor: "any",
         channel: "kernel_tool",
         target: "task.*",
+        effect: "allow",
+        guard: "operation_contract_permission",
+    },
+    RoutePermissionRow {
+        actor: "any",
+        channel: "kernel_tool",
+        target: "tech_master.*",
         effect: "allow",
         guard: "operation_contract_permission",
     },

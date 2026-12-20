@@ -1,0 +1,208 @@
+//! Dispatch handlers for TechMaster-exclusive self-evolution tools.
+
+use super::{err_text, ok_payload, DispatchArgsExt, KernelToolCtx};
+use crate::tech_master_evolution::{is_tech_master_role, TechMasterStageInput};
+use chrono::Utc;
+use ha_operators::fsm::AgentErrorCode;
+use ha_types::ConsoleAgentRole;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+fn require_tech_master_caller(ctx: &KernelToolCtx<'_>) -> Result<(), String> {
+    let role = ConsoleAgentRole::from_agent_key(ctx.holder);
+    if !is_tech_master_role(role, ctx.snap.subagent_role) {
+        return Err(err_text(
+            AgentErrorCode::RoleToolNotAllowed,
+            "tech_master.evolution_* tools are strictly isolated to TechMaster roles",
+        ));
+    }
+    Ok(())
+}
+
+fn opt_str_map(ctx: &KernelToolCtx<'_>, key: &str) -> Result<Option<BTreeMap<String, String>>, String> {
+    let Some(val) = ctx.args.0.get(key) else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(obj) = val.as_object() else {
+        return Err(err_text(
+            AgentErrorCode::InvalidInput,
+            &format!("parameter `{key}` must be a string-to-string object"),
+        ));
+    };
+    let mut map = BTreeMap::new();
+    for (k, v) in obj {
+        let Some(s) = v.as_str() else {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                &format!("parameter `{key}.{k}` must be a string"),
+            ));
+        };
+        map.insert(k.clone(), s.to_string());
+    }
+    Ok(Some(map))
+}
+
+pub(crate) fn op_tech_master_evolution_inspect(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    require_tech_master_caller(ctx)?;
+    let action = ctx.args.req_str_with("action", "missing required `action`")?;
+    let limit = ctx.args.opt_usize("limit").unwrap_or(50);
+    match action {
+        "status" => {
+            let out = ctx
+                .rt
+                .tech_master_evolution_status_json(Utc::now())
+                .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
+            ok_payload(out)
+        }
+        "history" => {
+            let out = ctx
+                .rt
+                .tech_master_evolution_history_json(limit)
+                .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
+            ok_payload(out)
+        }
+        "diff" => {
+            let from_ver = ctx.args.opt_trimmed("fromVersion").unwrap_or("base");
+            let to_ver = ctx
+                .args
+                .opt_trimmed("toVersion")
+                .or_else(|| ctx.args.opt_trimmed("version"))
+                .ok_or_else(|| {
+                    err_text(
+                        AgentErrorCode::InvalidInput,
+                        "action='diff' requires `toVersion` (or `version`)",
+                    )
+                })?;
+            let out = ctx
+                .rt
+                .diff_tech_master_versions(from_ver, to_ver)
+                .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
+            ok_payload(out)
+        }
+        "traces" => {
+            let version = ctx.args.opt_trimmed("version");
+            let only_failures = ctx
+                .args
+                .0
+                .get("onlyFailures")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let since_hours = ctx.args.opt_u64("sinceHours");
+            let out = ctx
+                .rt
+                .inspect_tech_master_evolution_traces(version, only_failures, since_hours, limit);
+            ok_payload(out)
+        }
+        "retrospectives" => {
+            let out = ctx
+                .rt
+                .list_tech_master_retrospectives(limit)
+                .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
+            ok_payload(out)
+        }
+        other => Err(err_text(
+            AgentErrorCode::InvalidInput,
+            &format!("unsupported action `{other}`"),
+        )),
+    }
+}
+
+pub(crate) fn op_tech_master_evolution_stage(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    require_tech_master_caller(ctx)?;
+    let reason = ctx
+        .args
+        .req_str_with("reason", "missing required `reason`")?
+        .to_string();
+    let system_prompt_overlay = ctx.args.0.get("systemPromptOverlay").and_then(Value::as_str).map(str::to_string);
+    let role_prompt_overlay = ctx.args.0.get("rolePromptOverlay").and_then(Value::as_str).map(str::to_string);
+    let skills = opt_str_map(ctx, "skills")?;
+    let tests = opt_str_map(ctx, "tests")?;
+    let allow_test_removal_reason = ctx
+        .args
+        .opt_trimmed("allowTestRemovalReason")
+        .map(str::to_string);
+
+    let out = ctx
+        .rt
+        .stage_tech_master_evolution(TechMasterStageInput {
+            reason,
+            system_prompt_overlay,
+            role_prompt_overlay,
+            skills,
+            tests,
+            allow_test_removal_reason,
+        })
+        .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e))?;
+    ok_payload(out)
+}
+
+pub(crate) fn op_tech_master_evolution_transition(
+    ctx: &KernelToolCtx<'_>,
+) -> Result<String, String> {
+    require_tech_master_caller(ctx)?;
+    let action = ctx.args.req_str_with("action", "missing required `action`")?;
+    match action {
+        "promote" => {
+            let version = ctx
+                .args
+                .req_str_with("version", "action='promote' requires `version`")?;
+            let out = ctx
+                .rt
+                .promote_tech_master_evolution(version, Utc::now())
+                .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
+            ok_payload(out)
+        }
+        "confirm" => {
+            let version = ctx.args.opt_trimmed("version");
+            let summary = ctx.args.opt_trimmed("summary");
+            let evidence = ctx
+                .args
+                .req_str_with("evidence", "action='confirm' requires `evidence`")?;
+            let out = ctx
+                .rt
+                .confirm_tech_master_evolution(version, summary, evidence, Utc::now())
+                .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
+            ok_payload(out)
+        }
+        "rollback" => {
+            let target_version = ctx.args.opt_trimmed("targetVersion");
+            let reason = ctx
+                .args
+                .opt_trimmed("reason")
+                .or_else(|| ctx.args.opt_trimmed("summary"))
+                .ok_or_else(|| {
+                    err_text(
+                        AgentErrorCode::InvalidInput,
+                        "action='rollback' requires `reason`",
+                    )
+                })?;
+            let out = ctx
+                .rt
+                .rollback_tech_master_evolution(target_version, reason, Utc::now())
+                .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
+            ok_payload(out)
+        }
+        other => Err(err_text(
+            AgentErrorCode::InvalidInput,
+            &format!("unsupported action `{other}`"),
+        )),
+    }
+}
+
+pub(crate) fn op_tech_master_evolution_retrospective(
+    ctx: &KernelToolCtx<'_>,
+) -> Result<String, String> {
+    require_tech_master_caller(ctx)?;
+    let summary = ctx.args.req_str_with("summary", "missing required `summary`")?;
+    let findings = ctx.args.opt_trimmed("findings");
+    let actions_taken = ctx.args.opt_trimmed("actionsTaken");
+    let date = ctx.args.opt_trimmed("date");
+    let out = ctx
+        .rt
+        .record_tech_master_retrospective(date, summary, findings, actions_taken, Utc::now())
+        .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
+    ok_payload(out)
+}
