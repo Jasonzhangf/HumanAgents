@@ -94,10 +94,20 @@ fn validate_close_turn_ownership<'a>(
             Some(t) => t,
             None => {
                 return Err(match req.mode {
-                    CloseTurnMode::TaskClose => KernelError::Invalid(format_agent_error(
-                        AgentErrorCode::ResourceNotFound,
-                        &format!("unknown task: {}", req.target_task_id),
-                    )),
+                    CloseTurnMode::TaskClose => {
+                        let detail = if req.target_task_id.trim() == req.holder.trim() {
+                            format!(
+                                "unknown task: {}（这是你的 agentKey 而非 taskId；关闭当前自身任务请省略 taskId 或传 taskId=\"\"）",
+                                req.target_task_id
+                            )
+                        } else {
+                            format!("unknown task: {}", req.target_task_id)
+                        };
+                        KernelError::Invalid(format_agent_error(
+                            AgentErrorCode::ResourceNotFound,
+                            &detail,
+                        ))
+                    }
                     CloseTurnMode::AdmitClose | CloseTurnMode::TurnEnd => {
                         KernelError::UnknownTask(req.target_task_id.to_string())
                     }
@@ -658,6 +668,7 @@ fn adjudicate_close_turn_conservation(
                     ui_conclusion_outcome,
                     summary: v.summary,
                     user_summary: v.user_summary,
+                    explicit_user_summary_provided: v.explicit_user_summary_provided,
                     user_reply: v.user_reply,
                     stop_reason: v.parsed_stop_reason,
                     next_step: v.next_step,
@@ -706,6 +717,7 @@ fn adjudicate_close_turn_conservation(
                     outcome: v.outcome,
                     summary: v.summary,
                     user_summary: v.user_summary,
+                    explicit_user_summary_provided: v.explicit_user_summary_provided,
                     user_reply: v.user_reply,
                     stop_reason: None,
                     next_step: None,
@@ -868,6 +880,7 @@ fn adjudicate_close_turn_conservation(
                     outcome,
                     summary,
                     user_summary,
+                    explicit_user_summary_provided: v.explicit_user_summary_provided,
                     user_reply: v.user_reply,
                     stop_reason: None,
                     next_step: None,
@@ -923,6 +936,7 @@ fn plan_close_turn_side_effects(
                     outcome: a.outcome,
                     summary: a.summary,
                     user_summary: a.user_summary,
+                    explicit_user_summary_provided: a.explicit_user_summary_provided,
                     effective_user_delivery,
                     stop_reason: a.stop_reason,
                     next_step: a.next_step,
@@ -1032,6 +1046,7 @@ fn plan_close_turn_side_effects(
                     outcome: a.outcome,
                     summary: a.summary,
                     user_summary: user_summary.clone(),
+                    explicit_user_summary_provided: a.explicit_user_summary_provided,
                     effective_user_delivery: user_summary,
                     stop_reason: a.stop_reason,
                     next_step: a.next_step,

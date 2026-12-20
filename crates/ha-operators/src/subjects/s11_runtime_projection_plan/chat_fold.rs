@@ -217,8 +217,10 @@ pub fn plan_task_conclusion_chat_append(
         same_checkpoint_id: false,
         same_owner_epoch: false,
         same_trimmed_body: false,
+        has_distinct_checkpoint_ids: false,
         legacy_both_unversioned_same_task_conclusion: false,
     };
+    let mut all_same_epoch_conclusions_have_ckpt = true;
     for e in history
         .iter()
         .rev()
@@ -252,6 +254,9 @@ pub fn plan_task_conclusion_chat_append(
             if let (Some(a), Some(b)) = (existing_owner_epoch, incoming_owner_epoch) {
                 if a == b {
                     dedupe_facts.same_owner_epoch = true;
+                    if existing_checkpoint_id.is_none() {
+                        all_same_epoch_conclusions_have_ckpt = false;
+                    }
                 }
             }
         }
@@ -272,6 +277,9 @@ pub fn plan_task_conclusion_chat_append(
             dedupe_facts.legacy_both_unversioned_same_task_conclusion = true;
         }
     }
+    dedupe_facts.has_distinct_checkpoint_ids = incoming_checkpoint_id.is_some()
+        && !dedupe_facts.same_checkpoint_id
+        && (!dedupe_facts.same_owner_epoch || all_same_epoch_conclusions_have_ckpt);
     if evaluate_task_conclusion_chat_dedupe(dedupe_facts)
         == TaskConclusionChatDedupeAction::SkipDuplicate
     {
