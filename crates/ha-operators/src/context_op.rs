@@ -1769,10 +1769,10 @@ pub struct TurnTelemetryNudgeRow {
     pub soft_hint: &'static str,
 }
 
-// @table:decisions module=context_op object=TurnTelemetryNudge
 /// Ordered progressive soft-nudge rules evaluated via `appsdk_table_engine::decide`
 /// (highest escalation tier first within each role class).
 /// Starts at >= 10 steps / >= 3 min so straightforward inline work runs undisturbed.
+// @table:decisions module=context_op object=TurnTelemetryNudge
 pub const TURN_TELEMETRY_NUDGE_TABLE: &[TurnTelemetryNudgeRow] = &[
     TurnTelemetryNudgeRow {
         role_class: TelemetryRoleClass::Implicit,

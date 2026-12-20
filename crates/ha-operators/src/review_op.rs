@@ -5,8 +5,8 @@ use crate::fsm::{
 use appsdk_table_engine::{decide, find_rule, Mode};
 pub use ha_types::ReviewTier;
 use ha_types::{
-    DeliveryOutcome, ReviewReceipt, SubagentRole, TaskKind, TaskSnapshot, TaskStage,
-    MAX_REVIEW_REJECT_ROUNDS,
+    CloseTurnReportFileFact, DeliveryOutcome, ReviewAcceptanceFailureKind, ReviewReceipt,
+    SubagentRole, TaskKind, TaskSnapshot, TaskStage, MAX_REVIEW_REJECT_ROUNDS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1121,6 +1121,132 @@ pub enum EngineeringAcceptanceFailureKind {
     LatestVerdictRejected,
     StaleDeliveryVersion,
     InvalidReportFile,
+}
+
+
+/// Canonical EngineeringAcceptanceFailureKind -> ReviewAcceptanceFailureKind mapping shared by
+/// S5 review acceptance, S4 close-turn, and runtime review-gate projections.
+pub fn engineering_failure_kind_to_review_acceptance(
+    kind: EngineeringAcceptanceFailureKind,
+) -> ReviewAcceptanceFailureKind {
+    match kind {
+        EngineeringAcceptanceFailureKind::MissingReviewGateFacts => {
+            ReviewAcceptanceFailureKind::MissingReviewGateFacts
+        }
+        EngineeringAcceptanceFailureKind::DecisionTableMismatch => {
+            ReviewAcceptanceFailureKind::DecisionTableMismatch
+        }
+        EngineeringAcceptanceFailureKind::LiveChildrenInFlight => {
+            ReviewAcceptanceFailureKind::LiveChildrenInFlight
+        }
+        EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve => {
+            ReviewAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve
+        }
+        EngineeringAcceptanceFailureKind::MissingReceipt => {
+            ReviewAcceptanceFailureKind::MissingReceipt
+        }
+        EngineeringAcceptanceFailureKind::SelfSignedReceipt => {
+            ReviewAcceptanceFailureKind::SelfSignedReceipt
+        }
+        EngineeringAcceptanceFailureKind::MismatchedReviewedTask => {
+            ReviewAcceptanceFailureKind::MismatchedReviewedTask
+        }
+        EngineeringAcceptanceFailureKind::CircuitBreakerTripped => {
+            ReviewAcceptanceFailureKind::CircuitBreakerTripped
+        }
+        EngineeringAcceptanceFailureKind::LatestVerdictRejected => {
+            ReviewAcceptanceFailureKind::LatestVerdictRejected
+        }
+        EngineeringAcceptanceFailureKind::StaleDeliveryVersion => {
+            ReviewAcceptanceFailureKind::StaleDeliveryVersion
+        }
+        EngineeringAcceptanceFailureKind::InvalidReportFile => {
+            ReviewAcceptanceFailureKind::InvalidReportFile
+        }
+    }
+}
+
+/// Canonical ReviewAcceptanceFailureKind -> EngineeringAcceptanceFailureKind mapping.
+pub fn review_acceptance_failure_kind_to_engineering(
+    kind: ReviewAcceptanceFailureKind,
+) -> EngineeringAcceptanceFailureKind {
+    match kind {
+        ReviewAcceptanceFailureKind::MissingReviewGateFacts => {
+            EngineeringAcceptanceFailureKind::MissingReviewGateFacts
+        }
+        ReviewAcceptanceFailureKind::DecisionTableMismatch => {
+            EngineeringAcceptanceFailureKind::DecisionTableMismatch
+        }
+        ReviewAcceptanceFailureKind::LiveChildrenInFlight => {
+            EngineeringAcceptanceFailureKind::LiveChildrenInFlight
+        }
+        ReviewAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve => {
+            EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve
+        }
+        ReviewAcceptanceFailureKind::MissingReceipt => {
+            EngineeringAcceptanceFailureKind::MissingReceipt
+        }
+        ReviewAcceptanceFailureKind::SelfSignedReceipt => {
+            EngineeringAcceptanceFailureKind::SelfSignedReceipt
+        }
+        ReviewAcceptanceFailureKind::MismatchedReviewedTask => {
+            EngineeringAcceptanceFailureKind::MismatchedReviewedTask
+        }
+        ReviewAcceptanceFailureKind::CircuitBreakerTripped => {
+            EngineeringAcceptanceFailureKind::CircuitBreakerTripped
+        }
+        ReviewAcceptanceFailureKind::LatestVerdictRejected => {
+            EngineeringAcceptanceFailureKind::LatestVerdictRejected
+        }
+        ReviewAcceptanceFailureKind::StaleDeliveryVersion => {
+            EngineeringAcceptanceFailureKind::StaleDeliveryVersion
+        }
+        ReviewAcceptanceFailureKind::InvalidReportFile => {
+            EngineeringAcceptanceFailureKind::InvalidReportFile
+        }
+    }
+}
+
+/// Canonical CloseTurnReportFileFact -> ReviewReportFileFact mapping.
+pub fn close_turn_report_file_fact_to_review(fact: CloseTurnReportFileFact) -> ReviewReportFileFact {
+    match fact {
+        CloseTurnReportFileFact::Valid { path, bytes } => {
+            ReviewReportFileFact::Valid { path, bytes }
+        }
+        CloseTurnReportFileFact::MissingPath => ReviewReportFileFact::MissingPath,
+        CloseTurnReportFileFact::NotMarkdown { path } => ReviewReportFileFact::NotMarkdown { path },
+        CloseTurnReportFileFact::PathMismatch { path, receipt_path } => {
+            ReviewReportFileFact::PathMismatch { path, receipt_path }
+        }
+        CloseTurnReportFileFact::FileMissing { path } => ReviewReportFileFact::FileMissing { path },
+        CloseTurnReportFileFact::TooShort { path, bytes } => {
+            ReviewReportFileFact::TooShort { path, bytes }
+        }
+        CloseTurnReportFileFact::ReadError { path, error } => {
+            ReviewReportFileFact::ReadError { path, error }
+        }
+    }
+}
+
+/// Canonical ReviewReportFileFact -> CloseTurnReportFileFact mapping.
+pub fn review_report_file_fact_to_close_turn(fact: ReviewReportFileFact) -> CloseTurnReportFileFact {
+    match fact {
+        ReviewReportFileFact::Valid { path, bytes } => {
+            CloseTurnReportFileFact::Valid { path, bytes }
+        }
+        ReviewReportFileFact::MissingPath => CloseTurnReportFileFact::MissingPath,
+        ReviewReportFileFact::NotMarkdown { path } => CloseTurnReportFileFact::NotMarkdown { path },
+        ReviewReportFileFact::PathMismatch { path, receipt_path } => {
+            CloseTurnReportFileFact::PathMismatch { path, receipt_path }
+        }
+        ReviewReportFileFact::FileMissing { path } => CloseTurnReportFileFact::FileMissing { path },
+        ReviewReportFileFact::TooShort { path, bytes } => {
+            CloseTurnReportFileFact::TooShort { path, bytes }
+        }
+        ReviewReportFileFact::ReadError { path, error } => {
+            CloseTurnReportFileFact::ReadError { path, error }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

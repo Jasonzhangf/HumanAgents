@@ -1,0 +1,81 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/s4-swarm-spawn-chip-split-20261220",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1220-S4-SWARM-SPAWN-SPLIT",
+  "root_cause_layer": "circuit_wiring",
+  "covered_files": [
+    "appsdk/chip-change-receipt-s4-swarm-spawn-split.json",
+    "crates/ha-config/src/chip_registry.rs",
+    "crates/ha-operators/src/context_op.rs",
+    "crates/ha-operators/src/review_op.rs",
+    "crates/ha-operators/src/subjects/s4_execution/close_turn.rs",
+    "crates/ha-operators/src/subjects/s4_execution/mod.rs",
+    "crates/ha-operators/src/subjects/s4_swarm_spawn.rs",
+    "crates/ha-operators/src/subjects/s4_swarm_spawn/",
+    "crates/ha-operators/src/subjects/s4_swarm_spawn/admitted_plan.rs",
+    "crates/ha-operators/src/subjects/s4_swarm_spawn/breaker_lineage.rs",
+    "crates/ha-operators/src/subjects/s4_swarm_spawn/classification_archive.rs",
+    "crates/ha-operators/src/subjects/s4_swarm_spawn/mod.rs",
+    "crates/ha-operators/src/subjects/s4_swarm_spawn/policy.rs",
+    "crates/ha-operators/src/subjects/s4_swarm_spawn/route_replay.rs",
+    "crates/ha-operators/src/subjects/s4_swarm_spawn/tests.rs",
+    "crates/ha-operators/src/subjects/s4_swarm_spawn/types.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/mod.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/review_acceptance.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/tests.rs",
+    "crates/ha-operators/tests/s4_swarm_spawn_chip_split_whitebox.rs",
+    "crates/ha-runtime/src/task_lifecycle/mod.rs",
+    "crates/ha-runtime/tests/s4_swarm_spawn_chip_split_blackbox.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test s4_swarm_spawn_chip_split_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "arm_spawn::classification_archive`, `ha_operators::subjects::s4_swarm_spawn::policy`, `ha_operators::subjects::s4_swarm_spawn::route_replay`, `ha_operators::subjects::s4_swarm_spawn::types`\n --> crates/ha-operators/tests/s4_swarm_spawn_chip_split_whitebox.rs:7:5\n  |\n7 |     admitted_plan, breaker_lineage, classification_archive, policy, route_replay, types,\n  |     ^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^  ^^^^^^^^^^^^  ^^^^^ no `types` in `subjects::s4_swarm_spawn`\n  |     |              |                |                       |       |\n  |     |              |                |                       |       no `route_replay` in `subjects::s4_swarm_spawn`\n  |     |              |                |                       no `policy` in `subjects::s4_swarm_spawn`\n  |     |              |                no `classification_archive` in `subjects::s4_swarm_spawn`\n  |     |              no `breaker_lineage` in `subjects::s4_swarm_spawn`\n  |     no `admitted_plan` in `subjects::s4_swarm_spawn`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"s4_swarm_spawn_chip_split_whitebox\") due to 2 previous errors\n",
+    "ran_at": "2026-12-20T05:24:00Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test s4_swarm_spawn_chip_split_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "]: unresolved imports `ha_operators::subjects::s4_swarm_spawn::admitted_plan`, `ha_operators::subjects::s4_swarm_spawn::breaker_lineage`, `ha_operators::subjects::s4_swarm_spawn::classification_archive`, `ha_operators::subjects::s4_swarm_spawn::policy`, `ha_operators::subjects::s4_swarm_spawn::route_replay`\n --> crates/ha-runtime/tests/s4_swarm_spawn_chip_split_blackbox.rs:2:5\n  |\n2 |     admitted_plan, breaker_lineage, classification_archive, policy, route_replay, s4_swarm_task_spawn,\n  |     ^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^  ^^^^^^^^^^^^ no `route_replay` in `subjects::s4_swarm_spawn`\n  |     |              |                |                       |\n  |     |              |                |                       no `policy` in `subjects::s4_swarm_spawn`\n  |     |              |                no `classification_archive` in `subjects::s4_swarm_spawn`\n  |     |              no `breaker_lineage` in `subjects::s4_swarm_spawn`\n  |     no `admitted_plan` in `subjects::s4_swarm_spawn`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-runtime` (test \"s4_swarm_spawn_chip_split_blackbox\") due to 1 previous error\n",
+    "ran_at": "2026-12-20T05:24:00Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test s4_swarm_spawn_chip_split_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest whitebox_s4_swarm_spawn_is_split_into_owned_submodules_and_shared_mappings ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s\n     Running tests/s4_swarm_spawn_chip_split_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/s4_swarm_spawn_chip_split_whitebox-093ee24c80a385b4)\n",
+    "ran_at": "2026-12-20T05:29:47Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test s4_swarm_spawn_chip_split_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_s4_swarm_spawn_split_preserves_public_chip_wiring_and_policy ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/s4_swarm_spawn_chip_split_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/s4_swarm_spawn_chip_split_blackbox-13fa4b08eeee24c6)\n",
+    "ran_at": "2026-12-20T05:29:48Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 483,
+    "circuits": 122,
+    "chips": 268,
+    "registered_chips": 132,
+    "objects": 29,
+    "relations": 21,
+    "transitions": 234,
+    "permissions": 200,
+    "sealed_refs": 8,
+    "indexed_files": 166,
+    "reused_step_fns": 7,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-20T05:29:49Z",
+  "bug_bound_at": "2026-12-20T05:24:00Z",
+  "verified_at": "2026-12-20T05:29:49Z"
+}

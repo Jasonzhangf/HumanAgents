@@ -1,4 +1,8 @@
 use super::*;
+use crate::review_op::{
+    engineering_failure_kind_to_review_acceptance,
+    review_acceptance_failure_kind_to_engineering,
+};
 
 // ---------------------------------------------------------------------------
 // 3. S5ReviewAcceptanceChip:
@@ -41,82 +45,6 @@ pub struct ValidatedReviewSubject {
     pub delegated_children: DelegatedChildrenAcceptanceFact,
 }
 
-fn map_failure_kind(kind: EngineeringAcceptanceFailureKind) -> ReviewAcceptanceFailureKind {
-    match kind {
-        EngineeringAcceptanceFailureKind::MissingReviewGateFacts => {
-            ReviewAcceptanceFailureKind::MissingReviewGateFacts
-        }
-        EngineeringAcceptanceFailureKind::DecisionTableMismatch => {
-            ReviewAcceptanceFailureKind::DecisionTableMismatch
-        }
-        EngineeringAcceptanceFailureKind::LiveChildrenInFlight => {
-            ReviewAcceptanceFailureKind::LiveChildrenInFlight
-        }
-        EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve => {
-            ReviewAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve
-        }
-        EngineeringAcceptanceFailureKind::MissingReceipt => {
-            ReviewAcceptanceFailureKind::MissingReceipt
-        }
-        EngineeringAcceptanceFailureKind::SelfSignedReceipt => {
-            ReviewAcceptanceFailureKind::SelfSignedReceipt
-        }
-        EngineeringAcceptanceFailureKind::MismatchedReviewedTask => {
-            ReviewAcceptanceFailureKind::MismatchedReviewedTask
-        }
-        EngineeringAcceptanceFailureKind::CircuitBreakerTripped => {
-            ReviewAcceptanceFailureKind::CircuitBreakerTripped
-        }
-        EngineeringAcceptanceFailureKind::LatestVerdictRejected => {
-            ReviewAcceptanceFailureKind::LatestVerdictRejected
-        }
-        EngineeringAcceptanceFailureKind::StaleDeliveryVersion => {
-            ReviewAcceptanceFailureKind::StaleDeliveryVersion
-        }
-        EngineeringAcceptanceFailureKind::InvalidReportFile => {
-            ReviewAcceptanceFailureKind::InvalidReportFile
-        }
-    }
-}
-
-fn unmap_failure_kind(kind: ReviewAcceptanceFailureKind) -> EngineeringAcceptanceFailureKind {
-    match kind {
-        ReviewAcceptanceFailureKind::MissingReviewGateFacts => {
-            EngineeringAcceptanceFailureKind::MissingReviewGateFacts
-        }
-        ReviewAcceptanceFailureKind::DecisionTableMismatch => {
-            EngineeringAcceptanceFailureKind::DecisionTableMismatch
-        }
-        ReviewAcceptanceFailureKind::LiveChildrenInFlight => {
-            EngineeringAcceptanceFailureKind::LiveChildrenInFlight
-        }
-        ReviewAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve => {
-            EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve
-        }
-        ReviewAcceptanceFailureKind::MissingReceipt => {
-            EngineeringAcceptanceFailureKind::MissingReceipt
-        }
-        ReviewAcceptanceFailureKind::SelfSignedReceipt => {
-            EngineeringAcceptanceFailureKind::SelfSignedReceipt
-        }
-        ReviewAcceptanceFailureKind::MismatchedReviewedTask => {
-            EngineeringAcceptanceFailureKind::MismatchedReviewedTask
-        }
-        ReviewAcceptanceFailureKind::CircuitBreakerTripped => {
-            EngineeringAcceptanceFailureKind::CircuitBreakerTripped
-        }
-        ReviewAcceptanceFailureKind::LatestVerdictRejected => {
-            EngineeringAcceptanceFailureKind::LatestVerdictRejected
-        }
-        ReviewAcceptanceFailureKind::StaleDeliveryVersion => {
-            EngineeringAcceptanceFailureKind::StaleDeliveryVersion
-        }
-        ReviewAcceptanceFailureKind::InvalidReportFile => {
-            EngineeringAcceptanceFailureKind::InvalidReportFile
-        }
-    }
-}
-
 /// Converts an `AdmittedReviewAcceptance` back to the operator's `EngineeringDeliveryAcceptanceVerdict`.
 pub fn admitted_review_to_verdict(
     admitted: &AdmittedReviewAcceptance,
@@ -129,7 +57,7 @@ pub fn admitted_review_to_verdict(
         }
         ReviewAcceptanceDecision::Denied { kind, reason } => {
             EngineeringDeliveryAcceptanceVerdict::Deny {
-                kind: unmap_failure_kind(*kind),
+                kind: review_acceptance_failure_kind_to_engineering(*kind),
                 reason: reason.clone(),
             }
         }
@@ -220,7 +148,7 @@ fn adjudicate_engineering_delivery(
         }
         EngineeringDeliveryAcceptanceVerdict::Deny { kind, reason } => {
             ReviewAcceptanceDecision::Denied {
-                kind: map_failure_kind(kind),
+                kind: engineering_failure_kind_to_review_acceptance(kind),
                 reason,
             }
         }
