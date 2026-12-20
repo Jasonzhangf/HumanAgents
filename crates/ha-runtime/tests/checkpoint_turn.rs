@@ -90,7 +90,7 @@ async fn multistep_and_textless_turns_bind_to_start_even_with_different_snapshot
     f.event("model.text", json!({"text":"a"}));
     f.event("task.retry", json!({"attempt":1}));
     f.event("model.text", json!({"text":"b"}));
-    f.tool(&before, "task.close", json!({"summary":"done","userReply":"done"}))
+    f.tool(&before, "task.close", json!({"summary":"done","stopReason":"completed","nextStep":"无需后续动作","userReply":"done"}))
         .await;
     let first = f.read();
     assert_eq!(first.output, "ab");
@@ -99,7 +99,7 @@ async fn multistep_and_textless_turns_bind_to_start_even_with_different_snapshot
     assert_eq!(first.checkpoints[0].turn_count, 1);
     f.event("task.reopened", json!({}));
     f.event("task.started", json!({}));
-    f.tool(&f.read(), "task.close", json!({"summary":"done","userReply":"done"}))
+    f.tool(&f.read(), "task.close", json!({"summary":"done","stopReason":"completed","nextStep":"无需后续动作","userReply":"done"}))
         .await;
     let second = f.read();
     assert_eq!(second.turn_count, 2);
@@ -115,16 +115,16 @@ async fn multistep_and_textless_turns_bind_to_start_even_with_different_snapshot
 
 #[tokio::test]
 async fn closed_result_survives_historical_stray_checkpoint_and_reopen() {
-    for (outcome, status) in [
-        ("stopped", TaskStatus::Stopped),
-        ("failed", TaskStatus::Failed),
+    for (outcome, stop_reason, status) in [
+        ("stopped", "cancelled", TaskStatus::Stopped),
+        ("failed", "failed", TaskStatus::Failed),
     ] {
         let f = Fixture::new();
         f.event("task.started", json!({}));
         f.tool(
             &f.read(),
             "task.close",
-            json!({"outcome":outcome,"summary":"rejected"}),
+            json!({"outcome":outcome,"stopReason":stop_reason,"nextStep":"等待重新调度","summary":"rejected","userReply":"任务已结束"}),
         )
         .await;
         let closed = f.read();
@@ -145,7 +145,7 @@ async fn closed_result_survives_historical_stray_checkpoint_and_reopen() {
         f.tool(
             &f.read(),
             "task.close",
-            json!({"outcome":outcome,"summary":"rejected"}),
+            json!({"outcome":outcome,"stopReason":stop_reason,"nextStep":"等待重新调度","summary":"rejected","userReply":"任务已结束"}),
         )
         .await;
         let reopened = f.read();

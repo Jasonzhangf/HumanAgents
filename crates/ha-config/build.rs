@@ -323,16 +323,18 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
         );
     }
     let task_close_row = seen.get("task.close").expect("task.close tool exists");
-    let user_reply_param = task_close_row
-        .params
-        .iter()
-        .find(|p| p.name == "userReply")
-        .expect("task.close userReply param exists");
-    assert_eq!(
-        user_reply_param.visible_roles,
-        RoleSurfaceMask::MGR,
-        "`task.close.userReply` must be visible strictly to RoleSurfaceMask::MGR"
-    );
+    for mgr_param in ["userReply", "stopReason", "nextStep"] {
+        let param = task_close_row
+            .params
+            .iter()
+            .find(|p| p.name == mgr_param)
+            .expect("task.close mgr param exists");
+        assert_eq!(
+            param.visible_roles,
+            RoleSurfaceMask::MGR,
+            "`task.close.{mgr_param}` must be visible strictly to RoleSurfaceMask::MGR"
+        );
+    }
     let turn_end_row = seen.get("turn.end").expect("turn.end tool exists");
     let user_summary_param = turn_end_row
         .params

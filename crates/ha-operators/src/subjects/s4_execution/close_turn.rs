@@ -25,6 +25,54 @@ fn parse_close_turn_delivery_outcome(
     .transpose()
 }
 
+fn parse_close_stop_reason(
+    raw: Option<&str>,
+) -> Result<Option<ha_types::CloseStopReason>, KernelError> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|value| {
+            ha_types::CloseStopReason::parse_str(value).ok_or_else(|| {
+                KernelError::Invalid(format_agent_error(
+                    AgentErrorCode::InvalidInput,
+                    &format!(
+                        "非法 stopReason `{value}`：仅允许 completed | blocked | failed | cancelled。"
+                    ),
+                ))
+            })
+        })
+        .transpose()
+}
+
+fn is_user_facing_top_level_task(
+    target: &TaskSnapshot,
+    holder: &str,
+    closing_self: bool,
+) -> bool {
+    let is_internal_ticket_task = target.is_internal_ticket_task();
+    let has_parent = target
+        .parent_task_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let target_owner_key = target
+        .agent_key
+        .as_deref()
+        .or(target.current_owner.as_deref())
+        .unwrap_or(holder);
+    let target_role = ConsoleAgentRole::from_agent_key(target_owner_key);
+    let chat_source = classify_task_conclusion_chat_source(
+        target_role,
+        target.subagent_role.is_some(),
+        has_parent,
+        is_internal_ticket_task,
+    );
+    closing_self
+        && !target.is_design_member()
+        && !target.is_memory_background()
+        && !target.is_system_diagnostic()
+        && chat_source == SessionChatSource::ExplicitUserFacingConclusion
+}
+
 fn map_turn_end_effect(effect: TurnEndEffect) -> CloseTurnEffectKind {
     match effect {
         TurnEndEffect::Rollback => CloseTurnEffectKind::Rollback,
@@ -140,6 +188,12 @@ fn validate_close_turn_ownership<'a>(
 
                 let parsed_delivery_outcome =
                     parse_close_turn_delivery_outcome(req.raw_delivery_outcome)?;
+                let parsed_stop_reason = parse_close_stop_reason(req.raw_stop_reason)?;
+                let next_step = req
+                    .raw_next_step
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
                 let effective_delivery_outcome = if outcome == "succeeded" {
                     parsed_delivery_outcome.or(target.delivery_outcome)
                 } else {
@@ -154,10 +208,16 @@ fn validate_close_turn_ownership<'a>(
                     outcome,
                     summary: summary.clone(),
                     user_summary: summary,
+                    explicit_user_summary_provided: req
+                        .user_reply
+                        .map(str::trim)
+                        .is_some_and(|s| !s.is_empty()),
                     user_reply: req.user_reply
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(ToString::to_string),
+                    parsed_stop_reason,
+                    next_step,
                     parsed_delivery_outcome,
                     effective_delivery_outcome,
                     checkpoint_title: req.checkpoint_title.map(ToString::to_string),
@@ -194,7 +254,10 @@ fn validate_close_turn_ownership<'a>(
                     outcome,
                     summary: summary.clone(),
                     user_summary: summary,
+                    explicit_user_summary_provided: false,
                     user_reply: req.user_reply.map(ToString::to_string),
+                    parsed_stop_reason: None,
+                    next_step: None,
                     parsed_delivery_outcome,
                     effective_delivery_outcome,
                     checkpoint_title: req.checkpoint_title.map(ToString::to_string),
@@ -295,6 +358,10 @@ fn validate_close_turn_ownership<'a>(
                             "交还 Ticket/任务时必须携带非空 summary 字段（包含目标、结果与证据），严禁空摘要交回。",
                         ))
                     })?;
+                let explicit_user_summary_provided = req
+                    .user_reply
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
                 let user_summary = req.user_reply
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
@@ -328,7 +395,10 @@ fn validate_close_turn_ownership<'a>(
                     outcome,
                     summary,
                     user_summary,
+                    explicit_user_summary_provided,
                     user_reply: req.user_reply.map(ToString::to_string),
+                    parsed_stop_reason: None,
+                    next_step: None,
                     parsed_delivery_outcome,
                     effective_delivery_outcome,
                     checkpoint_title: req.checkpoint_title.map(ToString::to_string),
@@ -492,29 +562,8 @@ fn adjudicate_close_turn_conservation(
             .ok_or_else(|| KernelError::UnknownTask(v.task.task_id().to_string()))?;
         match v.mode {
             CloseTurnMode::TaskClose => {
-                let is_internal_ticket_task = target.is_internal_ticket_task();
-                let has_parent = target
-                    .parent_task_id
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|s| !s.is_empty());
-                let target_owner_key = target
-                    .agent_key
-                    .as_deref()
-                    .or(target.current_owner.as_deref())
-                    .unwrap_or(&v.holder);
-                let target_role = ConsoleAgentRole::from_agent_key(target_owner_key);
-                let chat_source = classify_task_conclusion_chat_source(
-                    target_role,
-                    target.subagent_role.is_some(),
-                    has_parent,
-                    is_internal_ticket_task,
-                );
-                let is_user_facing_top_level = v.closing_self
-                    && !target.is_design_member()
-                    && !target.is_memory_background()
-                    && !target.is_system_diagnostic()
-                    && chat_source == SessionChatSource::ExplicitUserFacingConclusion;
+                let is_user_facing_top_level =
+                    is_user_facing_top_level_task(target, &v.holder, v.closing_self);
                 match evaluate_user_facing_task_close_delivery(UserFacingTaskCloseDeliveryFacts {
                     is_user_facing_top_level,
                     outcome_is_succeeded: v.outcome == "succeeded",
@@ -524,16 +573,59 @@ fn adjudicate_close_turn_conservation(
                     UserFacingTaskCloseDeliveryVerdict::RejectMissingUserReply => {
                         return Err(KernelError::Invalid(format_agent_error(
                             AgentErrorCode::MissingRequiredSummary,
-                            "显式 Agent / CEO 正式结案（task.close succeeded）必须提供完整 userReply：按固定结案格式向用户交代【结论摘要】【执行来龙去脉（含委派/协作情况）】【核心结果与证据】【遗留问题与下一步】，严禁仅传简短 summary 静默结束。",
+                            "显式 Agent / CEO 关闭顶层任务（无论 succeeded / stopped / failed）都必须提供完整 userReply，说明做了什么、为什么停止/受阻以及下一步动作；严禁仅传内部 summary 静默关闭。",
                         )));
                     }
                     UserFacingTaskCloseDeliveryVerdict::RejectUserReplyOnNonUserFacingTask => {
                         return Err(KernelError::Invalid(format_agent_error(
                             AgentErrorCode::InvalidInput,
                             &format!(
-                                "禁止向非用户顶层任务（{}）传递 userReply，避免面向用户的交付正文被写入内部 checkpoint 而用户不可见；如需向用户交付并结束本轮，请直接调用 task.close(taskId=\"\", outcome=\"succeeded\", summary=\"...\", userReply=\"...\") 一次性关闭显式/CEO 主会话（系统会自动级联关闭已交付子任务）；如仅需关闭内部子任务，请不要传 userReply。",
+                                "禁止向非用户顶层任务（{}）传递 userReply，避免面向用户的交付正文被写入内部 checkpoint 而用户不可见；如需向用户交付并结束本轮，请直接调用 task.close(taskId=\"\", outcome=\"succeeded\", stopReason=\"completed\", nextStep=\"...\", summary=\"...\", userReply=\"...\") 一次性关闭显式/CEO 主会话（系统会自动级联关闭已交付子任务）；如仅需关闭内部子任务，请不要传 userReply。",
                                 target.task_id
                             ),
+                        )));
+                    }
+                }
+                let ui_conclusion_outcome = match evaluate_user_facing_close_contract(
+                    UserFacingCloseContractFacts {
+                        is_user_facing_top_level,
+                        outcome: CloseOutcomeKind::from_outcome_str(&v.outcome),
+                        stop_reason: v.parsed_stop_reason,
+                        has_next_step: v.next_step.is_some(),
+                    },
+                ) {
+                    UserFacingCloseContractVerdict::Allow { ui_outcome } => ui_outcome.to_string(),
+                    UserFacingCloseContractVerdict::RejectMissingStopReason => {
+                        return Err(KernelError::Invalid(format_agent_error(
+                            AgentErrorCode::MissingRequiredSummary,
+                            "顶层任务关闭必须显式传入 `stopReason`（`completed` | `blocked` | `failed` | `cancelled`），说明停止原因是任务完成、受阻还是失败。若需人类拍板/二选一，请改用 `ask.user`。",
+                        )));
+                    }
+                    UserFacingCloseContractVerdict::RejectMissingNextStep => {
+                        return Err(KernelError::Invalid(format_agent_error(
+                            AgentErrorCode::MissingRequiredSummary,
+                            "顶层任务关闭必须显式传入非空 `nextStep`，说明下一步行动（如「无需后续动作」或「等待用户确认方案后继续」）。",
+                        )));
+                    }
+                    UserFacingCloseContractVerdict::RejectStopReasonOutcomeMismatch => {
+                        return Err(KernelError::Invalid(format_agent_error(
+                            AgentErrorCode::InvalidInput,
+                            "`outcome` 与 `stopReason` 语义冲突：仅 `outcome=\"succeeded\"` 可配 `stopReason=\"completed\"`；若受阻止损请传 `outcome=\"stopped\"` + `stopReason=\"blocked\"`；若需人类二选一请改用 `ask.user`。",
+                        )));
+                    }
+                };
+                match evaluate_top_level_close_delivery_outcome(
+                    TopLevelCloseDeliveryOutcomeFacts {
+                        is_user_facing_top_level,
+                        outcome_is_succeeded: v.outcome == "succeeded",
+                        delivery_outcome: v.effective_delivery_outcome,
+                    },
+                ) {
+                    TopLevelCloseDeliveryOutcomeVerdict::Allow => {}
+                    TopLevelCloseDeliveryOutcomeVerdict::DenyNonTerminalDeliveryOutcome => {
+                        return Err(KernelError::Invalid(format_agent_error(
+                            AgentErrorCode::DeliveryOutcomeNotDelivered,
+                            "顶层任务 `outcome=\"succeeded\"` 严禁携带未完成/未审查的 `deliveryOutcome`（`executed_pending_review` / `handed_off` / `rejected`）；若阶段未完需人类拍板请改用 `ask.user`，若止损关闭请传 `outcome=\"stopped\"` + `stopReason=\"blocked\"`。",
                         )));
                     }
                 }
@@ -563,9 +655,12 @@ fn adjudicate_close_turn_conservation(
                     holder: v.holder,
                     effect: CloseTurnEffectKind::Close,
                     outcome: v.outcome,
+                    ui_conclusion_outcome,
                     summary: v.summary,
                     user_summary: v.user_summary,
                     user_reply: v.user_reply,
+                    stop_reason: v.parsed_stop_reason,
+                    next_step: v.next_step,
                     parsed_delivery_outcome: v.parsed_delivery_outcome,
                     effective_delivery_outcome: derived_delivery_outcome,
                     checkpoint_title: v.checkpoint_title,
@@ -607,10 +702,13 @@ fn adjudicate_close_turn_conservation(
                     closing_self: v.closing_self,
                     holder: v.holder,
                     effect: CloseTurnEffectKind::Close,
+                    ui_conclusion_outcome: v.outcome.clone(),
                     outcome: v.outcome,
                     summary: v.summary,
                     user_summary: v.user_summary,
                     user_reply: v.user_reply,
+                    stop_reason: None,
+                    next_step: None,
                     parsed_delivery_outcome: v.parsed_delivery_outcome,
                     effective_delivery_outcome: derived_delivery_outcome,
                     checkpoint_title: v.checkpoint_title,
@@ -725,6 +823,25 @@ fn adjudicate_close_turn_conservation(
                 })
                 .map_err(KernelError::Invalid)?;
 
+                let is_user_facing_top_level =
+                    is_user_facing_top_level_task(target, &v.holder, v.closing_self);
+                match evaluate_user_facing_turn_end_idle_delivery(
+                    UserFacingTurnEndIdleDeliveryFacts {
+                        is_user_facing_top_level,
+                        effect_is_idle: effect == CloseTurnEffectKind::Idle,
+                        is_already_closed: target.stage == Some(TaskStage::Closed),
+                        has_explicit_user_summary: v.explicit_user_summary_provided,
+                    },
+                ) {
+                    UserFacingTurnEndIdleDeliveryVerdict::Allow => {}
+                    UserFacingTurnEndIdleDeliveryVerdict::RejectSilentIdleYield => {
+                        return Err(KernelError::Invalid(format_agent_error(
+                            AgentErrorCode::MissingRequiredSummary,
+                            "无在途子任务、后台命令或定时器等待时，严禁不传 `userSummary` 静默调用 `turn.end` 停止！若需人类二选一/拍板请调用 `ask.user`；若任务已完成或受阻要结案请调用 `task.close(taskId=\"\", outcome=..., stopReason=..., nextStep=..., userReply=\"...\")`；若确需阶段性待命请显式传入面向用户的完整 `userSummary`。",
+                        )));
+                    }
+                }
+
                 let verified_review_receipt_id = if effect == CloseTurnEffectKind::Close {
                     evaluate_close_conservation(
                         target,
@@ -747,10 +864,13 @@ fn adjudicate_close_turn_conservation(
                     closing_self: v.closing_self,
                     holder: v.holder,
                     effect,
+                    ui_conclusion_outcome: outcome.clone(),
                     outcome,
                     summary,
                     user_summary,
                     user_reply: v.user_reply,
+                    stop_reason: None,
+                    next_step: None,
                     parsed_delivery_outcome: v.parsed_delivery_outcome,
                     effective_delivery_outcome: v.effective_delivery_outcome,
                     checkpoint_title: v.checkpoint_title,
@@ -799,10 +919,13 @@ fn plan_close_turn_side_effects(
                     task: a.task,
                     closing_self: a.closing_self,
                     effect: a.effect,
+                    ui_conclusion_outcome: a.ui_conclusion_outcome,
                     outcome: a.outcome,
                     summary: a.summary,
                     user_summary: a.user_summary,
                     effective_user_delivery,
+                    stop_reason: a.stop_reason,
+                    next_step: a.next_step,
                     parsed_delivery_outcome: a.parsed_delivery_outcome,
                     effective_delivery_outcome: a.effective_delivery_outcome,
                     close_roles: a.close_roles,
@@ -905,10 +1028,13 @@ fn plan_close_turn_side_effects(
                     task: a.task,
                     closing_self: a.closing_self,
                     effect: a.effect,
+                    ui_conclusion_outcome: a.ui_conclusion_outcome,
                     outcome: a.outcome,
                     summary: a.summary,
                     user_summary: user_summary.clone(),
                     effective_user_delivery: user_summary,
+                    stop_reason: a.stop_reason,
+                    next_step: a.next_step,
                     parsed_delivery_outcome: a.parsed_delivery_outcome,
                     effective_delivery_outcome: a.effective_delivery_outcome,
                     close_roles: a.close_roles,

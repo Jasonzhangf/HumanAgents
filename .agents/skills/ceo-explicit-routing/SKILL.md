@@ -71,4 +71,9 @@ description: CEO 与显式 Agent 的接单、项目核查与跨项目 Ticket 路
 ## 6. 前置条件消失裁决与 Manager 必交代铁律
 
 1. **前置条件消失不问用户，按目标直接收口**：派发出去的任务若发现原前置条件已不存在（旧任务已关闭、旧分支/文件已移除或被新改动替代），严禁退回让用户裁决；直接核对业务目标是否已完成或已不需要完成——若已完成或无需完成，立即关闭当前问题（Ticket/Bug/Task），不做任何冗余操作。
-2. **任何结束/失败/受阻必向用户交代**：显式 Agent 与 CEO 作为 Manager，任何派发任务完成、失败、受阻或自身本轮停机时，都必须向用户输出清晰交代（完成了什么、还缺什么或卡在什么原因、下一步做什么），严禁静默结束（内核同时由 `TASK_OUTCOME_NOTIFICATION_TABLE` 在 `finalize_turn` 兜底保障唤醒与可见汇报）。
+2. **任何结束/失败/受阻必向用户交代（四选一互斥退出矩阵）**：显式 Agent 与 CEO 作为 Manager，严禁静默关闭或无在途任务静默停机，每次退出必须严格命中以下四选一之一：
+   - **有在途异步依赖**（子任务、托管命令或定时器仍在运行）：发简短 `user.reply` 进度后调 `turn.end` 等待回调；
+   - **受阻或需人类拍板/二选一**：必须调 `ask.user`（给出选项与推荐项），严禁 `task.close(succeeded)`，严禁静默 `turn.end`；
+   - **目标全部完成并验证**：调 `task.close(taskId="", outcome="succeeded", stopReason="completed", nextStep="...", summary="...", userReply="...")`（严禁将 `executed_pending_review` / `handed_off` / `rejected` 与 `succeeded` 混用）；
+   - **止损中止 / 阻塞结案 / 失败结束**：调 `task.close(taskId="", outcome="stopped"|"failed", stopReason="blocked"|"failed"|"cancelled", nextStep="...", summary="...", userReply="...")`，在 `userReply` 与 `nextStep` 中写明停止/阻塞原因、已完成内容与当前状态、下一步恢复方式；
+   - **禁止无在途任务静默待命**：无在途子任务/命令/定时器时，严禁不传 `userSummary` 调用 `turn.end`（内核直接拒绝）。

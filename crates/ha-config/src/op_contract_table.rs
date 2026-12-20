@@ -777,22 +777,22 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
 
     // 2. Unified Swarm Orchestration Primitives (7)
     kr_mut_alias("swarm.spawn", &["task.create"], R::ORCH, perm("ceo", "explicit_or_ceo_target_only", SRC),
-        "Spawn task or subagents.",
+        "Spawn task.",
         SWARM_SPAWN_PARAMS)
         .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT))
         .with_l2("Alias: task.create. Explicit omits role to delegate to Implicit Leader. Implicit sets role='worker'|'reviewer'|'auditor' (prefer shards=[...] for parallel fan-out). Example: swarm.spawn(title=\"Fix parser\", directive=\"...\", taskKind=\"bug\", bugIds=[\"BUG-12\"])."),
     kr_mut_alias("swarm.send", &["comm.send"], R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
-        "Steer/message task (Tier-1).",
+        "Steer/message.",
         &[opt("taskId", Str, ""), opt("toAgentKey", Str, ""), opt("subject", Str, ""), opt("message", Str, ""), opt("body", Str, ""), opt("directive", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), ""), opt("deliveryEventId", Str, ""), opt("wake", Bool, ""), opt("autoFix", Bool, "")])
         .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT))
         .with_l2("Alias: comm.send. Preferred Tier-1 mid-flight change: steer active tasks in place instead of stopping. Example: swarm.send(taskId=\"t-1\", message=\"Also check edge case\", deliveryMode=\"steer\")."),
     kr_ro_alias("swarm.list", &["scope.status", "board.read"], R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
-        "List tasks/board/tickets.",
+        "List tasks.",
         &[opt("projectId", Str, ""), opt("onlySubagents", Bool, ""), opt("includeTickets", Bool, ""), opt("includeHistory", Bool, ""), opt("limit", Num, "")])
         .with_group(G::Swarm).with_hot(R::MGR_PATROL.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR))
         .with_l2("Aliases: scope.status, board.read. Example: swarm.list(onlySubagents=true, includeTickets=false)."),
     kr_ro_alias("swarm.read", &["task.inspect"], R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
-        "Read task/receipt/ticket.",
+        "Read task.",
         &[opt("taskId", Str, ""), opt("checkpointId", Str, ""), opt("indexId", Str, ""), opt("ticketId", Str, ""), opt("includeTranscript", Bool, "")])
         .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR))
         .with_l2("Alias: task.inspect. For checkpoint tree/history or saved live-turn traces, use checkpoint.tree / checkpoint.read."),
@@ -861,7 +861,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[req("taskId", Str, ""), opt("title", Str, ""), opt("progressNote", Str, ""), opt("directive", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), ""), opt("stage", Str, "")])
         .with_group(G::Task).with_hot(R::NONE),
     kr_mut("task.set_title", R::MGR, perm("explicit", "non_closed_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:413"),
-        "Set intent title.",
+        "Set title.",
         &[req("title", Str, ""), opt("taskId", Str, ""), opt("sessionTitle", Str, "")])
         .with_group(G::Task).with_hot(R::MGR)
         .with_l2("Emit in your first tool batch on every new natural-language user request (parallel with read_file/swarm.list/ask.user/swarm.spawn/task.close). Never copy raw user text or markdown headings."),
@@ -893,14 +893,14 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Admin).with_hot(R::NONE)
         .with_l2("Example: policy.manage(action=\"add_allowed_path\", scope=\"project\", projectId=\"proj-x\", path=\"/extra/dir\")."),
     kr_exit("task.close", EndTurnWhenSelfTask, R::MGR.or(R::AUDITOR).or(R::TECH_MASTER).or(R::DESIGN_BOTH), perm("explicit", "no_live_subtasks", "crates/ha-operators/src/fsm/task_fsm_op.rs:297"),
-        "Close completed task.",
-        &[opt("taskId", Str, ""), opt("outcome", Str, ""), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), req("summary", Str, ""), opt_for("userReply", Str, "Final user answer.", R::MGR)])
+        "Close task.",
+        &[opt("taskId", Str, ""), opt("outcome", Str, ""), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), req("summary", Str, ""), opt_for("stopReason", StrEnum(&["completed", "blocked", "failed", "cancelled"]), "", R::MGR), opt_for("nextStep", Str, "", R::MGR), opt_for("userReply", Str, "", R::MGR)])
         .with_group(G::Task).with_hot(R::MGR.or(R::AUDITOR).or(R::TECH_MASTER).or(R::DESIGN_BOTH))
-        .with_l2("Closing your own root Explicit/CEO task (taskId=\"\") commits the terminal checkpoint, publishes the single user-visible Summary card (userReply), cascade-closes delivered children, and ends the turn immediately. Answer the user's exact request directly in plain language—concise by default, full scannable list/details whenever requested; never write phantom pointers like '详见正文' or internal meta-talk. Internal roles close without userReply."),
+        .with_l2("Closing your own root Explicit/CEO task (taskId=\"\") commits the terminal checkpoint, publishes the single user-visible Summary card (userReply), cascade-closes delivered children, and ends the turn immediately. Root closes ALWAYS require userReply, stopReason (completed|blocked|failed|cancelled), and nextStep across succeeded/stopped/failed—never close silently or pair succeeded with executed_pending_review/handed_off/rejected. If waiting on a human choice, call ask.user instead. Internal roles close without userReply/stopReason/nextStep."),
 
     // 5. Escalation & Single-Hop Approval (7)
     kr_mut_alias("user.reply", &["user.update"], R::MGR, perm("explicit", "same_channel_reply", SRC),
-        "Post update/artifact to chat.",
+        "Post update.",
         &[
             opt("message", Str, ""),
             opt("title", Str, ""),
@@ -918,7 +918,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Approval).with_hot(R::MGR)
         .with_l2("Call user.reply (alias user.update) to push live progress and interactive artifacts (table: `{ caption?, headers, rows }`, htmlPath, markdownPath, html, mermaid, files, images) straight into the chat UI for both desktop and remote/mobile users. Never run background http.server or emit localhost/127.0.0.1 URLs, and never finish silently without presenting what the user asked to see."),
     kr_mut_alias("user.present", &["present"], R::MGR, perm("explicit", "same_channel_reply", SRC),
-        "Present artifacts/content in UI.",
+        "Present artifacts.",
         &[
             opt("title", Str, ""),
             opt("message", Str, ""),
@@ -945,7 +945,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Approval).with_hot(R::MGR)
         .with_l2("Prefer user.present (alias present) whenever showing HTML pages, Markdown docs, images, tables (`{ caption?, headers, rows }`), Mermaid diagrams, files, or reachable links to the user. Pass `files=[{path, description}]` or `items=[{kind, ...}]`; missing files and loopback URLs (localhost/127.0.0.1) are rejected explicitly."),
     kr_exit_ceo("ask.user", EndTurnAlways, R::MGR.or(R::AUDITOR).or(R::TECH_MASTER), perm("explicit", "active_ceo_node_only", "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:68"),
-        "Ask user (ends turn).",
+        "Ask user.",
         &[opt("mode", StrEnum(&["approval_blocker", "spec_confirm"]), ""), opt("specSummary", Str, ""), opt("executionPlan", Str, ""), opt("acceptanceCriteria", Str, ""), opt("openQuestions", Str, ""), opt("recommended", Str, ""), opt("approvalItem", Str, ""), opt("background", Str, ""), opt("doneSoFar", Str, ""), opt("blocker", Str, ""), opt("whyHumanRequired", Str, ""), opt("whyAgentCannotDo", Str, ""), req("options", StrArray, ""), opt("question", Str, ""), opt("multiSelect", Bool, "")])
         .with_group(G::Approval).with_hot(R::MGR.or(R::AUDITOR).or(R::TECH_MASTER))
         .with_l2("mode='spec_confirm': fill specSummary, executionPlan, acceptanceCriteria, options (+ optional openQuestions/recommended). mode='approval_blocker' (default): fill approvalItem, background, doneSoFar, blocker, whyHumanRequired, whyAgentCannotDo, options. Never call on ordinary Q&A."),
@@ -1185,10 +1185,10 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Task).with_hot(R::SUB_REVIEWER)
         .with_l2("Saves to ~/.humanagent/reviews/<ticket-or-task>.md. Pass returned reportPath into turn.end(verdict=..., reportPath=...)."),
     kr_exit("turn.end", EndTurnAlways, R::ALL, perm("all_agents", "turn_end_authority_conservation", "crates/ha-operators/src/fsm/object_coupling_table.rs:1"),
-        "Commit checkpoint and end turn.",
+        "End turn.",
         &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt_for("verdict", StrEnum(&["ok", "rejected"]), "Reviewer verdict.", R::SUB_REVIEWER), opt_for("reportPath", Str, "Report path.", R::SUB_REVIEWER), opt("title", Str, ""), req("summary", Str, ""), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt_for("userSummary", Str, "", R::MGR), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), opt("waitSinceBoardSeq", Int, ""), opt("wakeOn", StrEnum(&["mentions", "any"]), "")])
         .with_group(G::Core).with_hot(R::ALL)
-        .with_l2("Commit a 3-layer checkpoint and yield once execution responsibility has a valid destination (handed off, returned to creator, or parked in recoverable wait). Example: turn.end(outcome=\"succeeded\", summary=\"...\")."),
+        .with_l2("Commit a 3-layer checkpoint and yield once execution responsibility has a valid destination (in-flight delegation/command/timer wait, handed off, returned to creator, or explicit userSummary for staged standby). Root Explicit/CEO sessions with NO in-flight async work are forbidden from calling turn.end without userSummary—call ask.user for human choices or task.close with userReply+stopReason+nextStep to close."),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

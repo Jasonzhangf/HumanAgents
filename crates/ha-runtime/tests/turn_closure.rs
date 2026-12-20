@@ -219,7 +219,11 @@ async fn unrelated_inbound_ticket_cannot_change_the_turn_receiver() {
             &ToolCall {
                 call_id: "end".into(),
                 name: "turn.end".into(),
-                arguments: [("summary".into(), json!("no receiver"))].into(),
+                arguments: [
+                    ("summary".into(), json!("no receiver")),
+                    ("userSummary".into(), json!("已核查无在途委派，暂存待命")),
+                ]
+                .into(),
             },
             &[],
         )

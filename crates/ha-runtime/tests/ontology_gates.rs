@@ -7384,3 +7384,438 @@ async fn gate_bug_restart_and_watchdog_never_reopen_closed_or_stopped_projects()
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_bug_top_level_exit_forbids_silent_close_and_silent_idle() {
+    let dir = std::path::PathBuf::from(format!(
+        "/Volumes/extension/tmp/humanagent/ha-gate-exit-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, false);
+    let ws = rt.create_workspace_with_machine("exit-gate", dir.to_str().unwrap(), None, None);
+    let pid = ws.projects[0].id.clone();
+    let exp_key = ha_types::default_explicit_agent_for_project(&pid);
+
+    let root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "顶层任务禁止静默退出".into(),
+                directive: "测试顶层退出契约".into(),
+                project_id: Some(pid.clone()),
+                creator_id: Some("user".into()),
+                agent_key: Some(exp_key.clone()),
+                initial_owner: Some(exp_key.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    // (a) Top-level task.close with outcome="stopped" and NO userReply must be rejected.
+    let silent_stop = rt
+        .handle_kernel_tool(
+            &root.task_id,
+            &rt.get_task(&root.task_id).unwrap().snapshot,
+            &exp_key,
+            &ha_types::ToolCall {
+                call_id: "c-silent-stop".into(),
+                name: "task.close".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("stopped")),
+                    ("summary".into(), serde_json::json!("blocked")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        !silent_stop.ok,
+        "top-level task.close(stopped) without userReply must be rejected: {}",
+        silent_stop.output
+    );
+    assert_ne!(
+        rt.get_task(&root.task_id).unwrap().snapshot.stage,
+        Some(ha_types::TaskStage::Closed)
+    );
+
+    // (a2) Missing stopReason is rejected.
+    let missing_stop_reason = rt
+        .handle_kernel_tool(
+            &root.task_id,
+            &rt.get_task(&root.task_id).unwrap().snapshot,
+            &exp_key,
+            &ha_types::ToolCall {
+                call_id: "c-no-stop-reason".into(),
+                name: "task.close".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("stopped")),
+                    ("nextStep".into(), serde_json::json!("等待用户确认")),
+                    ("summary".into(), serde_json::json!("blocked")),
+                    ("userReply".into(), serde_json::json!("当前受阻，请确认下一步")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!missing_stop_reason.ok, "{}", missing_stop_reason.output);
+
+    // (a3) Missing nextStep is rejected.
+    let missing_next_step = rt
+        .handle_kernel_tool(
+            &root.task_id,
+            &rt.get_task(&root.task_id).unwrap().snapshot,
+            &exp_key,
+            &ha_types::ToolCall {
+                call_id: "c-no-next-step".into(),
+                name: "task.close".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("stopped")),
+                    ("stopReason".into(), serde_json::json!("blocked")),
+                    ("summary".into(), serde_json::json!("blocked")),
+                    ("userReply".into(), serde_json::json!("当前受阻，请确认下一步")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!missing_next_step.ok, "{}", missing_next_step.output);
+
+    // (a4) Mismatched outcome=succeeded + stopReason=blocked is rejected.
+    let mismatch_close = rt
+        .handle_kernel_tool(
+            &root.task_id,
+            &rt.get_task(&root.task_id).unwrap().snapshot,
+            &exp_key,
+            &ha_types::ToolCall {
+                call_id: "c-mismatch-close".into(),
+                name: "task.close".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("stopReason".into(), serde_json::json!("blocked")),
+                    ("nextStep".into(), serde_json::json!("等待用户确认")),
+                    ("summary".into(), serde_json::json!("stage a done")),
+                    ("userReply".into(), serde_json::json!("阶段 A 完成但阶段 B 受阻")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!mismatch_close.ok, "{}", mismatch_close.output);
+
+    // (b) Top-level task.close(succeeded) with executed_pending_review must be rejected with HA-ERR-GATE-008 (not HA-ERR-GATE-003).
+    let fake_close = rt
+        .handle_kernel_tool(
+            &root.task_id,
+            &rt.get_task(&root.task_id).unwrap().snapshot,
+            &exp_key,
+            &ha_types::ToolCall {
+                call_id: "c-fake-close".into(),
+                name: "task.close".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("stopReason".into(), serde_json::json!("completed")),
+                    ("nextStep".into(), serde_json::json!("无需后续动作")),
+                    (
+                        "deliveryOutcome".into(),
+                        serde_json::json!("executed_pending_review"),
+                    ),
+                    ("summary".into(), serde_json::json!("stage a done")),
+                    ("userReply".into(), serde_json::json!("阶段 A 已完成")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        !fake_close.ok,
+        "top-level task.close(succeeded) with executed_pending_review must be rejected: {}",
+        fake_close.output
+    );
+    assert!(
+        fake_close.output.contains("HA-ERR-GATE-008"),
+        "expected HA-ERR-GATE-008, got: {}",
+        fake_close.output
+    );
+    assert!(
+        !fake_close.output.contains("HA-ERR-GATE-003"),
+        "non-delivered outcome error must not use HA-ERR-GATE-003: {}",
+        fake_close.output
+    );
+
+    // (c) Top-level turn.end(Idle) with no inflight delegations and NO userSummary must be rejected.
+    let silent_idle = rt
+        .handle_kernel_tool(
+            &root.task_id,
+            &rt.get_task(&root.task_id).unwrap().snapshot,
+            &exp_key,
+            &ha_types::ToolCall {
+                call_id: "c-silent-idle".into(),
+                name: "turn.end".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("summary".into(), serde_json::json!("done")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        !silent_idle.ok,
+        "top-level turn.end(Idle) without explicit userSummary must be rejected: {}",
+        silent_idle.output
+    );
+    assert_ne!(
+        rt.get_task(&root.task_id).unwrap().snapshot.stage,
+        Some(ha_types::TaskStage::Closed)
+    );
+
+    // (d) Valid turn.end(Idle) WITH explicit userSummary succeeds and emits conclusion card.
+    let explicit_idle = rt
+        .handle_kernel_tool(
+            &root.task_id,
+            &rt.get_task(&root.task_id).unwrap().snapshot,
+            &exp_key,
+            &ha_types::ToolCall {
+                call_id: "c-explicit-idle".into(),
+                name: "turn.end".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("summary".into(), serde_json::json!("staged standby")),
+                    ("userSummary".into(), serde_json::json!("已完成阶段检查，暂存待命。")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(explicit_idle.ok, "{}", explicit_idle.output);
+
+    // (e) Valid blocked close on a fresh task succeeds, persists status=Stopped, and emits conclusion card with taskOutcome="blocked".
+    let root_blocked = rt
+        .create_task(
+            TaskCreateInput {
+                title: "顶层任务受阻关闭".into(),
+                directive: "验证受阻关闭".into(),
+                project_id: Some(pid.clone()),
+                creator_id: Some("user".into()),
+                agent_key: Some(exp_key.clone()),
+                initial_owner: Some(exp_key.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let blocked_ok = rt
+        .handle_kernel_tool(
+            &root_blocked.task_id,
+            &rt.get_task(&root_blocked.task_id).unwrap().snapshot,
+            &exp_key,
+            &ha_types::ToolCall {
+                call_id: "c-blocked-ok".into(),
+                name: "task.close".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("stopped")),
+                    ("stopReason".into(), serde_json::json!("blocked")),
+                    ("nextStep".into(), serde_json::json!("等待用户选择方案 1 或 2")),
+                    ("summary".into(), serde_json::json!("stage B blocked")),
+                    ("userReply".into(), serde_json::json!("阶段 A 已完成，阶段 B 受阻停止，请选方案 1 或 2。")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(blocked_ok.ok, "{}", blocked_ok.output);
+    let closed_snap = rt.get_task(&root_blocked.task_id).unwrap().snapshot;
+    assert_eq!(closed_snap.stage, Some(ha_types::TaskStage::Closed));
+    assert_eq!(closed_snap.status, ha_types::TaskStatus::Stopped);
+    let hist = rt.read_chat_history(Some(&exp_key));
+    let blocked_card = hist
+        .iter()
+        .rev()
+        .find(|e| {
+            e.data.get("taskId").and_then(|v| v.as_str()) == Some(root_blocked.task_id.as_str())
+                && e.data.get("isTaskConclusion").and_then(|v| v.as_bool()) == Some(true)
+        })
+        .expect("blocked conclusion card emitted");
+    assert_eq!(
+        blocked_card.data.get("taskOutcome").and_then(|v| v.as_str()),
+        Some("blocked")
+    );
+
+    // (f) Top-level task.close(succeeded, completed, nextStep, userReply) succeeds and emits taskOutcome="succeeded".
+    let root_ok = rt
+        .create_task(
+            TaskCreateInput {
+                title: "顶层任务正常完成".into(),
+                directive: "验证成功关闭".into(),
+                project_id: Some(pid.clone()),
+                creator_id: Some("user".into()),
+                agent_key: Some(exp_key.clone()),
+                initial_owner: Some(exp_key.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let close_ok = rt
+        .handle_kernel_tool(
+            &root_ok.task_id,
+            &rt.get_task(&root_ok.task_id).unwrap().snapshot,
+            &exp_key,
+            &ha_types::ToolCall {
+                call_id: "c-close-ok".into(),
+                name: "task.close".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("stopReason".into(), serde_json::json!("completed")),
+                    ("nextStep".into(), serde_json::json!("无需后续动作")),
+                    ("summary".into(), serde_json::json!("done")),
+                    ("userReply".into(), serde_json::json!("已完成并验证。")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(close_ok.ok, "{}", close_ok.output);
+    let ok_card = rt
+        .read_chat_history(Some(&exp_key))
+        .into_iter()
+        .rev()
+        .find(|e| {
+            e.data.get("taskId").and_then(|v| v.as_str()) == Some(root_ok.task_id.as_str())
+                && e.data.get("isTaskConclusion").and_then(|v| v.as_bool()) == Some(true)
+        })
+        .expect("succeeded conclusion card emitted");
+    assert_eq!(
+        ok_card.data.get("taskOutcome").and_then(|v| v.as_str()),
+        Some("succeeded")
+    );
+
+    // (g) Top-level turn.end(Wait) with inflight child WITHOUT userSummary succeeds with zero conclusion card.
+    let imp_key = ha_types::default_implicit_agent_for_project(&pid);
+    let root_wait = rt
+        .create_task(
+            TaskCreateInput {
+                title: "顶层任务异步等待".into(),
+                directive: "派发后无 userSummary 等待".into(),
+                project_id: Some(pid.clone()),
+                creator_id: Some("user".into()),
+                agent_key: Some(exp_key.clone()),
+                initial_owner: Some(exp_key.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "内部子任务".into(),
+                directive: "执行后台工作".into(),
+                project_id: Some(pid.clone()),
+                parent_task_id: Some(root_wait.task_id.clone()),
+                creator_id: Some(exp_key.clone()),
+                agent_key: Some(imp_key.clone()),
+                initial_owner: Some(imp_key.clone()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let wait_ok = rt
+        .handle_kernel_tool(
+            &root_wait.task_id,
+            &rt.get_task(&root_wait.task_id).unwrap().snapshot,
+            &exp_key,
+            &ha_types::ToolCall {
+                call_id: "c-wait-ok".into(),
+                name: "turn.end".into(),
+                arguments: [
+                    ("outcome".into(), serde_json::json!("succeeded")),
+                    ("summary".into(), serde_json::json!("waiting child")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(wait_ok.ok, "{}", wait_ok.output);
+    let wait_cards = rt
+        .read_chat_history(Some(&exp_key))
+        .into_iter()
+        .filter(|e| {
+            e.data.get("taskId").and_then(|v| v.as_str()) == Some(root_wait.task_id.as_str())
+                && e.data.get("isTaskConclusion").and_then(|v| v.as_bool()) == Some(true)
+        })
+        .count();
+    assert_eq!(wait_cards, 0, "Wait turn.end must not emit conclusion card");
+
+    // (h) Internal child task.close WITHOUT userReply/stopReason/nextStep still succeeds cleanly.
+    let child_close = rt
+        .handle_kernel_tool(
+            &root_wait.task_id,
+            &rt.get_task(&root_wait.task_id).unwrap().snapshot,
+            &exp_key,
+            &ha_types::ToolCall {
+                call_id: "c-child-close".into(),
+                name: "task.close".into(),
+                arguments: [
+                    ("taskId".into(), serde_json::json!(child.task_id)),
+                    ("outcome".into(), serde_json::json!("stopped")),
+                    ("summary".into(), serde_json::json!("child stopped cleanly")),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(child_close.ok, "{}", child_close.output);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

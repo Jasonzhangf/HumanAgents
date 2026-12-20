@@ -584,6 +584,37 @@ pub struct CloseTurnContext {
     pub has_committed_review_handoff: bool,
 }
 
+/// Structured stop reason required for user-facing top-level `task.close`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseStopReason {
+    Completed,
+    Blocked,
+    Failed,
+    Cancelled,
+}
+
+impl CloseStopReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Blocked => "blocked",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "completed" => Some(Self::Completed),
+            "blocked" => Some(Self::Blocked),
+            "failed" => Some(Self::Failed),
+            "cancelled" | "canceled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+}
+
 /// Borrowed turn/close command body wrapped by `CloseTurnRequest<'a>`.
 #[derive(Debug, Clone)]
 pub struct CloseTurnRequestBody<'a> {
@@ -594,6 +625,8 @@ pub struct CloseTurnRequestBody<'a> {
     pub outcome: &'a str,
     pub raw_summary: Option<&'a str>,
     pub user_reply: Option<&'a str>,
+    pub raw_stop_reason: Option<&'a str>,
+    pub raw_next_step: Option<&'a str>,
     pub raw_delivery_outcome: Option<&'a str>,
     pub checkpoint_title: Option<&'a str>,
     pub should_rollback: bool,
@@ -632,7 +665,10 @@ pub struct ValidatedCloseTurnOwnership {
     pub outcome: String,
     pub summary: String,
     pub user_summary: String,
+    pub explicit_user_summary_provided: bool,
     pub user_reply: Option<String>,
+    pub parsed_stop_reason: Option<CloseStopReason>,
+    pub next_step: Option<String>,
     pub parsed_delivery_outcome: Option<DeliveryOutcome>,
     pub effective_delivery_outcome: Option<DeliveryOutcome>,
     pub checkpoint_title: Option<String>,
@@ -664,9 +700,12 @@ pub struct AdjudicatedCloseTurnConservation {
     pub holder: String,
     pub effect: CloseTurnEffectKind,
     pub outcome: String,
+    pub ui_conclusion_outcome: String,
     pub summary: String,
     pub user_summary: String,
     pub user_reply: Option<String>,
+    pub stop_reason: Option<CloseStopReason>,
+    pub next_step: Option<String>,
     pub parsed_delivery_outcome: Option<DeliveryOutcome>,
     pub effective_delivery_outcome: Option<DeliveryOutcome>,
     pub checkpoint_title: Option<String>,
@@ -690,9 +729,12 @@ pub struct AdmittedCloseTurn {
     pub closing_self: bool,
     pub effect: CloseTurnEffectKind,
     pub outcome: String,
+    pub ui_conclusion_outcome: String,
     pub summary: String,
     pub user_summary: String,
     pub effective_user_delivery: String,
+    pub stop_reason: Option<CloseStopReason>,
+    pub next_step: Option<String>,
     pub parsed_delivery_outcome: Option<DeliveryOutcome>,
     pub effective_delivery_outcome: Option<DeliveryOutcome>,
     pub close_roles: Vec<TaskAuthorityRole>,
