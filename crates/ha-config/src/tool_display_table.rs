@@ -44,6 +44,8 @@ pub static TOOL_DISPLAY_TABLE: &[ToolDisplayRow] = &[
     ToolDisplayRow { name: "swarm.post", label: "发布进展", file_io_kind: "", summary_kind: "message_send" },
     ToolDisplayRow { name: "swarm.board", label: "查看协作板", file_io_kind: "", summary_kind: "" },
     ToolDisplayRow { name: "swarm.model", label: "切换模型", file_io_kind: "", summary_kind: "" },
+    ToolDisplayRow { name: "swarm.rewire", label: "调整任务图", file_io_kind: "", summary_kind: "task_generic" },
+    ToolDisplayRow { name: "swarm.stop", label: "停止子任务", file_io_kind: "", summary_kind: "task_generic" },
     ToolDisplayRow { name: "checkpoint.read", label: "读取检查点", file_io_kind: "", summary_kind: "task_ref" },
     ToolDisplayRow { name: "checkpoint.tree", label: "查看存档树", file_io_kind: "", summary_kind: "task_ref" },
     ToolDisplayRow { name: "checkpoint.save", label: "保存存档", file_io_kind: "", summary_kind: "task_ref" },

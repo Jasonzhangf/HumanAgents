@@ -764,7 +764,6 @@ pub fn evaluate_parent_close_child_settlement(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchDependencyAdmissionAction {
     Allow,
-    RejectWaiting,
     RejectDead,
 }
 
@@ -782,7 +781,7 @@ pub const DISPATCH_DEPENDENCY_ADMISSION_TABLE: &[DispatchDependencyAdmissionRule
     },
     DispatchDependencyAdmissionRule {
         readiness: DependencyReadiness::Waiting,
-        action: DispatchDependencyAdmissionAction::RejectWaiting,
+        action: DispatchDependencyAdmissionAction::Allow,
     },
     DispatchDependencyAdmissionRule {
         readiness: DependencyReadiness::Failed,
@@ -803,6 +802,181 @@ pub fn evaluate_dispatch_dependency_admission(
             readiness
         )
     })?;
+    Ok(row.action)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwarmRewireAdmissionFacts {
+    pub is_archived: bool,
+    pub is_closed: bool,
+    pub is_terminal: bool,
+    pub is_manager: bool,
+    pub is_running: bool,
+    pub mutates_depends_on: bool,
+    pub mutates_directive_or_title: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwarmRewireAdmissionAction {
+    Allow,
+    RejectTerminal,
+    RejectUnauthorized,
+    RejectRunningDepMutation,
+    RejectEmptyMutation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwarmRewireAdmissionRule {
+    pub is_archived_or_closed_or_terminal: Option<bool>,
+    pub is_manager: Option<bool>,
+    pub is_running: Option<bool>,
+    pub mutates_depends_on: Option<bool>,
+    pub mutates_directive_or_title: Option<bool>,
+    pub action: SwarmRewireAdmissionAction,
+}
+
+// @table:decisions object=SwarmRewireAdmission module=dag_sched_op
+pub const SWARM_REWIRE_ADMISSION_TABLE: &[SwarmRewireAdmissionRule] = &[
+    SwarmRewireAdmissionRule {
+        is_archived_or_closed_or_terminal: Some(true),
+        is_manager: None,
+        is_running: None,
+        mutates_depends_on: None,
+        mutates_directive_or_title: None,
+        action: SwarmRewireAdmissionAction::RejectTerminal,
+    },
+    SwarmRewireAdmissionRule {
+        is_archived_or_closed_or_terminal: Some(false),
+        is_manager: Some(false),
+        is_running: None,
+        mutates_depends_on: None,
+        mutates_directive_or_title: None,
+        action: SwarmRewireAdmissionAction::RejectUnauthorized,
+    },
+    SwarmRewireAdmissionRule {
+        is_archived_or_closed_or_terminal: Some(false),
+        is_manager: Some(true),
+        is_running: Some(true),
+        mutates_depends_on: Some(true),
+        mutates_directive_or_title: None,
+        action: SwarmRewireAdmissionAction::RejectRunningDepMutation,
+    },
+    SwarmRewireAdmissionRule {
+        is_archived_or_closed_or_terminal: Some(false),
+        is_manager: Some(true),
+        is_running: Some(false),
+        mutates_depends_on: Some(false),
+        mutates_directive_or_title: Some(false),
+        action: SwarmRewireAdmissionAction::RejectEmptyMutation,
+    },
+    SwarmRewireAdmissionRule {
+        is_archived_or_closed_or_terminal: Some(false),
+        is_manager: Some(true),
+        is_running: Some(true),
+        mutates_depends_on: Some(false),
+        mutates_directive_or_title: Some(false),
+        action: SwarmRewireAdmissionAction::RejectEmptyMutation,
+    },
+    SwarmRewireAdmissionRule {
+        is_archived_or_closed_or_terminal: Some(false),
+        is_manager: Some(true),
+        is_running: Some(false),
+        mutates_depends_on: Some(true),
+        mutates_directive_or_title: None,
+        action: SwarmRewireAdmissionAction::Allow,
+    },
+    SwarmRewireAdmissionRule {
+        is_archived_or_closed_or_terminal: Some(false),
+        is_manager: Some(true),
+        is_running: None,
+        mutates_depends_on: Some(false),
+        mutates_directive_or_title: Some(true),
+        action: SwarmRewireAdmissionAction::Allow,
+    },
+];
+
+pub fn evaluate_swarm_rewire_admission(
+    facts: SwarmRewireAdmissionFacts,
+) -> Result<SwarmRewireAdmissionAction, String> {
+    let blocked_terminal = facts.is_archived || facts.is_closed || facts.is_terminal;
+    let opt_eq = |rule: Option<bool>, v: bool| rule.is_none_or(|expected| expected == v);
+    let row = appsdk_table_engine::find_rule(SWARM_REWIRE_ADMISSION_TABLE, |r| {
+        opt_eq(r.is_archived_or_closed_or_terminal, blocked_terminal)
+            && opt_eq(r.is_manager, facts.is_manager)
+            && opt_eq(r.is_running, facts.is_running)
+            && opt_eq(r.mutates_depends_on, facts.mutates_depends_on)
+            && opt_eq(r.mutates_directive_or_title, facts.mutates_directive_or_title)
+    })
+    .map_err(|code| format!("SWARM_REWIRE_ADMISSION_TABLE conflict: {code}"))?
+    .ok_or_else(|| format!("SWARM_REWIRE_ADMISSION_TABLE missing rule for {:?}", facts))?;
+    Ok(row.action)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwarmStopAdmissionFacts {
+    pub is_self_task: bool,
+    pub is_manager: bool,
+    pub is_archived_or_closed_or_terminal: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwarmStopAdmissionAction {
+    Allow,
+    RejectSelfStop,
+    RejectUnauthorized,
+    RejectTerminal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwarmStopAdmissionRule {
+    pub is_self_task: Option<bool>,
+    pub is_manager: Option<bool>,
+    pub is_archived_or_closed_or_terminal: Option<bool>,
+    pub action: SwarmStopAdmissionAction,
+}
+
+// @table:decisions object=SwarmStopAdmission module=dag_sched_op
+pub const SWARM_STOP_ADMISSION_TABLE: &[SwarmStopAdmissionRule] = &[
+    SwarmStopAdmissionRule {
+        is_self_task: Some(true),
+        is_manager: None,
+        is_archived_or_closed_or_terminal: None,
+        action: SwarmStopAdmissionAction::RejectSelfStop,
+    },
+    SwarmStopAdmissionRule {
+        is_self_task: Some(false),
+        is_manager: Some(false),
+        is_archived_or_closed_or_terminal: None,
+        action: SwarmStopAdmissionAction::RejectUnauthorized,
+    },
+    SwarmStopAdmissionRule {
+        is_self_task: Some(false),
+        is_manager: Some(true),
+        is_archived_or_closed_or_terminal: Some(true),
+        action: SwarmStopAdmissionAction::RejectTerminal,
+    },
+    SwarmStopAdmissionRule {
+        is_self_task: Some(false),
+        is_manager: Some(true),
+        is_archived_or_closed_or_terminal: Some(false),
+        action: SwarmStopAdmissionAction::Allow,
+    },
+];
+
+pub fn evaluate_swarm_stop_admission(
+    facts: SwarmStopAdmissionFacts,
+) -> Result<SwarmStopAdmissionAction, String> {
+    let opt_eq = |rule: Option<bool>, v: bool| rule.is_none_or(|expected| expected == v);
+    let row = appsdk_table_engine::find_rule(SWARM_STOP_ADMISSION_TABLE, |r| {
+        opt_eq(r.is_self_task, facts.is_self_task)
+            && opt_eq(r.is_manager, facts.is_manager)
+            && opt_eq(
+                r.is_archived_or_closed_or_terminal,
+                facts.is_archived_or_closed_or_terminal,
+            )
+    })
+    .map_err(|code| format!("SWARM_STOP_ADMISSION_TABLE conflict: {code}"))?
+    .ok_or_else(|| format!("SWARM_STOP_ADMISSION_TABLE missing rule for {:?}", facts))?;
     Ok(row.action)
 }
 
@@ -1241,10 +1415,10 @@ pub fn validate_task_wait_graph_admission(
     Ok(())
 }
 
-/// Just-in-time dispatch dependency admission check: every `dependsOn` edge MUST
-/// already satisfy its requirement (`DependencyReadiness::Satisfied`). Both unfinished
-/// (`Waiting`) and dead (`Failed`) upstreams are rejected fail-closed so unstarted agents
-/// are never pre-spawned to sit idle waiting on incomplete prerequisites.
+/// Dispatch dependency admission check: both satisfied (`Satisfied`) and live/queued
+/// (`Waiting`) upstreams are allowed so agents can stage downstream follow-ups/verifications
+/// mid-flight (the scheduler keeps them `Queued` until `drain_queue()` confirms readiness).
+/// Dead, missing, archived, failed, or stopped (`Failed`) upstreams remain rejected fail-closed.
 pub fn validate_dependency_edges_for_dispatch(
     depends_on: &[String],
     dependency_requirements: &std::collections::BTreeMap<String, ha_types::DependencyRequirement>,
@@ -1262,11 +1436,6 @@ pub fn validate_dependency_edges_for_dispatch(
             .unwrap_or_else(|| "missing".to_string());
         match evaluate_dispatch_dependency_admission(plan.readiness)? {
             DispatchDependencyAdmissionAction::Allow => {}
-            DispatchDependencyAdmissionAction::RejectWaiting => {
-                return Err(format!(
-                    "实时派发拒绝提前派发：前置任务 `{dep_id}` 尚未完成（{status_desc}），禁止提前派发下游任务排队等待；请等前置任务完成后再实时派发。"
-                ));
-            }
             DispatchDependencyAdmissionAction::RejectDead => {
                 return Err(format!(
                     "死上游依赖拒绝：前置任务 `{dep_id}` 已处于不可恢复/已终止状态（{status_desc}），拒绝创建注定卡死的下游任务；请先恢复或重派前置任务后再挂接依赖。"
@@ -1275,6 +1444,61 @@ pub fn validate_dependency_edges_for_dispatch(
         }
     }
     Ok(())
+}
+
+/// Pure helper computing the updated deduplicated `dependsOn` list and `dependencyRequirements`
+/// map for `swarm.rewire`, validating Wait-For acyclicity and rejecting dead upstreams.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_swarm_rewire_depends_on(
+    current_deps: &[String],
+    current_reqs: &std::collections::BTreeMap<String, ha_types::DependencyRequirement>,
+    replace_deps: Option<&[String]>,
+    add_deps: &[String],
+    remove_deps: &[String],
+    req_updates: Option<&std::collections::BTreeMap<String, ha_types::DependencyRequirement>>,
+    target_task_id: &str,
+    tasks: &HashMap<String, TaskSnapshot>,
+) -> Result<(Vec<String>, std::collections::BTreeMap<String, ha_types::DependencyRequirement>), String> {
+    let mut next_deps: Vec<String> = Vec::new();
+    let seed = replace_deps.unwrap_or(current_deps);
+    for raw in seed {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !next_deps.iter().any(|x| x == trimmed) {
+            next_deps.push(trimmed.to_string());
+        }
+    }
+    for raw in add_deps {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !next_deps.iter().any(|x| x == trimmed) {
+            next_deps.push(trimmed.to_string());
+        }
+    }
+    if !remove_deps.is_empty() {
+        let rm_set: HashSet<&str> = remove_deps.iter().map(|s| s.trim()).collect();
+        next_deps.retain(|d| !rm_set.contains(d.as_str()));
+    }
+
+    let mut next_reqs = current_reqs.clone();
+    if let Some(updates) = req_updates {
+        for (dep_id, req) in updates {
+            let trimmed = dep_id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !next_deps.iter().any(|x| x == trimmed) {
+                next_deps.push(trimmed.to_string());
+            }
+            next_reqs.insert(trimmed.to_string(), *req);
+        }
+    }
+    next_reqs.retain(|k, _| next_deps.iter().any(|d| d == k));
+
+    let parent_id = tasks
+        .get(target_task_id)
+        .and_then(|t| t.parent_task_id.as_deref());
+    validate_task_wait_graph_admission(target_task_id, parent_id, &next_deps, tasks)?;
+    validate_dependency_edges_for_dispatch(&next_deps, &next_reqs, tasks)?;
+    Ok((next_deps, next_reqs))
 }
 
 /// Computes direct + transitive downstream dependent count for `task_id` (bottleneck priority weight).
@@ -2118,7 +2342,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_dependency_edges_for_dispatch_rejects_waiting_and_dead_upstream() {
+    fn validate_dependency_edges_for_dispatch_allows_waiting_and_rejects_dead_upstream() {
         let failed = make_task("t-dead", TaskStatus::Failed, Some(TaskStage::Closed));
         let running = make_task("t-running", TaskStatus::Running, Some(TaskStage::Executing));
         let done = make_task("t-done", TaskStatus::Succeeded, Some(TaskStage::Closed));
@@ -2129,12 +2353,139 @@ mod tests {
         ]);
         let reqs = std::collections::BTreeMap::new();
         assert!(validate_dependency_edges_for_dispatch(&["t-done".into()], &reqs, &tasks).is_ok());
-        let wait_err = validate_dependency_edges_for_dispatch(&["t-running".into()], &reqs, &tasks)
-            .expect_err("unfinished upstream must be rejected under just-in-time dispatch");
-        assert!(wait_err.contains("实时派发拒绝提前派发"));
+        assert!(validate_dependency_edges_for_dispatch(&["t-running".into()], &reqs, &tasks).is_ok());
         let dead_err = validate_dependency_edges_for_dispatch(&["t-dead".into()], &reqs, &tasks)
             .expect_err("dead upstream must be rejected pre-write");
         assert!(dead_err.contains("死上游依赖拒绝"));
+    }
+
+    #[test]
+    fn bug_2026_1220_midflight_rewire_and_stop_tables_are_total_and_unique() {
+        for is_archived in [false, true] {
+            for is_closed in [false, true] {
+                for is_terminal in [false, true] {
+                    for is_manager in [false, true] {
+                        for is_running in [false, true] {
+                            for mutates_depends_on in [false, true] {
+                                for mutates_directive_or_title in [false, true] {
+                                    let act = evaluate_swarm_rewire_admission(
+                                        SwarmRewireAdmissionFacts {
+                                            is_archived,
+                                            is_closed,
+                                            is_terminal,
+                                            is_manager,
+                                            is_running,
+                                            mutates_depends_on,
+                                            mutates_directive_or_title,
+                                        },
+                                    )
+                                    .expect("SWARM_REWIRE_ADMISSION_TABLE must be total and unique");
+                                    if is_archived || is_closed || is_terminal {
+                                        assert_eq!(act, SwarmRewireAdmissionAction::RejectTerminal);
+                                    } else if !is_manager {
+                                        assert_eq!(
+                                            act,
+                                            SwarmRewireAdmissionAction::RejectUnauthorized
+                                        );
+                                    } else if is_running && mutates_depends_on {
+                                        assert_eq!(
+                                            act,
+                                            SwarmRewireAdmissionAction::RejectRunningDepMutation
+                                        );
+                                    } else if !mutates_depends_on && !mutates_directive_or_title {
+                                        assert_eq!(
+                                            act,
+                                            SwarmRewireAdmissionAction::RejectEmptyMutation
+                                        );
+                                    } else {
+                                        assert_eq!(act, SwarmRewireAdmissionAction::Allow);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for is_self_task in [false, true] {
+            for is_manager in [false, true] {
+                for is_archived_or_closed_or_terminal in [false, true] {
+                    let act = evaluate_swarm_stop_admission(SwarmStopAdmissionFacts {
+                        is_self_task,
+                        is_manager,
+                        is_archived_or_closed_or_terminal,
+                    })
+                    .expect("SWARM_STOP_ADMISSION_TABLE must be total and unique");
+                    if is_self_task {
+                        assert_eq!(act, SwarmStopAdmissionAction::RejectSelfStop);
+                    } else if !is_manager {
+                        assert_eq!(act, SwarmStopAdmissionAction::RejectUnauthorized);
+                    } else if is_archived_or_closed_or_terminal {
+                        assert_eq!(act, SwarmStopAdmissionAction::RejectTerminal);
+                    } else {
+                        assert_eq!(act, SwarmStopAdmissionAction::Allow);
+                    }
+                }
+            }
+        }
+
+        let up_a = make_task("t-a", TaskStatus::Running, Some(TaskStage::Executing));
+        let mut q_b = make_task("t-b", TaskStatus::Queued, Some(TaskStage::Dispatching));
+        q_b.depends_on = vec!["t-a".into()];
+        let mut q_c = make_task("t-c", TaskStatus::Queued, Some(TaskStage::Dispatching));
+        q_c.depends_on = vec!["t-b".into()];
+        let dead = make_task("t-dead", TaskStatus::Failed, Some(TaskStage::Closed));
+        let tasks = HashMap::from([
+            ("t-a".into(), up_a),
+            ("t-b".into(), q_b),
+            ("t-c".into(), q_c),
+            ("t-dead".into(), dead),
+        ]);
+        let reqs = std::collections::BTreeMap::new();
+        let req_upd = std::collections::BTreeMap::from([(
+            "t-a".into(),
+            ha_types::DependencyRequirement::Submitted,
+        )]);
+        let (next_deps, next_reqs) = plan_swarm_rewire_depends_on(
+            &["t-a".into()],
+            &reqs,
+            None,
+            &["t-a".into()],
+            &[],
+            Some(&req_upd),
+            "t-b",
+            &tasks,
+        )
+        .unwrap();
+        assert_eq!(next_deps, vec!["t-a".to_string()]);
+        assert_eq!(
+            next_reqs.get("t-a").copied(),
+            Some(ha_types::DependencyRequirement::Submitted)
+        );
+        assert!(plan_swarm_rewire_depends_on(
+            &["t-a".into()],
+            &reqs,
+            None,
+            &["t-c".into()],
+            &[],
+            None,
+            "t-b",
+            &tasks,
+        )
+        .is_err());
+        assert!(plan_swarm_rewire_depends_on(
+            &["t-a".into()],
+            &reqs,
+            None,
+            &["t-dead".into()],
+            &[],
+            None,
+            "t-b",
+            &tasks,
+        )
+        .unwrap_err()
+        .contains("死上游依赖拒绝"));
     }
 
     #[test]

@@ -608,3 +608,343 @@ pub(super) fn op_plan_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
     ok_payload(json!({ "ok": true, "focus": focus, "planSteps": t.snapshot.plan_steps }))
 }
 
+fn is_midflight_manager_for_task(
+    caller_holder: &str,
+    caller_task_id: &str,
+    target: &ha_types::TaskSnapshot,
+) -> bool {
+    let is_owner_link = target.parent_task_id.as_deref() == Some(caller_task_id)
+        || target.creator_id.as_deref() == Some(caller_holder);
+    if is_owner_link {
+        return true;
+    }
+    let caller_can_force = ha_operators::fsm::lookup_role_policy_for_key(caller_holder, None, false)
+        .can_force_reopen_or_resume;
+    if !caller_can_force {
+        return false;
+    }
+    let Ok(caller) = ha_types::parse_canonical_agent_key(caller_holder) else {
+        return false;
+    };
+    let target_proj: Option<String> = target
+        .project_id
+        .as_deref()
+        .map(|p| ha_types::canonical_project_id(p).to_string())
+        .or_else(|| {
+            target
+                .agent_key
+                .as_deref()
+                .and_then(|k| ha_types::parse_canonical_agent_key(k).ok())
+                .map(|p| p.project_id)
+        });
+    target_proj.as_deref() == Some(caller.project_id.as_str())
+}
+
+fn parse_dependency_requirements_map(
+    raw_opt: Option<&Value>,
+) -> Result<Option<BTreeMap<String, ha_types::DependencyRequirement>>, String> {
+    let Some(raw) = raw_opt else {
+        return Ok(None);
+    };
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| "dependencyRequirements 必须是对象映射".to_string())?;
+    let mut parsed = BTreeMap::new();
+    for (dep_id, val) in obj {
+        let s = val
+            .as_str()
+            .ok_or_else(|| format!("dependencyRequirements.{dep_id} 必须是字符串"))?;
+        let req = match s.trim().to_ascii_lowercase().as_str() {
+            "submitted" => ha_types::DependencyRequirement::Submitted,
+            "accepted" => ha_types::DependencyRequirement::Accepted,
+            "verified" => ha_types::DependencyRequirement::Verified,
+            "legacysuccess" | "legacy_success" | "succeeded" | "completed" => {
+                ha_types::DependencyRequirement::LegacySuccess
+            }
+            other => {
+                return Err(format!(
+                    "dependencyRequirements.{dep_id} 非法值 `{other}`，仅允许 submitted/accepted/verified/legacySuccess"
+                ));
+            }
+        };
+        parsed.insert(dep_id.trim().to_string(), req);
+    }
+    Ok(Some(parsed))
+}
+
+pub(super) fn op_swarm_rewire(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    use ha_operators::dag_sched_op::{
+        evaluate_swarm_rewire_admission, plan_swarm_rewire_depends_on, SwarmRewireAdmissionAction,
+        SwarmRewireAdmissionFacts,
+    };
+    let target_tid = ctx.args.req_str("taskId")?.trim().to_string();
+    let target_snap = ctx
+        .rt
+        .get_task(&target_tid)
+        .ok_or_else(|| {
+            err_text(
+                AgentErrorCode::ResourceNotFound,
+                &format!("unknown task: {target_tid}"),
+            )
+        })?
+        .snapshot;
+    ha_operators::fsm::validate_swarm_send_task_scope(ctx.holder, &target_snap)?;
+
+    let has_replace_deps = ctx.call.arguments.contains_key("dependsOn");
+    let replace_deps_vec = if has_replace_deps {
+        Some(ctx.args.str_vec("dependsOn"))
+    } else {
+        None
+    };
+    let add_deps = ctx.args.str_vec("addDependsOn");
+    let remove_deps = ctx.args.str_vec("removeDependsOn");
+    let req_updates =
+        parse_dependency_requirements_map(ctx.args.raw("dependencyRequirements"))
+            .map_err(|m| err_text(AgentErrorCode::InvalidInput, &m))?;
+    let mutates_depends_on =
+        has_replace_deps || !add_deps.is_empty() || !remove_deps.is_empty() || req_updates.is_some();
+    let new_directive = ctx.args.trimmed("directive").filter(|s| !s.is_empty());
+    let new_title = ctx.args.trimmed("title").filter(|s| !s.is_empty());
+    let reason = ctx.args.trimmed("reason").filter(|s| !s.is_empty());
+    let mutates_directive_or_title = new_directive.is_some() || new_title.is_some();
+
+    let is_manager = is_midflight_manager_for_task(ctx.holder, ctx.task_id, &target_snap);
+    let is_running = target_snap.status == ha_types::TaskStatus::Running
+        || ctx.rt.read_state().active.contains(&target_tid);
+    let action = evaluate_swarm_rewire_admission(SwarmRewireAdmissionFacts {
+        is_archived: target_snap.archived,
+        is_closed: target_snap.stage == Some(TaskStage::Closed),
+        is_terminal: target_snap.status.is_terminal(),
+        is_manager,
+        is_running,
+        mutates_depends_on,
+        mutates_directive_or_title,
+    })
+    .map_err(|m| err_text(AgentErrorCode::InvalidInput, &m))?;
+
+    match action {
+        SwarmRewireAdmissionAction::Allow => {}
+        SwarmRewireAdmissionAction::RejectTerminal => {
+            return Err(err_text(
+                AgentErrorCode::TaskTerminalMutationForbidden,
+                &format!("任务 `{target_tid}` 已归档、关闭或处于终态，不可调整任务图。"),
+            ));
+        }
+        SwarmRewireAdmissionAction::RejectUnauthorized => {
+            return Err(err_text(
+                AgentErrorCode::CrossProjectAccessDenied,
+                &format!("当前角色无权调整任务 `{target_tid}` 的任务图。"),
+            ));
+        }
+        SwarmRewireAdmissionAction::RejectRunningDepMutation => {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                &format!(
+                    "任务 `{target_tid}` 正在运行中，禁止直接改写 dependsOn；请优先调用 swarm.send(taskId=\"{target_tid}\", deliveryMode=\"steer\") 原地纠偏，仅在无法挽救时再调用 swarm.stop 停止重排。"
+                ),
+            ));
+        }
+        SwarmRewireAdmissionAction::RejectEmptyMutation => {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                "swarm.rewire 至少需要提供 dependsOn / addDependsOn / removeDependsOn / dependencyRequirements / directive / title 之一。",
+            ));
+        }
+    }
+
+    let (next_deps, next_reqs) = if mutates_depends_on {
+        let tasks_snapshot = ctx.rt.read_state().tasks.clone();
+        plan_swarm_rewire_depends_on(
+            &target_snap.depends_on,
+            &target_snap.dependency_requirements,
+            replace_deps_vec.as_deref(),
+            &add_deps,
+            &remove_deps,
+            req_updates.as_ref(),
+            &target_tid,
+            &tasks_snapshot,
+        )
+        .map_err(|m| err_text(AgentErrorCode::InvalidInput, &m))?
+    } else {
+        (
+            target_snap.depends_on.clone(),
+            target_snap.dependency_requirements.clone(),
+        )
+    };
+
+    let mut upd = BTreeMap::new();
+    if mutates_depends_on {
+        upd.insert("dependsOn".into(), json!(next_deps));
+        let req_map: serde_json::Map<String, Value> = next_reqs
+            .iter()
+            .map(|(k, v)| {
+                let s = serde_json::to_value(v).unwrap_or(Value::String("legacySuccess".into()));
+                (k.clone(), s)
+            })
+            .collect();
+        upd.insert("dependencyRequirements".into(), Value::Object(req_map));
+    }
+    if let Some(dir) = new_directive {
+        upd.insert("directive".into(), Value::String(dir.to_string()));
+    }
+    if let Some(t) = new_title {
+        upd.insert("title".into(), Value::String(t.to_string()));
+    }
+    if let Some(r) = reason {
+        upd.insert("progressNote".into(), Value::String(format!("DAG 调整：{r}")));
+    }
+
+    ctx.rt
+        .persist_task_update(&target_tid, upd)
+        .map_err(|e| err_text(AgentErrorCode::OperationFailed, &format!("swarm.rewire 持久化失败：{e}")))?;
+
+    let was_blocked = target_snap.status == ha_types::TaskStatus::Blocked;
+    if was_blocked && mutates_depends_on {
+        ctx.rt
+            .ensure_delivery_queued(&target_tid)
+            .map_err(|e| err_text(AgentErrorCode::OperationFailed, &format!("swarm.rewire 恢复入队失败：{e}")))?;
+    }
+
+    ctx.rt.notify_dag_reevaluation(&target_tid, "task_rewired");
+    ctx.rt.drain_queue();
+
+    let rebuilt = ctx.rt.get_task(&target_tid).ok_or_else(|| {
+        err_text(
+            AgentErrorCode::ResourceNotFound,
+            &format!("unknown task after rewire: {target_tid}"),
+        )
+    })?;
+    ok_payload(json!({
+        "rewired": true,
+        "taskId": target_tid,
+        "dependsOn": next_deps,
+        "dependencyRequirements": rebuilt.snapshot.dependency_requirements,
+        "status": rebuilt.snapshot.status,
+    }))
+}
+
+pub(super) fn op_swarm_stop(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        use ha_operators::dag_sched_op::{
+            evaluate_swarm_stop_admission, SwarmStopAdmissionAction, SwarmStopAdmissionFacts,
+        };
+        let target_tid = ctx.args.req_str("taskId")?.trim().to_string();
+        let reason = ctx.args.req_str("reason")?.trim().to_string();
+        let cascade = ctx.args.bool_or("cascadeQueuedDependents", false);
+
+        let target_snap = ctx
+            .rt
+            .get_task(&target_tid)
+            .ok_or_else(|| {
+                err_text(
+                    AgentErrorCode::ResourceNotFound,
+                    &format!("unknown task: {target_tid}"),
+                )
+            })?
+            .snapshot;
+        ha_operators::fsm::validate_swarm_send_task_scope(ctx.holder, &target_snap)?;
+
+        let is_manager = is_midflight_manager_for_task(ctx.holder, ctx.task_id, &target_snap);
+        let action = evaluate_swarm_stop_admission(SwarmStopAdmissionFacts {
+            is_self_task: target_tid == ctx.task_id,
+            is_manager,
+            is_archived_or_closed_or_terminal: target_snap.archived
+                || target_snap.stage == Some(TaskStage::Closed)
+                || target_snap.status.is_terminal(),
+        })
+        .map_err(|m| err_text(AgentErrorCode::InvalidInput, &m))?;
+
+        match action {
+            SwarmStopAdmissionAction::Allow => {}
+            SwarmStopAdmissionAction::RejectSelfStop => {
+                return Err(err_text(
+                    AgentErrorCode::InvalidInput,
+                    "swarm.stop 禁止停止当前正在执行的自身任务；如需交回请调用 turn.end。",
+                ));
+            }
+            SwarmStopAdmissionAction::RejectUnauthorized => {
+                return Err(err_text(
+                    AgentErrorCode::CrossProjectAccessDenied,
+                    &format!("当前角色无权停止任务 `{target_tid}`。"),
+                ));
+            }
+            SwarmStopAdmissionAction::RejectTerminal => {
+                return Err(err_text(
+                    AgentErrorCode::TaskTerminalMutationForbidden,
+                    &format!("任务 `{target_tid}` 已归档、关闭或处于终态，无需再次停止。"),
+                ));
+            }
+        }
+
+        let target_proj = target_snap
+            .project_id
+            .as_deref()
+            .map(ha_types::canonical_project_id);
+        let queued_dependents: Vec<String> = if cascade {
+            let st = ctx.rt.read_state();
+            let mut stopped_set = std::collections::HashSet::new();
+            stopped_set.insert(target_tid.clone());
+            let mut found = Vec::new();
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for (tid, snap) in &st.tasks {
+                    if stopped_set.contains(tid)
+                        || snap.archived
+                        || snap.stage == Some(TaskStage::Closed)
+                        || !matches!(
+                            snap.status,
+                            ha_types::TaskStatus::Queued
+                                | ha_types::TaskStatus::Created
+                                | ha_types::TaskStatus::Blocked
+                        )
+                    {
+                        continue;
+                    }
+                    let same_proj = snap
+                        .project_id
+                        .as_deref()
+                        .map(ha_types::canonical_project_id)
+                        == target_proj;
+                    if !same_proj || !is_midflight_manager_for_task(ctx.holder, ctx.task_id, snap) {
+                        continue;
+                    }
+                    if snap.depends_on.iter().any(|d| stopped_set.contains(d)) {
+                        stopped_set.insert(tid.clone());
+                        found.push(tid.clone());
+                        changed = true;
+                    }
+                }
+            }
+            found
+        } else {
+            Vec::new()
+        };
+
+        ctx.rt
+            .stop_task(&target_tid, &reason)
+            .await
+            .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e.to_string()))?;
+
+        let mut cascaded = Vec::new();
+        let cascade_reason = format!("上游任务 `{target_tid}` 已停止：{reason}");
+        for dep_tid in queued_dependents {
+            if let Some(cur) = ctx.rt.get_task(&dep_tid) {
+                if !cur.snapshot.status.is_terminal() && cur.snapshot.stage != Some(TaskStage::Closed) {
+                    ctx.rt
+                        .stop_task(&dep_tid, &cascade_reason)
+                        .await
+                        .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e.to_string()))?;
+                    cascaded.push(dep_tid);
+                }
+            }
+        }
+
+        ok_payload(json!({
+            "stopped": true,
+            "taskId": target_tid,
+            "cascadedTaskIds": cascaded,
+        }))
+    })
+}
+

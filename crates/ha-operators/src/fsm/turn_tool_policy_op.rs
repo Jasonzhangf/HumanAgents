@@ -535,6 +535,7 @@ mod tests {
             "tool.help",
             "tool.call",
             "swarm.spawn",
+            "swarm.send",
             "swarm.list",
             "swarm.read",
             "write_file",
@@ -550,7 +551,7 @@ mod tests {
             .iter()
             .find(|t| t.name == "tool.help")
             .expect("tool.help present in L1");
-        for cold in ["swarm.send", "comm.inbox", "inbox.list", "bug.search"] {
+        for cold in ["comm.inbox", "inbox.list", "bug.search"] {
             assert!(
                 !explicit_idle.tools.iter().any(|t| t.name == cold),
                 "Cold tool `{cold}` must stay out of Explicit L1 schema"

@@ -436,8 +436,9 @@ async fn cross_project_dispatch_preserves_dependencies_and_waits_without_startin
         "rejected cross-project dispatch must mint zero tickets"
     );
 
-    // 2. Just-in-time cross-project dispatch: unfinished `dependsOn` MUST reject fail-closed;
-    //    once upstream satisfies `Accepted`, cross-project dispatch succeeds & preserves both fields.
+    // 2. Live DAG staging: unfinished `dependsOn` on an active cross-project upstream is now
+    //    allowed to stage cleanly (minting its ticket and staying queued until `Accepted`),
+    //    while dead/missing upstreams remain rejected fail-closed above.
     let early_cross = rt
         .handle_kernel_tool(
             &a_main.task_id,
@@ -448,7 +449,7 @@ async fn cross_project_dispatch_preserves_dependencies_and_waits_without_startin
                 name: "swarm.spawn".into(),
                 arguments: args(json!({
                     "title": "过早跨项目委托",
-                    "directive": "前置未验收前应拒绝提前派发",
+                    "directive": "前置未验收前允许挂接等待上游完成",
                     "toAgentKey": b_explicit,
                     "taskKind": "fast",
                     "dependsOn": [upstream.task_id.clone()],
@@ -460,11 +461,22 @@ async fn cross_project_dispatch_preserves_dependencies_and_waits_without_startin
         .await
         .unwrap();
     assert!(
-        !early_cross.ok && early_cross.output.contains("实时派发拒绝提前派发"),
-        "unfinished cross-project dependency must be rejected under JIT dispatch: {}",
+        early_cross.ok,
+        "staging cross-project dependency on active upstream must succeed under live DAG: {}",
         early_cross.output
     );
-    assert_eq!(rt.list_structured_tickets(None).len(), tickets_before);
+    let early_cross_tid = serde_json::from_str::<Value>(&early_cross.output).unwrap()["snapshot"]["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(rt.list_structured_tickets(None).len(), tickets_before + 1);
+    assert!(
+        !rt.store
+            .replay(&rt.store.journal_path(&early_cross_tid))
+            .iter()
+            .any(|e| e.kind == "task.started"),
+        "staged cross-project task must not start before upstream satisfies Accepted"
+    );
 
     let a_implicit = default_implicit_agent_for_project(&proj_a);
     let up_submit = rt
@@ -1598,18 +1610,18 @@ async fn just_in_time_dispatch_and_safe_idle_yielded_settlement_guards() {
         .to_string();
 
     let count_before = rt.list_tasks(None).len();
-    let rej_wait = rt
+    let stage_wait = rt
         .handle_kernel_tool(
             &leader.task_id,
             &leader,
             &imp_key,
             &ToolCall {
-                call_id: "jit-w2-rej".into(),
+                call_id: "jit-w2-stage".into(),
                 name: "swarm.spawn".into(),
                 arguments: args(json!({
                     "role": "worker",
-                    "title": "Premature Downstream",
-                    "directive": "must fail",
+                    "title": "Staged Downstream",
+                    "directive": "waits for active upstream",
                     "taskKind": "fast",
                     "dependsOn": [w1_id],
                     "deferred": true
@@ -1619,20 +1631,20 @@ async fn just_in_time_dispatch_and_safe_idle_yielded_settlement_guards() {
         )
         .await
         .unwrap();
-    assert!(!rej_wait.ok && rej_wait.output.contains("实时派发拒绝提前派发"));
+    assert!(stage_wait.ok, "staging downstream on active upstream must succeed: {}", stage_wait.output);
 
-    let rej_queue = rt
+    let stage_queue = rt
         .handle_kernel_tool(
             &leader.task_id,
             &leader,
             &imp_key,
             &ToolCall {
-                call_id: "jit-q-rej".into(),
+                call_id: "jit-q-stage".into(),
                 name: "swarm.spawn".into(),
                 arguments: args(json!({
                     "role": "worker",
-                    "title": "Premature Queued Downstream",
-                    "directive": "must fail queue order",
+                    "title": "Staged Queued Downstream",
+                    "directive": "queues behind active upstream",
                     "taskKind": "fast",
                     "deliveryMode": "queue",
                     "deferred": true
@@ -1642,8 +1654,8 @@ async fn just_in_time_dispatch_and_safe_idle_yielded_settlement_guards() {
         )
         .await
         .unwrap();
-    assert!(!rej_queue.ok && rej_queue.output.contains("实时派发拒绝提前派发"));
-    assert_eq!(rt.list_tasks(None).len(), count_before, "rejected pre-spawns must write zero tasks");
+    assert!(stage_queue.ok, "queue-mode staging behind active upstream must succeed: {}", stage_queue.output);
+    assert_eq!(rt.list_tasks(None).len(), count_before + 2, "staged downstreams must persist durably");
 
     // 2. Stopping a parent NEVER stamps an inactive IdleYielded child as ClosedSucceeded!
     let p_stop = rt

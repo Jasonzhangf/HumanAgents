@@ -86,6 +86,7 @@ pub use dispatch_policy_op::{
     lookup_admission_by_task_kind, lookup_admission_by_wire_kind, lookup_dispatch_purpose_policy,
     lookup_subagent_role_dispatch, parse_swarm_spawn_role_strict,
     resolve_collab_delivery_event_id, resolve_gate_tier_task_kind, validate_dispatch_archive_facts,
+    validate_swarm_send_task_scope,
     ArchiveRequirement, CanonicalDispatchKind, DispatchBugFact, DispatchPurposePolicyRow,
     DispatchResponseRow, DispatchReviewPolicy, RequestedSwarmRole, SubagentRoleDispatchRow,
     SwarmDispatchAdmissionRow, SwarmSendTaskAction, SwarmTopologyRoute, DISPATCH_PURPOSE_POLICY_TABLE, DISPATCH_RESPONSE_TABLE, SUBAGENT_ROLE_DISPATCH_TABLE,

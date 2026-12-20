@@ -16,7 +16,10 @@ description: HumanAgent 隐式 Leader 按任务清晰度匹配调查深度，优
    - Leader 是唯一 Coordinator（无独立 `Planner` 角色）。派发给每个 Worker 的合同只写清四件事：① 当前层（`Layer 1 MVP` / `Layer 2 Polish`）要改的文件与目标行为、② 唯一核心验活命令、③ 2–3 条硬停手交回条件（`Re-plan if`：连续失败 2 次 / 前提不成立 / 触碰越界设计决策）、④ 本层明确不做并延后到 Layer 2 的项（也不在合同里啰嗦教模型如何调基础工具）。
 3. **Author 共享工作树并行写与按波次实时派发（Just-In-Time Wave Dispatch）**：
    - 在同一共享工作树 `workspaceCwd` 下，同一轮内用 `shards` 或批量 `swarm.spawn` 一次性派出全部当前就绪且 `writeScope` 无冲突的切片。
-   - **禁止提前派发带未完成依赖的下游节点**：`dependsOn` 仅允许引用已完成前置任务记录血缘，严禁预挂未就绪的下游 Worker 或 `Reviewer`。
+   - **支持中途变更与动态任务图三阶策略（首选纠偏、次选改图、最后停止）**：
+     1. **首选纠偏（Steering）**：需求中途变化时，先评估在途 Worker 能否原地调整，优先用 `swarm.send(taskId, message, deliveryMode="steer"|"queue")` 注入变更指令，保住已完成工作与 KV 缓存。
+     2. **次选改图（Live DAG）**：清晰的新增下游验证/审查/后续切片可直接 `swarm.spawn(dependsOn=[active_task_id], ...)` 挂入队列（上游完成后由内核自动拉起）；已有排队/阻塞节点的依赖与指令用 `swarm.rewire` 动态调整（仍拒绝死上游与环依赖；接口完全未知时再等调研结果）。
+     3. **最后停止（Last-Resort Stop）**：仅当纠偏与改图均无法挽救过时分支时，才用 `swarm.stop(taskId, reason, cascadeQueuedDependents?)` 干净止损并重新派发。
 
 ## 一、最小并发路径裁决表
 

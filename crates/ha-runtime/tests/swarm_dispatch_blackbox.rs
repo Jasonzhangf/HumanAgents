@@ -953,17 +953,17 @@ async fn sample_06_child_reverse_dependency_on_parent_rejected_before_creation()
         .as_str()
         .unwrap()
         .to_string();
-    let c2_early = rt
+    let c2_staged = rt
         .handle_kernel_tool(
             &imp.snapshot.task_id,
             &imp.snapshot,
             &implicit_key,
             &ToolCall {
-                call_id: "s06-early-c2".into(),
+                call_id: "s06-staged-c2".into(),
                 name: "swarm.spawn".into(),
                 arguments: mk_args(json!({
-                    "title": "提前派发后继子任务 C2",
-                    "directive": "应拒绝提前等待",
+                    "title": "提前挂队后继子任务 C2",
+                    "directive": "上游完成后自动拉起",
                     "role": "worker",
                     "taskKind": "fast",
                     "dependsOn": [c1_id],
@@ -974,9 +974,9 @@ async fn sample_06_child_reverse_dependency_on_parent_rejected_before_creation()
         .await
         .unwrap();
     assert!(
-        !c2_early.ok && c2_early.output.contains("实时派发拒绝提前派发"),
-        "pre-spawning C2 before C1 completes must be rejected: {}",
-        c2_early.output
+        c2_staged.ok,
+        "staging C2 on active C1 must succeed under live DAG: {}",
+        c2_staged.output
     );
     let c1_snap = rt.get_task(&c1_id).unwrap().snapshot;
     let c1_done = rt

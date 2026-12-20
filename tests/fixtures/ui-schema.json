@@ -814,10 +814,10 @@
       "acpMethods": 10,
       "events": 75,
       "httpUiOps": 114,
-      "modelTools": 85,
-      "operations": 195,
+      "modelTools": 88,
+      "operations": 198,
       "permissions": 154,
-      "toolDisplay": 92
+      "toolDisplay": 96
     },
     "events": [
       {
@@ -2563,37 +2563,30 @@
         "id": "ask.user",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Ask user for spec_confirm/approval_blocker decision (ends turn).",
+          "description": "Ask user (ends turn).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "acceptanceCriteria": {
-                "description": "Required for spec_confirm.",
                 "type": "string"
               },
               "approvalItem": {
-                "description": "Required for approval_blocker.",
                 "type": "string"
               },
               "background": {
-                "description": "Required for approval_blocker.",
                 "type": "string"
               },
               "blocker": {
-                "description": "Required for approval_blocker.",
                 "type": "string"
               },
               "doneSoFar": {
-                "description": "Required for approval_blocker.",
                 "type": "string"
               },
               "executionPlan": {
-                "description": "Required for spec_confirm.",
                 "type": "string"
               },
               "mode": {
-                "description": "'spec_confirm' or 'approval_blocker' (default).",
                 "enum": [
                   "approval_blocker",
                   "spec_confirm"
@@ -2601,38 +2594,30 @@
                 "type": "string"
               },
               "multiSelect": {
-                "description": "Multi-select flag.",
                 "type": "boolean"
               },
               "openQuestions": {
-                "description": "Optional for spec_confirm.",
                 "type": "string"
               },
               "options": {
-                "description": "Actionable options.",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               },
               "question": {
-                "description": "Summary headline question.",
                 "type": "string"
               },
               "recommended": {
-                "description": "Optional for spec_confirm.",
                 "type": "string"
               },
               "specSummary": {
-                "description": "Required for spec_confirm.",
                 "type": "string"
               },
               "whyAgentCannotDo": {
-                "description": "Required for approval_blocker.",
                 "type": "string"
               },
               "whyHumanRequired": {
-                "description": "Required for approval_blocker.",
                 "type": "string"
               }
             },
@@ -3807,7 +3792,7 @@
         "id": "code.search",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Fast text & file search (.md, .toml, .json, logs, code).",
+          "description": "Search text and files.",
           "execClass": "pure_readonly",
           "exposeToModel": true,
           "params": {
@@ -4291,7 +4276,7 @@
         "id": "edit_file",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Replace an exact substring in a file.",
+          "description": "Replace exact text in file.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -4306,7 +4291,7 @@
                 "type": "string"
               },
               "purpose": {
-                "description": "Optional concise human-readable purpose for this call",
+                "description": "Short purpose.",
                 "type": "string"
               }
             },
@@ -4415,7 +4400,7 @@
         "id": "exec_command",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Run shell command (<=5s inline; >5s detaches to jobId).",
+          "description": "Run shell (>5s detaches).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -4424,23 +4409,18 @@
                 "type": "string"
               },
               "managed": {
-                "description": "If true, detach immediately returning jobId.",
                 "type": "boolean"
               },
               "purpose": {
-                "description": "Optional concise human-readable purpose for this call",
                 "type": "string"
               },
               "timeoutMs": {
-                "description": "Total timeout override in ms (default 180000; managed 600000; max 3600000).",
                 "type": "integer"
               },
               "timeoutSecs": {
-                "description": "Total timeout override in seconds (default 180; managed 600; max 3600).",
                 "type": "integer"
               },
               "wakePolicy": {
-                "description": "Interrupt wakeup policy: 'each' (default) or 'all'.",
                 "enum": [
                   "each",
                   "all"
@@ -4474,13 +4454,12 @@
         "id": "file.deliver",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Deliver a local file or image to paired mobile/desktop terminal(s) via ZTerm (with 48h offline queue).",
+          "description": "Deliver file/image to mobile/desktop via ZTerm.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "action": {
-                "description": "Default 'send'",
                 "enum": [
                   "send",
                   "list",
@@ -4489,19 +4468,16 @@
                 "type": "string"
               },
               "attachmentId": {
-                "description": "Required for action='status'",
                 "type": "string"
               },
               "message": {
-                "description": "Optional caption/message",
                 "type": "string"
               },
               "path": {
-                "description": "Local file path (required for action='send')",
                 "type": "string"
               },
               "target": {
-                "description": "'mobile' (default), 'all', or deviceId/name",
+                "description": "'mobile'|'all'|device",
                 "type": "string"
               }
             },
@@ -4787,33 +4763,27 @@
         "id": "image.generate",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Generate or edit an image via configured image_gen provider route.",
+          "description": "Generate or edit an image via image_gen route.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "aspectRatio": {
-                "description": "e.g. '1:1', '16:9', '9:16', '3:4'",
                 "type": "string"
               },
               "deliverToMobile": {
-                "description": "Default true (override config)",
                 "type": "boolean"
               },
               "model": {
-                "description": "Optional model override",
                 "type": "string"
               },
               "outputPath": {
-                "description": "Optional workspace copy path",
                 "type": "string"
               },
               "prompt": {
-                "description": "Image prompt or edit instructions",
                 "type": "string"
               },
               "providerId": {
-                "description": "Optional provider override",
                 "type": "string"
               },
               "quality": {
@@ -4826,18 +4796,15 @@
                 "type": "string"
               },
               "referenceImages": {
-                "description": "Up to 5 local reference image paths",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               },
               "size": {
-                "description": "e.g. '1024x1024', '1536x1024', 'auto'",
                 "type": "string"
               },
               "transparentBackground": {
-                "description": "Default false",
                 "type": "boolean"
               }
             },
@@ -6742,7 +6709,7 @@
         "id": "read_file",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Read a text file in the workspace.",
+          "description": "Read workspace text file.",
           "execClass": "pure_readonly",
           "exposeToModel": true,
           "params": {
@@ -6751,7 +6718,7 @@
                 "type": "string"
               },
               "purpose": {
-                "description": "Optional concise human-readable purpose for this call",
+                "description": "Short purpose.",
                 "type": "string"
               }
             },
@@ -6781,17 +6748,16 @@
         "id": "read_image",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Read local image (png/jpg/webp/gif) into next request.",
+          "description": "Read local image once.",
           "execClass": "pure_readonly",
           "exposeToModel": true,
           "params": {
             "properties": {
               "path": {
-                "description": "Local image file path (absolute or relative to workspace).",
                 "type": "string"
               },
               "purpose": {
-                "description": "Optional concise human-readable purpose for this call",
+                "description": "Short purpose.",
                 "type": "string"
               }
             },
@@ -7460,24 +7426,21 @@
         "id": "swarm.list",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "List tasks, slots, board lanes, tickets/bugs, and approvals.",
+          "description": "List tasks/board/tickets.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
             "properties": {
               "includeHistory": {
-                "description": "Include recent terminal tasks.",
                 "type": "boolean"
               },
               "includeTickets": {
-                "description": "Include project tickets/bugs.",
                 "type": "boolean"
               },
               "limit": {
                 "type": "number"
               },
               "onlySubagents": {
-                "description": "List direct child subagents only.",
                 "type": "boolean"
               },
               "projectId": {
@@ -7618,7 +7581,7 @@
         "id": "swarm.read",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Read task state, review receipt, or ticket record.",
+          "description": "Read task/receipt/ticket.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
@@ -7627,7 +7590,6 @@
                 "type": "string"
               },
               "includeTranscript": {
-                "description": "Include recent turn messages.",
                 "type": "boolean"
               },
               "indexId": {
@@ -7658,6 +7620,82 @@
       },
       {
         "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "swarm.rewire",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Mutate dependencies or directive of a queued/waiting/blocked task.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "addDependsOn": {
+                "description": "Upstream taskIds to add.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "dependencyRequirements": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Optional taskId -> submitted|accepted|verified map.",
+                "type": "object"
+              },
+              "dependsOn": {
+                "description": "Replace full dependsOn list.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "directive": {
+                "description": "Updated objective/strategy for queued/waiting task.",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Why the task graph changed.",
+                "type": "string"
+              },
+              "removeDependsOn": {
+                "description": "Upstream taskIds to remove.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "taskId": {
+                "description": "Target non-terminal taskId.",
+                "type": "string"
+              },
+              "title": {
+                "description": "Updated short title.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "taskId"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "non_closed_only",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 15,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
         "aliases": [
           "comm.send"
         ],
@@ -7665,7 +7703,7 @@
         "id": "swarm.send",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Message or steer a task or agent.",
+          "description": "Steer/message task (Tier-1).",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -7674,15 +7712,12 @@
                 "type": "boolean"
               },
               "body": {
-                "description": "Alias for message.",
                 "type": "string"
               },
               "deliveryEventId": {
-                "description": "Idempotent delivery ID.",
                 "type": "string"
               },
               "deliveryMode": {
-                "description": "Delivery mode.",
                 "enum": [
                   "steer",
                   "queue"
@@ -7690,26 +7725,21 @@
                 "type": "string"
               },
               "directive": {
-                "description": "Alias for message.",
                 "type": "string"
               },
               "message": {
-                "description": "Message text.",
                 "type": "string"
               },
               "subject": {
                 "type": "string"
               },
               "taskId": {
-                "description": "Target taskId to steer.",
                 "type": "string"
               },
               "toAgentKey": {
-                "description": "Target agent key.",
                 "type": "string"
               },
               "wake": {
-                "description": "Wake recipient.",
                 "type": "boolean"
               }
             },
@@ -7744,18 +7774,15 @@
           "params": {
             "properties": {
               "afterTaskId": {
-                "description": "Optional predecessor taskId when deliveryMode='queue'.",
                 "type": "string"
               },
               "bugIds": {
-                "description": "Optional BUG-... / FEAT-... IDs for ledger tracking (auto-inherited from parent if omitted).",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               },
               "deliveryMode": {
-                "description": "Dispatch mode: parallel (default), queue, or steer.",
                 "enum": [
                   "parallel",
                   "queue",
@@ -7767,42 +7794,33 @@
                 "additionalProperties": {
                   "type": "string"
                 },
-                "description": "Optional taskId -> submitted|accepted|verified map for dependsOn edges.",
                 "type": "object"
               },
               "dependsOn": {
-                "description": "Settled/completed upstream task IDs gating start.",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               },
               "directive": {
-                "description": "Self-contained objective, constraints, and acceptance criteria.",
                 "type": "string"
               },
               "forkFromTaskId": {
-                "description": "Same-project source reference only; read evidence via swarm.read(includeTranscript=false).",
                 "type": "string"
               },
               "leaderAgentKey": {
-                "description": "Optional Implicit Leader agent key override.",
                 "type": "string"
               },
               "parentTaskId": {
-                "description": "Optional explicit parent taskId override.",
                 "type": "string"
               },
               "providerId": {
-                "description": "Optional alternative providerId override.",
                 "type": "string"
               },
               "requiresManagerAcceptance": {
-                "description": "When true, request Manager task.accept/task.reject decision on submission.",
                 "type": "boolean"
               },
               "role": {
-                "description": "Implicit Leader assigns 'worker' (Reader/Author), 'reviewer', or 'auditor'. Explicit omits role.",
                 "enum": [
                   "",
                   "lead",
@@ -7813,7 +7831,6 @@
                 "type": "string"
               },
               "shards": {
-                "description": "Preferred for parallel fan-out: spawn sibling tasks in parallel under the same role and parent.",
                 "items": {
                   "properties": {
                     "bugIds": {
@@ -7867,7 +7884,6 @@
                 "type": "array"
               },
               "subagentRole": {
-                "description": "Alias for role.",
                 "enum": [
                   "",
                   "lead",
@@ -7878,11 +7894,9 @@
                 "type": "string"
               },
               "targetTaskId": {
-                "description": "Target running taskId when deliveryMode='steer'.",
                 "type": "string"
               },
               "taskKind": {
-                "description": "Top-level Explicit -> Implicit classification: simple/fast/search/discussion (no archive) or bug/debug/feature/dev/work (needs open Bug/Feature).",
                 "enum": [
                   "simple",
                   "fast",
@@ -7898,23 +7912,18 @@
                 "type": "string"
               },
               "ticketId": {
-                "description": "Optional existing Ticket ID to bind/reuse.",
                 "type": "string"
               },
               "title": {
-                "description": "Short human-readable task or subagent title.",
                 "type": "string"
               },
               "toAgentKey": {
-                "description": "Target agent key (e.g. '<projectId>:explicit' for cross-project delegation).",
                 "type": "string"
               },
               "workspaceCwd": {
-                "description": "Share one Git worktree across the delivery.",
                 "type": "string"
               },
               "writeScope": {
-                "description": "Optional suggested file, directory, or git worktree paths.",
                 "items": {
                   "type": "string"
                 },
@@ -7931,6 +7940,51 @@
             "actor": "ceo",
             "additionalActors": [],
             "guard": "explicit_or_ceo_target_only",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 15,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "swarm.stop",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Stop an obsolete child task (last resort after steer/rewire).",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "cascadeQueuedDependents": {
+                "description": "Also stop queued downstream tasks depending on this task (default false).",
+                "type": "boolean"
+              },
+              "reason": {
+                "description": "Why steering cannot salvage this task.",
+                "type": "string"
+              },
+              "taskId": {
+                "description": "Target child taskId to stop (last resort after evaluating steer/rewire).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "taskId",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "live_task_only",
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
@@ -8284,13 +8338,12 @@
         "id": "task.close",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Formally close completed task (ReviewReceipt enforced).",
+          "description": "Close completed task.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "deliveryOutcome": {
-                "description": "Delivery outcome.",
                 "enum": [
                   "investigated_only",
                   "plan_proposed",
@@ -8305,15 +8358,13 @@
                 "type": "string"
               },
               "summary": {
-                "description": "Short internal 1-line checkpoint log (recorded in checkpoint history, not the user answer).",
                 "type": "string"
               },
               "taskId": {
-                "description": "Target taskId; omit or \"\" for own root session.",
                 "type": "string"
               },
               "userReply": {
-                "description": "Required complete, self-contained final answer shown directly to the user when closing own succeeded Explicit/CEO task (forbidden on internal child tasks). Answer the user's exact request directly in plain language—concise by default, full scannable list/details whenever requested; never write phantom pointers like '详见正文' or internal meta-talk.",
+                "description": "Final user answer.",
                 "type": "string"
               }
             },
@@ -8558,21 +8609,18 @@
         "id": "task.set_title",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Set concise intent title (8-24 chars) on a new user request.",
+          "description": "Set intent title.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "sessionTitle": {
-                "description": "Optional short workspace/session name.",
                 "type": "string"
               },
               "taskId": {
-                "description": "Omit or \"\" for current root task.",
                 "type": "string"
               },
               "title": {
-                "description": "Concise plain-text title (8-24 chars).",
                 "type": "string"
               }
             },
@@ -9200,17 +9248,15 @@
         "id": "tool.call",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Invoke any authorized Layer-2 cold tool by name with JSON arguments.",
+          "description": "Call authorized cold tool by name.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "arguments": {
-                "description": "JSON arguments object for the target tool.",
                 "type": "object"
               },
               "name": {
-                "description": "Target authorized tool name.",
                 "type": "string"
               }
             },
@@ -9240,17 +9286,15 @@
         "id": "tool.help",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Load schemas, parameter docs, examples for any hot/cold tool.",
+          "description": "Get schemas/examples for any tool.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
             "properties": {
               "group": {
-                "description": "Group code or 'all'.",
                 "type": "string"
               },
               "names": {
-                "description": "Specific tool names to inspect.",
                 "items": {
                   "type": "string"
                 },
@@ -9280,13 +9324,12 @@
         "id": "turn.end",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Commit checkpoint and end current turn.",
+          "description": "Commit checkpoint and end turn.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "deliveryOutcome": {
-                "description": "Structured delivery state.",
                 "enum": [
                   "investigated_only",
                   "plan_proposed",
@@ -9315,25 +9358,23 @@
                 "type": "string"
               },
               "reportPath": {
-                "description": "Required for Reviewer: path from review.write_report.",
+                "description": "Report path.",
                 "type": "string"
               },
               "result": {
                 "type": "string"
               },
               "summary": {
-                "description": "Mandatory summary committed to checkpoint / returned to issuer.",
                 "type": "string"
               },
               "title": {
                 "type": "string"
               },
               "userSummary": {
-                "description": "Optional progress/standby note shown to user (Explicit/CEO only).",
                 "type": "string"
               },
               "verdict": {
-                "description": "Required for Reviewer: 'ok' or 'rejected'.",
+                "description": "Reviewer verdict.",
                 "enum": [
                   "ok",
                   "rejected"
@@ -9341,11 +9382,9 @@
                 "type": "string"
               },
               "waitSinceBoardSeq": {
-                "description": "Highest observed Swarm Board seq.",
                 "type": "integer"
               },
               "wakeOn": {
-                "description": "Board wakeup filter.",
                 "enum": [
                   "mentions",
                   "any"
@@ -9376,27 +9415,27 @@
       {
         "acp": [],
         "aliases": [
-          "user.update"
+          "present"
         ],
         "httpUi": [],
-        "id": "user.reply",
+        "id": "user.present",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Live UI updates and rich artifacts for the user session (no turn end).",
+          "description": "Present artifacts/content in UI.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
               "files": {
-                "description": "Deliverable files rendered as cross-platform file cards.",
                 "items": {
                   "properties": {
+                    "description": {
+                      "type": "string"
+                    },
                     "label": {
-                      "description": "Display label.",
                       "type": "string"
                     },
                     "path": {
-                      "description": "Deliverable file path.",
                       "type": "string"
                     }
                   },
@@ -9408,26 +9447,130 @@
                 "type": "array"
               },
               "focus": {
-                "description": "Short live status phrase refreshed immediately on the session status pill.",
+                "type": "string"
+              },
+              "items": {
+                "items": {
+                  "properties": {
+                    "caption": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "content": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "html": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": [
+                        "html_file",
+                        "html",
+                        "markdown_file",
+                        "markdown",
+                        "image",
+                        "table",
+                        "mermaid",
+                        "file",
+                        "link"
+                      ],
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "table": {
+                      "type": "object"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "url": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "message": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "same_channel_reply",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 3,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [
+          "user.update"
+        ],
+        "httpUi": [],
+        "id": "user.reply",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Post update/artifact to chat.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "files": {
+                "items": {
+                  "properties": {
+                    "label": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "focus": {
                 "type": "string"
               },
               "html": {
-                "description": "Inline HTML page/snippet rendered as an interactive HTML preview block.",
                 "type": "string"
               },
               "htmlPath": {
-                "description": "Path to a static .html file on disk; rendered as an interactive HTML preview card (modal on desktop, native browser on mobile).",
                 "type": "string"
               },
               "images": {
-                "description": "Local image file paths rendered inline in the session.",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               },
               "kind": {
-                "description": "Update kind.",
                 "enum": [
                   "ack",
                   "progress",
@@ -9437,24 +9580,22 @@
                 ],
                 "type": "string"
               },
+              "markdownPath": {
+                "type": "string"
+              },
               "mermaid": {
-                "description": "Optional Mermaid diagram source rendered directly in the session.",
                 "type": "string"
               },
               "message": {
-                "description": "Main prose or Markdown update shown directly in the user session.",
                 "type": "string"
               },
               "table": {
-                "description": "Structured table `{ caption?: string, headers: string[], rows: string[][] }` rendered as a GFM table.",
                 "type": "object"
               },
               "title": {
-                "description": "Optional card/section headline for this update or deliverable.",
                 "type": "string"
               },
               "url": {
-                "description": "Optional http/https preview URL rendered as a clickable link.",
                 "type": "string"
               }
             },
@@ -9769,7 +9910,7 @@
         "id": "write_file",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Create or overwrite a workspace file.",
+          "description": "Write workspace file.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -9781,7 +9922,7 @@
                 "type": "string"
               },
               "purpose": {
-                "description": "Optional concise human-readable purpose for this call",
+                "description": "Short purpose.",
                 "type": "string"
               }
             },
@@ -11204,6 +11345,18 @@
       },
       {
         "fileIoKind": "",
+        "label": "调整任务图",
+        "name": "swarm.rewire",
+        "summaryKind": "task_generic"
+      },
+      {
+        "fileIoKind": "",
+        "label": "停止子任务",
+        "name": "swarm.stop",
+        "summaryKind": "task_generic"
+      },
+      {
+        "fileIoKind": "",
         "label": "读取检查点",
         "name": "checkpoint.read",
         "summaryKind": "task_ref"
@@ -11494,6 +11647,18 @@
         "fileIoKind": "",
         "label": "更新用户界面",
         "name": "user.update",
+        "summaryKind": "user_reply"
+      },
+      {
+        "fileIoKind": "",
+        "label": "呈现交付物",
+        "name": "user.present",
+        "summaryKind": "user_reply"
+      },
+      {
+        "fileIoKind": "",
+        "label": "呈现交付物",
+        "name": "present",
         "summaryKind": "user_reply"
       },
       {

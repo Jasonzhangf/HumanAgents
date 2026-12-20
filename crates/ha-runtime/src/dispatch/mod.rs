@@ -139,6 +139,8 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("swarm.board", "Board", Some(("Task", "projects_to", "downward")), "readonly_query", sync_tool!(context_memory::op_swarm_board)),
     kt_op("board.messages", "Board", Some(("Task", "projects_to", "downward")), "readonly_query", sync_tool!(context_memory::op_swarm_board)),
     kt_op("swarm.model", "Task", None, "non_closed_only", sync_tool!(context_memory::op_swarm_model)),
+    kt_op("swarm.rewire", "Task", None, "non_closed_only", sync_tool!(task_mutate::op_swarm_rewire)),
+    kt_op("swarm.stop", "Task", None, "live_task_only", async_tool!(task_mutate::op_swarm_stop)),
     // Task lifecycle, planning, review & turn end (11)
     kt_op("task.create", "Task", Some(("Task", "spawns", "downward")), "explicit_or_ceo_target_only", async_tool!(task_create::op_task_create)),
     kt_op("task.inspect", "Task", None, "scoped_read", sync_tool!(task_mutate::op_task_inspect)),

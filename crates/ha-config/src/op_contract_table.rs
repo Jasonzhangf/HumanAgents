@@ -554,7 +554,7 @@ use ToolGroupId as G;
 use TurnExitMode::{EndTurnAlways, EndTurnWhenSelfTask};
 
 const SRC: &str = "crates/ha-config/src/op_contract_table.rs:1";
-const PURPOSE_DESC: &str = "Optional concise human-readable purpose for this call";
+const PURPOSE_DESC: &str = "Short purpose.";
 const TASK_KINDS: &[&str] = &[
     "simple",
     "fast",
@@ -668,71 +668,71 @@ const SWARM_SHARD_PARAMS: &[ParamSpec] = &[
     opt("workspaceCwd", Str, "Shared root task worktree for this shard. Inherit it when already bound."),
 ];
 const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
-    req("title", Str, "Short human-readable task or subagent title."),
-    req("directive", Str, "Self-contained objective, constraints, and acceptance criteria."),
-    opt("role", StrEnum(SWARM_ROLES), "Implicit Leader assigns 'worker' (Reader/Author), 'reviewer', or 'auditor'. Explicit omits role."),
-    opt("subagentRole", StrEnum(SWARM_ROLES), "Alias for role."),
-    opt_for("taskKind", StrEnum(TASK_KINDS), "Top-level Explicit -> Implicit classification: simple/fast/search/discussion (no archive) or bug/debug/feature/dev/work (needs open Bug/Feature).", R::MGR_PATROL),
-    opt("deliveryMode", StrEnum(DELIVERY_MODES), "Dispatch mode: parallel (default), queue, or steer."),
-    opt("targetTaskId", Str, "Target running taskId when deliveryMode='steer'."),
-    opt("afterTaskId", Str, "Optional predecessor taskId when deliveryMode='queue'."),
-    opt_for("toAgentKey", Str, "Target agent key (e.g. '<projectId>:explicit' for cross-project delegation).", R::MGR_PATROL),
-    opt_for("leaderAgentKey", Str, "Optional Implicit Leader agent key override.", R::MGR_PATROL),
-    opt_for("parentTaskId", Str, "Optional explicit parent taskId override.", R::IMPLICIT),
-    opt("dependsOn", StrArray, "Settled/completed upstream task IDs gating start."),
-    opt_for("dependencyRequirements", StrMap, "Optional taskId -> submitted|accepted|verified map for dependsOn edges.", R::IMPLICIT),
-    opt_for("requiresManagerAcceptance", Bool, "When true, request Manager task.accept/task.reject decision on submission.", R::IMPLICIT),
-    opt("writeScope", StrArray, "Optional suggested file, directory, or git worktree paths."),
-    opt("workspaceCwd", Str, "Share one Git worktree across the delivery."),
-    opt_for("ticketId", Str, "Optional existing Ticket ID to bind/reuse.", R::MGR_PATROL),
-    opt("bugIds", StrArray, "Optional BUG-... / FEAT-... IDs for ledger tracking (auto-inherited from parent if omitted)."),
-    opt("providerId", Str, "Optional alternative providerId override."),
-    opt_for("forkFromTaskId", Str, "Same-project source reference only; read evidence via swarm.read(includeTranscript=false).", R::IMPLICIT),
-    opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "Preferred for parallel fan-out: spawn sibling tasks in parallel under the same role and parent.", R::IMPLICIT),
+    req("title", Str, ""),
+    req("directive", Str, ""),
+    opt("role", StrEnum(SWARM_ROLES), ""),
+    opt("subagentRole", StrEnum(SWARM_ROLES), ""),
+    opt_for("taskKind", StrEnum(TASK_KINDS), "", R::MGR_PATROL),
+    opt("deliveryMode", StrEnum(DELIVERY_MODES), ""),
+    opt("targetTaskId", Str, ""),
+    opt("afterTaskId", Str, ""),
+    opt_for("toAgentKey", Str, "", R::MGR_PATROL),
+    opt_for("leaderAgentKey", Str, "", R::MGR_PATROL),
+    opt_for("parentTaskId", Str, "", R::IMPLICIT),
+    opt("dependsOn", StrArray, ""),
+    opt_for("dependencyRequirements", StrMap, "", R::IMPLICIT),
+    opt_for("requiresManagerAcceptance", Bool, "", R::IMPLICIT),
+    opt("writeScope", StrArray, ""),
+    opt("workspaceCwd", Str, ""),
+    opt_for("ticketId", Str, "", R::MGR_PATROL),
+    opt("bugIds", StrArray, ""),
+    opt("providerId", Str, ""),
+    opt_for("forkFromTaskId", Str, "", R::IMPLICIT),
+    opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "", R::IMPLICIT),
 ];
 
 // @table:config object=OperationContract module=op_contract_table
 pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     // 0. Layer-1 / Layer-2 Meta-Tool Bridge (2)
     kr_ro("tool.help", R::ALL, perm("all_agents", "readonly_query", SRC),
-        "Load schemas, parameter docs, examples for any hot/cold tool.",
-        &[opt("group", Str, "Group code or 'all'."), opt("names", StrArray, "Specific tool names to inspect.")])
+        "Get schemas/examples for any tool.",
+        &[opt("group", Str, ""), opt("names", StrArray, "")])
         .with_group(G::Core).with_hot(R::ALL)
         .with_l2("Example: tool.help(group=\"ledger\") or tool.help(names=[\"patrol.create\", \"turn.end\"])."),
     kr_mut("tool.call", R::ALL, perm("all_agents", "meta_tool_unwrap", SRC),
-        "Invoke any authorized Layer-2 cold tool by name with JSON arguments.",
-        &[req("name", Str, "Target authorized tool name."), opt("arguments", AnyObj, "JSON arguments object for the target tool.")])
+        "Call authorized cold tool by name.",
+        &[req("name", Str, ""), opt("arguments", AnyObj, "")])
         .with_group(G::Core).with_hot(R::ALL)
         .with_l2("Example: tool.call(name=\"bug.search\", arguments={\"query\":\"login\"}). Subject to identical role, sandbox, and busy-gate permissions."),
 
     // 1. Workspace & Code Intelligence Operators (10)
     ws_ro("read_file", R::ALL, perm("all_agents", "sandbox_read", SRC),
-        "Read a text file in the workspace.",
+        "Read workspace text file.",
         &[req("path", Str, ""), opt("purpose", Str, PURPOSE_DESC)])
         .with_group(G::Workspace).with_hot(R::ALL)
         .with_l2("Alias: file.read. Example: read_file(path=\"src/main.rs\")."),
     ws_ro("read_image", R::ALL, perm("all_agents", "sandbox_read", SRC),
-        "Read local image (png/jpg/webp/gif) into next request.",
-        &[req("path", Str, "Local image file path (absolute or relative to workspace)."), opt("purpose", Str, PURPOSE_DESC)])
+        "Read local image once.",
+        &[req("path", Str, ""), opt("purpose", Str, PURPOSE_DESC)])
         .with_group(G::Workspace).with_hot(R::ALL)
         .with_l2("Image bytes are sent ONLY in the next single model request; subsequent turns retain only a text placeholder. Re-call read_image if needed. Example: read_image(path=\"screenshots/home.png\")."),
     ws_mut("write_file", R::WORKSPACE_WRITERS, perm("exec_agents", "sandbox_write_scope", SRC),
-        "Create or overwrite a workspace file.",
+        "Write workspace file.",
         &[req("path", Str, ""), req("content", Str, ""), opt("purpose", Str, PURPOSE_DESC)])
         .with_group(G::Workspace).with_hot(R::WORKSPACE_WRITERS)
         .with_l2("Alias: file.write. Example: write_file(path=\"docs/note.md\", content=\"...\")."),
     ws_mut("edit_file", R::WORKSPACE_WRITERS, perm("exec_agents", "sandbox_write_scope", SRC),
-        "Replace an exact substring in a file.",
+        "Replace exact text in file.",
         &[req("path", Str, ""), req("oldText", Str, ""), req("newText", Str, ""), opt("purpose", Str, PURPOSE_DESC)])
         .with_group(G::Workspace).with_hot(R::WORKSPACE_WRITERS)
         .with_l2("Alias: file.edit. `oldText` must match exact existing text including whitespace."),
     ws_mut("exec_command", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "sandbox_and_safety_guard", SRC),
-        "Run shell command (<=5s inline; >5s detaches to jobId).",
-        &[req("command", Str, ""), opt("purpose", Str, PURPOSE_DESC), opt("timeoutMs", Int, "Total timeout override in ms (default 180000; managed 600000; max 3600000)."), opt("timeoutSecs", Int, "Total timeout override in seconds (default 180; managed 600; max 3600)."), opt("managed", Bool, "If true, detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "Interrupt wakeup policy: 'each' (default) or 'all'.")])
+        "Run shell (>5s detaches).",
+        &[req("command", Str, ""), opt("purpose", Str, ""), opt("timeoutMs", Int, ""), opt("timeoutSecs", Int, ""), opt("managed", Bool, ""), opt("wakePolicy", StrEnum(&["each", "all"]), "")])
         .with_group(G::Workspace).with_hot(R::ALL_NON_DESIGN.without(R::MEMORY))
         .with_l2("Alias: shell. Commands >5s (or managed=true) losslessly auto-detach into ManagedExecJob and return jobId—immediately call turn.end(outcome=\"succeeded\") to sleep until interrupt delivery wakes you (never spin-poll exec.status in the same turn). Example: exec_command(command=\"cargo test -p ha-config\", managed=true, wakePolicy=\"each\")."),
     ws_ro("code.search", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
-        "Fast text & file search (.md, .toml, .json, logs, code).",
+        "Search text and files.",
         &[req("query", Str, ""), opt("scope", Str, ""), opt("limit", Num, "")])
         .with_group(G::Code).with_hot(R::ALL)
         .with_l2("Example: code.search(query=\"OPERATION_CONTRACT_TABLE\", scope=\"crates/ha-config\", limit=20)."),
@@ -764,18 +764,18 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT))
         .with_l2("Alias: task.create. Explicit omits role to delegate to Implicit Leader. Implicit sets role='worker'|'reviewer'|'auditor' (prefer shards=[...] for parallel fan-out). Example: swarm.spawn(title=\"Fix parser\", directive=\"...\", taskKind=\"bug\", bugIds=[\"BUG-12\"])."),
     kr_mut_alias("swarm.send", &["comm.send"], R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
-        "Message or steer a task or agent.",
-        &[opt("taskId", Str, "Target taskId to steer."), opt("toAgentKey", Str, "Target agent key."), opt("subject", Str, ""), opt("message", Str, "Message text."), opt("body", Str, "Alias for message."), opt("directive", Str, "Alias for message."), opt("deliveryMode", StrEnum(&["steer", "queue"]), "Delivery mode."), opt("deliveryEventId", Str, "Idempotent delivery ID."), opt("wake", Bool, "Wake recipient."), opt("autoFix", Bool, "")])
-        .with_group(G::Swarm).with_hot(R::IMPLICIT)
-        .with_l2("Alias: comm.send. Example: swarm.send(taskId=\"t-1\", message=\"Also check edge case\", deliveryMode=\"steer\")."),
+        "Steer/message task (Tier-1).",
+        &[opt("taskId", Str, ""), opt("toAgentKey", Str, ""), opt("subject", Str, ""), opt("message", Str, ""), opt("body", Str, ""), opt("directive", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), ""), opt("deliveryEventId", Str, ""), opt("wake", Bool, ""), opt("autoFix", Bool, "")])
+        .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT))
+        .with_l2("Alias: comm.send. Preferred Tier-1 mid-flight change: steer active tasks in place instead of stopping. Example: swarm.send(taskId=\"t-1\", message=\"Also check edge case\", deliveryMode=\"steer\")."),
     kr_ro_alias("swarm.list", &["scope.status", "board.read"], R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
-        "List tasks, slots, board lanes, tickets/bugs, and approvals.",
-        &[opt("projectId", Str, ""), opt("onlySubagents", Bool, "List direct child subagents only."), opt("includeTickets", Bool, "Include project tickets/bugs."), opt("includeHistory", Bool, "Include recent terminal tasks."), opt("limit", Num, "")])
+        "List tasks/board/tickets.",
+        &[opt("projectId", Str, ""), opt("onlySubagents", Bool, ""), opt("includeTickets", Bool, ""), opt("includeHistory", Bool, ""), opt("limit", Num, "")])
         .with_group(G::Swarm).with_hot(R::MGR_PATROL.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR))
         .with_l2("Aliases: scope.status, board.read. Example: swarm.list(onlySubagents=true, includeTickets=false)."),
     kr_ro_alias("swarm.read", &["task.inspect"], R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
-        "Read task state, review receipt, or ticket record.",
-        &[opt("taskId", Str, ""), opt("checkpointId", Str, ""), opt("indexId", Str, ""), opt("ticketId", Str, ""), opt("includeTranscript", Bool, "Include recent turn messages.")])
+        "Read task/receipt/ticket.",
+        &[opt("taskId", Str, ""), opt("checkpointId", Str, ""), opt("indexId", Str, ""), opt("ticketId", Str, ""), opt("includeTranscript", Bool, "")])
         .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR))
         .with_l2("Alias: task.inspect. For checkpoint tree/history or saved live-turn traces, use checkpoint.tree / checkpoint.read."),
     kr_mut_alias("swarm.post", &["board.post"], R::ALL_NON_DESIGN, perm("all_agents", "explicit_coalesce_only", SRC),
@@ -793,6 +793,16 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[req("taskId", Str, "Target taskId."), opt("providerId", Str, "New providerId."), opt("model", Str, "New model."), opt("reason", Str, "Reason."), opt("resume", Bool, "Resume immediately.")])
         .with_group(G::Swarm).with_hot(R::NONE)
         .with_l2("Example: swarm.model(taskId=\"t-1\", providerId=\"rcc\", model=\"gpt-5\", resume=true)."),
+    kr_mut("swarm.rewire", R::ORCH, perm("explicit", "non_closed_only", SRC),
+        "Mutate dependencies or directive of a queued/waiting/blocked task.",
+        &[req("taskId", Str, "Target non-terminal taskId."), opt("dependsOn", StrArray, "Replace full dependsOn list."), opt("addDependsOn", StrArray, "Upstream taskIds to add."), opt("removeDependsOn", StrArray, "Upstream taskIds to remove."), opt("dependencyRequirements", StrMap, "Optional taskId -> submitted|accepted|verified map."), opt("directive", Str, "Updated objective/strategy for queued/waiting task."), opt("title", Str, "Updated short title."), opt("reason", Str, "Why the task graph changed.")])
+        .with_group(G::Swarm).with_hot(R::IMPLICIT)
+        .with_l2("Tier-2 mid-flight DAG mutation: rewire queued/waiting/blocked edges without stopping. For running tasks use swarm.send(deliveryMode=\"steer\")."),
+    kr_mut("swarm.stop", R::ORCH, perm("explicit", "live_task_only", SRC),
+        "Stop an obsolete child task (last resort after steer/rewire).",
+        &[req("taskId", Str, "Target child taskId to stop (last resort after evaluating steer/rewire)."), req("reason", Str, "Why steering cannot salvage this task."), opt("cascadeQueuedDependents", Bool, "Also stop queued downstream tasks depending on this task (default false).")])
+        .with_group(G::Swarm).with_hot(R::IMPLICIT)
+        .with_l2("Tier-3 last-resort mid-flight stop: only when steering (swarm.send) or rewiring (swarm.rewire) cannot salvage the branch."),
 
     // 3. Inbox & Task Lifecycle (12)
     kr_ro("inbox.list", R::ORCH.or(R::MEMORY), perm("all_agents", "readonly_query", SRC),
@@ -833,8 +843,8 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[req("taskId", Str, ""), opt("title", Str, ""), opt("progressNote", Str, ""), opt("directive", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), ""), opt("stage", Str, "")])
         .with_group(G::Task).with_hot(R::NONE),
     kr_mut("task.set_title", R::MGR, perm("explicit", "non_closed_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:413"),
-        "Set concise intent title (8-24 chars) on a new user request.",
-        &[req("title", Str, "Concise plain-text title (8-24 chars)."), opt("taskId", Str, "Omit or \"\" for current root task."), opt("sessionTitle", Str, "Optional short workspace/session name.")])
+        "Set intent title.",
+        &[req("title", Str, ""), opt("taskId", Str, ""), opt("sessionTitle", Str, "")])
         .with_group(G::Task).with_hot(R::MGR)
         .with_l2("Emit in your first tool batch on every new natural-language user request (parallel with read_file/swarm.list/ask.user/swarm.spawn/task.close). Never copy raw user text or markdown headings."),
     kr_mut("task.accept", R::MGR.or(R::IMPLICIT), perm_with_additional_actors("explicit", &["implicit"], "manager_current_delivery_only", "crates/ha-runtime/src/dispatch/task/mutate.rs"),
@@ -865,60 +875,60 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Admin).with_hot(R::NONE)
         .with_l2("Example: policy.manage(action=\"add_allowed_path\", scope=\"project\", projectId=\"proj-x\", path=\"/extra/dir\")."),
     kr_exit("task.close", EndTurnWhenSelfTask, R::MGR.or(R::AUDITOR).or(R::DESIGN_BOTH), perm("explicit", "no_live_subtasks", "crates/ha-operators/src/fsm/task_fsm_op.rs:297"),
-        "Formally close completed task (ReviewReceipt enforced).",
-        &[opt("taskId", Str, "Target taskId; omit or \"\" for own root session."), opt("outcome", Str, ""), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), "Delivery outcome."), req("summary", Str, "Short internal 1-line checkpoint log (recorded in checkpoint history, not the user answer)."), opt_for("userReply", Str, "Required complete, self-contained final answer shown directly to the user when closing own succeeded Explicit/CEO task (forbidden on internal child tasks). Answer the user's exact request directly in plain language—concise by default, full scannable list/details whenever requested; never write phantom pointers like '详见正文' or internal meta-talk.", R::MGR)])
+        "Close completed task.",
+        &[opt("taskId", Str, ""), opt("outcome", Str, ""), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), req("summary", Str, ""), opt_for("userReply", Str, "Final user answer.", R::MGR)])
         .with_group(G::Task).with_hot(R::MGR.or(R::AUDITOR).or(R::DESIGN_BOTH))
-        .with_l2("Closing your own root Explicit/CEO task (taskId=\"\") commits the terminal checkpoint, publishes the single user-visible Summary card (userReply), cascade-closes delivered children, and ends the turn immediately. Internal roles close without userReply."),
+        .with_l2("Closing your own root Explicit/CEO task (taskId=\"\") commits the terminal checkpoint, publishes the single user-visible Summary card (userReply), cascade-closes delivered children, and ends the turn immediately. Answer the user's exact request directly in plain language—concise by default, full scannable list/details whenever requested; never write phantom pointers like '详见正文' or internal meta-talk. Internal roles close without userReply."),
 
     // 5. Escalation & Single-Hop Approval (7)
     kr_mut_alias("user.reply", &["user.update"], R::MGR, perm("explicit", "same_channel_reply", SRC),
-        "Live UI updates and rich artifacts for the user session (no turn end).",
+        "Post update/artifact to chat.",
         &[
-            opt("message", Str, "Main prose or Markdown update shown directly in the user session."),
-            opt("title", Str, "Optional card/section headline for this update or deliverable."),
-            opt("focus", Str, "Short live status phrase refreshed immediately on the session status pill."),
-            opt("kind", StrEnum(&["ack", "progress", "update", "deliverable", "summary"]), "Update kind."),
-            opt("table", AnyObj, "Structured table `{ caption?: string, headers: string[], rows: string[][] }` rendered as a GFM table."),
-            opt("htmlPath", Str, "Path to a static .html file on disk; rendered as an interactive HTML preview card (modal on desktop, native browser on mobile via remote /api/query/fs/raw)."),
-            opt("markdownPath", Str, "Path to a .md file on disk; rendered inline inside the chat UI on both desktop and mobile."),
-            opt("html", Str, "Inline HTML page/snippet rendered as an interactive HTML preview block."),
-            opt("url", Str, "Optional reachable http/https preview URL (LAN/Tailscale/public only; loopback localhost/127.0.0.1/0.0.0.0 is rejected because remote/mobile users cannot reach it)."),
-            opt("mermaid", Str, "Optional Mermaid diagram source rendered directly in the session."),
-            opt("files", ObjArray(&[opt("label", Str, "Display label."), req("path", Str, "Deliverable file path.")]), "Deliverable files rendered as cross-platform file cards."),
-            opt("images", StrArray, "Local image file paths rendered inline in the session."),
+            opt("message", Str, ""),
+            opt("title", Str, ""),
+            opt("focus", Str, ""),
+            opt("kind", StrEnum(&["ack", "progress", "update", "deliverable", "summary"]), ""),
+            opt("table", AnyObj, ""),
+            opt("htmlPath", Str, ""),
+            opt("markdownPath", Str, ""),
+            opt("html", Str, ""),
+            opt("url", Str, ""),
+            opt("mermaid", Str, ""),
+            opt("files", ObjArray(&[opt("label", Str, ""), req("path", Str, "")]), ""),
+            opt("images", StrArray, ""),
         ])
         .with_group(G::Approval).with_hot(R::MGR)
-        .with_l2("Call user.reply (alias user.update) to push live progress and interactive artifacts (table, htmlPath, markdownPath, html, mermaid, files, images) straight into the chat UI for both desktop and remote/mobile users. Never run background http.server or emit localhost/127.0.0.1 URLs, and never finish silently without presenting what the user asked to see."),
+        .with_l2("Call user.reply (alias user.update) to push live progress and interactive artifacts (table: `{ caption?, headers, rows }`, htmlPath, markdownPath, html, mermaid, files, images) straight into the chat UI for both desktop and remote/mobile users. Never run background http.server or emit localhost/127.0.0.1 URLs, and never finish silently without presenting what the user asked to see."),
     kr_mut_alias("user.present", &["present"], R::MGR, perm("explicit", "same_channel_reply", SRC),
-        "First-class structured presentation tool (DSH-style): declare artifacts and rich content (`html_file`, `html`, `markdown_file`, `markdown`, `image`, `table`, `mermaid`, `file`, `link`) via `items` or `files` shorthand so the session UI renders each supported kind natively across desktop and mobile/remote clients. Validates local file existence and rejects loopback URLs.",
+        "Present artifacts/content in UI.",
         &[
-            opt("title", Str, "Optional headline for this presentation batch."),
-            opt("message", Str, "Optional natural-language prose accompanying the presented items."),
-            opt("focus", Str, "Short live status phrase refreshed immediately on the session status pill."),
+            opt("title", Str, ""),
+            opt("message", Str, ""),
+            opt("focus", Str, ""),
             opt("items", ObjArray(&[
-                opt("kind", StrEnum(&["html_file", "html", "markdown_file", "markdown", "image", "table", "mermaid", "file", "link"]), "Presentation kind (optional when inferred from path extension or payload fields)."),
-                opt("title", Str, "Optional display title."),
-                opt("label", Str, "Optional link/file label."),
-                opt("description", Str, "Optional brief description shown under the card."),
-                opt("caption", Str, "Optional caption for tables or images."),
-                opt("path", Str, "Existing local file path for html_file, markdown_file, image, or file."),
-                opt("html", Str, "Inline HTML markup for kind='html'."),
-                opt("content", Str, "Inline Markdown body for kind='markdown'."),
-                opt("code", Str, "Mermaid source code for kind='mermaid'."),
-                opt("url", Str, "Reachable http/https URL for kind='link' or remote 'image' (no localhost/127.0.0.1)."),
-                opt("table", AnyObj, "Structured table `{ caption?: string, headers: string[], rows: string[][] }` for kind='table'."),
-            ]), "Structured presentation items rendered natively by the session UI capability table."),
+                opt("kind", StrEnum(&["html_file", "html", "markdown_file", "markdown", "image", "table", "mermaid", "file", "link"]), ""),
+                opt("title", Str, ""),
+                opt("label", Str, ""),
+                opt("description", Str, ""),
+                opt("caption", Str, ""),
+                opt("path", Str, ""),
+                opt("html", Str, ""),
+                opt("content", Str, ""),
+                opt("code", Str, ""),
+                opt("url", Str, ""),
+                opt("table", AnyObj, ""),
+            ]), ""),
             opt("files", ObjArray(&[
-                req("path", Str, "Existing local file path."),
-                opt("label", Str, "Optional display label."),
-                opt("description", Str, "Optional brief description for the user."),
-            ]), "DSH-style shorthand to present existing local files; kind is inferred automatically from extension."),
+                req("path", Str, ""),
+                opt("label", Str, ""),
+                opt("description", Str, ""),
+            ]), ""),
         ])
         .with_group(G::Approval).with_hot(R::MGR)
-        .with_l2("Prefer user.present (alias present) whenever showing HTML pages, Markdown docs, images, tables, Mermaid diagrams, files, or reachable links to the user. Pass `files=[{path, description}]` or `items=[{kind, ...}]`; missing files and loopback URLs (localhost/127.0.0.1) are rejected explicitly."),
+        .with_l2("Prefer user.present (alias present) whenever showing HTML pages, Markdown docs, images, tables (`{ caption?, headers, rows }`), Mermaid diagrams, files, or reachable links to the user. Pass `files=[{path, description}]` or `items=[{kind, ...}]`; missing files and loopback URLs (localhost/127.0.0.1) are rejected explicitly."),
     kr_exit_ceo("ask.user", EndTurnAlways, R::MGR.or(R::AUDITOR), perm("explicit", "active_ceo_node_only", "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:68"),
-        "Ask user for spec_confirm/approval_blocker decision (ends turn).",
-        &[opt("mode", StrEnum(&["approval_blocker", "spec_confirm"]), "'spec_confirm' or 'approval_blocker' (default)."), opt("specSummary", Str, "Required for spec_confirm."), opt("executionPlan", Str, "Required for spec_confirm."), opt("acceptanceCriteria", Str, "Required for spec_confirm."), opt("openQuestions", Str, "Optional for spec_confirm."), opt("recommended", Str, "Optional for spec_confirm."), opt("approvalItem", Str, "Required for approval_blocker."), opt("background", Str, "Required for approval_blocker."), opt("doneSoFar", Str, "Required for approval_blocker."), opt("blocker", Str, "Required for approval_blocker."), opt("whyHumanRequired", Str, "Required for approval_blocker."), opt("whyAgentCannotDo", Str, "Required for approval_blocker."), req("options", StrArray, "Actionable options."), opt("question", Str, "Summary headline question."), opt("multiSelect", Bool, "Multi-select flag.")])
+        "Ask user (ends turn).",
+        &[opt("mode", StrEnum(&["approval_blocker", "spec_confirm"]), ""), opt("specSummary", Str, ""), opt("executionPlan", Str, ""), opt("acceptanceCriteria", Str, ""), opt("openQuestions", Str, ""), opt("recommended", Str, ""), opt("approvalItem", Str, ""), opt("background", Str, ""), opt("doneSoFar", Str, ""), opt("blocker", Str, ""), opt("whyHumanRequired", Str, ""), opt("whyAgentCannotDo", Str, ""), req("options", StrArray, ""), opt("question", Str, ""), opt("multiSelect", Bool, "")])
         .with_group(G::Approval).with_hot(R::MGR.or(R::AUDITOR))
         .with_l2("mode='spec_confirm': fill specSummary, executionPlan, acceptanceCriteria, options (+ optional openQuestions/recommended). mode='approval_blocker' (default): fill approvalItem, background, doneSoFar, blocker, whyHumanRequired, whyAgentCannotDo, options. Never call on ordinary Q&A."),
     kr_exit("ask.agent", EndTurnAlways, R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR), perm("implicit", "routes_to_creator_only", SRC),
@@ -1106,9 +1116,9 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[opt("device", Str, "Target deviceId (default 'local')"), req("sessionId", Str, "Browser session ID"), req("reason", Str, "Reason takeover is needed"), opt("waitForResume", Bool, "Default true"), opt("timeoutSec", Int, "Default 300, max 1800")])
         .with_group(G::Edge).with_hot(R::NONE),
     kr_mut("file.deliver", R::EXEC_WRITERS, perm("exec_agents", "zterm_delivery_guard", SRC),
-        "Deliver a local file or image to paired mobile/desktop terminal(s) via ZTerm (with 48h offline queue).",
-        &[opt("action", StrEnum(&["send", "list", "status"]), "Default 'send'"), opt("path", Str, "Local file path (required for action='send')"), opt("target", Str, "'mobile' (default), 'all', or deviceId/name"), opt("message", Str, "Optional caption/message"), opt("attachmentId", Str, "Required for action='status'")])
-        .with_group(G::Edge).with_hot(R::MGR)
+        "Deliver file/image to mobile/desktop via ZTerm.",
+        &[opt("action", StrEnum(&["send", "list", "status"]), ""), opt("path", Str, ""), opt("target", Str, "'mobile'|'all'|device"), opt("message", Str, ""), opt("attachmentId", Str, "")])
+        .with_group(G::Edge).with_hot(R::NONE)
         .with_l2("Calls live ZTerm /api/v1/deliveries. Online mobile clients receive immediately in Download/zterm with notification; offline clients receive on reconnect (48h queue)."),
     kr_mut("file.hub", R::EXEC_WRITERS, perm("exec_agents", "zterm_file_hub_guard", SRC),
         "Interact with ZTerm shared File Hub (T2S NAS): config, list, put, pull, or delete.",
@@ -1120,9 +1130,9 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[req("action", StrEnum(&["publish", "pull", "status"]), ""), opt("source", Str, "Local/remote source dir or URL"), opt("target", Str, "Target dir or URL (--dest for pull)"), opt("channel", Str, "Optional sync channel name"), opt("exclude", Str, "Comma-separated exclude globs for publish"), opt("preserve", Str, "Comma-separated preserve globs for pull")])
         .with_group(G::Edge).with_hot(R::NONE),
     kr_mut("image.generate", R::EXEC_WRITERS, perm("exec_agents", "provider_image_gen_guard", SRC),
-        "Generate or edit an image via configured image_gen provider route.",
-        &[req("prompt", Str, "Image prompt or edit instructions"), opt("referenceImages", StrArray, "Up to 5 local reference image paths"), opt("size", Str, "e.g. '1024x1024', '1536x1024', 'auto'"), opt("aspectRatio", Str, "e.g. '1:1', '16:9', '9:16', '3:4'"), opt("quality", StrEnum(&["low", "medium", "high", "auto"]), ""), opt("transparentBackground", Bool, "Default false"), opt("outputPath", Str, "Optional workspace copy path"), opt("providerId", Str, "Optional provider override"), opt("model", Str, "Optional model override"), opt("deliverToMobile", Bool, "Default true (override config)")])
-        .with_group(G::Workspace).with_hot(R::EXEC_WRITERS)
+        "Generate or edit an image via image_gen route.",
+        &[req("prompt", Str, ""), opt("referenceImages", StrArray, ""), opt("size", Str, ""), opt("aspectRatio", Str, ""), opt("quality", StrEnum(&["low", "medium", "high", "auto"]), ""), opt("transparentBackground", Bool, ""), opt("outputPath", Str, ""), opt("providerId", Str, ""), opt("model", Str, ""), opt("deliverToMobile", Bool, "")])
+        .with_group(G::Workspace).with_hot(R::IMPLICIT.or(R::SUB_WORKER))
         .with_l2("Saves magic-byte verified image to ~/Downloads/humanagent-images (configurable), returns lightweight metadata (zero base64 in history), auto-pushes to mobile via ZTerm (pass deliverToMobile=false for intermediate drafts), and displays inline on desktop/mobile UI. Inspect once via read_image(path)."),
 
     // 10. Reviewer Report & Unconditional Turn Yield (2)
@@ -1132,8 +1142,8 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Task).with_hot(R::SUB_REVIEWER)
         .with_l2("Saves to ~/.humanagent/reviews/<ticket-or-task>.md. Pass returned reportPath into turn.end(verdict=..., reportPath=...)."),
     kr_exit("turn.end", EndTurnAlways, R::ALL, perm("all_agents", "turn_end_authority_conservation", "crates/ha-operators/src/fsm/object_coupling_table.rs:1"),
-        "Commit checkpoint and end current turn.",
-        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt_for("verdict", StrEnum(&["ok", "rejected"]), "Required for Reviewer: 'ok' or 'rejected'.", R::SUB_REVIEWER), opt_for("reportPath", Str, "Required for Reviewer: path from review.write_report.", R::SUB_REVIEWER), opt("title", Str, ""), req("summary", Str, "Mandatory summary committed to checkpoint / returned to issuer."), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt_for("userSummary", Str, "Optional progress/standby note shown to user (Explicit/CEO only).", R::MGR), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), "Structured delivery state."), opt("waitSinceBoardSeq", Int, "Highest observed Swarm Board seq."), opt("wakeOn", StrEnum(&["mentions", "any"]), "Board wakeup filter.")])
+        "Commit checkpoint and end turn.",
+        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt_for("verdict", StrEnum(&["ok", "rejected"]), "Reviewer verdict.", R::SUB_REVIEWER), opt_for("reportPath", Str, "Report path.", R::SUB_REVIEWER), opt("title", Str, ""), req("summary", Str, ""), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt_for("userSummary", Str, "", R::MGR), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), opt("waitSinceBoardSeq", Int, ""), opt("wakeOn", StrEnum(&["mentions", "any"]), "")])
         .with_group(G::Core).with_hot(R::ALL)
         .with_l2("Commit a 3-layer checkpoint and yield once execution responsibility has a valid destination (handed off, returned to creator, or parked in recoverable wait). Example: turn.end(outcome=\"succeeded\", summary=\"...\")."),
 ];

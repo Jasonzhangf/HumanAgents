@@ -2103,7 +2103,7 @@ pub enum SwarmSendTaskAction {
 
 /// Reject direct cross-project access to an internal task role before inspecting its lifecycle.
 /// Cross-project callers can address only the target project's Explicit entry point.
-fn validate_swarm_send_task_scope(
+pub fn validate_swarm_send_task_scope(
     caller_holder: &str,
     target: &TaskSnapshot,
 ) -> Result<(), String> {

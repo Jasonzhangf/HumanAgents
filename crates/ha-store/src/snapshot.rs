@@ -625,6 +625,16 @@ fn reduce_updated(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     if let Some(arr) = str_vec_field(d, "dependsOn") {
         s.depends_on = arr;
     }
+    if let Some(requirements) = d.get("dependencyRequirements").and_then(Value::as_object) {
+        s.dependency_requirements = requirements
+            .iter()
+            .filter_map(|(task_id, raw)| {
+                serde_json::from_value::<ha_types::DependencyRequirement>(raw.clone())
+                    .ok()
+                    .map(|requirement| (task_id.clone(), requirement))
+            })
+            .collect();
+    }
     if let Some(required) = d.get("requiresManagerAcceptance").and_then(Value::as_bool) {
         s.requires_manager_acceptance = required;
     }

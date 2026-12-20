@@ -105,24 +105,24 @@ async fn manager_acceptance_intent_persists_and_unsatisfied_dependency_waits() {
             .requires_manager_acceptance
     );
 
-    // Under just-in-time dispatch, external `swarm.spawn` with an unfinished `dependsOn` MUST
-    // reject fail-closed instead of pre-spawning an unstarted waiting agent.
-    let early_spawn = rt
+    // Under live DAG staging, external `swarm.spawn` with an unfinished active `dependsOn`
+    // succeeds and persists the dependency metadata while staying queued until upstream settles.
+    let staged_spawn = rt
         .handle_kernel_tool(
             &manager.task_id,
             &manager,
             &manager_key,
             &ha_types::ToolCall {
-                call_id: "spawn-dependent-too-early".into(),
+                call_id: "spawn-dependent-staged".into(),
                 name: "swarm.spawn".into(),
                 arguments: args(json!({
-                    "title": "Early Dependent worker",
-                    "directive": "Must reject while upstream is unfinished",
+                    "title": "Staged Dependent worker",
+                    "directive": "Stage cleanly while upstream is active",
                     "role": "worker",
                     "taskKind": "fast",
                     "dependsOn": [worker_id.clone()],
                     "dependencyRequirements": { (worker_id.clone()): "accepted" },
-                    "deferred": false
+                    "deferred": true
                 })),
             },
             &[],
@@ -130,9 +130,19 @@ async fn manager_acceptance_intent_persists_and_unsatisfied_dependency_waits() {
         .await
         .unwrap();
     assert!(
-        !early_spawn.ok && early_spawn.output.contains("实时派发拒绝提前派发"),
-        "unfinished dependsOn must be rejected fail-closed at dispatch: {}",
-        early_spawn.output
+        staged_spawn.ok,
+        "unfinished active dependsOn must stage cleanly: {}",
+        staged_spawn.output
+    );
+    let staged_json: Value = serde_json::from_str(&staged_spawn.output).unwrap();
+    let staged_id = staged_json["snapshot"]["taskId"]
+        .as_str()
+        .or_else(|| staged_json["taskId"].as_str())
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        rt.get_task(&staged_id).unwrap().snapshot.depends_on,
+        vec![worker_id.clone()]
     );
 
     // Internal kernel graph fixture for scheduler Accepted/Submitted/Verified wait-edge tests.
