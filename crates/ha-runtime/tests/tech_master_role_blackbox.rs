@@ -1,5 +1,8 @@
 use ha_config::{resolve_kernel_config, ConfigOverrides, ProviderPoolEntry};
-use ha_operators::fsm::{parse_swarm_spawn_role_strict, RequestedSwarmRole};
+use ha_operators::fsm::{
+    evaluate_swarm_role_and_target_admission, parse_swarm_spawn_role_strict, RequestedSwarmRole,
+    SwarmTopologyRoute,
+};
 use ha_operators::intake_op::chat_agent;
 use ha_operators::status_projection_op::AGENT_ROLE_UI_META_TABLE;
 use ha_runtime::KernelRuntime;
@@ -89,6 +92,37 @@ fn tech_master_canonical_identity_intake_swarm_role_and_ui_meta() {
     assert_eq!(
         parse_swarm_spawn_role_strict(Some("tech_master")).unwrap(),
         Some(RequestedSwarmRole::Subagent(SubagentRole::TechMaster))
+    );
+    assert_eq!(
+        evaluate_swarm_role_and_target_admission(
+            "proj-a:implicit",
+            None,
+            false,
+            Some("proj-a"),
+            None,
+            Some("tech_master"),
+        )
+        .unwrap(),
+        SwarmTopologyRoute::SameProjectSpawnSubagent {
+            project_id: "proj-a".into(),
+            assignee_agent_key: "proj-a:implicit".into(),
+            subagent_role: SubagentRole::TechMaster,
+        }
+    );
+    assert_eq!(
+        evaluate_swarm_role_and_target_admission(
+            "proj-a:explicit",
+            None,
+            false,
+            Some("proj-a"),
+            None,
+            Some("tech_master"),
+        )
+        .unwrap(),
+        SwarmTopologyRoute::SameProjectHandoffToImplicitLeader {
+            project_id: "proj-a".into(),
+            implicit_leader_key: "proj-a:implicit".into(),
+        }
     );
 
     let ui_row = appsdk_table_engine::find_rule(AGENT_ROLE_UI_META_TABLE, |r| {
