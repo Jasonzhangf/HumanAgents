@@ -453,11 +453,12 @@ use super::*;
             );
         }
 
-        // Implicit Lead can still spawn reviewer and auditor subagents
+        // Implicit Lead can still spawn reviewer, auditor, worker, and tech_master subagents
         for (raw, expected) in [
             ("reviewer", SubagentRole::Reviewer),
             ("auditor", SubagentRole::Auditor),
             ("worker", SubagentRole::Worker),
+            ("tech_master", SubagentRole::TechMaster),
         ] {
             assert_eq!(
                 evaluate_swarm_role_and_target_admission(
@@ -489,6 +490,7 @@ use super::*;
             Some(RequestedSwarmRole::Subagent(SubagentRole::Worker)),
             Some(RequestedSwarmRole::Subagent(SubagentRole::Reviewer)),
             Some(RequestedSwarmRole::Subagent(SubagentRole::Auditor)),
+            Some(RequestedSwarmRole::Subagent(SubagentRole::TechMaster)),
         ];
         for caller_class in classes {
             for requested_role in roles {

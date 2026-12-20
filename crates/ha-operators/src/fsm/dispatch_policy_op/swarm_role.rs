@@ -95,6 +95,11 @@ pub const SAME_PROJECT_SWARM_ROLE_ADMISSION_TABLE: &[SameProjectSwarmRoleAdmissi
     },
     SameProjectSwarmRoleAdmissionRow {
         caller_class: SameProjectSwarmCallerClass::ExplicitOrCeo,
+        requested_role: Some(Some(RequestedSwarmRole::Subagent(SubagentRole::TechMaster))),
+        verdict: SameProjectSwarmRoleVerdict::HandoffToImplicitLeader,
+    },
+    SameProjectSwarmRoleAdmissionRow {
+        caller_class: SameProjectSwarmCallerClass::ExplicitOrCeo,
         requested_role: Some(Some(RequestedSwarmRole::Subagent(SubagentRole::Reviewer))),
         verdict: SameProjectSwarmRoleVerdict::RejectExplicitSubagentReviewRole,
     },
@@ -127,6 +132,11 @@ pub const SAME_PROJECT_SWARM_ROLE_ADMISSION_TABLE: &[SameProjectSwarmRoleAdmissi
         caller_class: SameProjectSwarmCallerClass::Implicit,
         requested_role: Some(Some(RequestedSwarmRole::Subagent(SubagentRole::Auditor))),
         verdict: SameProjectSwarmRoleVerdict::SpawnSubagent(SubagentRole::Auditor),
+    },
+    SameProjectSwarmRoleAdmissionRow {
+        caller_class: SameProjectSwarmCallerClass::Implicit,
+        requested_role: Some(Some(RequestedSwarmRole::Subagent(SubagentRole::TechMaster))),
+        verdict: SameProjectSwarmRoleVerdict::SpawnSubagent(SubagentRole::TechMaster),
     },
     SameProjectSwarmRoleAdmissionRow {
         caller_class: SameProjectSwarmCallerClass::Other,
@@ -285,7 +295,7 @@ pub fn evaluate_swarm_role_and_target_admission(
         )),
         SameProjectSwarmRoleVerdict::RejectImplicitNestedLead => Err(format_agent_error(
             AgentErrorCode::InvalidInput,
-            "Swarm 拓扑深度限制：Implicit 已是当前工程任务唯一 Swarm Leader，严禁嵌套派生下级 `lead`（禁止 Lead -> Lead 套娃）；请直接派生 `worker` / `reviewer` / `auditor` 子任务。",
+            "Swarm 拓扑深度限制：Implicit 已是当前工程任务唯一 Swarm Leader，严禁嵌套派生下级 `lead`（禁止 Lead -> Lead 套娃）；请直接派生 `worker` / `reviewer` / `auditor` / `tech_master` 子任务。",
         )),
         SameProjectSwarmRoleVerdict::SpawnSubagent(sub_role) => {
             if let Some(ref tc) = target_canonical {
