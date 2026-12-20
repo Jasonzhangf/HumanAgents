@@ -1449,6 +1449,14 @@ impl KernelRuntime {
         )
     }
 
+    pub(crate) fn count_active_subagents(&self, task_id: &str) -> usize {
+        let mut ids: std::collections::HashSet<String> =
+            self.live_child_ids(task_id).into_iter().collect();
+        ids.extend(self.live_delegated_peer_ids(task_id));
+        ids.extend(self.live_outgoing_ticket_ids(task_id));
+        ids.len()
+    }
+
     pub(crate) fn has_live_delegation_work(&self, task_id: &str) -> bool {
         self.has_live_children(task_id)
             || !self.live_delegated_peer_ids(task_id).is_empty()

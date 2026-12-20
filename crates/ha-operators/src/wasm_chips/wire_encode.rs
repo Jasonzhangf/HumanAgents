@@ -224,6 +224,7 @@ const EPHEMERAL_TAIL_MARKER_LIST: &[&str] = &[
     crate::fsm::turn_fsm_op::NON_EXPLICIT_EXIT_NUDGE_TEXT,
     "<checkpoint-resume",
     "<step-clock-anchor>",
+    "<turn-telemetry>",
     "已连续失败 ",
     "[Turn ",
 ];
@@ -240,6 +241,10 @@ const _: () = {
     assert!(const_slice_contains(
         EPHEMERAL_TAIL_MARKER_LIST,
         "<step-clock-anchor>"
+    ));
+    assert!(const_slice_contains(
+        EPHEMERAL_TAIL_MARKER_LIST,
+        "<turn-telemetry>"
     ));
 };
 
@@ -733,6 +738,12 @@ mod tests {
                     Vec::new(),
                     None,
                 ),
+                test_msg(
+                    MessageRole::User,
+                    "<turn-telemetry>\nnow=2026-12-20 04:50:12 UTC | turn=1 | step=2 | tool_calls=1 | turn_elapsed=15s | active_subagents=0 | role=implicit\n</turn-telemetry>",
+                    Vec::new(),
+                    None,
+                ),
             ],
             tools: vec![ToolDefinition {
                 name: "shell.exec".to_string(),
@@ -760,6 +771,7 @@ mod tests {
         assert!(msgs[1]["content"][0].get("cache_control").is_none());
         assert!(msgs[2]["content"][0].get("cache_control").is_some());
         assert!(msgs[3]["content"][0].get("cache_control").is_none());
+        assert!(msgs[4]["content"][0].get("cache_control").is_none());
     }
 
     #[test]

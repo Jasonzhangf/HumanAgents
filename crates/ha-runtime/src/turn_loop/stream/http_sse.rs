@@ -3,7 +3,7 @@ use ha_operators::context_op::layers::TransientPrompt;
 use ha_operators::fsm::{TurnOp, TurnStepCounters, TurnStepDecision};
 use ha_operators::subjects::s5_stream_step_adjudicator::{
     build_empty_response_failover_journal_pure, build_empty_response_retry_journal_pure,
-    is_user_facing_holder_key_pure, maybe_build_step_clock_anchor_message_pure,
+    is_user_facing_holder_key_pure,
     resolve_stream_stat_project_id_pure, s5_stream_step_error_adjudicator,
     s5_stream_step_output_adjudicator, PostDecisionOutputActionPlan, StreamAttemptEventFold,
     StreamErrorFollowUpPlan, StreamStepErrorContext, StreamStepErrorRequest,
@@ -57,7 +57,7 @@ impl KernelRuntime {
         let mut turn_tool_trace: Vec<String> = Vec::new();
         let mut tool_progress = Vec::new();
         let mut committed = TurnStepCounters { used_failover, ..Default::default() };
-        let mut last_clock_at = std::time::Instant::now();
+        let turn_started_at = std::time::Instant::now();
         let mut last_failed_tool: Option<String> = None;
         let mut consecutive_tool_failures: u8 = 0;
         let mut prompt: Option<TransientPrompt> = initial_prompt;
@@ -201,18 +201,6 @@ impl KernelRuntime {
                         turn.transition(TurnOp::CompactContext)?;
                         let step_index = turn.request_index();
                         let step_iso = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                        if let Some(anchor_msg) = maybe_build_step_clock_anchor_message_pure(
-                            &DEFAULT_STREAM_STEP_POLICY_TABLE,
-                            pending_rotation.is_some(),
-                            turn.step_retries,
-                            step_index,
-                            last_clock_at.elapsed().as_secs(),
-                            snap.turn_count,
-                            &step_iso,
-                        ) {
-                            messages.push(anchor_msg);
-                            last_clock_at = std::time::Instant::now();
-                        }
                         let mut req = ModelRequest {
                             endpoint: endpoint.clone(),
                             messages: messages.clone(),
@@ -234,6 +222,39 @@ impl KernelRuntime {
                                     pending_rotation = None;
                                     req.messages.extend(layout.resume_message().cloned());
                                     req.messages.extend(reminder);
+                                    let role_class = ha_operators::context_op::TelemetryRoleClass::from_role(
+                                        role,
+                                        snap.subagent_role,
+                                    );
+                                    let role_label = snap
+                                        .subagent_role
+                                        .map(|r| match r {
+                                            ha_types::SubagentRole::Worker => "worker",
+                                            ha_types::SubagentRole::Reviewer => "reviewer",
+                                            ha_types::SubagentRole::Auditor => "auditor",
+                                        })
+                                        .unwrap_or(match role {
+                                            ConsoleAgentRole::Ceo => "ceo",
+                                            ConsoleAgentRole::Explicit => "explicit",
+                                            ConsoleAgentRole::Implicit => "implicit",
+                                            ConsoleAgentRole::Memory => "memory",
+                                            ConsoleAgentRole::Patrol => "patrol",
+                                            ConsoleAgentRole::Auditor => "auditor",
+                                        });
+                                    let telemetry_msg =
+                                        ha_operators::context_op::build_turn_telemetry_tail_message(
+                                            &ha_operators::context_op::TurnTelemetrySnapshot {
+                                                turn_count: snap.turn_count,
+                                                step_index,
+                                                tool_calls_used: turn_tool_calls_used,
+                                                turn_elapsed_secs: turn_started_at.elapsed().as_secs(),
+                                                active_subagents: self.count_active_subagents(task_id),
+                                                role_class,
+                                                role_label,
+                                                now_iso: &step_iso,
+                                            },
+                                        );
+                                    req.messages.push(telemetry_msg);
                                 }
                                 super::super::context::StepBudgetPlan::RotateCheckpoint(rot) => {
                                     pending_rotation = Some(rot);
