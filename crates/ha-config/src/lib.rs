@@ -826,6 +826,65 @@ model = "claude-sonnet-4-6"
     }
 
     #[test]
+    fn tech_master_prompt_and_skills_embed_bounded_self_evolution_iteration() {
+        use ha_types::ConsoleAgentRole;
+        let prompt = prompt_profile(ConsoleAgentRole::TechMaster, None).prompt;
+        for anchor in [
+            "Subconscious Self-Evolution Drive",
+            "Dry-Run Failure Is Iteration Fuel, Not a Stop Sign",
+            "Bounded Evaluable Milestone",
+            "Blocked Milestone -> Report & Propose Directions",
+            "Shadow Dry-Run Non-Recursion Guard",
+            "never spawn nested `dry_run` workers",
+            "propose 2–3 concrete technical directions/trade-offs to discuss with the user",
+            "2–3 distinct technical hypotheses without measurable gain",
+        ] {
+            assert!(
+                prompt.contains(anchor),
+                "compiled tech_master prompt missing self-evolution iteration anchor `{anchor}`"
+            );
+        }
+
+        let skills = builtin_skill_entries();
+        let hot_override_skill = skills
+            .iter()
+            .find(|(name, _)| *name == "hot-override-evolution")
+            .map(|(_, body)| *body)
+            .expect("missing builtin hot-override-evolution skill");
+        for anchor in [
+            "Milestone",
+            "Iteration Loop & Evaluable Milestone Gate",
+            "不是终点，而是下一轮迭代的诊断输入",
+            "2–3 个不同技术假设/轮次",
+            "2–3 个具体技术方向与权衡",
+            "严禁再递归调用 `dry_run`",
+        ] {
+            assert!(
+                hot_override_skill.contains(anchor),
+                "hot-override-evolution skill missing anchor `{anchor}`"
+            );
+        }
+
+        let workbench_skill = skills
+            .iter()
+            .find(|(name, _)| *name == "tech-master-workbench")
+            .map(|(_, body)| *body)
+            .expect("missing builtin tech-master-workbench skill");
+        for anchor in [
+            "有界里程碑热加载进化闭环",
+            "Milestone",
+            "2–3 个不同技术假设/轮次",
+            "2–3 个具体技术方向与用户讨论",
+            "严禁递归 `dry_run`",
+        ] {
+            assert!(
+                workbench_skill.contains(anchor),
+                "tech-master-workbench skill missing anchor `{anchor}`"
+            );
+        }
+    }
+
+    #[test]
     fn default_kernel_config_disables_automatic_provider_probes() {
         let dir = std::env::temp_dir().join(format!("ha-cfg-probe-default-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
