@@ -1,0 +1,75 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/s5-turn-verification-chip-split-20261220",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1220-S5-TURN-VERIFICATION-SPLIT",
+  "root_cause_layer": "circuit_wiring",
+  "covered_files": [
+    "appsdk/chip-change-receipt-s5-turn-verification-split.json",
+    "crates/ha-config/src/chip_registry.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/",
+    "crates/ha-operators/src/subjects/s5_turn_verification/agy_attachment.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/board_delivery.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/checkpoint_rotation.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/mod.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/review_acceptance.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/review_tier.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/review_tier_plan_tests.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/stream_step_route.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/tests.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/tool_exec_gate.rs",
+    "crates/ha-operators/tests/s5_turn_verification_chip_split_whitebox.rs",
+    "crates/ha-runtime/tests/s5_turn_verification_chip_split_blackbox.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test s5_turn_verification_chip_split_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "c_gate`\n  --> crates/ha-operators/tests/s5_turn_verification_chip_split_whitebox.rs:2:5\n   |\n 2 |     agy_attachment::parse_agy_image_attachment,\n   |     ^^^^^^^^^^^^^^ could not find `agy_attachment` in `s5_turn_verification`\n 3 |     board_delivery::{\n   |     ^^^^^^^^^^^^^^ could not find `board_delivery` in `s5_turn_verification`\n...\n 6 |     checkpoint_rotation::s5_checkpoint_rotation_response,\n   |     ^^^^^^^^^^^^^^^^^^^ could not find `checkpoint_rotation` in `s5_turn_verification`\n 7 |     review_acceptance::s5_review_acceptance,\n   |     ^^^^^^^^^^^^^^^^^ could not find `review_acceptance` in `s5_turn_verification`\n 8 |     review_tier::s5_review_tier_plan,\n   |     ^^^^^^^^^^^ could not find `review_tier` in `s5_turn_verification`\n 9 |     stream_step_route::s5_stream_step_route,\n   |     ^^^^^^^^^^^^^^^^^ could not find `stream_step_route` in `s5_turn_verification`\n10 |     tool_exec_gate::s5_tool_exec_gate,\n   |     ^^^^^^^^^^^^^^ could not find `tool_exec_gate` in `s5_turn_verification`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"s5_turn_verification_chip_split_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-20T04:31:31Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test s5_turn_verification_chip_split_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/s5-turn-verification-chip-split-20261220/crates/ha-runtime)\nerror[E0432]: unresolved imports `ha_operators::subjects::s5_turn_verification::checkpoint_rotation`, `ha_operators::subjects::s5_turn_verification::review_acceptance`, `ha_operators::subjects::s5_turn_verification::tool_exec_gate`\n --> crates/ha-runtime/tests/s5_turn_verification_chip_split_blackbox.rs:2:5\n  |\n2 |     checkpoint_rotation::s5_checkpoint_rotation_response,\n  |     ^^^^^^^^^^^^^^^^^^^ could not find `checkpoint_rotation` in `s5_turn_verification`\n3 |     review_acceptance::s5_review_acceptance,\n  |     ^^^^^^^^^^^^^^^^^ could not find `review_acceptance` in `s5_turn_verification`\n4 |     tool_exec_gate::s5_tool_exec_gate,\n  |     ^^^^^^^^^^^^^^ could not find `tool_exec_gate` in `s5_turn_verification`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-runtime` (test \"s5_turn_verification_chip_split_blackbox\") due to 1 previous error\n",
+    "ran_at": "2026-12-20T04:31:31Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test s5_turn_verification_chip_split_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest whitebox_s5_turn_verification_chips_are_split_into_owned_submodules ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/s5_turn_verification_chip_split_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/s5_turn_verification_chip_split_whitebox-83a0acfa59f962a3)\n",
+    "ran_at": "2026-12-20T04:34:22Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test s5_turn_verification_chip_split_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_s5_turn_verification_split_preserves_public_chip_wiring ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/s5_turn_verification_chip_split_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/s5_turn_verification_chip_split_blackbox-440295033cdaa3fb)\n",
+    "ran_at": "2026-12-20T04:34:23Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 476,
+    "circuits": 122,
+    "chips": 268,
+    "registered_chips": 132,
+    "objects": 29,
+    "relations": 21,
+    "transitions": 234,
+    "permissions": 200,
+    "sealed_refs": 8,
+    "indexed_files": 165,
+    "reused_step_fns": 7,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-20T04:34:25Z",
+  "bug_bound_at": "2026-12-20T04:31:31Z",
+  "verified_at": "2026-12-20T04:34:25Z"
+}
