@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct FoldSet {
     expanded: BTreeSet<String>,
+    collapsed: BTreeSet<String>,
 }
 
 impl FoldSet {
@@ -14,27 +15,53 @@ impl FoldSet {
     }
 
     pub fn is_open(&self, key: &str) -> bool {
-        self.expanded.contains(key)
+        self.is_open_or(key, false)
+    }
+
+    pub fn is_open_or(&self, key: &str, default_open: bool) -> bool {
+        if self.expanded.contains(key) {
+            true
+        } else if self.collapsed.contains(key) {
+            false
+        } else {
+            default_open
+        }
+    }
+
+    pub fn open(&mut self, key: impl Into<String>) {
+        let k = key.into();
+        self.collapsed.remove(&k);
+        self.expanded.insert(k);
     }
 
     #[cfg(test)]
     pub fn set_open(&mut self, key: impl Into<String>, open: bool) {
         let k = key.into();
         if open {
+            self.collapsed.remove(&k);
             self.expanded.insert(k);
         } else {
             self.expanded.remove(&k);
+            self.collapsed.insert(k);
         }
     }
 
     /// Toggles `key` and returns the new open state (`true` = expanded).
     pub fn toggle(&mut self, key: &str) -> bool {
-        if self.expanded.remove(key) {
-            false
-        } else {
+        self.toggle_or(key, false)
+    }
+
+    /// Toggles `key` relative to `default_open`, keeping `expanded` and `collapsed` disjoint.
+    pub fn toggle_or(&mut self, key: &str, default_open: bool) -> bool {
+        let next = !self.is_open_or(key, default_open);
+        if next {
+            self.collapsed.remove(key);
             self.expanded.insert(key.to_string());
-            true
+        } else {
+            self.expanded.remove(key);
+            self.collapsed.insert(key.to_string());
         }
+        next
     }
 }
 
@@ -121,6 +148,25 @@ mod tests {
         assert!(folds.toggle("trace:18"));
         assert!(folds.is_open("trace:18"));
         assert!(!folds.toggle("trace:18"));
+        folds.open("space_proj:proj-43ed7fd5");
+        assert!(folds.is_open("space_proj:proj-43ed7fd5"));
+        folds.open("space_proj:proj-43ed7fd5");
+        assert!(folds.is_open("space_proj:proj-43ed7fd5"));
+
+        // Default-open override toggles cleanly: true -> false -> true.
+        assert!(folds.is_open_or("space_proj:live", true));
+        assert!(!folds.toggle_or("space_proj:live", true));
+        assert!(!folds.is_open_or("space_proj:live", true));
+        assert!(!folds.is_open_or("space_proj:live", false));
+        assert!(folds.toggle_or("space_proj:live", true));
+        assert!(folds.is_open_or("space_proj:live", true));
+        assert!(folds.is_open_or("space_proj:live", false));
+
+        // Explicit open clears collapsed state.
+        assert!(!folds.toggle_or("space_proj:live", true));
+        assert!(!folds.is_open_or("space_proj:live", true));
+        folds.open("space_proj:live");
+        assert!(folds.is_open_or("space_proj:live", true));
 
         let mut batch = BatchSelection::new();
         let bugs = vec![

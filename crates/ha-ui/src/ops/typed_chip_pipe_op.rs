@@ -166,6 +166,14 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
         description: "下方抽屉打开 Tickets 协作工单与 ReviewReceipt 留痕",
     },
     UiRouteRow {
+        action_key: "nav.panel.history",
+        target: RouteTarget::Drawer {
+            kind: DrawerKind::ProjectOrGlobalPanel,
+            panel_tab: "history",
+        },
+        description: "下方抽屉打开项目任务历史与完成留痕",
+    },
+    UiRouteRow {
         action_key: "nav.settings.client",
         target: RouteTarget::Settings(SettingsLayer::ClientConnectionAndAccount),
         description: "右上角 ⚙ 打开第 1 层：App 端连接地址（Tailscale/局域网 IP/Token）与登录账号",
@@ -215,6 +223,14 @@ mod tests {
         assert_eq!(
             r_client.target,
             RouteTarget::Settings(SettingsLayer::ClientConnectionAndAccount)
+        );
+        let r_hist = resolve_ui_v2_route("nav.panel.history").unwrap();
+        assert_eq!(
+            r_hist.target,
+            RouteTarget::Drawer {
+                kind: DrawerKind::ProjectOrGlobalPanel,
+                panel_tab: "history",
+            }
         );
     }
 }

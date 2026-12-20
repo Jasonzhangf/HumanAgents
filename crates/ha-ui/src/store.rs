@@ -13,15 +13,16 @@ use crate::micro_chips::{
 #[cfg(test)]
 use crate::ops::SseMergeOutcome;
 use crate::ops::{
-    aggregate_ceo_pulse, resolve_ui_v2_route, severity_priority_rank, BatchSelection,
+    aggregate_ceo_pulse, is_task_currently_active, resolve_role_display_label,
+    resolve_role_display_row, resolve_ui_v2_route, severity_priority_rank, BatchSelection,
     BridgeCommand, ClientBootstrap, ClientConnectionState, DomPatch, DrawerKind, DrawerSheetState,
     FoldSet, HostHttpEffect, PrimaryScene, PrioritizedCandidate, RemoteAuthIssueKind, RouteTarget,
     ScrollAnchorDecision, ScrollAnchorState, ScrollViewportMetrics, SettingsLayer, SseDeltaStore,
 };
-use ha_types::TaskStatus;
+use ha_types::{TaskSnapshot, TaskStatus};
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
-use ha_types::{ReviewReceipt, SubagentRole, TaskCategory, TaskSnapshot};
+use ha_types::{ReviewReceipt, SubagentRole, TaskCategory};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1148,6 +1149,128 @@ impl UiV2AppStore {
         self.projects.iter().find(|p| p.id == self.active_project_id)
     }
 
+    /// Resolves a readable project display name without leaking raw `proj-xxxx` IDs.
+    pub fn project_display_name(
+        &self,
+        project_id: Option<&str>,
+        agent_key: Option<&str>,
+    ) -> String {
+        let lookup_by_id = |raw_id: &str| -> Option<String> {
+            let clean = raw_id.trim();
+            if clean.is_empty() {
+                return None;
+            }
+            if clean == "global" {
+                return Some("全局总控".to_string());
+            }
+            self.projects
+                .iter()
+                .find(|p| p.id == clean)
+                .map(|p| p.name.trim())
+                .filter(|n| !n.is_empty())
+                .map(str::to_string)
+        };
+
+        if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(name) = lookup_by_id(pid) {
+                return name;
+            }
+            if !pid.starts_with("proj-") {
+                return pid.to_string();
+            }
+        }
+        if let Some((prefix, _)) = agent_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|k| k.split_once(':'))
+        {
+            if let Some(name) = lookup_by_id(prefix) {
+                return name;
+            }
+            if !prefix.is_empty() && !prefix.starts_with("proj-") {
+                return prefix.to_string();
+            }
+        }
+        "当前项目".to_string()
+    }
+
+    /// Resolves a readable role label for `agent_key` from metadata or `AGENT_ROLE_DISPLAY_TABLE`.
+    pub fn role_display_for_agent(&self, agent_key: &str) -> String {
+        let clean = agent_key.trim();
+        if clean.is_empty() {
+            return "协作成员".to_string();
+        }
+        if clean == self.ceo_agent_key || clean == "global:ceo" {
+            return "CEO 全局总控".to_string();
+        }
+        let matched = self
+            .global_agents
+            .iter()
+            .chain(self.projects.iter().flat_map(|p| p.agents.iter()))
+            .find(|a| a.key == clean);
+        if let Some(entry) = matched {
+            if let Some(row) = resolve_role_display_row(&entry.role) {
+                return row.display_label.to_string();
+            }
+            if !entry.name.trim().is_empty() {
+                return entry.name.trim().to_string();
+            }
+            if !entry.role.trim().is_empty() {
+                return resolve_role_display_label(&entry.role).to_string();
+            }
+        }
+        resolve_role_display_label(clean).to_string()
+    }
+
+    /// Formats a session title as `"CEO 全局总控"` or `"<ProjectName> · <RoleLabel>"`.
+    pub fn session_display_label(&self, agent_key: &str) -> String {
+        let clean = agent_key.trim();
+        if clean == self.ceo_agent_key || clean == "global:ceo" {
+            return "CEO 全局总控".to_string();
+        }
+        let proj = self.project_display_name(None, Some(clean));
+        let role = self.role_display_for_agent(clean);
+        format!("{proj} · {role}")
+    }
+
+    /// Checks whether `snap` belongs to `project_id` via `project_id` field or `agent_key` prefix.
+    pub fn task_belongs_to_project(&self, snap: &TaskSnapshot, project_id: &str) -> bool {
+        let target = project_id.trim();
+        if target.is_empty() {
+            return false;
+        }
+        if let Some(pid) = snap.project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return pid == target;
+        }
+        snap.agent_key
+            .as_deref()
+            .and_then(|k| k.split_once(':'))
+            .map(|(prefix, _)| prefix.trim() == target)
+            .unwrap_or(false)
+    }
+
+    /// Single source of truth for default expansion of `space_proj:<id>` in the Space Index tree.
+    pub fn is_space_project_default_open(&self, project_id: &str) -> bool {
+        let target = project_id.trim();
+        if target.is_empty() {
+            return false;
+        }
+        let is_selected = self.scene == PrimaryScene::ProjectExplicitSession
+            && self.active_project_id == target;
+        if is_selected {
+            return true;
+        }
+        if let Some(proj) = self.projects.iter().find(|p| p.id == target) {
+            if proj.alert_count > 0 || proj.running_count > 0 {
+                return true;
+            }
+        }
+        self.sse_store
+            .tasks()
+            .values()
+            .any(|t| self.task_belongs_to_project(t, target) && is_task_currently_active(t))
+    }
+
     /// Context-preserving deep link back to UI V1 (`/?project=...&agent=...`).
     pub fn v1_switch_href(&self) -> String {
         let proj = if self.scene == PrimaryScene::CeoOriginHome
@@ -1279,6 +1402,7 @@ impl UiV2AppStore {
                     None => format!("{clean_id}:explicit"),
                 };
                 self.active_project_id = clean_id.to_string();
+                self.folds.open(format!("space_proj:{clean_id}"));
                 self.active_agent_key = explicit_ak.clone();
                 self.scene = PrimaryScene::ProjectExplicitSession;
                 self.active_drill_task_id = None;
@@ -1357,7 +1481,12 @@ impl UiV2AppStore {
                 self.drawer.drawer_fullscreen = !self.drawer.drawer_fullscreen;
             }
             UiV2Action::ToggleFold { fold_key } => {
-                self.folds.toggle(&fold_key);
+                if let Some(pid) = fold_key.strip_prefix("space_proj:") {
+                    let default_open = self.is_space_project_default_open(pid);
+                    self.folds.toggle_or(&fold_key, default_open);
+                } else {
+                    self.folds.toggle(&fold_key);
+                }
             }
             UiV2Action::ToggleTriageItem { domain, item_id } => match domain.as_str() {
                 "approvals" => {
@@ -2117,6 +2246,47 @@ mod tests {
             .unwrap();
         assert_eq!(store.scene, PrimaryScene::ProjectExplicitSession);
         assert_eq!(store.active_agent_key, "humanagent:explicit");
+        assert!(store.folds.is_open("space_proj:humanagent"));
+        assert_eq!(
+            store.project_display_name(Some("humanagent"), None),
+            "HumanAgent"
+        );
+        assert_eq!(
+            store.project_display_name(Some("proj-deadbeef"), None),
+            "当前项目"
+        );
+        assert_eq!(store.session_display_label("global:ceo"), "CEO 全局总控");
+        assert_eq!(
+            store.session_display_label("humanagent:explicit"),
+            "HumanAgent · 交互 Agent"
+        );
+        let sample_task = build_seed_snapshot(
+            "t-proj",
+            "test",
+            SubagentRole::Worker,
+            TaskStatus::Running,
+            1,
+            false,
+        );
+        assert!(store.task_belongs_to_project(&sample_task, "humanagent"));
+        assert!(!store.task_belongs_to_project(&sample_task, "zterm"));
+        assert!(store.is_space_project_default_open("humanagent"));
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "space_proj:humanagent".into(),
+            })
+            .unwrap();
+        assert!(!store
+            .folds
+            .is_open_or("space_proj:humanagent", store.is_space_project_default_open("humanagent")));
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "space_proj:humanagent".into(),
+            })
+            .unwrap();
+        assert!(store
+            .folds
+            .is_open_or("space_proj:humanagent", store.is_space_project_default_open("humanagent")));
         assert_eq!(
             store.v1_switch_href(),
             "/?project=humanagent&agent=humanagent%3Aexplicit"

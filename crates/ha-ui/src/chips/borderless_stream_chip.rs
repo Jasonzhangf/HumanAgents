@@ -6,20 +6,44 @@
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
-    render_count_pill, render_dot_label, render_planar_group_box, render_present_deck_html,
-    render_task_action_card, render_tool_trace_fold, PlanarGroupRow,
+    render_dot_label, render_execution_chain_svg, render_live_task_tree_html,
+    render_planar_group_box, render_present_deck_html, render_tool_trace_fold, PlanarGroupRow,
 };
 use crate::ops::{
-    escape_html, render_safe_markdown_html, ui_l0_dom_projection, ui_l0_view_guard, FoldSet,
-    PrimaryScene, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+    build_task_tree_nodes, classify_task_timeline_bucket, escape_html, is_role_always_visible,
+    is_task_currently_active, render_safe_markdown_html, resolve_role_display_label,
+    task_dot_css_class, task_status_short_label, ui_l0_dom_projection, ui_l0_view_guard, FoldSet,
+    PrimaryScene, TaskTimelineBucket, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
+    UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::store::{
-    AgentSessionEntry, AskUserCard, ConversationTurnEntry, TaskDetailView, UiV2AppStore,
-    WorkspaceProjectEntry,
+    AskUserCard, ConversationTurnEntry, TaskDetailView, UiV2AppStore,
 };
 use ha_types::TaskSnapshot;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CeoPulseBucket {
+    Alert,
+    Live,
+    Idle,
+}
+
+pub struct CeoPulseProjectView<'a> {
+    pub id: &'a str,
+    pub name: String,
+    pub bucket: CeoPulseBucket,
+    pub status_text: String,
+    pub active_tasks: Vec<&'a TaskSnapshot>,
+}
+
+pub struct RoleTabView {
+    pub key: String,
+    pub label: String,
+    pub dot_cls: Option<&'static str>,
+    pub is_active: bool,
+}
 
 pub struct StreamCanvasViewModel<'a> {
     pub scene: PrimaryScene,
@@ -29,114 +53,244 @@ pub struct StreamCanvasViewModel<'a> {
     pub header_subtitle: String,
     pub startup_gate_reason: Option<&'a str>,
     pub status_notice: Option<&'a str>,
-    pub session_pills: Vec<AgentSessionEntry>,
+    pub role_tabs: Vec<RoleTabView>,
     pub session_has_live_task: bool,
     pub has_older_chat: bool,
-    pub projects: &'a [WorkspaceProjectEntry],
+    pub ceo_pulse_projects: Vec<CeoPulseProjectView<'a>>,
+    pub ceo_global_active_tasks: Vec<&'a TaskSnapshot>,
+    pub project_active_tasks: Vec<&'a TaskSnapshot>,
+    pub project_history_count: usize,
     pub turns: &'a [ConversationTurnEntry],
     pub folds: &'a FoldSet,
-    pub live_tasks: Vec<&'a TaskSnapshot>,
     pub drill_task_id: Option<&'a str>,
     pub drill_task: Option<&'a TaskSnapshot>,
     pub drill_detail: Option<&'a TaskDetailView>,
+    pub drill_role_label: String,
+    pub drill_owner_agent_key: Option<String>,
+    pub drill_owner_label: String,
+    pub drill_project_id: Option<String>,
+    pub drill_project_name: String,
     pub live_hydrating: bool,
-    pub open_bugs_count: usize,
     pub pending_approvals_count: usize,
     pub show_scroll_jump_pill: bool,
     pub unread_below_count: u32,
 }
 
+fn clean_role_tab_label(raw_name: &str, raw_role: &str) -> String {
+    let name = raw_name.trim();
+    if !name.is_empty() && !name.contains(':') && !name.starts_with("proj-") {
+        name.to_string()
+    } else {
+        resolve_role_display_label(raw_role).to_string()
+    }
+}
+
 fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, String> {
     let turns = store.turns_for_active_session();
-    let (header_title, header_subtitle, session_pills, drill_task, drill_detail) = match store.scene
-    {
-        PrimaryScene::CeoOriginHome => (
-            format!("CEO 全局总控 ({})", store.active_agent_key),
-            format!(
-                "默认主页 · 在线主机 {} 台 · 项目 {} 个 · 待拍板 {} 项",
-                store.hosts.iter().filter(|h| h.online).count().max(1),
-                store.projects.len(),
-                store.pending_approval_count()
-            ),
-            store.global_agents.clone(),
-            None,
-            None,
-        ),
+    let all_tasks: Vec<&TaskSnapshot> = store.sse_store.tasks().values().collect();
+    let online_hosts = store.hosts.iter().filter(|h| h.online).count().max(1);
+    let pending_approvals_count = store.pending_approval_count();
+
+    let mut ceo_pulse_projects: Vec<CeoPulseProjectView<'_>> = Vec::new();
+    let mut ceo_global_active_tasks: Vec<&TaskSnapshot> = Vec::new();
+    let mut project_active_tasks: Vec<&TaskSnapshot> = Vec::new();
+    let mut project_history_count = 0usize;
+    let mut role_tabs: Vec<RoleTabView> = Vec::new();
+    let mut drill_task: Option<&TaskSnapshot> = None;
+    let mut drill_detail: Option<&TaskDetailView> = None;
+    let mut drill_role_label = String::new();
+    let mut drill_owner_agent_key: Option<String> = None;
+    let mut drill_owner_label = String::new();
+    let mut drill_project_id: Option<String> = None;
+    let mut drill_project_name = String::new();
+
+    let (header_title, header_subtitle) = match store.scene {
+        PrimaryScene::CeoOriginHome => {
+            let mut alert_list: Vec<(usize, CeoPulseProjectView<'_>)> = Vec::new();
+            let mut live_list: Vec<(usize, CeoPulseProjectView<'_>)> = Vec::new();
+            let mut idle_list: Vec<CeoPulseProjectView<'_>> = Vec::new();
+
+            for p in &store.projects {
+                let p_active: Vec<&TaskSnapshot> = all_tasks
+                    .iter()
+                    .copied()
+                    .filter(|t| store.task_belongs_to_project(t, &p.id) && is_task_currently_active(t))
+                    .collect();
+                let attn_count = p_active
+                    .iter()
+                    .filter(|t| classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention)
+                    .count();
+                let live_count = p_active
+                    .iter()
+                    .filter(|t| classify_task_timeline_bucket(t) == TaskTimelineBucket::Active)
+                    .count();
+                let effective_alert = p.alert_count as usize + attn_count;
+                let effective_live = p.running_count as usize + live_count;
+
+                if effective_alert > 0 {
+                    let display_cnt = attn_count.max(p.alert_count as usize);
+                    alert_list.push((
+                        effective_alert,
+                        CeoPulseProjectView {
+                            id: &p.id,
+                            name: p.name.clone(),
+                            bucket: CeoPulseBucket::Alert,
+                            status_text: format!("{display_cnt} 待拍板"),
+                            active_tasks: p_active,
+                        },
+                    ));
+                } else if effective_live > 0 {
+                    let display_cnt = live_count.max(p.running_count as usize);
+                    live_list.push((
+                        effective_live,
+                        CeoPulseProjectView {
+                            id: &p.id,
+                            name: p.name.clone(),
+                            bucket: CeoPulseBucket::Live,
+                            status_text: format!("{display_cnt} 运行中"),
+                            active_tasks: p_active,
+                        },
+                    ));
+                } else {
+                    idle_list.push(CeoPulseProjectView {
+                        id: &p.id,
+                        name: p.name.clone(),
+                        bucket: CeoPulseBucket::Idle,
+                        status_text: "空闲".to_string(),
+                        active_tasks: Vec::new(),
+                    });
+                }
+            }
+
+            alert_list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+            live_list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+            let active_projects_count = alert_list.len() + live_list.len();
+
+            ceo_pulse_projects.extend(alert_list.into_iter().map(|(_, v)| v));
+            ceo_pulse_projects.extend(live_list.into_iter().map(|(_, v)| v));
+            ceo_pulse_projects.extend(idle_list);
+
+            ceo_global_active_tasks = all_tasks
+                .iter()
+                .copied()
+                .filter(|t| {
+                    is_task_currently_active(t)
+                        && !store
+                            .projects
+                            .iter()
+                            .any(|p| store.task_belongs_to_project(t, &p.id))
+                })
+                .collect();
+
+            (
+                "CEO 全局总控".to_string(),
+                format!(
+                    "在线主机 {online_hosts} 台 · 活跃项目 {active_projects_count} 个 · 待拍板 {pending_approvals_count} 项 · 已收拢历史任务"
+                ),
+            )
+        }
         PrimaryScene::ProjectExplicitSession => {
             let proj = store.active_project();
-            let proj_name = proj
-                .map(|p| p.name.as_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(store.active_project_id.as_str());
-            let pills = proj
-                .map(|p| p.agents.clone())
+            let proj_name = store.project_display_name(
+                (!store.active_project_id.is_empty()).then_some(store.active_project_id.as_str()),
+                Some(store.active_agent_key.as_str()),
+            );
+            let agents = proj
+                .map(|p| p.agents.as_slice())
                 .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| store.global_agents.clone());
-            let role_label = pills
-                .iter()
-                .find(|a| a.key == store.active_agent_key)
-                .map(|a| a.name.as_str())
-                .unwrap_or("交互主会话");
-            let title = if proj_name.is_empty() || store.active_agent_key.starts_with("global:") {
-                format!("{role_label} ({})", store.active_agent_key)
-            } else {
-                format!("{proj_name} · {role_label}")
-            };
+                .unwrap_or(store.global_agents.as_slice());
+            let role_label = store.role_display_for_agent(&store.active_agent_key);
+
+            for t in &all_tasks {
+                let belongs = if !store.active_project_id.is_empty() {
+                    store.task_belongs_to_project(t, &store.active_project_id)
+                } else {
+                    t.agent_key.as_deref() == Some(store.active_agent_key.as_str())
+                };
+                if !belongs {
+                    continue;
+                }
+                if is_task_currently_active(t) {
+                    project_active_tasks.push(*t);
+                } else {
+                    project_history_count += 1;
+                }
+            }
+
+            for ag in agents {
+                let has_attn = project_active_tasks.iter().any(|t| {
+                    t.agent_key.as_deref() == Some(ag.key.as_str())
+                        && classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention
+                });
+                let has_live = project_active_tasks
+                    .iter()
+                    .any(|t| t.agent_key.as_deref() == Some(ag.key.as_str()));
+                let is_active = ag.key == store.active_agent_key;
+                if is_role_always_visible(&ag.role) || is_active || has_live {
+                    let dot_cls = if has_attn {
+                        Some("alert")
+                    } else if has_live {
+                        Some("live")
+                    } else {
+                        None
+                    };
+                    role_tabs.push(RoleTabView {
+                        key: ag.key.clone(),
+                        label: clean_role_tab_label(&ag.name, &ag.role),
+                        dot_cls,
+                        is_active,
+                    });
+                }
+            }
+
             (
-                title,
+                proj_name,
                 format!(
-                    "{} · {} · {}",
-                    store.active_agent_key,
-                    store.provider_model.active_provider,
-                    store.provider_model.active_model
+                    "{role_label} · {} · {}",
+                    store.provider_model.active_provider, store.provider_model.active_model
                 ),
-                pills,
-                None,
-                None,
             )
         }
         PrimaryScene::ImplicitReadonlyDrill => {
             let tid = store.active_drill_task_id.as_deref().unwrap_or("subagent");
-            let task = store.sse_store.get_task(tid);
-            let detail = store.task_details.get(tid);
-            let t_title = detail
+            drill_task = store.sse_store.get_task(tid);
+            drill_detail = store.task_details.get(tid);
+            let t_title = drill_detail
                 .map(|d| d.title.as_str())
                 .filter(|s| !s.is_empty())
-                .or_else(|| task.map(|t| t.title.as_str()))
-                .unwrap_or(tid);
-            let owner_ak = detail
+                .or_else(|| drill_task.map(|t| t.title.as_str()))
+                .unwrap_or("任务执行详情");
+            drill_owner_agent_key = drill_detail
                 .and_then(|d| d.agent_key.as_deref())
-                .or_else(|| task.and_then(|t| t.agent_key.as_deref()))
-                .unwrap_or("subagent");
+                .or_else(|| drill_task.and_then(|t| t.agent_key.as_deref()))
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+            drill_project_id = drill_detail
+                .and_then(|d| d.project_id.as_deref())
+                .or_else(|| drill_task.and_then(|t| t.project_id.as_deref()))
+                .filter(|s| !s.trim().is_empty() && *s != "global")
+                .map(str::to_string);
+            drill_project_name = store.project_display_name(
+                drill_project_id.as_deref(),
+                drill_owner_agent_key.as_deref(),
+            );
+            drill_role_label = drill_owner_agent_key
+                .as_deref()
+                .map(|ak| store.role_display_for_agent(ak))
+                .unwrap_or_else(|| "执行任务".to_string());
+            drill_owner_label = drill_owner_agent_key
+                .as_deref()
+                .map(|ak| store.session_display_label(ak))
+                .unwrap_or_else(|| "所属会话".to_string());
+
             (
                 format!("任务执行详情与轨迹 · {t_title}"),
-                format!("Task ID: {tid} · 归属会话: {owner_ak}"),
-                Vec::new(),
-                task,
-                detail,
+                format!("{drill_project_name} · {drill_role_label}"),
             )
         }
     };
 
-    let prefix = format!("{}:", store.active_project_id);
-    let live_tasks: Vec<&TaskSnapshot> = store
-        .sse_store
-        .tasks()
-        .values()
-        .filter(|t| {
-            !t.archived
-                && (store.scene == PrimaryScene::CeoOriginHome
-                    || store.active_agent_key.starts_with("global:")
-                    || t.project_id.as_deref() == Some(store.active_project_id.as_str())
-                    || t.agent_key.as_deref() == Some(store.active_agent_key.as_str())
-                    || (!store.active_project_id.is_empty()
-                        && t.agent_key
-                            .as_deref()
-                            .is_some_and(|ak| ak.starts_with(&prefix))))
-        })
-        .collect();
-
-    let session_has_live_task = store.sse_store.tasks().values().any(|t| {
+    let session_has_live_task = all_tasks.iter().any(|t| {
         t.status.is_live()
             && (t.agent_key.as_deref() == Some(store.active_agent_key.as_str())
                 || t.current_owner.as_deref() == Some(store.active_agent_key.as_str()))
@@ -155,19 +309,25 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         header_subtitle,
         startup_gate_reason: store.startup_gate_reason.as_deref(),
         status_notice: store.remote_flags.status_notice.as_deref(),
-        session_pills,
+        role_tabs,
         session_has_live_task,
         has_older_chat,
-        projects: &store.projects,
+        ceo_pulse_projects,
+        ceo_global_active_tasks,
+        project_active_tasks,
+        project_history_count,
         turns,
         folds: &store.folds,
-        live_tasks,
         drill_task_id: store.active_drill_task_id.as_deref(),
         drill_task,
         drill_detail,
+        drill_role_label,
+        drill_owner_agent_key,
+        drill_owner_label,
+        drill_project_id,
+        drill_project_name,
         live_hydrating: store.live_hydrating,
-        open_bugs_count: store.bugs.iter().filter(|b| !b.dispatched).count(),
-        pending_approvals_count: store.pending_approval_count(),
+        pending_approvals_count,
         show_scroll_jump_pill: store.scroll_anchor.reading_locked,
         unread_below_count: store.scroll_anchor.unread_below_count,
     })
@@ -196,16 +356,50 @@ fn render_ask_user_card(turn_id: &str, ask: &AskUserCard) -> String {
     )
 }
 
+fn render_live_strip_html(title: &str, tasks: &[&TaskSnapshot], folds: &FoldSet) -> String {
+    if tasks.is_empty() {
+        return String::new();
+    }
+    let has_alert = tasks
+        .iter()
+        .any(|t| classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention);
+    let alert_cls = if has_alert { " is-alert" } else { "" };
+    let dot_cls = if has_alert { "alert" } else { "live" };
+    let strip_open = !folds.is_open("stream_live_strip");
+    let chevron = if strip_open { "收起 ▾" } else { "展开 ▸" };
+    let mut html = format!(
+        r#"<section class="live-strip{alert_cls}" aria-label="{title}"><button type="button" class="live-strip-head" data-toggle-fold="stream_live_strip" aria-expanded="{strip_open}"><span style="display:inline-flex;align-items:center;gap:7px;font-weight:600;"><span class="dot {dot_cls}"></span><span>{}</span><span style="font-size:11px;color:var(--text-2);font-weight:500;">{}</span></span><span style="font-size:11px;color:var(--text-2);">{chevron}</span></button>"#,
+        escape_html(title),
+        tasks.len()
+    );
+    if strip_open {
+        let tree = build_task_tree_nodes(tasks);
+        html.push_str(&format!(
+            r#"<div class="live-strip-body">{}</div>"#,
+            render_live_task_tree_html(&tree, false)
+        ));
+    }
+    html.push_str("</section>");
+    html
+}
+
 fn render_drill_detail_view(vm: &StreamCanvasViewModel<'_>, out: &mut String) {
     let tid_raw = vm.drill_task_id.unwrap_or("");
     let tid_esc = escape_html(tid_raw);
 
     if let Some(task) = vm.drill_task {
-        out.push_str(&render_task_action_card(task));
+        let dot_cls = task_dot_css_class(task);
+        let status_lbl = task_status_short_label(task);
+        out.push_str(&format!(
+            r#"<div class="chain-box">{}</div><div class="group-box" style="padding:12px 14px;margin-bottom:10px;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="display:inline-flex;align-items:center;gap:7px;min-width:0;"><span class="dot {dot_cls}"></span><span class="role-tag">{}</span><strong style="color:#ffffff;font-size:13.5px;">{}</strong></span><span class="node-state">{}</span></div></div>"#,
+            render_execution_chain_svg(task, &vm.drill_role_label),
+            escape_html(&vm.drill_role_label),
+            escape_html(&task.title),
+            escape_html(status_lbl),
+        ));
         for rcpt in &task.review_receipts {
             out.push_str(&format!(
-                r#"<div class="group-box" style="margin-top:10px;padding:12px 14px;"><div style="font-size:12px;color:#a0a0a0;">ReviewReceipt · {} ({})</div><div style="font-size:13.5px;color:#ffffff;margin-top:4px;">{}</div></div>"#,
-                escape_html(&rcpt.receipt_id),
+                r#"<div class="group-box" style="margin-top:10px;padding:12px 14px;"><div style="font-size:12px;color:#a0a0a0;">ReviewReceipt · {}</div><div style="font-size:13.5px;color:#ffffff;margin-top:4px;">{}</div></div>"#,
                 escape_html(&rcpt.verdict),
                 escape_html(&rcpt.summary)
             ));
@@ -338,110 +532,70 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
     let mut out = String::with_capacity(8600);
     out.push_str(r#"<main class="ha-stream-canvas" id="ha-stream-scroll"><div class="stream-inner-wrap" style="max-width:820px;margin:0 auto;">"#);
 
-    let mut session_strip = String::new();
-    if vm.session_pills.len() > 1 || vm.session_has_live_task {
-        session_strip.push_str(r#"<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">"#);
-        for ag in &vm.session_pills {
-            let active = ag.key == vm.active_agent_key;
-            let style = if active {
-                "background:#ffffff;color:#000000;font-weight:650;"
-            } else {
-                ""
-            };
-            session_strip.push_str(&format!(
-                r#"<button type="button" class="chip-btn" data-select-session="{}" style="{style}">{} <span style="opacity:0.7;font-size:11px;">({})</span></button>"#,
-                escape_html(&ag.key),
-                escape_html(&ag.name),
-                escape_html(&ag.role)
+    match vm.scene {
+        PrimaryScene::CeoOriginHome => {
+            out.push_str(&format!(
+                r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><button type="button" class="text-link" data-goto-panel="history">任务历史 ›</button></div><div class="scene-sub">{}</div></header>"#,
+                escape_html(&vm.header_title),
+                escape_html(&vm.header_subtitle),
             ));
         }
-        if vm.session_has_live_task {
-            session_strip.push_str(&format!(
-                r#"<button type="button" class="chip-btn" data-bop="runtime:{}:stop_agent" style="border-color:rgba(239,68,68,0.45);color:#ffffff;">{}<span>停止当前会话推理</span></button>"#,
-                escape_html(vm.active_agent_key),
-                render_icon_svg(IconId::ToolGuard, 12, DotSemantic::Abnormal)
+        PrimaryScene::ProjectExplicitSession => {
+            let mut role_strip_html = String::new();
+            if !vm.role_tabs.is_empty() || vm.session_has_live_task {
+                role_strip_html.push_str(r#"<div class="role-strip" role="tablist" aria-label="会话角色">"#);
+                for tab in &vm.role_tabs {
+                    let active_cls = if tab.is_active { " is-active" } else { "" };
+                    let dot_html = match tab.dot_cls {
+                        Some(dc) => format!(r#"<span class="dot {dc}"></span>"#),
+                        None => String::new(),
+                    };
+                    role_strip_html.push_str(&format!(
+                        r#"<button type="button" class="role-tab{active_cls}" data-select-session="{}">{dot_html}<span>{}</span></button>"#,
+                        escape_html(&tab.key),
+                        escape_html(&tab.label),
+                    ));
+                }
+                if vm.session_has_live_task {
+                    role_strip_html.push_str(&format!(
+                        r#"<button type="button" class="chip-btn is-danger" data-bop="runtime:{}:stop_agent" style="margin-left:auto;flex-shrink:0;">{}<span>停止</span></button>"#,
+                        escape_html(vm.active_agent_key),
+                        render_icon_svg(IconId::ToolGuard, 12, DotSemantic::Abnormal)
+                    ));
+                }
+                role_strip_html.push_str("</div>");
+            }
+            out.push_str(&format!(
+                r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><button type="button" class="text-link" data-goto-panel="board">看板 ›</button></div><div class="scene-sub">{}</div>{role_strip_html}</header>"#,
+                escape_html(&vm.header_title),
+                escape_html(&vm.header_subtitle),
             ));
         }
-        session_strip.push_str("</div>");
-    }
-
-    let bug_dot = if vm.open_bugs_count > 0 {
-        DotSemantic::Abnormal
-    } else {
-        DotSemantic::Normal
-    };
-    let quick_project_pills = match vm.scene {
-        PrimaryScene::ProjectExplicitSession => format!(
-            r#"{session_strip}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="chip-btn" data-goto-panel="board">{}<span>Board 五泳道</span></button><button type="button" class="chip-btn" data-goto-panel="graph">{}<span>Graph 拓扑</span></button><button type="button" class="chip-btn" data-goto-panel="members">{}<span>Members 成员</span></button><button type="button" class="chip-btn" data-goto-panel="tickets">{}<span>Tickets 留痕</span></button><button type="button" class="chip-btn" data-goto-panel="design">{}<span>Design 群聊</span></button><button type="button" class="chip-btn" data-goto-panel="bugs">{}<span>Bugs 账本</span></button></div>"#,
-            render_icon_svg(IconId::PanelBoard, 13, DotSemantic::Normal),
-            render_icon_svg(IconId::PanelGraph, 13, DotSemantic::None),
-            render_icon_svg(IconId::PanelMembers, 13, DotSemantic::Normal),
-            render_icon_svg(IconId::PanelTickets, 13, DotSemantic::None),
-            render_icon_svg(IconId::PanelDesign, 13, DotSemantic::None),
-            render_icon_svg(IconId::PanelBugs, 13, bug_dot),
-        ),
         PrimaryScene::ImplicitReadonlyDrill => {
-            let owner_ak = vm
-                .drill_detail
-                .and_then(|d| d.agent_key.as_deref())
-                .or_else(|| vm.drill_task.and_then(|t| t.agent_key.as_deref()));
-            let proj_id = vm
-                .drill_detail
-                .and_then(|d| d.project_id.as_deref())
-                .or_else(|| vm.drill_task.and_then(|t| t.project_id.as_deref()));
             let mut nav_btns = String::from(
                 r#"<button type="button" class="chip-btn" data-ui-act="exit-drill" style="background:#ffffff;color:#000000;font-weight:650;">← 返回上一会话</button>"#,
             );
-            if let Some(ak) = owner_ak.filter(|s| !s.is_empty()) {
+            if let Some(ref ak) = vm.drill_owner_agent_key {
                 nav_btns.push_str(&format!(
-                    r#"<button type="button" class="chip-btn" data-select-session="{}">进入所属会话 ({}) ↗</button>"#,
+                    r#"<button type="button" class="chip-btn" data-select-session="{}">进入所属会话（{}） ↗</button>"#,
                     escape_html(ak),
-                    escape_html(ak)
+                    escape_html(&vm.drill_owner_label),
                 ));
             }
-            if let Some(pid) = proj_id.filter(|s| !s.is_empty() && *s != "global") {
+            if let Some(ref pid) = vm.drill_project_id {
                 nav_btns.push_str(&format!(
-                    r#"<button type="button" class="chip-btn" data-select-project="{}">进入项目 ({}) ↗</button>"#,
+                    r#"<button type="button" class="chip-btn" data-select-project="{}">进入项目（{}） ↗</button>"#,
                     escape_html(pid),
-                    escape_html(pid)
+                    escape_html(&vm.drill_project_name),
                 ));
             }
-            format!(r#"<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">{nav_btns}</div>"#)
+            out.push_str(&format!(
+                r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div></div><div class="scene-sub">{}</div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;">{nav_btns}</div></header>"#,
+                escape_html(&vm.header_title),
+                escape_html(&vm.header_subtitle),
+            ));
         }
-        PrimaryScene::CeoOriginHome => format!(
-            r#"{session_strip}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="chip-btn" data-goto-panel="board">{}<span>全局五泳道看板</span></button><button type="button" class="chip-btn" data-route="nav.ceo_pulse">{}<span>待拍板审批 ({})</span></button><button type="button" class="chip-btn" data-goto-panel="stats">{}<span>跨机算力监控</span></button><button type="button" class="chip-btn" data-goto-panel="bugs">{}<span>全局缺陷账本</span></button></div>"#,
-            render_icon_svg(IconId::PanelBoard, 13, DotSemantic::Normal),
-            render_icon_svg(
-                IconId::CeoHome,
-                13,
-                if vm.pending_approvals_count > 0 {
-                    DotSemantic::Abnormal
-                } else {
-                    DotSemantic::Normal
-                }
-            ),
-            vm.pending_approvals_count,
-            render_icon_svg(IconId::PanelStats, 13, DotSemantic::Normal),
-            render_icon_svg(IconId::PanelBugs, 13, bug_dot),
-        ),
-    };
-
-    out.push_str(&format!(
-        r#"<header class="stream-scene-whisper" style="padding:10px 0 14px;border-bottom:1px solid rgba(255,255,255,0.07);margin-bottom:14px;"><div style="display:flex;align-items:center;gap:10px;min-width:0;">{}<div style="min-width:0;"><div style="font-size:15px;font-weight:650;color:#ffffff;">{}</div><div style="font-size:11.5px;color:var(--text-2);margin-top:2px;">{}</div></div></div>{quick_project_pills}</header>"#,
-        render_icon_svg(
-            if vm.scene == PrimaryScene::CeoOriginHome {
-                IconId::AppMark
-            } else if vm.scene == PrimaryScene::ImplicitReadonlyDrill {
-                IconId::ToolAudit
-            } else {
-                IconId::ActFolder
-            },
-            22,
-            DotSemantic::Normal
-        ),
-        escape_html(&vm.header_title),
-        escape_html(&vm.header_subtitle),
-    ));
+    }
 
     if let Some(gate_reason) = vm.startup_gate_reason {
         out.push_str(&format!(
@@ -461,40 +615,88 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
     if vm.scene == PrimaryScene::ImplicitReadonlyDrill {
         render_drill_detail_view(&vm, &mut out);
     } else {
-        if vm.scene == PrimaryScene::CeoOriginHome && !vm.projects.is_empty() {
-            out.push_str(
-                r#"<div class="settings-sec-label"><span>已接入工作区项目（点击进入对应项目主会话）</span><span>Projects</span></div>"#,
-            );
-            let proj_rows: Vec<PlanarGroupRow> = vm
-                .projects
-                .iter()
-                .map(|p| {
-                    let dot = if p.alert_count > 0 {
-                        DotSemantic::Abnormal
-                    } else if p.running_count > 0 {
-                        DotSemantic::Normal
-                    } else {
-                        DotSemantic::None
-                    };
-                    let right = if p.alert_count > 0 {
-                        format!("{} 待处理 · 进入 ›", p.alert_count)
-                    } else if p.running_count > 0 {
-                        format!("{} 运行中 · 进入 ›", p.running_count)
-                    } else {
-                        "进入会话 ›".to_string()
-                    };
-                    PlanarGroupRow {
-                        leading_icon: Some((IconId::ActFolder, dot)),
-                        title: p.name.clone(),
-                        subtitle: Some(format!("{} · {}", p.workspace_group, p.cwd)),
-                        trailing_text: Some(right),
-                        trailing_dot: dot,
-                        action_attr: Some(("data-select-project".into(), p.id.clone())),
-                        highlighted: false,
+        if vm.scene == PrimaryScene::CeoOriginHome && !vm.ceo_pulse_projects.is_empty() {
+            let pulse_right = if vm.pending_approvals_count > 0 {
+                format!(
+                    r#"<button type="button" class="text-link" data-route="nav.ceo_pulse">待拍板 {} 项 ›</button>"#,
+                    vm.pending_approvals_count
+                )
+            } else {
+                r#"<button type="button" class="text-link" data-goto-panel="board">看板 ›</button>"#
+                    .to_string()
+            };
+            out.push_str(&format!(
+                r#"<section class="tree-block" aria-label="项目实时态势"><div class="section-head"><span class="section-head-title">项目实时态势</span>{pulse_right}</div>"#
+            ));
+            let mut idle_projects: Vec<&CeoPulseProjectView<'_>> = Vec::new();
+            for p in &vm.ceo_pulse_projects {
+                match p.bucket {
+                    CeoPulseBucket::Alert => {
+                        out.push_str(&format!(
+                            r#"<div class="pulse-project is-alert-proj"><button type="button" class="pulse-proj-row" data-select-project="{}"><span class="pulse-proj-name"><span class="dot alert"></span><span>{}</span></span><span class="pulse-proj-meta is-alert">{} ›</span></button>"#,
+                            escape_html(p.id),
+                            escape_html(&p.name),
+                            escape_html(&p.status_text),
+                        ));
+                        if !p.active_tasks.is_empty() {
+                            let tree = build_task_tree_nodes(&p.active_tasks);
+                            out.push_str(&render_live_task_tree_html(&tree, false));
+                        }
+                        out.push_str("</div>");
                     }
-                })
-                .collect();
-            out.push_str(&render_planar_group_box(&proj_rows));
+                    CeoPulseBucket::Live => {
+                        out.push_str(&format!(
+                            r#"<div class="pulse-project is-live-proj"><button type="button" class="pulse-proj-row" data-select-project="{}"><span class="pulse-proj-name"><span class="dot live"></span><span>{}</span></span><span class="pulse-proj-meta is-live">{} ›</span></button>"#,
+                            escape_html(p.id),
+                            escape_html(&p.name),
+                            escape_html(&p.status_text),
+                        ));
+                        if !p.active_tasks.is_empty() {
+                            let tree = build_task_tree_nodes(&p.active_tasks);
+                            out.push_str(&render_live_task_tree_html(&tree, false));
+                        }
+                        out.push_str("</div>");
+                    }
+                    CeoPulseBucket::Idle => idle_projects.push(p),
+                }
+            }
+            if !idle_projects.is_empty() {
+                let idle_open = vm.folds.is_open("ceo_idle_projects");
+                let glyph = if idle_open { "▾" } else { "▸" };
+                let hint = if idle_open { "收起" } else { "展开" };
+                out.push_str(&format!(
+                    r#"<button type="button" class="fold-trigger" data-toggle-fold="ceo_idle_projects" aria-expanded="{idle_open}"><span>{glyph} 空闲项目（{} 个）</span><span>{hint}</span></button>"#,
+                    idle_projects.len()
+                ));
+                if idle_open {
+                    out.push_str(r#"<div class="tree-children">"#);
+                    for p in idle_projects {
+                        out.push_str(&format!(
+                            r#"<div class="tree-branch edge-done"><button type="button" class="node-row" data-select-project="{}"><span class="node-main"><span class="dot idle"></span><span class="node-title is-done">{}</span></span><span class="node-state">进入 ›</span></button></div>"#,
+                            escape_html(p.id),
+                            escape_html(&p.name),
+                        ));
+                    }
+                    out.push_str("</div>");
+                }
+            }
+            out.push_str("</section>");
+        }
+
+        if vm.scene == PrimaryScene::CeoOriginHome && !vm.ceo_global_active_tasks.is_empty() {
+            out.push_str(&render_live_strip_html(
+                "全局进行中任务树",
+                &vm.ceo_global_active_tasks,
+                vm.folds,
+            ));
+        } else if vm.scene == PrimaryScene::ProjectExplicitSession
+            && !vm.project_active_tasks.is_empty()
+        {
+            out.push_str(&render_live_strip_html(
+                "当前进行中任务树",
+                &vm.project_active_tasks,
+                vm.folds,
+            ));
         }
 
         if vm.has_older_chat {
@@ -558,15 +760,11 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
             ));
         }
 
-        if !vm.live_tasks.is_empty() {
+        if vm.scene == PrimaryScene::ProjectExplicitSession && vm.project_history_count > 0 {
             out.push_str(&format!(
-                r#"<section class="live-delegated-strip" aria-label="关联执行任务" style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.08);"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><span style="font-size:12px;font-weight:600;color:#d6d6d6;">当前作用域任务列表（点击任意任务查看完整日志，或点「进入会话」）</span>{}</div>"#,
-                render_count_pill(&format!("{} 任务", vm.live_tasks.len()), DotSemantic::Normal)
+                r#"<button type="button" class="history-footer-link" data-goto-panel="history" style="width:100%;"><span>已完成任务已收拢（{} 项）</span><span>查看任务历史 ›</span></button>"#,
+                vm.project_history_count
             ));
-            for snap in vm.live_tasks {
-                out.push_str(&render_task_action_card(snap));
-            }
-            out.push_str("</section>");
         }
     }
 
@@ -644,9 +842,12 @@ mod tests {
     fn renders_ceo_home_project_explicit_deliverables_and_task_drill_navigation() {
         let mut store = UiV2AppStore::new(392);
         let ceo_html = render_borderless_stream_chip(&store).unwrap();
-        assert!(ceo_html.contains("CEO 全局总控 (global:ceo)"));
+        assert!(ceo_html.contains("CEO 全局总控"));
+        assert!(!ceo_html.contains("(global:ceo)"));
+        assert!(ceo_html.contains("项目实时态势"));
         assert!(ceo_html.contains("跨机项目实时脉冲"));
         assert!(ceo_html.contains(r#"data-select-project="humanagent""#));
+        assert!(ceo_html.contains(r#"data-goto-panel="history""#));
 
         store
             .apply_action(UiV2Action::SelectProject {
@@ -654,10 +855,12 @@ mod tests {
             })
             .unwrap();
         let proj_html = render_borderless_stream_chip(&store).unwrap();
-        assert!(proj_html.contains("Board 五泳道"));
-        assert!(proj_html.contains("Members 成员"));
+        assert!(proj_html.contains("看板"));
+        assert!(proj_html.contains("当前进行中任务树"));
         assert!(proj_html.contains("ask.user"));
-        assert!(proj_html.contains("[Worker]"));
+        assert!(proj_html.contains("Worker"));
+        assert!(!proj_html.contains("[Worker]"));
+        assert!(!proj_html.contains("(explicit)"));
 
         store
             .apply_action(UiV2Action::DrillTask {
@@ -666,6 +869,7 @@ mod tests {
             .unwrap();
         let drill_html = render_borderless_stream_chip(&store).unwrap();
         assert!(drill_html.contains("任务执行详情与轨迹"));
+        assert!(drill_html.contains("<svg") && drill_html.contains(r#"aria-label="任务执行链路图""#));
         assert!(drill_html.contains("发起深度审计"));
         assert!(drill_html.contains("ReviewReceipt"));
         assert!(drill_html.contains("返回上一会话"));

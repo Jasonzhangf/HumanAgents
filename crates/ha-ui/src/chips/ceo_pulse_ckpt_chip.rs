@@ -17,12 +17,12 @@ use crate::ops::{
 };
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use crate::store::{ApprovalInboxItem, CheckpointNodeEntry, UiV2AppStore};
+use crate::store::{CheckpointNodeEntry, UiV2AppStore};
 
 pub struct CeoPulseViewModel<'a> {
     pub pulse_dot: DotSemantic,
-    pub approval_items: &'a [ApprovalInboxItem],
     pub triage_rows: Vec<TriageItemRow>,
+    pub jump_rows: Vec<PlanarGroupRow>,
     pub selection: &'a BatchSelection,
     pub checkpoints: &'a [CheckpointNodeEntry],
     pub context_layers: &'a [(String, String)],
@@ -32,23 +32,32 @@ pub struct CeoPulseViewModel<'a> {
 }
 
 fn project_ceo_pulse_vm(store: &UiV2AppStore) -> Result<CeoPulseViewModel<'_>, String> {
-    let triage_rows = store
-        .approval_items
-        .iter()
-        .map(|it| TriageItemRow {
+    let mut triage_rows = Vec::with_capacity(store.approval_items.len());
+    let mut jump_rows = Vec::with_capacity(store.approval_items.len());
+    for it in &store.approval_items {
+        let proj_name = store.project_display_name(Some(&it.project_id), None);
+        triage_rows.push(TriageItemRow {
             id: it.id.clone(),
             tag_prefix: it.kind_tag.clone(),
             title: it.title.clone(),
-            subtitle: Some(format!("{} · {}", it.project_id, it.reviewer_hint)),
+            subtitle: Some(format!("{proj_name} · {}", it.reviewer_hint)),
             right_badge: Some(it.ticket_id.clone()),
             dot: DotSemantic::Abnormal,
-        })
-        .collect();
+        });
+        jump_rows.push(PlanarGroupRow::interactive(
+            Some((IconId::ToolAudit, DotSemantic::Abnormal)),
+            format!("{} {}", it.kind_tag, it.title),
+            Some(format!("{} · {proj_name}", it.ticket_id)),
+            "查看任务 ›",
+            "data-drill-task",
+            it.id.clone(),
+        ));
+    }
 
     Ok(CeoPulseViewModel {
         pulse_dot: store.ceo_pulse_dot(),
-        approval_items: &store.approval_items,
         triage_rows,
+        jump_rows,
         selection: &store.approval_selection,
         checkpoints: &store.checkpoints,
         context_layers: &store.context_layers,
@@ -78,22 +87,8 @@ fn emit_ceo_pulse_html(vm: CeoPulseViewModel<'_>) -> Result<String, String> {
     };
     out.push_str(&render_batch_triage_list(&cfg, vm.selection, &vm.triage_rows));
 
-    if !vm.approval_items.is_empty() {
-        let jump_rows: Vec<PlanarGroupRow> = vm
-            .approval_items
-            .iter()
-            .map(|it| {
-                PlanarGroupRow::interactive(
-                    Some((IconId::ToolAudit, DotSemantic::Abnormal)),
-                    format!("{} {}", it.kind_tag, it.title),
-                    Some(format!("{} · {}", it.ticket_id, it.project_id)),
-                    "查看任务 ›",
-                    "data-drill-task",
-                    it.id.clone(),
-                )
-            })
-            .collect();
-        out.push_str(&render_planar_group_box(&jump_rows));
+    if !vm.jump_rows.is_empty() {
+        out.push_str(&render_planar_group_box(&vm.jump_rows));
     }
 
     out.push_str(
