@@ -177,6 +177,17 @@ pub struct VaultEntryRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonPermissionRow {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub required: bool,
+    pub needs_restart: bool,
+    pub can_activate: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowserLiveState {
     pub device: String,
     pub session_id: String,
@@ -234,6 +245,7 @@ pub struct RemoteServerFlags {
     pub low_power_mode: bool,
     pub active_daemon_version: String,
     pub ota_staged_version: Option<String>,
+    pub ota_staged_release_id: Option<String>,
     pub lkg_backup_version: String,
     pub status_notice: Option<String>,
 }
@@ -247,6 +259,7 @@ impl Default for RemoteServerFlags {
             low_power_mode: false,
             active_daemon_version: "v0.2.0-rust".to_string(),
             ota_staged_version: Some("v0.2.1-wasm-ready".to_string()),
+            ota_staged_release_id: None,
             lkg_backup_version: "v0.1.9-lkg".to_string(),
             status_notice: None,
         }
@@ -628,6 +641,9 @@ pub struct UiV2AppStore {
     pub stored_memories: Vec<(String, String, String)>,
     pub usage_kpis: Option<UsageStatsSummary>,
     pub vault_entries: Vec<VaultEntryRow>,
+    pub daemon_permissions: Vec<DaemonPermissionRow>,
+    pub daemon_permissions_any_needs_restart: bool,
+    pub safety_guard_raw_config: Option<serde_json::Value>,
     pub browser_state: BrowserLiveState,
     pub remote_flags: RemoteServerFlags,
     pub live_sync_enabled: bool,
@@ -702,6 +718,9 @@ impl UiV2AppStore {
             stored_memories: Vec::new(),
             usage_kpis: None,
             vault_entries: Vec::new(),
+            daemon_permissions: Vec::new(),
+            daemon_permissions_any_needs_restart: false,
+            safety_guard_raw_config: None,
             browser_state: BrowserLiveState::default(),
             remote_flags: RemoteServerFlags::default(),
             live_sync_enabled: false,
@@ -1038,6 +1057,9 @@ impl UiV2AppStore {
             stored_memories: Vec::new(),
             usage_kpis: None,
             vault_entries: Vec::new(),
+            daemon_permissions: Vec::new(),
+            daemon_permissions_any_needs_restart: false,
+            safety_guard_raw_config: None,
             browser_state: BrowserLiveState::default(),
             remote_flags: RemoteServerFlags::default(),
             live_sync_enabled: false,
@@ -1755,21 +1777,16 @@ impl UiV2AppStore {
                         self.remote_flags.low_power_mode = !self.remote_flags.low_power_mode;
                     }
                     "apply_ota" => {
-                        if let Some(staged) = self.remote_flags.ota_staged_version.take() {
+                        if self.live_sync_enabled {
+                            self.remote_flags.status_notice =
+                                Some("正在向守护进程提交热更新重启请求...".to_string());
+                        } else if let Some(staged) = self.remote_flags.ota_staged_version.take() {
                             self.remote_flags.lkg_backup_version =
                                 self.remote_flags.active_daemon_version.clone();
                             self.remote_flags.active_daemon_version = staged;
                             self.remote_flags.status_notice =
                                 Some("已预约空闲窗口无暴力热切换至新版本".to_string());
                         }
-                    }
-                    "rollback_lkg" => {
-                        std::mem::swap(
-                            &mut self.remote_flags.active_daemon_version,
-                            &mut self.remote_flags.lkg_backup_version,
-                        );
-                        self.remote_flags.status_notice =
-                            Some("已原子回滚至 LKG 双备份稳定版本".to_string());
                     }
                     _ => return Err(format!("未知远端开关 `{flag}`")),
                 }

@@ -14,6 +14,7 @@
   <script type="module">
     const DAEMON_URL_KEY = 'ha.daemonBaseUrl';
     const DAEMON_TOKEN_KEY = 'ha.daemonToken';
+    const SSE_GET_DEBOUNCE_MS = 220;
     const rootEl = document.getElementById('ha-ui-v2-root');
     const imgInputEl = document.getElementById('ha-image-file-input');
     const enc = new TextEncoder();
@@ -21,6 +22,9 @@
     let wasmExports = null;
     let activeSse = null;
     let activeSseUrl = '';
+    const sseGetTimers = new Map();
+    const inFlightGets = new Set();
+    const queuedFollowupGets = new Map();
 
     function readStored(key) {
       try {
@@ -98,6 +102,12 @@
       if (!el || !el.closest || !el.closest('#ha-active-drawer')) return false;
       const tag = String(el.tagName || '').toUpperCase();
       return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    }
+
+    function blurDrawerInputOnUserCommit() {
+      if (document.activeElement && isEditingDrawerInput(document.activeElement)) {
+        document.activeElement.blur();
+      }
     }
 
     function mountShellHtml(shellHtml) {
@@ -186,6 +196,18 @@
     async function runHttpEffect(effect) {
       if (!effect || !effect.request) return;
       const req = effect.request;
+      const method = String(req.method || 'GET').toUpperCase();
+      const isGet = method === 'GET';
+      const tag = String(effect.tag || '');
+
+      if (isGet && tag) {
+        if (inFlightGets.has(tag)) {
+          queuedFollowupGets.set(tag, effect);
+          return;
+        }
+        inFlightGets.add(tag);
+      }
+
       const headers = {};
       if (Array.isArray(req.headers)) {
         for (const [k, v] of req.headers) headers[k] = v;
@@ -196,7 +218,7 @@
       }
       try {
         const res = await fetch(req.url, {
-          method: req.method || 'GET',
+          method,
           headers,
           ...(req.bodyJson ? { body: req.bodyJson } : {}),
         });
@@ -223,7 +245,38 @@
           },
           true,
         );
+      } finally {
+        if (isGet && tag) {
+          inFlightGets.delete(tag);
+          const followup = queuedFollowupGets.get(tag);
+          if (followup) {
+            queuedFollowupGets.delete(tag);
+            scheduleHttpEffect(followup, true);
+          }
+        }
       }
+    }
+
+    function scheduleHttpEffect(effect, debounceGet = false) {
+      if (!effect || !effect.request) return;
+      const method = String(effect.request.method || 'GET').toUpperCase();
+      const tag = String(effect.tag || '');
+      if (method !== 'GET' || !debounceGet || !tag) {
+        if (tag && sseGetTimers.has(tag)) {
+          clearTimeout(sseGetTimers.get(tag));
+          sseGetTimers.delete(tag);
+        }
+        void runHttpEffect(effect);
+        return;
+      }
+      if (sseGetTimers.has(tag)) {
+        clearTimeout(sseGetTimers.get(tag));
+      }
+      const timerId = setTimeout(() => {
+        sseGetTimers.delete(tag);
+        void runHttpEffect(effect);
+      }, SSE_GET_DEBOUNCE_MS);
+      sseGetTimers.set(tag, timerId);
     }
 
     function ensureSseConnected(sseUrl) {
@@ -259,7 +312,7 @@
       } catch {}
     }
 
-    function processWasmResponse(res) {
+    function processWasmResponse(res, debounceGets = false) {
       if (!res || !res.ok || !res.payload) return res;
       if (res.payload.shellHtml) mountShellHtml(res.payload.shellHtml);
       if (res.payload.patches) applyDomPatches(res.payload.patches);
@@ -277,29 +330,32 @@
       if (res.payload.sseUrl) ensureSseConnected(res.payload.sseUrl);
       if (Array.isArray(res.payload.httpEffects)) {
         for (const ef of res.payload.httpEffects) {
-          void runHttpEffect(ef);
+          scheduleHttpEffect(ef, debounceGets);
         }
       }
       return res;
     }
 
     function dispatchAction(action, includeShell = true) {
-      if (document.activeElement && isEditingDrawerInput(document.activeElement)) {
-        document.activeElement.blur();
-      }
+      const isBackgroundSse = Boolean(action && action.act === 'ingest_sse_event');
       const res = callWasm({ cmd: 'dispatch_action', action, include_shell_html: includeShell });
-      return processWasmResponse(res);
+      return processWasmResponse(res, isBackgroundSse);
     }
 
     function attachImageFile(file) {
       if (!file || !String(file.type || '').startsWith('image/')) return;
       const reader = new FileReader();
       reader.onload = () => {
-        const raw = String(reader.result || '');
-        const comma = raw.indexOf(',');
-        const b64 = comma >= 0 ? raw.slice(comma + 1) : raw;
-        if (b64) {
-          dispatchAction({ act: 'attach_image', media_type: file.type || 'image/png', data_base64: b64 }, true);
+        const dataUrl = String(reader.result || '').trim();
+        if (dataUrl) {
+          dispatchAction(
+            {
+              act: 'attach_image',
+              media_type: file.type || 'image/png',
+              data_base64: dataUrl,
+            },
+            true,
+          );
         }
       };
       reader.readAsDataURL(file);
@@ -325,11 +381,12 @@
           },
           include_shell_html: false,
         });
-        processWasmResponse(res);
+        processWasmResponse(res, false);
       }, { passive: true });
     }
 
     window.__HA_OPEN_CEO_DRAWER__ = function openCeoQuickDrawer() {
+      blurDrawerInputOnUserCommit();
       return dispatchAction({ act: 'route', action_key: 'nav.ceo_pulse' }, true);
     };
 
@@ -388,6 +445,7 @@
       const ds = btn.dataset;
 
       if (btn.classList.contains('live-del-row') && ds.taskCard && !ds.drillTask && !ds.taskAct) {
+        blurDrawerInputOnUserCommit();
         return void dispatchAction({ act: 'drill_task', task_id: ds.taskCard });
       }
       if (ds.bopBusy) {
@@ -404,6 +462,7 @@
       if (ds.bopProjPause) {
         const sep = ds.bopProjPause.lastIndexOf(':');
         if (sep > 0) {
+          blurDrawerInputOnUserCommit();
           return void dispatchAction({
             act: 'backend_op',
             resource: 'project',
@@ -419,6 +478,7 @@
         const p1 = ds.bop.indexOf(':');
         const p2 = ds.bop.lastIndexOf(':');
         if (p1 > 0 && p2 > p1) {
+          blurDrawerInputOnUserCommit();
           return void dispatchAction({
             act: 'backend_op',
             resource: ds.bop.slice(0, p1),
@@ -438,13 +498,16 @@
           const sev = valOf('input-bug-sev') || 'P1';
           const kind = valOf('input-bug-kind') || 'bug';
           clearEl('input-bug-title');
+          blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'backend_op', resource: 'bug', target_id: 'new', op: 'create', arg1: sev, arg2: title, arg3: kind });
         }
         if (f === 'ticket-create') {
           const title = valOf('input-ticket-title');
           if (!title) return;
+          const kind = valOf('input-ticket-kind') || 'feature';
           clearEl('input-ticket-title');
-          return void dispatchAction({ act: 'backend_op', resource: 'agent', target_id: 'local', op: 'add_ticket', arg1: title, arg2: '', arg3: '' });
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'agent', target_id: 'local', op: 'add_ticket', arg1: title, arg2: kind, arg3: '' });
         }
         if (f === 'design-create') {
           const title = valOf('input-design-title');
@@ -452,12 +515,14 @@
           if (!goal) return;
           clearEl('input-design-title');
           clearEl('input-design-goal');
+          blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'backend_op', resource: 'design', target_id: 'new', op: 'create', arg1: title, arg2: goal, arg3: '' });
         }
         if (f.startsWith('design-continue:')) {
           const did = f.slice('design-continue:'.length);
           const msg = valOf(`input-design-msg-${did}`);
           clearEl(`input-design-msg-${did}`);
+          blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'backend_op', resource: 'design', target_id: did, op: 'continue', arg1: msg, arg2: '', arg3: '' });
         }
         if (f === 'agent-comm') {
@@ -465,12 +530,14 @@
           const body = valOf('input-comm-body');
           if (!toAk || !body) return;
           clearEl('input-comm-body');
+          blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'backend_op', resource: 'agent', target_id: 'local', op: 'comm', arg1: toAk, arg2: body, arg3: '' });
         }
         if (f.startsWith('project-create:')) {
           const wid = f.slice('project-create:'.length);
           const pname = valOf(`input-proj-name-${wid}`);
           clearEl(`input-proj-name-${wid}`);
+          blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'backend_op', resource: 'workspace', target_id: wid, op: 'create_project', arg1: pname, arg2: '', arg3: '' });
         }
         if (f === 'vault-save') {
@@ -479,23 +546,52 @@
           const pw = valOf('input-vault-pw');
           if (!dk || !pw) return;
           clearEl('input-vault-pw');
+          blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'backend_op', resource: 'vault', target_id: dk, op: 'save', arg1: user, arg2: pw, arg3: 'login' });
         }
         if (f === 'browser-open') {
           const u = valOf('input-browser-url');
+          blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'backend_op', resource: 'browser', target_id: 'local', op: 'open', arg1: u, arg2: '', arg3: '' });
         }
       }
 
-      if (ds.route) return void dispatchAction({ act: 'route', action_key: ds.route });
-      if (ds.action) return void dispatchAction({ act: 'route', action_key: ds.action });
-      if (ds.selectProject) return void dispatchAction({ act: 'select_project', project_id: ds.selectProject });
-      if (ds.selectSession) return void dispatchAction({ act: 'select_session', agent_key: ds.selectSession });
-      if (ds.gotoPanel) return void dispatchAction({ act: 'open_panel', panel_tab: ds.gotoPanel });
-      if (ds.pTab) return void dispatchAction({ act: 'open_panel', panel_tab: ds.pTab });
-      if (ds.openPulse) return void dispatchAction({ act: 'route', action_key: 'nav.ceo_pulse' });
-      if (ds.drillTask) return void dispatchAction({ act: 'drill_task', task_id: ds.drillTask });
-      if (ds.toggleFold) return void dispatchAction({ act: 'toggle_fold', fold_key: ds.toggleFold });
+      if (ds.route) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'route', action_key: ds.route });
+      }
+      if (ds.action) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'route', action_key: ds.action });
+      }
+      if (ds.selectProject) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'select_project', project_id: ds.selectProject });
+      }
+      if (ds.selectSession) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'select_session', agent_key: ds.selectSession });
+      }
+      if (ds.gotoPanel) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'open_panel', panel_tab: ds.gotoPanel });
+      }
+      if (ds.pTab) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'open_panel', panel_tab: ds.pTab });
+      }
+      if (ds.openPulse) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'route', action_key: 'nav.ceo_pulse' });
+      }
+      if (ds.drillTask) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'drill_task', task_id: ds.drillTask });
+      }
+      if (ds.toggleFold) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'toggle_fold', fold_key: ds.toggleFold });
+      }
       if (ds.triageChk) {
         const idx = ds.triageChk.indexOf(':');
         if (idx > 0) {
@@ -506,25 +602,46 @@
           });
         }
       }
-      if (ds.triageTop5) return void dispatchAction({ act: 'select_top5_bugs' });
-      if (ds.triageSubmit) return void dispatchAction({ act: 'submit_triage', domain: ds.triageSubmit, approve: true });
-      if (ds.triageReject) return void dispatchAction({ act: 'submit_triage', domain: ds.triageReject, approve: false });
+      if (ds.triageTop5) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'select_top5_bugs' });
+      }
+      if (ds.triageSubmit) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'submit_triage', domain: ds.triageSubmit, approve: true });
+      }
+      if (ds.triageReject) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'submit_triage', domain: ds.triageReject, approve: false });
+      }
       if (ds.sLayer) {
+        blurDrawerInputOnUserCommit();
         const layer = ds.sLayer === 'server' || ds.sLayer === 'remote_server_and_providers'
           ? 'remote_server_and_providers'
           : 'client_connection_and_account';
         return void dispatchAction({ act: 'set_settings_layer', layer });
       }
-      if (ds.serverTab) return void dispatchAction({ act: 'set_server_settings_tab', tab: ds.serverTab });
+      if (ds.serverTab) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'set_server_settings_tab', tab: ds.serverTab });
+      }
       if (ds.connRaw) {
+        blurDrawerInputOnUserCommit();
         const res = dispatchAction({ act: 'pick_endpoint', raw_endpoint: ds.connRaw });
         if (res && res.ok) saveUrl(ds.connRaw);
         return;
       }
-      if (ds.pickHost) return void dispatchAction({ act: 'select_host', host_id: ds.pickHost });
+      if (ds.pickHost) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'select_host', host_id: ds.pickHost });
+      }
       if (ds.slashCmd) return void dispatchAction({ act: 'execute_slash', command: ds.slashCmd });
-      if (ds.taskAct && ds.tid) return void dispatchAction({ act: 'task_op', task_id: ds.tid, op: ds.taskAct });
+      if (ds.taskAct && ds.tid) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'task_op', task_id: ds.tid, op: ds.taskAct });
+      }
       if (ds.delRef && ds.tid) {
+        blurDrawerInputOnUserCommit();
         return void dispatchAction({
           act: 'set_target_task_ref',
           mode: ds.delRef,
@@ -535,13 +652,26 @@
       if (ds.askTurn && ds.askChoice) {
         return void dispatchAction({ act: 'resolve_ask_user', turn_id: ds.askTurn, chosen_option: ds.askChoice });
       }
-      if (ds.remoteFlag) return void dispatchAction({ act: 'toggle_remote_flag', flag: ds.remoteFlag });
-      if (ds.openMd) return void dispatchAction({ act: 'open_preview', kind: 'markdown_preview', target: ds.openMd });
-      if (ds.openDiff) return void dispatchAction({ act: 'open_preview', kind: 'changes_diff', target: 'latest' });
+      if (ds.remoteFlag) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'toggle_remote_flag', flag: ds.remoteFlag });
+      }
+      if (ds.openMd) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'open_preview', kind: 'markdown_preview', target: ds.openMd });
+      }
+      if (ds.openDiff) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'open_preview', kind: 'changes_diff', target: 'latest' });
+      }
       if (ds.openHtml || ds.openInlineHtml) {
+        blurDrawerInputOnUserCommit();
         return void dispatchAction({ act: 'open_preview', kind: 'html_preview', target: ds.openHtml || 'inline' });
       }
-      if (ds.openMedia) return void dispatchAction({ act: 'open_preview', kind: 'media_preview', target: ds.openMedia });
+      if (ds.openMedia) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'open_preview', kind: 'media_preview', target: ds.openMedia });
+      }
       if (ds.openRawFile) return void openExternalOrRawUrl(buildRawFileDownloadUrl(ds.openRawFile));
       if (ds.openExtUrl) return void openExternalOrRawUrl(ds.openExtUrl);
       if (ds.rerunTurn) return void dispatchAction({ act: 'rerun_turn', turn_id: ds.rerunTurn });
@@ -562,6 +692,7 @@
           return;
         }
         if (ds.bridgePick === 'grant_folder') {
+          blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'open_panel', panel_tab: 'inbox' });
         }
         return void postNativeBridge({ action: 'pickMedia', kind: ds.bridgePick });
@@ -575,6 +706,7 @@
           const rawTok = tkIn ? tkIn.value.trim() : '';
           saveUrl(rawUrl);
           if (!rawTok.includes('•')) saveTok(rawTok);
+          blurDrawerInputOnUserCommit();
           return void dispatchAction({
             act: 'save_and_probe_endpoint',
             raw_url: rawUrl,
@@ -593,12 +725,14 @@
           if (!cwd) return;
           clearEl('input-ws-name');
           clearEl('input-ws-cwd');
+          blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'create_workspace', name, cwd });
         }
         if (ds.uiAct === 'add-allowed-path') {
           const pathVal = valOf('input-allowed-path');
           if (!pathVal) return;
           clearEl('input-allowed-path');
+          blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'add_allowed_path', path: pathVal });
         }
         const map = {
@@ -607,7 +741,7 @@
           'load-older-chat': { act: 'load_older_chat' },
           'clear-images': { act: 'clear_images' },
           'refresh-live': { act: 'refresh_live_state' },
-          'takeover-browser': { act: 'refresh_live_state' },
+          'takeover-browser': { act: 'open_panel', panel_tab: 'browser' },
           'client-check-update': { act: 'refresh_live_state' },
           'toggle-drawer-full': { act: 'toggle_drawer_fullscreen' },
           'toggle-voice': { act: 'toggle_voice' },
@@ -625,6 +759,7 @@
           'jump-bottom': { act: 'jump_to_bottom' },
         };
         if (map[ds.uiAct]) {
+          blurDrawerInputOnUserCommit();
           dispatchAction(map[ds.uiAct]);
           if (ds.uiAct === 'jump-bottom') {
             const streamEl = document.getElementById('ha-stream-scroll');
@@ -651,7 +786,7 @@
           action: { act: 'composer_input', text: ev.target.value },
           include_shell_html: true,
         });
-        processWasmResponse(res);
+        processWasmResponse(res, false);
       }
     });
 
@@ -700,7 +835,7 @@
         bearer_token: readStored(DAEMON_TOKEN_KEY),
         ...(window.__HA_CLIENT_BOOTSTRAP__ ? { bootstrap: window.__HA_CLIENT_BOOTSTRAP__ } : {}),
       });
-      processWasmResponse(bootRes);
+      processWasmResponse(bootRes, false);
     }
 
     bootUiV2().catch((err) => {

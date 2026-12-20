@@ -206,45 +206,108 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
                     out.push_str(&render_planar_group_box(&qq_rows));
                 }
                 "safety" => {
-                    let safety_rows = vec![
-                        PlanarGroupRow::static_kv(
-                            "宿主机完全磁盘访问 (macOS TCC)",
-                            "已授权",
-                            DotSemantic::Normal,
-                        ),
-                        PlanarGroupRow::static_kv(
-                            "辅助功能与视口采样权限",
-                            "已授权",
-                            DotSemantic::Normal,
-                        ),
-                        PlanarGroupRow {
-                            leading_icon: Some((
-                                IconId::ToolGuard,
-                                if store.remote_flags.sandbox_fence_on {
-                                    DotSemantic::Normal
+                    let mut safety_rows = Vec::new();
+                    if store.daemon_permissions.is_empty() {
+                        let pending_text = if store.live_sync_enabled {
+                            "正在读取实时权限..."
+                        } else {
+                            "未连接守护进程"
+                        };
+                        safety_rows.push(PlanarGroupRow::static_kv(
+                            "宿主机系统权限探测 (daemon.permissions)",
+                            pending_text,
+                            DotSemantic::None,
+                        ));
+                    } else {
+                        for perm in &store.daemon_permissions {
+                            let granted = perm.status == "granted" || perm.status == "not_applicable";
+                            let dot = if perm.needs_restart || (!granted && perm.required) {
+                                DotSemantic::Abnormal
+                            } else if granted {
+                                DotSemantic::Normal
+                            } else {
+                                DotSemantic::None
+                            };
+                            let subtitle = if !perm.reason.is_empty() {
+                                Some(perm.reason.clone())
+                            } else {
+                                None
+                            };
+                            if perm.needs_restart {
+                                safety_rows.push(PlanarGroupRow::interactive(
+                                    Some((IconId::ToolGuard, DotSemantic::Abnormal)),
+                                    perm.name.clone(),
+                                    subtitle,
+                                    "需重启生效 ›",
+                                    "data-bop",
+                                    "daemon:local:restart",
+                                ));
+                            } else if !granted && perm.can_activate {
+                                safety_rows.push(PlanarGroupRow::interactive(
+                                    Some((IconId::ToolGuard, dot)),
+                                    perm.name.clone(),
+                                    subtitle,
+                                    "请求授权 ›",
+                                    "data-bop",
+                                    format!("daemon:{}:permission_activate", perm.id),
+                                ));
+                            } else {
+                                let label = if perm.status == "granted" {
+                                    "已授权"
+                                } else if perm.status == "not_applicable" {
+                                    "免授权"
                                 } else {
-                                    DotSemantic::Abnormal
-                                },
-                            )),
-                            title: "工作区写围栏 (越界修改强制进审批收件箱)".into(),
-                            subtitle: Some("防止 SubWorker 误改未授权宿主目录".into()),
-                            trailing_text: Some(
-                                if store.remote_flags.sandbox_fence_on {
-                                    "强制保护中"
-                                } else {
-                                    "已放宽"
-                                }
-                                .into(),
-                            ),
-                            trailing_dot: if store.remote_flags.sandbox_fence_on {
+                                    "未授权"
+                                };
+                                safety_rows.push(PlanarGroupRow {
+                                    leading_icon: Some((IconId::ToolGuard, dot)),
+                                    title: perm.name.clone(),
+                                    subtitle,
+                                    trailing_text: Some(label.into()),
+                                    trailing_dot: dot,
+                                    action_attr: None,
+                                    highlighted: false,
+                                });
+                            }
+                        }
+                        if store.daemon_permissions_any_needs_restart {
+                            safety_rows.push(PlanarGroupRow::interactive(
+                                Some((IconId::ActRerun, DotSemantic::Abnormal)),
+                                "重启守护进程以应用最新系统权限",
+                                Some("触发无损冻结并自重启 (daemon.restart)".into()),
+                                "立即重启 ›",
+                                "data-bop",
+                                "daemon:local:restart",
+                            ));
+                        }
+                    }
+                    safety_rows.push(PlanarGroupRow {
+                        leading_icon: Some((
+                            IconId::ToolGuard,
+                            if store.remote_flags.sandbox_fence_on {
                                 DotSemantic::Normal
                             } else {
                                 DotSemantic::Abnormal
                             },
-                            action_attr: Some(("data-remote-flag".into(), "sandbox_fence".into())),
-                            highlighted: false,
+                        )),
+                        title: "破坏性命令与系统目录写守卫 (/api/safety-guard)".into(),
+                        subtitle: Some("拦截高危删除与受保护系统/凭据目录改写".into()),
+                        trailing_text: Some(
+                            if store.remote_flags.sandbox_fence_on {
+                                "强制保护中"
+                            } else {
+                                "已放宽"
+                            }
+                            .into(),
+                        ),
+                        trailing_dot: if store.remote_flags.sandbox_fence_on {
+                            DotSemantic::Normal
+                        } else {
+                            DotSemantic::Abnormal
                         },
-                    ];
+                        action_attr: Some(("data-remote-flag".into(), "sandbox_fence".into())),
+                        highlighted: false,
+                    });
                     out.push_str(&render_planar_group_box(&safety_rows));
 
                     out.push_str(&format!(
@@ -295,10 +358,10 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
                                 },
                             )),
                             title: format!("待生效热更新包：{staged_label}"),
-                            subtitle: Some("无暴力重启 · 等待活跃 Turn 归零后原子切换".into()),
+                            subtitle: Some("无暴力重启 · 确认后原子切换并重启守护进程".into()),
                             trailing_text: Some(
                                 if has_staged {
-                                    "预约空闲切换 ›"
+                                    "确认更新重启 ›"
                                 } else {
                                     "已是最新"
                                 }
@@ -312,16 +375,10 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
                             },
                             highlighted: has_staged,
                         },
-                        PlanarGroupRow::interactive(
-                            Some((IconId::ActRerun, DotSemantic::Normal)),
-                            format!(
-                                "LKG 双备份原子回滚 ({})",
-                                store.remote_flags.lkg_backup_version
-                            ),
-                            Some("启动自检失败或版本不兼容时一键秒退".into()),
-                            "回滚 ›",
-                            "data-remote-flag",
-                            "rollback_lkg",
+                        PlanarGroupRow::static_kv(
+                            format!("LKG 双备份灾备 ({})", store.remote_flags.lkg_backup_version),
+                            "CLI: humanagent-rs daemon rollback",
+                            DotSemantic::Normal,
                         ),
                     ];
                     out.push_str(&render_planar_group_box(&ota_rows));

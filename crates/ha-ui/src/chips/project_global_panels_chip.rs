@@ -516,7 +516,7 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
         }
         "tickets" => {
             out.push_str(
-                r#"<div class="settings-sec-label"><span>新建结构化工单 (Ticket)</span><span>Create</span></div><div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:8px;"><input type="text" id="input-ticket-title" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入工单目标与验收条件..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="ticket-create" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 新建工单</button></div></div></div>"#,
+                r#"<div class="settings-sec-label"><span>新建结构化工单 (Ticket)</span><span>Create</span></div><div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-ticket-kind" class="mono-input" style="margin-top:0;width:108px;"><option value="feature" selected>Feature</option><option value="bug">Bug</option><option value="dev">Dev</option><option value="work">Work</option><option value="debug">Debug</option><option value="discussion">Discussion</option><option value="search">Search</option></select><input type="text" id="input-ticket-title" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入工单目标与验收条件..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="ticket-create" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 新建工单</button></div></div></div>"#,
             );
             if !store.tickets.is_empty() {
                 out.push_str(
@@ -1044,11 +1044,9 @@ fn render_changes_diff_drawer(store: &UiV2AppStore) -> String {
         }
     }
     if !any {
-        out.push_str(&render_unified_diff_card(
-            "crates/ha-ui/src/live_sync.rs",
-            "UI V2 Live Wiring",
-            "-mock_only_demo_projection()\n+enable_live_sync_and_queue_hydration(store)",
-        ));
+        out.push_str(
+            r#"<div class="group-box" style="padding:14px;font-size:12.5px;color:var(--text-2);">当前任务或会话暂无已记录的文件变更</div>"#,
+        );
     }
     out
 }

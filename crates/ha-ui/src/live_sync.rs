@@ -7,16 +7,17 @@
 use crate::icons::DotSemantic;
 use crate::micro_chips::{DiscoveredHostNode, PresentItem, ToolTraceItem};
 use crate::ops::{
-    build_query_get_request, build_raw_post_request, build_sse_events_url,
+    build_query_get_request, build_raw_post_request, build_raw_put_request, build_sse_events_url,
     classify_http_response_issue, is_bridge_command_supported, normalize_daemon_endpoint,
     BootstrapEndpointEntry, BridgeCommand, ClientBootstrap, ClientCapabilities, ClientPlatform,
     ConnProfileKind, HostHttpEffect, CLIENT_BRIDGE_PROTOCOL_VERSION,
 };
 use crate::store::{
     AgentSessionEntry, ApprovalInboxItem, AskUserCard, BrowserLiveState, BugLedgerItem,
-    CheckpointNodeEntry, ConversationTurnEntry, DesignSessionRow, MemoryReviewItem, NodeMetricRow,
-    PatrolStatusRow, ProviderPoolOption, TargetTaskRef, TaskDetailView, TicketLedgerRow,
-    UiV2AppStore, UsageStatsSummary, VaultEntryRow, WorkspaceEntryRow, WorkspaceProjectEntry,
+    CheckpointNodeEntry, ConversationTurnEntry, DaemonPermissionRow, DesignSessionRow,
+    MemoryReviewItem, NodeMetricRow, PatrolStatusRow, ProviderPoolOption, TargetTaskRef,
+    TaskDetailView, TicketLedgerRow, UiV2AppStore, UsageStatsSummary, VaultEntryRow,
+    WorkspaceEntryRow, WorkspaceProjectEntry,
 };
 use ha_types::{ReviewReceipt, SubagentRole, TaskCategory, TaskSnapshot, TaskStatus};
 use serde_json::Value;
@@ -111,6 +112,9 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.stored_memories.clear();
     store.usage_kpis = None;
     store.vault_entries.clear();
+    store.daemon_permissions.clear();
+    store.daemon_permissions_any_needs_restart = false;
+    store.safety_guard_raw_config = None;
     store.browser_state = BrowserLiveState::default();
     store.startup_gate_reason = None;
 
@@ -131,6 +135,7 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
 
     store.remote_flags.active_daemon_version = "rust".to_string();
     store.remote_flags.ota_staged_version = None;
+    store.remote_flags.ota_staged_release_id = None;
     store.remote_flags.lkg_backup_version = "LKG 双备份就绪".to_string();
     store.remote_flags.status_notice = None;
     store.live_hydrating = true;
@@ -246,6 +251,98 @@ fn push_post_raw(
             tag: tag.to_string(),
             request,
         });
+    }
+}
+
+fn push_put_raw(
+    store: &mut UiV2AppStore,
+    tag: &str,
+    api_path: &str,
+    route_key: &str,
+    body_json: String,
+) {
+    let tok = effective_bearer(store).map(str::to_string);
+    if let Ok(request) = build_raw_put_request(
+        &store.live_base_url,
+        tok.as_deref(),
+        api_path,
+        route_key,
+        body_json,
+    ) {
+        if let Some(existing) = store.pending_http_effects.iter_mut().find(|e| e.tag == tag) {
+            existing.request = request;
+        } else {
+            store.pending_http_effects.push(HostHttpEffect {
+                tag: tag.to_string(),
+                request,
+            });
+        }
+    }
+}
+
+fn write_json_value_no_float(v: &Value, out: &mut String) {
+    match v {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                out.push_str(&u.to_string());
+            } else if let Some(i) = n.as_i64() {
+                out.push_str(&i.to_string());
+            } else {
+                out.push('0');
+            }
+        }
+        Value::String(s) => out.push_str(&q(s)),
+        Value::Array(arr) => {
+            out.push('[');
+            for (i, item) in arr.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_json_value_no_float(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            out.push('{');
+            for (i, (k, val)) in map.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&q(k));
+                out.push(':');
+                write_json_value_no_float(val, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+fn serialize_safety_guard_body(store: &UiV2AppStore) -> String {
+    let en = store.remote_flags.sandbox_fence_on;
+    if let Some(Value::Object(orig)) = store.safety_guard_raw_config.as_ref() {
+        let mut out = String::with_capacity(256);
+        out.push('{');
+        out.push_str("\"enabled\":");
+        out.push_str(if en { "true" } else { "false" });
+        for (k, val) in orig {
+            if k == "enabled" {
+                continue;
+            }
+            out.push(',');
+            out.push_str(&q(k));
+            out.push(':');
+            if k == "enforceWorkspaceWriteFence" {
+                out.push_str(if en { "true" } else { "false" });
+            } else {
+                write_json_value_no_float(val, &mut out);
+            }
+        }
+        out.push('}');
+        out
+    } else {
+        format!("{{\"enabled\":{}}}", if en { "true" } else { "false" })
     }
 }
 
@@ -380,6 +477,7 @@ pub fn queue_full_hydration(store: &mut UiV2AppStore) {
     push_get_effect(store, "memory", "api/memory/pending");
     push_get_effect(store, "ota_status", "api/daemon/update/status");
     push_get_effect(store, "safety_guard", "api/safety-guard");
+    push_get_effect(store, "daemon_permissions", "daemon/permissions");
     push_get_effect(store, "qqbot_status", "qqbot/status");
     let ak = store.active_agent_key.clone();
     queue_session_hydration(store, &ak);
@@ -390,6 +488,7 @@ pub fn on_settings_opened(store: &mut UiV2AppStore) {
         return;
     }
     push_get_effect(store, "vault_list", "vault/list");
+    push_get_effect(store, "daemon_permissions", "daemon/permissions");
     push_get_effect(store, "ota_status", "api/daemon/update/status");
     push_get_effect(store, "safety_guard", "api/safety-guard");
     push_get_effect(store, "qqbot_status", "qqbot/status");
@@ -585,14 +684,25 @@ pub fn on_prompt_submitted(
     body.push_str(&q(prompt_body));
     if !images.is_empty() {
         body.push_str(",\"images\":[");
-        for (i, (mt, b64)) in images.iter().enumerate() {
+        for (i, (mt, raw_data)) in images.iter().enumerate() {
             if i > 0 {
                 body.push(',');
             }
-            body.push_str("{\"mediaType\":");
-            body.push_str(&q(mt));
-            body.push_str(",\"data\":");
-            body.push_str(&q(b64));
+            let clean_mt = if mt.trim().is_empty() {
+                "image/png"
+            } else {
+                mt.trim()
+            };
+            let trimmed = raw_data.trim();
+            let data_url = if trimmed.starts_with("data:") {
+                trimmed.to_string()
+            } else {
+                format!("data:{clean_mt};base64,{trimmed}")
+            };
+            body.push_str("{\"mimeType\":");
+            body.push_str(&q(clean_mt));
+            body.push_str(",\"dataUrl\":");
+            body.push_str(&q(&data_url));
             body.push('}');
         }
         body.push(']');
@@ -730,17 +840,24 @@ pub fn on_provider_defaults_changed(store: &mut UiV2AppStore, provider_id: &str,
     if !store.live_sync_enabled {
         return;
     }
+    let mut extra = format!("\"defaultProvider\":{}", q(provider_id));
+    let clean_m = model.trim();
+    if !clean_m.is_empty() && clean_m != "加载中..." {
+        extra.push_str(&format!(",\"defaultModel\":{}", q(clean_m)));
+    }
+    if store.provider_model.project_override_enabled
+        && !store.active_project_id.is_empty()
+        && store.active_project_id != "global"
+    {
+        extra.push_str(&format!(",\"projectId\":{}", q(&store.active_project_id)));
+    }
     push_op_json(
         store,
         "op:provider.set_defaults",
         "provider",
         "defaults",
         "set_defaults",
-        &format!(
-            "\"defaultProviderId\":{},\"defaultModel\":{}",
-            q(provider_id),
-            q(model)
-        ),
+        &extra,
     );
 }
 
@@ -842,6 +959,16 @@ pub fn on_remote_flag_toggled(store: &mut UiV2AppStore, flag: &str) {
         return;
     }
     match flag {
+        "sandbox_fence" => {
+            let body = serialize_safety_guard_body(store);
+            push_put_raw(
+                store,
+                "put:safety_guard",
+                "api/safety-guard",
+                "system.safety_guard.put",
+                body,
+            );
+        }
         "low_power" => {
             let en = if store.remote_flags.low_power_mode {
                 "true"
@@ -858,14 +985,24 @@ pub fn on_remote_flag_toggled(store: &mut UiV2AppStore, flag: &str) {
             );
         }
         "apply_ota" => {
-            push_op_json(
-                store,
-                "op:daemon.apply_update_restart",
-                "daemon",
-                "local",
-                "apply_update_restart",
-                "",
-            );
+            let rel_opt = store
+                .remote_flags
+                .ota_staged_release_id
+                .clone()
+                .or_else(|| store.remote_flags.ota_staged_version.clone());
+            if let Some(rel_id) = rel_opt {
+                push_op_json(
+                    store,
+                    "op:daemon.apply_update_restart",
+                    "daemon",
+                    "local",
+                    "apply_update_restart",
+                    &format!("\"expectedReleaseId\":{}", q(&rel_id)),
+                );
+            } else {
+                store.remote_flags.status_notice =
+                    Some("当前没有待切换的已校验热更新包".to_string());
+            }
         }
         "qq_gateway" => {
             let op = if store.remote_flags.qq_gateway_on {
@@ -883,6 +1020,21 @@ pub fn on_remote_flag_toggled(store: &mut UiV2AppStore, flag: &str) {
             );
         }
         _ => {}
+    }
+}
+
+fn normalize_ticket_kind(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "simple" => "simple",
+        "fast" => "fast",
+        "search" => "search",
+        "discussion" => "discussion",
+        "bug" => "bug",
+        "debug" => "debug",
+        "feature" => "feature",
+        "dev" => "dev",
+        "work" => "work",
+        _ => "feature",
     }
 }
 
@@ -1037,29 +1189,48 @@ pub fn on_generic_backend_op(
         }
         ("agent", "add_ticket") => {
             let title = arg1.trim();
+            let kind = normalize_ticket_kind(arg2);
             if !title.is_empty() {
-                let ak = store.active_agent_key.clone();
-                store.tickets.insert(
-                    0,
-                    TicketLedgerRow {
-                        ticket_id: "NEW".to_string(),
-                        title: title.to_string(),
-                        status: "open".to_string(),
-                        owner_agent_key: Some(ak.clone()),
-                        task_id: None,
-                        summary: "新建结构化工单".to_string(),
-                    },
-                );
-                store.remote_flags.status_notice = Some(format!("已创建工单：{title}"));
+                let ak = if store.active_agent_key.starts_with("global:")
+                    && !store.active_project_id.is_empty()
+                    && store.active_project_id != "global"
+                {
+                    store
+                        .active_project()
+                        .map(|p| p.explicit_agent_key.clone())
+                        .unwrap_or_else(|| format!("{}:explicit", store.active_project_id))
+                } else {
+                    store.active_agent_key.clone()
+                };
                 if store.live_sync_enabled {
+                    store.remote_flags.status_notice =
+                        Some(format!("正在向守护进程提交 `{kind}` 工单：{title}..."));
                     push_op_json(
                         store,
                         "op:agent.add_ticket",
                         "agent",
                         &ak,
                         "add_ticket",
-                        &format!("\"ticket\":{}", q(title)),
+                        &format!(
+                            "\"title\":{},\"ticket\":{},\"kind\":{}",
+                            q(title),
+                            q(title),
+                            q(kind)
+                        ),
                     );
+                } else {
+                    store.tickets.insert(
+                        0,
+                        TicketLedgerRow {
+                            ticket_id: "NEW".to_string(),
+                            title: title.to_string(),
+                            status: "open".to_string(),
+                            owner_agent_key: Some(ak),
+                            task_id: None,
+                            summary: format!("{kind} · 新建结构化工单"),
+                        },
+                    );
+                    store.remote_flags.status_notice = Some(format!("已创建工单：{title}"));
                 }
             }
         }
@@ -1182,19 +1353,9 @@ pub fn on_generic_backend_op(
                 } else {
                     store.active_project_id.clone()
                 };
-                store.bugs.insert(
-                    0,
-                    BugLedgerItem {
-                        id: "NEW".to_string(),
-                        severity: sev.to_ascii_uppercase(),
-                        title: title.to_string(),
-                        source_note: format!("{kind} · open"),
-                        dispatched: false,
-                    },
-                );
-                store.remote_flags.status_notice =
-                    Some(format!("已登记新 {kind} ({sev})：{title}"));
                 if store.live_sync_enabled {
+                    store.remote_flags.status_notice =
+                        Some(format!("正在登记新 {kind} ({sev})：{title}..."));
                     push_op_json(
                         store,
                         "op:bug.create",
@@ -1209,7 +1370,53 @@ pub fn on_generic_backend_op(
                             q(title)
                         ),
                     );
+                } else {
+                    store.bugs.insert(
+                        0,
+                        BugLedgerItem {
+                            id: "NEW".to_string(),
+                            severity: sev.to_ascii_uppercase(),
+                            title: title.to_string(),
+                            source_note: format!("{kind} · open"),
+                            dispatched: false,
+                        },
+                    );
+                    store.remote_flags.status_notice =
+                        Some(format!("已登记新 {kind} ({sev})：{title}"));
                 }
+            }
+        }
+        ("daemon", "permission_activate") => {
+            let perm_id = if target_id.trim().is_empty() {
+                arg1.trim()
+            } else {
+                target_id.trim()
+            };
+            if !perm_id.is_empty() {
+                store.remote_flags.status_notice =
+                    Some(format!("正在请求系统权限 `{perm_id}` 授权引导..."));
+                if store.live_sync_enabled {
+                    push_op_json(
+                        store,
+                        &format!("op:daemon.permission_activate:{perm_id}"),
+                        "daemon",
+                        perm_id,
+                        "permission_activate",
+                        &format!("\"id\":{}", q(perm_id)),
+                    );
+                }
+            }
+        }
+        ("daemon", "restart") => {
+            store.remote_flags.status_notice =
+                Some("正在向守护进程发起无损冻结并自重启...".to_string());
+            if store.live_sync_enabled {
+                let tid = if target_id.trim().is_empty() {
+                    "local"
+                } else {
+                    target_id.trim()
+                };
+                push_op_json(store, "op:daemon.restart", "daemon", tid, "restart", "");
             }
         }
         ("bug", "reopen") => {
@@ -1380,8 +1587,8 @@ pub fn on_generic_backend_op(
             }
         }
         ("provider", "set_defaults") => {
-            let pid = target_id;
-            let model = arg1;
+            let pid = target_id.trim();
+            let model = arg1.trim();
             if let Some(p) = store.provider_pool.iter().find(|x| x.id == pid) {
                 store.provider_model.active_provider = p.label.clone();
                 if !model.is_empty() {
@@ -1389,10 +1596,24 @@ pub fn on_generic_backend_op(
                 } else if let Some(m) = p.models.first() {
                     store.provider_model.active_model = m.clone();
                 }
+            } else if !pid.is_empty() {
+                store.provider_model.active_provider = pid.to_string();
+                if !model.is_empty() {
+                    store.provider_model.active_model = model.to_string();
+                }
             }
-            let eff_m = store.provider_model.active_model.clone();
-            store.remote_flags.status_notice =
-                Some(format!("已切换全局默认路由至 `{pid}` ({eff_m})"));
+            let eff_m = if !model.is_empty() {
+                model.to_string()
+            } else if store.provider_model.active_model == "加载中..." {
+                String::new()
+            } else {
+                store.provider_model.active_model.clone()
+            };
+            store.remote_flags.status_notice = if eff_m.is_empty() {
+                Some(format!("已切换全局默认路由至 `{pid}`"))
+            } else {
+                Some(format!("已切换全局默认路由至 `{pid}` ({eff_m})"))
+            };
             on_provider_defaults_changed(store, pid, &eff_m);
         }
         ("provider", "health_probe") => {
@@ -1583,8 +1804,16 @@ pub fn ingest_http_response(
         return;
     }
     if status_code >= 400 {
-        store.remote_flags.status_notice =
-            Some(format!("远端接口 `{tag}` 返回异常状态码 HTTP {status_code}"));
+        if tag == "put:safety_guard" {
+            store.remote_flags.sandbox_fence_on = !store.remote_flags.sandbox_fence_on;
+        }
+        let detail = serde_json::from_str::<Value>(body)
+            .ok()
+            .and_then(|v| str_or(&v, "error", "message").map(str::to_string));
+        store.remote_flags.status_notice = Some(match detail {
+            Some(msg) => format!("远端接口 `{tag}` 返回 HTTP {status_code}：{msg}"),
+            None => format!("远端接口 `{tag}` 返回异常状态码 HTTP {status_code}"),
+        });
         return;
     }
 
@@ -1618,6 +1847,11 @@ pub fn ingest_http_response(
         hydrate_ota_status(store, &val);
     } else if tag == "safety_guard" {
         hydrate_safety_guard(store, &val);
+    } else if tag == "put:safety_guard" {
+        hydrate_safety_guard(store, &val);
+        push_get_effect(store, "safety_guard", "api/safety-guard");
+    } else if tag == "daemon_permissions" {
+        hydrate_daemon_permissions(store, &val);
     } else if tag == "qqbot_status" {
         hydrate_qqbot_status(store, &val);
     } else if tag == "patrol_jobs" {
@@ -1644,6 +1878,13 @@ pub fn ingest_http_response(
         if let Some(code) = str_or(&val, "pairCode", "code") {
             store.remote_flags.status_notice = Some(format!("QQ Bot 一次性配对码：{code}"));
         }
+    } else if tag.starts_with("op:daemon.permission_activate") {
+        push_get_effect(store, "daemon_permissions", "daemon/permissions");
+        if let Some(msg) = str_or(&val, "guidance", "message") {
+            store.remote_flags.status_notice = Some(msg.to_string());
+        }
+    } else if tag == "op:daemon.apply_update_restart" || tag == "op:daemon.restart" {
+        push_get_effect(store, "ota_status", "api/daemon/update/status");
     } else if tag.starts_with("op:workspace.") || tag.starts_with("op:project.") {
         push_get_effect(store, "workspaces", "api/workspaces");
     } else if tag.starts_with("op:bug.") {
@@ -1726,11 +1967,13 @@ pub fn ingest_sse_event(
         return;
     }
     if let Ok(val) = serde_json::from_str::<Value>(data_json) {
+        let mut inline_task_id: Option<String> = None;
         if let Some(task_val) = val
             .get("task")
             .or_else(|| val.get("data").and_then(|d| d.get("task")))
         {
             if let Some(snap) = project_task_snapshot_value(task_val) {
+                inline_task_id = Some(snap.task_id.clone());
                 store.live_tasks_hydrated = true;
                 let _merged = store.sse_store.upsert_task_snapshot(None, snap);
                 recompute_project_task_counts(store);
@@ -1746,16 +1989,10 @@ pub fn ingest_sse_event(
                 "机器 `{dk}` 请求 sudo/SSH 凭证，请在右上角设置 → 权限与安全围栏 → 密码保险箱录入"
             ));
         }
-        if store.live_sync_enabled
-            && (event_name == "snapshot"
-                || kind.starts_with("task.")
-                || kind.starts_with("chat.")
-                || kind.starts_with("approval.")
-                || kind.starts_with("bug.")
-                || kind.starts_with("memory.")
-                || kind.starts_with("workspace.")
-                || kind.starts_with("design."))
-        {
+        if !store.live_sync_enabled {
+            return;
+        }
+        if event_name == "snapshot" {
             push_get_effect(
                 store,
                 "runtime_status",
@@ -1769,12 +2006,72 @@ pub fn ingest_sse_event(
                 &format!("chat:{ak}"),
                 &format!("api/chat/history?agentKey={enc}&limit=60"),
             );
-            if let Some(tid) = store.active_drill_task_id.clone() {
-                on_task_drilled(store, &tid);
+        } else if kind.starts_with("chat.") {
+            let ev_ak = str_or(&val, "agentKey", "agent_key")
+                .or_else(|| val.get("data").and_then(|d| str_or(d, "agentKey", "agent_key")));
+            let target_ak = match ev_ak {
+                Some(ak) if ak == store.active_agent_key => Some(ak.to_string()),
+                None => Some(store.active_agent_key.clone()),
+                Some(_) => None,
+            };
+            if let Some(ak) = target_ak {
+                let enc = urlencode_component(&ak);
+                if kind.starts_with("chat.queue") {
+                    push_get_effect(
+                        store,
+                        &format!("chat_queue:{ak}"),
+                        &format!("chat/queue?agentKey={enc}"),
+                    );
+                } else {
+                    push_get_effect(
+                        store,
+                        &format!("chat:{ak}"),
+                        &format!("api/chat/history?agentKey={enc}&limit=60"),
+                    );
+                }
             }
-            if kind.starts_with("workspace.") {
-                push_get_effect(store, "workspaces", "api/workspaces");
+        } else if kind.starts_with("task.") {
+            if inline_task_id.is_none() {
+                push_get_effect(
+                    store,
+                    "runtime_status",
+                    "api/runtime/status?includeTasks=true&limit=150",
+                );
             }
+            if kind.contains("approval") {
+                push_get_effect(store, "approvals", "api/approvals/inbox");
+            }
+            if let Some(drilled_tid) = store.active_drill_task_id.clone() {
+                let ev_tid = inline_task_id
+                    .as_deref()
+                    .or_else(|| str_or(&val, "taskId", "task_id"))
+                    .or_else(|| val.get("data").and_then(|d| str_or(d, "taskId", "task_id")));
+                if ev_tid.is_none() || ev_tid == Some(drilled_tid.as_str()) {
+                    on_task_drilled(store, &drilled_tid);
+                }
+            }
+        } else if kind.starts_with("approval.") {
+            push_get_effect(store, "approvals", "api/approvals/inbox");
+        } else if kind.starts_with("bug.") {
+            push_get_effect(store, "bugs", "api/bugs?includeClosed=true&limit=60");
+        } else if kind.starts_with("memory.") {
+            push_get_effect(store, "memory", "api/memory/pending");
+        } else if kind.starts_with("workspace.") || kind.starts_with("project.") {
+            push_get_effect(store, "workspaces", "api/workspaces");
+        } else if kind.starts_with("design.") {
+            let pid = store.active_project_id.clone();
+            if pid.is_empty() {
+                push_get_effect(store, "design:global", "design/list");
+            } else {
+                let enc_pid = urlencode_component(&pid);
+                push_get_effect(
+                    store,
+                    &format!("design:{pid}"),
+                    &format!("design/list?projectId={enc_pid}"),
+                );
+            }
+        } else if kind == "daemon.update_ready" || kind.starts_with("ota.") {
+            push_get_effect(store, "ota_status", "api/daemon/update/status");
         }
     }
 }
@@ -2801,8 +3098,13 @@ fn hydrate_ota_status(store: &mut UiV2AppStore, val: &Value) {
             .get("pendingRelease")
             .and_then(|pr| str_or(pr, "version", "releaseId"))
             .map(str::to_string);
+        store.remote_flags.ota_staged_release_id = val
+            .get("pendingRelease")
+            .and_then(|pr| str_or(pr, "releaseId", "version"))
+            .map(str::to_string);
     } else {
         store.remote_flags.ota_staged_version = None;
+        store.remote_flags.ota_staged_release_id = None;
     }
     if let Some(lkg) = str_or(val, "lkgVersion", "previousVersion") {
         store.remote_flags.lkg_backup_version = lkg.to_string();
@@ -2810,15 +3112,62 @@ fn hydrate_ota_status(store: &mut UiV2AppStore, val: &Value) {
 }
 
 fn hydrate_safety_guard(store: &mut UiV2AppStore, val: &Value) {
-    if let Some(cfg) = val.get("config") {
+    let cfg = val.get("config").unwrap_or(val);
+    if cfg.is_object() {
+        store.safety_guard_raw_config = Some(cfg.clone());
         if let Some(en) = cfg
-            .get("enforceWorkspaceWriteFence")
-            .or_else(|| cfg.get("enabled"))
+            .get("enabled")
+            .or_else(|| cfg.get("enforceWorkspaceWriteFence"))
             .and_then(Value::as_bool)
         {
             store.remote_flags.sandbox_fence_on = en;
         }
     }
+}
+
+fn hydrate_daemon_permissions(store: &mut UiV2AppStore, val: &Value) {
+    store.daemon_permissions_any_needs_restart = val
+        .get("anyNeedsRestart")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let Some(arr) = val.get("items").and_then(Value::as_array) else {
+        return;
+    };
+    let mut rows = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(id) = str_or(item, "id", "key") else {
+            continue;
+        };
+        let name = str_or(item, "name", "title").unwrap_or(id).to_string();
+        let status = str_or(item, "status", "state")
+            .unwrap_or("unknown")
+            .to_string();
+        let required = item
+            .get("required")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let needs_restart = item
+            .get("needsRestart")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let can_activate = item
+            .get("canActivate")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let reason = str_or(item, "reason", "guidance")
+            .unwrap_or("")
+            .to_string();
+        rows.push(DaemonPermissionRow {
+            id: id.to_string(),
+            name,
+            status,
+            required,
+            needs_restart,
+            can_activate,
+            reason,
+        });
+    }
+    store.daemon_permissions = rows;
 }
 
 fn hydrate_qqbot_status(store: &mut UiV2AppStore, val: &Value) {
@@ -3573,7 +3922,7 @@ mod tests {
             .body_json
             .as_deref()
             .unwrap()
-            .contains("\"images\":[{\"mediaType\":\"image/png\""));
+            .contains("\"images\":[{\"mimeType\":\"image/png\",\"dataUrl\":\"data:image/png;base64,YWJj\"}]"));
 
         ingest_http_response(
             &mut store,

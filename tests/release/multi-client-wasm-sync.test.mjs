@@ -157,7 +157,6 @@ test('shipped docs/ui/v2/ha_ui.wasm executes zero-mock live_sync hydration, sess
   const { instance } = await WebAssembly.instantiate(wasmBytes, {});
   const ex = instance.exports;
 
-  // 1. Boot in live_sync mode at 960px (medium desktop): zero mock projects/turns & 2-col layout (no center squeeze!)
   const boot = callWasmJson(ex, {
     cmd: 'boot',
     viewport_width_px: 960,
@@ -185,7 +184,6 @@ test('shipped docs/ui/v2/ha_ui.wasm executes zero-mock live_sync hydration, sess
   assert.ok(boot.payload.httpEffects.length >= 10);
   assert.match(boot.payload.sseUrl, /100\.88\.14\.22:10086\/api\/events$/);
 
-  // 2. Simulate 401 Unauthorized -> C7 Layer 1 shows red auth self-healing banner
   callWasmJson(ex, {
     cmd: 'dispatch_action',
     action: {
@@ -200,7 +198,6 @@ test('shipped docs/ui/v2/ha_ui.wasm executes zero-mock live_sync hydration, sess
   assert.match(c7After401.payload.html, /401/);
   assert.match(c7After401.payload.html, /status-dot is-prob/);
 
-  // 3. Hydrate real workspaces (with globalProjects & project agents) + CEO chat history
   callWasmJson(ex, {
     cmd: 'dispatch_action',
     action: {
@@ -262,7 +259,6 @@ test('shipped docs/ui/v2/ha_ui.wasm executes zero-mock live_sync hydration, sess
   assert.match(streamAfterChat.payload.shellHtml, /四端离线首屏与实时 SSE 已对齐/);
   assert.match(streamAfterChat.payload.shellHtml, /data-select-project="ha-core"/);
 
-  // 4. Jump into project session & sub-session -> queues real history/state/debug-context GETs
   const projJump = callWasmJson(ex, {
     cmd: 'dispatch_action',
     include_shell_html: true,
@@ -281,7 +277,6 @@ test('shipped docs/ui/v2/ha_ui.wasm executes zero-mock live_sync hydration, sess
   assert.equal(subJump.payload.activeAgentKey, 'ha-core:implicit');
   assert.ok(subJump.payload.httpEffects.some((e) => e.tag === 'chat:ha-core:implicit'));
 
-  // 5. Submit user prompt -> emits typed POST /api/chat targeting activeAgentKey
   const promptRes = callWasmJson(ex, {
     cmd: 'dispatch_action',
     action: { act: 'submit_prompt', text: '检查隐式编排队列' },
@@ -293,7 +288,6 @@ test('shipped docs/ui/v2/ha_ui.wasm executes zero-mock live_sync hydration, sess
     input: '检查隐式编排队列',
   });
 
-  // 6. Drill into a task -> fetches GET /api/tasks/{id} and renders full output + jump-to-session button
   const drillReq = callWasmJson(ex, {
     cmd: 'dispatch_action',
     action: { act: 'drill_task', task_id: 'task-sse-live-88' },
@@ -329,4 +323,85 @@ test('shipped docs/ui/v2/ha_ui.wasm executes zero-mock live_sync hydration, sess
   });
   assert.match(drillHydrated.payload.shellHtml, /任务详情与执行轨迹已全量接通真实后端/);
   assert.match(drillHydrated.payload.shellHtml, /data-select-session="ha-core:explicit"/);
+});
+
+test('P0 cutover-blocker parity: multi-image dataUrl, defaultProvider, ticket kind without fake NEW, focus-safe debounced SSE, and real permissions/safety-guard/diff', async () => {
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'index.html'), 'utf8');
+  assert.ok(
+    !indexHtml.includes('function dispatchAction(action, includeShell = true) {\n      if (document.activeElement'),
+    'dispatchAction must never unconditionally blur active drawer inputs on background HTTP/SSE responses',
+  );
+  assert.match(indexHtml, /input-ticket-kind/, 'index.html must wire input-ticket-kind for structured ticket creation');
+
+  const wasmBytes = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'ha_ui.wasm'));
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const ex = instance.exports;
+
+  callWasmJson(ex, { cmd: 'boot', viewport_width_px: 1280, live_sync: true });
+
+  // P0-1: ImageAttachment { mimeType, dataUrl }
+  callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'attach_image', media_type: 'image/png', data_base64: 'data:image/png;base64,QUJD' },
+  });
+  const imgSend = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'submit_prompt', text: '带图提问' },
+  });
+  const chatEf = imgSend.payload.httpEffects.find((e) => e.tag === 'chat_send');
+  const chatBody = JSON.parse(chatEf.request.bodyJson);
+  assert.deepEqual(chatBody.images, [{ mimeType: 'image/png', dataUrl: 'data:image/png;base64,QUJD' }]);
+
+  // P0-2: defaultProvider (not defaultProviderId)
+  const provSend = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'backend_op', resource: 'provider', target_id: 'agy', op: 'set_defaults', arg1: 'claude-opus-4-6', arg2: '', arg3: '' },
+  });
+  const provEf = provSend.payload.httpEffects.find((e) => e.tag === 'op:provider.set_defaults');
+  const provBody = JSON.parse(provEf.request.bodyJson);
+  assert.equal(provBody.defaultProvider, 'agy');
+  assert.equal(provBody.defaultProviderId, undefined);
+
+  // P0-3: agent.add_ticket includes mandatory kind & zero fake NEW row
+  const tktSend = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'backend_op', resource: 'agent', target_id: 'local', op: 'add_ticket', arg1: '对齐工单协议', arg2: 'feature', arg3: '' },
+  });
+  const tktEf = tktSend.payload.httpEffects.find((e) => e.tag === 'op:agent.add_ticket');
+  const tktBody = JSON.parse(tktEf.request.bodyJson);
+  assert.equal(tktBody.kind, 'feature');
+  assert.equal(tktBody.title, '对齐工单协议');
+
+  // P0-4: SSE event domain routing without 3-GET storm
+  const sseInlineTask = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_sse_event',
+      event_name: 'update',
+      seq: 77,
+      data_json: JSON.stringify({ kind: 'task.updated', task: { taskId: 't-77', title: 'direct', status: 'running' } }),
+    },
+  });
+  assert.deepEqual(sseInlineTask.payload.httpEffects || [], []);
+
+  // P0-5: daemon/permissions, PUT /api/safety-guard, zero fake rollback_lkg, zero mock diff
+  const openSafety = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'set_server_settings_tab', tab: 'safety' },
+  });
+  assert.ok(openSafety.payload.httpEffects.some((e) => e.tag === 'daemon_permissions'));
+  const safetyHtml = callWasmJson(ex, { cmd: 'render_surface', surface: 'c7' }).payload.html;
+  assert.ok(!safetyHtml.includes('已授权'), 'must not hardcode 已授权 before probing daemon.permissions');
+
+  const toggleFence = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'toggle_remote_flag', flag: 'sandbox_fence' },
+  });
+  const sgEf = toggleFence.payload.httpEffects.find((e) => e.tag === 'put:safety_guard');
+  assert.equal(sgEf.request.method, 'PUT');
+  assert.equal(sgEf.request.url, '/api/safety-guard');
+
+  callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'open_preview', kind: 'changes_diff', target: 'latest' } });
+  const diffHtml = callWasmJson(ex, { cmd: 'render_surface', surface: 'c6' }).payload.html;
+  assert.ok(!diffHtml.includes('mock_only_demo_projection'));
 });

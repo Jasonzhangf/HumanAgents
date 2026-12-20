@@ -6,6 +6,7 @@ use crate::icons::DotSemantic;
 pub enum HttpMethod {
     Get,
     Post,
+    Put,
 }
 
 /// Prepared HTTP request ready for thin WebView host `fetch` execution.
@@ -116,6 +117,20 @@ pub fn build_raw_post_request(
         headers: default_json_headers(bearer_token, true),
         body_json: Some(body_json),
     })
+}
+
+/// Builds a direct JSON `PUT /api/<subpath>` request from a pre-serialized JSON object string.
+pub fn build_raw_put_request(
+    daemon_base_url: &str,
+    bearer_token: Option<&str>,
+    api_path: &str,
+    route_key: &str,
+    body_json: String,
+) -> Result<PreparedHttpRequest, String> {
+    let mut req =
+        build_raw_post_request(daemon_base_url, bearer_token, api_path, route_key, body_json)?;
+    req.method = HttpMethod::Put;
+    Ok(req)
 }
 
 /// Builds a `GET /api/query/<subpath>` (or `GET /api/<subpath>`) request with optional `Bearer` authorization.

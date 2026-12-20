@@ -299,6 +299,7 @@ impl WasmUiResponse {
                 out.push_str(match ef.request.method {
                     HttpMethod::Get => "\"GET\"",
                     HttpMethod::Post => "\"POST\"",
+                    HttpMethod::Put => "\"PUT\"",
                 });
                 out.push_str(",\"url\":");
                 push_json_str(&mut out, &ef.request.url);
