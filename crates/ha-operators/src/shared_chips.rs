@@ -673,17 +673,35 @@ fn shared_project_scope_eval(
     _c: &SharedChipPolicyTable,
     r: SharedProjectScopeRequest<'_>,
 ) -> Result<SharedProjectScopeOutcome, String> {
-    let direct = r
+    let explicit = r
         .task_project_id
         .map(str::trim)
-        .filter(|p| !p.is_empty() && !ha_types::is_global_project(p));
-    let attributed = direct.or_else(|| {
+        .filter(|p| !p.is_empty());
+    let explicit_global = explicit.is_some_and(ha_types::is_global_project);
+    let attributed = if let Some(project_id) = explicit.filter(|p| !ha_types::is_global_project(p)) {
+        Some(ha_types::canonical_project_id(project_id))
+    } else if explicit_global {
+        // An explicit `global` task project is authoritative and must never silently fall
+        // back to actor/creator project attribution.
+        None
+    } else {
         actor_project_attribution(r.actor_keys.iter().copied(), ha_types::is_global_project)
+            .map(ha_types::canonical_project_id)
+    };
+    let target_raw = r.target_project_id.trim();
+    let target = ha_types::canonical_project_id(target_raw);
+    let actor_has_global = r.actor_keys.iter().flatten().any(|key| {
+        key.trim().split_once(':').is_some_and(|(project_id, _)| {
+            !project_id.is_empty() && ha_types::is_global_project(project_id)
+        })
     });
-    let target = r.target_project_id.trim();
-    let matches_target = attributed
-        .map(|p| !target.is_empty() && p.eq_ignore_ascii_case(target))
-        .unwrap_or(false);
+    let matches_target = if target_raw.is_empty() {
+        false
+    } else if let Some(project_id) = attributed {
+        project_id.eq_ignore_ascii_case(target)
+    } else {
+        target == ha_types::DEFAULT_GLOBAL_PROJECT_ID && (explicit_global || actor_has_global)
+    };
     Ok(SharedProjectScopeOutcome {
         effective_project_id: attributed.map(str::to_string),
         matches_target,

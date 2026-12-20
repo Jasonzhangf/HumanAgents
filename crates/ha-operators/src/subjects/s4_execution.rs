@@ -38,10 +38,11 @@ use crate::project_center_op::{
     evaluate_dead_upstream_cleanup_handoff, evaluate_hybrid_board_handoff,
     evaluate_task_upstream_deps_shared, find_cleanup_task_for_dead_audit,
     format_dead_upstream_cleanup_event_id, project_dead_upstream_audit_entry,
-    summarize_dead_upstream_task_text, task_in_project_scope, DeadUpstreamCleanupHandoffAction,
+    summarize_dead_upstream_task_text, DeadUpstreamCleanupHandoffAction,
     DeadUpstreamCleanupHandoffFacts, HybridBoardHandoffAction, HybridBoardHandoffFacts,
     HybridHandoffActorRole, HybridReviewVerdict,
 };
+use crate::shared_chips::shared_task_in_project_scope;
 use crate::review_op::{
     adjudicate_engineering_delivery_acceptance, evaluate_review_circuit_breaker,
     format_review_circuit_breaker_error, resolve_dispatch_review_policy, resolve_review_verdict,
@@ -2143,7 +2144,7 @@ fn resolve_dead_upstream_audit_scope(
                 && !t.is_design_member()
                 && !t.is_memory_background()
                 && !t.is_system_wakeup_or_diagnostic()
-                && task_in_project_scope(t, &pid)
+                && shared_task_in_project_scope(t, &pid)
         })
         .inspect(|_| {
             scanned_count += 1;
@@ -2184,7 +2185,7 @@ fn resolve_dead_upstream_audit_scope(
                 && !t.is_design_member()
                 && !t.is_memory_background()
                 && !t.is_system_wakeup_or_diagnostic()
-                && task_in_project_scope(t, &pid)
+                && shared_task_in_project_scope(t, &pid)
         })
         .find_map(|t| {
             let dp = t.dispatch_purpose.as_ref()?;

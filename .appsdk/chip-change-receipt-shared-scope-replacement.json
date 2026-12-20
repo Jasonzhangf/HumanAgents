@@ -1,0 +1,62 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/shared-chip-replace-scope-20261220",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1220-SHARED-SCOPE-GLOBAL-FALLBACK",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/project_center_op.rs",
+    "crates/ha-operators/src/shared_chips.rs",
+    "crates/ha-operators/src/subjects/s4_execution.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test shared_scope_replacement_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest whitebox_missing_task_project_attributes_via_creator_actor ... ok\ntest whitebox_explicit_global_task_never_falls_back_to_actor_project ... FAILED\n\nfailures:\n\n---- whitebox_explicit_global_task_never_falls_back_to_actor_project stdout ----\n\nthread 'whitebox_explicit_global_task_never_falls_back_to_actor_project' (24355442) panicked at crates/ha-operators/tests/shared_scope_replacement_whitebox.rs:21:5:\nassertion failed: !out.matches_target\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    whitebox_explicit_global_task_never_falls_back_to_actor_project\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.42s\n     Running tests/shared_scope_replacement_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_scope_replacement_whitebox-4300f39152e5c787)\nerror: test failed, to rerun pass `-p ha-operators --test shared_scope_replacement_whitebox`\n",
+    "ran_at": "2026-12-20T02:53:18Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test shared_scope_replacement_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest blackbox_shared_project_scope_attributes_creator_when_task_project_missing ... ok\ntest blackbox_shared_project_scope_rejects_global_task_for_project_query ... FAILED\n\nfailures:\n\n---- blackbox_shared_project_scope_rejects_global_task_for_project_query stdout ----\n\nthread 'blackbox_shared_project_scope_rejects_global_task_for_project_query' (24355495) panicked at crates/ha-runtime/tests/shared_scope_replacement_blackbox.rs:24:5:\nassertion failed: !shared_task_in_project_scope(&global_task, \"proj-a\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    blackbox_shared_project_scope_rejects_global_task_for_project_query\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/shared_scope_replacement_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_scope_replacement_blackbox-fbc284e1896aa84f)\nerror: test failed, to rerun pass `-p ha-runtime --test shared_scope_replacement_blackbox`\n",
+    "ran_at": "2026-12-20T02:53:18Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test shared_scope_replacement_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest whitebox_explicit_global_task_never_falls_back_to_actor_project ... ok\ntest whitebox_missing_task_project_attributes_via_creator_actor ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.14s\n     Running tests/shared_scope_replacement_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_scope_replacement_whitebox-4300f39152e5c787)\n",
+    "ran_at": "2026-12-20T02:54:55Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test shared_scope_replacement_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest blackbox_shared_project_scope_rejects_global_task_for_project_query ... ok\ntest blackbox_shared_project_scope_attributes_creator_when_task_project_missing ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/shared_scope_replacement_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_scope_replacement_blackbox-fbc284e1896aa84f)\n",
+    "ran_at": "2026-12-20T02:54:56Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 439,
+    "circuits": 121,
+    "chips": 266,
+    "registered_chips": 131,
+    "objects": 29,
+    "relations": 21,
+    "transitions": 234,
+    "permissions": 200,
+    "sealed_refs": 8,
+    "indexed_files": 141,
+    "reused_step_fns": 7,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-20T02:54:58Z",
+  "bug_bound_at": "2026-12-20T02:53:26Z",
+  "verified_at": "2026-12-20T02:54:58Z"
+}
