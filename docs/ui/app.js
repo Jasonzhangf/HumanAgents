@@ -321,7 +321,7 @@ const focusGlobalCeoSession = () => {
 const ensureUserFacingComposerSession = () => {
   const sel = findCurrentSelection();
   const curRole = String(sel?.agent?.role || '').toLowerCase();
-  const isUserFacing = curRole === 'ceo' || curRole === 'explicit';
+  const isUserFacing = curRole === 'ceo' || curRole === 'explicit' || curRole === 'tech_master';
   if (state.viewMode === 'agent' && isUserFacing && !state.activePanel) return;
   const targetProj = sel?.project || null;
   const explicitAgent = targetProj?.agents?.find((a) => String(a?.role || '').toLowerCase() === 'explicit') || null;

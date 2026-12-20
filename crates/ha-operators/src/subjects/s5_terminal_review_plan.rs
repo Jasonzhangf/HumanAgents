@@ -183,8 +183,8 @@ where
         .as_deref()
         .map(ConsoleAgentRole::from_agent_key)
         .unwrap_or(ConsoleAgentRole::Implicit);
-    let is_explicit_or_ceo_root = task.parent_task_id.is_none()
-        && matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo);
+    let is_explicit_or_ceo_root =
+        task.parent_task_id.is_none() && crate::stats_op::is_user_facing_role(role);
     let skips_gate_by_kind = task
         .task_kind
         .map(|k| k.skips_plan_and_review_gate())
@@ -542,9 +542,23 @@ fn synthesize_explicit_conclusion_payload(
     else {
         return Ok(ExplicitConclusionPlan::Skip);
     };
+    let task_owner_key = ctx
+        .snap
+        .agent_key
+        .as_deref()
+        .or(ctx.snap.current_owner.as_deref())
+        .unwrap_or("");
+    let hub_origin = if ctx.snap.parent_task_id.is_none()
+        && ctx.snap.subagent_role.is_none()
+        && crate::stats_op::is_user_facing_role(ConsoleAgentRole::from_agent_key(task_owner_key))
+    {
+        task_owner_key
+    } else {
+        ctx.origin_initiator_key
+    };
     let target_hub = resolve_project_scoped_explicit_hub(
         ctx.snap.project_id.as_deref(),
-        ctx.origin_initiator_key,
+        hub_origin,
         ctx.registered_agents,
     );
     let outcome = ctx

@@ -729,7 +729,7 @@ pub(super) fn op_user_present(ctx: &KernelToolCtx<'_>) -> Result<String, String>
     {
         return err_outcome(
             AgentErrorCode::RoleToolNotAllowed,
-            "user.present 仅允许交互 Agent 或全局 CEO 在面向用户的会话中调用。",
+            "user.present 仅允许交互 Agent、技术大师或全局 CEO 在面向用户的会话中调用。",
         );
     }
 
@@ -856,7 +856,7 @@ pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     {
         return err_outcome(
             AgentErrorCode::RoleToolNotAllowed,
-            "user.reply 仅允许交互 Agent 或全局 CEO 在面向用户的会话中调用。",
+            "user.reply 仅允许交互 Agent、技术大师或全局 CEO 在面向用户的会话中调用。",
         );
     }
 

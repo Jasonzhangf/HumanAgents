@@ -207,7 +207,10 @@ function renderTaskConclusionCardHtml(cp, bodyHtml) {
     ? `<div class="task-conclusion-summary-strip"><span class="task-conclusion-summary-label">结论摘要</span><span class="task-conclusion-summary-text">${esc(cp.summaryRaw)}</span></div>`
     : '';
   const detailBtnHtml = cp.taskId
-    ? `<button type="button" class="subtle-btn task-conclusion-detail-btn" data-open-task-detail="${esc(cp.taskId)}">查看任务详情</button>`
+    ? `<span class="task-conclusion-banner-actions" style="display:inline-flex;align-items:center;gap:6px;">
+        <button type="button" class="subtle-btn task-conclusion-trace-btn" data-trace-task="${esc(cp.taskId)}">查看轨迹</button>
+        <button type="button" class="subtle-btn task-conclusion-detail-btn" data-open-task-detail="${esc(cp.taskId)}">查看任务详情</button>
+      </span>`
     : '';
   return {
     extraClass: ` msg-task-conclusion ${cp.outcomeMeta.cls}`,

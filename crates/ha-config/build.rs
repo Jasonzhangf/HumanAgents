@@ -314,25 +314,25 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
             "human-only tool `{human_tool}` leaked into non-human role mask"
         );
     }
-    for mgr_tool in ["user.reply", "user.present"] {
-        let tool_row = seen.get(mgr_tool).expect("user-facing tool exists");
+    for user_facing_tool in ["user.reply", "user.present"] {
+        let tool_row = seen.get(user_facing_tool).expect("user-facing tool exists");
         assert_eq!(
             tool_row.roles,
-            RoleSurfaceMask::MGR,
-            "`{mgr_tool}` must be restricted strictly to RoleSurfaceMask::MGR (CEO | EXPLICIT)"
+            RoleSurfaceMask::USER_FACING,
+            "`{user_facing_tool}` must be restricted strictly to RoleSurfaceMask::USER_FACING (CEO | EXPLICIT | TECH_MASTER)"
         );
     }
     let task_close_row = seen.get("task.close").expect("task.close tool exists");
-    for mgr_param in ["userReply", "stopReason", "nextStep"] {
+    for user_facing_param in ["userReply", "stopReason", "nextStep"] {
         let param = task_close_row
             .params
             .iter()
-            .find(|p| p.name == mgr_param)
-            .expect("task.close mgr param exists");
+            .find(|p| p.name == user_facing_param)
+            .expect("task.close user-facing param exists");
         assert_eq!(
             param.visible_roles,
-            RoleSurfaceMask::MGR,
-            "`task.close.{mgr_param}` must be visible strictly to RoleSurfaceMask::MGR"
+            RoleSurfaceMask::USER_FACING,
+            "`task.close.{user_facing_param}` must be visible strictly to RoleSurfaceMask::USER_FACING"
         );
     }
     let turn_end_row = seen.get("turn.end").expect("turn.end tool exists");
@@ -343,8 +343,8 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
         .expect("turn.end userSummary param exists");
     assert_eq!(
         user_summary_param.visible_roles,
-        RoleSurfaceMask::MGR,
-        "`turn.end.userSummary` must be visible strictly to RoleSurfaceMask::MGR"
+        RoleSurfaceMask::USER_FACING,
+        "`turn.end.userSummary` must be visible strictly to RoleSurfaceMask::USER_FACING"
     );
     for reviewer_param in ["verdict", "reportPath"] {
         let param = turn_end_row

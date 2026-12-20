@@ -1398,6 +1398,7 @@ pub struct ExplicitHubRoutingRule {
     pub is_global_project_scope: Option<bool>,
     pub has_registered_non_global_project_explicit: Option<bool>,
     pub origin_is_registered_user_facing: Option<bool>,
+    pub origin_is_same_project_registered_user_facing: Option<bool>,
     pub route: ExplicitHubRouteSource,
 }
 
@@ -1407,31 +1408,43 @@ pub const EXPLICIT_HUB_ROUTING_TABLE: &[ExplicitHubRoutingRule] = &[
         is_global_project_scope: Some(true),
         has_registered_non_global_project_explicit: None,
         origin_is_registered_user_facing: None,
+        origin_is_same_project_registered_user_facing: None,
         route: ExplicitHubRouteSource::DefaultCeo,
+    },
+    ExplicitHubRoutingRule {
+        is_global_project_scope: Some(false),
+        has_registered_non_global_project_explicit: None,
+        origin_is_registered_user_facing: None,
+        origin_is_same_project_registered_user_facing: Some(true),
+        route: ExplicitHubRouteSource::OriginUserFacing,
     },
     ExplicitHubRoutingRule {
         is_global_project_scope: Some(false),
         has_registered_non_global_project_explicit: Some(true),
         origin_is_registered_user_facing: None,
+        origin_is_same_project_registered_user_facing: None,
         route: ExplicitHubRouteSource::ProjectExplicit,
     },
     ExplicitHubRoutingRule {
         is_global_project_scope: Some(false),
         has_registered_non_global_project_explicit: Some(false),
         origin_is_registered_user_facing: Some(true),
+        origin_is_same_project_registered_user_facing: None,
         route: ExplicitHubRouteSource::OriginUserFacing,
     },
     ExplicitHubRoutingRule {
         is_global_project_scope: None,
         has_registered_non_global_project_explicit: None,
         origin_is_registered_user_facing: None,
+        origin_is_same_project_registered_user_facing: None,
         route: ExplicitHubRouteSource::DefaultCeo,
     },
 ];
 
 /// Single authoritative table-driven resolver for a task's user-facing Explicit/CEO hub.
 /// Strict Cross-Project Isolation Law: a non-global project's task ALWAYS stays within its own
-/// registered `<projectId>:explicit` hub, and a `global` task ALWAYS stays within `global:ceo`
+/// registered `<projectId>:explicit` hub (or its own same-project registered user-facing role such
+/// as `<projectId>:tech_master`), and a `global` task ALWAYS stays within `global:ceo`
 /// — neither may ever be hijacked by another project's `:explicit` origin from a cross-project Ticket.
 pub fn resolve_project_scoped_explicit_hub(
     project_id: Option<&str>,
@@ -1451,6 +1464,12 @@ pub fn resolve_project_scoped_explicit_hub(
     let origin_is_registered_user_facing =
         is_user_facing_role(ha_types::ConsoleAgentRole::from_agent_key(origin))
             && (registered_agents.is_empty() || registered_agents.contains(origin));
+    let origin_is_same_project_registered_user_facing = origin_is_registered_user_facing
+        && project_id.map(str::trim).is_some_and(|pid| {
+            !pid.is_empty()
+                && ha_types::canonical_project_id(project_id_from_agent_key(origin))
+                    == ha_types::canonical_project_id(pid)
+        });
 
     let route = appsdk_table_engine::decide(&(EXPLICIT_HUB_ROUTING_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
             rule.is_global_project_scope
@@ -1460,6 +1479,9 @@ pub fn resolve_project_scoped_explicit_hub(
                 && rule
                     .origin_is_registered_user_facing
                     .is_none_or(|v| v == origin_is_registered_user_facing)
+                && rule
+                    .origin_is_same_project_registered_user_facing
+                    .is_none_or(|v| v == origin_is_same_project_registered_user_facing)
         } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .map(|rule| rule.route)
         .unwrap_or(ExplicitHubRouteSource::DefaultCeo);
@@ -1730,5 +1752,32 @@ mod tests {
         assert_eq!(imp.waiting_count, 0);
         assert_eq!(imp.runtime_status, "busy");
         assert_eq!(snap.global.live_count, 1);
+    }
+
+    #[test]
+    fn tech_master_is_user_facing_and_keeps_same_project_hub_without_cross_project_hijack() {
+        assert!(is_user_facing_role(ha_types::ConsoleAgentRole::TechMaster));
+        let registered: HashSet<String> = [
+            "proj-a:explicit".to_string(),
+            "proj-a:tech_master".to_string(),
+            "proj-b:explicit".to_string(),
+            "proj-b:tech_master".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        // Same-project TechMaster conclusion routes to its own chat hub.
+        assert_eq!(
+            resolve_project_scoped_explicit_hub(Some("proj-a"), "proj-a:tech_master", &registered),
+            "proj-a:tech_master"
+        );
+        // Cross-project origins must never hijack proj-a's hub.
+        assert_eq!(
+            resolve_project_scoped_explicit_hub(Some("proj-a"), "proj-b:explicit", &registered),
+            "proj-a:explicit"
+        );
+        assert_eq!(
+            resolve_project_scoped_explicit_hub(Some("proj-a"), "proj-b:tech_master", &registered),
+            "proj-a:explicit"
+        );
     }
 }

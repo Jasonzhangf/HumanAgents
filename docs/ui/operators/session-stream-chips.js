@@ -372,7 +372,9 @@ function resolveSourceMetaFromTopology(rawSender, topology = {}) {
   for (const gp of globalProjects) {
     const a = (gp?.agents || []).find((x) => x.key === key);
     if (a) {
-      const explicitAgent = (gp.agents || []).find((x) => isUserFacingAgent(x)) || a;
+      const explicitAgent = (gp.agents || []).find((x) => x.role === 'explicit' || x.role === 'ceo')
+        || (gp.agents || []).find((x) => isUserFacingAgent(x))
+        || a;
       return {
         wsName: gp.name || '全局总控处理中心',
         projId: gp.id,
@@ -385,7 +387,8 @@ function resolveSourceMetaFromTopology(rawSender, topology = {}) {
   }
   for (const ws of workspaces) {
     for (const p of (ws?.projects || [])) {
-      const explicitAgent = (p?.agents || []).find((x) => isUserFacingAgent(x));
+      const explicitAgent = (p?.agents || []).find((x) => x.role === 'explicit' || x.role === 'ceo')
+        || (p?.agents || []).find((x) => isUserFacingAgent(x));
       const a = (p?.agents || []).find((x) => x.key === key);
       if (a) {
         return {
@@ -856,10 +859,11 @@ function collectUserFacingScopedTasksPure({
   if (!isUserFacing) {
     return { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
   }
+  const isProjectManagerHub = agent?.role === 'explicit' || agent?.role === 'ceo';
   const topology = { globalProjects, workspaces };
   const snap = computeStatusSnapshot(allTasks, globalProjects, workspaces, authoritativeProjection);
   const agentActive = snap.agentActiveTasks.get(agent.key) || [];
-  const projectScoped = proj?.id ? (snap.projectTasks.get(proj.id) || []) : [];
+  const projectScoped = isProjectManagerHub && proj?.id ? (snap.projectTasks.get(proj.id) || []) : [];
 
   const relayedApprovals = [];
   const relayedIds = new Set();
@@ -881,8 +885,18 @@ function collectUserFacingScopedTasksPure({
     delegatedCandidates.push(t);
   };
   for (const t of projectScoped) pushDelegated(t);
+  const ownTaskIds = new Set(
+    (allTasks || [])
+      .filter((t) => t && !t.archived && (t.agentKey === agent.key || t.creatorId === agent.key))
+      .map((t) => t.taskId),
+  );
   for (const t of allTasks || []) {
-    if (t && !t.archived && t.creatorId === agent.key && isLiveSessionStatus(t.status)) {
+    if (
+      t
+      && !t.archived
+      && (t.agentKey === agent.key || t.creatorId === agent.key || (t.parentTaskId && ownTaskIds.has(t.parentTaskId)))
+      && isLiveSessionStatus(t.status)
+    ) {
       pushDelegated(t);
     }
   }

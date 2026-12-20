@@ -1,7 +1,7 @@
 use crate::fsm::task_fsm_op::StartFailure;
 use ha_types::{
-    is_ceo_agent, DeliveryOutcome, ImageAttachment, JournalSink, KernelError, SubagentRole,
-    TaskAuthorityRole, TaskSnapshot, TaskStage, TaskStatus,
+    is_ceo_agent, ConsoleAgentRole, DeliveryOutcome, ImageAttachment, JournalSink, KernelError,
+    SubagentRole, TaskAuthorityRole, TaskSnapshot, TaskStage, TaskStatus,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -15,6 +15,7 @@ pub struct TaskCloseAuthorityRule {
     pub is_privileged_actor: Option<bool>,
     pub has_caller_authority_role: Option<bool>,
     pub has_participant_authority_role: Option<bool>,
+    pub is_self_owned_user_facing_root: Option<bool>,
     pub allowed: bool,
 }
 
@@ -27,6 +28,7 @@ pub const TASK_CLOSE_AUTHORITY_TABLE: &[TaskCloseAuthorityRule] = &[
         is_privileged_actor: None,
         has_caller_authority_role: None,
         has_participant_authority_role: None,
+        is_self_owned_user_facing_root: None,
         allowed: false,
     },
     TaskCloseAuthorityRule {
@@ -36,6 +38,7 @@ pub const TASK_CLOSE_AUTHORITY_TABLE: &[TaskCloseAuthorityRule] = &[
         is_privileged_actor: None,
         has_caller_authority_role: None,
         has_participant_authority_role: None,
+        is_self_owned_user_facing_root: None,
         allowed: true,
     },
     TaskCloseAuthorityRule {
@@ -45,6 +48,7 @@ pub const TASK_CLOSE_AUTHORITY_TABLE: &[TaskCloseAuthorityRule] = &[
         is_privileged_actor: None,
         has_caller_authority_role: None,
         has_participant_authority_role: None,
+        is_self_owned_user_facing_root: None,
         allowed: true,
     },
     TaskCloseAuthorityRule {
@@ -54,6 +58,7 @@ pub const TASK_CLOSE_AUTHORITY_TABLE: &[TaskCloseAuthorityRule] = &[
         is_privileged_actor: Some(true),
         has_caller_authority_role: None,
         has_participant_authority_role: None,
+        is_self_owned_user_facing_root: None,
         allowed: true,
     },
     TaskCloseAuthorityRule {
@@ -63,6 +68,7 @@ pub const TASK_CLOSE_AUTHORITY_TABLE: &[TaskCloseAuthorityRule] = &[
         is_privileged_actor: None,
         has_caller_authority_role: Some(true),
         has_participant_authority_role: None,
+        is_self_owned_user_facing_root: None,
         allowed: true,
     },
     TaskCloseAuthorityRule {
@@ -72,6 +78,17 @@ pub const TASK_CLOSE_AUTHORITY_TABLE: &[TaskCloseAuthorityRule] = &[
         is_privileged_actor: None,
         has_caller_authority_role: None,
         has_participant_authority_role: Some(true),
+        is_self_owned_user_facing_root: None,
+        allowed: true,
+    },
+    TaskCloseAuthorityRule {
+        caller_non_empty: Some(true),
+        is_creator: None,
+        is_manager: None,
+        is_privileged_actor: None,
+        has_caller_authority_role: None,
+        has_participant_authority_role: None,
+        is_self_owned_user_facing_root: Some(true),
         allowed: true,
     },
     TaskCloseAuthorityRule {
@@ -81,6 +98,7 @@ pub const TASK_CLOSE_AUTHORITY_TABLE: &[TaskCloseAuthorityRule] = &[
         is_privileged_actor: Some(false),
         has_caller_authority_role: Some(false),
         has_participant_authority_role: Some(false),
+        is_self_owned_user_facing_root: Some(false),
         allowed: false,
     },
 ];
@@ -113,6 +131,14 @@ pub fn can_actor_close_task(
         .participants
         .iter()
         .any(|p| p.actor_id == caller_id && is_close_authority_role(p.role));
+    let is_self_owned_user_facing_root = snap
+        .creator_id
+        .as_deref()
+        .is_some_and(|c| c.eq_ignore_ascii_case("user"))
+        && snap.parent_task_id.is_none()
+        && snap.subagent_role.is_none()
+        && snap.agent_key.as_deref() == Some(caller_id)
+        && crate::stats_op::is_user_facing_role(ConsoleAgentRole::from_agent_key(caller_id));
 
     appsdk_table_engine::decide(&(TASK_CLOSE_AUTHORITY_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
         rule.caller_non_empty.is_none_or(|v| v == caller_non_empty)
@@ -127,6 +153,9 @@ pub fn can_actor_close_task(
             && rule
                 .has_participant_authority_role
                 .is_none_or(|v| v == has_participant_authority_role)
+            && rule
+                .is_self_owned_user_facing_root
+                .is_none_or(|v| v == is_self_owned_user_facing_root)
     } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .map(|rule| rule.allowed)
     .expect("TASK_CLOSE_AUTHORITY_TABLE must be exhaustive")
@@ -394,9 +423,20 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
         .initial_owner
         .or_else(|| input.agent_key.clone())
         .unwrap_or_else(|| creator_id.clone());
-    let manager_id = input
-        .manager_id
-        .or_else(|| input.project_id.as_deref().map(ha_types::default_explicit_agent_for_project));
+    let manager_id = input.manager_id.or_else(|| {
+        if creator_id.eq_ignore_ascii_case("user")
+            && input.parent_task_id.is_none()
+            && input.subagent_role.is_none()
+            && crate::stats_op::is_user_facing_role(ConsoleAgentRole::from_agent_key(&current_owner))
+        {
+            Some(current_owner.clone())
+        } else {
+            input
+                .project_id
+                .as_deref()
+                .map(ha_types::default_explicit_agent_for_project)
+        }
+    });
     let requires_creator_close =
         creator_id != current_owner && !creator_id.eq_ignore_ascii_case("user");
 
@@ -1004,6 +1044,56 @@ mod tests {
             s.archived = true;
             assert!(!is_task_active_or_scheduled(&s), "archived status={status:?}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tech_master_direct_user_task_defaults_manager_and_allows_self_close_for_legacy_while_blocking_subagent() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-tm-close-auth-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let store = ha_store::JsonlStore::new(&dir);
+        let created = task_create_op(
+            &store,
+            TaskCreateInput {
+                title: "Direct TechMaster research".into(),
+                directive: "analyze".into(),
+                project_id: Some("p1".into()),
+                creator_id: Some("user".into()),
+                initial_owner: Some("p1:tech_master".into()),
+                agent_key: Some("p1:tech_master".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(created.manager_id.as_deref(), Some("p1:tech_master"));
+        assert!(can_actor_close_task(&created, "p1:tech_master", &[]));
+
+        // Legacy pre-fix direct TechMaster task had manager_id = p1:explicit.
+        let mut legacy = created.clone();
+        legacy.manager_id = Some("p1:explicit".into());
+        assert!(can_actor_close_task(&legacy, "p1:tech_master", &[]));
+
+        // SubagentRole::TechMaster must NOT self-close a delegated task.
+        let sub = task_create_op(
+            &store,
+            TaskCreateInput {
+                title: "Sub TechMaster".into(),
+                directive: "crack".into(),
+                project_id: Some("p1".into()),
+                parent_task_id: Some("parent-1".into()),
+                subagent_role: Some(SubagentRole::TechMaster),
+                creator_id: Some("p1:explicit".into()),
+                initial_owner: Some("p1:implicit".into()),
+                agent_key: Some("p1:implicit".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!can_actor_close_task(&sub, "p1:implicit", &[]));
+        assert!(!can_actor_close_task(&sub, "p1:tech_master", &[]));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

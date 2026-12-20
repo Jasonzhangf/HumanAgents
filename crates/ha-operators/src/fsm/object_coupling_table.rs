@@ -1083,7 +1083,7 @@ pub fn classify_task_conclusion_chat_source(
     const SOURCES: &[(ChatSourceGuard, SessionChatSource)] = &[
         (|role, _, _, _| role == ConsoleAgentRole::Memory, MemoryAgentConclusion),
         (|role, child, parent, internal| child || parent || internal
-            || !matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo), InternalTicketOrSubtaskConclusion),
+            || !crate::stats_op::is_user_facing_role(role), InternalTicketOrSubtaskConclusion),
         (|_, _, _, _| true, ExplicitUserFacingConclusion),
     ];
     appsdk_table_engine::decide(&(SOURCES).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let (guard, _) = *__r; guard(role, has_subagent_role, has_live_parent, is_internal_ticket_task) }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
@@ -3012,5 +3012,21 @@ mod task_conclusion_dedupe_and_commit_table_tests {
                 "top-level task.close with outcome_is_succeeded={outcome_is_succeeded} and no userReply must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn tech_master_direct_conclusion_chat_source_is_user_facing_and_subagent_is_internal() {
+        assert_eq!(
+            classify_task_conclusion_chat_source(ConsoleAgentRole::TechMaster, false, false, false),
+            SessionChatSource::ExplicitUserFacingConclusion
+        );
+        assert_eq!(
+            classify_task_conclusion_chat_source(ConsoleAgentRole::TechMaster, true, false, false),
+            SessionChatSource::InternalTicketOrSubtaskConclusion
+        );
+        assert_eq!(
+            classify_task_conclusion_chat_source(ConsoleAgentRole::TechMaster, false, true, false),
+            SessionChatSource::InternalTicketOrSubtaskConclusion
+        );
     }
 }

@@ -859,11 +859,11 @@ type TaskGuard = (TaskOp, fn(&TaskSnapshot, &TaskOpContext) -> bool, GuardAction
 
 const TASK_GUARDS: &[TaskGuard] = &[
     (TaskOp::Close, |_, c| c.engineering_delivery_blocked_reason.is_some(), GuardAction::DeliveryBlock),
-    (TaskOp::Close, |_, c| matches!(c.caller_role, Some(ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo)), GuardAction::Allow),
-    (TaskOp::Close, |s, c| c.is_agent_issued && !matches!(
-        s.current_owner.as_deref().map(ConsoleAgentRole::from_agent_key),
-        Some(ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo)
-    ), GuardAction::Deny("由上级 Agent 派发的任务应交回派发者验收关闭")),
+    (TaskOp::Close, |_, c| c.caller_role.is_some_and(crate::stats_op::is_user_facing_role), GuardAction::Allow),
+    (TaskOp::Close, |s, c| c.is_agent_issued && !s.current_owner.as_deref()
+        .map(ConsoleAgentRole::from_agent_key)
+        .is_some_and(crate::stats_op::is_user_facing_role),
+     GuardAction::Deny("由上级 Agent 派发的任务应交回派发者验收关闭")),
     (TaskOp::Close, |_, c| c.has_live_subtasks, GuardAction::Deny("仍有运行中的子任务尚未收口")),
     (TaskOp::InspectStall, |_, c| c.waiting_on_timer, GuardAction::Deny("任务正在等待定时唤醒，非卡滞")),
     (TaskOp::InspectStall, |_, c| c.waiting_on_managed_exec, GuardAction::Deny("任务正在等待托管命令执行结果，非卡滞")),
