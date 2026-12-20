@@ -564,6 +564,7 @@ struct Index {
       .domStorageAccess(true)
       .fileAccess(false)
       .zoomAccess(false)
+      .cacheMode(CacheMode.Online)
       .mixedMode(MixedMode.None)
       .onControllerAttached(() => { session.attached = true; })
       .onPageBegin(() => {

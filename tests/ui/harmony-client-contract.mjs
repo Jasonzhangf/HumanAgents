@@ -287,3 +287,13 @@ test('Harmony global-float.ets uses official floatingBall API (never PiPWindow) 
   assert.match(fabSrc, /ha-ceo-fab-file-input/);
   assert.match(fabSrc, /images:\s*imagesToSend/);
 });
+
+test('Harmony Index.ets enforces CacheMode.Online so ArkWeb never serves stale UI bundles across OTA upgrades', () => {
+  const indexPath = new URL('../../clients/harmony/entry/src/main/ets/pages/Index.ets', import.meta.url);
+  const src = fs.readFileSync(indexPath, 'utf8');
+  assert.match(
+    src,
+    /\.cacheMode\(CacheMode\.Online\)/,
+    'ArkWeb must use CacheMode.Online so daemon OTA upgrades reload fresh UI bundles',
+  );
+});

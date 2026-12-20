@@ -15,6 +15,23 @@ let _bound = false;
 let _applying = false;
 let _daemonStatus = null;
 let _clientUpdate = null;
+let _bootReleaseId = null;
+let _bootTarget = null;
+
+export function resolveDaemonReleaseReloadAction(bootReleaseId, incomingReleaseId, applying = false) {
+  const incoming = typeof incomingReleaseId === 'string' ? incomingReleaseId.trim() : '';
+  const boot = typeof bootReleaseId === 'string' ? bootReleaseId.trim() : '';
+  if (applying || !incoming) {
+    return { nextBootReleaseId: boot || null, shouldReload: false };
+  }
+  if (!boot) {
+    return { nextBootReleaseId: incoming, shouldReload: false };
+  }
+  if (boot !== incoming) {
+    return { nextBootReleaseId: incoming, shouldReload: true };
+  }
+  return { nextBootReleaseId: boot, shouldReload: false };
+}
 
 function readClientUpdateState() {
   if (typeof window !== 'undefined' && window.__HA_CLIENT_UPDATE_READY__) {
@@ -198,15 +215,38 @@ export function initOtaUpdater({ buttonEl } = {}) {
 
   const refresh = async () => {
     if (_applying) return;
-    const st = await apiClient.getDaemonUpdateStatus();
-    if (st?.ok && !_applying) {
-      _daemonStatus = st;
-      renderPill(buttonEl);
+    const target = buildDaemonUrl('/');
+    if (_bootTarget !== target) {
+      _bootTarget = target;
+      _bootReleaseId = null;
     }
+    const st = await apiClient.getDaemonUpdateStatus();
+    if (!st?.ok || _applying) return;
+    if (buildDaemonUrl('/') !== target) return;
+    const reloadAction = resolveDaemonReleaseReloadAction(
+      _bootReleaseId,
+      st.currentReleaseId,
+      _applying,
+    );
+    _bootReleaseId = reloadAction.nextBootReleaseId;
+    if (reloadAction.shouldReload) {
+      window.location.reload();
+      return;
+    }
+    _daemonStatus = st;
+    renderPill(buttonEl);
   };
 
   buttonEl.addEventListener('click', () => {
     void handlePillClick(buttonEl);
+  });
+
+  window.addEventListener('ha:check-daemon-release', () => {
+    void refresh();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void refresh();
   });
 
   window.addEventListener('ha:daemon-update-ready', (ev) => {
