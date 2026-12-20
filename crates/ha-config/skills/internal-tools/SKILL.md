@@ -10,7 +10,7 @@ description: HumanAgent 内置工具速查（代码检索、单轨异步 Shell�
 ## 1. 文件、代码与单轨 Shell
 - `read_file` / `write_file` / `edit_file` & `code.search` / `code.symbols` / `code.calls` / `code.value_flow` / `code.query`
 - `read_image({ path })`（单次看图，不污染后续历史）& `image.generate({ prompt, referenceImages?, size?, aspectRatio?, quality?, transparentBackground?, outputPath?, deliverToMobile? })`（详情见独立 `image-generation` Skill）
-- `exec_command({ command, managed?, timeoutSecs?, wakePolicy? })`（`shell`）与 `remote.exec({ device, command, useSudo?, managed?, ... })`：
+- `exec_command({ command, managed?, timeoutSecs?, wakePolicy? })`（`shell`）与 `remote.exec({ device, command, session?, cwd?, ttl?, useSudo?, timeoutSec?, managed?, wakePolicy?, purpose? })`：
   - 统一单轨引擎：`<= 5s` 内联同步返回；`> 5s`（或 `managed: true`）无损晋升后台 `ManagedExecJob` 返回 `jobId`。
   - 返回 `autoDetached: true` / `managed: true` 且无其他独立动作时，立刻 `turn.end(outcome="succeeded", ...)` 释放槽位等待中断唤醒；禁止同轮重复轮询 `exec.status` 或 `sleep`。
   - `wakePolicy="each"`（默认）有同任务兄弟命令在跑时启用 30s 合并窗，全部结束立刻唤醒；传 `wakePolicy="all"` 等整批完成。
@@ -22,7 +22,9 @@ description: HumanAgent 内置工具速查（代码检索、单轨异步 Shell�
 - `checkpoint.read(checkpointId, includeTrace=true)`：读取历史分支工具错误轨迹。
 
 ## 3. 多机、全局巡检与浏览器接管
-- `remote.machines()` / `node.upgrade({ nodeId, onlySilentPlatforms?, force?, restart? })` / `workspace.create(...)`
+- `remote.machines()`：1 次返回已登录 ZTerm 账号下全部在线/离线机器（含未装 HumanAgent 的机器、Windows PowerShell 与 POSIX 标识及 Tailscale/LAN IP）；
+- `remote.machines` / `remote.exec` 归属冷工具组 `edge`，按需调用 `tool.help(group="edge")` + `tool.call(...)`；完整用法（持久 `session`/`cwd`、OpenWrt 串行、提权脱敏与 OTA）按需读 `multi-machine-ota` Skill。
+- `node.upgrade({ nodeId, onlySilentPlatforms?, force?, restart? })` / `workspace.create(...)`
 - `file.deliver` / `file.hub` / `file.sync`（向手机/桌面投递文件、共享 File Hub、增量目录同步；详情见独立 `zterm-file-delivery` Skill）
 - `patrol.create` / `patrol.list` / `patrol.update` / `patrol.silence` / `patrol.delete` / `patrol.trigger`（仅 `global:patrol` 持久化巡检，与串行 `global:memory` 共享低优先后台槽位）
 - `browser.nodes()` / `browser.op(...)` / `browser.takeover(...)` / `vault.request_credential(...)`
