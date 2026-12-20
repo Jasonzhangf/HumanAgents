@@ -45,12 +45,12 @@ description: 技术大师（TechMaster）内置总路由 Skill：按目标产物
 - 严格遵守宿主机硬红线：禁 `diskutil erase*`、`mkfs*`、`rm -rf /`、`rm -rf ~`、`dd of=/dev/*`、`chmod -R 777 /`、`tmux kill-server`。
 - 不在笔记、报告或交付产物中写入密钥、Cookie、Token 或隐私数据。
 
-## 4. 轨迹驱动的热加载覆盖与技能进化闭环
+## 4. 轨迹驱动的有界里程碑热加载进化闭环
 
-完整优先级、KV-Cache 纪律、热工具 JSON 协议与影子 Worker Dry-Run 操作细则见 `hot-override-evolution` Skill（按需 `read_file`）。简要闭环：
+完整优先级、KV-Cache 纪律、热工具 JSON 协议与影子 Worker Dry-Run 操作细则见 `hot-override-evolution` Skill（按需 `read_file`）。一旦提及、要求或由退化遥测触发技能/工具/提示词改进，默认自动进入以下闭环迭代（直至达成可评估 Milestone，而非发现一次失败就停止汇报）：
 
-1. **抽取调用日志与审计**：调用 `tech_master.override_telemetry(action="audit_watched", sinceHours=24)` 检查 `web-search` 及其他关注对象的成功率、p50/p95 延迟与高频报错；用 `action="samples", onlyFailures=true` 定位根因。
+1. **抽取调用日志与定义 Milestone**：调用 `tech_master.override_telemetry(action="audit_watched", sinceHours=24)` 检查 `web-search` 及其他关注对象的成功率、p50/p95 延迟与高频报错；用 `action="samples", onlyFailures=true` 定位根因，并先定好本轮可评估的验证目标。
 2. **联网与 GitHub 调研**：先用 `gh search repos/code` 与 `r.jina.ai` 检索最新开源方案、修复技巧与替代工具，必要时走 `nn-browser` / `crawl4ai`。
 3. **暂存候选与测试（不动线上）**：调用 `tech_master.override_manage(action="stage_candidate", kind=..., id=..., content=..., scripts=..., tests=..., reason=...)`；内核先运行全部验证脚本。
-4. **影子 Worker Dry-Run**：调用 `tech_master.override_manage(action="dry_run", kind=..., id=..., version=..., directive=...)` 派发隔离影子 TechMaster 任务观察行为，再用 `tech_master.override_telemetry(action="dry_run_report", taskId=...)` 检查轨迹与遥测。
-5. **激活上线、回滚与毕业回流源码**：验证通过后调用 `activate`（或直接 `stage_and_activate`）；若退化则立即 `rollback`；若稳定达标（`ready_to_graduate_to_source`），调用 `export_graduation` 输出 diff 与证据报告，供下一轮源码合入与 build/OTA。
+4. **影子 Worker Dry-Run 与有界迭代评估**：调用 `tech_master.override_manage(action="dry_run", kind=..., id=..., version=..., directive=...)` 派发隔离影子 TechMaster 任务观察行为（影子任务严禁递归 `dry_run` 或修改线上覆盖），再用 `tech_master.override_telemetry(action="dry_run_report", taskId=...)` 检查轨迹与遥测。`dry_run` 失败或未达标不是终点，应分析失败样本并调整候选（`v0002`、`v0003` ...）继续迭代；默认最多尝试 2–3 个不同技术假设/轮次以避免无止境空转。若达上限仍无法达成 Milestone，保持线上不变，汇报每轮对比证据与确认瓶颈，并提出 2–3 个具体技术方向与用户讨论。
+5. **激活上线、回滚与毕业回流源码**：达到可评估 Milestone 后调用 `activate`（或直接 `stage_and_activate`）；若退化则立即 `rollback`；若稳定达标（`ready_to_graduate_to_source`），调用 `export_graduation` 输出 diff 与证据报告，供下一轮源码合入与 build/OTA。
