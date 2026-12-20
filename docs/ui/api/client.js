@@ -334,6 +334,7 @@ export const API_OP_METHOD_TABLE = [
   ['ztermLogout', 'zterm', 'global', 'logout'],
   ['deliverFileToMobile', 'zterm', 'global', 'deliver', (payload) => ({ target: 'mobile', ...(payload || {}) })],
   ['pullZtermFileHubItem', 'zterm', 'global', 'hub_pull', (payload) => payload || {}],
+  ['ztermExec', 'zterm', 'global', 'exec', (payload) => payload || {}],
   ['createWorkspace', 'workspace', 'new', 'create', (name, cwd, machineId = null, machineName = null) => ({
     name,
     cwd,
@@ -457,6 +458,7 @@ export const API_QUERY_METHOD_TABLE = [
   ['getZtermTargets', 'zterm', 'targets', null, () => ({ ok: false, daemonAvailable: false, targets: [], mobileTargets: [] })],
   ['getZtermDeliveries', 'zterm', 'deliveries', null, () => ({ ok: false, deliveries: [] })],
   ['getZtermFileHub', 'zterm', 'file_hub', null, () => ({ ok: false, items: [] })],
+  ['getZTermSessions', 'zterm', 'sessions', (device) => ({ device }), NO_FALLBACK],
   ['getProjectOverview', 'project', 'overview', (projId) => ({ id: projId }), NO_FALLBACK],
   ['getProjectCenter', 'project', 'center', (projectId, opts = {}) => ({
     id: projectId,

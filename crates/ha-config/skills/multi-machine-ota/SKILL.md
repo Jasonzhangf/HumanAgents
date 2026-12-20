@@ -13,8 +13,8 @@ description: HumanAgent 多机操作、远端建项目与全局聚合巡检、ZT
 
 | 意图 | 直接调用的唯一内置工具 | 说明 |
 | --- | --- | --- |
-| 查所有机器、在线状态、IP、集群节点与密码库状态 | `remote.machines()` | 1 次返回全量 ZTerm 设备 + 集群 Peer + Vault 脱敏状态 |
-| 在远端机器执行命令、建目录、查网络/日志 | `remote.exec(device, command, useSudo?, timeoutSec?, purpose?)` | 把检查和动作合并为 1 条命令，不拆成多次小命令 |
+| 查所有机器、在线状态、IP、集群节点与密码库状态 | `remote.machines()` | 1 次返回已登录 ZTerm 账号下全部在线/离线 daemon 设备（含仅 ZTerm 可远程执行与已接入 HumanAgent 的节点）+ 集群 Peer + Vault 脱敏状态 |
+| 在远端机器执行命令、建目录、查网络/日志 | `remote.exec(device, command, session?, cwd?, ttl?, useSudo?, timeoutSec?, purpose?)` | 支持持久 `session` / `cwd` / `ttl`，自动适配 POSIX 与 Windows PowerShell 以及多行/`#` 注释命令包装；合并为 1 条命令执行 |
 | 在远端机器创建并注册项目工作区 | `workspace.create(cwd, name?, projectName?, machineId, machineName?)` | 自动创建项目并生成 `<projectId>:explicit` 交互 Agent |
 | 配置全局双轨聚合巡检（脚本异常才唤醒 `global:patrol`） | `patrol.create(title, description, checkPrompt, scheduleKind, intervalMinutes?, timeOfDay?, targetProjectIds?, scriptCommand?, deliverToAgentKey?)` | CEO 专用；常规用 `scriptCommand` 零 Token 直跑，异常才投递；单项目普通定时任务改用 `timer.schedule` |
 | 单节点或全集群静默升级 | `node.upgrade(nodeId="<peer|all>", onlySilentPlatforms=true, force=true)` | Linux/OpenWrt 自动静默升级并支持失败回滚 |
@@ -34,7 +34,9 @@ description: HumanAgent 多机操作、远端建项目与全局聚合巡检、ZT
 
 - OpenWrt 单会话串行：OpenWrt 节点（如 `homewrt`、`officewrt`、`hkwrt`）只提供单个 `ash` 会话，严禁对同一台路由器并发发起多条 `remote.exec`。
 - 禁止 heredoc 写文件：在 OpenWrt `ash` 中执行 `remote.exec` 时，严禁使用多行 `cat <<EOF`，改用单行 `echo '<base64>' | base64 -d > <file>` 或 `printf`。
-- 提权与脱敏：需要 `sudo` 时传 `useSudo=true`，运行时从 `~/.humanagent/security/machine-vault.json` 经 `stdin` 自动注入密码并脱敏输出，严禁把密码写进命令或日志。
+- 提权与脱敏：需要 `sudo` 时传 `useSudo=true`（仅 POSIX 节点；Windows PowerShell 节点不支持 Unix `sudo`），运行时从 `~/.humanagent/security/machine-vault.json` 经 `stdin` 自动注入密码并脱敏输出，严禁把密码写进命令或日志。
+- 自动命令安全包装：通过 `zterm exec --json -- <cmd>` 单参数直传（不再拼接 `sh -lc`），多行脚本、`<<` 或带未引号 `#` 注释的命令自动按平台做 base64 包装，避免 `zterm-cli` 行尾标记被注释吞掉或跨参数丢引号。
+- UI / HTTP 一键远端执行：设置页「账号」Tab 与 `POST /api/op/zterm/global`（`op="zterm.exec"`）、`GET /api/query/zterm/sessions?device=<id>` 支持对同账号下所有在线 ZTerm 机器一键执行命令与查询会话。
 - 破坏性命令拦截：严禁执行 `rm -rf /`、`mkfs`、`dd of=/dev/*`、`tmux kill-server` 等高危命令。
 - 节点身份防重复：修改远端 `node.json` 时必须保留完整字段（`nodeId`、`os`、`arch`、`role`、`leaseEpoch`、`port`、`installedAt`、`updatedAt`）并清理旧 `cluster-state.json`，防止退回 `local-node` 导致集群重复节点。
 

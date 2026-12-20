@@ -19,24 +19,69 @@ export function createClusterTab(shared, { renderModal, onChanged }) {
     const username = machinesRes?.user?.username || statusRes?.auth?.user?.username || '';
     const localDeviceId = machinesRes?.localDeviceId || statusRes?.deviceId || clusterRes?.localNodeId || 'local';
     const appsCount = statusRes?.health?.appsCount ?? 0;
-    const machines = (Array.isArray(machinesRes?.machines) ? machinesRes.machines : []).filter((m) => m.hasHumanAgent);
+    const cliAuthReady = Boolean(machinesRes?.cliAuthReady ?? statusRes?.cliAuthReady);
+    const allMachines = Array.isArray(machinesRes?.machines) ? machinesRes.machines : [];
+    const onlineExecMachines = allMachines.filter((m) => m.online && m.ztermExecAvailable !== false);
     const roleLabel = clusterRes?.role === 'local_president' ? '本地节点' : '全局主节点';
 
-    const machinesHtml = machines.length > 0
-      ? machines.map((m) => {
-          const stText = m.online ? '在线 · HumanAgent 已就绪' : '离线';
+    if (!shared.ztermExecDevice && onlineExecMachines.length > 0) {
+      shared.ztermExecDevice = onlineExecMachines[0].deviceId;
+    }
+
+    const machinesHtml = allMachines.length > 0
+      ? allMachines.map((m) => {
+          const isHa = Boolean(m.hasHumanAgent);
+          const roleTag = isHa ? 'HumanAgent + ZTerm' : 'ZTerm 远程执行';
+          const shellTag = m.shellKind === 'powershell' ? 'PowerShell' : 'POSIX';
+          const stText = m.online ? `在线 · ${roleTag} · ${shellTag}` : `离线 · ${roleTag}`;
           const dotCls = m.online ? 'ok' : 'off';
           const projCount = Array.isArray(m.projects) ? m.projects.length : 0;
-          return `<div class="acct-machine-row">
-            <div class="acct-machine-main">
+          const ipLabel = m.tailscaleIp || m.lanIp || '';
+          const quickBtn = m.online
+            ? `<button type="button" class="subtle-btn" data-zterm-pick-device="${esc(m.deviceId)}" style="font-size:11px;padding:2px 8px;">一键执行</button>`
+            : '';
+          return `<div class="acct-machine-row" style="gap:8px;">
+            <div class="acct-machine-main" style="min-width:0;flex:1;">
               <span class="acct-dot ${dotCls}"></span>
               <strong>${esc(m.deviceName || m.deviceId)}</strong>
               ${m.isLocal ? '<span class="subtle-btn" style="font-size:10px;padding:0 5px;">本机</span>' : ''}
+              ${ipLabel ? `<span class="muted" style="font-size:10.5px;">${esc(ipLabel)}</span>` : ''}
             </div>
-            <span class="muted" style="font-size:11px;">${esc(stText)}${projCount > 0 ? ` · ${projCount} 项目` : ''}</span>
+            <span class="muted" style="font-size:11px;white-space:nowrap;">${esc(stText)}${projCount > 0 ? ` · ${projCount} 项目` : ''}</span>
+            ${quickBtn}
           </div>`;
         }).join('')
       : '<div class="muted" style="font-size:12px;">暂无已发现机器</div>';
+
+    const cliBadge = cliAuthReady
+      ? '<span style="color:#4ade80;font-size:11px;">CLI 登录态已就绪</span>'
+      : '<span style="color:#fbbf24;font-size:11px;">CLI 未登录（重新登录后自动同步或运行 zterm login --from-config）</span>';
+
+    const runnerHtml = loggedIn && onlineExecMachines.length > 0
+      ? `<div class="acct-section-head" style="margin-top:12px;">
+          <span>远端一键执行（ZTerm）</span>
+          ${cliBadge}
+        </div>
+        <form id="acct-zterm-exec-form" class="ws-modal-form" style="padding:10px;border:1px solid rgba(255,255,255,0.1);border-radius:8px;gap:8px;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <select id="acct-zterm-device" class="ws-modal-input" style="min-width:170px;flex:1;">
+              ${onlineExecMachines.map((m) => `<option value="${esc(m.deviceId)}" ${m.deviceId === shared.ztermExecDevice ? 'selected' : ''}>${esc(m.deviceName || m.deviceId)} (${esc(m.shellKind === 'powershell' ? 'PowerShell' : 'POSIX')}${m.hasHumanAgent ? ' · HA' : ''})</option>`).join('')}
+            </select>
+            <input type="text" id="acct-zterm-session" class="ws-modal-input" style="width:120px;" placeholder="session (main)" value="${esc(shared.ztermExecSession || '')}" />
+            <input type="text" id="acct-zterm-cwd" class="ws-modal-input" style="width:150px;" placeholder="cwd (可选)" value="${esc(shared.ztermExecCwd || '')}" />
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input type="text" id="acct-zterm-cmd" class="ws-modal-input" style="flex:1;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;" placeholder="输入要在远端执行的命令（如 uname -a）" value="${esc(shared.ztermExecCmd || '')}" required />
+            <button type="submit" class="send-btn" id="acct-zterm-run-btn" style="white-space:nowrap;">执行</button>
+          </div>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;" class="muted">
+            <input type="checkbox" id="acct-zterm-sudo" ${shared.ztermExecSudo ? 'checked' : ''} />
+            <span>使用本地保险箱 sudo 提权（仅 POSIX 节点）</span>
+          </label>
+          <div id="acct-zterm-exec-meta" class="muted" style="font-size:11px;">${esc(shared.ztermExecMeta || '')}</div>
+          <pre id="acct-zterm-exec-out" class="${shared.ztermExecOutput ? '' : 'hidden'}" style="margin:0;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.32);font-size:11.5px;line-height:1.45;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;">${esc(shared.ztermExecOutput || '')}</pre>
+        </form>`
+      : '';
 
     const authSectionHtml = !daemonOk
       ? `<div class="modal-error">未检测到本机运行中的 zterm-daemon（~/.zterm/daemon-runtime.json 缺失）。请先启动 zterm-daemon。</div>`
@@ -44,7 +89,7 @@ export function createClusterTab(shared, { renderModal, onChanged }) {
         ? `<div class="acct-signed-card">
             <div>
               <div style="font-size:13px;font-weight:600;color:#4ade80;">● 已登录账号：${esc(username || '已认证')} · ${esc(roleLabel)}</div>
-              <div class="muted" style="font-size:11px;margin-top:2px;">本机节点：${esc(localDeviceId)} · Daemon 注册应用数：${appsCount}</div>
+              <div class="muted" style="font-size:11px;margin-top:2px;">本机节点：${esc(localDeviceId)} · Daemon 注册应用数：${appsCount} · ${cliBadge}</div>
             </div>
             <button type="button" class="subtle-btn" id="acct-logout-btn">退出登录</button>
           </div>`
@@ -72,10 +117,11 @@ export function createClusterTab(shared, { renderModal, onChanged }) {
       bodyHtml: `
         ${authSectionHtml}
         <div class="acct-section-head">
-          <span>同账号机器列表（${machines.length}）</span>
+          <span>同账号机器列表（${allMachines.length}）</span>
           <button type="button" class="subtle-btn" id="acct-refresh-btn">刷新</button>
         </div>
         <div class="acct-machines-list">${machinesHtml}</div>
+        ${runnerHtml}
       `,
     };
   };
@@ -174,6 +220,67 @@ export function createClusterTab(shared, { renderModal, onChanged }) {
             errEl.classList.remove('hidden');
           }
           if (btn) { btn.disabled = false; btn.textContent = '登录账号'; }
+        }
+      });
+      document.querySelectorAll('[data-zterm-pick-device]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const devId = btn.getAttribute('data-zterm-pick-device') || '';
+          shared.ztermExecDevice = devId;
+          const sel = document.getElementById('acct-zterm-device');
+          if (sel) sel.value = devId;
+          const cmdEl = document.getElementById('acct-zterm-cmd');
+          if (cmdEl) cmdEl.focus();
+        });
+      });
+      document.getElementById('acct-zterm-exec-form')?.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const device = (document.getElementById('acct-zterm-device')?.value || '').trim();
+        const session = (document.getElementById('acct-zterm-session')?.value || '').trim();
+        const cwd = (document.getElementById('acct-zterm-cwd')?.value || '').trim();
+        const command = (document.getElementById('acct-zterm-cmd')?.value || '').trim();
+        const useSudo = Boolean(document.getElementById('acct-zterm-sudo')?.checked);
+        const runBtn = document.getElementById('acct-zterm-run-btn');
+        const metaEl = document.getElementById('acct-zterm-exec-meta');
+        const outEl = document.getElementById('acct-zterm-exec-out');
+        if (!device || !command) return;
+        shared.ztermExecDevice = device;
+        shared.ztermExecSession = session;
+        shared.ztermExecCwd = cwd;
+        shared.ztermExecCmd = command;
+        shared.ztermExecSudo = useSudo;
+        if (runBtn) { runBtn.disabled = true; runBtn.textContent = '执行中…'; }
+        if (metaEl) metaEl.textContent = `正在 ${device} 执行…`;
+        try {
+          const res = await apiClient.ztermExec({
+            device,
+            command,
+            ...(session ? { session } : {}),
+            ...(cwd ? { cwd } : {}),
+            ...(useSudo ? { useSudo: true } : {}),
+          });
+          const meta = `${res?.ok ? '成功' : '失败'} · exit=${res?.exitCode ?? '-'} · session=${res?.session || 'main'} · ${res?.durationMs ?? 0}ms${res?.timedOut ? ' · 超时' : ''}`;
+          const parts = [];
+          if (res?.stdout) parts.push(res.stdout);
+          if (res?.stderr) parts.push(`[stderr]\n${res.stderr}`);
+          const text = parts.join('\n') || res?.message || '(无输出)';
+          shared.ztermExecMeta = meta;
+          shared.ztermExecOutput = text;
+          if (metaEl) metaEl.textContent = meta;
+          if (outEl) {
+            outEl.textContent = text;
+            outEl.classList.remove('hidden');
+          }
+        } catch (e) {
+          const errText = e?.message || String(e);
+          shared.ztermExecMeta = `请求失败`;
+          shared.ztermExecOutput = errText;
+          if (metaEl) metaEl.textContent = '请求失败';
+          if (outEl) {
+            outEl.textContent = errText;
+            outEl.classList.remove('hidden');
+          }
+        } finally {
+          if (runBtn) { runBtn.disabled = false; runBtn.textContent = '执行'; }
         }
       });
   };

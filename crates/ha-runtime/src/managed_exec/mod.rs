@@ -43,7 +43,7 @@ pub(crate) mod capture;
 pub(crate) mod exec_types;
 mod runtime_jobs;
 mod local_exec;
-mod remote_exec;
+pub(crate) mod remote_exec;
 mod delivery;
 mod ops;
 pub(crate) use ops::{op_exec_cancel, op_exec_status};

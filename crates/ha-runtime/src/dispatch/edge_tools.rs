@@ -128,7 +128,17 @@ pub(super) fn op_remote_exec(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let wake_policy_raw = ctx.args.opt_str_any(&["wakePolicy", "wake_policy"]);
         let wake_policy = ha_operators::fsm::parse_managed_exec_wake_policy(wake_policy_raw)
             .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e))?;
+        let session = ctx.args.trimmed("session").map(String::from);
+        let cwd = ctx.args.trimmed("cwd").map(String::from);
+        let ttl = ctx.args.trimmed("ttl").map(String::from);
+        let shell_kind = ctx.rt.resolve_zterm_shell_kind_for_device(device).await;
         let use_sudo = ctx.args.alias_bool_or(&["useSudo", "use_sudo"], false);
+        if use_sudo && shell_kind == ha_operators::zterm_bridge_op::ZTermShellKind::PowerShell {
+            return err_outcome(
+                AgentErrorCode::InvalidInput,
+                "Windows PowerShell 远端节点不支持 Unix sudo 提权",
+            );
+        }
         let vault = ha_operators::vault_op::load_machine_vault(&ctx.rt.config.data_root);
         let mut secrets: Vec<String> = Vec::new();
         let (effective_cmd, used_vault_sudo) = if use_sudo {
@@ -185,6 +195,12 @@ pub(super) fn op_remote_exec(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 managed,
                 wake_policy,
                 explicit_timeout_secs,
+                crate::managed_exec::remote_exec::RemoteExecZTermOpts {
+                    session,
+                    cwd,
+                    ttl,
+                    shell_kind,
+                },
             )
             .await
     })

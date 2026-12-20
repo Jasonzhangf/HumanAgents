@@ -853,6 +853,7 @@ use super::capture::*;
                 true,
                 ManagedExecWakePolicy::Each,
                 Some(60),
+                crate::managed_exec::remote_exec::RemoteExecZTermOpts::default(),
             )
             .await
             .expect("spawn remote ack");

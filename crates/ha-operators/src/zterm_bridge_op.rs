@@ -1004,6 +1004,173 @@ mod tests {
         assert!(zterm_is_loopback_base_url("http://127.0.0.1:3333"));
         assert!(!zterm_is_loopback_base_url("http://192.168.0.13:3333"));
     }
+
+    #[test]
+    fn zterm_exec_shell_wrap_policy_table_covers_all_combinations() {
+        for shell in [ZTermShellKind::Posix, ZTermShellKind::PowerShell] {
+            for shape in [
+                ZTermCommandShape::SimpleSingleLine,
+                ZTermCommandShape::MultilineOrComment,
+            ] {
+                let row = appsdk_table_engine::find_rule(ZTERM_SHELL_WRAP_POLICY_TABLE, |r| {
+                    r.shell == shell && r.shape == shape
+                })
+                .expect("ZTERM_SHELL_WRAP_POLICY_TABLE must be conflict-free")
+                .expect("ZTERM_SHELL_WRAP_POLICY_TABLE must be exhaustive");
+                assert_eq!(row.shell, shell);
+                assert_eq!(row.shape, shape);
+            }
+        }
+        assert_eq!(
+            detect_zterm_shell_kind(Some("jason-hw-desktop | Windows x64 | PowerShell | 0.1.6"), None),
+            ZTermShellKind::PowerShell
+        );
+        assert_eq!(
+            detect_zterm_shell_kind(Some("coder2 | Ubuntu 22.04 x64 | tmux | 0.1.6"), None),
+            ZTermShellKind::Posix
+        );
+        assert_eq!(
+            detect_zterm_shell_kind(None, Some("win32")),
+            ZTermShellKind::PowerShell
+        );
+        assert_eq!(
+            detect_zterm_shell_kind(None, Some("linux")),
+            ZTermShellKind::Posix
+        );
+    }
+
+    #[test]
+    fn zterm_exec_classifies_comments_multiline_and_wraps_safely() {
+        assert_eq!(
+            classify_zterm_command_shape("echo ok && pwd"),
+            ZTermCommandShape::SimpleSingleLine
+        );
+        assert_eq!(
+            classify_zterm_command_shape(r##"echo "#notcomment""##),
+            ZTermCommandShape::SimpleSingleLine
+        );
+        assert_eq!(
+            classify_zterm_command_shape("echo '#notcomment'"),
+            ZTermCommandShape::SimpleSingleLine
+        );
+        assert_eq!(
+            classify_zterm_command_shape("echo ok # trailing comment"),
+            ZTermCommandShape::MultilineOrComment
+        );
+        assert_eq!(
+            classify_zterm_command_shape("echo a\necho b"),
+            ZTermCommandShape::MultilineOrComment
+        );
+        assert_eq!(
+            classify_zterm_command_shape("cat <<EOF\nhi\nEOF"),
+            ZTermCommandShape::MultilineOrComment
+        );
+
+        let raw_simple = "uname -a";
+        assert_eq!(
+            wrap_zterm_exec_command(raw_simple, ZTermShellKind::Posix).unwrap(),
+            raw_simple
+        );
+        let raw_comment = "echo ok # comment";
+        let wrapped_posix = wrap_zterm_exec_command(raw_comment, ZTermShellKind::Posix).unwrap();
+        let expected_b64 = ha_types::base64_encode(raw_comment.as_bytes());
+        assert_eq!(
+            wrapped_posix,
+            format!("eval \"$(printf '%s' '{expected_b64}' | base64 -d)\"")
+        );
+        let wrapped_ps = wrap_zterm_exec_command("Write-Host 1\nWrite-Host 2", ZTermShellKind::PowerShell).unwrap();
+        let expected_ps_b64 = ha_types::base64_encode("Write-Host 1\nWrite-Host 2".as_bytes());
+        assert_eq!(
+            wrapped_ps,
+            format!("$__zt=[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{expected_ps_b64}')); Invoke-Expression $__zt")
+        );
+    }
+
+    #[test]
+    fn zterm_exec_args_json_output_and_auth_helpers() {
+        let req = ZTermExecCliRequest {
+            device: "coder2",
+            command: "echo ok # comment",
+            shell_kind: ZTermShellKind::Posix,
+            session: Some("worker-1"),
+            cwd: Some("/opt/app"),
+            ttl: Some("2h"),
+            timeout_ms: 45_000,
+            json_output: true,
+        };
+        let args = build_zterm_exec_args(&req).unwrap();
+        assert_eq!(
+            &args[..args.len() - 1],
+            &[
+                "exec",
+                "--device",
+                "coder2",
+                "--timeout",
+                "45000",
+                "--session",
+                "worker-1",
+                "--cwd",
+                "/opt/app",
+                "--ttl",
+                "2h",
+                "--json",
+                "--",
+            ]
+        );
+        assert!(args.last().unwrap().starts_with("eval \"$(printf '%s' '"));
+        assert!(!args.iter().any(|a| a == "sh" || a == "-lc"));
+
+        let parsed = parse_zterm_exec_json_output(
+            r#"{"ok":false,"device":"coder2 | Ubuntu 22.04 x64 | tmux | 0.1.6","deviceId":"coder2","session":"main","cwd":"/tmp","exitCode":42,"timedOut":false,"stdout":"boom\n","message":"failed"}"#,
+            "warn-line",
+            Some(42),
+        );
+        assert!(parsed.parsed_json);
+        assert!(!parsed.ok);
+        assert_eq!(parsed.exit_code, Some(42));
+        assert!(!parsed.timed_out);
+        assert_eq!(parsed.stdout, "boom\n");
+        assert!(parsed.stderr.contains("failed"));
+        assert!(parsed.stderr.contains("warn-line"));
+        assert_eq!(parsed.session.as_deref(), Some("main"));
+        assert_eq!(parsed.cwd.as_deref(), Some("/tmp"));
+
+        let fallback = parse_zterm_exec_json_output("plain out", "not logged in", Some(1));
+        assert!(!fallback.parsed_json);
+        assert!(!fallback.ok);
+        assert_eq!(fallback.exit_code, Some(1));
+        assert_eq!(fallback.stdout, "plain out");
+        assert_eq!(fallback.stderr, "not logged in");
+
+        assert!(check_zterm_cli_auth_ready_in_config_json(
+            r#"{"zterm":{"cli":{"auth":{"accessToken":"tok"},"server":{"relayBaseUrl":"https://relay.example.com"}}}}"#
+        ));
+        assert!(!check_zterm_cli_auth_ready_in_config_json(
+            r#"{"zterm":{"cli":{"auth":{"accessToken":""},"server":{"relayBaseUrl":"https://relay.example.com"}}}}"#
+        ));
+        assert!(!check_zterm_cli_auth_ready_in_config_json("{}"));
+
+        let tmp = std::env::temp_dir().join(format!("ha-zterm-bin-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let bin = tmp.join("zterm");
+        std::fs::write(&bin, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&bin, perms).unwrap();
+        }
+        assert_eq!(
+            resolve_zterm_cli_bin_with_env(Some(bin.to_str().unwrap()), None, None),
+            bin
+        );
+        assert_eq!(
+            resolve_zterm_cli_bin_with_env(None, Some(tmp.to_str().unwrap()), None),
+            bin
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1100,6 +1267,402 @@ pub static ZTERM_TOPIC_ROUTE_TABLE: &[ZTermTopicRouteRow] = &[
 pub fn lookup_zterm_topic_route(topic: &str) -> Option<&'static ZTermTopicRouteRow> {
     appsdk_table_engine::find_rule(ZTERM_TOPIC_ROUTE_TABLE, |r| r.topic == topic)
         .expect("ZTERM_TOPIC_ROUTE_TABLE must be conflict-free")
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ZTermShellKind {
+    #[default]
+    Posix,
+    PowerShell,
+}
+
+impl ZTermShellKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Posix => "posix",
+            Self::PowerShell => "powershell",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZTermCommandShape {
+    SimpleSingleLine,
+    MultilineOrComment,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZTermCommandWrapMode {
+    PassRaw,
+    EvalBase64Posix,
+    InvokeBase64PowerShell,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZTermShellWrapPolicyRow {
+    pub shell: ZTermShellKind,
+    pub shape: ZTermCommandShape,
+    pub wrap_mode: ZTermCommandWrapMode,
+}
+
+// @table:decisions object=ZTermExecCommand module=zterm_bridge_op
+pub const ZTERM_SHELL_WRAP_POLICY_TABLE: &[ZTermShellWrapPolicyRow] = &[
+    ZTermShellWrapPolicyRow {
+        shell: ZTermShellKind::Posix,
+        shape: ZTermCommandShape::SimpleSingleLine,
+        wrap_mode: ZTermCommandWrapMode::PassRaw,
+    },
+    ZTermShellWrapPolicyRow {
+        shell: ZTermShellKind::Posix,
+        shape: ZTermCommandShape::MultilineOrComment,
+        wrap_mode: ZTermCommandWrapMode::EvalBase64Posix,
+    },
+    ZTermShellWrapPolicyRow {
+        shell: ZTermShellKind::PowerShell,
+        shape: ZTermCommandShape::SimpleSingleLine,
+        wrap_mode: ZTermCommandWrapMode::PassRaw,
+    },
+    ZTermShellWrapPolicyRow {
+        shell: ZTermShellKind::PowerShell,
+        shape: ZTermCommandShape::MultilineOrComment,
+        wrap_mode: ZTermCommandWrapMode::InvokeBase64PowerShell,
+    },
+];
+
+pub fn detect_zterm_shell_kind(raw_device_name: Option<&str>, platform: Option<&str>) -> ZTermShellKind {
+    if let Some(name) = raw_device_name {
+        let lower = name.to_ascii_lowercase();
+        let has_ps_segment = lower
+            .split('|')
+            .map(str::trim)
+            .any(|seg| seg == "powershell");
+        if has_ps_segment {
+            return ZTermShellKind::PowerShell;
+        }
+    }
+    if let Some(plat) = platform {
+        let lower = plat.trim().to_ascii_lowercase();
+        if lower == "win32" || lower == "windows" {
+            return ZTermShellKind::PowerShell;
+        }
+    }
+    ZTermShellKind::Posix
+}
+
+pub fn classify_zterm_command_shape(command: &str) -> ZTermCommandShape {
+    if command.contains('\n') || command.contains('\r') || command.contains("<<") {
+        return ZTermCommandShape::MultilineOrComment;
+    }
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for ch in command.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '#' => return ZTermCommandShape::MultilineOrComment,
+            _ => {}
+        }
+    }
+    ZTermCommandShape::SimpleSingleLine
+}
+
+pub fn wrap_zterm_exec_command(command: &str, shell: ZTermShellKind) -> Result<String, String> {
+    let shape = classify_zterm_command_shape(command);
+    let row = appsdk_table_engine::find_rule(ZTERM_SHELL_WRAP_POLICY_TABLE, |r| {
+        r.shell == shell && r.shape == shape
+    })
+    .map_err(|code| format!("ZTERM_SHELL_WRAP_POLICY_TABLE 规则冲突：{code}"))?
+    .ok_or_else(|| "ZTERM_SHELL_WRAP_POLICY_TABLE 无匹配规则（TABLE_NO_MATCH）。".to_string())?;
+    match row.wrap_mode {
+        ZTermCommandWrapMode::PassRaw => Ok(command.to_string()),
+        ZTermCommandWrapMode::EvalBase64Posix => Ok(format!(
+            "eval \"$(printf '%s' '{}' | base64 -d)\"",
+            ha_types::base64_encode(command.as_bytes())
+        )),
+        ZTermCommandWrapMode::InvokeBase64PowerShell => Ok(format!(
+            "$__zt=[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{}')); Invoke-Expression $__zt",
+            ha_types::base64_encode(command.as_bytes())
+        )),
+    }
+}
+
+pub struct ZTermExecCliRequest<'a> {
+    pub device: &'a str,
+    pub command: &'a str,
+    pub shell_kind: ZTermShellKind,
+    pub session: Option<&'a str>,
+    pub cwd: Option<&'a str>,
+    pub ttl: Option<&'a str>,
+    pub timeout_ms: u64,
+    pub json_output: bool,
+}
+
+pub fn build_zterm_exec_args(req: &ZTermExecCliRequest<'_>) -> Result<Vec<String>, String> {
+    let device = req.device.trim();
+    if device.is_empty() {
+        return Err("zterm exec requires non-empty `device`".to_string());
+    }
+    let wrapped = wrap_zterm_exec_command(req.command, req.shell_kind)?;
+    let mut args = vec![
+        "exec".to_string(),
+        "--device".to_string(),
+        device.to_string(),
+        "--timeout".to_string(),
+        req.timeout_ms.max(1_000).to_string(),
+    ];
+    if let Some(session) = req.session.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--session".to_string());
+        args.push(session.to_string());
+    }
+    if let Some(cwd) = req.cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--cwd".to_string());
+        args.push(cwd.to_string());
+    }
+    if let Some(ttl) = req.ttl.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--ttl".to_string());
+        args.push(ttl.to_string());
+    }
+    if req.json_output {
+        args.push("--json".to_string());
+    }
+    args.push("--".to_string());
+    args.push(wrapped);
+    Ok(args)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZTermExecParsedOutput {
+    pub ok: bool,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub stdout: String,
+    pub stderr: String,
+    pub device: Option<String>,
+    pub device_id: Option<String>,
+    pub session: Option<String>,
+    pub cwd: Option<String>,
+    pub message: Option<String>,
+    pub parsed_json: bool,
+}
+
+fn parse_last_json_object(raw: &str) -> Option<Value> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        if val.is_object() {
+            return Some(val);
+        }
+    }
+    for (idx, ch) in trimmed.char_indices().rev() {
+        if ch == '{' {
+            if let Ok(val) = serde_json::from_str::<Value>(&trimmed[idx..]) {
+                if val.is_object() {
+                    return Some(val);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_zterm_exec_json_output(
+    raw_stdout: &str,
+    raw_stderr: &str,
+    process_exit_code: Option<i32>,
+) -> ZTermExecParsedOutput {
+    if let Some(val) = parse_last_json_object(raw_stdout) {
+        let has_receipt_key = val.get("exitCode").is_some()
+            || val.get("ok").is_some()
+            || val.get("stdout").is_some();
+        if has_receipt_key {
+            let exit_code = val
+                .get("exitCode")
+                .and_then(Value::as_i64)
+                .map(|c| c as i32)
+                .or(process_exit_code);
+            let timed_out = val
+                .get("timedOut")
+                .and_then(Value::as_bool)
+                .unwrap_or(exit_code == Some(124));
+            let ok = val
+                .get("ok")
+                .and_then(Value::as_bool)
+                .unwrap_or(exit_code == Some(0));
+            let stdout = val
+                .get("stdout")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let message = val
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let json_stderr = val
+                .get("stderr")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let mut stderr_parts: Vec<String> = Vec::new();
+            if let Some(s) = json_stderr {
+                stderr_parts.push(s);
+            }
+            if let Some(ref m) = message {
+                if !stderr_parts.iter().any(|p| p == m) {
+                    stderr_parts.push(m.clone());
+                }
+            }
+            let raw_err_trim = raw_stderr.trim();
+            if !raw_err_trim.is_empty() && !stderr_parts.iter().any(|p| p == raw_err_trim) {
+                stderr_parts.push(raw_err_trim.to_string());
+            }
+            return ZTermExecParsedOutput {
+                ok,
+                exit_code,
+                timed_out,
+                stdout,
+                stderr: stderr_parts.join("\n"),
+                device: val.get("device").and_then(Value::as_str).map(ToString::to_string),
+                device_id: val.get("deviceId").and_then(Value::as_str).map(ToString::to_string),
+                session: val.get("session").and_then(Value::as_str).map(ToString::to_string),
+                cwd: val.get("cwd").and_then(Value::as_str).map(ToString::to_string),
+                message,
+                parsed_json: true,
+            };
+        }
+    }
+    let timed_out = process_exit_code == Some(124);
+    let ok = process_exit_code == Some(0);
+    ZTermExecParsedOutput {
+        ok,
+        exit_code: process_exit_code,
+        timed_out,
+        stdout: raw_stdout.to_string(),
+        stderr: raw_stderr.to_string(),
+        device: None,
+        device_id: None,
+        session: None,
+        cwd: None,
+        message: None,
+        parsed_json: false,
+    }
+}
+
+fn is_executable_file(path: &std::path::Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        return std::fs::metadata(path)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false);
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+pub fn resolve_zterm_cli_bin_with_env(
+    env_bin: Option<&str>,
+    path_env: Option<&str>,
+    home: Option<&str>,
+) -> PathBuf {
+    if let Some(raw) = env_bin.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidate = PathBuf::from(raw);
+        if is_executable_file(&candidate) {
+            return candidate;
+        }
+    }
+    if let Some(paths) = path_env {
+        for dir in std::env::split_paths(paths) {
+            let candidate = dir.join("zterm");
+            if is_executable_file(&candidate) {
+                return candidate;
+            }
+        }
+    }
+    for fixed in ["/opt/homebrew/bin/zterm", "/usr/local/bin/zterm"] {
+        let candidate = PathBuf::from(fixed);
+        if is_executable_file(&candidate) {
+            return candidate;
+        }
+    }
+    if let Some(h) = home.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidate = PathBuf::from(h).join(".local").join("bin").join("zterm");
+        if is_executable_file(&candidate) {
+            return candidate;
+        }
+    }
+    PathBuf::from("zterm")
+}
+
+pub fn resolve_zterm_cli_bin() -> PathBuf {
+    let env_bin = std::env::var("ZTERM_BIN").ok();
+    let path_env = std::env::var("PATH").ok();
+    let home = std::env::var("HOME").ok();
+    resolve_zterm_cli_bin_with_env(env_bin.as_deref(), path_env.as_deref(), home.as_deref())
+}
+
+pub fn check_zterm_cli_auth_ready_in_config_json(raw: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    let cli = val.get("zterm").and_then(|z| z.get("cli"));
+    let has_token = cli
+        .and_then(|c| c.get("auth"))
+        .and_then(|a| a.get("accessToken"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let has_relay = cli
+        .and_then(|c| c.get("server"))
+        .and_then(|s| s.get("relayBaseUrl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    has_token && has_relay
+}
+
+pub fn check_zterm_cli_auth_ready(home: Option<&str>) -> bool {
+    let home_dir = home
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+    let Some(base) = home_dir else {
+        return false;
+    };
+    let cfg_path = base.join(".zterm").join("config.json");
+    let Ok(raw) = std::fs::read_to_string(cfg_path) else {
+        return false;
+    };
+    check_zterm_cli_auth_ready_in_config_json(&raw)
 }
 
 

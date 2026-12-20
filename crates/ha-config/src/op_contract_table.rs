@@ -1109,7 +1109,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Edge).with_hot(R::NONE),
     kr_mut("remote.exec", R::EDGE_EXEC.or(R::CEO), perm("explicit", "zterm_credential_and_safety", SRC),
         "Run remote shell command via ZTerm (auto-detaches >5s).",
-        &[req("device", Str, "Target device ID or name"), req("command", Str, "Remote shell command"), opt("useSudo", Bool, "Inject stored sudo password via stdin"), opt("timeoutSec", Int, "Default 60 (managed 600, max 3600)"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' (default) or 'all'."), opt("purpose", Str, "Concise purpose")])
+        &[req("device", Str, "Target device ID or name"), req("command", Str, "Remote shell command"), opt("session", Str, "Remote session name (default 'main')"), opt("cwd", Str, "Persistent remote working directory"), opt("ttl", Str, "Session idle TTL (e.g. '30m', '2h', '0')"), opt("useSudo", Bool, "Inject stored sudo password via stdin"), opt("timeoutSec", Int, "Default 60 (managed 600, max 3600)"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' (default) or 'all'."), opt("purpose", Str, "Concise purpose")])
         .with_group(G::Edge).with_hot(R::NONE)
         .with_l2("Fast commands (<=5s) return inline; >5s (or managed=true) auto-detach into ManagedExecJob and return jobId—call turn.end to wait."),
     kr_mut("node.upgrade", R::MGR, perm("ceo", "cluster_ota_only", SRC),
@@ -1778,6 +1778,19 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         "zterm.hub_pull",
         "human_ui_only",
         &[opt("itemId", Str, ""), opt("destDir", Str, "")],
+    ),
+    http_op(
+        "zterm.exec",
+        "human_ui_only",
+        &[
+            req("device", Str, ""),
+            req("command", Str, ""),
+            opt("session", Str, ""),
+            opt("cwd", Str, ""),
+            opt("ttl", Str, ""),
+            opt("timeoutSec", Int, ""),
+            opt("useSudo", Bool, ""),
+        ],
     ),
     http_op("daemon.apply_update_restart", "human_ui_only", &[]),
     http_op("provider.upsert", "human_ui_only", &[]),

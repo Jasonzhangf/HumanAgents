@@ -1161,6 +1161,45 @@ fn op_zterm_hub_pull((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
     })
 }
 
+fn op_zterm_exec((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
+    async_op(async move {
+        let device = opt_str(&body, "device").unwrap_or("").trim().to_string();
+        let command = opt_str(&body, "command").unwrap_or("").trim().to_string();
+        if device.is_empty() || command.is_empty() {
+            return super::json_ok_or_bad_request::<String>(Err(
+                "zterm.exec requires non-empty `device` and `command`".into(),
+            ));
+        }
+        let session = opt_str(&body, "session").map(String::from);
+        let cwd = opt_str(&body, "cwd").map(String::from);
+        let ttl = opt_str(&body, "ttl").map(String::from);
+        let timeout_secs = body.get("timeoutSec").and_then(Value::as_u64);
+        let use_sudo = body
+            .get("useSudo")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let res = st
+            .runtime
+            .zterm_exec_direct(
+                &device,
+                &command,
+                session.as_deref(),
+                cwd.as_deref(),
+                ttl.as_deref(),
+                timeout_secs,
+                use_sudo,
+            )
+            .await;
+        match res {
+            Ok(val) => {
+                let _req_count = st.runtime.record_successful_request();
+                Json(val).into_response()
+            }
+            Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
+        }
+    })
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProviderDefaultsReq {
@@ -1631,6 +1670,7 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("zterm.logout", "ClusterNodeState", None, "human_ui_only", op_zterm_logout),
     op_row("zterm.deliver", "ClusterNodeState", None, "human_ui_only", op_zterm_deliver),
     op_row("zterm.hub_pull", "ClusterNodeState", None, "human_ui_only", op_zterm_hub_pull),
+    op_row("zterm.exec", "ClusterNodeState", None, "human_ui_only", op_zterm_exec),
     op_row("daemon.apply_update_restart", "DaemonReleaseManifest", None, "human_ui_only", op_daemon_apply_update_restart),
     op_row("provider.upsert", "KernelTomlConfig", None, "human_ui_only", op_provider_upsert),
     op_row("provider.set_defaults", "KernelTomlConfig", None, "human_ui_only", op_provider_set_defaults),
