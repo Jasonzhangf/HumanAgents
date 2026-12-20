@@ -64,7 +64,7 @@ use ha_types::{
     DeadUpstreamAuditDispatchRequest, DeadUpstreamCleanupHandoffContext,
     DeadUpstreamCleanupHandoffRequest, DeadUpstreamCleanupPlan, DeliveryOutcome, DispatchPurpose,
     DispatchPurposeKind, ReusedDeadUpstreamAuditPlan, SpawnDeadUpstreamAuditPlan,
-    KernelError, ProjectScopeId, ReviewAcceptanceFailureKind, SubagentRole, TaskAuthorityRole,
+    KernelError, ProjectScopeId, ReviewAcceptanceFailureKind, TaskAuthorityRole,
     TaskCategory, TaskCreateRoute, TaskCreateTrust, TaskExecutionRef, TaskKind, TaskMutationMode,
     TaskSnapshot, TaskStage, TaskStatus, TaskWakeupRoute, TicketStatus, ValidatedCloseTurnOwnership,
     DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
@@ -2548,6 +2548,7 @@ pub fn s4_dead_upstream_cleanup_handoff<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ha_types::SubagentRole;
     use serde_json::json;
 
     fn snap(task_id: &str, status: TaskStatus, stage: Option<TaskStage>) -> TaskSnapshot {

@@ -1,0 +1,71 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/phase3-projection-review-ablation-20261219",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1219-PHASE3-PROJECTION-REVIEW",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-config/src/chip_registry.rs",
+    "crates/ha-operators/src/review_op.rs",
+    "crates/ha-operators/src/shared_chips.rs",
+    "crates/ha-operators/src/subjects/mod.rs",
+    "crates/ha-operators/src/subjects/s11_project_center.rs",
+    "crates/ha-operators/src/subjects/s11_projection.rs",
+    "crates/ha-operators/src/subjects/s11_runtime_projection_plan.rs",
+    "crates/ha-operators/src/subjects/s11_session_live_projection.rs",
+    "crates/ha-operators/src/subjects/s4_execution.rs",
+    "crates/ha-operators/src/subjects/s5_terminal_review_plan.rs",
+    "crates/ha-operators/src/subjects/s5_turn_settlement.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --test phase3_shared_microchips_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": " (run `cargo fix --lib -p ha-operators` to apply 1 suggestion)\nerror[E0432]: unresolved imports `ha_operators::shared_chips::shared_task_card_projection_chip`, `ha_operators::shared_chips::SharedTaskCardProjectionRequest`\n --> crates/ha-operators/tests/phase3_shared_microchips_whitebox.rs:2:5\n  |\n2 |     shared_task_card_projection_chip, SharedChipPolicyTable, SharedTaskCardProjectionRequest,\n  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `SharedTaskCardProjectionRequest` in `shared_chips`\n  |     |\n  |     no `shared_task_card_projection_chip` in `shared_chips`\n\nerror[E0599]: no associated function or constant named `default` found for struct `TaskSnapshot` in the current scope\n --> crates/ha-operators/tests/phase3_shared_microchips_whitebox.rs:8:34\n  |\n8 |     let mut snap = TaskSnapshot::default();\n  |                                  ^^^^^^^ associated function or constant not found in `TaskSnapshot`\n\nSome errors have detailed explanations: E0432, E0599.\nFor more information about an error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"phase3_shared_microchips_whitebox\") due to 2 previous errors\n",
+    "ran_at": "2026-12-20T00:53:58Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test phase3_shared_microchips_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_phase3_shared_task_card_projection_registered_in_chip_registry ... FAILED\n\nfailures:\n\n---- blackbox_phase3_shared_task_card_projection_registered_in_chip_registry stdout ----\n\nthread 'blackbox_phase3_shared_task_card_projection_registered_in_chip_registry' (23209870) panicked at crates/ha-runtime/tests/phase3_shared_microchips_blackbox.rs:10:5:\nPhase 3 shared microchip `SharedTaskCardProjectionChip` must be registered in ha_config::CHIP_REGISTRY\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    blackbox_phase3_shared_task_card_projection_registered_in_chip_registry\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/phase3-projection-review-ablation-20261219/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/phase3-projection-review-ablation-20261219/crates/ha-runtime)\nwarning: unused import: `SubagentRole`\n  --> crates/ha-operators/src/subjects/s4_execution.rs:67:63\n   |\n67 |     KernelError, ProjectScopeId, ReviewAcceptanceFailureKind, SubagentRole, TaskAuthorityRole,\n   |                                                               ^^^^^^^^^^^^\n   |\n   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-operators` (lib) generated 1 warning (run `cargo fix --lib -p ha-operators` to apply 1 suggestion)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 27.06s\n     Running tests/phase3_shared_microchips_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/phase3_shared_microchips_blackbox-768f5f5088d17244)\nerror: test failed, to rerun pass `-p ha-runtime --test phase3_shared_microchips_blackbox`\n",
+    "ran_at": "2026-12-20T00:54:27Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test phase3_shared_microchips_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest whitebox_shared_task_card_projection_chip_composes_lifecycle_role_and_review ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/phase3-projection-review-ablation-20261219/crates/ha-operators)\n   Compiling ha-config v0.1.0 (/Volumes/extension/playground/humanagent/phase3-projection-review-ablation-20261219/crates/ha-config)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 13.34s\n     Running tests/phase3_shared_microchips_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/phase3_shared_microchips_whitebox-fa2845361afab089)\n",
+    "ran_at": "2026-12-20T01:36:18Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test phase3_shared_microchips_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_phase3_shared_task_card_projection_registered_in_chip_registry ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/phase3-projection-review-ablation-20261219/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/phase3-projection-review-ablation-20261219/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.91s\n     Running tests/phase3_shared_microchips_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/phase3_shared_microchips_blackbox-768f5f5088d17244)\n",
+    "ran_at": "2026-12-20T01:36:31Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 439,
+    "circuits": 121,
+    "chips": 266,
+    "registered_chips": 131,
+    "objects": 29,
+    "relations": 21,
+    "transitions": 234,
+    "permissions": 200,
+    "sealed_refs": 8,
+    "indexed_files": 141,
+    "reused_step_fns": 7,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 4,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-20T01:36:32Z",
+  "bug_bound_at": "2026-12-20T00:54:27Z",
+  "verified_at": "2026-12-20T01:36:32Z"
+}

@@ -621,7 +621,9 @@ pub fn summarize_valid_review_round(
     let mut max_rejected_version: Option<u64> = None;
 
     for rec in receipts {
-        if target.is_some_and(|tid| rec.reviewer_task_id.trim() == tid) {
+        if target.is_some_and(|tid| {
+            crate::shared_chips::shared_evaluate_review_receipt(rec, tid, 0).is_self_signed
+        }) {
             continue;
         }
         if let (Some(tid), Some(rec_target)) = (
@@ -1487,9 +1489,14 @@ pub fn adjudicate_engineering_delivery_acceptance(
     let (is_self_signed, target_matches, verdict_is_ok, version_fresh, report_valid) =
         if let Some(ref rf) = facts.latest_receipt {
             let rec = &rf.receipt;
-            let self_signed = facts
-                .target_task_id
-                .is_some_and(|tid| rec.reviewer_task_id == tid);
+            let self_signed = facts.target_task_id.is_some_and(|tid| {
+                crate::shared_chips::shared_evaluate_review_receipt(
+                    rec,
+                    tid,
+                    facts.current_delivery_version,
+                )
+                .is_self_signed
+            });
             let tgt_ok = facts.target_task_id.is_some_and(|tid| {
                 !tid.trim().is_empty() && rec.reviewed_task_id.as_deref() == Some(tid)
             });

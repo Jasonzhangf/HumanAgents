@@ -838,6 +838,109 @@ pub fn shared_review_receipt_chip<'a>(
     )
 }
 
+// ============================================================================
+// Phase 3 Composite L1 Projection Micro-Chip (TaskCardProjection)
+// ============================================================================
+
+/// L1-5: Composed task-card projection summary chip (reuses TaskLifecycle, ActorRole, ReviewReceipt).
+#[derive(Debug, Clone, Copy)]
+pub struct SharedTaskCardProjectionRequest<'a> {
+    pub snapshot: &'a TaskSnapshot,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedTaskCardSummary {
+    pub task_id: String,
+    pub display_title: String,
+    pub role_label: &'static str,
+    pub lifecycle: SharedTaskLifecycleFlags,
+    pub is_control_plane: bool,
+    pub is_awaiting_review: bool,
+    pub has_valid_approved_review: bool,
+}
+
+pub fn shared_task_card_summary(snapshot: &TaskSnapshot) -> SharedTaskCardSummary {
+    shared_task_card_projection_chip()
+        .run(
+            &SharedChipPolicyTable,
+            SharedTaskCardProjectionRequest { snapshot },
+        )
+        .expect("SharedTaskCardProjectionChip is infallible")
+}
+
+fn shared_task_card_validate<'a>(
+    _c: &SharedChipPolicyTable,
+    r: SharedTaskCardProjectionRequest<'a>,
+) -> Result<SharedTaskCardProjectionRequest<'a>, String> {
+    Ok(r)
+}
+
+fn shared_task_card_project(
+    _c: &SharedChipPolicyTable,
+    r: SharedTaskCardProjectionRequest<'_>,
+) -> Result<SharedTaskCardSummary, String> {
+    let snap = r.snapshot;
+    let lifecycle = shared_task_lifecycle_flags(snap.status);
+    let actor_key = crate::fsm::effective_runtime_slot(snap);
+    let role_id = shared_actor_role_identity(actor_key, snap.subagent_role, snap.is_design_member());
+    let role_label = if role_id.is_reviewer {
+        "Reviewer"
+    } else if role_id.is_worker {
+        "Worker"
+    } else if role_id.is_ceo {
+        "CEO"
+    } else if role_id.is_explicit {
+        "Explicit"
+    } else if role_id.is_implicit {
+        "Implicit"
+    } else {
+        "Agent"
+    };
+    let has_valid_approved_review = snap.review_receipts.iter().any(|rcpt| {
+        shared_evaluate_review_receipt(rcpt, &snap.task_id, snap.delivery_version).is_valid_approval
+    });
+    let is_awaiting_review = snap.status == ha_types::TaskStatus::ReadyForReview;
+    Ok(SharedTaskCardSummary {
+        task_id: snap.task_id.clone(),
+        display_title: snap.title.trim().to_string(),
+        role_label,
+        lifecycle,
+        is_control_plane: role_id.is_control_plane,
+        is_awaiting_review,
+        has_valid_approved_review,
+    })
+}
+
+#[compile_chips(typed)]
+pub fn shared_task_card_projection_chip<'a>(
+) -> impl CompositeChip<
+    SharedChipPolicyTable,
+    SharedTaskCardProjectionRequest<'a>,
+    SharedTaskCardSummary,
+> {
+    StaticChain::bind_chips(
+        "SharedTaskCardProjectionChip",
+        "task_card_projection_request",
+        "task_card_summary",
+        [
+            Chip::new(
+                "ValidateSharedTaskCardProjectionChip",
+                "task_card_projection_request",
+                "validated_task_card_projection",
+                Effect::Pure,
+                shared_task_card_validate,
+            ),
+            Chip::new(
+                "SharedTaskCardProjectionChip",
+                "validated_task_card_projection",
+                "task_card_summary",
+                Effect::Pure,
+                shared_task_card_project,
+            ),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
