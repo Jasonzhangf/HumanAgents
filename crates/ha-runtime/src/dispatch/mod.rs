@@ -25,6 +25,7 @@ mod task_close_turn;
 mod task_create;
 #[path = "task/mutate.rs"]
 mod task_mutate;
+mod tech_master_evolution;
 mod ticket_bug;
 
 pub(crate) use args::{
@@ -226,6 +227,11 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("mcp.call", "Workspace", None, "mcp_call_admission_guard", async_tool!(mcp_tools::op_mcp_call)),
     kt_op("mcp.list_resources", "Workspace", None, "mcp_read_guard", async_tool!(mcp_tools::op_mcp_list_resources)),
     kt_op("mcp.read_resource", "Workspace", None, "mcp_read_guard", async_tool!(mcp_tools::op_mcp_read_resource)),
+    // TechMaster-exclusive self-evolution (Layer-2 cold; isolated to TechMaster roles) (4)
+    kt_op("tech_master.evolution_inspect", "TechMasterEvolution", None, "tech_master_only_evolution_read", sync_tool!(tech_master_evolution::op_tech_master_evolution_inspect)),
+    kt_op("tech_master.evolution_stage", "TechMasterEvolution", None, "tech_master_only_evolution_stage", sync_tool!(tech_master_evolution::op_tech_master_evolution_stage)),
+    kt_op("tech_master.evolution_transition", "TechMasterEvolution", None, "tech_master_only_evolution_transition", sync_tool!(tech_master_evolution::op_tech_master_evolution_transition)),
+    kt_op("tech_master.evolution_retrospective", "TechMasterEvolution", None, "tech_master_only_evolution_retrospective", sync_tool!(tech_master_evolution::op_tech_master_evolution_retrospective)),
 ]);
 
 /// Returns the single ontology-bound `Catalog` for all 69 kernel runtime tools.

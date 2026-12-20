@@ -32,6 +32,10 @@ impl<'a> StorageLayout<'a> {
         self.root.join("skills")
     }
 
+    pub fn tech_master_evolution_dir(&self) -> PathBuf {
+        self.root.join("evolution").join("tech_master")
+    }
+
     pub fn chat_dir(&self) -> PathBuf {
         self.root.join("chat")
     }
@@ -158,6 +162,10 @@ impl KernelRuntime {
             &layout.agents_dir(),
             &target_dir.join("sessions").join("agents"),
         )?;
+        let tm_evo_files = copy_dir_recursive(
+            &layout.tech_master_evolution_dir(),
+            &target_dir.join("evolution").join("tech_master"),
+        )?;
 
         let mgmt_dst = target_dir.join("management");
         fs::create_dir_all(&mgmt_dst)
@@ -181,6 +189,7 @@ impl KernelRuntime {
                 "ontology": "ontology/",
                 "sessions": "sessions/",
                 "skills": "skills/",
+                "evolution/tech_master": "evolution/tech_master/",
                 "management": "management/"
             },
             "counts": {
@@ -189,8 +198,9 @@ impl KernelRuntime {
                 "skills": skill_files,
                 "chat": chat_files,
                 "agents": agent_files,
+                "techMasterEvolution": tm_evo_files,
                 "management": mgmt_files,
-                "total": memory_files + ontology_files + skill_files + chat_files + agent_files + mgmt_files
+                "total": memory_files + ontology_files + skill_files + chat_files + agent_files + tm_evo_files + mgmt_files
             }
         });
         let manifest_str = serde_json::to_string_pretty(&manifest)

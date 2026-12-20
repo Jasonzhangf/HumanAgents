@@ -36,6 +36,7 @@ pub mod runtime_policy_dag;
 pub mod stall_watchdog_op;
 pub mod table_engine;
 pub mod task_fsm_op;
+pub mod tech_master_evolution_fsm_op;
 pub mod ticket_fsm_op;
 pub mod ticket_holder_watchdog_op;
 pub mod turn_fsm_op;
@@ -239,6 +240,22 @@ pub use task_fsm_op::{
     validate_write_scope_authority, ExecutionHolderAuthority, TaskLifecycleState, TaskOp,
     TaskOpContext, TaskTransitionPlan, TimerFireAdmissionAction, TimerFireAdmissionFacts,
     TimerFireAdmissionRule, TIMER_FIRE_ADMISSION_TABLE, TIMER_IDLE_DEBOUNCE_SECS,
+};
+pub use tech_master_evolution_fsm_op::{
+    compute_candidate_manifest_digest, evaluate_tech_master_confirm_gate,
+    evaluate_tech_master_daily_retrospective_gate, evaluate_tech_master_evolution_transition,
+    evaluate_tech_master_promote_gate, evaluate_tech_master_rollback_gate,
+    evaluate_tech_master_watchdog, format_tech_master_boot_history_briefing,
+    format_tech_master_prompt_overlay_section, validate_tech_master_evolution_candidate,
+    DailyRetrospectiveDecision, EvolutionCandidateManifest, EvolutionConfirmGuardFacts,
+    EvolutionContentBundle, EvolutionHistoryEntry, EvolutionHistoryEventKind,
+    EvolutionLifecycleState, EvolutionOp, EvolutionPromoteGuardFacts,
+    EvolutionRollbackGuardFacts, EvolutionStatus, EvolutionTestCaseReceipt,
+    EvolutionTestEvidence, EvolutionWatchdogAction, TECH_MASTER_BASE_VERSION,
+    TECH_MASTER_CONFIRM_GATE_TABLE, TECH_MASTER_DEFAULT_VERIFY_WINDOW_SECS,
+    TECH_MASTER_PROMOTE_GATE_TABLE, TECH_MASTER_RETROSPECTIVE_GATE_TABLE,
+    TECH_MASTER_RETROSPECTIVE_HOUR_CST, TECH_MASTER_ROLLBACK_GATE_TABLE,
+    TECH_MASTER_VERIFY_TIMEOUT_REASON, TECH_MASTER_WATCHDOG_TABLE,
 };
 pub use ticket_fsm_op::{
     apply_ticket_journal_entry, classify_ticket_dispatch_kind, default_task_kind_for_ticket,

@@ -220,6 +220,7 @@ pub static ONTOLOGY_OBJECTS_TABLE: &[OntologyObjectRow] = &[
     obj("KernelTomlConfig", S1, "sectionKey", "~/.humanagent/config.toml & internal.toml", "RuntimeState.{provider_pool,subagent_defaults,default_provider_id}", "crates/ha-config/src/loader", false),
     obj("CodeIntelAndErrorSamples", S8, "sampleId", "~/.humanagent/index/code-intel.jsonl & error-samples/index.jsonl", "In-process code.query symbol index & redacted terminal error samples", "crates/ha-operators/src/error_sample_op.rs", false),
     obj("AgentAllowedPathsAndNicknames", S1, "agentOrNodeKey", "~/.humanagent/agents/<key>/allowed-paths.json & node-nicknames.json", "/api/agents/{key}/paths sandbox grants & cluster node labels", "crates/ha-runtime/src/workspace/sync.rs", false),
+    obj("TechMasterEvolution", S8, "versionId", "~/.humanagent/evolution/tech_master/{state.json,upgrade_history.jsonl,versions/,prompt_overlay/,skills/,tests/,retrospectives/}", "TechMaster boot history briefing, tech_master.evolution_* tools & GET /api/query/tech_master_evolution/{status,history}", "crates/ha-runtime/src/tech_master_evolution.rs", true),
 ];
 
 // @table:relations module=relations object=OntologyRelation

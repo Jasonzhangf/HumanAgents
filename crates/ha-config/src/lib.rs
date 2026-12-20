@@ -776,6 +776,43 @@ model = "claude-sonnet-4-6"
             assert!(!standalone_tools.contains(&forbidden), "TECH_MASTER must not expose `{forbidden}`");
             assert!(!sub_tools.contains(&forbidden), "SUB_TECH_MASTER must not expose `{forbidden}`");
         }
+
+        // Self-evolution tools are strictly isolated to TechMaster (standalone & subagent).
+        let evo_tools = [
+            "tech_master.evolution_inspect",
+            "tech_master.evolution_stage",
+            "tech_master.evolution_transition",
+            "tech_master.evolution_retrospective",
+        ];
+        for evo in evo_tools {
+            assert!(standalone_tools.contains(&evo), "TECH_MASTER missing `{evo}`");
+            assert!(sub_tools.contains(&evo), "SUB_TECH_MASTER missing `{evo}`");
+            assert!(
+                !model_exposed_tools_for_mask(RoleSurfaceMask::TECH_MASTER)
+                    .iter()
+                    .any(|t| *t == evo)
+                    || lookup_op_contract(evo).is_some_and(|r| r.hot_roles == RoleSurfaceMask::NONE),
+                "`{evo}` must remain cold (Layer-2) to preserve L1 tool budget"
+            );
+            for other_mask in [
+                RoleSurfaceMask::CEO,
+                RoleSurfaceMask::EXPLICIT,
+                RoleSurfaceMask::PATROL,
+                RoleSurfaceMask::IMPLICIT,
+                RoleSurfaceMask::MEMORY,
+                RoleSurfaceMask::AUDITOR,
+                RoleSurfaceMask::SUB_REVIEWER,
+                RoleSurfaceMask::SUB_AUDITOR,
+                RoleSurfaceMask::SUB_WORKER,
+                RoleSurfaceMask::DESIGN_AUTHOR,
+                RoleSurfaceMask::DESIGN_READONLY,
+            ] {
+                assert!(
+                    !authorized_tools_for_mask(other_mask).contains(&evo),
+                    "`{evo}` leaked to non-TechMaster role mask {other_mask:?}"
+                );
+            }
+        }
     }
 
     #[test]

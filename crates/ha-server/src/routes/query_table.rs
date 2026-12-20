@@ -537,6 +537,27 @@ fn q_vault_list((st, _q): ResourceQueryCall) -> QueryFuture {
     })
 }
 
+fn q_tech_master_evolution_status((st, _q): ResourceQueryCall) -> QueryFuture {
+    blocking_json(move || {
+        match st.runtime.tech_master_evolution_status_now_json() {
+            Ok(v) => v,
+            Err(err) => json!({ "ok": false, "error": err }),
+        }
+    })
+}
+
+fn q_tech_master_evolution_history((st, q): ResourceQueryCall) -> QueryFuture {
+    blocking_json(move || {
+        let limit = opt_q(&q, "limit")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(100);
+        match st.runtime.tech_master_evolution_history_json(limit) {
+            Ok(v) => v,
+            Err(err) => json!({ "ok": false, "error": err }),
+        }
+    })
+}
+
 // @table:routes protocol=http_resource_query module=http_api
 pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("daemon.permissions", "RuntimeGovernanceState", None, "readonly_query", &[], q_daemon_permissions),
@@ -582,6 +603,8 @@ pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("chat.queue", "QueuedPrompt", None, "readonly_query", &["agentKey"], q_chat_queue),
     q_row("patrol.jobs", "PatrolJob", None, "readonly_query", &["projectId"], q_patrol_jobs),
     q_row("vault.list", "MachineVault", None, "redacted_vault_readonly", &[], q_vault_list),
+    q_row("tech_master_evolution.status", "TechMasterEvolution", None, "readonly_query", &[], q_tech_master_evolution_status),
+    q_row("tech_master_evolution.history", "TechMasterEvolution", None, "readonly_query", &["limit"], q_tech_master_evolution_history),
 ];
 
 const fn compile_resource_query_catalog_rows(

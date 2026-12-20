@@ -489,13 +489,31 @@ impl KernelRuntime {
         let role_prompt = profile.prompt.trim();
         let routed_skills = ha_config::routed_skills_for_agent(role, subagent_role);
         let raw_scan = self.load_cached_workspace_instructions_scan(workspace_cwd);
-        ha_operators::context_op::assemble_static_system_prompt_from_scan(
+        let mut prompt = ha_operators::context_op::assemble_static_system_prompt_from_scan(
             profile.id,
             role_prompt,
             &raw_scan,
             routed_skills,
         )
-        .expect("S5StaticSystemPromptPlan is infallible over static policy rows")
+        .expect("S5StaticSystemPromptPlan is infallible over static policy rows");
+
+        // Strict isolation: ONLY TechMaster (standalone or subagent) loads its evolved
+        // prompt overlay & exclusive skills; all other roles never read evolution state.
+        if crate::tech_master_evolution::is_tech_master_role(role, subagent_role) {
+            match self.load_active_tech_master_overlay_section(chrono::Utc::now()) {
+                Ok(Some(overlay)) => {
+                    prompt.push_str("\n\n");
+                    prompt.push_str(&overlay);
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    eprintln!(
+                        "[tech_master_evo] failed to load active TechMaster overlay (keeping L0 base): {err}"
+                    );
+                }
+            }
+        }
+        prompt
     }
 
     pub fn debug_context_projection(
@@ -554,12 +572,12 @@ impl KernelRuntime {
         } else {
             Vec::new()
         };
-        let static_system_prompt = self.assemble_static_prompt_for_role_cached(
+        let mut static_system_prompt = self.assemble_static_prompt_for_role_cached(
             role,
             snap.subagent_role,
             snap.workspace_cwd.as_deref(),
         );
-        let (memory_prompt, persona_prompt) = if snap.subagent_role.is_none() {
+        let (mut memory_prompt, persona_prompt) = if snap.subagent_role.is_none() {
             (
                 Some(self.build_scoped_core_memory_prompt(role, snap.project_id.as_deref())),
                 self.build_explicit_persona_and_user_prompt(role),
@@ -567,6 +585,39 @@ impl KernelRuntime {
         } else {
             (None, None)
         };
+        if crate::tech_master_evolution::is_tech_master_role(role, snap.subagent_role) {
+            match self.build_tech_master_boot_briefing(chrono::Utc::now()) {
+                Ok((active_version, briefing)) => {
+                    if let Err(err) = self.record_task_evolution_version_if_missing(
+                        task_id,
+                        &journal_entries,
+                        &active_version,
+                    ) {
+                        eprintln!("[tech_master_evo] failed to record task.evolution_version: {err}");
+                    }
+                    // `s5_turn_context_plan` skips `memory_prompt` for subagents, so deliver
+                    // the boot briefing via `memory_prompt` for standalone TechMaster (preserving
+                    // static KV prefix) and append to `static_system_prompt` for SubagentRole::TechMaster.
+                    if snap.subagent_role.is_none() {
+                        match memory_prompt.as_mut() {
+                            Some(existing) if !existing.trim().is_empty() => {
+                                existing.push_str("\n\n");
+                                existing.push_str(&briefing);
+                            }
+                            _ => {
+                                memory_prompt = Some(briefing);
+                            }
+                        }
+                    } else {
+                        static_system_prompt.push_str("\n\n");
+                        static_system_prompt.push_str(&briefing);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("[tech_master_evo] failed to build boot history briefing: {err}");
+                }
+            }
+        }
         let cached_live = candidate
             .is_none()
             .then(|| self.take_live_turn_context(task_id))

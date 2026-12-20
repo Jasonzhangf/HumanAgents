@@ -137,6 +137,7 @@ pub enum ToolGroupId {
     Admin,
     Memory,
     Mcp,
+    Evolution,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +162,7 @@ pub const TOOL_GROUP_TABLE: &[ToolGroupRow] = &[
     ToolGroupRow { id: ToolGroupId::Admin, code: "admin", summary: "Workspaces, policy, QQ" },
     ToolGroupRow { id: ToolGroupId::Memory, code: "memory", summary: "Memory proposals" },
     ToolGroupRow { id: ToolGroupId::Mcp, code: "mcp", summary: "Lazy MCP tools/resources" },
+    ToolGroupRow { id: ToolGroupId::Evolution, code: "evolution", summary: "TechMaster self-evolution, tests & rollback" },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1177,6 +1179,28 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Read a resource URI from an MCP server.",
         &[req("server", Str, "Configured MCP server name"), req("uri", Str, "MCP resource URI")])
         .with_group(G::Mcp).with_hot(R::NONE),
+
+    // 9c. TechMaster Exclusive Self-Evolution (Layer-2 Cold Only — Isolated to TECH_MASTER & SUB_TECH_MASTER) (4)
+    kr_ro("tech_master.evolution_inspect", R::TECH_MASTER.or(R::SUB_TECH_MASTER), perm("tech_master", "tech_master_only_evolution_read", SRC),
+        "Inspect TechMaster evolution state, upgrade history, version diff, attributed traces, or daily retrospectives.",
+        &[req("action", StrEnum(&["status", "history", "diff", "traces", "retrospectives"]), "Inspection view"), opt("version", Str, "Version ID (e.g. 'base', 'v0001')"), opt("fromVersion", Str, "Base version for action='diff'"), opt("toVersion", Str, "Target version for action='diff'"), opt("limit", Int, "Max entries to return"), opt("onlyFailures", Bool, "Filter action='traces' to failures/errors only"), opt("sinceHours", Int, "Lookback window in hours for action='traces'")])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("Read-only view over ~/.humanagent/evolution/tech_master/. Example: tool.call(name=\"tech_master.evolution_inspect\", arguments={\"action\":\"history\",\"limit\":20})."),
+    kr_mut("tech_master.evolution_stage", R::TECH_MASTER.or(R::SUB_TECH_MASTER), perm("tech_master", "tech_master_only_evolution_stage", SRC),
+        "Stage a new immutable TechMaster evolution candidate (prompt overlays, exclusive skills, and mandatory verification tests).",
+        &[req("reason", Str, "Why this change is proposed"), opt("systemPromptOverlay", Str, "System prompt overlay appended after immutable L0 base"), opt("rolePromptOverlay", Str, "Role prompt overlay appended after immutable L0 base"), opt("skills", StrMap, "Map of skill slug -> SKILL.md content (TechMaster-only)"), opt("tests", StrMap, "Map of test filename -> executable script content (.sh/.py/.js/.mjs)"), opt("allowTestRemovalReason", Str, "Explicit justification required if removing any previously confirmed test")])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("Does NOT change active version. Omitted fields inherit from lastKnownGood. Write executable tests here before calling promote. Example: tool.call(name=\"tech_master.evolution_stage\", arguments={\"reason\":\"add ELF triage checklist\",\"rolePromptOverlay\":\"...\",\"tests\":{\"verify_overlay.sh\":\"#!/bin/sh\\ngrep -q ELF \\\"$HA_TM_EVO_ROLE_OVERLAY\\\"\"}})."),
+    kr_mut("tech_master.evolution_transition", R::TECH_MASTER.or(R::SUB_TECH_MASTER), perm("tech_master", "tech_master_only_evolution_transition", SRC),
+        "Promote a tested candidate (starts 30m verify window), confirm a live upgrade with evidence, or roll back.",
+        &[req("action", StrEnum(&["promote", "confirm", "rollback"]), "Lifecycle transition"), opt("version", Str, "Candidate/active version ID (e.g. 'v0001')"), opt("targetVersion", Str, "Rollback target ('base' or confirmed version)"), opt("summary", Str, "Concise verification or rollback summary"), opt("evidence", Str, "Concrete live verification evidence (required for confirm)"), opt("reason", Str, "Rollback reason")])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("promote runs kernel-executed L0 checks + candidate tests, switches activeVersion into 'verifying' for 30 minutes, and spawns a live verification task. Unconfirmed upgrades auto-rollback at 30m with verify_timeout_30m."),
+    kr_mut("tech_master.evolution_retrospective", R::TECH_MASTER.or(R::SUB_TECH_MASTER), perm("tech_master", "tech_master_only_evolution_retrospective", SRC),
+        "Persist daily 02:00 CST retrospective summary under retrospectives/YYYY-MM-DD.md and log it in upgrade_history.jsonl.",
+        &[req("summary", Str, "Daily retrospective summary"), opt("findings", Str, "Trace findings, regressions, or rollback root causes"), opt("actionsTaken", Str, "Rollbacks, stages, or follow-ups executed"), opt("date", Str, "Optional Beijing date YYYY-MM-DD (defaults to current CST date)")])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("Example: tool.call(name=\"tech_master.evolution_retrospective\", arguments={\"summary\":\"Checked past 24h traces...\",\"findings\":\"No regression\"})."),
 
     // 10. Reviewer Report & Unconditional Turn Yield (2)
     kr_mut("review.write_report", R::SUB_REVIEWER, perm("reviewer", "review_md_contract", SRC),
