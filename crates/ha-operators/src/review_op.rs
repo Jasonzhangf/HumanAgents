@@ -621,23 +621,23 @@ pub fn summarize_valid_review_round(
     let mut max_rejected_version: Option<u64> = None;
 
     for rec in receipts {
-        if target.is_some_and(|tid| {
-            crate::shared_chips::shared_evaluate_review_receipt(rec, tid, 0).is_self_signed
-        }) {
+        let outcome = crate::shared_chips::shared_evaluate_review_receipt(
+            rec,
+            target.unwrap_or(""),
+            rec.reviewed_delivery_version.unwrap_or(0),
+        );
+        if target.is_some_and(|_| outcome.is_self_signed) {
             continue;
         }
-        if let (Some(tid), Some(rec_target)) = (
-            target,
-            rec.reviewed_task_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty()),
-        ) {
-            if rec_target != tid {
-                continue;
-            }
+        let has_explicit_target = rec
+            .reviewed_task_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        if target.is_some() && has_explicit_target && !outcome.target_matches {
+            continue;
         }
-        if rec.verdict == "ok" {
+        if outcome.is_approved_verdict {
             let supersedes_rejections = match (rec.reviewed_delivery_version, max_rejected_version)
             {
                 (Some(ok_ver), Some(rej_ver)) => ok_ver >= rej_ver,
@@ -1486,32 +1486,24 @@ pub fn adjudicate_engineering_delivery_acceptance(
     let requires_review_now = facts.requires_engineering_review && !l0_exempt;
     let delegated_state = facts.delegated_children.state();
     let has_receipt = facts.latest_receipt.is_some();
+    let receipt_outcome = facts.latest_receipt.as_ref().map(|rf| {
+        crate::shared_chips::shared_evaluate_review_receipt_with_policy(
+            &rf.receipt,
+            facts.target_task_id.unwrap_or(""),
+            facts.current_delivery_version,
+            crate::shared_chips::SharedReviewVersionPolicy::CloseoutAllowPriorOk,
+        )
+    });
     let (is_self_signed, target_matches, verdict_is_ok, version_fresh, report_valid) =
-        if let Some(ref rf) = facts.latest_receipt {
-            let rec = &rf.receipt;
-            let self_signed = facts.target_task_id.is_some_and(|tid| {
-                crate::shared_chips::shared_evaluate_review_receipt(
-                    rec,
-                    tid,
-                    facts.current_delivery_version,
-                )
-                .is_self_signed
-            });
-            let tgt_ok = facts.target_task_id.is_some_and(|tid| {
-                !tid.trim().is_empty() && rec.reviewed_task_id.as_deref() == Some(tid)
-            });
-            let v_ok = rec.verdict == "ok";
-            let fresh = if v_ok {
-                rec.reviewed_delivery_version.is_some_and(|ver| {
-                    ver <= facts.current_delivery_version
-                        && (facts.current_delivery_version == 0 || ver > 0)
-                })
-            } else {
-                rec.reviewed_delivery_version == Some(facts.current_delivery_version)
-            };
-            (self_signed, tgt_ok, v_ok, fresh, rf.report_fact.is_valid())
-        } else {
-            (false, true, false, false, false)
+        match (&facts.latest_receipt, receipt_outcome) {
+            (Some(rf), Some(out)) => (
+                out.is_self_signed,
+                out.target_matches,
+                out.is_approved_verdict,
+                !out.is_stale_version,
+                rf.report_fact.is_valid(),
+            ),
+            _ => (false, true, false, false, false),
         };
     let receipt_proves_verified =
         has_receipt && !is_self_signed && target_matches && verdict_is_ok && version_fresh && report_valid;
@@ -1563,9 +1555,9 @@ pub fn adjudicate_engineering_delivery_acceptance(
     ) && !facts.has_code_or_file_changes
         && delegated_state == DelegatedChildrenState::NotApplicable
         && facts.dispatch_review_policy != DispatchReviewPolicy::RequiredAlways;
-    let latest_valid_verdict = match &facts.latest_receipt {
-        Some(rf) if !is_self_signed && target_matches => {
-            if rf.receipt.verdict == "ok" {
+    let latest_valid_verdict = match (&facts.latest_receipt, receipt_outcome) {
+        (Some(_), Some(out)) if !out.is_self_signed && out.target_matches => {
+            if out.is_approved_verdict {
                 LatestReviewVerdict::Ok
             } else {
                 LatestReviewVerdict::Rejected
