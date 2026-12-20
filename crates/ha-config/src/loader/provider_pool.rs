@@ -85,6 +85,7 @@ pub(super) fn load_provider_sections(
     timeout_ms: u64,
     default_project_high_concurrency: bool,
     default_project_max_concurrency: usize,
+    default_project_berserk_mode: bool,
     max_concurrent_tasks: usize,
     named_providers: &mut BTreeMap<String, ModelEndpointConfig>,
     provider_pool: &mut BTreeMap<String, ProviderPoolEntry>,
@@ -243,7 +244,9 @@ pub(super) fn load_provider_sections(
             let has_concurrency_keys = sec.contains_key("high_concurrency")
                 || sec.contains_key("highConcurrency")
                 || sec.contains_key("max_concurrency")
-                || sec.contains_key("maxConcurrency");
+                || sec.contains_key("maxConcurrency")
+                || sec.contains_key("berserk_mode")
+                || sec.contains_key("berserkMode");
             if has_concurrency_keys {
                 let p_high = get_bool(sec, "high_concurrency")
                     .or_else(|| get_bool(sec, "highConcurrency"))
@@ -253,11 +256,15 @@ pub(super) fn load_provider_sections(
                     .filter(|&n| n >= 1)
                     .unwrap_or(default_project_max_concurrency)
                     .min(max_concurrent_tasks);
+                let p_berserk = get_bool(sec, "berserk_mode")
+                    .or_else(|| get_bool(sec, "berserkMode"))
+                    .unwrap_or(default_project_berserk_mode);
                 project_concurrency.insert(
                     p_rest.to_string(),
                     ProjectConcurrencyConfig {
                         high_concurrency: p_high,
                         max_concurrency: p_max,
+                        berserk_mode: p_berserk,
                     },
                 );
             }

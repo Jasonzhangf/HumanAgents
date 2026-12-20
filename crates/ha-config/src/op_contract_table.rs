@@ -1828,6 +1828,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
             opt("cwd", Str, ""),
             opt("highConcurrency", Bool, ""),
             opt("maxConcurrency", Int, ""),
+            opt("berserkMode", Bool, ""),
             opt("autoAuditEnabled", Bool, ""),
             opt("autoAuditBugThreshold", Int, ""),
             opt("autoDispatchBugsEnabled", Bool, ""),

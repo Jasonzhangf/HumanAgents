@@ -51,6 +51,10 @@ function makeFakeOverviewContainer() {
         if (!innerHtml.includes('data-pc-swarm-toggle="1"')) return null;
         return makeBtn({ 'data-pc-swarm-toggle': '1' });
       }
+      if (sel === '[data-pc-swarm-berserk]') {
+        if (!innerHtml.includes('data-pc-swarm-berserk="1"')) return null;
+        return makeBtn({ 'data-pc-swarm-berserk': '1' });
+      }
       if (sel === '[data-pc-swarm-hint]') {
         return hintEl;
       }
@@ -91,24 +95,37 @@ test('buildSwarmConcurrencyUpdate maps toggle, preset, and step cleanly', async 
   assert.equal(SWARM_CONCURRENCY_PRESET_TABLE[0].value, 2);
   assert.deepEqual(
     buildSwarmConcurrencyUpdate({ highConcurrency: true, maxConcurrency: 8, globalMaxConcurrency: 16 }, { type: 'toggle' }),
-    { highConcurrency: false, maxConcurrency: 2 },
+    { highConcurrency: false, maxConcurrency: 2, berserkMode: false },
   );
   assert.deepEqual(
     buildSwarmConcurrencyUpdate({ highConcurrency: false, maxConcurrency: 2, globalMaxConcurrency: 16 }, { type: 'toggle' }),
-    { highConcurrency: true, maxConcurrency: 4 },
+    { highConcurrency: true, maxConcurrency: 4, berserkMode: false },
   );
   assert.deepEqual(
     buildSwarmConcurrencyUpdate({ highConcurrency: true, maxConcurrency: 4, globalMaxConcurrency: 6 }, { type: 'set', value: 12 }),
-    { highConcurrency: true, maxConcurrency: 6 },
+    { highConcurrency: true, maxConcurrency: 6, berserkMode: false },
   );
   assert.deepEqual(
-    buildSwarmConcurrencyUpdate({ highConcurrency: true, maxConcurrency: 3, globalMaxConcurrency: 8 }, { type: 'step', delta: -1 }),
-    { highConcurrency: false, maxConcurrency: 2 },
+    buildSwarmConcurrencyUpdate({ highConcurrency: true, maxConcurrency: 3, berserkMode: true, globalMaxConcurrency: 8 }, { type: 'step', delta: -1 }),
+    { highConcurrency: false, maxConcurrency: 2, berserkMode: false },
+  );
+  assert.deepEqual(
+    buildSwarmConcurrencyUpdate({ highConcurrency: false, maxConcurrency: 2, berserkMode: false, globalMaxConcurrency: 16 }, { type: 'toggleBerserk' }),
+    { highConcurrency: true, maxConcurrency: 4, berserkMode: true },
+  );
+  assert.deepEqual(
+    buildSwarmConcurrencyUpdate({ highConcurrency: true, maxConcurrency: 6, berserkMode: true, globalMaxConcurrency: 16 }, { type: 'toggleBerserk' }),
+    { highConcurrency: true, maxConcurrency: 6, berserkMode: false },
+  );
+  assert.deepEqual(
+    buildSwarmConcurrencyUpdate({ highConcurrency: true, maxConcurrency: 6, berserkMode: true, globalMaxConcurrency: 16 }, { type: 'set', value: 8 }),
+    { highConcurrency: true, maxConcurrency: 8, berserkMode: true },
   );
 
-  const resolvedSerial = resolveProjectSwarmConcurrency({ swarmConcurrency: { highConcurrency: true, maxConcurrency: 2, globalMaxConcurrency: 8 } }, null);
+  const resolvedSerial = resolveProjectSwarmConcurrency({ swarmConcurrency: { highConcurrency: true, maxConcurrency: 2, berserkMode: true, globalMaxConcurrency: 8 } }, null);
   assert.equal(resolvedSerial.mode, 'serial');
   assert.equal(resolvedSerial.maxParallelFanout, 1);
+  assert.equal(resolvedSerial.berserkMode, false);
 });
 
 test('renderProjectCenterOverview renders Swarm concurrency quick bar and handles toggle/preset clicks', async () => {
@@ -127,6 +144,7 @@ test('renderProjectCenterOverview renders Swarm concurrency quick bar and handle
       swarmConcurrency: {
         highConcurrency: payload.highConcurrency,
         maxConcurrency: payload.maxConcurrency,
+        berserkMode: Boolean(payload.berserkMode) && Boolean(payload.highConcurrency) && payload.maxConcurrency >= 3,
         globalMaxConcurrency: 16,
         mode: payload.highConcurrency ? 'parallel' : 'serial',
         maxParallelFanout: payload.highConcurrency ? Math.max(1, payload.maxConcurrency - 1) : 1,
@@ -167,17 +185,26 @@ test('renderProjectCenterOverview renders Swarm concurrency quick bar and handle
 
     assert.match(containerEl.innerHTML, /data-pc-section="swarm-concurrency"/);
     assert.match(containerEl.innerHTML, /Swarm 并发：开/);
+    assert.match(containerEl.innerHTML, /狂暴模式：关/);
     assert.match(containerEl.innerHTML, /最多 7 路并行 Worker/);
+
+    await containerEl._triggerClick('data-pc-swarm-berserk', '1');
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.deepEqual(updates, [{ projId: 'proj-alpha', payload: { highConcurrency: true, maxConcurrency: 8, berserkMode: true } }]);
+    assert.equal(state.workspaces[0].projects[0].berserkMode, true);
+    assert.match(containerEl.innerHTML, /狂暴模式：开/);
 
     await containerEl._triggerClick('data-pc-swarm-toggle', '1');
     await new Promise((r) => setTimeout(r, 10));
 
-    assert.deepEqual(updates, [{ projId: 'proj-alpha', payload: { highConcurrency: false, maxConcurrency: 2 } }]);
+    assert.deepEqual(updates[1], { projId: 'proj-alpha', payload: { highConcurrency: false, maxConcurrency: 2, berserkMode: false } });
     assert.equal(state.workspaces[0].projects[0].highConcurrency, false);
     assert.equal(state.workspaces[0].projects[0].maxConcurrency, 2);
+    assert.equal(state.workspaces[0].projects[0].berserkMode, false);
     assert.match(containerEl.innerHTML, /Swarm 并发：关（仅交互\+隐式）/);
     assert.match(containerEl.innerHTML, /禁止多路 Worker 扇出/);
-    assert.ok(refreshed >= 1);
+    assert.ok(refreshed >= 2);
   } finally {
     apiClient.updateProject = origUpdateProject;
   }
@@ -196,13 +223,19 @@ test('sidebar-view renderProjectCard displays serial vs parallel Swarm concurren
       id: 'ws-serial',
       name: 'SerialRepo',
       machineId: 'local',
-      projects: [{ id: 'proj-serial', name: 'SerialRepo', highConcurrency: false, maxConcurrency: 2, agents: [] }],
+      projects: [{ id: 'proj-serial', name: 'SerialRepo', highConcurrency: false, maxConcurrency: 2, berserkMode: false, agents: [] }],
     },
     {
       id: 'ws-fast',
       name: 'FastRepo',
       machineId: 'local',
-      projects: [{ id: 'proj-fast', name: 'FastRepo', highConcurrency: true, maxConcurrency: 6, agents: [] }],
+      projects: [{ id: 'proj-fast', name: 'FastRepo', highConcurrency: true, maxConcurrency: 6, berserkMode: false, agents: [] }],
+    },
+    {
+      id: 'ws-berserk',
+      name: 'BerserkRepo',
+      machineId: 'local',
+      projects: [{ id: 'proj-berserk', name: 'BerserkRepo', highConcurrency: true, maxConcurrency: 8, berserkMode: true, agents: [] }],
     },
   ];
   state.globalProjects = [];
@@ -234,6 +267,25 @@ test('sidebar-view renderProjectCard displays serial vs parallel Swarm concurren
   );
   assert.match(parallelExpandedHtml, /ws-meta-inline/);
   assert.match(parallelExpandedHtml, /Swarm 6/);
+
+  const berserkCollapsedHtml = renderProjectCard(
+    'workspace',
+    state.workspaces[2].projects[0],
+    statusSnap,
+    state.workspaces[2],
+  );
+  assert.match(berserkCollapsedHtml, /proj-concurrency-pill is-berserk is-compact/);
+  assert.match(berserkCollapsedHtml, /狂暴8/);
+
+  state.expandedProjIds.add('proj-berserk');
+  const berserkExpandedHtml = renderProjectCard(
+    'workspace',
+    state.workspaces[2].projects[0],
+    statusSnap,
+    state.workspaces[2],
+  );
+  assert.match(berserkExpandedHtml, /proj-concurrency-pill is-berserk/);
+  assert.match(berserkExpandedHtml, /狂暴 8/);
 });
 
 test('sidebar-view renderProjectCard keeps self-paused implicit agent visible and omits bare pause misclick button when active', async () => {

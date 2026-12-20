@@ -10,6 +10,7 @@ pub const DEFAULT_COMPACT_KEEP_RECENT_STEPS: usize = 20;
 pub const DEFAULT_GLOBAL_MAX_CONCURRENCY: usize = 32;
 pub const DEFAULT_PROJECT_HIGH_CONCURRENCY: bool = true;
 pub const DEFAULT_PROJECT_MAX_CONCURRENCY: usize = 8;
+pub const DEFAULT_PROJECT_BERSERK_MODE: bool = false;
 pub const DEFAULT_MAX_SESSIONS_MB: u64 = 10240;
 pub const DEFAULT_HEADLESS_MAX_SESSIONS_MB: u64 = 1024;
 pub const DEFAULT_AUTO_ARCHIVE_AFTER_DAYS: u64 = 7;
@@ -250,6 +251,8 @@ pub struct KernelRuntimeConfig {
     pub compact_keep_recent_steps: usize,
     pub default_project_high_concurrency: bool,
     pub default_project_max_concurrency: usize,
+    #[serde(default)]
+    pub default_project_berserk_mode: bool,
     pub project_concurrency: BTreeMap<String, ProjectConcurrencyConfig>,
     pub sandbox: SandboxConfig,
     pub provider_mode: String,

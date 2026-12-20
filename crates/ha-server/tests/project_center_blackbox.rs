@@ -2128,3 +2128,120 @@ async fn project_swarm_concurrency_update_projection_and_spawn_enforcement() {
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn project_center_updates_and_projects_per_project_berserk_mode() {
+    let ext_tmp = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+    } else {
+        std::env::temp_dir().join("humanagent-tests")
+    };
+    std::fs::create_dir_all(&ext_tmp).unwrap();
+    let root = TestRoot(ext_tmp.join(format!("ha-berserk-mode-{}", uuid::Uuid::new_v4().simple())));
+    let ws_dir = root.0.join("workspace");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(root.0.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace_with_machine(
+        "BerserkModeApp",
+        &ws_dir.display().to_string(),
+        None,
+        None,
+    );
+    let proj_id = ws.projects[0].id.clone();
+
+    let app = ha_server::build_router_with_options(
+        std::sync::Arc::clone(&rt),
+        None,
+        std::sync::Arc::new(ha_server::auth::AllowAllPolicy),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    // 1. Default berserkMode must be false on project center and workspaces list
+    let init_center: Value = client
+        .get(format!("{base}/api/query/project/center?id={proj_id}&section=overview"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(init_center["swarmConcurrency"]["berserkMode"], false);
+
+    // 2. Enable berserkMode with parallel concurrency (6)
+    let upd_res: Value = client
+        .post(format!("{base}/api/op/project/{proj_id}"))
+        .json(&json!({
+            "op": "update",
+            "highConcurrency": true,
+            "maxConcurrency": 6,
+            "berserkMode": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(upd_res["ok"], true);
+    assert_eq!(upd_res["project"]["berserkMode"], true);
+    assert_eq!(upd_res["swarmConcurrency"]["berserkMode"], true);
+
+    let ws_list: Value = client
+        .get(format!("{base}/api/workspaces"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let found_proj = ws_list["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|w| w["projects"].as_array().unwrap().iter())
+        .find(|p| p["id"] == proj_id)
+        .expect("project present in /api/workspaces");
+    assert_eq!(found_proj["berserkMode"], true);
+
+    let center: Value = client
+        .get(format!("{base}/api/query/project/center?id={proj_id}&section=overview"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(center["swarmConcurrency"]["berserkMode"], true);
+
+    // 3. Lowering concurrency to serial (2) forces effective swarmConcurrency.berserkMode == false
+    let serial_res: Value = client
+        .post(format!("{base}/api/op/project/{proj_id}"))
+        .json(&json!({
+            "op": "update",
+            "highConcurrency": false,
+            "maxConcurrency": 2
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(serial_res["swarmConcurrency"]["mode"], "serial");
+    assert_eq!(serial_res["swarmConcurrency"]["berserkMode"], false);
+
+    handle.abort();
+}

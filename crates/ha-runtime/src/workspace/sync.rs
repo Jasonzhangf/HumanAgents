@@ -174,7 +174,7 @@ impl KernelRuntime {
         cwd: Option<&str>,
     ) -> Result<ProjectNode, KernelError> {
         self.update_project_with_automation(
-            proj_id, name, cwd, None, None, None, None, None, None, None,
+            proj_id, name, cwd, None, None, None, None, None, None, None, None,
         )
     }
 
@@ -191,15 +191,19 @@ impl KernelRuntime {
         auto_dispatch_cooldown_secs: Option<u64>,
         high_concurrency: Option<bool>,
         max_concurrency: Option<usize>,
+        berserk_mode: Option<bool>,
     ) -> Result<ProjectNode, KernelError> {
         let mut st = self.write_state();
-        let next_conc = if high_concurrency.is_some() || max_concurrency.is_some() {
+        let next_conc = if high_concurrency.is_some() || max_concurrency.is_some() || berserk_mode.is_some() {
             let mut cur = self.resolve_project_concurrency_in_state(&st, Some(proj_id));
             if let Some(h) = high_concurrency {
                 cur.high_concurrency = h;
             }
             if let Some(m) = max_concurrency {
                 cur.max_concurrency = m.clamp(1, self.config.max_concurrent_tasks.max(1));
+            }
+            if let Some(b) = berserk_mode {
+                cur.berserk_mode = b;
             }
             let canon = ha_types::canonical_project_id(proj_id).to_string();
             st.project_overrides.insert(proj_id.to_string(), cur.clone());
@@ -230,6 +234,7 @@ impl KernelRuntime {
             if let Some(ref conc) = next_conc {
                 p.high_concurrency = conc.high_concurrency;
                 p.max_concurrency = conc.max_concurrency;
+                p.berserk_mode = conc.berserk_mode;
             }
         };
         for p in &mut st.workspaces.global_projects {
@@ -305,6 +310,7 @@ impl KernelRuntime {
         auto_dispatch_cooldown_secs: Option<u64>,
         high_concurrency: Option<bool>,
         max_concurrency: Option<usize>,
+        berserk_mode: Option<bool>,
     ) -> Result<(ProjectNode, serde_json::Value), KernelError> {
         let was_enabled = self
             .get_auto_dispatch_status_map()
@@ -323,8 +329,9 @@ impl KernelRuntime {
             auto_dispatch_cooldown_secs,
             high_concurrency,
             max_concurrency,
+            berserk_mode,
         )?;
-        if high_concurrency.is_some() || max_concurrency.is_some() {
+        if high_concurrency.is_some() || max_concurrency.is_some() || berserk_mode.is_some() {
             self.drain_queue();
         }
         if project.auto_dispatch_bugs_enabled {
@@ -1244,6 +1251,7 @@ impl KernelRuntime {
                 return ProjectConcurrencyConfig {
                     high_concurrency: ov.high_concurrency,
                     max_concurrency: ov.max_concurrency.clamp(1, global_max),
+                    berserk_mode: ov.berserk_mode,
                 };
             }
             if let Some(cfg) = self
@@ -1255,12 +1263,14 @@ impl KernelRuntime {
                 return ProjectConcurrencyConfig {
                     high_concurrency: cfg.high_concurrency,
                     max_concurrency: cfg.max_concurrency.clamp(1, global_max),
+                    berserk_mode: cfg.berserk_mode,
                 };
             }
         }
         ProjectConcurrencyConfig {
             high_concurrency: self.config.default_project_high_concurrency,
             max_concurrency: self.config.default_project_max_concurrency.clamp(1, global_max),
+            berserk_mode: self.config.default_project_berserk_mode,
         }
     }
 
@@ -1281,6 +1291,7 @@ impl KernelRuntime {
             "effectiveWorkerQueueCap": policy.effective_worker_queue_cap,
             "maxParallelFanout": policy.max_parallel_fanout,
             "allowMultiWorkerFanout": policy.allow_multi_worker_fanout,
+            "berserkMode": policy.berserk_mode,
         })
     }
 
@@ -1289,6 +1300,7 @@ impl KernelRuntime {
         project_id: &str,
         high_concurrency: Option<bool>,
         max_concurrency: Option<usize>,
+        berserk_mode: Option<bool>,
     ) -> ProjectConcurrencyConfig {
         let mut cur = self.get_project_concurrency(Some(project_id));
         if let Some(h) = high_concurrency {
@@ -1296,6 +1308,9 @@ impl KernelRuntime {
         }
         if let Some(m) = max_concurrency {
             cur.max_concurrency = m.clamp(1, self.config.max_concurrent_tasks.max(1));
+        }
+        if let Some(b) = berserk_mode {
+            cur.berserk_mode = b;
         }
         let canon = ha_types::canonical_project_id(project_id).to_string();
         let (mode, overrides, save_logs, busy_input_mode, stats_tz, mem_mode, ws_snap) = {
@@ -1310,6 +1325,7 @@ impl KernelRuntime {
                 if p.id == project_id || ha_types::canonical_project_id(&p.id) == canon {
                     p.high_concurrency = cur.high_concurrency;
                     p.max_concurrency = cur.max_concurrency;
+                    p.berserk_mode = cur.berserk_mode;
                     ws_mutated = true;
                 }
             }
@@ -1318,6 +1334,7 @@ impl KernelRuntime {
                     if p.id == project_id || ha_types::canonical_project_id(&p.id) == canon {
                         p.high_concurrency = cur.high_concurrency;
                         p.max_concurrency = cur.max_concurrency;
+                        p.berserk_mode = cur.berserk_mode;
                         ws_mutated = true;
                     }
                 }

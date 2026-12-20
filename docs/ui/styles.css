@@ -6670,6 +6670,7 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
 .pc-swarm-toggle{appearance:none;border-radius:999px;padding:4px 10px;font-size:11.5px;font-weight:500;cursor:pointer;border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.05);color:var(--text);transition:background 0.14s ease,border-color 0.14s ease;}
 .pc-swarm-toggle.is-on{border-color:rgba(52,211,153,0.45);background:rgba(16,185,129,0.14);color:#a7f3d0;}
 .pc-swarm-toggle.is-off{border-color:rgba(251,191,36,0.5);background:rgba(245,158,11,0.15);color:#fde68a;}
+.pc-swarm-toggle.is-berserk{border-color:rgba(248,113,113,0.65);background:rgba(239,68,68,0.2);color:#fecaca;font-weight:600;}
 .pc-swarm-presets,.ws-modal-swarm-presets{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;}
 .pc-swarm-pill{appearance:none;min-width:28px;height:26px;padding:0 8px;border-radius:999px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.03);color:var(--muted);font-size:11.5px;cursor:pointer;font-variant-numeric:tabular-nums;}
 .pc-swarm-pill:hover{color:var(--text);border-color:rgba(255,255,255,0.24);}
@@ -6682,6 +6683,7 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
 .proj-concurrency-pill{appearance:none;border-radius:999px;padding:1px 6px;font-size:10.5px;line-height:1.4;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.04);color:var(--muted);cursor:pointer;font-variant-numeric:tabular-nums;white-space:nowrap;flex-shrink:0;}
 .proj-concurrency-pill:hover{color:var(--text);border-color:rgba(255,255,255,0.28);}
 .proj-concurrency-pill.is-serial{border-color:rgba(251,191,36,0.5);background:rgba(245,158,11,0.16);color:#fde68a;}
+.proj-concurrency-pill.is-berserk{border-color:rgba(248,113,113,0.65);background:rgba(239,68,68,0.2);color:#fecaca;font-weight:600;}
 .proj-concurrency-pill.is-compact{padding:0 5px;font-size:10px;line-height:1.35;}
 .ws-modal-swarm-box{padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.02);gap:8px;}
 .ws-modal-swarm-toggle-row{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text);cursor:pointer;}

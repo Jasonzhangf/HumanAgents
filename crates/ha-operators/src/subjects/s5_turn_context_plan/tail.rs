@@ -1,5 +1,43 @@
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SwarmConcurrencyNoticeKind {
+    SerialSingleLead,
+    ParallelSingleLead,
+    ParallelBerserk,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProjectSwarmConcurrencyNoticeRule {
+    allow_multi_worker_fanout: bool,
+    berserk_mode: bool,
+    kind: SwarmConcurrencyNoticeKind,
+}
+
+// @table:decisions object=ProjectSwarmConcurrencyNotice module=s5_turn_context_plan
+const PROJECT_SWARM_CONCURRENCY_NOTICE_TABLE: &[ProjectSwarmConcurrencyNoticeRule] = &[
+    ProjectSwarmConcurrencyNoticeRule {
+        allow_multi_worker_fanout: false,
+        berserk_mode: false,
+        kind: SwarmConcurrencyNoticeKind::SerialSingleLead,
+    },
+    ProjectSwarmConcurrencyNoticeRule {
+        allow_multi_worker_fanout: false,
+        berserk_mode: true,
+        kind: SwarmConcurrencyNoticeKind::SerialSingleLead,
+    },
+    ProjectSwarmConcurrencyNoticeRule {
+        allow_multi_worker_fanout: true,
+        berserk_mode: false,
+        kind: SwarmConcurrencyNoticeKind::ParallelSingleLead,
+    },
+    ProjectSwarmConcurrencyNoticeRule {
+        allow_multi_worker_fanout: true,
+        berserk_mode: true,
+        kind: SwarmConcurrencyNoticeKind::ParallelBerserk,
+    },
+];
+
 
 // ---------------------------------------------------------------------------
 // 5. Chip #2: S5TurnContextTailProjectionPlan
@@ -390,20 +428,32 @@ fn compose_tail_layers_and_diagnosis(
     }
 
     if let Some(policy) = ctx.project_swarm_policy {
-        let concurrency_notice = if policy.allow_multi_worker_fanout {
-            format!(
-                "<project-swarm-concurrency mode=\"parallel\" maxConcurrency=\"{}\" maxParallelFanout=\"{}\">\n当前项目 Swarm 并发策略：总并发 {}，同时并行活跃 Worker 上限为 {} 路，请勿超出该并发上限扇出。\n</project-swarm-concurrency>",
+        let rule = appsdk_table_engine::find_rule(PROJECT_SWARM_CONCURRENCY_NOTICE_TABLE, |r| {
+            r.allow_multi_worker_fanout == policy.allow_multi_worker_fanout
+                && r.berserk_mode == policy.berserk_mode
+        })
+        .expect("PROJECT_SWARM_CONCURRENCY_NOTICE_TABLE rules must be disjoint")
+        .expect("PROJECT_SWARM_CONCURRENCY_NOTICE_TABLE must cover all combinations");
+        let concurrency_notice = match rule.kind {
+            SwarmConcurrencyNoticeKind::SerialSingleLead => format!(
+                "<project-swarm-concurrency mode=\"serial\" maxConcurrency=\"{}\" maxParallelFanout=\"1\" berserkMode=\"false\">\n当前项目已启用低并发/串行策略（总并发 {}，仅显式 Agent + 隐式 Agent 串行推进）。单条用户需求请整体交给 1 个隐式 Lead 统一推进与收口；严禁并行扇出多个 Worker 或批量 shards（多步工作请在当前 Worker 完成后再逐个派发下一步）。\n</project-swarm-concurrency>",
+                policy.max_concurrency,
+                policy.max_concurrency
+            ),
+            SwarmConcurrencyNoticeKind::ParallelSingleLead => format!(
+                "<project-swarm-concurrency mode=\"parallel\" maxConcurrency=\"{}\" maxParallelFanout=\"{}\" berserkMode=\"false\">\n当前项目 Swarm 并发策略：总并发 {}，同时并行活跃 Worker 上限为 {} 路，狂暴模式已关闭（默认）。显式 Agent 请将单条用户需求整体交给 1 个隐式 Lead 统一拆解、调度 Worker 并收口交付，不要把同一个用户需求散出多个并行 Lead（同项目内互相独立的多个用户需求仍可各自拥有 1 个 Lead）。\n</project-swarm-concurrency>",
                 policy.max_concurrency,
                 policy.max_parallel_fanout,
                 policy.max_concurrency,
                 policy.max_parallel_fanout
-            )
-        } else {
-            format!(
-                "<project-swarm-concurrency mode=\"serial\" maxConcurrency=\"{}\" maxParallelFanout=\"1\">\n当前项目已启用低并发/串行策略（总并发 {}，仅显式 Agent + 隐式 Agent 串行推进）。严禁并行扇出多个 Worker 或批量 shards；请直接单路完成或一次最多派发 1 个 Worker（多步工作请在当前 Worker 完成后再逐个派发下一步）。\n</project-swarm-concurrency>",
+            ),
+            SwarmConcurrencyNoticeKind::ParallelBerserk => format!(
+                "<project-swarm-concurrency mode=\"parallel\" maxConcurrency=\"{}\" maxParallelFanout=\"{}\" berserkMode=\"true\">\n当前项目已开启狂暴模式（总并发 {}，同时并行活跃 Worker 上限为 {} 路）。允许显式 Agent 将大型用户需求直接拆分成多个并行 Lead，并由各 Lead 在总并发预算内并行扇出 Worker，追求极致吞吐爆发。\n</project-swarm-concurrency>",
                 policy.max_concurrency,
-                policy.max_concurrency
-            )
+                policy.max_parallel_fanout,
+                policy.max_concurrency,
+                policy.max_parallel_fanout
+            ),
         };
         let last_emitted = folded
             .messages

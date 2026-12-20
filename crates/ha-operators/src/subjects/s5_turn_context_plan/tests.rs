@@ -923,6 +923,7 @@ use super::prefix::detect_locked_base_prefix_len;
             &ha_types::ProjectConcurrencyConfig {
                 high_concurrency: false,
                 max_concurrency: 2,
+                berserk_mode: false,
             },
         );
         let serial_tail_ctx = TurnContextTailContext {
@@ -947,13 +948,14 @@ use super::prefix::detect_locked_base_prefix_len;
             .unwrap();
         assert!(serial_assembled.messages.iter().any(|m| {
             m.content
-                .contains("<project-swarm-concurrency mode=\"serial\" maxConcurrency=\"2\" maxParallelFanout=\"1\">")
+                .contains("<project-swarm-concurrency mode=\"serial\" maxConcurrency=\"2\" maxParallelFanout=\"1\" berserkMode=\"false\">")
         }));
 
         let parallel_policy = crate::fsm::evaluate_project_swarm_concurrency_policy(
             &ha_types::ProjectConcurrencyConfig {
                 high_concurrency: true,
                 max_concurrency: 6,
+                berserk_mode: false,
             },
         );
         let parallel_tail_ctx = TurnContextTailContext {
@@ -978,7 +980,7 @@ use super::prefix::detect_locked_base_prefix_len;
             .unwrap();
         assert!(parallel_assembled.messages.iter().any(|m| {
             m.content
-                .contains("<project-swarm-concurrency mode=\"parallel\" maxConcurrency=\"6\" maxParallelFanout=\"5\">")
+                .contains("<project-swarm-concurrency mode=\"parallel\" maxConcurrency=\"6\" maxParallelFanout=\"5\" berserkMode=\"false\">")
         }));
     }
 
@@ -1118,6 +1120,7 @@ use super::prefix::detect_locked_base_prefix_len;
             &ha_types::ProjectConcurrencyConfig {
                 high_concurrency: false,
                 max_concurrency: 2,
+                berserk_mode: false,
             },
         );
         let tail_ctx = TurnContextTailContext {
@@ -1248,5 +1251,169 @@ use super::prefix::detect_locked_base_prefix_len;
                 .any(|m| m.content.contains("<checkpoint-pointer active=\"ckpt-1\">")
                     && m.content.contains("<current-checkpoint-handoff ref=\"ckpt-1\">")),
             "active handoff pointer must sit in tail after frozen prefix and Active"
+        );
+    }
+
+    #[test]
+    fn project_swarm_concurrency_notice_includes_berserk_mode_and_single_lead_guidance() {
+        let snap: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-berserk-ctx",
+            "title": "Berserk Policy Context",
+            "directive": "Execute project work",
+            "agentKey": "proj:explicit",
+            "projectId": "proj",
+            "ownerEpoch": 1,
+            "status": "running",
+            "stage": "executing",
+            "turnCount": 1,
+            "createdAt": "2026-12-20T00:00:00Z",
+            "updatedAt": "2026-12-20T00:00:00Z",
+        }))
+        .expect("sample TaskSnapshot");
+        let entries = vec![JournalEntry {
+            seq: 1,
+            ts: "2026-12-20T00:00:00Z".into(),
+            kind: "task.created".into(),
+            data: BTreeMap::from([("directive".into(), json!("Execute project work"))]),
+        }];
+        let prefix_ctx = TurnContextPrefixContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:explicit",
+            role: ConsoleAgentRole::Explicit,
+            journal_entries: &entries,
+            static_system_prompt: "SYS".into(),
+            memory_prompt: None,
+            persona_prompt: None,
+            mail_history: &[],
+            cached_live: None,
+        };
+        let prefix = s5_turn_context_prefix_and_resume_plan()
+            .run(
+                &prefix_ctx,
+                TurnContextPrefixRequest {
+                    has_candidate_tail: false,
+                },
+            )
+            .unwrap();
+        let empty_failed = HashSet::new();
+        let parallel_policy = crate::fsm::evaluate_project_swarm_concurrency_policy(
+            &ha_types::ProjectConcurrencyConfig {
+                high_concurrency: true,
+                max_concurrency: 6,
+                berserk_mode: false,
+            },
+        );
+        let tail_ctx = TurnContextTailContext {
+            policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+            snap: &snap,
+            holder: "proj:explicit",
+            journal_entries: &entries,
+            mail_history: &[],
+            active_failed_provider_children: &empty_failed,
+            manager_diagnosis: None,
+            project_swarm_policy: Some(parallel_policy),
+            prefix_plan: prefix.clone(),
+            saved_tail: None,
+        };
+        let assembled = s5_turn_context_tail_projection_plan()
+            .run(
+                &tail_ctx,
+                TurnContextTailRequest {
+                    include_manager_diagnosis: false,
+                },
+            )
+            .unwrap();
+        let notice = assembled
+            .messages
+            .iter()
+            .find(|m| m.content.starts_with("<project-swarm-concurrency "))
+            .map(|m| m.content.as_str())
+            .unwrap_or("");
+        assert!(
+            notice.contains("berserkMode=\"false\""),
+            "expected default berserkMode=\"false\" attribute, got: {notice}"
+        );
+        assert!(
+            notice.contains("1 个") || notice.contains("单个"),
+            "expected single-lead-per-request guidance, got: {notice}"
+        );
+
+        let serial_policy = crate::fsm::evaluate_project_swarm_concurrency_policy(
+            &ha_types::ProjectConcurrencyConfig {
+                high_concurrency: false,
+                max_concurrency: 2,
+                berserk_mode: true,
+            },
+        );
+        let serial_assembled = s5_turn_context_tail_projection_plan()
+            .run(
+                &TurnContextTailContext {
+                    policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+                    snap: &snap,
+                    holder: "proj:explicit",
+                    journal_entries: &entries,
+                    mail_history: &[],
+                    active_failed_provider_children: &empty_failed,
+                    manager_diagnosis: None,
+                    project_swarm_policy: Some(serial_policy),
+                    prefix_plan: prefix.clone(),
+                    saved_tail: None,
+                },
+                TurnContextTailRequest {
+                    include_manager_diagnosis: false,
+                },
+            )
+            .unwrap();
+        let serial_notice = serial_assembled
+            .messages
+            .iter()
+            .find(|m| m.content.starts_with("<project-swarm-concurrency "))
+            .map(|m| m.content.as_str())
+            .unwrap_or("");
+        assert!(
+            serial_notice.contains("mode=\"serial\"") && serial_notice.contains("berserkMode=\"false\""),
+            "serial mode must clamp berserkMode=\"false\", got: {serial_notice}"
+        );
+
+        let berserk_policy = crate::fsm::evaluate_project_swarm_concurrency_policy(
+            &ha_types::ProjectConcurrencyConfig {
+                high_concurrency: true,
+                max_concurrency: 8,
+                berserk_mode: true,
+            },
+        );
+        let berserk_assembled = s5_turn_context_tail_projection_plan()
+            .run(
+                &TurnContextTailContext {
+                    policy: &DEFAULT_TURN_CONTEXT_POLICY_TABLE,
+                    snap: &snap,
+                    holder: "proj:explicit",
+                    journal_entries: &entries,
+                    mail_history: &[],
+                    active_failed_provider_children: &empty_failed,
+                    manager_diagnosis: None,
+                    project_swarm_policy: Some(berserk_policy),
+                    prefix_plan: prefix,
+                    saved_tail: None,
+                },
+                TurnContextTailRequest {
+                    include_manager_diagnosis: false,
+                },
+            )
+            .unwrap();
+        let berserk_notice = berserk_assembled
+            .messages
+            .iter()
+            .find(|m| m.content.starts_with("<project-swarm-concurrency "))
+            .map(|m| m.content.as_str())
+            .unwrap_or("");
+        assert!(
+            berserk_notice.contains("mode=\"parallel\"") && berserk_notice.contains("berserkMode=\"true\""),
+            "berserk mode must emit berserkMode=\"true\", got: {berserk_notice}"
+        );
+        assert!(
+            berserk_notice.contains("狂暴模式"),
+            "berserk notice must describe berserk mode explicitly, got: {berserk_notice}"
         );
     }

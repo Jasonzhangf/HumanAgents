@@ -356,6 +356,11 @@ context_window_tokens = 262144
 high_concurrency = true
 max_concurrency = 12
 
+[projects.burst]
+high_concurrency = true
+max_concurrency = 8
+berserk_mode = true
+
 [providers.reviewer_claude]
 protocol = "anthropic"
 model = "claude-sonnet-4-6"
@@ -375,11 +380,21 @@ model = "claude-sonnet-4-6"
         assert_eq!(cfg.context_window_tokens, 262_144);
         assert!(cfg.default_project_high_concurrency);
         assert_eq!(cfg.default_project_max_concurrency, 8);
+        assert!(!cfg.default_project_berserk_mode);
         assert_eq!(
             cfg.project_concurrency.get("routecodex"),
             Some(&ProjectConcurrencyConfig {
                 high_concurrency: true,
-                max_concurrency: 12
+                max_concurrency: 12,
+                berserk_mode: false,
+            })
+        );
+        assert_eq!(
+            cfg.project_concurrency.get("burst"),
+            Some(&ProjectConcurrencyConfig {
+                high_concurrency: true,
+                max_concurrency: 8,
+                berserk_mode: true,
             })
         );
         assert_eq!(
@@ -897,6 +912,7 @@ max_concurrency = 6
             Some(&ProjectConcurrencyConfig {
                 high_concurrency: true,
                 max_concurrency: 6,
+                berserk_mode: false,
             })
         );
         let loaded = cfg
@@ -922,6 +938,7 @@ max_concurrency = 6
             Some(&ProjectConcurrencyConfig {
                 high_concurrency: true,
                 max_concurrency: 6,
+                berserk_mode: false,
             })
         );
         let _ = fs::remove_dir_all(&dir);

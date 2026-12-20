@@ -8,12 +8,14 @@ impl KernelRuntime {
                 let conc = self.resolve_project_concurrency_in_state(&st, Some(&p.id));
                 p.high_concurrency = conc.high_concurrency;
                 p.max_concurrency = conc.max_concurrency;
+                p.berserk_mode = conc.berserk_mode;
             }
             for w in &mut reg.workspaces {
                 for p in &mut w.projects {
                     let conc = self.resolve_project_concurrency_in_state(&st, Some(&p.id));
                     p.high_concurrency = conc.high_concurrency;
                     p.max_concurrency = conc.max_concurrency;
+                    p.berserk_mode = conc.berserk_mode;
                 }
             }
             let active_ids = st.active.clone();
@@ -489,6 +491,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
         live_task_count: 0,
         high_concurrency: true,
         max_concurrency: 8,
+        berserk_mode: false,
         auto_audit_enabled: false,
         auto_audit_bug_threshold: 2,
         auto_dispatch_bugs_enabled: false,

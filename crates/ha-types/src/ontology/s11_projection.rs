@@ -662,6 +662,8 @@ pub struct ProjectNode {
     #[serde(default = "default_proj_max")]
     pub max_concurrency: usize,
     #[serde(default)]
+    pub berserk_mode: bool,
+    #[serde(default)]
     pub auto_audit_enabled: bool,
     #[serde(default = "default_auto_audit_bug_threshold")]
     pub auto_audit_bug_threshold: usize,
