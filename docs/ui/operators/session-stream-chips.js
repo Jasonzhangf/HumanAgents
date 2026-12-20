@@ -1727,7 +1727,7 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
     ? collectUserFacingScopedTasksPure({ agent, proj, allTasks, globalProjects, workspaces, authoritativeProjection })
     : { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
 
-  const { implicitTasks, focusedTask, forceOpenJournal } = resolveImplicitSessionFocus(
+  const { implicitTasks, focusedTask, forceOpenJournal, isGroupOverview } = resolveImplicitSessionFocus(
     agent,
     tasks,
     allTasks,
@@ -1740,6 +1740,8 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
       implicitTasks,
       focusedTask: null,
       forceOpenJournal,
+      isGroupOverview: false,
+      groupInstances: implicitTasks,
     };
   }
 
@@ -1775,7 +1777,7 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
       })
     : (implicitTasks || []);
 
-  const isEmptySession = (
+  const isEmptySession = !isGroupOverview && (
     (messages || []).length === 0
     && boundaryScopedImplicitTasks.length === 0
     && preScoped.relayedApprovals.length === 0
@@ -1794,6 +1796,8 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
       implicitTasks,
       focusedTask,
       forceOpenJournal,
+      isGroupOverview: false,
+      groupInstances: implicitTasks,
     };
   }
 
@@ -2112,6 +2116,8 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
     implicitSwitchTitleChars: policy.implicitSwitchTitleChars ?? 14,
     focusedTask,
     forceOpenJournal,
+    isGroupOverview: Boolean(isGroupOverview),
+    groupInstances: implicitTasks,
     sessionBoundaryMs,
     activePendingRerunSeq,
     rolledBackPreviewCount,

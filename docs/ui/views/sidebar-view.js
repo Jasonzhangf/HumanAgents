@@ -193,7 +193,9 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                   const sameProj = isGlobal
                     ? (!t.projectId || t.projectId === p.id || t.projectId === 'global')
                     : (t.projectId === p.id);
-                  return sameProj && (t.subagentRole === 'tech_master' || t.agentKey === a.key);
+                  // TechMaster is a single-session user-facing agent (`isSingleSession: true`).
+                  // Only nest genuine child sub-tasks (e.g. dry-run shadow workers) under its row.
+                  return sameProj && Boolean(t.parentTaskId) && (t.subagentRole === 'tech_master' || t.agentKey === a.key);
                 })
                 .sort((x, y) => Date.parse(y.updatedAt || y.createdAt || '') - Date.parse(x.updatedAt || x.createdAt || ''))
             : [];
@@ -201,8 +203,8 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
           const liveTechMasterTasks = projTechMasterTasks.filter((t) => isTaskLive(t));
           const liveAgentTasks = isImplicit
             ? agentStatus.activeTasks.filter((rt) => !isIndependentAuditRole(rt))
-            : (isAuditor ? liveAuditorTasks : (isTechMaster ? liveTechMasterTasks : agentStatus.activeTasks));
-          const liveRtCount = (isImplicit || isAuditor || isTechMaster) ? liveAgentTasks.length : agentStatus.liveCount;
+            : (isAuditor ? liveAuditorTasks : agentStatus.activeTasks);
+          const liveRtCount = (isImplicit || isAuditor) ? liveAgentTasks.length : agentStatus.liveCount;
           const alwaysVisible = isUserFacingAgent(a);
           const isAgentSelfPaused = Object.prototype.hasOwnProperty.call(pausedAgentsMap, a.key);
           const isRoleAlive = liveAgentTasks.length > 0
@@ -211,7 +213,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
           if (!alwaysVisible && !isRoleAlive && !isAgentSelfPaused) {
             return '';
           }
-          const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!(isImplicit || isAuditor || isTechMaster) || !state.selectedTaskId);
+          const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!(isImplicit || isAuditor) || !state.selectedTaskId);
           // Strict Inference-Only Busy Law: consume authoritative status directly from status-selector
           // without local role-specific busy overrides.
           const rtStatus = agentStatus.runtimeStatus;
