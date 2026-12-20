@@ -1,0 +1,61 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/shared-chip-replace-final-20261220-20261219",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1220-SHARED-S5-BUDGET-OWNER",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/shared_chips.rs",
+    "crates/ha-operators/src/subjects/s5_tool_sandbox.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test shared_s5_budget_replacement_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/shared-chip-replace-final-20261220-20261219/crates/ha-operators)\nerror[E0432]: unresolved import `ha_operators::shared_chips::shared_bound_file_changes_for_persistence`\n --> crates/ha-operators/tests/shared_s5_budget_replacement_whitebox.rs:2:48\n  |\n2 |     s5_tool_batch_budget_and_file_change_chip, shared_bound_file_changes_for_persistence,\n  |                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `shared_bound_file_changes_for_persistence` in `shared_chips`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"shared_s5_budget_replacement_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-20T03:12:40Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test shared_s5_budget_replacement_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/shared-chip-replace-final-20261220-20261219/crates/ha-runtime)\nerror[E0432]: unresolved import `ha_operators::shared_chips::shared_bound_file_changes_for_persistence`\n --> crates/ha-runtime/tests/shared_s5_budget_replacement_blackbox.rs:1:5\n  |\n1 | use ha_operators::shared_chips::shared_bound_file_changes_for_persistence;\n  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^-----------------------------------------\n  |                                 |\n  |                                 no `shared_bound_file_changes_for_persistence` in `shared_chips`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-runtime` (test \"shared_s5_budget_replacement_blackbox\") due to 1 previous error\n",
+    "ran_at": "2026-12-20T03:12:40Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test shared_s5_budget_replacement_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest whitebox_s5_budget_chip_owns_denials_without_sandbox_delegation ... ok\ntest whitebox_shared_file_change_owner_bounds_and_dedupes ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/shared_s5_budget_replacement_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_s5_budget_replacement_whitebox-4f33dfca76e04a55)\n",
+    "ran_at": "2026-12-20T03:13:49Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test shared_s5_budget_replacement_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_shared_file_change_bound_owner_keeps_proving_record ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/shared_s5_budget_replacement_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_s5_budget_replacement_blackbox-50cc145808018294)\n",
+    "ran_at": "2026-12-20T03:13:50Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 439,
+    "circuits": 121,
+    "chips": 266,
+    "registered_chips": 131,
+    "objects": 29,
+    "relations": 21,
+    "transitions": 234,
+    "permissions": 200,
+    "sealed_refs": 8,
+    "indexed_files": 141,
+    "reused_step_fns": 7,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-20T03:13:51Z",
+  "bug_bound_at": "2026-12-20T03:12:40Z",
+  "verified_at": "2026-12-20T03:13:51Z"
+}

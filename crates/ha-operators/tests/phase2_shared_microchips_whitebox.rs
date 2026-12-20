@@ -68,7 +68,7 @@ fn whitebox_shared_review_receipt_chip_enforces_independent_version_and_verdict(
     let policy: SharedReviewReceiptPolicyTable = SHARED_REVIEW_RECEIPT_POLICY_TABLE;
 
     // Valid independent approval matching delivery version and report path.
-    let ok_rcpt = sample_receipt("task-rev", Some("task-eng"), "approved", Some(3), Some("reports/rev.md"));
+    let ok_rcpt = sample_receipt("task-rev", Some("task-eng"), "ok", Some(3), Some("reports/rev.md"));
     let ok_out = shared_review_receipt_chip()
         .run(
             &policy,
@@ -84,7 +84,7 @@ fn whitebox_shared_review_receipt_chip_enforces_independent_version_and_verdict(
     assert!(!ok_out.is_stale_version);
 
     // Self-signed receipt must be rejected.
-    let self_rcpt = sample_receipt("task-eng", Some("task-eng"), "approved", Some(3), Some("reports/rev.md"));
+    let self_rcpt = sample_receipt("task-eng", Some("task-eng"), "ok", Some(3), Some("reports/rev.md"));
     let self_out = shared_review_receipt_chip()
         .run(
             &policy,
@@ -99,7 +99,7 @@ fn whitebox_shared_review_receipt_chip_enforces_independent_version_and_verdict(
     assert!(self_out.is_self_signed);
 
     // Stale delivery version must invalidate approval.
-    let stale_rcpt = sample_receipt("task-rev", Some("task-eng"), "approved", Some(2), Some("reports/rev.md"));
+    let stale_rcpt = sample_receipt("task-rev", Some("task-eng"), "ok", Some(2), Some("reports/rev.md"));
     let stale_out = shared_review_receipt_chip()
         .run(
             &policy,
