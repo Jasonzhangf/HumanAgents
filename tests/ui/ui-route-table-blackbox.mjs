@@ -262,6 +262,9 @@ assert.equal(desktopNarrowMeasured.activeMoreLabel, 'Browser');
 
 assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: false }).showTopDockBar, true);
 assert.equal(resolveSessionSurface({ agentRole: 'explicit', hasFocusedTask: false }).showTopDockBar, true);
+assert.equal(resolveSessionSurface({ agentRole: 'tech_master', hasFocusedTask: false }).showOwnLiveJournalInFirstScreen, true, 'tech_master must render live journal in first screen like a single-session user-facing agent');
+assert.equal(resolveSessionSurface({ agentRole: 'tech_master', hasFocusedTask: false }).showRunningTaskCardsInLiveZone, true, 'tech_master must render running task cards in live zone');
+assert.equal(resolveSessionSurface({ agentRole: 'tech_master', hasFocusedTask: false }).showBoardJumpBar, false, 'tech_master must NOT fall back to implicit group overview jump bar');
 assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: false }).showOnlyDelegatedInLiveZone, false);
 assert.equal(resolveSessionSurface({ agentRole: 'explicit', hasFocusedTask: false }).showOnlyDelegatedInLiveZone, false);
 assert.equal(resolveSessionSurface({ agentRole: 'ceo', hasFocusedTask: false }).showDelegatedTasksInLiveZone, true);
@@ -303,6 +306,42 @@ const resEmptyStateTasks = resolveImplicitSessionFocus(
 assert.equal(resEmptyStateTasks.implicitTasks.length, 2);
 assert.equal(resEmptyStateTasks.focusedTask?.taskId, 't-live', 'must prefer live running task over finished task');
 assert.equal(resEmptyStateTasks.forceOpenJournal, true, 'must force-open journal stream in implicit session view');
+assert.equal(resEmptyStateTasks.isGroupOverview, false, 'single live instance must auto-jump directly into instance session');
+
+const resMultiLiveImplicit = resolveImplicitSessionFocus(
+  impAgent,
+  [],
+  [
+    { taskId: 't-live-1', agentKey: 'proj-a:implicit', projectId: 'proj-a', status: 'running', updatedAt: '2026-12-09T10:00:00Z' },
+    { taskId: 't-live-2', agentKey: 'proj-a:implicit', projectId: 'proj-a', status: 'running', updatedAt: '2026-12-09T09:30:00Z' },
+  ],
+  null,
+);
+assert.equal(resMultiLiveImplicit.implicitTasks.length, 2);
+assert.equal(resMultiLiveImplicit.focusedTask, null, 'multiple live instances must show group overview instead of picking an arbitrary instance');
+assert.equal(resMultiLiveImplicit.isGroupOverview, true);
+
+const audAgent = { key: 'proj-a:auditor', role: 'auditor' };
+const resSingleAuditor = resolveImplicitSessionFocus(
+  audAgent,
+  [],
+  [{ taskId: 't-aud-1', agentKey: 'proj-a:auditor', projectId: 'proj-a', subagentRole: 'auditor', status: 'running', updatedAt: '2026-12-09T10:00:00Z' }],
+  null,
+);
+assert.equal(resSingleAuditor.focusedTask?.taskId, 't-aud-1', 'single live auditor instance must auto-jump directly into instance session');
+assert.equal(resSingleAuditor.isGroupOverview, false);
+
+const resMultiAuditor = resolveImplicitSessionFocus(
+  audAgent,
+  [],
+  [
+    { taskId: 't-aud-1', agentKey: 'proj-a:auditor', projectId: 'proj-a', subagentRole: 'auditor', status: 'running', updatedAt: '2026-12-09T10:00:00Z' },
+    { taskId: 't-aud-2', agentKey: 'proj-a:auditor', projectId: 'proj-a', subagentRole: 'auditor', status: 'running', updatedAt: '2026-12-09T09:50:00Z' },
+  ],
+  null,
+);
+assert.equal(resMultiAuditor.focusedTask, null);
+assert.equal(resMultiAuditor.isGroupOverview, true);
 
 const resWaitingFocus = resolveImplicitSessionFocus(
   impAgent,

@@ -23,7 +23,10 @@ import { createStickyScrollController } from '../../operators/chat-scroll.js';
 import { deferIfEditing } from '../../operators/render-guard.js';
 import {
   canRerunSessionMessage,
+  isTaskActiveRun,
+  isTaskRunning,
   isTaskSucceeded,
+  resolveTaskStatusMeta,
   resolveTaskTimelineBannerMeta,
   SESSION_HISTORY_WINDOW_POLICY,
   sortTimelineItems,
@@ -724,6 +727,49 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   state.focusedTaskLoad = null;
   if (plan.isImplicitView && plan.focusedTask && !state.selectedTaskId) {
     state.selectedTaskId = plan.focusedTask.taskId;
+  }
+  if (plan.isGroupOverview && !plan.focusedTask) {
+    const groupList = Array.isArray(plan.groupInstances) ? plan.groupInstances : [];
+    const liveCount = groupList.filter((t) => isTaskRunning(t) || isTaskActiveRun(t)).length;
+    const cardsHtml = groupList.length > 0
+      ? groupList.map((t) => {
+          const isLive = isTaskRunning(t) || isTaskActiveRun(t);
+          const statusMeta = resolveTaskStatusMeta(t);
+          const brief = String(t.checkpoint?.summary || t.directive || '').replace(/\s+/g, ' ').trim();
+          const shortBrief = brief.length > 140 ? `${brief.slice(0, 140)}…` : brief;
+          const tsLabel = formatTimelineTimestamp(t.updatedAt || t.createdAt, 'dateMinute');
+          return `<div class="live-timeline-card" style="padding:12px 14px;display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                <span class="${isLive ? 'pulse-dot' : 'step-dot'}"></span>
+                ${renderRoleChipHtml(t, { fallbackRole: agent?.role || 'lead' })}
+                <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(t.title || t.taskId)}">${esc(t.title || t.taskId)}</strong>
+              </div>
+              <span class="muted" style="font-size:12px;white-space:nowrap;">${esc(t.semanticStage || statusMeta?.label || t.status || '')}${tsLabel ? ` · ${esc(tsLabel)}` : ''}</span>
+            </div>
+            ${shortBrief ? `<div class="muted" style="font-size:12.5px;line-height:1.5;">${esc(shortBrief)}</div>` : ''}
+            <div style="display:flex;justify-content:flex-end;">
+              <button type="button" class="subtle-btn" data-switch-sibling-task="${esc(t.taskId)}" data-agent-key="${esc(agent.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">进入实例会话 →</button>
+            </div>
+          </div>`;
+        }).join('')
+      : `<div class="msg system">当前分组暂无活跃实例，新任务派发后将在此列出。</div>`;
+    const groupOverviewHtml = `${renderNavBreadcrumbBar()}
+      <section class="session-group-overview" aria-label="分组实例目录" style="display:flex;flex-direction:column;gap:12px;padding:12px 4px;">
+        <div class="session-board-jump-bar" style="margin:0;">
+          <span class="session-board-jump-main">
+            <span class="${liveCount > 0 ? 'pulse-dot' : 'step-dot'}"></span>
+            <span>${esc(agent?.name || '分组')} · ${liveCount > 0 ? `运行中 ${liveCount} / ` : ''}共 ${groupList.length} 个实例</span>
+          </span>
+          <button type="button" class="subtle-btn" data-open-panel="board">查看任务看板 →</button>
+        </div>
+        ${cardsHtml}
+      </section>`;
+    delete chatFeedEl.dataset.lastHtml;
+    chatFeedEl.innerHTML = groupOverviewHtml;
+    if (activeTasksEl) activeTasksEl.innerHTML = '';
+    syncSessionCheckpointDrawer({ agent, proj });
+    return;
   }
   if (plan.isEmptySession) {
     delete chatFeedEl.dataset.lastHtml;
