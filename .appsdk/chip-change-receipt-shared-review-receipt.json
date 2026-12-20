@@ -1,0 +1,60 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/shared-chip-replace-scope-20261220",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1220-SHARED-REVIEW-VERDICT-TOKEN",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/shared_chips.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test shared_review_receipt_replacement_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest whitebox_shared_review_receipt_requires_explicit_target_binding ... ok\ntest whitebox_shared_review_receipt_accepts_canonical_ok_verdict ... FAILED\n\nfailures:\n\n---- whitebox_shared_review_receipt_accepts_canonical_ok_verdict stdout ----\n\nthread 'whitebox_shared_review_receipt_accepts_canonical_ok_verdict' (24391537) panicked at crates/ha-operators/tests/shared_review_receipt_replacement_whitebox.rs:25:5:\nassertion failed: out.is_approved_verdict\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    whitebox_shared_review_receipt_accepts_canonical_ok_verdict\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/shared_review_receipt_replacement_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_review_receipt_replacement_whitebox-4c466bfc597ec66d)\nerror: test failed, to rerun pass `-p ha-operators --test shared_review_receipt_replacement_whitebox`\n",
+    "ran_at": "2026-12-20T02:56:18Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test shared_review_receipt_replacement_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_task_card_recognizes_canonical_ok_review_receipt ... FAILED\n\nfailures:\n\n---- blackbox_task_card_recognizes_canonical_ok_review_receipt stdout ----\n\nthread 'blackbox_task_card_recognizes_canonical_ok_review_receipt' (24391591) panicked at crates/ha-runtime/tests/shared_review_receipt_replacement_blackbox.rs:34:5:\nassertion failed: card.has_valid_approved_review\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    blackbox_task_card_recognizes_canonical_ok_review_receipt\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/shared_review_receipt_replacement_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_review_receipt_replacement_blackbox-011968addd147b80)\nerror: test failed, to rerun pass `-p ha-runtime --test shared_review_receipt_replacement_blackbox`\n",
+    "ran_at": "2026-12-20T02:56:18Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test shared_review_receipt_replacement_whitebox --test phase3_shared_microchips_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest whitebox_shared_task_card_projection_chip_composes_lifecycle_role_and_review ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 2 tests\ntest whitebox_shared_review_receipt_accepts_canonical_ok_verdict ... ok\ntest whitebox_shared_review_receipt_requires_explicit_target_binding ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s\n     Running tests/phase3_shared_microchips_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/phase3_shared_microchips_whitebox-fa2845361afab089)\n     Running tests/shared_review_receipt_replacement_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_review_receipt_replacement_whitebox-4c466bfc597ec66d)\n",
+    "ran_at": "2026-12-20T02:56:43Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test shared_review_receipt_replacement_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_task_card_recognizes_canonical_ok_review_receipt ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.14s\n     Running tests/shared_review_receipt_replacement_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_review_receipt_replacement_blackbox-011968addd147b80)\n",
+    "ran_at": "2026-12-20T02:56:44Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 439,
+    "circuits": 121,
+    "chips": 266,
+    "registered_chips": 131,
+    "objects": 29,
+    "relations": 21,
+    "transitions": 234,
+    "permissions": 200,
+    "sealed_refs": 8,
+    "indexed_files": 141,
+    "reused_step_fns": 7,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-20T02:56:45Z",
+  "bug_bound_at": "2026-12-20T02:56:18Z",
+  "verified_at": "2026-12-20T02:56:45Z"
+}

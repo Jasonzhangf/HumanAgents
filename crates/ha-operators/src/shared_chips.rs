@@ -798,9 +798,9 @@ fn shared_review_receipt_eval(
     let expected = r.expected_task_id.trim();
     let reviewer = r.receipt.reviewer_task_id.trim();
     let reviewed = r.receipt.reviewed_task_id.as_deref().map(str::trim);
-    let is_approved_verdict = r.receipt.verdict.trim().eq_ignore_ascii_case("approved");
+    let is_approved_verdict = r.receipt.verdict.trim().eq_ignore_ascii_case("ok");
     let is_self_signed = !expected.is_empty() && reviewer == expected;
-    let target_matches = reviewed.map(|id| id == expected).unwrap_or(true);
+    let target_matches = !expected.is_empty() && reviewed == Some(expected);
     let is_stale_version = match r.receipt.reviewed_delivery_version {
         Some(v) => v != r.current_delivery_version,
         None => c.require_matching_delivery_version && r.current_delivery_version > 0,
