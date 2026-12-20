@@ -646,8 +646,33 @@ model = "claude-sonnet-4-6"
         assert!(!reviewer_hot.contains(&"file.deliver"));
         assert_eq!(
             routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
-            Some(&["internal-tools", "web-search", "image-generation", "zterm-file-delivery", "mcp"][..])
+            Some(&["internal-tools", "multi-machine-ota", "web-search", "image-generation", "zterm-file-delivery", "mcp"][..])
         );
+        for (role, sub) in [
+            (ha_types::ConsoleAgentRole::Ceo, None),
+            (ha_types::ConsoleAgentRole::Explicit, None),
+            (ha_types::ConsoleAgentRole::Implicit, None),
+            (ha_types::ConsoleAgentRole::Patrol, None),
+            (ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
+            (ha_types::ConsoleAgentRole::TechMaster, None),
+        ] {
+            let routed = routed_skills_for_agent(role, sub).unwrap();
+            assert!(
+                routed.contains(&"multi-machine-ota"),
+                "role=({role:?}, {sub:?}) must route `multi-machine-ota`"
+            );
+        }
+        for (role, sub) in [
+            (ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer)),
+            (ha_types::ConsoleAgentRole::Auditor, None),
+            (ha_types::ConsoleAgentRole::Memory, None),
+        ] {
+            let routed = routed_skills_for_agent(role, sub).unwrap();
+            assert!(
+                !routed.contains(&"multi-machine-ota"),
+                "readonly role=({role:?}, {sub:?}) must not route `multi-machine-ota`"
+            );
+        }
         for (role, sub) in [
             (ha_types::ConsoleAgentRole::Ceo, None),
             (ha_types::ConsoleAgentRole::Explicit, None),
