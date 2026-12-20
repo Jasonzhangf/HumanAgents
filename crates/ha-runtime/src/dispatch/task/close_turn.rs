@@ -30,7 +30,8 @@ pub(super) fn op_task_close(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let pending_edits = tid == ctx.task_id && !ctx.turn_file_changes.is_empty();
     let (target_snap, admitted) = crate::task_lifecycle::admit_task_close_tool_via_chip(
         ctx.rt, tid, ctx.task_id, ctx.holder, outcome, ctx.args.trimmed("summary"),
-        user_reply, ctx.args.trimmed("deliveryOutcome"), pending_edits,
+        user_reply, ctx.args.trimmed("stopReason"), ctx.args.trimmed("nextStep"),
+        ctx.args.trimmed("deliveryOutcome"), pending_edits,
     )
     .map_err(format_close_turn_kernel_error_pure)?;
     close_task(ctx, &target_snap, &admitted)
@@ -125,6 +126,27 @@ fn close_task(
     let raw_summary = admitted.summary.as_str();
     let effective_user_delivery = admitted.effective_user_delivery.as_str();
     let fc = if tid == ctx.task_id { ctx.turn_file_changes } else { &[] };
+    let process_label = match (admitted.stop_reason, admitted.next_step.as_deref()) {
+        (Some(sr), Some(ns)) => format!(
+            "{} (stopReason={}, nextStep={})",
+            DEFAULT_CLOSE_TURN_EXECUTION_POLICY_TABLE.task_close_process_note_zh,
+            sr.as_str(),
+            ns
+        ),
+        (Some(sr), None) => format!(
+            "{} (stopReason={})",
+            DEFAULT_CLOSE_TURN_EXECUTION_POLICY_TABLE.task_close_process_note_zh,
+            sr.as_str()
+        ),
+        (None, Some(ns)) => format!(
+            "{} (nextStep={})",
+            DEFAULT_CLOSE_TURN_EXECUTION_POLICY_TABLE.task_close_process_note_zh,
+            ns
+        ),
+        (None, None) => DEFAULT_CLOSE_TURN_EXECUTION_POLICY_TABLE
+            .task_close_process_note_zh
+            .to_string(),
+    };
     let closed = ctx
         .rt
         .store
@@ -132,8 +154,8 @@ fn close_task(
             let expected = if tid == ctx.task_id { ctx.snap } else { target_snap };
             let locked = ctx.rt.turn_return_snapshot(tid, expected)?;
             let _checkpoint = crate::KernelRuntime::commit_terminal_summary_with_detail(
-                journal, &locked, outcome, raw_summary, effective_user_delivery,
-                DEFAULT_CLOSE_TURN_EXECUTION_POLICY_TABLE.task_close_process_note_zh, fc,
+                journal, &locked, outcome, raw_summary,
+                effective_user_delivery, &process_label, fc,
             )?;
             task_close_at_snapshot_op(
                 journal, &locked, ctx.holder, &admitted.close_roles, outcome,
@@ -144,7 +166,12 @@ fn close_task(
     match closed {
         Ok(s) => {
             ctx.rt.apply_closed_task(tid, s.clone(), tid != ctx.task_id);
-            ctx.rt.emit_explicit_session_conclusion_if_top_level(tid, outcome, raw_summary, effective_user_delivery);
+            ctx.rt.emit_explicit_session_conclusion_if_top_level(
+                tid,
+                &admitted.ui_conclusion_outcome,
+                raw_summary,
+                effective_user_delivery,
+            );
             ctx.rt.reconcile_plan_steps_on_terminal(tid, outcome);
             ctx.rt.record_dispatch_event(
                 tid, None, None, ctx.holder, None, None, None, "task.close", outcome,

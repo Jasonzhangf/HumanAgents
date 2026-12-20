@@ -459,6 +459,8 @@ async fn cold_board_batch_resumes_inside_one_event_without_repeating_direct_deli
 fn close_after_handoff() -> Value {
     json!({"status":"completed","output":[call("close","task.close",json!({
         "summary": "complete",
+        "stopReason": "completed",
+        "nextStep": "无需后续动作",
         "userReply": "### 结论摘要\n已完成核查。\n\n### 执行来龙去脉\n上下文压缩后沿原任务继续核查。\n\n### 核心结果与证据\n已收到文件读取结果，交接后仍保留最新目标。\n\n### 遗留问题与下一步\n无。"
     }))]})
 }

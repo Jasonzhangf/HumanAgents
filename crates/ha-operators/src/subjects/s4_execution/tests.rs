@@ -355,6 +355,8 @@ use super::*;
             outcome: "succeeded",
             raw_summary: Some("Done cleanly"),
             user_reply: Some("### 结论摘要\nDone cleanly"),
+            raw_stop_reason: Some("completed"),
+            raw_next_step: Some("无需后续动作"),
             raw_delivery_outcome: None,
             checkpoint_title: None,
             should_rollback: false,
@@ -383,11 +385,11 @@ use super::*;
             .unwrap_err();
         assert!(matches!(forbidden, KernelError::TaskCloseForbidden { .. }));
 
-        // 2. Explicit user-facing close without userReply falls back cleanly to summary
+        // 2. Explicit user-facing close without userReply is rejected (no silent fallback)
         let mut own_top = snap("t-top", TaskStatus::Running, Some(TaskStage::Executing));
         own_top.creator_id = Some("user".into());
         own_top.agent_key = Some("p1:explicit".into());
-        let summary_close = s4_task_close_turn()
+        let missing_reply_err = s4_task_close_turn()
             .run(
                 &base_close_ctx(own_top.clone()),
                 CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
@@ -396,8 +398,71 @@ use super::*;
                 }),
             )
             .unwrap()
+            .unwrap_err();
+        assert!(
+            missing_reply_err.to_string().contains("HA-ERR-INPUT-001"),
+            "top-level task.close without userReply must fail with HA-ERR-INPUT-001: {missing_reply_err}"
+        );
+
+        // 2a. Missing stopReason, missing nextStep, and mismatched (outcome, stopReason) are rejected
+        let missing_stop_reason = s4_task_close_turn()
+            .run(
+                &base_close_ctx(own_top.clone()),
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
+                    raw_stop_reason: None,
+                    ..base_close_body("t-top")
+                }),
+            )
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            missing_stop_reason.to_string().contains("HA-ERR-INPUT-001"),
+            "{missing_stop_reason}"
+        );
+        let missing_next_step = s4_task_close_turn()
+            .run(
+                &base_close_ctx(own_top.clone()),
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
+                    raw_next_step: None,
+                    ..base_close_body("t-top")
+                }),
+            )
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            missing_next_step.to_string().contains("HA-ERR-INPUT-001"),
+            "{missing_next_step}"
+        );
+        let mismatch_err = s4_task_close_turn()
+            .run(
+                &base_close_ctx(own_top.clone()),
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
+                    raw_stop_reason: Some("blocked"),
+                    ..base_close_body("t-top")
+                }),
+            )
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            mismatch_err.to_string().contains("HA-ERR-INPUT-002"),
+            "{mismatch_err}"
+        );
+
+        // Valid blocked close emits ui_conclusion_outcome == "blocked"
+        let blocked_close = s4_task_close_turn()
+            .run(
+                &base_close_ctx(own_top.clone()),
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
+                    outcome: "stopped",
+                    raw_stop_reason: Some("blocked"),
+                    raw_next_step: Some("等待用户确认方案"),
+                    ..base_close_body("t-top")
+                }),
+            )
+            .unwrap()
             .unwrap();
-        assert_eq!(summary_close.effective_user_delivery, "Done cleanly");
+        assert_eq!(blocked_close.ui_conclusion_outcome, "blocked");
+        assert_eq!(blocked_close.stop_reason, Some(ha_types::CloseStopReason::Blocked));
 
         // 2b. Passing userReply on a delegated child / non-user-facing task is rejected cleanly
         let mut child_task = snap("t-child", TaskStatus::ReadyForReview, Some(TaskStage::ReadyForReview));
@@ -423,6 +488,8 @@ use super::*;
                 CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
                     caller_task_id: "t-top",
                     user_reply: None,
+                    raw_stop_reason: None,
+                    raw_next_step: None,
                     ..base_close_body("t-child")
                 }),
             )
@@ -528,7 +595,27 @@ use super::*;
             .unwrap_err();
         assert!(matches!(cas_err, KernelError::CasConflict { .. }));
 
-        // Top-level user task with no inflight delegations yields cleanly to Idle standby
+        // Top-level user task with no inflight delegations and NO userSummary is rejected
+        let silent_idle_err = s4_task_close_turn()
+            .run(
+                &CloseTurnContext {
+                    expected_turn_snapshot: Some(own_top.clone()),
+                    ..base_close_ctx(own_top.clone())
+                },
+                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
+                    mode: CloseTurnMode::TurnEnd,
+                    user_reply: None,
+                    ..base_close_body("t-top")
+                }),
+            )
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            silent_idle_err.to_string().contains("HA-ERR-INPUT-001"),
+            "silent Idle turn.end without userSummary must fail: {silent_idle_err}"
+        );
+
+        // Top-level user task with no inflight delegations yields cleanly to Idle standby with explicit userSummary
         let standby_turn = s4_task_close_turn()
             .run(
                 &CloseTurnContext {
@@ -544,7 +631,7 @@ use super::*;
             .unwrap();
         assert_eq!(standby_turn.effect, ha_types::CloseTurnEffectKind::Idle);
 
-        // Top-level user task with inflight delegations enters Wait
+        // Top-level user task with inflight delegations enters Wait even without userSummary
         let wait_turn = s4_task_close_turn()
             .run(
                 &CloseTurnContext {
@@ -554,6 +641,7 @@ use super::*;
                 },
                 CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
                     mode: CloseTurnMode::TurnEnd,
+                    user_reply: None,
                     ..base_close_body("t-top")
                 }),
             )

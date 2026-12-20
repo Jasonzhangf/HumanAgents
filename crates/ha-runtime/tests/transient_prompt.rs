@@ -164,6 +164,8 @@ async fn run_script(
 fn close() -> Value {
     json!({"status":"completed","output":[call("close","task.close",json!({
         "summary":"done",
+        "stopReason":"completed",
+        "nextStep":"无需后续动作",
         "userReply":"### 结论摘要\n已完成本轮检查。\n\n### 执行来龙去脉\n本轮由显式助手独立核查，无委派。\n\n### 核心结果与证据\n已接收本轮上下文并核对原始输入。\n\n### 遗留问题与下一步\n无。"
     }))]})
 }

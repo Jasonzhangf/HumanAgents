@@ -850,6 +850,8 @@ async fn explicit_close_with_empty_task_id_cascades_detached_ready_for_review_an
             arguments: args(json!({
                 "taskId": "",
                 "outcome": "succeeded",
+                "stopReason": "completed",
+                "nextStep": "无需后续动作",
                 "summary": "全部交付完成",
                 "userReply": "### 结论摘要\n完成。\n### 执行来龙去脉\n完成。\n### 核心结果与证据\n完成。\n### 遗留问题与下一步\n无。"
             })),
@@ -911,6 +913,8 @@ async fn explicit_close_with_empty_task_id_cascades_detached_ready_for_review_an
             arguments: args(json!({
                 "taskId": "",
                 "outcome": "succeeded",
+                "stopReason": "completed",
+                "nextStep": "无需后续动作",
                 "summary": "本轮回答已交付",
                 "userReply": "### 结论摘要\n完成。\n### 执行来龙去脉\n完成。\n### 核心结果与证据\n完成。\n### 遗留问题与下一步\n无。"
             })),
@@ -1054,6 +1058,8 @@ async fn single_atomic_summary_card_blocks_child_user_reply_and_dedupes_turn_end
                 arguments: args(json!({
                     "taskId": "",
                     "outcome": "succeeded",
+                    "stopReason": "completed",
+                    "nextStep": "无需后续动作",
                     "deliveryOutcome": "investigated_only",
                     "summary": "已完成调研建议交付",
                     "userReply": full_report,
@@ -1702,6 +1708,8 @@ async fn kernel_auto_claims_and_completes_inbox_items_without_manual_calls() {
                         "arguments": serde_json::to_string(&json!({
                             "taskId": "",
                             "outcome": "succeeded",
+                            "stopReason": "completed",
+                            "nextStep": "无需后续动作",
                             "summary": "已收到内联待办并完成确认。",
                             "userReply": "已收到内联待办并完成确认。"
                         })).unwrap()

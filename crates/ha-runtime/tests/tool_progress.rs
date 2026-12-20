@@ -224,7 +224,7 @@ async fn repeated_target_trips_across_steps_but_distinct_targets_continue() {
                 ]).await;
             }
             let mut next = false;
-            let end = [("task.close", json!({"taskId":id,"outcome":"failed","summary":"stop fixture"}))];
+            let end = [("task.close", json!({"taskId":id,"outcome":"failed","stopReason":"failed","nextStep":"fixture ended","summary":"stop fixture","userReply":"stop fixture"}))];
             let finish = respond(&listener, &end);
             tokio::pin!(finish);
             loop {

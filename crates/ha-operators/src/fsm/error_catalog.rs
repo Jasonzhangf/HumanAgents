@@ -32,6 +32,7 @@ pub enum AgentErrorCode {
     ExecutionAuthorityUnassigned,
     ErpReviewReceiptMissing,
     TicketTerminalNoRollback,
+    DeliveryOutcomeNotDelivered,
     LiveChildrenBlockClose,
     TaskTerminalMutationForbidden,
     MissingRequiredSummary,
@@ -155,6 +156,14 @@ pub const AGENT_ERROR_CATALOG: &[AgentErrorSpec] = &[
         title: "工单状态机拒绝（终态不可直接回退为执行态）",
         why: "Ticket 已处于终态（Resolved / Rejected），禁止直接更新回 InProgress / Triaged",
         next_step: "若仅补充记录请调用 ticket.update(ticketId=..., note=\"...\") 且不要传 status；如需重开返工请调用 ticket.update(ticketId=..., status=\"open\", note=\"...\") 先重开为 open，或调用 ticket.create 新建后续 Ticket 承接",
+    },
+    AgentErrorSpec {
+        code: AgentErrorCode::DeliveryOutcomeNotDelivered,
+        code_str: "HA-ERR-GATE-008",
+        category: AgentErrorCategory::CouplingGate,
+        title: "结构化交付结果未达已验证交付",
+        why: "当前任务或工单的结构化交付结果不是 verified_delivered，不可按成功交付结案",
+        next_step: "若代码改动已完成请先经独立只读 Reviewer 验收后以 verified_delivered 结案；若受阻或未完成，请以 outcome=\"stopped\"|\"failed\"、stopReason=\"blocked\"|\"failed\" 如实关闭，或调用 ask.user 交由人类裁决",
     },
     AgentErrorSpec {
         code: AgentErrorCode::LiveChildrenBlockClose,

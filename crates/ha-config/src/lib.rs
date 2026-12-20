@@ -877,6 +877,8 @@ model = "claude-sonnet-4-6"
 
             let tc_props = compile_param_schema_for_mask(task_close.params, mask)["properties"].clone();
             assert!(tc_props.get("userReply").is_some(), "{mask:?} must see task.close.userReply");
+            assert!(tc_props.get("stopReason").is_some(), "{mask:?} must see task.close.stopReason");
+            assert!(tc_props.get("nextStep").is_some(), "{mask:?} must see task.close.nextStep");
         }
         for mask in [
             RoleSurfaceMask::AUDITOR,
@@ -886,6 +888,8 @@ model = "claude-sonnet-4-6"
         ] {
             let tc_props = compile_param_schema_for_mask(task_close.params, mask)["properties"].clone();
             assert!(tc_props.get("userReply").is_none(), "{mask:?} must not see task.close.userReply");
+            assert!(tc_props.get("stopReason").is_none(), "{mask:?} must not see task.close.stopReason");
+            assert!(tc_props.get("nextStep").is_none(), "{mask:?} must not see task.close.nextStep");
         }
     }
 

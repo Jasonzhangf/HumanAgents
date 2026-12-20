@@ -25,13 +25,18 @@ use crate::fsm::{
     classify_task_conclusion_chat_source, classify_task_input_source, default_task_kind_for_ticket,
     evaluate_dispatch_kind_admission, evaluate_task_close_ticket_conservation_table,
     evaluate_task_stage_update, evaluate_task_ticket_reuse, evaluate_task_transition,
-    evaluate_turn_end_conservation_table, evaluate_user_facing_task_close_delivery,
+    evaluate_turn_end_conservation_table, evaluate_top_level_close_delivery_outcome,
+    evaluate_user_facing_close_contract, evaluate_user_facing_task_close_delivery,
+    evaluate_user_facing_turn_end_idle_delivery,
     format_agent_error, is_external_inbound_role_allowed, lookup_dispatch_purpose_policy,
     lookup_role_policy_for_key, lookup_task_dispatch_policy, validate_task_ticket_kind_coupling,
-    validate_write_scope_authority, AgentErrorCode, RoleProfileId, SessionChatSource,
-    TaskCloseAuthorityScope, TaskCloseTicketConservationFacts, TaskOp, TaskOpContext,
-    TaskTicketReuseAction, TaskTicketReuseFacts, TurnEndConservationFacts,
+    validate_write_scope_authority, AgentErrorCode, CloseOutcomeKind, RoleProfileId,
+    SessionChatSource, TaskCloseAuthorityScope, TaskCloseTicketConservationFacts, TaskOp,
+    TaskOpContext, TaskTicketReuseAction, TaskTicketReuseFacts,
+    TopLevelCloseDeliveryOutcomeFacts, TopLevelCloseDeliveryOutcomeVerdict,
+    TurnEndConservationFacts, UserFacingCloseContractFacts, UserFacingCloseContractVerdict,
     UserFacingTaskCloseDeliveryFacts, UserFacingTaskCloseDeliveryVerdict,
+    UserFacingTurnEndIdleDeliveryFacts, UserFacingTurnEndIdleDeliveryVerdict,
 };
 use crate::intake_op::derive_auto_project_name;
 use crate::project_center_op::{

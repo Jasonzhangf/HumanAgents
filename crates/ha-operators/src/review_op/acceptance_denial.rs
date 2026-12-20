@@ -19,7 +19,7 @@ pub(crate) fn format_acceptance_denial_message(
             ),
         ),
         EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve => format_agent_error(
-            AgentErrorCode::BugTicketConservationBlocksTurnEnd,
+            AgentErrorCode::DeliveryOutcomeNotDelivered,
             &match facts.delivery_outcome {
                 Some(outcome) => format!(
                     "[结构化交付结果拒绝] `{subj}` 当前结构化交付结果为 `{}`（非 `verified_delivered`）。仅调查（investigated_only）、仅规划（plan_proposed）、待审查（executed_pending_review）、仅移交（handed_off）或已驳回（rejected）严禁把工程工单/任务标记为已解决交付。",
