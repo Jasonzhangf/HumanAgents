@@ -49,7 +49,7 @@ fn whitebox_shared_task_card_projection_chip_composes_lifecycle_role_and_review(
         reviewer_agent_key: "proj-a:implicit".into(),
         reviewer_provider: None,
         reviewer_model: None,
-        verdict: "approved".into(),
+        verdict: "ok".into(),
         summary: "LGTM".into(),
         report_path: Some("reports/r-1.md".into()),
         issued_at: "2026-12-19T00:00:00Z".into(),
