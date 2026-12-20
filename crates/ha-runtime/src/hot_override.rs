@@ -1274,20 +1274,53 @@ impl KernelRuntime {
                 .to_string()
         };
 
+        let clean_caller_tid = caller_task_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let caller_snap = clean_caller_tid.and_then(|cid| {
+            self.read_state()
+                .tasks
+                .get(cid)
+                .cloned()
+                .or_else(|| self.store.rebuild_task_snapshot(cid))
+        });
+        let project_id = caller_snap
+            .as_ref()
+            .and_then(|s| s.project_id.as_deref())
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .unwrap_or("global")
+            .to_string();
+        let caller_agent_key = caller_snap
+            .as_ref()
+            .and_then(|s| s.agent_key.as_deref().or(s.current_owner.as_deref()))
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| {
+                ha_types::agent_key_for_project(&project_id, ha_types::ConsoleAgentRole::TechMaster)
+            });
+        let shadow_agent_key =
+            ha_types::agent_key_for_project(&project_id, ha_types::ConsoleAgentRole::Implicit);
+        let inherited_cwd = workspace_cwd
+            .or_else(|| caller_snap.as_ref().and_then(|s| s.workspace_cwd.clone()));
+
         let created = self
             .create_task(
                 TaskCreateInput {
                     title: format!("[Dry-Run] {}:{}@{ver}", kind.as_str(), id),
                     directive: directive.to_string(),
-                    project_id: Some("global".to_string()),
-                    initial_owner: Some("global:tech_master".to_string()),
-                    agent_key: Some("global:tech_master".to_string()),
+                    project_id: Some(project_id),
+                    initial_owner: Some(shadow_agent_key.clone()),
+                    agent_key: Some(shadow_agent_key),
                     subagent_role: Some(SubagentRole::TechMaster),
-                    creator_id: caller_task_id.map(ToString::to_string),
-                    workspace_cwd,
+                    parent_task_id: clean_caller_tid.map(ToString::to_string),
+                    creator_id: Some(caller_agent_key.clone()),
+                    manager_id: Some(caller_agent_key),
+                    workspace_cwd: inherited_cwd,
                     ..Default::default()
                 },
-                true,
+                false,
                 CreateTrustLevel::Internal,
             )
             .map_err(|e| format!("failed to spawn dry-run shadow worker: {e}"))?;
@@ -1312,6 +1345,13 @@ impl KernelRuntime {
                 .insert(shadow_task_id.clone(), binding.clone());
             reg.updated_at_ms = binding.created_at_ms;
             self.save_hot_override_registry(&reg)?;
+        }
+
+        if self
+            .enqueue_without_drain(&shadow_task_id)
+            .map_err(|e| format!("failed to enqueue dry-run shadow worker: {e}"))?
+        {
+            self.drain_queue();
         }
 
         Ok(json!({

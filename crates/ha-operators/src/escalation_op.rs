@@ -644,9 +644,8 @@ pub fn resolve_lineage_return_target(
             && candidate != holder
             && (registered_agents.contains(candidate)
                 || (row.allow_unregistered_explicit_or_ceo
-                    && matches!(
+                    && crate::stats_op::is_user_facing_role(
                         ConsoleAgentRole::from_agent_key(candidate),
-                        ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
                     )))
     } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
     .expect("LINEAGE_RETURN_TARGET_TABLE must include its terminal CEO row");
