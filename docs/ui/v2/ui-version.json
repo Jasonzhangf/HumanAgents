@@ -1,0 +1,5 @@
+{
+  "uiVersion": "2.0.0-wasm",
+  "apiVersion": "1.1.0",
+  "compatibleApiRange": ">=1.0.0 <2.0.0"
+}

@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>HumanAgent · CEO 全局总控</title>
+  <link rel="icon" href="../favicon.png" />
+  <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="ha-ui-v2-root" aria-live="polite"></div>
+  <script type="module">
+    const rootEl = document.getElementById('ha-ui-v2-root');
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    let wasmExports = null;
+
+    function postNativeBridge(cmd) {
+      try {
+        const boot = window.__HA_CLIENT_BOOTSTRAP__;
+        if (window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function') {
+          window.HumanAgentHarmony.postCommand(JSON.stringify(cmd));
+          return true;
+        }
+        if (window.HumanAgentAndroid) {
+          const fn = window.HumanAgentAndroid[cmd.action];
+          if (typeof fn === 'function') { fn.call(window.HumanAgentAndroid, JSON.stringify(cmd)); return true; }
+        }
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.humanagent) {
+          window.webkit.messageHandlers.humanagent.postMessage(cmd);
+          return true;
+        }
+        return Boolean(boot);
+      } catch {
+        return false;
+      }
+    }
+
+    function callWasm(cmdObj) {
+      if (!wasmExports) return null;
+      const bytes = enc.encode(JSON.stringify(cmdObj));
+      const ptr = wasmExports.ha_ui_alloc(bytes.length);
+      try {
+        new Uint8Array(wasmExports.memory.buffer, ptr, bytes.length).set(bytes);
+        const outLen = wasmExports.ha_ui_dispatch(ptr, bytes.length);
+        const outPtr = wasmExports.ha_ui_output_ptr();
+        return JSON.parse(dec.decode(new Uint8Array(wasmExports.memory.buffer, outPtr, outLen)));
+      } finally {
+        wasmExports.ha_ui_dealloc(ptr, bytes.length);
+      }
+    }
+
+    function applyDomPatches(patches) {
+      if (!Array.isArray(patches)) return;
+      for (const p of patches) {
+        const el = p.selector ? document.querySelector(p.selector) : null;
+        if (!el) continue;
+        if (p.op === 'set_text') el.textContent = p.text ?? '';
+        else if (p.op === 'set_attr') el.setAttribute(p.name, p.value ?? '');
+        else if (p.op === 'remove_attr') el.removeAttribute(p.name);
+        else if (p.op === 'toggle_class') el.classList.toggle(p.class_name, Boolean(p.enabled));
+        else if (p.op === 'set_input_value') el.value = p.value ?? '';
+        else if (p.op === 'replace_inner_html') el.innerHTML = p.html ?? '';
+      }
+    }
+
+    function mountShellHtml(shellHtml) {
+      if (!shellHtml) return;
+      const existingShell = rootEl.querySelector('.ha-ui-v2-shell');
+      if (!existingShell) {
+        rootEl.innerHTML = shellHtml;
+        return;
+      }
+      const tpl = document.createElement('template');
+      tpl.innerHTML = shellHtml.trim();
+      const nextShell = tpl.content.firstElementChild;
+      if (!nextShell) return;
+      existingShell.className = nextShell.className;
+
+      const curLeft = document.getElementById('ha-left-space-slot');
+      const nxtLeft = nextShell.querySelector('#ha-left-space-slot');
+      if (curLeft && nxtLeft) {
+        curLeft.className = nxtLeft.className;
+        curLeft.innerHTML = nxtLeft.innerHTML;
+      }
+
+      const curStage = document.getElementById('ha-center-stage');
+      const nxtStage = nextShell.querySelector('#ha-center-stage');
+      if (curStage && nxtStage) {
+        const curTop = curStage.querySelector('.ha-four-corner-top');
+        const nxtTop = nxtStage.querySelector('.ha-four-corner-top');
+        if (curTop && nxtTop) curTop.innerHTML = nxtTop.innerHTML;
+
+        const curStream = curStage.querySelector('#ha-stream-scroll');
+        const nxtStream = nxtStage.querySelector('#ha-stream-scroll');
+        if (curStream && nxtStream) curStream.innerHTML = nxtStream.innerHTML;
+
+        const activeTag = document.activeElement && document.activeElement.id;
+        const curDock = curStage.querySelector('.ha-composer-zone');
+        const nxtDock = nxtStage.querySelector('.ha-composer-zone');
+        if (curDock && nxtDock && activeTag !== 'ha-composer-input') {
+          curDock.innerHTML = nxtDock.innerHTML;
+        }
+      }
+
+      const curDrawer = document.getElementById('ha-active-drawer');
+      const nxtDrawer = nextShell.querySelector('#ha-active-drawer');
+      if (curDrawer && nxtDrawer) {
+        curDrawer.className = nxtDrawer.className;
+        if (nxtDrawer.hasAttribute('hidden')) curDrawer.setAttribute('hidden', '');
+        else curDrawer.removeAttribute('hidden');
+        curDrawer.innerHTML = nxtDrawer.innerHTML;
+      }
+    }
+
+    function dispatchAction(action, includeShell = true) {
+      const res = callWasm({ cmd: 'dispatch_action', action, include_shell_html: includeShell });
+      if (!res || !res.ok) return res;
+      if (res.payload && res.payload.shellHtml) mountShellHtml(res.payload.shellHtml);
+      if (res.payload && res.payload.patches) applyDomPatches(res.payload.patches);
+      if (res.payload && res.payload.ceoPulseDot) {
+        const stateId = res.payload.ceoPulseDot === 'abnormal' ? 'problem' : 'running';
+        postNativeBridge({
+          action: 'syncCeoFloatingState',
+          stateId,
+          badgeCount: Number(res.payload.pendingApprovals || 0),
+        });
+      }
+      return res;
+    }
+
+    window.__HA_OPEN_CEO_DRAWER__ = function openCeoQuickDrawer() {
+      return dispatchAction({ act: 'route', action_key: 'nav.ceo_pulse' }, true);
+    };
+
+    rootEl.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button, [data-open-media], input[data-triage-chk]');
+      if (!btn) return;
+      const ds = btn.dataset;
+      if (ds.route) return void dispatchAction({ act: 'route', action_key: ds.route });
+      if (ds.action) return void dispatchAction({ act: 'route', action_key: ds.action });
+      if (ds.selectProject) return void dispatchAction({ act: 'select_project', project_id: ds.selectProject });
+      if (ds.gotoPanel) return void dispatchAction({ act: 'open_panel', panel_tab: ds.gotoPanel });
+      if (ds.pTab) return void dispatchAction({ act: 'open_panel', panel_tab: ds.pTab });
+      if (ds.openPulse) return void dispatchAction({ act: 'route', action_key: 'nav.ceo_pulse' });
+      if (ds.drillTask) return void dispatchAction({ act: 'drill_task', task_id: ds.drillTask });
+      if (ds.toggleFold) return void dispatchAction({ act: 'toggle_fold', fold_key: ds.toggleFold });
+      if (ds.triageChk) {
+        const [domain, item_id] = ds.triageChk.split(':');
+        return void dispatchAction({ act: 'toggle_triage_item', domain, item_id });
+      }
+      if (ds.triageTop5) return void dispatchAction({ act: 'select_top5_bugs' });
+      if (ds.triageSubmit) return void dispatchAction({ act: 'submit_triage', domain: ds.triageSubmit, approve: true });
+      if (ds.triageReject) return void dispatchAction({ act: 'submit_triage', domain: ds.triageReject, approve: false });
+      if (ds.sLayer) {
+        const layer = ds.sLayer === 'server' || ds.sLayer === 'remote_server_and_providers'
+          ? 'remote_server_and_providers'
+          : 'client_connection_and_account';
+        return void dispatchAction({ act: 'set_settings_layer', layer });
+      }
+      if (ds.serverTab) return void dispatchAction({ act: 'set_server_settings_tab', tab: ds.serverTab });
+      if (ds.connRaw) return void dispatchAction({ act: 'pick_endpoint', raw_endpoint: ds.connRaw });
+      if (ds.pickHost) return void dispatchAction({ act: 'select_host', host_id: ds.pickHost });
+      if (ds.slashCmd) return void dispatchAction({ act: 'execute_slash', command: ds.slashCmd });
+      if (ds.taskAct && ds.tid) return void dispatchAction({ act: 'task_op', task_id: ds.tid, op: ds.taskAct });
+      if (ds.delRef && ds.tid) {
+        return void dispatchAction({ act: 'set_target_task_ref', mode: ds.delRef, task_id: ds.tid, title: ds.ttitle || ds.tid });
+      }
+      if (ds.askTurn && ds.askChoice) {
+        return void dispatchAction({ act: 'resolve_ask_user', turn_id: ds.askTurn, chosen_option: ds.askChoice });
+      }
+      if (ds.remoteFlag) return void dispatchAction({ act: 'toggle_remote_flag', flag: ds.remoteFlag });
+      if (ds.openDiff) return void dispatchAction({ act: 'open_preview', kind: 'changes_diff', target: 'latest' });
+      if (ds.openHtml || ds.openInlineHtml) return void dispatchAction({ act: 'open_preview', kind: 'html_preview', target: ds.openHtml || 'inline' });
+      if (ds.openMedia) return void dispatchAction({ act: 'open_preview', kind: 'media_preview', target: ds.openMedia });
+      if (ds.bridgePick) return void postNativeBridge({ action: 'pickMedia', kind: ds.bridgePick });
+
+      if (ds.uiAct) {
+        const map = {
+          'close-overlays': { act: 'close_overlays' },
+          'toggle-drawer-full': { act: 'toggle_drawer_fullscreen' },
+          'toggle-voice': { act: 'toggle_voice' },
+          'toggle-global-pause': { act: 'toggle_global_pause' },
+          'toggle-token-mask': { act: 'toggle_token_visibility' },
+          'switch-account': { act: 'switch_account' },
+          'cycle-provider': { act: 'cycle_provider' },
+          'cycle-model': { act: 'cycle_model' },
+          'toggle-proj-override': { act: 'toggle_project_override' },
+          'toggle-turbo': { act: 'toggle_turbo' },
+          'clear-target-ref': { act: 'clear_target_task_ref' },
+          'merge-steer': { act: 'merge_steer_queue' },
+          'jump-bottom': { act: 'jump_to_bottom' },
+        };
+        if (ds.uiAct === 'save-probe-endpoint') {
+          const epIn = document.getElementById('ha-ep-url-input');
+          const tkIn = document.getElementById('ha-ep-token-input');
+          return void dispatchAction({
+            act: 'save_and_probe_endpoint',
+            raw_url: epIn ? epIn.value : '',
+            bearer_token: tkIn ? tkIn.value : '',
+          });
+        }
+        if (ds.uiAct === 'submit-prompt') {
+          const inp = document.getElementById('ha-composer-input');
+          const text = inp ? inp.value : '';
+          if (inp) inp.value = '';
+          return void dispatchAction({ act: 'submit_prompt', text });
+        }
+        if (ds.uiAct === 'open-native-picker') {
+          return void postNativeBridge({ action: 'openEndpointPicker' });
+        }
+        if (map[ds.uiAct]) return void dispatchAction(map[ds.uiAct]);
+      }
+    });
+
+    rootEl.addEventListener('input', (ev) => {
+      if (ev.target && ev.target.id === 'ha-composer-input') {
+        const val = ev.target.value || '';
+        dispatchAction({ act: 'composer_input', text: val }, val.startsWith('/'));
+      }
+    });
+
+    rootEl.addEventListener('keydown', (ev) => {
+      if (ev.target && ev.target.id === 'ha-composer-input' && ev.key === 'Enter' && !ev.shiftKey) {
+        ev.preventDefault();
+        const text = ev.target.value || '';
+        ev.target.value = '';
+        dispatchAction({ act: 'submit_prompt', text }, true);
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      dispatchAction({ act: 'resize', viewport_width_px: Math.max(320, Math.round(window.innerWidth || 392)) }, true);
+    });
+
+    async function bootWasmUi() {
+      const resp = await fetch('./ha_ui.wasm');
+      const buf = await resp.arrayBuffer();
+      const { instance } = await WebAssembly.instantiate(buf, {});
+      wasmExports = instance.exports;
+      const boot = callWasm({
+        cmd: 'boot',
+        viewport_width_px: Math.max(320, Math.round(window.innerWidth || 392)),
+      });
+      if (boot && boot.ok && boot.payload && boot.payload.shellHtml) {
+        mountShellHtml(boot.payload.shellHtml);
+      }
+    }
+
+    bootWasmUi();
+  </script>
+  <a href="/" style="position:fixed;right:12px;bottom:12px;z-index:9999;padding:5px 10px;border-radius:999px;background:rgba(255,255,255,0.12);border:1px solid rgba(255,255,255,0.22);color:#e5e5e5;font-size:11px;text-decoration:none;backdrop-filter:blur(6px);">← 返回原版</a>
+</body>
+</html>

@@ -574,38 +574,47 @@ pub async fn serve_ui_fallback(
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
     let raw_path = uri.path().trim_start_matches('/');
-    let is_static_ext = raw_path.ends_with(".js")
-        || raw_path.ends_with(".mjs")
-        || raw_path.ends_with(".css")
-        || raw_path.ends_with(".html")
-        || raw_path.ends_with(".json")
-        || raw_path.ends_with(".svg")
-        || raw_path.ends_with(".png")
-        || raw_path.ends_with(".wasm");
-    if raw_path.is_empty()
-        || (!is_static_ext && raw_path.starts_with("api/"))
-        || raw_path.contains("..")
+    if raw_path == "v2" {
+        return axum::response::Redirect::permanent("/v2/").into_response();
+    }
+    let resolved_path = if raw_path == "v2/" {
+        "v2/index.html"
+    } else {
+        raw_path
+    };
+    let is_static_ext = resolved_path.ends_with(".js")
+        || resolved_path.ends_with(".mjs")
+        || resolved_path.ends_with(".css")
+        || resolved_path.ends_with(".html")
+        || resolved_path.ends_with(".json")
+        || resolved_path.ends_with(".svg")
+        || resolved_path.ends_with(".png")
+        || resolved_path.ends_with(".wasm");
+    if resolved_path.is_empty()
+        || (!is_static_ext && resolved_path.starts_with("api/"))
+        || resolved_path.contains("..")
     {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
-    let content_type = if raw_path.ends_with(".js") || raw_path.ends_with(".mjs") {
+    let content_type = if resolved_path.ends_with(".js") || resolved_path.ends_with(".mjs") {
         "application/javascript; charset=utf-8"
-    } else if raw_path.ends_with(".css") {
+    } else if resolved_path.ends_with(".css") {
         "text/css; charset=utf-8"
-    } else if raw_path.ends_with(".html") {
+    } else if resolved_path.ends_with(".html") {
         "text/html; charset=utf-8"
-    } else if raw_path.ends_with(".json") {
+    } else if resolved_path.ends_with(".json") {
         "application/json; charset=utf-8"
-    } else if raw_path.ends_with(".svg") {
+    } else if resolved_path.ends_with(".svg") {
         "image/svg+xml"
-    } else if raw_path.ends_with(".png") {
+    } else if resolved_path.ends_with(".png") {
         "image/png"
-    } else if raw_path.ends_with(".wasm") {
+    } else if resolved_path.ends_with(".wasm") {
         "application/wasm"
     } else {
         "application/octet-stream"
     };
-    st.ui_cache.serve_static_cached(ui_root, raw_path, content_type, Some(&headers), true)
+    let cache_immutable = !resolved_path.ends_with(".html");
+    st.ui_cache.serve_static_cached(ui_root, resolved_path, content_type, Some(&headers), cache_immutable)
 }
 
 /// Serves Android / client OTA update artifacts (`latest.json`, `*.apk`) from `<data_root>/updates/`.
