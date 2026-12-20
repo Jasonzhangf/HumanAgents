@@ -19,8 +19,9 @@ use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
 pub struct ComposerDockViewModel<'a> {
     pub scene: PrimaryScene,
-    pub active_agent_key: &'a str,
+    pub active_session_label: String,
     pub drill_owner_session: Option<&'a str>,
+    pub drill_owner_label: Option<String>,
     pub active_scope_label: String,
     pub draft: &'a str,
     pub slash_menu_open: bool,
@@ -34,12 +35,10 @@ pub struct ComposerDockViewModel<'a> {
 }
 
 fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>, String> {
+    let active_session_label = store.session_display_label(&store.active_agent_key);
     let active_scope_label = match store.scene {
-        PrimaryScene::CeoOriginHome => format!("主页 · {}", store.active_agent_key),
-        PrimaryScene::ProjectExplicitSession => store
-            .active_project()
-            .map(|p| format!("{} · {}", p.name, store.active_agent_key))
-            .unwrap_or_else(|| store.active_agent_key.clone()),
+        PrimaryScene::CeoOriginHome => format!("主页 · {active_session_label}"),
+        PrimaryScene::ProjectExplicitSession => active_session_label.clone(),
         PrimaryScene::ImplicitReadonlyDrill => "任务详情只读视图".to_string(),
     };
     let drill_owner_session = if store.scene == PrimaryScene::ImplicitReadonlyDrill {
@@ -62,6 +61,7 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
     } else {
         None
     };
+    let drill_owner_label = drill_owner_session.map(|ak| store.session_display_label(ak));
     let limit = store.provider_model.context_limit_tokens;
     let context_pct = if limit == 0 {
         0
@@ -70,8 +70,9 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
     };
     Ok(ComposerDockViewModel {
         scene: store.scene,
-        active_agent_key: &store.active_agent_key,
+        active_session_label,
         drill_owner_session,
+        drill_owner_label,
         active_scope_label,
         draft: &store.composer_draft,
         slash_menu_open: store.slash_menu_open,
@@ -139,13 +140,17 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
     }
 
     if vm.scene == PrimaryScene::ImplicitReadonlyDrill {
-        let jump_btn = match vm.drill_owner_session {
-            Some(ak) => format!(
-                r#"<button type="button" class="chip-btn" data-select-session="{}" style="background:#ffffff;color:#000000;font-weight:650;">跳转至所属会话 ({}) 发指令 ↗</button>"#,
+        let jump_btn = match (vm.drill_owner_session, vm.drill_owner_label.as_deref()) {
+            (Some(ak), Some(lbl)) => format!(
+                r#"<button type="button" class="chip-btn" data-select-session="{}" style="background:#ffffff;color:#000000;font-weight:650;">跳转至 {} 发指令 ↗</button>"#,
                 escape_html(ak),
+                escape_html(lbl)
+            ),
+            (Some(ak), None) => format!(
+                r#"<button type="button" class="chip-btn" data-select-session="{}" style="background:#ffffff;color:#000000;font-weight:650;">跳转至所属会话发指令 ↗</button>"#,
                 escape_html(ak)
             ),
-            None => String::from(
+            _ => String::from(
                 r#"<button type="button" class="chip-btn" data-ui-act="exit-drill" style="background:#ffffff;color:#000000;font-weight:650;">← 返回上一会话发指令</button>"#,
             ),
         };
@@ -156,12 +161,12 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
         let placeholder = if vm.scene == PrimaryScene::CeoOriginHome {
             format!(
                 "向 {} 下达跨项目指令、粘贴截图或输入 /compact...",
-                vm.active_agent_key
+                vm.active_session_label
             )
         } else {
             format!(
                 "向 {} 发送需求、粘贴截图或 / 斜杠命令...",
-                vm.active_agent_key
+                vm.active_session_label
             )
         };
         let voice_dot = if vm.voice_listening {

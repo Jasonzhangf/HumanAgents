@@ -1,0 +1,79 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/ui-v2-hierarchy-redesign-20261220",
+  "phase": "verified_green",
+  "bug_id": "BUG-UI-V2-HIERARCHY-01",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "appsdk/chip-change-receipt-ui-v2-hierarchy.json",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ha_ui.wasm",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/styles.css",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ui-version.json",
+    "crates/ha-ui/src/chips/app_shell_chip.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/chips/ceo_pulse_ckpt_chip.rs",
+    "crates/ha-ui/src/chips/composer_inject_chip.rs",
+    "crates/ha-ui/src/chips/project_global_panels_chip.rs",
+    "crates/ha-ui/src/chips/space_index_chip.rs",
+    "crates/ha-ui/src/micro_chips/task_action_strip.rs",
+    "crates/ha-ui/src/ops/fold_selection_op.rs",
+    "crates/ha-ui/src/ops/task_fsm_gate_op.rs",
+    "crates/ha-ui/src/ops/typed_chip_pipe_op.rs",
+    "crates/ha-ui/src/store.rs",
+    "crates/ha-ui/tests/hierarchy_ux_whitebox.rs",
+    "docs/ui/v2/ha_ui.wasm",
+    "docs/ui/v2/styles.css",
+    "docs/ui/v2/ui-version.json",
+    "tests/release/multi-client-wasm-sync.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/ui-v2-hierarchy-target cargo test -p ha-ui --test hierarchy_ux_whitebox",
+    "exit_code": 101,
+    "stdout_tail": ":411:5:\nHistory tab must render hist-item rows\n\n---- hierarchy_surface1_ceo_home_prioritizes_alert_before_live_folds_idle_and_sanitizes stdout ----\n\nthread 'hierarchy_surface1_ceo_home_prioritizes_alert_before_live_folds_idle_and_sanitizes' (32902214) panicked at crates/ha-ui/tests/hierarchy_ux_whitebox.rs:227:5:\nCEO Home must render 项目实时态势 heading\n\n---- hierarchy_surface3_project_session_separates_live_strip_from_history_and_hides_ids stdout ----\n\nthread 'hierarchy_surface3_project_session_separates_live_strip_from_history_and_hides_ids' (32902216) panicked at crates/ha-ui/tests/hierarchy_ux_whitebox.rs:347:9:\nProject Session c3 must not leak proj-43ed7fd5:explicit\n\n\nfailures:\n    hierarchy_surface1_ceo_home_prioritizes_alert_before_live_folds_idle_and_sanitizes\n    hierarchy_surface2_space_index_renders_collapsible_tree_and_readable_roles\n    hierarchy_surface3_project_session_separates_live_strip_from_history_and_hides_ids\n    hierarchy_surface4_history_and_board_collapse_completed_and_keep_rows_clean\n    hierarchy_surface5_task_detail_renders_monochrome_svg_chain_without_raw_ids\n\ntest result: FAILED. 1 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s\n     Running tests/hierarchy_ux_whitebox.rs (/Volumes/extension/tmp/humanagent/ui-v2-hierarchy-target/debug/deps/hierarchy_ux_whitebox-58587e05d9285c50)\nerror: test failed, to rerun pass `-p ha-ui --test hierarchy_ux_whitebox`\n",
+    "ran_at": "2026-12-20T14:40:38Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/multi-client-wasm-sync.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "r, Provider 32k/role routing, Swarm concurrency/berserk, chat_queue ops, session_remove, and Web Speech\n  ---\n  duration_ms: 4.2645\n  type: 'test'\n  ...\n# Subtest: UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 surfaces (BUG-UI-V2-HIERARCHY-01)\nnot ok 8 - UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 surfaces (BUG-UI-V2-HIERARCHY-01)\n  ---\n  duration_ms: 3.156125\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/ui-v2-hierarchy-redesign-20261220/tests/release/multi-client-wasm-sync.test.mjs:513:1'\n  failureType: 'testCodeFailure'\n  error: 'CEO Home must show HumanAgent, router-network, and 项目实时态势'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/ui-v2-hierarchy-redesign-20261220/tests/release/multi-client-wasm-sync.test.mjs:666:10)\n    async Test.run (node:internal/test_runner/test:1054:7)\n    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)\n  ...\n1..8\n# tests 8\n# suites 0\n# pass 6\n# fail 2\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2917.979791\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-20T14:40:41Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/ui-v2-hierarchy-target cargo test -p ha-ui --test hierarchy_ux_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 6 tests\ntest hierarchy_styles_css_defines_monochrome_tree_classes_without_blue_tokens ... ok\ntest hierarchy_surface5_task_detail_renders_monochrome_svg_chain_without_raw_ids ... ok\ntest hierarchy_surface1_ceo_home_prioritizes_alert_before_live_folds_idle_and_sanitizes ... ok\ntest hierarchy_surface2_space_index_renders_collapsible_tree_and_readable_roles ... ok\ntest hierarchy_surface4_history_and_board_collapse_completed_and_keep_rows_clean ... ok\ntest hierarchy_surface3_project_session_separates_live_strip_from_history_and_hides_ids ... ok\n\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.14s\n     Running tests/hierarchy_ux_whitebox.rs (/Volumes/extension/tmp/humanagent/ui-v2-hierarchy-target/debug/deps/hierarchy_ux_whitebox-58587e05d9285c50)\n",
+    "ran_at": "2026-12-20T14:57:33Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/multi-client-wasm-sync.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "e: 'test'\n  ...\n# Subtest: P0 cutover-blocker parity: multi-image dataUrl, defaultProvider, ticket kind without fake NEW, focus-safe debounced SSE, and real permissions/safety-guard/diff\nok 6 - P0 cutover-blocker parity: multi-image dataUrl, defaultProvider, ticket kind without fake NEW, focus-safe debounced SSE, and real permissions/safety-guard/diff\n  ---\n  duration_ms: 3.270083\n  type: 'test'\n  ...\n# Subtest: Wave 6A parity & mutual V1<->V2 context switch: MCP opt-in picker, Provider 32k/role routing, Swarm concurrency/berserk, chat_queue ops, session_remove, and Web Speech\nok 7 - Wave 6A parity & mutual V1<->V2 context switch: MCP opt-in picker, Provider 32k/role routing, Swarm concurrency/berserk, chat_queue ops, session_remove, and Web Speech\n  ---\n  duration_ms: 3.761291\n  type: 'test'\n  ...\n# Subtest: UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 surfaces (BUG-UI-V2-HIERARCHY-01)\nok 8 - UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 surfaces (BUG-UI-V2-HIERARCHY-01)\n  ---\n  duration_ms: 4.567375\n  type: 'test'\n  ...\n1..8\n# tests 8\n# suites 0\n# pass 8\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3235.932625\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-20T14:57:36Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 609,
+    "circuits": 140,
+    "chips": 305,
+    "registered_chips": 152,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 296,
+    "permissions": 214,
+    "sealed_refs": 8,
+    "indexed_files": 224,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-20T14:57:38Z",
+  "bug_bound_at": "2026-12-20T14:40:41Z",
+  "verified_at": "2026-12-20T14:57:38Z"
+}

@@ -509,3 +509,228 @@ test('Wave 6A parity & mutual V1<->V2 context switch: MCP opt-in picker, Provide
   });
   assert.equal(JSON.parse(sRem.payload.httpEffects[0].request.bodyJson).seq, 9);
 });
+
+test('UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 surfaces (BUG-UI-V2-HIERARCHY-01)', async () => {
+  const stylesCss = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'styles.css'), 'utf8');
+  for (const cls of ['.tree-branch', '.edge-live', '.edge-wait', '.edge-alert', '.edge-done', '.hist-item', '.role-strip', '.live-strip']) {
+    assert.ok(stylesCss.includes(cls), `styles.css must define ${cls}`);
+  }
+  assert.equal(FORBIDDEN_BLUE_HEX_RE.test(stylesCss), false, 'styles.css must contain zero forbidden blue hex tokens');
+
+  const wasmBytes = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'ha_ui.wasm'));
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const ex = instance.exports;
+
+  const boot = callWasmJson(ex, { cmd: 'boot', viewport_width_px: 1280, live_sync: true });
+  assert.equal(boot.ok, true);
+
+  callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'workspaces',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        globalProjects: [
+          { id: 'global', name: '全局总控', agents: [{ key: 'global:ceo', role: 'ceo', name: 'CEO' }] },
+        ],
+        workspaces: [
+          {
+            id: 'ws-ha',
+            name: 'HumanAgent WS',
+            machineId: 'local',
+            cwd: '/srv/secret/humanagent',
+            projects: [
+              {
+                id: 'humanagent',
+                name: 'HumanAgent',
+                cwd: '/srv/secret/humanagent',
+                agents: [
+                  { key: 'humanagent:explicit', role: 'explicit', name: '交互 Agent' },
+                  { key: 'humanagent:tech_master', role: 'tech_master', name: '技术大师' },
+                ],
+              },
+            ],
+          },
+          {
+            id: 'ws-rn',
+            name: 'router-network WS',
+            machineId: 'local',
+            cwd: '/srv/secret/router-network',
+            projects: [
+              {
+                id: 'proj-43ed7fd5',
+                name: 'router-network',
+                cwd: '/srv/secret/router-network',
+                agents: [
+                  { key: 'proj-43ed7fd5:explicit', role: 'explicit', name: '交互 Agent' },
+                  { key: 'proj-43ed7fd5:tech_master', role: 'tech_master', name: '技术大师' },
+                  { key: 'proj-43ed7fd5:implicit', role: 'implicit', name: '隐式编排' },
+                ],
+              },
+            ],
+          },
+          {
+            id: 'ws-zterm',
+            name: 'ZTerm WS',
+            machineId: 'local',
+            cwd: '/srv/secret/zterm',
+            projects: [
+              {
+                id: 'zterm',
+                name: 'ZTerm',
+                cwd: '/srv/secret/zterm',
+                agents: [{ key: 'zterm:explicit', role: 'explicit', name: '交互 Agent' }],
+              },
+            ],
+          },
+        ],
+      }),
+    },
+  });
+
+  const hydrated = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    include_shell_html: true,
+    action: {
+      act: 'ingest_http_response',
+      tag: 'runtime_status',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        tasksVersion: 42,
+        tasks: [
+          {
+            taskId: 'ha-ask-alert',
+            title: '确认 UI V2 黑白灰层级方案',
+            status: 'waiting',
+            waitingQuestion: '是否确认方案？',
+            projectId: 'humanagent',
+            agentKey: 'humanagent:explicit',
+            turnCount: 4,
+          },
+          {
+            taskId: 'rn-root-live',
+            title: '修复 omniai 路由 403 抖动',
+            status: 'running',
+            projectId: 'proj-43ed7fd5',
+            agentKey: 'proj-43ed7fd5:implicit',
+            turnCount: 7,
+          },
+          {
+            taskId: 'rn-worker-live',
+            parentTaskId: 'rn-root-live',
+            subagentRole: 'worker',
+            title: '更新香港节点映射',
+            status: 'running',
+            projectId: 'proj-43ed7fd5',
+            agentKey: 'proj-43ed7fd5:implicit',
+            turnCount: 3,
+          },
+          {
+            taskId: 'rn-rev-wait',
+            parentTaskId: 'rn-root-live',
+            subagentRole: 'reviewer',
+            title: '等待独立审查签发',
+            status: 'queued',
+            projectId: 'proj-43ed7fd5',
+            agentKey: 'proj-43ed7fd5:implicit',
+            turnCount: 0,
+          },
+          {
+            taskId: 'rn-hist-root',
+            title: '安装 sculta-3d 并落地配套 Skill',
+            status: 'succeeded',
+            projectId: 'proj-43ed7fd5',
+            agentKey: 'proj-43ed7fd5:implicit',
+            turnCount: 3,
+          },
+          {
+            taskId: 'rn-hist-child',
+            parentTaskId: 'rn-hist-root',
+            subagentRole: 'worker',
+            title: '执行安装自检',
+            status: 'succeeded',
+            projectId: 'proj-43ed7fd5',
+            agentKey: 'proj-43ed7fd5:implicit',
+            turnCount: 2,
+          },
+        ],
+      }),
+    },
+  });
+
+  const stripHtmlTags = (html) => html.replace(/<[^>]*>/g, '');
+  const extractAttrValues = (html, attr) =>
+    [...html.matchAll(new RegExp(`${attr}="([^"]*)"`, 'g'))].map((m) => m[1]);
+
+  // 1. CEO Home
+  const ceoC3 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
+  assert.ok(ceoC3.includes('HumanAgent') && ceoC3.includes('router-network') && ceoC3.includes('项目实时态势'), 'CEO Home must show HumanAgent, router-network, and 项目实时态势');
+  assert.ok(ceoC3.indexOf('HumanAgent') < ceoC3.indexOf('router-network'), 'Attention project must appear before live project on CEO Home');
+  assert.ok(ceoC3.includes('空闲项目') && ceoC3.includes('data-toggle-fold="ceo_idle_projects"'), 'Idle projects must fold under ceo_idle_projects');
+  for (const cls of ['tree-branch', 'edge-live', 'edge-wait', 'edge-alert']) {
+    assert.ok(ceoC3.includes(cls), `CEO Home must render ${cls}`);
+  }
+  assert.ok(!stripHtmlTags(ceoC3).includes('proj-43ed7fd5'), 'CEO Home visible text must not leak proj-43ed7fd5');
+  assert.ok(!stripHtmlTags(hydrated.payload.shellHtml).includes('proj-43ed7fd5'), 'CEO Home shellHtml visible text must not leak proj-43ed7fd5');
+  for (const leaked of ['(global:ceo)', '[Agent]', 'Turn #', '/srv/secret/', '安装 sculta-3d 并落地配套 Skill']) {
+    assert.ok(!ceoC3.includes(leaked), `CEO Home must not leak ${leaked}`);
+    assert.ok(!hydrated.payload.shellHtml.includes(leaked), `CEO Home shellHtml must not leak ${leaked}`);
+  }
+
+  // 2. Space Index
+  const c2 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
+  assert.ok(c2.includes('data-toggle-fold="space_proj:proj-43ed7fd5"'), 'Space Index must provide collapsible project toggle');
+  assert.ok(c2.includes('交互 Agent') && c2.includes('技术大师'), 'Space Index must display readable roles');
+  assert.ok(c2.includes('修复 omniai 路由 403 抖动') && c2.includes('tree-branch'), 'Space Index must nest active task tree under live project');
+  assert.ok(c2.includes('data-goto-panel="history"'), 'Space Index must link to history panel');
+  assert.ok(!c2.includes('当前项目角色会话直达') && !c2.includes('(global:ceo)'), 'Space Index must remove old direct-session heading and raw CEO key');
+
+  // 3. Project Session
+  const projSel = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    include_shell_html: true,
+    action: { act: 'select_project', project_id: 'proj-43ed7fd5' },
+  });
+  const projC3 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
+  const projC4 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c4' }).payload.html;
+  assert.ok(projC3.includes('router-network'), 'Project Session must show router-network');
+  for (const role of ['交互 Agent', '技术大师', '隐式编排']) {
+    assert.ok(projC3.includes(role) || projSel.payload.shellHtml.includes(role), `Project Session must show role ${role}`);
+  }
+  assert.ok(!stripHtmlTags(projC3).includes('proj-43ed7fd5:explicit') && !stripHtmlTags(projSel.payload.shellHtml).includes('proj-43ed7fd5:explicit'), 'Project Session visible text must not leak proj-43ed7fd5:explicit');
+  for (const leaked of ['(explicit)', '(implicit)', '[Agent]', 'Turn #']) {
+    assert.ok(!projC3.includes(leaked) && !projSel.payload.shellHtml.includes(leaked), `Project Session must not leak ${leaked}`);
+  }
+  assert.ok(projC3.includes('当前进行中任务树') && projC3.includes('data-toggle-fold="stream_live_strip"'), 'Project Session must show collapsible stream_live_strip');
+  assert.ok(projC3.includes('rn-root-live') && projC3.includes('edge-live') && projC3.includes('edge-wait'), 'Live strip must render rn-root-live with edge-live/edge-wait');
+  assert.ok(!projC3.includes('安装 sculta-3d 并落地配套 Skill'), 'Project Session main stream must exclude completed history tasks');
+  assert.equal((projC3.match(/data-goto-panel="history"/g) || []).length, 1, 'Project Session must have a single history footer link');
+  assert.ok(projC3.includes('查看任务历史'), 'Project Session must show 查看任务历史');
+  assert.ok(projC4.includes('router-network'), 'Composer c4 must show router-network');
+  assert.ok(!stripHtmlTags(projC4).includes('proj-43ed7fd5'), 'Composer c4 visible text must hide proj-43ed7fd5');
+  for (const ph of extractAttrValues(projC4, 'placeholder')) {
+    assert.ok(!ph.includes('proj-43ed7fd5'), `Composer c4 placeholder must hide proj-43ed7fd5: ${ph}`);
+  }
+
+  // 4. History & Board
+  callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'open_panel', panel_tab: 'history' } });
+  const histC6 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c6' }).payload.html;
+  assert.ok(histC6.includes('hist-item') && histC6.includes('安装 sculta-3d 并落地配套 Skill'), 'History tab must render hist-item completed task');
+  assert.ok(histC6.includes('data-toggle-fold="hist_tree:rn-hist-root"'), 'History tab must render expandable child toggle');
+  assert.ok(!histC6.includes('拓扑图') && !histC6.includes('查看 Review 留痕'), 'History rows must omit repeated 拓扑图 and 查看 Review 留痕 buttons');
+
+  callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'open_panel', panel_tab: 'board' } });
+  const boardC6 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c6' }).payload.html;
+  assert.ok(boardC6.includes('修复 omniai 路由 403 抖动'), 'Board tab must show active tasks expanded');
+  assert.ok(boardC6.includes('已完成') && boardC6.includes('data-toggle-fold="board_lane:completed"'), 'Board tab must collapse 已完成 lane');
+  assert.ok(boardC6.includes('已归档') && boardC6.includes('data-toggle-fold="board_lane:archived"'), 'Board tab must collapse 已归档 lane');
+
+  // 5. Task Detail
+  callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'drill_task', task_id: 'rn-root-live' } });
+  const detailC3 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
+  assert.ok(detailC3.includes('<svg') && detailC3.includes('aria-label="任务执行链路图"'), 'Task Detail must render inline monochrome SVG execution chain diagram');
+  assert.ok(detailC3.includes('router-network') && !stripHtmlTags(detailC3).includes('proj-43ed7fd5'), 'Task Detail must show router-network and hide proj-43ed7fd5 in visible text');
+});

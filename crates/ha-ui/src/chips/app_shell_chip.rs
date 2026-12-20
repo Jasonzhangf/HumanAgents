@@ -76,13 +76,9 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
             render_icon_svg(IconId::SpaceMenu, 18, space_dot)
         )
     } else {
-        let active_lbl = if store.active_agent_key == store.ceo_agent_key {
-            "V2 并行灰度 · CEO 全局总控".to_string()
-        } else {
-            format!("V2 并行灰度 · {}", store.active_agent_key)
-        };
+        let active_lbl = store.session_display_label(&store.active_agent_key);
         format!(
-            r#"<div style="display:inline-flex;align-items:center;gap:8px;"><span style="font-size:11.5px;color:var(--text-2);font-family:var(--font-mono);">{}</span><button type="button" class="chip-btn" data-route="nav.bento_hub" title="打开工作台面板">面板</button></div>"#,
+            r#"<div style="display:inline-flex;align-items:center;gap:10px;min-width:0;"><div class="desktop-crumb" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);min-width:0;"><span>空间</span><span>/</span><strong style="color:#ffffff;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{}</strong></div><button type="button" class="chip-btn" data-route="nav.bento_hub" title="打开工作台面板">面板</button></div>"#,
             escape_html(&active_lbl)
         )
     };

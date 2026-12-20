@@ -21,24 +21,32 @@
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
     render_batch_triage_list, render_bento_grid, render_count_pill, render_dot_label,
-    render_hairline_table, render_pill_tab_strip, render_planar_group_box, render_task_action_card,
+    render_hairline_table, render_history_task_tree_item_html, render_live_task_tree_html,
+    render_pill_tab_strip, render_planar_group_box, render_task_action_card,
     render_unified_diff_card, BatchTriageConfig, BentoTileSpec, PlanarGroupRow, TabOption,
     TriageItemRow,
 };
 use crate::ops::{
-    build_raw_media_url, escape_html, project_task_board_lane, render_safe_markdown_html,
+    build_raw_media_url, build_task_tree_nodes, classify_task_timeline_bucket, escape_html,
+    is_task_currently_active, project_task_board_lane, render_safe_markdown_html,
     ui_l0_dom_projection, ui_l0_view_guard, BoardLaneId, DrawerKind, PrimaryScene,
-    UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+    TaskTimelineBucket, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
+    UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::store::UiV2AppStore;
 use ha_types::{SubagentRole, TaskSnapshot, TaskStatus};
+use std::collections::BTreeMap;
 
 const ALL_PANEL_TABS: &[TabOption<'static>] = &[
     TabOption {
         key: "board",
         label: "Board 五泳道",
+    },
+    TabOption {
+        key: "history",
+        label: "任务历史",
     },
     TabOption {
         key: "graph",
@@ -140,11 +148,18 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
 
     let mut out = String::with_capacity(4400);
     if store.scene == PrimaryScene::CeoOriginHome {
-        out.push_str(&format!(
-            r#"<div class="settings-sec-label"><span>CEO 全局统筹百宝箱</span><span>{}</span></div>"#,
-            escape_html(&store.ceo_agent_key)
-        ));
+        out.push_str(
+            r#"<div class="settings-sec-label"><span>CEO 全局统筹百宝箱</span><span>全局总控</span></div>"#,
+        );
         let global_tiles = vec![
+            BentoTileSpec {
+                key: "history".into(),
+                title: "任务历史".into(),
+                subtitle: "已收拢的完成与归档任务".into(),
+                icon: IconId::PanelBoard,
+                dot: DotSemantic::None,
+                action_hint: Some("查看 ›".into()),
+            },
             BentoTileSpec {
                 key: "memory".into(),
                 title: "全局记忆中心".into(),
@@ -181,14 +196,14 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
         out.push_str(&render_bento_grid("data-goto-panel", &global_tiles));
     }
 
-    let proj_name = store
-        .active_project()
-        .map(|p| p.name.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("全局工作台");
+    let proj_name = if store.active_project_id.is_empty() {
+        "全局工作台".to_string()
+    } else {
+        store.project_display_name(Some(&store.active_project_id), None)
+    };
     out.push_str(&format!(
-        r#"<div class="settings-sec-label" style="margin-top:12px;"><span>项目工作台 10 面板（{}）</span><span>不中断对话</span></div>"#,
-        escape_html(proj_name)
+        r#"<div class="settings-sec-label" style="margin-top:12px;"><span>项目工作台面板（{}）</span><span>不中断对话</span></div>"#,
+        escape_html(&proj_name)
     ));
 
     let project_tiles = vec![
@@ -199,6 +214,14 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
             icon: IconId::PanelBoard,
             dot: DotSemantic::Normal,
             action_hint: Some("展开 ›".into()),
+        },
+        BentoTileSpec {
+            key: "history".into(),
+            title: "任务历史".into(),
+            subtitle: "按树查看已完成与归档任务".into(),
+            icon: IconId::PanelBoard,
+            dot: DotSemantic::None,
+            action_hint: Some("查看 ›".into()),
         },
         BentoTileSpec {
             key: "graph".into(),
@@ -291,38 +314,131 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
 
     match active_tab {
         "board" => {
-            let lanes = [
-                BoardLaneId::Running,
-                BoardLaneId::ReadyForReview,
-                BoardLaneId::Waiting,
-                BoardLaneId::Completed,
-                BoardLaneId::Archived,
-            ];
-            for lane in lanes {
-                let matched: Vec<_> = scoped_tasks
-                    .iter()
-                    .copied()
-                    .filter(|t| project_task_board_lane(t) == lane)
-                    .collect();
-                let dot = match lane {
-                    BoardLaneId::Running if !matched.is_empty() => DotSemantic::Normal,
-                    BoardLaneId::ReadyForReview if !matched.is_empty() => DotSemantic::Abnormal,
-                    BoardLaneId::Waiting if !matched.is_empty() => DotSemantic::Abnormal,
-                    _ => DotSemantic::None,
-                };
+            let mut attn_tasks: Vec<&TaskSnapshot> = Vec::new();
+            let mut run_tasks: Vec<&TaskSnapshot> = Vec::new();
+            let mut wait_tasks: Vec<&TaskSnapshot> = Vec::new();
+            let mut done_tasks: Vec<&TaskSnapshot> = Vec::new();
+            let mut arch_tasks: Vec<&TaskSnapshot> = Vec::new();
+
+            for &t in &scoped_tasks {
+                match (classify_task_timeline_bucket(t), project_task_board_lane(t)) {
+                    (TaskTimelineBucket::Archived, _) | (_, BoardLaneId::Archived) => {
+                        arch_tasks.push(t)
+                    }
+                    (TaskTimelineBucket::Attention, _) => attn_tasks.push(t),
+                    (TaskTimelineBucket::History, _) | (_, BoardLaneId::Completed) => {
+                        done_tasks.push(t)
+                    }
+                    (_, BoardLaneId::ReadyForReview) => attn_tasks.push(t),
+                    (_, BoardLaneId::Running) => run_tasks.push(t),
+                    (_, BoardLaneId::Waiting) => wait_tasks.push(t),
+                }
+            }
+
+            for (label, list, dot) in [
+                (
+                    "待拍板 / 阻塞",
+                    &attn_tasks,
+                    if attn_tasks.is_empty() {
+                        DotSemantic::None
+                    } else {
+                        DotSemantic::Abnormal
+                    },
+                ),
+                (
+                    BoardLaneId::Running.label(),
+                    &run_tasks,
+                    if run_tasks.is_empty() {
+                        DotSemantic::None
+                    } else {
+                        DotSemantic::Normal
+                    },
+                ),
+                (BoardLaneId::Waiting.label(), &wait_tasks, DotSemantic::None),
+            ] {
                 out.push_str(&format!(
-                    r#"<div class="settings-sec-label"><span>{}</span><span>{}</span></div>"#,
-                    escape_html(lane.label()),
-                    render_count_pill(&format!("{}", matched.len()), dot)
+                    r#"<div class="settings-sec-label"><span>{label}</span><span>{}</span></div>"#,
+                    render_count_pill(&format!("{}", list.len()), dot)
                 ));
-                if matched.is_empty() {
+                if list.is_empty() {
                     out.push_str(
                         r#"<div class="group-box" style="padding:10px 14px;font-size:12px;color:var(--text-2);">当前泳道无任务</div>"#,
                     );
                 } else {
-                    for snap in matched {
-                        out.push_str(&render_task_action_card(snap));
+                    let tree = build_task_tree_nodes(list);
+                    out.push_str(&render_live_task_tree_html(&tree, false));
+                }
+            }
+
+            for (label, fold_key, list) in [
+                (BoardLaneId::Completed.label(), "board_lane:completed", &done_tasks),
+                (BoardLaneId::Archived.label(), "board_lane:archived", &arch_tasks),
+            ] {
+                let is_open = store.folds.is_open(fold_key);
+                let glyph = if is_open { "▾" } else { "▸" };
+                let hint = if is_open { "收起" } else { "展开" };
+                out.push_str(&format!(
+                    r#"<button type="button" class="fold-trigger" data-toggle-fold="{fold_key}" aria-expanded="{is_open}"><span>{glyph} {label}（{}）</span><span>{hint}</span></button>"#,
+                    list.len()
+                ));
+                if is_open {
+                    if list.is_empty() {
+                        out.push_str(
+                            r#"<div class="group-box" style="padding:10px 14px;font-size:12px;color:var(--text-2);">当前泳道无任务</div>"#,
+                        );
+                    } else {
+                        let tree = build_task_tree_nodes(list);
+                        for node in &tree {
+                            out.push_str(&render_history_task_tree_item_html(node, &store.folds));
+                        }
                     }
+                }
+            }
+        }
+        "history" => {
+            let hist_tasks: Vec<&TaskSnapshot> = scoped_tasks
+                .iter()
+                .copied()
+                .filter(|t| {
+                    matches!(
+                        classify_task_timeline_bucket(t),
+                        TaskTimelineBucket::History | TaskTimelineBucket::Archived
+                    )
+                })
+                .collect();
+            if hist_tasks.is_empty() {
+                out.push_str(
+                    r#"<div class="group-box" style="padding:14px;font-size:12.5px;color:var(--text-2);">当前作用域暂无已完成任务历史</div>"#,
+                );
+            } else if store.scene == PrimaryScene::CeoOriginHome
+                || store.active_agent_key.starts_with("global:")
+                || store.active_project_id.is_empty()
+            {
+                let mut grouped: BTreeMap<String, Vec<&TaskSnapshot>> = BTreeMap::new();
+                for t in hist_tasks {
+                    let pname = store
+                        .project_display_name(t.project_id.as_deref(), t.agent_key.as_deref());
+                    grouped.entry(pname).or_default().push(t);
+                }
+                for (pname, group_tasks) in grouped {
+                    let tree = build_task_tree_nodes(&group_tasks);
+                    out.push_str(&format!(
+                        r#"<div class="hist-group-head"><span>{}</span><span style="color:var(--text-2);">{}</span></div>"#,
+                        escape_html(&pname),
+                        tree.len()
+                    ));
+                    for node in &tree {
+                        out.push_str(&render_history_task_tree_item_html(node, &store.folds));
+                    }
+                }
+            } else {
+                let tree = build_task_tree_nodes(&hist_tasks);
+                out.push_str(&format!(
+                    r#"<div class="hist-group-head"><span>已完成与已归档任务</span><span style="color:var(--text-2);">{}</span></div>"#,
+                    tree.len()
+                ));
+                for node in &tree {
+                    out.push_str(&render_history_task_tree_item_html(node, &store.folds));
                 }
             }
         }
@@ -409,8 +525,8 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                 .unwrap_or("全局总控作用域");
             let mut rows = vec![
                 PlanarGroupRow::static_kv(
-                    "当前活跃会话键",
-                    store.active_agent_key.clone(),
+                    "当前活跃会话",
+                    store.session_display_label(&store.active_agent_key),
                     DotSemantic::Normal,
                 ),
                 PlanarGroupRow::static_kv("工作区主路径", cwd, DotSemantic::Normal),
@@ -503,8 +619,23 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
             }
             out.push_str(&render_planar_group_box(&rows));
             out.push_str(&swarm_card);
-            for snap in scoped_tasks {
-                out.push_str(&render_task_action_card(snap));
+            let active_overview_tasks: Vec<&TaskSnapshot> = scoped_tasks
+                .iter()
+                .copied()
+                .filter(|t| is_task_currently_active(t))
+                .collect();
+            let history_overview_count = scoped_tasks.len().saturating_sub(active_overview_tasks.len());
+            if !active_overview_tasks.is_empty() {
+                out.push_str(
+                    r#"<div class="settings-sec-label"><span>当前进行中任务</span><span>Active</span></div>"#,
+                );
+                let tree = build_task_tree_nodes(&active_overview_tasks);
+                out.push_str(&render_live_task_tree_html(&tree, false));
+            }
+            if history_overview_count > 0 {
+                out.push_str(&format!(
+                    r#"<button type="button" class="history-footer-link" data-goto-panel="history" style="width:100%;"><span>已完成历史任务（{history_overview_count} 项）</span><span>查看任务历史 ›</span></button>"#
+                ));
             }
         }
         "bugs" => {
@@ -621,17 +752,19 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
         }
         "members" => {
             if let Some(proj) = store.active_project() {
+                let pname = store.project_display_name(Some(&proj.id), None);
                 out.push_str(&format!(
                     r#"<div class="settings-sec-label"><span>项目角色会话（{} · 点击进入会话或停止推理）</span><span>Project</span></div>"#,
-                    escape_html(&proj.name)
+                    escape_html(&pname)
                 ));
                 for ag in &proj.agents {
                     let is_cur = ag.key == store.active_agent_key;
                     let ak_esc = escape_html(&ag.key);
+                    let role_label = store.role_display_for_agent(&ag.key);
                     out.push_str(&format!(
-                        r#"<div class="group-box" style="padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><div><div style="font-weight:600;color:#ffffff;font-size:13px;">{} ({})</div><div style="font-size:11.5px;color:var(--text-2);font-family:var(--font-mono);">{ak_esc}</div></div><div style="display:flex;gap:6px;"><button type="button" class="chip-btn" data-bop="runtime:{ak_esc}:stop_agent">停止执行</button><button type="button" class="chip-btn" data-select-session="{ak_esc}" style="{}">{}</button></div></div>"#,
-                        escape_html(&ag.name),
-                        escape_html(&ag.role),
+                        r#"<div class="group-box" style="padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><div><div style="font-weight:600;color:#ffffff;font-size:13px;">{}</div><div style="font-size:11.5px;color:var(--text-2);">{}</div></div><div style="display:flex;gap:6px;"><button type="button" class="chip-btn" data-bop="runtime:{ak_esc}:stop_agent">停止执行</button><button type="button" class="chip-btn" data-select-session="{ak_esc}" style="{}">{}</button></div></div>"#,
+                        escape_html(&role_label),
+                        escape_html(&pname),
                         if is_cur {
                             "background:#ffffff;color:#000000;font-weight:650;"
                         } else {
@@ -651,6 +784,7 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                     .iter()
                     .map(|ag| {
                         let is_cur = ag.key == store.active_agent_key;
+                        let role_label = store.role_display_for_agent(&ag.key);
                         PlanarGroupRow {
                             leading_icon: Some((
                                 IconId::CeoHome,
@@ -660,8 +794,8 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                                     DotSemantic::None
                                 },
                             )),
-                            title: format!("{} ({})", ag.name, ag.role),
-                            subtitle: Some(ag.key.clone()),
+                            title: role_label,
+                            subtitle: Some("全局总控".to_string()),
                             trailing_text: Some(
                                 if is_cur { "当前会话" } else { "进入会话 ›" }.to_string(),
                             ),
@@ -1157,8 +1291,8 @@ mod tests {
         assert!(bento.contains("Graph 拓扑调用链"));
 
         for tab in [
-            "board", "graph", "design", "overview", "bugs", "tickets", "members", "patrol",
-            "browser", "inbox", "memory", "stats",
+            "board", "history", "graph", "design", "overview", "bugs", "tickets", "members",
+            "patrol", "browser", "inbox", "memory", "stats",
         ] {
             store
                 .apply_action(UiV2Action::OpenPanel {

@@ -1,24 +1,53 @@
-//! Tier-2 Composite Surface Chip `C2 SpaceIndexChip` (`O12 UiCircuit2 + MC01 + MC02`).
+//! Tier-2 Composite Surface Chip `C2 SpaceIndexChip` (`O12 UiCircuit2 + MC01 + MC07`).
 //!
-//! Renders the Top-Left (`=`) Workspace, Global Agent Session & Cross-Machine Project Switcher:
-//! - Connection & account whisper header pill (`MC01`) + Global Emergency Brake (`全局暂停/恢复`);
-//! - CEO Origin Home entry + clickable Global Agent Sessions (`global:implicit`, `global:auditor`, etc.)
-//!   + 4 Global Views (`Memory`, `Stats`, `Inbox`, `Patrol`);
-//! - Local & Cross-Machine Projects grouped via `MC02 PlanarGroupListChip`, with 1-click jump to
-//!   any project or any agent role (`explicit` / `implicit` / `auditor`) inside the active project;
-//! - Bottom dock: `+ Workspace 目录`, `切回 V1`, and `⚙` quick triggers.
+//! Renders the monochrome collapsible Workspace, Project & Runtime-Line Tree Switcher:
+//! - Header: connection whisper pill (`MC01`) + Global Emergency Brake (`data-ui-act="toggle-global-pause"`);
+//! - `全局总控` root node (`CEO 全局总控`, clickable `data-select-session="{ceo_agent_key}"`)
+//!   with indented `全局任务历史` (`data-goto-panel="history"`) child branch;
+//! - `项目空间` sorted by Attention -> Live -> Idle, each project collapsible via
+//!   `data-toggle-fold="space_proj:{id}"` with readable user-facing roles, active background roles,
+//!   nested monochrome active task trees (`render_live_task_tree_html`), and `任务历史` link;
+//! - Compact 4-item global footer (`记忆`, `算力`, `巡检`, `工作区`) plus quick utility actions.
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
-    render_count_pill, render_icon_whisper_pill, render_planar_group_box, PlanarGroupRow,
+    render_count_pill, render_icon_whisper_pill, render_live_task_tree_html,
 };
 use crate::ops::{
-    escape_html, ui_l0_dom_projection, ui_l0_view_guard, PrimaryScene, UiL0DomProjection,
+    build_task_tree_nodes, classify_task_timeline_bucket, escape_html, is_role_always_visible,
+    is_task_currently_active, resolve_role_display_label, resolve_role_display_row,
+    ui_l0_dom_projection, ui_l0_view_guard, PrimaryScene, TaskTimelineBucket, UiL0DomProjection,
     UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
-use appsdk_chip_compiler::compile_chips;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::store::{AgentSessionEntry, UiV2AppStore};
+use appsdk_chip_compiler::compile_chips;
+use ha_types::TaskSnapshot;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+
+#[derive(Debug, Clone)]
+pub struct SpaceRoleTreeNodeVm {
+    pub key: String,
+    pub label: String,
+    pub is_active: bool,
+    pub edge_cls: &'static str,
+    pub state_cls: &'static str,
+    pub status_text: String,
+    pub nested_task_tree_html: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpaceProjectTreeNodeVm {
+    pub id: String,
+    pub name: String,
+    pub dot_cls: &'static str,
+    pub state_cls: &'static str,
+    pub state_text: &'static str,
+    pub is_selected: bool,
+    pub is_expanded: bool,
+    pub priority_rank: u8,
+    pub roles: Vec<SpaceRoleTreeNodeVm>,
+    pub orphan_task_tree_html: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct SpaceIndexViewModel {
@@ -27,14 +56,47 @@ pub struct SpaceIndexViewModel {
     pub conn_dot: DotSemantic,
     pub global_paused: bool,
     pub is_ceo_home: bool,
+    pub is_ceo_active: bool,
     pub ceo_agent_key: String,
-    pub active_agent_key: String,
-    pub global_rows: Vec<PlanarGroupRow>,
-    pub global_agent_pills: Vec<AgentSessionEntry>,
-    pub pinned_project_rows: Vec<PlanarGroupRow>,
-    pub cross_host_rows: Vec<PlanarGroupRow>,
-    pub active_project_agents: Vec<AgentSessionEntry>,
+    pub ceo_dot_cls: &'static str,
+    pub ceo_state_cls: &'static str,
+    pub ceo_state_text: String,
+    pub extra_global_agents: Vec<SpaceRoleTreeNodeVm>,
+    pub projects: Vec<SpaceProjectTreeNodeVm>,
     pub live_hydrating: bool,
+    pub v1_switch_href: String,
+    pub memory_pending_count: usize,
+    pub online_hosts_count: usize,
+}
+
+fn friendly_role_label(ag: &AgentSessionEntry) -> String {
+    if let Some(row) = resolve_role_display_row(&ag.role) {
+        return row.display_label.to_string();
+    }
+    let name = ag.name.trim();
+    if !name.is_empty() {
+        return name.to_string();
+    }
+    resolve_role_display_label(&ag.role).to_string()
+}
+
+fn role_sort_rank(role: &str) -> u8 {
+    resolve_role_display_row(role)
+        .map(|r| r.sort_rank)
+        .unwrap_or(99)
+}
+
+fn role_bucket_metrics(tasks: &[&TaskSnapshot]) -> (bool, bool) {
+    let mut has_alert = false;
+    let mut has_live = false;
+    for task in tasks {
+        match classify_task_timeline_bucket(task) {
+            TaskTimelineBucket::Attention => has_alert = true,
+            TaskTimelineBucket::Active => has_live = true,
+            TaskTimelineBucket::History | TaskTimelineBucket::Archived => {}
+        }
+    }
+    (has_alert, has_live)
 }
 
 fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, String> {
@@ -46,125 +108,176 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
     let account_pill_label = format!("{} · {}", store.conn.profile.label(), handle);
     let is_ceo_active = store.scene == PrimaryScene::CeoOriginHome
         && store.active_agent_key == store.ceo_agent_key;
+    let ceo_dot = store.ceo_pulse_dot();
+    let pending_cnt = store.pending_approval_count();
+    let ceo_dot_cls = match ceo_dot {
+        DotSemantic::Abnormal => "alert",
+        DotSemantic::Normal => "live",
+        DotSemantic::None => "idle",
+    };
+    let ceo_state_cls = if ceo_dot == DotSemantic::Abnormal {
+        " is-alert"
+    } else if ceo_dot == DotSemantic::Normal && !is_ceo_active {
+        " is-live"
+    } else {
+        ""
+    };
+    let ceo_state_text = if is_ceo_active {
+        "当前".to_string()
+    } else if pending_cnt > 0 {
+        format!("{pending_cnt} 待审")
+    } else {
+        "进入".to_string()
+    };
 
-    let global_rows = vec![
-        PlanarGroupRow {
-            leading_icon: Some((
-                IconId::CeoHome,
-                if is_ceo_active {
-                    store.ceo_pulse_dot()
-                } else {
-                    DotSemantic::None
-                },
-            )),
-            title: format!("CEO 全局总控主页 ({})", store.ceo_agent_key),
-            subtitle: Some("默认起点 · 跨项目统筹与审批".to_string()),
-            trailing_text: Some(if is_ceo_active { "当前" } else { "进入 ›" }.to_string()),
-            trailing_dot: DotSemantic::None,
-            action_attr: Some(("data-select-session".into(), store.ceo_agent_key.clone())),
-            highlighted: is_ceo_active,
-        },
-        PlanarGroupRow::interactive(
-            Some((
-                IconId::PanelMemory,
-                if store.memory_candidates.is_empty() {
-                    DotSemantic::None
-                } else {
-                    DotSemantic::Normal
-                },
-            )),
-            "全局记忆中心 (Reviewer 审批)",
-            None,
-            format!("{} 待审 ›", store.memory_candidates.len()),
-            "data-goto-panel",
-            "memory",
-        ),
-        PlanarGroupRow::interactive(
-            Some((IconId::PanelStats, DotSemantic::Normal)),
-            "跨机算力与低功耗监控",
-            None,
-            format!(
-                "{} 台在线 ›",
-                store.hosts.iter().filter(|h| h.online).count().max(1)
-            ),
-            "data-goto-panel",
-            "stats",
-        ),
-        PlanarGroupRow::interactive(
-            Some((IconId::PanelInbox, DotSemantic::None)),
-            "跨 Agent 通讯与工作区目录",
-            None,
-            "管理 ›",
-            "data-goto-panel",
-            "inbox",
-        ),
-        PlanarGroupRow::interactive(
-            Some((IconId::PanelPatrol, DotSemantic::Normal)),
-            "全局 2h 巡检与自愈 Playbook",
-            None,
-            "查看 ›",
-            "data-goto-panel",
-            "patrol",
-        ),
-    ];
+    let all_active_tasks: Vec<&TaskSnapshot> = store
+        .sse_store
+        .tasks()
+        .values()
+        .filter(|t| is_task_currently_active(t))
+        .collect();
 
-    let mut pinned_project_rows = Vec::new();
-    let mut cross_host_rows = Vec::new();
-
-    for proj in &store.projects {
-        let dot = if proj.alert_count > 0 {
-            DotSemantic::Abnormal
-        } else if proj.running_count > 0 {
-            DotSemantic::Normal
-        } else {
-            DotSemantic::None
-        };
-        let host_label = store
-            .hosts
-            .iter()
-            .find(|h| h.host_id == proj.host_id)
-            .map(|h| h.display_name.as_str())
-            .unwrap_or(proj.host_id.as_str());
-        let trailing = if proj.alert_count > 0 {
-            format!("{} 待拍板", proj.alert_count)
-        } else if proj.running_count > 0 {
-            format!("{} 运行", proj.running_count)
-        } else {
-            "进入 ›".to_string()
-        };
-        let is_selected = store.scene == PrimaryScene::ProjectExplicitSession
-            && store.active_project_id == proj.id;
-        let row = PlanarGroupRow {
-            leading_icon: Some((
-                if proj.pinned {
-                    IconId::ActPin
-                } else {
-                    IconId::ActFolder
-                },
-                dot,
-            )),
-            title: proj.name.clone(),
-            subtitle: Some(format!("{} · {}", proj.workspace_group, host_label)),
-            trailing_text: Some(trailing),
-            trailing_dot: dot,
-            action_attr: Some(("data-select-project".into(), proj.id.clone())),
-            highlighted: is_selected,
-        };
-        if proj.pinned {
-            pinned_project_rows.push(row);
-        } else {
-            cross_host_rows.push(row);
+    let mut extra_global_agents = Vec::new();
+    for ag in &store.global_agents {
+        if ag.key == store.ceo_agent_key {
+            continue;
         }
+        let owned: Vec<&TaskSnapshot> = all_active_tasks
+            .iter()
+            .copied()
+            .filter(|t| t.agent_key.as_deref() == Some(ag.key.as_str()))
+            .collect();
+        let is_active = ag.key == store.active_agent_key;
+        if owned.is_empty() && !is_active {
+            continue;
+        }
+        let (has_alert, has_live) = role_bucket_metrics(&owned);
+        let (edge_cls, state_cls, status_text) = if has_alert {
+            ("edge-alert", " is-alert", "待确认".to_string())
+        } else if has_live {
+            ("edge-live", " is-live", "运行中".to_string())
+        } else if is_active {
+            ("edge-done", "", "当前".to_string())
+        } else {
+            ("edge-done", "", "空闲".to_string())
+        };
+        let nested_task_tree_html = if owned.is_empty() {
+            String::new()
+        } else {
+            let tree = build_task_tree_nodes(&owned);
+            render_live_task_tree_html(&tree, true)
+        };
+        extra_global_agents.push(SpaceRoleTreeNodeVm {
+            key: ag.key.clone(),
+            label: friendly_role_label(ag),
+            is_active,
+            edge_cls,
+            state_cls,
+            status_text,
+            nested_task_tree_html,
+        });
     }
 
-    let active_project_agents = if store.scene == PrimaryScene::ProjectExplicitSession {
-        store
-            .active_project()
-            .map(|p| p.agents.clone())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let mut projects = Vec::with_capacity(store.projects.len());
+    for proj in &store.projects {
+        let proj_active_tasks: Vec<&TaskSnapshot> = all_active_tasks
+            .iter()
+            .copied()
+            .filter(|t| store.task_belongs_to_project(t, &proj.id))
+            .collect();
+        let (tasks_alert, tasks_live) = role_bucket_metrics(&proj_active_tasks);
+        let has_alert = proj.alert_count > 0 || tasks_alert;
+        let has_live = proj.running_count > 0 || tasks_live;
+
+        let (priority_rank, dot_cls, state_cls, state_text) = if has_alert {
+            (0, "alert", " is-alert", "待确认")
+        } else if has_live {
+            (1, "live", " is-live", "运行中")
+        } else {
+            (2, "idle", "", "空闲")
+        };
+
+        let is_selected = store.scene == PrimaryScene::ProjectExplicitSession
+            && store.active_project_id == proj.id;
+        let fold_key = format!("space_proj:{}", proj.id);
+        let is_expanded = store
+            .folds
+            .is_open_or(&fold_key, store.is_space_project_default_open(&proj.id));
+
+        let mut sorted_agents: Vec<&AgentSessionEntry> = proj.agents.iter().collect();
+        sorted_agents.sort_by_key(|a| role_sort_rank(&a.role));
+
+        let mut assigned_task_ids = Vec::new();
+        let mut roles = Vec::new();
+        for ag in sorted_agents {
+            let owned: Vec<&TaskSnapshot> = proj_active_tasks
+                .iter()
+                .copied()
+                .filter(|t| t.agent_key.as_deref() == Some(ag.key.as_str()))
+                .collect();
+            let is_cur_role = ag.key == store.active_agent_key;
+            let always_visible = is_role_always_visible(&ag.role);
+            if !always_visible && owned.is_empty() && !is_cur_role {
+                continue;
+            }
+            for t in &owned {
+                assigned_task_ids.push(t.task_id.as_str());
+            }
+            let (role_alert, role_live) = role_bucket_metrics(&owned);
+            let (edge_cls, role_state_cls, status_text) = if role_alert {
+                ("edge-alert", " is-alert", "待确认".to_string())
+            } else if role_live {
+                ("edge-live", " is-live", "运行中".to_string())
+            } else if is_cur_role {
+                ("edge-done", "", "当前".to_string())
+            } else {
+                ("edge-done", "", "空闲".to_string())
+            };
+            let nested_task_tree_html = if owned.is_empty() {
+                String::new()
+            } else {
+                let tree = build_task_tree_nodes(&owned);
+                render_live_task_tree_html(&tree, true)
+            };
+            roles.push(SpaceRoleTreeNodeVm {
+                key: ag.key.clone(),
+                label: friendly_role_label(ag),
+                is_active: is_cur_role,
+                edge_cls,
+                state_cls: role_state_cls,
+                status_text,
+                nested_task_tree_html,
+            });
+        }
+
+        let orphan_tasks: Vec<&TaskSnapshot> = proj_active_tasks
+            .iter()
+            .copied()
+            .filter(|t| !assigned_task_ids.contains(&t.task_id.as_str()))
+            .collect();
+        let orphan_task_tree_html = if orphan_tasks.is_empty() {
+            String::new()
+        } else {
+            let tree = build_task_tree_nodes(&orphan_tasks);
+            render_live_task_tree_html(&tree, true)
+        };
+
+        projects.push(SpaceProjectTreeNodeVm {
+            id: proj.id.clone(),
+            name: proj.name.clone(),
+            dot_cls,
+            state_cls,
+            state_text,
+            is_selected,
+            is_expanded,
+            priority_rank,
+            roles,
+            orphan_task_tree_html,
+        });
+    }
+
+    // Stable sort: Attention (0) -> Live (1) -> Idle (2)
+    projects.sort_by_key(|p| p.priority_rank);
 
     Ok(SpaceIndexViewModel {
         account_pill_label,
@@ -172,15 +285,31 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         conn_dot: store.conn.status_dot(),
         global_paused: store.remote_flags.global_paused,
         is_ceo_home: store.scene == PrimaryScene::CeoOriginHome,
+        is_ceo_active,
         ceo_agent_key: store.ceo_agent_key.clone(),
-        active_agent_key: store.active_agent_key.clone(),
-        global_rows,
-        global_agent_pills: store.global_agents.clone(),
-        pinned_project_rows,
-        cross_host_rows,
-        active_project_agents,
+        ceo_dot_cls,
+        ceo_state_cls,
+        ceo_state_text,
+        extra_global_agents,
+        projects,
         live_hydrating: store.live_hydrating,
+        v1_switch_href: store.v1_switch_href(),
+        memory_pending_count: store.memory_candidates.len(),
+        online_hosts_count: store.hosts.iter().filter(|h| h.online).count().max(1),
     })
+}
+
+fn emit_role_branch_html(out: &mut String, role: &SpaceRoleTreeNodeVm) {
+    let active_cls = if role.is_active { " is-active" } else { "" };
+    out.push_str(&format!(
+        r#"<div class="tree-branch {}"><button type="button" class="rail-role-btn{active_cls}" data-select-session="{}"><span>{}</span><span class="node-state{}">{}</span></button>{}</div>"#,
+        role.edge_cls,
+        escape_html(&role.key),
+        escape_html(&role.label),
+        role.state_cls,
+        escape_html(&role.status_text),
+        role.nested_task_tree_html
+    ));
 }
 
 fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
@@ -196,88 +325,86 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         render_count_pill("正常 · 急停", DotSemantic::Normal)
     };
 
-    let mut out = String::with_capacity(4200);
+    let mut out = String::with_capacity(4800);
     out.push_str(&format!(
-        r#"<aside class="ha-space-index" aria-label="空间与跨机项目索引"><div class="space-idx-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">{conn_pill}<button type="button" class="text-link-mini" data-ui-act="toggle-global-pause">{brake_pill}</button></div>"#
+        r#"<aside class="ha-space-index space-rail" aria-label="空间与跨机项目索引"><div class="rail-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 12px 10px;border-bottom:1px solid var(--hairline);">{conn_pill}<button type="button" class="brake-btn" data-ui-act="toggle-global-pause">{brake_pill}</button></div><div class="rail-scroll">"#
     ));
 
+    out.push_str(r#"<div class="rail-section-label"><span>全局总控</span></div>"#);
+    let ceo_head_cls = if vm.is_ceo_active { " is-active" } else { "" };
     out.push_str(&format!(
-        r#"<div class="settings-sec-label"><span>主页与全局统筹</span><span>{}</span></div>"#,
-        escape_html(&vm.ceo_agent_key)
+        r#"<div class="rail-proj-wrap"><div class="rail-proj-head{ceo_head_cls}"><button type="button" class="rail-proj-left" data-select-session="{}"><span class="dot {}"></span><span class="rail-proj-title">CEO 全局总控</span></button><span class="node-state{}">{}</span></div><div class="tree-children">"#,
+        escape_html(&vm.ceo_agent_key),
+        vm.ceo_dot_cls,
+        vm.ceo_state_cls,
+        escape_html(&vm.ceo_state_text)
     ));
-    out.push_str(&render_planar_group_box(&vm.global_rows));
-
-    if vm.global_agent_pills.len() > 1 {
-        out.push_str(
-            r#"<div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 12px;">"#,
-        );
-        for ag in &vm.global_agent_pills {
-            let is_cur = ag.key == vm.active_agent_key;
-            let style = if is_cur {
-                "background:#ffffff;color:#000000;font-weight:650;"
-            } else {
-                ""
-            };
-            out.push_str(&format!(
-                r#"<button type="button" class="chip-btn" data-select-session="{}" style="{style}">{}</button>"#,
-                escape_html(&ag.key),
-                escape_html(&ag.name)
-            ));
-        }
-        out.push_str("</div>");
+    for ag in &vm.extra_global_agents {
+        emit_role_branch_html(&mut out, ag);
     }
+    out.push_str(
+        r#"<div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="history"><span>全局任务历史</span><span>›</span></button></div></div></div>"#,
+    );
 
-    if !vm.pinned_project_rows.is_empty() {
-        out.push_str(
-            r#"<div class="settings-sec-label"><span>工作区项目（点击进入交互会话）</span><span>Projects</span></div>"#,
-        );
-        out.push_str(&render_planar_group_box(&vm.pinned_project_rows));
-    }
-
-    if !vm.cross_host_rows.is_empty() {
-        out.push_str(
-            r#"<div class="settings-sec-label"><span>跨机发现项目（节点）</span><span>Cluster</span></div>"#,
-        );
-        out.push_str(&render_planar_group_box(&vm.cross_host_rows));
-    }
-
-    if vm.pinned_project_rows.is_empty() && vm.cross_host_rows.is_empty() {
+    out.push_str(
+        r#"<div class="rail-section-label"><span>项目空间</span><span>按状态排序</span></div>"#,
+    );
+    if vm.projects.is_empty() {
         let msg = if vm.live_hydrating {
             "正在同步守护进程真实工作区与项目..."
         } else {
-            "当前暂无已注册项目 · 点击下方「+ Workspace」添加"
+            "当前暂无已注册项目 · 点击下方「工作区」添加"
         };
         out.push_str(&format!(
             r#"<div class="group-box" style="padding:12px 14px;font-size:12.5px;color:var(--text-2);">{msg}</div>"#
         ));
-    }
-
-    if vm.active_project_agents.len() > 1 {
-        out.push_str(
-            r#"<div class="settings-sec-label"><span>当前项目角色会话直达</span><span>Sessions</span></div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">"#,
-        );
-        for ag in &vm.active_project_agents {
-            let is_cur = ag.key == vm.active_agent_key;
-            let style = if is_cur {
-                "background:#ffffff;color:#000000;font-weight:650;"
-            } else {
-                ""
-            };
+    } else {
+        for proj in &vm.projects {
+            let head_cls = if proj.is_selected { " is-active" } else { "" };
+            let caret = if proj.is_expanded { "▾" } else { "▸" };
+            let fold_key = format!("space_proj:{}", proj.id);
+            let esc_id = escape_html(&proj.id);
+            let esc_name = escape_html(&proj.name);
             out.push_str(&format!(
-                r#"<button type="button" class="chip-btn" data-select-session="{}" style="{style}">{}</button>"#,
-                escape_html(&ag.key),
-                escape_html(&ag.name)
+                r#"<div class="rail-proj-wrap"><div class="rail-proj-head{head_cls}"><span class="rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="rail-proj-left" data-select-project="{esc_id}"><span class="dot {}"></span><span class="rail-proj-title">{esc_name}</span></button></span><span class="node-state{}">{}</span></div>"#,
+                escape_html(&fold_key),
+                proj.is_expanded,
+                proj.dot_cls,
+                proj.state_cls,
+                escape_html(proj.state_text)
             ));
+            if proj.is_expanded {
+                out.push_str(r#"<div class="tree-children">"#);
+                for role in &proj.roles {
+                    emit_role_branch_html(&mut out, role);
+                }
+                if !proj.orphan_task_tree_html.is_empty() {
+                    out.push_str(&proj.orphan_task_tree_html);
+                }
+                out.push_str(
+                    r#"<div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="history"><span>任务历史</span><span>›</span></button></div></div>"#,
+                );
+            }
+            out.push_str("</div>");
         }
-        out.push_str("</div>");
     }
+    out.push_str("</div>");
 
+    let mem_hint = if vm.memory_pending_count > 0 {
+        format!("记忆 ({})", vm.memory_pending_count)
+    } else {
+        "记忆".to_string()
+    };
+    let stats_hint = format!("算力 · {}", vm.online_hosts_count);
+    let v1_href = escape_html(&vm.v1_switch_href);
     out.push_str(&format!(
-        r#"<div class="space-idx-foot" style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:14px;"><button type="button" class="mini-pill-action" data-goto-panel="inbox" style="flex:1;">{}<span>+ Workspace</span></button><a href="/" class="mini-pill-action" style="text-decoration:none;" title="切回 V1 生产界面">V1 ↗</a><button type="button" class="mini-pill-action" data-route="nav.settings.client" aria-label="系统配置">{}</button></div></aside>"#,
-        render_icon_svg(IconId::ActFolder, 15, DotSemantic::None),
+        r#"<div class="rail-foot"><button type="button" class="foot-mini" data-goto-panel="memory"><span>{}</span></button><button type="button" class="foot-mini" data-goto-panel="stats" title="{}"><span>算力</span></button><button type="button" class="foot-mini" data-goto-panel="patrol"><span>巡检</span></button><button type="button" class="foot-mini" data-goto-panel="inbox"><span>工作区</span></button></div><div class="space-idx-foot" style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 10px 10px;border-top:1px solid var(--hairline);"><button type="button" class="mini-pill-action" data-goto-panel="inbox" style="flex:1;">{}<span>+ Workspace</span></button><a href="{v1_href}" class="mini-pill-action" data-switch-ui-v1="1" style="text-decoration:none;" title="切回 V1 生产界面">V1 ↗</a><button type="button" class="mini-pill-action" data-route="nav.settings.client" aria-label="系统配置">{}</button></div></aside>"#,
+        escape_html(&mem_hint),
+        escape_html(&stats_hint),
+        render_icon_svg(IconId::ActFolder, 14, DotSemantic::None),
         render_icon_svg(
             IconId::SysGear,
-            16,
+            15,
             if vm.is_ceo_home {
                 DotSemantic::None
             } else {
@@ -343,12 +470,16 @@ mod tests {
     fn renders_ceo_origin_clickable_sessions_projects_and_emergency_brake() {
         let store = UiV2AppStore::new(392);
         let html = render_space_index_chip(&store).unwrap();
-        assert!(html.contains("CEO 全局总控主页"));
+        assert!(html.contains("CEO 全局总控"));
+        assert!(!html.contains("(global:ceo)"));
+        assert!(!html.contains("当前项目角色会话直达"));
         assert!(html.contains("HumanAgent"));
         assert!(html.contains("ZTerm 跨机终端"));
         assert!(html.contains(r#"data-select-session="global:ceo""#));
         assert!(html.contains(r#"data-select-project="humanagent""#));
+        assert!(html.contains(r#"data-toggle-fold="space_proj:humanagent""#));
+        assert!(html.contains(r#"data-goto-panel="history""#));
         assert!(html.contains(r#"data-ui-act="toggle-global-pause""#));
-        assert!(!html.contains("3b82f6"));
+        assert!(!html.to_ascii_lowercase().contains("3b82f6"));
     }
 }
