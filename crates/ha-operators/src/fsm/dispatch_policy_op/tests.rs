@@ -1,6 +1,5 @@
 use super::*;
 
-    use super::*;
 
     #[test]
     fn admission_table_enforces_contract_3_and_ablates_fuzzy_or_synonym_fallbacks() {

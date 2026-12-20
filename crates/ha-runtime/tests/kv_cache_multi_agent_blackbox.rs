@@ -753,9 +753,23 @@ async fn blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints() 
         imp_msgs[swarm_idx]["content"][0].get("cache_control").is_none(),
         "BP3/BP4 must NOT land on <project-swarm-concurrency> wrapper in multi-step turn"
     );
+    let trailing_tool_result = imp_msgs
+        .iter()
+        .rev()
+        .find(|m| m.to_string().contains("tool_result"))
+        .expect("Implicit turn must contain a tool_result message");
     assert!(
-        imp_msgs.last().unwrap()["content"][0].get("cache_control").is_some(),
+        trailing_tool_result["content"][0].get("cache_control").is_some(),
         "BP4 must sit on the trailing tool_result message"
+    );
+    let trailing_telemetry = imp_msgs.last().unwrap();
+    assert!(
+        trailing_telemetry.to_string().contains("<turn-telemetry>"),
+        "ephemeral telemetry must remain the final tail message"
+    );
+    assert!(
+        trailing_telemetry["content"][0].get("cache_control").is_none(),
+        "ephemeral turn telemetry must not consume a cache breakpoint"
     );
 
     srv.abort();

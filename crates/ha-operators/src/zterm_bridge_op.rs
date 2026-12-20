@@ -386,13 +386,16 @@ pub async fn zterm_consume_message(
     message_id: &str,
 ) -> Result<(), String> {
     let url = format!("{}/v1/messages/{}/consume", rt.base_url, message_id);
-    let _ = client
+    let resp = client
         .post(&url)
         .bearer_auth(&rt.local_token)
         .timeout(std::time::Duration::from_secs(5))
         .send()
         .await
         .map_err(|e| format!("zterm consume failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("zterm consume failed: HTTP {}", resp.status()));
+    }
     Ok(())
 }
 

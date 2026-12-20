@@ -1,6 +1,4 @@
 use super::*;
-use super::path_utils::*;
-
 pub(crate) fn path_mtime_nanos(p: &Path) -> Option<u128> {
     fs::metadata(p)
         .ok()

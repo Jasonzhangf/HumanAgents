@@ -9,15 +9,15 @@ to justify why the write does not belong to a store/IO shell instead.
 | --- | --- |
 | `crates/ha-runtime/src/agy_backend/cli_args.rs` | 1 |
 | `crates/ha-runtime/src/browser_bridge/session.rs` | 1 |
-| `crates/ha-runtime/src/codex_oauth.rs` | 2 |
+| `crates/ha-runtime/src/codex_oauth.rs` | 5 |
 | `crates/ha-runtime/src/design.rs` | 5 |
 | `crates/ha-runtime/src/dispatch/context_memory.rs` | 1 |
 | `crates/ha-runtime/src/dispatch/task/close_turn.rs` | 2 |
 | `crates/ha-runtime/src/ext_cli_common.rs` | 4 |
 | `crates/ha-runtime/src/image_gen.rs` | 9 |
 | `crates/ha-runtime/src/lib.rs` | 1 |
-| `crates/ha-runtime/src/managed_exec.rs` | 8 |
-| `crates/ha-runtime/src/memory/approval.rs` | 1 |
+| `crates/ha-runtime/src/managed_exec/capture.rs` | 2 |
+| `crates/ha-runtime/src/managed_exec/tests.rs` | 6 |
 | `crates/ha-runtime/src/memory/mod.rs` | 6 |
 | `crates/ha-runtime/src/patrol_jobs.rs` | 1 |
 | `crates/ha-runtime/src/pause_control.rs` | 1 |
@@ -33,7 +33,7 @@ to justify why the write does not belong to a store/IO shell instead.
 | `crates/ha-runtime/src/task_archive.rs` | 9 |
 | `crates/ha-runtime/src/task_lifecycle/mod.rs` | 2 |
 | `crates/ha-runtime/src/task_lifecycle/transitions.rs` | 3 |
-| `crates/ha-runtime/src/turn_loop/context.rs` | 7 |
+| `crates/ha-runtime/src/turn_loop/context.rs` | 11 |
 | `crates/ha-runtime/src/turn_loop/tool_exec.rs` | 2 |
 | `crates/ha-runtime/src/workspace/registry.rs` | 4 |
 | `crates/ha-runtime/src/workspace/sync.rs` | 5 |

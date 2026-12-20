@@ -465,7 +465,7 @@
         "idField": "instanceId",
         "layer": "L3Peripheral",
         "object": "Gateway",
-        "owner": "crates/ha-runtime/src/qqbot_native.rs",
+        "owner": "crates/ha-runtime/src/qqbot.rs",
         "stateful": true,
         "subjectId": "S9_EDGE_CHANNELS"
       },
@@ -703,13 +703,13 @@
       {
         "id": "S5_TURN_VERIFICATION",
         "layer": "L2Execution",
-        "ownerModule": "crates/ha-operators/src/subjects/s5_turn_verification.rs",
+        "ownerModule": "crates/ha-operators/src/subjects/s5_turn_verification/mod.rs",
         "responsibility": "inference turns, tool steps and delivery review evidence"
       },
       {
         "id": "S6_ESCALATION_INTAKE",
         "layer": "L2Execution",
-        "ownerModule": "crates/ha-operators/src/subjects/s6_escalation_intake.rs",
+        "ownerModule": "crates/ha-operators/src/subjects/s6_escalation_intake/mod.rs",
         "responsibility": "approvals, inbox intake and queued human/agent input"
       },
       {
@@ -733,7 +733,7 @@
       {
         "id": "S10_PROVIDER_ROUTING",
         "layer": "L0Base",
-        "ownerModule": "crates/ha-operators/src/subjects/s10_provider_routing.rs",
+        "ownerModule": "crates/ha-operators/src/subjects/s10_provider_routing/mod.rs",
         "responsibility": "provider pool selection, wire protocol routing, circuit-breaker and failover probe policy"
       },
       {
@@ -6492,6 +6492,9 @@
                 },
                 "autoDispatchIdleThreshold": {
                   "type": "integer"
+                },
+                "berserkMode": {
+                  "type": "boolean"
                 },
                 "cwd": {
                   "type": "string"

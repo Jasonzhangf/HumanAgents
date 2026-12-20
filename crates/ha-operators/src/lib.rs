@@ -3,8 +3,6 @@
 //! Builds on types, configuration, and code intelligence beneath runtime orchestration.
 //! Responses and Anthropic remain separate protocol implementations behind the dispatcher.
 pub mod code_intel;
-#[cfg(test)]
-pub(crate) mod test_fixtures;
 pub mod acp_op;
 pub mod browser_bridge_op;
 pub mod bug_op;

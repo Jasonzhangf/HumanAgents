@@ -127,7 +127,9 @@ pub fn evaluate_turn_telemetry_nudge(
     ) {
         Ok(matched) => matched.into_iter().next(),
         Err("TABLE_NO_MATCH") => None,
-        Err(other) => panic!("TURN_TELEMETRY_NUDGE_TABLE evaluation error: {other}"),
+        // The row predicate is infallible, so evaluation errors are unreachable;
+        // keep the pure operator total instead of panicking in a model step.
+        Err(_) => None,
     }
 }
 

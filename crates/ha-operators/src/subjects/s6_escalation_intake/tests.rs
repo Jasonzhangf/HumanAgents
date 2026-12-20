@@ -1,6 +1,5 @@
 use super::*;
 
-    use super::*;
     use ha_types::{
         default_explicit_agent_for_project, default_implicit_agent_for_project, TaskStage,
         TaskStatus, DEFAULT_CEO_AGENT_KEY,

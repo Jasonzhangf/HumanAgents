@@ -52,4 +52,12 @@ final class IOSContractVectorTests: XCTestCase {
         XCTAssertEqual(cmd?.action, "switchEndpoint")
         XCTAssertEqual(cmd?.baseUrl, "100.64.1.5")
     }
+
+    func testIOSBootstrapEscapesNewlinesAndLineSeparators() {
+        let js = IOSBootstrapBuilder.bootstrapScriptSource(
+            activeEndpoint: "http://host:10086\n\u{2028}tail"
+        )
+        XCTAssertFalse(js.contains("http://host:10086\n\u{2028}tail"))
+        XCTAssertTrue(js.contains("activeEndpoint: \"http://host:10086\\n\\u2028tail\""))
+    }
 }

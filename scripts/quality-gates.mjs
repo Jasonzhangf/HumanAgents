@@ -163,7 +163,6 @@ function main() {
     fsEffects: scanFsEffects(),
   };
   const depProblems = scanGitDeps();
-  writeFsEffectorDoc(current.fsEffects);
 
   console.log('[quality] inventory');
   for (const [name, value] of Object.entries(current)) summarize(name, value);
@@ -181,6 +180,7 @@ function main() {
     const payload = { generatedAt: new Date().toISOString().slice(0, 10), ...current };
     mkdirSync(dirname(join(ROOT, BASELINE_PATH)), { recursive: true });
     writeFileSync(join(ROOT, BASELINE_PATH), `${JSON.stringify(payload, null, 2)}\n`);
+    writeFsEffectorDoc(current.fsEffects);
     console.log(`[quality] baseline written to ${BASELINE_PATH}`);
     if (depProblems.length > 0) {
       console.error('[quality] git dependency problems are never baselined:');

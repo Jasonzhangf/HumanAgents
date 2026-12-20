@@ -25,6 +25,6 @@ fn every_ontology_subject_owner_module_exists_and_s10_is_operators_owned() {
         .expect("S10_PROVIDER_ROUTING row");
     assert_eq!(
         s10.owner_module,
-        "crates/ha-operators/src/subjects/s10_provider_routing.rs"
+        "crates/ha-operators/src/subjects/s10_provider_routing/mod.rs"
     );
 }

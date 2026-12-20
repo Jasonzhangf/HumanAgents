@@ -1,6 +1,5 @@
 use super::*;
 
-    use super::*;
 
     fn make_task(id: &str, status: TaskStatus, stage: Option<TaskStage>) -> TaskSnapshot {
         let mut snap: TaskSnapshot = serde_json::from_value(serde_json::json!({

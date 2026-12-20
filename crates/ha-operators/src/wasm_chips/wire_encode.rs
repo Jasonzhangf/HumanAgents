@@ -884,7 +884,7 @@ mod tests {
             let img_part = parts
                 .iter()
                 .find(|p| p["type"] == "input_image")
-                .unwrap_or_else(|| panic!("{proto:?} missing input_image block: {user_item}"));
+                .expect(&format!("{proto:?} missing input_image block: {user_item}"));
             assert_eq!(img_part["image_url"], data_url, "{proto:?} image_url mismatch");
         }
 
@@ -902,7 +902,7 @@ mod tests {
             let img_part = parts
                 .iter()
                 .find(|p| p["type"] == "image")
-                .unwrap_or_else(|| panic!("Anthropic missing image block: {}", msgs[0]));
+                .expect(&format!("Anthropic missing image block: {}", msgs[0]));
             assert_eq!(img_part["source"]["type"], "base64");
             assert_eq!(img_part["source"]["media_type"], "image/jpeg");
             assert_eq!(img_part["source"]["data"], b64);
@@ -926,7 +926,7 @@ mod tests {
             let img_part = parts
                 .iter()
                 .find(|p| p["type"] == "image_url")
-                .unwrap_or_else(|| panic!("OpenAiChat missing image_url block: {user_msg}"));
+                .expect(&format!("OpenAiChat missing image_url block: {user_msg}"));
             assert_eq!(img_part["image_url"]["url"], data_url);
         }
     }

@@ -118,20 +118,31 @@ fn emit_endpoint_account_chip(
         .find(|h| h.host_id == conn.connected_host_id)
         .or_else(|| hosts.first());
 
-    let ts_addr = active_host
-        .map(|h| format!("{}:10086", h.tailscale_host))
-        .unwrap_or_else(|| "100.88.14.22:10086".to_string());
-    let lan_addr = active_host
-        .map(|h| format!("{}:10086", h.lan_host))
-        .unwrap_or_else(|| "192.168.31.18:10086".to_string());
-    let relay_addr = format!("relay.zterm.internal/{}", conn.connected_host_id);
-
-    let presets = [
-        (ConnProfileKind::Tailscale, ts_addr, "18 ms"),
-        (ConnProfileKind::Lan, lan_addr, "3 ms"),
-        (ConnProfileKind::Relay, relay_addr, "41 ms"),
-        (ConnProfileKind::Localhost, "127.0.0.1:10086".to_string(), "1 ms"),
-    ];
+    let mut presets: Vec<(ConnProfileKind, String, &str)> = Vec::new();
+    if let Some(host) = active_host {
+        presets.push((
+            ConnProfileKind::Tailscale,
+            format!("{}:10086", host.tailscale_host),
+            "未探活",
+        ));
+        presets.push((
+            ConnProfileKind::Lan,
+            format!("{}:10086", host.lan_host),
+            "未探活",
+        ));
+    }
+    if !conn.connected_host_id.trim().is_empty() {
+        presets.push((
+            ConnProfileKind::Relay,
+            format!("relay.zterm.internal/{}", conn.connected_host_id),
+            "未探活",
+        ));
+    }
+    presets.push((
+        ConnProfileKind::Localhost,
+        "127.0.0.1:10086".to_string(),
+        "未探活",
+    ));
 
     let latency_text = conn
         .last_probe_latency_ms
@@ -180,10 +191,10 @@ fn emit_endpoint_account_chip(
         ));
     }
 
-    let health_label = if conn.last_probe_ok == Some(false) {
-        render_dot_label(DotSemantic::Abnormal, "连接异常 · 请核对 IP 或令牌", true)
-    } else {
-        render_dot_label(DotSemantic::Normal, "401/403 与网关重定向自检通过", true)
+    let health_label = match conn.last_probe_ok {
+        Some(false) => render_dot_label(DotSemantic::Abnormal, "连接异常 · 请核对 IP 或令牌", true),
+        Some(true) => render_dot_label(DotSemantic::Normal, "401/403 与网关重定向自检通过", true),
+        None => render_dot_label(DotSemantic::None, "尚未探活", false),
     };
 
     out.push_str(&format!(

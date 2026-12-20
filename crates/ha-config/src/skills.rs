@@ -149,9 +149,10 @@ const _: () = {
     let mut i = 0;
     while i < PROMPT_PROFILES.len() {
         let p = &PROMPT_PROFILES[i];
-        if matches!(p.subagent, Some(SubagentRole::Worker)) && p.shared_subagent_cache {
-            panic!("Worker PromptProfile must keep shared_subagent_cache = false");
-        }
+        assert!(
+            !(matches!(p.subagent, Some(SubagentRole::Worker)) && p.shared_subagent_cache),
+            "Worker PromptProfile must keep shared_subagent_cache = false"
+        );
         i += 1;
     }
 };

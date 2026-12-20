@@ -308,7 +308,7 @@ fn index_project_task_topology(
     ctx: &ProjectCenterReadContext,
     req: ProjectOverviewRequest,
 ) -> Result<IndexedOverviewScope, String> {
-    let _ = ctx.indexed_topology();
+    ctx.indexed_topology();
     Ok(IndexedOverviewScope {
         include_overview: req.include_overview,
         total_tasks: ctx.tasks.len(),
