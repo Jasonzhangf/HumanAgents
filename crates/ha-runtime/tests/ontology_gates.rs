@@ -6354,7 +6354,7 @@ fn gate_phase2_sealed_wasm_chips_single_source() {
     }
 
     for (rel_path, forbidden) in [
-        ("crates/ha-operators/src/context_op.rs", "fn plan_live_step_split"),
+        ("crates/ha-operators/src/context_op/mod.rs", "fn plan_live_step_split"),
         ("crates/ha-operators/src/wasm_chips/sse_decode.rs", "fn decode_wire_tool_name_host"),
         ("crates/ha-operators/src/wasm_chips/sse_decode.rs", "fn classify_rejected_sse_stream"),
         ("crates/ha-operators/src/wasm_chips/sse_decode.rs", "fn decoded_to_model_events_with_chunks"),
@@ -6366,7 +6366,7 @@ fn gate_phase2_sealed_wasm_chips_single_source() {
         ("crates/ha-operators/src/codec_responses.rs", "const RESPONSE_HTTP_RETRY"),
         ("crates/ha-operators/src/codec_anthropic.rs", "const ANTHROPIC_HTTP_RETRY"),
         ("crates/ha-operators/src/codec_openai_chat.rs", "const OPENAI_CHAT_HTTP_RETRY"),
-        ("crates/ha-operators/src/subjects/s10_provider_routing.rs", ".or_else(|| ProviderProtocol::parse_wire"),
+        ("crates/ha-operators/src/subjects/s10_provider_routing/mod.rs", ".or_else(|| ProviderProtocol::parse_wire"),
     ] {
         let content = std::fs::read_to_string(root.join(rel_path)).unwrap();
         assert!(
