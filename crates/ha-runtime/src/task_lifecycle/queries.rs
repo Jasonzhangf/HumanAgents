@@ -182,7 +182,7 @@ impl KernelRuntime {
             .values()
             .filter(|t| {
                 !t.archived
-                    && ha_operators::status_projection_op::is_live_task_status(
+                    && ha_operators::status_projection_op::is_execution_active_task_status(
                         Self::effective_task_status_in_state(&st, t),
                     )
             })

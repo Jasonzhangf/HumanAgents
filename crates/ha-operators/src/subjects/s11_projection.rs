@@ -29,7 +29,7 @@ use crate::project_center_op::{
     ProjectCenterBoardColumnFacts, ProjectGoalStageFacts,
 };
 use crate::status_projection_op::{
-    is_attention_task_status, is_live_task_status, project_authoritative_status_snapshot_with_active,
+    is_attention_task_status, is_execution_active_task_status, project_authoritative_status_snapshot_with_active,
     resolve_effective_task_status,
 };
 use appsdk_chip_compiler::compile_chips;
@@ -500,7 +500,7 @@ fn evaluate_board_projection(
         }
 
         let has_ever_run = task_has_ever_run(&eff_snap);
-        let is_live = is_live_task_status(eff);
+        let is_live = is_execution_active_task_status(eff);
         let is_attention = is_attention_task_status(eff);
 
         projected_tasks.push(ProjectedTaskBoardFacts {

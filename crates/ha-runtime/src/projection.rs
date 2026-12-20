@@ -102,7 +102,7 @@ impl DescendantSummary {
         child_sub: DescendantSummary,
     ) {
         let eff = KernelRuntime::effective_task_status_in_state(st, child);
-        let is_live = ha_operators::status_projection_op::is_live_task_status(eff);
+        let is_live = ha_operators::status_projection_op::is_execution_active_task_status(eff);
         let waiting_human = is_human_approval_required_in_state(st, child);
         self.total += 1 + child_sub.total;
         self.live += usize::from(is_live) + child_sub.live;
