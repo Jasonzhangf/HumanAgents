@@ -601,7 +601,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
               <div class="ws-cwd" style="font-size:10px;">${esc(w.cwd)}</div>
               ${(w.projects || []).map((p) => `
                 <div class="proj-node ${isActiveNode && state.projId === p.id && Boolean(state.activePanel) ? 'selected-proj' : ''}" style="margin-top:4px;padding:4px 6px;">
-                  <button type="button" class="proj-row remote-proj-row" data-select-remote-proj="${esc(p.id)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-explicit-key="${esc((p.agents || []).find((x) => isUserFacingAgent(x))?.key || p.agents?.[0]?.key || '')}" style="width:100%;background:none;border:none;color:inherit;text-align:left;cursor:pointer;padding:2px 0;font-size:11.5px;font-weight:600;margin-bottom:2px;">${esc(p.name)}</button>
+                  <button type="button" class="proj-row remote-proj-row" data-select-remote-proj="${esc(p.id)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-explicit-key="${esc((p.agents || []).find((x) => x.role === 'explicit' || x.role === 'ceo')?.key || (p.agents || []).find((x) => isUserFacingAgent(x))?.key || p.agents?.[0]?.key || '')}" style="width:100%;background:none;border:none;color:inherit;text-align:left;cursor:pointer;padding:2px 0;font-size:11.5px;font-weight:600;margin-bottom:2px;">${esc(p.name)}</button>
                   ${(p.agents || []).map((a) => renderRemoteAgentWithTasks(a, p.id, 'workspace')).join('')}
                 </div>
               `).join('')}

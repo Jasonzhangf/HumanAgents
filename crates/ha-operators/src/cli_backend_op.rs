@@ -44,7 +44,7 @@ pub fn should_use_agent_cli_session_scope(
     has_subagent_role: bool,
     role: ConsoleAgentRole,
 ) -> bool {
-    let is_user_facing = matches!(role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit);
+    let is_user_facing = crate::stats_op::is_user_facing_role(role);
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     appsdk_table_engine::decide(&(CLI_SESSION_SCOPE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
         m(r.is_design_agent, is_design_agent)

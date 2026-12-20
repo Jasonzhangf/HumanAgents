@@ -130,10 +130,7 @@ pub fn build_empty_response_retry_journal_pure(
 
 /// Returns `true` when `holder` belongs to a user-facing `Ceo` or `Explicit` console role.
 pub fn is_user_facing_holder_key_pure(holder: &str) -> bool {
-    matches!(
-        ConsoleAgentRole::from_agent_key(holder),
-        ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
-    )
+    crate::stats_op::is_user_facing_role(ConsoleAgentRole::from_agent_key(holder))
 }
 
 
@@ -1156,5 +1153,10 @@ mod tests {
         assert_eq!(client4xx_plan.turn_op, TurnOp::Failover);
         assert_eq!(client4xx_plan.retry_backoff_attempt_and_base_ms, None);
         assert!(client4xx_plan.record_provider_failure_outcome);
+    }
+
+    #[test]
+    fn tech_master_holder_key_is_user_facing() {
+        assert!(is_user_facing_holder_key_pure("proj-a:tech_master"));
     }
 }

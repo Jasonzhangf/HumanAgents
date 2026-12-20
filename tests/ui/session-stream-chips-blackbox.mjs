@@ -721,3 +721,61 @@ test('Session approval card remains visible when selectedTaskId is stale/locked 
   assert.equal(plan.liveZoneTitle, '待审批 1');
   assert.equal(plan.surface.showHumanApprovalCards, true);
 });
+
+test('tech_master session scoping isolates unrelated explicit/implicit project tasks and keeps own conclusion taskId', () => {
+  const tmAgent = { key: 'proj-demo:tech_master', role: 'tech_master', name: '技术大师 TechMaster', live: true };
+  const expAgent = { key: 'proj-demo:explicit', role: 'explicit', name: '交互 Agent', live: true };
+  const impAgent = { key: 'proj-demo:implicit', role: 'implicit', name: '隐式执行者', live: true };
+  const proj = { id: 'proj-demo', name: 'demo', agents: [expAgent, impAgent, tmAgent] };
+
+  const tmTask = {
+    taskId: 'task-tm-1',
+    title: 'Web Search research',
+    projectId: 'proj-demo',
+    agentKey: tmAgent.key,
+    currentOwner: tmAgent.key,
+    creatorId: 'user',
+    status: 'succeeded',
+    stage: 'closed',
+    createdAt: '2026-12-20T13:08:44Z',
+    updatedAt: '2026-12-20T13:22:35Z',
+  };
+  const unrelatedImplicitTask = {
+    taskId: 'task-imp-other',
+    title: 'Unrelated backend refactor',
+    projectId: 'proj-demo',
+    agentKey: impAgent.key,
+    currentOwner: impAgent.key,
+    creatorId: expAgent.key,
+    status: 'running',
+    createdAt: '2026-12-20T13:10:00Z',
+    updatedAt: '2026-12-20T13:12:00Z',
+  };
+
+  const plan = UiSessionLiveZoneAndTimelineChip.evaluate({
+    agent: tmAgent,
+    proj,
+    messages: [
+      { seq: 1, ts: '2026-12-20T13:08:44Z', data: { role: 'user', content: '调研 Web Search' } },
+      {
+        seq: 2,
+        ts: '2026-12-20T13:22:35Z',
+        data: {
+          role: 'assistant',
+          isTaskConclusion: true,
+          taskId: tmTask.taskId,
+          taskTitle: tmTask.title,
+          taskOutcome: 'succeeded',
+          content: '完整技术结论',
+        },
+      },
+    ],
+    tasks: [tmTask],
+    allTasks: [tmTask, unrelatedImplicitTask],
+    globalProjects: [],
+    workspaces: [{ id: 'ws-demo', name: 'Demo', projects: [proj] }],
+  });
+
+  assert.equal(plan.unifiedRunning.some((t) => t.taskId === 'task-imp-other'), false);
+  assert.equal(plan.tasksWithSpokenConclusion.has('task-tm-1'), true);
+});
