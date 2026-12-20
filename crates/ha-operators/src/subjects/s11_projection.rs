@@ -25,9 +25,9 @@ use crate::fsm::{
 use crate::project_center_op::{
     evaluate_project_center_board_column, evaluate_project_goal_stage,
     find_cleanup_task_for_dead_audit, project_dead_upstream_audit_entry, task_awaits_review,
-    task_has_ever_run, ProjectCenterBoardColumn,
-    ProjectCenterBoardColumnFacts, ProjectGoalStageFacts,
+    task_has_ever_run, ProjectCenterBoardColumnFacts, ProjectGoalStageFacts,
 };
+pub use crate::project_center_op::ProjectCenterBoardColumn;
 use crate::status_projection_op::{
     is_attention_task_status, is_execution_active_task_status, project_authoritative_status_snapshot_with_active,
     resolve_effective_task_status,
