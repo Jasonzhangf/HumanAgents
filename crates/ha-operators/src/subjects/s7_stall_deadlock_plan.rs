@@ -13,6 +13,7 @@
 use crate::shared_chips::{eval_shared_time_window, shared_task_lifecycle_flags};
 use crate::l0_shared::{L0ThresholdFold, l0_threshold_fold};
 use crate::escalation_op::normalize_manager_approver;
+use crate::status_projection_op::classify_task_status;
 use crate::fsm::task_fsm_op::task_waits_for_approval;
 use crate::fsm::{
     effective_runtime_slot, evaluate_stall_candidate_eligibility, evaluate_stall_watchdog_step,
@@ -901,10 +902,7 @@ where
     let any_live_child = children.iter().any(|c| {
         active.contains(&c.task_id)
             || queue_set.contains(c.task_id.as_str())
-            || matches!(
-                c.status,
-                TaskStatus::Created | TaskStatus::Queued | TaskStatus::Running
-            )
+            || classify_task_status(c.status).is_non_terminal_live_child
     });
     if any_live_child {
         return None;
@@ -1194,5 +1192,117 @@ mod tests {
             .unwrap();
         assert_eq!(out_custom.blocked_wakes.len(), 1);
         assert_eq!(out_custom.blocked_wakes[0].wake_target, DEFAULT_CEO_AGENT_KEY);
+    }
+
+    #[test]
+    fn bug_2026_1220_swarm_root_deadlock_treats_waiting_and_blocked_children_as_live() {
+        let exp = default_explicit_agent_for_project("proj-a");
+        let now_dt = DateTime::parse_from_rfc3339("2026-12-15T18:10:00Z").unwrap();
+        let now_ts = now_dt.timestamp();
+        let resolve_hub = |_: &TaskSnapshot| exp.clone();
+
+        for live_status in [TaskStatus::Waiting, TaskStatus::Blocked] {
+            let root_waiting = mk_task(
+                "t-swarm-root",
+                "proj-a",
+                &exp,
+                TaskStatus::Waiting,
+                "2026-12-15T18:05:00Z",
+            );
+            let mut child_live = mk_task(
+                "t-swarm-child",
+                "proj-a",
+                &exp,
+                live_status,
+                "2026-12-15T18:06:00Z",
+            );
+            child_live.parent_task_id = Some("t-swarm-root".into());
+
+            let active = HashSet::new();
+            let queue_set: HashSet<&str> = HashSet::new();
+            let woken = HashMap::new();
+            assert!(
+                evaluate_swarm_root_leader_deadlock(
+                    &root_waiting,
+                    "t-swarm-root",
+                    [&root_waiting, &child_live],
+                    &active,
+                    &queue_set,
+                    &woken,
+                    60,
+                )
+                .is_none(),
+                "child in {live_status:?} must be treated as live and must not wake root leader"
+            );
+
+            let tasks: HashMap<String, TaskSnapshot> = [root_waiting, child_live]
+                .into_iter()
+                .map(|t| (t.task_id.clone(), t))
+                .collect();
+            let queue = Vec::new();
+            let ctx = ZombieDeadlockContext {
+                tasks: &tasks,
+                active: &active,
+                queue: &queue,
+                patrol_woken_parents: &woken,
+                startup_gate_paused: false,
+                resolve_explicit_hub: &resolve_hub,
+                policy: &DEFAULT_ZOMBIE_DEADLOCK_POLICY_TABLE,
+            };
+            let out = s7_zombie_and_swarm_deadlock_plan()
+                .run(
+                    &ctx,
+                    ZombieDeadlockPlanRequest {
+                        now_epoch_secs: now_ts,
+                        zombie_threshold_secs: 60,
+                        swarm_leader_min_idle_secs: 60,
+                    },
+                )
+                .unwrap();
+            assert!(
+                out.swarm_root_leader_wakes.is_empty(),
+                "child in {live_status:?} must produce zero root leader wakes"
+            );
+        }
+
+        for settled_status in [
+            TaskStatus::ReadyForReview,
+            TaskStatus::Succeeded,
+            TaskStatus::Stopped,
+            TaskStatus::Failed,
+        ] {
+            let root_waiting = mk_task(
+                "t-swarm-root",
+                "proj-a",
+                &exp,
+                TaskStatus::Waiting,
+                "2026-12-15T18:05:00Z",
+            );
+            let mut child_settled = mk_task(
+                "t-swarm-child",
+                "proj-a",
+                &exp,
+                settled_status,
+                "2026-12-15T18:06:00Z",
+            );
+            child_settled.parent_task_id = Some("t-swarm-root".into());
+            let active = HashSet::new();
+            let queue_set: HashSet<&str> = HashSet::new();
+            let woken = HashMap::new();
+            let plan = evaluate_swarm_root_leader_deadlock(
+                &root_waiting,
+                "t-swarm-root",
+                [&root_waiting, &child_settled],
+                &active,
+                &queue_set,
+                &woken,
+                60,
+            );
+            assert!(
+                plan.is_some(),
+                "child in {settled_status:?} is settled and must wake waiting root leader"
+            );
+            assert_eq!(plan.unwrap().root_task_id, "t-swarm-root");
+        }
     }
 }
