@@ -1,0 +1,70 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/s5-turn-context-chip-split-20261220",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1220-S5-TURN-CONTEXT-SPLIT",
+  "root_cause_layer": "circuit_wiring",
+  "covered_files": [
+    "crates/ha-config/src/chip_registry.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/agy_context.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/helpers.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/mod.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/policy.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/prefix.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/rotation_commit.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/step_budget.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/tail.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/tests.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test s5_turn_context_chip_split_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "::s5_turn_context_plan::step_budget`, `ha_operators::subjects::s5_turn_context_plan::tail`\n --> crates/ha-operators/tests/s5_turn_context_chip_split_whitebox.rs:2:5\n  |\n2 |     agy_context::s5_agy_context_preparation_plan,\n  |     ^^^^^^^^^^^ could not find `agy_context` in `s5_turn_context_plan`\n3 |     helpers::context_retry_error,\n  |     ^^^^^^^ could not find `helpers` in `s5_turn_context_plan`\n4 |     policy::DEFAULT_TURN_CONTEXT_POLICY_TABLE,\n  |     ^^^^^^ could not find `policy` in `s5_turn_context_plan`\n5 |     prefix::s5_turn_context_prefix_and_resume_plan,\n  |     ^^^^^^ could not find `prefix` in `s5_turn_context_plan`\n6 |     rotation_commit::s5_checkpoint_rotation_commit_plan,\n  |     ^^^^^^^^^^^^^^^ could not find `rotation_commit` in `s5_turn_context_plan`\n7 |     step_budget::s5_step_context_budget_plan,\n  |     ^^^^^^^^^^^ could not find `step_budget` in `s5_turn_context_plan`\n8 |     tail::s5_turn_context_tail_projection_plan,\n  |     ^^^^ could not find `tail` in `s5_turn_context_plan`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"s5_turn_context_chip_split_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-20T04:03:07Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test s5_turn_context_chip_split_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/s5-turn-context-chip-split-20261220/crates/ha-runtime)\nerror[E0432]: unresolved imports `ha_operators::subjects::s5_turn_context_plan::prefix`, `ha_operators::subjects::s5_turn_context_plan::tail`\n --> crates/ha-runtime/tests/s5_turn_context_chip_split_blackbox.rs:2:5\n  |\n2 |     prefix::s5_turn_context_prefix_and_resume_plan,\n  |     ^^^^^^ could not find `prefix` in `s5_turn_context_plan`\n3 |     tail::s5_turn_context_tail_projection_plan,\n  |     ^^^^ could not find `tail` in `s5_turn_context_plan`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-runtime` (test \"s5_turn_context_chip_split_blackbox\") due to 1 previous error\n",
+    "ran_at": "2026-12-20T04:03:07Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test s5_turn_context_chip_split_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest whitebox_s5_turn_context_chips_are_split_into_owned_submodules ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.26s\n     Running tests/s5_turn_context_chip_split_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/s5_turn_context_chip_split_whitebox-bdd1c6526d8a50a2)\n",
+    "ran_at": "2026-12-20T04:06:12Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test s5_turn_context_chip_split_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_s5_turn_context_split_preserves_public_chip_wiring ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/s5_turn_context_chip_split_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/s5_turn_context_chip_split_blackbox-7b2d7efdd91e0961)\n",
+    "ran_at": "2026-12-20T04:06:13Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 460,
+    "circuits": 122,
+    "chips": 268,
+    "registered_chips": 132,
+    "objects": 29,
+    "relations": 21,
+    "transitions": 234,
+    "permissions": 200,
+    "sealed_refs": 8,
+    "indexed_files": 154,
+    "reused_step_fns": 7,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-20T04:06:15Z",
+  "bug_bound_at": "2026-12-20T04:03:07Z",
+  "verified_at": "2026-12-20T04:06:15Z"
+}
