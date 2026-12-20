@@ -1477,7 +1477,8 @@ impl KernelRuntime {
                 .iter()
                 .filter(|tid| {
                     st.tasks.get(tid.as_str()).is_some_and(|s| {
-                        !s.status.is_terminal() && s.stage != Some(ha_types::TaskStage::Closed)
+                        let card = ha_operators::shared_chips::shared_task_card_summary(s);
+                        !card.lifecycle.is_terminal && s.stage != Some(ha_types::TaskStage::Closed)
                     })
                 })
                 .cloned()
@@ -1554,7 +1555,9 @@ impl KernelRuntime {
                     .iter()
                     .filter(|tid| {
                         st.tasks.get(tid.as_str()).is_some_and(|s| {
-                            !s.status.is_terminal() && s.stage != Some(ha_types::TaskStage::Closed)
+                            let card = ha_operators::shared_chips::shared_task_card_summary(s);
+                            !card.lifecycle.is_terminal
+                                && s.stage != Some(ha_types::TaskStage::Closed)
                         })
                     })
                     .cloned()
