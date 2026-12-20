@@ -724,7 +724,7 @@ pub const TASK_OUTCOME_NOTIFICATION_TABLE: &[TaskOutcomeNotifyRule] = &[
         rationale: "任务仍在运行或等待输入，不触发结束交代",
     },
     TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(false), is_delegated_child: Some(true),
+        is_user_facing_role: None, is_delegated_child: Some(true),
         is_background_internal: Some(false),
         status_bucket: Some(TaskOutcomeStatusBucket::SucceededOrClosed),
         requires_manager_acceptance: None, is_reviewer: Some(true), has_automatic_successor: None,
@@ -732,7 +732,7 @@ pub const TASK_OUTCOME_NOTIFICATION_TABLE: &[TaskOutcomeNotifyRule] = &[
         rationale: "Reviewer 回执是验收输入，完成后唤醒验收责任人",
     },
     TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(false), is_delegated_child: Some(true),
+        is_user_facing_role: None, is_delegated_child: Some(true),
         is_background_internal: Some(false),
         status_bucket: Some(TaskOutcomeStatusBucket::SucceededOrClosed),
         requires_manager_acceptance: Some(true), is_reviewer: None, has_automatic_successor: None,
@@ -740,7 +740,7 @@ pub const TASK_OUTCOME_NOTIFICATION_TABLE: &[TaskOutcomeNotifyRule] = &[
         rationale: "Manager 明确选择验收的提交必须唤醒验收责任人",
     },
     TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(false), is_delegated_child: Some(true),
+        is_user_facing_role: None, is_delegated_child: Some(true),
         is_background_internal: Some(false),
         status_bucket: Some(TaskOutcomeStatusBucket::SucceededOrClosed),
         requires_manager_acceptance: Some(false), is_reviewer: Some(false),
@@ -748,33 +748,33 @@ pub const TASK_OUTCOME_NOTIFICATION_TABLE: &[TaskOutcomeNotifyRule] = &[
         rationale: "存在可自动运行的后继时由 DAG 消费中间结果，不额外唤醒 Manager",
     },
     TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(false), is_delegated_child: Some(true),
+        is_user_facing_role: None, is_delegated_child: Some(true),
         is_background_internal: Some(false),
         status_bucket: Some(TaskOutcomeStatusBucket::SucceededOrClosed),
         requires_manager_acceptance: Some(false), is_reviewer: Some(false),
         has_automatic_successor: Some(false), action: TaskOutcomeNotifyAction::WakeParentToReport,
-        rationale: "没有自动后继的独立交付必须交回原责任人",
+        rationale: "没有自动后继的独立交付必须交回原派发者（无论角色身份）",
     },
     TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(false), is_delegated_child: Some(true),
+        is_user_facing_role: None, is_delegated_child: Some(true),
         is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Failed),
         requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
         action: TaskOutcomeNotifyAction::WakeParentToReport,
-        rationale: "失败必须唤醒责任人处置并保留恢复责任",
+        rationale: "失败必须唤醒原派发者处置并保留恢复责任（无论角色身份）",
     },
     TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(false), is_delegated_child: Some(true),
+        is_user_facing_role: None, is_delegated_child: Some(true),
         is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Blocked),
         requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
         action: TaskOutcomeNotifyAction::WakeParentToReport,
-        rationale: "受阻结果必须唤醒责任人处理",
+        rationale: "受阻结果必须唤醒原派发者处理（无论角色身份）",
     },
     TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(false), is_delegated_child: Some(true),
+        is_user_facing_role: None, is_delegated_child: Some(true),
         is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Stopped),
         requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
         action: TaskOutcomeNotifyAction::WakeParentToReport,
-        rationale: "停止结果必须唤醒责任人并保留恢复责任",
+        rationale: "停止结果必须唤醒原派发者并保留恢复责任（无论角色身份）",
     },
     TaskOutcomeNotifyRule {
         is_user_facing_role: Some(false), is_delegated_child: Some(false),
@@ -784,33 +784,33 @@ pub const TASK_OUTCOME_NOTIFICATION_TABLE: &[TaskOutcomeNotifyRule] = &[
         rationale: "无显式发起方的后台任务不直接唤醒用户会话",
     },
     TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(true), is_delegated_child: None,
+        is_user_facing_role: Some(true), is_delegated_child: Some(false),
         is_background_internal: Some(false),
         status_bucket: Some(TaskOutcomeStatusBucket::SucceededOrClosed),
         requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
         action: TaskOutcomeNotifyAction::ReportDirectlyToUser,
-        rationale: "显式/CEO 完成后向用户交代结果",
+        rationale: "顶层用户面角色完成后向用户交代结果",
     },
     TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(true), is_delegated_child: None,
+        is_user_facing_role: Some(true), is_delegated_child: Some(false),
         is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Failed),
         requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
         action: TaskOutcomeNotifyAction::ReportDirectlyToUser,
-        rationale: "显式/CEO 失败后向用户交代原因",
+        rationale: "顶层用户面角色失败后向用户交代原因",
     },
     TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(true), is_delegated_child: None,
+        is_user_facing_role: Some(true), is_delegated_child: Some(false),
         is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Blocked),
         requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
         action: TaskOutcomeNotifyAction::ReportDirectlyToUser,
-        rationale: "显式/CEO 受阻后向用户交代所需动作",
+        rationale: "顶层用户面角色受阻后向用户交代所需动作",
     },
     TaskOutcomeNotifyRule {
-        is_user_facing_role: Some(true), is_delegated_child: None,
+        is_user_facing_role: Some(true), is_delegated_child: Some(false),
         is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Stopped),
         requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
         action: TaskOutcomeNotifyAction::ReportDirectlyToUser,
-        rationale: "显式/CEO 停止后向用户交代当前结果",
+        rationale: "顶层用户面角色停止后向用户交代当前结果",
     },
 ];
 
@@ -1170,8 +1170,6 @@ mod tests {
                                         || status_bucket == TaskOutcomeStatusBucket::Live
                                     {
                                         TaskOutcomeNotifyAction::None
-                                    } else if is_user_facing_role {
-                                        TaskOutcomeNotifyAction::ReportDirectlyToUser
                                     } else if is_delegated_child {
                                         if status_bucket != TaskOutcomeStatusBucket::SucceededOrClosed
                                             || is_reviewer
@@ -1182,6 +1180,8 @@ mod tests {
                                         } else {
                                             TaskOutcomeNotifyAction::None
                                         }
+                                    } else if is_user_facing_role {
+                                        TaskOutcomeNotifyAction::ReportDirectlyToUser
                                     } else {
                                         TaskOutcomeNotifyAction::None
                                     };

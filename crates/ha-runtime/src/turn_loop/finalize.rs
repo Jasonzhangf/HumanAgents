@@ -1,6 +1,11 @@
 use super::*;
 use pipeline_runtime::ontology::CompositeChip;
 
+fn is_valid_dispatcher_agent_key(candidate: &str, holder: &str) -> bool {
+    let c = candidate.trim();
+    !c.is_empty() && c != "user" && c != holder && c.contains(':')
+}
+
 impl KernelRuntime {
     /// Streaming callbacks have no Result channel. End the step with a durable
     /// failure and surface a separate journal error even if storage is down.
@@ -279,16 +284,7 @@ impl KernelRuntime {
             || snap
                 .creator_id
                 .as_deref()
-                .map(|c| {
-                    let c = c.trim();
-                    !c.is_empty()
-                        && c != "user"
-                        && c != holder
-                        && matches!(
-                            ConsoleAgentRole::from_agent_key(c),
-                            ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
-                        )
-                })
+                .map(|c| is_valid_dispatcher_agent_key(c, holder))
                 .unwrap_or(false);
         let bucket = ha_operators::fsm::TaskOutcomeStatusBucket::classify(
             snap.status,
@@ -430,9 +426,8 @@ impl KernelRuntime {
                     .and_then(|p| p.agent_key.as_deref().or(p.current_owner.as_deref()))
                     .or(snap.creator_id.as_deref())
                     .unwrap_or("");
-                let recipient_is_user_facing = matches!(
+                let recipient_is_user_facing = ha_operators::stats_op::is_user_facing_role(
                     ConsoleAgentRole::from_agent_key(recipient_agent_key),
-                    ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
                 );
                 let is_reviewer = snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
                 let current_receipt = if is_reviewer
@@ -551,15 +546,7 @@ impl KernelRuntime {
                         .creator_id
                         .as_deref()
                         .map(str::trim)
-                        .filter(|c| {
-                            !c.is_empty()
-                                && *c != "user"
-                                && *c != holder
-                                && matches!(
-                                    ConsoleAgentRole::from_agent_key(c),
-                                    ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
-                                )
-                        })
+                        .filter(|c| is_valid_dispatcher_agent_key(c, holder))
                     {
                         let delivered = self.wake_idle_ticket_holder_for_delivery(
                             creator,
@@ -688,5 +675,188 @@ impl KernelRuntime {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod universal_dispatch_return_tests {
+    use super::*;
+    use ha_config::{resolve_kernel_config, ConfigOverrides};
+    use ha_operators::task_ops::TaskCreateInput;
+    use ha_types::{SubagentRole, TaskStatus};
+    use std::path::PathBuf;
+
+    fn make_rt(tag: &str) -> (Arc<KernelRuntime>, PathBuf) {
+        let base_tmp = PathBuf::from("/Volumes/extension/tmp/humanagent");
+        std::fs::create_dir_all(&base_tmp).unwrap();
+        let dir = base_tmp.join(format!("finalize-return-{tag}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        (KernelRuntime::new(cfg, true), dir)
+    }
+
+    fn append_done_checkpoint(rt: &Arc<KernelRuntime>, tid: &str, ckpt_id: &str) -> TaskSnapshot {
+        rt.store
+            .append(
+                &rt.store.journal_path(tid),
+                "checkpoint",
+                [
+                    ("checkpointId".into(), json!(ckpt_id)),
+                    ("title".into(), json!("Done")),
+                    ("summary".into(), json!("Completed cleanly")),
+                    ("outcome".into(), json!("succeeded")),
+                    ("turnCount".into(), json!(1)),
+                ]
+                .into(),
+            )
+            .unwrap();
+        let mut snap = rt.store.rebuild_task_snapshot(tid).unwrap();
+        snap.status = TaskStatus::Succeeded;
+        snap
+    }
+
+    #[tokio::test]
+    async fn finalize_wakes_exact_dispatcher_for_tech_master_patrol_and_standalone_creator() {
+        let (rt, dir) = make_rt("all-roles");
+        let ws = rt.create_workspace_with_machine("Finalize WS", &dir.display().to_string(), None, None);
+        let proj_id = ws.projects[0].id.clone();
+        rt.pause_project(&proj_id).await;
+        let tm_key = format!("{proj_id}:tech_master");
+        let imp_key = format!("{proj_id}:implicit");
+        let patrol_key = format!("{proj_id}:patrol");
+
+        // 1. TechMaster dry-run shadow child wakes parent TechMaster task.
+        let tm_parent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "TM parent".into(),
+                    directive: "upgrade skill".into(),
+                    project_id: Some(proj_id.clone()),
+                    initial_owner: Some(tm_key.clone()),
+                    agent_key: Some(tm_key.clone()),
+                    manager_id: Some(tm_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+        let dr = rt
+            .manage_hot_override_json_with_caller(
+                "web-search",
+                &json!({
+                    "action": "dry_run",
+                    "kind": "skill",
+                    "id": "web-search",
+                    "content": "---\nname: web-search\ndescription: test\n---\n# Test",
+                    "mode": "overlay",
+                    "directive": "compare"
+                }),
+                Some(&tm_parent),
+            )
+            .unwrap();
+        let shadow_tid = dr["shadowTaskId"].as_str().unwrap().to_string();
+        let ckpt_shadow = format!("ckpt-shadow-{}", uuid::Uuid::new_v4().simple());
+        let shadow_snap = append_done_checkpoint(&rt, &shadow_tid, &ckpt_shadow);
+        rt.dispatch_table_driven_outcome_notification(&shadow_snap);
+        assert!(rt
+            .store
+            .replay(&rt.store.journal_path(&tm_parent))
+            .iter()
+            .any(|e| {
+                e.kind == "task.input"
+                    && e.data.get("source").and_then(Value::as_str) == Some("task_outcome")
+                    && e.data.get("deliveryEventId").and_then(Value::as_str)
+                        == Some(ckpt_shadow.as_str())
+            }));
+
+        // 2. Patrol parent wakes from delegated worker child.
+        let patrol_parent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Patrol parent".into(),
+                    directive: "patrol".into(),
+                    project_id: Some(proj_id.clone()),
+                    initial_owner: Some(patrol_key.clone()),
+                    agent_key: Some(patrol_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+        let patrol_child = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Patrol child".into(),
+                    directive: "check".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(patrol_parent.clone()),
+                    initial_owner: Some(imp_key.clone()),
+                    agent_key: Some(imp_key.clone()),
+                    creator_id: Some(patrol_key.clone()),
+                    subagent_role: Some(SubagentRole::Worker),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+        let ckpt_patrol = format!("ckpt-patrol-{}", uuid::Uuid::new_v4().simple());
+        let patrol_snap = append_done_checkpoint(&rt, &patrol_child, &ckpt_patrol);
+        rt.dispatch_table_driven_outcome_notification(&patrol_snap);
+        assert!(rt
+            .store
+            .replay(&rt.store.journal_path(&patrol_parent))
+            .iter()
+            .any(|e| {
+                e.kind == "task.input"
+                    && e.data.get("deliveryEventId").and_then(Value::as_str)
+                        == Some(ckpt_patrol.as_str())
+            }));
+
+        // 3. Standalone child with only creator_id = proj:tech_master wakes TechMaster main session.
+        let standalone = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Standalone TM child".into(),
+                    directive: "research".into(),
+                    project_id: Some(proj_id.clone()),
+                    initial_owner: Some(imp_key.clone()),
+                    agent_key: Some(imp_key.clone()),
+                    creator_id: Some(tm_key.clone()),
+                    subagent_role: Some(SubagentRole::TechMaster),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+        let ckpt_solo = format!("ckpt-solo-{}", uuid::Uuid::new_v4().simple());
+        let solo_snap = append_done_checkpoint(&rt, &standalone, &ckpt_solo);
+        rt.dispatch_table_driven_outcome_notification(&solo_snap);
+        assert!(rt
+            .store
+            .replay(&rt.store.journal_path(&tm_parent))
+            .iter()
+            .any(|e| {
+                e.kind == "task.input"
+                    && e.data.get("deliveryEventId").and_then(Value::as_str)
+                        == Some(ckpt_solo.as_str())
+            }));
+
+        let _cleanup = std::fs::remove_dir_all(&dir);
     }
 }

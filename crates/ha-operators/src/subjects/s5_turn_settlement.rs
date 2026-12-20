@@ -762,17 +762,17 @@ fn resolve_ownership_return_receiver(
         };
         resolve_lineage_return_target(&candidates, holder, ctx.registered_agents)
     } else {
-        let Some(creator) = snap.creator_id.as_deref() else {
+        let Some(dispatcher) = ctx
+            .parent_agent_key
+            .or(snap.creator_id.as_deref())
+            .map(str::trim)
+            .filter(|k| !k.is_empty() && *k != "user")
+        else {
             return Ok(ResolvedOwnershipReceiverPort(Box::new(
                 ResolvedOwnershipReceiverBody::NoReturn,
             )));
         };
-        if creator.trim().is_empty() || creator == holder || creator == "user" {
-            return Ok(ResolvedOwnershipReceiverPort(Box::new(
-                ResolvedOwnershipReceiverBody::NoReturn,
-            )));
-        }
-        creator.to_string()
+        dispatcher.to_string()
     };
 
     let is_subagent = snap.subagent_role.is_some()
@@ -899,7 +899,7 @@ fn build_ownership_return_settlement_plan(
         && !clean_summary.is_empty()
         && holder_role != ConsoleAgentRole::Memory
         && !ctx.has_open_parent_to_wake
-        && matches!(target_role, ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit)
+        && crate::stats_op::is_user_facing_role(target_role)
     {
         let event_card = json!({
             "kind": "task_delivery",

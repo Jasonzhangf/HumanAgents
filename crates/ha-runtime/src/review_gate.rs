@@ -100,12 +100,25 @@ impl KernelRuntime {
     pub(crate) fn collect_registered_agent_keys_in_state(
         st: &crate::RuntimeState,
     ) -> HashSet<String> {
-        st.workspaces
+        let mut keys = HashSet::new();
+        for p in st
+            .workspaces
             .global_projects
             .iter()
             .chain(st.workspaces.workspaces.iter().flat_map(|w| w.projects.iter()))
-            .flat_map(|p| p.agents.iter().map(|a| a.key.clone()))
-            .collect()
+        {
+            for a in &p.agents {
+                keys.insert(a.key.clone());
+            }
+            let is_global = ha_types::is_global_project(&p.id);
+            for row in ha_operators::stats_op::ROLE_USAGE_PROFILE_TABLE {
+                if row.role == ha_types::ConsoleAgentRole::Ceo && !is_global {
+                    continue;
+                }
+                keys.insert(ha_types::agent_key_for_project(&p.id, row.role));
+            }
+        }
+        keys
     }
 
     pub(crate) fn collect_registered_agent_keys(&self) -> HashSet<String> {
