@@ -1,135 +1,52 @@
-//! Tier-0 Operator `O12 typed_chip_pipe_op`: Compile-Time Typed UI Chip Combinator & Route Table.
+//! Tier-0 Operator `O12 typed_chip_pipe_op`: Shared L0 UI Atomic Chips, Cold Policy Table & Route Table.
 //!
-//! Upgrades the 17-line runtime `docs/ui/operators/typed-chip.js` and 1,494-line `ui-route-table.js`
-//! into compile-time type-checked Rust chip steps (`UiChipStep<In, Out>`) and a single conflict-free
-//! `UI_V2_ROUTE_TABLE` evaluated via `appsdk_table_engine`.
+//! Provides the shared `L0` UI atomic primitives (`ui_l0_view_guard`, `ui_l0_dom_projection`) with
+//! compile-time `<= 64B` hot-port size lock and typed cold policy table (`UiV2ChipPolicyTable`),
+//! wired into all 10 `L1` Shared Micro-Chips (`MC01`..`MC10`) and 7 `L2` Composite Surface Circuits
+//! (`C1`..`C7`), plus the authoritative `UI_V2_ROUTE_TABLE` evaluated via `appsdk_table_engine`.
 
 use crate::ops::drawer_sheet_op::{DrawerKind, SettingsLayer};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChipEffect {
-    Pure,
-    DomPatch,
-    HttpOp,
-    NativeBridge,
-}
-
+/// Cold policy table injected into every UI V2 `L0`, `L1`, and `L2` chip (`&UiV2ChipPolicyTable`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChipMeta {
-    pub id: &'static str,
-    pub in_port: &'static str,
-    pub out_port: &'static str,
-    pub effect: ChipEffect,
+pub struct UiV2ChipPolicyTable {
+    pub forbid_blue_hex: bool,
+    pub max_bento_columns: u8,
+    pub default_icon_px: u16,
 }
 
-/// Zero-cost typed chip step (`In -> Result<Out, String>`) with static netlist metadata.
-pub struct UiChipStep<In, Out> {
-    pub meta: ChipMeta,
-    step_fn: fn(In) -> Result<Out, String>,
+pub const UI_V2_CHIP_POLICY_TABLE: UiV2ChipPolicyTable = UiV2ChipPolicyTable {
+    forbid_blue_hex: true,
+    max_bento_columns: 2,
+    default_icon_px: 18,
+};
+
+/// Shared `L0` UI Atomic Trait 1: View-model input guard & normalization (`<= 64B` compact port).
+pub trait UiL0ViewGuard<C>: Sized {
+    type Output;
+    const PORT_SIZE_OK: () = assert!(std::mem::size_of::<Self>() <= 64);
+    fn guard(cold: &C, req: Self) -> Result<Self::Output, String>;
 }
 
-impl<In, Out> Copy for UiChipStep<In, Out> {}
-impl<In, Out> Clone for UiChipStep<In, Out> {
-    fn clone(&self) -> Self {
-        *self
-    }
+/// Registered `L0` chip `ui_l0_view_guard` (reused across all 17 `L1` + `L2` UI circuits).
+pub fn ui_l0_view_guard<C, R: UiL0ViewGuard<C>>(cold: &C, req: R) -> Result<R::Output, String> {
+    let () = R::PORT_SIZE_OK;
+    R::guard(cold, req)
 }
 
-impl<In, Out> UiChipStep<In, Out> {
-    pub const fn new(
-        id: &'static str,
-        in_port: &'static str,
-        out_port: &'static str,
-        effect: ChipEffect,
-        step_fn: fn(In) -> Result<Out, String>,
-    ) -> Self {
-        Self {
-            meta: ChipMeta {
-                id,
-                in_port,
-                out_port,
-                effect,
-            },
-            step_fn,
-        }
-    }
-
-    pub fn run(&self, input: In) -> Result<Out, String> {
-        (self.step_fn)(input)
-    }
+/// Shared `L0` UI Atomic Trait 2: Pure HTML/DOM fragment projection (`Effect::Pure`).
+pub trait UiL0DomProjection<C>: Sized {
+    type Output;
+    fn project(cold: &C, req: Self) -> Result<Self::Output, String>;
 }
 
-/// Compile-time port-checked 2-stage micro-chip composition (`In -> Mid -> Out`).
-pub struct UiCircuit2<In, Mid, Out> {
-    pub circuit_id: &'static str,
-    pub first: UiChipStep<In, Mid>,
-    pub second: UiChipStep<Mid, Out>,
-}
-
-impl<In, Mid, Out> UiCircuit2<In, Mid, Out> {
-    pub const fn bind(
-        circuit_id: &'static str,
-        first: UiChipStep<In, Mid>,
-        second: UiChipStep<Mid, Out>,
-    ) -> Self {
-        Self {
-            circuit_id,
-            first,
-            second,
-        }
-    }
-
-    pub fn execute(&self, input: In) -> Result<Out, String> {
-        if self.first.meta.out_port != self.second.meta.in_port {
-            return Err(format!(
-                "circuit `{}` port mismatch: `{}` != `{}`",
-                self.circuit_id, self.first.meta.out_port, self.second.meta.in_port
-            ));
-        }
-        let mid = self.first.run(input)?;
-        self.second.run(mid)
-    }
-
-    pub fn trace_meta(&self) -> [ChipMeta; 2] {
-        [self.first.meta, self.second.meta]
-    }
-}
-
-/// Compile-time port-checked 3-stage composite chip pipeline (`In -> M1 -> M2 -> Out`).
-pub struct UiCircuit3<In, M1, M2, Out> {
-    pub circuit_id: &'static str,
-    pub first: UiChipStep<In, M1>,
-    pub second: UiChipStep<M1, M2>,
-    pub third: UiChipStep<M2, Out>,
-}
-
-impl<In, M1, M2, Out> UiCircuit3<In, M1, M2, Out> {
-    pub const fn bind(
-        circuit_id: &'static str,
-        first: UiChipStep<In, M1>,
-        second: UiChipStep<M1, M2>,
-        third: UiChipStep<M2, Out>,
-    ) -> Self {
-        Self {
-            circuit_id,
-            first,
-            second,
-            third,
-        }
-    }
-
-    pub fn execute(&self, input: In) -> Result<Out, String> {
-        if self.first.meta.out_port != self.second.meta.in_port
-            || self.second.meta.out_port != self.third.meta.in_port
-        {
-            return Err(format!("circuit `{}` port mismatch", self.circuit_id));
-        }
-        let m1 = self.first.run(input)?;
-        let m2 = self.second.run(m1)?;
-        self.third.run(m2)
-    }
+/// Registered `L0` chip `ui_l0_dom_projection` (reused across all 17 `L1` + `L2` UI circuits).
+pub fn ui_l0_dom_projection<C, R: UiL0DomProjection<C>>(
+    cold: &C,
+    req: R,
+) -> Result<R::Output, String> {
+    R::project(cold, req)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -162,7 +79,7 @@ pub struct UiRouteRow {
     pub description: &'static str,
 }
 
-/// Single authoritative UI V2 spatial navigation table (`@table:ui_v2_routes`).
+/// Single authoritative UI V2 spatial navigation table.
 pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
     UiRouteRow {
         action_key: "nav.home_ceo",
@@ -272,32 +189,25 @@ pub fn resolve_ui_v2_route(action_key: &str) -> Option<&'static UiRouteRow> {
 mod tests {
     use super::*;
 
-    fn step_trim(raw: &str) -> Result<String, String> {
-        let t = raw.trim();
-        if t.is_empty() {
-            Err("empty".into())
-        } else {
-            Ok(t.to_string())
+    #[derive(Clone, Copy)]
+    struct TrimReq<'a>(&'a str);
+    impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for TrimReq<'a> {
+        type Output = &'a str;
+        fn guard(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<Self::Output, String> {
+            let t = req.0.trim();
+            if t.is_empty() {
+                Err("empty".into())
+            } else {
+                Ok(t)
+            }
         }
     }
 
-    fn step_len(clean: String) -> Result<usize, String> {
-        Ok(clean.len())
-    }
-
     #[test]
-    fn executes_port_matched_typed_chip_circuit_and_resolves_routes() {
-        let c1 = UiChipStep::new("TrimStep", "raw_str", "clean_str", ChipEffect::Pure, step_trim);
-        let c2 = UiChipStep::new("LenStep", "clean_str", "char_len", ChipEffect::Pure, step_len);
-        let circuit = UiCircuit2::bind("DemoCircuit", c1, c2);
-        assert_eq!(circuit.execute("  humanagent  ").unwrap(), 10);
-
-        let mismatch = UiCircuit2::bind(
-            "BrokenCircuit",
-            c1,
-            UiChipStep::new("BadStep", "wrong_port", "char_len", ChipEffect::Pure, step_len),
-        );
-        assert!(mismatch.execute("ok").is_err());
+    fn executes_l0_view_guard_with_port_size_lock_and_resolves_routes() {
+        let out = ui_l0_view_guard(&UI_V2_CHIP_POLICY_TABLE, TrimReq("  humanagent  ")).unwrap();
+        assert_eq!(out, "humanagent");
+        assert!(ui_l0_view_guard(&UI_V2_CHIP_POLICY_TABLE, TrimReq("   ")).is_err());
 
         let r_home = resolve_ui_v2_route("nav.home_ceo").unwrap();
         assert_eq!(r_home.target, RouteTarget::Scene(PrimaryScene::CeoOriginHome));

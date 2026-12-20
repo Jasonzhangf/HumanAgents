@@ -40,7 +40,7 @@ impl ConnProfileKind {
     }
 }
 
-pub fn default_local_endpoint() -> String {
+fn default_local_endpoint() -> String {
     format!("{}://127.0.0.1:{DEFAULT_DAEMON_PORT}", "http")
 }
 

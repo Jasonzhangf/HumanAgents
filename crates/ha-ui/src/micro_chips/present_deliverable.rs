@@ -9,8 +9,90 @@ use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::status_semantic::render_status_dot;
 use crate::ops::{
     build_raw_media_url, display_basename, escape_html, parse_unified_diff,
-    render_safe_markdown_html, DiffLineKind,
+    render_safe_markdown_html, ui_l0_dom_projection, ui_l0_view_guard, DiffLineKind,
+    UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+
+pub enum PresentDeliverableSpec<'a> {
+    Deck {
+        daemon_base_url: &'a str,
+        items: &'a [PresentItem],
+    },
+    HairlineTable {
+        caption: Option<&'a str>,
+        headers: &'a [String],
+        rows: &'a [Vec<String>],
+        status_col_idx: Option<usize>,
+    },
+    UnifiedDiff {
+        file_path: &'a str,
+        stats_label: &'a str,
+        diff_text: &'a str,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub struct PresentDeliverableReq<'a>(pub &'a PresentDeliverableSpec<'a>);
+#[derive(Clone, Copy)]
+pub struct ValidatedPresentDeliverableReq<'a>(&'a PresentDeliverableSpec<'a>);
+
+impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for PresentDeliverableReq<'a> {
+    type Output = ValidatedPresentDeliverableReq<'a>;
+    fn guard(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<Self::Output, String> {
+        Ok(ValidatedPresentDeliverableReq(req.0))
+    }
+}
+
+impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedPresentDeliverableReq<'a> {
+    type Output = String;
+    fn project(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<String, String> {
+        Ok(match *req.0 {
+            PresentDeliverableSpec::Deck {
+                daemon_base_url,
+                items,
+            } => emit_present_deck_html(daemon_base_url, items),
+            PresentDeliverableSpec::HairlineTable {
+                caption,
+                headers,
+                rows,
+                status_col_idx,
+            } => emit_hairline_table(caption, headers, rows, status_col_idx),
+            PresentDeliverableSpec::UnifiedDiff {
+                file_path,
+                stats_label,
+                diff_text,
+            } => emit_unified_diff_card(file_path, stats_label, diff_text),
+        })
+    }
+}
+
+#[compile_chips(typed)]
+pub fn ui_v2_present_deliverable_chip<'a>(
+) -> impl CompositeChip<UiV2ChipPolicyTable, PresentDeliverableReq<'a>, String> {
+    StaticChain::bind_chips(
+        "UiV2PresentDeliverableChip",
+        "present_deliverable_req",
+        "present_deliverable_html",
+        [
+            Chip::new(
+                "ui_l0_view_guard",
+                "present_deliverable_req",
+                "validated_present_deliverable",
+                Effect::Pure,
+                ui_l0_view_guard,
+            ),
+            Chip::new(
+                "ui_l0_dom_projection",
+                "validated_present_deliverable",
+                "present_deliverable_html",
+                Effect::Pure,
+                ui_l0_dom_projection,
+            ),
+        ],
+    )
+}
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +157,17 @@ fn is_direct_media_src(raw: &str) -> bool {
 /// native borderless photo gallery (`.photo-grid-2`), file/diff links into `.deliverable-links`,
 /// and tables/markdown/mermaid inline.
 pub fn render_present_deck_html(daemon_base_url: &str, items: &[PresentItem]) -> String {
+    let spec = PresentDeliverableSpec::Deck {
+        daemon_base_url,
+        items,
+    };
+    let rendered = ui_v2_present_deliverable_chip()
+        .run(&UI_V2_CHIP_POLICY_TABLE, PresentDeliverableReq(&spec))
+        .unwrap_or_default();
+    rendered
+}
+
+fn emit_present_deck_html(daemon_base_url: &str, items: &[PresentItem]) -> String {
     if items.is_empty() {
         return String::new();
     }
@@ -227,6 +320,24 @@ pub fn render_hairline_table(
     rows: &[Vec<String>],
     status_col_idx: Option<usize>,
 ) -> String {
+    let spec = PresentDeliverableSpec::HairlineTable {
+        caption,
+        headers,
+        rows,
+        status_col_idx,
+    };
+    let rendered = ui_v2_present_deliverable_chip()
+        .run(&UI_V2_CHIP_POLICY_TABLE, PresentDeliverableReq(&spec))
+        .unwrap_or_default();
+    rendered
+}
+
+fn emit_hairline_table(
+    caption: Option<&str>,
+    headers: &[String],
+    rows: &[Vec<String>],
+    status_col_idx: Option<usize>,
+) -> String {
     if headers.is_empty() {
         return String::new();
     }
@@ -261,6 +372,18 @@ pub fn render_hairline_table(
 
 /// Renders a file Unified Diff card with green (`+`) and red (`-`) `5px` semantic micro-dots.
 pub fn render_unified_diff_card(file_path: &str, stats_label: &str, diff_text: &str) -> String {
+    let spec = PresentDeliverableSpec::UnifiedDiff {
+        file_path,
+        stats_label,
+        diff_text,
+    };
+    let rendered = ui_v2_present_deliverable_chip()
+        .run(&UI_V2_CHIP_POLICY_TABLE, PresentDeliverableReq(&spec))
+        .unwrap_or_default();
+    rendered
+}
+
+fn emit_unified_diff_card(file_path: &str, stats_label: &str, diff_text: &str) -> String {
     let lines = parse_unified_diff(diff_text);
     let mut body = String::with_capacity(diff_text.len() + 256);
     for line in lines {

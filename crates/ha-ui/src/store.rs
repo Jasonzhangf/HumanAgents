@@ -1,25 +1,42 @@
-//! Unified Single-Source State & Action Reducer (`UiV2AppStore`) for HumanAgent UI V2.
+//! Unified Single-Source State & Action Reducer (`UiV2AppStore`) for HumanAgent UI V2 (`/v2/`).
 //!
-//! Coordinates all Tier-0 Shared Base Operators (`O01`..`O12`) so all 7 Tier-2 Composite Surface
-//! Chips (`C1`..`C7`) render deterministically from one typed state snapshot without ad-hoc global
-//! mutable JS variables or divergent panel states.
+//! Coordinates all Tier-0 Shared Base Operators (`O01`..`O12`) and `live_sync` so all 7 Tier-2
+//! Composite Surface Chips (`C1`..`C7`) render deterministically from one typed state snapshot.
 
 use crate::icons::DotSemantic;
+use crate::live_sync;
 use crate::micro_chips::{
     DiscoveredHostNode, PresentItem, ProviderModelViewState, ToolTraceItem,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::ops::SseMergeOutcome;
 use crate::ops::{
-    severity_priority_rank, BatchSelection, ClientConnectionState, DomPatch, DrawerKind,
-    DrawerSheetState, FoldSet, PrimaryScene, PrioritizedCandidate, RemoteAuthIssueKind,
-    RouteTarget, ScrollAnchorDecision, ScrollAnchorState, ScrollViewportMetrics, SettingsLayer,
-    SignalArena, SseDeltaStore, SseMergeOutcome, resolve_ui_v2_route,
+    resolve_ui_v2_route, severity_priority_rank, BatchSelection, BridgeCommand, ClientBootstrap,
+    ClientConnectionState, DomPatch, DrawerKind, DrawerSheetState, FoldSet, HostHttpEffect,
+    PrimaryScene, PrioritizedCandidate, RemoteAuthIssueKind, RouteTarget, ScrollAnchorDecision,
+    aggregate_ceo_pulse, ScrollAnchorState, ScrollViewportMetrics, SettingsLayer, SseDeltaStore,
 };
-use ha_types::{ReviewReceipt, SubagentRole, TaskCategory, TaskSnapshot, TaskStatus};
-use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
+use ha_types::{ReviewReceipt, SubagentRole, TaskCategory, TaskSnapshot};
+use ha_types::TaskStatus;
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSessionEntry {
+    pub key: String,
+    pub role: String,
+    pub name: String,
+    pub project_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceEntryRow {
+    pub id: String,
+    pub name: String,
+    pub cwd: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceProjectEntry {
     pub id: String,
     pub name: String,
@@ -27,22 +44,24 @@ pub struct WorkspaceProjectEntry {
     pub host_id: String,
     pub cwd: String,
     pub pinned: bool,
+    pub paused: bool,
     pub running_count: u32,
     pub alert_count: u32,
+    pub explicit_agent_key: String,
+    pub agents: Vec<AgentSessionEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AskUserCard {
     pub question: String,
     pub options: Vec<String>,
     pub resolved_choice: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConversationTurnEntry {
     pub turn_id: String,
+    pub seq: Option<u64>,
     pub user_prompt: String,
     pub tool_traces: Vec<ToolTraceItem>,
     pub assistant_markdown: String,
@@ -50,16 +69,14 @@ pub struct ConversationTurnEntry {
     pub pending_ask: Option<AskUserCard>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetTaskRef {
     pub mode: String,
     pub task_id: String,
     pub title: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalInboxItem {
     pub id: String,
     pub ticket_id: String,
@@ -69,8 +86,7 @@ pub struct ApprovalInboxItem {
     pub reviewer_hint: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointNodeEntry {
     pub ckpt_id: String,
     pub layer_label: String,
@@ -80,8 +96,7 @@ pub struct CheckpointNodeEntry {
     pub lesson_note: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BugLedgerItem {
     pub id: String,
     pub severity: String,
@@ -90,8 +105,7 @@ pub struct BugLedgerItem {
     pub dispatched: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryReviewItem {
     pub id: String,
     pub scope_tag: String,
@@ -100,8 +114,119 @@ pub struct MemoryReviewItem {
     pub dot: DotSemantic,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TicketLedgerRow {
+    pub ticket_id: String,
+    pub title: String,
+    pub status: String,
+    pub owner_agent_key: Option<String>,
+    pub task_id: Option<String>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeMetricRow {
+    pub host_id: String,
+    pub display_name: String,
+    pub role_label: String,
+    pub cpu_mem_label: String,
+    pub status_label: String,
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatrolStatusRow {
+    pub job_id: Option<String>,
+    pub title: String,
+    pub subtitle: String,
+    pub dot: DotSemantic,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesignSessionRow {
+    pub design_id: String,
+    pub title: String,
+    pub status: String,
+    pub summary: String,
+    pub doc_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderPoolOption {
+    pub id: String,
+    pub label: String,
+    pub models: Vec<String>,
+    pub healthy: bool,
+    pub quota_note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UsageStatsSummary {
+    pub total_tokens_label: String,
+    pub calls_label: String,
+    pub cache_hit_label: String,
+    pub errors_label: String,
+    pub by_model_rows: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultEntryRow {
+    pub device_key: String,
+    pub label: String,
+    pub badges: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserLiveState {
+    pub device: String,
+    pub session_id: String,
+    pub control_mode: String,
+    pub url: String,
+    pub frame_data_url: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub lease_revision: u64,
+    pub nodes: Vec<String>,
+}
+
+impl Default for BrowserLiveState {
+    fn default() -> Self {
+        Self {
+            device: "local".to_string(),
+            session_id: String::new(),
+            control_mode: "agent_active".to_string(),
+            url: String::new(),
+            frame_data_url: None,
+            width: 1280,
+            height: 800,
+            lease_revision: 0,
+            nodes: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TaskDetailView {
+    pub task_id: String,
+    pub title: String,
+    pub directive: String,
+    pub status_label: String,
+    pub agent_key: Option<String>,
+    pub project_id: Option<String>,
+    pub workspace_cwd: Option<String>,
+    pub output_markdown: String,
+    pub error_text: Option<String>,
+    pub waiting_question: Option<String>,
+    pub archived: bool,
+    pub pending_approval: bool,
+    pub changed_files: Vec<String>,
+    pub plan_steps: Vec<(String, String)>,
+    pub journal_traces: Vec<ToolTraceItem>,
+    pub journal_events: Vec<(String, String)>,
+    pub loading: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteServerFlags {
     pub global_paused: bool,
     pub qq_gateway_on: bool,
@@ -143,12 +268,16 @@ pub enum UiV2Action {
     SelectProject {
         project_id: String,
     },
+    SelectSession {
+        agent_key: String,
+    },
     OpenPanel {
         panel_tab: String,
     },
     DrillTask {
         task_id: String,
     },
+    ExitDrill,
     OpenPreview {
         kind: DrawerKind,
         target: String,
@@ -201,10 +330,19 @@ pub enum UiV2Action {
         title: String,
     },
     ClearTargetTaskRef,
+    AttachImage {
+        media_type: String,
+        data_base64: String,
+    },
+    ClearImages,
     SubmitPrompt {
         text: String,
     },
+    LoadOlderChat,
     MergeSteerQueue,
+    RerunTurn {
+        turn_id: String,
+    },
     ResolveAskUser {
         turn_id: String,
         chosen_option: String,
@@ -213,6 +351,22 @@ pub enum UiV2Action {
         task_id: String,
         op: String,
     },
+    CreateWorkspace {
+        name: String,
+        cwd: String,
+    },
+    AddAllowedPath {
+        path: String,
+    },
+    BackendOp {
+        resource: String,
+        target_id: String,
+        op: String,
+        arg1: String,
+        arg2: String,
+        arg3: String,
+    },
+    RefreshLiveState,
     ToggleGlobalPause,
     ToggleRemoteFlag {
         flag: String,
@@ -224,10 +378,21 @@ pub enum UiV2Action {
         scroll_height: i32,
     },
     JumpToBottom,
+    IngestHttpResponse {
+        tag: String,
+        status_code: u16,
+        content_type: String,
+        body: String,
+    },
+    IngestSseEvent {
+        event_name: String,
+        seq: Option<u64>,
+        data_json: String,
+    },
 }
 
 impl UiV2Action {
-    /// Decodes a `UiV2Action` from wire JSON without pulling in 31 internally-tagged serde `Content` visitors.
+    /// Decodes a `UiV2Action` from wire JSON without pulling in internally-tagged serde `Content` visitors.
     pub fn from_json_value(v: &serde_json::Value) -> Result<Self, String> {
         let act = v
             .get("act")
@@ -264,16 +429,21 @@ impl UiV2Action {
             "select_project" => Ok(Self::SelectProject {
                 project_id: str_field("project_id"),
             }),
+            "select_session" => Ok(Self::SelectSession {
+                agent_key: str_field("agent_key"),
+            }),
             "open_panel" => Ok(Self::OpenPanel {
                 panel_tab: str_field("panel_tab"),
             }),
             "drill_task" => Ok(Self::DrillTask {
                 task_id: str_field("task_id"),
             }),
+            "exit_drill" => Ok(Self::ExitDrill),
             "open_preview" => {
                 let kind = match str_field("kind").as_str() {
                     "media_preview" => DrawerKind::MediaPreview,
                     "html_preview" => DrawerKind::HtmlPreview,
+                    "markdown_preview" => DrawerKind::MarkdownPreview,
                     _ => DrawerKind::ChangesDiff,
                 };
                 Ok(Self::OpenPreview {
@@ -337,10 +507,19 @@ impl UiV2Action {
                 title: str_field("title"),
             }),
             "clear_target_task_ref" => Ok(Self::ClearTargetTaskRef),
+            "attach_image" => Ok(Self::AttachImage {
+                media_type: str_field("media_type"),
+                data_base64: str_field("data_base64"),
+            }),
+            "clear_images" => Ok(Self::ClearImages),
             "submit_prompt" => Ok(Self::SubmitPrompt {
                 text: str_field("text"),
             }),
+            "load_older_chat" => Ok(Self::LoadOlderChat),
             "merge_steer_queue" => Ok(Self::MergeSteerQueue),
+            "rerun_turn" => Ok(Self::RerunTurn {
+                turn_id: str_field("turn_id"),
+            }),
             "resolve_ask_user" => Ok(Self::ResolveAskUser {
                 turn_id: str_field("turn_id"),
                 chosen_option: str_field("chosen_option"),
@@ -349,6 +528,22 @@ impl UiV2Action {
                 task_id: str_field("task_id"),
                 op: str_field("op"),
             }),
+            "create_workspace" => Ok(Self::CreateWorkspace {
+                name: str_field("name"),
+                cwd: str_field("cwd"),
+            }),
+            "add_allowed_path" => Ok(Self::AddAllowedPath {
+                path: str_field("path"),
+            }),
+            "backend_op" => Ok(Self::BackendOp {
+                resource: str_field("resource"),
+                target_id: str_field("target_id"),
+                op: str_field("op"),
+                arg1: str_field("arg1"),
+                arg2: str_field("arg2"),
+                arg3: str_field("arg3"),
+            }),
+            "refresh_live_state" => Ok(Self::RefreshLiveState),
             "toggle_global_pause" => Ok(Self::ToggleGlobalPause),
             "toggle_remote_flag" => Ok(Self::ToggleRemoteFlag {
                 flag: str_field("flag"),
@@ -360,6 +555,21 @@ impl UiV2Action {
                 scroll_height: i32_field("scroll_height"),
             }),
             "jump_to_bottom" => Ok(Self::JumpToBottom),
+            "ingest_http_response" => {
+                let status_raw = v.get("status_code").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                let status_code = u16::try_from(status_raw).unwrap_or(500);
+                Ok(Self::IngestHttpResponse {
+                    tag: str_field("tag"),
+                    status_code,
+                    content_type: str_field("content_type"),
+                    body: str_field("body"),
+                })
+            }
+            "ingest_sse_event" => Ok(Self::IngestSseEvent {
+                event_name: str_field("event_name"),
+                seq: v.get("seq").and_then(serde_json::Value::as_u64),
+                data_json: str_field("data_json"),
+            }),
             other => Err(format!("未知 UI V2 动作 `{other}`")),
         }
     }
@@ -368,10 +578,14 @@ impl UiV2Action {
 pub struct UiV2AppStore {
     pub scene: PrimaryScene,
     pub drawer: DrawerSheetState,
+    pub ceo_agent_key: String,
     pub active_project_id: String,
+    pub active_agent_key: String,
     pub active_drill_task_id: Option<String>,
     pub preview_target: String,
-    pub signals: SignalArena,
+    pub markdown_preview_title: String,
+    pub markdown_preview_content: String,
+    pub startup_gate_reason: Option<String>,
     pub sse_store: SseDeltaStore,
     pub conn: ClientConnectionState,
     pub auth_issue: Option<RemoteAuthIssueKind>,
@@ -381,10 +595,26 @@ pub struct UiV2AppStore {
     pub memory_selection: BatchSelection,
     pub scroll_anchor: ScrollAnchorState,
     pub hosts: Vec<DiscoveredHostNode>,
+    pub node_metrics: Vec<NodeMetricRow>,
+    pub global_agents: Vec<AgentSessionEntry>,
+    pub workspaces: Vec<WorkspaceEntryRow>,
     pub projects: Vec<WorkspaceProjectEntry>,
+    pub provider_pool: Vec<ProviderPoolOption>,
     pub provider_model: ProviderModelViewState,
     pub ceo_turns: Vec<ConversationTurnEntry>,
     pub project_turns: BTreeMap<String, Vec<ConversationTurnEntry>>,
+    pub session_turns: BTreeMap<String, Vec<ConversationTurnEntry>>,
+    pub chat_oldest_seq: BTreeMap<String, u64>,
+    pub chat_has_more: BTreeMap<String, bool>,
+    pub task_details: BTreeMap<String, TaskDetailView>,
+    pub tickets: Vec<TicketLedgerRow>,
+    pub patrol_items: Vec<PatrolStatusRow>,
+    pub design_sessions: Vec<DesignSessionRow>,
+    pub allowed_paths: Vec<String>,
+    pub agent_primary_path: String,
+    pub agent_sandbox_mode: String,
+    pub busy_input_mode: String,
+    pub pending_images: Vec<(String, String)>,
     pub queued_prompts: Vec<String>,
     pub target_task_ref: Option<TargetTaskRef>,
     pub composer_draft: String,
@@ -392,9 +622,22 @@ pub struct UiV2AppStore {
     pub voice_listening: bool,
     pub approval_items: Vec<ApprovalInboxItem>,
     pub checkpoints: Vec<CheckpointNodeEntry>,
+    pub context_layers: Vec<(String, String)>,
     pub bugs: Vec<BugLedgerItem>,
     pub memory_candidates: Vec<MemoryReviewItem>,
+    pub stored_memories: Vec<(String, String, String)>,
+    pub usage_kpis: Option<UsageStatsSummary>,
+    pub vault_entries: Vec<VaultEntryRow>,
+    pub browser_state: BrowserLiveState,
     pub remote_flags: RemoteServerFlags,
+    pub live_sync_enabled: bool,
+    pub live_hydrating: bool,
+    pub live_tasks_hydrated: bool,
+    pub live_base_url: String,
+    pub sse_stream_url: Option<String>,
+    pub bootstrap: ClientBootstrap,
+    pub pending_http_effects: Vec<HostHttpEffect>,
+    pub pending_bridge_commands: Vec<BridgeCommand>,
 }
 
 impl Default for UiV2AppStore {
@@ -404,6 +647,75 @@ impl Default for UiV2AppStore {
 }
 
 impl UiV2AppStore {
+    #[cfg(target_arch = "wasm32")]
+    pub fn new(viewport_width_px: u32) -> Self {
+        Self {
+            scene: PrimaryScene::CeoOriginHome,
+            drawer: DrawerSheetState::new(viewport_width_px),
+            ceo_agent_key: "global:ceo".to_string(),
+            active_project_id: String::new(),
+            active_agent_key: "global:ceo".to_string(),
+            active_drill_task_id: None,
+            preview_target: String::new(),
+            markdown_preview_title: String::new(),
+            markdown_preview_content: String::new(),
+            startup_gate_reason: None,
+            sse_store: SseDeltaStore::new(),
+            conn: ClientConnectionState::default(),
+            auth_issue: None,
+            folds: FoldSet::new(),
+            approval_selection: BatchSelection::new(),
+            bug_selection: BatchSelection::new(),
+            memory_selection: BatchSelection::new(),
+            scroll_anchor: ScrollAnchorState::default(),
+            hosts: Vec::new(),
+            node_metrics: Vec::new(),
+            global_agents: Vec::new(),
+            workspaces: Vec::new(),
+            projects: Vec::new(),
+            provider_pool: Vec::new(),
+            provider_model: ProviderModelViewState::default(),
+            ceo_turns: Vec::new(),
+            project_turns: BTreeMap::new(),
+            session_turns: BTreeMap::new(),
+            chat_oldest_seq: BTreeMap::new(),
+            chat_has_more: BTreeMap::new(),
+            task_details: BTreeMap::new(),
+            tickets: Vec::new(),
+            patrol_items: Vec::new(),
+            design_sessions: Vec::new(),
+            allowed_paths: Vec::new(),
+            agent_primary_path: String::new(),
+            agent_sandbox_mode: String::new(),
+            busy_input_mode: "queue".to_string(),
+            pending_images: Vec::new(),
+            queued_prompts: Vec::new(),
+            target_task_ref: None,
+            composer_draft: String::new(),
+            slash_menu_open: false,
+            voice_listening: false,
+            approval_items: Vec::new(),
+            checkpoints: Vec::new(),
+            context_layers: Vec::new(),
+            bugs: Vec::new(),
+            memory_candidates: Vec::new(),
+            stored_memories: Vec::new(),
+            usage_kpis: None,
+            vault_entries: Vec::new(),
+            browser_state: BrowserLiveState::default(),
+            remote_flags: RemoteServerFlags::default(),
+            live_sync_enabled: false,
+            live_hydrating: false,
+            live_tasks_hydrated: false,
+            live_base_url: String::new(),
+            sse_stream_url: None,
+            bootstrap: ClientBootstrap::default(),
+            pending_http_effects: Vec::new(),
+            pending_bridge_commands: Vec::new(),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(viewport_width_px: u32) -> Self {
         let mut conn = ClientConnectionState::default();
         if let Ok(profile) = conn.set_endpoint("100.88.14.22:10086") {
@@ -434,6 +746,33 @@ impl UiV2AppStore {
             },
         ];
 
+        let global_agents = vec![
+            AgentSessionEntry {
+                key: "global:ceo".to_string(),
+                role: "ceo".to_string(),
+                name: "CEO 全局总控".to_string(),
+                project_id: "global".to_string(),
+            },
+            AgentSessionEntry {
+                key: "global:implicit".to_string(),
+                role: "implicit".to_string(),
+                name: "全局隐式编排 Agent".to_string(),
+                project_id: "global".to_string(),
+            },
+            AgentSessionEntry {
+                key: "global:auditor".to_string(),
+                role: "auditor".to_string(),
+                name: "全局深度审计 Auditor".to_string(),
+                project_id: "global".to_string(),
+            },
+        ];
+
+        let workspaces = vec![WorkspaceEntryRow {
+            id: "ws-core".to_string(),
+            name: "核心底座".to_string(),
+            cwd: "/Volumes/extension/code/humanagent".to_string(),
+        }];
+
         let projects = vec![
             WorkspaceProjectEntry {
                 id: "humanagent".to_string(),
@@ -442,8 +781,30 @@ impl UiV2AppStore {
                 host_id: "mac-studio".to_string(),
                 cwd: "/Volumes/extension/code/humanagent".to_string(),
                 pinned: true,
+                paused: false,
                 running_count: 2,
                 alert_count: 1,
+                explicit_agent_key: "humanagent:explicit".to_string(),
+                agents: vec![
+                    AgentSessionEntry {
+                        key: "humanagent:explicit".to_string(),
+                        role: "explicit".to_string(),
+                        name: "交互主 Agent".to_string(),
+                        project_id: "humanagent".to_string(),
+                    },
+                    AgentSessionEntry {
+                        key: "humanagent:implicit".to_string(),
+                        role: "implicit".to_string(),
+                        name: "隐式编排 Agent".to_string(),
+                        project_id: "humanagent".to_string(),
+                    },
+                    AgentSessionEntry {
+                        key: "humanagent:auditor".to_string(),
+                        role: "auditor".to_string(),
+                        name: "深度审计 Auditor".to_string(),
+                        project_id: "humanagent".to_string(),
+                    },
+                ],
             },
             WorkspaceProjectEntry {
                 id: "routecodex".to_string(),
@@ -452,8 +813,16 @@ impl UiV2AppStore {
                 host_id: "mac-studio".to_string(),
                 cwd: "/Volumes/extension/code/routecodex".to_string(),
                 pinned: true,
+                paused: false,
                 running_count: 1,
                 alert_count: 0,
+                explicit_agent_key: "routecodex:explicit".to_string(),
+                agents: vec![AgentSessionEntry {
+                    key: "routecodex:explicit".to_string(),
+                    role: "explicit".to_string(),
+                    name: "交互主 Agent".to_string(),
+                    project_id: "routecodex".to_string(),
+                }],
             },
             WorkspaceProjectEntry {
                 id: "zterm".to_string(),
@@ -462,8 +831,16 @@ impl UiV2AppStore {
                 host_id: "win-acer".to_string(),
                 cwd: "/Volumes/extension/code/zterm".to_string(),
                 pinned: false,
+                paused: false,
                 running_count: 1,
                 alert_count: 0,
+                explicit_agent_key: "zterm:explicit".to_string(),
+                agents: vec![AgentSessionEntry {
+                    key: "zterm:explicit".to_string(),
+                    role: "explicit".to_string(),
+                    name: "交互主 Agent".to_string(),
+                    project_id: "zterm".to_string(),
+                }],
             },
         ];
 
@@ -475,6 +852,7 @@ impl UiV2AppStore {
 
         let ceo_turns = vec![ConversationTurnEntry {
             turn_id: "ceo-turn-1".to_string(),
+            seq: Some(1),
             user_prompt: "汇报跨机所有项目进度，并把待我拍板的事项整理出来".to_string(),
             tool_traces: vec![
                 ToolTraceItem {
@@ -489,100 +867,48 @@ impl UiV2AppStore {
                     dot: DotSemantic::Normal,
                     status_text: "通过".to_string(),
                 },
-                ToolTraceItem {
-                    tool_name: "permission.request".to_string(),
-                    target_summary: "UI V2 单二进制资源切换".to_string(),
-                    dot: DotSemantic::Abnormal,
-                    status_text: "待批".to_string(),
-                },
             ],
-            assistant_markdown: "跨机主控 **Mac Studio** 与节点 **Acer Windows** 均在线正常：\n- `HumanAgent`：Tier 0 算子与共享小芯片单测全绿，1 项发布门禁待您在右上角 **CEO** 胶囊一次性勾选放行。\n- `RouteCodex V3` & `ZTerm`：后台巡检无异常阻塞。".to_string(),
+            assistant_markdown: "跨机主控 **Mac Studio** 与节点 **Acer Windows** 均在线正常：\n- `HumanAgent`：Tier 0 算子与共享小芯片单测全绿，1 项发布门禁待您在右上角 **CEO** 胶囊一次性勾选放行。".to_string(),
             deliverables: vec![PresentItem::Table {
                 caption: Some("跨机项目实时脉冲".to_string()),
-                headers: vec![
-                    "项目".to_string(),
-                    "驻留主机".to_string(),
-                    "门禁状态".to_string(),
-                ],
+                headers: vec!["项目".to_string(), "驻留主机".to_string(), "门禁状态".to_string()],
                 rows: vec![
-                    vec![
-                        "HumanAgent".to_string(),
-                        "Mac Studio".to_string(),
-                        "算子/小芯片全绿".to_string(),
-                    ],
-                    vec![
-                        "RouteCodex V3".to_string(),
-                        "Mac Studio".to_string(),
-                        "运行正常".to_string(),
-                    ],
-                    vec![
-                        "ZTerm".to_string(),
-                        "Acer Windows".to_string(),
-                        "跨机直连正常".to_string(),
-                    ],
+                    vec!["HumanAgent".to_string(), "Mac Studio".to_string(), "算子/小芯片全绿".to_string()],
+                    vec!["RouteCodex V3".to_string(), "Mac Studio".to_string(), "运行正常".to_string()],
+                    vec!["ZTerm".to_string(), "Acer Windows".to_string(), "跨机直连正常".to_string()],
                 ],
                 status_col_idx: Some(2),
             }],
             pending_ask: None,
         }];
 
-        let mut project_turns = BTreeMap::new();
-        project_turns.insert(
-            "humanagent".to_string(),
-            vec![ConversationTurnEntry {
-                turn_id: "ha-turn-18".to_string(),
-                user_prompt: "把 UI V2 共享小芯片组装成 7 个业务大芯片，并把交付结果发出来".to_string(),
-                tool_traces: vec![
-                    ToolTraceItem {
-                        tool_name: "code.search".to_string(),
-                        target_summary: "crates/ha-ui/src/*".to_string(),
-                        dot: DotSemantic::Normal,
-                        status_text: "正常".to_string(),
-                    },
-                    ToolTraceItem {
-                        tool_name: "edit_file".to_string(),
-                        target_summary: "7 composite surface chips".to_string(),
-                        dot: DotSemantic::Normal,
-                        status_text: "正常".to_string(),
-                    },
-                    ToolTraceItem {
-                        tool_name: "exec_command".to_string(),
-                        target_summary: "cargo test & clippy -D warnings".to_string(),
-                        dot: DotSemantic::Normal,
-                        status_text: "0 警告".to_string(),
-                    },
-                    ToolTraceItem {
-                        tool_name: "user.present".to_string(),
-                        target_summary: "架构文档 + 变更集 Diff".to_string(),
-                        dot: DotSemantic::Normal,
-                        status_text: "已交付".to_string(),
-                    },
-                ],
-                assistant_markdown: "已完成 **Tier 1 共享小芯片 (`MC01`~`MC10`)** 与 **Tier 2 业务大芯片 (`C1`~`C7`)** 拼装，零手写业务 JS、零蓝色微点，WASM 体积保持在 `< 350 KB` 预算内。".to_string(),
-                deliverables: vec![
-                    PresentItem::MarkdownFile {
-                        path: "/Volumes/extension/code/humanagent/docs/ui-v2/README.md".to_string(),
-                        label: Some("UI V2 三层芯片化规范 (README.md)".to_string()),
-                    },
-                    PresentItem::HtmlFile {
-                        path: "/Volumes/extension/code/humanagent/docs/ui-v2/prototype.html".to_string(),
-                        label: Some("纯黑白灰矢量交互原型 (prototype.html)".to_string()),
-                    },
-                    PresentItem::ChangesDiff {
-                        file_count: 21,
-                        net_delta_label: "+4,120 / -0 (纯 Rust crates/ha-ui)".to_string(),
-                    },
-                ],
-                pending_ask: Some(AskUserCard {
-                    question: "Wave UI-4 切换默认根路由 `/` 时，是否同时将离线首屏 WASM 包同步到 iOS / Android / 鸿蒙三端资源目录？".to_string(),
-                    options: vec![
-                        "同步四端离线首屏包并切主路由".to_string(),
-                        "先切 Web/macOS 主路由，移动端分步同步".to_string(),
-                    ],
-                    resolved_choice: None,
-                }),
+        let ha_turns = vec![ConversationTurnEntry {
+            turn_id: "ha-turn-18".to_string(),
+            seq: Some(18),
+            user_prompt: "把 UI V2 共享小芯片组装成 7 个业务大芯片，并把交付结果发出来".to_string(),
+            tool_traces: vec![ToolTraceItem {
+                tool_name: "exec_command".to_string(),
+                target_summary: "cargo test & clippy -D warnings".to_string(),
+                dot: DotSemantic::Normal,
+                status_text: "0 警告".to_string(),
             }],
-        );
+            assistant_markdown: "已完成 **Tier 1 共享小芯片 (`MC01`~`MC10`)** 与 **Tier 2 业务大芯片 (`C1`~`C7`)** 拼装，WASM 体积 `< 350 KB`。".to_string(),
+            deliverables: vec![PresentItem::ChangesDiff {
+                file_count: 21,
+                net_delta_label: "+4,120 / -0 (纯 Rust crates/ha-ui)".to_string(),
+            }],
+            pending_ask: Some(AskUserCard {
+                question: "验证 `/v2/` 并行模式完成后，是否同时将离线首屏 WASM 包同步到四端资源目录？".to_string(),
+                options: vec!["同步四端离线首屏包".to_string(), "继续在 /v2/ 并行灰度验证".to_string()],
+                resolved_choice: None,
+            }),
+        }];
+
+        let mut project_turns = BTreeMap::new();
+        project_turns.insert("humanagent".to_string(), ha_turns.clone());
+        let mut session_turns = BTreeMap::new();
+        session_turns.insert("global:ceo".to_string(), ceo_turns.clone());
+        session_turns.insert("humanagent:explicit".to_string(), ha_turns);
 
         let approval_items = vec![
             ApprovalInboxItem {
@@ -619,17 +945,9 @@ impl UiV2AppStore {
                 ckpt_id: "ckpt-L2-abandoned".to_string(),
                 layer_label: "L2 · 已废弃分支 (Turn #11 · 失败教训留存)".to_string(),
                 summary: "尝试在构建期修改冻结 CHIP_REGISTRY 引发门禁阻断".to_string(),
-                detail: "已提炼教训：并行构建期走 ha-ui 内部 UiCircuit2/UiCircuit3 强类型管线，待 Wave UI-4 删旧 JS 时一次性原子换绑。".to_string(),
+                detail: "并行期挂载在 /v2/ 走 ha-ui 内部 UiCircuit2/UiCircuit3 强类型管线。".to_string(),
                 abandoned_branch: true,
                 lesson_note: Some("避免无 Red->Bug->Green 收据触碰冻结注册表".to_string()),
-            },
-            CheckpointNodeEntry {
-                ckpt_id: "ckpt-L1-base".to_string(),
-                layer_label: "L1 · 基线里程碑 (Wave UI-1 · PR #22)".to_string(),
-                summary: "冻结 O01-O12 共享基础算子与 42 枚白灰平面矢量图标".to_string(),
-                detail: "1:1 绑定 ha_config::TOOL_DISPLAY_TABLE，20/20 单测通过。".to_string(),
-                abandoned_branch: false,
-                lesson_note: None,
             },
         ];
 
@@ -657,32 +975,27 @@ impl UiV2AppStore {
             },
         ];
 
-        let memory_candidates = vec![
-            MemoryReviewItem {
-                id: "mem-01".to_string(),
-                scope_tag: "[全局视觉约束]".to_string(),
-                title: "全界面纯黑白灰无彩主调，仅用 6px 绿点表示正常、红点表示异常，禁用蓝色点".to_string(),
-                reviewer_verdict: "Reviewer 核验通过 · 建议晋升长期记忆".to_string(),
-                dot: DotSemantic::Normal,
-            },
-            MemoryReviewItem {
-                id: "mem-02".to_string(),
-                scope_tag: "[跨端宿主协议]".to_string(),
-                title: "macOS/iOS/Android/鸿蒙统一复用 PROTOCOL_V1 WebView Host + 离线 WASM 首屏包".to_string(),
-                reviewer_verdict: "Reviewer 核验通过 · 架构一致性高".to_string(),
-                dot: DotSemantic::Normal,
-            },
-        ];
+        let memory_candidates = vec![MemoryReviewItem {
+            id: "mem-01".to_string(),
+            scope_tag: "[全局视觉约束]".to_string(),
+            title: "全界面纯黑白灰无彩主调，仅用 6px 绿点表示正常、红点表示异常，禁用蓝色点".to_string(),
+            reviewer_verdict: "Reviewer 核验通过 · 建议晋升长期记忆".to_string(),
+            dot: DotSemantic::Normal,
+        }];
         let mut memory_selection = BatchSelection::new();
         memory_selection.toggle("mem-01");
 
         Self {
             scene: PrimaryScene::CeoOriginHome,
             drawer: DrawerSheetState::new(viewport_width_px),
+            ceo_agent_key: "global:ceo".to_string(),
             active_project_id: "humanagent".to_string(),
+            active_agent_key: "global:ceo".to_string(),
             active_drill_task_id: None,
             preview_target: String::new(),
-            signals: SignalArena::new(),
+            markdown_preview_title: String::new(),
+            markdown_preview_content: String::new(),
+            startup_gate_reason: None,
             sse_store,
             conn,
             auth_issue: None,
@@ -692,10 +1005,26 @@ impl UiV2AppStore {
             memory_selection,
             scroll_anchor: ScrollAnchorState::default(),
             hosts,
+            node_metrics: Vec::new(),
+            global_agents,
+            workspaces,
             projects,
+            provider_pool: Vec::new(),
             provider_model: ProviderModelViewState::default(),
             ceo_turns,
             project_turns,
+            session_turns,
+            chat_oldest_seq: BTreeMap::new(),
+            chat_has_more: BTreeMap::new(),
+            task_details: BTreeMap::new(),
+            tickets: Vec::new(),
+            patrol_items: Vec::new(),
+            design_sessions: Vec::new(),
+            allowed_paths: Vec::new(),
+            agent_primary_path: String::new(),
+            agent_sandbox_mode: String::new(),
+            busy_input_mode: "queue".to_string(),
+            pending_images: Vec::new(),
             queued_prompts: vec!["顺便验证 release-tiny 下 ha_ui.wasm 体积小于 350KB".to_string()],
             target_task_ref: None,
             composer_draft: String::new(),
@@ -703,9 +1032,22 @@ impl UiV2AppStore {
             voice_listening: false,
             approval_items,
             checkpoints,
+            context_layers: Vec::new(),
             bugs,
             memory_candidates,
+            stored_memories: Vec::new(),
+            usage_kpis: None,
+            vault_entries: Vec::new(),
+            browser_state: BrowserLiveState::default(),
             remote_flags: RemoteServerFlags::default(),
+            live_sync_enabled: false,
+            live_hydrating: false,
+            live_tasks_hydrated: false,
+            live_base_url: String::new(),
+            sse_stream_url: None,
+            bootstrap: ClientBootstrap::default(),
+            pending_http_effects: Vec::new(),
+            pending_bridge_commands: Vec::new(),
         }
     }
 
@@ -713,9 +1055,29 @@ impl UiV2AppStore {
         self.projects.iter().find(|p| p.id == self.active_project_id)
     }
 
-    /// Computes the overall CEO pulse semantic dot (`Abnormal` if global paused or pending approvals exist).
+    pub fn turns_for_active_session(&self) -> &[ConversationTurnEntry] {
+        if let Some(list) = self.session_turns.get(&self.active_agent_key) {
+            return list.as_slice();
+        }
+        if self.scene == PrimaryScene::CeoOriginHome {
+            return self.ceo_turns.as_slice();
+        }
+        self.project_turns
+            .get(&self.active_project_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
     pub fn ceo_pulse_dot(&self) -> DotSemantic {
-        if self.remote_flags.global_paused || !self.approval_items.is_empty() {
+        if self.remote_flags.global_paused
+            || !self.approval_items.is_empty()
+            || self.startup_gate_reason.is_some()
+        {
+            return DotSemantic::Abnormal;
+        }
+        let (task_dot, _) =
+            aggregate_ceo_pulse(self.sse_store.tasks().values(), self.remote_flags.global_paused);
+        if task_dot == DotSemantic::Abnormal {
             DotSemantic::Abnormal
         } else {
             DotSemantic::Normal
@@ -726,11 +1088,6 @@ impl UiV2AppStore {
         self.approval_items.len()
     }
 
-    pub fn all_tasks(&self) -> Vec<&TaskSnapshot> {
-        self.sse_store.tasks().values().collect()
-    }
-
-    /// Applies a typed `UiV2Action` and returns targeted `DomPatch` hints for incremental host updates.
     pub fn apply_action(&mut self, action: UiV2Action) -> Result<Vec<DomPatch>, String> {
         let mut patches = Vec::new();
         match action {
@@ -749,6 +1106,20 @@ impl UiV2AppStore {
                         if sc != PrimaryScene::ImplicitReadonlyDrill {
                             self.active_drill_task_id = None;
                         }
+                        if sc == PrimaryScene::CeoOriginHome {
+                            let ceo_key = self.ceo_agent_key.clone();
+                            self.active_agent_key = ceo_key.clone();
+                            live_sync::on_session_selected(self, &ceo_key);
+                        } else if sc == PrimaryScene::ProjectExplicitSession {
+                            let ak = self
+                                .active_project()
+                                .map(|p| p.explicit_agent_key.clone())
+                                .filter(|k| !k.is_empty())
+                                .unwrap_or_else(|| format!("{}:explicit", self.active_project_id));
+                            self.active_agent_key = ak.clone();
+                            let pid = self.active_project_id.clone();
+                            live_sync::on_project_selected(self, &pid, &ak);
+                        }
                         if self.drawer.viewport_width_px < crate::ops::DESKTOP_DOCK_BREAKPOINT_PX {
                             self.drawer.close_overlays();
                         }
@@ -759,40 +1130,103 @@ impl UiV2AppStore {
                     RouteTarget::Drawer { kind, panel_tab } => {
                         if !panel_tab.is_empty() {
                             self.drawer.active_panel_tab = panel_tab.to_string();
+                            live_sync::on_panel_opened(self, panel_tab);
                         }
                         self.drawer.open_drawer(kind, false);
                     }
                     RouteTarget::Settings(layer) => {
                         self.drawer.open_settings(layer);
+                        if layer == SettingsLayer::RemoteServerAndProviders {
+                            live_sync::on_settings_opened(self);
+                        }
                     }
                 }
             }
             UiV2Action::SelectProject { project_id } => {
-                if !self.projects.iter().any(|p| p.id == project_id) {
-                    return Err(format!("未知项目 `{project_id}`"));
+                let clean_id = project_id.trim();
+                if clean_id.is_empty() {
+                    return Err("project_id 不能为空".to_string());
                 }
-                self.active_project_id = project_id;
+                if clean_id == "global" {
+                    let ceo_key = self.ceo_agent_key.clone();
+                    return self.apply_action(UiV2Action::SelectSession { agent_key: ceo_key });
+                }
+                let explicit_ak = match self.projects.iter().find(|p| p.id == clean_id) {
+                    Some(p) => p.explicit_agent_key.clone(),
+                    None if !self.live_sync_enabled => {
+                        return Err(format!("未知项目 `{clean_id}`"));
+                    }
+                    None => format!("{clean_id}:explicit"),
+                };
+                self.active_project_id = clean_id.to_string();
+                self.active_agent_key = explicit_ak.clone();
                 self.scene = PrimaryScene::ProjectExplicitSession;
                 self.active_drill_task_id = None;
+                live_sync::on_project_selected(self, clean_id, &explicit_ak);
                 let _decision = self.scroll_anchor.jump_to_bottom();
                 if self.drawer.viewport_width_px < crate::ops::DESKTOP_DOCK_BREAKPOINT_PX {
                     self.drawer.close_overlays();
                 }
             }
-            UiV2Action::OpenPanel { panel_tab } => {
-                self.drawer.active_panel_tab = panel_tab;
-                self.drawer
-                    .open_drawer(DrawerKind::ProjectOrGlobalPanel, false);
-            }
-            UiV2Action::DrillTask { task_id } => {
-                self.active_drill_task_id = Some(task_id);
-                self.scene = PrimaryScene::ImplicitReadonlyDrill;
-                if self.drawer.viewport_width_px < crate::ops::DESKTOP_DOCK_BREAKPOINT_PX {
+            UiV2Action::SelectSession { agent_key } => {
+                let clean_ak = agent_key.trim();
+                if clean_ak.is_empty() {
+                    return Err("agent_key 不能为空".to_string());
+                }
+                self.active_agent_key = clean_ak.to_string();
+                self.active_drill_task_id = None;
+                if clean_ak == self.ceo_agent_key {
+                    self.scene = PrimaryScene::CeoOriginHome;
+                } else {
+                    if let Some((proj_prefix, _)) = clean_ak.split_once(':') {
+                        if proj_prefix != "global"
+                            && (self.live_sync_enabled
+                                || self.projects.iter().any(|p| p.id == proj_prefix))
+                        {
+                            self.active_project_id = proj_prefix.to_string();
+                        }
+                    }
+                    self.scene = PrimaryScene::ProjectExplicitSession;
+                }
+                live_sync::on_session_selected(self, clean_ak);
+                let _decision = self.scroll_anchor.jump_to_bottom();
+                if self.drawer.viewport_width_px < crate::ops::DESKTOP_THREE_COL_BREAKPOINT_PX {
                     self.drawer.close_overlays();
                 }
             }
+            UiV2Action::OpenPanel { panel_tab } => {
+                self.drawer.active_panel_tab = panel_tab.clone();
+                self.drawer
+                    .open_drawer(DrawerKind::ProjectOrGlobalPanel, false);
+                live_sync::on_panel_opened(self, &panel_tab);
+            }
+            UiV2Action::DrillTask { task_id } => {
+                let clean_tid = task_id.trim().to_string();
+                if clean_tid.is_empty() {
+                    return Err("task_id 不能为空".to_string());
+                }
+                self.active_drill_task_id = Some(clean_tid.clone());
+                self.scene = PrimaryScene::ImplicitReadonlyDrill;
+                live_sync::on_task_drilled(self, &clean_tid);
+                if self.drawer.viewport_width_px < crate::ops::DESKTOP_THREE_COL_BREAKPOINT_PX {
+                    self.drawer.close_overlays();
+                }
+            }
+            UiV2Action::ExitDrill => {
+                self.active_drill_task_id = None;
+                if self.active_agent_key == self.ceo_agent_key {
+                    self.scene = PrimaryScene::CeoOriginHome;
+                } else {
+                    self.scene = PrimaryScene::ProjectExplicitSession;
+                }
+            }
             UiV2Action::OpenPreview { kind, target } => {
-                self.preview_target = target;
+                self.preview_target = target.clone();
+                if kind == DrawerKind::MarkdownPreview {
+                    self.markdown_preview_title = target.clone();
+                    self.markdown_preview_content = "正在从守护进程读取文档内容...".to_string();
+                    live_sync::on_markdown_preview_opened(self, &target);
+                }
                 self.drawer.open_drawer(kind, false);
             }
             UiV2Action::CloseOverlays => {
@@ -832,6 +1266,7 @@ impl UiV2AppStore {
             UiV2Action::SubmitTriage { domain, approve } => match domain.as_str() {
                 "approvals" => {
                     let picked = self.approval_selection.selected_ids();
+                    live_sync::on_triage_submitted(self, "approvals", &picked, approve);
                     self.approval_items.retain(|it| !picked.contains(&it.id));
                     self.approval_selection.clear();
                     self.remote_flags.status_notice = Some(format!(
@@ -842,6 +1277,7 @@ impl UiV2AppStore {
                 }
                 "bugs" => {
                     let picked = self.bug_selection.selected_ids();
+                    live_sync::on_triage_submitted(self, "bugs", &picked, approve);
                     for b in &mut self.bugs {
                         if picked.contains(&b.id) && approve {
                             b.dispatched = true;
@@ -853,6 +1289,7 @@ impl UiV2AppStore {
                 }
                 "memory" => {
                     let picked = self.memory_selection.selected_ids();
+                    live_sync::on_triage_submitted(self, "memory", &picked, approve);
                     self.memory_candidates.retain(|m| !picked.contains(&m.id));
                     self.memory_selection.clear();
                     self.remote_flags.status_notice = Some(format!(
@@ -865,17 +1302,22 @@ impl UiV2AppStore {
             },
             UiV2Action::SetSettingsLayer { layer } => {
                 self.drawer.open_settings(layer);
+                if layer == SettingsLayer::RemoteServerAndProviders {
+                    live_sync::on_settings_opened(self);
+                }
             }
             UiV2Action::SetServerSettingsTab { tab } => {
                 self.drawer.settings_server_tab = tab;
                 self.drawer
                     .open_settings(SettingsLayer::RemoteServerAndProviders);
+                live_sync::on_settings_opened(self);
             }
             UiV2Action::PickEndpoint { raw_endpoint } => {
                 self.conn.set_endpoint(&raw_endpoint)?;
                 self.conn.last_probe_ok = Some(true);
                 self.conn.last_probe_latency_ms = Some(12);
                 self.auth_issue = None;
+                live_sync::on_endpoint_switched(self);
             }
             UiV2Action::SelectHost { host_id } => {
                 let Some(host) = self.hosts.iter().find(|h| h.host_id == host_id) else {
@@ -887,6 +1329,7 @@ impl UiV2AppStore {
                 self.conn.set_endpoint(&target_ep)?;
                 self.conn.last_probe_ok = Some(online);
                 self.conn.last_probe_latency_ms = if online { Some(16) } else { None };
+                live_sync::on_endpoint_switched(self);
             }
             UiV2Action::ToggleTokenVisibility => {
                 self.conn.token_masked = !self.conn.token_masked;
@@ -895,18 +1338,24 @@ impl UiV2AppStore {
                 raw_url,
                 bearer_token,
             } => {
-                self.conn.set_endpoint(&raw_url)?;
+                let trimmed_url = raw_url.trim();
+                if trimmed_url.is_empty() || trimmed_url == "local" {
+                    self.conn.active_url.clear();
+                } else {
+                    self.conn.set_endpoint(trimmed_url)?;
+                }
                 let clean_tok = bearer_token.trim();
                 if !clean_tok.contains('•') {
                     self.conn.bearer_token = clean_tok.to_string();
                 }
-                if self.conn.bearer_token.trim().is_empty() {
+                if !self.live_sync_enabled && self.conn.bearer_token.trim().is_empty() {
                     self.conn.last_probe_ok = Some(false);
                     self.auth_issue = Some(RemoteAuthIssueKind::Http401Unauthorized);
                 } else {
                     self.conn.last_probe_ok = Some(true);
                     self.conn.last_probe_latency_ms = Some(14);
                     self.auth_issue = None;
+                    live_sync::on_endpoint_switched(self);
                 }
             }
             UiV2Action::SwitchAccount => {
@@ -917,21 +1366,63 @@ impl UiV2AppStore {
                 };
             }
             UiV2Action::CycleProvider => {
-                let next = match self.provider_model.active_provider.as_str() {
-                    "Codex OAuth" => ("AGY Antigravity", "claude-opus-4-6", "MAX · 周剩 91%"),
-                    "AGY Antigravity" => ("Pi Local oMLX", "qwen3-coder-next", "本地 M3 Ultra · 免配额"),
-                    _ => ("Codex OAuth", "gpt-5.3-codex", "PLUS · 周剩 82%"),
-                };
-                self.provider_model.active_provider = next.0.to_string();
-                self.provider_model.active_model = next.1.to_string();
-                self.provider_model.quota_summary = next.2.to_string();
+                if !self.provider_pool.is_empty() {
+                    let cur_idx = self
+                        .provider_pool
+                        .iter()
+                        .position(|p| {
+                            p.label == self.provider_model.active_provider
+                                || p.id == self.provider_model.active_provider
+                        })
+                        .unwrap_or(0);
+                    let next = &self.provider_pool[(cur_idx + 1) % self.provider_pool.len()];
+                    let next_id = next.id.clone();
+                    self.provider_model.active_provider = next.label.clone();
+                    if let Some(m) = next.models.first() {
+                        self.provider_model.active_model = m.clone();
+                    }
+                    self.provider_model.quota_summary = next.quota_note.clone();
+                    self.provider_model.quota_healthy = next.healthy;
+                    let next_model = self.provider_model.active_model.clone();
+                    live_sync::on_provider_defaults_changed(self, &next_id, &next_model);
+                } else {
+                    let next = match self.provider_model.active_provider.as_str() {
+                        "Codex OAuth" => ("AGY Antigravity", "claude-opus-4-6", "MAX · 周剩 91%"),
+                        "AGY Antigravity" => {
+                            ("Pi Local oMLX", "qwen3-coder-next", "本地 M3 Ultra · 免配额")
+                        }
+                        _ => ("Codex OAuth", "gpt-5.3-codex", "PLUS · 周剩 82%"),
+                    };
+                    self.provider_model.active_provider = next.0.to_string();
+                    self.provider_model.active_model = next.1.to_string();
+                    self.provider_model.quota_summary = next.2.to_string();
+                }
             }
             UiV2Action::CycleModel => {
-                self.provider_model.active_model = match self.provider_model.active_model.as_str() {
-                    "gpt-5.3-codex" => "gpt-5.4-pro".to_string(),
-                    "gpt-5.4-pro" => "claude-opus-4-6".to_string(),
-                    _ => "gpt-5.3-codex".to_string(),
-                };
+                let pool_models = self
+                    .provider_pool
+                    .iter()
+                    .find(|p| {
+                        p.label == self.provider_model.active_provider
+                            || p.id == self.provider_model.active_provider
+                    })
+                    .map(|p| (p.id.clone(), p.models.clone()));
+                if let Some((pid, models)) = pool_models.filter(|(_, m)| !m.is_empty()) {
+                    let idx = models
+                        .iter()
+                        .position(|m| *m == self.provider_model.active_model)
+                        .unwrap_or(0);
+                    let next_m = models[(idx + 1) % models.len()].clone();
+                    self.provider_model.active_model = next_m.clone();
+                    live_sync::on_provider_defaults_changed(self, &pid, &next_m);
+                } else {
+                    self.provider_model.active_model =
+                        match self.provider_model.active_model.as_str() {
+                            "gpt-5.3-codex" => "gpt-5.4-pro".to_string(),
+                            "gpt-5.4-pro" => "claude-opus-4-6".to_string(),
+                            _ => "gpt-5.3-codex".to_string(),
+                        };
+                }
             }
             UiV2Action::ToggleProjectOverride => {
                 self.provider_model.project_override_enabled =
@@ -947,22 +1438,36 @@ impl UiV2AppStore {
             UiV2Action::ExecuteSlash { command } => {
                 self.slash_menu_open = false;
                 self.composer_draft.clear();
-                match command.trim() {
+                let trimmed = command.trim();
+                match trimmed {
                     "/compact" => {
-                        self.provider_model.context_used_tokens = 14_200;
-                        self.remote_flags.status_notice =
-                            Some("已执行 /compact：历史轮次已无损压缩进 L3 Checkpoint".to_string());
+                        if self.live_sync_enabled {
+                            live_sync::on_prompt_submitted(self, "/compact", None, &[]);
+                            self.remote_flags.status_notice =
+                                Some("已向后端发送 /compact 上下文压缩指令".to_string());
+                        } else {
+                            self.provider_model.context_used_tokens = 14_200;
+                            self.remote_flags.status_notice =
+                                Some("已执行 /compact：历史轮次已无损压缩进 L3 Checkpoint".to_string());
+                        }
                     }
                     "/new" => {
+                        let ak = self.active_agent_key.clone();
+                        self.session_turns.insert(ak, Vec::new());
                         if self.scene == PrimaryScene::CeoOriginHome {
                             self.ceo_turns.clear();
                         } else {
-                            self.project_turns.insert(self.active_project_id.clone(), Vec::new());
+                            self.project_turns
+                                .insert(self.active_project_id.clone(), Vec::new());
+                        }
+                        if self.live_sync_enabled {
+                            live_sync::on_prompt_submitted(self, "/new", None, &[]);
                         }
                     }
                     "/clear" => {
                         self.queued_prompts.clear();
                         self.target_task_ref = None;
+                        self.pending_images.clear();
                     }
                     other => return Err(format!("未知 Slash 指令 `{other}`")),
                 }
@@ -976,46 +1481,123 @@ impl UiV2AppStore {
                 task_id,
                 title,
             } => {
+                let target_ak = self
+                    .sse_store
+                    .get_task(&task_id)
+                    .and_then(|t| t.agent_key.clone())
+                    .or_else(|| {
+                        self.task_details
+                            .get(&task_id)
+                            .and_then(|d| d.agent_key.clone())
+                    });
+                if self.scene == PrimaryScene::ImplicitReadonlyDrill {
+                    self.active_drill_task_id = None;
+                    if let Some(ak) = target_ak {
+                        self.active_agent_key = ak.clone();
+                        if ak == self.ceo_agent_key {
+                            self.scene = PrimaryScene::CeoOriginHome;
+                        } else {
+                            self.scene = PrimaryScene::ProjectExplicitSession;
+                        }
+                    } else if self.active_agent_key == self.ceo_agent_key {
+                        self.scene = PrimaryScene::CeoOriginHome;
+                    } else {
+                        self.scene = PrimaryScene::ProjectExplicitSession;
+                    }
+                }
                 self.target_task_ref = Some(TargetTaskRef {
                     mode,
                     task_id,
                     title,
                 });
-                if self.drawer.viewport_width_px < crate::ops::DESKTOP_DOCK_BREAKPOINT_PX {
+                if self.drawer.viewport_width_px < crate::ops::DESKTOP_THREE_COL_BREAKPOINT_PX {
                     self.drawer.close_overlays();
                 }
             }
             UiV2Action::ClearTargetTaskRef => {
                 self.target_task_ref = None;
             }
+            UiV2Action::AttachImage {
+                media_type,
+                data_base64,
+            } => {
+                if !data_base64.trim().is_empty() && self.pending_images.len() < 8 {
+                    let mt = if media_type.trim().is_empty() {
+                        "image/png".to_string()
+                    } else {
+                        media_type
+                    };
+                    self.pending_images.push((mt, data_base64));
+                    self.remote_flags.status_notice = Some(format!(
+                        "已附加 {} 张图片，随下一条指令直传守护进程",
+                        self.pending_images.len()
+                    ));
+                }
+            }
+            UiV2Action::ClearImages => {
+                self.pending_images.clear();
+            }
             UiV2Action::SubmitPrompt { text } => {
                 let clean = text.trim();
-                if clean.is_empty() {
+                if clean.is_empty() && self.pending_images.is_empty() {
                     return Ok(patches);
                 }
-                if clean.starts_with('/') {
+                if clean.starts_with('/') && self.pending_images.is_empty() {
                     return self.apply_action(UiV2Action::ExecuteSlash {
                         command: clean.to_string(),
                     });
                 }
-                let prompt_body = if let Some(tref) = self.target_task_ref.take() {
-                    format!("[{} -> {}] {clean}", tref.mode, tref.title)
+                let tref = self.target_task_ref.take();
+                let imgs = std::mem::take(&mut self.pending_images);
+                let base_text = if clean.is_empty() {
+                    "请查看所附截图并处理"
                 } else {
-                    clean.to_string()
+                    clean
+                };
+                let prompt_body = if let Some(ref r) = tref {
+                    format!("[{} -> {}] {base_text}", r.mode, r.title)
+                } else {
+                    base_text.to_string()
+                };
+                live_sync::on_prompt_submitted(self, &prompt_body, tref.as_ref(), &imgs);
+                let ak = self.active_agent_key.clone();
+                let next_idx = self
+                    .session_turns
+                    .get(&ak)
+                    .map(Vec::len)
+                    .unwrap_or(self.ceo_turns.len())
+                    + 1;
+                let display_prompt = if imgs.is_empty() {
+                    prompt_body
+                } else {
+                    format!("[附图 {} 张] {prompt_body}", imgs.len())
                 };
                 let new_turn = ConversationTurnEntry {
-                    turn_id: format!("turn-user-{}", self.ceo_turns.len() + 20),
-                    user_prompt: prompt_body,
+                    turn_id: format!("turn-user-{next_idx}"),
+                    seq: None,
+                    user_prompt: display_prompt,
                     tool_traces: vec![ToolTraceItem {
                         tool_name: "session.send".to_string(),
-                        target_summary: self.active_project_id.clone(),
+                        target_summary: ak.clone(),
                         dot: DotSemantic::Normal,
-                        status_text: "已派发".to_string(),
+                        status_text: if self.live_sync_enabled {
+                            "处理中".to_string()
+                        } else {
+                            "已派发".to_string()
+                        },
                     }],
-                    assistant_markdown: "已收到指令并通过强类型 `/api/op` 管道投递执行。".to_string(),
+                    assistant_markdown: if self.live_sync_enabled {
+                        "指令已投递至守护进程，等待 Agent 实时响应...".to_string()
+                    } else {
+                        "已收到指令并通过强类型 `/api/op` 管道投递执行。".to_string()
+                    },
                     deliverables: Vec::new(),
                     pending_ask: None,
                 };
+                self.session_turns
+                    .entry(ak)
+                    .or_default()
+                    .push(new_turn.clone());
                 if self.scene == PrimaryScene::CeoOriginHome {
                     self.ceo_turns.push(new_turn);
                 } else {
@@ -1032,6 +1614,13 @@ impl UiV2AppStore {
                     value: String::new(),
                 });
             }
+            UiV2Action::LoadOlderChat => {
+                let ak = self.active_agent_key.clone();
+                let before_seq = self.chat_oldest_seq.get(&ak).copied().unwrap_or(0);
+                if before_seq > 1 {
+                    live_sync::on_load_older_chat(self, &ak, before_seq);
+                }
+            }
             UiV2Action::MergeSteerQueue => {
                 if !self.queued_prompts.is_empty() {
                     let merged = self.queued_prompts.join("；");
@@ -1041,12 +1630,42 @@ impl UiV2AppStore {
                     });
                 }
             }
+            UiV2Action::RerunTurn { turn_id } => {
+                let found = self
+                    .turns_for_active_session()
+                    .iter()
+                    .find(|t| t.turn_id == turn_id)
+                    .map(|t| (t.seq, t.user_prompt.clone()));
+                if let Some((seq_opt, prompt)) = found {
+                    if self.live_sync_enabled {
+                        if let Some(seq) = seq_opt {
+                            live_sync::on_turn_rerun(self, seq, &prompt);
+                            self.remote_flags.status_notice =
+                                Some(format!("已从序号 #{seq} 回滚并重跑当前会话"));
+                        } else {
+                            self.composer_draft = prompt.clone();
+                            patches.push(DomPatch::SetInputValue {
+                                selector: "#ha-composer-input".to_string(),
+                                value: prompt,
+                            });
+                        }
+                    } else {
+                        self.composer_draft = prompt.clone();
+                        patches.push(DomPatch::SetInputValue {
+                            selector: "#ha-composer-input".to_string(),
+                            value: prompt,
+                        });
+                    }
+                }
+            }
             UiV2Action::ResolveAskUser {
                 turn_id,
                 chosen_option,
             } => {
+                live_sync::on_ask_user_resolved(self, &turn_id, &chosen_option);
                 for turns in std::iter::once(&mut self.ceo_turns)
                     .chain(self.project_turns.values_mut())
+                    .chain(self.session_turns.values_mut())
                 {
                     for turn in turns {
                         if turn.turn_id == turn_id {
@@ -1059,40 +1678,103 @@ impl UiV2AppStore {
             }
             UiV2Action::TaskOp { task_id, op } => {
                 let next_status = match op.as_str() {
-                    "accept_close" => TaskStatus::Succeeded,
-                    "stop" => TaskStatus::Stopped,
+                    "accept_close" | "archive" | "unarchive" => Some(TaskStatus::Succeeded),
+                    "stop" => Some(TaskStatus::Stopped),
+                    "resume" | "reopen" | "approve" => Some(TaskStatus::Running),
+                    "reject" => Some(TaskStatus::Failed),
+                    "audit" | "inspect_stall" | "remove" => None,
                     _ => return Err(format!("未知任务动作 `{op}`")),
                 };
-                let _updated = self.sse_store.set_task_status_in_place(&task_id, next_status);
+                live_sync::on_task_op_dispatched(self, &task_id, &op);
+                if let Some(st) = next_status {
+                    let _updated = self.sse_store.set_task_status_in_place(&task_id, st);
+                }
+            }
+            UiV2Action::CreateWorkspace { name, cwd } => {
+                let clean_cwd = cwd.trim();
+                if clean_cwd.is_empty() {
+                    return Err("工作区目录路径 cwd 不能为空".to_string());
+                }
+                let clean_name = if name.trim().is_empty() {
+                    clean_cwd
+                        .rsplit('/')
+                        .find(|s| !s.is_empty())
+                        .unwrap_or("Workspace")
+                } else {
+                    name.trim()
+                };
+                live_sync::on_workspace_created(self, clean_name, clean_cwd);
+                self.remote_flags.status_notice =
+                    Some(format!("正在注册工作区 `{clean_name}` ({clean_cwd})..."));
+            }
+            UiV2Action::AddAllowedPath { path } => {
+                let clean = path.trim();
+                if !clean.is_empty() {
+                    if !self.allowed_paths.iter().any(|p| p == clean) {
+                        self.allowed_paths.push(clean.to_string());
+                    }
+                    live_sync::on_allowed_path_added(self, clean);
+                    self.remote_flags.status_notice =
+                        Some(format!("已添加免审批目录 `{clean}`"));
+                }
+            }
+            UiV2Action::BackendOp {
+                resource,
+                target_id,
+                op,
+                arg1,
+                arg2,
+                arg3,
+            } => {
+                live_sync::on_generic_backend_op(
+                    self,
+                    &resource,
+                    &target_id,
+                    &op,
+                    &arg1,
+                    &arg2,
+                    &arg3,
+                );
+            }
+            UiV2Action::RefreshLiveState => {
+                live_sync::queue_full_hydration(self);
             }
             UiV2Action::ToggleGlobalPause => {
                 self.remote_flags.global_paused = !self.remote_flags.global_paused;
+                live_sync::on_global_pause_toggled(self);
             }
-            UiV2Action::ToggleRemoteFlag { flag } => match flag.as_str() {
-                "qq_gateway" => self.remote_flags.qq_gateway_on = !self.remote_flags.qq_gateway_on,
-                "sandbox_fence" => {
-                    self.remote_flags.sandbox_fence_on = !self.remote_flags.sandbox_fence_on;
-                }
-                "low_power" => self.remote_flags.low_power_mode = !self.remote_flags.low_power_mode,
-                "apply_ota" => {
-                    if let Some(staged) = self.remote_flags.ota_staged_version.take() {
-                        self.remote_flags.lkg_backup_version =
-                            self.remote_flags.active_daemon_version.clone();
-                        self.remote_flags.active_daemon_version = staged;
-                        self.remote_flags.status_notice =
-                            Some("已预约空闲窗口无暴力热切换至新版本".to_string());
+            UiV2Action::ToggleRemoteFlag { flag } => {
+                match flag.as_str() {
+                    "qq_gateway" => {
+                        self.remote_flags.qq_gateway_on = !self.remote_flags.qq_gateway_on;
                     }
+                    "sandbox_fence" => {
+                        self.remote_flags.sandbox_fence_on = !self.remote_flags.sandbox_fence_on;
+                    }
+                    "low_power" => {
+                        self.remote_flags.low_power_mode = !self.remote_flags.low_power_mode;
+                    }
+                    "apply_ota" => {
+                        if let Some(staged) = self.remote_flags.ota_staged_version.take() {
+                            self.remote_flags.lkg_backup_version =
+                                self.remote_flags.active_daemon_version.clone();
+                            self.remote_flags.active_daemon_version = staged;
+                            self.remote_flags.status_notice =
+                                Some("已预约空闲窗口无暴力热切换至新版本".to_string());
+                        }
+                    }
+                    "rollback_lkg" => {
+                        std::mem::swap(
+                            &mut self.remote_flags.active_daemon_version,
+                            &mut self.remote_flags.lkg_backup_version,
+                        );
+                        self.remote_flags.status_notice =
+                            Some("已原子回滚至 LKG 双备份稳定版本".to_string());
+                    }
+                    _ => return Err(format!("未知远端开关 `{flag}`")),
                 }
-                "rollback_lkg" => {
-                    std::mem::swap(
-                        &mut self.remote_flags.active_daemon_version,
-                        &mut self.remote_flags.lkg_backup_version,
-                    );
-                    self.remote_flags.status_notice =
-                        Some("已原子回滚至 LKG 双备份稳定版本".to_string());
-                }
-                _ => return Err(format!("未知远端开关 `{flag}`")),
-            },
+                live_sync::on_remote_flag_toggled(self, &flag);
+            }
             UiV2Action::ToggleVoice => {
                 self.voice_listening = !self.voice_listening;
             }
@@ -1126,11 +1808,27 @@ impl UiV2AppStore {
                     enabled: false,
                 });
             }
+            UiV2Action::IngestHttpResponse {
+                tag,
+                status_code,
+                content_type,
+                body,
+            } => {
+                live_sync::ingest_http_response(self, &tag, status_code, &content_type, &body);
+            }
+            UiV2Action::IngestSseEvent {
+                event_name,
+                seq,
+                data_json,
+            } => {
+                live_sync::ingest_sse_event(self, &event_name, seq, &data_json);
+            }
         }
         Ok(patches)
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn build_seed_snapshot(
     task_id: &str,
     title: &str,
@@ -1197,7 +1895,7 @@ fn build_seed_snapshot(
         manager_rejection_reason: None,
         write_scope: Vec::new(),
         images: Vec::new(),
-        agent_key: None,
+        agent_key: Some("humanagent:explicit".to_string()),
         workspace_cwd: None,
         status,
         output: String::new(),
@@ -1230,6 +1928,7 @@ fn build_seed_snapshot(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn seed_default_tasks() -> Vec<(u64, TaskSnapshot)> {
     vec![
         (
@@ -1273,7 +1972,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn store_reduces_project_switch_top5_bugs_batch_approval_and_slash_compact() {
+    fn store_reduces_project_switch_session_switch_top5_bugs_batch_approval_and_slash_compact() {
         let mut store = UiV2AppStore::new(392);
         assert_eq!(store.scene, PrimaryScene::CeoOriginHome);
         assert_eq!(store.ceo_pulse_dot(), DotSemantic::Abnormal);
@@ -1284,8 +1983,16 @@ mod tests {
             })
             .unwrap();
         assert_eq!(store.scene, PrimaryScene::ProjectExplicitSession);
+        assert_eq!(store.active_agent_key, "humanagent:explicit");
 
-        // Select Top-5 P0->P3 bugs and dispatch
+        store
+            .apply_action(UiV2Action::SelectSession {
+                agent_key: "humanagent:auditor".into(),
+            })
+            .unwrap();
+        assert_eq!(store.active_agent_key, "humanagent:auditor");
+        assert_eq!(store.active_project_id, "humanagent");
+
         store.apply_action(UiV2Action::SelectTop5Bugs).unwrap();
         assert_eq!(store.bug_selection.len(), 3);
         store
@@ -1296,7 +2003,6 @@ mod tests {
             .unwrap();
         assert!(store.bugs.iter().all(|b| b.dispatched));
 
-        // Batch approve pending TKT-204 items -> CEO pulse dot turns green (Normal)!
         store
             .apply_action(UiV2Action::SubmitTriage {
                 domain: "approvals".into(),
@@ -1304,9 +2010,16 @@ mod tests {
             })
             .unwrap();
         assert!(store.approval_items.is_empty());
+        assert_eq!(store.ceo_pulse_dot(), DotSemantic::Abnormal);
+
+        store
+            .apply_action(UiV2Action::TaskOp {
+                task_id: "task-reviewer-gate".into(),
+                op: "accept_close".into(),
+            })
+            .unwrap();
         assert_eq!(store.ceo_pulse_dot(), DotSemantic::Normal);
 
-        // Slash /compact reduces context token footprint
         store
             .apply_action(UiV2Action::SubmitPrompt {
                 text: "/compact".into(),

@@ -645,8 +645,8 @@ struct Index {
         .height('100%')
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
-        .backgroundColor('rgba(15, 23, 42, 0.84)')
-        .border({ width: 2, color: '#3b82f6', style: BorderStyle.Dashed })
+        .backgroundColor('rgba(0, 0, 0, 0.88)')
+        .border({ width: 2, color: '#ffffff', style: BorderStyle.Dashed })
         .hitTestBehavior(HitTestMode.None)
       }
 

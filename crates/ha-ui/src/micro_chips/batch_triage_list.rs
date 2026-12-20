@@ -7,7 +7,69 @@
 
 use crate::icons::DotSemantic;
 use crate::micro_chips::status_semantic::render_dot_label;
-use crate::ops::{escape_html, BatchSelection};
+use crate::ops::{
+    escape_html, ui_l0_dom_projection, ui_l0_view_guard, BatchSelection, UiL0DomProjection,
+    UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+};
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+
+#[derive(Clone, Copy)]
+pub struct BatchTriageListReq<'a> {
+    pub cfg: &'a BatchTriageConfig<'a>,
+    pub selection: &'a BatchSelection,
+    pub items: &'a [TriageItemRow],
+}
+#[derive(Clone, Copy)]
+pub struct ValidatedBatchTriageListReq<'a> {
+    cfg: &'a BatchTriageConfig<'a>,
+    selection: &'a BatchSelection,
+    items: &'a [TriageItemRow],
+}
+
+impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for BatchTriageListReq<'a> {
+    type Output = ValidatedBatchTriageListReq<'a>;
+    fn guard(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<Self::Output, String> {
+        Ok(ValidatedBatchTriageListReq {
+            cfg: req.cfg,
+            selection: req.selection,
+            items: req.items,
+        })
+    }
+}
+
+impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedBatchTriageListReq<'a> {
+    type Output = String;
+    fn project(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<String, String> {
+        Ok(emit_batch_triage_list(req.cfg, req.selection, req.items))
+    }
+}
+
+#[compile_chips(typed)]
+pub fn ui_v2_batch_triage_list_chip<'a>(
+) -> impl CompositeChip<UiV2ChipPolicyTable, BatchTriageListReq<'a>, String> {
+    StaticChain::bind_chips(
+        "UiV2BatchTriageListChip",
+        "batch_triage_req",
+        "batch_triage_html",
+        [
+            Chip::new(
+                "ui_l0_view_guard",
+                "batch_triage_req",
+                "validated_batch_triage",
+                Effect::Pure,
+                ui_l0_view_guard,
+            ),
+            Chip::new(
+                "ui_l0_dom_projection",
+                "validated_batch_triage",
+                "batch_triage_html",
+                Effect::Pure,
+                ui_l0_dom_projection,
+            ),
+        ],
+    )
+}
 
 #[derive(Debug, Clone)]
 pub struct TriageItemRow {
@@ -29,7 +91,24 @@ pub struct BatchTriageConfig<'a> {
 }
 
 /// Renders a multi-checkbox triage card group synchronized with `BatchSelection`.
-pub fn render_batch_triage_list(
+pub fn render_batch_triage_list<'a>(
+    cfg: &'a BatchTriageConfig<'a>,
+    selection: &'a BatchSelection,
+    items: &'a [TriageItemRow],
+) -> String {
+    ui_v2_batch_triage_list_chip()
+        .run(
+            &UI_V2_CHIP_POLICY_TABLE,
+            BatchTriageListReq {
+                cfg,
+                selection,
+                items,
+            },
+        )
+        .unwrap_or_default()
+}
+
+fn emit_batch_triage_list(
     cfg: &BatchTriageConfig<'_>,
     selection: &BatchSelection,
     items: &[TriageItemRow],

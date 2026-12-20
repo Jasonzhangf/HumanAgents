@@ -7,7 +7,69 @@
 
 use crate::icons::{render_icon_svg, resolve_tool_display_icon, DotSemantic, IconId};
 use crate::micro_chips::status_semantic::render_dot_label;
-use crate::ops::{escape_html, FoldSet};
+use crate::ops::{
+    escape_html, ui_l0_dom_projection, ui_l0_view_guard, FoldSet, UiL0DomProjection, UiL0ViewGuard,
+    UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+};
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+
+#[derive(Clone, Copy)]
+pub struct ToolTraceFoldReq<'a> {
+    pub fold_key: &'a str,
+    pub folds: &'a FoldSet,
+    pub items: &'a [ToolTraceItem],
+}
+#[derive(Clone, Copy)]
+pub struct ValidatedToolTraceFoldReq<'a> {
+    fold_key: &'a str,
+    folds: &'a FoldSet,
+    items: &'a [ToolTraceItem],
+}
+
+impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for ToolTraceFoldReq<'a> {
+    type Output = ValidatedToolTraceFoldReq<'a>;
+    fn guard(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<Self::Output, String> {
+        Ok(ValidatedToolTraceFoldReq {
+            fold_key: req.fold_key,
+            folds: req.folds,
+            items: req.items,
+        })
+    }
+}
+
+impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedToolTraceFoldReq<'a> {
+    type Output = String;
+    fn project(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<String, String> {
+        Ok(emit_tool_trace_fold(req.fold_key, req.folds, req.items))
+    }
+}
+
+#[compile_chips(typed)]
+pub fn ui_v2_tool_trace_fold_chip<'a>(
+) -> impl CompositeChip<UiV2ChipPolicyTable, ToolTraceFoldReq<'a>, String> {
+    StaticChain::bind_chips(
+        "UiV2ToolTraceFoldChip",
+        "tool_trace_req",
+        "tool_trace_html",
+        [
+            Chip::new(
+                "ui_l0_view_guard",
+                "tool_trace_req",
+                "validated_tool_trace",
+                Effect::Pure,
+                ui_l0_view_guard,
+            ),
+            Chip::new(
+                "ui_l0_dom_projection",
+                "validated_tool_trace",
+                "tool_trace_html",
+                Effect::Pure,
+                ui_l0_dom_projection,
+            ),
+        ],
+    )
+}
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +82,23 @@ pub struct ToolTraceItem {
 
 /// Renders the compact summary chip cluster + expandable detail rows controlled by `FoldSet`.
 pub fn render_tool_trace_fold(
+    fold_key: &str,
+    folds: &FoldSet,
+    items: &[ToolTraceItem],
+) -> String {
+    ui_v2_tool_trace_fold_chip()
+        .run(
+            &UI_V2_CHIP_POLICY_TABLE,
+            ToolTraceFoldReq {
+                fold_key,
+                folds,
+                items,
+            },
+        )
+        .unwrap_or_default()
+}
+
+fn emit_tool_trace_fold(
     fold_key: &str,
     folds: &FoldSet,
     items: &[ToolTraceItem],

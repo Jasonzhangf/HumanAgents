@@ -1,27 +1,30 @@
 //! Tier-2 Composite Surface Chip `C4 ComposerInjectChip` (`O12 UiCircuit2 + MC01 + MC04 + MC09`).
 //!
-//! Replaces `composer-bar.js`, `composer-events.js`, `composer-submit-chips.js`, and
-//! `composer-provider-picker.js` with two shared composable outputs:
-//! 1. `render_composer_dock_chip`: Slash popup (`/compact` `/new` `/clear`), targeted task
-//!    ask/instruct pill (`MC07` -> `C4`), FIFO queued prompts merge/Steer bar, bottom 4-corner
-//!    input bar (`+` left inject, single input, voice/send), and bottom 3-icon origin dock
-//!    (`CEO Home`, `Project/Scope Pill`, `4-Dot Bento Hub`);
-//! 2. `render_composer_inject_drawer_chip`: Bottom-Left (`+`) Multimodal & `MC09` Provider->Model
-//!    + `262K` layered context budget drawer.
+//! Renders the bottom Slash popup, attached image strip, targeted task ask/instruct pill,
+//! FIFO queued prompts Steer bar, input pill bar, and 3-button origin dock.
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
-    render_bento_grid, render_dot_label, render_provider_model_picker, BentoTileSpec,
+    render_bento_grid, render_dot_label, render_planar_group_box, render_provider_model_picker,
+    BentoTileSpec, PlanarGroupRow,
 };
-use crate::ops::{escape_html, ChipEffect, PrimaryScene, UiChipStep, UiCircuit2};
+use crate::ops::{
+    escape_html, ui_l0_dom_projection, ui_l0_view_guard, PrimaryScene, UiL0DomProjection,
+    UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+};
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::store::{TargetTaskRef, UiV2AppStore};
 
 pub struct ComposerDockViewModel<'a> {
     pub scene: PrimaryScene,
+    pub active_agent_key: &'a str,
+    pub drill_owner_session: Option<&'a str>,
     pub active_scope_label: String,
     pub draft: &'a str,
     pub slash_menu_open: bool,
     pub voice_listening: bool,
+    pub pending_image_count: usize,
     pub queued_prompts: &'a [String],
     pub target_ref: Option<&'a TargetTaskRef>,
     pub context_pct: u64,
@@ -29,12 +32,32 @@ pub struct ComposerDockViewModel<'a> {
 
 fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>, String> {
     let active_scope_label = match store.scene {
-        PrimaryScene::CeoOriginHome => "主页 · CEO 全局".to_string(),
+        PrimaryScene::CeoOriginHome => format!("主页 · {}", store.active_agent_key),
         PrimaryScene::ProjectExplicitSession => store
             .active_project()
-            .map(|p| format!("项目 · {}", p.name))
-            .unwrap_or_else(|| store.active_project_id.clone()),
-        PrimaryScene::ImplicitReadonlyDrill => "只读审计观测".to_string(),
+            .map(|p| format!("{} · {}", p.name, store.active_agent_key))
+            .unwrap_or_else(|| store.active_agent_key.clone()),
+        PrimaryScene::ImplicitReadonlyDrill => "任务详情只读视图".to_string(),
+    };
+    let drill_owner_session = if store.scene == PrimaryScene::ImplicitReadonlyDrill {
+        store
+            .active_drill_task_id
+            .as_deref()
+            .and_then(|tid| {
+                store
+                    .task_details
+                    .get(tid)
+                    .and_then(|d| d.agent_key.as_deref())
+                    .or_else(|| {
+                        store
+                            .sse_store
+                            .get_task(tid)
+                            .and_then(|t| t.agent_key.as_deref())
+                    })
+            })
+            .filter(|s| !s.is_empty())
+    } else {
+        None
     };
     let limit = store.provider_model.context_limit_tokens;
     let context_pct = if limit == 0 {
@@ -44,10 +67,13 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
     };
     Ok(ComposerDockViewModel {
         scene: store.scene,
+        active_agent_key: &store.active_agent_key,
+        drill_owner_session,
         active_scope_label,
         draft: &store.composer_draft,
         slash_menu_open: store.slash_menu_open,
         voice_listening: store.voice_listening,
+        pending_image_count: store.pending_images.len(),
         queued_prompts: &store.queued_prompts,
         target_ref: store.target_task_ref.as_ref(),
         context_pct,
@@ -55,18 +81,29 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
 }
 
 fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, String> {
-    let mut out = String::with_capacity(2800);
+    let mut out = String::with_capacity(3200);
     out.push_str(r#"<footer class="ha-composer-zone" aria-label="指令输入与四角底栏">"#);
 
     if vm.slash_menu_open {
         out.push_str(
-            r#"<div class="slash-popup group-box" style="margin-bottom:8px;"><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">开启全新主会话轮次</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空排队队列与引用锚点</span></button></div>"#,
+            r#"<div class="slash-popup group-box" style="margin-bottom:8px;"><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">开启全新主会话轮次</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空排队队列、附图与引用锚点</span></button></div>"#,
         );
+    }
+
+    if vm.pending_image_count > 0 {
+        out.push_str(&format!(
+            r#"<div class="target-ref-pill" style="display:flex;align-items:center;justify-content:space-between;padding:6px 11px;margin-bottom:7px;border-radius:10px;background:#1c1c1c;font-size:12px;color:#ffffff;"><span>{}</span><button type="button" class="text-link-mini" data-ui-act="clear-images">移除附图 ×</button></div>"#,
+            render_dot_label(
+                DotSemantic::Normal,
+                &format!("已附 {} 张图片/截图（随下一条指令直传）", vm.pending_image_count),
+                true
+            )
+        ));
     }
 
     if !vm.queued_prompts.is_empty() {
         out.push_str(&format!(
-            r#"<div class="queued-steer-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;margin-bottom:8px;border-radius:12px;background:#161616;border:1px solid rgba(255,255,255,0.09);font-size:12px;"><span class="truncate">{} · 「{}」</span><button type="button" class="chip-btn" data-ui-act="merge-steer-queue" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">合并 Steer ({})</button></div>"#,
+            r#"<div class="queued-steer-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;margin-bottom:8px;border-radius:12px;background:#161616;border:1px solid rgba(255,255,255,0.09);font-size:12px;"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{} · 「{}」</span><button type="button" class="chip-btn" data-ui-act="merge-steer-queue" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">合并 Steer ({})</button></div>"#,
             render_dot_label(DotSemantic::Normal, "排队待发", true),
             escape_html(&vm.queued_prompts[0]),
             vm.queued_prompts.len()
@@ -86,14 +123,30 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
     }
 
     if vm.scene == PrimaryScene::ImplicitReadonlyDrill {
-        out.push_str(
-            r#"<div class="readonly-composer-lock" style="padding:10px 14px;border-radius:16px;background:#141414;color:#8e8e8e;font-size:12.5px;text-align:center;">隐式 / Auditor 只读审计视图禁止直接输入 · 请回主会话派发指令</div>"#,
-        );
+        let jump_btn = match vm.drill_owner_session {
+            Some(ak) => format!(
+                r#"<button type="button" class="chip-btn" data-select-session="{}" style="background:#ffffff;color:#000000;font-weight:650;">跳转至所属会话 ({}) 发指令 ↗</button>"#,
+                escape_html(ak),
+                escape_html(ak)
+            ),
+            None => String::from(
+                r#"<button type="button" class="chip-btn" data-ui-act="exit-drill" style="background:#ffffff;color:#000000;font-weight:650;">← 返回上一会话发指令</button>"#,
+            ),
+        };
+        out.push_str(&format!(
+            r#"<div class="readonly-composer-lock" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:16px;background:#141414;color:#b8b8b8;font-size:12.5px;"><span>当前为任务详情与审计轨迹视图</span>{jump_btn}</div>"#
+        ));
     } else {
         let placeholder = if vm.scene == PrimaryScene::CeoOriginHome {
-            "向 CEO 下达跨项目指令，或输入 /compact..."
+            format!(
+                "向 {} 下达跨项目指令、粘贴截图或输入 /compact...",
+                vm.active_agent_key
+            )
         } else {
-            "向项目 Agent 发送需求、代码指令或 / 斜杠命令..."
+            format!(
+                "向 {} 发送需求、粘贴截图或 / 斜杠命令...",
+                vm.active_agent_key
+            )
         };
         let voice_dot = if vm.voice_listening {
             DotSemantic::Normal
@@ -101,9 +154,10 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
             DotSemantic::None
         };
         out.push_str(&format!(
-            r#"<div class="composer-pill-bar" style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:24px;background:#161616;border:1px solid rgba(255,255,255,0.11);"><button type="button" class="corner-circle-btn" data-route="nav.composer_inject" title="多模态与模型上下文 ({}%)" aria-label="展开多模态与模型注入">＋</button><input type="text" id="ha-composer-input" class="composer-text-input" value="{}" placeholder="{placeholder}" autocomplete="off" style="flex:1;background:transparent;border:none;color:#ffffff;font-size:14px;outline:none;" /><button type="button" class="corner-circle-btn" data-ui-act="toggle-voice" aria-label="语音输入">{}</button><button type="button" class="corner-circle-btn" data-ui-act="submit-prompt" style="background:#ffffff;color:#000000;font-weight:700;" aria-label="发送">↑</button></div>"#,
+            r#"<div class="composer-pill-bar" style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:24px;background:#161616;border:1px solid rgba(255,255,255,0.11);"><button type="button" class="corner-circle-btn" data-route="nav.composer_inject" title="多模态图片与模型上下文 ({}%)" aria-label="展开多模态与模型注入">＋</button><input type="text" id="ha-composer-input" class="composer-text-input" value="{}" placeholder="{}" autocomplete="off" style="flex:1;min-width:0;background:transparent;border:none;color:#ffffff;font-size:14px;outline:none;" /><button type="button" class="corner-circle-btn" data-ui-act="toggle-voice" aria-label="语音输入">{}</button><button type="button" class="corner-circle-btn is-send" data-ui-act="submit-prompt" style="background:#ffffff;color:#000000;font-weight:700;" aria-label="发送">↑</button></div>"#,
             vm.context_pct,
             escape_html(vm.draft),
+            escape_html(&placeholder),
             render_icon_svg(IconId::VoiceWave, 16, voice_dot)
         ));
     }
@@ -114,7 +168,7 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
         ""
     };
     out.push_str(&format!(
-        r#"<nav class="bottom-origin-dock" aria-label="底部三键空间导航" style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;padding:2px 4px;"><button type="button" class="origin-dock-btn{home_active}" data-route="nav.home_ceo" title="回到默认主页 CEO">{}<span>CEO 主页</span></button><button type="button" class="scope-whisper-pill" data-route="nav.left_spaces"><span>{}</span></button><button type="button" class="origin-dock-btn" data-route="nav.bento_hub" title="打开工作台百宝箱">{}<span>面板</span></button></nav></footer>"#,
+        r#"<nav class="bottom-origin-dock" aria-label="底部三键空间导航" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding:2px 4px;"><button type="button" class="origin-dock-btn{home_active}" data-route="nav.home_ceo" title="回到默认主页 CEO">{}<span>CEO 主页</span></button><button type="button" class="scope-whisper-pill" data-route="nav.left_spaces" title="切换项目或会话"><span>{}</span></button><button type="button" class="origin-dock-btn" data-route="nav.bento_hub" title="打开工作台百宝箱">{}<span>面板</span></button></nav></footer>"#,
         render_icon_svg(
             IconId::CeoHome,
             16,
@@ -131,35 +185,86 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
     Ok(out)
 }
 
-/// Renders the bottom composer bar, Slash menu, FIFO Steer bar, and 3-button origin dock.
-pub fn render_composer_dock_chip(store: &UiV2AppStore) -> Result<String, String> {
-    let s1 = UiChipStep::new(
-        "C4.ProjectComposerVm",
-        "ui_v2_store_ref",
-        "composer_dock_vm",
-        ChipEffect::Pure,
-        project_composer_vm,
-    );
-    let s2 = UiChipStep::new(
-        "C4.EmitComposerHtml",
-        "composer_dock_vm",
-        "composer_dock_html",
-        ChipEffect::DomPatch,
-        emit_composer_dock_html,
-    );
-    UiCircuit2::bind("C4.ComposerDockCircuit", s1, s2).execute(store)
+#[derive(Clone, Copy)]
+pub enum ComposerSurfaceReq<'a> {
+    Dock(&'a UiV2AppStore),
+    InjectDrawer(&'a UiV2AppStore),
 }
 
-/// Renders the Bottom-Left (`+`) Multimodal Injection + `MC09 ProviderModelPickerChip` drawer body.
+pub enum ValidatedComposerSurface<'a> {
+    Dock(ComposerDockViewModel<'a>),
+    InjectDrawer(&'a UiV2AppStore),
+}
+
+impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for ComposerSurfaceReq<'a> {
+    type Output = ValidatedComposerSurface<'a>;
+    fn guard(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<Self::Output, String> {
+        match req {
+            Self::Dock(store) => Ok(ValidatedComposerSurface::Dock(project_composer_vm(store)?)),
+            Self::InjectDrawer(store) => Ok(ValidatedComposerSurface::InjectDrawer(store)),
+        }
+    }
+}
+
+impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedComposerSurface<'a> {
+    type Output = String;
+    fn project(_cold: &UiV2ChipPolicyTable, vm: Self) -> Result<String, String> {
+        match vm {
+            Self::Dock(dvm) => emit_composer_dock_html(dvm),
+            Self::InjectDrawer(store) => Ok(emit_composer_inject_drawer_html(store)),
+        }
+    }
+}
+
+#[compile_chips(typed)]
+pub fn ui_v2_composer_inject_circuit<'a>(
+) -> impl CompositeChip<UiV2ChipPolicyTable, ComposerSurfaceReq<'a>, String> {
+    StaticChain::bind_chips(
+        "UiV2ComposerInjectCircuit",
+        "composer_surface_req",
+        "composer_surface_html",
+        [
+            Chip::new(
+                "ui_l0_view_guard",
+                "composer_surface_req",
+                "composer_surface_vm",
+                Effect::Pure,
+                ui_l0_view_guard,
+            ),
+            Chip::new(
+                "ui_l0_dom_projection",
+                "composer_surface_vm",
+                "composer_surface_html",
+                Effect::Pure,
+                ui_l0_dom_projection,
+            ),
+        ],
+    )
+}
+
+pub fn render_composer_dock_chip(store: &UiV2AppStore) -> Result<String, String> {
+    ui_v2_composer_inject_circuit()
+        .run(&UI_V2_CHIP_POLICY_TABLE, ComposerSurfaceReq::Dock(store))
+}
+
 pub fn render_composer_inject_drawer_chip(store: &UiV2AppStore) -> String {
+    ui_v2_composer_inject_circuit()
+        .run(
+            &UI_V2_CHIP_POLICY_TABLE,
+            ComposerSurfaceReq::InjectDrawer(store),
+        )
+        .unwrap_or_default()
+}
+
+fn emit_composer_inject_drawer_html(store: &UiV2AppStore) -> String {
     let media_tiles = vec![
         BentoTileSpec {
             key: "pick_photo".into(),
             title: "相册与截图直传".into(),
-            subtitle: "原生选择器 · 免填路径".into(),
+            subtitle: "支持选图或直接粘贴截图".into(),
             icon: IconId::ToolMedia,
             dot: DotSemantic::Normal,
-            action_hint: Some("注入 ›".into()),
+            action_hint: Some("选图 ›".into()),
         },
         BentoTileSpec {
             key: "grant_folder".into(),
@@ -167,13 +272,37 @@ pub fn render_composer_inject_drawer_chip(store: &UiV2AppStore) -> String {
             subtitle: "加入免审批安全边界".into(),
             icon: IconId::ActFolder,
             dot: DotSemantic::None,
-            action_hint: Some("选择 ›".into()),
+            action_hint: Some("管理 ›".into()),
         },
     ];
-    let mut out = String::with_capacity(2400);
-    out.push_str(r#"<div class="settings-sec-label"><span>多模态附件与目录授权</span><span>Native Bridge</span></div>"#);
+    let is_steer = store.busy_input_mode == "steer";
+    let next_mode = if is_steer { "queue" } else { "steer" };
+    let busy_rows = vec![PlanarGroupRow {
+        leading_icon: None,
+        title: "Agent 忙碌时追加指令策略".into(),
+        subtitle: Some("Queue 排队顺序执行 · Steer 实时热插队转向".into()),
+        trailing_text: Some(
+            if is_steer {
+                "当前：Steer 插队 ›"
+            } else {
+                "当前：Queue 排队 ›"
+            }
+            .into(),
+        ),
+        trailing_dot: DotSemantic::Normal,
+        action_attr: Some(("data-bop-busy".into(), next_mode.into())),
+        highlighted: false,
+    }];
+
+    let mut out = String::with_capacity(2800);
+    out.push_str(
+        r#"<div class="settings-sec-label"><span>多模态附件与目录授权</span><span>Multimodal</span></div>"#,
+    );
     out.push_str(&render_bento_grid("data-bridge-pick", &media_tiles));
-    out.push_str(r#"<div class="settings-sec-label" style="margin-top:12px;"><span>两步式 Provider → 模型与 262K 上下文预算</span><span>MC09</span></div>"#);
+    out.push_str(&render_planar_group_box(&busy_rows));
+    out.push_str(
+        r#"<div class="settings-sec-label" style="margin-top:12px;"><span>两步式 Provider → 模型与上下文预算</span><span>MC09</span></div>"#,
+    );
     out.push_str(&render_provider_model_picker(
         &store.provider_model,
         false,
@@ -202,8 +331,8 @@ mod tests {
 
         let drawer = render_composer_inject_drawer_chip(&store);
         assert!(drawer.contains("相册与截图直传"));
+        assert!(drawer.contains("Queue 排队"));
         assert!(drawer.contains("Codex OAuth ›"));
-        assert!(drawer.contains("262K"));
         assert!(!drawer.contains("3b82f6"));
     }
 }

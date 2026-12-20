@@ -1,13 +1,12 @@
 //! Tier-2 Root Composite Surface Chip `C1 AppShellChip`
 //! (`O12 UiCircuit3 + O09 ShellProjection + MC01 + C2..C7`).
 //!
-//! Single pure-Rust root shell chip unifying:
-//! - Mobile / Floating Narrow Window (`<= 820px`): Pure `#000000` borderless canvas + Four-Corner
-//!   floating glass capsules (`=` top-left spaces, `[波形 | • CEO | ⚙]` top-right pulse & permanent
-//!   global system settings entrypoint, `+` bottom-left inject, `CEO Home / Scope / Bento` bottom dock)
-//!   + damped bottom half/full sheet drawer;
-//! - Desktop Widescreen (`> 820px`): Zero-fork CSS Grid projection (`Docked Left C2 SpaceIndex` +
-//!   `Center C3 Stream & C4 Composer` + `Docked Right C5/C6/C7 Inspector/Settings`).
+//! Single pure-Rust root shell chip mounted at `/v2/` unifying:
+//! - Mobile / Narrow Window (`< 880px`): Pure `#000000` borderless 1-column canvas + Four-Corner
+//!   floating capsules + damped bottom half/full sheet drawer;
+//! - Medium Desktop (`880px .. 1319px`): Docked left `C2 SpaceIndex` + full-width center `C3/C4`
+//!   conversation stream + floating right overlay drawer (`is-right-overlay`, zero center squeeze);
+//! - Widescreen Desktop (`>= 1320px`): Docked 3-column (`Left C2` + `Center C3/C4` + `Right C5/C6/C7`).
 
 use crate::chips::{
     render_borderless_stream_chip, render_ceo_pulse_ckpt_chip, render_composer_dock_chip,
@@ -17,8 +16,11 @@ use crate::chips::{
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::render_status_dot;
 use crate::ops::{
-    escape_html, ChipEffect, DrawerKind, ShellFormFactor, ShellProjection, UiChipStep, UiCircuit3,
+    escape_html, ui_l0_dom_projection, ui_l0_view_guard, DrawerKind, ShellFormFactor,
+    ShellProjection, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::store::UiV2AppStore;
 
 pub struct ShellLayoutPlan<'a> {
@@ -44,6 +46,7 @@ fn drawer_kind_title(kind: DrawerKind) -> &'static str {
         DrawerKind::CeoPulseApprovals | DrawerKind::ContextLayers => "CEO 批量审批与三层存档树",
         DrawerKind::MediaPreview => "图像原片预览",
         DrawerKind::HtmlPreview => "HTML 沙箱预览",
+        DrawerKind::MarkdownPreview => "Markdown 文档在线预览",
         DrawerKind::ChangesDiff => "文件变更集 Diff",
         DrawerKind::ProjectOrGlobalPanel => "项目与全局面板",
         DrawerKind::DualLayerSettings => "全局系统配置（端侧连接 + 远端服务器）",
@@ -62,7 +65,6 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
     let store = plan.store;
     let proj = plan.projection;
 
-    // Top Four-Corner Chrome: Top-Left `=` (mobile) + Top-Right `[ 波形 | • CEO | ⚙ ]`
     let left_trigger = if proj.show_top_left_trigger {
         let space_dot = if store.remote_flags.global_paused {
             DotSemantic::Abnormal
@@ -74,7 +76,15 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
             render_icon_svg(IconId::SpaceMenu, 18, space_dot)
         )
     } else {
-        String::from(r#"<span class="desktop-brand-anchor"></span>"#)
+        let active_lbl = if store.active_agent_key == store.ceo_agent_key {
+            "V2 并行灰度 · CEO 全局总控".to_string()
+        } else {
+            format!("V2 并行灰度 · {}", store.active_agent_key)
+        };
+        format!(
+            r#"<div style="display:inline-flex;align-items:center;gap:8px;"><span style="font-size:11.5px;color:var(--text-2);font-family:var(--font-mono);">{}</span><button type="button" class="chip-btn" data-route="nav.bento_hub" title="打开工作台面板">面板</button></div>"#,
+            escape_html(&active_lbl)
+        )
     };
 
     let ceo_dot = store.ceo_pulse_dot();
@@ -96,7 +106,8 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
     };
 
     let top_chrome_html = format!(
-        r#"<header class="ha-four-corner-top" style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;"><div class="tl-slot">{left_trigger}</div><div class="tr-capsule" style="display:inline-flex;align-items:center;gap:2px;padding:4px 6px;border-radius:999px;background:#161616;border:1px solid rgba(255,255,255,0.11);"><button type="button" class="tr-seg-btn" data-ui-act="toggle-voice" title="语音直通" aria-label="语音直通">{}</button><button type="button" class="tr-seg-btn" id="btn-tr-ceo" data-route="nav.ceo_pulse" style="display:inline-flex;align-items:center;gap:5px;padding:4px 9px;color:#ffffff;font-size:12.5px;font-weight:650;">{}<span>{}</span></button><button type="button" class="tr-seg-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 & 远端服务器）" aria-label="全局系统配置">{}</button></div></header>"#,
+        r#"<header class="ha-four-corner-top" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;"><div class="tl-slot" style="min-width:0;">{left_trigger}</div><div class="tr-capsule" style="display:inline-flex;align-items:center;gap:2px;padding:4px 6px;border-radius:999px;background:#161616;border:1px solid rgba(255,255,255,0.11);flex-shrink:0;"><a href="/" class="tr-seg-btn" title="动态切回 V1 生产主界面" style="text-decoration:none;font-size:11.5px;font-weight:650;color:#d8d8d8;padding:0 8px;">切回 V1</a><button type="button" class="tr-seg-btn" data-ui-act="refresh-live" title="立即同步后端最新状态" aria-label="刷新状态">{}</button><button type="button" class="tr-seg-btn" data-ui-act="toggle-voice" title="语音直通" aria-label="语音直通">{}</button><button type="button" class="tr-seg-btn" id="btn-tr-ceo" data-route="nav.ceo_pulse" style="display:inline-flex;align-items:center;gap:5px;padding:4px 9px;color:#ffffff;font-size:12.5px;font-weight:650;">{}<span>{}</span></button><button type="button" class="tr-seg-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 & 远端服务器）" aria-label="全局系统配置">{}</button></div></header>"#,
+        render_icon_svg(IconId::ActRerun, 15, DotSemantic::None),
         render_icon_svg(IconId::VoiceWave, 16, voice_dot),
         render_status_dot(ceo_dot),
         escape_html(&ceo_label),
@@ -107,7 +118,9 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
     let center_stream_html = render_borderless_stream_chip(store)?;
     let bottom_composer_html = render_composer_dock_chip(store)?;
 
-    let active_drawer_body_html = if proj.right_drawer_docked || proj.bottom_drawer_sheet_open {
+    let drawer_visible =
+        proj.right_drawer_docked || proj.right_drawer_overlay_open || proj.bottom_drawer_sheet_open;
+    let active_drawer_body_html = if drawer_visible {
         match store.drawer.drawer_kind {
             DrawerKind::ComposerInject => render_composer_inject_drawer_chip(store),
             DrawerKind::CeoPulseApprovals | DrawerKind::ContextLayers => {
@@ -118,6 +131,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
             | DrawerKind::ProjectOrGlobalPanel
             | DrawerKind::MediaPreview
             | DrawerKind::HtmlPreview
+            | DrawerKind::MarkdownPreview
             | DrawerKind::ChangesDiff => render_project_global_panels_chip(store)?,
         }
     } else {
@@ -139,7 +153,13 @@ fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
     let proj = slots.projection;
     let mode_cls = match proj.form_factor {
         ShellFormFactor::MobileFourCorner => "is-mobile-four-corner",
-        ShellFormFactor::DesktopDockedSplit => "is-desktop-docked-split",
+        ShellFormFactor::DesktopDockedSplit => {
+            if proj.right_drawer_docked {
+                "is-desktop-docked-split is-three-col"
+            } else {
+                "is-desktop-docked-split is-two-col"
+            }
+        }
     };
 
     let left_cls = if proj.left_space_docked {
@@ -150,15 +170,27 @@ fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
         "ha-left-column is-hidden"
     };
 
-    let drawer_open = proj.right_drawer_docked || proj.bottom_drawer_sheet_open;
+    let drawer_open =
+        proj.right_drawer_docked || proj.right_drawer_overlay_open || proj.bottom_drawer_sheet_open;
     let drawer_cls = if proj.right_drawer_docked {
         "ha-adaptive-drawer is-right-docked"
+    } else if proj.right_drawer_overlay_open {
+        "ha-adaptive-drawer is-right-overlay"
     } else if proj.bottom_drawer_fullscreen {
         "ha-adaptive-drawer is-bottom-open is-fullscreen"
     } else if proj.bottom_drawer_sheet_open {
         "ha-adaptive-drawer is-bottom-open"
     } else {
         "ha-adaptive-drawer is-closed"
+    };
+
+    let needs_backdrop = proj.left_sheet_overlay_open
+        || proj.right_drawer_overlay_open
+        || proj.bottom_drawer_sheet_open;
+    let backdrop_html = if needs_backdrop {
+        r#"<div class="ha-overlay-backdrop" data-ui-act="close-overlays" aria-hidden="true"></div>"#
+    } else {
+        r#"<div class="ha-overlay-backdrop" hidden aria-hidden="true"></div>"#
     };
 
     let drawer_section = if drawer_open {
@@ -185,7 +217,7 @@ fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
     };
 
     Ok(format!(
-        r#"<div class="ha-ui-v2-shell {mode_cls}" style="background:#000000;color:#ffffff;"><div class="{left_cls}" id="ha-left-space-slot">{}</div><div class="ha-center-stage" id="ha-center-stage">{}{}{}</div>{drawer_section}</div>"#,
+        r#"<div class="ha-ui-v2-shell {mode_cls}" style="background:#000000;color:#ffffff;">{backdrop_html}<div class="{left_cls}" id="ha-left-space-slot">{}</div><div class="ha-center-stage" id="ha-center-stage">{}{}{}</div>{drawer_section}</div>"#,
         slots.left_space_html,
         slots.top_chrome_html,
         slots.center_stream_html,
@@ -193,30 +225,66 @@ fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
     ))
 }
 
-/// Executes the root `C1 AppShellChip` 3-stage typed pipeline (`UiCircuit3`), composing `C2`..`C7`.
-pub fn render_app_shell_chip(store: &UiV2AppStore) -> Result<String, String> {
-    let s1 = UiChipStep::new(
-        "C1.PlanShellLayout",
+#[derive(Clone, Copy)]
+pub struct AppShellCircuitReq<'a>(pub &'a UiV2AppStore);
+
+impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for AppShellCircuitReq<'a> {
+    type Output = ShellLayoutPlan<'a>;
+    fn guard(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<Self::Output, String> {
+        step_plan_shell(req.0)
+    }
+}
+
+fn c1_assemble_slots(
+    _cold: &UiV2ChipPolicyTable,
+    plan: ShellLayoutPlan<'_>,
+) -> Result<AssembledShellSlots, String> {
+    step_assemble_slots(plan)
+}
+
+impl UiL0DomProjection<UiV2ChipPolicyTable> for AssembledShellSlots {
+    type Output = String;
+    fn project(_cold: &UiV2ChipPolicyTable, slots: Self) -> Result<String, String> {
+        step_emit_shell_html(slots)
+    }
+}
+
+#[compile_chips(typed)]
+pub fn ui_v2_app_shell_circuit<'a>(
+) -> impl CompositeChip<UiV2ChipPolicyTable, AppShellCircuitReq<'a>, String> {
+    StaticChain::bind_chips(
+        "UiV2AppShellCircuit",
         "ui_v2_store_ref",
-        "shell_layout_plan",
-        ChipEffect::Pure,
-        step_plan_shell,
-    );
-    let s2 = UiChipStep::new(
-        "C1.AssembleSurfaceSlots",
-        "shell_layout_plan",
-        "assembled_shell_slots",
-        ChipEffect::Pure,
-        step_assemble_slots,
-    );
-    let s3 = UiChipStep::new(
-        "C1.EmitResponsiveShellHtml",
-        "assembled_shell_slots",
         "app_shell_html",
-        ChipEffect::DomPatch,
-        step_emit_shell_html,
-    );
-    UiCircuit3::bind("C1.AppShellRootCircuit", s1, s2, s3).execute(store)
+        [
+            Chip::new(
+                "ui_l0_view_guard",
+                "ui_v2_store_ref",
+                "shell_layout_plan",
+                Effect::Pure,
+                ui_l0_view_guard,
+            ),
+            Chip::new(
+                "AssembleAppShellSlots",
+                "shell_layout_plan",
+                "assembled_shell_slots",
+                Effect::Pure,
+                c1_assemble_slots,
+            ),
+            Chip::new(
+                "ui_l0_dom_projection",
+                "assembled_shell_slots",
+                "app_shell_html",
+                Effect::Pure,
+                ui_l0_dom_projection,
+            ),
+        ],
+    )
+}
+
+/// Executes the root `C1 AppShellChip` 3-stage compiled circuit, composing `C2`..`C7`.
+pub fn render_app_shell_chip(store: &UiV2AppStore) -> Result<String, String> {
+    ui_v2_app_shell_circuit().run(&UI_V2_CHIP_POLICY_TABLE, AppShellCircuitReq(store))
 }
 
 #[cfg(test)]
@@ -226,16 +294,16 @@ mod tests {
     use crate::store::UiV2Action;
 
     #[test]
-    fn projects_mobile_four_corner_and_desktop_docked_split_with_zero_blue_anywhere() {
+    fn projects_mobile_medium_overlay_and_widescreen_docked_split_with_v1_switcher_and_zero_blue() {
         let mut mobile = UiV2AppStore::new(392);
         let m_html = render_app_shell_chip(&mobile).unwrap();
         assert!(m_html.contains("is-mobile-four-corner"));
         assert!(m_html.contains("id=\"btn-tl-spaces\""));
         assert!(m_html.contains("id=\"btn-tr-settings\""));
+        assert!(m_html.contains("切回 V1"));
         assert!(m_html.contains("CEO · 2"));
         assert!(!m_html.to_ascii_lowercase().contains("3b82f6"));
 
-        // Open Dual-Layer Settings on mobile -> bottom drawer opens with Layer 1 & Layer 2 switcher
         mobile
             .apply_action(UiV2Action::SetSettingsLayer {
                 layer: SettingsLayer::ClientConnectionAndAccount,
@@ -246,14 +314,24 @@ mod tests {
         assert!(settings_html.contains("1. App 端 · 连接与账号"));
         assert!(settings_html.contains("2. 远端 · 服务器与 Provider"));
 
-        // Resize to Desktop 1440px -> switches seamlessly to docked 3-column layout
+        // Medium desktop (960px): 2-col with right overlay so center stream is never crushed
+        mobile
+            .apply_action(UiV2Action::Resize {
+                viewport_width_px: 960,
+            })
+            .unwrap();
+        let med_html = render_app_shell_chip(&mobile).unwrap();
+        assert!(med_html.contains("is-two-col"));
+        assert!(med_html.contains("ha-adaptive-drawer is-right-overlay"));
+
+        // Widescreen desktop (1440px): docked 3-column layout
         mobile
             .apply_action(UiV2Action::Resize {
                 viewport_width_px: 1440,
             })
             .unwrap();
         let d_html = render_app_shell_chip(&mobile).unwrap();
-        assert!(d_html.contains("is-desktop-docked-split"));
+        assert!(d_html.contains("is-three-col"));
         assert!(d_html.contains("ha-left-column is-docked"));
         assert!(d_html.contains("ha-adaptive-drawer is-right-docked"));
         assert!(!d_html.to_ascii_lowercase().contains("3b82f6"));

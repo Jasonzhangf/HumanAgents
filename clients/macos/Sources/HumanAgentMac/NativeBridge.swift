@@ -60,7 +60,8 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
             canHostLocalDaemon: true,
             supportsNativeNotifications: true,
             supportsClipboardImages: true,
-            supportsEndpointSwitcher: true
+            supportsEndpointSwitcher: true,
+            supportsExternalLinks: true
           },
           activeEndpoint: "\(escaped)",
           endpoints: [

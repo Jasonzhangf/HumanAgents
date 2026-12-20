@@ -57,11 +57,11 @@ export const CEO_FLOATING_VISUAL_TABLE: CeoFloatingVisualSpec[] = [
   },
   {
     id: 'running',
-    accentHex: '#3b82f6',
-    haloHex: '#60a5fa',
-    bgHex: '#0f172a',
-    orbBgRgba: 'rgba(15, 28, 54, 0.74)',
-    textTintHex: '#bfdbfe',
+    accentHex: '#22c55e',
+    haloHex: '#4ade80',
+    bgHex: '#0c0c0c',
+    orbBgRgba: 'rgba(18, 18, 18, 0.82)',
+    textTintHex: '#ffffff',
     shortLabel: '运行',
     motion: 'breathe-slow',
     durationMs: 1600,
@@ -157,7 +157,7 @@ export function parseCeoFloatingSnapshot(raw: Object | null | undefined, prev?: 
   const authToken = typeof obj.authToken === 'string' ? obj.authToken : base.authToken;
   const colorToken = typeof obj.colorToken === 'string' && obj.colorToken.trim().length > 0
     ? obj.colorToken.trim()
-    : (stateId === 'problem' ? 'red' : stateId === 'running' ? 'blue' : stateId === 'result' ? 'green' : 'neutral');
+    : (stateId === 'problem' ? 'red' : (stateId === 'running' || stateId === 'result') ? 'green' : 'neutral');
   return {
     stateId,
     motion: spec.motion,
@@ -303,7 +303,7 @@ export function parseCeoSnapshotFromDaemonResponse(
     headline = taskHeadline(failedHead);
   } else if (runningCount > 0) {
     stateId = 'running';
-    colorToken = 'blue';
+    colorToken = 'green';
     badgeCount = runningCount;
     statusText = `CEO 执行中 ${runningCount}`;
     headline = taskHeadline(runningHead);

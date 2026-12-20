@@ -2,27 +2,43 @@
 //! (`O12 UiCircuit2 + MC01..MC03 + MC09 + MC10`).
 //!
 //! Renders the permanent Top-Right (`⚙`) Global System Settings Drawer strictly split into 2 layers:
-//! 1. `1. App 端 · 连接与账号` (`SettingsLayer::ClientConnectionAndAccount`):
-//!    Reuses `MC10 EndpointAccountChip` (`Tailscale / 局域网 IP / ZTerm 中继 / 本机回环`,
-//!    `Bearer Token` + `401/403` self-healing, ZTerm unified account & remote host switcher);
+//! 1. `1. App 端 · 连接与账号` (`SettingsLayer::ClientConnectionAndAccount`)
 //! 2. `2. 远端 · 服务器与 Provider` (`SettingsLayer::RemoteServerAndProviders`):
-//!    Reuses `MC09 ProviderModelPickerChip` (Provider pool + `Auditor` independent lock + `config.toml`),
-//!    `0600` QQ Bot gateway, macOS TCC & workspace sandbox fence, Low-Power mode, and Non-Violent
-//!    Staged OTA + Atomic LKG Dual-Backup Rollback.
+//!    - `providers`: Live Provider Pool + 1-click default switching + health probe + `Auditor` lock
+//!    - `channels`: `0600` QQ Bot gateway + Pairing Code generator + ZTerm `/acp` proxy
+//!    - `safety`: macOS TCC + Workspace write fence + Local Machine Password Security Vault (`0600`)
+//!    - `ota`: Non-violent Staged OTA status + LKG dual-backup rollback
 
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::{
     render_endpoint_account_chip, render_pill_tab_strip, render_planar_group_box,
     render_provider_model_picker, render_two_tier_switcher, PlanarGroupRow, TabOption,
 };
-use crate::ops::{escape_html, ChipEffect, SettingsLayer, UiChipStep, UiCircuit2};
+use crate::ops::{
+    escape_html, ui_l0_dom_projection, ui_l0_view_guard, SettingsLayer, UiL0DomProjection,
+    UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+};
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::store::UiV2AppStore;
 
 const SERVER_SUB_TABS: &[TabOption<'static>] = &[
-    TabOption { key: "providers", label: "Provider 与模型池" },
-    TabOption { key: "channels", label: "QQ Bot 网关" },
-    TabOption { key: "safety", label: "权限与安全围栏" },
-    TabOption { key: "ota", label: "无感 OTA 与回滚" },
+    TabOption {
+        key: "providers",
+        label: "Provider 与模型池",
+    },
+    TabOption {
+        key: "channels",
+        label: "QQ Bot 网关",
+    },
+    TabOption {
+        key: "safety",
+        label: "权限与密码保险箱",
+    },
+    TabOption {
+        key: "ota",
+        label: "无感 OTA 与回滚",
+    },
 ];
 
 pub struct SettingsViewModel<'a> {
@@ -44,7 +60,7 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
         SettingsLayer::RemoteServerAndProviders => "server",
     };
 
-    let mut out = String::with_capacity(4800);
+    let mut out = String::with_capacity(5600);
     out.push_str(&render_two_tier_switcher(
         "data-s-layer",
         TabOption {
@@ -99,6 +115,50 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
                         true,
                         true,
                     ));
+                    if !store.provider_pool.is_empty() {
+                        out.push_str(
+                            r#"<div class="settings-sec-label"><span>已配置 Provider 池（点击一键设为默认路由）</span><span>Pool</span></div>"#,
+                        );
+                        let mut pool_rows: Vec<PlanarGroupRow> = store
+                            .provider_pool
+                            .iter()
+                            .map(|p| {
+                                let is_cur = p.label == store.provider_model.active_provider
+                                    || p.id == store.provider_model.active_provider;
+                                let first_m = p.models.first().map(String::as_str).unwrap_or("默认模型");
+                                PlanarGroupRow {
+                                    leading_icon: Some((
+                                        IconId::SysProvider,
+                                        if p.healthy {
+                                            DotSemantic::Normal
+                                        } else {
+                                            DotSemantic::Abnormal
+                                        },
+                                    )),
+                                    title: format!("{} ({})", p.label, p.id),
+                                    subtitle: Some(format!("{first_m} · {}", p.quota_note)),
+                                    trailing_text: Some(
+                                        if is_cur { "当前默认" } else { "设为默认 ›" }.into(),
+                                    ),
+                                    trailing_dot: DotSemantic::None,
+                                    action_attr: Some((
+                                        "data-bop".into(),
+                                        format!("provider:{}:set_defaults", p.id),
+                                    )),
+                                    highlighted: is_cur,
+                                }
+                            })
+                            .collect();
+                        pool_rows.push(PlanarGroupRow::interactive(
+                            Some((IconId::ActRerun, DotSemantic::Normal)),
+                            "立即执行全部 Provider 最小请求探活",
+                            Some("检测各节点延迟与熔断恢复状态".into()),
+                            "探活 ›",
+                            "data-bop",
+                            "provider:all:health_probe",
+                        ));
+                        out.push_str(&render_planar_group_box(&pool_rows));
+                    }
                 }
                 "channels" => {
                     let qq_rows = vec![
@@ -115,9 +175,9 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
                             subtitle: Some("凭据权限 0600 落盘隔离 · 零明文回显".into()),
                             trailing_text: Some(
                                 if store.remote_flags.qq_gateway_on {
-                                    "在线正常"
+                                    "在线正常 · 停用"
                                 } else {
-                                    "已停用"
+                                    "已停用 · 启动"
                                 }
                                 .into(),
                             ),
@@ -129,6 +189,14 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
                             action_attr: Some(("data-remote-flag".into(), "qq_gateway".into())),
                             highlighted: false,
                         },
+                        PlanarGroupRow::interactive(
+                            Some((IconId::SysQqbot, DotSemantic::Normal)),
+                            "生成 QQ Bot 一次性绑定配对码",
+                            Some("用于在 QQ 机器人私聊中绑定当前总控身份".into()),
+                            "生成 ›",
+                            "data-bop",
+                            "qqbot:global:pair_code",
+                        ),
                         PlanarGroupRow::static_kv(
                             "跨机 ZTerm 隧道代理 (/acp)",
                             "协议 v1 已就绪",
@@ -178,6 +246,31 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
                         },
                     ];
                     out.push_str(&render_planar_group_box(&safety_rows));
+
+                    out.push_str(&format!(
+                        r#"<div class="settings-sec-label"><span>本地机器密码保险箱（0600 隔离 · 已存 {} 台）</span><span>Vault</span></div>"#,
+                        store.vault_entries.len()
+                    ));
+                    if !store.vault_entries.is_empty() {
+                        let v_rows: Vec<PlanarGroupRow> = store
+                            .vault_entries
+                            .iter()
+                            .map(|v| {
+                                PlanarGroupRow::interactive(
+                                    Some((IconId::ToolGuard, DotSemantic::Normal)),
+                                    format!("{} ({})", v.label, v.device_key),
+                                    Some(v.badges.clone()),
+                                    "删除 ×",
+                                    "data-bop",
+                                    format!("vault:{}:delete", v.device_key),
+                                )
+                            })
+                            .collect();
+                        out.push_str(&render_planar_group_box(&v_rows));
+                    }
+                    out.push_str(
+                        r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">新增/更新机器 sudo & SSH 凭证（仅存本机 ~/.humanagent/security/machine-vault.json）</div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-vault-dev" class="mono-input" style="margin-top:0;flex:1;" placeholder="机器标识 (如 hk-vps)" autocomplete="off" /><input type="text" id="input-vault-user" class="mono-input" style="margin-top:0;flex:1;" placeholder="账号 (如 root)" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="password" id="input-vault-pw" class="mono-input" style="margin-top:0;flex:1;" placeholder="sudo / SSH 密码（绝不回传明文）" autocomplete="new-password" /><button type="button" class="mini-pill-action" data-bop-form="vault-save" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">保存保险箱</button></div></div></div>"#,
+                    );
                 }
                 "ota" => {
                     let staged_label = store
@@ -241,23 +334,52 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
     Ok(out)
 }
 
-/// Renders `C7 DualLayerSettingsChip` via a compile-time port-checked `UiCircuit2` pipeline.
-pub fn render_dual_layer_settings_chip(store: &UiV2AppStore) -> Result<String, String> {
-    let s1 = UiChipStep::new(
-        "C7.ProjectSettingsVm",
+#[derive(Clone, Copy)]
+pub struct DualLayerSettingsReq<'a>(pub &'a UiV2AppStore);
+
+impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for DualLayerSettingsReq<'a> {
+    type Output = SettingsViewModel<'a>;
+    fn guard(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<Self::Output, String> {
+        project_settings_vm(req.0)
+    }
+}
+
+impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for SettingsViewModel<'a> {
+    type Output = String;
+    fn project(_cold: &UiV2ChipPolicyTable, vm: Self) -> Result<String, String> {
+        emit_settings_html(vm)
+    }
+}
+
+#[compile_chips(typed)]
+pub fn ui_v2_dual_layer_settings_circuit<'a>(
+) -> impl CompositeChip<UiV2ChipPolicyTable, DualLayerSettingsReq<'a>, String> {
+    StaticChain::bind_chips(
+        "UiV2DualLayerSettingsCircuit",
         "ui_v2_store_ref",
-        "settings_vm",
-        ChipEffect::Pure,
-        project_settings_vm,
-    );
-    let s2 = UiChipStep::new(
-        "C7.EmitSettingsHtml",
-        "settings_vm",
-        "settings_html",
-        ChipEffect::DomPatch,
-        emit_settings_html,
-    );
-    UiCircuit2::bind("C7.DualLayerSettingsCircuit", s1, s2).execute(store)
+        "dual_settings_html",
+        [
+            Chip::new(
+                "ui_l0_view_guard",
+                "ui_v2_store_ref",
+                "dual_settings_vm",
+                Effect::Pure,
+                ui_l0_view_guard,
+            ),
+            Chip::new(
+                "ui_l0_dom_projection",
+                "dual_settings_vm",
+                "dual_settings_html",
+                Effect::Pure,
+                ui_l0_dom_projection,
+            ),
+        ],
+    )
+}
+
+pub fn render_dual_layer_settings_chip(store: &UiV2AppStore) -> Result<String, String> {
+    ui_v2_dual_layer_settings_circuit()
+        .run(&UI_V2_CHIP_POLICY_TABLE, DualLayerSettingsReq(store))
 }
 
 #[cfg(test)]
@@ -291,6 +413,9 @@ mod tests {
                 .apply_action(UiV2Action::SetServerSettingsTab { tab: sub.into() })
                 .unwrap();
             let sub_html = render_dual_layer_settings_chip(&store).unwrap();
+            if sub == "safety" {
+                assert!(sub_html.contains("本地机器密码保险箱"));
+            }
             assert!(!sub_html.contains("3b82f6"));
         }
     }

@@ -1,0 +1,107 @@
+#!/usr/bin/env node
+/**
+ * Syncs and verifies the Pure-Rust WebAssembly UI V2 offline first-screen bundle
+ * (`docs/ui/v2/{index.html, styles.css, ha_ui.wasm, ui-version.json}`) across Web (`/v2/`),
+ * macOS, iOS, Android, and HarmonyOS host target directories without modifying V1 (`docs/ui/`).
+ *
+ * Usage:
+ *   node scripts/sync-client-wasm-ui.mjs --check
+ *   node scripts/sync-client-wasm-ui.mjs --write-manifest
+ *   node scripts/sync-client-wasm-ui.mjs --dest /path/to/bundle/OfflineUI
+ */
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const UI_V2_DIR = path.join(ROOT, 'docs', 'ui', 'v2');
+const CORE_ASSETS = ['index.html', 'styles.css', 'ha_ui.wasm'];
+
+function sha256File(filePath) {
+  const bytes = fs.readFileSync(filePath);
+  return {
+    bytes: bytes.length,
+    sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+  };
+}
+
+function walkFiles(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) walkFiles(full, out);
+    else out.push(full);
+  }
+  return out;
+}
+
+export function computeWasmUiBundleReport(rootDir = ROOT) {
+  const uiDir = path.join(rootDir, 'docs', 'ui', 'v2');
+  const allFiles = walkFiles(uiDir).map((f) => path.relative(uiDir, f).split(path.sep).join('/'));
+  const strayJs = allFiles.filter((f) => f.endsWith('.js') || f.endsWith('.mjs'));
+  if (strayJs.length > 0) {
+    throw new Error(`docs/ui/v2 must contain zero handwritten JS files; found: ${strayJs.join(', ')}`);
+  }
+
+  const assets = {};
+  for (const rel of CORE_ASSETS) {
+    const full = path.join(uiDir, rel);
+    if (!fs.existsSync(full)) {
+      throw new Error(`missing required UI V2 WASM bundle file: docs/ui/v2/${rel}`);
+    }
+    assets[rel] = sha256File(full);
+  }
+
+  const wasmBytes = assets['ha_ui.wasm'].bytes;
+  if (wasmBytes < 50_000) {
+    throw new Error(`docs/ui/v2/ha_ui.wasm (${wasmBytes}B) is unexpectedly truncated (<50KB)`);
+  }
+
+  const versionFile = path.join(uiDir, 'ui-version.json');
+  if (!fs.existsSync(versionFile)) {
+    throw new Error('missing docs/ui/v2/ui-version.json');
+  }
+  const versionMeta = JSON.parse(fs.readFileSync(versionFile, 'utf8'));
+  return {
+    uiVersion: versionMeta.uiVersion,
+    apiVersion: versionMeta.apiVersion,
+    compatibleApiRange: versionMeta.compatibleApiRange,
+    assets,
+  };
+}
+
+export function syncBundleToDirectory(destDir, rootDir = ROOT) {
+  const report = computeWasmUiBundleReport(rootDir);
+  const uiDir = path.join(rootDir, 'docs', 'ui', 'v2');
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const rel of [...CORE_ASSETS, 'ui-version.json']) {
+    fs.copyFileSync(path.join(uiDir, rel), path.join(destDir, rel));
+  }
+  return report;
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const args = process.argv.slice(2);
+  const report = computeWasmUiBundleReport(ROOT);
+  const destIdx = args.indexOf('--dest');
+  if (destIdx >= 0 && args[destIdx + 1]) {
+    const target = path.resolve(args[destIdx + 1]);
+    syncBundleToDirectory(target, ROOT);
+    console.log(JSON.stringify({ ok: true, syncedTo: target, ...report }, null, 2));
+  } else if (args.includes('--write-manifest')) {
+    const versionPath = path.join(UI_V2_DIR, 'ui-version.json');
+    const current = JSON.parse(fs.readFileSync(versionPath, 'utf8'));
+    const next = {
+      uiVersion: current.uiVersion || '2.0.0-wasm',
+      apiVersion: current.apiVersion || '1.1.0',
+      compatibleApiRange: current.compatibleApiRange || '>=1.0.0 <2.0.0',
+      bundleAssets: report.assets,
+    };
+    fs.writeFileSync(versionPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+    console.log(JSON.stringify({ ok: true, updated: 'docs/ui/v2/ui-version.json', ...report }, null, 2));
+  } else {
+    console.log(JSON.stringify({ ok: true, mode: 'check', ...report }, null, 2));
+  }
+}

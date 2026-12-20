@@ -400,11 +400,11 @@ class CeoFloatingService : Service() {
         val sendBtn = Button(this).apply {
             text = "发送"
             isAllCaps = false
-            setTextColor(Color.WHITE)
+            setTextColor(Color.BLACK)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             background = GradientDrawable().apply {
                 cornerRadius = dp(10).toFloat()
-                setColor(Color.parseColor("#2563EB"))
+                setColor(Color.parseColor("#FFFFFF"))
             }
             layoutParams = LinearLayout.LayoutParams(dp(64), dp(38))
             setOnClickListener { sendMessageToCeo() }
@@ -606,7 +606,7 @@ class CeoFloatingService : Service() {
                     setPadding(dp(9), dp(6), dp(9), dp(6))
                     background = GradientDrawable().apply {
                         cornerRadius = dp(8).toFloat()
-                        setColor(Color.parseColor(if (isUser) "#1E3A8A" else "#18181B"))
+                        setColor(Color.parseColor(if (isUser) "#242424" else "#181818"))
                     }
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,

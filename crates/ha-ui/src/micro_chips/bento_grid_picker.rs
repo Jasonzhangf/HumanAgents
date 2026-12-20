@@ -5,7 +5,66 @@
 //! Shared across CEO Global Bento, Project 10-Panel Bento, and Bottom-Left `+` Multimodal Injection.
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
-use crate::ops::escape_html;
+use crate::ops::{
+    escape_html, ui_l0_dom_projection, ui_l0_view_guard, UiL0DomProjection, UiL0ViewGuard,
+    UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+};
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+
+#[derive(Clone, Copy)]
+pub struct BentoGridReq<'a> {
+    pub attr_name: &'a str,
+    pub tiles: &'a [BentoTileSpec],
+}
+#[derive(Clone, Copy)]
+pub struct ValidatedBentoGridReq<'a> {
+    attr_name: &'a str,
+    tiles: &'a [BentoTileSpec],
+}
+
+impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for BentoGridReq<'a> {
+    type Output = ValidatedBentoGridReq<'a>;
+    fn guard(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<Self::Output, String> {
+        Ok(ValidatedBentoGridReq {
+            attr_name: req.attr_name,
+            tiles: req.tiles,
+        })
+    }
+}
+
+impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedBentoGridReq<'a> {
+    type Output = String;
+    fn project(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<String, String> {
+        Ok(emit_bento_grid(req.attr_name, req.tiles))
+    }
+}
+
+#[compile_chips(typed)]
+pub fn ui_v2_bento_grid_picker_chip<'a>(
+) -> impl CompositeChip<UiV2ChipPolicyTable, BentoGridReq<'a>, String> {
+    StaticChain::bind_chips(
+        "UiV2BentoGridPickerChip",
+        "bento_grid_req",
+        "bento_grid_html",
+        [
+            Chip::new(
+                "ui_l0_view_guard",
+                "bento_grid_req",
+                "validated_bento_grid",
+                Effect::Pure,
+                ui_l0_view_guard,
+            ),
+            Chip::new(
+                "ui_l0_dom_projection",
+                "validated_bento_grid",
+                "bento_grid_html",
+                Effect::Pure,
+                ui_l0_dom_projection,
+            ),
+        ],
+    )
+}
 
 #[derive(Debug, Clone)]
 pub struct BentoTileSpec {
@@ -19,6 +78,12 @@ pub struct BentoTileSpec {
 
 /// Renders a `.bento-2col` grid where each tile emits `attr_name="<tile.key>"`.
 pub fn render_bento_grid(attr_name: &str, tiles: &[BentoTileSpec]) -> String {
+    ui_v2_bento_grid_picker_chip()
+        .run(&UI_V2_CHIP_POLICY_TABLE, BentoGridReq { attr_name, tiles })
+        .unwrap_or_default()
+}
+
+fn emit_bento_grid(attr_name: &str, tiles: &[BentoTileSpec]) -> String {
     if tiles.is_empty() {
         return String::new();
     }
