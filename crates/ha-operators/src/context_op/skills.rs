@@ -19,7 +19,15 @@ pub(crate) const SKILL_SCOPE_WIRE_TABLE: &[SkillScopeWireRow] = &[
         kind: SkillScopeKind::Workspace,
     },
     SkillScopeWireRow {
+        wire: "project_override",
+        kind: SkillScopeKind::Workspace,
+    },
+    SkillScopeWireRow {
         wire: "humanagent",
+        kind: SkillScopeKind::Humanagent,
+    },
+    SkillScopeWireRow {
+        wire: "hot_override",
         kind: SkillScopeKind::Humanagent,
     },
     SkillScopeWireRow {

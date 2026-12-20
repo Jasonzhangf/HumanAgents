@@ -1201,6 +1201,41 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[req("summary", Str, "Daily retrospective summary"), opt("findings", Str, "Trace findings, regressions, or rollback root causes"), opt("actionsTaken", Str, "Rollbacks, stages, or follow-ups executed"), opt("date", Str, "Optional Beijing date YYYY-MM-DD (defaults to current CST date)")])
         .with_group(G::Evolution).with_hot(R::NONE)
         .with_l2("Example: tool.call(name=\"tech_master.evolution_retrospective\", arguments={\"summary\":\"Checked past 24h traces...\",\"findings\":\"No regression\"})."),
+    kr_mut("tech_master.override_manage", R::TECH_MASTER.or(R::SUB_TECH_MASTER), perm("tech_master", "tech_master_only_override_manage", SRC),
+        "Manage hot-loaded overrides for skills, prompts, and tools under ~/.humanagent/overrides/, watched evolution targets, dry-run shadow workers, and source graduation exports.",
+        &[
+            req("action", StrEnum(&["list", "inspect", "stage_candidate", "activate", "stage_and_activate", "dry_run", "rollback", "disable", "watch_add", "watch_remove", "watch_list", "export_graduation"]), "Override management action"),
+            opt("kind", StrEnum(&["skill", "prompt", "tool"]), "Asset kind"),
+            opt("id", Str, "Safe asset slug (e.g. 'web-search', 'explicit', 'remote.exec')"),
+            opt("version", Str, "Optional staged or rollback version ID"),
+            opt("mode", StrEnum(&["overlay", "replace"]), "Prompt override mode (default: overlay)"),
+            opt("content", Str, "Main SKILL.md or prompt.md body"),
+            opt("manifest", AnyObj, "Tool hot-override manifest JSON"),
+            opt("scripts", StrMap, "Map of relative filename -> script content"),
+            opt("tests", StrMap, "Map of test filename -> executable verification script content"),
+            opt("reason", Str, "Why this change is applied or rolled back"),
+            opt("directive", Str, "Shadow worker test task directive for action='dry_run'"),
+            opt("workspaceCwd", Str, "Optional workspace cwd for action='dry_run'"),
+            opt("minSamples", Int, "Minimum sample threshold for watched target audit"),
+            opt("targetSuccessRatePct", Int, "Target success rate percent (0..100) for watched target audit"),
+            opt("notes", Str, "Optional watch notes"),
+            opt("allowBuiltinFallback", Bool, "Allow automatic fallback to Rust builtin if hot tool fails (default: true)"),
+        ])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("Load skill `hot-override-evolution` for KV-cache rules, hot-tool JSON protocol, and the full diagnose->research->stage_candidate->dry_run->activate->graduate workflow."),
+    kr_ro("tech_master.override_telemetry", R::TECH_MASTER.or(R::SUB_TECH_MASTER), perm("tech_master", "tech_master_only_override_telemetry", SRC),
+        "Inspect trajectory telemetry summaries, failure samples, watched-target audits, and dry-run shadow worker reports.",
+        &[
+            req("action", StrEnum(&["summary", "samples", "audit_watched", "dry_run_report"]), "Telemetry inspection action"),
+            opt("kind", StrEnum(&["skill", "prompt", "tool"]), "Filter by asset kind"),
+            opt("id", Str, "Filter by asset slug"),
+            opt("taskId", Str, "Shadow worker taskId for action='dry_run_report'"),
+            opt("sinceHours", Int, "Lookback window in hours (default: 24)"),
+            opt("onlyFailures", Bool, "Filter action='samples' to failures only"),
+            opt("limit", Int, "Max sample entries to return"),
+        ])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("Example: tool.call(name=\"tech_master.override_telemetry\", arguments={\"action\":\"audit_watched\",\"sinceHours\":24})."),
 
     // 10. Reviewer Report & Unconditional Turn Yield (2)
     kr_mut("review.write_report", R::SUB_REVIEWER, perm("reviewer", "review_md_contract", SRC),
@@ -1731,6 +1766,28 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         &[
             opt("nodeId", Str, ""),
             opt("includeUdpPunch", Bool, ""),
+        ],
+    ),
+    http_op(
+        "hot_override.manage",
+        "human_ui_only",
+        &[
+            req("action", StrEnum(&["list", "inspect", "stage_candidate", "activate", "stage_and_activate", "dry_run", "rollback", "disable", "watch_add", "watch_remove", "watch_list", "export_graduation"]), ""),
+            opt("kind", StrEnum(&["skill", "prompt", "tool"]), ""),
+            opt("id", Str, ""),
+            opt("version", Str, ""),
+            opt("mode", StrEnum(&["overlay", "replace"]), ""),
+            opt("content", Str, ""),
+            opt("manifest", AnyObj, ""),
+            opt("scripts", StrMap, ""),
+            opt("tests", StrMap, ""),
+            opt("reason", Str, ""),
+            opt("directive", Str, ""),
+            opt("workspaceCwd", Str, ""),
+            opt("minSamples", Int, ""),
+            opt("targetSuccessRatePct", Int, ""),
+            opt("notes", Str, ""),
+            opt("allowBuiltinFallback", Bool, ""),
         ],
     ),
     http_op("qqbot.qr_start", "human_ui_only", &[]),

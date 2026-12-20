@@ -195,6 +195,7 @@ mod tests {
     fn all_runtime_fsm_tables_bind_cleanly_against_ha_ontology() {
         let _ = crate::fsm::pause_fsm_op::pause_transitions();
         let _ = crate::fsm::tech_master_evolution_fsm_op::tech_master_evolution_transitions();
+        let _ = crate::fsm::hot_override_fsm_op::hot_override_transitions();
         let _ = crate::fsm::plan_step_fsm_op::plan_step_transitions();
         let _ = crate::fsm::cluster_lease_fsm_op::cross_machine_ticket_transitions();
         let _ = crate::fsm::connection_route_fsm_op::connection_route_transitions();

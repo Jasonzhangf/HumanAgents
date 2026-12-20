@@ -91,6 +91,13 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
     RoutePermissionRow {
         actor: "human",
         channel: "http_api",
+        target: "hot_override.*",
+        effect: "allow",
+        guard: "http_ui_op_contract_gate",
+    },
+    RoutePermissionRow {
+        actor: "human",
+        channel: "http_api",
         target: "memory.*",
         effect: "allow",
         guard: "http_ui_op_contract_gate",
@@ -302,6 +309,13 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
         actor: "human",
         channel: "http_query",
         target: "tech_master_evolution.*",
+        effect: "allow",
+        guard: "http_query_readonly_gate",
+    },
+    RoutePermissionRow {
+        actor: "human",
+        channel: "http_query",
+        target: "hot_override.*",
         effect: "allow",
         guard: "http_query_readonly_gate",
     },

@@ -36,6 +36,10 @@ impl<'a> StorageLayout<'a> {
         self.root.join("evolution").join("tech_master")
     }
 
+    pub fn hot_overrides_dir(&self) -> PathBuf {
+        self.root.join("overrides")
+    }
+
     pub fn chat_dir(&self) -> PathBuf {
         self.root.join("chat")
     }

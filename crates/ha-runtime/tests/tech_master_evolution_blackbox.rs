@@ -160,7 +160,7 @@ async fn tech_master_evolution_strict_isolation_and_tool_guard() {
 #[tokio::test]
 async fn tech_master_evolution_test_gate_30m_timeout_rollback_and_boot_briefing() {
     let (rt, dir) = make_isolated_runtime("timeout");
-    let t0 = Utc.with_ymd_and_hms(2026, 12, 20, 10, 0, 0).unwrap();
+    let t0 = Utc::now();
 
     // 1. Missing tests -> promote rejected, state stays Base.
     let no_test = rt

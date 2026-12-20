@@ -313,6 +313,18 @@ impl ConsoleAgentRole {
             Self::Explicit
         }
     }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ceo => "ceo",
+            Self::Explicit => "explicit",
+            Self::Implicit => "implicit",
+            Self::Memory => "memory",
+            Self::Patrol => "patrol",
+            Self::Auditor => "auditor",
+            Self::TechMaster => "tech_master",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

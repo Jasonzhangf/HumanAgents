@@ -206,3 +206,53 @@ pub(crate) fn op_tech_master_evolution_retrospective(
         .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
     ok_payload(out)
 }
+
+pub(crate) fn op_tech_master_override_manage(
+    ctx: &KernelToolCtx<'_>,
+) -> Result<String, String> {
+    require_tech_master_caller(ctx)?;
+    let id = ctx.args.opt_trimmed("id").unwrap_or("global");
+    let body = serde_json::to_value(&ctx.args.0).unwrap_or(Value::Null);
+    let out = ctx
+        .rt
+        .manage_hot_override_json_with_caller(id, &body, Some(ctx.task_id))
+        .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e))?;
+    ok_payload(out)
+}
+
+pub(crate) fn op_tech_master_override_telemetry(
+    ctx: &KernelToolCtx<'_>,
+) -> Result<String, String> {
+    require_tech_master_caller(ctx)?;
+    let action = ctx.args.req_str_with("action", "missing required `action`")?;
+    let kind = ctx
+        .args
+        .opt_trimmed("kind")
+        .and_then(ha_operators::fsm::HotOverrideKind::parse);
+    let id = ctx.args.opt_trimmed("id");
+    let task_id = ctx.args.opt_trimmed("taskId");
+    let since_hours = ctx.args.opt_u64("sinceHours").unwrap_or(24);
+    let only_failures = ctx
+        .args
+        .0
+        .get("onlyFailures")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let limit = ctx.args.opt_usize("limit").unwrap_or(50);
+    let out = if action == "dry_run_report" {
+        let tid = task_id.ok_or_else(|| {
+            err_text(
+                AgentErrorCode::InvalidInput,
+                "action='dry_run_report' requires `taskId`",
+            )
+        })?;
+        ctx.rt
+            .dry_run_report_json(tid)
+            .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?
+    } else {
+        ctx.rt
+            .query_override_telemetry_json(action, kind, id, since_hours, only_failures, limit)
+            .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?
+    };
+    ok_payload(out)
+}

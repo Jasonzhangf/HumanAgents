@@ -20,6 +20,7 @@ pub mod dispatch_policy_op;
 pub mod edge_state_fsm_op;
 pub mod error_catalog;
 pub mod error_fsm_op;
+pub mod hot_override_fsm_op;
 pub use error_catalog::{
     format_agent_error, lookup_agent_error, AgentErrorCategory, AgentErrorCode, AgentErrorSpec,
     AGENT_ERROR_CATALOG,
@@ -259,6 +260,19 @@ pub use task_fsm_op::{
     validate_write_scope_authority, ExecutionHolderAuthority, TaskLifecycleState, TaskOp,
     TaskOpContext, TaskTransitionPlan, TimerFireAdmissionAction, TimerFireAdmissionFacts,
     TimerFireAdmissionRule, TIMER_FIRE_ADMISSION_TABLE, TIMER_IDLE_DEBOUNCE_SECS,
+};
+pub use hot_override_fsm_op::{
+    aggregate_telemetry_records, evaluate_hot_override_fallback, evaluate_hot_override_transition,
+    validate_hot_tool_manifest, validate_override_slug, validate_relative_override_path,
+    AssetLayerSource, DryRunBinding, EvolutionRecommendation, HotOverrideEntryState, HotOverrideFallbackDecision,
+    HotOverrideFallbackRule, HotOverrideKind, HotOverrideOp, HotOverrideRecommendationRule,
+    HotOverrideRegistryState, HotOverrideStatus, HotToolManifest, OverrideTelemetryRecord,
+    PromptOverrideMode, SourceTelemetryStats, TargetAuditVerdict, TargetTelemetrySummary,
+    WatchedEvolutionTarget, WatchedTargetsConfig, DEFAULT_CIRCUIT_BREAKER_THRESHOLD,
+    DEFAULT_TOOL_OVERRIDE_TIMEOUT_MS, DEFAULT_WATCH_MIN_SAMPLES,
+    DEFAULT_WATCH_TARGET_SUCCESS_RATE_PCT, HOT_OVERRIDE_FALLBACK_TABLE,
+    HOT_OVERRIDE_RECOMMENDATION_TABLE, MAX_HOT_OVERRIDE_CONTENT_BYTES,
+    MAX_HOT_OVERRIDE_TEST_BYTES,
 };
 pub use tech_master_evolution_fsm_op::{
     compute_candidate_manifest_digest, evaluate_tech_master_confirm_gate,
