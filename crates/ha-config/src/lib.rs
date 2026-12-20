@@ -397,6 +397,7 @@ model = "claude-sonnet-4-6"
                 custom_system_prompt: None,
                 timeout_ms: None,
                 first_response_timeout_ms: 120_000,
+                max_tokens: crate::schema::DEFAULT_MAX_OUTPUT_TOKENS,
             },
         )
         .unwrap();
@@ -421,6 +422,7 @@ model = "claude-sonnet-4-6"
                 ),
                 timeout_ms: None,
                 first_response_timeout_ms: 0,
+                max_tokens: crate::schema::DEFAULT_MAX_OUTPUT_TOKENS,
             },
         )
         .unwrap();
@@ -444,6 +446,7 @@ model = "claude-sonnet-4-6"
                 custom_system_prompt: Some("Follow checkpoint protocol.".into()),
                 timeout_ms: None,
                 first_response_timeout_ms: 0,
+                max_tokens: crate::schema::DEFAULT_MAX_OUTPUT_TOKENS,
             },
         )
         .unwrap();
@@ -466,6 +469,7 @@ model = "claude-sonnet-4-6"
                 custom_system_prompt: None,
                 timeout_ms: None,
                 first_response_timeout_ms: 0,
+                max_tokens: crate::schema::DEFAULT_MAX_OUTPUT_TOKENS,
             },
         )
         .unwrap();

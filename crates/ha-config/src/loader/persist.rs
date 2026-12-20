@@ -159,6 +159,9 @@ pub fn upsert_provider_in_config_toml(
         "firstResponseTimeoutMs".into(),
         Value::Number(entry.first_response_timeout_ms.into()),
     );
+    if entry.max_tokens > 0 {
+        sec.insert("maxTokens".into(), Value::Number(entry.max_tokens.into()));
+    }
 
     root.insert(sec_key, Value::Object(sec));
     write_config_toml_atomic(data_root, &root)?;

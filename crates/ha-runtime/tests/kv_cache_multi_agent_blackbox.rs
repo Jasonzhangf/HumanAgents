@@ -635,6 +635,7 @@ async fn blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints() 
         custom_system_prompt: None,
         timeout_ms: None,
         first_response_timeout_ms: 45_000,
+        max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
     })
     .unwrap();
     rt.update_provider_defaults(

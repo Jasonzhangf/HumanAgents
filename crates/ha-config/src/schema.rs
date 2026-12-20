@@ -16,6 +16,7 @@ pub const DEFAULT_AUTO_ARCHIVE_AFTER_DAYS: u64 = 7;
 pub const DEFAULT_SUBAGENT_SESSION_RETENTION_DAYS: u64 = 1;
 pub const DEFAULT_GLOBAL_SESSION_RETENTION_DAYS: u64 = 7;
 pub const DEFAULT_FIRST_RESPONSE_TIMEOUT_MS: u64 = 90_000;
+pub const DEFAULT_MAX_OUTPUT_TOKENS: u64 = ha_types::DEFAULT_MAX_OUTPUT_TOKENS;
 pub const DEFAULT_STOP_TIMEOUT_MS: u64 = 30_000;
 
 fn default_max_sessions_mb() -> u64 {
@@ -75,10 +76,16 @@ pub struct ProviderPoolEntry {
     pub timeout_ms: Option<u64>,
     #[serde(default = "default_first_response_timeout_ms")]
     pub first_response_timeout_ms: u64,
+    #[serde(default = "default_max_output_tokens")]
+    pub max_tokens: u64,
 }
 
 fn default_first_response_timeout_ms() -> u64 {
     DEFAULT_FIRST_RESPONSE_TIMEOUT_MS
+}
+
+fn default_max_output_tokens() -> u64 {
+    DEFAULT_MAX_OUTPUT_TOKENS
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

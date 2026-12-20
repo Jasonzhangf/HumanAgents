@@ -16,6 +16,7 @@ const DRAFT_DOM_FIELD_TABLE = [
   ['prov-apikey', 'apiKey', true, false],
   ['prov-effort', 'effort', false, false],
   ['prov-first-response-timeout-seconds', 'firstResponseTimeoutMs', false, false, 1000],
+  ['prov-max-tokens', 'maxTokens', false, false, 1],
   ['prov-prompt-mode', 'promptMode', false, false],
   ['prov-custom-system-prompt', 'customSystemPrompt', false, false],
 ];

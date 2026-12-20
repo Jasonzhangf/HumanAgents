@@ -166,6 +166,12 @@ pub(super) fn load_provider_sections(
                 .get("firstResponseTimeoutMs")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(crate::schema::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS);
+            let max_tokens = sec
+                .get("maxTokens")
+                .or_else(|| sec.get("max_tokens"))
+                .and_then(|v| v.as_u64())
+                .filter(|&n| n > 0)
+                .unwrap_or(crate::schema::DEFAULT_MAX_OUTPUT_TOKENS);
             provider_pool.insert(
                 pid.to_string(),
                 ProviderPoolEntry {
@@ -187,6 +193,7 @@ pub(super) fn load_provider_sections(
                     custom_system_prompt: parsed_custom_prompt,
                     timeout_ms: sec_timeout,
                     first_response_timeout_ms,
+                    max_tokens,
                 },
             );
 
@@ -203,6 +210,7 @@ pub(super) fn load_provider_sections(
                         model: get_str(sec, "model").unwrap_or(model).to_string(),
                         timeout_ms: Some(sec_timeout.unwrap_or(timeout_ms)),
                         first_response_timeout_ms,
+                        max_tokens,
                         extra_headers: parsed_headers,
                         reasoning_effort: get_str(sec, "effort").map(ToString::to_string),
                     },
@@ -361,6 +369,7 @@ pub(super) fn hydrate_providers(
                     custom_system_prompt: None,
                     timeout_ms: default_endpoint.timeout_ms,
                     first_response_timeout_ms: default_endpoint.first_response_timeout_ms,
+                    max_tokens: default_endpoint.max_tokens,
                 });
         }
     }
@@ -394,6 +403,7 @@ pub(super) fn hydrate_providers(
                     custom_system_prompt: None,
                     timeout_ms: None,
                     first_response_timeout_ms: crate::schema::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
+                    max_tokens: crate::schema::DEFAULT_MAX_OUTPUT_TOKENS,
                 });
         }
     }
@@ -428,6 +438,7 @@ pub(super) fn hydrate_providers(
                     custom_system_prompt: None,
                     timeout_ms: None,
                     first_response_timeout_ms: crate::schema::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
+                    max_tokens: crate::schema::DEFAULT_MAX_OUTPUT_TOKENS,
                 });
         }
     }

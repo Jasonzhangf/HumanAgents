@@ -247,6 +247,7 @@ fn to_pool_entry(spec: &ProviderCandidateSpec) -> ProviderPoolEntry {
         custom_system_prompt: None,
         timeout_ms: None,
         first_response_timeout_ms: DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
+        max_tokens: ha_config::DEFAULT_MAX_OUTPUT_TOKENS,
     }
 }
 
@@ -1556,6 +1557,7 @@ mod tests {
             model: "gpt-5.4".to_string(),
             timeout_ms: None,
             first_response_timeout_ms: 60_000,
+            max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
             extra_headers: BTreeMap::new(),
             reasoning_effort: None,
         }

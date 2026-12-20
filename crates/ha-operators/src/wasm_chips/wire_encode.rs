@@ -262,7 +262,7 @@ fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTable {
             protocol: WireProtocol::Anthropic,
             default_base_url: String::new(),
             default_instructions: String::new(),
-            default_max_tokens: 4096,
+            default_max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
             anthropic_version: "2023-06-01".to_string(),
             static_headers: Vec::new(),
             session_header_names: Vec::new(),
@@ -284,7 +284,7 @@ fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTable {
             protocol: WireProtocol::Responses,
             default_base_url: String::new(),
             default_instructions: String::new(),
-            default_max_tokens: 4096,
+            default_max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
             anthropic_version: "2023-06-01".to_string(),
             static_headers: Vec::new(),
             session_header_names: vec!["session-id".to_string(), "x-session-id".to_string()],
@@ -302,7 +302,7 @@ fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTable {
             protocol: WireProtocol::CodexResponses,
             default_base_url: "https://chatgpt.com/backend-api".to_string(),
             default_instructions: "You are HumanAgent.".to_string(),
-            default_max_tokens: 4096,
+            default_max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
             anthropic_version: "2023-06-01".to_string(),
             static_headers: vec![
                 ("OpenAI-Beta".to_string(), "responses=experimental".to_string()),
@@ -327,7 +327,7 @@ fn ha_wire_encode_policy(protocol: ProviderProtocol) -> WireEncodePolicyTable {
             protocol: WireProtocol::OpenAiChat,
             default_base_url: "https://api.openai.com".to_string(),
             default_instructions: String::new(),
-            default_max_tokens: 4096,
+            default_max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
             anthropic_version: "2023-06-01".to_string(),
             static_headers: Vec::new(),
             session_header_names: vec!["session-id".to_string(), "x-session-id".to_string()],
@@ -477,7 +477,11 @@ pub fn encode_wire_request_wasm(
         base_url: &req.endpoint.base_url,
         model: &req.endpoint.model,
         stream: req.stream,
-        max_tokens: 0,
+        max_tokens: if req.endpoint.max_tokens > 0 {
+            req.endpoint.max_tokens
+        } else {
+            ha_types::DEFAULT_MAX_OUTPUT_TOKENS
+        },
         reasoning_effort: req.endpoint.reasoning_effort.as_deref(),
         static_prefix: None,
         messages: msgs_cow.iter().map(to_wire_message_ref).collect(),
@@ -556,6 +560,7 @@ mod tests {
             model: model.to_string(),
             timeout_ms: Some(10_000),
             first_response_timeout_ms: 10_000,
+            max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
             extra_headers: BTreeMap::new(),
             reasoning_effort: reasoning_effort.map(str::to_string),
         }

@@ -480,6 +480,8 @@ pub struct ModelMessage {
     pub tool_call_id: Option<String>,
 }
 
+pub const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 32_768;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelEndpointConfig {
@@ -492,6 +494,8 @@ pub struct ModelEndpointConfig {
     pub timeout_ms: Option<u64>,
     #[serde(default = "default_first_response_timeout_ms")]
     pub first_response_timeout_ms: u64,
+    #[serde(default = "default_max_output_tokens")]
+    pub max_tokens: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra_headers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -500,6 +504,10 @@ pub struct ModelEndpointConfig {
 
 fn default_first_response_timeout_ms() -> u64 {
     90_000
+}
+
+fn default_max_output_tokens() -> u64 {
+    DEFAULT_MAX_OUTPUT_TOKENS
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

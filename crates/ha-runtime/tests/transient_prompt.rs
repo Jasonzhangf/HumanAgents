@@ -740,6 +740,7 @@ fn transient_message_counts_toward_final_request_budget() {
         api_key: None,
         timeout_ms: None,
         first_response_timeout_ms: 30_000,
+        max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
         extra_headers: Default::default(),
         reasoning_effort: None,
     };

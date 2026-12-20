@@ -325,7 +325,10 @@ export function createPoolListRenderer(state) {
           <button type="button" class="subtle-btn" id="prov-close-card" style="font-size:11px;">取消</button>
         </div>
         ${kindTabs}${inner}
-        <label class="ws-modal-field"><span>首响应超时（秒）</span><input type="number" id="prov-first-response-timeout-seconds" class="ws-modal-input" min="0" step="1" required value="${Number.isSafeInteger(state.draft.firstResponseTimeoutMs) && state.draft.firstResponseTimeoutMs >= 0 ? esc(state.draft.firstResponseTimeoutMs / 1000) : ''}" /><small class="muted">0 表示关闭计时，适用于本地模型。</small></label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <label class="ws-modal-field"><span>首响应超时（秒）</span><input type="number" id="prov-first-response-timeout-seconds" class="ws-modal-input" min="0" step="1" required value="${Number.isSafeInteger(state.draft.firstResponseTimeoutMs) && state.draft.firstResponseTimeoutMs >= 0 ? esc(state.draft.firstResponseTimeoutMs / 1000) : ''}" /><small class="muted">0 表示关闭计时，适用于本地模型。</small></label>
+          <label class="ws-modal-field"><span>最大输出 Token（maxTokens）</span><input type="number" id="prov-max-tokens" class="ws-modal-input" min="1" step="1024" required value="${Number.isFinite(Number(state.draft.maxTokens)) && Number(state.draft.maxTokens) > 0 ? esc(Math.round(Number(state.draft.maxTokens))) : '32768'}" /><small class="muted">系统默认 32768（32k），可按 Provider 单独调整。</small></label>
+        </div>
       </div>`;
     };
 

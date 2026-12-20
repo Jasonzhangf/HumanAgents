@@ -507,6 +507,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         model: st.model,
         timeout_ms: Some(st.timeout_ms),
         first_response_timeout_ms: crate::schema::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
+        max_tokens: crate::schema::DEFAULT_MAX_OUTPUT_TOKENS,
         extra_headers: BTreeMap::new(),
         reasoning_effort: None,
     };

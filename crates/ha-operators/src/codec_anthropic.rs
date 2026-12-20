@@ -109,6 +109,7 @@ mod codec_anthropic_http_error_tests {
                 model: "fixture".into(),
                 timeout_ms: Some(5_000),
                 first_response_timeout_ms: 5_000,
+                max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
                 extra_headers: Default::default(),
                 reasoning_effort: None,
             },

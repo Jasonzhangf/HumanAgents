@@ -67,6 +67,7 @@ echo '{"event":"result","conversation_id":"fixture","result":{"status":"SUCCESS"
             custom_system_prompt: None,
             timeout_ms: None,
             first_response_timeout_ms: 30_000,
+            max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
         })
         .unwrap();
         let created = rt

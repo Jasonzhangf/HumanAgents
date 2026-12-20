@@ -294,6 +294,7 @@ async function runRpc() {
         custom_system_prompt: None,
         timeout_ms: None,
         first_response_timeout_ms: 30_000,
+        max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
     })
     .unwrap();
 
@@ -492,6 +493,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         custom_system_prompt: None,
         timeout_ms: None,
         first_response_timeout_ms: 30_000,
+        max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
     })
     .unwrap();
 
@@ -701,6 +703,7 @@ async fn pi_live_ab_cache_hit_rate_and_checkpoint_benchmark() {
             custom_system_prompt: Some(padding_rules.clone()),
             timeout_ms: None,
             first_response_timeout_ms: 60_000,
+            max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
         })
         .unwrap();
 

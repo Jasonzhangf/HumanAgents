@@ -29,6 +29,7 @@ impl KernelRuntime {
                     "promptMode": e.prompt_mode,
                     "timeoutMs": e.timeout_ms,
                     "firstResponseTimeoutMs": e.first_response_timeout_ms,
+                    "maxTokens": e.max_tokens,
                     "oauthStatus": oauth_status,
                 })
             })
@@ -912,6 +913,7 @@ pub(crate) async fn materialize_admitted_endpoint(
                             model,
                             timeout_ms: entry.timeout_ms.or(rt.config.default_endpoint.timeout_ms),
                             first_response_timeout_ms: entry.first_response_timeout_ms,
+                            max_tokens: entry.max_tokens,
                             extra_headers,
                             reasoning_effort: admitted.effective_effort.clone(),
                         },
@@ -930,6 +932,7 @@ pub(crate) async fn materialize_admitted_endpoint(
                             model,
                             timeout_ms: entry.timeout_ms,
                             first_response_timeout_ms: entry.first_response_timeout_ms,
+                            max_tokens: entry.max_tokens,
                             extra_headers: BTreeMap::new(),
                             reasoning_effort: admitted.effective_effort.clone(),
                         },
@@ -951,6 +954,7 @@ pub(crate) async fn materialize_admitted_endpoint(
                             model,
                             timeout_ms: entry.timeout_ms.or(rt.config.default_endpoint.timeout_ms),
                             first_response_timeout_ms: entry.first_response_timeout_ms,
+                            max_tokens: entry.max_tokens,
                             extra_headers: entry.headers,
                             reasoning_effort: admitted.effective_effort.clone(),
                         },

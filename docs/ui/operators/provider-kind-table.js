@@ -193,6 +193,7 @@ export function makeEmptyProviderDraft(kind = 'codex-oauth', backendDefaults = n
     customSystemPrompt: '',
     timeoutMs: undefined,
     firstResponseTimeoutMs: getProviderDefaultFirstResponseTimeoutMs(backendDefaults),
+    maxTokens: 32768,
   };
 }
 
@@ -214,6 +215,7 @@ export function hydrateProviderEditDraft(target, models) {
     customSystemPrompt: target.customSystemPrompt || '',
     timeoutMs: target.timeoutMs,
     firstResponseTimeoutMs: target.firstResponseTimeoutMs ?? getProviderDefaultFirstResponseTimeoutMs(),
+    maxTokens: Number.isFinite(Number(target.maxTokens)) && Number(target.maxTokens) > 0 ? Number(target.maxTokens) : 32768,
   };
 }
 
@@ -243,5 +245,8 @@ export function normalizeProviderSavePayload(draft, headersMap) {
       && Number(draft.firstResponseTimeoutMs) >= 0
       ? Number(draft.firstResponseTimeoutMs)
       : undefined,
+    maxTokens: Number.isFinite(Number(draft.maxTokens)) && Number(draft.maxTokens) > 0
+      ? Math.round(Number(draft.maxTokens))
+      : 32768,
   };
 }

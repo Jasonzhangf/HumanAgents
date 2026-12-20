@@ -192,6 +192,7 @@ async fn run_http_case(
         model: "test-model".into(),
         timeout_ms: Some(2_000),
         first_response_timeout_ms,
+        max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
         extra_headers: BTreeMap::new(),
         reasoning_effort: None,
     };
@@ -378,6 +379,7 @@ async fn keepalive_comments_extend_pre_first_response_wait_past_single_timeout()
                 model: "test-model".into(),
                 timeout_ms: Some(120),
                 first_response_timeout_ms: 80,
+                max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
                 extra_headers: BTreeMap::new(),
                 reasoning_effort: None,
             },
@@ -474,6 +476,7 @@ async fn slow_mid_stream_chunks_after_first_response_never_timeout() {
                 model: "test-model".into(),
                 timeout_ms: Some(100),
                 first_response_timeout_ms: 80,
+                max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
                 extra_headers: BTreeMap::new(),
                 reasoning_effort: None,
             },

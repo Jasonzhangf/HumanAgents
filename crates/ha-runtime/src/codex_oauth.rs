@@ -703,6 +703,10 @@ impl KernelRuntime {
                     .as_ref()
                     .map(|entry| entry.first_response_timeout_ms)
                     .unwrap_or(ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS),
+                max_tokens: stored_entry
+                    .as_ref()
+                    .map(|entry| entry.max_tokens)
+                    .unwrap_or(ha_config::DEFAULT_MAX_OUTPUT_TOKENS),
                 extra_headers,
                 reasoning_effort: None,
             }
@@ -805,6 +809,10 @@ impl KernelRuntime {
                     .as_ref()
                     .map(|entry| entry.first_response_timeout_ms)
                     .unwrap_or(ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS),
+                max_tokens: stored_entry
+                    .as_ref()
+                    .map(|entry| entry.max_tokens)
+                    .unwrap_or(ha_config::DEFAULT_MAX_OUTPUT_TOKENS),
                 extra_headers,
                 reasoning_effort: None,
             }
@@ -932,6 +940,7 @@ mod tests {
             custom_system_prompt: None,
             timeout_ms: None,
             first_response_timeout_ms: ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
+            max_tokens: ha_config::DEFAULT_MAX_OUTPUT_TOKENS,
         })
         .unwrap();
 
