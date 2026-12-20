@@ -1841,6 +1841,11 @@ export async function openPanel(kind, taskId, els) {
   } = els;
   const { agent, proj } = findCurrentSelection();
   const targetProbeEl = MAIN_TAB_PANELS.has(kind) && tabPanelContentEl ? tabPanelContentEl : panelContentEl;
+  const fallbackAgentTaskId = agent?.key
+    ? (state.allTasks || [])
+        .filter((t) => t && !t.archived && (t.agentKey === agent.key || t.currentOwner === agent.key))
+        .sort((a, b) => (Date.parse(b.updatedAt || b.createdAt || '') || 0) - (Date.parse(a.updatedAt || a.createdAt || '') || 0))[0]?.taskId || ''
+    : '';
   const openPlan = UiPanelOpenTransitionChip.evaluate({
     kind,
     taskId,
@@ -1851,7 +1856,7 @@ export async function openPanel(kind, taskId, els) {
     activeNodeId: state.activeNodeId || 'local',
     projectCenterRootTaskId: state.projectCenterRootTaskId || '',
     selectedTaskId: state.selectedTaskId || '',
-    firstTaskId: state.tasks[0]?.taskId || '',
+    firstTaskId: state.tasks[0]?.taskId || fallbackAgentTaskId,
     renderedScopeKey: targetProbeEl?.dataset?.renderedScopeKey || '',
     renderedPanelKind: targetProbeEl?.dataset?.renderedPanelKind || '',
   });

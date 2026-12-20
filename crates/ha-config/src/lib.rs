@@ -41,7 +41,11 @@ mod tests {
     #[test]
     fn builtin_skills_have_valid_frontmatter_and_no_legacy_gp_mvp() {
         let entries = builtin_skill_entries();
-        assert_eq!(entries.len(), 14);
+        assert_eq!(entries.len(), 15);
+        assert!(
+            entries.iter().any(|(name, _)| *name == "hot-override-evolution"),
+            "builtin skills must bundle `hot-override-evolution`"
+        );
         assert!(
             entries.iter().any(|(name, _)| *name == "fsm-operator-architecture"),
             "builtin skills must bundle `fsm-operator-architecture`"
@@ -772,17 +776,23 @@ model = "claude-sonnet-4-6"
         assert!(sub_tools.contains(&"ask.agent"));
         assert!(sub_tools.contains(&"permission.request"));
 
-        for forbidden in ["swarm.spawn", "task.create", "task.handoff", "ticket.create", "bug.create", "patrol.subscribe", "memory.propose_approval", "user.reply", "user.present"] {
+        for forbidden in ["swarm.spawn", "task.create", "task.handoff", "ticket.create", "bug.create", "patrol.subscribe", "memory.propose_approval"] {
             assert!(!standalone_tools.contains(&forbidden), "TECH_MASTER must not expose `{forbidden}`");
             assert!(!sub_tools.contains(&forbidden), "SUB_TECH_MASTER must not expose `{forbidden}`");
         }
+        for user_tool in ["user.reply", "user.present"] {
+            assert!(standalone_tools.contains(&user_tool), "TECH_MASTER direct session must expose `{user_tool}`");
+            assert!(!sub_tools.contains(&user_tool), "SUB_TECH_MASTER must not expose `{user_tool}`");
+        }
 
-        // Self-evolution tools are strictly isolated to TechMaster (standalone & subagent).
+        // Self-evolution & hot-override tools are strictly isolated to TechMaster (standalone & subagent).
         let evo_tools = [
             "tech_master.evolution_inspect",
             "tech_master.evolution_stage",
             "tech_master.evolution_transition",
             "tech_master.evolution_retrospective",
+            "tech_master.override_manage",
+            "tech_master.override_telemetry",
         ];
         for evo in evo_tools {
             assert!(standalone_tools.contains(&evo), "TECH_MASTER missing `{evo}`");
@@ -836,7 +846,6 @@ model = "claude-sonnet-4-6"
             RoleSurfaceMask::PATROL,
             RoleSurfaceMask::MEMORY,
             RoleSurfaceMask::AUDITOR,
-            RoleSurfaceMask::TECH_MASTER,
             RoleSurfaceMask::SUB_WORKER,
             RoleSurfaceMask::SUB_REVIEWER,
             RoleSurfaceMask::SUB_AUDITOR,
@@ -869,7 +878,11 @@ model = "claude-sonnet-4-6"
         assert!(!rev_props.contains_key("userSummary"));
 
         let task_close = lookup_op_contract("task.close").expect("task.close row");
-        for mask in [RoleSurfaceMask::EXPLICIT, RoleSurfaceMask::CEO] {
+        for mask in [
+            RoleSurfaceMask::EXPLICIT,
+            RoleSurfaceMask::CEO,
+            RoleSurfaceMask::TECH_MASTER,
+        ] {
             let te_props = compile_param_schema_for_mask(turn_end.params, mask)["properties"].clone();
             assert!(te_props.get("userSummary").is_some(), "{mask:?} must see turn.end.userSummary");
             assert!(te_props.get("verdict").is_none(), "{mask:?} must not see turn.end.verdict");
@@ -882,7 +895,6 @@ model = "claude-sonnet-4-6"
         }
         for mask in [
             RoleSurfaceMask::AUDITOR,
-            RoleSurfaceMask::TECH_MASTER,
             RoleSurfaceMask::DESIGN_AUTHOR,
             RoleSurfaceMask::DESIGN_READONLY,
         ] {

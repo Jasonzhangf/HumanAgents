@@ -69,8 +69,7 @@ const BOOT_RESUME: &[(fn(&TaskSnapshot, &str, bool) -> bool, fn(&TaskSnapshot, &
         && s.task_category != TaskCategory::MemoryAudit
         && ConsoleAgentRole::from_agent_key(holder) != ConsoleAgentRole::Memory
         && (unfinished || s.parent_task_id.is_some() || s.subagent_role.is_some()
-            || !matches!(s.agent_key.as_deref().map(ConsoleAgentRole::from_agent_key),
-                Some(ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit))),
+            || !s.agent_key.as_deref().map(ConsoleAgentRole::from_agent_key).is_some_and(crate::stats_op::is_user_facing_role)),
      |s, holder| BootResumeTask {
         task_id: s.task_id.clone(), holder: holder.to_owned(), creator_id: s.creator_id.clone(),
         prev_status: s.status, title: s.title.clone(),
@@ -454,10 +453,7 @@ pub fn resolve_boot_recovery_plan_with_paused_tasks(
             }
             if t.parent_task_id.is_none() && t.subagent_role.is_none() {
                 if let Some(ak) = t.agent_key.as_deref() {
-                    if matches!(
-                        ConsoleAgentRole::from_agent_key(ak),
-                        ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
-                    ) {
+                    if crate::stats_op::is_user_facing_role(ConsoleAgentRole::from_agent_key(ak)) {
                         let replace = latest_main_by_agent
                             .get(ak)
                             .is_none_or(|prev| t.updated_at >= prev.updated_at);
@@ -529,10 +525,8 @@ pub fn resolve_boot_recovery_plan_with_paused_tasks(
                     | TaskStatus::Blocked
             );
         let owner = s.current_owner.as_deref().unwrap_or("").trim();
-        let has_user_facing_owner = matches!(
-            ConsoleAgentRole::from_agent_key(owner),
-            ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit
-        );
+        let has_user_facing_owner =
+            crate::stats_op::is_user_facing_role(ConsoleAgentRole::from_agent_key(owner));
         let has_live_children = parents_with_live_children.contains(s.task_id.as_str());
         let has_pending_approval = s.pending_approval.is_some()
             || task_waits_for_approval(s)

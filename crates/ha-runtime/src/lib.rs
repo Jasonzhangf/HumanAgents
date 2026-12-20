@@ -18,6 +18,7 @@ mod image_gen;
 mod design;
 mod intake;
 pub mod inbox;
+pub mod hot_override;
 pub mod mcp;
 pub mod pause_control;
 pub mod platform;
@@ -216,6 +217,7 @@ pub struct KernelRuntime {
     pub store: JsonlStore,
     pub(crate) client: Client,
     pub mcp_manager: Arc<mcp::McpClientManager>,
+    pub connection_routes: Arc<cluster::transport::ConnectionRouteRuntime>,
     pub(crate) state: RwLock<RuntimeState>,
     // Grouped internal sub-structs (`S11` projection caches, relay handles, runtime counters)
     pub(crate) projection_caches: ProjectionCaches,
@@ -237,6 +239,7 @@ pub struct KernelRuntime {
     pub(crate) inbox_write_lock: std::sync::Mutex<()>,
     pub(crate) managed_exec_delivery_lock: std::sync::Mutex<()>,
     pub(crate) tech_master_evolution_lock: std::sync::Mutex<()>,
+    pub(crate) hot_override_lock: std::sync::Mutex<()>,
     pub(crate) usage_ledger_cache: std::sync::Mutex<stats::UsageLedgerIncrementalCache>,
     pub(crate) zterm_machines_cache: tokio::sync::Mutex<Option<(Instant, Value)>>,
     pub(crate) pending_http_tunnels: std::sync::Mutex<
@@ -328,11 +331,15 @@ impl KernelRuntime {
             config.mcp_sources.clone(),
             client.clone(),
         ));
+        let connection_routes = Arc::new(cluster::transport::ConnectionRouteRuntime::load(
+            &config.data_root,
+        ));
         let runtime = Arc::new(Self {
             config,
             store,
             client,
             mcp_manager,
+            connection_routes,
             state: RwLock::new(RuntimeState {
                 tasks: HashMap::new(),
                 active: HashSet::new(),
@@ -413,6 +420,7 @@ impl KernelRuntime {
             inbox_write_lock: std::sync::Mutex::new(()),
             managed_exec_delivery_lock: std::sync::Mutex::new(()),
             tech_master_evolution_lock: std::sync::Mutex::new(()),
+            hot_override_lock: std::sync::Mutex::new(()),
             usage_ledger_cache: std::sync::Mutex::new(stats::UsageLedgerIncrementalCache::default()),
             zterm_machines_cache: tokio::sync::Mutex::new(None),
             pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),
@@ -477,6 +485,7 @@ impl KernelRuntime {
                 runtime.spawn_browser_bridge_loop();
             }
             runtime.spawn_cluster_infra_loop();
+            runtime.spawn_connection_route_prober_loop();
             runtime.spawn_system_metrics_loop();
             runtime.spawn_subagent_stall_watchdog();
             runtime.spawn_storage_retention_loop();

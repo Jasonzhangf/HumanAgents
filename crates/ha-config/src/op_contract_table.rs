@@ -34,6 +34,7 @@ impl RoleSurfaceMask {
     pub const SUB_TECH_MASTER: Self = Self(1 << 12);
 
     pub const MGR: Self = Self(Self::CEO.0 | Self::EXPLICIT.0);
+    pub const USER_FACING: Self = Self(Self::MGR.0 | Self::TECH_MASTER.0);
     pub const MGR_PATROL: Self = Self(Self::MGR.0 | Self::PATROL.0);
     pub const ORCH: Self = Self(Self::MGR_PATROL.0 | Self::IMPLICIT.0);
     pub const EXEC_WRITERS: Self = Self(
@@ -896,12 +897,12 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Example: policy.manage(action=\"add_allowed_path\", scope=\"project\", projectId=\"proj-x\", path=\"/extra/dir\")."),
     kr_exit("task.close", EndTurnWhenSelfTask, R::MGR.or(R::AUDITOR).or(R::TECH_MASTER).or(R::DESIGN_BOTH), perm("explicit", "no_live_subtasks", "crates/ha-operators/src/fsm/task_fsm_op.rs:297"),
         "Close task.",
-        &[opt("taskId", Str, ""), opt("outcome", Str, ""), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), req("summary", Str, ""), opt_for("stopReason", StrEnum(&["completed", "blocked", "failed", "cancelled"]), "", R::MGR), opt_for("nextStep", Str, "", R::MGR), opt_for("userReply", Str, "", R::MGR)])
+        &[opt("taskId", Str, ""), opt("outcome", Str, ""), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), req("summary", Str, ""), opt_for("stopReason", StrEnum(&["completed", "blocked", "failed", "cancelled"]), "", R::USER_FACING), opt_for("nextStep", Str, "", R::USER_FACING), opt_for("userReply", Str, "", R::USER_FACING)])
         .with_group(G::Task).with_hot(R::MGR.or(R::AUDITOR).or(R::TECH_MASTER).or(R::DESIGN_BOTH))
-        .with_l2("Closing your own root Explicit/CEO task (taskId=\"\") commits the terminal checkpoint, publishes the single user-visible Summary card (userReply), cascade-closes delivered children, and ends the turn immediately. Root closes ALWAYS require userReply, stopReason (completed|blocked|failed|cancelled), and nextStep across succeeded/stopped/failed—never close silently or pair succeeded with executed_pending_review/handed_off/rejected. If waiting on a human choice, call ask.user instead. Internal roles close without userReply/stopReason/nextStep."),
+        .with_l2("Closing your own root Explicit/CEO/TechMaster task (taskId=\"\") commits the terminal checkpoint, publishes the single user-visible Summary card (userReply), cascade-closes delivered children, and ends the turn immediately. Root closes ALWAYS require userReply, stopReason (completed|blocked|failed|cancelled), and nextStep across succeeded/stopped/failed—never close silently or pair succeeded with executed_pending_review/handed_off/rejected. If waiting on a human choice, call ask.user instead. Internal roles close without userReply/stopReason/nextStep."),
 
     // 5. Escalation & Single-Hop Approval (7)
-    kr_mut_alias("user.reply", &["user.update"], R::MGR, perm("explicit", "same_channel_reply", SRC),
+    kr_mut_alias("user.reply", &["user.update"], R::USER_FACING, perm("explicit", "same_channel_reply", SRC),
         "Post update.",
         &[
             opt("message", Str, ""),
@@ -917,9 +918,9 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
             opt("files", ObjArray(&[opt("label", Str, ""), req("path", Str, "")]), ""),
             opt("images", StrArray, ""),
         ])
-        .with_group(G::Approval).with_hot(R::MGR)
+        .with_group(G::Approval).with_hot(R::USER_FACING)
         .with_l2("Call user.reply (alias user.update) to push live progress and interactive artifacts (table: `{ caption?, headers, rows }`, htmlPath, markdownPath, html, mermaid, files, images) straight into the chat UI for both desktop and remote/mobile users. Never run background http.server or emit localhost/127.0.0.1 URLs, and never finish silently without presenting what the user asked to see."),
-    kr_mut_alias("user.present", &["present"], R::MGR, perm("explicit", "same_channel_reply", SRC),
+    kr_mut_alias("user.present", &["present"], R::USER_FACING, perm("explicit", "same_channel_reply", SRC),
         "Present artifacts.",
         &[
             opt("title", Str, ""),
@@ -1201,6 +1202,41 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[req("summary", Str, "Daily retrospective summary"), opt("findings", Str, "Trace findings, regressions, or rollback root causes"), opt("actionsTaken", Str, "Rollbacks, stages, or follow-ups executed"), opt("date", Str, "Optional Beijing date YYYY-MM-DD (defaults to current CST date)")])
         .with_group(G::Evolution).with_hot(R::NONE)
         .with_l2("Example: tool.call(name=\"tech_master.evolution_retrospective\", arguments={\"summary\":\"Checked past 24h traces...\",\"findings\":\"No regression\"})."),
+    kr_mut("tech_master.override_manage", R::TECH_MASTER.or(R::SUB_TECH_MASTER), perm("tech_master", "tech_master_only_override_manage", SRC),
+        "Manage hot-loaded overrides for skills, prompts, and tools under ~/.humanagent/overrides/, watched evolution targets, dry-run shadow workers, and source graduation exports.",
+        &[
+            req("action", StrEnum(&["list", "inspect", "stage_candidate", "activate", "stage_and_activate", "dry_run", "rollback", "disable", "watch_add", "watch_remove", "watch_list", "export_graduation"]), "Override management action"),
+            opt("kind", StrEnum(&["skill", "prompt", "tool"]), "Asset kind"),
+            opt("id", Str, "Safe asset slug (e.g. 'web-search', 'explicit', 'remote.exec')"),
+            opt("version", Str, "Optional staged or rollback version ID"),
+            opt("mode", StrEnum(&["overlay", "replace"]), "Prompt override mode (default: overlay)"),
+            opt("content", Str, "Main SKILL.md or prompt.md body"),
+            opt("manifest", AnyObj, "Tool hot-override manifest JSON"),
+            opt("scripts", StrMap, "Map of relative filename -> script content"),
+            opt("tests", StrMap, "Map of test filename -> executable verification script content"),
+            opt("reason", Str, "Why this change is applied or rolled back"),
+            opt("directive", Str, "Shadow worker test task directive for action='dry_run'"),
+            opt("workspaceCwd", Str, "Optional workspace cwd for action='dry_run'"),
+            opt("minSamples", Int, "Minimum sample threshold for watched target audit"),
+            opt("targetSuccessRatePct", Int, "Target success rate percent (0..100) for watched target audit"),
+            opt("notes", Str, "Optional watch notes"),
+            opt("allowBuiltinFallback", Bool, "Allow automatic fallback to Rust builtin if hot tool fails (default: true)"),
+        ])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("Load skill `hot-override-evolution` for KV-cache rules, hot-tool JSON protocol, and the full diagnose->research->stage_candidate->dry_run->activate->graduate workflow."),
+    kr_ro("tech_master.override_telemetry", R::TECH_MASTER.or(R::SUB_TECH_MASTER), perm("tech_master", "tech_master_only_override_telemetry", SRC),
+        "Inspect trajectory telemetry summaries, failure samples, watched-target audits, and dry-run shadow worker reports.",
+        &[
+            req("action", StrEnum(&["summary", "samples", "audit_watched", "dry_run_report"]), "Telemetry inspection action"),
+            opt("kind", StrEnum(&["skill", "prompt", "tool"]), "Filter by asset kind"),
+            opt("id", Str, "Filter by asset slug"),
+            opt("taskId", Str, "Shadow worker taskId for action='dry_run_report'"),
+            opt("sinceHours", Int, "Lookback window in hours (default: 24)"),
+            opt("onlyFailures", Bool, "Filter action='samples' to failures only"),
+            opt("limit", Int, "Max sample entries to return"),
+        ])
+        .with_group(G::Evolution).with_hot(R::NONE)
+        .with_l2("Example: tool.call(name=\"tech_master.override_telemetry\", arguments={\"action\":\"audit_watched\",\"sinceHours\":24})."),
 
     // 10. Reviewer Report & Unconditional Turn Yield (2)
     kr_mut("review.write_report", R::SUB_REVIEWER, perm("reviewer", "review_md_contract", SRC),
@@ -1210,9 +1246,9 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Saves to ~/.humanagent/reviews/<ticket-or-task>.md. Pass returned reportPath into turn.end(verdict=..., reportPath=...)."),
     kr_exit("turn.end", EndTurnAlways, R::ALL, perm("all_agents", "turn_end_authority_conservation", "crates/ha-operators/src/fsm/object_coupling_table.rs:1"),
         "End turn.",
-        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt_for("verdict", StrEnum(&["ok", "rejected"]), "Reviewer verdict.", R::SUB_REVIEWER), opt_for("reportPath", Str, "Report path.", R::SUB_REVIEWER), opt("title", Str, ""), req("summary", Str, ""), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt_for("userSummary", Str, "", R::MGR), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), opt("waitSinceBoardSeq", Int, ""), opt("wakeOn", StrEnum(&["mentions", "any"]), "")])
+        &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt_for("verdict", StrEnum(&["ok", "rejected"]), "Reviewer verdict.", R::SUB_REVIEWER), opt_for("reportPath", Str, "Report path.", R::SUB_REVIEWER), opt("title", Str, ""), req("summary", Str, ""), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt_for("userSummary", Str, "", R::USER_FACING), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), opt("waitSinceBoardSeq", Int, ""), opt("wakeOn", StrEnum(&["mentions", "any"]), "")])
         .with_group(G::Core).with_hot(R::ALL)
-        .with_l2("Commit a 3-layer checkpoint and yield once execution responsibility has a valid destination (in-flight delegation/command/timer wait, handed off, returned to creator, or explicit userSummary for staged standby). Root Explicit/CEO sessions with NO in-flight async work are forbidden from calling turn.end without userSummary—call ask.user for human choices or task.close with userReply+stopReason+nextStep to close."),
+        .with_l2("Commit a 3-layer checkpoint and yield once execution responsibility has a valid destination (in-flight delegation/command/timer wait, handed off, returned to creator, or explicit userSummary for staged standby). Root Explicit/CEO/TechMaster sessions with NO in-flight async work are forbidden from calling turn.end without userSummary—call ask.user for human choices or task.close with userReply+stopReason+nextStep to close."),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1708,6 +1744,53 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
     http_op("daemon.permissions_complete", "human_ui_only", &[]),
     http_op("daemon.restart", "human_ui_only", &[]),
     http_op("cluster.promote", "human_ui_only", &[]),
+    http_op(
+        "connection_route.update_policy",
+        "human_ui_only",
+        &[
+            opt("defaultMode", StrEnum(&["auto", "manual"]), ""),
+            opt("defaultPriority", StrArray, ""),
+            opt("manualTransport", Str, ""),
+            opt("allowManualFallback", Bool, ""),
+            opt("udpPunchEnabled", Bool, ""),
+            opt("stunServers", StrArray, ""),
+            opt("directConnectTimeoutMs", Int, ""),
+            opt("probeIntervalSecs", Int, ""),
+            opt("nodeId", Str, ""),
+            opt("nodeOverride", AnyObj, ""),
+            opt("clearNodeOverride", Bool, ""),
+        ],
+    ),
+    http_op(
+        "connection_route.probe",
+        "human_ui_only",
+        &[
+            opt("nodeId", Str, ""),
+            opt("includeUdpPunch", Bool, ""),
+        ],
+    ),
+    http_op(
+        "hot_override.manage",
+        "human_ui_only",
+        &[
+            req("action", StrEnum(&["list", "inspect", "stage_candidate", "activate", "stage_and_activate", "dry_run", "rollback", "disable", "watch_add", "watch_remove", "watch_list", "export_graduation"]), ""),
+            opt("kind", StrEnum(&["skill", "prompt", "tool"]), ""),
+            opt("id", Str, ""),
+            opt("version", Str, ""),
+            opt("mode", StrEnum(&["overlay", "replace"]), ""),
+            opt("content", Str, ""),
+            opt("manifest", AnyObj, ""),
+            opt("scripts", StrMap, ""),
+            opt("tests", StrMap, ""),
+            opt("reason", Str, ""),
+            opt("directive", Str, ""),
+            opt("workspaceCwd", Str, ""),
+            opt("minSamples", Int, ""),
+            opt("targetSuccessRatePct", Int, ""),
+            opt("notes", Str, ""),
+            opt("allowBuiltinFallback", Bool, ""),
+        ],
+    ),
     http_op("qqbot.qr_start", "human_ui_only", &[]),
     http_op("qqbot.qr_cancel", "human_ui_only", &[]),
     http_op("qqbot.pair_code", "human_ui_only", &[]),

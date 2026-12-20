@@ -14,11 +14,13 @@ pub mod boot_fsm_op;
 pub mod bug_fsm_op;
 pub mod circuit_fsm_op;
 pub mod cluster_lease_fsm_op;
+pub mod connection_route_fsm_op;
 pub mod design_fsm_op;
 pub mod dispatch_policy_op;
 pub mod edge_state_fsm_op;
 pub mod error_catalog;
 pub mod error_fsm_op;
+pub mod hot_override_fsm_op;
 pub use error_catalog::{
     format_agent_error, lookup_agent_error, AgentErrorCategory, AgentErrorCode, AgentErrorSpec,
     AGENT_ERROR_CATALOG,
@@ -76,6 +78,18 @@ pub use cluster_lease_fsm_op::{
     evaluate_cluster_lease_transition,
     evaluate_cross_machine_ticket_transition, ClusterLeaseDecision, ClusterLeaseEvent,
     ClusterRoleState, CrossMachineTicketOp,
+};
+pub use connection_route_fsm_op::{
+    apply_route_health_event, build_stun_binding_request, classify_host_route_kind,
+    evaluate_route_health_transition, evaluate_route_upgrade_policy, is_private_lan_ipv4,
+    is_tailscale_cgnat_ipv4, normalize_route_priority, parse_stun_xor_mapped_ipv4,
+    plan_node_routes, reassemble_udp_chunks, resolve_route_cooldown_ms, split_udp_chunks,
+    ConnectionRoutePolicyConfig, NodeRouteOverride, NodeRoutePlan, PeerRouteCandidate,
+    PlannedRouteEntry, RouteHealthOp, RouteHealthRecord, RouteHealthStatus, RouteSelectionMode,
+    RouteUpgradeDecision, TransportRouteKind, UdpPunchAnswer, UdpPunchControlMsg, UdpPunchOffer,
+    DEFAULT_DIRECT_CONNECT_TIMEOUT_MS, DEFAULT_PROBE_INTERVAL_SECS, DEFAULT_ROUTE_PRIORITY_TABLE,
+    DEFAULT_STUN_SERVERS, DEFAULT_UDP_MAX_CHUNK_BYTES, ROUTE_CANDIDATE_ADMISSION_TABLE,
+    ROUTE_COOLDOWN_BACKOFF_TABLE, ROUTE_UPGRADE_POLICY_TABLE,
 };
 pub use design_fsm_op::{
     enabled_design_operations, evaluate_design_round_transition,
@@ -246,6 +260,19 @@ pub use task_fsm_op::{
     validate_write_scope_authority, ExecutionHolderAuthority, TaskLifecycleState, TaskOp,
     TaskOpContext, TaskTransitionPlan, TimerFireAdmissionAction, TimerFireAdmissionFacts,
     TimerFireAdmissionRule, TIMER_FIRE_ADMISSION_TABLE, TIMER_IDLE_DEBOUNCE_SECS,
+};
+pub use hot_override_fsm_op::{
+    aggregate_telemetry_records, evaluate_hot_override_fallback, evaluate_hot_override_transition,
+    validate_hot_tool_manifest, validate_override_slug, validate_relative_override_path,
+    AssetLayerSource, DryRunBinding, EvolutionRecommendation, HotOverrideEntryState, HotOverrideFallbackDecision,
+    HotOverrideFallbackRule, HotOverrideKind, HotOverrideOp, HotOverrideRecommendationRule,
+    HotOverrideRegistryState, HotOverrideStatus, HotToolManifest, OverrideTelemetryRecord,
+    PromptOverrideMode, SourceTelemetryStats, TargetAuditVerdict, TargetTelemetrySummary,
+    WatchedEvolutionTarget, WatchedTargetsConfig, DEFAULT_CIRCUIT_BREAKER_THRESHOLD,
+    DEFAULT_TOOL_OVERRIDE_TIMEOUT_MS, DEFAULT_WATCH_MIN_SAMPLES,
+    DEFAULT_WATCH_TARGET_SUCCESS_RATE_PCT, HOT_OVERRIDE_FALLBACK_TABLE,
+    HOT_OVERRIDE_RECOMMENDATION_TABLE, MAX_HOT_OVERRIDE_CONTENT_BYTES,
+    MAX_HOT_OVERRIDE_TEST_BYTES,
 };
 pub use tech_master_evolution_fsm_op::{
     compute_candidate_manifest_digest, evaluate_tech_master_confirm_gate,

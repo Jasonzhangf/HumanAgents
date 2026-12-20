@@ -558,6 +558,55 @@ fn q_tech_master_evolution_history((st, q): ResourceQueryCall) -> QueryFuture {
     })
 }
 
+fn q_connection_route_status((st, q): ResourceQueryCall) -> QueryFuture {
+    Box::pin(async move {
+        let val = st
+            .runtime
+            .connection_route_status_json(opt_q(&q, "nodeId"))
+            .await;
+        Json(val).into_response()
+    })
+}
+
+fn q_hot_override_status((st, _q): ResourceQueryCall) -> QueryFuture {
+    blocking_json(move || st.runtime.hot_override_status_json())
+}
+
+fn q_hot_override_telemetry((st, q): ResourceQueryCall) -> QueryFuture {
+    blocking_json(move || {
+        let action = opt_q(&q, "action").unwrap_or("audit_watched").to_string();
+        if action == "dry_run_report" {
+            let Some(tid) = opt_q(&q, "taskId") else {
+                return json!({ "ok": false, "error": "action='dry_run_report' requires `taskId`" });
+            };
+            return match st.runtime.dry_run_report_json(tid) {
+                Ok(v) => v,
+                Err(err) => json!({ "ok": false, "error": err }),
+            };
+        }
+        let kind = opt_q(&q, "kind").and_then(ha_operators::fsm::HotOverrideKind::parse);
+        let id = opt_q(&q, "id").map(ToString::to_string);
+        let since_hours = opt_q(&q, "sinceHours")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(24);
+        let only_failures = bool_q(&q, "onlyFailures");
+        let limit = opt_q(&q, "limit")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(50);
+        match st.runtime.query_override_telemetry_json(
+            &action,
+            kind,
+            id.as_deref(),
+            since_hours,
+            only_failures,
+            limit,
+        ) {
+            Ok(v) => v,
+            Err(err) => json!({ "ok": false, "error": err }),
+        }
+    })
+}
+
 // @table:routes protocol=http_resource_query module=http_api
 pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("daemon.permissions", "RuntimeGovernanceState", None, "readonly_query", &[], q_daemon_permissions),
@@ -605,6 +654,9 @@ pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("vault.list", "MachineVault", None, "redacted_vault_readonly", &[], q_vault_list),
     q_row("tech_master_evolution.status", "TechMasterEvolution", None, "readonly_query", &[], q_tech_master_evolution_status),
     q_row("tech_master_evolution.history", "TechMasterEvolution", None, "readonly_query", &["limit"], q_tech_master_evolution_history),
+    q_row("connection_route.status", "ConnectionRouteState", None, "readonly_query", &["nodeId"], q_connection_route_status),
+    q_row("hot_override.status", "HotOverrideAsset", None, "readonly_query", &[], q_hot_override_status),
+    q_row("hot_override.telemetry", "HotOverrideAsset", None, "readonly_query", &["action", "kind", "id", "taskId", "sinceHours", "onlyFailures", "limit"], q_hot_override_telemetry),
 ];
 
 const fn compile_resource_query_catalog_rows(

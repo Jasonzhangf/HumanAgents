@@ -786,7 +786,7 @@ pub fn resolve_escalation_approver_decision(
         agent_only,
         has_human_only_capability,
         requester_is_user_facing: !agent_only
-            && matches!(requester_role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo),
+            && crate::stats_op::is_user_facing_role(requester_role),
         raw_approver_is_self_or_human: raw_approver == requested_by || raw_approver == "human",
         requester_is_explicit: requester_role == ConsoleAgentRole::Explicit,
     };
@@ -947,10 +947,7 @@ pub fn build_escalation_chain_for_origin(
     let requester_role = ConsoleAgentRole::from_agent_key(requested_by);
     let (route_target, requires_human) = crate::fsm::resolve_escalation_route(
         requester_role,
-        if matches!(
-            requester_role,
-            ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
-        ) {
+        if crate::stats_op::is_user_facing_role(requester_role) {
             crate::fsm::ApprovalTrigger::AskUser
         } else {
             crate::fsm::ApprovalTrigger::AskAgent

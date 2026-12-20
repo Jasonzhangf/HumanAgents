@@ -17,6 +17,7 @@ pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
             BUILTIN_SKILL_FSM_OPERATOR_ARCHITECTURE,
         ),
         ("humanagent-cli", BUILTIN_SKILL_HUMANAGENT_CLI),
+        ("hot-override-evolution", BUILTIN_SKILL_HOT_OVERRIDE_EVOLUTION),
         ("image-generation", BUILTIN_SKILL_IMAGE_GENERATION),
         (
             "internal-collaboration-ticket",
@@ -204,6 +205,8 @@ const COMPILED_PROMPT_TECH_MASTER: &str =
 const BUILTIN_SKILL_FSM_OPERATOR_ARCHITECTURE: &str =
     include_str!("../skills/fsm-operator-architecture/SKILL.md");
 const BUILTIN_SKILL_HUMANAGENT_CLI: &str = include_str!("../skills/humanagent-cli/SKILL.md");
+const BUILTIN_SKILL_HOT_OVERRIDE_EVOLUTION: &str =
+    include_str!("../skills/hot-override-evolution/SKILL.md");
 const BUILTIN_SKILL_IMAGE_GENERATION: &str =
     include_str!("../skills/image-generation/SKILL.md");
 const BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET: &str =

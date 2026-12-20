@@ -36,6 +36,10 @@ impl<'a> StorageLayout<'a> {
         self.root.join("evolution").join("tech_master")
     }
 
+    pub fn hot_overrides_dir(&self) -> PathBuf {
+        self.root.join("overrides")
+    }
+
     pub fn chat_dir(&self) -> PathBuf {
         self.root.join("chat")
     }
@@ -52,7 +56,7 @@ impl<'a> StorageLayout<'a> {
         self.daily_backups_root().join(date)
     }
 
-    pub fn management_files(&self) -> [&'static str; 10] {
+    pub fn management_files(&self) -> [&'static str; 11] {
         [
             "workspaces.json",
             "tickets.jsonl",
@@ -61,6 +65,7 @@ impl<'a> StorageLayout<'a> {
             "patrol-jobs.json",
             "pending-timers.json",
             "cluster-state.json",
+            "connection-routes.json",
             "config.toml",
             "runtime-settings.json",
             "AGENTS.md",

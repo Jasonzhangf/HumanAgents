@@ -60,11 +60,12 @@ pub const ROLE_USAGE_PROFILE_TABLE: &[RoleUsageProfileRow] = &[
         agent_category: "tech_master",
         default_work_role: "tech_master",
         allow_subagent_override: true,
-        is_user_facing: false,
+        is_user_facing: true,
     },
 ];
 
-/// Single authoritative table-driven lookup for whether a role is user-facing (`Ceo` or `Explicit`).
+/// Single authoritative table-driven lookup for whether a role is user-facing
+/// (`Ceo`, `Explicit`, or standalone `TechMaster`).
 pub fn is_user_facing_role(role: ConsoleAgentRole) -> bool {
     appsdk_table_engine::find_rule(ROLE_USAGE_PROFILE_TABLE, |row| row.role == role)
         .expect("ROLE_USAGE_PROFILE_TABLE must have unique roles")

@@ -746,7 +746,30 @@ impl KernelRuntime {
             } else {
                 assert!(!parallel, "every parallel call must have a result");
                 let t0 = std::time::Instant::now();
-                let tr = if call.name == "read_image" {
+                let role_label = ConsoleAgentRole::from_agent_key(holder).as_str();
+                let args_json = serde_json::to_value(&call.arguments).unwrap_or(Value::Null);
+                let mut used_kernel_tool = false;
+                let mut used_hot_tool = false;
+                let tr = if let Some(hot_res) = self.try_execute_hot_tool_override(
+                    &call.name,
+                    &args_json,
+                    task_id,
+                    role_label,
+                    snap.workspace_cwd.as_deref(),
+                ) {
+                    used_hot_tool = true;
+                    let (ok, output) = match hot_res {
+                        Ok(out) => (true, out),
+                        Err(msg) => (false, msg),
+                    };
+                    ha_types::ToolResult {
+                        call_id: call.call_id.clone(),
+                        name: call.name.clone(),
+                        ok,
+                        output,
+                        semantic: None,
+                    }
+                } else if call.name == "read_image" {
                     let (res, img_opt) = exec_read_image_tool(
                         ws_root,
                         &self.config.data_root,
@@ -762,6 +785,7 @@ impl KernelRuntime {
                     .handle_kernel_tool(task_id, snap, holder, call, &state.turn_file_changes)
                     .await
                 {
+                    used_kernel_tool = true;
                     let target_is_self = call
                         .arguments
                         .get("taskId")
@@ -844,7 +868,27 @@ impl KernelRuntime {
                         },
                     }
                 };
-                (tr, t0.elapsed().as_millis())
+                let elapsed_ms = t0.elapsed().as_millis();
+                if !used_hot_tool && !used_kernel_tool {
+                    self.record_tool_telemetry_if_observed(
+                        &call.name,
+                        "builtin",
+                        Some(task_id),
+                        Some(role_label),
+                        tr.ok,
+                        elapsed_ms as u64,
+                        (!tr.ok).then_some(tr.output.as_str()),
+                    );
+                }
+                self.observe_workspace_tool_for_skill_telemetry(
+                    call,
+                    tr.ok,
+                    elapsed_ms as u64,
+                    &tr.output,
+                    task_id,
+                    role_label,
+                );
+                (tr, elapsed_ms)
             };
             // Write-time registration. The evidence rule is not decided here: it asks the one
             // shared predicate, so a call that cannot prove an admitted-path byte change

@@ -22,6 +22,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod lease;
 mod sync;
+pub mod transport;
+pub mod udp_punch;
 pub(crate) use lease::{load_initial_cluster_state, now_epoch_ms};
 pub use sync::ProviderErrorReport;
 

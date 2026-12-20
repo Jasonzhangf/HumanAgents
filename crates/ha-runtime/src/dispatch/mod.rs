@@ -232,6 +232,8 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("tech_master.evolution_stage", "TechMasterEvolution", None, "tech_master_only_evolution_stage", sync_tool!(tech_master_evolution::op_tech_master_evolution_stage)),
     kt_op("tech_master.evolution_transition", "TechMasterEvolution", None, "tech_master_only_evolution_transition", sync_tool!(tech_master_evolution::op_tech_master_evolution_transition)),
     kt_op("tech_master.evolution_retrospective", "TechMasterEvolution", None, "tech_master_only_evolution_retrospective", sync_tool!(tech_master_evolution::op_tech_master_evolution_retrospective)),
+    kt_op("tech_master.override_manage", "HotOverrideAsset", None, "tech_master_only_override_manage", sync_tool!(tech_master_evolution::op_tech_master_override_manage)),
+    kt_op("tech_master.override_telemetry", "HotOverrideAsset", None, "tech_master_only_override_telemetry", sync_tool!(tech_master_evolution::op_tech_master_override_telemetry)),
 ]);
 
 /// Returns the single ontology-bound `Catalog` for all 69 kernel runtime tools.
@@ -266,6 +268,8 @@ impl KernelRuntime {
                 semantic: None,
             });
         }
+        let role_label = ha_types::ConsoleAgentRole::from_agent_key(holder).as_str();
+        let started = std::time::Instant::now();
         let invoke_args = KernelToolCall {
             rt: Arc::clone(self),
             task_id: task_id.to_string(),
@@ -278,10 +282,20 @@ impl KernelRuntime {
             KernelToolOutcome::Ready(res) => res,
             KernelToolOutcome::Future(fut) => fut.await,
         };
+        let elapsed_ms = started.elapsed().as_millis() as u64;
         let (ok, output) = match outcome {
             Ok(out) => (true, out),
             Err(msg) => (false, msg),
         };
+        self.record_tool_telemetry_if_observed(
+            &call.name,
+            "builtin",
+            Some(task_id),
+            Some(role_label),
+            ok,
+            elapsed_ms,
+            (!ok).then_some(output.as_str()),
+        );
         Some(ToolResult {
             call_id: call.call_id.clone(),
             name: call.name.clone(),

@@ -225,6 +225,7 @@ impl KernelRuntime {
         let power_mode = Some(self.power_mode_config());
         let throttle = Some(self.current_power_throttle());
         let msg_id = format!("cmsg-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        let (lan_endpoint, tailscale_endpoint, udp_candidates) = self.local_network_endpoints();
         ClusterEnvelope {
             protocol: CLUSTER_PROTOCOL_VERSION.to_string(),
             message_id: msg_id.clone(),
@@ -240,6 +241,9 @@ impl KernelRuntime {
             os: Some(std::env::consts::OS.to_string()),
             arch: Some(std::env::consts::ARCH.to_string()),
             endpoint_url: self.advertised_endpoint(),
+            lan_endpoint,
+            tailscale_endpoint,
+            udp_candidates,
             daemon_version: Some(env!("CARGO_PKG_VERSION").to_string()),
             live_tasks,
             waiting_tasks,

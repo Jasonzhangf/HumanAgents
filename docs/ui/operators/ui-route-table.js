@@ -645,7 +645,7 @@ const UI_AGENT_ROLE_SURFACE_TABLE = {
   ceo: { interactiveComposer: true, userFacingSession: true },
   explicit: { interactiveComposer: true, userFacingSession: true },
   auditor: { interactiveComposer: true, userFacingSession: false },
-  tech_master: { interactiveComposer: true, userFacingSession: false },
+  tech_master: { interactiveComposer: true, userFacingSession: true },
   implicit: { interactiveComposer: false, userFacingSession: false },
   memory: { interactiveComposer: false, userFacingSession: false },
   patrol: { interactiveComposer: false, userFacingSession: false },
@@ -805,14 +805,22 @@ export function resolveUiViewShell({
  * Merges `stateTasks` (`chat/history` tasks) with `allTasks` matching the implicit agent or project
  * so entering an Implicit Agent session NEVER renders a blank feed with only top pills.
  */
+const MULTI_INSTANCE_GROUP_ROLES = new Set(['implicit', 'auditor', 'memory', 'patrol']);
+
 export function resolveImplicitSessionFocus(agent, stateTasks = [], allTasks = [], selectedTaskId = null) {
-  if (!agent || agent.role !== 'implicit') {
+  const roleKey = String(agent?.role || '').trim().toLowerCase();
+  if (!agent || !MULTI_INSTANCE_GROUP_ROLES.has(roleKey)) {
     const focused = selectedTaskId
       ? (stateTasks.find((t) => t?.taskId === selectedTaskId)
         || allTasks.find((t) => t?.taskId === selectedTaskId)
         || null)
       : null;
-    return { implicitTasks: stateTasks, focusedTask: focused, forceOpenJournal: false };
+    return {
+      implicitTasks: stateTasks,
+      focusedTask: focused,
+      forceOpenJournal: false,
+      isGroupOverview: false,
+    };
   }
 
   const byId = new Map();
@@ -821,7 +829,7 @@ export function resolveImplicitSessionFocus(agent, stateTasks = [], allTasks = [
   }
   const agentKey = String(agent.key || '');
   const splitIdx = agentKey.lastIndexOf(':');
-  const projPrefix = (splitIdx > 0 && agentKey.slice(splitIdx + 1) === 'implicit')
+  const projPrefix = (splitIdx > 0 && agentKey.slice(splitIdx + 1) === roleKey)
     ? agentKey.slice(0, splitIdx)
     : '';
   for (const t of allTasks || []) {
@@ -829,12 +837,14 @@ export function resolveImplicitSessionFocus(agent, stateTasks = [], allTasks = [
     const matchesKey = t.agentKey === agentKey || t.currentOwner === agentKey;
     const taskKey = String(t.agentKey || '');
     const taskRole = taskKey.includes(':') ? taskKey.slice(taskKey.lastIndexOf(':') + 1) : '';
-    const matchesProjImplicit = Boolean(
+    const matchesProjGroup = Boolean(
       projPrefix
       && t.projectId === projPrefix
-      && (taskRole === 'implicit' || Boolean(t.subagentRole)),
+      && (roleKey === 'implicit'
+        ? (taskRole === 'implicit' || Boolean(t.subagentRole))
+        : (taskRole === roleKey || t.subagentRole === roleKey)),
     );
-    if (matchesKey || matchesProjImplicit) {
+    if (matchesKey || matchesProjGroup) {
       byId.set(t.taskId, t);
     }
   }
@@ -848,16 +858,43 @@ export function resolveImplicitSessionFocus(agent, stateTasks = [], allTasks = [
     return tb - ta;
   });
 
-  const focusedTask = selectedTaskId
-    ? (byId.get(selectedTaskId) || (allTasks || []).find((t) => t?.taskId === selectedTaskId) || null)
-    : (implicitTasks[0] || null);
+  if (selectedTaskId) {
+    const focusedTask = byId.get(selectedTaskId)
+      || (allTasks || []).find((t) => t?.taskId === selectedTaskId)
+      || null;
+    return {
+      implicitTasks,
+      focusedTask,
+      forceOpenJournal: Boolean(focusedTask),
+      isGroupOverview: false,
+    };
+  }
 
+  const liveGroupTasks = implicitTasks.filter((t) => isLiveSessionStatus(t.status));
+  // Single live instance (or single total instance when none are live): jump straight into it.
+  if (liveGroupTasks.length === 1) {
+    return {
+      implicitTasks,
+      focusedTask: liveGroupTasks[0],
+      forceOpenJournal: true,
+      isGroupOverview: false,
+    };
+  }
+  if (liveGroupTasks.length === 0 && implicitTasks.length === 1) {
+    return {
+      implicitTasks,
+      focusedTask: implicitTasks[0],
+      forceOpenJournal: true,
+      isGroupOverview: false,
+    };
+  }
+
+  // Zero or multiple instances: present a true Group Overview directory instead of a single instance feed.
   return {
     implicitTasks,
-    focusedTask,
-    // In Implicit Agent session view, ALWAYS expand the focused task's journal stream so the
-    // session conversation (directives, reasoning, model text, tool calls) is immediately visible.
-    forceOpenJournal: Boolean(focusedTask),
+    focusedTask: null,
+    forceOpenJournal: false,
+    isGroupOverview: true,
   };
 }
 
@@ -868,6 +905,7 @@ export function resolveImplicitSessionFocus(agent, stateTasks = [], allTasks = [
 export const UI_SESSION_SURFACE_TABLE = {
   user_facing_session: {
     showMessages: true,
+    showGroupOverview: false,
     showTaskCardsInTimeline: false,
     showRunningTaskCardsInLiveZone: true,
     showDelegatedTasksInLiveZone: true,
@@ -882,6 +920,7 @@ export const UI_SESSION_SURFACE_TABLE = {
   },
   focused_task_session: {
     showMessages: true,
+    showGroupOverview: false,
     showTaskCardsInTimeline: true,
     showRunningTaskCardsInLiveZone: false,
     showDelegatedTasksInLiveZone: false,
@@ -895,7 +934,8 @@ export const UI_SESSION_SURFACE_TABLE = {
     showTopTaskPillBar: false,
   },
   implicit_overview_session: {
-    showMessages: true,
+    showMessages: false,
+    showGroupOverview: true,
     showTaskCardsInTimeline: false,
     showRunningTaskCardsInLiveZone: false,
     showDelegatedTasksInLiveZone: false,

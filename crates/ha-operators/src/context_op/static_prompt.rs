@@ -109,7 +109,7 @@ pub(crate) fn render_static_system_prompt_blocks<'a>(
     let global_skills: Vec<String> = bd
         .skills
         .iter()
-        .filter(|s| s.scope != "workspace")
+        .filter(|s| !matches!(s.scope.as_str(), "workspace" | "project_override"))
         .map(|s| format!("- {}: {} — `{}`", s.name, s.description, s.path))
         .collect();
     if !global_skills.is_empty() {
@@ -125,7 +125,7 @@ pub(crate) fn render_static_system_prompt_blocks<'a>(
     let workspace_skills: Vec<String> = bd
         .skills
         .iter()
-        .filter(|s| s.scope == "workspace")
+        .filter(|s| matches!(s.scope.as_str(), "workspace" | "project_override"))
         .map(|s| format!("- {}: {} — `{}`", s.name, s.description, s.path))
         .collect();
     if !workspace_skills.is_empty() {

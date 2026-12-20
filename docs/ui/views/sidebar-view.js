@@ -193,7 +193,9 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                   const sameProj = isGlobal
                     ? (!t.projectId || t.projectId === p.id || t.projectId === 'global')
                     : (t.projectId === p.id);
-                  return sameProj && (t.subagentRole === 'tech_master' || t.agentKey === a.key);
+                  // TechMaster is a single-session user-facing agent (`isSingleSession: true`).
+                  // Only nest genuine child sub-tasks (e.g. dry-run shadow workers) under its row.
+                  return sameProj && Boolean(t.parentTaskId) && (t.subagentRole === 'tech_master' || t.agentKey === a.key);
                 })
                 .sort((x, y) => Date.parse(y.updatedAt || y.createdAt || '') - Date.parse(x.updatedAt || x.createdAt || ''))
             : [];
@@ -201,8 +203,8 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
           const liveTechMasterTasks = projTechMasterTasks.filter((t) => isTaskLive(t));
           const liveAgentTasks = isImplicit
             ? agentStatus.activeTasks.filter((rt) => !isIndependentAuditRole(rt))
-            : (isAuditor ? liveAuditorTasks : (isTechMaster ? liveTechMasterTasks : agentStatus.activeTasks));
-          const liveRtCount = (isImplicit || isAuditor || isTechMaster) ? liveAgentTasks.length : agentStatus.liveCount;
+            : (isAuditor ? liveAuditorTasks : agentStatus.activeTasks);
+          const liveRtCount = (isImplicit || isAuditor) ? liveAgentTasks.length : agentStatus.liveCount;
           const alwaysVisible = isUserFacingAgent(a);
           const isAgentSelfPaused = Object.prototype.hasOwnProperty.call(pausedAgentsMap, a.key);
           const isRoleAlive = liveAgentTasks.length > 0
@@ -211,7 +213,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
           if (!alwaysVisible && !isRoleAlive && !isAgentSelfPaused) {
             return '';
           }
-          const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!(isImplicit || isAuditor || isTechMaster) || !state.selectedTaskId);
+          const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!(isImplicit || isAuditor) || !state.selectedTaskId);
           // Strict Inference-Only Busy Law: consume authoritative status directly from status-selector
           // without local role-specific busy overrides.
           const rtStatus = agentStatus.runtimeStatus;
@@ -599,7 +601,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
               <div class="ws-cwd" style="font-size:10px;">${esc(w.cwd)}</div>
               ${(w.projects || []).map((p) => `
                 <div class="proj-node ${isActiveNode && state.projId === p.id && Boolean(state.activePanel) ? 'selected-proj' : ''}" style="margin-top:4px;padding:4px 6px;">
-                  <button type="button" class="proj-row remote-proj-row" data-select-remote-proj="${esc(p.id)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-explicit-key="${esc((p.agents || []).find((x) => isUserFacingAgent(x))?.key || p.agents?.[0]?.key || '')}" style="width:100%;background:none;border:none;color:inherit;text-align:left;cursor:pointer;padding:2px 0;font-size:11.5px;font-weight:600;margin-bottom:2px;">${esc(p.name)}</button>
+                  <button type="button" class="proj-row remote-proj-row" data-select-remote-proj="${esc(p.id)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-explicit-key="${esc((p.agents || []).find((x) => x.role === 'explicit' || x.role === 'ceo')?.key || (p.agents || []).find((x) => isUserFacingAgent(x))?.key || p.agents?.[0]?.key || '')}" style="width:100%;background:none;border:none;color:inherit;text-align:left;cursor:pointer;padding:2px 0;font-size:11.5px;font-weight:600;margin-bottom:2px;">${esc(p.name)}</button>
                   ${(p.agents || []).map((a) => renderRemoteAgentWithTasks(a, p.id, 'workspace')).join('')}
                 </div>
               `).join('')}

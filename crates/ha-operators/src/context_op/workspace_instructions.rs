@@ -216,14 +216,22 @@ pub fn scan_workspace_instructions_from_disk_with_options(
         tracked_stamps.push((p, len, ns));
     };
 
+    let effective_data_root = data_root
+        .map(|p| p.to_path_buf())
+        .or_else(|| home.as_ref().map(|h| h.join(".humanagent")));
+
     if let Some(ref h) = home {
         record_stamp(h.join(".agents").join("AGENTS.md"));
-        record_stamp(h.join(".humanagent").join("skills"));
         record_stamp(h.join(".agents").join("skills"));
+    }
+    if let Some(ref dr) = effective_data_root {
+        record_stamp(dr.join("overrides").join("skills"));
+        record_stamp(dr.join("skills"));
     }
     if !cwd_str.is_empty() {
         let p = std::path::Path::new(cwd_str);
         record_stamp(p.join("AGENTS.md"));
+        record_stamp(p.join(".humanagent").join("overrides").join("skills"));
         record_stamp(p.join(".agents").join("skills"));
         record_stamp(p.join("skills"));
     }
@@ -300,18 +308,19 @@ pub fn scan_workspace_instructions_from_disk_with_options(
     };
     if !cwd_str.is_empty() {
         let p = std::path::Path::new(cwd_str);
+        scan_skills(p.join(".humanagent").join("overrides").join("skills"), "project_override");
         scan_skills(p.join(".agents").join("skills"), "workspace");
         scan_skills(p.join("skills"), "workspace");
     }
+    if let Some(ref dr) = effective_data_root {
+        scan_skills(dr.join("overrides").join("skills"), "hot_override");
+        scan_skills(dr.join("skills"), "humanagent");
+    }
     if let Some(ref h) = home {
-        scan_skills(h.join(".humanagent").join("skills"), "humanagent");
         scan_skills(h.join(".agents").join("skills"), "global");
     }
     let local_browser_caps = probe_local_browser_capabilities();
 
-    let effective_data_root = data_root
-        .map(|p| p.to_path_buf())
-        .or_else(|| home.as_ref().map(|h| h.join(".humanagent")));
     let ws_path_opt = (!cwd_str.is_empty()).then(|| std::path::Path::new(cwd_str));
     let mcp_servers = if let Some(ref dr) = effective_data_root {
         for mp in ha_config::collect_mcp_config_stamp_paths(dr, ws_path_opt, mcp_sources) {
