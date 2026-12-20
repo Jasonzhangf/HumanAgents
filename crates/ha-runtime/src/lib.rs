@@ -18,6 +18,7 @@ mod image_gen;
 mod design;
 mod intake;
 pub mod inbox;
+pub mod hot_override;
 pub mod mcp;
 pub mod pause_control;
 pub mod platform;
@@ -238,6 +239,7 @@ pub struct KernelRuntime {
     pub(crate) inbox_write_lock: std::sync::Mutex<()>,
     pub(crate) managed_exec_delivery_lock: std::sync::Mutex<()>,
     pub(crate) tech_master_evolution_lock: std::sync::Mutex<()>,
+    pub(crate) hot_override_lock: std::sync::Mutex<()>,
     pub(crate) usage_ledger_cache: std::sync::Mutex<stats::UsageLedgerIncrementalCache>,
     pub(crate) zterm_machines_cache: tokio::sync::Mutex<Option<(Instant, Value)>>,
     pub(crate) pending_http_tunnels: std::sync::Mutex<
@@ -418,6 +420,7 @@ impl KernelRuntime {
             inbox_write_lock: std::sync::Mutex::new(()),
             managed_exec_delivery_lock: std::sync::Mutex::new(()),
             tech_master_evolution_lock: std::sync::Mutex::new(()),
+            hot_override_lock: std::sync::Mutex::new(()),
             usage_ledger_cache: std::sync::Mutex::new(stats::UsageLedgerIncrementalCache::default()),
             zterm_machines_cache: tokio::sync::Mutex::new(None),
             pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),

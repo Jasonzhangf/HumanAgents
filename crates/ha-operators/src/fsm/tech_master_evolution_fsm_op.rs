@@ -783,7 +783,7 @@ pub fn format_tech_master_prompt_overlay_section(
 pub fn format_tech_master_boot_history_briefing(
     state: &EvolutionLifecycleState,
     history: &[EvolutionHistoryEntry],
-    remaining_verify_secs: Option<i64>,
+    _remaining_verify_secs: Option<i64>,
 ) -> String {
     let status_label = match state.status {
         EvolutionStatus::Base => "base",
@@ -803,11 +803,8 @@ pub fn format_tech_master_boot_history_briefing(
 
     if state.status == EvolutionStatus::Verifying {
         let deadline = state.verify_deadline_at.as_deref().unwrap_or("unknown");
-        let rem = remaining_verify_secs
-            .map(|s| format!("{s}s remaining"))
-            .unwrap_or_else(|| "deadline active".to_string());
         lines.push(format!(
-            "- ACTION REQUIRED (VERIFYING): Version `{}` is live in its 30-minute verification window (deadline `{deadline}`, {rem}). Verify behavior and call `tech_master.evolution_transition(action=\"confirm\", version=\"{}\", evidence=\"...\")` or `rollback` before timeout.",
+            "- ACTION REQUIRED (VERIFYING): Version `{}` is live in its 30-minute verification window (deadline `{deadline}`). Verify behavior and call `tech_master.evolution_transition(action=\"confirm\", version=\"{}\", evidence=\"...\")` or `rollback` before deadline.",
             state.active_version, state.active_version
         ));
     }

@@ -528,6 +528,94 @@
     }
 
     #[test]
+    fn hot_override_skills_take_precedence_and_fallback_when_removed() {
+        let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+        std::fs::create_dir_all(&base).unwrap();
+        let data_root = base.join(format!("ha-ctx-ov-{}", uuid::Uuid::new_v4().simple()));
+        let builtin_dir = data_root.join("skills").join("web-search");
+        let override_dir = data_root.join("overrides").join("skills").join("web-search");
+        std::fs::create_dir_all(&builtin_dir).unwrap();
+        std::fs::write(
+            builtin_dir.join("SKILL.md"),
+            "---\ndescription: builtin search\n---\nbuiltin\n",
+        )
+        .unwrap();
+
+        // No override yet -> picks builtin.
+        let s1 = scan_workspace_instructions_from_disk_with_options(Some(&data_root), &[], None);
+        let item1 = s1.all_skills.iter().find(|s| s.name == "web-search").unwrap();
+        assert_eq!(item1.scope, "humanagent");
+        assert_eq!(item1.description, "builtin search");
+
+        // Add global hot override -> overrides builtin and invalidates previous scan stamp.
+        std::fs::create_dir_all(&override_dir).unwrap();
+        std::fs::write(
+            override_dir.join("SKILL.md"),
+            "---\ndescription: hot override search v2\n---\noverride\n",
+        )
+        .unwrap();
+        assert!(!is_raw_workspace_scan_fresh(&s1));
+        let s2 = scan_workspace_instructions_from_disk_with_options(Some(&data_root), &[], None);
+        let item2 = s2.all_skills.iter().find(|s| s.name == "web-search").unwrap();
+        assert_eq!(item2.scope, "hot_override");
+        assert_eq!(item2.description, "hot override search v2");
+
+        // Verify hot_override obeys routed_skills filtering (KV-cache prefix hygiene).
+        let unrouted_prompt = assemble_static_system_prompt_from_scan(
+            "worker",
+            "BASE",
+            &s2,
+            Some(&["other-skill"]),
+        )
+        .unwrap();
+        assert!(!unrouted_prompt.contains("hot override search v2"));
+        let routed_prompt = assemble_static_system_prompt_from_scan(
+            "worker",
+            "BASE",
+            &s2,
+            Some(&["web-search"]),
+        )
+        .unwrap();
+        assert!(routed_prompt.contains("hot override search v2"));
+
+        // Verify project_override lands in `## Workspace Skills` (`project_parts`), never `global_parts`.
+        let ws_dir = data_root.join("ws");
+        let proj_ov_dir = ws_dir.join(".humanagent").join("overrides").join("skills").join("proj-tip");
+        std::fs::create_dir_all(&proj_ov_dir).unwrap();
+        std::fs::write(
+            proj_ov_dir.join("SKILL.md"),
+            "---\ndescription: project override tip\n---\nbody\n",
+        )
+        .unwrap();
+        let s_proj = scan_workspace_instructions_from_disk_with_options(
+            Some(&data_root),
+            &[],
+            ws_dir.to_str(),
+        );
+        let proj_prompt = assemble_static_system_prompt_from_scan(
+            "worker",
+            "BASE",
+            &s_proj,
+            Some(&["web-search"]),
+        )
+        .unwrap();
+        let avail_idx = proj_prompt.find("## Available Skills").expect("Available Skills section");
+        let ws_idx = proj_prompt.find("## Workspace Skills").expect("Workspace Skills section");
+        assert!(avail_idx < ws_idx, "global Available Skills must precede project Workspace Skills");
+        assert!(proj_prompt[ws_idx..].contains("proj-tip"));
+        assert!(!proj_prompt[avail_idx..ws_idx].contains("proj-tip"));
+
+        // Remove override -> automatically falls back to builtin.
+        std::fs::remove_dir_all(&override_dir).unwrap();
+        assert!(!is_raw_workspace_scan_fresh(&s2));
+        let s3 = scan_workspace_instructions_from_disk_with_options(Some(&data_root), &[], None);
+        let item3 = s3.all_skills.iter().find(|s| s.name == "web-search").unwrap();
+        assert_eq!(item3.scope, "humanagent");
+        assert_eq!(item3.description, "builtin search");
+        let _ = std::fs::remove_dir_all(&data_root);
+    }
+
+    #[test]
     fn duplicate_role_workspace_policy_row_fails_closed() {
         let conflict_table = &[
             RoleWorkspaceInstructionPolicyRow {

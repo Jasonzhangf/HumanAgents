@@ -1,18 +1,40 @@
 ---
 name: web-search
-description: 按本机自动探测浏览器环境（nn-browser / ego-browser / 系统 Chrome）执行联网搜索与网页正文提取；仅在需要搜索或读网页时按需读取。
+description: 按三层零成本管线（结构化检索 gh/SearXNG/monid → 静态 Markdown 提取 r.jina.ai/本地解析 → 本机浏览器 nn-browser / ego-browser / 系统 Chrome / crawl4ai）执行联网搜索与网页正文提取；支持 ~/.humanagent/overrides/skills/web-search/ 热加载覆盖与轨迹遥测。
 ---
 
-# Web Search via Local Browser (`nn-browser` / `ego-browser`)
+# Web Search（三层零成本检索与提取管线）
 
-HumanAgent 不设单独的 `web.search` / `web.fetch` 工具壳。所有联网检索与网页提取在按需读取本文件后，通过 `exec_command` 调用本机浏览器引擎执行。
+HumanAgent 不设单独的 `web.search` / `web.fetch` 工具壳。联网检索与网页提取在按需读取本文件后，通过 `exec_command` 按成本与稳定性从轻到重选择执行路径。
 
 <!-- ha:local-browser-env:start -->
 ## Local Browser & Web Search Environment
 - (Runtime probes local browser binaries on startup.)
 <!-- ha:local-browser-env:end -->
 
-## 1. 按 `strategy` 选择执行路径
+## 1. 三层检索与提取优先级
+
+| 层级 | 适用场景 | 首选入口（零 API Key 优先） |
+|---|---|---|
+| Tier 1：快速结构化检索 | 开源仓库、代码实现、Issue/PR、文档、最新方案 | `gh search repos/code/issues`、`gh api`；若配置了 `SEARXNG_URL` 可直查 `$SEARXNG_URL/search?format=json&q=...`；或免费 `monid` 后端 |
+| Tier 2：快速 Markdown 提取 | 已知 URL（README、文档、RFC、博客、论文摘要） | `curl -fsSL --max-time 15 "https://r.jina.ai/<URL>"`；失败时用 `curl` + Python `html.parser`/readability 抽取正文 |
+| Tier 3：JS 渲染 / 反爬 / 交互页面 | 搜索引擎结果页、SPA 动态站、登录态或验证码 | 按下方 `strategy` 调用 `nn-browser`（`iso-search`）→ `ego-browser` → 系统 Chrome → 可选本地 `crawl4ai` (`crwl`) → `remote.exec` 调度远端节点 |
+
+## 2. Tier 1 & Tier 2 速查
+
+```sh
+# GitHub 仓库与代码检索（无需浏览器）
+gh search repos "mcp searxng crawl4ai" --limit 10 --json fullName,description,stargazersCount,url
+gh search code "parse_stun_xor_mapped_ipv4" --language rust --limit 10
+
+# SearXNG（若本机或内网已部署）
+test -n "${SEARXNG_URL:-}" && curl -fsSL --get "$SEARXNG_URL/search" --data-urlencode "q=$QUERY" --data-urlencode "format=json"
+
+# 静态网页转干净 Markdown（Jina Reader）
+curl -fsSL --max-time 15 "https://r.jina.ai/https://example.com/docs"
+```
+
+## 3. Tier 3：按 `strategy` 选择浏览器引擎
 
 | 探测策略 (`strategy`) | 本机就绪组件 | 标准执行方式 |
 |---|---|---|
@@ -21,9 +43,7 @@ HumanAgent 不设单独的 `web.search` / `web.fetch` 工具壳。所有联网�
 | `nn_browser_missing_backend` | 仅 `nn-browser` | 通过 `remote.exec` 调度有浏览器的远端节点 |
 | `ego_browser_direct` | 仅 `ego-browser` | 通过 `exec_command` 跑 `ego-browser nodejs`（`createTaskSpace` -> `page.goto` -> `page.snapshot()` / `page.evaluate()` -> `task.finish({ keep: [] })`） |
 | `system_chrome_or_bridge` | 仅系统 Chrome | 使用系统 Chrome 或 `browser.op` |
-| `no_local_browser_fallback` | 无本机浏览器 | 优先通过 `remote.exec` 调远端有浏览器节点，或用 `curl` 抓公开静态文本 |
-
-## 2. 首选方案：`nn-browser`（隔离档案 `iso-search`）
+| `no_local_browser_fallback` | 无本机浏览器 | 优先通过 `remote.exec` 调远端有浏览器节点，或走 Tier 1/Tier 2 |
 
 ```sh
 (
@@ -41,7 +61,10 @@ HumanAgent 不设单独的 `web.search` / `web.fetch` 工具壳。所有联网�
 
 - 常见搜索引擎路由已预置 `~/.nn-node/share/nn-browser/search-routes.mjs`。
 - 禁止传 `Default`、`Profile 1` 或空 `profileId`。如需高阶算子细则，可按需 `read_file` `~/.agents/skills/nn-browser/SKILL.md` 或 `~/.agents/skills/ego-browser/SKILL.md`。
+- 若本机已安装 `crwl`（Crawl4AI），可在动态文档站批量抽取 Markdown。
 
-## 3. 备选与并发
-- 动态 AI 问答流式页面或复杂登录态可用 `ego-browser nodejs`，结束务必调用 `task.finish({ keep: [] })`。
-- 多维度调研由隐式 Leader 并发派发只读子任务检索并汇总原始 URL；本地不可达时经 `remote.machines()` / `browser.nodes()` 转远端节点（`remote.exec`）检索。
+## 4. 热加载覆盖与轨迹自进化
+
+- 本 Skill 默认纳入 `~/.humanagent/overrides/watched.json` 观测列表。
+- 热加载覆盖路径：`~/.humanagent/overrides/skills/web-search/SKILL.md`（优先于 OTA 刷新的内置版 `~/.humanagent/skills/web-search/SKILL.md`；删除或 disable 后立即回退内置版）。
+- TechMaster 可通过 `tech_master.override_telemetry(action="audit_watched", sinceHours=24)` 检查成功率与延迟，再通过 `tech_master.override_manage(action="stage_and_activate", kind="skill", id="web-search", ...)` 发布经测试验证的热版本，并在稳定优于内置基线后执行 `export_graduation` 合并回源码仓。

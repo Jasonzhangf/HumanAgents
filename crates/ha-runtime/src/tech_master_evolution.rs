@@ -1338,8 +1338,9 @@ impl KernelRuntime {
              It is past 02:00 Asia/Shanghai. Execute your daily proactive retrospective:\n\
              1. Review the injected Boot Upgrade-History Briefing and run `tech_master.evolution_inspect(action=\"history\", limit=50)`.\n\
              2. Run `tech_master.evolution_inspect(action=\"traces\", sinceHours=24, limit=100)` to audit past 24h tool errors, failures, and regressions by `evolutionVersion`.\n\
-             3. If the active version shows clear regression, immediately call `tech_master.evolution_transition(action=\"rollback\", reason=\"...\")`.\n\
-             4. Persist your structured summary via `tech_master.evolution_retrospective(date=\"{today_cst}\", summary=\"...\", findings=\"...\", actionsTaken=\"...\")`."
+             3. Run `tech_master.override_telemetry(action=\"audit_watched\", sinceHours=24)` to inspect watched hot-override targets (e.g. `web-search`). For `needs_improvement`, research better strategies via GitHub/web search and activate a tested hot override; for `auto_rollback_recommended`, roll back immediately; for `ready_to_graduate_to_source`, run `export_graduation` to prepare source integration.\n\
+             4. If the active version shows clear regression, immediately call `tech_master.evolution_transition(action=\"rollback\", reason=\"...\")`.\n\
+             5. Persist your structured summary via `tech_master.evolution_retrospective(date=\"{today_cst}\", summary=\"...\", findings=\"...\", actionsTaken=\"...\")`."
         );
         let created = self
             .create_task(

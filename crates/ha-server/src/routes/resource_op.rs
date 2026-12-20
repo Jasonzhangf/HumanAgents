@@ -1207,6 +1207,13 @@ fn op_connection_route_update_policy((st, _id, body): ResourceOpCall) -> Resourc
     })
 }
 
+fn op_hot_override_manage((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    ResourceOpOutcome::Ready(match st.runtime.manage_hot_override_json(&id, &body) {
+        Ok(v) => Json(v).into_response(),
+        Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
+    })
+}
+
 fn op_connection_route_probe((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     ResourceOpOutcome::Future(Box::pin(async move {
         let target_id = body
@@ -1684,6 +1691,7 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("cluster.promote", "ClusterNodeState", None, "human_ui_only", op_cluster_promote),
     op_row("connection_route.update_policy", "ConnectionRouteState", None, "human_ui_only", op_connection_route_update_policy),
     op_row("connection_route.probe", "ConnectionRouteState", None, "human_ui_only", op_connection_route_probe),
+    op_row("hot_override.manage", "HotOverrideAsset", None, "human_ui_only", op_hot_override_manage),
     op_row("qqbot.qr_start", "Gateway", None, "human_ui_only", op_qqbot_qr_start),
     op_row("qqbot.qr_cancel", "Gateway", None, "human_ui_only", op_qqbot_qr_cancel),
     op_row("qqbot.pair_code", "Gateway", None, "human_ui_only", op_qqbot_pair_code),

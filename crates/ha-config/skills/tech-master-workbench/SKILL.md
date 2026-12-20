@@ -20,7 +20,7 @@ description: 技术大师（TechMaster）内置总路由 Skill：按目标产物
 | Android APK / DEX / Smali / 加壳脱壳 / JNI / 重打包签名 / 真机验收 | `apk-reverse` | `/Volumes/extension/reverse-workbench/bin/jadx`、`apktool`、`frida` |
 | ELF/Mach-O/PE/WASM/固件静态+动态分析、Frida Hook、符号执行、流量分析 | `binary-reverse-engineering` | `otool`/`nm`/`strings`/`lldb`、`radare2`/`rizin`、`/Volumes/extension/reverse-workbench/.venv/bin/{angr,mitmdump}` |
 | 本地逆向工具链健康状态与平台边界 | `reverse-workbench` | `/Volumes/extension/reverse-workbench/bin/doctor.sh` |
-| 最新论文、CVE、协议规范、开源实现、工具文档 | `web-search` | 按 `web-search` Skill 检索与抓取 |
+| 最新论文、CVE、协议规范、开源实现、工具文档 | `web-search` | 三层管线：`gh search repos/code` → `r.jina.ai` → `nn-browser` / `ego-browser` / `crwl` |
 
 ## 2. 六步 Crack Anything 闭环
 
@@ -44,3 +44,13 @@ description: 技术大师（TechMaster）内置总路由 Skill：按目标产物
 - 静态只读分析不运行目标代码；执行未知样本、注入真机进程或修改受控设备前需确认在授权范围内（必要时用 `ask.user`）。
 - 严格遵守宿主机硬红线：禁 `diskutil erase*`、`mkfs*`、`rm -rf /`、`rm -rf ~`、`dd of=/dev/*`、`chmod -R 777 /`、`tmux kill-server`。
 - 不在笔记、报告或交付产物中写入密钥、Cookie、Token 或隐私数据。
+
+## 4. 轨迹驱动的热加载覆盖与技能进化闭环
+
+完整优先级、KV-Cache 纪律、热工具 JSON 协议与影子 Worker Dry-Run 操作细则见 `hot-override-evolution` Skill（按需 `read_file`）。简要闭环：
+
+1. **抽取调用日志与审计**：调用 `tech_master.override_telemetry(action="audit_watched", sinceHours=24)` 检查 `web-search` 及其他关注对象的成功率、p50/p95 延迟与高频报错；用 `action="samples", onlyFailures=true` 定位根因。
+2. **联网与 GitHub 调研**：先用 `gh search repos/code` 与 `r.jina.ai` 检索最新开源方案、修复技巧与替代工具，必要时走 `nn-browser` / `crawl4ai`。
+3. **暂存候选与测试（不动线上）**：调用 `tech_master.override_manage(action="stage_candidate", kind=..., id=..., content=..., scripts=..., tests=..., reason=...)`；内核先运行全部验证脚本。
+4. **影子 Worker Dry-Run**：调用 `tech_master.override_manage(action="dry_run", kind=..., id=..., version=..., directive=...)` 派发隔离影子 TechMaster 任务观察行为，再用 `tech_master.override_telemetry(action="dry_run_report", taskId=...)` 检查轨迹与遥测。
+5. **激活上线、回滚与毕业回流源码**：验证通过后调用 `activate`（或直接 `stage_and_activate`）；若退化则立即 `rollback`；若稳定达标（`ready_to_graduate_to_source`），调用 `export_graduation` 输出 diff 与证据报告，供下一轮源码合入与 build/OTA。

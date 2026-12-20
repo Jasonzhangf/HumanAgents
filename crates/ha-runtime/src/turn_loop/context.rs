@@ -485,6 +485,16 @@ impl KernelRuntime {
         subagent_role: Option<ha_types::SubagentRole>,
         workspace_cwd: Option<&str>,
     ) -> String {
+        self.assemble_static_prompt_for_role_and_task_cached(role, subagent_role, workspace_cwd, None)
+    }
+
+    pub(crate) fn assemble_static_prompt_for_role_and_task_cached(
+        &self,
+        role: ConsoleAgentRole,
+        subagent_role: Option<ha_types::SubagentRole>,
+        workspace_cwd: Option<&str>,
+        task_id: Option<&str>,
+    ) -> String {
         let profile = ha_config::prompt_profile(role, subagent_role);
         let role_prompt = profile.prompt.trim();
         let routed_skills = ha_config::routed_skills_for_agent(role, subagent_role);
@@ -496,6 +506,12 @@ impl KernelRuntime {
             routed_skills,
         )
         .expect("S5StaticSystemPromptPlan is infallible over static policy rows");
+
+        // Layer 3 -> Layer 4: apply global hot-loaded prompt override (or task-scoped dry-run candidate),
+        // strictly before Layer 1 TechMaster-exclusive self-evolution overlay.
+        let (overridden_prompt, _prompt_src) =
+            self.apply_hot_prompt_override_for_task(task_id, profile.id, prompt);
+        prompt = overridden_prompt;
 
         // Strict isolation: ONLY TechMaster (standalone or subagent) loads its evolved
         // prompt overlay & exclusive skills; all other roles never read evolution state.
@@ -572,10 +588,11 @@ impl KernelRuntime {
         } else {
             Vec::new()
         };
-        let mut static_system_prompt = self.assemble_static_prompt_for_role_cached(
+        let static_system_prompt = self.assemble_static_prompt_for_role_and_task_cached(
             role,
             snap.subagent_role,
             snap.workspace_cwd.as_deref(),
+            Some(task_id),
         );
         let (mut memory_prompt, persona_prompt) = if snap.subagent_role.is_none() {
             (
@@ -585,6 +602,7 @@ impl KernelRuntime {
         } else {
             (None, None)
         };
+        let mut subagent_boot_briefing: Option<String> = None;
         if crate::tech_master_evolution::is_tech_master_role(role, snap.subagent_role) {
             match self.build_tech_master_boot_briefing(chrono::Utc::now()) {
                 Ok((active_version, briefing)) => {
@@ -595,9 +613,9 @@ impl KernelRuntime {
                     ) {
                         eprintln!("[tech_master_evo] failed to record task.evolution_version: {err}");
                     }
-                    // `s5_turn_context_plan` skips `memory_prompt` for subagents, so deliver
-                    // the boot briefing via `memory_prompt` for standalone TechMaster (preserving
-                    // static KV prefix) and append to `static_system_prompt` for SubagentRole::TechMaster.
+                    // Preserve static Layer::System KV-cache prefix for ALL roles:
+                    // standalone TechMaster receives the briefing in `memory_prompt` (Layer::Memory),
+                    // and `SubagentRole::TechMaster` receives it in `effective_snap.directive` (Layer::Directive).
                     if snap.subagent_role.is_none() {
                         match memory_prompt.as_mut() {
                             Some(existing) if !existing.trim().is_empty() => {
@@ -609,8 +627,7 @@ impl KernelRuntime {
                             }
                         }
                     } else {
-                        static_system_prompt.push_str("\n\n");
-                        static_system_prompt.push_str(&briefing);
+                        subagent_boot_briefing = Some(briefing);
                     }
                 }
                 Err(err) => {
@@ -632,16 +649,24 @@ impl KernelRuntime {
                 messages: ctx.messages,
             });
 
-        let staged_snap_owned = if !snap.images.is_empty() {
-            let note = stage_task_directive_images(&self.config.data_root, task_id, &snap.images)
-                .map_err(|err| KernelError::Invalid(err.message))?;
+        let staged_snap_owned = if !snap.images.is_empty() || subagent_boot_briefing.is_some() {
             let mut next = snap.clone();
-            next.images.clear();
-            if let Some(lines) = note {
+            if !snap.images.is_empty() {
+                let note = stage_task_directive_images(&self.config.data_root, task_id, &snap.images)
+                    .map_err(|err| KernelError::Invalid(err.message))?;
+                next.images.clear();
+                if let Some(lines) = note {
+                    if !next.directive.is_empty() {
+                        next.directive.push_str("\n\n");
+                    }
+                    next.directive.push_str(&lines);
+                }
+            }
+            if let Some(briefing) = subagent_boot_briefing {
                 if !next.directive.is_empty() {
                     next.directive.push_str("\n\n");
                 }
-                next.directive.push_str(&lines);
+                next.directive.push_str(&briefing);
             }
             Some(next)
         } else {

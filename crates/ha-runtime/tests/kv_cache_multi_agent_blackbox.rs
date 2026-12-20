@@ -279,7 +279,7 @@ async fn blackbox_explicit_multi_turn_idle_busy_idle_keeps_static_tools_and_kv_p
             _ => responses_tool_sse(
                 "exp-t3-end",
                 "turn.end",
-                json!({ "outcome": "succeeded", "summary": "turn 3 done" }),
+                json!({ "outcome": "succeeded", "summary": "turn 3 done", "userSummary": "Turn 3 completed and standing by." }),
                 "resp-exp-t3-2",
             ),
         }

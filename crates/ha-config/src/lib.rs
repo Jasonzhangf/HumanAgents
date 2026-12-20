@@ -41,7 +41,11 @@ mod tests {
     #[test]
     fn builtin_skills_have_valid_frontmatter_and_no_legacy_gp_mvp() {
         let entries = builtin_skill_entries();
-        assert_eq!(entries.len(), 14);
+        assert_eq!(entries.len(), 15);
+        assert!(
+            entries.iter().any(|(name, _)| *name == "hot-override-evolution"),
+            "builtin skills must bundle `hot-override-evolution`"
+        );
         assert!(
             entries.iter().any(|(name, _)| *name == "fsm-operator-architecture"),
             "builtin skills must bundle `fsm-operator-architecture`"
@@ -777,12 +781,14 @@ model = "claude-sonnet-4-6"
             assert!(!sub_tools.contains(&forbidden), "SUB_TECH_MASTER must not expose `{forbidden}`");
         }
 
-        // Self-evolution tools are strictly isolated to TechMaster (standalone & subagent).
+        // Self-evolution & hot-override tools are strictly isolated to TechMaster (standalone & subagent).
         let evo_tools = [
             "tech_master.evolution_inspect",
             "tech_master.evolution_stage",
             "tech_master.evolution_transition",
             "tech_master.evolution_retrospective",
+            "tech_master.override_manage",
+            "tech_master.override_telemetry",
         ];
         for evo in evo_tools {
             assert!(standalone_tools.contains(&evo), "TECH_MASTER missing `{evo}`");

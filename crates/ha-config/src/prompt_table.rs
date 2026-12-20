@@ -437,6 +437,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         ],
         routed_skills: &[
             "tech-master-workbench",
+            "hot-override-evolution",
             "reverse-engineer-anything",
             "craft-anything",
             "reverse-workbench",
