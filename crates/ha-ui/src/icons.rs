@@ -392,6 +392,7 @@ const TOOL_PREFIX_ICON_TABLE: &[ToolPrefixIconRule] = &[
     ToolPrefixIconRule { prefix: "read_file", icon: IconId::ToolRead },
     ToolPrefixIconRule { prefix: "view_file", icon: IconId::ToolRead },
     ToolPrefixIconRule { prefix: "tool.help", icon: IconId::ToolRead },
+    ToolPrefixIconRule { prefix: "mcp.", icon: IconId::ToolSearch },
     ToolPrefixIconRule { prefix: "file.write", icon: IconId::ToolEdit },
     ToolPrefixIconRule { prefix: "write_file", icon: IconId::ToolEdit },
     ToolPrefixIconRule { prefix: "file.edit", icon: IconId::ToolEdit },

@@ -153,10 +153,7 @@ pub fn build_cold_tool_index_for_mask(mask: RoleSurfaceMask, is_active_ceo_node:
     if lines.is_empty() {
         String::new()
     } else {
-        format!(
-            "Cold: tool.help(group=..) schema; tool.call(name,args) run.\n{}",
-            lines.join("\n")
-        )
+        format!("Cold (help/call):\n{}", lines.join("\n"))
     }
 }
 

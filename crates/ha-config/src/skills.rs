@@ -23,6 +23,7 @@ pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
             BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET,
         ),
         ("internal-tools", BUILTIN_SKILL_INTERNAL_TOOLS),
+        ("mcp", BUILTIN_SKILL_MCP),
         ("memory-curation", BUILTIN_SKILL_MEMORY_CURATION),
         ("multi-machine-ota", BUILTIN_SKILL_MULTI_MACHINE_OTA),
         ("qqbot-channel", BUILTIN_SKILL_QQBOT_CHANNEL),
@@ -207,6 +208,7 @@ const BUILTIN_SKILL_IMAGE_GENERATION: &str =
 const BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET: &str =
     include_str!("../skills/internal-collaboration-ticket/SKILL.md");
 const BUILTIN_SKILL_INTERNAL_TOOLS: &str = include_str!("../skills/internal-tools/SKILL.md");
+const BUILTIN_SKILL_MCP: &str = include_str!("../skills/mcp/SKILL.md");
 const BUILTIN_SKILL_MEMORY_CURATION: &str = include_str!("../skills/memory-curation/SKILL.md");
 const BUILTIN_SKILL_MULTI_MACHINE_OTA: &str = include_str!("../skills/multi-machine-ota/SKILL.md");
 const BUILTIN_SKILL_QQBOT_CHANNEL: &str = include_str!("../skills/qqbot-channel/SKILL.md");

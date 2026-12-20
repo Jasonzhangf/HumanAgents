@@ -11,6 +11,8 @@ pub struct RoleWorkspaceInstructionPolicyRow {
     pub agents_md_max_chars: usize,
     pub filter_global_skills_by_routed: bool,
     pub max_skills: usize,
+    pub inject_mcp_catalog: bool,
+    pub max_mcp_servers: usize,
 }
 
 // @table:decisions object=WorkspaceInstructionPolicy kind=role_scoped_injection module=context_op
@@ -23,6 +25,8 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         agents_md_max_chars: 0,
         filter_global_skills_by_routed: true,
         max_skills: 8,
+        inject_mcp_catalog: true,
+        max_mcp_servers: 16,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "explicit",
@@ -32,6 +36,8 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         agents_md_max_chars: 0,
         filter_global_skills_by_routed: true,
         max_skills: 8,
+        inject_mcp_catalog: true,
+        max_mcp_servers: 16,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "implicit",
@@ -41,6 +47,8 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         agents_md_max_chars: 0,
         filter_global_skills_by_routed: true,
         max_skills: 8,
+        inject_mcp_catalog: true,
+        max_mcp_servers: 16,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "memory",
@@ -50,6 +58,8 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         agents_md_max_chars: 0,
         filter_global_skills_by_routed: true,
         max_skills: 6,
+        inject_mcp_catalog: false,
+        max_mcp_servers: 0,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "patrol",
@@ -59,6 +69,8 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         agents_md_max_chars: 6_000,
         filter_global_skills_by_routed: true,
         max_skills: 8,
+        inject_mcp_catalog: true,
+        max_mcp_servers: 16,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "auditor",
@@ -68,6 +80,8 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         agents_md_max_chars: 16_000,
         filter_global_skills_by_routed: true,
         max_skills: 8,
+        inject_mcp_catalog: true,
+        max_mcp_servers: 16,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "reviewer",
@@ -77,6 +91,8 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         agents_md_max_chars: 16_000,
         filter_global_skills_by_routed: true,
         max_skills: 8,
+        inject_mcp_catalog: true,
+        max_mcp_servers: 16,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "worker",
@@ -86,6 +102,8 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         agents_md_max_chars: 16_000,
         filter_global_skills_by_routed: true,
         max_skills: 12,
+        inject_mcp_catalog: true,
+        max_mcp_servers: 16,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "tech_master",
@@ -95,6 +113,8 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         agents_md_max_chars: 16_000,
         filter_global_skills_by_routed: true,
         max_skills: 16,
+        inject_mcp_catalog: true,
+        max_mcp_servers: 16,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "",
@@ -104,6 +124,8 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         agents_md_max_chars: 16_000,
         filter_global_skills_by_routed: true,
         max_skills: 12,
+        inject_mcp_catalog: true,
+        max_mcp_servers: 16,
     },
 ];
 
@@ -157,6 +179,7 @@ pub struct RawWorkspaceInstructionsScan {
     pub project_agents: Option<(String, String)>,
     pub all_skills: Vec<SkillSummaryItem>,
     pub local_browser_caps: LocalBrowserCapabilities,
+    pub mcp_servers: Vec<ha_types::McpServerCatalogEntry>,
 }
 
 /// Pure freshness predicate verifying every stamped file and directory (including individual
@@ -171,6 +194,15 @@ pub fn is_raw_workspace_scan_fresh(scan: &RawWorkspaceInstructionsScan) -> bool 
 /// Stamps global/project `AGENTS.md`, skills root directories, AND every discovered `SKILL.md`
 /// so adding, removing, or editing any `SKILL.md` invalidates cached runtime scans immediately.
 pub fn scan_workspace_instructions_from_disk(
+    workspace_cwd: Option<&str>,
+) -> RawWorkspaceInstructionsScan {
+    let default_sources = ha_config::default_mcp_sources();
+    scan_workspace_instructions_from_disk_with_options(None, &default_sources, workspace_cwd)
+}
+
+pub fn scan_workspace_instructions_from_disk_with_options(
+    data_root: Option<&std::path::Path>,
+    mcp_sources: &[String],
     workspace_cwd: Option<&str>,
 ) -> RawWorkspaceInstructionsScan {
     let home_str = std::env::var("HOME").unwrap_or_default();
@@ -276,12 +308,27 @@ pub fn scan_workspace_instructions_from_disk(
     }
     let local_browser_caps = probe_local_browser_capabilities();
 
+    let effective_data_root = data_root
+        .map(|p| p.to_path_buf())
+        .or_else(|| home.as_ref().map(|h| h.join(".humanagent")));
+    let ws_path_opt = (!cwd_str.is_empty()).then(|| std::path::Path::new(cwd_str));
+    let mcp_servers = if let Some(ref dr) = effective_data_root {
+        for mp in ha_config::collect_mcp_config_stamp_paths(dr, ws_path_opt, mcp_sources) {
+            let (len, ns) = path_stamp_sig(&mp);
+            tracked_stamps.push((mp, len, ns));
+        }
+        ha_config::load_static_mcp_catalog(dr, ws_path_opt, mcp_sources)
+    } else {
+        Vec::new()
+    };
+
     RawWorkspaceInstructionsScan {
         tracked_stamps,
         global_agents,
         project_agents,
         all_skills,
         local_browser_caps,
+        mcp_servers,
     }
 }
 
@@ -366,6 +413,14 @@ pub(crate) fn select_role_workspace_breakdown_only(
         }
         out.skills_tokens += skill.tokens;
         out.skills.push(skill.clone());
+    }
+    if policy.inject_mcp_catalog && policy.max_mcp_servers > 0 {
+        out.mcp_servers = raw
+            .mcp_servers
+            .iter()
+            .take(policy.max_mcp_servers)
+            .cloned()
+            .collect();
     }
     Ok((out, policy.inject_local_browser_env))
 }

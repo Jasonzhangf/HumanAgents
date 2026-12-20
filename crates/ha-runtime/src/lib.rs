@@ -18,6 +18,7 @@ mod image_gen;
 mod design;
 mod intake;
 pub mod inbox;
+pub mod mcp;
 pub mod pause_control;
 pub mod platform;
 pub mod topology;
@@ -195,7 +196,7 @@ pub(crate) struct ProjectionCaches {
     pub(crate) deliverable_cache: RwLock<HashMap<String, projection::DeliverableMemoEntry>>,
     pub(crate) candidate_endpoints_cache: RwLock<Option<CandidateEndpointsCacheEntry>>,
     pub(crate) workspace_instructions_cache:
-        RwLock<HashMap<(String, String), ha_operators::context_op::RawWorkspaceInstructionsScan>>,
+        RwLock<HashMap<(String, String, String, String), ha_operators::context_op::RawWorkspaceInstructionsScan>>,
 }
 
 /// Event & stream relay handles owned by `KernelRuntime`.
@@ -213,6 +214,7 @@ pub struct KernelRuntime {
     pub config: KernelRuntimeConfig,
     pub store: JsonlStore,
     pub(crate) client: Client,
+    pub mcp_manager: Arc<mcp::McpClientManager>,
     pub(crate) state: RwLock<RuntimeState>,
     // Grouped internal sub-structs (`S11` projection caches, relay handles, runtime counters)
     pub(crate) projection_caches: ProjectionCaches,
@@ -319,10 +321,16 @@ impl KernelRuntime {
         // Every daemon restart restores the immutable compiled baseline tables cleanly.
         let initial_policy_overrides = ha_operators::fsm::RuntimePolicyTableOverride::default();
         let (_, _, _, live_turn_cache_cap) = adaptive_host_profile(initial_power_mode.enabled);
+        let mcp_manager = Arc::new(mcp::McpClientManager::new(
+            config.data_root.clone(),
+            config.mcp_sources.clone(),
+            client.clone(),
+        ));
         let runtime = Arc::new(Self {
             config,
             store,
             client,
+            mcp_manager,
             state: RwLock::new(RuntimeState {
                 tasks: HashMap::new(),
                 active: HashSet::new(),

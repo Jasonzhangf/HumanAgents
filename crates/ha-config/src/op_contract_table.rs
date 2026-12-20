@@ -136,6 +136,7 @@ pub enum ToolGroupId {
     Edge,
     Admin,
     Memory,
+    Mcp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,18 +148,19 @@ pub struct ToolGroupRow {
 
 // @table:config object=ToolGroup module=op_contract_table
 pub const TOOL_GROUP_TABLE: &[ToolGroupRow] = &[
-    ToolGroupRow { id: ToolGroupId::Core, code: "core", summary: "Always-on tools & help/call bridge" },
-    ToolGroupRow { id: ToolGroupId::Workspace, code: "workspace", summary: "Files, images, shell, async jobs" },
-    ToolGroupRow { id: ToolGroupId::Code, code: "code", summary: "In-process code search & AST tracing" },
-    ToolGroupRow { id: ToolGroupId::Swarm, code: "swarm", summary: "Spawn, message, board, model switch" },
-    ToolGroupRow { id: ToolGroupId::Task, code: "task", summary: "Task title, accept/reject, close, plan" },
-    ToolGroupRow { id: ToolGroupId::Approval, code: "approval", summary: "Ask user/agent, approvals, inbox" },
-    ToolGroupRow { id: ToolGroupId::BugTicket, code: "ledger", summary: "Bug/Feature & collaboration tickets" },
-    ToolGroupRow { id: ToolGroupId::Checkpoint, code: "checkpoint", summary: "Save, load, tree, search, prune" },
-    ToolGroupRow { id: ToolGroupId::Patrol, code: "patrol", summary: "Timers & periodic global patrol jobs" },
-    ToolGroupRow { id: ToolGroupId::Edge, code: "edge", summary: "Remote ZTerm exec, mobile deliver/hub/sync, OTA, browser, vault" },
-    ToolGroupRow { id: ToolGroupId::Admin, code: "admin", summary: "Workspace registration, policy, QQ bot" },
-    ToolGroupRow { id: ToolGroupId::Memory, code: "memory", summary: "Stream & curated memory proposals" },
+    ToolGroupRow { id: ToolGroupId::Core, code: "core", summary: "Core & help/call bridge" },
+    ToolGroupRow { id: ToolGroupId::Workspace, code: "workspace", summary: "Files, images, shell" },
+    ToolGroupRow { id: ToolGroupId::Code, code: "code", summary: "Code search & AST" },
+    ToolGroupRow { id: ToolGroupId::Swarm, code: "swarm", summary: "Spawn, message, board" },
+    ToolGroupRow { id: ToolGroupId::Task, code: "task", summary: "Title, accept, close, plan" },
+    ToolGroupRow { id: ToolGroupId::Approval, code: "approval", summary: "Ask, approvals, inbox" },
+    ToolGroupRow { id: ToolGroupId::BugTicket, code: "ledger", summary: "Bugs & tickets" },
+    ToolGroupRow { id: ToolGroupId::Checkpoint, code: "checkpoint", summary: "Save, load, tree" },
+    ToolGroupRow { id: ToolGroupId::Patrol, code: "patrol", summary: "Timers & patrol" },
+    ToolGroupRow { id: ToolGroupId::Edge, code: "edge", summary: "Remote, deliver, browser, OTA" },
+    ToolGroupRow { id: ToolGroupId::Admin, code: "admin", summary: "Workspaces, policy, QQ" },
+    ToolGroupRow { id: ToolGroupId::Memory, code: "memory", summary: "Memory proposals" },
+    ToolGroupRow { id: ToolGroupId::Mcp, code: "mcp", summary: "Lazy MCP tools/resources" },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -711,19 +713,19 @@ const SWARM_SPAWN_PARAMS: &[ParamSpec] = &[
 pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     // 0. Layer-1 / Layer-2 Meta-Tool Bridge (2)
     kr_ro("tool.help", R::ALL, perm("all_agents", "readonly_query", SRC),
-        "Get schemas/examples for any tool.",
+        "Get tool schemas.",
         &[opt("group", Str, ""), opt("names", StrArray, "")])
         .with_group(G::Core).with_hot(R::ALL)
         .with_l2("Example: tool.help(group=\"ledger\") or tool.help(names=[\"patrol.create\", \"turn.end\"])."),
     kr_mut("tool.call", R::ALL, perm("all_agents", "meta_tool_unwrap", SRC),
-        "Call authorized cold tool by name.",
+        "Call cold tool.",
         &[req("name", Str, ""), opt("arguments", AnyObj, "")])
         .with_group(G::Core).with_hot(R::ALL)
         .with_l2("Example: tool.call(name=\"bug.search\", arguments={\"query\":\"login\"}). Subject to identical role, sandbox, and busy-gate permissions."),
 
     // 1. Workspace & Code Intelligence Operators (10)
     ws_ro("read_file", R::ALL, perm("all_agents", "sandbox_read", SRC),
-        "Read workspace text file.",
+        "Read text file.",
         &[req("path", Str, ""), opt("purpose", Str, PURPOSE_DESC)])
         .with_group(G::Workspace).with_hot(R::ALL)
         .with_l2("Alias: file.read. Example: read_file(path=\"src/main.rs\")."),
@@ -1150,6 +1152,31 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[req("prompt", Str, ""), opt("referenceImages", StrArray, ""), opt("size", Str, ""), opt("aspectRatio", Str, ""), opt("quality", StrEnum(&["low", "medium", "high", "auto"]), ""), opt("transparentBackground", Bool, ""), opt("outputPath", Str, ""), opt("providerId", Str, ""), opt("model", Str, ""), opt("deliverToMobile", Bool, "")])
         .with_group(G::Workspace).with_hot(R::IMPLICIT.or(R::SUB_WORKER))
         .with_l2("Saves magic-byte verified image to ~/Downloads/humanagent-images (configurable), returns lightweight metadata (zero base64 in history), auto-pushes to mobile via ZTerm (pass deliverToMobile=false for intermediate drafts), and displays inline on desktop/mobile UI. Inspect once via read_image(path)."),
+
+    // 9b. Lazy MCP Client Operations (Layer-2 Cold Only — Zero Dynamic Schema Churn in L1 tools[]) (5)
+    kr_ro("mcp.list_servers", R::ALL, perm("all_agents", "mcp_read_guard", SRC),
+        "List configured MCP servers and session status.",
+        &[])
+        .with_group(G::Mcp).with_hot(R::NONE)
+        .with_l2("Example: tool.call(name=\"mcp.list_servers\", arguments={}). Returns configured servers and redacted connection metadata (zero env/header secrets)."),
+    kr_ro("mcp.list_tools", R::ALL, perm("all_agents", "mcp_read_guard", SRC),
+        "List tools exposed by an MCP server (lazy connect).",
+        &[req("server", Str, "Configured MCP server name"), opt("refresh", Bool, "Bypass cached tools/list")])
+        .with_group(G::Mcp).with_hot(R::NONE)
+        .with_l2("Example: tool.call(name=\"mcp.list_tools\", arguments={\"server\":\"demo\"}). Results enter append-only conversation tail to preserve KV-cache prefix."),
+    kr_mut("mcp.call", R::ALL, perm("all_agents", "mcp_call_admission_guard", SRC),
+        "Invoke a tool on a configured MCP server.",
+        &[req("server", Str, "Configured MCP server name"), req("tool", Str, "Remote MCP tool name"), opt("arguments", AnyObj, "JSON argument object")])
+        .with_group(G::Mcp).with_hot(R::NONE)
+        .with_l2("Example: tool.call(name=\"mcp.call\", arguments={\"server\":\"demo\",\"tool\":\"echo\",\"arguments\":{\"text\":\"hi\"}}). Readonly roles require readOnlyHint=true or readonlyTools allowlist."),
+    kr_ro("mcp.list_resources", R::ALL, perm("all_agents", "mcp_read_guard", SRC),
+        "List resources exposed by an MCP server.",
+        &[req("server", Str, "Configured MCP server name")])
+        .with_group(G::Mcp).with_hot(R::NONE),
+    kr_ro("mcp.read_resource", R::ALL, perm("all_agents", "mcp_read_guard", SRC),
+        "Read a resource URI from an MCP server.",
+        &[req("server", Str, "Configured MCP server name"), req("uri", Str, "MCP resource URI")])
+        .with_group(G::Mcp).with_hot(R::NONE),
 
     // 10. Reviewer Report & Unconditional Turn Yield (2)
     kr_mut("review.write_report", R::SUB_REVIEWER, perm("reviewer", "review_md_contract", SRC),

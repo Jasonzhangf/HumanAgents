@@ -199,6 +199,8 @@ const SYSTEM_SPLIT_MARKER_LIST: &[&str] = &[
     "\n## Workspace Instructions Precedence",
     "\n## Project AGENTS.md",
     "\n## Workspace Skills",
+    "\n## Available MCP Servers",
+    "\n## Workspace MCP Servers",
 ];
 
 const VOLATILE_PREFIX_MARKER_LIST: &[&str] = &[
@@ -233,6 +235,14 @@ const _: () = {
     assert!(const_slice_contains(
         SYSTEM_SPLIT_MARKER_LIST,
         "\n## Workspace Instructions Precedence"
+    ));
+    assert!(const_slice_contains(
+        SYSTEM_SPLIT_MARKER_LIST,
+        "\n## Available MCP Servers"
+    ));
+    assert!(const_slice_contains(
+        SYSTEM_SPLIT_MARKER_LIST,
+        "\n## Workspace MCP Servers"
     ));
     assert!(const_slice_contains(
         VOLATILE_PREFIX_MARKER_LIST,
@@ -649,6 +659,59 @@ mod tests {
             .headers
             .iter()
             .any(|(k, v)| k.eq_ignore_ascii_case("x-api-key") && v == "secret-ant-key"));
+    }
+
+    #[test]
+    fn anthropic_bp1_splits_before_available_and_workspace_mcp_servers() {
+        let mk_req = |mcp_tail: &str| ModelRequest {
+            endpoint: test_endpoint(
+                ProviderProtocol::Anthropic,
+                "http://127.0.0.1:4444",
+                "claude-sonnet-4",
+                Some("secret-ant-key"),
+                None,
+            ),
+            messages: vec![
+                test_msg(
+                    MessageRole::System,
+                    &format!("Frozen Role Prompt\n\n## Available Skills\n- mcp: desc\n\n{mcp_tail}"),
+                    Vec::new(),
+                    None,
+                ),
+                test_msg(MessageRole::User, "Hello", Vec::new(), None),
+            ],
+            tools: vec![ToolDefinition {
+                name: "tool.call".to_string(),
+                description: "Call cold tool".to_string(),
+                parameters: serde_json::json!({"type": "object"}),
+            }],
+            stream: true,
+            cache_key: Some("session-ant-mcp".to_string()),
+            session_id: Some("session-ant-mcp".to_string()),
+        };
+
+        let env_a = encode_wire_request_wasm(
+            &mk_req("## Available MCP Servers\n- alpha (stdio)"),
+            None,
+            None,
+        )
+        .expect("encode a");
+        let env_b = encode_wire_request_wasm(
+            &mk_req("## Available MCP Servers\n- alpha (stdio)\n- beta (streamable_http)\n\n## Workspace MCP Servers\n- local (stdio)"),
+            None,
+            None,
+        )
+        .expect("encode b");
+        let body_a: Value = serde_json::from_str(env_a.body.get()).unwrap();
+        let body_b: Value = serde_json::from_str(env_b.body.get()).unwrap();
+        let sys_a = body_a["system"].as_array().unwrap();
+        let sys_b = body_b["system"].as_array().unwrap();
+        assert_eq!(sys_a.len(), 2);
+        assert_eq!(sys_b.len(), 2);
+        assert_eq!(sys_a[0], sys_b[0], "BP1 must stay byte-identical when MCP server config changes");
+        assert!(sys_a[1]["text"].as_str().unwrap().starts_with("## Available MCP Servers"));
+        assert!(sys_b[1]["text"].as_str().unwrap().starts_with("## Available MCP Servers"));
+        assert_eq!(body_a["tools"], body_b["tools"], "tools[] must remain byte-identical");
     }
 
     #[test]

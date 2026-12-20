@@ -266,6 +266,8 @@ pub struct KernelRuntimeConfig {
     pub project_provider_overrides: BTreeMap<String, ProjectProviderOverrideConfig>,
     #[serde(default)]
     pub image_generation: ImageGenerationConfig,
+    #[serde(default = "crate::mcp::default_mcp_sources")]
+    pub mcp_sources: Vec<String>,
 }
 
 impl KernelRuntimeConfig {

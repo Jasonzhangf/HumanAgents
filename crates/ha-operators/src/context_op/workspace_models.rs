@@ -26,6 +26,8 @@ pub struct WorkspaceInstructionsBreakdown {
     pub skills_tokens: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_browser_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<ha_types::McpServerCatalogEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]

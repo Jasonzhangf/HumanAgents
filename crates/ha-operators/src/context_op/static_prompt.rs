@@ -132,6 +132,21 @@ pub(crate) fn render_static_system_prompt_blocks<'a>(
         project_parts.push(format!("## Workspace Skills\n{}", workspace_skills.join("\n")));
     }
 
+    let global_mcp = crate::mcp_op::render_static_mcp_catalog_lines(&bd.mcp_servers, false, 32);
+    if !global_mcp.is_empty() {
+        project_parts.push(format!(
+            "## Available MCP Servers (inspect via tool.call(\"mcp.list_tools\", {{\"server\":\"...\"}}) and invoke via tool.call(\"mcp.call\", ...) only when needed)\n{}",
+            global_mcp.join("\n")
+        ));
+    }
+    let workspace_mcp = crate::mcp_op::render_static_mcp_catalog_lines(&bd.mcp_servers, true, 32);
+    if !workspace_mcp.is_empty() {
+        project_parts.push(format!(
+            "## Workspace MCP Servers\n{}",
+            workspace_mcp.join("\n")
+        ));
+    }
+
     let mut parts: Vec<String> = Vec::new();
     let role_trimmed = role_prompt.trim();
     if !role_trimmed.is_empty() {

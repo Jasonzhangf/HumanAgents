@@ -112,6 +112,13 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
     RoutePermissionRow {
         actor: "human",
         channel: "http_api",
+        target: "mcp.*",
+        effect: "allow",
+        guard: "http_ui_op_contract_gate",
+    },
+    RoutePermissionRow {
+        actor: "human",
+        channel: "http_api",
         target: "project.*",
         effect: "allow",
         guard: "http_ui_op_contract_gate",
@@ -780,6 +787,34 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
         target: "/api/safety-guard",
         effect: "allow",
         guard: "human_only_law",
+    },
+    RoutePermissionRow {
+        actor: "http_client",
+        channel: "http_gateway",
+        target: "/api/mcp/servers",
+        effect: "allow",
+        guard: "auth_middleware_readonly",
+    },
+    RoutePermissionRow {
+        actor: "http_client",
+        channel: "http_gateway",
+        target: "/api/mcp/servers/{name}",
+        effect: "allow",
+        guard: "human_only_law",
+    },
+    RoutePermissionRow {
+        actor: "http_client",
+        channel: "http_gateway",
+        target: "/api/mcp/servers/{name}/probe",
+        effect: "allow",
+        guard: "human_only_law",
+    },
+    RoutePermissionRow {
+        actor: "http_client",
+        channel: "http_gateway",
+        target: "/api/mcp/external-candidates",
+        effect: "allow",
+        guard: "auth_middleware_readonly",
     },
     RoutePermissionRow {
         actor: "http_client",

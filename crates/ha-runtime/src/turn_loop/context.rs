@@ -434,13 +434,23 @@ impl KernelRuntime {
             project_has_inflight_execution,
         })
     }
+    pub fn invalidate_workspace_instructions_cache(&self) {
+        self.projection_caches
+            .workspace_instructions_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
     pub(crate) fn load_cached_workspace_instructions_scan(
         &self,
         workspace_cwd: Option<&str>,
     ) -> ha_operators::context_op::RawWorkspaceInstructionsScan {
         let home_str = ha_types::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let cwd_str = workspace_cwd.map(str::trim).unwrap_or("").to_string();
-        let cache_key = (home_str, cwd_str);
+        let data_root_str = self.config.data_root.to_string_lossy().into_owned();
+        let mcp_sources_key = self.config.mcp_sources.join(",");
+        let cache_key = (home_str, cwd_str, data_root_str, mcp_sources_key);
         if let Some(hit) = self
             .projection_caches
             .workspace_instructions_cache
@@ -452,7 +462,11 @@ impl KernelRuntime {
         {
             return hit;
         }
-        let fresh = ha_operators::context_op::scan_workspace_instructions_from_disk(workspace_cwd);
+        let fresh = ha_operators::context_op::scan_workspace_instructions_from_disk_with_options(
+            Some(self.config.data_root.as_path()),
+            &self.config.mcp_sources,
+            workspace_cwd,
+        );
         let mut guard = self
             .projection_caches
             .workspace_instructions_cache

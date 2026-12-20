@@ -48,6 +48,13 @@
       "isUserFacingSession": false,
       "pinnedModel": false,
       "shortLabel": "审查"
+    },
+    "tech_master": {
+      "isSingleSession": false,
+      "isUserFacing": true,
+      "isUserFacingSession": true,
+      "pinnedModel": false,
+      "shortLabel": "技术大师"
     }
   },
   "bugStatuses": {
@@ -386,7 +393,7 @@
         "idField": "jobId",
         "layer": "L3Peripheral",
         "object": "ManagedExecJob",
-        "owner": "crates/ha-runtime/src/managed_exec.rs",
+        "owner": "crates/ha-runtime/src/managed_exec/mod.rs",
         "stateful": true,
         "subjectId": "S7_PATROL_TELEMETRY"
       },
@@ -814,10 +821,10 @@
       "acpMethods": 10,
       "events": 75,
       "httpUiOps": 114,
-      "modelTools": 88,
-      "operations": 198,
-      "permissions": 154,
-      "toolDisplay": 96
+      "modelTools": 93,
+      "operations": 203,
+      "permissions": 159,
+      "toolDisplay": 101
     },
     "events": [
       {
@@ -1962,6 +1969,22 @@
         "path": "/api/safety-guard"
       },
       {
+        "guard": "auth_middleware_readonly",
+        "path": "/api/mcp/servers"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/mcp/servers/{name}"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/mcp/servers/{name}/probe"
+      },
+      {
+        "guard": "auth_middleware_readonly",
+        "path": "/api/mcp/external-candidates"
+      },
+      {
         "guard": "workspace_registry_gate",
         "path": "/api/workspaces"
       },
@@ -2549,7 +2572,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 671,
+          "roleMask": 4767,
           "turnExit": "end_turn_always"
         },
         "surfaces": [
@@ -2633,7 +2656,7 @@
             "source": "crates/ha-operators/src/fsm/turn_tool_policy_op.rs:68"
           },
           "requiresActiveCeoNode": true,
-          "roleMask": 35,
+          "roleMask": 99,
           "turnExit": "end_turn_always"
         },
         "surfaces": [
@@ -2665,7 +2688,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 527,
+          "roleMask": 4687,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -2749,7 +2772,7 @@
             "source": "crates/ha-operators/src/browser_bridge_op.rs:332"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 527,
+          "roleMask": 4687,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -2802,7 +2825,7 @@
             "source": "crates/ha-operators/src/browser_bridge_op.rs:332"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 3,
+          "roleMask": 67,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -3144,7 +3167,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 959,
+          "roleMask": 5119,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -3432,7 +3455,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 527,
+          "roleMask": 4687,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -3532,7 +3555,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 959,
+          "roleMask": 5119,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -3584,7 +3607,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 527,
+          "roleMask": 4687,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -3664,7 +3687,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 959,
+          "roleMask": 5119,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -3731,7 +3754,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 4031,
+          "roleMask": 8191,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -3778,7 +3801,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 4031,
+          "roleMask": 8191,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -3819,7 +3842,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 4031,
+          "roleMask": 8191,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -3863,7 +3886,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 4031,
+          "roleMask": 8191,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -3907,7 +3930,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 4015,
+          "roleMask": 8175,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -3940,7 +3963,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 63,
+          "roleMask": 127,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -4309,7 +4332,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 1550,
+          "roleMask": 5710,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -4349,7 +4372,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 943,
+          "roleMask": 5103,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -4386,7 +4409,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 943,
+          "roleMask": 5103,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -4440,7 +4463,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 943,
+          "roleMask": 5103,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -4490,7 +4513,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 527,
+          "roleMask": 4687,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -4552,7 +4575,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 527,
+          "roleMask": 4687,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -4612,7 +4635,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 527,
+          "roleMask": 4687,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -4820,7 +4843,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 527,
+          "roleMask": 4687,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -4967,6 +4990,196 @@
         "modelTool": null,
         "surfaces": [
           "acp"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "mcp.call",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Invoke a tool on a configured MCP server.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "arguments": {
+                "description": "JSON argument object",
+                "type": "object"
+              },
+              "server": {
+                "description": "Configured MCP server name",
+                "type": "string"
+              },
+              "tool": {
+                "description": "Remote MCP tool name",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "tool"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "mcp_call_admission_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 8191,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "mcp.list_resources",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "List resources exposed by an MCP server.",
+          "execClass": "read_query",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "server": {
+                "description": "Configured MCP server name",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "mcp_read_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 8191,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "mcp.list_servers",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "List configured MCP servers and session status.",
+          "execClass": "read_query",
+          "exposeToModel": true,
+          "params": {
+            "properties": {},
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "mcp_read_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 8191,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "mcp.list_tools",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "List tools exposed by an MCP server (lazy connect).",
+          "execClass": "read_query",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "refresh": {
+                "description": "Bypass cached tools/list",
+                "type": "boolean"
+              },
+              "server": {
+                "description": "Configured MCP server name",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "mcp_read_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 8191,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "mcp.read_resource",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Read a resource URI from an MCP server.",
+          "execClass": "read_query",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "server": {
+                "description": "Configured MCP server name",
+                "type": "string"
+              },
+              "uri": {
+                "description": "MCP resource URI",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "uri"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "mcp_read_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 8191,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
         ]
       },
       {
@@ -5936,7 +6149,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 520,
+          "roleMask": 4616,
           "turnExit": "end_turn_always"
         },
         "surfaces": [
@@ -6005,7 +6218,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 4031,
+          "roleMask": 8191,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -6709,7 +6922,7 @@
         "id": "read_file",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Read workspace text file.",
+          "description": "Read text file.",
           "execClass": "pure_readonly",
           "exposeToModel": true,
           "params": {
@@ -6734,7 +6947,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 4031,
+          "roleMask": 8191,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -6773,7 +6986,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 4031,
+          "roleMask": 8191,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -6838,7 +7051,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 527,
+          "roleMask": 4687,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -6870,7 +7083,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 527,
+          "roleMask": 4687,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -7148,7 +7361,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 55,
+          "roleMask": 119,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -7409,7 +7622,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 959,
+          "roleMask": 5119,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -7456,7 +7669,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 959,
+          "roleMask": 5119,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -7565,7 +7778,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 959,
+          "roleMask": 5119,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -7611,7 +7824,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 959,
+          "roleMask": 5119,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -7752,7 +7965,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 63,
+          "roleMask": 127,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -8380,7 +8593,7 @@
             "source": "crates/ha-operators/src/fsm/task_fsm_op.rs:297"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 3107,
+          "roleMask": 3171,
           "turnExit": "end_turn_when_self_task"
         },
         "surfaces": [
@@ -8895,7 +9108,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 831,
+          "roleMask": 895,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -9248,7 +9461,7 @@
         "id": "tool.call",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Call authorized cold tool by name.",
+          "description": "Call cold tool.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -9272,7 +9485,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 4031,
+          "roleMask": 8191,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -9286,7 +9499,7 @@
         "id": "tool.help",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Get schemas/examples for any tool.",
+          "description": "Get tool schemas.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
@@ -9310,7 +9523,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 4031,
+          "roleMask": 8191,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -9405,7 +9618,7 @@
             "source": "crates/ha-operators/src/fsm/object_coupling_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 4031,
+          "roleMask": 8191,
           "turnExit": "end_turn_always"
         },
         "surfaces": [
@@ -9939,7 +10152,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 1550,
+          "roleMask": 5710,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -10148,6 +10361,13 @@
         "effect": "allow",
         "guard": "http_ui_op_contract_gate",
         "target": "patrol.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_api",
+        "effect": "allow",
+        "guard": "http_ui_op_contract_gate",
+        "target": "mcp.*"
       },
       {
         "actor": "human",
@@ -10820,6 +11040,34 @@
         "effect": "allow",
         "guard": "human_only_law",
         "target": "/api/safety-guard"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "auth_middleware_readonly",
+        "target": "/api/mcp/servers"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/mcp/servers/{name}"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/mcp/servers/{name}/probe"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "auth_middleware_readonly",
+        "target": "/api/mcp/external-candidates"
       },
       {
         "actor": "http_client",
@@ -11633,6 +11881,36 @@
       },
       {
         "fileIoKind": "",
+        "label": "查询 MCP 服务",
+        "name": "mcp.list_servers",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "查询 MCP 工具",
+        "name": "mcp.list_tools",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "调用 MCP 工具",
+        "name": "mcp.call",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "查询 MCP 资源",
+        "name": "mcp.list_resources",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "读取 MCP 资源",
+        "name": "mcp.read_resource",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
         "label": "更新计划",
         "name": "plan.update",
         "summaryKind": "plan_focus"
@@ -12015,6 +12293,12 @@
       "canRouteCrossProject": true,
       "canSeeForeignProjects": true,
       "crossProjectCoordPolicy": "unrestricted"
+    },
+    "tech_master": {
+      "canQueryForeignProjectScope": false,
+      "canRouteCrossProject": false,
+      "canSeeForeignProjects": false,
+      "crossProjectCoordPolicy": "forbidden"
     }
   },
   "schemaVersion": 1,

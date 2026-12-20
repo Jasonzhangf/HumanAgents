@@ -382,6 +382,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
     let mut project_provider_overrides =
         BTreeMap::<String, ProjectProviderOverrideConfig>::new();
     let mut image_generation = ImageGenerationConfig::default();
+    let mut mcp_sources = crate::mcp::default_mcp_sources();
 
     // Phase 2: TOML sections via `KERNEL_SCALAR_CONFIG_TABLE`
     if let Ok(raw) = fs::read_to_string(data_root.join("config.toml")) {
@@ -462,6 +463,28 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
                         }
                     }
                 }
+            }
+        }
+
+        if let Some(mcp_sec) = toml.get("mcp").and_then(Value::as_object) {
+            if let Some(arr) = mcp_sec.get("sources").and_then(Value::as_array) {
+                let parsed: Vec<String> = arr
+                    .iter()
+                    .filter_map(val_as_str)
+                    .map(|s| s.to_string())
+                    .collect();
+                if !parsed.is_empty() {
+                    mcp_sources = parsed;
+                }
+            }
+        } else if let Some(arr) = toml.get("mcp_sources").and_then(Value::as_array) {
+            let parsed: Vec<String> = arr
+                .iter()
+                .filter_map(val_as_str)
+                .map(|s| s.to_string())
+                .collect();
+            if !parsed.is_empty() {
+                mcp_sources = parsed;
             }
         }
 
@@ -612,5 +635,6 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         subagent_defaults,
         project_provider_overrides,
         image_generation,
+        mcp_sources,
     }
 }

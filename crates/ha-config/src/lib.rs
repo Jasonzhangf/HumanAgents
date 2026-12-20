@@ -4,6 +4,7 @@
 mod chip_registry;
 mod cli_flag_table;
 mod loader;
+pub mod mcp;
 pub mod ontology_table;
 pub mod env_tuning_table;
 pub mod prompt_kernel_table;
@@ -19,6 +20,7 @@ mod skills;
 mod tools;
 
 pub use loader::*;
+pub use mcp::*;
 pub use ontology_table::*;
 pub use op_contract_table::*;
 pub use operation_registry::*;
@@ -39,7 +41,7 @@ mod tests {
     #[test]
     fn builtin_skills_have_valid_frontmatter_and_no_legacy_gp_mvp() {
         let entries = builtin_skill_entries();
-        assert_eq!(entries.len(), 13);
+        assert_eq!(entries.len(), 14);
         assert!(
             entries.iter().any(|(name, _)| *name == "fsm-operator-architecture"),
             "builtin skills must bundle `fsm-operator-architecture`"
@@ -600,6 +602,7 @@ model = "claude-sonnet-4-6"
         assert!(dir.join("skills/web-search/SKILL.md").is_file());
         assert!(dir.join("skills/qqbot-channel/SKILL.md").is_file());
         assert!(dir.join("skills/image-generation/SKILL.md").is_file());
+        assert!(dir.join("skills/mcp/SKILL.md").is_file());
         assert!(dir.join("skills/zterm-file-delivery/SKILL.md").is_file());
         assert!(!dir.join("skills/ceo-explicit-routing").exists());
         assert!(!dir.join("skills/concurrent-dag-scheduling").exists());
@@ -628,7 +631,7 @@ model = "claude-sonnet-4-6"
         assert!(!reviewer_hot.contains(&"file.deliver"));
         assert_eq!(
             routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
-            Some(&["internal-tools", "web-search", "image-generation", "zterm-file-delivery"][..])
+            Some(&["internal-tools", "web-search", "image-generation", "zterm-file-delivery", "mcp"][..])
         );
         for (role, sub) in [
             (ha_types::ConsoleAgentRole::Ceo, None),

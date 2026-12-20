@@ -538,6 +538,8 @@
                 agents_md_max_chars: 16_000,
                 filter_global_skills_by_routed: true,
                 max_skills: 12,
+                inject_mcp_catalog: true,
+                max_mcp_servers: 16,
             },
             RoleWorkspaceInstructionPolicyRow {
                 role_id: "worker",
@@ -547,6 +549,8 @@
                 agents_md_max_chars: 8_000,
                 filter_global_skills_by_routed: true,
                 max_skills: 12,
+                inject_mcp_catalog: true,
+                max_mcp_servers: 16,
             },
         ];
         let err = lookup_role_workspace_instruction_policy(conflict_table, "worker")
@@ -656,6 +660,7 @@
             project_agents: None,
             all_skills,
             local_browser_caps: caps,
+            mcp_servers: vec![],
         };
         let bd = inspect_workspace_instructions_from_scan(
             ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE,
@@ -790,6 +795,8 @@
                 agents_md_max_chars: 0,
                 filter_global_skills_by_routed: true,
                 max_skills: 8,
+                inject_mcp_catalog: false,
+                max_mcp_servers: 0,
             },
         ];
         static SWAPPED_RULES: &[LocalWebSearchStrategyRule] = &[LocalWebSearchStrategyRule {

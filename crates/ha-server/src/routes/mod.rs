@@ -1,6 +1,7 @@
 //! Owns domain HTTP handlers and static-UI responses for the server router.
 //! `resource_op` and `query_table` provide unified declarative command/query dispatch tables.
 mod design;
+mod mcp;
 mod memory;
 mod patrol_cluster;
 mod providers;
@@ -12,6 +13,7 @@ mod tickets_bugs;
 pub mod ui;
 
 pub use design::*;
+pub use mcp::*;
 pub use memory::*;
 pub use patrol_cluster::*;
 pub use providers::*;

@@ -1,0 +1,144 @@
+//! Layer-2 cold kernel tool handlers for lazy MCP discovery and invocation (`mcp.*`).
+
+use super::{err_text, ok_payload, BoxToolFuture, KernelToolCtx};
+use ha_operators::fsm::turn_tool_policy_op::{resolve_tool_surface, ToolPolicyProfile};
+use ha_operators::fsm::AgentErrorCode;
+use ha_types::ConsoleAgentRole;
+use serde_json::{json, Value};
+
+fn is_readonly_caller(ctx: &KernelToolCtx<'_>) -> bool {
+    let role = ConsoleAgentRole::from_agent_key(ctx.holder);
+    let (profile, _) = resolve_tool_surface(
+        role,
+        ctx.snap.subagent_role,
+        ctx.snap.is_design_member(),
+        !ctx.snap.write_scope.is_empty(),
+    );
+    matches!(
+        profile,
+        ToolPolicyProfile::ReviewerSubagent
+            | ToolPolicyProfile::AuditorSubagent
+            | ToolPolicyProfile::DesignReadOnly
+    ) || matches!(role, ConsoleAgentRole::Auditor | ConsoleAgentRole::Memory)
+}
+
+pub(super) fn op_mcp_list_servers(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let ws = ctx.snap.workspace_cwd.as_deref();
+        let servers = ctx.rt.mcp_manager.list_servers(ws).await;
+        ok_payload(json!({ "servers": servers }))
+    })
+}
+
+pub(super) fn op_mcp_list_tools(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let Some(server) = ctx.args.trimmed("server") else {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                "mcp.list_tools requires non-empty `server`",
+            ));
+        };
+        let refresh = ctx.args.bool_or("refresh", false);
+        let ws = ctx.snap.workspace_cwd.as_deref();
+        match ctx.rt.mcp_manager.list_tools(ws, server, refresh).await {
+            Ok(tools) => ok_payload(json!({ "server": server, "tools": tools })),
+            Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
+        }
+    })
+}
+
+pub(super) fn op_mcp_call(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let Some(server) = ctx.args.trimmed("server") else {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                "mcp.call requires non-empty `server`",
+            ));
+        };
+        let Some(tool) = ctx.args.trimmed("tool") else {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                "mcp.call requires non-empty `tool`",
+            ));
+        };
+        let arguments = ctx
+            .args
+            .0
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        if !arguments.is_object() {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                "mcp.call `arguments` must be a JSON object when provided",
+            ));
+        }
+        let ws = ctx.snap.workspace_cwd.as_deref();
+        let readonly = is_readonly_caller(&ctx);
+        match ctx
+            .rt
+            .mcp_manager
+            .call_tool(ws, server, tool, &arguments, readonly)
+            .await
+        {
+            Ok((ok, text)) => {
+                if ok {
+                    ok_payload(json!({
+                        "server": server,
+                        "tool": tool,
+                        "ok": true,
+                        "output": text,
+                    }))
+                } else {
+                    Err(err_text(
+                        AgentErrorCode::OperationFailed,
+                        &format!("MCP tool `{server}.{tool}` returned error: {text}"),
+                    ))
+                }
+            }
+            Err(err) => Err(err_text(AgentErrorCode::RoleToolNotAllowed, &err)),
+        }
+    })
+}
+
+pub(super) fn op_mcp_list_resources(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let Some(server) = ctx.args.trimmed("server") else {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                "mcp.list_resources requires non-empty `server`",
+            ));
+        };
+        let ws = ctx.snap.workspace_cwd.as_deref();
+        match ctx.rt.mcp_manager.list_resources(ws, server).await {
+            Ok(resources) => ok_payload(json!({ "server": server, "resources": resources })),
+            Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
+        }
+    })
+}
+
+pub(super) fn op_mcp_read_resource(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        let Some(server) = ctx.args.trimmed("server") else {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                "mcp.read_resource requires non-empty `server`",
+            ));
+        };
+        let Some(uri) = ctx.args.trimmed("uri") else {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                "mcp.read_resource requires non-empty `uri`",
+            ));
+        };
+        let ws = ctx.snap.workspace_cwd.as_deref();
+        match ctx.rt.mcp_manager.read_resource(ws, server, uri).await {
+            Ok(val) => {
+                let text = serde_json::to_string(&ha_operators::mcp_op::canonicalize_json_value(val))
+                    .unwrap_or_else(|_| Value::Null.to_string());
+                ok_payload(json!({ "server": server, "uri": uri, "content": text }))
+            }
+            Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
+        }
+    })
+}
