@@ -117,7 +117,7 @@ fn clip_diff_chars(diff: Option<&str>, max_chars: usize) -> Option<String> {
 pub(crate) fn bound_file_changes_for_persistence(
     changes: &[FileChangeRecord],
 ) -> Vec<FileChangeRecord> {
-    ha_operators::subjects::s5_tool_sandbox::bound_file_changes_for_persistence_pure(
+    ha_operators::shared_chips::shared_bound_file_changes_for_persistence(
         changes,
         MAX_PERSISTED_FILE_CHANGES,
         MAX_PERSISTED_FILE_CHANGES_WITH_DIFF,
