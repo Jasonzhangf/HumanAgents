@@ -232,6 +232,7 @@ impl KernelRuntime {
                                             ha_types::SubagentRole::Worker => "worker",
                                             ha_types::SubagentRole::Reviewer => "reviewer",
                                             ha_types::SubagentRole::Auditor => "auditor",
+                                            ha_types::SubagentRole::TechMaster => "tech_master",
                                         })
                                         .unwrap_or(match role {
                                             ConsoleAgentRole::Ceo => "ceo",
@@ -240,6 +241,7 @@ impl KernelRuntime {
                                             ConsoleAgentRole::Memory => "memory",
                                             ConsoleAgentRole::Patrol => "patrol",
                                             ConsoleAgentRole::Auditor => "auditor",
+                                            ConsoleAgentRole::TechMaster => "tech_master",
                                         });
                                     let telemetry_msg =
                                         ha_operators::context_op::build_turn_telemetry_tail_message(

@@ -71,6 +71,7 @@ pub fn role_routing_key_for_task_with_subagent(
                 SubagentRole::Reviewer => "task_review",
                 SubagentRole::Worker => "worker",
                 SubagentRole::Auditor => "auditor",
+                SubagentRole::TechMaster => "tech_master",
             };
         }
     }
@@ -82,6 +83,7 @@ pub fn role_routing_key_for_task_with_subagent(
         ConsoleAgentRole::Memory => "memory",
         ConsoleAgentRole::Patrol => "patrol",
         ConsoleAgentRole::Auditor => "auditor",
+        ConsoleAgentRole::TechMaster => "tech_master",
     }
 }
 
@@ -439,7 +441,7 @@ pub fn normalize_thinking_effort(raw: Option<&str>) -> Option<&'static str> {
 pub fn default_thinking_effort_for_role(role_key: &str) -> Option<&'static str> {
     match role_key {
         "reviewer" | "task_review" | "memory_review" | "auditor" => Some("medium"),
-        "worker" => Some("high"),
+        "worker" | "tech_master" => Some("high"),
         _ => None,
     }
 }

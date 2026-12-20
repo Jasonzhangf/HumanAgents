@@ -16,7 +16,10 @@ impl TelemetryRoleClass {
         match role {
             ConsoleAgentRole::Implicit => Self::Implicit,
             ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit => Self::UserFacing,
-            ConsoleAgentRole::Memory | ConsoleAgentRole::Patrol | ConsoleAgentRole::Auditor => {
+            ConsoleAgentRole::Memory
+            | ConsoleAgentRole::Patrol
+            | ConsoleAgentRole::Auditor
+            | ConsoleAgentRole::TechMaster => {
                 Self::Leaf
             }
         }

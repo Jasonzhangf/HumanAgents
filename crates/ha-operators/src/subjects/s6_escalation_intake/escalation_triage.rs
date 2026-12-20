@@ -163,7 +163,10 @@ fn validate_escalation_transition<'a>(
     if req.capability.is_none() {
         let uses_ask_user_when_not_agent_only = matches!(
             requester_role,
-            ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo | ConsoleAgentRole::Auditor
+            ConsoleAgentRole::Explicit
+                | ConsoleAgentRole::Ceo
+                | ConsoleAgentRole::Auditor
+                | ConsoleAgentRole::TechMaster
         );
         let rule = appsdk_table_engine::find_rule(ESCALATION_ASK_OP_TABLE, |r| {
             r.agent_only == req.agent_only

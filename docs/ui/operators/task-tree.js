@@ -43,6 +43,7 @@ const ROLE_SUFFIX_LABELS = {
   memory: '记忆 Agent',
   reviewer: '独立 Reviewer',
   auditor: '深度审计 Auditor',
+  tech_master: '技术大师 TechMaster',
   ceo: 'CEO',
   worker: '执行 Worker',
   patrol: '巡检 Patrol',
@@ -57,8 +58,9 @@ const MEMBER_ROLE_META = {
   worker:   { label: '执行成员 (Worker)',   shortLabel: 'Worker',   tagLabel: 'worker',   group: 'execution',  badgeCls: 'pc-role-exec',   chipCls: 'role-chip-worker' },
   reviewer: { label: '独立审查 (Reviewer)', shortLabel: 'Reviewer', tagLabel: 'reviewer', group: 'execution',  badgeCls: 'pc-role-review', chipCls: 'role-chip-reviewer' },
   patrol:   { label: '巡检成员 (Patrol)',   shortLabel: 'Patrol',   tagLabel: 'patrol',   group: 'execution',  badgeCls: 'pc-role-exec',   chipCls: 'role-chip-patrol' },
-  auditor:  { label: '深度审计 (Auditor)',  shortLabel: 'Auditor',  tagLabel: 'auditor',  group: 'execution',  badgeCls: 'pc-role-review', chipCls: 'role-chip-auditor' },
-  memory:   { label: '记忆整理 (Memory)',   shortLabel: 'Memory',   tagLabel: 'memory',   group: 'execution',  badgeCls: 'pc-role-exec',   chipCls: 'role-chip-memory' },
+  auditor:     { label: '深度审计 (Auditor)',    shortLabel: 'Auditor',    tagLabel: 'auditor',     group: 'execution',  badgeCls: 'pc-role-review', chipCls: 'role-chip-auditor' },
+  tech_master: { label: '技术大师 (TechMaster)', shortLabel: 'TechMaster', tagLabel: 'tech_master', group: 'execution',  badgeCls: 'pc-role-exec',   chipCls: 'role-chip-tech-master' },
+  memory:      { label: '记忆整理 (Memory)',     shortLabel: 'Memory',     tagLabel: 'memory',      group: 'execution',  badgeCls: 'pc-role-exec',   chipCls: 'role-chip-memory' },
 };
 
 // @table:ui object=MemberBusinessStatus kind=member_business_status_meta module=ui

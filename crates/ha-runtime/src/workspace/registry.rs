@@ -414,6 +414,15 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
                 report_channel: "独立审计会话".into(),
             },
             AgentNode {
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::TechMaster),
+                role: "tech_master".into(),
+                name: "技术大师 TechMaster".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                live_task_count: 0,
+                report_channel: "独立技术攻坚会话".into(),
+            },
+            AgentNode {
                 key: ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.into(),
                 role: "patrol".into(),
                 name: "全局巡检 Agent".into(),
@@ -460,6 +469,15 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
                 runtime_status: Some(AgentRuntimeStatus::Idle),
                 live_task_count: 0,
                 report_channel: "独立审计会话".into(),
+            },
+            AgentNode {
+                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::TechMaster),
+                role: "tech_master".into(),
+                name: "技术大师 TechMaster".into(),
+                live: true,
+                runtime_status: Some(AgentRuntimeStatus::Idle),
+                live_task_count: 0,
+                report_channel: "独立技术攻坚会话".into(),
             },
         ]
     };
@@ -568,6 +586,19 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
                         });
                         migrated = true;
                     }
+                    let tm_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::TechMaster);
+                    if !p.agents.iter().any(|a| a.key == tm_key || a.role == "tech_master") {
+                        p.agents.push(AgentNode {
+                            key: tm_key,
+                            role: "tech_master".into(),
+                            name: "技术大师 TechMaster".into(),
+                            live: true,
+                            runtime_status: Some(AgentRuntimeStatus::Idle),
+                            live_task_count: 0,
+                            report_channel: "独立技术攻坚会话".into(),
+                        });
+                        migrated = true;
+                    }
                     if !p.agents.iter().any(|a| a.key == ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY || a.role == "patrol") {
                         p.agents.push(AgentNode {
                             key: ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.into(),
@@ -627,6 +658,19 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
                                 runtime_status: Some(AgentRuntimeStatus::Idle),
                                 live_task_count: 0,
                                 report_channel: "独立审计会话".into(),
+                            });
+                            migrated = true;
+                        }
+                        let tm_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::TechMaster);
+                        if !p.agents.iter().any(|a| a.key == tm_key || a.role == "tech_master") {
+                            p.agents.push(AgentNode {
+                                key: tm_key,
+                                role: "tech_master".into(),
+                                name: "技术大师 TechMaster".into(),
+                                live: true,
+                                runtime_status: Some(AgentRuntimeStatus::Idle),
+                                live_task_count: 0,
+                                report_channel: "独立技术攻坚会话".into(),
                             });
                             migrated = true;
                         }

@@ -211,7 +211,9 @@ export function findCurrentSelection() {
         ? { key: state.agentKey, role: 'reviewer', name: '独立 Reviewer', live: true }
         : (state.agentKey.endsWith(':auditor')
             ? { key: state.agentKey, role: 'auditor', name: '深度审计 Auditor', live: true }
-            : null))
+            : (state.agentKey.endsWith(':tech_master')
+                ? { key: state.agentKey, role: 'tech_master', name: '技术大师 TechMaster', live: true }
+                : null)))
     : null;
   const agent = exactAgent || virtualPeerAgent || entry.p.agents.find((a) => a.role === 'ceo') || entry.p.agents[0] || null;
   return { scopeType: entry.scopeType, ws: entry.ws, proj: entry.p, agent };

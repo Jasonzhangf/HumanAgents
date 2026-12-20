@@ -191,6 +191,12 @@ pub const AGY_PROMPT_TEMPLATE_TABLE: &[AgyPromptTemplateRule] = &[
     },
     AgyPromptTemplateRule {
         is_native_mode: Some(true),
+        subagent_role: Some(Some(SubagentRole::TechMaster)),
+        is_readonly_role: None,
+        template: AgyPromptTemplateKind::NativeWorker,
+    },
+    AgyPromptTemplateRule {
+        is_native_mode: Some(true),
         subagent_role: Some(None),
         is_readonly_role: Some(true),
         template: AgyPromptTemplateKind::NativeReadonlyGeneric,

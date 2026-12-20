@@ -20,6 +20,8 @@ pub enum RoleProfileId {
     Reviewer,
     AuditorRole,
     AuditorSubagent,
+    TechMasterRole,
+    TechMasterSubagent,
     Memory,
     Patrol,
     DesignAuthor,
@@ -332,6 +334,15 @@ const ROUTES_AUDITOR: RoleApprovalRoutes = RoleApprovalRoutes {
     task_close_self_or_child: ApprovalRouteEntry::forbid("只读审计子任务通过 turn.end 收口"),
     escalate_single_hop_to_human: true,
 };
+const ROUTES_TECH_MASTER: RoleApprovalRoutes = RoleApprovalRoutes {
+    ask_user: ApprovalRouteEntry::human("技术大师仅在目标歧义或执行不可信样本/设备变更前向人类确认"),
+    ask_agent: ApprovalRouteEntry::explicit("技术大师子任务通过 ask.agent 回传发起方"),
+    workspace_path_sandbox: ApprovalRouteEntry::explicit("越界写入路径交显式 Agent 或人类确认"),
+    destructive_capability: ApprovalRouteEntry::human("破坏性能力单跳直达 human 审批"),
+    memory_proposal: ApprovalRouteEntry::forbid("技术大师不提报记忆提案"),
+    task_close_self_or_child: ApprovalRouteEntry::allow("技术大师独立会话可关闭自身任务"),
+    escalate_single_hop_to_human: true,
+};
 
 const fn leaf_no_dispatch(profile: RoleProfileId, blocks_cross_project: bool) -> TaskDispatchPolicyRule {
     TaskDispatchPolicyRule {
@@ -583,6 +594,64 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
         dispatch: leaf_no_dispatch(RoleProfileId::AuditorSubagent, true),
         visibility: vis_isolated(ConsoleAgentRole::Implicit),
         approval_routes: ROUTES_AUDITOR,
+    },
+    SwarmRolePolicyRow {
+        id: "tech_master_role",
+        profile: RoleProfileId::TechMasterRole,
+        scope: RoleScopeAndToolRule {
+            profile: RoleProfileId::TechMasterRole,
+            base_role: ConsoleAgentRole::TechMaster,
+            subagent_role: None,
+            execution_scope: ExecutionScopeKind::ProjectWorkspace,
+            external_inbound_allowed: false,
+            write_scope_extends_sandbox: true,
+            can_ask_user: true,
+            can_approve_internal: false,
+            can_approve_human: false,
+            can_force_reopen_or_resume: false,
+            can_emit_user_chat: false,
+            can_use_human_takeover_or_vault: false,
+            can_manage_global_workspace: false,
+            self_closes_on_turn_end: false,
+            requires_review_receipt_on_turn_end: false,
+            is_control_plane_slot: false,
+            allows_concurrent_runtime: false,
+            close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
+            tool_config_authority: ToolConfigAuthority::ProjectLocal,
+            rationale: "技术大师（Crack Anything）：直连用户与全量工程/逆向工具，专注技术攻坚，不处理 Ticket/Bug/巡检/记忆",
+        },
+        dispatch: leaf_no_dispatch(RoleProfileId::TechMasterRole, false),
+        visibility: vis_isolated(ConsoleAgentRole::TechMaster),
+        approval_routes: ROUTES_TECH_MASTER,
+    },
+    SwarmRolePolicyRow {
+        id: "tech_master_subagent",
+        profile: RoleProfileId::TechMasterSubagent,
+        scope: RoleScopeAndToolRule {
+            profile: RoleProfileId::TechMasterSubagent,
+            base_role: ConsoleAgentRole::Implicit,
+            subagent_role: Some(SubagentRole::TechMaster),
+            execution_scope: ExecutionScopeKind::WriteScopeOrWorkspace,
+            external_inbound_allowed: false,
+            write_scope_extends_sandbox: true,
+            can_ask_user: false,
+            can_approve_internal: false,
+            can_approve_human: false,
+            can_force_reopen_or_resume: false,
+            can_emit_user_chat: false,
+            can_use_human_takeover_or_vault: false,
+            can_manage_global_workspace: false,
+            self_closes_on_turn_end: false,
+            requires_review_receipt_on_turn_end: false,
+            is_control_plane_slot: false,
+            allows_concurrent_runtime: true,
+            close_authority_scope: TaskCloseAuthorityScope::SelfOrCreatorOnly,
+            tool_config_authority: ToolConfigAuthority::LeafExecutionOnly,
+            rationale: "内部技术大师子任务：全量工程与逆向执行能力，禁用人类交互工具",
+        },
+        dispatch: leaf_no_dispatch(RoleProfileId::TechMasterSubagent, true),
+        visibility: vis_isolated(ConsoleAgentRole::Implicit),
+        approval_routes: ROUTES_IMPLICIT,
     },
     SwarmRolePolicyRow {
         id: "memory",
@@ -1090,6 +1159,7 @@ const ALL_CONSOLE_ROLES: &[ConsoleAgentRole] = &[
     ConsoleAgentRole::Memory,
     ConsoleAgentRole::Patrol,
     ConsoleAgentRole::Auditor,
+    ConsoleAgentRole::TechMaster,
 ];
 const ALL_APPROVAL_TRIGGERS: &[ApprovalTrigger] = &[
     ApprovalTrigger::AskUser,
@@ -1150,8 +1220,8 @@ mod tests {
             assert!(!row.scope.requires_review_receipt_on_turn_end);
             seen.push(row.profile);
         }
-        assert_eq!(SWARM_ROLE_POLICY_TABLE.len(), 11);
-        assert_eq!(projected_approval_authority_rules().len(), 36);
+        assert_eq!(SWARM_ROLE_POLICY_TABLE.len(), 13);
+        assert_eq!(projected_approval_authority_rules().len(), 42);
     }
 
     #[test]

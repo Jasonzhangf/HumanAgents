@@ -851,6 +851,7 @@ fn reduce_waiting(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
                 | ha_types::ConsoleAgentRole::Ceo
                 | ha_types::ConsoleAgentRole::Patrol
                 | ha_types::ConsoleAgentRole::Auditor
+                | ha_types::ConsoleAgentRole::TechMaster
         )
     }) && s
         .pending_approval

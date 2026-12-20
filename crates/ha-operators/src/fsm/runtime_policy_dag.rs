@@ -81,6 +81,7 @@ fn role_key(role: ConsoleAgentRole) -> &'static str {
         ConsoleAgentRole::Memory => "memory",
         ConsoleAgentRole::Patrol => "patrol",
         ConsoleAgentRole::Auditor => "auditor",
+        ConsoleAgentRole::TechMaster => "tech_master",
     }
 }
 
@@ -92,6 +93,7 @@ fn parse_role_key(key: &str) -> Result<ConsoleAgentRole, String> {
         "memory" => Ok(ConsoleAgentRole::Memory),
         "patrol" => Ok(ConsoleAgentRole::Patrol),
         "auditor" => Ok(ConsoleAgentRole::Auditor),
+        "tech_master" => Ok(ConsoleAgentRole::TechMaster),
         other => Err(format!("unknown ConsoleAgentRole key `{other}`")),
     }
 }

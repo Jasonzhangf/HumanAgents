@@ -29,6 +29,7 @@ export const PROVIDER_ROLE_SLOT_TABLE = [
   { key: 'task_review', title: 'Task Review（任务审查）', fallbackKey: 'reviewer', builtInEffort: '默认: medium' },
   { key: 'memory_review', title: 'Memory Review（记忆审查）', builtInEffort: '默认: medium' },
   { key: 'auditor', title: '深度审计 Auditor（独立模型）', builtInEffort: '默认: medium' },
+  { key: 'tech_master', title: '技术大师 TechMaster（独立模型）', builtInEffort: '默认: high' },
   { key: 'patrol', title: '巡检 Patrol（专用模型）', builtInEffort: '默认' },
   { key: 'image_gen', title: '生图模型 ImageGen（统一生图）', builtInEffort: '默认' },
 ];

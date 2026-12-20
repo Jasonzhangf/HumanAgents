@@ -344,6 +344,11 @@ pub const DELEGATED_STEP_ROLE_LABEL_TABLE: &[DelegatedStepRoleLabelRule] = &[
         label: "Auditor",
     },
     DelegatedStepRoleLabelRule {
+        subagent_role: Some(SubagentRole::TechMaster),
+        console_role: None,
+        label: "TechMaster",
+    },
+    DelegatedStepRoleLabelRule {
         subagent_role: None,
         console_role: Some(ConsoleAgentRole::Implicit),
         label: "隐式执行",
@@ -372,6 +377,11 @@ pub const DELEGATED_STEP_ROLE_LABEL_TABLE: &[DelegatedStepRoleLabelRule] = &[
         subagent_role: None,
         console_role: Some(ConsoleAgentRole::Memory),
         label: "记忆",
+    },
+    DelegatedStepRoleLabelRule {
+        subagent_role: None,
+        console_role: Some(ConsoleAgentRole::TechMaster),
+        label: "技术大师",
     },
 ];
 

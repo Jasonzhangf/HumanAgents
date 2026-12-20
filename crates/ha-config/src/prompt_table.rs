@@ -27,6 +27,7 @@ pub enum PromptToolCategory {
     PatrolOps,
     MemoryOps,
     ReviewAuditOps,
+    TechMasterDirect,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +84,11 @@ pub const PROMPT_TOOL_CATEGORY_TABLE: &[ToolCategoryPromptLink] = &[
         category: PromptToolCategory::ReviewAuditOps,
         tool_summary: "review.write_report, swarm.list, swarm.read, turn.end",
         linked_items: &["role_reviewer"],
+    },
+    ToolCategoryPromptLink {
+        category: PromptToolCategory::TechMasterDirect,
+        tool_summary: "task.close, ask.user, browser.takeover, session.list, remote.*, browser.*, checkpoint.*, web.*",
+        linked_items: &["user_relation_tech_master", "problem_tech_master", "role_tech_master"],
     },
 ];
 
@@ -170,6 +176,18 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         summary: "非用户面角色与人类严格隔离（禁 ask.user）",
     },
     PromptItemDef {
+        id: "user_relation_tech_master",
+        block: PromptBlock::UserRelation,
+        rel_path: "prompts/items/user_relation_tech_master.md",
+        summary: "技术大师直面技术沟通、仅在目标歧义/执行不可信样本前 ask.user、子任务模式回传发起方",
+    },
+    PromptItemDef {
+        id: "problem_tech_master",
+        block: PromptBlock::ProblemHandling,
+        rel_path: "prompts/items/problem_tech_master.md",
+        summary: "技术大师失败即信号、单变量实验、穷尽全部可达技术路线后才报阻塞",
+    },
+    PromptItemDef {
         id: "role_ceo",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_ceo.md",
@@ -216,6 +234,12 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_reviewer.md",
         summary: "独立只读 Reviewer：四维唯一性检查、.md 报告与 10 轮熔断直交闭环",
+    },
+    PromptItemDef {
+        id: "role_tech_master",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_tech_master.md",
+        summary: "技术大师（Crack Anything）：纯技术聚焦、证据优先取证与全栈工具链协同",
     },
 ];
 
@@ -392,6 +416,37 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "role_reviewer",
         ],
         routed_skills: &["internal-collaboration-ticket", "internal-tools"],
+    },
+    PromptRoleSpec {
+        role_id: "tech_master",
+        title: "Technical Master (Crack Anything)",
+        compiled_filename: "tech_master.md",
+        tool_categories: &[
+            PromptToolCategory::CodeIntelRead,
+            PromptToolCategory::WorkspaceWrite,
+            PromptToolCategory::TechMasterDirect,
+            PromptToolCategory::AgentEscalation,
+        ],
+        item_ids: &[
+            "core_identity",
+            "tools_intel_read",
+            "tools_workspace_write",
+            "user_relation_tech_master",
+            "problem_tech_master",
+            "role_tech_master",
+        ],
+        routed_skills: &[
+            "tech-master-workbench",
+            "reverse-engineer-anything",
+            "craft-anything",
+            "reverse-workbench",
+            "apk-reverse",
+            "ghidra-cli",
+            "binary-reverse-engineering",
+            "internal-tools",
+            "web-search",
+            "zterm-file-delivery",
+        ],
     },
 ];
 

@@ -12,6 +12,7 @@ pub const SWARM_ROLE_LABEL_TABLE: &[(Option<SubagentRole>, &'static str)] = &[
     (Some(SubagentRole::Worker), "worker"),
     (Some(SubagentRole::Reviewer), "reviewer"),
     (Some(SubagentRole::Auditor), "auditor"),
+    (Some(SubagentRole::TechMaster), "tech_master"),
     (None, "lead"),
 ];
 

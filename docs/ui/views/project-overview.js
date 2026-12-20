@@ -33,6 +33,7 @@ export const OWNER_ROLE_LABEL_TABLE = {
   reviewer: 'Reviewer',
   patrol: '巡检',
   auditor: '深度审计',
+  tech_master: '技术大师',
 };
 
 // @table:ui object=OverviewAttentionKind kind=overview_attention_kinds module=project_overview
@@ -67,7 +68,7 @@ export function renderInternalUrgentProgressHtml(item) {
   const pillsHtml = `<span class="pc-status-badge ${esc(meta.badgeCls)}" style="display:inline-flex;align-items:center;gap:5px;">${dotHtml}${esc(prog.label)}</span>${timerHtml}`;
   const rawActor = prog.actorLabel ? String(prog.actorLabel).trim() : '';
   const actorDisplay = rawActor
-    ? (/:(?:explicit|implicit|ceo|memory|patrol|auditor)$/i.test(rawActor) ? formatOwnerLabel(rawActor) : rawActor)
+    ? (/:(?:explicit|implicit|ceo|memory|patrol|auditor|tech_master)$/i.test(rawActor) ? formatOwnerLabel(rawActor) : rawActor)
     : '';
   const guidanceText = actorDisplay ? `${prog.label}（${actorDisplay}）` : String(prog.label || '');
   return { pillsHtml, guidanceText };

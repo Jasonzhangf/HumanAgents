@@ -91,17 +91,27 @@ fn main() {
         let has_human_channel = role
             .tool_categories
             .contains(&PromptToolCategory::HumanChannel);
+        let has_tech_master_direct = role
+            .tool_categories
+            .contains(&PromptToolCategory::TechMasterDirect);
         let has_human_rel = role.item_ids.contains(&"user_relation_explicit_ceo");
         let has_isolated_rel = role.item_ids.contains(&"user_relation_isolated");
+        let has_tech_master_rel = role.item_ids.contains(&"user_relation_tech_master");
         if has_human_channel {
             assert!(
-                has_human_rel && !has_isolated_rel,
+                has_human_rel && !has_isolated_rel && !has_tech_master_rel,
                 "role `{}` exposes HumanChannel so it must include `user_relation_explicit_ceo` and exclude `user_relation_isolated`",
+                role.role_id
+            );
+        } else if has_tech_master_direct {
+            assert!(
+                has_tech_master_rel && !has_human_rel && !has_isolated_rel,
+                "role `{}` exposes TechMasterDirect so it must include `user_relation_tech_master` and exclude `user_relation_explicit_ceo` and `user_relation_isolated`",
                 role.role_id
             );
         } else {
             assert!(
-                !has_human_rel && has_isolated_rel,
+                !has_human_rel && has_isolated_rel && !has_tech_master_rel,
                 "role `{}` has no HumanChannel so it must include `user_relation_isolated` and exclude `user_relation_explicit_ceo`",
                 role.role_id
             );
@@ -293,7 +303,8 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
             | RoleSurfaceMask::MEMORY.0
             | RoleSurfaceMask::SUB_REVIEWER.0
             | RoleSurfaceMask::SUB_AUDITOR.0
-            | RoleSurfaceMask::SUB_WORKER.0,
+            | RoleSurfaceMask::SUB_WORKER.0
+            | RoleSurfaceMask::SUB_TECH_MASTER.0,
     );
     for human_tool in ["ask.user", "user.reply", "user.present", "browser.takeover", "vault.request_credential"] {
         let r = seen.get(human_tool).expect("human-only tool exists");
@@ -374,6 +385,14 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
             !r.roles.contains(RoleSurfaceMask::SUB_WORKER),
             "leaf SUB_WORKER must never expose `{worker_forbidden}`"
         );
+        assert!(
+            !r.roles.contains(RoleSurfaceMask::TECH_MASTER),
+            "TECH_MASTER must never expose `{worker_forbidden}`"
+        );
+        assert!(
+            !r.roles.contains(RoleSurfaceMask::SUB_TECH_MASTER),
+            "SUB_TECH_MASTER must never expose `{worker_forbidden}`"
+        );
     }
 
     let surfaces: &[(&str, &str, RoleSurfaceMask)] = &[
@@ -383,9 +402,11 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
         ("TOOLS_IMPLICIT", "MODEL_TOOLS_IMPLICIT", RoleSurfaceMask::IMPLICIT),
         ("TOOLS_MEMORY", "MODEL_TOOLS_MEMORY", RoleSurfaceMask::MEMORY),
         ("TOOLS_AUDITOR", "MODEL_TOOLS_AUDITOR", RoleSurfaceMask::AUDITOR),
+        ("TOOLS_TECH_MASTER", "MODEL_TOOLS_TECH_MASTER", RoleSurfaceMask::TECH_MASTER),
         ("TOOLS_SUB_REVIEWER", "MODEL_TOOLS_SUB_REVIEWER", RoleSurfaceMask::SUB_REVIEWER),
         ("TOOLS_SUB_AUDITOR", "MODEL_TOOLS_SUB_AUDITOR", RoleSurfaceMask::SUB_AUDITOR),
         ("TOOLS_SUB_WORKER", "MODEL_TOOLS_SUB_WORKER", RoleSurfaceMask::SUB_WORKER),
+        ("TOOLS_SUB_TECH_MASTER", "MODEL_TOOLS_SUB_TECH_MASTER", RoleSurfaceMask::SUB_TECH_MASTER),
         ("TOOLS_DESIGN_AUTHOR", "MODEL_TOOLS_DESIGN_AUTHOR", RoleSurfaceMask::DESIGN_AUTHOR),
         ("TOOLS_DESIGN_READONLY", "MODEL_TOOLS_DESIGN_READONLY", RoleSurfaceMask::DESIGN_READONLY),
     ];

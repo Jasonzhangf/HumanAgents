@@ -105,6 +105,7 @@ pub enum SubagentRole {
     #[serde(alias = "planner")]
     Worker,
     Auditor,
+    TechMaster,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -645,6 +645,7 @@ const UI_AGENT_ROLE_SURFACE_TABLE = {
   ceo: { interactiveComposer: true, userFacingSession: true },
   explicit: { interactiveComposer: true, userFacingSession: true },
   auditor: { interactiveComposer: true, userFacingSession: false },
+  tech_master: { interactiveComposer: true, userFacingSession: false },
   implicit: { interactiveComposer: false, userFacingSession: false },
   memory: { interactiveComposer: false, userFacingSession: false },
   patrol: { interactiveComposer: false, userFacingSession: false },

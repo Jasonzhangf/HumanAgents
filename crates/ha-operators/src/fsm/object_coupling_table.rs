@@ -598,6 +598,7 @@ pub const COMM_SEND_PARENT_POLICY_TABLE: &[CommSendParentPolicy] = &[
     CommSendParentPolicy { role: ConsoleAgentRole::Memory, attach_sender_as_parent: false, creator_mode: CommSendCreatorMode::TargetProjectExplicit },
     CommSendParentPolicy { role: ConsoleAgentRole::Patrol, attach_sender_as_parent: false, creator_mode: CommSendCreatorMode::TargetProjectExplicit },
     CommSendParentPolicy { role: ConsoleAgentRole::Auditor, attach_sender_as_parent: false, creator_mode: CommSendCreatorMode::TargetProjectExplicit },
+    CommSendParentPolicy { role: ConsoleAgentRole::TechMaster, attach_sender_as_parent: false, creator_mode: CommSendCreatorMode::TargetProjectExplicit },
 ];
 
 pub fn evaluate_comm_send_parent_policy(sender_role: ConsoleAgentRole) -> CommSendParentPolicy {

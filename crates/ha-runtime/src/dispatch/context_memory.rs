@@ -897,6 +897,7 @@ fn classify_swarm_role_label(snap: &ha_types::TaskSnapshot) -> &'static str {
         Some(ha_types::SubagentRole::Worker) => "worker",
         Some(ha_types::SubagentRole::Reviewer) => "reviewer",
         Some(ha_types::SubagentRole::Auditor) => "auditor",
+        Some(ha_types::SubagentRole::TechMaster) => "tech_master",
         None => {
             let r = snap
                 .agent_key
@@ -909,6 +910,7 @@ fn classify_swarm_role_label(snap: &ha_types::TaskSnapshot) -> &'static str {
                 ha_types::ConsoleAgentRole::Patrol => "patrol",
                 ha_types::ConsoleAgentRole::Memory => "memory",
                 ha_types::ConsoleAgentRole::Auditor => "auditor",
+                ha_types::ConsoleAgentRole::TechMaster => "tech_master",
             }
         }
     }

@@ -184,6 +184,7 @@ impl KernelRuntime {
                 ha_types::ConsoleAgentRole::Memory => format!("{pname} · 记忆 Agent"),
                 ha_types::ConsoleAgentRole::Patrol => format!("{pname} · 巡检 Agent"),
                 ha_types::ConsoleAgentRole::Auditor => format!("{pname} · 深度审计 Auditor"),
+                ha_types::ConsoleAgentRole::TechMaster => format!("{pname} · 技术大师 TechMaster"),
             }
         };
 
@@ -275,6 +276,7 @@ impl KernelRuntime {
                 Some(ha_types::SubagentRole::Worker) => Some("Worker（执行）"),
                 Some(ha_types::SubagentRole::Reviewer) => Some("Reviewer（审查）"),
                 Some(ha_types::SubagentRole::Auditor) => Some("Auditor（深度审计）"),
+                Some(ha_types::SubagentRole::TechMaster) => Some("TechMaster（技术大师）"),
                 None => None,
             };
             let directive_summary: String = s.directive.trim().chars().take(240).collect();

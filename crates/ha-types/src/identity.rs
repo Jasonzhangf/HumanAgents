@@ -195,6 +195,7 @@ pub fn agent_key_for_project(project_id: &str, role: ConsoleAgentRole) -> String
         ConsoleAgentRole::Memory => DEFAULT_GLOBAL_MEMORY_AGENT_KEY.to_string(),
         ConsoleAgentRole::Patrol => DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string(),
         ConsoleAgentRole::Auditor => format!("{pid}:auditor"),
+        ConsoleAgentRole::TechMaster => format!("{pid}:tech_master"),
     }
 }
 
@@ -271,6 +272,9 @@ pub fn display_name_for_agent_key(agent_key: &str) -> String {
     if agent_key.ends_with(":auditor") {
         return "深度审计 Auditor".to_string();
     }
+    if agent_key.ends_with(":tech_master") {
+        return "技术大师 TechMaster".to_string();
+    }
     if agent_key.ends_with(":ceo") {
         return "CEO".to_string();
     }
@@ -286,6 +290,7 @@ pub enum ConsoleAgentRole {
     Memory,
     Patrol,
     Auditor,
+    TechMaster,
 }
 
 impl ConsoleAgentRole {
@@ -300,6 +305,8 @@ impl ConsoleAgentRole {
             Self::Patrol
         } else if agent_key.ends_with(":auditor") {
             Self::Auditor
+        } else if agent_key.ends_with(":tech_master") {
+            Self::TechMaster
         } else {
             Self::Explicit
         }
@@ -331,7 +338,7 @@ pub struct ProjectConcurrencyConfig {
 /// `Explicit`, which makes `"proj:`", `"a:b:c"`, `"user"` and `""` all look like valid
 /// Explicit agents. Inbound request gates must never inherit that leniency, so the
 /// canonical parser rejects anything that is not exactly `<project>:<known-role>`.
-pub const CANONICAL_AGENT_ROLE_SEGMENTS: [&str; 7] = ["ceo", "explicit", "interaction", "implicit", "memory", "patrol", "auditor"];
+pub const CANONICAL_AGENT_ROLE_SEGMENTS: [&str; 8] = ["ceo", "explicit", "interaction", "implicit", "memory", "patrol", "auditor", "tech_master"];
 
 /// Why a candidate `agent_key` is not a canonical `<project>:<role>` key.
 ///
@@ -411,7 +418,10 @@ impl CanonicalAgentKey {
     pub fn is_user_facing(&self) -> bool {
         matches!(
             self.role,
-            ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit | ConsoleAgentRole::Auditor
+            ConsoleAgentRole::Ceo
+                | ConsoleAgentRole::Explicit
+                | ConsoleAgentRole::Auditor
+                | ConsoleAgentRole::TechMaster
         )
     }
 }
@@ -463,6 +473,7 @@ pub fn parse_canonical_agent_key(raw: &str) -> Result<CanonicalAgentKey, AgentKe
         "memory" => (ConsoleAgentRole::Memory, "memory"),
         "patrol" => (ConsoleAgentRole::Patrol, "patrol"),
         "auditor" => (ConsoleAgentRole::Auditor, "auditor"),
+        "tech_master" => (ConsoleAgentRole::TechMaster, "tech_master"),
         _ => return Err(reject(AgentKeyParseReason::UnknownRoleSegment)),
     };
     let project_id = canonical_project_id(project_raw).to_string();

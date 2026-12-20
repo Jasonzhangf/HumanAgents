@@ -370,7 +370,10 @@ pub fn normalize_origin_to_explicit_hub(agent: &str) -> String {
     }
     match ConsoleAgentRole::from_agent_key(trimmed) {
         ConsoleAgentRole::Ceo => DEFAULT_CEO_AGENT_KEY.to_string(),
-        ConsoleAgentRole::Explicit | ConsoleAgentRole::Patrol | ConsoleAgentRole::Auditor => {
+        ConsoleAgentRole::Explicit
+        | ConsoleAgentRole::Patrol
+        | ConsoleAgentRole::Auditor
+        | ConsoleAgentRole::TechMaster => {
             trimmed.to_string()
         }
         ConsoleAgentRole::Implicit | ConsoleAgentRole::Memory => {

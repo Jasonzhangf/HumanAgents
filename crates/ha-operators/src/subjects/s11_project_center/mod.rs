@@ -135,6 +135,8 @@ fn role_code_for_actor(actor_key: &str, subagent_role: Option<SubagentRole>) -> 
         "reviewer"
     } else if matches!(subagent_role, Some(SubagentRole::Auditor)) {
         "auditor"
+    } else if matches!(subagent_role, Some(SubagentRole::TechMaster)) {
+        "tech_master"
     } else if id.is_ceo {
         "ceo"
     } else if id.is_explicit {
@@ -149,6 +151,7 @@ fn role_code_for_actor(actor_key: &str, subagent_role: Option<SubagentRole>) -> 
             ConsoleAgentRole::Patrol => "patrol",
             ConsoleAgentRole::Memory => "memory",
             ConsoleAgentRole::Auditor => "auditor",
+            ConsoleAgentRole::TechMaster => "tech_master",
         }
     }
 }

@@ -39,10 +39,14 @@ mod tests {
     #[test]
     fn builtin_skills_have_valid_frontmatter_and_no_legacy_gp_mvp() {
         let entries = builtin_skill_entries();
-        assert_eq!(entries.len(), 12);
+        assert_eq!(entries.len(), 13);
         assert!(
             entries.iter().any(|(name, _)| *name == "fsm-operator-architecture"),
             "builtin skills must bundle `fsm-operator-architecture`"
+        );
+        assert!(
+            entries.iter().any(|(name, _)| *name == "tech-master-workbench"),
+            "builtin skills must bundle `tech-master-workbench`"
         );
         for (name, content) in entries {
             assert!(
@@ -150,8 +154,14 @@ mod tests {
             SubagentRole::Reviewer,
             SubagentRole::Auditor,
             SubagentRole::Worker,
+            SubagentRole::TechMaster,
         ] {
-            let tools = authorized_tools_for_mask(match sub { SubagentRole::Reviewer => RoleSurfaceMask::SUB_REVIEWER, SubagentRole::Auditor => RoleSurfaceMask::SUB_AUDITOR, SubagentRole::Worker => RoleSurfaceMask::SUB_WORKER });
+            let tools = authorized_tools_for_mask(match sub {
+                SubagentRole::Reviewer => RoleSurfaceMask::SUB_REVIEWER,
+                SubagentRole::Auditor => RoleSurfaceMask::SUB_AUDITOR,
+                SubagentRole::Worker => RoleSurfaceMask::SUB_WORKER,
+                SubagentRole::TechMaster => RoleSurfaceMask::SUB_TECH_MASTER,
+            });
             for h in human_only {
                 assert!(
                     !tools.contains(&h),
@@ -230,6 +240,7 @@ mod tests {
             ConsoleAgentRole::Implicit,
             ConsoleAgentRole::Memory,
             ConsoleAgentRole::Auditor,
+            ConsoleAgentRole::TechMaster,
         ] {
             assert!(
                 default_allowed_tools(role).contains(&"plan.update"),
@@ -240,8 +251,14 @@ mod tests {
             SubagentRole::Reviewer,
             SubagentRole::Auditor,
             SubagentRole::Worker,
+            SubagentRole::TechMaster,
         ] {
-            let tools = authorized_tools_for_mask(match sub { SubagentRole::Reviewer => RoleSurfaceMask::SUB_REVIEWER, SubagentRole::Auditor => RoleSurfaceMask::SUB_AUDITOR, SubagentRole::Worker => RoleSurfaceMask::SUB_WORKER });
+            let tools = authorized_tools_for_mask(match sub {
+                SubagentRole::Reviewer => RoleSurfaceMask::SUB_REVIEWER,
+                SubagentRole::Auditor => RoleSurfaceMask::SUB_AUDITOR,
+                SubagentRole::Worker => RoleSurfaceMask::SUB_WORKER,
+                SubagentRole::TechMaster => RoleSurfaceMask::SUB_TECH_MASTER,
+            });
             assert!(
                 tools.contains(&"plan.update"),
                 "subagent role {sub:?} must expose `plan.update`"
@@ -665,6 +682,60 @@ model = "claude-sonnet-4-6"
     }
 
     #[test]
+    fn tech_master_prompt_and_tool_surface_enforce_pure_technical_contract() {
+        use ha_types::ConsoleAgentRole;
+        let standalone = prompt_profile(ConsoleAgentRole::TechMaster, None);
+        let subagent = prompt_profile(ConsoleAgentRole::Implicit, Some(SubagentRole::TechMaster));
+        assert_eq!(standalone.id, "tech_master");
+        assert_eq!(subagent.id, "tech_master");
+        assert!(!standalone.shared_subagent_cache);
+        assert!(standalone.prompt.contains("Crack Anything"));
+        assert!(standalone.prompt.contains("tech-master-workbench"));
+        assert!(standalone.prompt.contains("reverse-engineer-anything"));
+        assert!(standalone.prompt.contains("craft-anything"));
+
+        let routed = routed_skills_for_agent(ConsoleAgentRole::TechMaster, None)
+            .expect("tech_master routed skills");
+        for skill in [
+            "tech-master-workbench",
+            "reverse-engineer-anything",
+            "craft-anything",
+            "reverse-workbench",
+            "apk-reverse",
+            "ghidra-cli",
+            "binary-reverse-engineering",
+            "web-search",
+        ] {
+            assert!(routed.contains(&skill), "tech_master must route `{skill}`");
+        }
+        assert!(
+            builtin_skill_entries()
+                .iter()
+                .any(|(name, body)| *name == "tech-master-workbench" && body.contains("name: tech-master-workbench"))
+        );
+
+        let standalone_tools = default_allowed_tools(ConsoleAgentRole::TechMaster);
+        let sub_tools = authorized_tools_for_mask(RoleSurfaceMask::SUB_TECH_MASTER);
+        for required in ["read_file", "write_file", "edit_file", "exec_command", "code.query", "remote.exec", "browser.op", "checkpoint.save", "turn.end"] {
+            assert!(standalone_tools.contains(&required), "TECH_MASTER missing `{required}`");
+            assert!(sub_tools.contains(&required), "SUB_TECH_MASTER missing `{required}`");
+        }
+        assert!(standalone_tools.contains(&"ask.user"));
+        assert!(standalone_tools.contains(&"task.close"));
+        assert!(standalone_tools.contains(&"browser.takeover"));
+        assert!(!sub_tools.contains(&"ask.user"));
+        assert!(!sub_tools.contains(&"task.close"));
+        assert!(!sub_tools.contains(&"browser.takeover"));
+        assert!(sub_tools.contains(&"ask.agent"));
+        assert!(sub_tools.contains(&"permission.request"));
+
+        for forbidden in ["swarm.spawn", "task.create", "task.handoff", "ticket.create", "bug.create", "patrol.subscribe", "memory.propose_approval", "user.reply", "user.present"] {
+            assert!(!standalone_tools.contains(&forbidden), "TECH_MASTER must not expose `{forbidden}`");
+            assert!(!sub_tools.contains(&forbidden), "SUB_TECH_MASTER must not expose `{forbidden}`");
+        }
+    }
+
+    #[test]
     fn default_kernel_config_disables_automatic_provider_probes() {
         let dir = std::env::temp_dir().join(format!("ha-cfg-probe-default-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -685,9 +756,11 @@ model = "claude-sonnet-4-6"
             RoleSurfaceMask::PATROL,
             RoleSurfaceMask::MEMORY,
             RoleSurfaceMask::AUDITOR,
+            RoleSurfaceMask::TECH_MASTER,
             RoleSurfaceMask::SUB_WORKER,
             RoleSurfaceMask::SUB_REVIEWER,
             RoleSurfaceMask::SUB_AUDITOR,
+            RoleSurfaceMask::SUB_TECH_MASTER,
             RoleSurfaceMask::DESIGN_AUTHOR,
             RoleSurfaceMask::DESIGN_READONLY,
         ];
@@ -727,6 +800,7 @@ model = "claude-sonnet-4-6"
         }
         for mask in [
             RoleSurfaceMask::AUDITOR,
+            RoleSurfaceMask::TECH_MASTER,
             RoleSurfaceMask::DESIGN_AUTHOR,
             RoleSurfaceMask::DESIGN_READONLY,
         ] {
@@ -767,6 +841,8 @@ model = "claude-sonnet-4-6"
                 RoleSurfaceMask::CEO,
                 RoleSurfaceMask::IMPLICIT,
                 RoleSurfaceMask::SUB_WORKER,
+                RoleSurfaceMask::TECH_MASTER,
+                RoleSurfaceMask::SUB_TECH_MASTER,
             ] {
                 assert!(
                     authorized_tools_for_mask(allowed).contains(&mut_tool)

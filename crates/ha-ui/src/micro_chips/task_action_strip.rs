@@ -22,6 +22,7 @@ fn role_icon_and_tag(snap: &TaskSnapshot) -> (IconId, &'static str) {
         Some(SubagentRole::Reviewer) => (IconId::ToolAudit, "[Reviewer]"),
         Some(SubagentRole::Auditor) => (IconId::ToolAudit, "[Auditor]"),
         Some(SubagentRole::Worker) => (IconId::ToolBash, "[Worker]"),
+        Some(SubagentRole::TechMaster) => (IconId::ToolBash, "[TechMaster]"),
         None => {
             if snap.is_design_member() {
                 (IconId::PanelDesign, "[Design]")
