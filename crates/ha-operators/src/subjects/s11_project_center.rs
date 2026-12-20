@@ -10,7 +10,7 @@
 //! `IndexedProjectTopology` is memoized once via `OnceLock`, eliminating multi-pass full-table
 //! clones and scans across `Overview`, `Board`, `Members`, and `Graph`.
 
-use crate::shared_chips::{shared_actor_role_identity, shared_task_lifecycle_flags};
+use crate::shared_chips::{shared_actor_role_identity, shared_task_card_summary, shared_task_lifecycle_flags};
 use crate::dag_sched_op::evaluate_dependency_wait_edge_in_scope;
 use crate::fsm::{lookup_dispatch_purpose_policy, EnabledOp, TaskOp};
 use crate::subjects::s11_projection::s11_dead_upstream_audit_projection;
@@ -42,36 +42,6 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
-pub fn role_label_for_task(snap: &TaskSnapshot) -> &'static str {
-    let key = snap
-        .current_owner
-        .as_deref()
-        .or(snap.agent_key.as_deref())
-        .unwrap_or("");
-    let id = shared_actor_role_identity(key, snap.subagent_role, snap.is_design_member());
-    if id.is_worker {
-        "worker"
-    } else if id.is_reviewer {
-        "reviewer"
-    } else if matches!(snap.subagent_role, Some(SubagentRole::Auditor)) {
-        "auditor"
-    } else if id.is_ceo {
-        "ceo"
-    } else if id.is_explicit {
-        "explicit"
-    } else if id.is_implicit {
-        "implicit"
-    } else {
-        match ConsoleAgentRole::from_agent_key(key) {
-            ConsoleAgentRole::Ceo => "ceo",
-            ConsoleAgentRole::Explicit => "explicit",
-            ConsoleAgentRole::Implicit => "implicit",
-            ConsoleAgentRole::Patrol => "patrol",
-            ConsoleAgentRole::Memory => "memory",
-            ConsoleAgentRole::Auditor => "auditor",
-        }
-    }
-}
 
 /// Strip noisy machine-generated wake/dispatch wrappers and trailing error code tags
 /// for clean UI scanning, keeping original `title` untouched for technical inspection.
@@ -1668,7 +1638,7 @@ fn build_project_overview_json(
                     "title": s.title,
                     "displayTitle": clean_display_title(&s.title),
                     "owner": owner,
-                    "ownerRole": role_label_for_task(s),
+                    "ownerRole": shared_task_card_summary(s).role_label,
                     "sourceMachine": attr.source_machine,
                     "sourceProjectId": attr.source_project_id,
                     "sourceProjectName": attr.source_project_name,
@@ -2212,7 +2182,7 @@ fn build_project_overview_json(
                         "title": s.title,
                         "displayTitle": display_title,
                         "owner": owner,
-                        "ownerRole": role_label_for_task(s),
+                        "ownerRole": shared_task_card_summary(s).role_label,
                         "subagentRole": s.subagent_role,
                         "sourceMachine": attr.source_machine,
                         "sourceProjectId": attr.source_project_id,
@@ -2447,7 +2417,7 @@ fn build_project_board_json(
                 "title": s.title,
                 "owner": owner,
                 "issuer": issuer,
-                "role": role_label_for_task(s),
+                "role": shared_task_card_summary(s).role_label,
                 "status": s.status,
                 "boardLane": cf.board_col.as_str(),
                 "terminalOutcome": terminal_outcome,
@@ -2890,7 +2860,7 @@ fn rank_execution_member_dual_status(
                 .as_deref()
                 .or(s.current_owner.as_deref())
                 .unwrap_or(&ctx.default_implicit);
-            let role = role_label_for_task(s);
+            let role = shared_task_card_summary(s).role_label;
             seen_exec_members.insert((agent_key.to_string(), role))
         })
         .take(mgmt.exec_member_limit)
@@ -2902,7 +2872,7 @@ fn rank_execution_member_dual_status(
                 .as_deref()
                 .or(s.current_owner.as_deref())
                 .unwrap_or(&ctx.default_implicit);
-            let role = role_label_for_task(s);
+            let role = shared_task_card_summary(s).role_label;
             let is_active_task = cf.board_col != ProjectCenterBoardColumn::Done;
             let progress = pt.current_progress();
             let last_act = if !pt.last_activity_at.is_empty() {
@@ -3087,7 +3057,7 @@ fn synthesize_decomposition_and_dep_edges(
                         "parentTaskId": s.parent_task_id,
                         "parentStatus": parent_status,
                         "owner": s.current_owner,
-                        "role": role_label_for_task(s),
+                        "role": shared_task_card_summary(s).role_label,
                         "status": s.status,
                         "stage": s.stage,
                         "active": pt.runtime_status == AgentRuntimeStatus::Busy,
@@ -3246,7 +3216,7 @@ fn synthesize_decomposition_and_dep_edges(
                 delivery_outcome: s.delivery_outcome,
             })
             .expect("S11GraphSemanticAbstractionPlan is infallible");
-        let sem_role = resolve_graph_semantic_role(role_label_for_task(s)).unwrap_or("任务执行");
+        let sem_role = resolve_graph_semantic_role(shared_task_card_summary(s).role_label).unwrap_or("任务执行");
 
         semantic_title_by_id.insert(s.task_id.clone(), sem_title);
         record_badges_by_id.insert(s.task_id.clone(), badges);
@@ -3680,7 +3650,7 @@ fn compute_critical_path_and_audit_overlay(
             "treeDepth": tree_depth_by_id.get(tid).copied().unwrap_or(0),
             "parentTaskId": parent_in_scope,
             "owner": owner,
-            "role": role_label_for_task(s),
+            "role": shared_task_card_summary(s).role_label,
             "status": s.status,
             "businessStatus": cf.business_status,
             "runtimeStatus": cf.runtime_status,

@@ -1,0 +1,61 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/shared-chip-replace-final-20261220-20261219",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1220-SHARED-ROLE-LABEL-OWNER",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/shared_chips.rs",
+    "crates/ha-operators/src/subjects/s11_project_center.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test shared_role_label_replacement_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest whitebox_shared_task_card_role_label_prefers_current_owner_slot ... FAILED\ntest whitebox_shared_task_card_role_label_covers_auditor_subagent ... FAILED\n\nfailures:\n\n---- whitebox_shared_task_card_role_label_prefers_current_owner_slot stdout ----\n\nthread 'whitebox_shared_task_card_role_label_prefers_current_owner_slot' (24534893) panicked at crates/ha-operators/tests/shared_role_label_replacement_whitebox.rs:33:5:\nassertion `left == right` failed\n  left: \"Explicit\"\n right: \"patrol\"\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- whitebox_shared_task_card_role_label_covers_auditor_subagent stdout ----\n\nthread 'whitebox_shared_task_card_role_label_covers_auditor_subagent' (24534892) panicked at crates/ha-operators/tests/shared_role_label_replacement_whitebox.rs:25:5:\nassertion `left == right` failed\n  left: \"Agent\"\n right: \"auditor\"\n\n\nfailures:\n    whitebox_shared_task_card_role_label_covers_auditor_subagent\n    whitebox_shared_task_card_role_label_prefers_current_owner_slot\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/shared_role_label_replacement_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_role_label_replacement_whitebox-5484cfcaa36719e1)\nerror: test failed, to rerun pass `-p ha-operators --test shared_role_label_replacement_whitebox`\n",
+    "ran_at": "2026-12-20T03:14:26Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test shared_role_label_replacement_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_task_card_role_label_matches_ui_role_vocabulary ... FAILED\n\nfailures:\n\n---- blackbox_task_card_role_label_matches_ui_role_vocabulary stdout ----\n\nthread 'blackbox_task_card_role_label_matches_ui_role_vocabulary' (24534945) panicked at crates/ha-runtime/tests/shared_role_label_replacement_blackbox.rs:21:5:\nassertion `left == right` failed\n  left: \"Agent\"\n right: \"auditor\"\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    blackbox_task_card_role_label_matches_ui_role_vocabulary\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/shared_role_label_replacement_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_role_label_replacement_blackbox-a92c448c0bca1fca)\nerror: test failed, to rerun pass `-p ha-runtime --test shared_role_label_replacement_blackbox`\n",
+    "ran_at": "2026-12-20T03:14:26Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test shared_role_label_replacement_whitebox --test phase3_shared_microchips_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest whitebox_shared_task_card_projection_chip_composes_lifecycle_role_and_review ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 2 tests\ntest whitebox_shared_task_card_role_label_prefers_current_owner_slot ... ok\ntest whitebox_shared_task_card_role_label_covers_auditor_subagent ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s\n     Running tests/phase3_shared_microchips_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/phase3_shared_microchips_whitebox-fa2845361afab089)\n     Running tests/shared_role_label_replacement_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_role_label_replacement_whitebox-5484cfcaa36719e1)\n",
+    "ran_at": "2026-12-20T03:15:11Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test shared_role_label_replacement_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_task_card_role_label_matches_ui_role_vocabulary ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/shared_role_label_replacement_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_role_label_replacement_blackbox-a92c448c0bca1fca)\n",
+    "ran_at": "2026-12-20T03:15:12Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 439,
+    "circuits": 121,
+    "chips": 266,
+    "registered_chips": 131,
+    "objects": 29,
+    "relations": 21,
+    "transitions": 234,
+    "permissions": 200,
+    "sealed_refs": 8,
+    "indexed_files": 141,
+    "reused_step_fns": 7,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-20T03:15:13Z",
+  "bug_bound_at": "2026-12-20T03:14:26Z",
+  "verified_at": "2026-12-20T03:15:13Z"
+}
