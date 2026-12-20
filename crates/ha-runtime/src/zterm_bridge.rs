@@ -1,13 +1,15 @@
 use crate::{KernelRuntime};
 use ha_operators::acp_op::project_runtime_event_to_acp_notification;
 use ha_operators::zterm_bridge_op::{
-    extract_delivery_targets_from_directory, resolve_mobile_delivery_target_ids,
-    zterm_auth_login, zterm_auth_logout, zterm_auth_status, zterm_consume_message,
-    zterm_deliver_file, zterm_directory, zterm_file_hub_config, zterm_file_hub_delete,
-    zterm_file_hub_list, zterm_file_hub_pull, zterm_file_hub_put_file, zterm_get_delivery_status,
-    zterm_health, zterm_heartbeat_app, zterm_is_loopback_base_url, zterm_list_deliveries,
-    zterm_register_app, zterm_send_message, ZTermDeliverRequest, ZTermEnvelope,
-    ZTermHttpTunnelRequest, ZTermHttpTunnelResponse, ZTermInboundRecord, ZTermSendResult,
+    build_zterm_exec_args, check_zterm_cli_auth_ready, detect_zterm_shell_kind,
+    extract_delivery_targets_from_directory, parse_zterm_exec_json_output,
+    resolve_mobile_delivery_target_ids, resolve_zterm_cli_bin, zterm_auth_login, zterm_auth_logout,
+    zterm_auth_status, zterm_consume_message, zterm_deliver_file, zterm_directory,
+    zterm_file_hub_config, zterm_file_hub_delete, zterm_file_hub_list, zterm_file_hub_pull,
+    zterm_file_hub_put_file, zterm_get_delivery_status, zterm_health, zterm_heartbeat_app,
+    zterm_is_loopback_base_url, zterm_list_deliveries, zterm_register_app, zterm_send_message,
+    ZTermDeliverRequest, ZTermEnvelope, ZTermExecCliRequest, ZTermHttpTunnelRequest,
+    ZTermHttpTunnelResponse, ZTermInboundRecord, ZTermSendResult, ZTermShellKind,
     ZTermSseTunnelEvent, ZTermSseTunnelSubscribe, HUMANAGENT_APP_ID, ZTERM_HTTP_REQ_TOPIC,
     ZTERM_HTTP_RESP_TOPIC, ZTERM_MAX_DELIVERY_BYTES, ZTERM_SSE_EVENT_TOPIC, ZTERM_SSE_SUB_TOPIC,
 };
@@ -60,12 +62,16 @@ impl KernelRuntime {
     }
 
     pub async fn zterm_status(&self) -> Value {
+        let cli_auth_ready = check_zterm_cli_auth_ready(None);
+        let zterm_bin = resolve_zterm_cli_bin().display().to_string();
         let Some(rt) = self.load_scoped_zterm_runtime() else {
             return json!({
                 "ok": true,
                 "daemonAvailable": false,
                 "reason": "missing_daemon_runtime_json",
                 "loggedIn": false,
+                "cliAuthReady": cli_auth_ready,
+                "ztermBin": zterm_bin,
             });
         };
         let health = zterm_health(&self.client, &rt).await;
@@ -82,6 +88,8 @@ impl KernelRuntime {
                 "health": h,
                 "auth": auth,
                 "loggedIn": auth.as_ref().and_then(|a| a.get("loggedIn").and_then(|v| v.as_bool())).unwrap_or(false),
+                "cliAuthReady": cli_auth_ready,
+                "ztermBin": zterm_bin,
                 "directory": dir.as_ref().and_then(|d| d.get("directory")).cloned(),
             }),
             Err(err) => json!({
@@ -91,6 +99,8 @@ impl KernelRuntime {
                 "baseUrl": rt.base_url,
                 "reason": err,
                 "loggedIn": false,
+                "cliAuthReady": cli_auth_ready,
+                "ztermBin": zterm_bin,
             }),
         }
     }
@@ -103,21 +113,25 @@ impl KernelRuntime {
                 return val.clone();
             }
         }
+        let cli_auth_ready = check_zterm_cli_auth_ready(None);
+        let zterm_bin = resolve_zterm_cli_bin().display().to_string();
         let Some(rt) = self.load_scoped_zterm_runtime() else {
             return json!({
                 "ok": true,
                 "daemonAvailable": false,
                 "localDeviceId": null,
+                "cliAuthReady": cli_auth_ready,
+                "ztermBin": zterm_bin,
                 "machines": [],
             });
         };
         let (auth_res, dir_res) = tokio::join!(
             zterm_auth_status(&self.client, &rt),
-            zterm_directory(&self.client, &rt, Some(HUMANAGENT_APP_ID)),
+            zterm_directory(&self.client, &rt, None),
         );
         let auth = auth_res.ok();
-        let dir_ha = dir_res.ok();
-        let devices = dir_ha
+        let dir_all = dir_res.ok();
+        let devices = dir_all
             .as_ref()
             .and_then(|d| d.get("directory"))
             .and_then(|d| d.get("devices"))
@@ -127,15 +141,22 @@ impl KernelRuntime {
         let machines: Vec<Value> = devices
             .into_iter()
             .filter_map(|dev| {
+                // Exclude pure client-only entries (phones/browsers) without a daemon.
+                let daemon = dev.get("daemon").and_then(Value::as_object)?;
                 let device_id = dev
                     .get("deviceId")
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                if device_id.is_empty() {
+                    return None;
+                }
                 let raw_name = dev
                     .get("deviceName")
                     .and_then(|v| v.as_str())
-                    .unwrap_or(&device_id);
+                    .unwrap_or(&device_id)
+                    .to_string();
+                let platform = dev.get("platform").and_then(|v| v.as_str());
                 let device_name = raw_name
                     .split('|')
                     .next()
@@ -143,15 +164,13 @@ impl KernelRuntime {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(&device_id)
                     .to_string();
-                let online = dev
-                    .get("daemon")
-                    .and_then(|d| d.get("presence"))
+                let online = daemon
+                    .get("presence")
                     .and_then(|p| p.get("connected"))
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let apps = dev
-                    .get("daemon")
-                    .and_then(|d| d.get("apps"))
+                let apps = daemon
+                    .get("apps")
                     .and_then(|v| v.as_array())
                     .cloned()
                     .unwrap_or_default();
@@ -162,17 +181,13 @@ impl KernelRuntime {
                     .and_then(|a| a.get("status").and_then(|v| v.as_str()))
                     .map(|s| s != "offline")
                     .unwrap_or(false);
-                if !has_humanagent {
-                    return None;
-                }
                 let ha_port = ha_app
                     .and_then(|a| a.get("metadata"))
                     .and_then(|m| m.get("port"))
                     .and_then(|v| v.as_u64())
                     .unwrap_or(10086);
-                let endpoints = dev
-                    .get("daemon")
-                    .and_then(|d| d.get("endpoints"))
+                let endpoints = daemon
+                    .get("endpoints")
                     .and_then(|v| v.as_array())
                     .cloned()
                     .unwrap_or_default();
@@ -189,20 +204,38 @@ impl KernelRuntime {
                         }
                     })
                 };
+                let tailscale_ip = pick_host("tailscale");
+                let lan_ip = pick_host("lan");
                 // Prefer Tailscale IP for reliable cross-network direct access, fallback to LAN IP
-                let direct_host = pick_host("tailscale").or_else(|| pick_host("lan"));
-                let endpoint_url = direct_host.map(|h| format!("http://{h}:{ha_port}"));
-                let remote_projects = ha_app
-                    .and_then(|a| a.get("metadata"))
-                    .and_then(|m| m.get("projects"))
-                    .cloned()
-                    .unwrap_or_else(|| json!([]));
+                let endpoint_url = if has_humanagent {
+                    tailscale_ip
+                        .as_deref()
+                        .or(lan_ip.as_deref())
+                        .map(|h| format!("http://{h}:{ha_port}"))
+                } else {
+                    None
+                };
+                let remote_projects = if has_humanagent {
+                    ha_app
+                        .and_then(|a| a.get("metadata"))
+                        .and_then(|m| m.get("projects"))
+                        .cloned()
+                        .unwrap_or_else(|| json!([]))
+                } else {
+                    json!([])
+                };
+                let shell_kind = detect_zterm_shell_kind(Some(&raw_name), platform);
                 Some(json!({
                     "deviceId": device_id,
                     "deviceName": device_name,
+                    "rawDeviceName": raw_name,
                     "isLocal": device_id == rt.device_id,
                     "online": online,
-                    "hasHumanAgent": true,
+                    "hasHumanAgent": has_humanagent,
+                    "ztermExecAvailable": online,
+                    "shellKind": shell_kind.as_str(),
+                    "tailscaleIp": tailscale_ip,
+                    "lanIp": lan_ip,
                     "endpointUrl": endpoint_url,
                     "projects": remote_projects,
                 }))
@@ -213,11 +246,41 @@ impl KernelRuntime {
             "daemonAvailable": true,
             "localDeviceId": rt.device_id,
             "loggedIn": auth.as_ref().and_then(|a| a.get("loggedIn").and_then(|v| v.as_bool())).unwrap_or(false),
+            "cliAuthReady": cli_auth_ready,
+            "ztermBin": zterm_bin,
             "user": auth.as_ref().and_then(|a| a.get("user")).cloned(),
             "machines": machines,
         });
         *cache_guard = Some((std::time::Instant::now(), payload.clone()));
         payload
+    }
+
+    pub async fn resolve_zterm_shell_kind_for_device(&self, device: &str) -> ZTermShellKind {
+        let needle = device.trim();
+        if needle.is_empty() {
+            return ZTermShellKind::Posix;
+        }
+        let listing = self.zterm_list_machines().await;
+        if let Some(arr) = listing.get("machines").and_then(Value::as_array) {
+            for m in arr {
+                let id_match = m
+                    .get("deviceId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(needle));
+                let name_match = m
+                    .get("deviceName")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(needle));
+                if id_match || name_match {
+                    return if m.get("shellKind").and_then(Value::as_str) == Some("powershell") {
+                        ZTermShellKind::PowerShell
+                    } else {
+                        ZTermShellKind::Posix
+                    };
+                }
+            }
+        }
+        detect_zterm_shell_kind(Some(needle), None)
     }
 
     pub async fn zterm_login(
@@ -229,12 +292,177 @@ impl KernelRuntime {
         let rt = self
             .load_scoped_zterm_runtime()
             .ok_or_else(|| KernelError::Invalid("本机未检测到运行中的 zterm-daemon（~/.zterm/daemon-runtime.json 缺失）".into()))?;
-        let res = zterm_auth_login(&self.client, &rt, relay_base_url, username, password)
+        let mut res = zterm_auth_login(&self.client, &rt, relay_base_url, username, password)
             .await
             .map_err(KernelError::Invalid)?;
+        let mut cli_auth_synced = check_zterm_cli_auth_ready(None);
+        let mut cli_auth_sync_note: Option<String> = None;
+        if !cli_auth_synced {
+            let bin = resolve_zterm_cli_bin();
+            let sync_fut = tokio::process::Command::new(&bin)
+                .args(["login", "--from-config"])
+                .stdin(std::process::Stdio::null())
+                .output();
+            match tokio::time::timeout(std::time::Duration::from_secs(15), sync_fut).await {
+                Ok(Ok(out)) if out.status.success() => {
+                    cli_auth_synced = check_zterm_cli_auth_ready(None);
+                }
+                Ok(Ok(out)) => {
+                    let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    cli_auth_sync_note = Some(if err_txt.is_empty() {
+                        format!("zterm login --from-config exited {:?}", out.status.code())
+                    } else {
+                        err_txt
+                    });
+                }
+                Ok(Err(e)) => {
+                    cli_auth_sync_note = Some(format!("zterm CLI not invoked ({e})"));
+                }
+                Err(_) => {
+                    cli_auth_sync_note = Some("zterm login --from-config timed out after 15s".into());
+                }
+            }
+        }
+        if let Some(obj) = res.as_object_mut() {
+            obj.insert("cliAuthSynced".into(), json!(cli_auth_synced));
+            if let Some(note) = cli_auth_sync_note {
+                obj.insert("cliAuthSyncNote".into(), json!(note));
+            }
+        }
         *self.zterm_machines_cache.lock().await = None;
-        self.broadcast_update("zterm.auth_changed", json!({ "loggedIn": true }));
+        self.broadcast_update("zterm.auth_changed", json!({ "loggedIn": true, "cliAuthReady": cli_auth_synced }));
         Ok(res)
+    }
+
+    pub async fn zterm_list_remote_sessions(&self, device: &str) -> Result<Value, String> {
+        let dev = device.trim();
+        if dev.is_empty() {
+            return Err("zterm.sessions requires non-empty `device`".to_string());
+        }
+        let bin = resolve_zterm_cli_bin();
+        let fut = tokio::process::Command::new(&bin)
+            .args(["session", "list", "--device", dev, "--json"])
+            .stdin(std::process::Stdio::null())
+            .output();
+        let output = tokio::time::timeout(std::time::Duration::from_secs(15), fut)
+            .await
+            .map_err(|_| format!("zterm session list timed out on `{dev}` after 15s"))?
+            .map_err(|e| format!("failed to invoke zterm session list on `{dev}`: {e}"))?;
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if !output.status.success() {
+            let detail = if !stderr.is_empty() { stderr } else { stdout };
+            return Err(format!(
+                "zterm session list failed on `{dev}` (exit {:?}): {detail}",
+                output.status.code()
+            ));
+        }
+        if stdout.is_empty() {
+            return Ok(json!({ "ok": true, "deviceId": dev, "sessions": [] }));
+        }
+        serde_json::from_str::<Value>(&stdout)
+            .map_err(|e| format!("failed to parse zterm session list JSON on `{dev}`: {e}; raw={stdout}"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn zterm_exec_direct(
+        &self,
+        device: &str,
+        raw_cmd: &str,
+        session: Option<&str>,
+        cwd: Option<&str>,
+        ttl: Option<&str>,
+        timeout_secs: Option<u64>,
+        use_sudo: bool,
+    ) -> Result<Value, String> {
+        let dev = device.trim();
+        let cmd = raw_cmd.trim();
+        if dev.is_empty() || cmd.is_empty() {
+            return Err("zterm.exec requires non-empty `device` and `command`".to_string());
+        }
+        if let Some(reason) = ha_operators::tool_ops::detect_dangerous_shell_command(cmd) {
+            return Err(format!("turbo safety guard blocked remote command: {reason}"));
+        }
+        let shell_kind = self.resolve_zterm_shell_kind_for_device(dev).await;
+        if use_sudo && shell_kind == ZTermShellKind::PowerShell {
+            return Err("Windows PowerShell 远端节点不支持 Unix sudo 提权".to_string());
+        }
+        let mut secrets: Vec<String> = Vec::new();
+        let (effective_cmd, used_vault_sudo) = if use_sudo {
+            let vault = ha_operators::vault_op::load_machine_vault(&self.config.data_root);
+            if let Some(pw) = ha_operators::vault_op::resolve_vault_sudo_password(&vault, dev) {
+                secrets.push(pw.to_string());
+                (ha_operators::vault_op::wrap_command_with_vault_sudo(cmd, pw), true)
+            } else {
+                self.broadcast_update(
+                    "vault.credential_required",
+                    json!({
+                        "deviceKey": dev,
+                        "machineName": dev,
+                        "username": "sudo",
+                        "credentialKind": "sudo",
+                        "reason": format!("执行远端提权命令：{}", cmd.chars().take(120).collect::<String>()),
+                    }),
+                );
+                return Err(format!(
+                    "no sudo password found in local machine vault for `{dev}`; UI password vault dialog has been triggered for user input"
+                ));
+            }
+        } else {
+            (cmd.to_string(), false)
+        };
+        let timeout_ms = timeout_secs.unwrap_or(60).clamp(1, 3_600).saturating_mul(1_000);
+        let cli_args = build_zterm_exec_args(&ZTermExecCliRequest {
+            device: dev,
+            command: &effective_cmd,
+            shell_kind,
+            session,
+            cwd,
+            ttl,
+            timeout_ms,
+            json_output: true,
+        })?;
+        let t0 = std::time::Instant::now();
+        let bin = resolve_zterm_cli_bin();
+        let mut child_cmd = tokio::process::Command::new(&bin);
+        child_cmd
+            .args(&cli_args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(
+            std::time::Duration::from_millis(timeout_ms.saturating_add(5_000)),
+            child_cmd.output(),
+        )
+        .await
+        .map_err(|_| format!("zterm exec on `{dev}` timed out after {}s", timeout_ms / 1_000))?
+        .map_err(|e| format!("failed to invoke zterm exec on `{dev}`: {e}"))?;
+        let raw_stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let raw_stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let parsed = parse_zterm_exec_json_output(&raw_stdout, &raw_stderr, output.status.code());
+        let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+        let stdout = ha_operators::vault_op::redact_secrets_from_output(&parsed.stdout, &secret_refs);
+        let stderr = ha_operators::vault_op::redact_secrets_from_output(&parsed.stderr, &secret_refs);
+        let message = parsed
+            .message
+            .as_deref()
+            .map(|m| ha_operators::vault_op::redact_secrets_from_output(m, &secret_refs));
+        Ok(json!({
+            "ok": parsed.ok,
+            "device": parsed.device.as_deref().unwrap_or(dev),
+            "deviceId": parsed.device_id.as_deref().unwrap_or(dev),
+            "session": parsed.session.as_deref().or(session),
+            "cwd": parsed.cwd.as_deref().or(cwd),
+            "shellKind": shell_kind.as_str(),
+            "usedVaultSudo": used_vault_sudo,
+            "exitCode": parsed.exit_code,
+            "timedOut": parsed.timed_out,
+            "durationMs": t0.elapsed().as_millis() as u64,
+            "stdout": stdout,
+            "stderr": stderr,
+            "message": message,
+        }))
     }
 
     pub async fn zterm_logout(&self) -> Result<Value, KernelError> {
@@ -964,7 +1192,7 @@ impl KernelRuntime {
             }
         }
         args.push("--json".into());
-        let output = tokio::process::Command::new("zterm")
+        let output = tokio::process::Command::new(resolve_zterm_cli_bin())
             .args(&args)
             .output()
             .await

@@ -484,6 +484,26 @@ fn q_zterm_file_hub((st, _q): ResourceQueryCall) -> QueryFuture {
     Box::pin(async move { Json(st.runtime.zterm_file_hub_state().await).into_response() })
 }
 
+fn q_zterm_sessions((st, q): ResourceQueryCall) -> QueryFuture {
+    Box::pin(async move {
+        let Some(device) = opt_q(&q, "device") else {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": "zterm.sessions requires `device`" })),
+            )
+                .into_response();
+        };
+        match st.runtime.zterm_list_remote_sessions(&device).await {
+            Ok(val) => Json(val).into_response(),
+            Err(err) => (
+                axum::http::StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": err })),
+            )
+                .into_response(),
+        }
+    })
+}
+
 fn q_chat_queue((st, q): ResourceQueryCall) -> QueryFuture {
     sync_json(|| {
         let items = st.runtime.list_queued_prompts(opt_q(&q, "agentKey"));
@@ -558,6 +578,7 @@ pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("zterm.targets", "ClusterNodeState", None, "readonly_query", &[], q_zterm_targets),
     q_row("zterm.deliveries", "ClusterNodeState", None, "readonly_query", &[], q_zterm_deliveries),
     q_row("zterm.file_hub", "ClusterNodeState", None, "readonly_query", &[], q_zterm_file_hub),
+    q_row("zterm.sessions", "ClusterNodeState", None, "readonly_query", &["device"], q_zterm_sessions),
     q_row("chat.queue", "QueuedPrompt", None, "readonly_query", &["agentKey"], q_chat_queue),
     q_row("patrol.jobs", "PatrolJob", None, "readonly_query", &["projectId"], q_patrol_jobs),
     q_row("vault.list", "MachineVault", None, "redacted_vault_readonly", &[], q_vault_list),

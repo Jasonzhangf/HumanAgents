@@ -1,6 +1,18 @@
 use super::*;
 use super::capture::*;
 use super::exec_types::*;
+use ha_operators::zterm_bridge_op::{
+    build_zterm_exec_args, parse_zterm_exec_json_output, resolve_zterm_cli_bin,
+    ZTermExecCliRequest, ZTermShellKind,
+};
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RemoteExecZTermOpts {
+    pub(crate) session: Option<String>,
+    pub(crate) cwd: Option<String>,
+    pub(crate) ttl: Option<String>,
+    pub(crate) shell_kind: ZTermShellKind,
+}
 
 impl KernelRuntime {
     #[allow(clippy::too_many_arguments)]
@@ -17,6 +29,7 @@ impl KernelRuntime {
         explicit_managed: bool,
         wake_policy: ManagedExecWakePolicy,
         explicit_timeout_secs: Option<u64>,
+        zterm_opts: RemoteExecZTermOpts,
     ) -> Result<String, String> {
         let grace_ms = self.exec_sync_grace_ms();
         let default_secs = ha_operators::fsm::DEFAULT_MANAGED_EXEC_TIMEOUT_SECS;
@@ -44,17 +57,21 @@ impl KernelRuntime {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
 
-        let mut cmd_builder = Command::new("zterm");
+        let cli_args = build_zterm_exec_args(&ZTermExecCliRequest {
+            device,
+            command: &effective_cmd,
+            shell_kind: zterm_opts.shell_kind,
+            session: zterm_opts.session.as_deref(),
+            cwd: zterm_opts.cwd.as_deref(),
+            ttl: zterm_opts.ttl.as_deref(),
+            timeout_ms: total_timeout_ms,
+            json_output: true,
+        })
+        .map_err(|e| ha_operators::fsm::format_agent_error(AgentErrorCode::InvalidInput, &e))?;
+
+        let mut cmd_builder = Command::new(resolve_zterm_cli_bin());
         cmd_builder
-            .args([
-                "exec",
-                "--device",
-                device,
-                "--",
-                "sh",
-                "-lc",
-                &effective_cmd,
-            ])
+            .args(&cli_args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -157,17 +174,37 @@ impl KernelRuntime {
             Phase1WaitOutcome::Exited(status) => {
                 drain_pipe_pump(&mut out_pump, PIPE_DRAIN_AFTER_EXIT_MS).await;
                 drain_pipe_pump(&mut err_pump, PIPE_DRAIN_AFTER_EXIT_MS).await;
-                let (stdout, stderr) = sink.take_sync_streams().await;
+                let (raw_stdout, raw_stderr) = sink.take_sync_streams().await;
+                let parsed = parse_zterm_exec_json_output(&raw_stdout, &raw_stderr, status.code());
+                let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+                let stdout = ha_operators::vault_op::redact_secrets_from_output(
+                    &parsed.stdout,
+                    &secret_refs,
+                );
+                let stderr = ha_operators::vault_op::redact_secrets_from_output(
+                    &parsed.stderr,
+                    &secret_refs,
+                );
+                let message = parsed
+                    .message
+                    .as_deref()
+                    .map(|m| ha_operators::vault_op::redact_secrets_from_output(m, &secret_refs));
                 let payload = json!({
-                    "ok": status.success(),
-                    "device": device,
+                    "ok": parsed.ok,
+                    "device": parsed.device.as_deref().unwrap_or(device),
+                    "deviceId": parsed.device_id.as_deref().unwrap_or(device),
+                    "session": parsed.session.or(zterm_opts.session),
+                    "cwd": parsed.cwd.or(zterm_opts.cwd),
+                    "shellKind": zterm_opts.shell_kind.as_str(),
                     "usedVaultSudo": used_vault_sudo,
-                    "exitCode": status.code(),
+                    "exitCode": parsed.exit_code,
+                    "timedOut": parsed.timed_out,
                     "durationMs": t0.elapsed().as_millis() as u64,
                     "stdout": stdout,
                     "stderr": stderr,
+                    "message": message,
                 });
-                if status.success() {
+                if parsed.ok {
                     ok_json(payload)
                 } else {
                     Err(payload.to_string())
@@ -242,24 +279,73 @@ impl KernelRuntime {
                             drain_pipe_pump(&mut out_pump, PIPE_DRAIN_AFTER_EXIT_MS).await;
                             drain_pipe_pump(&mut err_pump, PIPE_DRAIN_AFTER_EXIT_MS).await;
                             let preview = sink.finish_preview().await;
+                            let exit_code_raw = status.code();
+                            let parsed_preview = preview
+                                .as_deref()
+                                .map(|p| parse_zterm_exec_json_output(p, "", exit_code_raw));
+                            let effective_exit = parsed_preview
+                                .as_ref()
+                                .and_then(|p| p.exit_code)
+                                .or(exit_code_raw);
+                            let timed_out = parsed_preview
+                                .as_ref()
+                                .is_some_and(|p| p.timed_out)
+                                || effective_exit == Some(124);
+                            let succeeded = if let Some(ref p) = parsed_preview {
+                                if p.parsed_json {
+                                    p.ok
+                                } else {
+                                    status.success()
+                                }
+                            } else {
+                                status.success()
+                            };
                             let exit_plan = ha_operators::subjects::s4_execution::plan_managed_child_exit(
-                                status.success(),
-                                status.code(),
+                                succeeded,
+                                effective_exit,
                             );
-                            let next_status = exit_plan.status;
+                            let next_status = if timed_out {
+                                ManagedExecStatus::TimedOut
+                            } else {
+                                exit_plan.status
+                            };
                             let exit_code = exit_plan.exit_code;
-                            let err = exit_plan.failed.then(|| {
-                                format!(
-                                    "remote command on `{device_owned}` failed (exit code {})",
-                                    exit_code.unwrap_or(-1)
-                                )
+                            let err = if timed_out {
+                                Some(format!(
+                                    "remote.exec on `{device_owned}` timed out after {timeout_secs_for_record}s"
+                                ))
+                            } else {
+                                exit_plan.failed.then(|| {
+                                    format!(
+                                        "remote command on `{device_owned}` failed (exit code {})",
+                                        exit_code.unwrap_or(-1)
+                                    )
+                                })
+                            };
+                            let clean_preview = parsed_preview.and_then(|p| {
+                                if p.parsed_json {
+                                    let mut combined = p.stdout;
+                                    if !p.stderr.is_empty() {
+                                        if !combined.is_empty() {
+                                            combined.push('\n');
+                                        }
+                                        combined.push_str(&p.stderr);
+                                    }
+                                    let safe = ha_operators::vault_op::redact_secrets_from_output(
+                                        &combined,
+                                        &secret_refs,
+                                    );
+                                    (!safe.is_empty()).then_some(safe)
+                                } else {
+                                    preview
+                                }
                             });
                             rt.complete_managed_exec_job(
                                 &job_id_owned,
                                 next_status,
                                 exit_code,
                                 t0.elapsed().as_millis() as u64,
-                                preview,
+                                clean_preview,
                                 err,
                                 0,
                             );
