@@ -12,9 +12,8 @@ use crate::micro_chips::{
     render_batch_triage_list, render_count_pill, render_dot_label, render_planar_group_box,
     BatchTriageConfig, PlanarGroupRow, TriageItemRow,
 };
-use crate::ops::{escape_html, BatchSelection};
+use crate::ops::{escape_html, BatchSelection, ChipEffect, UiChipStep, UiCircuit2};
 use crate::store::{CheckpointNodeEntry, UiV2AppStore};
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
 pub struct CeoPulseViewModel<'a> {
     pub pulse_dot: DotSemantic,
@@ -133,44 +132,23 @@ fn emit_ceo_pulse_html(vm: CeoPulseViewModel<'_>) -> Result<String, String> {
     Ok(out)
 }
 
-fn step_pulse_dot(store: &UiV2AppStore, _req: ()) -> Result<DotSemantic, String> {
-    Ok(store.ceo_pulse_dot())
-}
-
-fn step_pulse_html(store: &UiV2AppStore, _dot: DotSemantic) -> Result<String, String> {
-    let vm = project_ceo_pulse_vm(store)?;
-    emit_ceo_pulse_html(vm)
-}
-
-/// Netlist-registered `UiV2CeoPulseCkptCircuit` (`StaticChain::bind_chips`).
-#[appsdk_chip_compiler::compile_chips(typed)]
-pub fn ui_v2_ceo_pulse_ckpt_circuit() -> impl CompositeChip<UiV2AppStore, (), String> {
-    StaticChain::bind_chips(
-        "UiV2CeoPulseCkptCircuit",
-        "ceo_pulse_req",
-        "ceo_pulse_html",
-        [
-            Chip::new(
-                "C5EvaluateCeoPulse",
-                "ceo_pulse_req",
-                "evaluated_ceo_pulse_dot",
-                Effect::Pure,
-                step_pulse_dot,
-            ),
-            Chip::new(
-                "C5EmitPulseHtml",
-                "evaluated_ceo_pulse_dot",
-                "ceo_pulse_html",
-                Effect::Pure,
-                step_pulse_html,
-            ),
-        ],
-    )
-}
-
-/// Renders `C5 CeoPulseCkptChip` via `UiV2CeoPulseCkptCircuit`.
+/// Renders `C5 CeoPulseCkptChip` via a compile-time port-checked `UiCircuit2` pipeline.
 pub fn render_ceo_pulse_ckpt_chip(store: &UiV2AppStore) -> Result<String, String> {
-    ui_v2_ceo_pulse_ckpt_circuit().run(store, ())
+    let s1 = UiChipStep::new(
+        "C5.ProjectPulseVm",
+        "ui_v2_store_ref",
+        "ceo_pulse_vm",
+        ChipEffect::Pure,
+        project_ceo_pulse_vm,
+    );
+    let s2 = UiChipStep::new(
+        "C5.EmitPulseHtml",
+        "ceo_pulse_vm",
+        "ceo_pulse_html",
+        ChipEffect::DomPatch,
+        emit_ceo_pulse_html,
+    );
+    UiCircuit2::bind("C5.CeoPulseCkptCircuit", s1, s2).execute(store)
 }
 
 #[cfg(test)]

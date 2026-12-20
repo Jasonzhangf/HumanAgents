@@ -11,9 +11,8 @@ use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
     render_count_pill, render_icon_whisper_pill, render_planar_group_box, PlanarGroupRow,
 };
-use crate::ops::PrimaryScene;
+use crate::ops::{ChipEffect, PrimaryScene, UiChipStep, UiCircuit2};
 use crate::store::UiV2AppStore;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
 #[derive(Debug, Clone)]
 pub struct SpaceIndexViewModel {
@@ -208,43 +207,24 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
     Ok(out)
 }
 
-fn step_space_index_vm(store: &UiV2AppStore, _req: ()) -> Result<SpaceIndexViewModel, String> {
-    project_space_index_vm(store)
-}
-
-fn step_space_index_html(_store: &UiV2AppStore, vm: SpaceIndexViewModel) -> Result<String, String> {
-    emit_space_index_html(vm)
-}
-
-/// Netlist-registered `UiV2SpaceIndexCircuit` (`StaticChain::bind_chips`).
-#[appsdk_chip_compiler::compile_chips(typed)]
-pub fn ui_v2_space_index_circuit() -> impl CompositeChip<UiV2AppStore, (), String> {
-    StaticChain::bind_chips(
-        "UiV2SpaceIndexCircuit",
-        "space_index_req",
-        "space_index_html",
-        [
-            Chip::new(
-                "C2ProjectSpaceVm",
-                "space_index_req",
-                "space_index_vm",
-                Effect::Pure,
-                step_space_index_vm,
-            ),
-            Chip::new(
-                "C2EmitSpaceHtml",
-                "space_index_vm",
-                "space_index_html",
-                Effect::Pure,
-                step_space_index_html,
-            ),
-        ],
-    )
-}
-
-/// Renders `C2 SpaceIndexChip` via `UiV2SpaceIndexCircuit`.
+/// Renders `C2 SpaceIndexChip` via a compile-time port-checked `UiCircuit2` pipeline.
 pub fn render_space_index_chip(store: &UiV2AppStore) -> Result<String, String> {
-    ui_v2_space_index_circuit().run(store, ())
+    let step_vm = UiChipStep::new(
+        "C2.ProjectSpaceVm",
+        "ui_v2_store_ref",
+        "space_index_vm",
+        ChipEffect::Pure,
+        project_space_index_vm,
+    );
+    let step_html = UiChipStep::new(
+        "C2.EmitSpaceHtml",
+        "space_index_vm",
+        "space_index_html",
+        ChipEffect::DomPatch,
+        emit_space_index_html,
+    );
+    let circuit = UiCircuit2::bind("C2.SpaceIndexCircuit", step_vm, step_html);
+    circuit.execute(store)
 }
 
 #[cfg(test)]

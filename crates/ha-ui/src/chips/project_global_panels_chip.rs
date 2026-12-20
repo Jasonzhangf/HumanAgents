@@ -18,11 +18,10 @@ use crate::micro_chips::{
     PlanarGroupRow, PresentItem, TabOption, TriageItemRow,
 };
 use crate::ops::{
-    build_raw_media_url, escape_html, project_task_board_lane, BoardLaneId, DrawerKind,
-    PrimaryScene,
+    build_raw_media_url, escape_html, project_task_board_lane, BoardLaneId, ChipEffect, DrawerKind,
+    PrimaryScene, UiChipStep, UiCircuit2,
 };
 use crate::store::UiV2AppStore;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
 const ALL_PANEL_TABS: &[TabOption<'static>] = &[
     TabOption { key: "board", label: "Board 五泳道" },
@@ -507,43 +506,23 @@ fn render_changes_diff_drawer() -> String {
     out
 }
 
-fn step_panels_kind(store: &UiV2AppStore, _req: ()) -> Result<DrawerKind, String> {
-    Ok(project_panels_kind(store)?.kind)
-}
-
-fn step_panels_html(store: &UiV2AppStore, kind: DrawerKind) -> Result<String, String> {
-    emit_panels_html(PanelsDrawerInput { store, kind })
-}
-
-/// Netlist-registered `UiV2ProjectGlobalPanelsCircuit` (`StaticChain::bind_chips`).
-#[appsdk_chip_compiler::compile_chips(typed)]
-pub fn ui_v2_project_global_panels_circuit() -> impl CompositeChip<UiV2AppStore, (), String> {
-    StaticChain::bind_chips(
-        "UiV2ProjectGlobalPanelsCircuit",
-        "panels_drawer_req",
-        "panels_drawer_html",
-        [
-            Chip::new(
-                "C6ResolvePanelsDrawerKind",
-                "panels_drawer_req",
-                "resolved_panels_drawer_kind",
-                Effect::Pure,
-                step_panels_kind,
-            ),
-            Chip::new(
-                "C6EmitPanelsHtml",
-                "resolved_panels_drawer_kind",
-                "panels_drawer_html",
-                Effect::Pure,
-                step_panels_html,
-            ),
-        ],
-    )
-}
-
-/// Renders `C6 ProjectGlobalPanelsChip` via `UiV2ProjectGlobalPanelsCircuit`.
+/// Renders `C6 ProjectGlobalPanelsChip` via a compile-time port-checked `UiCircuit2` pipeline.
 pub fn render_project_global_panels_chip(store: &UiV2AppStore) -> Result<String, String> {
-    ui_v2_project_global_panels_circuit().run(store, ())
+    let s1 = UiChipStep::new(
+        "C6.ProjectPanelsInput",
+        "ui_v2_store_ref",
+        "panels_drawer_input",
+        ChipEffect::Pure,
+        project_panels_kind,
+    );
+    let s2 = UiChipStep::new(
+        "C6.EmitPanelsHtml",
+        "panels_drawer_input",
+        "panels_drawer_html",
+        ChipEffect::DomPatch,
+        emit_panels_html,
+    );
+    UiCircuit2::bind("C6.ProjectGlobalPanelsCircuit", s1, s2).execute(store)
 }
 
 #[cfg(test)]

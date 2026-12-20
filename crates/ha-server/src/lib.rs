@@ -1005,10 +1005,10 @@ mod tests {
             to_bytes(index_resp.into_body(), usize::MAX).await.unwrap().to_vec(),
         )
         .unwrap();
-        assert!(index_html.contains(r#"id="ha-ui-v2-root""#));
-        assert!(index_html.contains("ha_ui.wasm"));
-        assert!(index_html.contains("__HA_OPEN_CEO_DRAWER__"));
-        assert!(!index_html.to_ascii_lowercase().contains("3b82f6"));
+        assert!(index_html.contains(r#"data-panel="board""#));
+        assert!(index_html.contains(r#"data-panel="session""#));
+        assert!(index_html.contains(r#"id="agent-tab-panel""#));
+        assert!(index_html.contains(r#"id="agent-session""#));
 
         // Gate 1: Chat intake -> [ask] -> Waiting -> Human reply via task.approve -> Succeeded + Single Main Session reuse
         let ceo_key = ha_types::DEFAULT_CEO_AGENT_KEY.to_string();

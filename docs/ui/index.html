@@ -1,254 +1,348 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
+<!doctype html>
+<html lang="zh-CN" data-api-version="1.1.0" data-api-range=">=1.0.0 <2.0.0">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>HumanAgent · CEO 全局总控</title>
-  <link rel="icon" href="./favicon.png" />
-  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-  <link rel="stylesheet" href="./styles.css" />
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#111113" />
+  <title>HumanAgent</title>
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <link rel="stylesheet" href="/styles.css?v=1.3.3" />
+  <link rel="modulepreload" href="/app.js?v=1.3.3" />
+  <link rel="modulepreload" href="/api/client.js" />
+  <link rel="modulepreload" href="/state/store.js" />
+  <link rel="modulepreload" href="/operators/runtime-sync.js" />
+  <link rel="modulepreload" href="/operators/runtime-sync-chips.js" />
+  <link rel="modulepreload" href="/operators/inspector-panel-chips.js" />
+  <link rel="modulepreload" href="/operators/task-action-chips.js" />
+  <link rel="modulepreload" href="/operators/session-stream-chips.js" />
+  <link rel="modulepreload" href="/operators/graph-design-chips.js" />
+  <link rel="modulepreload" href="/operators/ui-route-table.js" />
+  <link rel="modulepreload" href="/operators/ui-state-dag.js" />
+  <link rel="modulepreload" href="/operators/op-table.js" />
+  <link rel="modulepreload" href="/operators/status-selector.js" />
+  <link rel="modulepreload" href="/views/sidebar-view.js" />
+  <link rel="modulepreload" href="/views/session-view.js" />
+  <link rel="modulepreload" href="/views/inspector-panels.js" />
+  <link rel="modulepreload" href="/views/project-overview.js" />
+  <link rel="modulepreload" href="/dom-events.js" />
 </head>
 <body>
-  <div id="ha-ui-v2-root" aria-live="polite"></div>
-  <script type="module">
-    const rootEl = document.getElementById('ha-ui-v2-root');
-    const enc = new TextEncoder();
-    const dec = new TextDecoder();
-    let wasmExports = null;
+  <aside class="sidebar" id="sidebar" aria-label="项目与工作区导航">
+    <div class="section-head">
+      <span>GLOBAL</span>
+    </div>
+    <div class="proj-list" id="global-proj-list"></div>
 
-    function postNativeBridge(cmd) {
-      try {
-        const boot = window.__HA_CLIENT_BOOTSTRAP__;
-        if (window.HumanAgentHarmony && typeof window.HumanAgentHarmony.postCommand === 'function') {
-          window.HumanAgentHarmony.postCommand(JSON.stringify(cmd));
-          return true;
+    <div class="section-head" style="margin-top:6px;">
+      <span>WORKSPACES</span>
+      <button type="button" class="subtle-btn" id="add-ws-btn">+ Workspace</button>
+    </div>
+    <div class="ws-tree" id="workspace-tree"></div>
+    <div class="android-drawer-footer hidden" id="android-drawer-footer" style="margin-top:auto;padding-top:10px;border-top:1px solid var(--divider);display:flex;gap:6px;flex-wrap:wrap;">
+      <button type="button" class="subtle-btn" id="android-switch-node-btn" style="flex:1;font-size:11px;">切换节点</button>
+      <button type="button" class="subtle-btn" id="android-check-update-btn" style="flex:1;font-size:11px;">检查更新</button>
+      <button type="button" class="subtle-btn" id="android-reload-btn" style="font-size:11px;">刷新</button>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop hidden" id="sidebar-backdrop" aria-hidden="true"></div>
+  <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整左侧项目栏宽度" title="拖动调整左侧项目栏宽度（双击恢复自适应）"></div>
+
+  <div class="main-col">
+    <header class="toolbar-wrap">
+      <div class="toolbar-row">
+        <div class="group">
+          <button type="button" class="subtle-btn sidebar-toggle-btn" id="toggle-sidebar-btn" title="折叠或展开左侧边栏" aria-label="折叠或展开左侧边栏">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="2.5" width="12" height="11" rx="2"/>
+              <path d="M6 2.5v11"/>
+            </svg>
+          </button>
+          <strong id="header-title">HumanAgent</strong>
+        </div>
+        <div class="status-line" id="header-status">
+          <span class="dot"></span>
+          <span id="liveness-badge">连接中</span>
+        </div>
+        <div class="group" id="header-right-actions">
+          <button type="button" class="ota-restart-pill hidden" id="ota-restart-update-btn" title="新版本已下载就绪，点击在合适时机重启更新">重启更新 →</button>
+          <button type="button" class="subtle-btn" id="manual-refresh-btn" title="手动刷新当前页面数据">↻ 刷新</button>
+          <button type="button" class="subtle-btn hidden" id="toggle-runtime-btn">进入交互 Agent</button>
+          <button type="button" class="subtle-btn" data-open-settings-modal="providers" title="系统设置">⚙ 系统设置</button>
+        </div>
+      </div>
+      <div class="toolbar-row" id="toolbar-row-2">
+        <div class="group toolbar-nav-group">
+          <button type="button" class="tool-tab session-nav-tab" data-panel="session" role="tab" aria-pressed="true" title="对话 Session">Session</button>
+          <div class="pc-tabs-row" id="pc-tabs-row" role="tablist" aria-label="项目视图">
+            <div class="pc-primary-tabs" id="pc-primary-tabs">
+              <button type="button" class="tool-tab" data-panel="overview" data-tab-group="primary" role="tab" aria-selected="false">Overview</button>
+              <button type="button" class="tool-tab" data-panel="board" data-tab-group="primary" role="tab" aria-selected="false">Board</button>
+              <button type="button" class="tool-tab" data-panel="members" data-tab-group="primary" role="tab" aria-selected="false">Members</button>
+              <button type="button" class="tool-tab" data-panel="graph" data-tab-group="primary" role="tab" aria-selected="false">Graph</button>
+            </div>
+            <span class="pc-tabs-divider" aria-hidden="true"></span>
+            <div class="pc-secondary-tabs" id="pc-secondary-tabs">
+              <button type="button" class="tool-tab" data-panel="design" data-tab-group="secondary" role="tab" aria-selected="false">Design</button>
+              <button type="button" class="tool-tab" data-panel="bugs" data-tab-group="secondary" role="tab" aria-selected="false">Bugs</button>
+              <button type="button" class="tool-tab" data-panel="tickets" data-tab-group="secondary" role="tab" aria-selected="false">Tickets</button>
+              <button type="button" class="tool-tab" data-panel="patrol" data-tab-group="secondary" role="tab" aria-selected="false">Patrol</button>
+              <button type="button" class="tool-tab" data-panel="browser" data-tab-group="secondary" role="tab" aria-selected="false">Browser</button>
+            </div>
+            <div class="pc-more-wrap" id="pc-more-wrap">
+              <button type="button" class="tool-tab pc-more-btn" id="pc-more-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="pc-more-menu">More ▾</button>
+              <div class="pc-more-menu hidden" id="pc-more-menu" role="menu" aria-label="更多视图">
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="overview">Overview</button>
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="board">Board</button>
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="members">Members</button>
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="graph">Graph</button>
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="design">Design</button>
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="bugs">Bugs</button>
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="tickets">Tickets</button>
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="patrol">Patrol</button>
+                <button type="button" class="pc-more-item" role="menuitem" data-panel-more="browser">Browser</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div>
+        <div class="status-line" id="header-cwd"></div>
+      </div>
+    </header>
+
+    <main class="stage">
+      <section class="center-shell" id="center-view">
+        <div class="debug-bar" id="debug-bar">
+          <span id="debug-summary">上下文</span>
+          <button type="button" id="open-context-btn">上下文管理</button>
+        </div>
+
+        <div class="overview-wrap hidden" id="project-overview"></div>
+
+        <div class="workspace-split" id="workspace-split">
+          <div class="session-wrap" id="agent-session">
+            <div class="session-scroll-host">
+              <div class="session-scroll" id="session-scroll">
+                <div class="chat-feed" id="chat-feed" aria-label="对话流"></div>
+                <div class="active-tasks" id="active-tasks" aria-label="任务进度"></div>
+              </div>
+              <button type="button" class="scroll-to-bottom-btn hidden" id="session-scroll-bottom-btn" title="回到最新消息" aria-label="回到底部">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10M3.5 8.5L8 13l4.5-4.5"/></svg>
+              </button>
+            </div>
+
+            <div class="debug-bar hidden" id="rerun-banner">
+              <span id="rerun-banner-text"></span>
+              <button type="button" class="subtle-btn" id="cancel-rerun-btn">取消重跑</button>
+            </div>
+            <div class="composer-error-banner hidden" id="composer-error-banner" role="alert">
+              <span id="composer-error-text"></span>
+              <button type="button" class="subtle-btn" id="dismiss-composer-error-btn">关闭</button>
+            </div>
+            <div id="composer-queue-bar" class="composer-queue-bar hidden" aria-label="待派发排队队列"></div>
+            <form class="composer" id="chat-form">
+              <div class="composer-slash-menu hidden" id="composer-slash-menu" role="listbox" aria-label="Slash Commands"></div>
+              <input type="file" id="image-file-input" accept="image/*" multiple hidden />
+              <div class="composer-attachments hidden" id="composer-attachments" aria-label="待发送图片"></div>
+              <div class="composer-target-ref hidden" id="composer-target-ref" aria-label="针对任务引用"></div>
+              <textarea id="chat-input" rows="2" placeholder="输入消息或 /compact /clear /new...（Enter 发送，Shift+Enter 换行）"></textarea>
+              <div class="composer-toolbar">
+                <div class="composer-toolbar-left">
+                  <div class="composer-plus-wrap" id="composer-plus-wrap">
+                    <button type="button" class="composer-icon-btn" id="attach-image-btn" title="添加图片或项目授权目录" aria-label="添加附件或目录">
+                      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
+                    </button>
+                    <div class="composer-plus-menu hidden" id="composer-plus-menu" role="menu">
+                      <button type="button" class="composer-plus-item" id="plus-menu-image" role="menuitem">添加图片</button>
+                      <button type="button" class="composer-plus-item" id="plus-menu-paths" role="menuitem">授权目录（免审批访问）</button>
+                    </div>
+                  </div>
+                  <button type="button" id="composer-provider-picker-btn" class="composer-select composer-provider-picker-btn" aria-haspopup="dialog" aria-label="选择 Provider 与模型" title="先选择 Provider，再挑选该 Provider 下的模型">
+                    <span class="composer-picker-dot" aria-hidden="true"></span>
+                    <span id="composer-provider-picker-label">按默认 · 模型</span>
+                    <span class="composer-picker-caret" aria-hidden="true">▾</span>
+                  </button>
+                  <button type="button" id="composer-project-override-btn" class="composer-ctx-pill composer-project-override-btn hidden" title="当前项目已在 config.toml 生成独立 Provider 配置，点击细化角色与备用配置">项目配置 ⚙</button>
+                  <div class="hidden" aria-hidden="true">
+                    <label class="composer-select-wrap" title="选择执行 Provider">
+                      <select id="provider-select" class="composer-select" aria-label="选择 Provider" tabindex="-1">
+                        <option value="">默认 Provider</option>
+                      </select>
+                    </label>
+                    <label class="composer-select-wrap" id="model-select-wrap" title="选择执行模型">
+                      <select id="model-select" class="composer-select composer-model-select" aria-label="选择模型" tabindex="-1">
+                        <option value="">默认模型</option>
+                      </select>
+                    </label>
+                  </div>
+                  <button type="button" id="provider-quota-pill" class="composer-ctx-pill hidden" title="当前选中订阅模型额度（点击刷新）" style="cursor:pointer;font-size:11px;padding:3px 9px;"></button>
+                </div>
+                <div class="composer-toolbar-right">
+                  <span class="composer-ctx-pill" id="composer-context-indicator" title="当前上下文窗口占用">
+                    <svg class="ctx-ring" width="15" height="15" viewBox="0 0 18 18" aria-hidden="true">
+                      <circle class="ctx-ring-bg" cx="9" cy="9" r="7" fill="none" stroke-width="2.2"/>
+                      <circle class="ctx-ring-fg" id="composer-ctx-ring" cx="9" cy="9" r="7" fill="none" stroke-width="2.2" stroke-dasharray="43.98" stroke-dashoffset="43.98" transform="rotate(-90 9 9)"/>
+                    </svg>
+                    <span id="composer-ctx-text">0% · 262K</span>
+                  </span>
+                  <button type="button" class="turbo-pill active" id="turbo-mode-btn" title="Turbo 模式">Turbo</button>
+                  <button type="button" class="subtle-btn hidden" id="steer-btn" title="打断当前运行任务并转向">Steer 转向</button>
+                  <button type="submit" class="send-btn composer-send-btn" id="send-btn" title="发送（Enter 发送，Shift+Enter 换行）" aria-label="发送">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg>
+                  </button>
+                </div>
+              </div>
+            </form>
+            <div id="composer-paths-bar" class="composer-paths-bar hidden" aria-label="项目预授权目录"></div>
+            <div class="non-explicit-readonly-bar hidden" id="non-explicit-readonly-bar">
+              <span class="muted" id="non-explicit-readonly-text">只读观测视图 · 所有对话入口统一由交互 Agent 承接</span>
+              <button type="button" class="subtle-btn" id="jump-back-explicit-btn">前往交互 Agent 对话</button>
+            </div>
+          </div>
+
+          <div class="ha-ckpt-backdrop hidden" id="ha-session-ckpt-backdrop" aria-hidden="true"></div>
+          <aside class="ha-ckpt-shell is-collapsed hidden" id="ha-session-ckpt-shell" aria-label="Session Checkpoints 右侧纵向进度抽屉"></aside>
+
+          <div class="tab-panel-wrap project-center-pane is-expanded" id="agent-tab-panel" aria-label="项目工作区">
+            <div class="tab-panel-head pc-subhead" id="pc-subhead">
+              <h3 id="tab-panel-title" style="margin:0;font-size:14px;">Overview</h3>
+              <div class="pc-subhead-actions" id="pc-subhead-actions"></div>
+            </div>
+            <div class="tab-panel-body" id="tab-panel-content"></div>
+          </div>
+        </div>
+      </section>
+
+      <div class="pane-resizer" id="debug-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整右侧栏宽度" title="拖动调整右侧栏宽度（双击恢复默认）"></div>
+      <aside class="debug-pane" id="debug-pane" aria-label="实时调用链与上下文"></aside>
+
+      <aside class="panel-overlay hidden" id="side-panel" aria-label="详情与轨迹">
+        <div class="panel-head">
+          <span id="panel-title">详情</span>
+          <button type="button" class="subtle-btn" id="close-panel-btn">关闭</button>
+        </div>
+        <div class="panel-body" id="panel-content"></div>
+      </aside>
+      <div class="modal-backdrop hidden" id="project-paths-modal" role="dialog" aria-modal="true" aria-label="项目授权目录">
+        <div class="modal-card project-paths-card">
+          <div class="modal-head">
+            <h3 id="project-paths-title" style="margin:0;font-size:15px;">项目授权目录</h3>
+            <button type="button" class="subtle-btn" id="close-project-paths-modal">关闭</button>
+          </div>
+          <div class="project-paths-subtitle">加入列表的目录可在本项目内免申请权限直接访问（支持绝对路径）。</div>
+          <div id="project-paths-list" class="project-paths-list"></div>
+          <form id="project-paths-add-form" class="project-paths-add-row">
+            <input type="text" id="project-paths-input" class="mem-comment-input" placeholder="输入目录绝对路径，例如 /path/to/project" autocomplete="off" />
+            <button type="submit" class="send-btn">添加目录</button>
+          </form>
+          <div id="project-paths-quick-picks" class="project-paths-quick-picks"></div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div class="corner-bottom corner-bl">
+    <button type="button" class="subtle-btn" id="corner-ckpt-btn">Checkpoint</button>
+    <button type="button" class="subtle-btn" id="corner-trace-btn">轨迹</button>
+  </div>
+  <div class="corner-bottom corner-br">
+    <button type="button" class="subtle-btn" id="debug-toggle-btn">Debug：开</button>
+    <button type="button" class="subtle-btn" id="corner-comm-btn">通讯与权限</button>
+  </div>
+
+  <div id="ha-ceo-fab-root" class="ceo-fab-root" aria-live="polite"></div>
+
+  <div id="changes-modal" class="changes-modal hidden" role="dialog" aria-modal="true" aria-label="文件变更详情"></div>
+  <div id="ws-modal" class="changes-modal hidden" role="dialog" aria-modal="true" aria-label="工作区与项目管理"></div>
+  <div id="html-deliverable-modal" class="changes-modal ha-html-modal hidden" role="dialog" aria-modal="true" aria-label="HTML 交付物渲染模态框"></div>
+
+  <script>
+    (function () {
+      function showBootBanner(msg) {
+        var existing = document.getElementById('ha-boot-guard-banner');
+        if (!existing) {
+          existing = document.createElement('div');
+          existing.id = 'ha-boot-guard-banner';
+          existing.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;background:#7c2d12;color:#fef3c7;padding:10px 16px;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #f59e0b;';
+          document.body.appendChild(existing);
         }
-        if (window.HumanAgentAndroid) {
-          const fn = window.HumanAgentAndroid[cmd.action];
-          if (typeof fn === 'function') { fn.call(window.HumanAgentAndroid, JSON.stringify(cmd)); return true; }
-        }
-        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.humanagent) {
-          window.webkit.messageHandlers.humanagent.postMessage(cmd);
-          return true;
-        }
-        return Boolean(boot);
-      } catch {
-        return false;
-      }
-    }
-
-    function callWasm(cmdObj) {
-      if (!wasmExports) return null;
-      const bytes = enc.encode(JSON.stringify(cmdObj));
-      const ptr = wasmExports.ha_ui_alloc(bytes.length);
-      try {
-        new Uint8Array(wasmExports.memory.buffer, ptr, bytes.length).set(bytes);
-        const outLen = wasmExports.ha_ui_dispatch(ptr, bytes.length);
-        const outPtr = wasmExports.ha_ui_output_ptr();
-        return JSON.parse(dec.decode(new Uint8Array(wasmExports.memory.buffer, outPtr, outLen)));
-      } finally {
-        wasmExports.ha_ui_dealloc(ptr, bytes.length);
-      }
-    }
-
-    function applyDomPatches(patches) {
-      if (!Array.isArray(patches)) return;
-      for (const p of patches) {
-        const el = p.selector ? document.querySelector(p.selector) : null;
-        if (!el) continue;
-        if (p.op === 'set_text') el.textContent = p.text ?? '';
-        else if (p.op === 'set_attr') el.setAttribute(p.name, p.value ?? '');
-        else if (p.op === 'remove_attr') el.removeAttribute(p.name);
-        else if (p.op === 'toggle_class') el.classList.toggle(p.class_name, Boolean(p.enabled));
-        else if (p.op === 'set_input_value') el.value = p.value ?? '';
-        else if (p.op === 'replace_inner_html') el.innerHTML = p.html ?? '';
-      }
-    }
-
-    function mountShellHtml(shellHtml) {
-      if (!shellHtml) return;
-      const existingShell = rootEl.querySelector('.ha-ui-v2-shell');
-      if (!existingShell) {
-        rootEl.innerHTML = shellHtml;
-        return;
-      }
-      const tpl = document.createElement('template');
-      tpl.innerHTML = shellHtml.trim();
-      const nextShell = tpl.content.firstElementChild;
-      if (!nextShell) return;
-      existingShell.className = nextShell.className;
-
-      const curLeft = document.getElementById('ha-left-space-slot');
-      const nxtLeft = nextShell.querySelector('#ha-left-space-slot');
-      if (curLeft && nxtLeft) {
-        curLeft.className = nxtLeft.className;
-        curLeft.innerHTML = nxtLeft.innerHTML;
-      }
-
-      const curStage = document.getElementById('ha-center-stage');
-      const nxtStage = nextShell.querySelector('#ha-center-stage');
-      if (curStage && nxtStage) {
-        const curTop = curStage.querySelector('.ha-four-corner-top');
-        const nxtTop = nxtStage.querySelector('.ha-four-corner-top');
-        if (curTop && nxtTop) curTop.innerHTML = nxtTop.innerHTML;
-
-        const curStream = curStage.querySelector('#ha-stream-scroll');
-        const nxtStream = nxtStage.querySelector('#ha-stream-scroll');
-        if (curStream && nxtStream) curStream.innerHTML = nxtStream.innerHTML;
-
-        const activeTag = document.activeElement && document.activeElement.id;
-        const curDock = curStage.querySelector('.ha-composer-zone');
-        const nxtDock = nxtStage.querySelector('.ha-composer-zone');
-        if (curDock && nxtDock && activeTag !== 'ha-composer-input') {
-          curDock.innerHTML = nxtDock.innerHTML;
-        }
-      }
-
-      const curDrawer = document.getElementById('ha-active-drawer');
-      const nxtDrawer = nextShell.querySelector('#ha-active-drawer');
-      if (curDrawer && nxtDrawer) {
-        curDrawer.className = nxtDrawer.className;
-        if (nxtDrawer.hasAttribute('hidden')) curDrawer.setAttribute('hidden', '');
-        else curDrawer.removeAttribute('hidden');
-        curDrawer.innerHTML = nxtDrawer.innerHTML;
-      }
-    }
-
-    function dispatchAction(action, includeShell = true) {
-      const res = callWasm({ cmd: 'dispatch_action', action, include_shell_html: includeShell });
-      if (!res || !res.ok) return res;
-      if (res.payload && res.payload.shellHtml) mountShellHtml(res.payload.shellHtml);
-      if (res.payload && res.payload.patches) applyDomPatches(res.payload.patches);
-      if (res.payload && res.payload.ceoPulseDot) {
-        const stateId = res.payload.ceoPulseDot === 'abnormal' ? 'problem' : 'running';
-        postNativeBridge({
-          action: 'syncCeoFloatingState',
-          stateId,
-          badgeCount: Number(res.payload.pendingApprovals || 0),
-        });
-      }
-      return res;
-    }
-
-    window.__HA_OPEN_CEO_DRAWER__ = function openCeoQuickDrawer() {
-      return dispatchAction({ act: 'route', action_key: 'nav.ceo_pulse' }, true);
-    };
-
-    rootEl.addEventListener('click', (ev) => {
-      const btn = ev.target.closest('button, [data-open-media], input[data-triage-chk]');
-      if (!btn) return;
-      const ds = btn.dataset;
-      if (ds.route) return void dispatchAction({ act: 'route', action_key: ds.route });
-      if (ds.action) return void dispatchAction({ act: 'route', action_key: ds.action });
-      if (ds.selectProject) return void dispatchAction({ act: 'select_project', project_id: ds.selectProject });
-      if (ds.gotoPanel) return void dispatchAction({ act: 'open_panel', panel_tab: ds.gotoPanel });
-      if (ds.pTab) return void dispatchAction({ act: 'open_panel', panel_tab: ds.pTab });
-      if (ds.openPulse) return void dispatchAction({ act: 'route', action_key: 'nav.ceo_pulse' });
-      if (ds.drillTask) return void dispatchAction({ act: 'drill_task', task_id: ds.drillTask });
-      if (ds.toggleFold) return void dispatchAction({ act: 'toggle_fold', fold_key: ds.toggleFold });
-      if (ds.triageChk) {
-        const [domain, item_id] = ds.triageChk.split(':');
-        return void dispatchAction({ act: 'toggle_triage_item', domain, item_id });
-      }
-      if (ds.triageTop5) return void dispatchAction({ act: 'select_top5_bugs' });
-      if (ds.triageSubmit) return void dispatchAction({ act: 'submit_triage', domain: ds.triageSubmit, approve: true });
-      if (ds.triageReject) return void dispatchAction({ act: 'submit_triage', domain: ds.triageReject, approve: false });
-      if (ds.sLayer) {
-        const layer = ds.sLayer === 'server' || ds.sLayer === 'remote_server_and_providers'
-          ? 'remote_server_and_providers'
-          : 'client_connection_and_account';
-        return void dispatchAction({ act: 'set_settings_layer', layer });
-      }
-      if (ds.serverTab) return void dispatchAction({ act: 'set_server_settings_tab', tab: ds.serverTab });
-      if (ds.connRaw) return void dispatchAction({ act: 'pick_endpoint', raw_endpoint: ds.connRaw });
-      if (ds.pickHost) return void dispatchAction({ act: 'select_host', host_id: ds.pickHost });
-      if (ds.slashCmd) return void dispatchAction({ act: 'execute_slash', command: ds.slashCmd });
-      if (ds.taskAct && ds.tid) return void dispatchAction({ act: 'task_op', task_id: ds.tid, op: ds.taskAct });
-      if (ds.delRef && ds.tid) {
-        return void dispatchAction({ act: 'set_target_task_ref', mode: ds.delRef, task_id: ds.tid, title: ds.ttitle || ds.tid });
-      }
-      if (ds.askTurn && ds.askChoice) {
-        return void dispatchAction({ act: 'resolve_ask_user', turn_id: ds.askTurn, chosen_option: ds.askChoice });
-      }
-      if (ds.remoteFlag) return void dispatchAction({ act: 'toggle_remote_flag', flag: ds.remoteFlag });
-      if (ds.openDiff) return void dispatchAction({ act: 'open_preview', kind: 'changes_diff', target: 'latest' });
-      if (ds.openHtml || ds.openInlineHtml) return void dispatchAction({ act: 'open_preview', kind: 'html_preview', target: ds.openHtml || 'inline' });
-      if (ds.openMedia) return void dispatchAction({ act: 'open_preview', kind: 'media_preview', target: ds.openMedia });
-      if (ds.bridgePick) return void postNativeBridge({ action: 'pickMedia', kind: ds.bridgePick });
-
-      if (ds.uiAct) {
-        const map = {
-          'close-overlays': { act: 'close_overlays' },
-          'toggle-drawer-full': { act: 'toggle_drawer_fullscreen' },
-          'toggle-voice': { act: 'toggle_voice' },
-          'toggle-global-pause': { act: 'toggle_global_pause' },
-          'toggle-token-mask': { act: 'toggle_token_visibility' },
-          'switch-account': { act: 'switch_account' },
-          'cycle-provider': { act: 'cycle_provider' },
-          'cycle-model': { act: 'cycle_model' },
-          'toggle-proj-override': { act: 'toggle_project_override' },
-          'toggle-turbo': { act: 'toggle_turbo' },
-          'clear-target-ref': { act: 'clear_target_task_ref' },
-          'merge-steer': { act: 'merge_steer_queue' },
-          'jump-bottom': { act: 'jump_to_bottom' },
+        existing.innerHTML = '<span></span><button type="button" style="background:#f59e0b;color:#111827;border:none;border-radius:6px;padding:5px 10px;font-weight:600;cursor:pointer;">强制刷新</button>';
+        existing.querySelector('span').textContent = msg;
+        existing.querySelector('button').onclick = function () {
+          location.replace('/?_v=' + Date.now());
         };
-        if (ds.uiAct === 'save-probe-endpoint') {
-          const epIn = document.getElementById('ha-ep-url-input');
-          const tkIn = document.getElementById('ha-ep-token-input');
-          return void dispatchAction({
-            act: 'save_and_probe_endpoint',
-            raw_url: epIn ? epIn.value : '',
-            bearer_token: tkIn ? tkIn.value : '',
-          });
-        }
-        if (ds.uiAct === 'submit-prompt') {
-          const inp = document.getElementById('ha-composer-input');
-          const text = inp ? inp.value : '';
-          if (inp) inp.value = '';
-          return void dispatchAction({ act: 'submit_prompt', text });
-        }
-        if (ds.uiAct === 'open-native-picker') {
-          return void postNativeBridge({ action: 'openEndpointPicker' });
-        }
-        if (map[ds.uiAct]) return void dispatchAction(map[ds.uiAct]);
       }
-    });
-
-    rootEl.addEventListener('input', (ev) => {
-      if (ev.target && ev.target.id === 'ha-composer-input') {
-        const val = ev.target.value || '';
-        dispatchAction({ act: 'composer_input', text: val }, val.startsWith('/'));
-      }
-    });
-
-    rootEl.addEventListener('keydown', (ev) => {
-      if (ev.target && ev.target.id === 'ha-composer-input' && ev.key === 'Enter' && !ev.shiftKey) {
-        ev.preventDefault();
-        const text = ev.target.value || '';
-        ev.target.value = '';
-        dispatchAction({ act: 'submit_prompt', text }, true);
-      }
-    });
-
-    window.addEventListener('resize', () => {
-      dispatchAction({ act: 'resize', viewport_width_px: Math.max(320, Math.round(window.innerWidth || 392)) }, true);
-    });
-
-    async function bootWasmUi() {
-      const resp = await fetch('./ha_ui.wasm');
-      const buf = await resp.arrayBuffer();
-      const { instance } = await WebAssembly.instantiate(buf, {});
-      wasmExports = instance.exports;
-      const boot = callWasm({
-        cmd: 'boot',
-        viewport_width_px: Math.max(320, Math.round(window.innerWidth || 392)),
+      window.addEventListener('error', function (e) {
+        var b = document.getElementById('liveness-badge');
+        if (b) b.textContent = 'JS错误: ' + (e.message || 'load failed');
+        if (!window.__HA_APP_BOOTED__) showBootBanner('前端启动脚本报错：' + (e.message || '模块加载失败'));
       });
-      if (boot && boot.ok && boot.payload && boot.payload.shellHtml) {
-        mountShellHtml(boot.payload.shellHtml);
+      window.addEventListener('unhandledrejection', function (e) {
+        var b = document.getElementById('liveness-badge');
+        if (b) b.textContent = '请求失败: ' + ((e.reason && e.reason.message) || String(e.reason || 'unknown'));
+      });
+      function parseSemver(raw) {
+        var m = String(raw || '').trim().replace(/^v/, '').split(/[-+]/)[0].split('.');
+        if (!m.length || isNaN(Number(m[0]))) return null;
+        return [Number(m[0]), Number(m[1] || 0), Number(m[2] || 0)];
       }
-    }
-
-    bootWasmUi();
+      function cmpSemver(a, b) {
+        for (var i = 0; i < 3; i++) {
+          if (a[i] !== b[i]) return a[i] - b[i];
+        }
+        return 0;
+      }
+      function satisfiesRange(verStr, rangeStr) {
+        var v = parseSemver(verStr);
+        if (!v) return false;
+        var clauses = String(rangeStr || '').trim().split(/\s+/).filter(Boolean);
+        if (!clauses.length) return false;
+        for (var i = 0; i < clauses.length; i++) {
+          var c = clauses[i];
+          var m = c.match(/^(>=|<=|>|<|\^|=)?(.+)$/);
+          if (!m) return false;
+          var op = m[1] || '=', rhs = parseSemver(m[2]);
+          if (!rhs) return false;
+          var d = cmpSemver(v, rhs);
+          if (op === '>=' && d < 0) return false;
+          if (op === '<=' && d > 0) return false;
+          if (op === '>' && d <= 0) return false;
+          if (op === '<' && d >= 0) return false;
+          if (op === '=' && d !== 0) return false;
+          if (op === '^') {
+            var upper = rhs[0] > 0 ? [rhs[0] + 1, 0, 0] : [0, rhs[1] + 1, 0];
+            if (d < 0 || cmpSemver(v, upper) >= 0) return false;
+          }
+        }
+        return true;
+      }
+      var pageRange = document.documentElement.getAttribute('data-api-range') || '';
+      var pageApiVer = document.documentElement.getAttribute('data-api-version') || '';
+      setTimeout(function () {
+        fetch('/api/meta', { cache: 'no-store' })
+          .then(function (r) { return r.json(); })
+          .then(function (meta) {
+            var backendApi = meta && meta.apiSemver;
+            var backendRange = meta && meta.compatibleUiApiRange;
+            var uiOk = !backendApi || !pageRange || satisfiesRange(backendApi, pageRange);
+            var backendOk = !pageApiVer || !backendRange || satisfiesRange(pageApiVer, backendRange);
+            if (!uiOk || !backendOk) {
+              showBootBanner('前后端 API 版本不兼容（前端 ' + pageApiVer + ' [' + pageRange + ']，后端 ' + backendApi + ' [' + (backendRange || '-') + ']），请点击强制刷新');
+            } else if (meta && meta.uiBundle && meta.uiBundle.ok === false) {
+              showBootBanner('前端资源校验异常：' + (meta.uiBundle.reason || '资源不完整'));
+            }
+          })
+          .catch(function () {});
+      }, 800);
+      setTimeout(function () {
+        if (!window.__HA_APP_BOOTED__) {
+          showBootBanner('前端主模块未在 6 秒内完成启动（可能存在缺失的 JS 文件或旧缓存），请点击强制刷新');
+        }
+      }, 6000);
+    })();
   </script>
+  <script type="module" src="/app.js?v=1.3.3" onerror="window.dispatchEvent(new ErrorEvent('error',{message:'无法加载 /app.js'}))"></script>
 </body>
 </html>

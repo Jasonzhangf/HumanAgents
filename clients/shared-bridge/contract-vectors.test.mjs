@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { CLIENT_BRIDGE_PROTOCOL_VERSION, getClientBootstrap } from './bridge.js';
+import { CLIENT_BRIDGE_PROTOCOL_VERSION, getClientBootstrap } from '../../docs/ui/api/bridge.js';
 import { normalizeEndpoint } from '../harmony/entry/src/main/ets/client/endpoint.ts';
 
 const vectors = JSON.parse(fs.readFileSync(new URL('./contract-vectors.v1.json', import.meta.url), 'utf8'));

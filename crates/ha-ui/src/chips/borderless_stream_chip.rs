@@ -12,10 +12,12 @@ use crate::micro_chips::{
     render_count_pill, render_dot_label, render_present_deck_html, render_task_action_card,
     render_tool_trace_fold,
 };
-use crate::ops::{escape_html, render_safe_markdown_html, FoldSet, PrimaryScene};
+use crate::ops::{
+    escape_html, render_safe_markdown_html, ChipEffect, FoldSet, PrimaryScene, UiChipStep,
+    UiCircuit2,
+};
 use crate::store::{AskUserCard, ConversationTurnEntry, UiV2AppStore};
 use ha_types::TaskSnapshot;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
 pub struct StreamCanvasViewModel<'a> {
     pub scene: PrimaryScene,
@@ -255,44 +257,24 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
     Ok(out)
 }
 
-fn step_stream_scene(store: &UiV2AppStore, _req: ()) -> Result<PrimaryScene, String> {
-    Ok(store.scene)
-}
-
-fn step_stream_html(store: &UiV2AppStore, _scene: PrimaryScene) -> Result<String, String> {
-    let vm = project_stream_vm(store)?;
-    emit_stream_html(vm)
-}
-
-/// Netlist-registered `UiV2BorderlessStreamCircuit` (`StaticChain::bind_chips`).
-#[appsdk_chip_compiler::compile_chips(typed)]
-pub fn ui_v2_borderless_stream_circuit() -> impl CompositeChip<UiV2AppStore, (), String> {
-    StaticChain::bind_chips(
-        "UiV2BorderlessStreamCircuit",
-        "stream_canvas_req",
-        "stream_canvas_html",
-        [
-            Chip::new(
-                "C3ResolveStreamScene",
-                "stream_canvas_req",
-                "resolved_stream_scene",
-                Effect::Pure,
-                step_stream_scene,
-            ),
-            Chip::new(
-                "C3EmitStreamHtml",
-                "resolved_stream_scene",
-                "stream_canvas_html",
-                Effect::Pure,
-                step_stream_html,
-            ),
-        ],
-    )
-}
-
-/// Renders `C3 BorderlessStreamChip` via `UiV2BorderlessStreamCircuit`.
+/// Renders `C3 BorderlessStreamChip` via a compile-time port-checked `UiCircuit2` pipeline.
 pub fn render_borderless_stream_chip(store: &UiV2AppStore) -> Result<String, String> {
-    ui_v2_borderless_stream_circuit().run(store, ())
+    let step_vm = UiChipStep::new(
+        "C3.ProjectStreamVm",
+        "ui_v2_store_ref",
+        "stream_canvas_vm",
+        ChipEffect::Pure,
+        project_stream_vm,
+    );
+    let step_html = UiChipStep::new(
+        "C3.EmitStreamHtml",
+        "stream_canvas_vm",
+        "stream_canvas_html",
+        ChipEffect::DomPatch,
+        emit_stream_html,
+    );
+    let circuit = UiCircuit2::bind("C3.BorderlessStreamCircuit", step_vm, step_html);
+    circuit.execute(store)
 }
 
 #[cfg(test)]

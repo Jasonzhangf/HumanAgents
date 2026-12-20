@@ -1,5 +1,5 @@
 /**
- * Cross-client bootstrap protocol v1 contract adherence across Web/WASM, macOS, Android, and HarmonyOS.
+ * New unit test for cross-client bootstrap protocol v1 contract adherence.
  */
 
 import test from 'node:test';
@@ -10,15 +10,11 @@ import path from 'node:path';
 const WORKTREE_ROOT = process.cwd();
 
 test('cross-client bootstrap protocol v1 contract adherence', () => {
-  // 1. Shared bridge & WASM index host (clients/shared-bridge/bridge.js + docs/ui/index.html)
-  const sharedBridgePath = path.join(WORKTREE_ROOT, 'clients/shared-bridge/bridge.js');
-  const sharedBridgeContent = fs.readFileSync(sharedBridgePath, 'utf8');
-  assert.match(sharedBridgeContent, /CLIENT_BRIDGE_PROTOCOL_VERSION\s*=\s*1/, 'Shared bridge must specify protocolVersion = 1');
-  assert.match(sharedBridgeContent, /__HA_CLIENT_BOOTSTRAP__/, 'Shared bridge must reference window.__HA_CLIENT_BOOTSTRAP__');
-
-  const webIndexContent = fs.readFileSync(path.join(WORKTREE_ROOT, 'docs/ui/index.html'), 'utf8');
-  assert.match(webIndexContent, /__HA_CLIENT_BOOTSTRAP__/, 'docs/ui/index.html must wire window.__HA_CLIENT_BOOTSTRAP__');
-  assert.match(webIndexContent, /ha_ui\.wasm/, 'docs/ui/index.html must boot ha_ui.wasm');
+  // 1. Web bridge script (docs/ui/api/bridge.js)
+  const webBridgePath = path.join(WORKTREE_ROOT, 'docs/ui/api/bridge.js');
+  const webBridgeContent = fs.readFileSync(webBridgePath, 'utf8');
+  assert.match(webBridgeContent, /protocolVersion\s*[:=]\s*1/, 'Web bridge must specify protocolVersion = 1');
+  assert.match(webBridgeContent, /__HA_CLIENT_BOOTSTRAP__/, 'Web bridge must reference window.__HA_CLIENT_BOOTSTRAP__');
 
   // 2. macOS native bridge (clients/macos/Sources/HumanAgentMac/NativeBridge.swift)
   const macBridgePath = path.join(WORKTREE_ROOT, 'clients/macos/Sources/HumanAgentMac/NativeBridge.swift');
@@ -35,7 +31,7 @@ test('cross-client bootstrap protocol v1 contract adherence', () => {
   const androidBridgeContent = fs.readFileSync(androidBridgePath, 'utf8');
   assert.match(androidStoreContent, /DEFAULT_PORT\s*=\s*10086/, 'Android EndpointStore must define default port 10086');
   assert.match(androidBridgeContent, /protocolVersion["']?\s*[:=]\s*1/, 'Android native bridge must declare protocolVersion 1');
-  assert.match(androidBridgeContent, /platform["']?\s*:\s*"android"/, 'Android native bridge must specify platform android');
+  assert.match(androidBridgeContent, /platform["']?\s*:\s*"android"/, 'macOS native bridge must specify platform android');
   assert.match(androidBridgeContent, /activeEndpoint/, 'Android native bridge must include activeEndpoint');
 
   // 4. Harmony client bootstrap (clients/harmony/entry/src/main/ets/client/)

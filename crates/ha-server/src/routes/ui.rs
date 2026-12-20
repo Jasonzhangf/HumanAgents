@@ -5,8 +5,9 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
-use std::path::{Path as StdPath, PathBuf};
+use std::path::{Component, Path as StdPath, PathBuf};
 
 /// Backend HTTP/API semantic version exposed to clients and UI bundles.
 pub const BACKEND_API_SEMVER: &str = "1.1.0";
@@ -86,12 +87,79 @@ pub struct UiBundleCheck {
     pub reason: Option<String>,
 }
 
+fn normalize_rel_path(base_dir: &StdPath, rel_spec: &str) -> Option<PathBuf> {
+    let clean_spec = rel_spec.split('?').next().unwrap_or(rel_spec);
+    let joined = base_dir.join(clean_spec);
+    let mut out = PathBuf::new();
+    for comp in joined.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(p) => out.push(p),
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(out)
+}
+
+fn extract_relative_es_imports(js_source: &str) -> Vec<String> {
+    let mut specs = Vec::new();
+    let bytes = js_source.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let slice = &js_source[i..];
+        let matched = if slice.starts_with("from ")
+            || slice.starts_with("from\t")
+            || slice.starts_with("from\n")
+            || slice.starts_with("from'")
+            || slice.starts_with("from\"")
+        {
+            Some(4usize)
+        } else if slice.starts_with("import ") || slice.starts_with("import(") {
+            Some(6usize)
+        } else {
+            None
+        };
+        if let Some(advance) = matched {
+            let mut j = i + advance;
+            while j < bytes.len()
+                && matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n' | b'(')
+            {
+                j += 1;
+            }
+            if j < bytes.len() && (bytes[j] == b'\'' || bytes[j] == b'"') {
+                let quote = bytes[j];
+                let start = j + 1;
+                let mut end = start;
+                while end < bytes.len() && bytes[end] != quote && bytes[end] != b'\n' {
+                    end += 1;
+                }
+                if end < bytes.len() && bytes[end] == quote {
+                    let spec = &js_source[start..end];
+                    if (spec.starts_with("./") || spec.starts_with("../"))
+                        && (spec.ends_with(".js") || spec.ends_with(".mjs"))
+                    {
+                        specs.push(spec.to_string());
+                    }
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        i += js_source[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+    }
+    specs
+}
+
 /// Verifies that `ui_root` has bidirectional API version range compatibility with this backend
-/// AND ships the complete pure-Rust WebAssembly UI V2 bundle (`index.html`, `ha_ui.wasm`,
-/// `styles.css`, `ui-version.json`).
+/// AND has no missing core files or broken relative ES module imports reachable from `app.js`.
 pub fn verify_ui_bundle(ui_root: &StdPath) -> UiBundleCheck {
     let mut missing_files = Vec::new();
-    for core in ["index.html", "ha_ui.wasm", "styles.css", "ui-version.json"] {
+    for core in ["index.html", "app.js", "styles.css", "ui-version.json"] {
         if !ui_root.join(core).is_file() {
             missing_files.push(core.to_string());
         }
@@ -123,6 +191,35 @@ pub fn verify_ui_bundle(ui_root: &StdPath) -> UiBundleCheck {
         .unwrap_or(false);
     let api_incompatible = !(backend_accepts_ui && ui_accepts_backend);
 
+    // Recursively check relative ES module imports starting from app.js
+    let mut visited: HashSet<PathBuf> = HashSet::new();
+    let mut queue: VecDeque<PathBuf> = VecDeque::new();
+    let entry = PathBuf::from("app.js");
+    if ui_root.join(&entry).is_file() {
+        visited.insert(entry.clone());
+        queue.push_back(entry);
+    }
+    let mut missing_set: HashSet<String> = missing_files.iter().cloned().collect();
+    while let Some(rel_file) = queue.pop_front() {
+        let Ok(content) = fs::read_to_string(ui_root.join(&rel_file)) else {
+            continue;
+        };
+        let parent = rel_file.parent().unwrap_or_else(|| StdPath::new(""));
+        for spec in extract_relative_es_imports(&content) {
+            let Some(target_rel) = normalize_rel_path(parent, &spec) else {
+                continue;
+            };
+            if !ui_root.join(&target_rel).is_file() {
+                let s = target_rel.to_string_lossy().replace('\\', "/");
+                if missing_set.insert(s.clone()) {
+                    missing_files.push(s);
+                }
+            } else if visited.insert(target_rel.clone()) {
+                queue.push_back(target_rel);
+            }
+        }
+    }
+
     let ok = !api_incompatible && missing_files.is_empty();
     let reason = if ok {
         None
@@ -144,7 +241,7 @@ pub fn verify_ui_bundle(ui_root: &StdPath) -> UiBundleCheck {
             ui_compatible_api_range.as_deref().unwrap_or("未声明"),
         ))
     } else {
-        Some(format!("前端 WASM 资源缺失：{}", missing_files.join(", ")))
+        Some(format!("前端资源缺失：{}", missing_files.join(", ")))
     };
 
     UiBundleCheck {
@@ -180,35 +277,34 @@ fn render_ui_mismatch_html(check: &UiBundleCheck) -> String {
             .join("")
     };
     format!(
-        r##"<!DOCTYPE html>
+        r#"<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>HumanAgent API 兼容性与 WASM 资源校验未通过</title>
+  <title>HumanAgent API 兼容性与资源校验未通过</title>
   <style>
-    body {{ margin:0; background:#000000; color:#ffffff; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; padding:20px; }}
-    .card {{ max-width:580px; width:100%; background:#161616; border:1px solid rgba(255,255,255,0.12); border-radius:14px; padding:24px; }}
-    h2 {{ margin:0 0 10px; font-size:18px; color:#ffffff; display:flex; align-items:center; gap:8px; }}
-    .dot {{ width:8px; height:8px; border-radius:50%; background:#ef4444; display:inline-block; }}
-    p {{ margin:6px 0; font-size:13.5px; line-height:1.6; color:#cfcfcf; }}
-    code {{ background:#0a0a0a; padding:2px 6px; border-radius:4px; color:#ffffff; }}
-    ul {{ margin:8px 0 16px; padding-left:20px; font-size:13px; color:#d6d6d6; }}
-    button {{ background:#ffffff; color:#000000; border:none; border-radius:999px; padding:8px 16px; font-size:13px; font-weight:650; cursor:pointer; }}
+    body {{ margin:0; background:#0f1117; color:#e6e9f2; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; padding:20px; }}
+    .card {{ max-width:580px; width:100%; background:#171a22; border:1px solid #2e3445; border-radius:12px; padding:24px; }}
+    h2 {{ margin:0 0 10px; font-size:18px; color:#fbbf24; }}
+    p {{ margin:6px 0; font-size:13.5px; line-height:1.6; color:#cbd5e1; }}
+    code {{ background:#0d1016; padding:2px 6px; border-radius:4px; color:#93c5fd; }}
+    ul {{ margin:8px 0 16px; padding-left:20px; font-size:13px; color:#fca5a5; }}
+    button {{ background:#3b82f6; color:#fff; border:none; border-radius:6px; padding:8px 14px; font-size:13px; font-weight:600; cursor:pointer; }}
   </style>
 </head>
 <body>
   <div class="card">
-    <h2><span class="dot"></span>前端 API 兼容范围或 WASM 资源校验未通过</h2>
+    <h2>前端 API 兼容范围或资源校验未通过，已阻止静默卡死</h2>
     <p>后端 API 版本：<code>{}</code>（兼容范围：<code>{}</code>）</p>
     <p>前端 API 版本：<code>{}</code>（兼容范围：<code>{}</code>）</p>
-    <p>缺失的文件：</p>
+    <p>缺失的文件或模块：</p>
     <ul>{}</ul>
-    <p>请将完整兼容版本的 <code>docs/ui/</code>（含 <code>ha_ui.wasm</code>）同步到 <code>~/.humanagent/ui/</code> 后刷新。</p>
+    <p>请将完整兼容版本的 <code>docs/ui/</code> 同步到 <code>~/.humanagent/ui/</code> 后刷新。</p>
     <button onclick="location.reload()">重新检测并刷新</button>
   </div>
 </body>
-</html>"##,
+</html>"#,
         check.backend_api_version,
         check.backend_compatible_range,
         ui_api,
@@ -292,7 +388,7 @@ struct CachedBundleCheck {
     checked_at: std::time::Instant,
     ui_root: PathBuf,
     manifest_stamp: Option<(u64, u128)>,
-    wasm_stamp: Option<(u64, u128)>,
+    app_js_stamp: Option<(u64, u128)>,
     result: UiBundleCheck,
 }
 
@@ -321,13 +417,13 @@ impl UiStaticCache {
     pub fn verify_ui_bundle_cached(&self, ui_root: &std::path::Path) -> UiBundleCheck {
         const BUNDLE_VERIFY_TTL: std::time::Duration = std::time::Duration::from_secs(3);
         let manifest_stamp = local_file_stamp(&ui_root.join("ui-version.json"));
-        let wasm_stamp = local_file_stamp(&ui_root.join("ha_ui.wasm"));
+        let app_js_stamp = local_file_stamp(&ui_root.join("app.js"));
         {
             let guard = self.bundle_check.read().unwrap_or_else(|e| e.into_inner());
             if let Some(ref cached) = *guard {
                 if cached.ui_root == ui_root
                     && cached.manifest_stamp == manifest_stamp
-                    && cached.wasm_stamp == wasm_stamp
+                    && cached.app_js_stamp == app_js_stamp
                     && cached.result.ok
                     && cached.checked_at.elapsed() < BUNDLE_VERIFY_TTL
                 {
@@ -342,7 +438,7 @@ impl UiStaticCache {
                 checked_at: std::time::Instant::now(),
                 ui_root: ui_root.to_path_buf(),
                 manifest_stamp,
-                wasm_stamp,
+                app_js_stamp,
                 result: check.clone(),
             });
         }
@@ -459,21 +555,7 @@ pub async fn serve_app_js(State(st): State<AppState>, headers: HeaderMap) -> Res
     let Some(ref ui_root) = st.ui_root else {
         return (StatusCode::NOT_FOUND, "headless daemon: UI is decoupled").into_response();
     };
-    if ui_root.join("app.js").is_file() {
-        return st.ui_cache.serve_static_cached(
-            ui_root,
-            "app.js",
-            "application/javascript; charset=utf-8",
-            Some(&headers),
-            true,
-        );
-    }
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
-        "/* HumanAgent UI V2 runs purely on Rust WebAssembly (ha_ui.wasm) */",
-    )
-        .into_response()
+    st.ui_cache.serve_static_cached(ui_root, "app.js", "application/javascript; charset=utf-8", Some(&headers), true)
 }
 
 pub async fn serve_styles_css(State(st): State<AppState>, headers: HeaderMap) -> Response {
@@ -544,3 +626,4 @@ pub async fn serve_update_artifact(
     };
     serve_static_with_cache(&updates_dir, &file, content_type, None, false)
 }
+

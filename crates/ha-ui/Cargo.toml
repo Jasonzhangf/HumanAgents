@@ -7,7 +7,6 @@ edition.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-appsdk-chip-compiler.workspace = true
 appsdk-table-engine.workspace = true
 pipeline_runtime.workspace = true
 ha-types = { path = "../ha-types" }

@@ -42,52 +42,84 @@ try {
   const baseUrl = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`candidate server startup timeout: ${stderr}`)), 10000);
     server.stdout.on('data', () => {
-      const match = /127\.0\.0\.1:\d+/.exec(stdout);
+      const match = /http:\/\/127\.0\.0\.1:\d+/.exec(stdout);
       if (!match) return;
       clearTimeout(timer);
-      resolve(['ht', 'tp://', match[0]].join(''));
+      resolve(match[0]);
     });
     server.once('error', reject);
   });
 
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const listRequests = [];
+  let listMode = 'fixture';
+  const designs = [
+    { designId: 'fixture-design-one', title: 'Fixture design one', projectId: 'fixture-project-red', projectName: 'Red fixture', status: 'running', participants: [], rounds: [], roundBudget: 4 },
+    { designId: 'fixture-design-two', title: 'Fixture design two', projectId: 'fixture-project-blue', projectName: 'Blue fixture', status: 'running', participants: [], rounds: [], roundBudget: 4 },
+  ];
+
+  await page.route('**/api/query/design/list**', async (route) => {
+    const requestUrl = new URL(route.request().url());
+    listRequests.push(requestUrl.searchParams);
+    if (listMode === 'error') {
+      await route.fulfill({ status: 503, json: { error: 'fixture list unavailable' } });
+      return;
+    }
+    await route.fulfill({ status: 200, json: { ok: true, designs: listMode === 'empty' ? [] : designs } });
+  });
 
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
-  await page.locator('.ha-ui-v2-shell.is-desktop-docked-split').waitFor();
-
-  // Verify default entry is CEO Origin Home and tag #ha-center-stage sentinel to ensure zero reload
-  const bootCheck = await page.evaluate(() => {
-    const stage = document.getElementById('ha-center-stage');
-    if (stage) stage.dataset.zeroReloadToken = 'keep-wasm-stage-dom';
+  await page.locator('#agent-tab-panel:not(.hidden) .pc-overview').waitFor();
+  const splitEntry = await page.evaluate(() => {
+    const sessionEl = document.getElementById('agent-session');
+    if (sessionEl) sessionEl.dataset.pcZeroReloadToken = 'keep-session-dom';
     return {
-      hasCeoHome: document.body.innerText.includes('CEO 全局总控 (global:ceo)'),
-      hasLeftDocked: Boolean(document.querySelector('.ha-left-column.is-docked')),
-      hasSettingsGear: Boolean(document.getElementById('btn-tr-settings')),
-      hasZeroBlue: !/3b82f6/i.test(document.documentElement.innerHTML),
+      overviewTabActive: Boolean(document.querySelector('button.tool-tab.active[data-panel="overview"]')),
+      tabPanelVisible: Boolean(document.querySelector('#agent-tab-panel:not(.hidden)')),
+      sessionVisible: Boolean(document.querySelector('#agent-session:not(.hidden)')),
     };
   });
-  assert.equal(bootCheck.hasCeoHome, true, 'Default root / must enter CEO Origin Home');
-  assert.equal(bootCheck.hasLeftDocked, true, 'Desktop 1280px must dock left C2 SpaceIndex');
-  assert.equal(bootCheck.hasSettingsGear, true, 'Top-right permanent global settings gear must be mounted');
-  assert.equal(bootCheck.hasZeroBlue, true, 'Rendered DOM must contain zero #3b82f6 blue');
+  assert.equal(splitEntry.overviewTabActive, true, 'Overview tab must be active on initial desktop entry');
+  assert.equal(splitEntry.tabPanelVisible, true, 'Project Center panel must be visible on initial entry');
+  assert.equal(splitEntry.sessionVisible, true, 'Chat Session must stay visible alongside Project Center on desktop');
 
-  // Switch to HumanAgent project and open Design panel in docked right drawer without reloading #ha-center-stage
-  await page.locator('[data-select-project="humanagent"]').first().click();
-  await page.locator('[data-goto-panel="design"]').first().click();
-  await page.getByText(/多模型协同设计群聊/).first().waitFor();
-
-  const afterDesign = await page.evaluate(() => ({
-    sameStageNode: document.getElementById('ha-center-stage')?.dataset.zeroReloadToken === 'keep-wasm-stage-dom',
-    rightDrawerDocked: Boolean(document.querySelector('.ha-adaptive-drawer.is-right-docked')),
-    hasBoardPill: Boolean(document.querySelector('[data-goto-panel="board"]')),
-    hasGraphPill: Boolean(document.querySelector('[data-goto-panel="graph"]')),
+  await page.locator('button.tool-tab[data-panel="design"]').click();
+  await page.locator('.design-session-item[data-design-id="fixture-design-one"]').waitFor();
+  const sessionPreserved = await page.evaluate(() => ({
+    sameNodeToken: document.getElementById('agent-session')?.dataset.pcZeroReloadToken === 'keep-session-dom',
+    sessionStillVisible: Boolean(document.querySelector('#agent-session:not(.hidden)')),
   }));
-  assert.equal(afterDesign.sameStageNode, true, 'Opening Design panel must preserve #ha-center-stage DOM node');
-  assert.equal(afterDesign.rightDrawerDocked, true, 'Design panel must render in right docked drawer on desktop');
-  assert.equal(afterDesign.hasBoardPill, true);
-  assert.equal(afterDesign.hasGraphPill, true);
-  console.log('UI V2 WASM design & desktop docked navigation blackbox passed');
+  assert.equal(sessionPreserved.sameNodeToken, true, 'switching Project Center tabs must not reload #agent-session');
+  assert.equal(sessionPreserved.sessionStillVisible, true, 'Session remains visible side-by-side when opening Design');
+
+  const globalQuery = listRequests.at(-1);
+  assert.ok(globalQuery, 'opening the global Design view must query the design list');
+  assert.notEqual(globalQuery.get('projectId'), 'global', 'global scope must not be encoded as a fake project id');
+  assert.equal(globalQuery.has('projectId'), false, 'global scope must request all fixture projects');
+
+  await page.locator('.design-session-item[data-design-id="fixture-design-two"]').click();
+  const selected = await page.locator('.design-shell').evaluate((el) => ({
+    activeDesignId: el.dataset.activeDesignId,
+    projectId: el.querySelector('.design-session-item.active')?.dataset.projectId,
+    title: el.querySelector('.design-detail-title')?.textContent?.trim(),
+  }));
+  assert.equal(selected.activeDesignId, 'fixture-design-two', 'the selected row must open its exact design');
+  assert.equal(selected.projectId, 'fixture-project-blue', 'the selected design must retain its owning project');
+  assert.match(selected.title || '', /Fixture design two/, 'details must belong to the selected design');
+
+  listMode = 'error';
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('button.tool-tab[data-panel="design"]').click();
+  await page.locator('[role="alert"] button[data-retry-design-list]').waitFor();
+  assert.equal(await page.locator('#design-creator-form').count(), 0, 'a failed request must not open the create form');
+  assert.equal(await page.getByText(/暂无设计会话/).count(), 0, 'a failed request must not look like an empty list');
+
+  listMode = 'empty';
+  await page.locator('[role="alert"] button[data-retry-design-list]').click();
+  await page.getByText(/暂无设计会话|暂无设计|还没有设计/).first().waitFor();
+  assert.equal(await page.locator('.design-session-item').count(), 0, 'only an explicit empty response may render an empty list');
+  console.log('design navigation blackbox: global scope, exact cross-project selection, error, and empty state passed');
 } finally {
   if (browser) await browser.close();
   if (server.exitCode === null && server.signalCode === null) {

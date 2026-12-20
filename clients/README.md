@@ -2,11 +2,11 @@
 
 All HumanAgent clients share a single semantic source of truth and never duplicate business or scheduling logic:
 
-- `docs/ui/`: Pure-Rust WebAssembly UI V2 bundle (`index.html` + `ha_ui.wasm` + `styles.css` + `ui-version.json`, zero handwritten `.js` files) compiled from `crates/ha-ui` (`O01`..`O12` shared base operators + `MC01`..`MC10` micro-chips + `C1`..`C7` composite surface chips) and served offline/online across Web, macOS, iOS, Android, and HarmonyOS.
-- `clients/shared-bridge/bridge.js`: Self-contained shared protocol v1 adapter (`window.__HA_CLIENT_BOOTSTRAP__`, `window.__HA_OPEN_CEO_DRAWER__`, `BridgeCommand`, `CLIENT_BRIDGE_PROTOCOL_VERSION`) for Web, macOS, iOS, Android, and HarmonyOS.
-- `clients/macos/`: Native macOS Swift app (`SwiftPM` + `WKWebView` + native menu bar + local `humanagent-rs` daemon health/restart + remote endpoint switcher + bundled offline `docs/ui/ha_ui.wasm` first-screen). Sign & install globally via `clients/macos/scripts/install-mac.sh` -> `/Applications/HumanAgent.app`.
+- `docs/ui/`: Responsive UI served by `humanagent-rs` for Web, macOS, Android and HarmonyOS.
+- `docs/ui/api/bridge.js`: Shared protocol v1 adapter (`window.__HA_CLIENT_BOOTSTRAP__`, `BridgeCommand`, `CLIENT_BRIDGE_PROTOCOL_VERSION`) for Web, macOS, Android and HarmonyOS. The existing `clients/shared-bridge/bridge.js` entry point re-exports it.
+- `clients/macos/`: Native macOS Swift app (`SwiftPM` + `WKWebView` + native menu bar + local `humanagent-rs` daemon health/restart + remote endpoint switcher). Sign & install globally via `clients/macos/scripts/install-mac.sh` -> `/Applications/HumanAgent.app`.
 - `clients/android/`: Pure remote-UI Android Kotlin app (`Gradle` + `WebView` + remote endpoint manager + image/file chooser + back navigation + native notifications + zterm-style in-app OTA via `/updates/latest.json`). Never runs a local daemon (`remoteUiOnly: true`). Build & publish OTA to `~/.humanagent/updates/` via `scripts/build-android-ota.sh`.
-- `clients/harmony/`: HarmonyOS Stage app with ArkWeb + official `floatingBall` CEO quick capsule (`__HA_OPEN_CEO_DRAWER__`). Loads the selected HumanAgent node or offline `ha_ui.wasm` first-screen directly and exposes the native node picker through the shared UI.
+- `clients/harmony/`: HarmonyOS Stage app with ArkWeb. It loads the selected HumanAgent node directly and exposes the native node picker through the shared UI. System Back follows Web history and opens the picker at the root, including on older nodes.
 
 ## Build the unsigned HarmonyOS app on macOS
 
@@ -33,6 +33,6 @@ On first launch, enter the address of a reachable HumanAgent node. A bare host u
 ## Adding a New Client (e.g. `clients/ios/`, `clients/windows/`)
 
 1. Add a peer directory under `clients/<platform>/`.
-2. Inject `window.__HA_CLIENT_BOOTSTRAP__` matching the `clients/shared-bridge/bridge.js` protocol v1 bootstrap contract (`protocolVersion: 1`), and bundle `docs/ui/` (`index.html`, `ha_ui.wasm`, `styles.css`, `ui-version.json`) for offline first-screen pairing.
+2. Inject `window.__HA_CLIENT_BOOTSTRAP__` matching the `docs/ui/api/bridge.js` protocol v1 bootstrap contract (`protocolVersion: 1`).
 3. Expose a native bridge handler accepting JSON `BridgeCommand` payloads (`notify`, `switchEndpoint`, `openEndpointPicker`, `openExternal`, `restartLocalDaemon`).
 4. Load the target `humanagent-rs` endpoint URL; all views, SSE streams, diffs, approvals, and media previews work identically without duplicating UI logic.
