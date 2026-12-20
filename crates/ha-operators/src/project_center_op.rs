@@ -2034,21 +2034,6 @@ pub fn downstream_awaits_upstream_in_scope(
     evaluate_downstream_awaits_upstream(build_downstream_awaits_facts(s, anc_done)).unwrap_or(false)
 }
 
-pub fn task_in_project_scope(task: &ha_types::TaskSnapshot, project_id: &str) -> bool {
-    let target = ha_types::canonical_project_id(project_id);
-    if let Some(pid) = task.project_id.as_deref() {
-        return ha_types::canonical_project_id(pid) == target;
-    }
-    let prefix = format!("{target}:");
-    task.agent_key
-        .as_deref()
-        .is_some_and(|k| k.starts_with(&prefix))
-        || task
-            .current_owner
-            .as_deref()
-            .is_some_and(|k| k.starts_with(&prefix))
-}
-
 pub use crate::subjects::s11_graph_semantic_plan::{
     find_cleanup_task_for_dead_audit, format_dead_upstream_cleanup_event_id,
     summarize_dead_upstream_task_text, EvaluatedTaskUpstreamDeps, GraphCriticalEdgeInput,
