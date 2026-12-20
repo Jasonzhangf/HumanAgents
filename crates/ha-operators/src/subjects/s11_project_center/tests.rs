@@ -1,6 +1,5 @@
 use super::*;
 
-    use super::*;
 
     fn mk_entry(
         id: &str,

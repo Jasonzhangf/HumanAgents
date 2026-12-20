@@ -137,6 +137,15 @@ test('thin iOS Swift shell and offline WASM sync script adhere to PROTOCOL_V1', 
   assert.ok(iosShellLines.length <= 135, `iOS thin WKWebView shell must stay <= 135 LOC (got ${iosShellLines.length})`);
   assert.match(iosShellLines.join('\n'), /OfflineUI/);
 
+  const iosPkg = fs.readFileSync(path.join(ROOT, 'clients', 'ios', 'Package.swift'), 'utf8');
+  assert.match(iosPkg, /resources:\s*\[[\s\S]*OfflineUI/, 'iOS app target must bundle OfflineUI resources');
+  for (const rel of ['index.html', 'styles.css', 'ha_ui.wasm', 'ui-version.json']) {
+    const shipped = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', rel));
+    const iosAsset = path.join(ROOT, 'clients', 'ios', 'Sources', 'HumanAgentIOSApp', 'Resources', 'OfflineUI', rel);
+    assert.equal(fs.existsSync(iosAsset), true, `missing iOS OfflineUI asset ${rel}`);
+    assert.ok(shipped.equals(fs.readFileSync(iosAsset)), `iOS OfflineUI/${rel} drifted from docs/ui/v2/${rel}`);
+  }
+
   const report = computeWasmUiBundleReport(ROOT);
   assert.equal(report.uiVersion, '2.0.0-wasm');
   assert.ok(report.assets['ha_ui.wasm'].bytes >= 50_000);

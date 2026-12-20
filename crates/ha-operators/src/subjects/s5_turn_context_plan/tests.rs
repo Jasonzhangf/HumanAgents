@@ -1,7 +1,6 @@
 use super::*;
 use super::prefix::detect_locked_base_prefix_len;
 
-    use super::*;
     use core::mem::size_of;
 
     #[test]

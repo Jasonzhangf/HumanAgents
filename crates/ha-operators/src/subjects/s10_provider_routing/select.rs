@@ -376,12 +376,11 @@ fn resolve_provider_endpoint_plan(
             build_admitted_for_pool_spec(ctx, &validated, spec, chosen_model, role_cfg.as_ref())
         }
         ProviderSelectMode::Intake => {
-            let priority_rule = appsdk_table_engine::find_rule(PROVIDER_SELECT_PRIORITY_TABLE, |r| {
+            appsdk_table_engine::find_rule(PROVIDER_SELECT_PRIORITY_TABLE, |r| {
                 r.mode == ProviderSelectMode::Intake
             })
             .map_err(str::to_string)?
             .ok_or_else(|| "PROVIDER_SELECT_PRIORITY_TABLE missing Intake rule".to_string())?;
-            let _ = priority_rule;
 
             let effective_pid = role_provider
                 .as_deref()
@@ -427,13 +426,10 @@ fn resolve_provider_endpoint_plan(
                             return Ok(admitted);
                         }
                     }
-                    Err(err)
+                    Err(_err)
                         if resolve_provider_transport_mode(&spec.kind)
                             == ProviderTransportMode::CodexOauth
-                            && validated.allow_default_fallback =>
-                    {
-                        let _ = err;
-                    }
+                            && validated.allow_default_fallback => {}
                     Err(err) => return Err(err),
                 }
             }

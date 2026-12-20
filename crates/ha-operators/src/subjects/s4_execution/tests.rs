@@ -1,6 +1,5 @@
 use super::*;
 
-    use super::*;
     use ha_types::SubagentRole;
     use serde_json::json;
 

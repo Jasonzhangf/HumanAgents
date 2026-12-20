@@ -201,9 +201,17 @@ impl KernelRuntime {
                         turn.transition(TurnOp::CompactContext)?;
                         let step_index = turn.request_index();
                         let step_iso = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                        let existing_telemetry = messages
+                            .last()
+                            .filter(|m| m.content.starts_with("<turn-telemetry>"))
+                            .cloned();
+                        let mut base_messages = messages.clone();
+                        if existing_telemetry.is_some() {
+                            base_messages.pop();
+                        }
                         let mut req = ModelRequest {
                             endpoint: endpoint.clone(),
-                            messages: messages.clone(),
+                            messages: base_messages,
                             tools: tools.clone(),
                             stream: true,
                             cache_key: cache_key.clone(),
@@ -243,7 +251,7 @@ impl KernelRuntime {
                                             ConsoleAgentRole::Auditor => "auditor",
                                             ConsoleAgentRole::TechMaster => "tech_master",
                                         });
-                                    let telemetry_msg =
+                                    let telemetry_msg = existing_telemetry.unwrap_or_else(|| {
                                         ha_operators::context_op::build_turn_telemetry_tail_message(
                                             &ha_operators::context_op::TurnTelemetrySnapshot {
                                                 turn_count: snap.turn_count,
@@ -255,7 +263,13 @@ impl KernelRuntime {
                                                 role_label,
                                                 now_iso: &step_iso,
                                             },
-                                        );
+                                        )
+                                    });
+                                    if messages.last().map_or(true, |m| {
+                                        !m.content.starts_with("<turn-telemetry>")
+                                    }) {
+                                        messages.push(telemetry_msg.clone());
+                                    }
                                     req.messages.push(telemetry_msg);
                                 }
                                 super::super::context::StepBudgetPlan::RotateCheckpoint(rot) => {

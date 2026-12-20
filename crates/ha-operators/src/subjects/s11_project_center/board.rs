@@ -22,7 +22,7 @@ fn index_project_board_scope(
     ctx: &ProjectCenterReadContext,
     req: ProjectBoardRequest,
 ) -> Result<IndexedBoardScope, String> {
-    let _ = ctx.indexed_topology();
+    ctx.indexed_topology();
     Ok(IndexedBoardScope {
         include_board: req.include_board,
         total_tasks: ctx.tasks.len(),

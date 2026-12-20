@@ -437,14 +437,25 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
         // (3c128b94b) and are never appended a second time while still queued.
         assert_eq!(request.matches("PENDING-BODY-2B").count(), 1);
     }
-    let first_notice = inputs[0].last().unwrap();
+    fn last_non_telemetry(input: &[serde_json::Value]) -> &serde_json::Value {
+        input
+            .iter()
+            .rev()
+            .find(|m| {
+                m["content"]
+                    .as_str()
+                    .is_none_or(|text| !text.starts_with("<turn-telemetry>"))
+            })
+            .expect("request must contain a non-telemetry input item")
+    }
+    let first_notice = last_non_telemetry(inputs[0]);
     assert_eq!(first_notice["role"], "user");
     let notice = first_notice["content"].as_str().unwrap();
     assert!(notice.contains("EARLY-TITLE-2B") && notice.contains("PENDING-TITLE-2B"));
     assert!(notice.contains("comm.inbox") && notice.contains("inbox.list"));
     assert!(!task_bodies[4].contains("LATE-TITLE-2B"));
     assert_eq!(round2_body.matches("LATE-TITLE-2B").count(), 1);
-    let delta = inputs[1].last().unwrap();
+    let delta = last_non_telemetry(inputs[1]);
     assert_eq!(delta["role"], "user");
     assert!(delta["content"].as_str().unwrap().contains("LATE-TITLE-2B"));
     let read = inputs[2].iter().find(|v| v["call_id"] == "script-inbox"

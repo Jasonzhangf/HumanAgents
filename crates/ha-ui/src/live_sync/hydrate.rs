@@ -1,0 +1,765 @@
+use super::*;
+
+pub(crate) fn str_or<'a>(v: &'a Value, k1: &str, k2: &str) -> Option<&'a str> {
+    v.get(k1)
+        .or_else(|| v.get(k2))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+pub(crate) fn parse_task_status_str(raw: &str) -> TaskStatus {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "created" => TaskStatus::Created,
+        "queued" => TaskStatus::Queued,
+        "running" => TaskStatus::Running,
+        "waiting" => TaskStatus::Waiting,
+        "ready_for_review" | "readyforreview" => TaskStatus::ReadyForReview,
+        "blocked" => TaskStatus::Blocked,
+        "succeeded" => TaskStatus::Succeeded,
+        "failed" => TaskStatus::Failed,
+        "stopped" => TaskStatus::Stopped,
+        _ => TaskStatus::Queued,
+    }
+}
+
+pub(crate) fn parse_subagent_role_str(raw: &str) -> Option<SubagentRole> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "worker" => Some(SubagentRole::Worker),
+        "reviewer" => Some(SubagentRole::Reviewer),
+        "auditor" => Some(SubagentRole::Auditor),
+        _ => None,
+    }
+}
+
+pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot> {
+    let v = outer.get("snapshot").unwrap_or(outer);
+    let task_id = str_or(v, "taskId", "task_id")?.to_string();
+    let title = str_or(v, "title", "directive")
+        .unwrap_or(&task_id)
+        .to_string();
+    let directive = str_or(v, "directive", "title")
+        .unwrap_or(&title)
+        .to_string();
+    let status = str_or(outer, "treeEffectiveStatus", "status")
+        .or_else(|| str_or(v, "status", "status"))
+        .map(parse_task_status_str)
+        .unwrap_or(TaskStatus::Queued);
+    let subagent_role =
+        str_or(v, "subagentRole", "subagent_role").and_then(parse_subagent_role_str);
+    let owner_epoch = v
+        .get("ownerEpoch")
+        .or_else(|| v.get("owner_epoch"))
+        .and_then(Value::as_u64)
+        .unwrap_or(1);
+    let turn_count = v
+        .get("turnCount")
+        .or_else(|| v.get("turn_count"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let archived = v.get("archived").and_then(Value::as_bool).unwrap_or(false);
+    let requires_manager_acceptance = v
+        .get("requiresManagerAcceptance")
+        .or_else(|| v.get("requires_manager_acceptance"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let waiting_question = str_or(v, "waitingQuestion", "waiting_question")
+        .or_else(|| {
+            v.get("pendingAsk")
+                .or_else(|| v.get("pending_ask"))
+                .and_then(|pa| pa.get("question"))
+                .and_then(Value::as_str)
+        })
+        .map(str::to_string);
+
+    let mut review_receipts = Vec::new();
+    if let Some(arr) = v
+        .get("reviewReceipts")
+        .or_else(|| v.get("review_receipts"))
+        .and_then(Value::as_array)
+    {
+        for r in arr {
+            review_receipts.push(ReviewReceipt {
+                receipt_id: str_or(r, "receiptId", "receipt_id")
+                    .unwrap_or("rcpt")
+                    .to_string(),
+                review_ticket_id: str_or(r, "reviewTicketId", "review_ticket_id")
+                    .map(str::to_string),
+                reviewer_task_id: str_or(r, "reviewerTaskId", "reviewer_task_id")
+                    .unwrap_or(&task_id)
+                    .to_string(),
+                reviewed_task_id: str_or(r, "reviewedTaskId", "reviewed_task_id")
+                    .map(str::to_string),
+                reviewed_delivery_version: None,
+                reviewer_agent_key: str_or(r, "reviewerAgentKey", "reviewer_agent_key")
+                    .unwrap_or("reviewer")
+                    .to_string(),
+                reviewer_provider: None,
+                reviewer_model: None,
+                verdict: str_or(r, "verdict", "verdict").unwrap_or("pass").to_string(),
+                summary: str_or(r, "summary", "summary").unwrap_or("").to_string(),
+                report_path: None,
+                issued_at: str_or(r, "issuedAt", "issued_at").unwrap_or("").to_string(),
+            });
+        }
+    }
+
+    let project_id = str_or(outer, "attributedProjectId", "projectId")
+        .or_else(|| str_or(v, "projectId", "project_id"))
+        .map(str::to_string);
+    let agent_key = str_or(outer, "attributedAgentKey", "agentKey")
+        .or_else(|| str_or(v, "agentKey", "agent_key"))
+        .map(str::to_string);
+
+    Some(TaskSnapshot {
+        task_id,
+        title,
+        directive,
+        project_id,
+        parent_task_id: str_or(v, "parentTaskId", "parent_task_id").map(str::to_string),
+        ticket_id: str_or(v, "ticketId", "ticket_id").map(str::to_string),
+        bug_ids: Vec::new(),
+        canonical_dispatch_kind: None,
+        delivery_outcome: None,
+        delivery_version: 1,
+        requires_manager_acceptance,
+        accounted_delivery_sources: Vec::new(),
+        consumed_delivery_ids: Vec::new(),
+        creator_id: None,
+        manager_id: None,
+        leader_agent_key: None,
+        current_owner: str_or(v, "currentOwner", "current_owner").map(str::to_string),
+        proxy_agent: None,
+        owner_epoch,
+        stage: None,
+        resume_checkpoint_id: None,
+        participants: Vec::new(),
+        progress_note: str_or(v, "progressNote", "progress_note").map(str::to_string),
+        closed_by: None,
+        closed_at: str_or(v, "closedAt", "closed_at").map(str::to_string),
+        requires_creator_close: false,
+        subagent_role,
+        task_kind: None,
+        task_category: TaskCategory::Standard,
+        dispatch_purpose: None,
+        provider_id: None,
+        model_override: None,
+        depends_on: Vec::new(),
+        dependency_requirements: BTreeMap::new(),
+        accepted_delivery_event_id: None,
+        accepted_delivery_version: None,
+        manager_rejection_reason: None,
+        write_scope: Vec::new(),
+        enabled_mcp_servers: Vec::new(),
+        images: Vec::new(),
+        agent_key,
+        workspace_cwd: str_or(v, "workspaceCwd", "workspace_cwd").map(str::to_string),
+        status,
+        output: str_or(v, "output", "output").unwrap_or("").to_string(),
+        turn_count,
+        retry_count: 0,
+        created_at: str_or(v, "createdAt", "created_at")
+            .unwrap_or("")
+            .to_string(),
+        updated_at: str_or(v, "updatedAt", "updated_at")
+            .unwrap_or("")
+            .to_string(),
+        checkpoint: None,
+        checkpoints: Vec::new(),
+        active_checkpoint_id: None,
+        branch_epoch: 0,
+        parent_branch_epoch: None,
+        memory_scanned_at: None,
+        memory_audit_source_task_ids: Vec::new(),
+        error: None,
+        waiting_question,
+        executor_notice: None,
+        pending_ask: None,
+        pending_approval: None,
+        archived,
+        plan_steps: Vec::new(),
+        review_receipts,
+        approved_extra_paths: Vec::new(),
+        last_input_is_human_origin: false,
+        last_board_seq: None,
+        wake_on_board: None,
+        changed_files: Vec::new(),
+        latest_verification: None,
+        prose_updates: Vec::new(),
+    })
+}
+
+pub(crate) struct TaskCountRow {
+    project_id: Option<String>,
+    agent_key: Option<String>,
+    status: TaskStatus,
+    archived: bool,
+    has_waiting_question: bool,
+}
+
+pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
+    let rows: Vec<TaskCountRow> = store
+        .sse_store
+        .tasks()
+        .values()
+        .map(|t| TaskCountRow {
+            project_id: t.project_id.clone(),
+            agent_key: t.agent_key.clone(),
+            status: t.status,
+            archived: t.archived,
+            has_waiting_question: t.waiting_question.is_some(),
+        })
+        .collect();
+    for proj in &mut store.projects {
+        let mut running = 0u32;
+        let mut alerts = 0u32;
+        let prefix = format!("{}:", proj.id);
+        for row in &rows {
+            if row.archived {
+                continue;
+            }
+            let matches_proj = row.project_id.as_deref() == Some(proj.id.as_str())
+                || row
+                    .agent_key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with(&prefix));
+            if !matches_proj {
+                continue;
+            }
+            if matches!(
+                row.status,
+                TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
+            ) {
+                running = running.saturating_add(1);
+            }
+            if matches!(
+                row.status,
+                TaskStatus::ReadyForReview | TaskStatus::Blocked | TaskStatus::Failed
+            ) || row.has_waiting_question
+            {
+                alerts = alerts.saturating_add(1);
+            }
+        }
+        for ap in &store.approval_items {
+            if ap.project_id == proj.id || ap.project_id == proj.name {
+                alerts = alerts.saturating_add(1);
+            }
+        }
+        proj.running_count = running;
+        proj.alert_count = alerts;
+    }
+}
+
+pub(crate) fn hydrate_meta(store: &mut UiV2AppStore, val: &Value) {
+    if let Some(ver) = str_or(val, "version", "daemonVersion") {
+        store.remote_flags.active_daemon_version = ver.to_string();
+    }
+    if let Some(nid) = str_or(val, "nodeId", "selfNodeId") {
+        if store.conn.connected_host_id == "local" || store.conn.connected_host_id.is_empty() {
+            store.conn.connected_host_id = nid.to_string();
+        }
+        if store.conn.account_handle == "本机守护进程" {
+            store.conn.account_handle = nid.to_string();
+        }
+    }
+}
+
+pub(crate) fn hydrate_startup_gate(store: &mut UiV2AppStore, val: &Value) {
+    let gate = val.get("gate").unwrap_or(val);
+    let paused = gate.get("paused").and_then(Value::as_bool).unwrap_or(false);
+    if paused {
+        let reason = str_or(gate, "reason", "message")
+            .unwrap_or("检测到频繁重启风暴，守护进程已临时暂停自动推理，请确认是否继续推理。")
+            .to_string();
+        store.startup_gate_reason = Some(reason);
+    } else {
+        store.startup_gate_reason = None;
+    }
+}
+
+pub(crate) fn parse_agent_entries(proj_id: &str, agents_val: Option<&Value>) -> Vec<AgentSessionEntry> {
+    let mut out = Vec::new();
+    let Some(arr) = agents_val.and_then(Value::as_array) else {
+        return out;
+    };
+    for a in arr {
+        let Some(key) = a.get("key").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if key.is_empty() {
+            continue;
+        }
+        let role = a
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("explicit")
+            .to_string();
+        let name = a
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(key)
+            .to_string();
+        out.push(AgentSessionEntry {
+            key: key.to_string(),
+            role,
+            name,
+            project_id: proj_id.to_string(),
+        });
+    }
+    out
+}
+
+pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
+    if let Some(gp_arr) = val.get("globalProjects").and_then(Value::as_array) {
+        let mut global_agents = Vec::new();
+        for gp in gp_arr {
+            let gid = gp.get("id").and_then(Value::as_str).unwrap_or("global");
+            let parsed = parse_agent_entries(gid, gp.get("agents"));
+            for a in parsed {
+                if a.role == "ceo" {
+                    store.ceo_agent_key = a.key.clone();
+                }
+                global_agents.push(a);
+            }
+        }
+        if !global_agents.is_empty() {
+            store.global_agents = global_agents;
+        }
+    }
+
+    let Some(ws_arr) = val.get("workspaces").and_then(Value::as_array) else {
+        return;
+    };
+    let mut next_workspaces = Vec::new();
+    let mut next_projects = Vec::new();
+    for ws in ws_arr {
+        let ws_id = ws
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("ws")
+            .to_string();
+        let ws_name = ws
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("Workspace")
+            .to_string();
+        let host_id = ws
+            .get("machineId")
+            .or_else(|| ws.get("machineName"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("local")
+            .to_string();
+        let ws_cwd = ws.get("cwd").and_then(Value::as_str).unwrap_or("");
+        next_workspaces.push(WorkspaceEntryRow {
+            id: ws_id,
+            name: ws_name.clone(),
+            cwd: ws_cwd.to_string(),
+        });
+        if let Some(projs) = ws.get("projects").and_then(Value::as_array) {
+            for p in projs {
+                let id = p.get("id").and_then(Value::as_str).unwrap_or("").trim();
+                if id.is_empty() {
+                    continue;
+                }
+                let name = p
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&ws_name)
+                    .to_string();
+                let cwd = p
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(ws_cwd)
+                    .to_string();
+                let paused = p.get("paused").and_then(Value::as_bool).unwrap_or(false);
+                let mut agents = parse_agent_entries(id, p.get("agents"));
+                let explicit_agent_key = agents
+                    .iter()
+                    .find(|a| a.role == "explicit")
+                    .map(|a| a.key.clone())
+                    .unwrap_or_else(|| format!("{id}:explicit"));
+                if agents.is_empty() {
+                    agents.push(AgentSessionEntry {
+                        key: explicit_agent_key.clone(),
+                        role: "explicit".to_string(),
+                        name: "交互主 Agent".to_string(),
+                        project_id: id.to_string(),
+                    });
+                }
+                let is_local = host_id == "local" || host_id == store.conn.connected_host_id;
+                next_projects.push(WorkspaceProjectEntry {
+                    id: id.to_string(),
+                    name,
+                    workspace_group: ws_name.clone(),
+                    host_id: host_id.clone(),
+                    cwd,
+                    pinned: is_local,
+                    paused,
+                    running_count: 0,
+                    alert_count: 0,
+                    explicit_agent_key,
+                    agents,
+                });
+            }
+        }
+    }
+
+    store.workspaces = next_workspaces;
+    store.projects = next_projects;
+    if !store.projects.is_empty()
+        && !store
+            .projects
+            .iter()
+            .any(|p| p.id == store.active_project_id)
+    {
+        store.active_project_id = store.projects[0].id.clone();
+    }
+    recompute_project_task_counts(store);
+}
+
+pub(crate) fn hydrate_nodes_and_metrics(store: &mut UiV2AppStore, val: &Value) {
+    let Some(nodes_arr) = val.get("nodes").and_then(Value::as_array) else {
+        return;
+    };
+    let mut hosts = Vec::new();
+    let mut metric_rows = Vec::new();
+
+    for n in nodes_arr {
+        let node_id = n
+            .get("nodeId")
+            .and_then(Value::as_str)
+            .unwrap_or("local")
+            .trim();
+        if node_id.is_empty() {
+            continue;
+        }
+        let is_self = n.get("isSelf").and_then(Value::as_bool).unwrap_or(false);
+        let role = n
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or(if is_self { "active_ceo" } else { "node" });
+        let name = n
+            .get("nickname")
+            .or_else(|| n.get("machineName"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(node_id)
+            .to_string();
+        let ep = n
+            .get("endpointUrl")
+            .and_then(Value::as_str)
+            .unwrap_or("127.0.0.1:10086");
+        let host_only = ep
+            .split("://")
+            .nth(1)
+            .unwrap_or(ep)
+            .split(':')
+            .next()
+            .unwrap_or("127.0.0.1")
+            .to_string();
+        let online = n.get("online").and_then(Value::as_bool).unwrap_or(true);
+
+        if is_self {
+            if let Some(pm_en) = n
+                .get("powerMode")
+                .and_then(|pm| pm.get("enabled"))
+                .and_then(Value::as_bool)
+            {
+                store.remote_flags.low_power_mode = pm_en;
+            }
+            store.conn.connected_host_id = node_id.to_string();
+            if store.conn.account_handle == "本机守护进程" || store.conn.account_handle == "local"
+            {
+                store.conn.account_handle = name.clone();
+            }
+        }
+
+        let cpu_mem_label = if let Some(m) = n.get("metrics") {
+            let cpu_pct = m
+                .get("cpuUsagePct")
+                .or_else(|| m.get("cpuPercent"))
+                .and_then(value_as_u64_rounded);
+            let cores = m.get("cpuCores").and_then(Value::as_u64).unwrap_or(0);
+            let mem_used = m
+                .get("memory")
+                .and_then(|mm| mm.get("usedBytes"))
+                .or_else(|| m.get("memoryUsedBytes"))
+                .and_then(Value::as_u64);
+            let mem_total = m
+                .get("memory")
+                .and_then(|mm| mm.get("totalBytes"))
+                .or_else(|| m.get("memoryTotalBytes"))
+                .and_then(Value::as_u64);
+
+            let cpu_part = match cpu_pct {
+                Some(pct) => format!("CPU {pct}%"),
+                None if cores > 0 => format!("{cores} 核"),
+                None => "CPU 在线".to_string(),
+            };
+            match (mem_used, mem_total) {
+                (Some(u), Some(t)) if t > 0 => {
+                    format!(
+                        "{cpu_part} · {} / {} GB",
+                        fmt_bytes_gb_int(u),
+                        fmt_bytes_gb_int(t)
+                    )
+                }
+                _ => cpu_part,
+            }
+        } else if online {
+            "在线就绪".to_string()
+        } else {
+            "离线".to_string()
+        };
+
+        let pwr_on = n
+            .get("powerMode")
+            .and_then(|pm| pm.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let status_label = if !online {
+            "离线".to_string()
+        } else if pwr_on {
+            "低功耗节流".to_string()
+        } else {
+            "正常".to_string()
+        };
+
+        metric_rows.push(NodeMetricRow {
+            host_id: node_id.to_string(),
+            display_name: name.clone(),
+            role_label: role.to_string(),
+            cpu_mem_label,
+            status_label,
+            online,
+        });
+
+        hosts.push(DiscoveredHostNode {
+            host_id: node_id.to_string(),
+            display_name: name,
+            lease_role_label: role.to_string(),
+            tailscale_host: host_only.clone(),
+            lan_host: host_only,
+            online,
+        });
+    }
+
+    store.hosts = hosts;
+    store.node_metrics = metric_rows;
+}
+
+pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
+    if let Some(win) = val.get("contextWindowTokens").and_then(Value::as_u64) {
+        store.provider_model.context_limit_tokens = u32::try_from(win).unwrap_or(262_144);
+    }
+    if let Some(bm) = val.get("busyInputMode").and_then(Value::as_str) {
+        store.busy_input_mode = bm.to_string();
+    }
+    if let Some(paused) = val
+        .get("pauseState")
+        .and_then(|ps| ps.get("paused").or_else(|| ps.get("globalPaused")))
+        .and_then(Value::as_bool)
+    {
+        store.remote_flags.global_paused = paused;
+    }
+
+    let def_prov = val
+        .get("defaultProvider")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let def_model = val
+        .get("defaultModel")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    if let Some(provs) = val.get("providers").and_then(Value::as_array) {
+        let mut pool = Vec::new();
+        for p in provs {
+            let id = p.get("id").and_then(Value::as_str).unwrap_or("").trim();
+            if id.is_empty() {
+                continue;
+            }
+            let label = p
+                .get("label")
+                .or_else(|| p.get("name"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(id)
+                .to_string();
+            let mut models = Vec::new();
+            if let Some(m) = p.get("model").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                models.push(m.to_string());
+            }
+            if let Some(marr) = p.get("models").and_then(Value::as_array) {
+                for mv in marr {
+                    if let Some(ms) = mv
+                        .as_str()
+                        .or_else(|| mv.get("id").and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if !models.iter().any(|x| x == ms) {
+                            models.push(ms.to_string());
+                        }
+                    }
+                }
+            }
+            let authorized = p
+                .get("authorized")
+                .or_else(|| p.get("enabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let kind = p.get("kind").and_then(Value::as_str).unwrap_or("api");
+            let quota_note = if authorized {
+                format!("{kind} · 在线可用")
+            } else {
+                format!("{kind} · 待授权")
+            };
+            if id == def_prov || store.provider_model.active_provider == "自动路由" {
+                store.provider_model.active_provider = label.clone();
+                if let Some(first_m) = models.first() {
+                    store.provider_model.active_model = first_m.clone();
+                } else if !def_model.is_empty() {
+                    store.provider_model.active_model = def_model.to_string();
+                }
+                store.provider_model.quota_summary = quota_note.clone();
+                store.provider_model.quota_healthy = authorized;
+            }
+            pool.push(ProviderPoolOption {
+                id: id.to_string(),
+                label,
+                models,
+                healthy: authorized,
+                quota_note,
+            });
+        }
+        if !pool.is_empty() {
+            store.provider_pool = pool;
+        }
+    }
+    if !def_model.is_empty() && store.provider_model.active_model == "加载中..." {
+        store.provider_model.active_model = def_model.to_string();
+    }
+    if !def_prov.is_empty() && store.provider_model.active_provider == "自动路由" {
+        store.provider_model.active_provider = def_prov.to_string();
+        store.provider_model.quota_summary = "守护进程默认路由已连接".to_string();
+    }
+
+    if let Some(pjobs) = val.get("patrolJobs").and_then(Value::as_array) {
+        hydrate_patrol_array(store, pjobs);
+    }
+
+    let arr_opt = val
+        .get("tasks")
+        .or_else(|| val.get("activeTasks"))
+        .and_then(Value::as_array);
+    let Some(arr) = arr_opt else {
+        return;
+    };
+    let seq = val.get("tasksVersion").and_then(Value::as_u64);
+    let mut parsed = Vec::new();
+    for item in arr {
+        if let Some(snap) = project_task_snapshot_value(item) {
+            parsed.push(snap);
+        }
+    }
+    store.live_tasks_hydrated = true;
+    store.sse_store.replace_all_tasks(seq, parsed);
+    recompute_project_task_counts(store);
+}
+
+pub(crate) fn hydrate_patrol_array(store: &mut UiV2AppStore, pjobs: &[Value]) {
+    let mut rows = Vec::new();
+    for j in pjobs {
+        let jid = str_or(j, "jobId", "id").map(str::to_string);
+        let name = str_or(j, "name", "id").unwrap_or("定时巡检");
+        let status = str_or(j, "status", "lastOutcome").unwrap_or("active");
+        let interval = j
+            .get("intervalSecs")
+            .and_then(Value::as_u64)
+            .map(|s| format!("{s}s"))
+            .unwrap_or_else(|| "周期".to_string());
+        let healthy = status != "failed" && status != "error";
+        rows.push(PatrolStatusRow {
+            job_id: jid,
+            title: format!("{name} ({interval})"),
+            subtitle: status.to_string(),
+            dot: if healthy {
+                DotSemantic::Normal
+            } else {
+                DotSemantic::Abnormal
+            },
+        });
+    }
+    store.patrol_items = rows;
+}
+
+pub(crate) fn hydrate_patrol_jobs(store: &mut UiV2AppStore, val: &Value) {
+    if let Some(arr) = val
+        .get("jobs")
+        .and_then(Value::as_array)
+        .or_else(|| val.as_array())
+    {
+        hydrate_patrol_array(store, arr);
+    }
+}
+
+pub(crate) fn hydrate_approvals_inbox(store: &mut UiV2AppStore, val: &Value) {
+    let mut items = Vec::new();
+    if let Some(tickets) = val.get("tickets").and_then(Value::as_array) {
+        for tkt in tickets {
+            let ticket_id = tkt
+                .get("ticketKey")
+                .and_then(Value::as_str)
+                .unwrap_or("TKT")
+                .to_string();
+            let proj_name = tkt
+                .get("projectName")
+                .or_else(|| tkt.get("projectId"))
+                .and_then(Value::as_str)
+                .unwrap_or("global")
+                .to_string();
+            if let Some(sub_items) = tkt.get("items").and_then(Value::as_array) {
+                for it in sub_items {
+                    let task_id = it.get("taskId").and_then(Value::as_str).unwrap_or("").trim();
+                    if task_id.is_empty() {
+                        continue;
+                    }
+                    let kind_lbl = it
+                        .get("kindLabel")
+                        .and_then(Value::as_str)
+                        .unwrap_or("待审批");
+                    let title = it
+                        .get("reason")
+                        .or_else(|| it.get("title"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(task_id)
+                        .to_string();
+                    let hint = it
+                        .get("requestedByLabel")
+                        .and_then(Value::as_str)
+                        .unwrap_or("待人工裁决")
+                        .to_string();
+                    items.push(ApprovalInboxItem {
+                        id: task_id.to_string(),
+                        ticket_id: ticket_id.clone(),
+                        project_id: proj_name.clone(),
+                        kind_tag: format!("[{kind_lbl}]"),
+                        title,
+                        reviewer_hint: hint,
+                    });
+                }
+            }
+        }
+    }
+    store.approval_selection.clear();
+    for it in &items {
+        store.approval_selection.toggle(&it.id);
+    }
+    store.approval_items = items;
+    recompute_project_task_counts(store);
+}

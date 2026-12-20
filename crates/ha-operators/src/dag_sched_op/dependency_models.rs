@@ -1,5 +1,3 @@
-use super::*;
-
 
 /// Static dependency readiness rule shared by the scheduler and manager diagnosis.
 /// A submitted result (`ReadyForReview`) does not satisfy an execution dependency; the

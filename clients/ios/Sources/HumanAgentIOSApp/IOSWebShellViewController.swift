@@ -104,7 +104,7 @@ public final class IOSWebShellViewController: UIViewController, WKScriptMessageH
     private func presentEndpointAlert() {
         let alert = UIAlertController(title: "连接 HumanAgent 节点", message: "输入 Tailscale 或局域网节点地址", preferredStyle: .alert)
         alert.addTextField { tf in
-            tf.placeholder = "100.88.14.22:10086"
+            tf.placeholder = "节点地址:10086"
             tf.text = self.activeEndpoint
             tf.keyboardType = .URL
             tf.autocapitalizationType = .none

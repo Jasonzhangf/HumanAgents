@@ -1,13 +1,8 @@
 use super::*;
 use super::tables::*;
 use super::path_utils::*;
-use super::write_scope::*;
 use super::seatbelt::*;
-use super::bulk_delete::*;
-use super::workspace_guard::*;
-use super::worktree_diff::*;
 
-    use super::*;
     use super::super::{run_tool_operator_with_cancel, ToolContext};
     use ha_types::ToolCall;
     use serde_json::Value;

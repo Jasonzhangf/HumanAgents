@@ -176,8 +176,8 @@ const S1: OntologySubjectRow = subject("S1_WORKSPACE_GOVERNANCE", OntologyLayer:
 const S2: OntologySubjectRow = subject("S2_ARCHIVE", OntologyLayer::L1Ledger, "crates/ha-runtime/src/bugs.rs", "Bug/Feature business archive and final resolution");
 const S3: OntologySubjectRow = subject("S3_COMMITMENT", OntologyLayer::L1Ledger, "crates/ha-runtime/src/tickets.rs", "cross-principal Ticket commitments and settlement");
 const S4: OntologySubjectRow = subject("S4_EXECUTION", OntologyLayer::L2Execution, "crates/ha-runtime/src/task_lifecycle/mod.rs", "Task execution goal, owner, admission and lifecycle");
-const S5: OntologySubjectRow = subject("S5_TURN_VERIFICATION", OntologyLayer::L2Execution, "crates/ha-operators/src/subjects/s5_turn_verification.rs", "inference turns, tool steps and delivery review evidence");
-const S6: OntologySubjectRow = subject("S6_ESCALATION_INTAKE", OntologyLayer::L2Execution, "crates/ha-operators/src/subjects/s6_escalation_intake.rs", "approvals, inbox intake and queued human/agent input");
+const S5: OntologySubjectRow = subject("S5_TURN_VERIFICATION", OntologyLayer::L2Execution, "crates/ha-operators/src/subjects/s5_turn_verification/mod.rs", "inference turns, tool steps and delivery review evidence");
+const S6: OntologySubjectRow = subject("S6_ESCALATION_INTAKE", OntologyLayer::L2Execution, "crates/ha-operators/src/subjects/s6_escalation_intake/mod.rs", "approvals, inbox intake and queued human/agent input");
 const S7: OntologySubjectRow = subject("S7_PATROL_TELEMETRY", OntologyLayer::L3Peripheral, "crates/ha-operators/src/subjects/s7_patrol_telemetry.rs", "patrol jobs, timers, watchdogs and system telemetry");
 const S8: OntologySubjectRow = subject("S8_KNOWLEDGE_DESIGN", OntologyLayer::L3Peripheral, "crates/ha-operators/src/subjects/s8_knowledge_design.rs", "memory, design sessions and code/error knowledge");
 const S9: OntologySubjectRow = subject("S9_EDGE_CHANNELS", OntologyLayer::L3Peripheral, "crates/ha-operators/src/subjects/s9_edge_channels.rs", "cluster nodes, gateways, browser and remote edge channels");
@@ -185,7 +185,7 @@ const S9: OntologySubjectRow = subject("S9_EDGE_CHANNELS", OntologyLayer::L3Peri
 // @table:decisions module=objects object=OntologySubject
 pub static ONTOLOGY_SUBJECTS_TABLE: &[OntologySubjectRow] = &[
     S1, S2, S3, S4, S5, S6, S7, S8, S9,
-    subject("S10_PROVIDER_ROUTING", OntologyLayer::L0Base, "crates/ha-operators/src/subjects/s10_provider_routing.rs", "provider pool selection, wire protocol routing, circuit-breaker and failover probe policy"),
+    subject("S10_PROVIDER_ROUTING", OntologyLayer::L0Base, "crates/ha-operators/src/subjects/s10_provider_routing/mod.rs", "provider pool selection, wire protocol routing, circuit-breaker and failover probe policy"),
     subject("S11_PROJECTION", OntologyLayer::L3Peripheral, "crates/ha-operators/src/subjects/s11_projection.rs", "read-model projection for board lanes, project center summaries and bug views"),
 ];
 
@@ -212,7 +212,7 @@ pub static ONTOLOGY_OBJECTS_TABLE: &[OntologyObjectRow] = &[
     obj("RuntimeGovernanceState", S1, "scopeKey", "~/.humanagent/runtime-settings.json, safety-guard.json, permissions-setup.json & memory-audit/policy-mutations.jsonl", "RuntimeState.{sandbox_mode,safety_guard,policy_overrides}", "crates/ha-runtime/src/lib.rs", true),
     obj("PowerAndMetricsState", S7, "epochMs", "~/.humanagent/power-mode.json & stats/", "RuntimeState.{power_mode,latest_system_metrics}", "crates/ha-runtime/src/system_metrics.rs", true),
     obj("MachineVault", S9, "deviceKey", "~/.humanagent/security/machine-vault.json", "RedactedMachineVaultEntry, GET /api/query/vault/list", "crates/ha-operators/src/vault_op.rs", false),
-    obj("Gateway", S9, "instanceId", "~/.humanagent/qqbot/state/{gateway-status,credentials,active-bot,bot-profiles,target,pairing,qr-session,ref-index}.json & {inbox,send-receipts}.jsonl", "GET /api/query/qqbot/status & native WebSocket channel state", "crates/ha-runtime/src/qqbot_native.rs", true),
+    obj("Gateway", S9, "instanceId", "~/.humanagent/qqbot/state/{gateway-status,credentials,active-bot,bot-profiles,target,pairing,qr-session,ref-index}.json & {inbox,send-receipts}.jsonl", "GET /api/query/qqbot/status & native WebSocket channel state", "crates/ha-runtime/src/qqbot.rs", true),
     obj("BrowserArbitrator", S9, "sessionId", "RuntimeState.browser_bridge.sessions", "zterm input gate, /api/browser/nodes", "crates/ha-runtime/src/browser_bridge", true),
     obj("Workspace", S1, "projectId", "~/.humanagent/workspaces.json", "RuntimeState.workspaces, Agent project scope", "crates/ha-runtime/src/workspace", false),
     obj("MemoryReconcileLedger", S8, "conflictId", "~/.humanagent/memory/reconcile.jsonl & memory-audit/deferred-failures.jsonl", "GET /api/query/memory/reconcile conflict adjudication & deferred retries", "crates/ha-runtime/src/memory/reconcile.rs", true),

@@ -9,6 +9,7 @@ use crate::micro_chips::{
     DiscoveredHostNode, PresentItem, ProviderModelViewState, ToolTraceItem,
 };
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
 use crate::ops::SseMergeOutcome;
 use crate::ops::{
     resolve_ui_v2_route, severity_priority_rank, BatchSelection, BridgeCommand, ClientBootstrap,
@@ -17,6 +18,7 @@ use crate::ops::{
     aggregate_ceo_pulse, ScrollAnchorState, ScrollViewportMetrics, SettingsLayer, SseDeltaStore,
 };
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
 use ha_types::{ReviewReceipt, SubagentRole, TaskCategory, TaskSnapshot};
 use ha_types::TaskStatus;
 use std::collections::BTreeMap;
@@ -663,7 +665,12 @@ impl Default for UiV2AppStore {
 }
 
 impl UiV2AppStore {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(test)]
+    pub fn new(viewport_width_px: u32) -> Self {
+        Self::demo(viewport_width_px)
+    }
+
+    #[cfg(not(test))]
     pub fn new(viewport_width_px: u32) -> Self {
         Self {
             scene: PrimaryScene::CeoOriginHome,
@@ -734,8 +741,8 @@ impl UiV2AppStore {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn new(viewport_width_px: u32) -> Self {
+    #[cfg(test)]
+    pub fn demo(viewport_width_px: u32) -> Self {
         let mut conn = ClientConnectionState::default();
         if let Ok(profile) = conn.set_endpoint("100.88.14.22:10086") {
             conn.profile = profile;
@@ -1846,6 +1853,7 @@ impl UiV2AppStore {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
 fn build_seed_snapshot(
     task_id: &str,
     title: &str,
@@ -1947,6 +1955,7 @@ fn build_seed_snapshot(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
 fn seed_default_tasks() -> Vec<(u64, TaskSnapshot)> {
     vec![
         (
@@ -1991,7 +2000,7 @@ mod tests {
 
     #[test]
     fn store_reduces_project_switch_session_switch_top5_bugs_batch_approval_and_slash_compact() {
-        let mut store = UiV2AppStore::new(392);
+        let mut store = UiV2AppStore::demo(392);
         assert_eq!(store.scene, PrimaryScene::CeoOriginHome);
         assert_eq!(store.ceo_pulse_dot(), DotSemantic::Abnormal);
 

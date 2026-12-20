@@ -1,0 +1,519 @@
+use super::*;
+
+pub(crate) fn hydrate_bugs_ledger(store: &mut UiV2AppStore, val: &Value) {
+    let Some(arr) = val.get("bugs").and_then(Value::as_array) else {
+        return;
+    };
+    let mut bugs = Vec::new();
+    for b in arr {
+        let id = b
+            .get("bugId")
+            .or_else(|| b.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if id.is_empty() {
+            continue;
+        }
+        let sev = b
+            .get("severity")
+            .and_then(Value::as_str)
+            .unwrap_or("P2")
+            .to_ascii_uppercase();
+        let title = b.get("title").and_then(Value::as_str).unwrap_or(id).to_string();
+        let status = b.get("status").and_then(Value::as_str).unwrap_or("open");
+        let source = b.get("source").and_then(Value::as_str).unwrap_or("ledger");
+        bugs.push(BugLedgerItem {
+            id: id.to_string(),
+            severity: sev,
+            title,
+            source_note: format!("{source} · {status}"),
+            dispatched: status != "open" && status != "reopened",
+        });
+    }
+    store.bugs = bugs;
+}
+
+pub(crate) fn hydrate_pending_memories(store: &mut UiV2AppStore, val: &Value) {
+    let arr_opt = val
+        .get("items")
+        .and_then(Value::as_array)
+        .or_else(|| val.as_array());
+    let Some(arr) = arr_opt else {
+        return;
+    };
+    let mut mems = Vec::new();
+    for m in arr {
+        let id = m.get("id").and_then(Value::as_str).unwrap_or("").trim();
+        if id.is_empty() {
+            continue;
+        }
+        let scope = m.get("scope").and_then(Value::as_str).unwrap_or("memory");
+        let title = m.get("title").and_then(Value::as_str).unwrap_or(id).to_string();
+        let verdict = m
+            .get("reviewAdvice")
+            .and_then(|r| r.get("reason"))
+            .and_then(Value::as_str)
+            .unwrap_or("待人工确认晋升")
+            .to_string();
+        mems.push(MemoryReviewItem {
+            id: id.to_string(),
+            scope_tag: format!("[{scope}]"),
+            title,
+            reviewer_verdict: verdict,
+            dot: DotSemantic::Normal,
+        });
+    }
+    store.memory_selection.clear();
+    store.memory_candidates = mems;
+}
+
+pub(crate) fn hydrate_stored_memories(store: &mut UiV2AppStore, val: &Value) {
+    let Some(arr) = val.get("items").and_then(Value::as_array) else {
+        return;
+    };
+    let mut out = Vec::new();
+    for m in arr.iter().take(25) {
+        let id = str_or(m, "id", "memoryId").unwrap_or("mem");
+        let scope = str_or(m, "scope", "category").unwrap_or("global");
+        let title = str_or(m, "title", "content").unwrap_or(id);
+        out.push((
+            id.to_string(),
+            scope.to_string(),
+            title.chars().take(120).collect(),
+        ));
+    }
+    store.stored_memories = out;
+}
+
+pub(crate) fn hydrate_usage_stats(store: &mut UiV2AppStore, val: &Value) {
+    let Some(s) = val.get("summary") else {
+        return;
+    };
+    let total_tok = s
+        .get("totalTokens")
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
+    let in_tok = s
+        .get("inputTokens")
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
+    let out_tok = s
+        .get("outputTokens")
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
+    let calls = s.get("calls").and_then(value_as_u64_rounded).unwrap_or(0);
+    let avg_lat = s
+        .get("avgLatencyMs")
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
+    let hit_pct = s
+        .get("cacheHitRate")
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
+    let errs = s
+        .get("errorCalls")
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
+
+    let mut by_model_rows = Vec::new();
+    if let Some(marr) = val.get("byModel").and_then(Value::as_array) {
+        for r in marr.iter().take(8) {
+            let model = str_or(r, "model", "providerId").unwrap_or("model");
+            let m_tok = r
+                .get("totalTokens")
+                .and_then(value_as_u64_rounded)
+                .unwrap_or(0);
+            let m_calls = r.get("calls").and_then(value_as_u64_rounded).unwrap_or(0);
+            let m_hit = r
+                .get("cacheHitRate")
+                .and_then(value_as_u64_rounded)
+                .unwrap_or(0);
+            by_model_rows.push(vec![
+                model.to_string(),
+                format!("{m_calls} 次"),
+                fmt_compact_num(m_tok),
+                format!("缓存 {m_hit}%"),
+            ]);
+        }
+    }
+
+    store.usage_kpis = Some(UsageStatsSummary {
+        total_tokens_label: format!(
+            "{} (入 {} / 出 {})",
+            fmt_compact_num(total_tok),
+            fmt_compact_num(in_tok),
+            fmt_compact_num(out_tok)
+        ),
+        calls_label: format!("{calls} 次 · 均延 {avg_lat}ms"),
+        cache_hit_label: format!("{hit_pct}%"),
+        errors_label: format!("{errs} 次"),
+        by_model_rows,
+    });
+}
+
+pub(crate) fn hydrate_vault_list(store: &mut UiV2AppStore, val: &Value) {
+    let Some(arr) = val.get("entries").and_then(Value::as_array) else {
+        return;
+    };
+    let mut rows = Vec::new();
+    for e in arr {
+        let Some(dk) = str_or(e, "deviceKey", "id") else {
+            continue;
+        };
+        let label = str_or(e, "label", "deviceKey").unwrap_or(dk).to_string();
+        let user = str_or(e, "username", "user").unwrap_or("未填账号");
+        let has_sudo = e
+            .get("hasSudoPassword")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let has_ssh = e
+            .get("hasSshPassword")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let kind_tag = match (has_sudo, has_ssh) {
+            (true, true) => "sudo + SSH",
+            (true, false) => "sudo",
+            (false, true) => "SSH",
+            (false, false) => "已登记",
+        };
+        rows.push(VaultEntryRow {
+            device_key: dk.to_string(),
+            label,
+            badges: format!("账号: {user} · {kind_tag}"),
+        });
+    }
+    store.vault_entries = rows;
+}
+
+pub(crate) fn hydrate_browser_nodes(store: &mut UiV2AppStore, val: &Value) {
+    if let Some(loc) = str_or(val, "localDeviceId", "device") {
+        if store.browser_state.device == "local" || store.browser_state.device.is_empty() {
+            store.browser_state.device = loc.to_string();
+        }
+    }
+    let mut node_ids = Vec::new();
+    if let Some(arr) = val.get("nodes").and_then(Value::as_array) {
+        for n in arr {
+            if let Some(did) = str_or(n, "deviceId", "id") {
+                node_ids.push(did.to_string());
+            }
+        }
+    }
+    store.browser_state.nodes = node_ids;
+    if store.browser_state.session_id.is_empty() {
+        if let Some(sarr) = val.get("localSessions").and_then(Value::as_array) {
+            if let Some(first) = sarr.first() {
+                if let Some(sid) = str_or(first, "sessionId", "id") {
+                    store.browser_state.session_id = sid.to_string();
+                    if let Some(cm) = str_or(first, "controlMode", "mode") {
+                        store.browser_state.control_mode = cm.to_string();
+                    }
+                    queue_browser_frame_refresh(store);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn hydrate_browser_frame(store: &mut UiV2AppStore, val: &Value) {
+    if let Some(cm) = str_or(val, "controlMode", "mode") {
+        store.browser_state.control_mode = cm.to_string();
+    }
+    if let Some(rev) = val.get("leaseRevision").and_then(Value::as_u64) {
+        store.browser_state.lease_revision = rev;
+    }
+    if let Some(u) = str_or(val, "url", "currentUrl") {
+        store.browser_state.url = u.to_string();
+    }
+    if let Some(w) = val
+        .get("width")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+    {
+        store.browser_state.width = w.max(1);
+    }
+    if let Some(h) = val
+        .get("height")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+    {
+        store.browser_state.height = h.max(1);
+    }
+    if let Some(b64) = str_or(val, "dataBase64", "data") {
+        let mime = str_or(val, "mimeType", "mime").unwrap_or("image/jpeg");
+        store.browser_state.frame_data_url = Some(format!("data:{mime};base64,{b64}"));
+    }
+}
+
+pub(crate) fn hydrate_ota_status(store: &mut UiV2AppStore, val: &Value) {
+    if let Some(cur) = str_or(val, "currentVersion", "version") {
+        store.remote_flags.active_daemon_version = cur.to_string();
+    }
+    let ready = val
+        .get("pendingUpdateReady")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if ready {
+        store.remote_flags.ota_staged_version = val
+            .get("pendingRelease")
+            .and_then(|pr| str_or(pr, "version", "releaseId"))
+            .map(str::to_string);
+        store.remote_flags.ota_staged_release_id = val
+            .get("pendingRelease")
+            .and_then(|pr| str_or(pr, "releaseId", "version"))
+            .map(str::to_string);
+    } else {
+        store.remote_flags.ota_staged_version = None;
+        store.remote_flags.ota_staged_release_id = None;
+    }
+    if let Some(lkg) = str_or(val, "lkgVersion", "previousVersion") {
+        store.remote_flags.lkg_backup_version = lkg.to_string();
+    }
+}
+
+pub(crate) fn hydrate_safety_guard(store: &mut UiV2AppStore, val: &Value) {
+    let cfg = val.get("config").unwrap_or(val);
+    if cfg.is_object() {
+        store.safety_guard_raw_config = Some(cfg.clone());
+        if let Some(en) = cfg
+            .get("enabled")
+            .or_else(|| cfg.get("enforceWorkspaceWriteFence"))
+            .and_then(Value::as_bool)
+        {
+            store.remote_flags.sandbox_fence_on = en;
+        }
+    }
+}
+
+pub(crate) fn hydrate_daemon_permissions(store: &mut UiV2AppStore, val: &Value) {
+    store.daemon_permissions_any_needs_restart = val
+        .get("anyNeedsRestart")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let Some(arr) = val.get("items").and_then(Value::as_array) else {
+        return;
+    };
+    let mut rows = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(id) = str_or(item, "id", "key") else {
+            continue;
+        };
+        let name = str_or(item, "name", "title").unwrap_or(id).to_string();
+        let status = str_or(item, "status", "state")
+            .unwrap_or("unknown")
+            .to_string();
+        let required = item
+            .get("required")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let needs_restart = item
+            .get("needsRestart")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let can_activate = item
+            .get("canActivate")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let reason = str_or(item, "reason", "guidance")
+            .unwrap_or("")
+            .to_string();
+        rows.push(DaemonPermissionRow {
+            id: id.to_string(),
+            name,
+            status,
+            required,
+            needs_restart,
+            can_activate,
+            reason,
+        });
+    }
+    store.daemon_permissions = rows;
+}
+
+pub(crate) fn hydrate_qqbot_status(store: &mut UiV2AppStore, val: &Value) {
+    if let Some(running) = val
+        .get("running")
+        .or_else(|| val.get("connected"))
+        .or_else(|| val.get("enabled"))
+        .and_then(Value::as_bool)
+    {
+        store.remote_flags.qq_gateway_on = running;
+    }
+}
+
+pub(crate) fn hydrate_patrol_events(store: &mut UiV2AppStore, val: &Value) {
+    let Some(events) = val.get("events").and_then(Value::as_array) else {
+        return;
+    };
+    if store.patrol_items.is_empty() && !events.is_empty() {
+        let mut rows = Vec::new();
+        for ev in events.iter().take(12) {
+            let src = str_or(ev, "sourceId", "kind").unwrap_or("patrol");
+            let summary = str_or(ev, "summary", "title").unwrap_or("巡检事件");
+            rows.push(PatrolStatusRow {
+                job_id: None,
+                title: format!("[{src}] {summary}"),
+                subtitle: str_or(ev, "createdAt", "ts").unwrap_or("").to_string(),
+                dot: DotSemantic::Normal,
+            });
+        }
+        store.patrol_items = rows;
+    }
+}
+
+pub(crate) fn hydrate_agent_state(store: &mut UiV2AppStore, _agent_key: &str, val: &Value) {
+    if let Some(cb) = val.get("contextBudget") {
+        apply_context_budget_value(store, cb);
+    }
+    if let Some(sb) = val.get("sandboxMode").and_then(Value::as_str) {
+        store.agent_sandbox_mode = sb.to_string();
+    }
+    if let Some(paths) = val
+        .get("effectiveAllowedPaths")
+        .or_else(|| val.get("allowedPaths"))
+        .and_then(Value::as_array)
+    {
+        let list: Vec<String> = paths
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        if let Some(first) = list.first() {
+            store.agent_primary_path = first.clone();
+        }
+        store.allowed_paths = list;
+    }
+    if let Some(tarr) = val.get("tickets").and_then(Value::as_array) {
+        let mut tickets = Vec::new();
+        for t in tarr.iter().take(30) {
+            let id = str_or(t, "ticketId", "id").unwrap_or("TKT");
+            let title = str_or(t, "title", "goal").unwrap_or(id);
+            let status = str_or(t, "status", "stage").unwrap_or("open");
+            let owner = str_or(t, "currentOwner", "agentKey").map(str::to_string);
+            let tid = str_or(t, "taskId", "rootTaskId").map(str::to_string);
+            let summary = str_or(t, "summary", "resolutionNote")
+                .unwrap_or(status)
+                .to_string();
+            tickets.push(TicketLedgerRow {
+                ticket_id: id.to_string(),
+                title: title.to_string(),
+                status: status.to_string(),
+                owner_agent_key: owner,
+                task_id: tid,
+                summary,
+            });
+        }
+        store.tickets = tickets;
+    }
+    if let Some(tasks_arr) = val.get("tasks").and_then(Value::as_array) {
+        for t in tasks_arr {
+            if let Some(snap) = project_task_snapshot_value(t) {
+                let _merged = store.sse_store.upsert_task_snapshot(None, snap);
+            }
+        }
+        recompute_project_task_counts(store);
+    }
+}
+
+pub(crate) fn hydrate_debug_context(store: &mut UiV2AppStore, _agent_key: &str, val: &Value) {
+    let view = val.get("view").unwrap_or(val);
+    if let Some(cb) = view.get("contextBudget") {
+        apply_context_budget_value(store, cb);
+    }
+    let mut layers_out = Vec::new();
+    if let Some(tl_arr) = val
+        .get("activeRequest")
+        .and_then(|ar| ar.get("data"))
+        .and_then(|d| d.get("layers").or_else(|| d.get("taskLayers")))
+        .or_else(|| view.get("taskLayers"))
+        .and_then(Value::as_array)
+    {
+        for (idx, l) in tl_arr.iter().enumerate() {
+            let name = str_or(l, "label", "name").unwrap_or("上下文分层");
+            let tok = l
+                .get("tokens")
+                .or_else(|| l.get("estimatedTokens"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            layers_out.push((format!("L{} · {name}", idx + 1), fmt_tenths_k(tok)));
+        }
+    }
+    store.context_layers = layers_out;
+
+    let mut ckpts = Vec::new();
+    if let Some(arr) = view.get("checkpoints").and_then(Value::as_array) {
+        for (idx, c) in arr.iter().rev().enumerate() {
+            let cid = str_or(c, "checkpointId", "id").unwrap_or("ckpt");
+            let summary = str_or(c, "summary", "outcome").unwrap_or("阶段存档");
+            let detail = str_or(c, "detail", "createdAt").unwrap_or("");
+            let turn = c.get("turnCount").and_then(Value::as_u64).unwrap_or(0);
+            ckpts.push(CheckpointNodeEntry {
+                ckpt_id: cid.to_string(),
+                layer_label: format!("L{} · Turn #{turn} ({cid})", arr.len().saturating_sub(idx)),
+                summary: summary.to_string(),
+                detail: detail.chars().take(180).collect(),
+                abandoned_branch: false,
+                lesson_note: None,
+            });
+        }
+    }
+    if let Some(ab_arr) = view.get("abandonedBranches").and_then(Value::as_array) {
+        for ab in ab_arr.iter().take(4) {
+            let cid = str_or(ab, "checkpointId", "id").unwrap_or("abandoned");
+            let summary = str_or(ab, "summary", "reason").unwrap_or("已废弃分支");
+            let lesson = str_or(ab, "lesson", "failureReason").map(str::to_string);
+            ckpts.push(CheckpointNodeEntry {
+                ckpt_id: cid.to_string(),
+                layer_label: format!("废弃分支 · {cid}"),
+                summary: summary.to_string(),
+                detail: "失败路径教训已留存，防止重复踩坑".to_string(),
+                abandoned_branch: true,
+                lesson_note: lesson,
+            });
+        }
+    }
+    store.checkpoints = ckpts;
+}
+
+pub(crate) fn apply_context_budget_value(store: &mut UiV2AppStore, cb: &Value) {
+    if let Some(used) = cb.get("usedTokens").and_then(Value::as_u64) {
+        store.provider_model.context_used_tokens = u32::try_from(used).unwrap_or(u32::MAX);
+    }
+    if let Some(win) = cb.get("windowTokens").and_then(Value::as_u64) {
+        store.provider_model.context_limit_tokens = u32::try_from(win).unwrap_or(262_144);
+    }
+    let sys_k = fmt_tenths_k(cb.get("systemPromptTokens").and_then(Value::as_u64).unwrap_or(0));
+    let tools_k = fmt_tenths_k(cb.get("toolsTokens").and_then(Value::as_u64).unwrap_or(0));
+    let ckpt_k = fmt_tenths_k(
+        cb.get("checkpointsTotalTokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+    );
+    let live_k = fmt_tenths_k(cb.get("liveTurnTokens").and_then(Value::as_u64).unwrap_or(0));
+    store.provider_model.context_layer_summary =
+        format!("系统 {sys_k} · 工具 {tools_k} · Checkpoints {ckpt_k} · 当前轮 {live_k}");
+}
+
+pub(crate) fn hydrate_chat_queue(store: &mut UiV2AppStore, agent_key: &str, val: &Value) {
+    if agent_key != store.active_agent_key {
+        return;
+    }
+    let mut queued = Vec::new();
+    if let Some(items) = val.get("items").and_then(Value::as_array) {
+        for it in items {
+            if let Some(txt) = it
+                .get("input")
+                .or_else(|| it.get("text"))
+                .and_then(Value::as_str)
+                .or_else(|| it.as_str())
+            {
+                let trimmed = txt.trim();
+                if !trimmed.is_empty() {
+                    queued.push(trimmed.to_string());
+                }
+            }
+        }
+    }
+    store.queued_prompts = queued;
+}

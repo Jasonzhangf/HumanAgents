@@ -19,7 +19,10 @@ let package = Package(
         .target(
             name: "HumanAgentIOSApp",
             dependencies: ["HumanAgentIOSCore"],
-            path: "Sources/HumanAgentIOSApp"
+            path: "Sources/HumanAgentIOSApp",
+            resources: [
+                .copy("Resources/OfflineUI")
+            ]
         ),
         .testTarget(
             name: "HumanAgentIOSTests",

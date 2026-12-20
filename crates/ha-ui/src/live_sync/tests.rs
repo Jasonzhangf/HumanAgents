@@ -1,0 +1,117 @@
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn live_sync_clears_mock_seeds_hydrates_real_backend_and_dispatches_v1_parity_ops() {
+        let mut store = UiV2AppStore::demo(1360);
+        let boot = parse_client_bootstrap_value(&json!({
+            "protocolVersion": 1,
+            "platform": "ios",
+            "mode": "remote-ui-only",
+            "activeEndpoint": "100.88.14.22:10086",
+            "capabilities": {
+                "remoteUiOnly": true,
+                "supportsEndpointSwitcher": true
+            }
+        }));
+        enable_live_sync_and_queue_hydration(&mut store, None, Some("tok_live_1"), Some(boot));
+        assert!(store.live_sync_enabled);
+        assert!(store.projects.is_empty());
+        assert!(store.ceo_turns.is_empty());
+        assert!(store.queued_prompts.is_empty());
+        assert!(store.sse_store.tasks().is_empty());
+        assert!(store.approval_items.is_empty());
+        assert!(store.pending_http_effects.len() >= 11);
+
+        store.pending_http_effects.clear();
+        on_prompt_submitted(
+            &mut store,
+            "检查线上截图",
+            None,
+            &[("image/png".to_string(), "YWJj".to_string())],
+        );
+        assert_eq!(store.pending_http_effects.len(), 1);
+        assert!(store.pending_http_effects[0]
+            .request
+            .body_json
+            .as_deref()
+            .unwrap()
+            .contains("\"images\":[{\"mimeType\":\"image/png\",\"dataUrl\":\"data:image/png;base64,YWJj\"}]"));
+
+        ingest_http_response(
+            &mut store,
+            "startup_gate",
+            200,
+            "application/json",
+            r#"{"gate":{"paused":true,"reason":"重启风暴保护中"}}"#,
+        );
+        assert_eq!(
+            store.startup_gate_reason.as_deref(),
+            Some("重启风暴保护中")
+        );
+        store.pending_http_effects.clear();
+        on_generic_backend_op(
+            &mut store,
+            "runtime",
+            "global",
+            "resolve_startup_gate",
+            "true",
+            "",
+            "",
+        );
+        assert!(store.startup_gate_reason.is_none());
+        assert_eq!(
+            store.pending_http_effects[0].request.route_key,
+            "runtime.resolve_startup_gate"
+        );
+
+        ingest_http_response(
+            &mut store,
+            "workspaces",
+            200,
+            "application/json",
+            r#"{"globalProjects":[{"id":"global","name":"全局总控","agents":[{"key":"global:ceo","role":"ceo","name":"CEO"},{"key":"global:auditor","role":"auditor","name":"Auditor"}]}],"workspaces":[{"id":"ws-1","name":"ProdCore","cwd":"/srv/core","projects":[{"id":"core-api","name":"Core API","cwd":"/srv/core","agents":[{"key":"core-api:explicit","role":"explicit","name":"交互 Agent"},{"key":"core-api:implicit","role":"implicit","name":"隐式 Agent"}]}]}]}"#,
+        );
+        assert_eq!(store.workspaces.len(), 1);
+        assert_eq!(store.projects.len(), 1);
+        assert_eq!(store.projects[0].id, "core-api");
+
+        ingest_http_response(
+            &mut store,
+            "chat:global:ceo",
+            200,
+            "application/json",
+            r#"{"messages":[{"seq":10,"kind":"chat.message","data":{"role":"user","content":"报一下状态"}},{"seq":11,"kind":"chat.message","data":{"role":"assistant","content":"全部节点绿灯运行中"}}],"hasMoreBefore":true,"contextBudget":{"usedTokens":18400,"windowTokens":262144}}"#,
+        );
+        assert_eq!(store.ceo_turns.len(), 1);
+        assert_eq!(store.chat_oldest_seq.get("global:ceo"), Some(&10));
+        assert_eq!(store.chat_has_more.get("global:ceo"), Some(&true));
+
+        ingest_http_response(
+            &mut store,
+            "chat_older:global:ceo",
+            200,
+            "application/json",
+            r#"{"messages":[{"seq":4,"kind":"chat.message","data":{"role":"user","content":"早期对话"}},{"seq":5,"kind":"chat.message","data":{"role":"assistant","content":"早期回复"}}],"hasMoreBefore":false}"#,
+        );
+        assert_eq!(store.ceo_turns.len(), 2);
+        assert_eq!(store.ceo_turns[0].user_prompt, "早期对话");
+
+        ingest_http_response(
+            &mut store,
+            "vault_list",
+            200,
+            "application/json",
+            r#"{"entries":[{"deviceKey":"hk-vps","label":"香港 VPS","username":"root","hasSudoPassword":true,"hasSshPassword":true}]}"#,
+        );
+        assert_eq!(store.vault_entries.len(), 1);
+
+        ingest_http_response(
+            &mut store,
+            "usage_stats",
+            200,
+            "application/json",
+            r#"{"summary":{"totalTokens":125400,"inputTokens":90000,"outputTokens":35400,"calls":18,"avgLatencyMs":420,"cacheHitRate":74,"errorCalls":0},"byModel":[{"model":"gpt-5.3-codex","calls":12,"totalTokens":98000,"cacheHitRate":80}]}"#,
+        );
+        assert!(store.usage_kpis.is_some());
+    }
