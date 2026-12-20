@@ -9,11 +9,35 @@ import { resolveQrSessionMeta } from '../../operators/op-table.js';
 
 export function createClusterTab(shared, { renderModal, onChanged }) {
   const renderAccountBody = async () => {
-    const [statusRes, machinesRes, clusterRes] = await Promise.all([
+    const [statusRes, machinesRes, clusterRes, routeRes] = await Promise.all([
       apiClient.getZTermStatus().catch(() => null),
       apiClient.getZTermMachines().catch(() => null),
       apiClient.getClusterStatus().catch(() => null),
+      apiClient.getConnectionRouteStatus().catch(() => null),
     ]);
+    const routePolicy = routeRes?.policy || {
+      defaultMode: 'auto',
+      manualTransport: '',
+      allowManualFallback: false,
+      udpPunchEnabled: true,
+      stunServers: ['stun.cloudflare.com:3478', 'stun.l.google.com:19302'],
+      directConnectTimeoutMs: 1500,
+      probeIntervalSecs: 30,
+      nodes: {},
+    };
+    const routeLocal = routeRes?.local || {};
+    const routeNodePlans = new Map(
+      (Array.isArray(routeRes?.nodes) ? routeRes.nodes : []).map((n) => [n.nodeId, n]),
+    );
+    const formatRouteLabel = (kind) => {
+      switch (kind) {
+        case 'lan': return 'LAN';
+        case 'tailscale': return 'Tailscale';
+        case 'udp_punch': return 'UDP 打洞';
+        case 'relay': return 'Relay';
+        default: return '未探测';
+      }
+    };
     const daemonOk = Boolean(statusRes?.daemonAvailable || machinesRes?.daemonAvailable);
     const loggedIn = Boolean(machinesRes?.loggedIn || statusRes?.loggedIn);
     const username = machinesRes?.user?.username || statusRes?.auth?.user?.username || '';
@@ -36,18 +60,40 @@ export function createClusterTab(shared, { renderModal, onChanged }) {
           const stText = m.online ? `在线 · ${roleTag} · ${shellTag}` : `离线 · ${roleTag}`;
           const dotCls = m.online ? 'ok' : 'off';
           const projCount = Array.isArray(m.projects) ? m.projects.length : 0;
-          const ipLabel = m.tailscaleIp || m.lanIp || '';
+          const ipLabel = m.lanIp || m.tailscaleIp || '';
+          const plan = routeNodePlans.get(m.deviceId);
+          const sel = plan?.selected || null;
+          const ov = routePolicy.nodes?.[m.deviceId] || null;
+          const activeLabel = sel
+            ? `${formatRouteLabel(sel.kind)}${Number.isFinite(sel.health?.rttMs) ? ` ${sel.health.rttMs}ms` : ''}`
+            : (plan?.effectiveMode === 'manual' ? `手动 ${formatRouteLabel(plan.pinnedTransport)}` : '');
+          const nodeModeVal = ov?.mode === 'manual' && ov?.pinnedTransport
+            ? ov.pinnedTransport
+            : (ov?.mode === 'auto' ? 'auto_node' : 'global');
+          const routeControls = isHa && !m.isLocal
+            ? `<select class="ws-modal-input" data-route-node-select="${esc(m.deviceId)}" style="width:118px;font-size:11px;padding:2px 6px;">
+                <option value="global" ${nodeModeVal === 'global' ? 'selected' : ''}>跟随全局</option>
+                <option value="auto_node" ${nodeModeVal === 'auto_node' ? 'selected' : ''}>自动选路</option>
+                <option value="lan" ${nodeModeVal === 'lan' ? 'selected' : ''}>仅 LAN</option>
+                <option value="tailscale" ${nodeModeVal === 'tailscale' ? 'selected' : ''}>仅 Tailscale</option>
+                <option value="udp_punch" ${nodeModeVal === 'udp_punch' ? 'selected' : ''}>仅 UDP 打洞</option>
+                <option value="relay" ${nodeModeVal === 'relay' ? 'selected' : ''}>仅 Relay</option>
+              </select>
+              <button type="button" class="subtle-btn" data-route-probe-node="${esc(m.deviceId)}" style="font-size:11px;padding:2px 8px;">探测</button>`
+            : '';
           const quickBtn = m.online
             ? `<button type="button" class="subtle-btn" data-zterm-pick-device="${esc(m.deviceId)}" style="font-size:11px;padding:2px 8px;">一键执行</button>`
             : '';
-          return `<div class="acct-machine-row" style="gap:8px;">
+          return `<div class="acct-machine-row" style="gap:8px;flex-wrap:wrap;">
             <div class="acct-machine-main" style="min-width:0;flex:1;">
               <span class="acct-dot ${dotCls}"></span>
               <strong>${esc(m.deviceName || m.deviceId)}</strong>
               ${m.isLocal ? '<span class="subtle-btn" style="font-size:10px;padding:0 5px;">本机</span>' : ''}
+              ${activeLabel ? `<span class="subtle-btn" style="font-size:10px;padding:0 6px;color:#38bdf8;">${esc(activeLabel)}</span>` : ''}
               ${ipLabel ? `<span class="muted" style="font-size:10.5px;">${esc(ipLabel)}</span>` : ''}
             </div>
             <span class="muted" style="font-size:11px;white-space:nowrap;">${esc(stText)}${projCount > 0 ? ` · ${projCount} 项目` : ''}</span>
+            ${routeControls}
             ${quickBtn}
           </div>`;
         }).join('')
@@ -113,9 +159,50 @@ export function createClusterTab(shared, { renderModal, onChanged }) {
             </div>
           </form>`);
 
+    const routePolicyHtml = `
+      <div class="acct-section-head" style="margin-top:12px;">
+        <span>连接选路策略（LAN → Tailscale → UDP 打洞 → Relay）</span>
+        <button type="button" class="subtle-btn" id="route-probe-all-btn">全部探测</button>
+      </div>
+      <form id="acct-route-policy-form" class="ws-modal-form" style="padding:10px;border:1px solid rgba(255,255,255,0.1);border-radius:8px;gap:8px;">
+        <div class="muted" style="font-size:11px;">
+          本机网络：LAN ${esc(routeLocal.lanUrl || '未检测')} · Tailscale ${esc(routeLocal.tailscaleUrl || '未检测')} · UDP 端口 ${esc(routeLocal.udpPort || '待启动')}
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <select id="route-default-mode" class="ws-modal-input" style="min-width:190px;flex:1;">
+            <option value="auto" ${routePolicy.defaultMode !== 'manual' ? 'selected' : ''}>自动选路（LAN → Tailscale → UDP → Relay）</option>
+            <option value="manual" ${routePolicy.defaultMode === 'manual' ? 'selected' : ''}>手动指定传输方式</option>
+          </select>
+          <select id="route-manual-transport" class="ws-modal-input" style="width:140px;">
+            <option value="lan" ${routePolicy.manualTransport === 'lan' ? 'selected' : ''}>LAN 直连</option>
+            <option value="tailscale" ${routePolicy.manualTransport === 'tailscale' ? 'selected' : ''}>Tailscale</option>
+            <option value="udp_punch" ${routePolicy.manualTransport === 'udp_punch' ? 'selected' : ''}>UDP 打洞</option>
+            <option value="relay" ${routePolicy.manualTransport === 'relay' ? 'selected' : ''}>Relay 中继</option>
+          </select>
+          <input type="number" id="route-connect-timeout" class="ws-modal-input" style="width:110px;" min="300" max="15000" step="100" value="${esc(routePolicy.directConnectTimeoutMs || 1500)}" title="直连超时 (ms)" />
+        </div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;font-size:11.5px;" class="muted">
+          <label style="display:inline-flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="route-udp-enabled" ${routePolicy.udpPunchEnabled !== false ? 'checked' : ''} />
+            <span>启用 UDP 打洞</span>
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="route-allow-fallback" ${routePolicy.allowManualFallback ? 'checked' : ''} />
+            <span>手动模式失败时允许自动回退</span>
+          </label>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input type="text" id="route-stun-servers" class="ws-modal-input" style="flex:1;font-size:11.5px;" placeholder="STUN 服务器（逗号分隔）" value="${esc((routePolicy.stunServers || []).join(', '))}" />
+          <button type="submit" class="send-btn" id="route-policy-save-btn">保存策略</button>
+        </div>
+        <div id="route-policy-meta" class="muted" style="font-size:11px;">${esc(shared.routePolicyMeta || '')}</div>
+      </form>
+    `;
+
     return {
       bodyHtml: `
         ${authSectionHtml}
+        ${routePolicyHtml}
         <div class="acct-section-head">
           <span>同账号机器列表（${allMachines.length}）</span>
           <button type="button" class="subtle-btn" id="acct-refresh-btn">刷新</button>
@@ -194,6 +281,86 @@ export function createClusterTab(shared, { renderModal, onChanged }) {
 
   const bindAccount = (result) => {
       document.getElementById('acct-refresh-btn')?.addEventListener('click', () => { void renderModal(null); });
+      document.getElementById('route-probe-all-btn')?.addEventListener('click', async () => {
+        const metaEl = document.getElementById('route-policy-meta');
+        if (metaEl) metaEl.textContent = '正在探测全部节点连接路径…';
+        try {
+          await apiClient.probeConnectionRoute({ includeUdpPunch: true });
+          shared.routePolicyMeta = '全部节点探测完成';
+          await renderModal(null);
+        } catch (e) {
+          shared.routePolicyMeta = `探测失败：${e?.message || e}`;
+          if (metaEl) metaEl.textContent = shared.routePolicyMeta;
+        }
+      });
+      document.getElementById('acct-route-policy-form')?.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const defaultMode = document.getElementById('route-default-mode')?.value || 'auto';
+        const manualTransport = document.getElementById('route-manual-transport')?.value || 'lan';
+        const directConnectTimeoutMs = Number(document.getElementById('route-connect-timeout')?.value || 1500);
+        const udpPunchEnabled = Boolean(document.getElementById('route-udp-enabled')?.checked);
+        const allowManualFallback = Boolean(document.getElementById('route-allow-fallback')?.checked);
+        const stunServers = String(document.getElementById('route-stun-servers')?.value || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const metaEl = document.getElementById('route-policy-meta');
+        try {
+          await apiClient.updateConnectionRoutePolicy({
+            defaultMode,
+            manualTransport,
+            directConnectTimeoutMs,
+            udpPunchEnabled,
+            allowManualFallback,
+            ...(stunServers.length > 0 ? { stunServers } : {}),
+          });
+          shared.routePolicyMeta = '连接选路策略已保存';
+          await renderModal(null);
+        } catch (e) {
+          shared.routePolicyMeta = `保存失败：${e?.message || e}`;
+          if (metaEl) metaEl.textContent = shared.routePolicyMeta;
+        }
+      });
+      document.querySelectorAll('[data-route-node-select]').forEach((sel) => {
+        sel.addEventListener('change', async () => {
+          const nodeId = sel.getAttribute('data-route-node-select') || '';
+          const val = sel.value;
+          if (!nodeId) return;
+          try {
+            if (val === 'global') {
+              await apiClient.updateConnectionRoutePolicy({ nodeId, clearNodeOverride: true });
+            } else if (val === 'auto_node') {
+              await apiClient.updateConnectionRoutePolicy({ nodeId, nodeOverride: { mode: 'auto' } });
+            } else {
+              await apiClient.updateConnectionRoutePolicy({
+                nodeId,
+                nodeOverride: { mode: 'manual', pinnedTransport: val },
+              });
+            }
+            shared.routePolicyMeta = `已更新节点 ${nodeId} 选路策略`;
+            await renderModal(null);
+          } catch (e) {
+            shared.routePolicyMeta = `更新节点策略失败：${e?.message || e}`;
+            await renderModal(null);
+          }
+        });
+      });
+      document.querySelectorAll('[data-route-probe-node]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const nodeId = btn.getAttribute('data-route-probe-node') || '';
+          if (!nodeId) return;
+          btn.disabled = true;
+          btn.textContent = '探测中…';
+          try {
+            await apiClient.probeConnectionRoute({ nodeId, includeUdpPunch: true });
+            shared.routePolicyMeta = `节点 ${nodeId} 探测完成`;
+            await renderModal(null);
+          } catch (e) {
+            shared.routePolicyMeta = `节点 ${nodeId} 探测失败：${e?.message || e}`;
+            await renderModal(null);
+          }
+        });
+      });
       document.getElementById('acct-logout-btn')?.addEventListener('click', async () => {
         try {
           await apiClient.ztermLogout();

@@ -558,6 +558,16 @@ fn q_tech_master_evolution_history((st, q): ResourceQueryCall) -> QueryFuture {
     })
 }
 
+fn q_connection_route_status((st, q): ResourceQueryCall) -> QueryFuture {
+    Box::pin(async move {
+        let val = st
+            .runtime
+            .connection_route_status_json(opt_q(&q, "nodeId"))
+            .await;
+        Json(val).into_response()
+    })
+}
+
 // @table:routes protocol=http_resource_query module=http_api
 pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("daemon.permissions", "RuntimeGovernanceState", None, "readonly_query", &[], q_daemon_permissions),
@@ -605,6 +615,7 @@ pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("vault.list", "MachineVault", None, "redacted_vault_readonly", &[], q_vault_list),
     q_row("tech_master_evolution.status", "TechMasterEvolution", None, "readonly_query", &[], q_tech_master_evolution_status),
     q_row("tech_master_evolution.history", "TechMasterEvolution", None, "readonly_query", &["limit"], q_tech_master_evolution_history),
+    q_row("connection_route.status", "ConnectionRouteState", None, "readonly_query", &["nodeId"], q_connection_route_status),
 ];
 
 const fn compile_resource_query_catalog_rows(

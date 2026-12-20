@@ -216,6 +216,7 @@ pub struct KernelRuntime {
     pub store: JsonlStore,
     pub(crate) client: Client,
     pub mcp_manager: Arc<mcp::McpClientManager>,
+    pub connection_routes: Arc<cluster::transport::ConnectionRouteRuntime>,
     pub(crate) state: RwLock<RuntimeState>,
     // Grouped internal sub-structs (`S11` projection caches, relay handles, runtime counters)
     pub(crate) projection_caches: ProjectionCaches,
@@ -328,11 +329,15 @@ impl KernelRuntime {
             config.mcp_sources.clone(),
             client.clone(),
         ));
+        let connection_routes = Arc::new(cluster::transport::ConnectionRouteRuntime::load(
+            &config.data_root,
+        ));
         let runtime = Arc::new(Self {
             config,
             store,
             client,
             mcp_manager,
+            connection_routes,
             state: RwLock::new(RuntimeState {
                 tasks: HashMap::new(),
                 active: HashSet::new(),
@@ -477,6 +482,7 @@ impl KernelRuntime {
                 runtime.spawn_browser_bridge_loop();
             }
             runtime.spawn_cluster_infra_loop();
+            runtime.spawn_connection_route_prober_loop();
             runtime.spawn_system_metrics_loop();
             runtime.spawn_subagent_stall_watchdog();
             runtime.spawn_storage_retention_loop();

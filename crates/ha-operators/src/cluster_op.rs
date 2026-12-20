@@ -38,6 +38,12 @@ pub struct ClusterPeerState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub udp_candidates: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_version: Option<String>,
     pub role: ClusterNodeRole,
     pub lease_epoch: u64,
@@ -214,6 +220,12 @@ pub struct ClusterEnvelope {
     pub arch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub udp_candidates: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_version: Option<String>,
     #[serde(default)]
@@ -414,6 +426,9 @@ pub fn apply_cluster_envelope(
             os: env.os.clone().unwrap_or_else(|| "unknown".into()),
             arch: env.arch.clone().unwrap_or_else(|| "unknown".into()),
             endpoint_url: env.endpoint_url.clone(),
+            lan_endpoint: env.lan_endpoint.clone(),
+            tailscale_endpoint: env.tailscale_endpoint.clone(),
+            udp_candidates: env.udp_candidates.clone(),
             daemon_version: env.daemon_version.clone(),
             role: env.role.unwrap_or(ClusterNodeRole::LocalPresident),
             lease_epoch: env.lease_epoch,
@@ -451,6 +466,21 @@ pub fn apply_cluster_envelope(
         if !trimmed.is_empty() {
             entry.endpoint_url = Some(trimmed.to_string());
         }
+    }
+    if let Some(ref ep) = env.lan_endpoint {
+        let trimmed = ep.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            entry.lan_endpoint = Some(trimmed.to_string());
+        }
+    }
+    if let Some(ref ep) = env.tailscale_endpoint {
+        let trimmed = ep.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            entry.tailscale_endpoint = Some(trimmed.to_string());
+        }
+    }
+    if !env.udp_candidates.is_empty() {
+        entry.udp_candidates = env.udp_candidates.clone();
     }
     if let Some(ref ver) = env.daemon_version {
         let trimmed = ver.trim();
@@ -714,6 +744,9 @@ mod tests {
             os: Some("macos".into()),
             arch: Some("aarch64".into()),
             endpoint_url: Some("http://100.64.0.2:10086".into()),
+            lan_endpoint: None,
+            tailscale_endpoint: None,
+            udp_candidates: vec![],
             daemon_version: Some("0.1.0".into()),
             live_tasks: 2,
             waiting_tasks: 0,

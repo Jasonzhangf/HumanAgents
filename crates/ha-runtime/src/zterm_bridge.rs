@@ -37,9 +37,13 @@ impl KernelRuntime {
                 })
             })
             .collect();
+        let (lan_url, tailscale_url, _) = self.local_network_endpoints();
         json!({
             "projects": projects,
             "port": self.gateway_port(),
+            "lanUrl": lan_url,
+            "tailscaleUrl": tailscale_url,
+            "udpPort": self.connection_routes.udp_punch.local_port(),
         })
     }
 
@@ -207,14 +211,18 @@ impl KernelRuntime {
                 let tailscale_ip = pick_host("tailscale");
                 let lan_ip = pick_host("lan");
                 // Prefer Tailscale IP for reliable cross-network direct access, fallback to LAN IP
-                let endpoint_url = if has_humanagent {
-                    tailscale_ip
-                        .as_deref()
-                        .or(lan_ip.as_deref())
-                        .map(|h| format!("http://{h}:{ha_port}"))
+                let lan_url = if has_humanagent {
+                    lan_ip.as_deref().map(|h| format!("http://{h}:{ha_port}"))
                 } else {
                     None
                 };
+                let tailscale_url = if has_humanagent {
+                    tailscale_ip.as_deref().map(|h| format!("http://{h}:{ha_port}"))
+                } else {
+                    None
+                };
+                // Prefer LAN first, then Tailscale (matches 4-tier route order: LAN -> Tailscale -> UDP -> Relay)
+                let endpoint_url = lan_url.clone().or_else(|| tailscale_url.clone());
                 let remote_projects = if has_humanagent {
                     ha_app
                         .and_then(|a| a.get("metadata"))
@@ -236,6 +244,8 @@ impl KernelRuntime {
                     "shellKind": shell_kind.as_str(),
                     "tailscaleIp": tailscale_ip,
                     "lanIp": lan_ip,
+                    "lanUrl": lan_url,
+                    "tailscaleUrl": tailscale_url,
                     "endpointUrl": endpoint_url,
                     "projects": remote_projects,
                 }))
@@ -679,6 +689,36 @@ impl KernelRuntime {
             }
             ha_operators::zterm_bridge_op::ZTermTopicAction::SseEvent => {
                 zterm_on_sse_event(self, sender_dev, body);
+            }
+            ha_operators::zterm_bridge_op::ZTermTopicAction::UdpPunchOffer => {
+                if let Err(reason) = ha_config::authorize_route_permission(
+                    "cluster_peer",
+                    "zterm_envelope",
+                    "ZTERM_UDP_OFFER_TOPIC",
+                ) {
+                    return Err(KernelError::Invalid(reason.to_string()));
+                }
+                if let Ok(offer) = serde_json::from_value::<ha_operators::fsm::UdpPunchOffer>(body.clone()) {
+                    self.connection_routes
+                        .udp_punch
+                        .clone()
+                        .handle_zterm_offer(self, sender_dev, offer);
+                }
+            }
+            ha_operators::zterm_bridge_op::ZTermTopicAction::UdpPunchAnswer => {
+                if let Err(reason) = ha_config::authorize_route_permission(
+                    "cluster_peer",
+                    "zterm_envelope",
+                    "ZTERM_UDP_ANSWER_TOPIC",
+                ) {
+                    return Err(KernelError::Invalid(reason.to_string()));
+                }
+                if let Ok(answer) = serde_json::from_value::<ha_operators::fsm::UdpPunchAnswer>(body.clone()) {
+                    self.connection_routes
+                        .udp_punch
+                        .clone()
+                        .handle_zterm_answer(answer);
+                }
             }
         }
         Ok(true)

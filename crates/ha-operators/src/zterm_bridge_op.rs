@@ -9,6 +9,8 @@ pub const ZTERM_HTTP_REQ_TOPIC: &str = "ha.http.proxy.req.v1";
 pub const ZTERM_HTTP_RESP_TOPIC: &str = "ha.http.proxy.resp.v1";
 pub const ZTERM_SSE_SUB_TOPIC: &str = "ha.sse.proxy.sub.v1";
 pub const ZTERM_SSE_EVENT_TOPIC: &str = "ha.sse.proxy.event.v1";
+pub const ZTERM_UDP_OFFER_TOPIC: &str = "ha.udp.punch.offer.v1";
+pub const ZTERM_UDP_ANSWER_TOPIC: &str = "ha.udp.punch.answer.v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1199,6 +1201,8 @@ pub enum ZTermTopicAction {
     HttpTunnelResp,
     SseSubscribe,
     SseEvent,
+    UdpPunchOffer,
+    UdpPunchAnswer,
 }
 
 #[derive(Clone, Copy)]
@@ -1265,6 +1269,8 @@ pub static ZTERM_TOPIC_ROUTE_TABLE: &[ZTermTopicRouteRow] = &[
     zterm_topic(ZTERM_HTTP_RESP_TOPIC, "zterm_local_bearer_tunnel", ZTermTopicAction::HttpTunnelResp),
     zterm_topic(ZTERM_SSE_SUB_TOPIC, "zterm_local_bearer_tunnel", ZTermTopicAction::SseSubscribe),
     zterm_topic(ZTERM_SSE_EVENT_TOPIC, "zterm_local_bearer_tunnel", ZTermTopicAction::SseEvent),
+    zterm_topic(ZTERM_UDP_OFFER_TOPIC, "zterm_udp_punch_signaling", ZTermTopicAction::UdpPunchOffer),
+    zterm_topic(ZTERM_UDP_ANSWER_TOPIC, "zterm_udp_punch_signaling", ZTermTopicAction::UdpPunchAnswer),
 ];
 
 pub fn lookup_zterm_topic_route(topic: &str) -> Option<&'static ZTermTopicRouteRow> {

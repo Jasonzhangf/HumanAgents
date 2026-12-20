@@ -197,6 +197,7 @@ mod tests {
         let _ = crate::fsm::tech_master_evolution_fsm_op::tech_master_evolution_transitions();
         let _ = crate::fsm::plan_step_fsm_op::plan_step_transitions();
         let _ = crate::fsm::cluster_lease_fsm_op::cross_machine_ticket_transitions();
+        let _ = crate::fsm::connection_route_fsm_op::connection_route_transitions();
         let _ = crate::fsm::memory_reconcile_fsm_op::memory_reconcile_run_transitions();
         let _ = crate::fsm::memory_reconcile_fsm_op::memory_conflict_transitions();
         let _ = crate::fsm::edge_state_fsm_op::patrol_event_transitions();
