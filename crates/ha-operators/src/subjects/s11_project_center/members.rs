@@ -200,7 +200,9 @@ fn rank_execution_member_dual_status(
                     .map(|k| {
                         matches!(
                             ConsoleAgentRole::from_agent_key(k),
-                            ConsoleAgentRole::Patrol | ConsoleAgentRole::Auditor
+                            ConsoleAgentRole::Patrol
+                                | ConsoleAgentRole::Auditor
+                                | ConsoleAgentRole::TechMaster
                         )
                     })
                     .unwrap_or(false)

@@ -128,6 +128,7 @@ pub fn build_dispatch_log_event_pure(
         SubagentRole::Worker => "worker".to_string(),
         SubagentRole::Reviewer => "reviewer".to_string(),
         SubagentRole::Auditor => "auditor".to_string(),
+        SubagentRole::TechMaster => "tech_master".to_string(),
     });
     let kind_str = task_kind.map(|k| match k {
         TaskKind::Simple => "simple".to_string(),

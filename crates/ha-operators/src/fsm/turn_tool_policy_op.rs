@@ -85,7 +85,13 @@ pub fn resolve_tool_surface(
         (Role::Patrol, Profile::StandardRole, Mask::PATROL),
         (Role::Memory, Profile::StandardRole, Mask::MEMORY),
         (Role::AuditorRole, Profile::StandardRole, Mask::AUDITOR),
+        (Role::TechMasterRole, Profile::StandardRole, Mask::TECH_MASTER),
         (Role::Worker, Profile::StandardRole, Mask::SUB_WORKER),
+        (
+            Role::TechMasterSubagent,
+            Profile::StandardRole,
+            Mask::SUB_TECH_MASTER,
+        ),
         (
             Role::Reviewer,
             Profile::ReviewerSubagent,
@@ -723,9 +729,11 @@ mod tests {
             (RoleSurfaceMask::IMPLICIT, ConsoleAgentRole::Implicit, None, false, &[]),
             (RoleSurfaceMask::MEMORY, ConsoleAgentRole::Memory, None, false, &[]),
             (RoleSurfaceMask::AUDITOR, ConsoleAgentRole::Auditor, None, false, &[]),
+            (RoleSurfaceMask::TECH_MASTER, ConsoleAgentRole::TechMaster, None, false, &[]),
             (RoleSurfaceMask::SUB_REVIEWER, ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer), false, &[]),
             (RoleSurfaceMask::SUB_AUDITOR, ConsoleAgentRole::Implicit, Some(SubagentRole::Auditor), false, &[]),
             (RoleSurfaceMask::SUB_WORKER, ConsoleAgentRole::Implicit, Some(SubagentRole::Worker), false, &[]),
+            (RoleSurfaceMask::SUB_TECH_MASTER, ConsoleAgentRole::Implicit, Some(SubagentRole::TechMaster), false, &[]),
         ];
         let scope = vec!["docs/design.md".to_string()];
 

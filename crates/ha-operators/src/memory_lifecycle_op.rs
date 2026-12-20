@@ -313,6 +313,11 @@ pub const MEMORY_PERSONA_ROLE_POLICY_TABLE: &[MemoryPersonaRolePolicyRow] = &[
         force_global_core_memory: false,
         inject_soul_and_user_persona: false,
     },
+    MemoryPersonaRolePolicyRow {
+        role: ConsoleAgentRole::TechMaster,
+        force_global_core_memory: false,
+        inject_soul_and_user_persona: false,
+    },
 ];
 
 pub fn lookup_memory_persona_role_policy(

@@ -88,6 +88,15 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         max_skills: 12,
     },
     RoleWorkspaceInstructionPolicyRow {
+        role_id: "tech_master",
+        inject_global_agents_md: false,
+        inject_project_agents_md: true,
+        inject_local_browser_env: false,
+        agents_md_max_chars: 16_000,
+        filter_global_skills_by_routed: true,
+        max_skills: 16,
+    },
+    RoleWorkspaceInstructionPolicyRow {
         role_id: "",
         inject_global_agents_md: false,
         inject_project_agents_md: true,

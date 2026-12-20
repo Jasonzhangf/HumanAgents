@@ -169,6 +169,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
         ${p.agents.map((a) => {
           const isImplicit = a.role === 'implicit';
           const isAuditor = a.role === 'auditor';
+          const isTechMaster = a.role === 'tech_master';
           const agentStatus = selectAgentStatus(snap, a);
           const isIndependentAuditRole = (rt) => rt?.subagentRole === 'auditor' || rt?.subagentRole === 'reviewer';
           const projAuditorTasks = isAuditor
@@ -182,11 +183,23 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                 })
                 .sort((x, y) => Date.parse(y.updatedAt || y.createdAt || '') - Date.parse(x.updatedAt || x.createdAt || ''))
             : [];
+          const projTechMasterTasks = isTechMaster
+            ? (snap.projectTasks.get(p.id) || [])
+                .filter((t) => {
+                  if (!t || t.archived) return false;
+                  const sameProj = isGlobal
+                    ? (!t.projectId || t.projectId === p.id || t.projectId === 'global')
+                    : (t.projectId === p.id);
+                  return sameProj && (t.subagentRole === 'tech_master' || t.agentKey === a.key);
+                })
+                .sort((x, y) => Date.parse(y.updatedAt || y.createdAt || '') - Date.parse(x.updatedAt || x.createdAt || ''))
+            : [];
           const liveAuditorTasks = projAuditorTasks.filter((t) => isTaskLive(t));
+          const liveTechMasterTasks = projTechMasterTasks.filter((t) => isTaskLive(t));
           const liveAgentTasks = isImplicit
             ? agentStatus.activeTasks.filter((rt) => !isIndependentAuditRole(rt))
-            : (isAuditor ? liveAuditorTasks : agentStatus.activeTasks);
-          const liveRtCount = (isImplicit || isAuditor) ? liveAgentTasks.length : agentStatus.liveCount;
+            : (isAuditor ? liveAuditorTasks : (isTechMaster ? liveTechMasterTasks : agentStatus.activeTasks));
+          const liveRtCount = (isImplicit || isAuditor || isTechMaster) ? liveAgentTasks.length : agentStatus.liveCount;
           const alwaysVisible = isUserFacingAgent(a);
           const isAgentSelfPaused = Object.prototype.hasOwnProperty.call(pausedAgentsMap, a.key);
           const isRoleAlive = liveAgentTasks.length > 0
@@ -195,7 +208,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
           if (!alwaysVisible && !isRoleAlive && !isAgentSelfPaused) {
             return '';
           }
-          const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!(isImplicit || isAuditor) || !state.selectedTaskId);
+          const isAct = state.viewMode === 'agent' && state.agentKey === a.key && (!(isImplicit || isAuditor || isTechMaster) || !state.selectedTaskId);
           // Strict Inference-Only Busy Law: consume authoritative status directly from status-selector
           // without local role-specific busy overrides.
           const rtStatus = agentStatus.runtimeStatus;
@@ -229,7 +242,11 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
               ? `<div class="implicit-rt-list">${liveAuditorTasks
                   .map((rt) => renderSidebarRoleChildRow(rt, a.key, p.id, scopeType, 'auditor'))
                   .join('')}</div>`
-              : '');
+              : ((isTechMaster && liveTechMasterTasks.length > 0)
+                ? `<div class="implicit-rt-list">${liveTechMasterTasks
+                    .map((rt) => renderSidebarRoleChildRow(rt, a.key, p.id, scopeType, 'tech_master'))
+                    .join('')}</div>`
+                : ''));
           const isAgentEffectivelyPaused = isProjPaused || isAgentSelfPaused;
           const statusBadge = isAgentEffectivelyPaused
             ? '<span class="rt-badge-toggle rt-badge-waiting" style="cursor:default;pointer-events:none;color:#fbbf24;border-color:rgba(251,191,36,0.45);">已暂停</span>'
@@ -291,7 +308,15 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                 '深度审计 Auditor',
                 (t) => t.subagentRole === 'auditor',
               );
-          return reviewerGroup + auditorGroup;
+          const hasTechMasterAgent = (p.agents || []).some((a) => a.role === 'tech_master');
+          const techMasterGroup = hasTechMasterAgent
+            ? ''
+            : renderPeerRoleGroup(
+                'tech_master',
+                '技术大师 TechMaster',
+                (t) => t.subagentRole === 'tech_master',
+              );
+          return reviewerGroup + auditorGroup + techMasterGroup;
         })()}
         ${historyBtn}
         ${memApprovalBtn}

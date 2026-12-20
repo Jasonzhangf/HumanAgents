@@ -182,6 +182,12 @@ pub const PI_PROMPT_TEMPLATE_TABLE: &[PiPromptTemplateRule] = &[
     },
     PiPromptTemplateRule {
         is_native_mode: Some(true),
+        subagent_role: Some(Some(SubagentRole::TechMaster)),
+        is_readonly_role: None,
+        template: PiPromptTemplateKind::NativeWorker,
+    },
+    PiPromptTemplateRule {
+        is_native_mode: Some(true),
         subagent_role: Some(None),
         is_readonly_role: Some(true),
         template: PiPromptTemplateKind::NativeReadonlyGeneric,

@@ -17,9 +17,11 @@ pub fn authorized_tools_for_mask(bit: RoleSurfaceMask) -> &'static [&'static str
         RoleSurfaceMask::IMPLICIT => TOOLS_IMPLICIT,
         RoleSurfaceMask::MEMORY => TOOLS_MEMORY,
         RoleSurfaceMask::AUDITOR => TOOLS_AUDITOR,
+        RoleSurfaceMask::TECH_MASTER => TOOLS_TECH_MASTER,
         RoleSurfaceMask::SUB_REVIEWER => TOOLS_SUB_REVIEWER,
         RoleSurfaceMask::SUB_AUDITOR => TOOLS_SUB_AUDITOR,
         RoleSurfaceMask::SUB_WORKER => TOOLS_SUB_WORKER,
+        RoleSurfaceMask::SUB_TECH_MASTER => TOOLS_SUB_TECH_MASTER,
         RoleSurfaceMask::DESIGN_AUTHOR => TOOLS_DESIGN_AUTHOR,
         RoleSurfaceMask::DESIGN_READONLY => TOOLS_DESIGN_READONLY,
         _ => &[],
@@ -34,9 +36,11 @@ pub fn model_exposed_tools_for_mask(bit: RoleSurfaceMask) -> &'static [&'static 
         RoleSurfaceMask::IMPLICIT => MODEL_TOOLS_IMPLICIT,
         RoleSurfaceMask::MEMORY => MODEL_TOOLS_MEMORY,
         RoleSurfaceMask::AUDITOR => MODEL_TOOLS_AUDITOR,
+        RoleSurfaceMask::TECH_MASTER => MODEL_TOOLS_TECH_MASTER,
         RoleSurfaceMask::SUB_REVIEWER => MODEL_TOOLS_SUB_REVIEWER,
         RoleSurfaceMask::SUB_AUDITOR => MODEL_TOOLS_SUB_AUDITOR,
         RoleSurfaceMask::SUB_WORKER => MODEL_TOOLS_SUB_WORKER,
+        RoleSurfaceMask::SUB_TECH_MASTER => MODEL_TOOLS_SUB_TECH_MASTER,
         RoleSurfaceMask::DESIGN_AUTHOR => MODEL_TOOLS_DESIGN_AUTHOR,
         RoleSurfaceMask::DESIGN_READONLY => MODEL_TOOLS_DESIGN_READONLY,
         _ => &[],
@@ -51,6 +55,7 @@ pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] 
         ConsoleAgentRole::Implicit => TOOLS_IMPLICIT,
         ConsoleAgentRole::Memory => TOOLS_MEMORY,
         ConsoleAgentRole::Auditor => TOOLS_AUDITOR,
+        ConsoleAgentRole::TechMaster => TOOLS_TECH_MASTER,
     }
 }
 

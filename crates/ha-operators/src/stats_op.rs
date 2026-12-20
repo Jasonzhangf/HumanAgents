@@ -55,6 +55,13 @@ pub const ROLE_USAGE_PROFILE_TABLE: &[RoleUsageProfileRow] = &[
         allow_subagent_override: true,
         is_user_facing: false,
     },
+    RoleUsageProfileRow {
+        role: ConsoleAgentRole::TechMaster,
+        agent_category: "tech_master",
+        default_work_role: "tech_master",
+        allow_subagent_override: true,
+        is_user_facing: false,
+    },
 ];
 
 /// Single authoritative table-driven lookup for whether a role is user-facing (`Ceo` or `Explicit`).
@@ -84,6 +91,10 @@ pub const SUBAGENT_WORK_ROLE_TABLE: &[SubagentWorkRoleRow] = &[
     SubagentWorkRoleRow {
         subagent_role: SubagentRole::Auditor,
         work_role: "auditor",
+    },
+    SubagentWorkRoleRow {
+        subagent_role: SubagentRole::TechMaster,
+        work_role: "tech_master",
     },
 ];
 

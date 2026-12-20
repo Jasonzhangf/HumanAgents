@@ -255,7 +255,8 @@ pub fn chat_agent(key: &str) -> Result<CanonicalAgentKey, IntakeFailure> {
     let agent = ha_types::parse_canonical_agent_key(key).map_err(|_| IntakeFailure::InvalidAgent)?;
     // The read-only auditor also has a chat surface, separate from external task creation.
     let entry = (fsm::is_external_inbound_role_allowed(agent.role)
-        || agent.role == ConsoleAgentRole::Auditor)
+        || agent.role == ConsoleAgentRole::Auditor
+        || agent.role == ConsoleAgentRole::TechMaster)
         && (agent.role != ConsoleAgentRole::Ceo || agent.is_global);
     entry.then_some(agent).ok_or(IntakeFailure::InvalidAgent)
 }

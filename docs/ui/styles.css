@@ -2876,6 +2876,7 @@ details.task-live-stream[open] .live-stream-fold-hint::after { content: '收起 
 .role-chip-worker { color: #6ee7b7; background: rgba(16, 185, 129, 0.15); border-color: rgba(16, 185, 129, 0.42); }
 .role-chip-reviewer { color: #5eead4; background: rgba(20, 184, 166, 0.15); border-color: rgba(20, 184, 166, 0.44); }
 .role-chip-auditor { color: #fda4af; background: rgba(244, 63, 94, 0.15); border-color: rgba(244, 63, 94, 0.42); }
+.role-chip-tech-master { color: #c4b5fd; background: rgba(139, 92, 246, 0.16); border-color: rgba(139, 92, 246, 0.46); }
 .role-chip-ceo { color: #fdba74; background: rgba(249, 115, 22, 0.16); border-color: rgba(249, 115, 22, 0.44); }
 .role-chip-explicit { color: #e2e8f0; background: rgba(148, 163, 184, 0.18); border-color: rgba(148, 163, 184, 0.42); }
 .role-chip-patrol, .role-chip-memory { color: #cbd5e1; background: rgba(100, 116, 139, 0.16); border-color: rgba(100, 116, 139, 0.38); }

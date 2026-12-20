@@ -93,6 +93,12 @@ pub const SUBAGENT_ROLE_DISPATCH_TABLE: &[SubagentRoleDispatchRow] = &[
         provider_role_key: "worker",
         allows_write_scope: true,
     },
+    SubagentRoleDispatchRow {
+        role: SubagentRole::TechMaster,
+        default_task_kind: None,
+        provider_role_key: "tech_master",
+        allows_write_scope: true,
+    },
 ];
 
 pub fn lookup_subagent_role_dispatch(role: SubagentRole) -> Option<&'static SubagentRoleDispatchRow> {

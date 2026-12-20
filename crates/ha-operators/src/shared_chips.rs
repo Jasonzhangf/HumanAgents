@@ -1043,6 +1043,8 @@ fn shared_task_card_project(
         "reviewer"
     } else if matches!(snap.subagent_role, Some(ha_types::SubagentRole::Auditor)) {
         "auditor"
+    } else if matches!(snap.subagent_role, Some(ha_types::SubagentRole::TechMaster)) {
+        "tech_master"
     } else if role_id.is_ceo {
         "ceo"
     } else if role_id.is_explicit {
@@ -1057,6 +1059,7 @@ fn shared_task_card_project(
             ha_types::ConsoleAgentRole::Patrol => "patrol",
             ha_types::ConsoleAgentRole::Memory => "memory",
             ha_types::ConsoleAgentRole::Auditor => "auditor",
+            ha_types::ConsoleAgentRole::TechMaster => "tech_master",
         }
     };
     let has_valid_approved_review = snap.review_receipts.iter().any(|rcpt| {

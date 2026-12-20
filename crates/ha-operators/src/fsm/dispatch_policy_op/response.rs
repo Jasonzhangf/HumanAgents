@@ -34,6 +34,10 @@ pub const DISPATCH_RESPONSE_TABLE: &[DispatchResponseRow] = &[
         caller_role: ConsoleAgentRole::Auditor,
         next_action_hint: None,
     },
+    DispatchResponseRow {
+        caller_role: ConsoleAgentRole::TechMaster,
+        next_action_hint: None,
+    },
 ];
 
 pub fn dispatch_next_action_hint(caller_role: ConsoleAgentRole) -> Option<&'static str> {

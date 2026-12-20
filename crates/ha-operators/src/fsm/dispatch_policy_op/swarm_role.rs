@@ -20,10 +20,11 @@ pub fn parse_swarm_spawn_role_strict(
         "worker" => Ok(Some(RequestedSwarmRole::Subagent(SubagentRole::Worker))),
         "reviewer" => Ok(Some(RequestedSwarmRole::Subagent(SubagentRole::Reviewer))),
         "auditor" => Ok(Some(RequestedSwarmRole::Subagent(SubagentRole::Auditor))),
+        "tech_master" => Ok(Some(RequestedSwarmRole::Subagent(SubagentRole::TechMaster))),
         other => Err(format_agent_error(
             AgentErrorCode::InvalidInput,
             &format!(
-                "派发准入拒绝：非法或已废止的 Swarm 角色 `{other}`（仅允许 `lead` / `worker` / `reviewer` / `auditor`，禁止同义词静默回退）。"
+                "派发准入拒绝：非法或已废止的 Swarm 角色 `{other}`（仅允许 `lead` / `worker` / `reviewer` / `auditor` / `tech_master`，禁止同义词静默回退）。"
             ),
         )),
     }
