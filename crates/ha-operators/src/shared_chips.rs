@@ -848,16 +848,29 @@ pub const SHARED_REVIEW_RECEIPT_POLICY_TABLE: SharedReviewReceiptPolicyTable =
         require_report_path: true,
     };
 
+/// Delivery-version freshness policy for a review receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedReviewVersionPolicy {
+    /// Strict remote/UI surface: the receipt must bind the exact current delivery version.
+    StrictCurrent,
+    /// Closeout settlement: an approved (`ok`) receipt may bind any earlier non-zero version
+    /// (never a future or zero version) because a completed review may be settled after wrap-up edits;
+    /// non-ok verdicts still require the exact current version.
+    CloseoutAllowPriorOk,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct SharedReviewReceiptRequest<'a> {
     pub receipt: &'a ha_types::ReviewReceipt,
     pub expected_task_id: &'a str,
     pub current_delivery_version: u64,
+    pub version_policy: SharedReviewVersionPolicy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SharedReviewReceiptOutcome {
     pub is_approved_verdict: bool,
+    pub target_matches: bool,
     pub is_self_signed: bool,
     pub is_stale_version: bool,
     pub has_report_path: bool,
@@ -869,6 +882,20 @@ pub fn shared_evaluate_review_receipt(
     expected_task_id: &str,
     current_delivery_version: u64,
 ) -> SharedReviewReceiptOutcome {
+    shared_evaluate_review_receipt_with_policy(
+        receipt,
+        expected_task_id,
+        current_delivery_version,
+        SharedReviewVersionPolicy::StrictCurrent,
+    )
+}
+
+pub fn shared_evaluate_review_receipt_with_policy(
+    receipt: &ha_types::ReviewReceipt,
+    expected_task_id: &str,
+    current_delivery_version: u64,
+    version_policy: SharedReviewVersionPolicy,
+) -> SharedReviewReceiptOutcome {
     shared_review_receipt_chip()
         .run(
             &SHARED_REVIEW_RECEIPT_POLICY_TABLE,
@@ -876,6 +903,7 @@ pub fn shared_evaluate_review_receipt(
                 receipt,
                 expected_task_id,
                 current_delivery_version,
+                version_policy,
             },
         )
         .expect("SharedReviewReceiptChip is infallible")
@@ -898,9 +926,21 @@ fn shared_review_receipt_eval(
     let is_approved_verdict = r.receipt.verdict.trim().eq_ignore_ascii_case("ok");
     let is_self_signed = !expected.is_empty() && reviewer == expected;
     let target_matches = !expected.is_empty() && reviewed == Some(expected);
-    let is_stale_version = match r.receipt.reviewed_delivery_version {
-        Some(v) => v != r.current_delivery_version,
-        None => c.require_matching_delivery_version && r.current_delivery_version > 0,
+    let is_stale_version = if !c.require_matching_delivery_version {
+        false
+    } else {
+        match (r.version_policy, r.receipt.reviewed_delivery_version) {
+            (SharedReviewVersionPolicy::StrictCurrent, Some(v)) => v != r.current_delivery_version,
+            // A receipt that fails to bind any delivery version can never prove freshness.
+            (SharedReviewVersionPolicy::StrictCurrent, None) => true,
+            (SharedReviewVersionPolicy::CloseoutAllowPriorOk, _) if !is_approved_verdict => {
+                r.receipt.reviewed_delivery_version != Some(r.current_delivery_version)
+            }
+            (SharedReviewVersionPolicy::CloseoutAllowPriorOk, Some(v)) => {
+                v > r.current_delivery_version || (r.current_delivery_version > 0 && v == 0)
+            }
+            (SharedReviewVersionPolicy::CloseoutAllowPriorOk, None) => true,
+        }
     };
     let has_report_path = r
         .receipt
@@ -915,6 +955,7 @@ fn shared_review_receipt_eval(
         && (!c.require_report_path || has_report_path);
     Ok(SharedReviewReceiptOutcome {
         is_approved_verdict,
+        target_matches,
         is_self_signed,
         is_stale_version,
         has_report_path,

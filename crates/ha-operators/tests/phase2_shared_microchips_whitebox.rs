@@ -1,6 +1,7 @@
 use ha_operators::shared_chips::{
     shared_project_scope_chip, shared_review_receipt_chip, SharedChipPolicyTable,
     SharedProjectScopeRequest, SharedReviewReceiptPolicyTable, SharedReviewReceiptRequest,
+    SharedReviewVersionPolicy,
     SHARED_REVIEW_RECEIPT_POLICY_TABLE,
 };
 use ha_types::ReviewReceipt;
@@ -76,6 +77,7 @@ fn whitebox_shared_review_receipt_chip_enforces_independent_version_and_verdict(
                 receipt: &ok_rcpt,
                 expected_task_id: "task-eng",
                 current_delivery_version: 3,
+                version_policy: SharedReviewVersionPolicy::StrictCurrent,
             },
         )
         .expect("valid receipt");
@@ -92,6 +94,7 @@ fn whitebox_shared_review_receipt_chip_enforces_independent_version_and_verdict(
                 receipt: &self_rcpt,
                 expected_task_id: "task-eng",
                 current_delivery_version: 3,
+                version_policy: SharedReviewVersionPolicy::StrictCurrent,
             },
         )
         .expect("self signed");
@@ -107,6 +110,7 @@ fn whitebox_shared_review_receipt_chip_enforces_independent_version_and_verdict(
                 receipt: &stale_rcpt,
                 expected_task_id: "task-eng",
                 current_delivery_version: 3,
+                version_policy: SharedReviewVersionPolicy::StrictCurrent,
             },
         )
         .expect("stale version");

@@ -1,0 +1,61 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/shared-chip-replace-final-20261220-20261219",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1220-SHARED-REVIEW-TARGET-FRESHNESS",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/review_op.rs",
+    "crates/ha-operators/src/shared_chips.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test shared_review_receipt_unification_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/shared-chip-replace-final-20261220-20261219/crates/ha-operators)\nerror[E0432]: unresolved imports `ha_operators::shared_chips::shared_evaluate_review_receipt_with_policy`, `ha_operators::shared_chips::SharedReviewVersionPolicy`\n --> crates/ha-operators/tests/shared_review_receipt_unification_whitebox.rs:2:5\n  |\n2 |     shared_evaluate_review_receipt_with_policy, SharedReviewVersionPolicy,\n  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^ no `SharedReviewVersionPolicy` in `shared_chips`\n  |     |\n  |     no `shared_evaluate_review_receipt_with_policy` in `shared_chips`\n  |\nhelp: a similar name exists in the module\n  |\n2 -     shared_evaluate_review_receipt_with_policy, SharedReviewVersionPolicy,\n2 +     shared_evaluate_review_receipt, SharedReviewVersionPolicy,\n  |\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"shared_review_receipt_unification_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-20T03:17:25Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test shared_review_receipt_unification_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_task_card_does_not_accept_ok_receipt_without_delivery_version ... FAILED\n\nfailures:\n\n---- blackbox_task_card_does_not_accept_ok_receipt_without_delivery_version stdout ----\n\nthread 'blackbox_task_card_does_not_accept_ok_receipt_without_delivery_version' (24554269) panicked at crates/ha-runtime/tests/shared_review_receipt_unification_blackbox.rs:33:5:\nassertion failed: !shared_task_card_summary(&snap).has_valid_approved_review\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    blackbox_task_card_does_not_accept_ok_receipt_without_delivery_version\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/shared_review_receipt_unification_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_review_receipt_unification_blackbox-2faf8d8b187e4c49)\nerror: test failed, to rerun pass `-p ha-runtime --test shared_review_receipt_unification_blackbox`\n",
+    "ran_at": "2026-12-20T03:17:25Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test shared_review_receipt_unification_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest whitebox_strict_policy_rejects_missing_delivery_version_even_at_zero ... ok\ntest whitebox_closeout_policy_allows_prior_ok_version_but_not_future_or_zero ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.14s\n     Running tests/shared_review_receipt_unification_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_review_receipt_unification_whitebox-8e58a6b9d2827c5c)\n",
+    "ran_at": "2026-12-20T03:18:59Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test shared_review_receipt_unification_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_task_card_does_not_accept_ok_receipt_without_delivery_version ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/shared_review_receipt_unification_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_review_receipt_unification_blackbox-2faf8d8b187e4c49)\n",
+    "ran_at": "2026-12-20T03:18:59Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 439,
+    "circuits": 121,
+    "chips": 266,
+    "registered_chips": 131,
+    "objects": 29,
+    "relations": 21,
+    "transitions": 234,
+    "permissions": 200,
+    "sealed_refs": 8,
+    "indexed_files": 141,
+    "reused_step_fns": 7,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-20T03:19:01Z",
+  "bug_bound_at": "2026-12-20T03:17:25Z",
+  "verified_at": "2026-12-20T03:19:01Z"
+}
