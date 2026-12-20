@@ -430,7 +430,9 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                     DotSemantic::Normal,
                 ));
             }
+            let mut swarm_card = String::new();
             if let Some(proj) = store.active_project() {
+                let pid_esc = escape_html(&proj.id);
                 let next_pause = if proj.paused { "false" } else { "true" };
                 rows.push(PlanarGroupRow {
                     leading_icon: Some((
@@ -458,8 +460,49 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                     )),
                     highlighted: false,
                 });
+
+                let cur_high = if proj.high_concurrency { "true" } else { "false" };
+                let next_high = if proj.high_concurrency { "false" } else { "true" };
+                let cur_berserk = if proj.berserk_mode { "true" } else { "false" };
+                let next_berserk = if proj.berserk_mode { "false" } else { "true" };
+                let cur_max = proj.max_concurrency.max(1);
+                let mut preset_btns = String::new();
+                for n in [2u32, 4, 6, 8] {
+                    let st = if cur_max == n {
+                        "background:#ffffff;color:#000000;font-weight:650;"
+                    } else {
+                        ""
+                    };
+                    preset_btns.push_str(&format!(
+                        r#"<button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="true" data-bop-arg2="{n}" data-bop-arg3="{cur_berserk}" style="{st}">{n} 并发</button>"#
+                    ));
+                }
+                let high_style = if proj.high_concurrency {
+                    "background:#ffffff;color:#000000;font-weight:650;"
+                } else {
+                    ""
+                };
+                let berserk_style = if proj.berserk_mode {
+                    "background:#ffffff;color:#000000;font-weight:650;"
+                } else {
+                    ""
+                };
+                swarm_card = format!(
+                    r#"<div class="settings-sec-label"><span>项目级 Swarm 并发与狂暴模式 (project.update)</span><span>上限 {cur_max}</span></div><div class="group-box" style="padding:11px 14px;"><div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;"><button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="{next_high}" data-bop-arg2="{cur_max}" data-bop-arg3="{cur_berserk}" style="{high_style}">{}</button><button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="{cur_high}" data-bop-arg2="{cur_max}" data-bop-arg3="{next_berserk}" style="{berserk_style}">{}</button>{preset_btns}<button type="button" class="chip-btn" data-bop="project:{pid_esc}:delete" title="从工作区移除此项目（不删除磁盘文件）">移除项目 ×</button></div></div>"#,
+                    if proj.high_concurrency {
+                        "Swarm 高并发：已开启 ✓"
+                    } else {
+                        "Swarm 高并发：已关闭"
+                    },
+                    if proj.berserk_mode {
+                        "狂暴模式 (Berserk)：已开启 ✓"
+                    } else {
+                        "狂暴模式 (Berserk)：已关闭"
+                    }
+                );
             }
             out.push_str(&render_planar_group_box(&rows));
+            out.push_str(&swarm_card);
             for snap in scoped_tasks {
                 out.push_str(&render_task_action_card(snap));
             }

@@ -300,6 +300,7 @@ impl WasmUiResponse {
                     HttpMethod::Get => "\"GET\"",
                     HttpMethod::Post => "\"POST\"",
                     HttpMethod::Put => "\"PUT\"",
+                    HttpMethod::Delete => "\"DELETE\"",
                 });
                 out.push_str(",\"url\":");
                 push_json_str(&mut out, &ef.request.url);

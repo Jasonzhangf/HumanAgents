@@ -1,31 +1,37 @@
 //! Tier-2 Composite Surface Chip `C7 DualLayerSettingsChip`
-//! (`O12 UiCircuit2 + MC01..MC03 + MC09 + MC10`).
+//! (`O12 UiCircuit2 + MC01..MC03 + MC09 + MC10 + MC11`).
 //!
 //! Renders the permanent Top-Right (`⚙`) Global System Settings Drawer strictly split into 2 layers:
 //! 1. `1. App 端 · 连接与账号` (`SettingsLayer::ClientConnectionAndAccount`)
 //! 2. `2. 远端 · 服务器与 Provider` (`SettingsLayer::RemoteServerAndProviders`):
-//!    - `providers`: Live Provider Pool + 1-click default switching + health probe + `Auditor` lock
+//!    - `providers`: Live Provider Pool + CRUD + 32k `maxTokens` + Model Discovery + OAuth + Role Routing (`disabled` / `on_failure`)
+//!    - `mcp`: Full MCP server pool CRUD, probe, enable/disable & external candidate 1-click import (`MC11`)
 //!    - `channels`: `0600` QQ Bot gateway + Pairing Code generator + ZTerm `/acp` proxy
 //!    - `safety`: macOS TCC + Workspace write fence + Local Machine Password Security Vault (`0600`)
 //!    - `ota`: Non-violent Staged OTA status + LKG dual-backup rollback
 
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::{
-    render_endpoint_account_chip, render_pill_tab_strip, render_planar_group_box,
-    render_provider_model_picker, render_two_tier_switcher, PlanarGroupRow, TabOption,
+    render_dot_label, render_endpoint_account_chip, render_mcp_picker_chip, render_pill_tab_strip,
+    render_planar_group_box, render_provider_model_picker, render_two_tier_switcher,
+    PlanarGroupRow, TabOption,
 };
 use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, SettingsLayer, UiL0DomProjection,
     UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
+use crate::store::UiV2AppStore;
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use crate::store::UiV2AppStore;
 
 const SERVER_SUB_TABS: &[TabOption<'static>] = &[
     TabOption {
         key: "providers",
-        label: "Provider 与模型池",
+        label: "Provider 与角色路由",
+    },
+    TabOption {
+        key: "mcp",
+        label: "MCP 插件池",
     },
     TabOption {
         key: "channels",
@@ -41,6 +47,15 @@ const SERVER_SUB_TABS: &[TabOption<'static>] = &[
     },
 ];
 
+const ROLE_SLOT_KEYS: &[(&str, &str)] = &[
+    ("ceo", "CEO 全局总控"),
+    ("explicit", "Explicit 交互主控"),
+    ("implicit", "Implicit 隐式编排"),
+    ("worker", "Worker 执行编队"),
+    ("reviewer", "Reviewer 独立门禁"),
+    ("auditor", "Auditor 深度审计"),
+];
+
 pub struct SettingsViewModel<'a> {
     pub store: &'a UiV2AppStore,
     pub layer: SettingsLayer,
@@ -53,6 +68,170 @@ fn project_settings_vm(store: &UiV2AppStore) -> Result<SettingsViewModel<'_>, St
     })
 }
 
+fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
+    out.push_str(&render_provider_model_picker(
+        &store.provider_model,
+        true,
+        true,
+    ));
+
+    if store.provider_model.project_override_enabled
+        && !store.active_project_id.is_empty()
+        && store.active_project_id != "global"
+    {
+        let pid_esc = escape_html(&store.active_project_id);
+        let clear_rows = vec![PlanarGroupRow::interactive(
+            Some((IconId::ActRerun, DotSemantic::Normal)),
+            format!("当前项目 `{}` 已开启独立模型覆盖", store.active_project_id),
+            Some("点击清除项目级覆盖并恢复继承全局默认路由".into()),
+            "清除项目覆盖 ›",
+            "data-bop",
+            format!("provider:{pid_esc}:clear_project_override"),
+        )];
+        out.push_str(&render_planar_group_box(&clear_rows));
+    }
+
+    if !store.provider_pool.is_empty() {
+        out.push_str(
+            r#"<div class="settings-sec-label"><span>已配置 Provider 池（默认切换 / 拉取模型 / OAuth / 删除）</span><span>Pool</span></div>"#,
+        );
+        for p in &store.provider_pool {
+            let pid_esc = escape_html(&p.id);
+            let kind_esc = escape_html(&p.kind);
+            let is_cur = p.id == store.default_provider_id
+                || p.label == store.provider_model.active_provider
+                || p.id == store.provider_model.active_provider;
+            let dot = if p.healthy {
+                DotSemantic::Normal
+            } else {
+                DotSemantic::Abnormal
+            };
+            let mut model_pills = String::new();
+            for m in p.models.iter().take(10) {
+                let m_esc = escape_html(m);
+                let is_cur_m = is_cur && *m == store.provider_model.active_model;
+                let m_style = if is_cur_m {
+                    "background:#ffffff;color:#000000;font-weight:650;"
+                } else {
+                    ""
+                };
+                model_pills.push_str(&format!(
+                    r#"<button type="button" class="chip-btn" data-bop="provider:{pid_esc}:set_defaults" data-bop-arg1="{m_esc}" style="font-size:11px;padding:2px 8px;{m_style}">{m_esc}</button>"#
+                ));
+            }
+            let oauth_btns = if p.kind.contains("oauth") {
+                format!(
+                    r#"<button type="button" class="chip-btn" data-bop="provider:{pid_esc}:oauth_import_local">导入本机凭证</button><button type="button" class="chip-btn" data-bop="provider:{pid_esc}:oauth_start">浏览器 OAuth</button><button type="button" class="chip-btn" data-bop="provider:{pid_esc}:oauth_disconnect">断开授权</button>"#
+                )
+            } else {
+                String::new()
+            };
+            let def_style = if is_cur {
+                "background:#ffffff;color:#000000;font-weight:650;"
+            } else {
+                ""
+            };
+            let def_lbl = if is_cur { "当前默认 ✓" } else { "设为默认" };
+            let base_note = if p.base_url.is_empty() {
+                format!("{} · max {}K", p.protocol, p.max_tokens / 1024)
+            } else {
+                format!(
+                    "{} · {} · max {}K",
+                    p.protocol,
+                    p.base_url,
+                    p.max_tokens / 1024
+                )
+            };
+            out.push_str(&format!(
+                r#"<div class="group-box" style="padding:11px 14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><strong style="color:#ffffff;font-size:13px;">{} ({pid_esc})</strong>{}</div><div style="font-size:11.5px;color:var(--text-2);font-family:var(--font-mono);margin-top:3px;">{}</div>{}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="chip-btn" data-bop="provider:{pid_esc}:set_defaults" style="{def_style}">{def_lbl}</button><button type="button" class="chip-btn" data-bop="provider:{pid_esc}:discover_models" data-bop-arg1="{kind_esc}">拉取模型</button><button type="button" class="chip-btn" data-bop="provider:{pid_esc}:probe" data-bop-arg1="{kind_esc}">探针测试</button>{oauth_btns}<button type="button" class="chip-btn" data-bop="provider:{pid_esc}:delete">删除 ×</button></div></div>"#,
+                escape_html(&p.label),
+                render_dot_label(dot, &p.quota_note, false),
+                escape_html(&base_note),
+                if model_pills.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        r#"<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;">{model_pills}</div>"#
+                    )
+                },
+            ));
+        }
+    }
+
+    let probe_rows = vec![PlanarGroupRow::interactive(
+        Some((IconId::ActRerun, DotSemantic::Normal)),
+        "立即执行全部 Provider 最小请求探活",
+        Some("检测各节点延迟与熔断恢复状态".into()),
+        "全部探活 ›",
+        "data-bop",
+        "provider:all:health_probe",
+    )];
+    out.push_str(&render_planar_group_box(&probe_rows));
+
+    let active_role_map = if store.provider_model.project_override_enabled
+        && !store.active_project_id.is_empty()
+        && store.active_project_id != "global"
+    {
+        store
+            .project_provider_overrides
+            .get(&store.active_project_id)
+            .unwrap_or(&store.role_routing)
+    } else {
+        &store.role_routing
+    };
+
+    out.push_str(
+        r#"<div class="settings-sec-label"><span>分角色模型路由与禁止回退策略 (subagentDefaults)</span><span>Routing</span></div>"#,
+    );
+    if !active_role_map.is_empty() {
+        let role_rows: Vec<PlanarGroupRow> = ROLE_SLOT_KEYS
+            .iter()
+            .filter_map(|(rk, rlabel)| {
+                let slot = active_role_map.get(*rk)?;
+                if slot.provider.is_empty() && slot.model.is_empty() {
+                    return None;
+                }
+                let fb_lbl = if slot.failover_strategy == "disabled" {
+                    "禁止回退"
+                } else {
+                    "故障回退"
+                };
+                let right = if slot.model.is_empty() {
+                    format!("{} · {fb_lbl}", slot.provider)
+                } else {
+                    format!("{} / {} · {fb_lbl}", slot.provider, slot.model)
+                };
+                Some(PlanarGroupRow::static_kv(*rlabel, right, DotSemantic::Normal))
+            })
+            .collect();
+        if !role_rows.is_empty() {
+            out.push_str(&render_planar_group_box(&role_rows));
+        }
+    }
+
+    let default_prov_prefill = if !store.default_provider_id.is_empty() {
+        escape_html(&store.default_provider_id)
+    } else {
+        store
+            .provider_pool
+            .first()
+            .map(|p| escape_html(&p.id))
+            .unwrap_or_default()
+    };
+    let default_model_prefill = if !store.default_model_id.is_empty() {
+        escape_html(&store.default_model_id)
+    } else {
+        String::new()
+    };
+    out.push_str(&format!(
+        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-role-slot" class="mono-input" style="margin-top:0;width:136px;"><option value="worker" selected>Worker 执行</option><option value="reviewer">Reviewer 门禁</option><option value="auditor">Auditor 审计</option><option value="explicit">Explicit 主控</option><option value="implicit">Implicit 编排</option><option value="ceo">CEO 总控</option></select><input type="text" id="input-role-prov" class="mono-input" style="margin-top:0;flex:1;" value="{default_prov_prefill}" placeholder="Provider ID (如 codex-main)" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-role-model" class="mono-input" style="margin-top:0;flex:1;" value="{default_model_prefill}" placeholder="指定模型 ID（留空用该 Provider 默认模型）" autocomplete="off" /><select id="input-role-failover" class="mono-input" style="margin-top:0;width:146px;"><option value="on_failure" selected>故障回退 (on_failure)</option><option value="disabled">禁止回退 (disabled)</option></select><button type="button" class="mini-pill-action" data-bop-form="provider-role-route" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">保存路由</button></div></div></div>"#
+    ));
+
+    out.push_str(
+        r#"<div class="settings-sec-label"><span>新增 / 更新 Provider（支持 32k maxTokens）</span><span>Upsert</span></div><div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><input type="text" id="input-prov-id" class="mono-input" style="margin-top:0;flex:1;" placeholder="Provider ID (如 omlx-local)" autocomplete="off" /><input type="text" id="input-prov-label" class="mono-input" style="margin-top:0;flex:1;" placeholder="显示名称 (如 Local oMLX)" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><select id="input-prov-kind" class="mono-input" style="margin-top:0;flex:1;"><option value="http" selected>HTTP / OpenAI 兼容</option><option value="codex-oauth">Codex OAuth</option><option value="agy">AGY Antigravity</option><option value="pi">Pi Local</option></select><select id="input-prov-proto" class="mono-input" style="margin-top:0;flex:1;"><option value="responses" selected>responses 协议</option><option value="chat-completions">chat-completions</option><option value="anthropic-messages">anthropic-messages</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-base" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Base (如 127.0.0.1:8000/v1)" autocomplete="off" /><input type="password" id="input-prov-key" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Key（本机或 OAuth 可留空）" autocomplete="new-password" /></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-model" class="mono-input" style="margin-top:0;flex:1;" placeholder="默认模型 ID (如 qwen3-coder-next)" autocomplete="off" /><input type="number" id="input-prov-maxtok" class="mono-input" style="margin-top:0;width:108px;" value="32768" min="1024" max="262144" title="单次输出 maxTokens 上限（默认 32768）" /><button type="button" class="mini-pill-action" data-bop-form="provider-upsert" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 保存 Provider</button></div></div></div>"#,
+    );
+}
+
 fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
     let store = vm.store;
     let active_tier_key = match vm.layer {
@@ -60,7 +239,7 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
         SettingsLayer::RemoteServerAndProviders => "server",
     };
 
-    let mut out = String::with_capacity(5600);
+    let mut out = String::with_capacity(7600);
     out.push_str(&render_two_tier_switcher(
         "data-s-layer",
         TabOption {
@@ -110,55 +289,15 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
 
             match sub {
                 "providers" => {
-                    out.push_str(&render_provider_model_picker(
-                        &store.provider_model,
-                        true,
+                    render_providers_sub_tab(store, &mut out);
+                }
+                "mcp" => {
+                    out.push_str(&render_mcp_picker_chip(
+                        &store.mcp_servers,
+                        &store.mcp_candidates,
+                        &store.selected_mcp_servers,
                         true,
                     ));
-                    if !store.provider_pool.is_empty() {
-                        out.push_str(
-                            r#"<div class="settings-sec-label"><span>已配置 Provider 池（点击一键设为默认路由）</span><span>Pool</span></div>"#,
-                        );
-                        let mut pool_rows: Vec<PlanarGroupRow> = store
-                            .provider_pool
-                            .iter()
-                            .map(|p| {
-                                let is_cur = p.label == store.provider_model.active_provider
-                                    || p.id == store.provider_model.active_provider;
-                                let first_m = p.models.first().map(String::as_str).unwrap_or("默认模型");
-                                PlanarGroupRow {
-                                    leading_icon: Some((
-                                        IconId::SysProvider,
-                                        if p.healthy {
-                                            DotSemantic::Normal
-                                        } else {
-                                            DotSemantic::Abnormal
-                                        },
-                                    )),
-                                    title: format!("{} ({})", p.label, p.id),
-                                    subtitle: Some(format!("{first_m} · {}", p.quota_note)),
-                                    trailing_text: Some(
-                                        if is_cur { "当前默认" } else { "设为默认 ›" }.into(),
-                                    ),
-                                    trailing_dot: DotSemantic::None,
-                                    action_attr: Some((
-                                        "data-bop".into(),
-                                        format!("provider:{}:set_defaults", p.id),
-                                    )),
-                                    highlighted: is_cur,
-                                }
-                            })
-                            .collect();
-                        pool_rows.push(PlanarGroupRow::interactive(
-                            Some((IconId::ActRerun, DotSemantic::Normal)),
-                            "立即执行全部 Provider 最小请求探活",
-                            Some("检测各节点延迟与熔断恢复状态".into()),
-                            "探活 ›",
-                            "data-bop",
-                            "provider:all:health_probe",
-                        ));
-                        out.push_str(&render_planar_group_box(&pool_rows));
-                    }
                 }
                 "channels" => {
                     let qq_rows = vec![
@@ -220,7 +359,8 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
                         ));
                     } else {
                         for perm in &store.daemon_permissions {
-                            let granted = perm.status == "granted" || perm.status == "not_applicable";
+                            let granted =
+                                perm.status == "granted" || perm.status == "not_applicable";
                             let dot = if perm.needs_restart || (!granted && perm.required) {
                                 DotSemantic::Abnormal
                             } else if granted {
@@ -445,7 +585,7 @@ mod tests {
     use crate::store::UiV2Action;
 
     #[test]
-    fn renders_both_client_connection_layer_and_remote_server_provider_ota_layer() {
+    fn renders_both_client_connection_layer_and_remote_server_provider_mcp_ota_layer() {
         let mut store = UiV2AppStore::new(392);
         store
             .apply_action(UiV2Action::SetSettingsLayer {
@@ -464,12 +604,17 @@ mod tests {
             .unwrap();
         let srv_providers = render_dual_layer_settings_chip(&store).unwrap();
         assert!(srv_providers.contains("独立审计槽位（锁定）"));
+        assert!(srv_providers.contains("data-bop-form=\"provider-upsert\""));
+        assert!(srv_providers.contains("data-bop-form=\"provider-role-route\""));
 
-        for sub in ["channels", "safety", "ota"] {
+        for sub in ["mcp", "channels", "safety", "ota"] {
             store
                 .apply_action(UiV2Action::SetServerSettingsTab { tab: sub.into() })
                 .unwrap();
             let sub_html = render_dual_layer_settings_chip(&store).unwrap();
+            if sub == "mcp" {
+                assert!(sub_html.contains("data-bop-form=\"mcp-upsert\""));
+            }
             if sub == "safety" {
                 assert!(sub_html.contains("本地机器密码保险箱"));
             }

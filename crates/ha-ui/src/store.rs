@@ -6,21 +6,22 @@
 use crate::icons::DotSemantic;
 use crate::live_sync;
 use crate::micro_chips::{
-    DiscoveredHostNode, PresentItem, ProviderModelViewState, ToolTraceItem,
+    DiscoveredHostNode, McpCandidateRow, McpServerRow, PresentItem, ProviderModelViewState,
+    ToolTraceItem,
 };
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 use crate::ops::SseMergeOutcome;
 use crate::ops::{
-    resolve_ui_v2_route, severity_priority_rank, BatchSelection, BridgeCommand, ClientBootstrap,
-    ClientConnectionState, DomPatch, DrawerKind, DrawerSheetState, FoldSet, HostHttpEffect,
-    PrimaryScene, PrioritizedCandidate, RemoteAuthIssueKind, RouteTarget, ScrollAnchorDecision,
-    aggregate_ceo_pulse, ScrollAnchorState, ScrollViewportMetrics, SettingsLayer, SseDeltaStore,
+    aggregate_ceo_pulse, resolve_ui_v2_route, severity_priority_rank, BatchSelection,
+    BridgeCommand, ClientBootstrap, ClientConnectionState, DomPatch, DrawerKind, DrawerSheetState,
+    FoldSet, HostHttpEffect, PrimaryScene, PrioritizedCandidate, RemoteAuthIssueKind, RouteTarget,
+    ScrollAnchorDecision, ScrollAnchorState, ScrollViewportMetrics, SettingsLayer, SseDeltaStore,
 };
+use ha_types::TaskStatus;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(test)]
 use ha_types::{ReviewReceipt, SubagentRole, TaskCategory, TaskSnapshot};
-use ha_types::TaskStatus;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +48,9 @@ pub struct WorkspaceProjectEntry {
     pub cwd: String,
     pub pinned: bool,
     pub paused: bool,
+    pub high_concurrency: bool,
+    pub max_concurrency: u32,
+    pub berserk_mode: bool,
     pub running_count: u32,
     pub alert_count: u32,
     pub explicit_agent_key: String,
@@ -76,6 +80,12 @@ pub struct TargetTaskRef {
     pub mode: String,
     pub task_id: String,
     pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedPromptEntry {
+    pub id: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,9 +167,24 @@ pub struct DesignSessionRow {
 pub struct ProviderPoolOption {
     pub id: String,
     pub label: String,
+    pub kind: String,
+    pub protocol: String,
+    pub base_url: String,
+    pub enabled: bool,
+    pub max_tokens: u64,
     pub models: Vec<String>,
     pub healthy: bool,
     pub quota_note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RoleRoutingSlot {
+    pub provider: String,
+    pub model: String,
+    pub effort: String,
+    pub failover_strategy: String,
+    pub fallback_provider: String,
+    pub fallback_model: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -571,7 +596,10 @@ impl UiV2Action {
             }),
             "jump_to_bottom" => Ok(Self::JumpToBottom),
             "ingest_http_response" => {
-                let status_raw = v.get("status_code").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                let status_raw = v
+                    .get("status_code")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
                 let status_code = u16::try_from(status_raw).unwrap_or(500);
                 Ok(Self::IngestHttpResponse {
                     tag: str_field("tag"),
@@ -615,7 +643,14 @@ pub struct UiV2AppStore {
     pub workspaces: Vec<WorkspaceEntryRow>,
     pub projects: Vec<WorkspaceProjectEntry>,
     pub provider_pool: Vec<ProviderPoolOption>,
+    pub default_provider_id: String,
+    pub default_model_id: String,
+    pub role_routing: BTreeMap<String, RoleRoutingSlot>,
+    pub project_provider_overrides: BTreeMap<String, BTreeMap<String, RoleRoutingSlot>>,
     pub provider_model: ProviderModelViewState,
+    pub mcp_servers: Vec<McpServerRow>,
+    pub mcp_candidates: Vec<McpCandidateRow>,
+    pub selected_mcp_servers: Vec<String>,
     pub ceo_turns: Vec<ConversationTurnEntry>,
     pub project_turns: BTreeMap<String, Vec<ConversationTurnEntry>>,
     pub session_turns: BTreeMap<String, Vec<ConversationTurnEntry>>,
@@ -631,6 +666,7 @@ pub struct UiV2AppStore {
     pub busy_input_mode: String,
     pub pending_images: Vec<(String, String)>,
     pub queued_prompts: Vec<String>,
+    pub queued_prompt_items: Vec<QueuedPromptEntry>,
     pub target_task_ref: Option<TargetTaskRef>,
     pub composer_draft: String,
     pub slash_menu_open: bool,
@@ -697,7 +733,14 @@ impl UiV2AppStore {
             workspaces: Vec::new(),
             projects: Vec::new(),
             provider_pool: Vec::new(),
+            default_provider_id: String::new(),
+            default_model_id: String::new(),
+            role_routing: BTreeMap::new(),
+            project_provider_overrides: BTreeMap::new(),
             provider_model: ProviderModelViewState::default(),
+            mcp_servers: Vec::new(),
+            mcp_candidates: Vec::new(),
+            selected_mcp_servers: Vec::new(),
             ceo_turns: Vec::new(),
             project_turns: BTreeMap::new(),
             session_turns: BTreeMap::new(),
@@ -713,6 +756,7 @@ impl UiV2AppStore {
             busy_input_mode: "queue".to_string(),
             pending_images: Vec::new(),
             queued_prompts: Vec::new(),
+            queued_prompt_items: Vec::new(),
             target_task_ref: None,
             composer_draft: String::new(),
             slash_menu_open: false,
@@ -808,6 +852,9 @@ impl UiV2AppStore {
                 cwd: "/Volumes/extension/code/humanagent".to_string(),
                 pinned: true,
                 paused: false,
+                high_concurrency: true,
+                max_concurrency: 4,
+                berserk_mode: false,
                 running_count: 2,
                 alert_count: 1,
                 explicit_agent_key: "humanagent:explicit".to_string(),
@@ -840,6 +887,9 @@ impl UiV2AppStore {
                 cwd: "/Volumes/extension/code/routecodex".to_string(),
                 pinned: true,
                 paused: false,
+                high_concurrency: false,
+                max_concurrency: 2,
+                berserk_mode: false,
                 running_count: 1,
                 alert_count: 0,
                 explicit_agent_key: "routecodex:explicit".to_string(),
@@ -858,6 +908,9 @@ impl UiV2AppStore {
                 cwd: "/Volumes/extension/code/zterm".to_string(),
                 pinned: false,
                 paused: false,
+                high_concurrency: false,
+                max_concurrency: 2,
+                berserk_mode: false,
                 running_count: 1,
                 alert_count: 0,
                 explicit_agent_key: "zterm:explicit".to_string(),
@@ -918,7 +971,7 @@ impl UiV2AppStore {
                 dot: DotSemantic::Normal,
                 status_text: "0 警告".to_string(),
             }],
-            assistant_markdown: "已完成 **Tier 1 共享小芯片 (`MC01`~`MC10`)** 与 **Tier 2 业务大芯片 (`C1`~`C7`)** 拼装，WASM 体积 `< 350 KB`。".to_string(),
+            assistant_markdown: "已完成 **Tier 1 共享小芯片 (`MC01`~`MC11`)** 与 **Tier 2 业务大芯片 (`C1`~`C7`)** 拼装，WASM 体积 `< 350 KB`。".to_string(),
             deliverables: vec![PresentItem::ChangesDiff {
                 file_count: 21,
                 net_delta_label: "+4,120 / -0 (纯 Rust crates/ha-ui)".to_string(),
@@ -962,7 +1015,7 @@ impl UiV2AppStore {
             CheckpointNodeEntry {
                 ckpt_id: "ckpt-L3-current".to_string(),
                 layer_label: "L3 · 当前提交存档 (Turn #18)".to_string(),
-                summary: "完成 MC01-MC10 与 C1-C7 纯 Rust 声明式组装，WASM < 350KB".to_string(),
+                summary: "完成 MC01-MC11 与 C1-C7 纯 Rust 声明式组装，WASM < 350KB".to_string(),
                 detail: "所有状态微点严格收敛为 #22c55e 绿常 / #ef4444 红异，0 蓝色点。".to_string(),
                 abandoned_branch: false,
                 lesson_note: None,
@@ -1036,7 +1089,14 @@ impl UiV2AppStore {
             workspaces,
             projects,
             provider_pool: Vec::new(),
+            default_provider_id: String::new(),
+            default_model_id: String::new(),
+            role_routing: BTreeMap::new(),
+            project_provider_overrides: BTreeMap::new(),
             provider_model: ProviderModelViewState::default(),
+            mcp_servers: Vec::new(),
+            mcp_candidates: Vec::new(),
+            selected_mcp_servers: Vec::new(),
             ceo_turns,
             project_turns,
             session_turns,
@@ -1052,6 +1112,10 @@ impl UiV2AppStore {
             busy_input_mode: "queue".to_string(),
             pending_images: Vec::new(),
             queued_prompts: vec!["顺便验证 release-tiny 下 ha_ui.wasm 体积小于 350KB".to_string()],
+            queued_prompt_items: vec![QueuedPromptEntry {
+                id: "demo-qp-1".to_string(),
+                text: "顺便验证 release-tiny 下 ha_ui.wasm 体积小于 350KB".to_string(),
+            }],
             target_task_ref: None,
             composer_draft: String::new(),
             slash_menu_open: false,
@@ -1084,6 +1148,28 @@ impl UiV2AppStore {
         self.projects.iter().find(|p| p.id == self.active_project_id)
     }
 
+    /// Context-preserving deep link back to UI V1 (`/?project=...&agent=...`).
+    pub fn v1_switch_href(&self) -> String {
+        let proj = if self.scene == PrimaryScene::CeoOriginHome
+            || self.active_agent_key == self.ceo_agent_key
+            || self.active_project_id.trim().is_empty()
+        {
+            "global"
+        } else {
+            self.active_project_id.trim()
+        };
+        let ak = if self.active_agent_key.trim().is_empty() {
+            self.ceo_agent_key.trim()
+        } else {
+            self.active_agent_key.trim()
+        };
+        format!(
+            "/?project={}&agent={}",
+            live_sync::urlencode_component(proj),
+            live_sync::urlencode_component(ak)
+        )
+    }
+
     pub fn turns_for_active_session(&self) -> &[ConversationTurnEntry] {
         if let Some(list) = self.session_turns.get(&self.active_agent_key) {
             return list.as_slice();
@@ -1104,8 +1190,10 @@ impl UiV2AppStore {
         {
             return DotSemantic::Abnormal;
         }
-        let (task_dot, _) =
-            aggregate_ceo_pulse(self.sse_store.tasks().values(), self.remote_flags.global_paused);
+        let (task_dot, _) = aggregate_ceo_pulse(
+            self.sse_store.tasks().values(),
+            self.remote_flags.global_paused,
+        );
         if task_dot == DotSemantic::Abnormal {
             DotSemantic::Abnormal
         } else {
@@ -1160,6 +1248,9 @@ impl UiV2AppStore {
                         if !panel_tab.is_empty() {
                             self.drawer.active_panel_tab = panel_tab.to_string();
                             live_sync::on_panel_opened(self, panel_tab);
+                        }
+                        if kind == DrawerKind::ComposerInject {
+                            live_sync::on_composer_inject_opened(self);
                         }
                         self.drawer.open_drawer(kind, false);
                     }
@@ -1406,9 +1497,11 @@ impl UiV2AppStore {
                         .unwrap_or(0);
                     let next = &self.provider_pool[(cur_idx + 1) % self.provider_pool.len()];
                     let next_id = next.id.clone();
+                    self.default_provider_id = next_id.clone();
                     self.provider_model.active_provider = next.label.clone();
                     if let Some(m) = next.models.first() {
                         self.provider_model.active_model = m.clone();
+                        self.default_model_id = m.clone();
                     }
                     self.provider_model.quota_summary = next.quota_note.clone();
                     self.provider_model.quota_healthy = next.healthy;
@@ -1443,6 +1536,7 @@ impl UiV2AppStore {
                         .unwrap_or(0);
                     let next_m = models[(idx + 1) % models.len()].clone();
                     self.provider_model.active_model = next_m.clone();
+                    self.default_model_id = next_m.clone();
                     live_sync::on_provider_defaults_changed(self, &pid, &next_m);
                 } else {
                     self.provider_model.active_model =
@@ -1459,6 +1553,7 @@ impl UiV2AppStore {
             }
             UiV2Action::ToggleTurbo => {
                 self.provider_model.turbo_enabled = !self.provider_model.turbo_enabled;
+                live_sync::on_turbo_toggled(self);
             }
             UiV2Action::ComposerInput { text } => {
                 self.slash_menu_open = text.trim_start().starts_with('/');
@@ -1495,6 +1590,8 @@ impl UiV2AppStore {
                     }
                     "/clear" => {
                         self.queued_prompts.clear();
+                        self.queued_prompt_items.clear();
+                        self.selected_mcp_servers.clear();
                         self.target_task_ref = None;
                         self.pending_images.clear();
                     }
@@ -1651,9 +1748,14 @@ impl UiV2AppStore {
                 }
             }
             UiV2Action::MergeSteerQueue => {
-                if !self.queued_prompts.is_empty() {
+                if self.live_sync_enabled {
+                    live_sync::on_merge_or_steer_queue(self);
+                    self.queued_prompts.clear();
+                    self.queued_prompt_items.clear();
+                } else if !self.queued_prompts.is_empty() {
                     let merged = self.queued_prompts.join("；");
                     self.queued_prompts.clear();
+                    self.queued_prompt_items.clear();
                     return self.apply_action(UiV2Action::SubmitPrompt {
                         text: format!("合并追加指示：{merged}"),
                     });
@@ -2003,6 +2105,10 @@ mod tests {
         let mut store = UiV2AppStore::demo(392);
         assert_eq!(store.scene, PrimaryScene::CeoOriginHome);
         assert_eq!(store.ceo_pulse_dot(), DotSemantic::Abnormal);
+        assert_eq!(
+            store.v1_switch_href(),
+            "/?project=global&agent=global%3Aceo"
+        );
 
         store
             .apply_action(UiV2Action::SelectProject {
@@ -2011,6 +2117,10 @@ mod tests {
             .unwrap();
         assert_eq!(store.scene, PrimaryScene::ProjectExplicitSession);
         assert_eq!(store.active_agent_key, "humanagent:explicit");
+        assert_eq!(
+            store.v1_switch_href(),
+            "/?project=humanagent&agent=humanagent%3Aexplicit"
+        );
 
         store
             .apply_action(UiV2Action::SelectSession {

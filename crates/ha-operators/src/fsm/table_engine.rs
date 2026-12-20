@@ -194,7 +194,7 @@ mod tests {
     #[test]
     fn all_runtime_fsm_tables_bind_cleanly_against_ha_ontology() {
         let _ = crate::fsm::pause_fsm_op::pause_transitions();
-        let _ = crate::fsm::tech_master_evolution_fsm_op::tech_master_evolution_transitions();
+        assert!(std::mem::size_of_val(crate::fsm::tech_master_evolution_fsm_op::tech_master_evolution_transitions()) > 0);
         let _ = crate::fsm::plan_step_fsm_op::plan_step_transitions();
         let _ = crate::fsm::cluster_lease_fsm_op::cross_machine_ticket_transitions();
         let _ = crate::fsm::memory_reconcile_fsm_op::memory_reconcile_run_transitions();

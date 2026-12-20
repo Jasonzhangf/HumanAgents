@@ -1,5 +1,105 @@
 use super::*;
 
+pub(crate) fn hydrate_mcp_servers(store: &mut UiV2AppStore, val: &Value) {
+    let Some(arr) = val
+        .get("servers")
+        .and_then(Value::as_array)
+        .or_else(|| val.as_array())
+    else {
+        return;
+    };
+    let mut rows = Vec::with_capacity(arr.len());
+    for s in arr {
+        let Some(name) = str_or(s, "name", "id") else {
+            continue;
+        };
+        let enabled = s.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+        let transport = str_or(s, "transport", "kind")
+            .unwrap_or("stdio")
+            .to_string();
+        let command = str_or(s, "command", "cmd").unwrap_or("").to_string();
+        let args = s
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let url = str_or(s, "url", "endpoint").unwrap_or("").to_string();
+        let description = str_or(s, "description", "summary")
+            .unwrap_or("")
+            .to_string();
+        let connected = s.get("connected").and_then(Value::as_bool).unwrap_or(false);
+        let cached_tool_count = s
+            .get("cachedToolCount")
+            .or_else(|| s.get("toolCount"))
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0);
+        let last_error = str_or(s, "lastError", "error").map(str::to_string);
+        rows.push(McpServerRow {
+            name: name.to_string(),
+            enabled,
+            transport,
+            command,
+            args,
+            url,
+            description,
+            connected,
+            cached_tool_count,
+            last_error,
+        });
+    }
+    store
+        .selected_mcp_servers
+        .retain(|sel| rows.iter().any(|r| &r.name == sel && r.enabled));
+    store.mcp_servers = rows;
+}
+
+pub(crate) fn hydrate_mcp_candidates(store: &mut UiV2AppStore, val: &Value) {
+    let Some(arr) = val
+        .get("candidates")
+        .and_then(Value::as_array)
+        .or_else(|| val.as_array())
+    else {
+        return;
+    };
+    let mut rows = Vec::with_capacity(arr.len());
+    for c in arr {
+        let Some(name) = str_or(c, "name", "id") else {
+            continue;
+        };
+        let source_kind = str_or(c, "sourceKind", "source")
+            .unwrap_or("local")
+            .to_string();
+        let transport = str_or(c, "transport", "kind")
+            .unwrap_or("stdio")
+            .to_string();
+        let target_summary = if let Some(u) = str_or(c, "url", "endpoint") {
+            format!("HTTP · {u}")
+        } else if let Some(cmd) = str_or(c, "command", "cmd") {
+            format!("stdio · {cmd}")
+        } else {
+            transport.clone()
+        };
+        let already_configured = c
+            .get("alreadyConfigured")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        rows.push(McpCandidateRow {
+            name: name.to_string(),
+            source_kind,
+            transport,
+            target_summary,
+            already_configured,
+        });
+    }
+    store.mcp_candidates = rows;
+}
+
 pub(crate) fn hydrate_bugs_ledger(store: &mut UiV2AppStore, val: &Value) {
     let Some(arr) = val.get("bugs").and_then(Value::as_array) else {
         return;
@@ -368,6 +468,7 @@ pub(crate) fn hydrate_agent_state(store: &mut UiV2AppStore, _agent_key: &str, va
     }
     if let Some(sb) = val.get("sandboxMode").and_then(Value::as_str) {
         store.agent_sandbox_mode = sb.to_string();
+        store.provider_model.turbo_enabled = sb.eq_ignore_ascii_case("turbo");
     }
     if let Some(paths) = val
         .get("effectiveAllowedPaths")
@@ -499,9 +600,10 @@ pub(crate) fn hydrate_chat_queue(store: &mut UiV2AppStore, agent_key: &str, val:
     if agent_key != store.active_agent_key {
         return;
     }
-    let mut queued = Vec::new();
+    let mut queued_texts = Vec::new();
+    let mut queued_entries = Vec::new();
     if let Some(items) = val.get("items").and_then(Value::as_array) {
-        for it in items {
+        for (idx, it) in items.iter().enumerate() {
             if let Some(txt) = it
                 .get("input")
                 .or_else(|| it.get("text"))
@@ -510,10 +612,18 @@ pub(crate) fn hydrate_chat_queue(store: &mut UiV2AppStore, agent_key: &str, val:
             {
                 let trimmed = txt.trim();
                 if !trimmed.is_empty() {
-                    queued.push(trimmed.to_string());
+                    let id = str_or(it, "id", "itemId")
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("qp-{}", idx + 1));
+                    queued_texts.push(trimmed.to_string());
+                    queued_entries.push(QueuedPromptEntry {
+                        id,
+                        text: trimmed.to_string(),
+                    });
                 }
             }
         }
     }
-    store.queued_prompts = queued;
+    store.queued_prompts = queued_texts;
+    store.queued_prompt_items = queued_entries;
 }

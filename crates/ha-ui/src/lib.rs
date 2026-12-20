@@ -52,6 +52,7 @@ mod registry_governance_tests {
         ("UiV2BatchTriageListChip", "L1"),
         ("UiV2ProviderModelPickerChip", "L1"),
         ("UiV2EndpointAccountChip", "L1"),
+        ("UiV2McpPickerChip", "L1"),
         ("UiV2AppShellCircuit", "L2"),
         ("UiV2SpaceIndexCircuit", "L2"),
         ("UiV2BorderlessStreamCircuit", "L2"),

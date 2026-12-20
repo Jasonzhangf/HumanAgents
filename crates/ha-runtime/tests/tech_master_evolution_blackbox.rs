@@ -33,7 +33,9 @@ fn make_isolated_runtime(label: &str) -> (Arc<KernelRuntime>, PathBuf) {
 
 fn cleanup_dir(dir: &PathBuf) {
     if dir.exists() {
-        let _ = std::fs::remove_dir_all(dir);
+        if dir.exists() {
+        std::fs::remove_dir_all(dir).expect("cleanup test dir");
+    }
     }
 }
 
@@ -160,7 +162,7 @@ async fn tech_master_evolution_strict_isolation_and_tool_guard() {
 #[tokio::test]
 async fn tech_master_evolution_test_gate_30m_timeout_rollback_and_boot_briefing() {
     let (rt, dir) = make_isolated_runtime("timeout");
-    let t0 = Utc.with_ymd_and_hms(2026, 12, 20, 10, 0, 0).unwrap();
+    let t0 = Utc::now();
 
     // 1. Missing tests -> promote rejected, state stays Base.
     let no_test = rt
@@ -269,7 +271,7 @@ async fn tech_master_evolution_test_gate_30m_timeout_rollback_and_boot_briefing(
 #[tokio::test]
 async fn tech_master_evolution_confirm_anti_deletion_rollback_and_traces() {
     let (rt, dir) = make_isolated_runtime("confirm-trace");
-    let t0 = Utc.with_ymd_and_hms(2026, 12, 20, 12, 0, 0).unwrap();
+    let t0 = Utc::now();
 
     let s1 = rt
         .stage_tech_master_evolution(TechMasterStageInput {

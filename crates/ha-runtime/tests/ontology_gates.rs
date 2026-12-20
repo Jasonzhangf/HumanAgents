@@ -7391,7 +7391,7 @@ async fn gate_bug_top_level_exit_forbids_silent_close_and_silent_idle() {
         "/Volumes/extension/tmp/humanagent/ha-gate-exit-{}",
         uuid::Uuid::new_v4()
     ));
-    let _ = std::fs::create_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create test dir");
     let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
         data_root: Some(dir.clone()),
         provider: Some("fake".into()),
@@ -7817,5 +7817,25 @@ async fn gate_bug_top_level_exit_forbids_silent_close_and_silent_idle() {
         .unwrap();
     assert!(child_close.ok, "{}", child_close.output);
 
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(rt);
+    let mut cleanup_err = None;
+    for _ in 0..20 {
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => {
+                cleanup_err = None;
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                cleanup_err = None;
+                break;
+            }
+            Err(err) => {
+                cleanup_err = Some(err);
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        }
+    }
+    if let Some(err) = cleanup_err {
+        panic!("cleanup test dir failed after retries: {err}");
+    }
 }

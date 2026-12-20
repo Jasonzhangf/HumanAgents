@@ -31,7 +31,7 @@ pub fn on_prompt_submitted(
     }
 
     let ak = store.active_agent_key.clone();
-    let mut body = String::with_capacity(prompt_body.len() + 128);
+    let mut body = String::with_capacity(prompt_body.len() + 192);
     body.push_str("{\"agentKey\":");
     body.push_str(&q(&ak));
     if let Some(tref) = target_ref {
@@ -40,6 +40,19 @@ pub fn on_prompt_submitted(
     }
     body.push_str(",\"input\":");
     body.push_str(&q(prompt_body));
+    if !store.selected_mcp_servers.is_empty() && !prompt_body.trim_start().starts_with('/') {
+        let mut sorted_mcp = store.selected_mcp_servers.clone();
+        sorted_mcp.sort();
+        sorted_mcp.dedup();
+        body.push_str(",\"selectedMcpServers\":[");
+        for (i, srv) in sorted_mcp.iter().enumerate() {
+            if i > 0 {
+                body.push(',');
+            }
+            body.push_str(&q(srv));
+        }
+        body.push(']');
+    }
     if !images.is_empty() {
         body.push_str(",\"images\":[");
         for (i, (mt, raw_data)) in images.iter().enumerate() {
@@ -67,6 +80,66 @@ pub fn on_prompt_submitted(
     }
     body.push('}');
     push_post_raw(store, "chat_send", "api/chat", "chat.send", body);
+}
+
+pub fn on_turbo_toggled(store: &mut UiV2AppStore) {
+    let mode = if store.provider_model.turbo_enabled {
+        "turbo"
+    } else {
+        "re-auto"
+    };
+    store.remote_flags.status_notice = Some(format!("执行沙箱模式已切换为 `{mode}`"));
+    if !store.live_sync_enabled {
+        return;
+    }
+    push_op_json(
+        store,
+        "op:runtime.set_mode",
+        "runtime",
+        "global",
+        "set_mode",
+        &format!("\"mode\":{}", q(mode)),
+    );
+}
+
+pub fn on_merge_or_steer_queue(store: &mut UiV2AppStore) {
+    if !store.live_sync_enabled {
+        return;
+    }
+    if store.queued_prompt_items.len() >= 2 {
+        let ak = store.active_agent_key.clone();
+        let mut ids_json = String::from("[");
+        for (i, item) in store.queued_prompt_items.iter().enumerate() {
+            if i > 0 {
+                ids_json.push(',');
+            }
+            ids_json.push_str(&q(&item.id));
+        }
+        ids_json.push(']');
+        let count = store.queued_prompt_items.len();
+        push_op_json(
+            store,
+            "op:chat_queue.merge",
+            "chat_queue",
+            &ak,
+            "merge",
+            &format!("\"agentKey\":{},\"ids\":{ids_json}", q(&ak)),
+        );
+        store.remote_flags.status_notice =
+            Some(format!("已将 {count} 条排队指令通过 chat_queue.merge 合并"));
+    } else if let Some(first) = store.queued_prompt_items.first() {
+        let item_id = first.id.clone();
+        push_op_json(
+            store,
+            "op:chat_queue.steer",
+            "chat_queue",
+            &item_id,
+            "steer",
+            "",
+        );
+        store.remote_flags.status_notice =
+            Some(format!("已将排队指令 `{item_id}` 立即注入当前运行轮次"));
+    }
 }
 
 pub fn on_turn_rerun(store: &mut UiV2AppStore, seq: u64, prompt: &str) {
@@ -436,6 +509,22 @@ pub fn ingest_http_response(
         hydrate_startup_gate(store, &val);
     } else if tag == "workspaces" {
         hydrate_workspaces(store, &val);
+    } else if tag == "providers_config" {
+        hydrate_providers_config(store, &val);
+    } else if tag == "mcp_servers" {
+        hydrate_mcp_servers(store, &val);
+    } else if tag == "mcp_candidates" {
+        hydrate_mcp_candidates(store, &val);
+    } else if tag.starts_with("mcp_op:") {
+        if let Some(tc) = val
+            .get("toolCount")
+            .or_else(|| val.get("cachedToolCount"))
+            .and_then(Value::as_u64)
+        {
+            store.remote_flags.status_notice =
+                Some(format!("MCP 服务探活成功，共发现 {tc} 个可用工具"));
+        }
+        queue_mcp_hydration(store);
     } else if tag == "nodes" || tag == "nodes_metrics" {
         hydrate_nodes_and_metrics(store, &val);
     } else if tag == "runtime_status" || tag == "snapshot" || tag == "tasks" {
@@ -520,10 +609,33 @@ pub fn ingest_http_response(
         push_get_effect(store, "patrol_jobs", "patrol/jobs");
         push_get_effect(store, "patrol_events", "api/patrol/events");
     } else if tag.starts_with("op:provider.") {
+        if let Some(auth_url) = str_or(&val, "authorizeUrl", "verificationUri") {
+            store.remote_flags.status_notice =
+                Some(format!("OAuth 授权已就绪，请访问：{auth_url}"));
+        } else if tag == "op:provider.discover_models" {
+            if let Some(cnt) = val.get("models").and_then(Value::as_array).map(Vec::len) {
+                store.remote_flags.status_notice =
+                    Some(format!("已自动发现并保存 {cnt} 个模型列表"));
+            }
+        }
+        push_get_effect(store, "providers_config", "api/providers");
         push_get_effect(
             store,
             "runtime_status",
             "api/runtime/status?includeTasks=true&limit=150",
+        );
+    } else if tag.starts_with("op:chat_queue.") {
+        let ak = store.active_agent_key.clone();
+        let enc = urlencode_component(&ak);
+        push_get_effect(
+            store,
+            &format!("chat_queue:{ak}"),
+            &format!("chat/queue?agentKey={enc}"),
+        );
+        push_get_effect(
+            store,
+            &format!("chat:{ak}"),
+            &format!("api/chat/history?agentKey={enc}&limit=60"),
         );
     } else if tag.starts_with("op:agent.")
         || tag.starts_with("op:ticket.")
@@ -663,6 +775,10 @@ pub fn ingest_sse_event(
             push_get_effect(store, "memory", "api/memory/pending");
         } else if kind.starts_with("workspace.") || kind.starts_with("project.") {
             push_get_effect(store, "workspaces", "api/workspaces");
+        } else if kind.starts_with("provider.") || kind == "providers.updated" {
+            push_get_effect(store, "providers_config", "api/providers");
+        } else if kind.starts_with("mcp.") {
+            queue_mcp_hydration(store);
         } else if kind.starts_with("design.") {
             let pid = store.active_project_id.clone();
             if pid.is_empty() {

@@ -7,6 +7,13 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.hosts.clear();
     store.node_metrics.clear();
     store.provider_pool.clear();
+    store.default_provider_id.clear();
+    store.default_model_id.clear();
+    store.role_routing.clear();
+    store.project_provider_overrides.clear();
+    store.mcp_servers.clear();
+    store.mcp_candidates.clear();
+    store.selected_mcp_servers.clear();
     store.sse_store = crate::ops::SseDeltaStore::new();
     store.ceo_turns.clear();
     store.project_turns.clear();
@@ -22,6 +29,7 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.agent_sandbox_mode.clear();
     store.pending_images.clear();
     store.queued_prompts.clear();
+    store.queued_prompt_items.clear();
     store.approval_items.clear();
     store.approval_selection.clear();
     store.checkpoints.clear();
@@ -199,6 +207,61 @@ pub(crate) fn push_put_raw(
             });
         }
     }
+}
+
+pub(crate) fn push_delete_raw(
+    store: &mut UiV2AppStore,
+    tag: &str,
+    api_path: &str,
+    route_key: &str,
+) {
+    let tok = effective_bearer(store).map(str::to_string);
+    if let Ok(request) =
+        build_raw_delete_request(&store.live_base_url, tok.as_deref(), api_path, route_key)
+    {
+        store.pending_http_effects.push(HostHttpEffect {
+            tag: tag.to_string(),
+            request,
+        });
+    }
+}
+
+pub(crate) fn active_workspace_cwd(store: &UiV2AppStore) -> Option<&str> {
+    store
+        .active_project()
+        .map(|p| p.cwd.trim())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let p = store.agent_primary_path.trim();
+            (!p.is_empty()).then_some(p)
+        })
+}
+
+pub(crate) fn active_workspace_cwd_query(store: &UiV2AppStore) -> String {
+    match active_workspace_cwd(store) {
+        Some(cwd) => format!("?workspaceCwd={}", urlencode_component(cwd)),
+        None => String::new(),
+    }
+}
+
+pub fn queue_mcp_hydration(store: &mut UiV2AppStore) {
+    if !store.live_sync_enabled {
+        return;
+    }
+    let qs = active_workspace_cwd_query(store);
+    push_get_effect(store, "mcp_servers", &format!("api/mcp/servers{qs}"));
+    push_get_effect(
+        store,
+        "mcp_candidates",
+        &format!("api/mcp/external-candidates{qs}"),
+    );
+}
+
+pub fn on_composer_inject_opened(store: &mut UiV2AppStore) {
+    if !store.live_sync_enabled {
+        return;
+    }
+    queue_mcp_hydration(store);
 }
 
 pub(crate) fn write_json_value_no_float(v: &Value, out: &mut String) {
@@ -387,6 +450,7 @@ pub fn queue_full_hydration(store: &mut UiV2AppStore) {
     push_get_effect(store, "meta", "api/meta");
     push_get_effect(store, "startup_gate", "runtime/startup_gate");
     push_get_effect(store, "workspaces", "api/workspaces");
+    push_get_effect(store, "providers_config", "api/providers");
     push_get_effect(store, "nodes_metrics", "api/nodes/metrics");
     push_get_effect(
         store,
@@ -400,6 +464,7 @@ pub fn queue_full_hydration(store: &mut UiV2AppStore) {
     push_get_effect(store, "safety_guard", "api/safety-guard");
     push_get_effect(store, "daemon_permissions", "daemon/permissions");
     push_get_effect(store, "qqbot_status", "qqbot/status");
+    queue_mcp_hydration(store);
     let ak = store.active_agent_key.clone();
     queue_session_hydration(store, &ak);
 }
@@ -408,11 +473,13 @@ pub fn on_settings_opened(store: &mut UiV2AppStore) {
     if !store.live_sync_enabled {
         return;
     }
+    push_get_effect(store, "providers_config", "api/providers");
     push_get_effect(store, "vault_list", "vault/list");
     push_get_effect(store, "daemon_permissions", "daemon/permissions");
     push_get_effect(store, "ota_status", "api/daemon/update/status");
     push_get_effect(store, "safety_guard", "api/safety-guard");
     push_get_effect(store, "qqbot_status", "qqbot/status");
+    queue_mcp_hydration(store);
 }
 
 pub fn on_load_older_chat(store: &mut UiV2AppStore, agent_key: &str, before_seq: u64) {
@@ -432,6 +499,7 @@ pub fn on_project_selected(store: &mut UiV2AppStore, project_id: &str, explicit_
         return;
     }
     queue_session_hydration(store, explicit_agent_key);
+    queue_mcp_hydration(store);
     let enc_pid = urlencode_component(project_id);
     push_get_effect(
         store,
