@@ -625,6 +625,7 @@ fn build_project_overview_json(
                     "waitingOnManagedExec": pt.waiting_on_managed_exec,
                     "runningManagedExecCount": pt.running_managed_exec_count,
                     "lastActivityAt": pt.effective_last_activity_at(),
+                    "liveStats": pt.live_stats,
                     "updatedAt": s.updated_at,
                 })
             })
@@ -813,6 +814,7 @@ fn build_project_overview_json(
                     "sourceRole": attr.source_role,
                     "sourceActorLabel": attr.source_actor_label,
                     "priorityTier": OverviewPriorityTier::Completed.as_str(),
+                    "liveStats": pt.live_stats,
                 })
             })
             .collect();
@@ -1171,6 +1173,7 @@ fn build_project_overview_json(
                         "waitingOnManagedExec": pt.waiting_on_managed_exec,
                         "runningManagedExecCount": pt.running_managed_exec_count,
                         "lastActivityAt": eff_act,
+                        "liveStats": pt.live_stats,
                         "updatedAt": s.updated_at,
                         "targetRoute": {
                             "view": "board",

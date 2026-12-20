@@ -23,6 +23,14 @@ import {
   renderSwarmBoardPanelHtml,
   bindSwarmBoardHandlers,
 } from '../components/swarm-board-panel.js';
+import {
+  PROJECT_USAGE_RANGE_OPTIONS,
+  renderTaskExecutionStatsBarHtml,
+  formatCompactTokenCount,
+  formatExactCount,
+  formatExecDuration,
+  formatPercent,
+} from '../operators/task-stats-format.js';
 
 // @table:ui object=OverviewRoleLabel kind=overview_role_labels module=project_overview
 export const OWNER_ROLE_LABEL_TABLE = {
@@ -151,9 +159,131 @@ export const OVERVIEW_SECTION_TAB_TABLE = [
   { id: 'human', label: '需你裁决' },
   { id: 'internal', label: '内部观察' },
   { id: 'running', label: '运行中' },
+  { id: 'usage', label: '用量统计' },
   { id: 'patrol', label: '巡检' },
   { id: 'completed', label: '近期完成' },
 ];
+
+const overviewUsageCache = new Map();
+const overviewUsageSeq = new Map();
+
+export function renderProjectUsagePanelHtml({
+  projectId = '',
+  isGlobalCeoScope = false,
+  range = 'today',
+  usageState = null,
+} = {}) {
+  const safeRange = PROJECT_USAGE_RANGE_OPTIONS.some((o) => o.id === range) ? range : 'today';
+  const loading = Boolean(usageState?.loading);
+  const error = usageState?.error ? String(usageState.error) : '';
+  const data = usageState?.data || null;
+  const s = data?.summary || {};
+  const byTask = Array.isArray(data?.byTask) ? data.byTask : [];
+  const byModel = Array.isArray(data?.byModel) ? data.byModel : [];
+  const topModel = byModel[0]?.model || byTask[0]?.primaryModel || '—';
+  const totalCalls = Number(s.calls || 0);
+  const totalTokens = Number(s.totalTokens || 0);
+  const inputTokens = Number(s.inputTokens || 0);
+  const outputTokens = Number(s.outputTokens || 0);
+  const cachedInputTokens = Number(s.cachedInputTokens || 0);
+  const totalLatencyMs = Number(s.totalLatencyMs || 0);
+  const cacheHitRate = Number(s.cacheHitRate || 0);
+  const cacheColor = inputTokens === 0 ? 'inherit' : (cacheHitRate >= 50 ? '#86efac' : '#fbbf24');
+
+  const rangeBtnsHtml = PROJECT_USAGE_RANGE_OPTIONS.map((opt) => (
+    `<button type="button" role="tab" class="pc-swarm-pill${safeRange === opt.id ? ' is-active' : ''}" data-pc-usage-range="${esc(opt.id)}" aria-selected="${safeRange === opt.id ? 'true' : 'false'}">${esc(opt.label)}</button>`
+  )).join('');
+
+  const kpiHtml = data ? `
+    <div class="pc-usage-kpi-grid">
+      <div class="pc-usage-kpi">
+        <span class="muted">总 Token</span>
+        <strong>${esc(formatCompactTokenCount(totalTokens))}</strong>
+        <span class="pc-usage-kpi-sub">入 ${esc(formatCompactTokenCount(inputTokens))} / 出 ${esc(formatCompactTokenCount(outputTokens))}</span>
+      </div>
+      <div class="pc-usage-kpi">
+        <span class="muted">调用次数</span>
+        <strong>${esc(formatExactCount(totalCalls))}</strong>
+        <span class="pc-usage-kpi-sub">累计模型 ${esc(formatExecDuration(totalLatencyMs) || '—')}</span>
+      </div>
+      <div class="pc-usage-kpi">
+        <span class="muted">主用模型</span>
+        <strong class="pc-usage-model-val" title="${esc(topModel)}">${esc(topModel)}</strong>
+        <span class="pc-usage-kpi-sub">${byModel.length > 1 ? `共 ${byModel.length} 个模型` : (data?.timezone || 'UTC+8')}</span>
+      </div>
+      <div class="pc-usage-kpi">
+        <span class="muted">缓存命中率</span>
+        <strong style="color:${cacheColor};">${esc(formatPercent(cacheHitRate))}</strong>
+        <span class="pc-usage-kpi-sub">命中 ${esc(formatCompactTokenCount(cachedInputTokens))}</span>
+      </div>
+    </div>
+  ` : '';
+
+  let tableHtml = '';
+  if (loading && !data) {
+    tableHtml = '<div class="pc-empty">正在加载执行与 Token 统计…</div>';
+  } else if (error && !data) {
+    tableHtml = `<div class="pc-empty">统计加载失败：${esc(error)}</div>`;
+  } else if (byTask.length === 0) {
+    tableHtml = '<div class="pc-empty">当前时间窗口暂无任务模型调用记录。</div>';
+  } else {
+    tableHtml = `
+      <div class="pc-usage-table-wrap">
+        <table class="pc-usage-table">
+          <thead>
+            <tr>
+              ${isGlobalCeoScope ? '<th>项目</th>' : ''}
+              <th>任务</th>
+              <th>状态</th>
+              <th>模型</th>
+              <th class="is-num">耗时</th>
+              <th class="is-num">调用</th>
+              <th class="is-num">输入</th>
+              <th class="is-num">输出</th>
+              <th class="is-num">缓存命中</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${byTask.slice(0, 50).map((row) => {
+              const rowCache = Number(row.cacheHitRate || 0);
+              const rowCacheColor = Number(row.inputTokens || 0) === 0
+                ? 'inherit'
+                : (rowCache >= 50 ? '#86efac' : '#fbbf24');
+              const durText = formatExecDuration(row.durationMs || row.totalLatencyMs) || '—';
+              return `
+                <tr class="is-clickable" data-pc-exec-task="${esc(row.taskId || '')}">
+                  ${isGlobalCeoScope ? `<td class="pc-usage-proj">${esc(row.projectName || row.projectId || '—')}</td>` : ''}
+                  <td class="pc-usage-task" title="${esc(row.taskTitle || row.taskId || '')}">${esc(row.taskTitle || row.taskId || '—')}</td>
+                  <td><span class="pc-scope-chip">${esc(row.status || '—')}</span></td>
+                  <td><code>${esc(row.primaryModel || '—')}</code></td>
+                  <td class="is-num" title="模型累计 ${esc(formatExecDuration(row.totalLatencyMs) || '—')}">${esc(durText)}</td>
+                  <td class="is-num">${esc(formatExactCount(row.calls))}</td>
+                  <td class="is-num">${esc(formatCompactTokenCount(row.inputTokens))}</td>
+                  <td class="is-num">${esc(formatCompactTokenCount(row.outputTokens))}</td>
+                  <td class="is-num" style="color:${rowCacheColor};">${esc(formatPercent(rowCache))}</td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  return `
+    <section class="pc-section pc-tier-section pc-usage-panel" id="pc-overview-usage" data-pc-tier="usage" data-pc-section="usage-stats" data-pc-usage-project="${esc(projectId)}" data-pc-usage-active-range="${esc(safeRange)}">
+      <div class="pc-section-head">
+        <h4 class="pc-section-title">${isGlobalCeoScope ? '全局执行与 Token 统计' : '项目执行与 Token 统计'}</h4>
+        <div class="pc-usage-head-controls">
+          <div class="pc-swarm-presets" role="tablist" aria-label="统计时间窗口">${rangeBtnsHtml}</div>
+          <button type="button" class="subtle-btn" data-pc-usage-refresh="1"${loading ? ' disabled' : ''}>${loading ? '同步中…' : '刷新统计'}</button>
+        </div>
+      </div>
+      ${kpiHtml}
+      ${tableHtml}
+    </section>
+  `;
+}
 
 // @table:ui object=OverviewPatrolTone kind=overview_patrol_tones module=project_overview
 export const PATROL_TONE_BADGE_TABLE = {
@@ -536,6 +666,9 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
         <span class="pc-summary-label">近期完成</span>
         <strong class="pc-summary-val">${esc(summaryCounts.completed || 0)}</strong>
       </button>
+      <button type="button" role="tab" class="pc-summary-chip${activeOverviewTab === 'usage' ? ' is-active' : ''}" data-pc-overview-tab="usage" aria-selected="${activeOverviewTab === 'usage' ? 'true' : 'false'}">
+        <span class="pc-summary-label">用量统计</span>
+      </button>
       ${isGlobalCeoScope ? `<span class="pc-summary-pill">${esc(summaryCounts.projects || 1)} 项目</span>` : ''}
       ${nodePillHtml}
       ${loading ? '<span class="muted" style="font-size:11px;margin-left:auto;">同步中…</span>' : ''}
@@ -705,9 +838,24 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
   const showHumanSection = activeOverviewTab === 'all' || activeOverviewTab === 'human';
   const showInternalSection = activeOverviewTab === 'all' || activeOverviewTab === 'internal';
   const showRunningSection = activeOverviewTab === 'all' || activeOverviewTab === 'running';
+  const showUsageSection = activeOverviewTab === 'all' || activeOverviewTab === 'usage';
   const showPatrolSection = activeOverviewTab === 'all' || activeOverviewTab === 'patrol';
   const showCompletedSection = activeOverviewTab === 'all' || activeOverviewTab === 'completed';
   const urgentHtml = (showHumanSection ? humanUrgentHtml : '') + (showInternalSection ? internalUrgentHtml : '');
+  const rawUsageRange = data?.usageRange || containerEl.dataset.usageRange || 'today';
+  const activeUsageRange = PROJECT_USAGE_RANGE_OPTIONS.some((o) => o.id === rawUsageRange)
+    ? rawUsageRange
+    : 'today';
+  const usageCacheKey = `${isGlobalCeoScope ? '__global__' : projectId}:${activeUsageRange}`;
+  const cachedUsage = overviewUsageCache.get(usageCacheKey) || null;
+  const usageHtml = showUsageSection
+    ? renderProjectUsagePanelHtml({
+        projectId,
+        isGlobalCeoScope,
+        range: activeUsageRange,
+        usageState: cachedUsage,
+      })
+    : '';
 
   const highlightedPatrols = isGlobalCeoScope ? patrols.filter((p) => p.highlightInGlobal) : patrols;
   const calmPatrols = isGlobalCeoScope ? patrols.filter((p) => !p.highlightInGlobal) : [];
@@ -795,6 +943,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
                           ${actorLabel ? `<span class="pc-source-pill">${esc(actorLabel)}</span>` : ''}
                           ${tk.currentProgress ? `<span class="pc-item-summary">${esc(tk.currentProgress)}</span>` : ''}
                         </div>
+                        ${renderTaskExecutionStatsBarHtml(tk, { compact: true, showLiveTimer: true })}
                       </div>
                     `;
                   }).join('')}
@@ -835,6 +984,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
                 </span>
               </div>
               ${tk.currentStep ? `<div class="pc-item-summary">${esc(tk.currentStep)}</div>` : ''}
+              ${renderTaskExecutionStatsBarHtml(tk, { compact: true, showLiveTimer: true })}
             </article>
           `;
         }).join('')}</div>`;
@@ -917,6 +1067,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
       ${summaryStripHtml}
       ${urgentHtml}
       ${showRunningSection ? runningHtml : ''}
+      ${showUsageSection ? usageHtml : ''}
       ${showPatrolSection ? patrolHtml : ''}
       ${showCompletedSection ? deliverablesHtml : ''}
       ${showCompletedSection ? historicalGoalsHtml : ''}
@@ -928,12 +1079,78 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     return;
   }
   containerEl.dataset.overviewTab = activeOverviewTab;
+  containerEl.dataset.usageRange = activeUsageRange;
   withPreservedScroll(containerEl, () => {
     containerEl.innerHTML = nextHtml;
   });
   containerEl.dataset.overviewProjId = projectId;
   containerEl.dataset.lastOverviewHtml = nextHtml;
   tickLiveActivityTimers(containerEl);
+
+  const fetchOverviewUsageStats = (force = false) => {
+    const existing = overviewUsageCache.get(usageCacheKey);
+    const stale = !existing || (Date.now() - Number(existing.fetchedAt || 0) > 15_000);
+    if (!force && existing && (existing.loading || !stale)) {
+      return;
+    }
+    const nextSeq = (overviewUsageSeq.get(usageCacheKey) || 0) + 1;
+    overviewUsageSeq.set(usageCacheKey, nextSeq);
+    overviewUsageCache.set(usageCacheKey, {
+      ...(existing || {}),
+      loading: true,
+      error: '',
+    });
+    const params = { range: activeUsageRange };
+    if (!isGlobalCeoScope && projectId && projectId !== 'global') {
+      params.projectId = projectId;
+    }
+    apiClient.getUsageStats(params)
+      .then((res) => {
+        if (overviewUsageSeq.get(usageCacheKey) !== nextSeq) return;
+        overviewUsageCache.set(usageCacheKey, {
+          loading: false,
+          error: res && res.ok === false ? (res.error || '获取统计失败') : '',
+          data: res && res.ok !== false ? res : (existing?.data || null),
+          fetchedAt: Date.now(),
+        });
+        if (containerEl.dataset.overviewProjId !== projectId) return;
+        if (containerEl.dataset.usageRange !== activeUsageRange) return;
+        delete containerEl.dataset.lastOverviewHtml;
+        renderProjectCenterOverview(containerEl, { ...data, overviewTab: containerEl.dataset.overviewTab || activeOverviewTab, usageRange: activeUsageRange }, callbacks);
+      })
+      .catch((err) => {
+        if (overviewUsageSeq.get(usageCacheKey) !== nextSeq) return;
+        overviewUsageCache.set(usageCacheKey, {
+          loading: false,
+          error: err?.message || String(err),
+          data: existing?.data || null,
+          fetchedAt: Date.now(),
+        });
+        if (containerEl.dataset.overviewProjId !== projectId) return;
+        if (containerEl.dataset.usageRange !== activeUsageRange) return;
+        delete containerEl.dataset.lastOverviewHtml;
+        renderProjectCenterOverview(containerEl, { ...data, overviewTab: containerEl.dataset.overviewTab || activeOverviewTab, usageRange: activeUsageRange }, callbacks);
+      });
+  };
+
+  if (showUsageSection && (!cachedUsage || (Date.now() - Number(cachedUsage.fetchedAt || 0) > 15_000))) {
+    fetchOverviewUsageStats(false);
+  }
+
+  containerEl.querySelectorAll('[data-pc-usage-range]').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const nextRange = btn.getAttribute('data-pc-usage-range') || 'today';
+      containerEl.dataset.usageRange = nextRange;
+      delete containerEl.dataset.lastOverviewHtml;
+      renderProjectCenterOverview(containerEl, { ...data, overviewTab: activeOverviewTab, usageRange: nextRange }, callbacks);
+    });
+  });
+
+  containerEl.querySelector('[data-pc-usage-refresh]')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    fetchOverviewUsageStats(true);
+  });
 
   bindSwarmBoardHandlers(containerEl, {
     projectId,

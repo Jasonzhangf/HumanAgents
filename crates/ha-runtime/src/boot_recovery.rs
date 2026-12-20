@@ -318,6 +318,8 @@ impl KernelRuntime {
                 .collect()
         };
 
+        self.hydrate_task_live_stats_from_usage_ledger();
+
         let mut pre_stop_snapshots: Vec<TaskSnapshot> = if skip_recovery {
             Vec::new()
         } else {

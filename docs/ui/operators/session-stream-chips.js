@@ -1656,12 +1656,18 @@ function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tab
   const liveProv = String(ls.providerId || focusedTask?.providerId || '').trim();
   const liveCalls = Number(ls.modelCalls || focusedTask?.turnCount || 0);
   const liveInTok = Number(ls.inputTokens || 0);
+  const liveOutTok = Number(ls.outputTokens || 0);
   const liveCachedTok = Number(ls.cachedInputTokens || 0);
-  const liveTok = Number(ls.totalTokens || 0);
-  const liveCacheStr = liveInTok > 0
-    ? `${Math.min(100, (liveCachedTok / liveInTok) * 100).toFixed(1).replace(/\.0$/, '')}%`
+  const liveTok = Number(ls.totalTokens || (liveInTok + liveOutTok));
+  const liveCacheRate = (ls.cacheHitRate !== null && ls.cacheHitRate !== undefined && Number.isFinite(Number(ls.cacheHitRate)))
+    ? Math.max(0, Math.min(100, Number(ls.cacheHitRate)))
+    : (liveInTok > 0 ? Math.min(100, (liveCachedTok / liveInTok) * 100) : null);
+  const liveCacheStr = liveCacheRate !== null
+    ? `${liveCacheRate.toFixed(1).replace(/\.0$/, '')}%`
     : '';
   const liveTokFormatted = formatCompactTokenCount(liveTok);
+  const liveInFormatted = formatCompactTokenCount(liveInTok);
+  const liveOutFormatted = formatCompactTokenCount(liveOutTok);
   const modelHint = liveModel
     ? `模型：${liveModel}${liveProv && liveProv !== 'default' ? ` (${liveProv})` : ''}`
     : (liveProv ? `Provider：${liveProv}` : '');
@@ -1674,8 +1680,11 @@ function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tab
   const maxRows = policy.maxJournalRows ?? 60;
   const visibleRowPlans = rowPlans.slice(-maxRows);
   const stepsPart = `共 ${rowPlans.length} 步`;
+  const tokSegment = (liveInTok > 0 || liveOutTok > 0)
+    ? `入 ${liveInFormatted} / 出 ${liveOutFormatted}`
+    : `${liveTokFormatted} tok`;
   const callsPart = (liveCalls > 0 || liveTok > 0)
-    ? `调用 ${liveCalls} 次 · ${liveTokFormatted} tok${liveCacheStr ? ` · 缓存 ${liveCacheStr}` : ''}`
+    ? `调用 ${liveCalls} 次 · ${tokSegment}${liveCacheStr ? ` · 缓存 ${liveCacheStr}` : ''}`
     : '';
   const liveSummary = deriveLiveStepSummaryPure(
     rowPlans,
@@ -1695,6 +1704,9 @@ function evaluateJournalStreamFoldPlan(focusedTask, entries = [], opts = {}, tab
     liveModel,
     liveProv,
     liveCalls,
+    liveInTok,
+    liveOutTok,
+    liveCachedTok,
     liveTok,
     liveTokFormatted,
     liveCacheStr,

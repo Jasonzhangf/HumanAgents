@@ -170,6 +170,7 @@ fn build_project_board_json(
                     "reviewReceiptsCount": s.review_receipts.len(),
                 },
                 "availableOperations": pt.available_operations,
+                "liveStats": pt.live_stats,
                 "updatedAt": s.updated_at,
             });
             if let Some(obj) = item.as_object_mut() {

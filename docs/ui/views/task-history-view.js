@@ -11,6 +11,7 @@ import { renderWinTreeNode } from '../components/win-tree.js';
 import { captureFoldState, restoreFoldState } from '../operators/fold-state.js';
 import { isTaskBlocked, isTaskFailed, isOpEnabled } from '../operators/op-table.js';
 import { captureNavGuard, isNavGuardCurrent } from '../operators/ui-route-table.js';
+import { renderTaskExecutionStatsBarHtml } from '../operators/task-stats-format.js';
 
 let historyRenderSeq = 0;
 
@@ -45,12 +46,14 @@ export function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen =
   `;
   const canArchive = t.availableOperations ? isOpEnabled(t, 'archive') : true;
   const canRemove = t.availableOperations ? isOpEnabled(t, 'remove') : true;
+  const historyStatsHtml = renderTaskExecutionStatsBarHtml(t, { compact: true, showLiveTimer: isLive });
   const bodyHtml = `
     <div class="track-row-meta" style="padding-left:22px;">
       <span>派发：${esc(creatorLabel)} → 责任人：${esc(ownerLabel)}</span>
       ${tsStart ? `<span>· ${esc(tsStart)}</span>` : ''}
       ${elapsedText ? `<span>· ${isLive ? '已运行' : '用时'} ${esc(elapsedText)}</span>` : ''}
     </div>
+    ${historyStatsHtml ? `<div style="margin:4px 0 2px 22px;">${historyStatsHtml}</div>` : ''}
     ${outcomeBrief ? `<div class="${isBlockedOrFailed ? 'track-row-blocker' : 'muted'}" style="font-size:11.5px;margin-left:22px;">${esc(outcomeBrief)}</div>` : ''}
     <div class="task-actions" style="margin-top:4px;padding-left:22px;">
       <button type="button" class="subtle-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(targetAgentKey)}" data-proj-id="${esc(targetProjId)}">查看关联 Session →</button>

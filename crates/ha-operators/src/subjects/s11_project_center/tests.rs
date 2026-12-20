@@ -40,6 +40,7 @@ use super::*;
             provider_id: Some("fake".into()),
             model: Some("gpt-5".into()),
             total_tokens: 42,
+            live_stats: ha_types::TaskLiveStats::default(),
             last_step_label: Some("editing".into()),
             last_activity_at: "2026-12-15T01:00:00Z".into(),
             available_operations: Vec::new(),

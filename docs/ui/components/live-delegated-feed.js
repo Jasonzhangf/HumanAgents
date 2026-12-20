@@ -8,6 +8,7 @@
  */
 
 import { LIVE_DELEGATED_ACTION_TABLE } from '../operators/ui-route-table.js';
+import { renderTaskExecutionStatsBarHtml } from '../operators/task-stats-format.js';
 import { formatDurationMs } from '../operators/task-tree.js';
 import {
   cleanTaskDisplayTitle,
@@ -267,6 +268,7 @@ function renderChildCardHtml(child, rootId, fallbackProjId) {
     : '';
 
   const cardVariantCls = `is-${kind}${busy ? ' is-live-running' : ''}`;
+  const delegatedStatsHtml = renderTaskExecutionStatsBarHtml(child, { compact: true, showLiveTimer: true });
   return `<div class="live-delegated-child live-subagent-card ${cardVariantCls}" data-live-delegated-task="${esc(child.taskId)}" data-milestone-kind="${esc(kind)}">
     <div class="live-delegated-row-head">
       <div class="live-delegated-row-main">
@@ -281,6 +283,7 @@ function renderChildCardHtml(child, rootId, fallbackProjId) {
         ${timerHtml}
       </div>
     </div>
+    ${delegatedStatsHtml}
     ${problemBannerHtml}
     ${toolTrailHtml}
     ${milestoneBoxHtml}

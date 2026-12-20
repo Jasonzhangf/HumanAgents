@@ -46,6 +46,7 @@ import {
   renderToolTimingBadgesHtml,
 } from '../../operators/shell-tool.js';
 import { renderTaskCardHtml } from '../../components/task-card.js';
+import { renderTaskExecutionStatsBarHtml } from '../../operators/task-stats-format.js';
 import {
   buildTaskResultCacheKey,
   extractFullTaskResultText,
@@ -397,11 +398,17 @@ export async function refreshFocusedTaskJournalStream(targetTaskIds = null) {
     bindFocusedStreamToggle(curContainer, jstreamKey);
     const existingList = curContainer.querySelector('.live-stream-list');
     const existingMeta = curContainer.querySelector('.live-stream-meta');
+    const liveStatsStripHtml = renderTaskExecutionStatsBarHtml(taskObj, {
+      compact: true,
+      showLiveTimer: true,
+      extraClass: 'live-stream-stats-strip',
+    });
     if (
       existingList
       && curContainer.dataset.lastRowsHtml === rowsHtml
       && curContainer.dataset.lastStreamState === streamState.key
       && curContainer.dataset.lastLiveHeadline === (liveSummary?.headline || '')
+      && curContainer.dataset.lastStatsStripHtml === liveStatsStripHtml
     ) {
       if (existingMeta && curContainer.dataset.lastMetaHtml !== metaHtml) {
         existingMeta.innerHTML = metaHtml;
@@ -419,11 +426,13 @@ export async function refreshFocusedTaskJournalStream(targetTaskIds = null) {
       : (savedScroll ? savedScroll.nearBottom : true);
     const nextStreamInner = `
         ${renderConciseLiveSummaryHtml(liveSummary, metaHtml)}
+        ${liveStatsStripHtml}
         <div class="live-stream-list">${rowsHtml}</div>
       `;
     state.focusedJournalHtmlByTask.set(targetTid, { streamKey: streamState.key, html: nextStreamInner });
     curContainer.dataset.lastRowsHtml = rowsHtml;
     curContainer.dataset.lastMetaHtml = metaHtml;
+    curContainer.dataset.lastStatsStripHtml = liveStatsStripHtml;
     curContainer.dataset.lastStreamState = streamState.key;
     curContainer.dataset.lastLiveHeadline = liveSummary?.headline || '';
     curContainer.setAttribute('data-stream-state', streamState.key);
@@ -955,8 +964,11 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const placeholderSummary = liveJournalTask
     ? UiJournalStreamFoldChip.deriveLiveSummary([], liveJournalStreamState, liveJournalTask)
     : null;
+  const placeholderStatsStrip = liveJournalTask
+    ? renderTaskExecutionStatsBarHtml(liveJournalTask, { compact: true, showLiveTimer: true, extraClass: 'live-stream-stats-strip' })
+    : '';
   const focusedJournalPlaceholder = liveJournalTask
-    ? `<details class="task-live-stream is-concise" id="focused-task-journal-stream" data-journal-task="${esc(liveJournalTask.taskId)}" data-stream-state="${esc(liveJournalStreamState.key)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}>${renderConciseLiveSummaryHtml(placeholderSummary, '加载中…')}<div class="live-stream-list"></div></details>`
+    ? `<details class="task-live-stream is-concise" id="focused-task-journal-stream" data-journal-task="${esc(liveJournalTask.taskId)}" data-stream-state="${esc(liveJournalStreamState.key)}" data-fold-key="${esc(jstreamKey)}"${shouldOpenStream ? ' open' : ''}>${renderConciseLiveSummaryHtml(placeholderSummary, '加载中…')}${placeholderStatsStrip}<div class="live-stream-list"></div></details>`
     : '';
   const includeJournalInLiveZone = Boolean(
     plan.useUnifiedLiveZone && focusedJournalPlaceholder && (Boolean(liveBodyHtml.trim()) || Boolean(liveJournalTask)),
