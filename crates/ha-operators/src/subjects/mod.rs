@@ -205,11 +205,12 @@ pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
     compiled_chip("s10_provider_select", "s10_provider_routing"),
     compiled_chip("s10_provider_failover", "s10_provider_routing"),
     compiled_chip("s10_provider_congestion_feedback", "s10_provider_routing"),
-    // s11: projections, graphs & live session (14)
+    // s11: projections, graphs & live session (15)
     compiled_chip("s11_upstream_dep_readiness_plan", "s11_graph_semantic_plan"),
     compiled_chip("s11_graph_semantic_abstraction_plan", "s11_graph_semantic_plan"),
     compiled_chip("s11_graph_critical_path_plan", "s11_graph_semantic_plan"),
     compiled_chip("s11_project_overview", "s11_project_center"),
+    compiled_chip("s11_project_board", "s11_project_center"),
     compiled_chip("s11_member_dual_status", "s11_project_center"),
     compiled_chip("s11_execution_graph", "s11_project_center"),
     compiled_chip("s11_board_projection", "s11_projection"),
@@ -281,6 +282,7 @@ const _: () = {
     assert!(core::mem::size_of::<ha_types::BoardProjectionRequest>() <= 64, "BoardProjectionRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<ha_types::BugViewProjectionRequest<'static>>() <= 64, "BugViewProjectionRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s11_project_center::ProjectOverviewRequest>() <= 64, "ProjectOverviewRequest exceeds 64B hot-port ceiling");
+    assert!(core::mem::size_of::<s11_project_center::ProjectBoardRequest>() <= 64, "ProjectBoardRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s11_project_center::ProjectMemberStatusRequest>() <= 64, "ProjectMemberStatusRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s11_project_center::ProjectExecutionGraphRequest>() <= 64, "ProjectExecutionGraphRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s11_graph_semantic_plan::UpstreamDepReadinessRequest>() <= 64, "UpstreamDepReadinessRequest exceeds 64B hot-port ceiling");

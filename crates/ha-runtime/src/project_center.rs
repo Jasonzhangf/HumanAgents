@@ -9,8 +9,9 @@
 use super::*;
 use ha_operators::subjects::s11_projection::{
     resolve_section_routing, s11_board_projection, s11_execution_graph, s11_member_dual_status,
-    s11_project_overview, ProjectCenterReadContext, ProjectCenterTaskEntry,
-    ProjectExecutionGraphRequest, ProjectMemberStatusRequest, ProjectOverviewRequest,
+    s11_project_board, s11_project_overview, ProjectBoardRequest, ProjectCenterReadContext,
+    ProjectCenterTaskEntry, ProjectExecutionGraphRequest, ProjectMemberStatusRequest,
+    ProjectOverviewRequest,
 };
 use ha_types::BoardProjectionMode;
 use pipeline_runtime::ontology::CompositeChip;
@@ -685,19 +686,31 @@ impl KernelRuntime {
         }
 
         // Phase 3: Run pure compiled S11 read-model `CompositeChip` circuits.
-        let (overview_val, board_val, leaders) = if need_overview || need_board {
-            let out = s11_project_overview().run(
-                &read_ctx,
-                ProjectOverviewRequest {
-                    include_overview: need_overview,
-                    include_board: need_board,
-                },
-            )
-            .expect("S11ProjectOverview");
-            (out.overview, out.board, out.leaders)
+        let mut leaders: Option<Vec<Value>> = None;
+        let overview_val = if need_overview {
+            let out = s11_project_overview()
+                .run(
+                    &read_ctx,
+                    ProjectOverviewRequest {
+                        include_overview: true,
+                    },
+                )
+                .expect("S11ProjectOverview");
+            leaders = Some(out.leaders);
+            out.overview
         } else {
-            (None, None, read_ctx.indexed_topology().leaders_json.clone())
+            None
         };
+        let board_val = if need_board {
+            let out = s11_project_board()
+                .run(&read_ctx, ProjectBoardRequest { include_board: true })
+                .expect("S11ProjectBoard");
+            leaders = Some(out.leaders);
+            out.board
+        } else {
+            None
+        };
+        let leaders = leaders.unwrap_or_else(|| read_ctx.indexed_topology().leaders_json.clone());
 
         let swarm_board_val = if need_board {
             let topo = read_ctx.indexed_topology();

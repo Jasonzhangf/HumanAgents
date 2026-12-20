@@ -1,0 +1,70 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/project-center-chip-split-20261220-20261219",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1220-PROJECT-CENTER-BOARD-SPLIT",
+  "root_cause_layer": "circuit_wiring",
+  "covered_files": [
+    "crates/ha-config/src/chip_registry.rs",
+    "crates/ha-operators/src/subjects/mod.rs",
+    "crates/ha-operators/src/subjects/s11_project_center.rs",
+    "crates/ha-operators/src/subjects/s11_project_center/board.rs",
+    "crates/ha-operators/src/subjects/s11_project_center/graph.rs",
+    "crates/ha-operators/src/subjects/s11_project_center/members.rs",
+    "crates/ha-operators/src/subjects/s11_project_center/mod.rs",
+    "crates/ha-operators/src/subjects/s11_project_center/overview.rs",
+    "crates/ha-operators/src/subjects/s11_project_center/tests.rs",
+    "crates/ha-operators/src/subjects/s11_projection.rs",
+    "crates/ha-runtime/src/project_center.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test project_center_chip_split_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "s11_project_board` in `subjects::s11_project_center`\n\nerror[E0603]: enum `ProjectCenterBoardColumn` is private\n  --> crates/ha-operators/tests/project_center_chip_split_whitebox.rs:2:67\n   |\n 2 |     s11_project_board, s11_project_overview, ProjectBoardRequest, ProjectCenterBoardColumn,\n   |                                                                   ^^^^^^^^^^^^^^^^^^^^^^^^ private enum\n   |\nnote: the enum `ProjectCenterBoardColumn` is defined here\n  --> crates/ha-operators/src/subjects/s11_project_center.rs:30:5\n   |\n30 |     ProjectCenterBoardColumn, ProjectGoalStageFacts, TaskNeedsAttentionFacts,\n   |     ^^^^^^^^^^^^^^^^^^^^^^^^\n\nerror[E0063]: missing field `include_board` in initializer of `ProjectOverviewRequest`\n  --> crates/ha-operators/tests/project_center_chip_split_whitebox.rs:73:20\n   |\n73 |         .run(&ctx, ProjectOverviewRequest { include_overview: true })\n   |                    ^^^^^^^^^^^^^^^^^^^^^^ missing `include_board`\n\nSome errors have detailed explanations: E0063, E0432, E0603.\nFor more information about an error, try `rustc --explain E0063`.\nerror: could not compile `ha-operators` (test \"project_center_chip_split_whitebox\") due to 3 previous errors\n",
+    "ran_at": "2026-12-20T03:30:16Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test project_center_chip_split_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "\n  |     |\n  |     no `s11_project_board` in `subjects::s11_projection`\n\nerror[E0603]: enum `ProjectCenterBoardColumn` is private\n  --> crates/ha-runtime/tests/project_center_chip_split_blackbox.rs:2:67\n   |\n 2 |     s11_project_board, s11_project_overview, ProjectBoardRequest, ProjectCenterBoardColumn,\n   |                                                                   ^^^^^^^^^^^^^^^^^^^^^^^^ private enum\n   |\nnote: the enum `ProjectCenterBoardColumn` is defined here\n  --> crates/ha-operators/src/subjects/s11_projection.rs:28:24\n   |\n28 |     task_has_ever_run, ProjectCenterBoardColumn,\n   |                        ^^^^^^^^^^^^^^^^^^^^^^^^\n\nerror[E0063]: missing field `include_board` in initializer of `ProjectOverviewRequest`\n  --> crates/ha-runtime/tests/project_center_chip_split_blackbox.rs:71:20\n   |\n71 |         .run(&ctx, ProjectOverviewRequest { include_overview: true })\n   |                    ^^^^^^^^^^^^^^^^^^^^^^ missing `include_board`\n\nSome errors have detailed explanations: E0063, E0432, E0603.\nFor more information about an error, try `rustc --explain E0063`.\nerror: could not compile `ha-runtime` (test \"project_center_chip_split_blackbox\") due to 3 previous errors\n",
+    "ran_at": "2026-12-20T03:30:16Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test project_center_chip_split_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest whitebox_project_overview_and_board_are_independent_composed_chips ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.14s\n     Running tests/project_center_chip_split_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/project_center_chip_split_whitebox-b476cabda82d7fda)\n",
+    "ran_at": "2026-12-20T03:36:35Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test project_center_chip_split_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_project_center_sections_are_served_by_separate_board_and_overview_chips ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/project_center_chip_split_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/project_center_chip_split_blackbox-b1b1495fd09e2b86)\n",
+    "ran_at": "2026-12-20T03:36:35Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 444,
+    "circuits": 122,
+    "chips": 268,
+    "registered_chips": 132,
+    "objects": 29,
+    "relations": 21,
+    "transitions": 234,
+    "permissions": 200,
+    "sealed_refs": 8,
+    "indexed_files": 144,
+    "reused_step_fns": 7,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-20T03:36:36Z",
+  "bug_bound_at": "2026-12-20T03:30:16Z",
+  "verified_at": "2026-12-20T03:36:36Z"
+}
