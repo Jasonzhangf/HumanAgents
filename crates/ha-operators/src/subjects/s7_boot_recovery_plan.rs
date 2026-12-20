@@ -2,7 +2,7 @@
 //! pure `#[appsdk_chip_compiler::compile_chips(typed)]` circuit wrapping the deterministic
 //! boot recovery decision operator `resolve_boot_recovery_plan`.
 
-use crate::fsm::boot_fsm_op::{resolve_boot_recovery_plan, BootRecoveryPlan};
+use crate::fsm::boot_fsm_op::{resolve_boot_recovery_plan_with_paused_tasks, BootRecoveryPlan};
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{TaskSnapshot, TicketRecord};
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
@@ -15,6 +15,7 @@ pub struct BootRecoveryContext<'a> {
     pub pending_timer_task_ids: &'a HashSet<String>,
     pub paused_projects: &'a HashSet<String>,
     pub paused_agents: &'a HashSet<String>,
+    pub paused_task_ids: &'a HashSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,13 +47,14 @@ fn plan_boot_recovery(
     if !validated.recovery_enabled {
         return Ok(AdmittedBootRecoveryPlan(None));
     }
-    let plan = resolve_boot_recovery_plan(
+    let plan = resolve_boot_recovery_plan_with_paused_tasks(
         ctx.tasks,
         ctx.tickets,
         ctx.shared_main_with_unfinished_turn,
         ctx.pending_timer_task_ids,
         ctx.paused_projects,
         ctx.paused_agents,
+        ctx.paused_task_ids,
     );
     Ok(AdmittedBootRecoveryPlan(Some(Box::new(plan))))
 }

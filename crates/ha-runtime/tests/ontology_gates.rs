@@ -7216,3 +7216,171 @@ async fn gate_single_track_spec_confirm_and_inflight_conclusion_suppression() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn gate_bug_restart_and_watchdog_never_reopen_closed_or_stopped_projects() {
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    let ext_tmp = if std::path::Path::new("/Volumes/extension/tmp").exists() {
+        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+    } else {
+        std::env::temp_dir().join("humanagent-tests")
+    };
+    std::fs::create_dir_all(&ext_tmp).unwrap();
+    let dir = ext_tmp.join(format!("ha-boot-wakeup-gate-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = JsonlStore::new(&dir);
+
+    // 1. Project `p-closed`: detached Implicit Lead left ReadyForReview, then Explicit main closed succeeded
+    let lead_closed = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Detached Lead".into(),
+            directive: "Audit".into(),
+            project_id: Some("p-closed".into()),
+            creator_id: Some("p-closed:explicit".into()),
+            initial_owner: Some("p-closed:implicit".into()),
+            agent_key: Some("p-closed:implicit".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store
+        .append(
+            &store.journal_path(&lead_closed.task_id),
+            "task.handoff",
+            BTreeMap::from([
+                ("toOwner".into(), json!("p-closed:explicit")),
+                ("stage".into(), json!("ready_for_review")),
+                ("reason".into(), json!("execution_completed_return_to_creator")),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(
+        store.rebuild_task_snapshot(&lead_closed.task_id).unwrap().status,
+        ha_types::TaskStatus::ReadyForReview
+    );
+    let main_closed = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Closed Main".into(),
+            directive: "User ask".into(),
+            project_id: Some("p-closed".into()),
+            creator_id: Some("user".into()),
+            initial_owner: Some("p-closed:explicit".into()),
+            agent_key: Some("p-closed:explicit".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store
+        .append(
+            &store.journal_path(&main_closed.task_id),
+            "task.closed",
+            BTreeMap::from([
+                ("outcome".into(), json!("succeeded")),
+                ("closedBy".into(), json!("p-closed:explicit")),
+                ("summary".into(), json!("done")),
+            ]),
+        )
+        .unwrap();
+
+    // 2. Project `p-other`: stopped/closed Explicit main session + stale global:ceo ReadyForReview task
+    //    with a pre-persisted `zombie-rfr:` dedup key in watchdog-woken-state.json
+    let main_other = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Stopped Other Main".into(),
+            directive: "Old task".into(),
+            project_id: Some("p-other".into()),
+            creator_id: Some("user".into()),
+            initial_owner: Some("p-other:explicit".into()),
+            agent_key: Some("p-other:explicit".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store
+        .append(
+            &store.journal_path(&main_other.task_id),
+            "task.closed",
+            BTreeMap::from([
+                ("outcome".into(), json!("stopped")),
+                ("closedBy".into(), json!("user")),
+                ("summary".into(), json!("stopped")),
+            ]),
+        )
+        .unwrap();
+    let global_rfr = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "Global CEO Task".into(),
+            directive: "Historical".into(),
+            project_id: Some("global".into()),
+            creator_id: Some("p-other:explicit".into()),
+            initial_owner: Some("global:ceo".into()),
+            agent_key: Some("global:ceo".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    store
+        .append(
+            &store.journal_path(&global_rfr.task_id),
+            "task.handoff",
+            BTreeMap::from([
+                ("toOwner".into(), json!("p-other:explicit")),
+                ("stage".into(), json!("ready_for_review")),
+                ("reason".into(), json!("execution_completed_return_to_creator")),
+            ]),
+        )
+        .unwrap();
+    let global_snap = store.rebuild_task_snapshot(&global_rfr.task_id).unwrap();
+    assert_eq!(global_snap.status, ha_types::TaskStatus::ReadyForReview);
+    let dedup_key = format!("zombie-rfr:{}:{}", global_rfr.task_id, global_snap.updated_at);
+    std::fs::write(
+        dir.join("watchdog-woken-state.json"),
+        serde_json::to_string_pretty(&json!({ dedup_key.clone(): "woken" })).unwrap(),
+    )
+    .unwrap();
+
+    // Simulate daemon restart with boot recovery enabled
+    let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = ha_runtime::KernelRuntime::new(cfg, false);
+
+    // (a) Boot recovery must NOT reopen closed Explicit session `p-closed`
+    let closed_entries = store.replay(&store.journal_path(&main_closed.task_id));
+    assert!(
+        !closed_entries.iter().any(|e| e.kind == "task.reopened"),
+        "boot recovery must NOT reopen closed Explicit session main_closed"
+    );
+    let main_closed_snap = rt.get_task(&main_closed.task_id).unwrap().snapshot;
+    assert_eq!(main_closed_snap.stage, Some(ha_types::TaskStage::Closed));
+
+    // (b) Restart must preserve persisted `zombie-rfr:` dedup key
+    let woken_raw = std::fs::read_to_string(dir.join("watchdog-woken-state.json")).unwrap();
+    let woken_map: serde_json::Value = serde_json::from_str(&woken_raw).unwrap();
+    assert_eq!(
+        woken_map.get(&dedup_key).and_then(|v| v.as_str()),
+        Some("woken"),
+        "boot recovery must NOT wipe persisted zombie-rfr dedup key: {woken_raw}"
+    );
+
+    // (c) Watchdog sweep 2 hours later must NOT reopen stopped `p-other` Explicit session
+    let later = chrono::Utc::now() + chrono::Duration::hours(2);
+    let _ = rt.detect_zombie_lifecycle_tasks_at(60, later);
+    let other_entries = store.replay(&store.journal_path(&main_other.task_id));
+    assert!(
+        !other_entries.iter().any(|e| e.kind == "task.reopened"),
+        "watchdog must NOT reopen stopped Explicit session main_other"
+    );
+    let main_other_snap = rt.get_task(&main_other.task_id).unwrap().snapshot;
+    assert_eq!(main_other_snap.stage, Some(ha_types::TaskStage::Closed));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

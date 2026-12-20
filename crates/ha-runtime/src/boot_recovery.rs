@@ -383,6 +383,28 @@ impl KernelRuntime {
             ));
         }
 
+        let mut latest_main_by_agent: std::collections::HashMap<String, (TaskStatus, Option<TaskStage>, String)> =
+            std::collections::HashMap::new();
+        for (_, snap, _, _, _) in &hydrated_batch {
+            if !snap.archived && snap.parent_task_id.is_none() && snap.subagent_role.is_none() {
+                if let Some(ak) = snap.agent_key.as_deref() {
+                    if matches!(
+                        ha_types::ConsoleAgentRole::from_agent_key(ak),
+                        ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+                    ) {
+                        let replace = latest_main_by_agent
+                            .get(ak)
+                            .is_none_or(|(_, _, prev_ts)| snap.updated_at >= *prev_ts);
+                        if replace {
+                            latest_main_by_agent.insert(
+                                ak.to_string(),
+                                (snap.status, snap.stage, snap.updated_at.clone()),
+                            );
+                        }
+                    }
+                }
+            }
+        }
         let mut cleared_stale_review = false;
         {
             let mut st = self.write_state();
@@ -393,15 +415,20 @@ impl KernelRuntime {
                 if let Some(last_sig) = last_patrol_wakeup {
                     st.patrol_woken_parents.insert(tid.clone(), last_sig);
                 }
-                if is_unsettled_review {
-                    // Restart clears any stale review-wakeup dedupe flags for unsettled ReadyForReview
-                    // handoffs so Boot Recovery and watchdog never stay locked behind a pre-restart crash.
-                    let rev_prefix = format!("review:{tid}:");
-                    let zombie_prefix = format!("zombie-rfr:{tid}:");
-                    let before_len = st.patrol_woken_parents.len();
-                    st.patrol_woken_parents.retain(|k, _| {
-                        !k.starts_with(&rev_prefix) && !k.starts_with(&zombie_prefix)
+                let owner_key = snap.current_owner.as_deref().unwrap_or("");
+                let owner_settled_or_stopped =
+                    latest_main_by_agent.get(owner_key).is_some_and(|(m_status, m_stage, m_ts)| {
+                        *m_status == TaskStatus::Stopped
+                            || ((*m_stage == Some(TaskStage::Closed) || m_status.is_terminal())
+                                && *m_ts >= snap.updated_at)
                     });
+                if is_unsettled_review && !owner_settled_or_stopped {
+                    // Restart clears stale `review:` dedupe flags only while the owner session
+                    // is still active/unsettled; persisted `zombie-rfr:` keys ALWAYS survive
+                    // restarts so watchdog never re-fires on already-notified historical handoffs.
+                    let rev_prefix = format!("review:{tid}:");
+                    let before_len = st.patrol_woken_parents.len();
+                    st.patrol_woken_parents.retain(|k, _| !k.starts_with(&rev_prefix));
                     if st.patrol_woken_parents.len() != before_len {
                         cleared_stale_review = true;
                     }
@@ -464,6 +491,12 @@ impl KernelRuntime {
                 st.inference_pause.paused_agents.keys().cloned().collect(),
             )
         };
+        let paused_task_ids: std::collections::HashSet<String> = self
+            .paused_tasks_table()
+            .read_or_default()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
         let persisted_tickets_idx = self.load_ticket_ledger_index();
         use ha_operators::subjects::s7_boot_recovery_plan::{
             s7_boot_recovery_plan, BootRecoveryContext, BootRecoveryPlanRequest,
@@ -476,6 +509,7 @@ impl KernelRuntime {
             pending_timer_task_ids: &pending_timer_task_ids,
             paused_projects: &paused_projects,
             paused_agents: &paused_agents,
+            paused_task_ids: &paused_task_ids,
         };
         let plan = *s7_boot_recovery_plan()
             .run(

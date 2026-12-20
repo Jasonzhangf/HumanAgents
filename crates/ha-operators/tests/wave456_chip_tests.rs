@@ -83,6 +83,7 @@ fn boot_recovery_chip_plans_interrupted_running_task_resume() {
         pending_timer_task_ids: &HashSet::new(),
         paused_projects: &HashSet::new(),
         paused_agents: &HashSet::new(),
+        paused_task_ids: &HashSet::new(),
     };
     let plan = s7_boot_recovery_plan()
         .run(&ctx, BootRecoveryPlanRequest { recovery_enabled: true })
