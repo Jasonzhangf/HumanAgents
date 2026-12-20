@@ -171,7 +171,7 @@ fn collect_bundle_from_dir(dir: &Path) -> Result<EvolutionContentBundle, String>
 }
 
 fn write_bundle_to_dir(dir: &Path, bundle: &EvolutionContentBundle) -> Result<(), String> {
-    fs::create_dir_all(dir)
+    ha_types::atomic_fs::ensure_dir(dir)
         .map_err(|e| format!("failed to create version dir {}: {e}", dir.display()))?;
     ha_types::atomic_fs::atomic_write_bytes_with_mode(
         &dir.join("system_prompt_overlay.md"),
@@ -187,11 +187,11 @@ fn write_bundle_to_dir(dir: &Path, bundle: &EvolutionContentBundle) -> Result<()
     .map_err(|e| format!("failed to write role_prompt_overlay.md: {e}"))?;
 
     let skills_dir = dir.join("skills");
-    fs::create_dir_all(&skills_dir)
+    ha_types::atomic_fs::ensure_dir(&skills_dir)
         .map_err(|e| format!("failed to create skills dir {}: {e}", skills_dir.display()))?;
     for (slug, content) in &bundle.skills {
         let skill_dir = skills_dir.join(slug);
-        fs::create_dir_all(&skill_dir)
+        ha_types::atomic_fs::ensure_dir(&skill_dir)
             .map_err(|e| format!("failed to create skill dir {}: {e}", skill_dir.display()))?;
         ha_types::atomic_fs::atomic_write_bytes_with_mode(
             &skill_dir.join("SKILL.md"),
@@ -202,7 +202,7 @@ fn write_bundle_to_dir(dir: &Path, bundle: &EvolutionContentBundle) -> Result<()
     }
 
     let tests_dir = dir.join("tests");
-    fs::create_dir_all(&tests_dir)
+    ha_types::atomic_fs::ensure_dir(&tests_dir)
         .map_err(|e| format!("failed to create tests dir {}: {e}", tests_dir.display()))?;
     for (name, content) in &bundle.tests {
         let test_path = tests_dir.join(name);
@@ -409,7 +409,7 @@ impl KernelRuntime {
             self.tm_evo_versions_dir(),
             self.tm_evo_retrospectives_dir(),
         ] {
-            fs::create_dir_all(&dir)
+            ha_types::atomic_fs::ensure_dir(&dir)
                 .map_err(|e| format!("failed to create evolution dir {}: {e}", dir.display()))?;
         }
         Ok(())
@@ -1449,9 +1449,9 @@ mod tests {
     #[tokio::test]
     async fn assemble_turn_context_injects_briefing_and_stamps_version_only_for_tech_master() {
         let base = PathBuf::from("/Volumes/extension/tmp/humanagent");
-        std::fs::create_dir_all(&base).expect("create extension tmp base");
+        ha_types::atomic_fs::ensure_dir(&base).expect("create extension tmp base");
         let dir = base.join(format!("ha-tm-ctx-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).expect("create isolated data_root");
+        ha_types::atomic_fs::ensure_dir(&dir).expect("create isolated data_root");
         let cfg = resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(dir.clone()),
             provider: Some("fake".into()),
@@ -1564,6 +1564,6 @@ mod tests {
             "CEO task journal must never record task.evolution_version"
         );
 
-        let _ = std::fs::remove_dir_all(&dir);
+        ha_types::atomic_fs::remove_dir_if_exists(&dir).expect("cleanup isolated data_root");
     }
 }

@@ -731,9 +731,10 @@ pub fn compute_candidate_manifest_digest(candidate: &EvolutionContentBundle) -> 
     }
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(digest.len() * 2);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     for b in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{b:02x}");
+        hex.push(HEX[(b >> 4) as usize] as char);
+        hex.push(HEX[(b & 0x0f) as usize] as char);
     }
     hex
 }

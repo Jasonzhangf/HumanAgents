@@ -14,7 +14,7 @@ const EXPECTED_UI_V2_REGISTERED_CHIPS = [
   // L0 shared UI atomic primitives (fan-in >= 2 across L1/L2 UI circuits)
   'ui_l0_view_guard',
   'ui_l0_dom_projection',
-  // L1 registered shared micro-chips (MC01..MC10)
+  // L1 registered shared micro-chips (MC01..MC11)
   'UiV2StatusSemanticChip',
   'UiV2PlanarGroupListChip',
   'UiV2PillTabStripChip',
@@ -25,6 +25,7 @@ const EXPECTED_UI_V2_REGISTERED_CHIPS = [
   'UiV2BatchTriageListChip',
   'UiV2ProviderModelPickerChip',
   'UiV2EndpointAccountChip',
+  'UiV2McpPickerChip',
   // L2 registered composite surface circuits (C1..C7)
   'UiV2AppShellCircuit',
   'UiV2SpaceIndexCircuit',
@@ -119,7 +120,7 @@ test('all UI V2 L0/L1 micro-chips and L2 surface circuits are registered in @tab
   }
 
   const haUiCircuits = netlist.circuits.filter((c) => c.file.startsWith('crates/ha-ui/'));
-  assert.equal(haUiCircuits.length, 17, `expected 17 compiled L1+L2 circuits in crates/ha-ui, got ${haUiCircuits.length}`);
+  assert.equal(haUiCircuits.length, 18, `expected 18 compiled L1+L2 circuits in crates/ha-ui, got ${haUiCircuits.length}`);
 });
 
 test('thin iOS Swift shell and offline WASM sync script adhere to PROTOCOL_V1', () => {
@@ -413,4 +414,98 @@ test('P0 cutover-blocker parity: multi-image dataUrl, defaultProvider, ticket ki
   callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'open_preview', kind: 'changes_diff', target: 'latest' } });
   const diffHtml = callWasmJson(ex, { cmd: 'render_surface', surface: 'c6' }).payload.html;
   assert.ok(!diffHtml.includes('mock_only_demo_projection'));
+});
+
+test('Wave 6A parity & mutual V1<->V2 context switch: MCP opt-in picker, Provider 32k/role routing, Swarm concurrency/berserk, chat_queue ops, session_remove, and Web Speech', async () => {
+  const v1IndexHtml = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'index.html'), 'utf8');
+  const v1SettingsEvents = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'events', 'settings-events.js'), 'utf8');
+  const v1RuntimeSync = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'operators', 'runtime-sync.js'), 'utf8');
+  const v2IndexHtml = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'index.html'), 'utf8');
+
+  assert.match(v1IndexHtml, /data-switch-ui-v2/, 'V1 toolbar must provide V2 preview switch button');
+  assert.match(v1SettingsEvents, /data-switch-ui-v2/, 'V1 settings-events must navigate to /v2/?project=...&agent=...');
+  assert.match(v1RuntimeSync, /params\.get\(['"]project['"]\)/, 'V1 runtime-sync must honor ?project= / ?agent= handoff query params');
+  assert.match(v2IndexHtml, /params\.get\(['"]project['"]\)/, 'V2 index.html must honor ?project= / ?agent= handoff query params');
+  assert.match(v2IndexHtml, /SpeechRecognition|webkitSpeechRecognition/, 'V2 index.html must integrate Web Speech API for voice input');
+
+  const wasmBytes = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'ha_ui.wasm'));
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const ex = instance.exports;
+
+  const boot = callWasmJson(ex, { cmd: 'boot', viewport_width_px: 1280, live_sync: true });
+  assert.ok(boot.payload.httpEffects.some((e) => e.tag === 'mcp_servers'));
+  assert.ok(boot.payload.httpEffects.some((e) => e.tag === 'providers_config'));
+
+  const sel = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    include_shell_html: true,
+    action: { act: 'select_session', agent_key: 'ha-core:implicit' },
+  });
+  assert.match(sel.payload.shellHtml, /href="\/\?project=ha-core&amp;agent=ha-core%3Aimplicit"/);
+
+  callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'backend_op', resource: 'mcp', target_id: 'playwright', op: 'toggle_select', arg1: '', arg2: '', arg3: '' },
+  });
+  const mcpSend = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'submit_prompt', text: '使用 MCP 调试' },
+  });
+  const mcpChatBody = JSON.parse(mcpSend.payload.httpEffects.find((e) => e.tag === 'chat_send').request.bodyJson);
+  assert.deepEqual(mcpChatBody.selectedMcpServers, ['playwright']);
+
+  const mcpDel = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'backend_op', resource: 'mcp', target_id: 'playwright', op: 'delete', arg1: '', arg2: '', arg3: '' },
+  });
+  assert.equal(mcpDel.payload.httpEffects[0].request.method, 'DELETE');
+
+  const provUp = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'backend_op',
+      resource: 'provider',
+      target_id: 'omlx',
+      op: 'upsert',
+      arg1: JSON.stringify({ id: 'omlx', kind: 'http', protocol: 'responses', model: 'qwen3', maxTokens: 32768 }),
+      arg2: '',
+      arg3: '',
+    },
+  });
+  const upBody = JSON.parse(provUp.payload.httpEffects.find((e) => e.tag === 'op:provider.upsert').request.bodyJson);
+  assert.equal(upBody.maxTokens, 32768);
+
+  const roleRes = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'backend_op', resource: 'provider', target_id: 'worker', op: 'set_role_route', arg1: 'omlx', arg2: 'qwen3', arg3: 'disabled' },
+  });
+  const rrBody = JSON.parse(roleRes.payload.httpEffects.find((e) => e.tag === 'op:provider.set_defaults').request.bodyJson);
+  assert.equal(rrBody.subagentDefaults.worker.failoverStrategy, 'disabled');
+
+  const projUpd = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'backend_op', resource: 'project', target_id: 'ha-core', op: 'update', arg1: 'true', arg2: '8', arg3: 'true' },
+  });
+  const puBody = JSON.parse(projUpd.payload.httpEffects.find((e) => e.tag === 'op:project.update').request.bodyJson);
+  assert.equal(puBody.berserkMode, true);
+  assert.equal(puBody.maxConcurrency, 8);
+
+  callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'chat_queue:ha-core:implicit',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({ items: [{ id: 'q1', text: 'A' }, { id: 'q2', text: 'B' }] }),
+    },
+  });
+  const qMerge = callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'merge_steer_queue' } });
+  assert.ok(qMerge.payload.httpEffects.some((e) => e.tag === 'op:chat_queue.merge'));
+
+  const sRem = callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'backend_op', resource: 'agent', target_id: 'ha-core:implicit', op: 'session_remove', arg1: '9', arg2: '', arg3: '' },
+  });
+  assert.equal(JSON.parse(sRem.payload.httpEffects[0].request.bodyJson).seq, 9);
 });

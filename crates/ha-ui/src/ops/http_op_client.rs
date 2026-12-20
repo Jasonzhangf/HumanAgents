@@ -7,6 +7,7 @@ pub enum HttpMethod {
     Get,
     Post,
     Put,
+    Delete,
 }
 
 /// Prepared HTTP request ready for thin WebView host `fetch` execution.
@@ -131,6 +132,32 @@ pub fn build_raw_put_request(
         build_raw_post_request(daemon_base_url, bearer_token, api_path, route_key, body_json)?;
     req.method = HttpMethod::Put;
     Ok(req)
+}
+
+/// Builds a direct `DELETE /api/<subpath>` request.
+pub fn build_raw_delete_request(
+    daemon_base_url: &str,
+    bearer_token: Option<&str>,
+    api_path: &str,
+    route_key: &str,
+) -> Result<PreparedHttpRequest, String> {
+    let clean = api_path.trim().trim_start_matches('/');
+    if clean.is_empty() || clean.contains("..") {
+        return Err("invalid api_path".to_string());
+    }
+    let base = daemon_base_url.trim().trim_end_matches('/');
+    let url = if base.is_empty() {
+        format!("/{clean}")
+    } else {
+        format!("{base}/{clean}")
+    };
+    Ok(PreparedHttpRequest {
+        method: HttpMethod::Delete,
+        url,
+        route_key: route_key.to_string(),
+        headers: default_json_headers(bearer_token, false),
+        body_json: None,
+    })
 }
 
 /// Builds a `GET /api/query/<subpath>` (or `GET /api/<subpath>`) request with optional `Bearer` authorization.

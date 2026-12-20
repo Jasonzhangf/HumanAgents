@@ -277,7 +277,10 @@ pub(crate) fn hydrate_startup_gate(store: &mut UiV2AppStore, val: &Value) {
     }
 }
 
-pub(crate) fn parse_agent_entries(proj_id: &str, agents_val: Option<&Value>) -> Vec<AgentSessionEntry> {
+pub(crate) fn parse_agent_entries(
+    proj_id: &str,
+    agents_val: Option<&Value>,
+) -> Vec<AgentSessionEntry> {
     let mut out = Vec::new();
     let Some(arr) = agents_val.and_then(Value::as_array) else {
         return out;
@@ -376,6 +379,22 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
                     .unwrap_or(ws_cwd)
                     .to_string();
                 let paused = p.get("paused").and_then(Value::as_bool).unwrap_or(false);
+                let high_concurrency = p
+                    .get("highConcurrency")
+                    .or_else(|| p.get("high_concurrency"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let max_concurrency = p
+                    .get("maxConcurrency")
+                    .or_else(|| p.get("max_concurrency"))
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .unwrap_or(4);
+                let berserk_mode = p
+                    .get("berserkMode")
+                    .or_else(|| p.get("berserk_mode"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let mut agents = parse_agent_entries(id, p.get("agents"));
                 let explicit_agent_key = agents
                     .iter()
@@ -399,6 +418,9 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
                     cwd,
                     pinned: is_local,
                     paused,
+                    high_concurrency,
+                    max_concurrency,
+                    berserk_mode,
                     running_count: 0,
                     alert_count: 0,
                     explicit_agent_key,
@@ -552,12 +574,182 @@ pub(crate) fn hydrate_nodes_and_metrics(store: &mut UiV2AppStore, val: &Value) {
     store.node_metrics = metric_rows;
 }
 
+fn parse_provider_pool_entry(p: &Value) -> Option<ProviderPoolOption> {
+    let id = p.get("id").and_then(Value::as_str).unwrap_or("").trim();
+    if id.is_empty() {
+        return None;
+    }
+    let label = p
+        .get("label")
+        .or_else(|| p.get("name"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(id)
+        .to_string();
+    let mut models = Vec::new();
+    if let Some(m) = p
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        models.push(m.to_string());
+    }
+    if let Some(marr) = p.get("models").and_then(Value::as_array) {
+        for mv in marr {
+            if let Some(ms) = mv
+                .as_str()
+                .or_else(|| mv.get("id").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if !models.iter().any(|x| x == ms) {
+                    models.push(ms.to_string());
+                }
+            }
+        }
+    }
+    let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    let authorized = p
+        .get("authorized")
+        .and_then(Value::as_bool)
+        .unwrap_or(enabled);
+    let healthy = enabled && authorized;
+    let kind = p
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("http")
+        .to_string();
+    let protocol = p
+        .get("protocol")
+        .and_then(Value::as_str)
+        .unwrap_or("responses")
+        .to_string();
+    let base_url = p
+        .get("baseUrl")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let max_tokens = p
+        .get("maxTokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(32_768);
+    let max_k = max_tokens / 1024;
+    let quota_note = if !enabled {
+        format!("{kind} · 已停用 · {max_k}K")
+    } else if authorized {
+        format!("{kind} · 在线可用 · max {max_k}K")
+    } else {
+        format!("{kind} · 待 OAuth 授权 · max {max_k}K")
+    };
+    Some(ProviderPoolOption {
+        id: id.to_string(),
+        label,
+        kind,
+        protocol,
+        base_url,
+        enabled,
+        max_tokens,
+        models,
+        healthy,
+        quota_note,
+    })
+}
+
+fn parse_role_routing_map(val: Option<&Value>) -> BTreeMap<String, RoleRoutingSlot> {
+    let mut map = BTreeMap::new();
+    let Some(obj) = val.and_then(Value::as_object) else {
+        return map;
+    };
+    for (role, slot_val) in obj {
+        let provider = str_or(slot_val, "provider", "providerId")
+            .unwrap_or("")
+            .to_string();
+        let model = str_or(slot_val, "model", "modelId")
+            .unwrap_or("")
+            .to_string();
+        let effort = str_or(slot_val, "effort", "reasoningEffort")
+            .unwrap_or("")
+            .to_string();
+        let failover_strategy = str_or(slot_val, "failoverStrategy", "failover_strategy")
+            .unwrap_or("on_failure")
+            .to_string();
+        let fallback_provider = str_or(slot_val, "fallbackProvider", "fallback_provider")
+            .unwrap_or("")
+            .to_string();
+        let fallback_model = str_or(slot_val, "fallbackModel", "fallback_model")
+            .unwrap_or("")
+            .to_string();
+        map.insert(
+            role.clone(),
+            RoleRoutingSlot {
+                provider,
+                model,
+                effort,
+                failover_strategy,
+                fallback_provider,
+                fallback_model,
+            },
+        );
+    }
+    map
+}
+
+pub(crate) fn hydrate_providers_config(store: &mut UiV2AppStore, val: &Value) {
+    let def_prov = str_or(val, "defaultProvider", "defaultProviderId").unwrap_or("");
+    let def_model = str_or(val, "defaultModel", "defaultModelId").unwrap_or("");
+    if !def_prov.is_empty() {
+        store.default_provider_id = def_prov.to_string();
+    }
+    if !def_model.is_empty() {
+        store.default_model_id = def_model.to_string();
+    }
+    if let Some(arr) = val
+        .get("pool")
+        .or_else(|| val.get("providers"))
+        .and_then(Value::as_array)
+    {
+        let mut pool = Vec::with_capacity(arr.len());
+        for p in arr {
+            if let Some(opt) = parse_provider_pool_entry(p) {
+                if opt.id == def_prov || store.provider_model.active_provider == "自动路由" {
+                    store.provider_model.active_provider = opt.label.clone();
+                    if !def_model.is_empty() {
+                        store.provider_model.active_model = def_model.to_string();
+                    } else if let Some(first_m) = opt.models.first() {
+                        store.provider_model.active_model = first_m.clone();
+                    }
+                    store.provider_model.quota_summary = opt.quota_note.clone();
+                    store.provider_model.quota_healthy = opt.healthy;
+                }
+                pool.push(opt);
+            }
+        }
+        store.provider_pool = pool;
+    }
+    if val.get("subagentDefaults").is_some() {
+        store.role_routing = parse_role_routing_map(val.get("subagentDefaults"));
+    }
+    if let Some(po_obj) = val.get("projectOverrides").and_then(Value::as_object) {
+        let mut overrides = BTreeMap::new();
+        for (pid, pval) in po_obj {
+            let sub = parse_role_routing_map(pval.get("subagentDefaults").or(Some(pval)));
+            overrides.insert(pid.clone(), sub);
+        }
+        store.provider_model.project_override_enabled =
+            !store.active_project_id.is_empty() && overrides.contains_key(&store.active_project_id);
+        store.project_provider_overrides = overrides;
+    }
+}
+
 pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
     if let Some(win) = val.get("contextWindowTokens").and_then(Value::as_u64) {
         store.provider_model.context_limit_tokens = u32::try_from(win).unwrap_or(262_144);
     }
     if let Some(bm) = val.get("busyInputMode").and_then(Value::as_str) {
         store.busy_input_mode = bm.to_string();
+    }
+    if let Some(mode) = str_or(val, "sandboxMode", "mode") {
+        store.provider_model.turbo_enabled = mode.eq_ignore_ascii_case("turbo");
     }
     if let Some(paused) = val
         .get("pauseState")
@@ -575,69 +767,31 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
         .get("defaultModel")
         .and_then(Value::as_str)
         .unwrap_or("");
+    if !def_prov.is_empty() {
+        store.default_provider_id = def_prov.to_string();
+    }
+    if !def_model.is_empty() {
+        store.default_model_id = def_model.to_string();
+    }
 
     if let Some(provs) = val.get("providers").and_then(Value::as_array) {
         let mut pool = Vec::new();
         for p in provs {
-            let id = p.get("id").and_then(Value::as_str).unwrap_or("").trim();
-            if id.is_empty() {
-                continue;
-            }
-            let label = p
-                .get("label")
-                .or_else(|| p.get("name"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(id)
-                .to_string();
-            let mut models = Vec::new();
-            if let Some(m) = p.get("model").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                models.push(m.to_string());
-            }
-            if let Some(marr) = p.get("models").and_then(Value::as_array) {
-                for mv in marr {
-                    if let Some(ms) = mv
-                        .as_str()
-                        .or_else(|| mv.get("id").and_then(Value::as_str))
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        if !models.iter().any(|x| x == ms) {
-                            models.push(ms.to_string());
-                        }
+            if let Some(opt) = parse_provider_pool_entry(p) {
+                if opt.id == def_prov || store.provider_model.active_provider == "自动路由" {
+                    store.provider_model.active_provider = opt.label.clone();
+                    if let Some(first_m) = opt.models.first() {
+                        store.provider_model.active_model = first_m.clone();
+                    } else if !def_model.is_empty() {
+                        store.provider_model.active_model = def_model.to_string();
                     }
+                    store.provider_model.quota_summary = opt.quota_note.clone();
+                    store.provider_model.quota_healthy = opt.healthy;
                 }
+                pool.push(opt);
             }
-            let authorized = p
-                .get("authorized")
-                .or_else(|| p.get("enabled"))
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let kind = p.get("kind").and_then(Value::as_str).unwrap_or("api");
-            let quota_note = if authorized {
-                format!("{kind} · 在线可用")
-            } else {
-                format!("{kind} · 待授权")
-            };
-            if id == def_prov || store.provider_model.active_provider == "自动路由" {
-                store.provider_model.active_provider = label.clone();
-                if let Some(first_m) = models.first() {
-                    store.provider_model.active_model = first_m.clone();
-                } else if !def_model.is_empty() {
-                    store.provider_model.active_model = def_model.to_string();
-                }
-                store.provider_model.quota_summary = quota_note.clone();
-                store.provider_model.quota_healthy = authorized;
-            }
-            pool.push(ProviderPoolOption {
-                id: id.to_string(),
-                label,
-                models,
-                healthy: authorized,
-                quota_note,
-            });
         }
-        if !pool.is_empty() {
+        if !pool.is_empty() && store.provider_pool.is_empty() {
             store.provider_pool = pool;
         }
     }

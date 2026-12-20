@@ -1,20 +1,21 @@
-//! Tier-2 Composite Surface Chip `C4 ComposerInjectChip` (`O12 UiCircuit2 + MC01 + MC04 + MC09`).
+//! Tier-2 Composite Surface Chip `C4 ComposerInjectChip` (`O12 UiCircuit2 + MC01 + MC04 + MC09 + MC11`).
 //!
-//! Renders the bottom Slash popup, attached image strip, targeted task ask/instruct pill,
-//! FIFO queued prompts Steer bar, input pill bar, and 3-button origin dock.
+//! Renders the bottom Slash popup, attached image strip, opt-in MCP pills bar (`MC11`),
+//! targeted task ask/instruct pill, FIFO queued prompts Steer bar, input pill bar,
+//! 3-button origin dock, and multimodal + opt-in MCP + Provider/Model inject drawer.
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
-    render_bento_grid, render_dot_label, render_planar_group_box, render_provider_model_picker,
-    BentoTileSpec, PlanarGroupRow,
+    render_bento_grid, render_dot_label, render_mcp_picker_chip, render_planar_group_box,
+    render_provider_model_picker, render_selected_mcp_pills_bar, BentoTileSpec, PlanarGroupRow,
 };
 use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, PrimaryScene, UiL0DomProjection,
     UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
+use crate::store::{QueuedPromptEntry, TargetTaskRef, UiV2AppStore};
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use crate::store::{TargetTaskRef, UiV2AppStore};
 
 pub struct ComposerDockViewModel<'a> {
     pub scene: PrimaryScene,
@@ -26,6 +27,8 @@ pub struct ComposerDockViewModel<'a> {
     pub voice_listening: bool,
     pub pending_image_count: usize,
     pub queued_prompts: &'a [String],
+    pub queued_items: &'a [QueuedPromptEntry],
+    pub selected_mcp_servers: &'a [String],
     pub target_ref: Option<&'a TargetTaskRef>,
     pub context_pct: u64,
 }
@@ -75,20 +78,24 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
         voice_listening: store.voice_listening,
         pending_image_count: store.pending_images.len(),
         queued_prompts: &store.queued_prompts,
+        queued_items: &store.queued_prompt_items,
+        selected_mcp_servers: &store.selected_mcp_servers,
         target_ref: store.target_task_ref.as_ref(),
         context_pct,
     })
 }
 
 fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, String> {
-    let mut out = String::with_capacity(3200);
+    let mut out = String::with_capacity(3800);
     out.push_str(r#"<footer class="ha-composer-zone" aria-label="指令输入与四角底栏">"#);
 
     if vm.slash_menu_open {
         out.push_str(
-            r#"<div class="slash-popup group-box" style="margin-bottom:8px;"><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">开启全新主会话轮次</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空排队队列、附图与引用锚点</span></button></div>"#,
+            r#"<div class="slash-popup group-box" style="margin-bottom:8px;"><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">开启全新主会话轮次</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空排队队列、已选 MCP、附图与引用锚点</span></button></div>"#,
         );
     }
+
+    out.push_str(&render_selected_mcp_pills_bar(vm.selected_mcp_servers));
 
     if vm.pending_image_count > 0 {
         out.push_str(&format!(
@@ -102,8 +109,17 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
     }
 
     if !vm.queued_prompts.is_empty() {
+        let item_btns = match vm.queued_items.first() {
+            Some(first) => {
+                let qid = escape_html(&first.id);
+                format!(
+                    r#"<button type="button" class="chip-btn" data-bop="chat_queue:{qid}:steer" title="立即将首条排队指令插队注入当前轮">立即插队</button><button type="button" class="chip-btn" data-bop="chat_queue:{qid}:delete" title="移除首条排队指令">×</button>"#
+                )
+            }
+            None => String::new(),
+        };
         out.push_str(&format!(
-            r#"<div class="queued-steer-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;margin-bottom:8px;border-radius:12px;background:#161616;border:1px solid rgba(255,255,255,0.09);font-size:12px;"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{} · 「{}」</span><button type="button" class="chip-btn" data-ui-act="merge-steer-queue" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">合并 Steer ({})</button></div>"#,
+            r#"<div class="queued-steer-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;margin-bottom:8px;border-radius:12px;background:#161616;border:1px solid rgba(255,255,255,0.09);font-size:12px;"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{} · 「{}」</span><div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">{item_btns}<button type="button" class="chip-btn" data-ui-act="merge-steer-queue" style="background:#ffffff;color:#000000;font-weight:650;">合并 Steer ({})</button></div></div>"#,
             render_dot_label(DotSemantic::Normal, "排队待发", true),
             escape_html(&vm.queued_prompts[0]),
             vm.queued_prompts.len()
@@ -153,9 +169,18 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
         } else {
             DotSemantic::None
         };
+        let inject_title = if vm.selected_mcp_servers.is_empty() {
+            format!("多模态图片、按需 MCP 与模型上下文 ({}%)", vm.context_pct)
+        } else {
+            format!(
+                "多模态图片、MCP ({} 项已选) 与模型上下文 ({}%)",
+                vm.selected_mcp_servers.len(),
+                vm.context_pct
+            )
+        };
         out.push_str(&format!(
-            r#"<div class="composer-pill-bar" style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:24px;background:#161616;border:1px solid rgba(255,255,255,0.11);"><button type="button" class="corner-circle-btn" data-route="nav.composer_inject" title="多模态图片与模型上下文 ({}%)" aria-label="展开多模态与模型注入">＋</button><input type="text" id="ha-composer-input" class="composer-text-input" value="{}" placeholder="{}" autocomplete="off" style="flex:1;min-width:0;background:transparent;border:none;color:#ffffff;font-size:14px;outline:none;" /><button type="button" class="corner-circle-btn" data-ui-act="toggle-voice" aria-label="语音输入">{}</button><button type="button" class="corner-circle-btn is-send" data-ui-act="submit-prompt" style="background:#ffffff;color:#000000;font-weight:700;" aria-label="发送">↑</button></div>"#,
-            vm.context_pct,
+            r#"<div class="composer-pill-bar" style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:24px;background:#161616;border:1px solid rgba(255,255,255,0.11);"><button type="button" class="corner-circle-btn" data-route="nav.composer_inject" title="{}" aria-label="展开多模态、按需 MCP 与模型注入">＋</button><input type="text" id="ha-composer-input" class="composer-text-input" value="{}" placeholder="{}" autocomplete="off" style="flex:1;min-width:0;background:transparent;border:none;color:#ffffff;font-size:14px;outline:none;" /><button type="button" class="corner-circle-btn" data-ui-act="toggle-voice" aria-label="语音输入">{}</button><button type="button" class="corner-circle-btn is-send" data-ui-act="submit-prompt" style="background:#ffffff;color:#000000;font-weight:700;" aria-label="发送">↑</button></div>"#,
+            escape_html(&inject_title),
             escape_html(vm.draft),
             escape_html(&placeholder),
             render_icon_svg(IconId::VoiceWave, 16, voice_dot)
@@ -294,12 +319,18 @@ fn emit_composer_inject_drawer_html(store: &UiV2AppStore) -> String {
         highlighted: false,
     }];
 
-    let mut out = String::with_capacity(2800);
+    let mut out = String::with_capacity(3800);
     out.push_str(
         r#"<div class="settings-sec-label"><span>多模态附件与目录授权</span><span>Multimodal</span></div>"#,
     );
     out.push_str(&render_bento_grid("data-bridge-pick", &media_tiles));
     out.push_str(&render_planar_group_box(&busy_rows));
+    out.push_str(&render_mcp_picker_chip(
+        &store.mcp_servers,
+        &store.mcp_candidates,
+        &store.selected_mcp_servers,
+        false,
+    ));
     out.push_str(
         r#"<div class="settings-sec-label" style="margin-top:12px;"><span>两步式 Provider → 模型与上下文预算</span><span>MC09</span></div>"#,
     );
@@ -317,7 +348,7 @@ mod tests {
     use crate::store::UiV2Action;
 
     #[test]
-    fn renders_slash_popup_queued_steer_bar_and_multimodal_mc09_drawer() {
+    fn renders_slash_popup_queued_steer_bar_and_multimodal_mc09_mc11_drawer() {
         let mut store = UiV2AppStore::new(392);
         store
             .apply_action(UiV2Action::ComposerInput {
@@ -327,10 +358,12 @@ mod tests {
         let dock = render_composer_dock_chip(&store).unwrap();
         assert!(dock.contains("/compact"));
         assert!(dock.contains("合并 Steer (1)"));
+        assert!(dock.contains("立即插队"));
         assert!(dock.contains("CEO 主页"));
 
         let drawer = render_composer_inject_drawer_chip(&store);
         assert!(drawer.contains("相册与截图直传"));
+        assert!(drawer.contains("按需 MCP 插件选择"));
         assert!(drawer.contains("Queue 排队"));
         assert!(drawer.contains("Codex OAuth ›"));
         assert!(!drawer.contains("3b82f6"));

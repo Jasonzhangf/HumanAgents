@@ -83,6 +83,20 @@ export function createRuntimeSyncController({
   const readLastLocalSelection = () => {
     if (state.activeNodeId) return null;
     try {
+      const params = new URLSearchParams(window.location.search || '');
+      const urlProj = String(params.get('project') || '').trim();
+      const urlAgent = String(params.get('agent') || '').trim();
+      if (urlProj || urlAgent) {
+        const derivedProj = urlProj || (urlAgent.includes(':') ? urlAgent.split(':')[0] : 'global') || 'global';
+        const derivedAgent = urlAgent || (derivedProj === 'global' ? 'global:ceo' : `${derivedProj}:explicit`);
+        return {
+          projId: derivedProj,
+          agentKey: derivedAgent,
+          scopeType: derivedProj === 'global' ? 'global' : 'project',
+        };
+      }
+    } catch {}
+    try {
       const parsed = JSON.parse(localStorage.getItem(LAST_SELECTION_STORAGE_KEY) || 'null');
       if (parsed && typeof parsed.agentKey === 'string' && parsed.agentKey && typeof parsed.projId === 'string' && parsed.projId) {
         return parsed;

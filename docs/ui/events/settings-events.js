@@ -389,6 +389,14 @@ export function registerSettingsEvents(ctx) {
   };
 
   const SETTINGS_ACTION_TABLE = [
+    ['[data-switch-ui-v2]', (_btn, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const projId = String(state.projId || 'global').trim() || 'global';
+      const agentKey = String(state.agentKey || 'global:ceo').trim() || 'global:ceo';
+      const qs = new URLSearchParams({ project: projId, agent: agentKey });
+      window.location.assign(`/v2/?${qs.toString()}`);
+    }],
     ['[data-open-settings-modal]', (btn, e) => openModalTab(btn.getAttribute('data-open-settings-modal') || 'providers')(btn, e)],
     ['button[data-open-providers-modal]', openModalTab('providers')],
   ];

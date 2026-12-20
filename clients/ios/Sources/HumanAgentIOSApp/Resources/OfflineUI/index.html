@@ -327,6 +327,16 @@
           badgeCount: Number(res.payload.pendingApprovals || 0),
         });
       }
+      if (typeof window.history?.replaceState === 'function' && typeof res.payload.activeAgentKey === 'string' && res.payload.activeAgentKey) {
+        const ak = res.payload.activeAgentKey;
+        const pid = (res.scene === 'ceo_origin_home' || ak === 'global:ceo' || !res.payload.activeProjectId)
+          ? 'global'
+          : res.payload.activeProjectId;
+        const urlObj = new URL(window.location.href);
+        urlObj.searchParams.set('project', pid);
+        urlObj.searchParams.set('agent', ak);
+        window.history.replaceState(null, '', `${urlObj.pathname}?${urlObj.searchParams.toString()}${urlObj.hash || ''}`);
+      }
       if (res.payload.sseUrl) ensureSseConnected(res.payload.sseUrl);
       if (Array.isArray(res.payload.httpEffects)) {
         for (const ef of res.payload.httpEffects) {
@@ -411,6 +421,82 @@
     function clearEl(id) {
       const el = document.getElementById(id);
       if (el) el.value = '';
+    }
+
+    let speechRec = null;
+    let speechListening = false;
+    function toggleRealVoiceInput() {
+      const SpeechCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechCtor) {
+        dispatchAction({
+          act: 'backend_op',
+          resource: 'client',
+          target_id: 'voice',
+          op: 'status_notice',
+          arg1: '当前浏览器或 WebView 不支持 Web Speech 语音输入，请使用系统听写快捷键',
+          arg2: '',
+          arg3: '',
+        });
+        return;
+      }
+      if (speechListening && speechRec) {
+        speechListening = false;
+        try { speechRec.stop(); } catch {}
+        dispatchAction({ act: 'toggle_voice' });
+        return;
+      }
+      try {
+        const rec = new SpeechCtor();
+        rec.lang = 'zh-CN';
+        rec.interimResults = false;
+        rec.continuous = false;
+        rec.onresult = (ev) => {
+          const chunks = [];
+          for (let i = ev.resultIndex || 0; i < ev.results.length; i += 1) {
+            const tr = ev.results[i] && ev.results[i][0] ? String(ev.results[i][0].transcript || '').trim() : '';
+            if (tr) chunks.push(tr);
+          }
+          const transcript = chunks.join(' ');
+          if (!transcript) return;
+          const inp = document.getElementById('ha-composer-input');
+          const nextVal = inp && inp.value ? `${inp.value} ${transcript}` : transcript;
+          if (inp) inp.value = nextVal;
+          dispatchAction({ act: 'composer_input', text: nextVal }, true);
+        };
+        rec.onerror = (ev) => {
+          const code = ev && ev.error ? String(ev.error) : 'unknown';
+          dispatchAction({
+            act: 'backend_op',
+            resource: 'client',
+            target_id: 'voice',
+            op: 'status_notice',
+            arg1: `语音识别中断 (${code})`,
+            arg2: '',
+            arg3: '',
+          });
+        };
+        rec.onend = () => {
+          if (speechListening) {
+            speechListening = false;
+            dispatchAction({ act: 'toggle_voice' });
+          }
+        };
+        speechRec = rec;
+        rec.start();
+        speechListening = true;
+        dispatchAction({ act: 'toggle_voice' });
+      } catch (err) {
+        speechListening = false;
+        dispatchAction({
+          act: 'backend_op',
+          resource: 'client',
+          target_id: 'voice',
+          op: 'status_notice',
+          arg1: `无法启动语音输入：${String(err && err.message ? err.message : err)}`,
+          arg2: '',
+          arg3: '',
+        });
+      }
     }
 
     rootEl.addEventListener('click', (ev) => {
@@ -553,6 +639,52 @@
           const u = valOf('input-browser-url');
           blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'backend_op', resource: 'browser', target_id: 'local', op: 'open', arg1: u, arg2: '', arg3: '' });
+        }
+        if (f === 'mcp-upsert') {
+          const name = valOf('input-mcp-name');
+          const transport = valOf('input-mcp-transport') || 'stdio';
+          const target = valOf('input-mcp-target');
+          const args = valOf('input-mcp-args');
+          if (!name || !target) return;
+          clearEl('input-mcp-name');
+          clearEl('input-mcp-target');
+          clearEl('input-mcp-args');
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'mcp', target_id: name, op: 'upsert', arg1: transport, arg2: target, arg3: args });
+        }
+        if (f === 'provider-upsert') {
+          const id = valOf('input-prov-id');
+          if (!id) return;
+          const label = valOf('input-prov-label') || id;
+          const kind = valOf('input-prov-kind') || 'http';
+          const protocol = valOf('input-prov-proto') || 'responses';
+          const baseUrl = valOf('input-prov-base');
+          const apiKey = valOf('input-prov-key');
+          const model = valOf('input-prov-model');
+          const maxTok = Number(valOf('input-prov-maxtok') || 32768) || 32768;
+          const payload = {
+            id,
+            label,
+            kind,
+            protocol,
+            ...(baseUrl ? { baseUrl } : {}),
+            ...(apiKey ? { apiKey } : {}),
+            ...(model ? { model, models: [model] } : {}),
+            maxTokens: maxTok,
+            enabled: true,
+          };
+          clearEl('input-prov-key');
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'provider', target_id: id, op: 'upsert', arg1: JSON.stringify(payload), arg2: '', arg3: '' });
+        }
+        if (f === 'provider-role-route') {
+          const slot = valOf('input-role-slot') || 'worker';
+          const prov = valOf('input-role-prov');
+          const model = valOf('input-role-model');
+          const failover = valOf('input-role-failover') || 'on_failure';
+          if (!prov) return;
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'provider', target_id: slot, op: 'set_role_route', arg1: prov, arg2: model, arg3: failover });
         }
       }
 
@@ -735,6 +867,10 @@
           blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'add_allowed_path', path: pathVal });
         }
+        if (ds.uiAct === 'toggle-voice') {
+          blurDrawerInputOnUserCommit();
+          return void toggleRealVoiceInput();
+        }
         const map = {
           'close-overlays': { act: 'close_overlays' },
           'exit-drill': { act: 'exit_drill' },
@@ -744,7 +880,6 @@
           'takeover-browser': { act: 'open_panel', panel_tab: 'browser' },
           'client-check-update': { act: 'refresh_live_state' },
           'toggle-drawer-full': { act: 'toggle_drawer_fullscreen' },
-          'toggle-voice': { act: 'toggle_voice' },
           'toggle-global-pause': { act: 'toggle_global_pause' },
           'toggle-token-vis': { act: 'toggle_token_visibility' },
           'toggle-token-mask': { act: 'toggle_token_visibility' },
@@ -836,6 +971,13 @@
         ...(window.__HA_CLIENT_BOOTSTRAP__ ? { bootstrap: window.__HA_CLIENT_BOOTSTRAP__ } : {}),
       });
       processWasmResponse(bootRes, false);
+      const initAgent = String(params.get('agent') || '').trim();
+      const initProj = String(params.get('project') || '').trim();
+      if (initAgent) {
+        dispatchAction({ act: 'select_session', agent_key: initAgent }, true);
+      } else if (initProj) {
+        dispatchAction({ act: 'select_project', project_id: initProj }, true);
+      }
     }
 
     bootUiV2().catch((err) => {

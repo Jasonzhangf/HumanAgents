@@ -5,19 +5,22 @@
 //! leakage in live mode, zero float formatting (`flt2dec`), and zero `TaskSnapshot::clone` bloat.
 
 use crate::icons::DotSemantic;
-use crate::micro_chips::{DiscoveredHostNode, PresentItem, ToolTraceItem};
+use crate::micro_chips::{
+    DiscoveredHostNode, McpCandidateRow, McpServerRow, PresentItem, ToolTraceItem,
+};
 use crate::ops::{
-    build_query_get_request, build_raw_post_request, build_raw_put_request, build_sse_events_url,
-    classify_http_response_issue, is_bridge_command_supported, normalize_daemon_endpoint,
-    BootstrapEndpointEntry, BridgeCommand, ClientBootstrap, ClientCapabilities, ClientPlatform,
-    ConnProfileKind, HostHttpEffect, CLIENT_BRIDGE_PROTOCOL_VERSION,
+    build_query_get_request, build_raw_delete_request, build_raw_post_request,
+    build_raw_put_request, build_sse_events_url, classify_http_response_issue,
+    is_bridge_command_supported, normalize_daemon_endpoint, BootstrapEndpointEntry, BridgeCommand,
+    ClientBootstrap, ClientCapabilities, ClientPlatform, ConnProfileKind, HostHttpEffect,
+    CLIENT_BRIDGE_PROTOCOL_VERSION,
 };
 use crate::store::{
     AgentSessionEntry, ApprovalInboxItem, AskUserCard, BrowserLiveState, BugLedgerItem,
     CheckpointNodeEntry, ConversationTurnEntry, DaemonPermissionRow, DesignSessionRow,
-    MemoryReviewItem, NodeMetricRow, PatrolStatusRow, ProviderPoolOption, TargetTaskRef,
-    TaskDetailView, TicketLedgerRow, UiV2AppStore, UsageStatsSummary, VaultEntryRow,
-    WorkspaceEntryRow, WorkspaceProjectEntry,
+    MemoryReviewItem, NodeMetricRow, PatrolStatusRow, ProviderPoolOption, QueuedPromptEntry,
+    RoleRoutingSlot, TargetTaskRef, TaskDetailView, TicketLedgerRow, UiV2AppStore,
+    UsageStatsSummary, VaultEntryRow, WorkspaceEntryRow, WorkspaceProjectEntry,
 };
 use ha_types::{ReviewReceipt, SubagentRole, TaskCategory, TaskSnapshot, TaskStatus};
 use serde_json::Value;
@@ -76,9 +79,6 @@ pub(crate) fn value_as_u64_rounded(v: &Value) -> Option<u64> {
             .or_else(|| v.as_f64().map(|f| if f > 0.0 { f as u64 } else { 0 }))
     })
 }
-
-/// Clears all offline unit-test demo fixtures when booting in real `live_sync: true` mode so `/v2/`
-/// never displays mock projects, mock turns, mock queued prompts, or mock tasks.
 
 mod actions;
 mod bootstrap;

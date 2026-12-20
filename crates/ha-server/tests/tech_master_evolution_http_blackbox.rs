@@ -30,7 +30,9 @@ async fn spawn_test_server() -> (String, Arc<KernelRuntime>, PathBuf, tokio::tas
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        if let Err(err) = axum::serve(listener, app).await {
+        eprintln!("test server exited: {err}");
+    }
     });
     (format!("http://{addr}"), rt, dir, handle)
 }
@@ -116,5 +118,7 @@ async fn tech_master_evolution_http_queries_and_debug_context_isolation() {
     assert!(!ceo_sys.contains(marker));
 
     srv.abort();
-    let _ = std::fs::remove_dir_all(&dir);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).expect("cleanup test dir");
+    }
 }
