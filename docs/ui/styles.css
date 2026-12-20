@@ -10122,3 +10122,466 @@ details.live-step-item.is-running > .live-step-row .live-step-icon { color: #e4e
     grid-template-columns: 1fr;
   }
 }
+
+/* === Frameless Monochrome Session & White Breathing Status System === */
+@keyframes ha-white-breathe {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.86);
+    box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.42);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+    box-shadow: 0 0 0 5px rgba(255, 255, 255, 0);
+  }
+}
+
+@keyframes ha-white-ripple {
+  0% {
+    opacity: 0.52;
+    transform: scale(0.95);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.45);
+  }
+}
+
+@keyframes ha-white-idle-breathe {
+  0%, 100% { opacity: 0.36; }
+  50% { opacity: 0.85; }
+}
+
+@keyframes ha-white-sheen {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* White breathing status indicators */
+.codex-live-spinner {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border: none;
+  border-radius: 999px;
+  background: #f4f4f5;
+  flex-shrink: 0;
+  animation: ha-white-breathe 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+.codex-live-spinner::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.62);
+  pointer-events: none;
+  animation: ha-white-ripple 2.1s cubic-bezier(0.2, 0, 0, 1) infinite;
+}
+.is-stall-suspected .codex-live-spinner {
+  background: #f87171;
+}
+.is-stall-suspected .codex-live-spinner::after {
+  border-color: rgba(248, 113, 113, 0.58);
+}
+
+.pulse-dot,
+.live-delegated-root.is-live-running .pulse-dot,
+.live-delegated-child.is-live-running .pulse-dot,
+.pc-item-card.is-live-running .pulse-dot,
+.pc-project-task-row.is-live-running .pulse-dot,
+.pc-project-group-summary .pulse-dot {
+  background: #f4f4f5;
+  animation: ha-white-breathe 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.codex-queued-dot {
+  color: rgba(244, 244, 245, 0.72);
+  animation: ha-white-idle-breathe 2.6s ease-in-out infinite;
+}
+
+.codex-live-card.is-shimmering .codex-live-title {
+  background: linear-gradient(90deg, rgba(244, 244, 245, 0.76) 0%, #ffffff 50%, rgba(244, 244, 245, 0.76) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: ha-white-sheen 2.8s linear infinite;
+}
+
+/* Frameless live zone, running task rows, intake & delegated feeds */
+.live-zone {
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 0;
+  background: transparent;
+  padding: 10px 0 4px;
+}
+
+.live-fold-chevron,
+details:not([open]) > summary .live-fold-chevron,
+details[open] > summary .live-fold-chevron,
+.live-zone-fold-hint,
+details.live-zone:not([open]) .live-zone-fold-hint,
+details.live-zone[open] .live-zone-fold-hint {
+  border: none;
+  background: transparent;
+  color: rgba(244, 244, 245, 0.56);
+  padding: 2px 4px;
+}
+.live-zone-toggle:hover .live-fold-chevron,
+.live-zone-toggle:hover .live-zone-fold-hint {
+  color: #f4f4f5;
+}
+
+.task-card,
+.task-card.active-run,
+.task-card.succeeded,
+.task-card.failed,
+.task-card.blocked,
+.task-card.active-run.is-stall-suspected,
+.task-card.selected-focus,
+.codex-live-card {
+  border: none;
+  background: transparent;
+  border-radius: 8px;
+  padding: 4px 0;
+  box-shadow: none;
+}
+.codex-live-summary {
+  padding: 5px 2px;
+  border-radius: 8px;
+  transition: background-color 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+.codex-live-summary:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+.codex-live-body {
+  border-top: none;
+  border-left: 1px solid rgba(255, 255, 255, 0.09);
+  margin-left: 3px;
+  padding: 4px 0 6px 12px;
+}
+
+.live-timeline-card,
+.live-intake-card,
+.live-intake-card.is-retrying {
+  border: none;
+  background: transparent;
+  border-radius: 0;
+  border-left: 1.5px solid rgba(255, 255, 255, 0.14);
+  padding: 4px 0 4px 10px;
+}
+
+.live-delegated-root,
+.live-delegated-root.is-live-running,
+.live-delegated-child,
+.live-subagent-card,
+.live-subagent-card.is-live-running,
+.live-subagent-card.is-completed,
+.live-subagent-card.is-handoff,
+.live-subagent-card.is-problem,
+.live-tool-trail,
+.live-milestone-box {
+  border: none;
+  background: transparent;
+  border-radius: 0;
+  padding: 4px 0;
+}
+.live-delegated-children {
+  border-left: 1px solid rgba(255, 255, 255, 0.1);
+  padding-left: 10px;
+}
+
+.session-board-jump-bar,
+.session-live-design-row {
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  background: transparent;
+  border-radius: 0;
+  padding: 6px 2px;
+}
+
+.pc-item-card.is-live-running,
+.pc-project-task-row.is-live-running {
+  border-color: transparent;
+  animation: none;
+}
+
+/* Frameless monochrome inline metadata & ghost controls */
+.codex-live-chain-pill,
+.codex-live-chain-pill.subtle {
+  border: none;
+  background: transparent;
+  color: rgba(244, 244, 245, 0.72);
+  padding: 1px 4px;
+  border-radius: 5px;
+  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), color 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+.codex-live-chain-pill:hover {
+  border: none;
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+
+.live-activity-timer,
+.live-activity-timer.is-compact,
+.live-activity-timer.is-live-green,
+.live-activity-timer.is-waiting,
+.live-activity-timer.is-settled {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: rgba(244, 244, 245, 0.56);
+}
+.live-activity-timer.is-stalled {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: #fca5a5;
+}
+
+.codex-live-model-pill,
+.live-delegated-wave-pill,
+.live-delegated-ticket-pill,
+.live-tool-badge,
+.live-milestone-tag {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: rgba(244, 244, 245, 0.52);
+}
+
+.task-live-stats-bar,
+.task-live-stat-chip {
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  gap: 10px;
+}
+.task-live-stat-chip strong,
+.task-live-stat-chip code,
+.task-live-stat-chip.is-model code,
+.task-live-stat-chip.is-cache-high strong,
+.task-live-stat-chip.is-cache-low strong {
+  color: #e4e4e7;
+}
+
+.codex-branch-chip {
+  border: none;
+  background: rgba(255, 255, 255, 0.04);
+  color: #e4e4e7;
+  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+.codex-branch-chip:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.codex-branch-role {
+  color: rgba(244, 244, 245, 0.62);
+}
+
+/* Frameless task conclusion cards, event cards & message action buttons */
+.task-conclusion-banner {
+  border: none;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  background: transparent;
+  border-radius: 0;
+  padding: 4px 0 6px;
+}
+.task-conclusion-stamp {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: #f4f4f5;
+  font-weight: 600;
+}
+.msg.msg-task-conclusion.is-failed .task-conclusion-stamp {
+  border: none;
+  background: transparent;
+  color: #fca5a5;
+}
+.msg.msg-task-conclusion.is-stopped .task-conclusion-stamp,
+.msg.msg-task-conclusion.is-blocked .task-conclusion-stamp {
+  border: none;
+  background: transparent;
+  color: rgba(244, 244, 245, 0.66);
+}
+.task-conclusion-delivery-pill {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: rgba(244, 244, 245, 0.5);
+}
+.task-conclusion-summary-strip,
+.task-conclusion-lineage,
+.task-conclusion-milestone-list {
+  border: none;
+  border-left: 1.5px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  border-radius: 0;
+  padding: 2px 0 2px 10px;
+}
+.task-conclusion-summary-label,
+.task-conclusion-lineage-label {
+  color: #d4d4d8;
+}
+.task-conclusion-step-chip,
+.task-conclusion-step-chip.is-ok {
+  border: none;
+  background: rgba(255, 255, 255, 0.05);
+  color: #e4e4e7;
+}
+.task-conclusion-step-chip.is-fail {
+  border: none;
+  background: rgba(239, 68, 68, 0.1);
+  color: #fca5a5;
+}
+.task-conclusion-footer,
+.msg.msg-task-conclusion.is-stopped .task-conclusion-footer,
+.msg.msg-task-conclusion.is-blocked .task-conclusion-footer {
+  color: rgba(244, 244, 245, 0.42);
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+.msg.msg-task-conclusion.is-failed .task-conclusion-footer {
+  color: #fca5a5;
+}
+
+.msg.event-card-msg,
+.msg.event-card-msg.is-succeeded,
+.msg.event-card-msg.is-waiting,
+.msg.event-card-msg.is-failed {
+  border: none;
+  border-left: 1.5px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  border-radius: 0;
+  padding: 4px 0 4px 12px;
+}
+.msg.event-card-msg.is-failed {
+  border-left-color: rgba(248, 113, 113, 0.45);
+}
+.event-card-item {
+  border: none;
+  background: transparent;
+  border-radius: 0;
+  padding: 3px 0;
+}
+.event-card-status,
+.event-card-status.is-succeeded,
+.event-card-status.is-waiting,
+.event-card-status.is-stopped,
+.event-card-proj-pill,
+.event-card-proj-pill.is-done,
+.event-card-proj-pill.is-running,
+.msg-source-live.is-running {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: rgba(244, 244, 245, 0.72);
+}
+.event-card-status.is-failed {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: #fca5a5;
+}
+.msg-source-live.is-running:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+.event-card-dot.is-succeeded {
+  background: #f4f4f5;
+}
+
+#chat-feed .msg-actions .subtle-btn,
+.task-conclusion-banner-actions .subtle-btn,
+.composer-path-summary-btn {
+  border: none;
+  background: transparent;
+  color: rgba(244, 244, 245, 0.48);
+  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), color 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+#chat-feed .msg-actions .subtle-btn:hover,
+.task-conclusion-banner-actions .subtle-btn:hover,
+.composer-path-summary-btn:hover {
+  border: none;
+  color: #f4f4f5;
+  background: rgba(255, 255, 255, 0.07);
+}
+#chat-feed .msg-actions .subtle-btn:focus-visible,
+.task-conclusion-banner-actions .subtle-btn:focus-visible,
+.composer-path-summary-btn:focus-visible,
+.codex-live-chain-pill:focus-visible,
+.codex-live-summary:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.45);
+  outline-offset: 2px;
+}
+
+/* Restrained monochrome composer toolbar & mobile overlap fix */
+.composer-mcp-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: transparent;
+  background-image: none;
+  color: rgba(244, 244, 245, 0.68);
+  font-size: 12px;
+  line-height: 18px;
+  width: auto;
+  flex-shrink: 0;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms cubic-bezier(0.2, 0, 0, 1), border-color 140ms cubic-bezier(0.2, 0, 0, 1), color 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+.composer-mcp-picker-btn:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #f4f4f5;
+}
+.composer-mcp-picker-btn.is-active,
+.composer-mcp-chip,
+.turbo-pill.active {
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.1);
+  color: #f4f4f5;
+}
+.composer-mcp-picker-btn.is-active .composer-mcp-dot {
+  background: #f4f4f5;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.24);
+}
+.composer-provider-picker-btn {
+  background-image: none;
+  padding-right: 10px;
+}
+
+@media (max-width: 759px) {
+  .composer-provider-picker-btn {
+    width: auto;
+    flex: 0 1 auto;
+    max-width: 170px;
+  }
+  .composer-mcp-picker-btn {
+    width: auto;
+    flex: 0 0 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .codex-live-spinner,
+  .codex-live-spinner::after,
+  .pulse-dot,
+  .live-delegated-root.is-live-running .pulse-dot,
+  .live-delegated-child.is-live-running .pulse-dot,
+  .pc-item-card.is-live-running .pulse-dot,
+  .pc-project-task-row.is-live-running .pulse-dot,
+  .pc-project-group-summary .pulse-dot,
+  .codex-queued-dot,
+  .codex-live-card.is-shimmering .codex-live-title {
+    animation: none;
+  }
+  .codex-live-spinner::after {
+    opacity: 0;
+  }
+}
