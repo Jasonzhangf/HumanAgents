@@ -1288,7 +1288,7 @@ impl KernelRuntime {
         let observed = observe();
         let action = ha_operators::subjects::s5_turn_settlement::s5_pi_rpc_turn_settlement()
             .run(
-                &(),
+                &ha_operators::subjects::s5_turn_settlement::S5PiRpcTurnSettlementPolicyTable,
                 ha_operators::subjects::s5_turn_settlement::PiRpcTurnSettlementRequest::State {
                     committed: terminal_outcome_committed,
                     has_controller_abort_reason: controller_abort_reason.is_some()

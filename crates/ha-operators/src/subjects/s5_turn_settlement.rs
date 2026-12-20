@@ -1297,15 +1297,19 @@ fn match_opt<T: PartialEq>(expected: Option<T>, actual: T) -> bool {
     expected.is_none_or(|v| v == actual)
 }
 
+/// Typed cold policy slot for `S5PiRpcTurnSettlement`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct S5PiRpcTurnSettlementPolicyTable;
+
 fn decide_pi_rpc_turn_settlement_step(
-    _policy: &(),
+    _policy: &S5PiRpcTurnSettlementPolicyTable,
     req: PiRpcTurnSettlementRequest,
 ) -> Result<PiRpcTurnSettlementRequest, String> {
     Ok(req)
 }
 
 fn select_pi_rpc_turn_settlement_action(
-    _policy: &(),
+    _policy: &S5PiRpcTurnSettlementPolicyTable,
     req: PiRpcTurnSettlementRequest,
 ) -> Result<PiRpcTurnSettlementAction, String> {
     let PiRpcTurnSettlementRequest::State {
@@ -1333,12 +1337,7 @@ fn select_pi_rpc_turn_settlement_action(
 
 /// Compile-time wired Pi RPC turn settlement chip (`S5PiRpcTurnSettlement`).
 #[compile_chips(typed)]
-pub fn s5_pi_rpc_turn_settlement(
-) -> impl CompositeChip<
-    (),
-    PiRpcTurnSettlementRequest,
-    PiRpcTurnSettlementAction,
-> {
+pub fn s5_pi_rpc_turn_settlement() -> impl CompositeChip<S5PiRpcTurnSettlementPolicyTable, PiRpcTurnSettlementRequest, PiRpcTurnSettlementAction> {
     StaticChain::bind_chips(
         "S5PiRpcTurnSettlement",
         "pi_rpc_turn_settlement_request",

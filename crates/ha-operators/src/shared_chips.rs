@@ -151,7 +151,6 @@ pub fn actor_project_attribution_chip<'a>() -> impl CompositeChip<SharedChipPoli
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct S5ToolBatchPolicyTable { pub enforcement_hard: bool, pub max_tool_calls: usize, pub max_changed_files: usize, pub max_changes: usize, pub with_diff: usize, pub max_diff_chars: usize }
-pub const S5_TOOL_BATCH_POLICY_TABLE: S5ToolBatchPolicyTable = S5ToolBatchPolicyTable { enforcement_hard: true, max_tool_calls: 32, max_changed_files: 64, max_changes: 64, with_diff: 8, max_diff_chars: 12000 };
 
 #[derive(Debug, Clone, Default)]
 pub struct S5ToolBatchBudgetRequest { pub used_calls: usize, pub existing_paths: Vec<String>, pub call_write_paths: Vec<Option<String>> }
@@ -809,12 +808,7 @@ fn shared_review_receipt_eval(
 }
 
 #[compile_chips(typed)]
-pub fn shared_review_receipt_chip<'a>(
-) -> impl CompositeChip<
-    SharedReviewReceiptPolicyTable,
-    SharedReviewReceiptRequest<'a>,
-    SharedReviewReceiptOutcome,
-> {
+pub fn shared_review_receipt_chip<'a>() -> impl CompositeChip<SharedReviewReceiptPolicyTable, SharedReviewReceiptRequest<'a>, SharedReviewReceiptOutcome> {
     StaticChain::bind_chips(
         "SharedReviewReceiptChip",
         "review_receipt_request",
@@ -912,12 +906,7 @@ fn shared_task_card_project(
 }
 
 #[compile_chips(typed)]
-pub fn shared_task_card_projection_chip<'a>(
-) -> impl CompositeChip<
-    SharedChipPolicyTable,
-    SharedTaskCardProjectionRequest<'a>,
-    SharedTaskCardSummary,
-> {
+pub fn shared_task_card_projection_chip<'a>() -> impl CompositeChip<SharedChipPolicyTable, SharedTaskCardProjectionRequest<'a>, SharedTaskCardSummary> {
     StaticChain::bind_chips(
         "SharedTaskCardProjectionChip",
         "task_card_projection_request",

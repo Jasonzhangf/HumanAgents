@@ -2231,8 +2231,12 @@ struct ReviewDelegationGateRule {
     evaluate: bool,
 }
 
+/// Typed cold policy slot for `S5ReviewTierPlan`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct S5ReviewTierPlanPolicyTable;
+
 fn plan_review_tier_step(
-    _policy: &(),
+    _policy: &S5ReviewTierPlanPolicyTable,
     req: ReviewTierPlanRequest,
 ) -> Result<(ReviewTierPlanRequest, ReviewTier), String> {
     let rule = appsdk_table_engine::find_rule(REVIEW_TIER_MODE_TABLE, |r| r.mode == req.mode)
@@ -2257,7 +2261,7 @@ fn plan_review_tier_step(
 }
 
 fn decide_review_delegation_step(
-    _policy: &(),
+    _policy: &S5ReviewTierPlanPolicyTable,
     (req, tier): (ReviewTierPlanRequest, ReviewTier),
 ) -> Result<ReviewTierPlanDecision, String> {
     let d = req.delegation;
@@ -2280,12 +2284,7 @@ fn decide_review_delegation_step(
 
 /// Compile-time wired review-tier + delegation gate chip (`S5ReviewTierPlan`).
 #[compile_chips(typed)]
-pub fn s5_review_tier_plan(
-) -> impl CompositeChip<
-    (),
-    ReviewTierPlanRequest,
-    ReviewTierPlanDecision,
-> {
+pub fn s5_review_tier_plan() -> impl CompositeChip<S5ReviewTierPlanPolicyTable, ReviewTierPlanRequest, ReviewTierPlanDecision> {
     StaticChain::bind_chips(
         "S5ReviewTierPlan",
         "review_tier_plan_request",
@@ -2335,14 +2334,14 @@ mod review_tier_plan_tests {
             },
         };
         let without_children = s5_review_tier_plan()
-            .run(&(), base_req(false))
+            .run(&S5ReviewTierPlanPolicyTable, base_req(false))
             .expect("plan without children");
         assert!(
             !without_children.evaluate_delegated_children,
             "tasks without direct engineering children must NOT evaluate delegated children"
         );
         let with_children = s5_review_tier_plan()
-            .run(&(), base_req(true))
+            .run(&S5ReviewTierPlanPolicyTable, base_req(true))
             .expect("plan with children");
         assert!(
             with_children.evaluate_delegated_children,

@@ -1,0 +1,68 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/phase4-final-microchip-closure-20261219",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1219-PHASE4-FINAL-CLOSURE",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-config/src/chip_registry.rs",
+    "crates/ha-operators/src/lib.rs",
+    "crates/ha-operators/src/shared_chips.rs",
+    "crates/ha-operators/src/subjects/s11_projection.rs",
+    "crates/ha-operators/src/subjects/s4_archive_dag_settlement.rs",
+    "crates/ha-operators/src/subjects/s5_turn_settlement.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification.rs",
+    "crates/ha-runtime/src/pi_backend/checkpoint_rpc.rs",
+    "crates/ha-runtime/src/review_gate.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --test phase4_zero_empty_cold_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "     PiRpcTurnSettlementRequest {\n   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^ not a struct, variant or union type\n\nerror[E0560]: struct `ReviewTierPlanRequest` has no field named `paths`\n  --> crates/ha-operators/tests/phase4_zero_empty_cold_whitebox.rs:31:17\n   |\n31 |                 paths: vec![\"crates/ha-operators/src/shared_chips.rs\".into()],\n   |                 ^^^^^ `ReviewTierPlanRequest` does not have this field\n   |\n   = note: available fields are: `has_recorded_paths`, `touches_high_risk_surface`, `is_docs_or_config_only`, `changed_file_count_le_3`, `has_mechanical_verification`, `precomputed_tier`\n\nerror[E0308]: mismatched types\n  --> crates/ha-operators/tests/phase4_zero_empty_cold_whitebox.rs:32:29\n   |\n32 |                 delegation: None,\n   |                             ^^^^ expected `ReviewTierDelegationFacts`, found `Option<_>`\n   |\n   = note: expected struct `ReviewTierDelegationFacts`\n                found enum `Option<_>`\n\nSome errors have detailed explanations: E0308, E0432, E0560, E0574.\nFor more information about an error, try `rustc --explain E0308`.\nerror: could not compile `ha-operators` (test \"phase4_zero_empty_cold_whitebox\") due to 5 previous errors\n",
+    "ran_at": "2026-12-20T02:04:36Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test phase4_zero_empty_cold_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_phase4_chip_netlist_has_zero_empty_cold_circuits ... FAILED\n\nfailures:\n\n---- blackbox_phase4_chip_netlist_has_zero_empty_cold_circuits stdout ----\n\nthread 'blackbox_phase4_chip_netlist_has_zero_empty_cold_circuits' (23920682) panicked at crates/ha-runtime/tests/phase4_zero_empty_cold_blackbox.rs:26:5:\nassertion `left == right` failed: Phase 4 requires empty_cold_circuits == 0, found 4\n  left: 4\n right: 0\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    blackbox_phase4_chip_netlist_has_zero_empty_cold_circuits\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.37s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/phase4-final-microchip-closure-20261219/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/phase4-final-microchip-closure-20261219/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 33.37s\n     Running tests/phase4_zero_empty_cold_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/phase4_zero_empty_cold_blackbox-3905cda233e9ba31)\nerror: test failed, to rerun pass `-p ha-runtime --test phase4_zero_empty_cold_blackbox`\n",
+    "ran_at": "2026-12-20T02:05:13Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test phase4_zero_empty_cold_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest whitebox_phase4_zero_empty_cold_circuits_policy_tables ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/phase4-final-microchip-closure-20261219/crates/ha-operators)\n   Compiling ha-config v0.1.0 (/Volumes/extension/playground/humanagent/phase4-final-microchip-closure-20261219/crates/ha-config)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 33.12s\n     Running tests/phase4_zero_empty_cold_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/phase4_zero_empty_cold_whitebox-84ca99ebc7f055f9)\n",
+    "ran_at": "2026-12-20T02:12:25Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test phase4_zero_empty_cold_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_phase4_chip_netlist_has_zero_empty_cold_circuits ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.32s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/phase4-final-microchip-closure-20261219/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/playground/humanagent/phase4-final-microchip-closure-20261219/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 27.26s\n     Running tests/phase4_zero_empty_cold_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/phase4_zero_empty_cold_blackbox-3905cda233e9ba31)\n",
+    "ran_at": "2026-12-20T02:12:56Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 350,
+    "circuits": 106,
+    "chips": 237,
+    "registered_chips": 116,
+    "objects": 29,
+    "relations": 21,
+    "transitions": 234,
+    "permissions": 200,
+    "sealed_refs": 8,
+    "indexed_files": 132,
+    "reused_step_fns": 6,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-20T02:12:58Z",
+  "bug_bound_at": "2026-12-20T02:05:13Z",
+  "verified_at": "2026-12-20T02:12:58Z"
+}

@@ -551,7 +551,10 @@ impl KernelRuntime {
             delegation: ReviewTierDelegationFacts::default(),
         };
         s5_review_tier_plan()
-            .run(&(), request)
+            .run(
+                &ha_operators::subjects::s5_turn_verification::S5ReviewTierPlanPolicyTable,
+                request,
+            )
             .expect("s5_review_tier_plan must decide every valid task-path request")
             .tier
     }
@@ -636,7 +639,7 @@ impl KernelRuntime {
         };
         let delegation_decision = ha_operators::subjects::s5_turn_verification::s5_review_tier_plan()
             .run(
-                &(),
+                &ha_operators::subjects::s5_turn_verification::S5ReviewTierPlanPolicyTable,
                 ha_operators::subjects::s5_turn_verification::ReviewTierPlanRequest {
                     mode: ha_operators::subjects::s5_turn_verification::ReviewTierPlanMode::TicketDefault,
                     has_recorded_paths: false,
@@ -875,7 +878,10 @@ impl KernelRuntime {
                 ha_operators::review_op::ReviewTier::L1ConsolidatedRoot,
             );
             ha_operators::subjects::s5_turn_verification::s5_review_tier_plan()
-                .run(&(), request)
+                .run(
+                    &ha_operators::subjects::s5_turn_verification::S5ReviewTierPlanPolicyTable,
+                    request,
+                )
                 .expect("review tier chip must handle remote receipt")
                 .tier
         } else if let Some(linked) = local_linked_snap.as_ref() {
@@ -892,7 +898,10 @@ impl KernelRuntime {
                 computed,
             );
             ha_operators::subjects::s5_turn_verification::s5_review_tier_plan()
-                .run(&(), request)
+                .run(
+                    &ha_operators::subjects::s5_turn_verification::S5ReviewTierPlanPolicyTable,
+                    request,
+                )
                 .expect("review tier chip must handle linked ticket")
                 .tier
         } else {
@@ -901,7 +910,10 @@ impl KernelRuntime {
                 ha_operators::review_op::ReviewTier::L1ConsolidatedRoot,
             );
             ha_operators::subjects::s5_turn_verification::s5_review_tier_plan()
-                .run(&(), request)
+                .run(
+                    &ha_operators::subjects::s5_turn_verification::S5ReviewTierPlanPolicyTable,
+                    request,
+                )
                 .expect("review tier chip must handle default ticket")
                 .tier
         };
