@@ -228,7 +228,7 @@ fn resolve_task_live_stats_and_own_activity(
         .timestamp_millis_opt(req.now_unix_ms)
         .single()
         .unwrap_or_else(Utc::now);
-    let live_stats = resolve_task_live_stats_pure(
+    let mut live_stats = resolve_task_live_stats_pure(
         ctx.stats_map,
         ctx.snap,
         ctx.subagent_defaults,
@@ -237,6 +237,19 @@ fn resolve_task_live_stats_and_own_activity(
         ctx.default_model_id,
         ctx.fallback_endpoint_model,
     );
+    live_stats.recompute_cache_hit_rate();
+    let created_ms = parse_utc_rfc3339(&ctx.snap.created_at).map(|dt| dt.timestamp_millis());
+    let end_ms = if ctx.snap.status.is_terminal() {
+        parse_utc_rfc3339(&ctx.snap.updated_at)
+            .map(|dt| dt.timestamp_millis())
+            .unwrap_or(req.now_unix_ms)
+    } else {
+        req.now_unix_ms
+    };
+    let wall_duration_ms = created_ms
+        .map(|c| end_ms.saturating_sub(c).max(0) as u64)
+        .unwrap_or(0);
+    live_stats.duration_ms = wall_duration_ms.max(live_stats.total_latency_ms);
     let (own_dt, own_ts) = node_last_activity_in_map(ctx.stats_map, ctx.snap, now);
     let (own_exec_dt, own_exec_ts) = node_last_execution_in_map(ctx.stats_map, ctx.snap, now);
     Ok(ResolvedOwnActivityAndStats {

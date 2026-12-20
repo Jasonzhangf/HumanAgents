@@ -33,6 +33,7 @@ fn entry(id: &str) -> ProjectCenterTaskEntry {
         provider_id: None,
         model: None,
         total_tokens: 10,
+        live_stats: ha_types::TaskLiveStats::default(),
         last_step_label: Some("editing".into()),
         last_activity_at: "2026-12-20T01:00:00Z".into(),
         available_operations: Vec::new(),

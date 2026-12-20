@@ -33,6 +33,10 @@ import {
 } from '../operators/task-result-expand-chips.js';
 import { formatTaskTrackingBadge } from './status-badge.js';
 import {
+  extractTaskTelemetry,
+  renderTaskExecutionStatsBarHtml,
+} from '../operators/task-stats-format.js';
+import {
   renderPlanChecklistHtml,
   renderEditedFilesCard,
   renderCheckpoint3LayerItem,
@@ -529,12 +533,14 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">轨迹</button>`
       : '';
     const hasActions = Boolean(debugBtns || finishedOpBtnsHtml);
+    const finishedStatsBarHtml = renderTaskExecutionStatsBarHtml(t, { compact: true, showLiveTimer: false });
     return `
       <article class="task-card ${borderClass}${isFocus} codex-finished-card" data-task-id="${esc(t.taskId)}">
         <div class="task-head" ${canEnterDirect ? `data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}" title="点击查看任务详情"` : ''}>
           <span class="task-title">${esc(t.title)}</span>
           <span class="task-stage">${stageDot}<span>${esc(t.semanticStage || '已完成')}</span></span>
         </div>
+        ${finishedStatsBarHtml}
         ${!hasSpokenConclusion ? conclusionHtml : ''}
         ${editedFilesHtml}
         ${isDebug ? renderCompactBranchChips() : ''}
@@ -574,55 +580,28 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
     const explicitFocus = t.progressNote ? String(t.progressNote).trim() : '';
     const latestStepHint = explicitFocus
       || (steps.length > 0 ? String(steps[steps.length - 1]?.title || '').trim() : '');
-    const fmtCompactTok = (n) => {
-      const v = Number(n || 0);
-      if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
-      if (v >= 1_000) return `${(v / 1_000).toFixed(1)}K`;
-      return String(v);
-    };
-    const ls = t.liveStats || {};
-    const liveModel = String(ls.model || t.modelOverride || '').trim();
-    const liveProvider = String(ls.providerId || t.providerId || '').trim();
-    const modelCalls = Number(ls.modelCalls || t.turnCount || 0);
-    const toolCalls = Number(ls.toolCalls || 0);
-    const inTok = Number(ls.inputTokens || 0);
-    const outTok = Number(ls.outputTokens || 0);
-    const cachedTok = Number(ls.cachedInputTokens || 0);
-    const totTok = Number(ls.totalTokens || (inTok + outTok));
-    const hasCacheRate = inTok > 0;
-    const cacheRatePct = hasCacheRate ? Math.min(100, (cachedTok / inTok) * 100) : null;
-    const cacheRateStr = cacheRatePct !== null
-      ? `${cacheRatePct.toFixed(1).replace(/\.0$/, '')}%`
-      : '';
-    const cacheChipCls = cacheRatePct !== null && cacheRatePct >= 50 ? ' is-cache-high' : ' is-cache-low';
-    const modelLabel = liveModel
-      ? (liveProvider && liveProvider !== 'default' ? `${liveProvider} / ${liveModel}` : liveModel)
-      : (liveProvider || '默认模型');
-    const tokTitle = `输入 ${inTok.toLocaleString()} · 输出 ${outTok.toLocaleString()} · 缓存 ${cachedTok.toLocaleString()}${cacheRateStr ? `（命中率 ${cacheRateStr}）` : ''}`;
-    const callsLabel = toolCalls > 0 ? `${modelCalls} 次模型 / ${toolCalls} 次工具` : `${modelCalls} 次`;
     const allTasksRef = state.allTasks || state.tasks || [];
     const lastActivityChip = renderLastActivitySpanHtml(t, allTasksRef, { prefix: '', showClock: true });
     const lastActivityInline = renderLastActivitySpanHtml(t, allTasksRef, { prefix: '最近执行 ', compact: true });
     const stallBadgeHtml = renderStallBadgeHtml(t, allTasksRef);
     const stallBannerHtml = renderStallDiagnosisBannerHtml(t, allTasksRef, { readOnly });
-    const liveStatsBarHtml = `
-      <div class="task-live-stats-bar" aria-label="执行统计">
-        ${lastActivityChip ? `<span class="task-live-stat-chip is-activity">最近执行：${lastActivityChip}</span>` : ''}
-        ${stageTimer ? `<span class="task-live-stat-chip">总耗时：${stageTimer}</span>` : ''}
-        <span class="task-live-stat-chip" title="累计模型调用与工具调用次数">调用：<strong>${esc(callsLabel)}</strong></span>
-        <span class="task-live-stat-chip" title="${esc(tokTitle)}">Token：<strong>${esc(fmtCompactTok(totTok))}</strong></span>
-        ${cacheRateStr ? `<span class="task-live-stat-chip${cacheChipCls}" title="输入 ${inTok.toLocaleString()} · 缓存命中 ${cachedTok.toLocaleString()}">缓存：<strong>${esc(cacheRateStr)}</strong></span>` : ''}
-        <span class="task-live-stat-chip is-model" title="${esc(modelLabel)}">模型：<code>${esc(liveModel || liveProvider || '默认')}</code></span>
-      </div>
-    `;
+    const liveTel = extractTaskTelemetry(t);
+    const liveModel = liveTel.model;
+    const modelLabel = liveTel.modelLabel;
+    const liveStatsBarHtml = renderTaskExecutionStatsBarHtml(t, {
+      compact: !isDebug,
+      showLiveTimer: true,
+      showIfEmpty: isDebug,
+      prefixHtml: lastActivityChip ? `<span class="task-live-stat-chip is-activity">最近执行：${lastActivityChip}</span>` : '',
+    });
     const shortGoalTitle = String(t.title || t.taskId || '').trim();
     const isOpenByDefault = Boolean(state.selectedTaskId === t.taskId || liveSubCount > 0);
     const hasStepsOrBranches = Boolean(stepsHtml);
     const technicalDetailsHtml = isDebug
       ? `${liveStatsBarHtml}${ownerMetaHtml}${retryHtml}${renderCompactBranchChips()}${stepsHtml}`
-      : `${retryHtml}${hasStepsOrBranches ? `<details class="stable-steps-fold" data-fold-key="tech:${esc(t.taskId)}" style="margin-top:6px;">
+      : `${liveStatsBarHtml}${retryHtml}${hasStepsOrBranches ? `<details class="stable-steps-fold" data-fold-key="tech:${esc(t.taskId)}" style="margin-top:6px;">
           <summary><span>查看执行细节</span></summary>
-          <div style="margin-top:6px;">${liveStatsBarHtml}${ownerMetaHtml}${renderCompactBranchChips()}${stepsHtml}</div>
+          <div style="margin-top:6px;">${ownerMetaHtml}${renderCompactBranchChips()}${stepsHtml}</div>
         </details>` : ''}`;
     const liveDebugBtns = isDebug
       ? `<button type="button" class="subtle-btn" data-open-task-tree="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">任务拆解</button>
@@ -667,6 +646,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const fallbackAllTasks = state.allTasks || state.tasks || [];
   const fallbackLastAct = isRunning ? renderLastActivitySpanHtml(t, fallbackAllTasks, { prefix: '最近 ', compact: true }) : '';
   const fallbackStallBanner = isRunning ? renderStallDiagnosisBannerHtml(t, fallbackAllTasks, { readOnly }) : '';
+  const fallbackStatsBarHtml = renderTaskExecutionStatsBarHtml(t, { compact: true, showLiveTimer: isRunning });
   return `
     <article class="task-card ${borderClass}${isFocus}" data-task-id="${esc(t.taskId)}">
       <div class="task-head" ${canEnterDirect ? `data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}" title="点击直接进入该任务"` : ''}>
@@ -674,6 +654,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
         <span class="task-stage">${stageDot}<span>${esc(t.semanticStage || '处理中')}</span>${fallbackLastAct}${stageTimer}${canEnterDirect && isRunning ? '<span class="enter-hint">进入 ›</span>' : ''}</span>
       </div>
       ${fallbackStallBanner}
+      ${fallbackStatsBarHtml}
       ${ownerMetaHtml}
       ${retryHtml}
       ${renderCompactBranchChips()}
@@ -804,6 +785,7 @@ export function renderBoardKanbanCardHtml(task, opts = {}) {
     ? `<button type="button" class="subtle-btn pc-touch-btn" data-board-focus-root="${esc(task.taskId)}" data-board-card-action="1">聚焦目标</button>`
     : '';
   const hasActions = Boolean(opBtnsHtml || focusBtnHtml || graphBtnHtml || sessionBtnHtml);
+  const kanbanStatsHtml = renderTaskExecutionStatsBarHtml(task, { compact: true, showLiveTimer: true });
 
   return `
     <article class="pc-kanban-card${task.deadProducer ? ' is-dead-producer' : ''}" data-board-open-task="${esc(task.taskId)}" data-task-id="${esc(task.taskId)}" tabindex="0" role="button" aria-label="查看任务详情：${esc(displayTitle)}">
@@ -819,6 +801,7 @@ export function renderBoardKanbanCardHtml(task, opts = {}) {
       </div>
       ${task.deadProducer ? `<div class="pc-graph-dead-box" style="font-size:10.5px;">⚠ 上游已终止${task.recoveryOwner ? ` · ${esc(formatOwnerLabel(task.recoveryOwner))}` : ''}</div>` : ''}
       ${progress ? `<div class="pc-kanban-card-progress">${esc(progress)}</div>` : ''}
+      ${kanbanStatsHtml}
       ${(depCount > 0 || revCount > 0 || task.reportPath) ? `<div class="pc-kanban-card-meta">
         ${depCount > 0 ? `<span class="pc-scope-chip" title="前置依赖数">依赖 ${depCount}</span>` : ''}
         ${revCount > 0 ? `<span class="pc-scope-chip" title="下游任务数">下游 ${revCount}</span>` : ''}
@@ -858,6 +841,7 @@ export function renderBoardListRowHtml(task, opts = {}) {
     ? `<button type="button" class="subtle-btn pc-touch-btn" data-board-open-session="${esc(task.taskId)}" data-agent-key="${esc(sessionAgentKey)}" data-board-card-action="1">查看会话</button>`
     : '';
   const liveActHtml = renderLastActivitySpanHtml(task, state.allTasks || state.tasks || [], { prefix: '最近执行 ', compact: true });
+  const rowStatsHtml = renderTaskExecutionStatsBarHtml(task, { compact: true, showLiveTimer: true });
 
   return `
     <tr class="pc-list-row" data-board-open-task="${esc(task.taskId)}" data-task-id="${esc(task.taskId)}">
@@ -866,6 +850,7 @@ export function renderBoardListRowHtml(task, opts = {}) {
           ${roleChipHtml}
           <strong title="${esc(task.title)}">${esc(displayTitle)}</strong>
         </div>
+        ${rowStatsHtml}
         ${Array.isArray(task.writeScope) && task.writeScope.length > 0 ? `<div class="muted" style="font-size:10.5px;margin-top:3px;">${esc(task.writeScope.slice(0, 2).join(', '))}${task.writeScope.length > 2 ? ` +${task.writeScope.length - 2}` : ''}</div>` : ''}
       </td>
       <td>

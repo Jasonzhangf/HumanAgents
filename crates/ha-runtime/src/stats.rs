@@ -1,8 +1,8 @@
 use crate::KernelRuntime;
-use chrono::{Datelike, Duration, NaiveDate, TimeZone, Utc};
+use chrono::Utc;
 use ha_operators::stats_op::{
-    aggregate_usage_stats_with_known_patterns, classify_usage_role, KnownCachePattern, StatsFilter,
-    UsageLedgerRecord,
+    aggregate_usage_stats_with_task_meta, classify_usage_role, fold_task_live_stats_from_ledger,
+    resolve_stats_time_range, KnownCachePattern, StatsFilter, TaskUsageMeta, UsageLedgerRecord,
 };
 use ha_types::{ConsoleAgentRole, TaskSnapshot};
 use serde::Deserialize;
@@ -13,7 +13,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageStatsQuery {
-    /// `"today"` | `"last_week"` | `"custom"`
+    /// `"today"` | `"last_week"` (`"7d"`) | `"cycle"` (`"30d"`) | `"history"` (`"all"`) | `"custom"`
     #[serde(default)]
     pub range: Option<String>,
     /// Inclusive start date `YYYY-MM-DD` (UTC / local date string).
@@ -50,50 +50,6 @@ pub fn classify_task_agent_and_role(
         snap.subagent_role,
         snap.parent_task_id.is_some(),
     )
-}
-
-fn parse_date_bounds(
-    range: Option<&str>,
-    from: Option<&str>,
-    to: Option<&str>,
-    tz: &str,
-) -> (i64, i64, String, i32) {
-    let now_utc = Utc::now();
-    let offset = ha_operators::patrol_op::resolve_timezone_offset(tz, now_utc)
-        .unwrap_or_else(|_| chrono::FixedOffset::east_opt(8 * 3600).expect("UTC+8"));
-    let offset_secs = offset.local_minus_utc();
-    let now_local = now_utc.with_timezone(&offset);
-    let today_start = offset
-        .with_ymd_and_hms(now_local.year(), now_local.month(), now_local.day(), 0, 0, 0)
-        .single()
-        .unwrap_or(now_local);
-
-    match range.unwrap_or("today").trim().to_ascii_lowercase().as_str() {
-        "last_week" | "7d" | "week" => {
-            let start = today_start - Duration::days(6);
-            (start.timestamp_millis(), now_utc.timestamp_millis(), "day".into(), offset_secs)
-        }
-        "custom" => {
-            let start_dt = from
-                .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
-                .and_then(|d| d.and_hms_opt(0, 0, 0))
-                .and_then(|ndt| offset.from_local_datetime(&ndt).single())
-                .unwrap_or(today_start);
-            let end_dt = to
-                .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
-                .and_then(|d| d.and_hms_opt(23, 59, 59))
-                .and_then(|ndt| offset.from_local_datetime(&ndt).single())
-                .map(|dt| dt + Duration::milliseconds(999))
-                .unwrap_or(now_local);
-            let span_hours = (end_dt.timestamp_millis() - start_dt.timestamp_millis()) / 3_600_000;
-            let unit = if span_hours <= 48 { "hour" } else { "day" };
-            (start_dt.timestamp_millis(), end_dt.timestamp_millis(), unit.into(), offset_secs)
-        }
-        _ => {
-            // "today" in configured timezone (defaults to Asia/Shanghai, Beijing UTC+8)
-            (today_start.timestamp_millis(), now_utc.timestamp_millis(), "hour".into(), offset_secs)
-        }
-    }
 }
 
 impl KernelRuntime {
@@ -240,8 +196,17 @@ impl KernelRuntime {
                     .cached_input_tokens
                     .saturating_add(rec.cached_input_tokens);
                 entry.total_tokens = entry.total_tokens.saturating_add(rec.total_tokens);
+                entry.total_latency_ms = entry.total_latency_ms.saturating_add(rec.latency_ms);
+                entry.recompute_cache_hit_rate();
                 let now_iso =
                     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                if entry.first_call_at.is_none() {
+                    entry.first_call_at = Some(if rec.ts.trim().is_empty() {
+                        now_iso.clone()
+                    } else {
+                        rec.ts.clone()
+                    });
+                }
                 entry.last_execution_at = Some(now_iso.clone());
                 if rec.ok {
                     entry.last_activity_at = Some(now_iso);
@@ -492,6 +457,48 @@ impl KernelRuntime {
         }
     }
 
+    /// Hydrates in-memory `task_live_stats` from persisted `usage.jsonl` during startup so
+    /// completed and interrupted tasks retain model, call count, token, cache hit rate, and latency.
+    pub(crate) fn hydrate_task_live_stats_from_usage_ledger(&self) {
+        let (records, _) = self.load_usage_ledger_incremental();
+        if records.is_empty() {
+            return;
+        }
+        let hydrated = fold_task_live_stats_from_ledger(records.as_slice());
+        if hydrated.is_empty() {
+            return;
+        }
+        let mut stats_map = self.task_live_stats.write().unwrap_or_else(|e| e.into_inner());
+        for (tid, h) in hydrated {
+            let entry = stats_map.entry(tid).or_default();
+            if entry.model_calls == 0 {
+                entry.model_calls = h.model_calls;
+                entry.input_tokens = h.input_tokens;
+                entry.output_tokens = h.output_tokens;
+                entry.cached_input_tokens = h.cached_input_tokens;
+                entry.total_tokens = h.total_tokens;
+                entry.total_latency_ms = h.total_latency_ms;
+                entry.duration_ms = entry.duration_ms.max(h.duration_ms);
+                entry.cache_hit_rate_tenths = h.cache_hit_rate_tenths;
+                if entry.provider_id.is_none() {
+                    entry.provider_id = h.provider_id;
+                }
+                if entry.model.is_none() {
+                    entry.model = h.model;
+                }
+                if entry.first_call_at.is_none() {
+                    entry.first_call_at = h.first_call_at;
+                }
+                if entry.last_execution_at.is_none() {
+                    entry.last_execution_at = h.last_execution_at;
+                }
+                if entry.last_activity_at.is_none() {
+                    entry.last_activity_at = h.last_activity_at;
+                }
+            }
+        }
+    }
+
     pub fn query_usage_stats(&self, q: &UsageStatsQuery) -> Value {
         let effective_tz = if let Some(req_tz) = q.timezone.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             if q.save_timezone == Some(true) {
@@ -502,8 +509,17 @@ impl KernelRuntime {
         } else {
             self.stats_timezone()
         };
-        let (start_ms, end_ms, bucket_unit, tz_offset_secs) =
-            parse_date_bounds(q.range.as_deref(), q.from.as_deref(), q.to.as_deref(), &effective_tz);
+        let now_utc = Utc::now();
+        let now_ms = now_utc.timestamp_millis();
+        let resolved = resolve_stats_time_range(
+            q.range.as_deref(),
+            q.from.as_deref(),
+            q.to.as_deref(),
+            &effective_tz,
+            now_utc,
+        );
+        let start_ms = resolved.start_ms;
+        let end_ms = resolved.end_ms;
 
         let (ledger_records, earliest_ledger_ms) = self.load_usage_ledger_incremental();
         let owned_with_backfill: Option<Vec<UsageLedgerRecord>> = if start_ms < earliest_ledger_ms {
@@ -526,6 +542,7 @@ impl KernelRuntime {
 
         let mut project_names = BTreeMap::<String, String>::new();
         project_names.insert(ha_types::DEFAULT_GLOBAL_PROJECT_ID.into(), ha_types::DEFAULT_GLOBAL_PROJECT_NAME.into());
+        let mut task_meta = BTreeMap::<String, TaskUsageMeta>::new();
         {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             for ws in &st.workspaces.workspaces {
@@ -533,14 +550,38 @@ impl KernelRuntime {
                     project_names.insert(p.id.clone(), format!("{} / {}", ws.name, p.name));
                 }
             }
+            for (tid, snap) in &st.tasks {
+                let created_at_ms = chrono::DateTime::parse_from_rfc3339(&snap.created_at)
+                    .ok()
+                    .map(|dt| dt.timestamp_millis());
+                let updated_at_ms = snap
+                    .closed_at
+                    .as_deref()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                    .or_else(|| chrono::DateTime::parse_from_rfc3339(&snap.updated_at).ok())
+                    .map(|dt| dt.timestamp_millis());
+                task_meta.insert(
+                    tid.clone(),
+                    TaskUsageMeta {
+                        title: snap.title.clone(),
+                        status: serde_json::to_value(snap.status)
+                            .ok()
+                            .and_then(|v| v.as_str().map(ToString::to_string))
+                            .unwrap_or_else(|| format!("{:?}", snap.status).to_lowercase()),
+                        created_at_ms,
+                        updated_at_ms,
+                        is_terminal: snap.status.is_terminal(),
+                    },
+                );
+            }
         }
 
         let filter = StatsFilter {
             start_ms,
             end_ms,
-            bucket_unit,
+            bucket_unit: resolved.bucket_unit,
             timezone: Some(effective_tz),
-            tz_offset_secs: Some(tz_offset_secs),
+            tz_offset_secs: Some(resolved.tz_offset_secs),
             provider_id: q.provider_id.clone().filter(|s| !s.trim().is_empty()),
             model: q.model.clone().filter(|s| !s.trim().is_empty()),
             project_id: q.project_id.clone().filter(|s| !s.trim().is_empty()),
@@ -549,11 +590,14 @@ impl KernelRuntime {
         };
 
         let known_patterns = self.load_known_cache_patterns();
-        let report = aggregate_usage_stats_with_known_patterns(
+        let report = aggregate_usage_stats_with_task_meta(
             records_slice,
             &filter,
             &project_names,
+            &task_meta,
             &known_patterns,
+            resolved.canonical_key,
+            now_ms,
         );
         serde_json::to_value(report).unwrap_or_else(|_| serde_json::json!({ "ok": false }))
     }

@@ -11,10 +11,10 @@
 
 use crate::stats_op::{
     agent_category_label, evaluate_cache_drop_cause_row, work_role_label, CacheAnomalyItem,
-    CacheAnomalyReport, CacheDropAttribution, CacheDropStepFacts, KnownCachePattern, MetricTotals,
-    ModelStatsRow, ProjectAgentRoleRow, ProjectStatsRow, ProviderKeyModelStatsRow, StatsFilter,
-    TimeBucketPoint, UsageLedgerRecord, UsageStatsReport, CategoryStatsRow,
-    CACHE_DROP_CAUSE_SPEC_TABLE,
+    CacheAnomalyReport, CacheDropAttribution, CacheDropStepFacts, CategoryStatsRow,
+    KnownCachePattern, MetricTotals, ModelStatsRow, ProjectAgentRoleRow, ProjectStatsRow,
+    ProviderKeyModelStatsRow, StatsFilter, TaskUsageMeta, TaskUsageStatsRow, TimeBucketPoint,
+    UsageLedgerRecord, UsageStatsReport, CACHE_DROP_CAUSE_SPEC_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
 use chrono::{DateTime, FixedOffset, Utc};
@@ -153,6 +153,7 @@ impl Accum {
             total_tokens: self.total_tokens,
             avg_tokens_per_call,
             cache_hit_rate,
+            total_latency_ms: self.total_latency_ms,
             avg_latency_ms,
             share_percent,
         }
@@ -837,11 +838,12 @@ fn populate_and_sort_cache_anomalies(
 //     -> AttributeCacheDropRootCauses
 // ---------------------------------------------------------------------------
 
-/// Compact hot-port request for `S7UsageTelemetryAggregation` (`8B <= 64B`).
+/// Compact hot-port request for `S7UsageTelemetryAggregation` (`16B <= 64B`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsageTelemetryPlanRequest {
     pub hourly_buckets: bool,
     pub tz_offset_secs: i32,
+    pub now_ms: i64,
 }
 
 /// Read-only context for `S7UsageTelemetryAggregation`.
@@ -850,13 +852,16 @@ pub struct UsageTelemetryPlanContext<'a> {
     pub records: &'a [UsageLedgerRecord],
     pub filter: &'a StatsFilter,
     pub resolved_timezone: &'a str,
+    pub range_key: &'a str,
     pub project_names: &'a BTreeMap<String, String>,
+    pub task_meta: &'a BTreeMap<String, TaskUsageMeta>,
     pub known_patterns: &'a [KnownCachePattern],
 }
 
 #[derive(Debug, Clone)]
 pub struct FoldedUsageDimensions {
     pub hourly_buckets: bool,
+    pub effective_start_ms: i64,
     pub summary: MetricTotals,
     pub time_series: Vec<TimeBucketPoint>,
     pub by_model: Vec<ModelStatsRow>,
@@ -865,6 +870,7 @@ pub struct FoldedUsageDimensions {
     pub by_agent_category: Vec<CategoryStatsRow>,
     pub by_work_role: Vec<CategoryStatsRow>,
     pub by_project_agent_role: Vec<ProjectAgentRoleRow>,
+    pub by_task: Vec<TaskUsageStatsRow>,
     pub available_providers: Vec<String>,
     pub available_models: Vec<String>,
     pub available_projects: Vec<(String, String)>,
@@ -893,6 +899,21 @@ fn fold_dimensional_usage_buckets(
     let mut by_agent_cat_acc = BTreeMap::<String, Accum>::new();
     let mut by_work_role_acc = BTreeMap::<String, Accum>::new();
     let mut by_proj_agent_role_acc = BTreeMap::<(String, String, String), Accum>::new();
+    #[derive(Default)]
+    struct TaskAccum {
+        metrics: Accum,
+        project_id: String,
+        agent_key: String,
+        agent_category: String,
+        work_role: String,
+        first_ts_ms: i64,
+        last_ts_ms: i64,
+        last_latency_ms: u64,
+        model_calls: BTreeMap<String, u64>,
+    }
+
+    let mut by_task_acc = BTreeMap::<String, TaskAccum>::new();
+    let mut actual_min_ts_ms: i64 = i64::MAX;
     let mut ts_acc = BTreeMap::<i64, TimeBucketPoint>::new();
 
     for r in ctx.records {
@@ -910,6 +931,9 @@ fn fold_dimensional_usage_buckets(
 
         if !matches_dimensional_filters_pure(r, ctx.filter) {
             continue;
+        }
+        if r.ts_ms > 0 && r.ts_ms < actual_min_ts_ms {
+            actual_min_ts_ms = r.ts_ms;
         }
 
         summary_acc.add(r);
@@ -938,6 +962,41 @@ fn fold_dimensional_usage_buckets(
             ))
             .or_default()
             .add(r);
+        if let Some(tid) = r.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let ta = by_task_acc.entry(tid.to_string()).or_insert_with(|| TaskAccum {
+                project_id: r.project_id.clone(),
+                agent_key: r.agent_key.clone(),
+                agent_category: r.agent_category.clone(),
+                work_role: r.work_role.clone(),
+                first_ts_ms: r.ts_ms,
+                last_ts_ms: r.ts_ms,
+                last_latency_ms: r.latency_ms,
+                ..Default::default()
+            });
+            ta.metrics.add(r);
+            if r.ts_ms < ta.first_ts_ms {
+                ta.first_ts_ms = r.ts_ms;
+            }
+            if r.ts_ms >= ta.last_ts_ms {
+                ta.last_ts_ms = r.ts_ms;
+                ta.last_latency_ms = r.latency_ms;
+                if !r.project_id.is_empty() {
+                    ta.project_id = r.project_id.clone();
+                }
+                if !r.agent_key.is_empty() {
+                    ta.agent_key = r.agent_key.clone();
+                }
+                if !r.agent_category.is_empty() {
+                    ta.agent_category = r.agent_category.clone();
+                }
+                if !r.work_role.is_empty() {
+                    ta.work_role = r.work_role.clone();
+                }
+            }
+            if !r.model.trim().is_empty() {
+                *ta.model_calls.entry(r.model.trim().to_string()).or_insert(0) += 1;
+            }
+        }
 
         let (b_start, b_label) =
             bucket_start_and_label_pure(r.ts_ms, req.hourly_buckets, req.tz_offset_secs);
@@ -1047,8 +1106,82 @@ fn fold_dimensional_usage_buckets(
         .collect();
     by_project_agent_role.sort_by(|a, b| b.metrics.total_tokens.cmp(&a.metrics.total_tokens));
 
+    let mut by_task: Vec<TaskUsageStatsRow> = by_task_acc
+        .into_iter()
+        .map(|(task_id, ta)| {
+            let meta = ctx.task_meta.get(&task_id);
+            let task_title = meta
+                .map(|m| m.title.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(task_id.as_str())
+                .to_string();
+            let status = meta
+                .map(|m| m.status.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "unknown".to_string());
+            let project_name = ctx
+                .project_names
+                .get(&ta.project_id)
+                .cloned()
+                .unwrap_or_else(|| ta.project_id.clone());
+            let models: Vec<String> = ta.model_calls.keys().cloned().collect();
+            let primary_model = ta
+                .model_calls
+                .iter()
+                .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+                .map(|(m, _)| m.clone())
+                .unwrap_or_default();
+            let wall_ms = if let Some(m) = meta.and_then(|m| m.created_at_ms.map(|c| (m, c))) {
+                let (m, created_ms) = m;
+                let end_ms = if m.is_terminal {
+                    m.updated_at_ms.unwrap_or(ta.last_ts_ms)
+                } else {
+                    req.now_ms
+                };
+                end_ms.saturating_sub(created_ms).max(0) as u64
+            } else {
+                ta.last_ts_ms
+                    .saturating_sub(ta.first_ts_ms)
+                    .max(0) as u64
+                    + ta.last_latency_ms
+            };
+            let duration_ms = wall_ms.max(ta.metrics.total_latency_ms);
+            TaskUsageStatsRow {
+                task_id,
+                task_title,
+                project_id: ta.project_id,
+                project_name,
+                agent_key: ta.agent_key,
+                agent_category_label: agent_category_label(&ta.agent_category).to_string(),
+                agent_category: ta.agent_category,
+                work_role_label: work_role_label(&ta.work_role).to_string(),
+                work_role: ta.work_role,
+                status,
+                primary_model,
+                models,
+                first_ts_ms: ta.first_ts_ms,
+                last_ts_ms: ta.last_ts_ms,
+                duration_ms,
+                metrics: ta.metrics.finalize(grand_total),
+            }
+        })
+        .collect();
+    by_task.sort_by(|a, b| {
+        b.last_ts_ms
+            .cmp(&a.last_ts_ms)
+            .then_with(|| b.metrics.total_tokens.cmp(&a.metrics.total_tokens))
+    });
+    by_task.truncate(300);
+
+    let effective_start_ms = if ctx.filter.start_ms == 0 && actual_min_ts_ms != i64::MAX {
+        actual_min_ts_ms
+    } else {
+        ctx.filter.start_ms
+    };
+
     Ok(FoldedUsageDimensions {
         hourly_buckets: req.hourly_buckets,
+        effective_start_ms,
         summary,
         time_series: ts_acc.into_values().collect(),
         by_model,
@@ -1057,6 +1190,7 @@ fn fold_dimensional_usage_buckets(
         by_agent_category,
         by_work_role,
         by_project_agent_role,
+        by_task,
         available_providers: avail_providers.into_iter().collect(),
         available_models: avail_models.into_iter().collect(),
         available_projects: avail_projects.into_iter().collect(),
@@ -1100,7 +1234,8 @@ fn attribute_cache_drop_root_causes(
     let d = bundle.dims;
     Ok(UsageStatsReport {
         ok: true,
-        start_ms: ctx.filter.start_ms,
+        range_key: ctx.range_key.to_string(),
+        start_ms: d.effective_start_ms,
         end_ms: ctx.filter.end_ms,
         bucket_unit: if d.hourly_buckets {
             "hour".into()
@@ -1116,6 +1251,7 @@ fn attribute_cache_drop_root_causes(
         by_agent_category: d.by_agent_category,
         by_work_role: d.by_work_role,
         by_project_agent_role: d.by_project_agent_role,
+        by_task: d.by_task,
         available_providers: d.available_providers,
         available_models: d.available_models,
         available_projects: d.available_projects,
@@ -1202,12 +1338,15 @@ mod tests {
         let names = BTreeMap::new();
 
         // Default policy: -20pp is >= 12pp (warn) and < 25pp (crit) -> warning
+        let empty_task_meta = BTreeMap::new();
         let ctx_default = UsageTelemetryPlanContext {
             policy: &DEFAULT_USAGE_TELEMETRY_POLICY_TABLE,
             records: &recs,
             filter: &filter,
             resolved_timezone: "Asia/Shanghai",
+            range_key: "custom",
             project_names: &names,
+            task_meta: &empty_task_meta,
             known_patterns: &[],
         };
         let rep_default = s7_usage_telemetry_aggregation()
@@ -1216,6 +1355,7 @@ mod tests {
                 UsageTelemetryPlanRequest {
                     hourly_buckets: true,
                     tz_offset_secs: 8 * 3600,
+                    now_ms: win_start + day_ms,
                 },
             )
             .expect("default aggregation");
@@ -1237,6 +1377,7 @@ mod tests {
                 UsageTelemetryPlanRequest {
                     hourly_buckets: true,
                     tz_offset_secs: 8 * 3600,
+                    now_ms: win_start + day_ms,
                 },
             )
             .expect("strict aggregation");

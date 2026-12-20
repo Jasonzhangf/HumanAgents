@@ -1,6 +1,191 @@
-use ha_types::{ConsoleAgentRole, SubagentRole};
+use chrono::{Datelike, Duration, NaiveDate, TimeZone, Utc};
+use ha_types::{ConsoleAgentRole, SubagentRole, TaskLiveStats};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatsTimeRangeKind {
+    Today,
+    LastWeek,
+    Cycle30d,
+    HistoryAll,
+    Custom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatsTimeRangeSpecRow {
+    pub alias: &'static str,
+    pub canonical_key: &'static str,
+    pub kind: StatsTimeRangeKind,
+    pub lookback_days: Option<i64>,
+    pub default_bucket_unit: &'static str,
+}
+
+// @table:protocols object=StatsTimeRange module=stats
+pub const STATS_TIME_RANGE_TABLE: &[StatsTimeRangeSpecRow] = &[
+    StatsTimeRangeSpecRow {
+        alias: "today",
+        canonical_key: "today",
+        kind: StatsTimeRangeKind::Today,
+        lookback_days: Some(0),
+        default_bucket_unit: "hour",
+    },
+    StatsTimeRangeSpecRow {
+        alias: "last_week",
+        canonical_key: "last_week",
+        kind: StatsTimeRangeKind::LastWeek,
+        lookback_days: Some(6),
+        default_bucket_unit: "day",
+    },
+    StatsTimeRangeSpecRow {
+        alias: "7d",
+        canonical_key: "last_week",
+        kind: StatsTimeRangeKind::LastWeek,
+        lookback_days: Some(6),
+        default_bucket_unit: "day",
+    },
+    StatsTimeRangeSpecRow {
+        alias: "week",
+        canonical_key: "last_week",
+        kind: StatsTimeRangeKind::LastWeek,
+        lookback_days: Some(6),
+        default_bucket_unit: "day",
+    },
+    StatsTimeRangeSpecRow {
+        alias: "cycle",
+        canonical_key: "cycle",
+        kind: StatsTimeRangeKind::Cycle30d,
+        lookback_days: Some(29),
+        default_bucket_unit: "day",
+    },
+    StatsTimeRangeSpecRow {
+        alias: "30d",
+        canonical_key: "cycle",
+        kind: StatsTimeRangeKind::Cycle30d,
+        lookback_days: Some(29),
+        default_bucket_unit: "day",
+    },
+    StatsTimeRangeSpecRow {
+        alias: "month",
+        canonical_key: "cycle",
+        kind: StatsTimeRangeKind::Cycle30d,
+        lookback_days: Some(29),
+        default_bucket_unit: "day",
+    },
+    StatsTimeRangeSpecRow {
+        alias: "history",
+        canonical_key: "history",
+        kind: StatsTimeRangeKind::HistoryAll,
+        lookback_days: None,
+        default_bucket_unit: "day",
+    },
+    StatsTimeRangeSpecRow {
+        alias: "all",
+        canonical_key: "history",
+        kind: StatsTimeRangeKind::HistoryAll,
+        lookback_days: None,
+        default_bucket_unit: "day",
+    },
+    StatsTimeRangeSpecRow {
+        alias: "all_time",
+        canonical_key: "history",
+        kind: StatsTimeRangeKind::HistoryAll,
+        lookback_days: None,
+        default_bucket_unit: "day",
+    },
+    StatsTimeRangeSpecRow {
+        alias: "custom",
+        canonical_key: "custom",
+        kind: StatsTimeRangeKind::Custom,
+        lookback_days: None,
+        default_bucket_unit: "day",
+    },
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedStatsTimeRange {
+    pub canonical_key: &'static str,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub bucket_unit: String,
+    pub tz_offset_secs: i32,
+    pub is_all_history: bool,
+}
+
+/// Pure table-driven time-range resolver shared by HTTP queries and tests.
+pub fn resolve_stats_time_range(
+    range: Option<&str>,
+    from: Option<&str>,
+    to: Option<&str>,
+    tz: &str,
+    now_utc: chrono::DateTime<Utc>,
+) -> ResolvedStatsTimeRange {
+    let offset = crate::patrol_op::resolve_timezone_offset(tz, now_utc)
+        .unwrap_or_else(|_| chrono::FixedOffset::east_opt(8 * 3600).expect("UTC+8"));
+    let tz_offset_secs = offset.local_minus_utc();
+    let now_local = now_utc.with_timezone(&offset);
+    let today_start = offset
+        .with_ymd_and_hms(now_local.year(), now_local.month(), now_local.day(), 0, 0, 0)
+        .single()
+        .unwrap_or(now_local);
+
+    let key = range
+        .unwrap_or("today")
+        .trim()
+        .to_ascii_lowercase();
+    let spec = appsdk_table_engine::find_rule(STATS_TIME_RANGE_TABLE, |r| r.alias == key.as_str())
+        .expect("STATS_TIME_RANGE_TABLE must have unique aliases")
+        .unwrap_or(&STATS_TIME_RANGE_TABLE[0]);
+
+    let (start_ms, end_ms, bucket_unit, is_all_history) = match spec.kind {
+        StatsTimeRangeKind::Today | StatsTimeRangeKind::LastWeek | StatsTimeRangeKind::Cycle30d => {
+            let days = spec.lookback_days.unwrap_or(0);
+            let start = today_start - Duration::days(days);
+            (
+                start.timestamp_millis(),
+                now_utc.timestamp_millis(),
+                spec.default_bucket_unit.to_string(),
+                false,
+            )
+        }
+        StatsTimeRangeKind::HistoryAll => (
+            0,
+            now_utc.timestamp_millis(),
+            spec.default_bucket_unit.to_string(),
+            true,
+        ),
+        StatsTimeRangeKind::Custom => {
+            let start_dt = from
+                .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
+                .and_then(|d| d.and_hms_opt(0, 0, 0))
+                .and_then(|ndt| offset.from_local_datetime(&ndt).single())
+                .unwrap_or(today_start);
+            let end_dt = to
+                .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
+                .and_then(|d| d.and_hms_opt(23, 59, 59))
+                .and_then(|ndt| offset.from_local_datetime(&ndt).single())
+                .map(|dt| dt + Duration::milliseconds(999))
+                .unwrap_or(now_local);
+            let span_hours = (end_dt.timestamp_millis() - start_dt.timestamp_millis()) / 3_600_000;
+            let unit = if span_hours <= 48 { "hour" } else { "day" };
+            (
+                start_dt.timestamp_millis(),
+                end_dt.timestamp_millis(),
+                unit.to_string(),
+                false,
+            )
+        }
+    };
+
+    ResolvedStatsTimeRange {
+        canonical_key: spec.canonical_key,
+        start_ms,
+        end_ms,
+        bucket_unit,
+        tz_offset_secs,
+        is_all_history,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoleUsageProfileRow {
@@ -195,8 +380,42 @@ pub struct MetricTotals {
     pub total_tokens: u64,
     pub avg_tokens_per_call: u64,
     pub cache_hit_rate: f64,
+    #[serde(default)]
+    pub total_latency_ms: u64,
     pub avg_latency_ms: u64,
     pub share_percent: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskUsageMeta {
+    pub title: String,
+    pub status: String,
+    pub created_at_ms: Option<i64>,
+    pub updated_at_ms: Option<i64>,
+    pub is_terminal: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskUsageStatsRow {
+    pub task_id: String,
+    pub task_title: String,
+    pub project_id: String,
+    pub project_name: String,
+    pub agent_key: String,
+    pub agent_category: String,
+    pub agent_category_label: String,
+    pub work_role: String,
+    pub work_role_label: String,
+    pub status: String,
+    pub primary_model: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    pub first_ts_ms: i64,
+    pub last_ts_ms: i64,
+    pub duration_ms: u64,
+    #[serde(flatten)]
+    pub metrics: MetricTotals,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -336,6 +555,8 @@ pub struct CacheAnomalyReport {
 #[serde(rename_all = "camelCase")]
 pub struct UsageStatsReport {
     pub ok: bool,
+    #[serde(default)]
+    pub range_key: String,
     pub start_ms: i64,
     pub end_ms: i64,
     pub bucket_unit: String,
@@ -348,6 +569,8 @@ pub struct UsageStatsReport {
     pub by_agent_category: Vec<CategoryStatsRow>,
     pub by_work_role: Vec<CategoryStatsRow>,
     pub by_project_agent_role: Vec<ProjectAgentRoleRow>,
+    #[serde(default)]
+    pub by_task: Vec<TaskUsageStatsRow>,
     pub available_providers: Vec<String>,
     pub available_models: Vec<String>,
     pub available_projects: Vec<(String, String)>,
@@ -493,6 +716,70 @@ pub fn work_role_label(role: &str) -> &'static str {
         .unwrap_or("其他工作")
 }
 
+/// Pure fold that reconstructs persisted per-task `TaskLiveStats` counters from `usage.jsonl`.
+pub fn fold_task_live_stats_from_ledger(
+    records: &[UsageLedgerRecord],
+) -> HashMap<String, TaskLiveStats> {
+    let mut out = HashMap::<String, TaskLiveStats>::new();
+    let mut latest_exec_ms = HashMap::<String, i64>::new();
+    let mut latest_ok_ms = HashMap::<String, i64>::new();
+    let mut earliest_ms = HashMap::<String, i64>::new();
+
+    for r in records {
+        let Some(tid) = r.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let entry = out.entry(tid.to_string()).or_default();
+        entry.model_calls = entry.model_calls.saturating_add(1);
+        entry.input_tokens = entry.input_tokens.saturating_add(r.input_tokens);
+        entry.output_tokens = entry.output_tokens.saturating_add(r.output_tokens);
+        entry.cached_input_tokens = entry
+            .cached_input_tokens
+            .saturating_add(r.cached_input_tokens);
+        let eff_total = if r.total_tokens > 0 {
+            r.total_tokens
+        } else {
+            r.input_tokens.saturating_add(r.output_tokens)
+        };
+        entry.total_tokens = entry.total_tokens.saturating_add(eff_total);
+        entry.total_latency_ms = entry.total_latency_ms.saturating_add(r.latency_ms);
+
+        let cur_first = earliest_ms.get(tid).copied().unwrap_or(i64::MAX);
+        if r.ts_ms > 0 && r.ts_ms < cur_first {
+            earliest_ms.insert(tid.to_string(), r.ts_ms);
+            if !r.ts.trim().is_empty() {
+                entry.first_call_at = Some(r.ts.clone());
+            }
+        }
+        let cur_last = latest_exec_ms.get(tid).copied().unwrap_or(i64::MIN);
+        if r.ts_ms >= cur_last {
+            latest_exec_ms.insert(tid.to_string(), r.ts_ms);
+            if !r.provider_id.trim().is_empty() {
+                entry.provider_id = Some(r.provider_id.trim().to_string());
+            }
+            if !r.model.trim().is_empty() {
+                entry.model = Some(r.model.trim().to_string());
+            }
+            if !r.ts.trim().is_empty() {
+                entry.last_execution_at = Some(r.ts.clone());
+            }
+        }
+        if r.ok {
+            let cur_ok = latest_ok_ms.get(tid).copied().unwrap_or(i64::MIN);
+            if r.ts_ms >= cur_ok && !r.ts.trim().is_empty() {
+                latest_ok_ms.insert(tid.to_string(), r.ts_ms);
+                entry.last_activity_at = Some(r.ts.clone());
+            }
+        }
+    }
+
+    for entry in out.values_mut() {
+        entry.recompute_cache_hit_rate();
+        entry.duration_ms = entry.total_latency_ms;
+    }
+    out
+}
+
 /// Pure aggregation operator with user-configured known cache patterns for anomaly filtering,
 /// routing directly through `S7UsageTelemetryAggregation`.
 pub fn aggregate_usage_stats_with_known_patterns(
@@ -500,6 +787,28 @@ pub fn aggregate_usage_stats_with_known_patterns(
     filter: &StatsFilter,
     project_names: &BTreeMap<String, String>,
     known_patterns: &[KnownCachePattern],
+) -> UsageStatsReport {
+    let empty_meta = BTreeMap::new();
+    aggregate_usage_stats_with_task_meta(
+        records,
+        filter,
+        project_names,
+        &empty_meta,
+        known_patterns,
+        "custom",
+        filter.end_ms,
+    )
+}
+
+/// Full pure aggregation operator including per-task execution metadata and canonical range key.
+pub fn aggregate_usage_stats_with_task_meta(
+    records: &[UsageLedgerRecord],
+    filter: &StatsFilter,
+    project_names: &BTreeMap<String, String>,
+    task_meta: &BTreeMap<String, TaskUsageMeta>,
+    known_patterns: &[KnownCachePattern],
+    range_key: &str,
+    now_ms: i64,
 ) -> UsageStatsReport {
     use crate::subjects::s7_usage_telemetry_plan::{
         s7_usage_telemetry_aggregation, UsageTelemetryPlanContext, UsageTelemetryPlanRequest,
@@ -525,7 +834,9 @@ pub fn aggregate_usage_stats_with_known_patterns(
         records,
         filter,
         resolved_timezone: &tz_name,
+        range_key,
         project_names,
+        task_meta,
         known_patterns,
     };
     let report = s7_usage_telemetry_aggregation()
@@ -534,6 +845,7 @@ pub fn aggregate_usage_stats_with_known_patterns(
             UsageTelemetryPlanRequest {
                 hourly_buckets: hourly,
                 tz_offset_secs,
+                now_ms,
             },
         )
         .expect("S7UsageTelemetryAggregation is total over UsageLedgerRecord slices");

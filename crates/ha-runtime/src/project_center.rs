@@ -578,10 +578,11 @@ impl KernelRuntime {
                         waiting_on_timer: pt.waiting_on_timer,
                         waiting_on_managed_exec: pt.waiting_on_managed_exec,
                         running_managed_exec_count: pt.running_managed_exec_count,
-                        provider_id: pt.live_stats.provider_id,
-                        model: pt.live_stats.model,
+                        provider_id: pt.live_stats.provider_id.clone(),
+                        model: pt.live_stats.model.clone(),
                         total_tokens: pt.live_stats.total_tokens,
-                        last_step_label: pt.live_stats.last_step_label,
+                        live_stats: pt.live_stats.clone(),
+                        last_step_label: pt.live_stats.last_step_label.clone(),
                         last_activity_at: if !pt.last_execution_at.is_empty() {
                             pt.last_execution_at
                         } else {

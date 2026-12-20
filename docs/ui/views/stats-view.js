@@ -7,6 +7,10 @@ import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
 import { resolveHealthReportMeta, resolveCircuitStatusMeta, fmtBytesGB, renderGaugeBar as gaugeBar } from '../operators/op-table.js';
+import {
+  STATS_TIME_RANGE_OPTIONS_TABLE,
+  formatExecDuration,
+} from '../operators/task-stats-format.js';
 
 const STATS_TIMEZONE_OPTIONS = [
   ['Asia/Shanghai', '北京时间 (UTC+8)'],
@@ -18,7 +22,7 @@ const STATS_TIMEZONE_OPTIONS = [
 ];
 
 const uiState = {
-  range: 'today', // 'today' | 'last_week' | 'custom'
+  range: 'today', // 'today' | 'last_week' | 'cycle' | 'history' | 'custom'
   from: new Date(Date.now() - 6 * 86400_000).toISOString().slice(0, 10),
   to: new Date().toISOString().slice(0, 10),
   timezone: '', // empty -> use backend persisted default (Asia/Shanghai)
@@ -28,7 +32,7 @@ const uiState = {
   projectId: '',
   agentCategory: '',
   workRole: '',
-  activeDetailTab: 'provider-key-model', // 'provider-key-model' | 'project' | 'agent-role'
+  activeDetailTab: 'provider-key-model', // 'provider-key-model' | 'project' | 'agent-role' | 'task'
   probingProvider: null,
 };
 
@@ -437,6 +441,7 @@ function renderDetailTable(data) {
         <thead><tr>
           <th style="${thStyle}">项目名称</th>
           <th style="${thStyle}text-align:right;">调用次数</th>
+          <th style="${thStyle}text-align:right;">累计模型耗时</th>
           <th style="${thStyle}text-align:right;">输入 Token</th>
           <th style="${thStyle}text-align:right;">输出 Token</th>
           <th style="${thStyle}text-align:right;">总 Token</th>
@@ -449,12 +454,48 @@ function renderDetailTable(data) {
           ${rows.map((r) => `<tr>
             <td style="${tdStyle}"><strong>${esc(r.projectName)}</strong></td>
             <td style="${numStyle}">${fmtExact(r.calls)}</td>
+            <td style="${numStyle}">${esc(formatExecDuration(r.totalLatencyMs) || '—')}</td>
             <td style="${numStyle}">${fmtExact(r.inputTokens)}</td>
             <td style="${numStyle}">${fmtExact(r.outputTokens)}</td>
             <td style="${numStyle}">${fmtExact(r.totalTokens)}</td>
             <td style="${numStyle}">${fmtExact(r.avgTokensPerCall)}</td>
             <td style="${numStyle};color:#86efac;">${fmtPct(r.cacheHitRate)}</td>
             <td style="${numStyle};color:${r.errorCalls > 0 ? '#f87171' : '#94a3b8'};">${r.errorCalls}</td>
+            <td style="${numStyle}">${fmtPct(r.sharePercent)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`;
+  }
+
+  if (uiState.activeDetailTab === 'task') {
+    const rows = Array.isArray(data?.byTask) ? data.byTask : [];
+    if (rows.length === 0) return '<div class="muted" style="font-size:12px;padding:12px 0;">暂无任务执行明细数据</div>';
+    return `<div style="overflow-x:auto;">
+      <table style="width:100%;border-collapse:collapse;">
+        <thead><tr>
+          <th style="${thStyle}">项目</th>
+          <th style="${thStyle}">任务</th>
+          <th style="${thStyle}">模型</th>
+          <th style="${thStyle}text-align:right;">执行耗时</th>
+          <th style="${thStyle}text-align:right;">调用次数</th>
+          <th style="${thStyle}text-align:right;">输入 Token</th>
+          <th style="${thStyle}text-align:right;">输出 Token</th>
+          <th style="${thStyle}text-align:right;">缓存命中率</th>
+          <th style="${thStyle}text-align:right;">总 Token</th>
+          <th style="${thStyle}text-align:right;">占比</th>
+        </tr></thead>
+        <tbody>
+          ${rows.map((r) => `<tr>
+            <td style="${tdStyle}"><span class="muted">${esc(r.projectName || r.projectId || '—')}</span></td>
+            <td style="${tdStyle};max-width:260px;overflow:hidden;text-overflow:ellipsis;" title="${esc(r.taskTitle || r.taskId)}"><strong>${esc(r.taskTitle || r.taskId)}</strong></td>
+            <td style="${tdStyle}"><code style="font-size:11px;">${esc(r.primaryModel || '—')}</code></td>
+            <td style="${numStyle}" title="模型累计耗时 ${esc(formatExecDuration(r.totalLatencyMs) || '—')}">${esc(formatExecDuration(r.durationMs || r.totalLatencyMs) || '—')}</td>
+            <td style="${numStyle}">${fmtExact(r.calls)}</td>
+            <td style="${numStyle}">${fmtExact(r.inputTokens)}</td>
+            <td style="${numStyle}">${fmtExact(r.outputTokens)}</td>
+            <td style="${numStyle};color:${Number(r.cacheHitRate || 0) >= 50 ? '#86efac' : '#fbbf24'};">${fmtPct(r.cacheHitRate)}</td>
+            <td style="${numStyle}">${fmtExact(r.totalTokens)}</td>
             <td style="${numStyle}">${fmtPct(r.sharePercent)}</td>
           </tr>`).join('')}
         </tbody>
@@ -526,9 +567,7 @@ export async function renderUsageStatsView(containerEl) {
     ${renderProviderHealthPanel(healthData, cardStyle)}
     <div style="${cardStyle}display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-        <button type="button" class="subtle-btn ${uiState.range === 'today' ? 'active-approve' : ''}" data-stats-range="today" style="padding:5px 12px;font-size:12px;">今天</button>
-        <button type="button" class="subtle-btn ${uiState.range === 'last_week' ? 'active-approve' : ''}" data-stats-range="last_week" style="padding:5px 12px;font-size:12px;">上一周（7天）</button>
-        <button type="button" class="subtle-btn ${uiState.range === 'custom' ? 'active-approve' : ''}" data-stats-range="custom" style="padding:5px 12px;font-size:12px;">自定义日期</button>
+        ${STATS_TIME_RANGE_OPTIONS_TABLE.map((opt) => `<button type="button" class="subtle-btn ${uiState.range === opt.id ? 'active-approve' : ''}" data-stats-range="${esc(opt.id)}" style="padding:5px 12px;font-size:12px;">${esc(opt.label)}</button>`).join('')}
         ${uiState.range === 'custom' ? `
           <input type="date" id="stats-from" class="ws-modal-input" style="width:auto;padding:4px 8px;font-size:12px;" value="${esc(uiState.from)}" />
           <span class="muted">至</span>
@@ -583,7 +622,7 @@ export async function renderUsageStatsView(containerEl) {
       <div style="${kpiStyle}">
         <span class="muted" style="font-size:11.5px;">总调用次数</span>
         <strong style="font-size:22px;color:#93c5fd;">${esc(fmtExact(s.calls))}</strong>
-        <span class="muted" style="font-size:11px;">成功 ${esc(fmtExact(s.successCalls))} · 平均延迟 ${esc(s.avgLatencyMs || 0)}ms</span>
+        <span class="muted" style="font-size:11px;">成功 ${esc(fmtExact(s.successCalls))} · 平均延迟 ${esc(s.avgLatencyMs || 0)}ms${s.totalLatencyMs > 0 ? ` · 累计 ${esc(formatExecDuration(s.totalLatencyMs))}` : ''}</span>
       </div>
       <div style="${kpiStyle}">
         <span class="muted" style="font-size:11.5px;">平均每次调用 Token</span>
@@ -636,6 +675,7 @@ export async function renderUsageStatsView(containerEl) {
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button type="button" class="subtle-btn ${uiState.activeDetailTab === 'provider-key-model' ? 'active-approve' : ''}" data-stats-detail-tab="provider-key-model" style="padding:4px 10px;font-size:12px;">Provider × Key × Model 明细</button>
           <button type="button" class="subtle-btn ${uiState.activeDetailTab === 'project' ? 'active-approve' : ''}" data-stats-detail-tab="project" style="padding:4px 10px;font-size:12px;">项目汇总表</button>
+          <button type="button" class="subtle-btn ${uiState.activeDetailTab === 'task' ? 'active-approve' : ''}" data-stats-detail-tab="task" style="padding:4px 10px;font-size:12px;">任务执行明细</button>
           <button type="button" class="subtle-btn ${uiState.activeDetailTab === 'agent-role' ? 'active-approve' : ''}" data-stats-detail-tab="agent-role" style="padding:4px 10px;font-size:12px;">项目 × Agent × 工作角色明细</button>
         </div>
       </div>

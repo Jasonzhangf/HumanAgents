@@ -28,6 +28,11 @@ import { getTaskOpDisabledReason } from '../operators/task-activity.js';
 import { renderPlanChecklistHtml } from './win-tree.js';
 import { formatTaskTrackingBadge } from './status-badge.js';
 import {
+  extractTaskTelemetry,
+  formatExactCount,
+  formatExecDuration,
+} from '../operators/task-stats-format.js';
+import {
   isOpEnabled,
   isTaskLive,
   canSwitchTaskModel,
@@ -322,7 +327,22 @@ export function renderTaskDetailDrawerHtml(task, opts = {}) {
       ? `<section class="pc-drawer-section drawer-model-switch-disabled" data-drawer-model-disabled="1"><div class="muted" style="font-size:11.5px;">模型切换暂不可用：${esc(getTaskOpDisabledReason(task, 'switch_model'))}</div></section>`
       : '');
 
+  const telemetry = extractTaskTelemetry(task);
+  const telemetrySectionHtml = `
+    <section class="pc-drawer-section" data-drawer-section="telemetry">
+      <div class="pc-drawer-section-title">执行与 Token 统计</div>
+      <div class="pc-kv-grid">
+        <div><div class="muted" style="font-size:11px;">执行耗时</div><div><strong>${esc(telemetry.durationText || '—')}</strong>${telemetry.totalLatencyMs > 0 ? ` <span class="muted" style="font-size:10.5px;">(模型 ${esc(formatExecDuration(telemetry.totalLatencyMs))})</span>` : ''}</div></div>
+        <div><div class="muted" style="font-size:11px;">调用次数</div><div><strong>${esc(formatExactCount(telemetry.modelCalls))}</strong> 次模型${telemetry.toolCalls > 0 ? ` / ${esc(formatExactCount(telemetry.toolCalls))} 次工具` : ''}</div></div>
+        <div><div class="muted" style="font-size:11px;">模型 / Provider</div><div><code>${esc(telemetry.modelLabel || '—')}</code></div></div>
+        <div><div class="muted" style="font-size:11px;">输入 Token</div><div><strong>${esc(formatExactCount(telemetry.inputTokens))}</strong></div></div>
+        <div><div class="muted" style="font-size:11px;">输出 Token</div><div><strong>${esc(formatExactCount(telemetry.outputTokens))}</strong></div></div>
+        <div><div class="muted" style="font-size:11px;">缓存命中率</div><div><strong style="color:${telemetry.cacheHitRatePct !== null && telemetry.cacheHitRatePct >= 50 ? '#86efac' : (telemetry.cacheHitRatePct !== null ? '#fbbf24' : 'inherit')};">${esc(telemetry.cacheHitRateText || '—')}</strong>${telemetry.cachedInputTokens > 0 ? ` <span class="muted" style="font-size:10.5px;">(${esc(formatExactCount(telemetry.cachedInputTokens))})</span>` : ''}</div></div>
+      </div>
+    </section>`;
+
   const summarySectionHtml = `
+    ${telemetrySectionHtml}
     <section class="pc-drawer-section" data-drawer-section="summary">
       <div class="pc-drawer-section-title">责任与归属</div>
       <div class="pc-kv-grid">

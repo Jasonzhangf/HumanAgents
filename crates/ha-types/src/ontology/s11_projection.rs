@@ -580,6 +580,24 @@ pub struct TaskMilestoneProjection {
     pub updated_at: String,
 }
 
+fn serialize_opt_tenths_as_f64<S>(val: &Option<u16>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    match val {
+        Some(t) => serializer.serialize_f64(f64::from(*t) / 10.0),
+        None => serializer.serialize_none(),
+    }
+}
+
+fn deserialize_opt_tenths_from_f64<'de, D>(deserializer: D) -> Result<Option<u16>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::<f64>::deserialize(deserializer)?;
+    Ok(opt.map(|v| (v.clamp(0.0, 100.0) * 10.0).round() as u16))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskLiveStats {
@@ -599,6 +617,20 @@ pub struct TaskLiveStats {
     pub cached_input_tokens: u64,
     #[serde(default)]
     pub total_tokens: u64,
+    #[serde(default)]
+    pub total_latency_ms: u64,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(
+        default,
+        rename = "cacheHitRate",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_opt_tenths_as_f64",
+        deserialize_with = "deserialize_opt_tenths_from_f64"
+    )]
+    pub cache_hit_rate_tenths: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_call_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -609,6 +641,19 @@ pub struct TaskLiveStats {
     pub current_tool: Option<LiveToolStep>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_tools: Vec<LiveToolStep>,
+}
+
+impl TaskLiveStats {
+    pub fn recompute_cache_hit_rate(&mut self) {
+        self.cache_hit_rate_tenths = if self.input_tokens > 0 {
+            let pct = ((self.cached_input_tokens as f64 / self.input_tokens as f64) * 1000.0)
+                .round()
+                .clamp(0.0, 1000.0);
+            Some(pct as u16)
+        } else {
+            None
+        };
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

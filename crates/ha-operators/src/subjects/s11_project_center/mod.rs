@@ -406,6 +406,7 @@ pub struct ProjectCenterTaskEntry {
     pub provider_id: Option<String>,
     pub model: Option<String>,
     pub total_tokens: u64,
+    pub live_stats: ha_types::TaskLiveStats,
     pub last_step_label: Option<String>,
     pub last_activity_at: String,
     pub available_operations: Vec<EnabledOp<TaskOp>>,

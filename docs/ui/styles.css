@@ -4236,6 +4236,107 @@ html[data-ui-density="tablet"] .inbox-item-card, html[data-ui-density="tablet"] 
 .task-live-stat-chip.is-model code { color: #bfdbfe; }
 .task-live-stat-chip.is-cache-high strong { color: #86efac; }
 .task-live-stat-chip.is-cache-low strong { color: #fbbf24; }
+.task-live-stats-bar.is-compact {
+  gap: 4px;
+  padding: 4px 6px;
+  font-size: 11px;
+  margin-top: 5px;
+}
+.task-live-stats-bar.is-compact .task-live-stat-chip {
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+.live-stream-stats-strip {
+  margin: 0 0 6px 0;
+  background: rgba(15, 23, 42, 0.42);
+}
+.pc-usage-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pc-usage-head-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pc-usage-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+.pc-usage-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-variant-numeric: tabular-nums;
+}
+.pc-usage-kpi strong {
+  font-size: 17px;
+  color: var(--text);
+  line-height: 1.25;
+}
+.pc-usage-kpi .pc-usage-model-val {
+  font-size: 13px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pc-usage-kpi-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.pc-usage-table-wrap {
+  overflow-x: auto;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.pc-usage-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.pc-usage-table th {
+  text-align: left;
+  padding: 7px 9px;
+  color: var(--muted);
+  font-weight: 600;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  white-space: nowrap;
+}
+.pc-usage-table td {
+  padding: 7px 9px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  white-space: nowrap;
+}
+.pc-usage-table th.is-num,
+.pc-usage-table td.is-num {
+  text-align: right;
+}
+.pc-usage-table td.pc-usage-task {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.pc-usage-table tr.is-clickable {
+  cursor: pointer;
+}
+.pc-usage-table tr.is-clickable:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+@media (max-width: 640px) {
+  .task-live-stats-bar { gap: 4px; padding: 5px 6px; font-size: 10.5px; }
+  .task-live-stat-chip { padding: 1px 5px; }
+  .pc-usage-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .codex-branch-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .codex-branch-label { font-size: 11px; color: var(--muted); }
 .codex-branch-chip {

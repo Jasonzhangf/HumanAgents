@@ -33,6 +33,7 @@ fn entry(id: &str, status: TaskStatus, column: ProjectCenterBoardColumn) -> Proj
         provider_id: None,
         model: None,
         total_tokens: 0,
+        live_stats: ha_types::TaskLiveStats::default(),
         last_step_label: None,
         last_activity_at: "2026-12-20T00:00:00Z".into(),
         available_operations: Vec::new(),
