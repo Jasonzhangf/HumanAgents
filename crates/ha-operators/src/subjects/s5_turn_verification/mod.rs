@@ -25,14 +25,14 @@ use crate::fsm::{
 };
 use crate::review_op::{
     adjudicate_engineering_delivery_acceptance, AcceptanceConsumer,
-    DelegatedChildrenAcceptanceFact, EngineeringAcceptanceFailureKind,
+    DelegatedChildrenAcceptanceFact,
     EngineeringDeliveryAcceptanceFacts, EngineeringDeliveryAcceptanceVerdict,
     ReceiptVerificationFact, ReviewTier,
 };
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     AdmittedReviewAcceptance, AdmittedStreamStepRoute, AdmittedToolBatch, ConsoleAgentRole,
-    DeliveryOutcome, ProjectScopeId, ReviewAcceptanceDecision, ReviewAcceptanceFailureKind,
+    DeliveryOutcome, ProjectScopeId, ReviewAcceptanceDecision,
     SandboxConfig, StreamStepRoute, ToolCall, ToolResult, TurnStepRef,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};

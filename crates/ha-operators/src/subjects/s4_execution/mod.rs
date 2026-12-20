@@ -49,7 +49,7 @@ use crate::review_op::{
     summarize_valid_review_round, AcceptanceConsumer, DelegatedChildrenAcceptanceFact,
     EngineeringAcceptanceFailureKind, EngineeringDeliveryAcceptanceFacts,
     EngineeringDeliveryAcceptanceVerdict, ReceiptVerificationFact, ReviewCircuitBreakerAction,
-    ReviewCircuitBreakerFacts, ReviewCircuitBreakerSurface, ReviewReportFileFact,
+    ReviewCircuitBreakerFacts, ReviewCircuitBreakerSurface,
 };
 use crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE;
 use crate::task_ops::{can_actor_close_task, TaskCreateInput};
@@ -60,12 +60,12 @@ use ha_types::{
     AdjudicatedCloseTurnConservation, AdmittedCloseTurn, AdmittedDeadUpstreamAuditDispatch,
     AdmittedDeadUpstreamCleanupHandoff, AdmittedTaskCreate, AdmittedTaskMutation,
     AdmittedTaskWakeup, AgentKeyParseReason, CloseTurnContext, CloseTurnDelegatedChildrenFact,
-    CloseTurnEffectKind, CloseTurnHybridHandoffAction, CloseTurnMode, CloseTurnReportFileFact,
+    CloseTurnEffectKind, CloseTurnHybridHandoffAction, CloseTurnMode,
     CloseTurnRequest, ConsoleAgentRole, DeadUpstreamAuditDispatchContext,
     DeadUpstreamAuditDispatchRequest, DeadUpstreamCleanupHandoffContext,
     DeadUpstreamCleanupHandoffRequest, DeadUpstreamCleanupPlan, DeliveryOutcome, DispatchPurpose,
     DispatchPurposeKind, ReusedDeadUpstreamAuditPlan, SpawnDeadUpstreamAuditPlan,
-    KernelError, ProjectScopeId, ReviewAcceptanceFailureKind, TaskAuthorityRole,
+    KernelError, ProjectScopeId, TaskAuthorityRole,
     TaskCategory, TaskCreateRoute, TaskCreateTrust, TaskExecutionRef, TaskKind, TaskMutationMode,
     TaskSnapshot, TaskStage, TaskStatus, TaskWakeupRoute, TicketStatus, ValidatedCloseTurnOwnership,
     DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,

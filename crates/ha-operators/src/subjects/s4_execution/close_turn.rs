@@ -1,4 +1,7 @@
 use super::*;
+use crate::review_op::{
+    close_turn_report_file_fact_to_review, review_acceptance_failure_kind_to_engineering,
+};
 
 
 // ---------------------------------------------------------------------------
@@ -20,64 +23,6 @@ fn parse_close_turn_delivery_outcome(
         })
     })
     .transpose()
-}
-
-fn map_report_file_fact(fact: CloseTurnReportFileFact) -> ReviewReportFileFact {
-    match fact {
-        CloseTurnReportFileFact::Valid { path, bytes } => {
-            ReviewReportFileFact::Valid { path, bytes }
-        }
-        CloseTurnReportFileFact::MissingPath => ReviewReportFileFact::MissingPath,
-        CloseTurnReportFileFact::NotMarkdown { path } => ReviewReportFileFact::NotMarkdown { path },
-        CloseTurnReportFileFact::PathMismatch { path, receipt_path } => {
-            ReviewReportFileFact::PathMismatch { path, receipt_path }
-        }
-        CloseTurnReportFileFact::FileMissing { path } => ReviewReportFileFact::FileMissing { path },
-        CloseTurnReportFileFact::TooShort { path, bytes } => {
-            ReviewReportFileFact::TooShort { path, bytes }
-        }
-        CloseTurnReportFileFact::ReadError { path, error } => {
-            ReviewReportFileFact::ReadError { path, error }
-        }
-    }
-}
-
-fn map_failure_kind(kind: ReviewAcceptanceFailureKind) -> EngineeringAcceptanceFailureKind {
-    match kind {
-        ReviewAcceptanceFailureKind::MissingReviewGateFacts => {
-            EngineeringAcceptanceFailureKind::MissingReviewGateFacts
-        }
-        ReviewAcceptanceFailureKind::DecisionTableMismatch => {
-            EngineeringAcceptanceFailureKind::DecisionTableMismatch
-        }
-        ReviewAcceptanceFailureKind::LiveChildrenInFlight => {
-            EngineeringAcceptanceFailureKind::LiveChildrenInFlight
-        }
-        ReviewAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve => {
-            EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve
-        }
-        ReviewAcceptanceFailureKind::MissingReceipt => {
-            EngineeringAcceptanceFailureKind::MissingReceipt
-        }
-        ReviewAcceptanceFailureKind::SelfSignedReceipt => {
-            EngineeringAcceptanceFailureKind::SelfSignedReceipt
-        }
-        ReviewAcceptanceFailureKind::MismatchedReviewedTask => {
-            EngineeringAcceptanceFailureKind::MismatchedReviewedTask
-        }
-        ReviewAcceptanceFailureKind::CircuitBreakerTripped => {
-            EngineeringAcceptanceFailureKind::CircuitBreakerTripped
-        }
-        ReviewAcceptanceFailureKind::LatestVerdictRejected => {
-            EngineeringAcceptanceFailureKind::LatestVerdictRejected
-        }
-        ReviewAcceptanceFailureKind::StaleDeliveryVersion => {
-            EngineeringAcceptanceFailureKind::StaleDeliveryVersion
-        }
-        ReviewAcceptanceFailureKind::InvalidReportFile => {
-            EngineeringAcceptanceFailureKind::InvalidReportFile
-        }
-    }
 }
 
 fn map_turn_end_effect(effect: TurnEndEffect) -> CloseTurnEffectKind {
@@ -496,7 +441,7 @@ fn evaluate_close_conservation(
         }
         CloseTurnDelegatedChildrenFact::Failed { kind, reason } => {
             DelegatedChildrenAcceptanceFact::Failed {
-                kind: map_failure_kind(kind),
+                kind: review_acceptance_failure_kind_to_engineering(kind),
                 reason,
             }
         }
@@ -505,7 +450,7 @@ fn evaluate_close_conservation(
         summarize_valid_review_round(&target.review_receipts, Some(target.task_id.as_str()));
     let latest_receipt = facts.latest_receipt.map(|receipt| ReceiptVerificationFact {
         receipt,
-        report_fact: map_report_file_fact(facts.latest_receipt_report_fact),
+        report_fact: close_turn_report_file_fact_to_review(facts.latest_receipt_report_fact),
     });
     let label = format!("任务 `{}`", target.task_id);
     let verdict = adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {

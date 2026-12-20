@@ -1,4 +1,5 @@
 use super::*;
+use ha_types::ReviewAcceptanceFailureKind;
 use crate::fsm::resolve_turn_tool_policy;
 use crate::fsm::TurnToolPolicyInput;
 use crate::review_op::ReviewReportFileFact;

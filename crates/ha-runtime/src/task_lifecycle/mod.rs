@@ -1017,10 +1017,10 @@ use crate::{CreateTrustLevel, KernelRuntime, ProjectedTask};
 use ha_operators::fsm::lookup_role_policy_for_key;
 use crate::review_gate::{probe_review_report_file, validate_review_report_file};
 use ha_operators::review_op::{
-    evaluate_review_receipt_gate_scope, has_valid_review_escalation_recipient,
-    summarize_valid_review_round,
-    AcceptanceConsumer, EngineeringAcceptanceFailureKind, EngineeringDeliveryAcceptanceVerdict,
-    ReviewReceiptGateScope, ReviewReceiptGateScopeFacts, ReviewReportFileFact,
+    engineering_failure_kind_to_review_acceptance, evaluate_review_receipt_gate_scope,
+    has_valid_review_escalation_recipient, review_report_file_fact_to_close_turn,
+    summarize_valid_review_round, AcceptanceConsumer, EngineeringDeliveryAcceptanceVerdict,
+    ReviewReceiptGateScope, ReviewReceiptGateScopeFacts,
 };
 use ha_operators::subjects::s4_execution::{
     s4_dead_upstream_audit_dispatch, s4_dead_upstream_cleanup_handoff, s4_task_close_turn,
@@ -1034,7 +1034,7 @@ use ha_types::{
     CloseTurnMode, CloseTurnReportFileFact, CloseTurnRequest, CloseTurnRequestBody, CloseTurnReviewReportEvent,
     ConsoleAgentRole, DeadUpstreamAuditDispatchContext, DeadUpstreamAuditDispatchRequest,
     DeadUpstreamCleanupHandoffContext, DeadUpstreamCleanupHandoffRequest, DeliveryOutcome,
-    KernelError, ReviewAcceptanceFailureKind, SubagentRole, TaskCreateTrust, TaskMutationMode,
+    KernelError, SubagentRole, TaskCreateTrust, TaskMutationMode,
     TaskSnapshot, TaskStage, TaskStatus,
 };
 use pipeline_runtime::ontology::CompositeChip;
@@ -1275,64 +1275,6 @@ pub async fn mutate_task_via_chip(
     }
 }
 
-fn map_report_file_fact_to_port(fact: ReviewReportFileFact) -> CloseTurnReportFileFact {
-    match fact {
-        ReviewReportFileFact::Valid { path, bytes } => {
-            CloseTurnReportFileFact::Valid { path, bytes }
-        }
-        ReviewReportFileFact::MissingPath => CloseTurnReportFileFact::MissingPath,
-        ReviewReportFileFact::NotMarkdown { path } => CloseTurnReportFileFact::NotMarkdown { path },
-        ReviewReportFileFact::PathMismatch { path, receipt_path } => {
-            CloseTurnReportFileFact::PathMismatch { path, receipt_path }
-        }
-        ReviewReportFileFact::FileMissing { path } => CloseTurnReportFileFact::FileMissing { path },
-        ReviewReportFileFact::TooShort { path, bytes } => {
-            CloseTurnReportFileFact::TooShort { path, bytes }
-        }
-        ReviewReportFileFact::ReadError { path, error } => {
-            CloseTurnReportFileFact::ReadError { path, error }
-        }
-    }
-}
-
-fn map_eng_failure_kind(kind: EngineeringAcceptanceFailureKind) -> ReviewAcceptanceFailureKind {
-    match kind {
-        EngineeringAcceptanceFailureKind::MissingReviewGateFacts => {
-            ReviewAcceptanceFailureKind::MissingReviewGateFacts
-        }
-        EngineeringAcceptanceFailureKind::DecisionTableMismatch => {
-            ReviewAcceptanceFailureKind::DecisionTableMismatch
-        }
-        EngineeringAcceptanceFailureKind::LiveChildrenInFlight => {
-            ReviewAcceptanceFailureKind::LiveChildrenInFlight
-        }
-        EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve => {
-            ReviewAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve
-        }
-        EngineeringAcceptanceFailureKind::MissingReceipt => {
-            ReviewAcceptanceFailureKind::MissingReceipt
-        }
-        EngineeringAcceptanceFailureKind::SelfSignedReceipt => {
-            ReviewAcceptanceFailureKind::SelfSignedReceipt
-        }
-        EngineeringAcceptanceFailureKind::MismatchedReviewedTask => {
-            ReviewAcceptanceFailureKind::MismatchedReviewedTask
-        }
-        EngineeringAcceptanceFailureKind::CircuitBreakerTripped => {
-            ReviewAcceptanceFailureKind::CircuitBreakerTripped
-        }
-        EngineeringAcceptanceFailureKind::LatestVerdictRejected => {
-            ReviewAcceptanceFailureKind::LatestVerdictRejected
-        }
-        EngineeringAcceptanceFailureKind::StaleDeliveryVersion => {
-            ReviewAcceptanceFailureKind::StaleDeliveryVersion
-        }
-        EngineeringAcceptanceFailureKind::InvalidReportFile => {
-            ReviewAcceptanceFailureKind::InvalidReportFile
-        }
-    }
-}
-
 fn collect_close_turn_delivery_facts(
     rt: &KernelRuntime,
     target_snap: &TaskSnapshot,
@@ -1428,7 +1370,7 @@ fn collect_close_turn_delivery_facts(
                         }
                     }
                     EngineeringDeliveryAcceptanceVerdict::Deny { kind, reason } => {
-                        failed = Some((map_eng_failure_kind(kind), reason));
+                        failed = Some((engineering_failure_kind_to_review_acceptance(kind), reason));
                         break;
                     }
                 }
@@ -1474,7 +1416,7 @@ fn collect_close_turn_delivery_facts(
     };
 
     let latest_receipt_report_fact = match latest_receipt.as_ref() {
-        Some(r) => map_report_file_fact_to_port(probe_review_report_file(r.report_path.as_deref())),
+        Some(r) => review_report_file_fact_to_close_turn(probe_review_report_file(r.report_path.as_deref())),
         None => CloseTurnReportFileFact::MissingPath,
     };
 
