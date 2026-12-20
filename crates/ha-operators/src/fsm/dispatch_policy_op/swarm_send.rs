@@ -1,0 +1,237 @@
+use super::*;
+
+pub enum SwarmRedelivery<'a> {
+    Received,
+    EnsureQueued,
+    FinishSteer { directive: &'a str, handed_off: bool },
+}
+
+/// A task.input proves receipt only. A later lifecycle transition supersedes
+/// the interrupted wakeup, so a retry must never replay an old stop or steer.
+pub fn resolve_swarm_redelivery<'a>(
+    events: &'a [ha_types::JournalEntry],
+    id: &str,
+    status: TaskStatus,
+) -> Result<SwarmRedelivery<'a>, String> {
+    let index = events.iter().rposition(|e| {
+        e.kind == "task.input" && e.data.get("deliveryEventId").and_then(|v| v.as_str()) == Some(id)
+    }).ok_or_else(|| format!("未找到已接收事件 {id} 的任务输入记录"))?;
+    let after = &events[index + 1..];
+    if after.iter().any(|e| matches!(e.kind.as_str(),
+        "task.queued" | "task.started" | "task.closed" | "task.finished" | "task.stopped"))
+    {
+        return Ok(SwarmRedelivery::Received);
+    }
+    let steer = events[..index].iter().rev().any(|e| {
+        e.kind == "task.updated" && e.data.get("steerDeliveryEventId").and_then(|v| v.as_str()) == Some(id)
+    });
+    match (steer, status) {
+        (true, _) => Ok(SwarmRedelivery::FinishSteer {
+            directive: events[index].data.get("text").and_then(|v| v.as_str())
+                .ok_or_else(|| format!("转向事件 {id} 缺少原始输入"))?,
+            handed_off: after.iter().any(|e| e.kind == "task.handoff"),
+        }),
+        (false, TaskStatus::Created) => Ok(SwarmRedelivery::EnsureQueued),
+        _ => Ok(SwarmRedelivery::Received),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwarmSendTaskAction {
+    /// Target is running/waiting and `deliveryMode != "queue"`: steer immediately.
+    SteerRunning,
+    /// Target is running and `deliveryMode == "queue"`: append input & mark `pending_requeue`.
+    QueueBehindActiveTurn,
+    /// Target is `Created` or `Queued`: append optional input and ensure enqueued.
+    AppendAndEnsureQueued,
+    /// Target is `IdleYielded` (`status == Succeeded && stage != Some(Closed)`): reopen & enqueue.
+    ReopenIdleYielded,
+    /// Target is `Stopped` / `Failed` / `ClosedStopped` and caller holds manager authority: reopen & enqueue.
+    ReopenTerminalByManager,
+    /// Target is paused/blocked live state and `wake == true`: resume via `TaskOp::Resume`.
+    ResumeLive,
+    /// `wake == false` on a non-closed live/paused task: append input without waking.
+    RecordInputOnly,
+}
+
+/// Reject direct cross-project access to an internal task role before inspecting its lifecycle.
+/// Cross-project callers can address only the target project's Explicit entry point.
+pub fn validate_swarm_send_task_scope(
+    caller_holder: &str,
+    target: &TaskSnapshot,
+) -> Result<(), String> {
+    let caller = parse_canonical_agent_key(caller_holder)
+        .map_err(|e| format_agent_error(AgentErrorCode::InvalidInput, &e.to_string()))?;
+    let agent = target
+        .agent_key
+        .as_deref()
+        .or(target.current_owner.as_deref())
+        .ok_or_else(|| format_agent_error(AgentErrorCode::InvalidInput, "任务缺少接收方"))?;
+    let receiver = parse_canonical_agent_key(agent)
+        .map_err(|e| format_agent_error(AgentErrorCode::InvalidInput, &e.to_string()))?;
+    let cross_project = caller.project_id != receiver.project_id
+        || target
+            .project_id
+            .as_deref()
+            .is_some_and(|p| canonical_project_id(p) != caller.project_id);
+    let route = crate::fsm::evaluate_comm_send_route(cross_project, receiver.role, false);
+    if route.disposition == crate::fsm::CommSendTargetDisposition::DenyCrossProjectImplicit {
+        return Err(format_agent_error(
+            AgentErrorCode::CrossProjectAccessDenied,
+            &format!(
+                "跨项目协作必须由目标项目 Explicit 接收，拒绝直接访问任务 {}。",
+                target.task_id
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Pure pre-write admission check for `swarm.send(taskId=...)` (shared with Direction B's
+/// `dispatch/escalation_comm.rs`).
+///
+/// Guarantees ZERO `task.input` write side effects when a send/wake request is illegal:
+/// - Rejects closed/terminal targets when caller lacks manager/parent/creator authority.
+/// - Rejects `ClosedSucceeded` (`stage == Some(Closed) && status == Succeeded`) even for managers
+///   while allowing `IdleYielded` (`status == Succeeded && stage != Some(Closed)`).
+/// - Rejects steering/queueing a running task when message text is empty.
+/// - Rejects mutating `task.input` directly onto a task actively awaiting human/agent approval
+///   in `"queue"` mode so `pending_approval` is never silently wiped.
+pub fn evaluate_swarm_send_task_admission(
+    caller_holder: &str,
+    caller_task_id: &str,
+    target_snap: &TaskSnapshot,
+    delivery_mode: Option<&str>,
+    has_non_empty_message: bool,
+    wake: bool,
+) -> Result<SwarmSendTaskAction, String> {
+    validate_swarm_send_task_scope(caller_holder, target_snap)?;
+    let caller_role = ConsoleAgentRole::from_agent_key(caller_holder);
+    let caller_can_force = lookup_role_scope_and_tool(resolve_role_profile_id(
+        caller_role,
+        None,
+        false,
+        false,
+    ))
+    .can_force_reopen_or_resume;
+    let is_manager = caller_can_force
+        || target_snap.parent_task_id.as_deref() == Some(caller_task_id)
+        || target_snap.creator_id.as_deref() == Some(caller_holder);
+
+    if target_snap.archived && !is_manager {
+        return Err(format_agent_error(
+            AgentErrorCode::TaskTerminalMutationForbidden,
+            &format!("任务 {} 已归档，当前角色无权向已归档任务写入指令或唤醒。", target_snap.task_id),
+        ));
+    }
+
+    let is_closed_stage = target_snap.stage == Some(TaskStage::Closed);
+    let is_idle_yielded = !target_snap.archived
+        && !is_closed_stage
+        && target_snap.status == TaskStatus::Succeeded;
+
+    if is_closed_stage && target_snap.status == TaskStatus::Succeeded {
+        return Err(format_agent_error(
+            AgentErrorCode::TaskTerminalMutationForbidden,
+            &format!("任务 {} 已正式验收结案（ClosedSucceeded），禁止追加输入或重开。", target_snap.task_id),
+        ));
+    }
+
+    if (is_closed_stage || matches!(target_snap.status, TaskStatus::Failed | TaskStatus::Stopped))
+        && !is_manager
+    {
+        return Err(format_agent_error(
+            AgentErrorCode::TaskTerminalMutationForbidden,
+            &format!("已关闭或终态任务不可由非负责人恢复或改写：{}", target_snap.task_id),
+        ));
+    }
+
+    let mode_norm = delivery_mode.map(|s| s.trim().to_ascii_lowercase());
+    if matches!(target_snap.status, TaskStatus::Running | TaskStatus::Waiting)
+        && target_snap.task_id != caller_task_id
+    {
+        if !has_non_empty_message {
+            return Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                "swarm.send 向运行中/等待中 taskId 发送转向或排队指令时必须提供非空 message。",
+            ));
+        }
+        if mode_norm.as_deref() == Some("queue") {
+            if target_snap.status == TaskStatus::Waiting
+                && target_snap.pending_approval.is_some()
+            {
+                return Err(format_agent_error(
+                    AgentErrorCode::InvalidInput,
+                    &format!(
+                        "任务 {} 当前正在等待明确审批/提问回复，禁止以 queue 模式直接覆写 task.input 清空待决问题。",
+                        target_snap.task_id
+                    ),
+                ));
+            }
+            return Ok(SwarmSendTaskAction::QueueBehindActiveTurn);
+        }
+        return Ok(SwarmSendTaskAction::SteerRunning);
+    }
+
+    if matches!(target_snap.status, TaskStatus::Created | TaskStatus::Queued) && !is_closed_stage && !target_snap.archived {
+        return Ok(SwarmSendTaskAction::AppendAndEnsureQueued);
+    }
+
+    if !wake {
+        if is_closed_stage || target_snap.archived {
+            return Err(format_agent_error(
+                AgentErrorCode::TaskTerminalMutationForbidden,
+                &format!("已关闭或已归档任务 {} 在 wake=false 时禁止写入未消费 task.input。", target_snap.task_id),
+            ));
+        }
+        return Ok(SwarmSendTaskAction::RecordInputOnly);
+    }
+
+    if is_idle_yielded {
+        return Ok(SwarmSendTaskAction::ReopenIdleYielded);
+    }
+    if is_closed_stage || matches!(target_snap.status, TaskStatus::Failed | TaskStatus::Stopped) {
+        return Ok(SwarmSendTaskAction::ReopenTerminalByManager);
+    }
+    Ok(SwarmSendTaskAction::ResumeLive)
+}
+
+/// Builds a deterministic structural delivery event identity (zero prose text / zero prose hashing)
+/// for collaboration deliveries, ticket settlement callbacks (`event_seq_or_id = ticket_event.seq`),
+/// child returns, and inbox relays. Aligned 1-to-1 with Direction B producers.
+pub fn build_collab_delivery_event_id(
+    channel: &str,
+    sender: &str,
+    source_id: &str,
+    event_seq_or_id: &str,
+) -> String {
+    let ch = channel.trim();
+    let snd = if sender.trim().is_empty() { "-" } else { sender.trim() };
+    let src = if source_id.trim().is_empty() { "-" } else { source_id.trim() };
+    let eid = if event_seq_or_id.trim().is_empty() {
+        "0"
+    } else {
+        event_seq_or_id.trim()
+    };
+    format!("ev:{ch}:{snd}:{src}:{eid}")
+}
+
+/// Resolves a stable, content-independent delivery event identity for asynchronous collaboration
+/// and lifecycle wakeup events (zero `directive` text hashing, zero history-window dependence):
+/// - Because Tickets (`TicketOp::Reopen`) and Tasks (`TaskOp::Reopen`) legally support multiple
+///   independent settlement/handoff rounds on the same `(source_task_id, target_id)`, `(source_task_id, target_id)`
+///   is NOT a lifetime singleton and MUST NOT be synthesized into a deduplication key.
+/// - Deduplication relies strictly on producer-supplied per-emission event identity (`explicit_delivery_id`,
+///   such as `build_collab_delivery_event_id("ticket_wakeup", actor, ticket_id, &seq.to_string())`).
+pub fn resolve_collab_delivery_event_id(
+    explicit_delivery_id: Option<&str>,
+    _input_source: &str,
+    _dispatch_purpose: Option<&DispatchPurpose>,
+) -> Option<String> {
+    let id = explicit_delivery_id.map(str::trim).filter(|s| !s.is_empty())?;
+    if id.starts_with("ev:") || id.starts_with("event:") {
+        Some(id.to_string())
+    } else {
+        Some(format!("event:{id}"))
+    }
+}
