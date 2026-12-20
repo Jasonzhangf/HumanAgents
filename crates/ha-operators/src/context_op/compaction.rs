@@ -1,0 +1,36 @@
+use super::*;
+
+pub fn build_compaction_resume_instruction(checkpoint_id: &str, retained_steps: usize) -> String {
+    format!(
+        "<checkpoint-resume checkpointId=\"{checkpoint_id}\" retainedSteps=\"{retained_steps}\">\n前段已压缩到上述 Checkpoint。最近 {retained_steps} 轮按原样保留。请结合交接和后续原始记录，从尚未完成的下一步继续执行原任务，不重复已完成的工作。\n</checkpoint-resume>"
+    )
+}
+
+/// The summary request sees the old segment and the previous effective handoff.
+pub fn build_live_turn_compaction_instruction(
+    latest_user_directive: &str,
+    completed_checkpoints: &[CheckpointData],
+) -> String {
+    use crate::status_projection_op::TASK_OUTCOME_CLASSIFICATION_TABLE;
+    let recent = completed_checkpoints.iter().rev().filter(|c| {
+        appsdk_table_engine::find_rule(TASK_OUTCOME_CLASSIFICATION_TABLE, |row| row.outcome == c.outcome).expect("unique table rule")
+            .is_some_and(|row| !row.is_rejected)
+    }).take(5).collect::<Vec<_>>();
+    let completed_brief = render_references(recent.into_iter().rev(), 0, true, &[]);
+    format!(
+        "正在执行轮内压缩（Live-Turn Compaction）。只总结本次提供的前段记录，合并上一份仍有效的交接。后续原始轮次由系统另行接回，不要推测其内容。按以下六节交接，空节写「无」，不得调用工具。\n\n\
+         ## 用户最新指令与目标（最高优先级，原样保留核心要求）\n\
+         - 原文参考：{latest_user_directive}\n\n\
+         ## 历史已完成任务摘要（已收口背景，不重复执行）\n\
+         {completed_brief}\n\n\
+         ## 当前 Live Turn 进展、文件与工具证据\n\
+         - [精确文件路径:行号、已读/已改内容、已执行命令与关键输出]\n\n\
+         ## 错误、修复与用户纠偏\n\
+         - [遇到的报错、失败分支及已采取或需规避的方案]\n\n\
+         ## 未完成事项与下一步（Pending & Next Step）\n\
+         - [严格对齐用户最新指令的剩余缺口与紧接着要执行的单步动作]\n\n\
+         ## 关键约束与决策（Critical Context）\n\
+         - [重要架构约束、已确认决策、待澄清问题]\n\n\
+         只输出结构化交接。保留影响后续执行的事实、精确路径、符号、命令、关键结果和未解决错误。将有效的 Agent 定向指令标明为协作要求，与用户决定分开。勿抄录历史索引、通知列表或整段对话。"
+    )
+}

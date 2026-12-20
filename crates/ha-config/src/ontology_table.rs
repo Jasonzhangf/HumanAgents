@@ -203,7 +203,7 @@ pub static ONTOLOGY_OBJECTS_TABLE: &[OntologyObjectRow] = &[
     obj("PatrolEvent", S7, "key", "~/.humanagent/patrol-event-pool.json & patrol-silence.json", "PatrolComparator diff gate, Priority Inbox", "crates/ha-runtime/src/patrol_pool.rs", true),
     obj("PatrolJob", S7, "jobId", "~/.humanagent/patrol-jobs.json & patrol-subscriptions.json", "RuntimeState.patrol_jobs, GET /api/query/patrol/jobs", "crates/ha-runtime/src/patrol_jobs.rs", true),
     obj("PendingTimer", S7, "timerId", "~/.humanagent/pending-timers.json", "RuntimeState.pending_timers (fires timer.fired)", "crates/ha-runtime/src/patrol_timer_runtime/timers.rs", true),
-    obj("ManagedExecJob", S7, "jobId", "~/.humanagent/managed-exec-jobs.json", "RuntimeState.managed_exec_jobs, Task.waiting_on_managed_exec", "crates/ha-runtime/src/managed_exec.rs", true),
+    obj("ManagedExecJob", S7, "jobId", "~/.humanagent/managed-exec-jobs.json", "RuntimeState.managed_exec_jobs, Task.waiting_on_managed_exec", "crates/ha-runtime/src/managed_exec/mod.rs", true),
     obj("WatchdogWokenState", S7, "taskOrReviewKey", "~/.humanagent/watchdog-woken-state.json", "RuntimeState.patrol_woken_parents dedupe gate", "crates/ha-runtime/src/patrol_timer_runtime/watchdog", true),
     obj("AutoDispatchState", S2, "projectId", "~/.humanagent/auto-dispatch-state.json", "GET /api/query/bug/auto-dispatch-status cooldown gate", "crates/ha-runtime/src/bugs.rs", true),
     obj("ClusterNodeState", S9, "nodeId", "~/.humanagent/cluster-state.json & node.json", "RuntimeState.cluster, GET /api/query/cluster/status", "crates/ha-runtime/src/cluster", true),
