@@ -535,8 +535,15 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                 Some(&created_task.snapshot.title),
             );
 
-            if (ctx.snap.title.trim().is_empty()
-                || ctx.snap.title.trim() == ha_types::PENDING_REQUIREMENT_TITLE)
+            let live_parent_title = ctx
+                .rt
+                .read_state()
+                .tasks
+                .get(ctx.task_id)
+                .map(|s| s.title.clone())
+                .unwrap_or_else(|| ctx.snap.title.clone());
+            if (live_parent_title.trim().is_empty()
+                || live_parent_title.trim() == ha_types::PENDING_REQUIREMENT_TITLE)
                 && matches!(
                     ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
                     ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
