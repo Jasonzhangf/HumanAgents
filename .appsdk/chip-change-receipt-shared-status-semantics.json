@@ -1,0 +1,62 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/shared-chip-replace-final-20261220-20261219",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1220-STATUS-EXECUTION-SEMANTICS",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-operators/src/status_projection_op.rs",
+    "crates/ha-operators/src/subjects/s11_projection.rs",
+    "crates/ha-operators/src/subjects/s11_runtime_projection_plan.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test shared_status_semantics_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/shared-chip-replace-final-20261220-20261219/crates/ha-operators)\nerror[E0432]: unresolved import `ha_operators::status_projection_op::is_execution_active_task_status`\n --> crates/ha-operators/tests/shared_status_semantics_whitebox.rs:1:5\n  |\n1 | use ha_operators::status_projection_op::is_execution_active_task_status;\n  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^-------------------------------\n  |                                         |\n  |                                         no `is_execution_active_task_status` in `status_projection_op`\n  |\nhelp: a similar name exists in the module\n  |\n1 - use ha_operators::status_projection_op::is_execution_active_task_status;\n1 + use ha_operators::status_projection_op::is_cli_active_task_status;\n  |\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"shared_status_semantics_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-20T03:15:38Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test shared_status_semantics_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/shared-chip-replace-final-20261220-20261219/crates/ha-runtime)\nerror[E0432]: unresolved import `ha_operators::status_projection_op::is_execution_active_task_status`\n --> crates/ha-runtime/tests/shared_status_semantics_blackbox.rs:1:5\n  |\n1 | use ha_operators::status_projection_op::is_execution_active_task_status;\n  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^-------------------------------\n  |                                         |\n  |                                         no `is_execution_active_task_status` in `status_projection_op`\n  |\nhelp: a similar name exists in the module\n  |\n1 - use ha_operators::status_projection_op::is_execution_active_task_status;\n1 + use ha_operators::status_projection_op::is_cli_active_task_status;\n  |\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-runtime` (test \"shared_status_semantics_blackbox\") due to 1 previous error\n",
+    "ran_at": "2026-12-20T03:15:39Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test shared_status_semantics_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest whitebox_execution_active_is_narrower_than_lifecycle_live ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/shared_status_semantics_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_status_semantics_whitebox-176dc85afbaf789d)\n",
+    "ran_at": "2026-12-20T03:16:30Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test shared_status_semantics_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_execution_active_status_only_counts_queued_and_running ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/shared_status_semantics_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/shared_status_semantics_blackbox-0627eb4d66ab783f)\n",
+    "ran_at": "2026-12-20T03:16:30Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 439,
+    "circuits": 121,
+    "chips": 266,
+    "registered_chips": 131,
+    "objects": 29,
+    "relations": 21,
+    "transitions": 234,
+    "permissions": 200,
+    "sealed_refs": 8,
+    "indexed_files": 141,
+    "reused_step_fns": 7,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-20T03:16:32Z",
+  "bug_bound_at": "2026-12-20T03:15:39Z",
+  "verified_at": "2026-12-20T03:16:32Z"
+}

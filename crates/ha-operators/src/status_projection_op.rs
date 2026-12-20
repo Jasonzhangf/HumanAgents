@@ -58,7 +58,8 @@ pub const AGENT_RUNTIME_STATUS_TABLE: &[AgentRuntimeStatusRule] = &[
 pub struct TaskStatusClassificationRow {
     pub status: TaskStatus,
     pub semantic_stage_zh: &'static str,
-    pub is_live: bool,
+    /// Narrow execution-active predicate (Queued/Running only); lifecycle `is_live` is owned by `SharedTaskLifecycleChip`.
+    pub is_execution_active: bool,
     pub is_attention: bool,
     pub is_non_terminal_live_child: bool,
     pub ended_terminally_by_status: bool,
@@ -78,7 +79,7 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
     TaskStatusClassificationRow {
         status: TaskStatus::Created,
         semantic_stage_zh: "已派发待执行",
-        is_live: false,
+        is_execution_active: false,
         is_attention: false,
         is_non_terminal_live_child: true,
         ended_terminally_by_status: false,
@@ -95,7 +96,7 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
     TaskStatusClassificationRow {
         status: TaskStatus::Queued,
         semantic_stage_zh: "已派发待执行",
-        is_live: true,
+        is_execution_active: true,
         is_attention: false,
         is_non_terminal_live_child: true,
         ended_terminally_by_status: false,
@@ -112,7 +113,7 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
     TaskStatusClassificationRow {
         status: TaskStatus::Running,
         semantic_stage_zh: "执行中",
-        is_live: true,
+        is_execution_active: true,
         is_attention: false,
         is_non_terminal_live_child: true,
         ended_terminally_by_status: false,
@@ -129,7 +130,7 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
     TaskStatusClassificationRow {
         status: TaskStatus::Waiting,
         semantic_stage_zh: "等待中",
-        is_live: false,
+        is_execution_active: false,
         is_attention: true,
         is_non_terminal_live_child: true,
         ended_terminally_by_status: false,
@@ -146,7 +147,7 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
     TaskStatusClassificationRow {
         status: TaskStatus::Blocked,
         semantic_stage_zh: "受阻待协调",
-        is_live: false,
+        is_execution_active: false,
         is_attention: true,
         is_non_terminal_live_child: true,
         ended_terminally_by_status: false,
@@ -163,7 +164,7 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
     TaskStatusClassificationRow {
         status: TaskStatus::Stopped,
         semantic_stage_zh: "已收拢停止",
-        is_live: false,
+        is_execution_active: false,
         is_attention: false,
         is_non_terminal_live_child: false,
         ended_terminally_by_status: false,
@@ -180,7 +181,7 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
     TaskStatusClassificationRow {
         status: TaskStatus::Succeeded,
         semantic_stage_zh: "已完成",
-        is_live: false,
+        is_execution_active: false,
         is_attention: false,
         is_non_terminal_live_child: false,
         ended_terminally_by_status: true,
@@ -197,7 +198,7 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
     TaskStatusClassificationRow {
         status: TaskStatus::Failed,
         semantic_stage_zh: "执行失败",
-        is_live: false,
+        is_execution_active: false,
         is_attention: false,
         is_non_terminal_live_child: false,
         ended_terminally_by_status: true,
@@ -214,7 +215,7 @@ pub const TASK_STATUS_CLASSIFICATION_TABLE: &[TaskStatusClassificationRow] = &[
     TaskStatusClassificationRow {
         status: TaskStatus::ReadyForReview,
         semantic_stage_zh: "待创建者验收",
-        is_live: false,
+        is_execution_active: false,
         is_attention: false,
         is_non_terminal_live_child: false,
         ended_terminally_by_status: false,
@@ -431,7 +432,7 @@ pub struct EffectiveTaskStatusRule {
     pub in_active: Option<bool>,
     pub in_queue: Option<bool>,
     pub persisted_is_waiting: Option<bool>,
-    pub persisted_is_live: Option<bool>,
+    pub persisted_is_execution_active: Option<bool>,
     pub resolved: Option<TaskStatus>,
 }
 
@@ -441,28 +442,28 @@ pub const EFFECTIVE_TASK_STATUS_TABLE: &[EffectiveTaskStatusRule] = &[
         in_active: Some(true),
         in_queue: None,
         persisted_is_waiting: Some(false),
-        persisted_is_live: None,
+        persisted_is_execution_active: None,
         resolved: Some(TaskStatus::Running),
     },
     EffectiveTaskStatusRule {
         in_active: None,
         in_queue: Some(true),
         persisted_is_waiting: None,
-        persisted_is_live: None,
+        persisted_is_execution_active: None,
         resolved: Some(TaskStatus::Queued),
     },
     EffectiveTaskStatusRule {
         in_active: Some(false),
         in_queue: Some(false),
         persisted_is_waiting: None,
-        persisted_is_live: Some(true),
+        persisted_is_execution_active: Some(true),
         resolved: Some(TaskStatus::Stopped),
     },
     EffectiveTaskStatusRule {
         in_active: None,
         in_queue: None,
         persisted_is_waiting: None,
-        persisted_is_live: None,
+        persisted_is_execution_active: None,
         resolved: None,
     },
 ];
@@ -474,7 +475,7 @@ pub fn resolve_effective_task_status(
     in_queue: bool,
 ) -> TaskStatus {
     let persisted_is_waiting = persisted == TaskStatus::Waiting;
-    let persisted_is_live = classify_task_status(persisted).is_live;
+    let persisted_is_execution_active = classify_task_status(persisted).is_execution_active;
     appsdk_table_engine::decide(&(EFFECTIVE_TASK_STATUS_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
             rule.in_active.is_none_or(|v| v == in_active)
                 && rule.in_queue.is_none_or(|v| v == in_queue)
@@ -482,15 +483,15 @@ pub fn resolve_effective_task_status(
                     .persisted_is_waiting
                     .is_none_or(|v| v == persisted_is_waiting)
                 && rule
-                    .persisted_is_live
-                    .is_none_or(|v| v == persisted_is_live)
+                    .persisted_is_execution_active
+                    .is_none_or(|v| v == persisted_is_execution_active)
         } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .and_then(|rule| rule.resolved)
         .unwrap_or(persisted)
 }
 
-pub fn is_live_task_status(status: TaskStatus) -> bool {
-    classify_task_status(status).is_live
+pub fn is_execution_active_task_status(status: TaskStatus) -> bool {
+    classify_task_status(status).is_execution_active
 }
 
 pub fn is_attention_task_status(status: TaskStatus) -> bool {
@@ -643,7 +644,7 @@ pub fn project_authoritative_status_snapshot_with_active(
         if t.is_design_member() {
             continue;
         }
-        let is_live = is_live_task_status(t.status);
+        let is_execution_active = is_execution_active_task_status(t.status);
         let is_wait = is_attention_task_status(t.status);
         let (proj_id, agent_key) = attribute_task_scope(t, known_project_ids, known_agent_keys);
         let role = ha_types::ConsoleAgentRole::from_agent_key(&agent_key);
@@ -664,7 +665,7 @@ pub fn project_authoritative_status_snapshot_with_active(
         {
             false
         } else {
-            is_live && !delegated_explicit_not_reasoning
+            is_execution_active && !delegated_explicit_not_reasoning
         };
 
         if is_actively_reasoning {

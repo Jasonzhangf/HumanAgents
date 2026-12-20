@@ -1896,7 +1896,7 @@ pub fn tree_effective_task_status(
     desc_blocked_waiting_human: bool,
 ) -> ha_types::TaskStatus {
     use ha_types::TaskStatus;
-    if crate::status_projection_op::is_live_task_status(effective_status)
+    if crate::status_projection_op::is_execution_active_task_status(effective_status)
         || tree_live_descendant_count > 0
     {
         TaskStatus::Running
