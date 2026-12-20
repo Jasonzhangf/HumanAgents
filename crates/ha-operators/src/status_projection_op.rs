@@ -1395,6 +1395,7 @@ pub enum ExplicitHubRouteSource {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExplicitHubRoutingRule {
+    pub is_global_project_scope: Option<bool>,
     pub has_registered_non_global_project_explicit: Option<bool>,
     pub origin_is_registered_user_facing: Option<bool>,
     pub route: ExplicitHubRouteSource,
@@ -1403,16 +1404,25 @@ pub struct ExplicitHubRoutingRule {
 // @table:decisions object=ExplicitHubRouting module=status-projection
 pub const EXPLICIT_HUB_ROUTING_TABLE: &[ExplicitHubRoutingRule] = &[
     ExplicitHubRoutingRule {
+        is_global_project_scope: Some(true),
+        has_registered_non_global_project_explicit: None,
+        origin_is_registered_user_facing: None,
+        route: ExplicitHubRouteSource::DefaultCeo,
+    },
+    ExplicitHubRoutingRule {
+        is_global_project_scope: Some(false),
         has_registered_non_global_project_explicit: Some(true),
         origin_is_registered_user_facing: None,
         route: ExplicitHubRouteSource::ProjectExplicit,
     },
     ExplicitHubRoutingRule {
+        is_global_project_scope: Some(false),
         has_registered_non_global_project_explicit: Some(false),
         origin_is_registered_user_facing: Some(true),
         route: ExplicitHubRouteSource::OriginUserFacing,
     },
     ExplicitHubRoutingRule {
+        is_global_project_scope: None,
         has_registered_non_global_project_explicit: None,
         origin_is_registered_user_facing: None,
         route: ExplicitHubRouteSource::DefaultCeo,
@@ -1421,13 +1431,16 @@ pub const EXPLICIT_HUB_ROUTING_TABLE: &[ExplicitHubRoutingRule] = &[
 
 /// Single authoritative table-driven resolver for a task's user-facing Explicit/CEO hub.
 /// Strict Cross-Project Isolation Law: a non-global project's task ALWAYS stays within its own
-/// registered `<projectId>:explicit` hub and is NEVER hijacked by another project's `:explicit`
-/// origin from a cross-project Ticket.
+/// registered `<projectId>:explicit` hub, and a `global` task ALWAYS stays within `global:ceo`
+/// — neither may ever be hijacked by another project's `:explicit` origin from a cross-project Ticket.
 pub fn resolve_project_scoped_explicit_hub(
     project_id: Option<&str>,
     origin: &str,
     registered_agents: &HashSet<String>,
 ) -> String {
+    let is_global_project_scope = project_id
+        .map(str::trim)
+        .is_some_and(|pid| !pid.is_empty() && ha_types::is_global_project(pid));
     let proj_explicit = project_id
         .map(str::trim)
         .filter(|pid| !pid.is_empty() && !ha_types::is_global_project(pid))
@@ -1440,8 +1453,10 @@ pub fn resolve_project_scoped_explicit_hub(
             && (registered_agents.is_empty() || registered_agents.contains(origin));
 
     let route = appsdk_table_engine::decide(&(EXPLICIT_HUB_ROUTING_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
-            rule.has_registered_non_global_project_explicit
-                .is_none_or(|v| v == has_registered_non_global_project_explicit)
+            rule.is_global_project_scope
+                .is_none_or(|v| v == is_global_project_scope)
+                && rule.has_registered_non_global_project_explicit
+                    .is_none_or(|v| v == has_registered_non_global_project_explicit)
                 && rule
                     .origin_is_registered_user_facing
                     .is_none_or(|v| v == origin_is_registered_user_facing)
@@ -1639,6 +1654,10 @@ mod tests {
         );
         assert_eq!(
             resolve_project_scoped_explicit_hub(Some("global"), "global:ceo", &reg),
+            "global:ceo"
+        );
+        assert_eq!(
+            resolve_project_scoped_explicit_hub(Some("global"), "proj-787818a8:explicit", &reg),
             "global:ceo"
         );
         assert_eq!(

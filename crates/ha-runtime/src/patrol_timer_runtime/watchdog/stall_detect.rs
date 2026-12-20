@@ -259,6 +259,7 @@ impl KernelRuntime {
         let wake_plan = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let queue_vec: Vec<String> = st.queue.iter().cloned().collect();
+            let hub_paused = Self::is_agent_paused_in_state(&st, hub_agent);
             plan_explicit_hub_lifecycle_wake(
                 hub_agent,
                 project_id,
@@ -266,6 +267,7 @@ impl KernelRuntime {
                 &st.tasks,
                 &st.active,
                 &queue_vec,
+                hub_paused,
                 &Self::is_shared_main_session_task,
                 &DEFAULT_ZOMBIE_DEADLOCK_POLICY_TABLE,
             )
@@ -365,9 +367,27 @@ impl KernelRuntime {
             .iter()
             .map(|t| (t.ticket_id.as_str(), t))
             .collect();
+        let paused_task_ids: HashSet<String> = self
+            .paused_tasks_table()
+            .read_or_default()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
         let plan_out = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let queue_vec: Vec<String> = st.queue.iter().cloned().collect();
+            let paused_projects: HashSet<String> = st
+                .inference_pause
+                .paused_projects
+                .keys()
+                .cloned()
+                .collect();
+            let paused_agents: HashSet<String> = st
+                .inference_pause
+                .paused_agents
+                .keys()
+                .cloned()
+                .collect();
             let registered_agents = Self::collect_registered_agent_keys_in_state(&st);
             let resolve_hub = |snap: &TaskSnapshot| {
                 Self::resolve_registered_explicit_hub_in_state(
@@ -383,6 +403,9 @@ impl KernelRuntime {
                 queue: &queue_vec,
                 patrol_woken_parents: &st.patrol_woken_parents,
                 startup_gate_paused: gate_paused,
+                paused_projects: &paused_projects,
+                paused_agents: &paused_agents,
+                paused_task_ids: &paused_task_ids,
                 resolve_explicit_hub: &resolve_hub,
                 policy: &DEFAULT_ZOMBIE_DEADLOCK_POLICY_TABLE,
             };

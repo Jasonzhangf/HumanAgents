@@ -431,6 +431,72 @@ pub struct ExplicitHubLifecycleWakePlan {
     pub idle_main_wake: Option<ExplicitHubIdleMainWake>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExplicitHubLifecycleWakeDisposition {
+    InboxOnly,
+    WakeLiveIdleMain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExplicitHubLifecycleWakeRule {
+    pub hub_busy: bool,
+    pub hub_paused: bool,
+    pub has_live_non_terminal_main: bool,
+    pub disposition: ExplicitHubLifecycleWakeDisposition,
+}
+
+// @table:decisions object=ExplicitHubLifecycleWake module=s7_stall_deadlock_plan
+pub const EXPLICIT_HUB_LIFECYCLE_WAKE_TABLE: &[ExplicitHubLifecycleWakeRule] = &[
+    ExplicitHubLifecycleWakeRule {
+        hub_busy: false,
+        hub_paused: false,
+        has_live_non_terminal_main: true,
+        disposition: ExplicitHubLifecycleWakeDisposition::WakeLiveIdleMain,
+    },
+    ExplicitHubLifecycleWakeRule {
+        hub_busy: false,
+        hub_paused: false,
+        has_live_non_terminal_main: false,
+        disposition: ExplicitHubLifecycleWakeDisposition::InboxOnly,
+    },
+    ExplicitHubLifecycleWakeRule {
+        hub_busy: false,
+        hub_paused: true,
+        has_live_non_terminal_main: true,
+        disposition: ExplicitHubLifecycleWakeDisposition::InboxOnly,
+    },
+    ExplicitHubLifecycleWakeRule {
+        hub_busy: false,
+        hub_paused: true,
+        has_live_non_terminal_main: false,
+        disposition: ExplicitHubLifecycleWakeDisposition::InboxOnly,
+    },
+    ExplicitHubLifecycleWakeRule {
+        hub_busy: true,
+        hub_paused: false,
+        has_live_non_terminal_main: true,
+        disposition: ExplicitHubLifecycleWakeDisposition::InboxOnly,
+    },
+    ExplicitHubLifecycleWakeRule {
+        hub_busy: true,
+        hub_paused: false,
+        has_live_non_terminal_main: false,
+        disposition: ExplicitHubLifecycleWakeDisposition::InboxOnly,
+    },
+    ExplicitHubLifecycleWakeRule {
+        hub_busy: true,
+        hub_paused: true,
+        has_live_non_terminal_main: true,
+        disposition: ExplicitHubLifecycleWakeDisposition::InboxOnly,
+    },
+    ExplicitHubLifecycleWakeRule {
+        hub_busy: true,
+        hub_paused: true,
+        has_live_non_terminal_main: false,
+        disposition: ExplicitHubLifecycleWakeDisposition::InboxOnly,
+    },
+];
+
 pub fn plan_explicit_hub_lifecycle_wake(
     hub_agent: &str,
     project_id: Option<&str>,
@@ -438,6 +504,7 @@ pub fn plan_explicit_hub_lifecycle_wake(
     tasks: &HashMap<String, TaskSnapshot>,
     active: &HashSet<String>,
     queue: &[String],
+    hub_paused: bool,
     is_shared_main_session: &dyn Fn(&TaskSnapshot) -> bool,
     policy: &ZombieDeadlockPolicyTable,
 ) -> ExplicitHubLifecycleWakePlan {
@@ -458,25 +525,35 @@ pub fn plan_explicit_hub_lifecycle_wake(
             .is_some_and(|t| effective_runtime_slot(t) == canonical_hub.as_str())
     });
 
-    let idle_main_wake = if hub_busy {
-        None
-    } else {
-        tasks
-            .values()
-            .filter(|t| {
-                !t.archived
-                    && t.agent_key.as_deref() == Some(canonical_hub.as_str())
-                    && is_shared_main_session(t)
-                    && !(t.stage != Some(TaskStage::Closed)
-                        && shared_task_lifecycle_flags(t.status).is_waiting_or_paused)
-            })
-            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-            .map(|t| ExplicitHubIdleMainWake {
+    let live_idle_candidate = tasks
+        .values()
+        .filter(|t| {
+            !t.archived
+                && t.agent_key.as_deref() == Some(canonical_hub.as_str())
+                && is_shared_main_session(t)
+                && t.stage != Some(TaskStage::Closed)
+                && !shared_task_lifecycle_flags(t.status).is_terminal
+                && !shared_task_lifecycle_flags(t.status).is_waiting_or_paused
+        })
+        .max_by(|a, b| a.updated_at.cmp(&b.updated_at));
+
+    let rule = appsdk_table_engine::find_rule(EXPLICIT_HUB_LIFECYCLE_WAKE_TABLE, |r| {
+        r.hub_busy == hub_busy
+            && r.hub_paused == hub_paused
+            && r.has_live_non_terminal_main == live_idle_candidate.is_some()
+    })
+    .expect("EXPLICIT_HUB_LIFECYCLE_WAKE_TABLE rules must be disjoint")
+    .expect("EXPLICIT_HUB_LIFECYCLE_WAKE_TABLE must be exhaustive");
+
+    let idle_main_wake = match rule.disposition {
+        ExplicitHubLifecycleWakeDisposition::WakeLiveIdleMain => live_idle_candidate.map(|t| {
+            ExplicitHubIdleMainWake {
                 task_id: t.task_id.clone(),
-                needs_reopen: t.stage == Some(TaskStage::Closed)
-                    || shared_task_lifecycle_flags(t.status).is_terminal,
+                needs_reopen: false,
                 input_text: format!("[生命周期守护唤醒]\n{notice}"),
-            })
+            }
+        }),
+        ExplicitHubLifecycleWakeDisposition::InboxOnly => None,
     };
 
     ExplicitHubLifecycleWakePlan {
@@ -513,8 +590,45 @@ pub struct ZombieDeadlockContext<'a> {
     pub queue: &'a [String],
     pub patrol_woken_parents: &'a HashMap<String, String>,
     pub startup_gate_paused: bool,
+    pub paused_projects: &'a HashSet<String>,
+    pub paused_agents: &'a HashSet<String>,
+    pub paused_task_ids: &'a HashSet<String>,
     pub resolve_explicit_hub: &'a dyn Fn(&TaskSnapshot) -> String,
     pub policy: &'a ZombieDeadlockPolicyTable,
+}
+
+fn is_task_or_parent_paused(snap: &TaskSnapshot, ctx: &ZombieDeadlockContext<'_>) -> bool {
+    if ctx.paused_task_ids.contains(&snap.task_id) {
+        return true;
+    }
+    if snap
+        .parent_task_id
+        .as_deref()
+        .is_some_and(|pid| ctx.paused_task_ids.contains(pid))
+    {
+        return true;
+    }
+    if let Some(ref pid) = snap.project_id {
+        let canon = ha_types::canonical_project_id(pid);
+        if ctx.paused_projects.contains(pid.as_str()) || ctx.paused_projects.contains(canon) {
+            return true;
+        }
+    }
+    if let Some(ref ak) = snap.agent_key {
+        if ctx.paused_agents.contains(ak.as_str()) {
+            return true;
+        }
+        let canon = ha_types::project_id_from_agent_key(ak);
+        if !canon.is_empty() && ctx.paused_projects.contains(canon) {
+            return true;
+        }
+    }
+    if let Some(ref owner) = snap.current_owner {
+        if ctx.paused_agents.contains(owner.as_str()) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Compact hot-port input (`24B <= 64B`) for `S7ZombieAndSwarmDeadlockPlan`.
@@ -628,6 +742,7 @@ fn fold_blocked_zombie_coord_plans(
                 && t.stage != Some(TaskStage::Closed)
                 && t.status == TaskStatus::Blocked
                 && !ctx.active.contains(&t.task_id)
+                && !is_task_or_parent_paused(t, ctx)
         })
         .collect();
     blocked_candidates.sort_by(|a, b| a.task_id.cmp(&b.task_id));
@@ -747,6 +862,7 @@ fn fold_non_blocked_zombie_recovery_plans(
                 && t.stage != Some(TaskStage::Closed)
                 && matches!(t.status, TaskStatus::ReadyForReview | TaskStatus::Queued)
                 && !ctx.active.contains(&t.task_id)
+                && !is_task_or_parent_paused(t, ctx)
         })
         .collect();
     candidates.sort_by(|a, b| a.task_id.cmp(&b.task_id));
@@ -955,6 +1071,7 @@ fn fold_swarm_root_deadlock_plans(
                 && t.status == TaskStatus::Waiting
                 && !ctx.active.contains(&t.task_id)
                 && !queue_set.contains(t.task_id.as_str())
+                && !is_task_or_parent_paused(t, ctx)
         })
         .collect();
     root_leaders.sort_by(|a, b| a.task_id.cmp(&b.task_id));
@@ -1148,12 +1265,16 @@ mod tests {
 
         // 1. Default policy (min_retry_cooldown_secs = 600): 200s < 600s -> Noop on blocked task,
         //    while swarm root leader wakes!
+        let empty_set = HashSet::new();
         let ctx_default = ZombieDeadlockContext {
             tasks: &tasks,
             active: &active,
             queue: &queue,
             patrol_woken_parents: &woken,
             startup_gate_paused: false,
+            paused_projects: &empty_set,
+            paused_agents: &empty_set,
+            paused_task_ids: &empty_set,
             resolve_explicit_hub: &resolve_hub,
             policy: &DEFAULT_ZOMBIE_DEADLOCK_POLICY_TABLE,
         };
@@ -1240,12 +1361,16 @@ mod tests {
                 .map(|t| (t.task_id.clone(), t))
                 .collect();
             let queue = Vec::new();
+            let empty_set = HashSet::new();
             let ctx = ZombieDeadlockContext {
                 tasks: &tasks,
                 active: &active,
                 queue: &queue,
                 patrol_woken_parents: &woken,
                 startup_gate_paused: false,
+                paused_projects: &empty_set,
+                paused_agents: &empty_set,
+                paused_task_ids: &empty_set,
                 resolve_explicit_hub: &resolve_hub,
                 policy: &DEFAULT_ZOMBIE_DEADLOCK_POLICY_TABLE,
             };
@@ -1303,6 +1428,102 @@ mod tests {
                 "child in {settled_status:?} is settled and must wake waiting root leader"
             );
             assert_eq!(plan.unwrap().root_task_id, "t-swarm-root");
+        }
+    }
+
+    #[test]
+    fn explicit_hub_lifecycle_wake_never_reopens_closed_stopped_or_paused_hub() {
+        let exp = default_explicit_agent_for_project("proj-x");
+        let is_main = |t: &TaskSnapshot| t.parent_task_id.is_none() && t.subagent_role.is_none();
+        let active = HashSet::new();
+        let queue = Vec::new();
+
+        for (label, status, stage, hub_paused, expect_wake) in [
+            ("closed_succeeded", TaskStatus::Succeeded, Some(TaskStage::Closed), false, false),
+            ("closed_stopped", TaskStatus::Stopped, Some(TaskStage::Closed), false, false),
+            ("stopped_open", TaskStatus::Stopped, Some(TaskStage::Executing), false, false),
+            ("paused_hub", TaskStatus::Running, Some(TaskStage::Executing), true, false),
+            ("live_idle_unpaused", TaskStatus::Running, Some(TaskStage::Executing), false, true),
+        ] {
+            let mut main = mk_task("t-main", "proj-x", &exp, status, "2026-12-20T09:00:00Z");
+            main.stage = stage;
+            let tasks = HashMap::from([(main.task_id.clone(), main)]);
+            let plan = plan_explicit_hub_lifecycle_wake(
+                &exp,
+                Some("proj-x"),
+                "notice",
+                &tasks,
+                &active,
+                &queue,
+                hub_paused,
+                &is_main,
+                &DEFAULT_ZOMBIE_DEADLOCK_POLICY_TABLE,
+            );
+            assert_eq!(
+                plan.idle_main_wake.is_some(),
+                expect_wake,
+                "case={label} produced unexpected idle_main_wake: {:?}",
+                plan.idle_main_wake
+            );
+            if let Some(wake) = plan.idle_main_wake {
+                assert!(!wake.needs_reopen, "case={label} must never set needs_reopen=true");
+            }
+        }
+    }
+
+    #[test]
+    fn zombie_deadlock_plan_skips_paused_project_agent_and_parent_task() {
+        let exp = default_explicit_agent_for_project("proj-p");
+        let now_ts = DateTime::parse_from_rfc3339("2026-12-20T12:00:00Z")
+            .unwrap()
+            .timestamp();
+        let resolve_hub = |_: &TaskSnapshot| exp.clone();
+
+        let mut child = mk_task(
+            "t-child-rfr",
+            "proj-p",
+            "global:ceo",
+            TaskStatus::ReadyForReview,
+            "2026-12-20T09:00:00Z",
+        );
+        child.parent_task_id = Some("t-paused-parent".into());
+        let tasks = HashMap::from([(child.task_id.clone(), child)]);
+        let active = HashSet::new();
+        let queue = Vec::new();
+        let woken = HashMap::new();
+        let empty = HashSet::new();
+
+        for (label, pp, pa, pt) in [
+            ("paused_project", HashSet::from(["proj-p".to_string()]), empty.clone(), empty.clone()),
+            ("paused_agent", empty.clone(), HashSet::from(["global:ceo".to_string()]), empty.clone()),
+            ("paused_parent", empty.clone(), empty.clone(), HashSet::from(["t-paused-parent".to_string()])),
+        ] {
+            let ctx = ZombieDeadlockContext {
+                tasks: &tasks,
+                active: &active,
+                queue: &queue,
+                patrol_woken_parents: &woken,
+                startup_gate_paused: false,
+                paused_projects: &pp,
+                paused_agents: &pa,
+                paused_task_ids: &pt,
+                resolve_explicit_hub: &resolve_hub,
+                policy: &DEFAULT_ZOMBIE_DEADLOCK_POLICY_TABLE,
+            };
+            let out = s7_zombie_and_swarm_deadlock_plan()
+                .run(
+                    &ctx,
+                    ZombieDeadlockPlanRequest {
+                        now_epoch_secs: now_ts,
+                        zombie_threshold_secs: 60,
+                        swarm_leader_min_idle_secs: 60,
+                    },
+                )
+                .unwrap();
+            assert!(
+                out.hub_notices.is_empty() && out.alive_parent_review_wakes.is_empty(),
+                "case={label} must skip paused task"
+            );
         }
     }
 }
