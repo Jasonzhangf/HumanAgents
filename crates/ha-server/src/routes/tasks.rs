@@ -966,6 +966,8 @@ pub struct ChatBody {
     delivery_event_id: Option<String>,
     #[serde(default)]
     images: Vec<ImageAttachment>,
+    #[serde(default)]
+    selected_mcp_servers: Vec<String>,
 }
 
 pub(crate) async fn run_detached_kernel_call<F>(fut: F) -> Result<Value, String>
@@ -992,10 +994,11 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
     let images = body.images;
     let provider_id = body.provider_id;
     let mode = body.mode;
+    let selected_mcp_servers = body.selected_mcp_servers;
     super::json_ok_or_bad_request(
         run_detached_kernel_call(async move {
             let res = rt
-                .receive_chat_with_provider_and_delivery_id(
+                .receive_chat_with_mcp_and_delivery_id(
                     &text,
                     agent_key.as_deref(),
                     task_id.as_deref(),
@@ -1003,6 +1006,7 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
                     provider_id.as_deref(),
                     mode.as_deref(),
                     delivery_id.as_deref(),
+                    selected_mcp_servers,
                 )
                 .await;
             if res.is_ok() {

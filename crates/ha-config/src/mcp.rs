@@ -10,8 +10,8 @@
 
 use ha_types::{
     atomic_write_str, compute_mcp_config_fingerprint, home_dir, McpExternalCandidate,
-    McpServerCatalogEntry, McpServerConfig, McpServerScope, McpTransportKind,
-    ResolvedMcpServerConfig,
+    McpScanSourceSummary, McpServerCatalogEntry, McpServerConfig, McpServerScope,
+    McpTransportKind, ResolvedMcpServerConfig,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -419,43 +419,243 @@ pub fn remove_humanagent_mcp_server(data_root: &Path, name: &str) -> Result<bool
     Ok(removed)
 }
 
-/// Read-only discovery scan across host Antigravity, Codex, and Claude MCP config files.
+/// Read-only scan of default drop-in MCP folders (`<data_root>/mcp.d/*.json`,
+/// `~/.agents/mcp/*.json`, `<workspace>/.mcp.json`) and host CLI configs (Antigravity, Codex,
+/// Claude, Cursor). NEVER modifies external files or auto-loads them into tasks.
+fn scan_mcp_json_dropin_dir(dir: &Path) -> Vec<(String, PathBuf, McpServerConfig)> {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json")))
+        .collect();
+    files.sort();
+    let mut out = Vec::new();
+    for path in files {
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if let Some(obj) = val.get("mcpServers").and_then(Value::as_object) {
+            for (name, entry_val) in obj {
+                if sanitize_server_name(name).is_err() {
+                    continue;
+                }
+                if let Ok(cfg) = serde_json::from_value::<McpServerConfig>(entry_val.clone()) {
+                    out.push((name.trim().to_string(), path.clone(), cfg));
+                }
+            }
+        } else if val.is_object() {
+            let inferred_name = val
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .or_else(|| path.file_stem().and_then(|s| s.to_str()).map(ToString::to_string));
+            if let Some(raw_name) = inferred_name {
+                if sanitize_server_name(&raw_name).is_ok() {
+                    if let Ok(cfg) = serde_json::from_value::<McpServerConfig>(val) {
+                        if resolve_mcp_transport(&cfg).is_some() {
+                            out.push((raw_name, path.clone(), cfg));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn collect_scannable_raw_candidates(
+    data_root: &Path,
+    workspace_cwd: Option<&Path>,
+) -> (Vec<(String, String, PathBuf, McpServerConfig)>, Vec<McpScanSourceSummary>) {
+    let mut items: Vec<(String, String, PathBuf, McpServerConfig)> = Vec::new();
+    let mut sources: Vec<McpScanSourceSummary> = Vec::new();
+
+    // 1. Default HumanAgent drop-in folder `<data_root>/mcp.d/*.json`.
+    let ha_dir = data_root.join("mcp.d");
+    let ha_dir_entries = scan_mcp_json_dropin_dir(&ha_dir);
+    sources.push(McpScanSourceSummary {
+        kind: "humanagent_dir".to_string(),
+        label: "HumanAgent MCP 目录".to_string(),
+        path: ha_dir.display().to_string(),
+        exists: ha_dir.is_dir(),
+        count: ha_dir_entries.len(),
+    });
+    for (name, p, cfg) in ha_dir_entries {
+        items.push(("humanagent_dir".to_string(), name, p, cfg));
+    }
+
+    // 2. Global drop-in folder `~/.agents/mcp/*.json`.
+    if let Some(home) = home_dir() {
+        let agents_dir = home.join(".agents").join("mcp");
+        let agents_entries = scan_mcp_json_dropin_dir(&agents_dir);
+        sources.push(McpScanSourceSummary {
+            kind: "agents_dir".to_string(),
+            label: "全局 MCP 目录 (~/.agents/mcp)".to_string(),
+            path: agents_dir.display().to_string(),
+            exists: agents_dir.is_dir(),
+            count: agents_entries.len(),
+        });
+        for (name, p, cfg) in agents_entries {
+            items.push(("agents_dir".to_string(), name, p, cfg));
+        }
+    }
+
+    // 3. Active workspace `<workspace>/.mcp.json`.
+    if let Some(cwd) = workspace_cwd {
+        let ws_file = workspace_mcp_config_path(cwd);
+        let parsed = if ws_file.is_file() {
+            parse_mcp_servers_json(&ws_file)
+        } else {
+            BTreeMap::new()
+        };
+        sources.push(McpScanSourceSummary {
+            kind: "project".to_string(),
+            label: "当前项目 (.mcp.json)".to_string(),
+            path: ws_file.display().to_string(),
+            exists: ws_file.is_file(),
+            count: parsed.len(),
+        });
+        for (name, cfg) in parsed {
+            items.push(("project".to_string(), name, ws_file.clone(), cfg));
+        }
+    }
+
+    // 4. Host CLI configs (strictly read-only).
+    if let Some(home) = home_dir() {
+        let ext_specs: Vec<(&str, &str, Vec<PathBuf>, bool)> = vec![
+            (
+                "antigravity",
+                "Antigravity",
+                vec![home.join(".gemini").join("antigravity").join("mcp_config.json")],
+                false,
+            ),
+            ("codex", "Codex CLI", vec![home.join(".codex").join("config.toml")], true),
+            (
+                "claude",
+                "Claude",
+                vec![
+                    home.join(".claude.json"),
+                    home.join("Library")
+                        .join("Application Support")
+                        .join("Claude")
+                        .join("claude_desktop_config.json"),
+                ],
+                false,
+            ),
+            ("cursor", "Cursor", vec![home.join(".cursor").join("mcp.json")], false),
+        ];
+        for (kind, label, paths, is_toml) in ext_specs {
+            let mut exists = false;
+            let mut count = 0usize;
+            let display_path = paths
+                .first()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            for p in paths {
+                if !p.is_file() {
+                    continue;
+                }
+                exists = true;
+                let parsed = if is_toml {
+                    parse_codex_mcp_toml_file(&p)
+                } else {
+                    parse_mcp_servers_json(&p)
+                };
+                count += parsed.len();
+                for (name, cfg) in parsed {
+                    items.push((kind.to_string(), name, p.clone(), cfg));
+                }
+            }
+            sources.push(McpScanSourceSummary {
+                kind: kind.to_string(),
+                label: label.to_string(),
+                path: display_path,
+                exists,
+                count,
+            });
+        }
+    }
+
+    (items, sources)
+}
+
+pub fn scan_external_mcp_candidates_with_sources(
+    data_root: &Path,
+    workspace_cwd: Option<&Path>,
+) -> (Vec<McpExternalCandidate>, Vec<McpScanSourceSummary>) {
+    let configured: BTreeSet<String> =
+        load_effective_mcp_servers(data_root, workspace_cwd, &default_mcp_sources())
+            .into_keys()
+            .collect();
+    let (raw_items, sources) = collect_scannable_raw_candidates(data_root, workspace_cwd);
+    let mut out = Vec::with_capacity(raw_items.len());
+    for (source_kind, name, path, cfg) in raw_items {
+        let description = cfg.resolved_description();
+        out.push(McpExternalCandidate {
+            already_configured: configured.contains(&name),
+            transport: resolve_mcp_transport(&cfg),
+            command: cfg.command,
+            url: cfg.url,
+            description,
+            name,
+            source_kind,
+            source_path: path.display().to_string(),
+        });
+    }
+    (out, sources)
+}
+
+/// Read-only discovery scan across default MCP folders and host CLI configs.
 /// Never copies secrets or modifies external config files.
 pub fn scan_external_mcp_candidates(
     data_root: &Path,
     workspace_cwd: Option<&Path>,
 ) -> Vec<McpExternalCandidate> {
-    let configured: BTreeSet<String> =
-        load_effective_mcp_servers(data_root, workspace_cwd, &default_mcp_sources())
-            .into_keys()
-            .collect();
-    let mut out = Vec::new();
-    for source_kind in ["antigravity", "codex", "claude"] {
-        let Some(path) = external_source_path(source_kind) else {
-            continue;
-        };
-        if !path.is_file() {
-            continue;
-        }
-        let parsed = if source_kind == "codex" {
-            parse_codex_mcp_toml_file(&path)
-        } else {
-            parse_mcp_servers_json(&path)
-        };
-        let path_str = path.display().to_string();
-        for (name, cfg) in parsed {
-            out.push(McpExternalCandidate {
-                already_configured: configured.contains(&name),
-                transport: resolve_mcp_transport(&cfg),
-                command: cfg.command,
-                url: cfg.url,
-                name,
-                source_kind: source_kind.to_string(),
-                source_path: path_str.clone(),
-            });
-        }
-    }
-    out
+    scan_external_mcp_candidates_with_sources(data_root, workspace_cwd).0
+}
+
+/// Selectively imports one candidate `(source_kind, name)` into `<data_root>/mcp.json`
+/// without exposing secret `env` / `headers` values to the HTTP caller.
+pub fn import_external_mcp_candidate(
+    data_root: &Path,
+    workspace_cwd: Option<&Path>,
+    source_kind: &str,
+    name: &str,
+) -> Result<ResolvedMcpServerConfig, String> {
+    let target_kind = source_kind.trim().to_ascii_lowercase();
+    let target_name = sanitize_server_name(name)?;
+    let (raw_items, _) = collect_scannable_raw_candidates(data_root, workspace_cwd);
+    let Some((_, _, _, mut cfg)) = raw_items
+        .into_iter()
+        .find(|(k, n, _, _)| k == &target_kind && n == &target_name)
+    else {
+        return Err(format!(
+            "MCP candidate `{target_name}` not found in source `{target_kind}`"
+        ));
+    };
+    cfg.disabled = None;
+    cfg.enabled = true;
+    let transport = resolve_mcp_transport(&cfg)
+        .ok_or_else(|| format!("MCP candidate `{target_name}` has invalid transport configuration"))?;
+    upsert_humanagent_mcp_server(data_root, &target_name, &cfg)?;
+    let fp = compute_mcp_config_fingerprint(&target_name, transport, &cfg);
+    Ok(ResolvedMcpServerConfig {
+        name: target_name,
+        scope: McpServerScope::HumanAgent,
+        source_path: humanagent_mcp_config_path(data_root).display().to_string(),
+        transport,
+        config: cfg,
+        effective_enabled: true,
+        config_fingerprint: fp,
+    })
 }
 
 #[cfg(test)]
@@ -564,5 +764,53 @@ enabled = false
         assert!(alpha.effective_enabled());
         assert_eq!(parsed["remote"].url.as_deref(), Some("http://127.0.0.1:9999/mcp"));
         assert!(!parsed["remote"].effective_enabled());
+    }
+
+    #[test]
+    fn scans_dropin_mcp_dir_and_imports_selectively_into_humanagent_mcp_json() {
+        let root = temp_dir("dropin-import");
+        let dropin_dir = root.join("mcp.d");
+        fs::create_dir_all(&dropin_dir).unwrap();
+        fs::write(
+            dropin_dir.join("single.json"),
+            serde_json::to_string_pretty(&json!({
+                "name": "single-srv",
+                "command": "echo",
+                "args": ["ok"],
+                "description": "Single drop-in server",
+                "env": { "SECRET": "keep-local" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dropin_dir.join("bundle.json"),
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "bundle-a": { "url": "https://example.com/a", "description": "Bundle A" },
+                    "bundle-b": { "url": "https://example.com/b", "description": "Bundle B" }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let (candidates, sources) = scan_external_mcp_candidates_with_sources(&root, None);
+        let ha_dir_src = sources.iter().find(|s| s.kind == "humanagent_dir").unwrap();
+        assert!(ha_dir_src.exists);
+        assert_eq!(ha_dir_src.count, 3);
+        assert!(candidates.iter().any(|c| c.name == "single-srv" && !c.already_configured));
+        assert!(candidates.iter().any(|c| c.name == "bundle-a" && !c.already_configured));
+
+        // Selective import writes ONLY `single-srv`, leaving `bundle-a` / `bundle-b` untouched.
+        let imported = import_external_mcp_candidate(&root, None, "humanagent_dir", "single-srv").unwrap();
+        assert_eq!(imported.name, "single-srv");
+        assert_eq!(imported.scope, McpServerScope::HumanAgent);
+        let effective = load_effective_mcp_servers(&root, None, &default_mcp_sources());
+        assert!(effective.contains_key("single-srv"));
+        assert!(!effective.contains_key("bundle-a"));
+        assert!(!effective.contains_key("bundle-b"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

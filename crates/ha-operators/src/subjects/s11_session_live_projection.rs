@@ -1148,6 +1148,7 @@ mod tests {
             plan_steps: Vec::new(),
             review_receipts: Vec::new(),
             approved_extra_paths: Vec::new(),
+            enabled_mcp_servers: Vec::new(),
             last_input_is_human_origin: false,
             last_board_seq: None,
             wake_on_board: None,

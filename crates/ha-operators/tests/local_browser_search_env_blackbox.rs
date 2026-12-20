@@ -61,6 +61,7 @@ fn static_system_prompt_omits_browser_env_and_web_search_skill_carries_it() {
             system_chrome_bin: Some("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into()),
             nn_browser_ego_profile_alias: Some("iso-search".into()),
         },
+        mcp_servers: vec![],
     };
 
     for role_id in [

@@ -696,6 +696,8 @@ pub struct TaskSnapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub write_scope: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enabled_mcp_servers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageAttachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_key: Option<String>,

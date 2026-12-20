@@ -132,20 +132,9 @@ pub(crate) fn render_static_system_prompt_blocks<'a>(
         project_parts.push(format!("## Workspace Skills\n{}", workspace_skills.join("\n")));
     }
 
-    let global_mcp = crate::mcp_op::render_static_mcp_catalog_lines(&bd.mcp_servers, false, 32);
-    if !global_mcp.is_empty() {
-        project_parts.push(format!(
-            "## Available MCP Servers (inspect via tool.call(\"mcp.list_tools\", {{\"server\":\"...\"}}) and invoke via tool.call(\"mcp.call\", ...) only when needed)\n{}",
-            global_mcp.join("\n")
-        ));
-    }
-    let workspace_mcp = crate::mcp_op::render_static_mcp_catalog_lines(&bd.mcp_servers, true, 32);
-    if !workspace_mcp.is_empty() {
-        project_parts.push(format!(
-            "## Workspace MCP Servers\n{}",
-            workspace_mcp.join("\n")
-        ));
-    }
+    // Strict default-OFF KV-cache invariant: MCP servers are NEVER injected into static
+    // system_prompt. Users explicitly opt in per command via `<enabled-mcp-servers>` in the
+    // append-only turn input so toggling MCP plugins mid-session never invalidates BP1/BP2.
 
     let mut parts: Vec<String> = Vec::new();
     let role_trimmed = role_prompt.trim();

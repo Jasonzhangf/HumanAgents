@@ -544,6 +544,12 @@ export const API_REST_METHOD_TABLE = [
     ...(Number(offset) > 0 ? { offset: Number(offset) } : {}),
   }), (err) => ({ ok: false, error: err?.message || 'failed', count: 0, total: 0, hasMore: false, bugs: [] })],
   ['sendChat', 'POST', '/api/chat', (payload) => payload],
+  ['listMcpServers', 'GET', '/api/mcp/servers', (workspaceCwd = '') => (workspaceCwd ? { workspaceCwd } : {}), () => ({ ok: false, servers: [] })],
+  ['upsertMcpServer', 'PUT', (name) => `/api/mcp/servers/${encodeURIComponent(name)}`, (_name, cfg) => cfg],
+  ['deleteMcpServer', 'DELETE', (name) => `/api/mcp/servers/${encodeURIComponent(name)}`],
+  ['probeMcpServer', 'POST', (name, workspaceCwd = '') => `/api/mcp/servers/${encodeURIComponent(name)}/probe${workspaceCwd ? `?workspaceCwd=${encodeURIComponent(workspaceCwd)}` : ''}`, null],
+  ['listMcpExternalCandidates', 'GET', '/api/mcp/external-candidates', (workspaceCwd = '') => (workspaceCwd ? { workspaceCwd } : {}), () => ({ ok: false, candidates: [], sources: [] })],
+  ['importMcpServer', 'POST', '/api/mcp/import', (payload) => payload],
   ['getSystemMetrics', 'GET', '/api/system/metrics'],
   ['getNodesMetrics', 'GET', '/api/nodes/metrics', null, NO_FALLBACK, { anchor: true }],
   ['getProvidersHealth', 'GET', '/api/providers/health'],
@@ -782,6 +788,13 @@ function compileDeclarativeApiMethods() {
         p = reqRunner(url, opts.fetchOpts || {});
       } else if (verb === 'POST') {
         p = mapper ? post(url, mapper(...args)) : post(url);
+      } else if (verb === 'PUT' && mapper) {
+        p = reqRunner(url, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(mapper(...args)),
+          ...(opts.fetchOpts || {}),
+        });
       } else {
         p = reqRunner(url, { method: verb, ...(opts.fetchOpts || {}) });
       }

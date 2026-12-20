@@ -385,6 +385,7 @@ pub(super) fn build_admitted_swarm_spawn_plan(
         dependency_requirements,
         requires_manager_acceptance,
         write_scope,
+        enabled_mcp_servers: ctx.caller_snap.enabled_mcp_servers.clone(),
         bug_ids: persisted_bug_ids,
         canonical_dispatch_kind: Some(admission.wire_name.to_string()),
         delivery_event_id: explicit_delivery_id,

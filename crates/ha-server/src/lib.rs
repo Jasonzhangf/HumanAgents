@@ -113,6 +113,7 @@ pub static HTTP_PROTOCOL_ROUTE_TABLE: &[HttpRouteRow] = &[
     http_route("/api/mcp/servers/{name}", || axum::routing::put(routes::api::put_mcp_server).delete(routes::api::delete_mcp_server)),
     http_route("/api/mcp/servers/{name}/probe", || post(routes::api::post_probe_mcp_server)),
     http_route("/api/mcp/external-candidates", || get(routes::api::get_mcp_external_candidates)),
+    http_route("/api/mcp/import", || post(routes::api::post_import_mcp_server)),
     http_route("/api/workspaces", || get(routes::api::get_workspaces)),
     // Agents, Memory, Bugs, Designs & Tasks core contract endpoints
     http_route("/api/agents/{key}/state", || get(routes::api::get_agent_state)),

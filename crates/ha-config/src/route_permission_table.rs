@@ -819,6 +819,13 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
     RoutePermissionRow {
         actor: "http_client",
         channel: "http_gateway",
+        target: "/api/mcp/import",
+        effect: "allow",
+        guard: "human_only_law",
+    },
+    RoutePermissionRow {
+        actor: "http_client",
+        channel: "http_gateway",
         target: "/api/workspaces",
         effect: "allow",
         guard: "workspace_registry_gate",

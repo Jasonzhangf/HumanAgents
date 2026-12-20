@@ -283,6 +283,7 @@ async fn mcp_stdio_and_http_e2e_via_tool_call_and_readonly_gate() {
                 initial_owner: Some(implicit_key.clone()),
                 subagent_role: Some(SubagentRole::Worker),
                 workspace_cwd: Some(ws_dir.to_string_lossy().into_owned()),
+                enabled_mcp_servers: vec!["demo".into(), "remote".into()],
                 ..Default::default()
             },
             false,
@@ -298,6 +299,23 @@ async fn mcp_stdio_and_http_e2e_via_tool_call_and_readonly_gate() {
                 agent_key: Some(implicit_key.clone()),
                 initial_owner: Some(implicit_key.clone()),
                 subagent_role: Some(SubagentRole::Reviewer),
+                workspace_cwd: Some(ws_dir.to_string_lossy().into_owned()),
+                enabled_mcp_servers: vec!["demo".into(), "remote".into()],
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let default_off_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Default OFF MCP".into(),
+                directive: "No MCP enabled".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                subagent_role: Some(SubagentRole::Worker),
                 workspace_cwd: Some(ws_dir.to_string_lossy().into_owned()),
                 ..Default::default()
             },
@@ -323,7 +341,33 @@ async fn mcp_stdio_and_http_e2e_via_tool_call_and_readonly_gate() {
         }
     };
 
-    // 1. list_servers redacts secrets and shows both servers disconnected before lazy use.
+    // 0. Default-OFF task sees empty server list and fails closed on list_tools/call.
+    let off_list = invoke(&default_off_task.snapshot, "mcp.list_servers", json!({})).await;
+    assert!(off_list.ok, "{}", off_list.output);
+    let off_list_json: Value = serde_json::from_str(&off_list.output).unwrap();
+    assert_eq!(off_list_json["servers"], json!([]));
+    assert!(
+        off_list_json["note"].as_str().is_some_and(|s| s.contains("默认不加载")),
+        "expected opt-in note when task has no enabled MCP servers: {}",
+        off_list.output
+    );
+    let off_tools = invoke(
+        &default_off_task.snapshot,
+        "mcp.list_tools",
+        json!({ "server": "demo" }),
+    )
+    .await;
+    assert!(!off_tools.ok, "default-OFF task must be denied mcp.list_tools");
+    assert!(off_tools.output.contains("MCP"));
+    let off_call = invoke(
+        &default_off_task.snapshot,
+        "mcp.call",
+        json!({ "server": "demo", "tool": "alpha_read", "arguments": { "text": "no" } }),
+    )
+    .await;
+    assert!(!off_call.ok, "default-OFF task must be denied mcp.call");
+
+    // 1. list_servers redacts secrets and shows both opted-in servers disconnected before lazy use.
     let list_res = invoke(&worker_task.snapshot, "mcp.list_servers", json!({})).await;
     assert!(list_res.ok, "{}", list_res.output);
     assert!(!list_res.output.contains("must-not-leak"));
@@ -549,20 +593,24 @@ async fn mcp_lazy_connect_and_dynamic_tool_changes_preserve_anthropic_and_respon
             let s = step.fetch_add(1, Ordering::SeqCst);
             let (name, args) = match s {
                 0 => (
-                    "tool.call",
-                    json!({ "name": "mcp.list_tools", "arguments": { "server": "demo" } }),
+                    "turn.end",
+                    json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "turn1-no-mcp" }),
                 ),
                 1 => (
                     "tool.call",
-                    json!({ "name": "mcp.call", "arguments": { "server": "demo", "tool": "alpha_read", "arguments": { "text": "hello" } } }),
+                    json!({ "name": "mcp.list_tools", "arguments": { "server": "demo" } }),
                 ),
                 2 => (
+                    "tool.call",
+                    json!({ "name": "mcp.call", "arguments": { "server": "demo", "tool": "alpha_read", "arguments": { "text": "hello" } } }),
+                ),
+                3 => (
                     "tool.call",
                     json!({ "name": "mcp.list_tools", "arguments": { "server": "demo", "refresh": true } }),
                 ),
                 _ => (
                     "turn.end",
-                    json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "done" }),
+                    json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "turn2-done" }),
                 ),
             };
             if is_anthropic {
@@ -619,79 +667,104 @@ async fn mcp_lazy_connect_and_dynamic_tool_changes_preserve_anthropic_and_respon
         let proj_id = ws.projects[0].id.clone();
         let explicit_key = default_explicit_agent_for_project(&proj_id);
 
-        let task = rt
-            .create_task(
-                TaskCreateInput {
-                    title: "MCP KV invariance".into(),
-                    directive: "Call MCP lazily and refresh tools".into(),
-                    project_id: Some(proj_id.clone()),
-                    agent_key: Some(explicit_key.clone()),
-                    initial_owner: Some(explicit_key.clone()),
-                    workspace_cwd: Some(ws_dir.to_string_lossy().into_owned()),
-                    ..Default::default()
-                },
-                true,
-                CreateTrustLevel::External,
+        // Turn 1: default-OFF (no MCP selected) through real chat intake.
+        let turn1_res = rt
+            .receive_chat_with_mcp_and_delivery_id(
+                "Hello without MCP",
+                Some(&explicit_key),
+                None,
+                vec![],
+                None,
+                None,
+                Some(&format!("deliv-t1-{tag}")),
+                vec![],
             )
-            .unwrap();
-        wait_for_settled(&rt, &task.snapshot.task_id).await;
+            .await
+            .expect("turn1 intake");
+        let t1_id = turn1_res["task"]["taskId"].as_str().expect("turn1 taskId").to_string();
+        wait_for_settled(&rt, &t1_id).await;
+
+        // Turn 2: same explicit session, user explicitly opts in to `demo`.
+        let turn2_res = rt
+            .receive_chat_with_mcp_and_delivery_id(
+                "Now call demo MCP lazily and refresh tools",
+                Some(&explicit_key),
+                None,
+                vec![],
+                None,
+                None,
+                Some(&format!("deliv-t2-{tag}")),
+                vec!["demo".into()],
+            )
+            .await
+            .expect("turn2 intake");
+        let t2_id = turn2_res["task"]["taskId"].as_str().expect("turn2 taskId").to_string();
+        wait_for_settled(&rt, &t2_id).await;
         srv.abort();
 
         let reqs = captured.lock().unwrap().clone();
-        assert!(reqs.len() >= 4, "{tag}: expected >=4 model requests, got {}", reqs.len());
+        assert!(reqs.len() >= 5, "{tag}: expected >=5 model requests across 2 turns, got {}", reqs.len());
 
-        // Zero dynamic MCP schemas in L1 tools[].
+        // Zero dynamic MCP schemas in L1 tools[] and zero static MCP catalog leakage in Turn 1 system_prompt.
         let tools_0 = &reqs[0].body["tools"];
         let tools_str = tools_0.to_string();
         assert!(!tools_str.contains("alpha_read"), "{tag}: dynamic MCP tool leaked into req.tools");
         assert!(!tools_str.contains("dynamic_v2_tool"), "{tag}: dynamic MCP tool leaked into req.tools");
+        assert!(!tools_str.contains("demo"), "{tag}: MCP server name leaked into req.tools");
 
-        for i in 1..4 {
+        if is_anthropic {
+            let s0 = reqs[0].body["system"].as_array().expect("anthropic system blocks");
+            let s0_joined = s0.iter().map(|b| b["text"].as_str().unwrap_or("")).collect::<Vec<_>>().join("\n");
+            assert!(!s0_joined.contains("## Available MCP Servers"), "{tag}: default-OFF system prompt must NOT contain static MCP catalog");
+            assert!(!s0_joined.contains("Static demo MCP server"), "{tag}: default-OFF system prompt must NOT contain demo server description");
+        } else {
+            let s0_str = reqs[0].body["input"][0].to_string();
+            assert!(!s0_str.contains("## Available MCP Servers"), "{tag}: Responses input[0] must NOT contain static MCP catalog");
+            assert!(!s0_str.contains("Static demo MCP server"), "{tag}: Responses input[0] must NOT contain demo server description");
+        }
+
+        // Turn 1 -> Turn 2 (default-OFF -> MCP opted-in) MUST keep tools[] and static system blocks 100% byte-identical!
+        for i in 1..5 {
             assert_eq!(reqs[i].body["tools"], *tools_0, "{tag}: req.tools drifted at step {i}");
             if is_anthropic {
                 let s0 = reqs[0].body["system"].as_array().expect("anthropic system blocks");
                 let si = reqs[i].body["system"].as_array().expect("anthropic system blocks");
-                assert_eq!(si[0], s0[0], "{tag}: BP1 system[0] drifted at step {i}");
-                assert_eq!(si[1], s0[1], "{tag}: BP2 system[1] drifted at step {i}");
-                assert!(
-                    s0[1]["text"].as_str().unwrap().contains("## Available MCP Servers"),
-                    "{tag}: BP2 must include static MCP catalog"
-                );
-                assert!(
-                    !s0[1]["text"].as_str().unwrap().contains("dynamic_v2_tool"),
-                    "{tag}: static system prompt must never contain dynamic tools/list output"
-                );
+                assert_eq!(si.len(), s0.len(), "{tag}: Anthropic system block count drifted at step {i}");
+                for (bi, (a, b)) in s0.iter().zip(si.iter()).enumerate() {
+                    assert_eq!(b, a, "{tag}: Anthropic system[{bi}] drifted at step {i}");
+                }
             } else {
                 let s0 = &reqs[0].body["input"][0];
                 let si = &reqs[i].body["input"][0];
                 assert_eq!(si, s0, "{tag}: Responses static system input[0] drifted at step {i}");
-                let s0_str = s0.to_string();
-                assert!(
-                    s0_str.contains("## Available MCP Servers"),
-                    "{tag}: Responses input[0] must include static MCP catalog: {s0_str}"
-                );
-                assert!(
-                    !s0_str.contains("dynamic_v2_tool"),
-                    "{tag}: Responses static input[0] must never contain dynamic tools/list output"
-                );
             }
         }
 
-        // Verify refresh returned dynamic_v2_tool in the append-only tail of request 3.
-        let last_body = reqs[3].body.to_string();
+        // `<enabled-mcp-servers>` must NOT appear in Turn 1, and MUST appear only in Turn 2's append-only input.
+        assert!(
+            !reqs[0].body.to_string().contains("<enabled-mcp-servers>"),
+            "{tag}: Turn 1 (default-OFF) must not contain <enabled-mcp-servers>"
+        );
+        assert!(
+            reqs[1].body.to_string().contains("<enabled-mcp-servers>"),
+            "{tag}: Turn 2 (opted-in) must include <enabled-mcp-servers> in append-only tail"
+        );
+
+        // Verify refresh returned dynamic_v2_tool in the append-only tail of request 4.
+        let last_body = reqs[4].body.to_string();
         assert!(
             last_body.contains("dynamic_v2_tool"),
             "{tag}: refreshed MCP tool list must appear in append-only conversation tail"
         );
         // Verify historical messages prefix stays strictly append-only (excluding the single ephemeral telemetry tail).
         let msg_key = if is_anthropic { "messages" } else { "input" };
-        let m2 = reqs[2].body[msg_key].as_array().unwrap();
         let m3 = reqs[3].body[msg_key].as_array().unwrap();
-        let stable_prefix_len = m2.len().saturating_sub(1);
-        assert!(m3.len() > m2.len(), "{tag}: history must grow append-only");
+        let m4 = reqs[4].body[msg_key].as_array().unwrap();
+        let stable_prefix_len = m3.len().saturating_sub(1);
+        assert!(m4.len() > m3.len(), "{tag}: history must grow append-only");
         for idx in 0..stable_prefix_len {
-            let mut a = m2[idx].clone();
-            let mut b = m3[idx].clone();
+            let mut a = m3[idx].clone();
+            let mut b = m4[idx].clone();
             // cache_control marker may move forward on Anthropic as tail appends.
             if let Some(arr) = a.get_mut("content").and_then(Value::as_array_mut) {
                 for item in arr {

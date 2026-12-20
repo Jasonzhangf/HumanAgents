@@ -1936,6 +1936,7 @@ fn build_seed_snapshot(
         plan_steps: Vec::new(),
         review_receipts,
         approved_extra_paths: Vec::new(),
+        enabled_mcp_servers: Vec::new(),
         last_input_is_human_origin: false,
         last_board_seq: None,
         wake_on_board: None,

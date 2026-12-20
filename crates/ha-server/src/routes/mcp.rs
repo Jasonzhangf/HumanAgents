@@ -9,7 +9,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ha_config::{
-    remove_humanagent_mcp_server, scan_external_mcp_candidates, upsert_humanagent_mcp_server,
+    import_external_mcp_candidate, remove_humanagent_mcp_server,
+    scan_external_mcp_candidates_with_sources, upsert_humanagent_mcp_server,
 };
 use ha_operators::mcp_op::evaluate_mcp_transport_admission;
 use ha_types::McpServerConfig;
@@ -126,6 +127,51 @@ pub async fn get_mcp_external_candidates(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(FsPath::new);
-    let candidates = scan_external_mcp_candidates(&st.runtime.config.data_root, ws_path);
-    Json(json!({ "ok": true, "candidates": candidates }))
+    let (candidates, sources) =
+        scan_external_mcp_candidates_with_sources(&st.runtime.config.data_root, ws_path);
+    Json(json!({ "ok": true, "candidates": candidates, "sources": sources }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpImportBody {
+    pub source_kind: String,
+    pub name: String,
+    pub workspace_cwd: Option<String>,
+}
+
+pub async fn post_import_mcp_server(
+    State(st): State<AppState>,
+    Json(body): Json<McpImportBody>,
+) -> Response {
+    let ws_path = body
+        .workspace_cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(FsPath::new);
+    let imported = match import_external_mcp_candidate(
+        &st.runtime.config.data_root,
+        ws_path,
+        &body.source_kind,
+        &body.name,
+    ) {
+        Ok(res) => res,
+        Err(err) => return json_err(StatusCode::BAD_REQUEST, err),
+    };
+    st.runtime.mcp_manager.invalidate_server(&imported.name).await;
+    st.runtime.invalidate_workspace_instructions_cache();
+
+    let status = st
+        .runtime
+        .mcp_manager
+        .list_servers(body.workspace_cwd.as_deref())
+        .await
+        .into_iter()
+        .find(|s| s.name == imported.name);
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "name": imported.name, "server": status })),
+    )
+        .into_response()
 }

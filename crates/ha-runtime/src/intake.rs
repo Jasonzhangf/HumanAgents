@@ -227,6 +227,7 @@ pub(crate) struct PreparedChatIntake {
     pub(crate) images: Vec<ImageAttachment>,
     pub(crate) chosen_provider: Option<String>,
     pub(crate) delivery_event_id: Option<String>,
+    pub(crate) selected_mcp_servers: Vec<String>,
     pub(crate) action: PreparedIntakeAction,
     pub(crate) guard: Option<ActiveIntakeGuard>,
 }
@@ -612,7 +613,7 @@ impl KernelRuntime {
                 "deduplicated": true
             }),
             intake_op::UserFifoAckAction::DispatchNow => {
-                self.receive_chat_with_provider_and_delivery_id(
+                self.receive_chat_with_mcp_and_delivery_id(
                     &item.text,
                     Some(&item.agent_key),
                     item.task_id.as_deref(),
@@ -620,6 +621,7 @@ impl KernelRuntime {
                     item.provider_id.as_deref(),
                     Some("steer"),
                     Some(&ev_id),
+                    item.selected_mcp_servers,
                 )
                 .await?
             }
@@ -723,7 +725,7 @@ impl KernelRuntime {
             }
             let ev_id = Self::user_fifo_delivery_event_id(&front.id);
             let delivered = self
-                .receive_chat_with_provider_and_delivery_id(
+                .receive_chat_with_mcp_and_delivery_id(
                     &front.text,
                     Some(agent_key),
                     front.task_id.as_deref(),
@@ -731,6 +733,7 @@ impl KernelRuntime {
                     front.provider_id.as_deref(),
                     Some("flush"),
                     Some(&ev_id),
+                    front.selected_mcp_servers.clone(),
                 )
                 .await;
             match delivered {
@@ -839,7 +842,32 @@ impl KernelRuntime {
         mode: Option<&str>,
         delivery_event_id: Option<&str>,
     ) -> Result<Value, KernelError> {
-        let prepared = self
+        self.receive_chat_with_mcp_and_delivery_id(
+            text,
+            agent_key,
+            task_id,
+            images,
+            provider_id,
+            mode,
+            delivery_event_id,
+            Vec::new(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn receive_chat_with_mcp_and_delivery_id(
+        self: &Arc<Self>,
+        text: &str,
+        agent_key: Option<&str>,
+        task_id: Option<&str>,
+        images: Vec<ImageAttachment>,
+        provider_id: Option<&str>,
+        mode: Option<&str>,
+        delivery_event_id: Option<&str>,
+        selected_mcp_servers: Vec<String>,
+    ) -> Result<Value, KernelError> {
+        let mut prepared = self
             .prepare_chat_intake(
                 text,
                 agent_key,
@@ -851,7 +879,67 @@ impl KernelRuntime {
                 None,
             )
             .await?;
+        prepared.selected_mcp_servers =
+            ha_operators::mcp_op::normalize_mcp_server_selection(&selected_mcp_servers);
         self.execute_chat_intake(prepared).await
+    }
+
+    fn resolve_selected_mcp_header(
+        &self,
+        workspace_cwd: Option<&str>,
+        selected_mcp_servers: &[String],
+    ) -> Option<String> {
+        let normalized = ha_operators::mcp_op::normalize_mcp_server_selection(selected_mcp_servers);
+        if normalized.is_empty() {
+            return None;
+        }
+        let ws_path = workspace_cwd
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(std::path::Path::new);
+        let matched: Vec<ha_types::McpServerCatalogEntry> = ha_config::load_static_mcp_catalog(
+            &self.config.data_root,
+            ws_path,
+            &self.config.mcp_sources,
+        )
+        .into_iter()
+        .filter(|entry| normalized.iter().any(|name| name == &entry.name))
+        .collect();
+        ha_operators::mcp_op::format_turn_enabled_mcp_servers_header(&matched)
+    }
+
+    fn merge_task_enabled_mcp_servers(
+        &self,
+        task_id: &str,
+        selected_mcp_servers: &[String],
+    ) -> Result<(), KernelError> {
+        let normalized = ha_operators::mcp_op::normalize_mcp_server_selection(selected_mcp_servers);
+        if normalized.is_empty() {
+            return Ok(());
+        }
+        let Some(existing) = self.get_task(task_id) else {
+            return Ok(());
+        };
+        let mut merged = existing.snapshot.enabled_mcp_servers.clone();
+        merged.extend(normalized);
+        let merged = ha_operators::mcp_op::normalize_mcp_server_selection(&merged);
+        if merged == existing.snapshot.enabled_mcp_servers {
+            return Ok(());
+        }
+        let jpath = self.store.journal_path(task_id);
+        let mut data = std::collections::BTreeMap::new();
+        data.insert("enabledMcpServers".into(), json!(merged));
+        self.store
+            .append(&jpath, "task.updated", data)
+            .map_err(|e| {
+                KernelError::Io(std::io::Error::other(format!(
+                    "persist enabledMcpServers failed: {e}"
+                )))
+            })?;
+        let mut updated = existing.snapshot;
+        updated.enabled_mcp_servers = merged;
+        self.cache_task_snapshot(task_id, updated);
+        Ok(())
     }
 
     pub async fn execute_session_slash_command(
@@ -995,6 +1083,7 @@ impl KernelRuntime {
                     images,
                     chosen_provider,
                     delivery_event_id: normalized_delivery_id,
+                    selected_mcp_servers: Vec::new(),
                     action: PreparedIntakeAction::Deduped(cached.clone()),
                     guard: None,
                 });
@@ -1030,6 +1119,7 @@ impl KernelRuntime {
                 images,
                 chosen_provider: admitted.chosen_provider,
                 delivery_event_id: admitted.delivery_event_id,
+                selected_mcp_servers: Vec::new(),
                 action: PreparedIntakeAction::SlashCommand { kind, args },
                 guard: None,
             });
@@ -1057,6 +1147,7 @@ impl KernelRuntime {
                 images,
                 chosen_provider,
                 delivery_event_id: normalized_delivery_id,
+                selected_mcp_servers: Vec::new(),
                 action: PreparedIntakeAction::Enqueue {
                     task_id: task_id.map(ToString::to_string),
                 },
@@ -1074,6 +1165,7 @@ impl KernelRuntime {
                     images,
                     chosen_provider,
                     delivery_event_id: normalized_delivery_id,
+                    selected_mcp_servers: Vec::new(),
                     action: PreparedIntakeAction::ResumeWaiting {
                         waiting_tid: waiting_task_id,
                     },
@@ -1088,6 +1180,7 @@ impl KernelRuntime {
                     images,
                     chosen_provider,
                     delivery_event_id: normalized_delivery_id,
+                    selected_mcp_servers: Vec::new(),
                     action: PreparedIntakeAction::Enqueue { task_id },
                     guard: Some(guard),
                 });
@@ -1187,6 +1280,7 @@ impl KernelRuntime {
             images,
             chosen_provider,
             delivery_event_id: normalized_delivery_id,
+            selected_mcp_servers: Vec::new(),
             action: PreparedIntakeAction::Settlement(settlement),
             guard: Some(guard),
         })
@@ -1202,6 +1296,7 @@ impl KernelRuntime {
             images,
             chosen_provider,
             delivery_event_id,
+            selected_mcp_servers,
             action,
             mut guard,
         } = prepared;
@@ -1255,12 +1350,25 @@ impl KernelRuntime {
                         return Err(err);
                     }
                 }
+                if let Err(err) = self.merge_task_enabled_mcp_servers(&waiting_tid, &selected_mcp_servers) {
+                    if let Some(g) = guard.take() {
+                        g.fail(&err.to_string());
+                    }
+                    return Err(err);
+                }
+                let resume_ws_cwd = self
+                    .get_task(&waiting_tid)
+                    .and_then(|t| t.snapshot.workspace_cwd);
+                let resume_text = match self.resolve_selected_mcp_header(resume_ws_cwd.as_deref(), &selected_mcp_servers) {
+                    Some(hdr) => format!("{hdr}\n\n{text}"),
+                    None => text.clone(),
+                };
                 match self
                     .resolve_task_approval_with_images_and_delivery_id(
                         &waiting_tid,
                         "approve",
                         "human",
-                        Some(&text),
+                        Some(&resume_text),
                         images,
                         ha_types::ApprovalChannel::Human,
                         delivery_event_id.as_deref(),
@@ -1286,12 +1394,13 @@ impl KernelRuntime {
                 }
             }
             PreparedIntakeAction::Enqueue { task_id } => {
-                match self.enqueue_user_prompt(
+                match self.enqueue_user_prompt_with_mcp(
                     eff_agent,
                     &text,
                     images,
                     chosen_provider.as_deref(),
                     task_id.as_deref(),
+                    selected_mcp_servers,
                 ) {
                     Ok(item) => {
                         let mut res = json!({
@@ -1367,15 +1476,25 @@ impl KernelRuntime {
                         target_explicit_agent,
                         forwarded_user_chat,
                         system_ack_chat,
-                        task_input,
-                    } => match self.execute_cross_project_dispatch_plan(
-                        &plan.eff_agent_key,
-                        &target_project_id,
-                        &target_explicit_agent,
-                        &forwarded_user_chat,
-                        system_ack_chat,
-                        task_input,
-                    ) {
+                        mut task_input,
+                    } => {
+                        if !selected_mcp_servers.is_empty() {
+                            task_input.enabled_mcp_servers = selected_mcp_servers.clone();
+                            if let Some(hdr) = self.resolve_selected_mcp_header(
+                                task_input.workspace_cwd.as_deref(),
+                                &selected_mcp_servers,
+                            ) {
+                                task_input.directive = format!("{hdr}\n\n{}", task_input.directive);
+                            }
+                        }
+                        match self.execute_cross_project_dispatch_plan(
+                            &plan.eff_agent_key,
+                            &target_project_id,
+                            &target_explicit_agent,
+                            &forwarded_user_chat,
+                            system_ack_chat,
+                            task_input,
+                        ) {
                         Ok(mut res) => {
                             let tid = res
                                 .get("task")
@@ -1394,11 +1513,21 @@ impl KernelRuntime {
                             }
                             Err(err)
                         }
-                    },
+                    }
+                    }
                     IntakeSettlementAction::RelayAskUser {
-                        task_input,
+                        mut task_input,
                         ask_user_args,
                     } => {
+                        if !selected_mcp_servers.is_empty() {
+                            task_input.enabled_mcp_servers = selected_mcp_servers.clone();
+                            if let Some(hdr) = self.resolve_selected_mcp_header(
+                                task_input.workspace_cwd.as_deref(),
+                                &selected_mcp_servers,
+                            ) {
+                                task_input.directive = format!("{hdr}\n\n{}", task_input.directive);
+                            }
+                        }
                         let created = match self.create_task(
                             task_input,
                             false,
@@ -1471,7 +1600,16 @@ impl KernelRuntime {
                         }
                         Ok(res)
                     }
-                    IntakeSettlementAction::DispatchLocal { task_input } => {
+                    IntakeSettlementAction::DispatchLocal { mut task_input } => {
+                        if !selected_mcp_servers.is_empty() {
+                            task_input.enabled_mcp_servers = selected_mcp_servers.clone();
+                            if let Some(hdr) = self.resolve_selected_mcp_header(
+                                task_input.workspace_cwd.as_deref(),
+                                &selected_mcp_servers,
+                            ) {
+                                task_input.directive = format!("{hdr}\n\n{}", task_input.directive);
+                            }
+                        }
                         match self.create_task(task_input, true, CreateTrustLevel::Internal) {
                             Ok(created) => {
                                 let tid = created.snapshot.task_id.clone();
@@ -1491,10 +1629,26 @@ impl KernelRuntime {
                         }
                     }
                     IntakeSettlementAction::SteerExistingTask { task_id, directive } => {
+                        if let Err(err) = self.merge_task_enabled_mcp_servers(&task_id, &selected_mcp_servers) {
+                            if let Some(g) = guard.take() {
+                                g.fail(&err.to_string());
+                            }
+                            return Err(err);
+                        }
+                        let steer_ws_cwd = self
+                            .get_task(&task_id)
+                            .and_then(|t| t.snapshot.workspace_cwd);
+                        let effective_directive = match self.resolve_selected_mcp_header(
+                            steer_ws_cwd.as_deref(),
+                            &selected_mcp_servers,
+                        ) {
+                            Some(hdr) => format!("{hdr}\n\n{directive}"),
+                            None => directive,
+                        };
                         match self
                             .steer_task_with_delivery_id(
                                 &task_id,
-                                &directive,
+                                &effective_directive,
                                 images,
                                 delivery_event_id.as_deref(),
                             )

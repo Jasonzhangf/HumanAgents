@@ -21,6 +21,11 @@ import {
   validateImageDataUrl,
 } from '../../operators/composer-submit-chips.js';
 import { takeNativeInboundItem } from '../../api/bridge.js';
+import {
+  buildComposerMcpChipsHtml,
+  normalizeSelectedMcpNames,
+  openComposerMcpPicker,
+} from '../../components/composer-mcp-picker.js';
 
 const SESSION_SLASH_COMMANDS = [
   { cmd: '/compact', desc: '手动压缩当前会话记忆与上下文（可附聚焦说明）', acceptsArgs: true },
@@ -185,6 +190,53 @@ export function createComposerEvents(ctx) {
   const imageFileInput = document.getElementById('image-file-input');
   const attachImageBtn = document.getElementById('attach-image-btn');
   const composerAttachmentsEl = document.getElementById('composer-attachments');
+  const composerMcpChipsEl = document.getElementById('composer-mcp-chips');
+  const composerMcpPickerBtn = document.getElementById('composer-mcp-picker-btn');
+  const composerMcpPickerLabel = document.getElementById('composer-mcp-picker-label');
+  const getSelectedMcpServers = () => normalizeSelectedMcpNames(state.selectedMcpServers);
+  function renderSelectedMcpBar() {
+    const list = getSelectedMcpServers();
+    state.selectedMcpServers = list;
+    if (composerMcpChipsEl) {
+      if (list.length === 0) {
+        composerMcpChipsEl.classList.add('hidden');
+        composerMcpChipsEl.innerHTML = '';
+      } else {
+        composerMcpChipsEl.innerHTML = buildComposerMcpChipsHtml(list);
+        composerMcpChipsEl.classList.remove('hidden');
+      }
+    }
+    if (composerMcpPickerBtn) {
+      composerMcpPickerBtn.classList.toggle('is-active', list.length > 0);
+      composerMcpPickerBtn.setAttribute('aria-pressed', list.length > 0 ? 'true' : 'false');
+    }
+    if (composerMcpPickerLabel) {
+      composerMcpPickerLabel.textContent = list.length > 0 ? `MCP · ${list.length}` : 'MCP';
+    }
+  }
+  composerMcpPickerBtn?.addEventListener('click', () => {
+    const { proj } = findCurrentSelection();
+    openComposerMcpPicker({
+      workspaceCwd: proj?.cwd || '',
+      selectedNames: getSelectedMcpServers(),
+      onSelectionChange: (next) => {
+        state.selectedMcpServers = normalizeSelectedMcpNames(next);
+        renderSelectedMcpBar();
+      },
+      onCatalogUpdated: (catalog) => {
+        state.mcpServersCatalog = Array.isArray(catalog) ? catalog : [];
+      },
+    });
+  });
+  bindActionTable(composerMcpChipsEl, [
+    ['button[data-remove-mcp]', (btn, e) => {
+      e.stopPropagation();
+      const target = String(btn.getAttribute('data-remove-mcp') || '').trim();
+      state.selectedMcpServers = getSelectedMcpServers().filter((name) => name !== target);
+      renderSelectedMcpBar();
+    }],
+  ]);
+  renderSelectedMcpBar();
   const getPendingImages = () => (Array.isArray(state.attachments) ? state.attachments : []);
   const getPendingFiles = () => (Array.isArray(state.pendingFiles) ? state.pendingFiles : []);
   const setPendingImages = (list) => {
@@ -572,6 +624,7 @@ export function createComposerEvents(ctx) {
       focusedLiveTaskId: isFocusedLive ? focusedLiveTask.taskId : null,
       selectedTaskId: state.selectedTaskId || null,
       composerTargetRef: state.composerTargetRef,
+      selectedMcpServers: getSelectedMcpServers(),
     });
     if (plan.action === 'ignore') return;
 
@@ -645,6 +698,8 @@ export function createComposerEvents(ctx) {
           state.rerunFromSeq = null;
           state.rerunAgentKey = '';
           state.rerunImages = [];
+          state.selectedMcpServers = [];
+          renderSelectedMcpBar();
           clearComposerTargetRef();
           document.getElementById('rerun-banner')?.classList.add('hidden');
           state.focusedJournalHtmlByTask?.clear?.();

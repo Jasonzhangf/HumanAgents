@@ -378,6 +378,7 @@ pub struct TaskCreateInput {
     pub dependency_requirements: BTreeMap<String, ha_types::DependencyRequirement>,
     pub requires_manager_acceptance: bool,
     pub write_scope: Vec<String>,
+    pub enabled_mcp_servers: Vec<String>,
     pub images: Vec<ImageAttachment>,
 }
 
@@ -521,6 +522,10 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
         }
         if !input.write_scope.is_empty() {
             m.insert("writeScope".into(), Value::Array(input.write_scope.iter().cloned().map(Value::String).collect()));
+        }
+        let normalized_mcp = crate::mcp_op::normalize_mcp_server_selection(&input.enabled_mcp_servers);
+        if !normalized_mcp.is_empty() {
+            m.insert("enabledMcpServers".into(), Value::Array(normalized_mcp.into_iter().map(Value::String).collect()));
         }
         if !input.images.is_empty() {
             if let Ok(v) = serde_json::to_value(&input.images) {

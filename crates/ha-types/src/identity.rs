@@ -45,6 +45,8 @@ pub struct QueuedPromptItem {
     pub provider_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected_mcp_servers: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
 }

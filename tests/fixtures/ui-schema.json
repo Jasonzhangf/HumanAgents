@@ -820,10 +820,10 @@
     "counts": {
       "acpMethods": 10,
       "events": 75,
-      "httpUiOps": 114,
+      "httpUiOps": 115,
       "modelTools": 93,
-      "operations": 203,
-      "permissions": 159,
+      "operations": 204,
+      "permissions": 160,
       "toolDisplay": 101
     },
     "events": [
@@ -1983,6 +1983,10 @@
       {
         "guard": "auth_middleware_readonly",
         "path": "/api/mcp/external-candidates"
+      },
+      {
+        "guard": "human_only_law",
+        "path": "/api/mcp/import"
       },
       {
         "guard": "workspace_registry_gate",
@@ -7009,6 +7013,10 @@
                 "description": "Remote shell command",
                 "type": "string"
               },
+              "cwd": {
+                "description": "Persistent remote working directory",
+                "type": "string"
+              },
               "device": {
                 "description": "Target device ID or name",
                 "type": "string"
@@ -7021,9 +7029,17 @@
                 "description": "Concise purpose",
                 "type": "string"
               },
+              "session": {
+                "description": "Remote session name (default 'main')",
+                "type": "string"
+              },
               "timeoutSec": {
                 "description": "Default 60 (managed 600, max 3600)",
                 "type": "integer"
+              },
+              "ttl": {
+                "description": "Session idle TTL (e.g. '30m', '2h', '0')",
+                "type": "string"
               },
               "useSudo": {
                 "description": "Inject stored sudo password via stdin",
@@ -10200,6 +10216,52 @@
             "guard": "human_ui_only",
             "params": {
               "properties": {
+                "command": {
+                  "type": "string"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "device": {
+                  "type": "string"
+                },
+                "session": {
+                  "type": "string"
+                },
+                "timeoutSec": {
+                  "type": "integer"
+                },
+                "ttl": {
+                  "type": "string"
+                },
+                "useSudo": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "device",
+                "command"
+              ],
+              "type": "object"
+            },
+            "route": "zterm.exec",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "zterm.exec",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
                 "destDir": {
                   "type": "string"
                 },
@@ -11068,6 +11130,13 @@
         "effect": "allow",
         "guard": "auth_middleware_readonly",
         "target": "/api/mcp/external-candidates"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "human_only_law",
+        "target": "/api/mcp/import"
       },
       {
         "actor": "http_client",
@@ -12233,6 +12302,14 @@
       "object": "ClusterNodeState",
       "params": [],
       "route": "zterm.file_hub"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "ClusterNodeState",
+      "params": [
+        "device"
+      ],
+      "route": "zterm.sessions"
     },
     {
       "guard": "readonly_query",

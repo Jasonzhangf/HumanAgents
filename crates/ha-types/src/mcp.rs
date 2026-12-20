@@ -220,7 +220,19 @@ pub struct McpExternalCandidate {
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub already_configured: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpScanSourceSummary {
+    pub kind: String,
+    pub label: String,
+    pub path: String,
+    pub exists: bool,
+    pub count: usize,
 }
 
 /// Deterministic FNV-1a 64-bit fingerprint over canonical sorted MCP server config fields.

@@ -218,6 +218,95 @@ pub fn evaluate_mcp_tool_call_admission(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpTaskScopeAdmissionDecision {
+    Allow,
+    RejectNoneEnabledOnTask,
+    RejectServerNotSelectedForTask,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct McpTaskScopeAdmissionRow {
+    pub has_any_enabled_on_task: bool,
+    pub server_in_allowlist: Option<bool>,
+    pub decision: McpTaskScopeAdmissionDecision,
+}
+
+// @table:decisions object=McpTaskScopeAdmission module=mcp_op
+pub const MCP_TASK_SCOPE_ADMISSION_TABLE: &[McpTaskScopeAdmissionRow] = &[
+    McpTaskScopeAdmissionRow {
+        has_any_enabled_on_task: false,
+        server_in_allowlist: None,
+        decision: McpTaskScopeAdmissionDecision::RejectNoneEnabledOnTask,
+    },
+    McpTaskScopeAdmissionRow {
+        has_any_enabled_on_task: true,
+        server_in_allowlist: Some(false),
+        decision: McpTaskScopeAdmissionDecision::RejectServerNotSelectedForTask,
+    },
+    McpTaskScopeAdmissionRow {
+        has_any_enabled_on_task: true,
+        server_in_allowlist: Some(true),
+        decision: McpTaskScopeAdmissionDecision::Allow,
+    },
+];
+
+pub fn normalize_mcp_server_selection(raw: &[String]) -> Vec<String> {
+    let uniq: BTreeSet<String> = raw
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    uniq.into_iter().collect()
+}
+
+pub fn evaluate_mcp_task_scope_admission(
+    enabled_mcp_servers: &[String],
+    server_name: &str,
+) -> Result<(), String> {
+    let normalized = normalize_mcp_server_selection(enabled_mcp_servers);
+    let target = server_name.trim();
+    let has_any = !normalized.is_empty();
+    let in_allowlist = has_any && normalized.iter().any(|s| s == target);
+    let row = appsdk_table_engine::find_rule(MCP_TASK_SCOPE_ADMISSION_TABLE, |r| {
+        r.has_any_enabled_on_task == has_any
+            && r.server_in_allowlist.is_none_or(|exp| exp == in_allowlist)
+    })
+    .map_err(|code| format!("MCP_TASK_SCOPE_ADMISSION_TABLE error: {code}"))?
+    .ok_or_else(|| "MCP_TASK_SCOPE_ADMISSION_TABLE no matching rule".to_string())?;
+    match row.decision {
+        McpTaskScopeAdmissionDecision::Allow => Ok(()),
+        McpTaskScopeAdmissionDecision::RejectNoneEnabledOnTask => Err(
+            "当前命令未启用任何 MCP 插件（默认不加载）。请提示用户在输入框下方点击「MCP」勾选要启用的插件后重试。"
+                .to_string(),
+        ),
+        McpTaskScopeAdmissionDecision::RejectServerNotSelectedForTask => Err(format!(
+            "MCP 插件 `{target}` 未加入当前命令的启用列表（已启用：{}）。请提示用户在输入框下方「MCP」中勾选后再调用。",
+            normalized.join(", ")
+        )),
+    }
+}
+
+/// Pure append-only turn header for opt-in MCP servers (never injected into static system_prompt).
+pub fn format_turn_enabled_mcp_servers_header(entries: &[McpServerCatalogEntry]) -> Option<String> {
+    if entries.is_empty() {
+        return None;
+    }
+    let mut sorted: Vec<&McpServerCatalogEntry> = entries.iter().collect();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    let lines: Vec<String> = sorted
+        .into_iter()
+        .map(|e| match e.description.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(desc) => format!("- {} ({}): {}", e.name, e.transport.as_wire_str(), desc),
+            None => format!("- {} ({})", e.name, e.transport.as_wire_str()),
+        })
+        .collect();
+    Some(format!(
+        "<enabled-mcp-servers>\n以下 MCP 插件已由用户在本次命令中显式启用（按需用 tool.call(\"mcp.list_tools\", {{\"server\":\"...\"}}) 拉取工具，再用 tool.call(\"mcp.call\", ...) 调用）：\n{}\n</enabled-mcp-servers>",
+        lines.join("\n")
+    ))
+}
+
 pub fn build_mcp_initialize_request(id: u64) -> Value {
     json!({
         "jsonrpc": "2.0",
@@ -641,5 +730,47 @@ mod tests {
             render_static_mcp_catalog_lines(&entries, true, 8),
             vec!["- local-ws (stdio): WS tool"]
         );
+    }
+
+    #[test]
+    fn task_scope_admission_table_and_turn_header_enforce_default_off_optin() {
+        for has_any in [false, true] {
+            for in_list in [false, true] {
+                let matched = appsdk_table_engine::find_rule(MCP_TASK_SCOPE_ADMISSION_TABLE, |r| {
+                    r.has_any_enabled_on_task == has_any
+                        && r.server_in_allowlist.is_none_or(|exp| exp == in_list)
+                })
+                .expect("MCP_TASK_SCOPE_ADMISSION_TABLE must be disjoint");
+                assert!(matched.is_some());
+            }
+        }
+        assert!(evaluate_mcp_task_scope_admission(&[], "demo").is_err());
+        assert!(evaluate_mcp_task_scope_admission(&["other".into()], "demo").is_err());
+        assert!(evaluate_mcp_task_scope_admission(&["demo".into()], "demo").is_ok());
+        assert_eq!(
+            normalize_mcp_server_selection(&[" b ".into(), "".into(), "a".into(), "b".into()]),
+            vec!["a", "b"]
+        );
+        assert!(format_turn_enabled_mcp_servers_header(&[]).is_none());
+        let hdr = format_turn_enabled_mcp_servers_header(&[
+            McpServerCatalogEntry {
+                name: "zeta".into(),
+                transport: McpTransportKind::StreamableHttp,
+                scope: McpServerScope::HumanAgent,
+                description: Some("Remote".into()),
+            },
+            McpServerCatalogEntry {
+                name: "alpha".into(),
+                transport: McpTransportKind::Stdio,
+                scope: McpServerScope::HumanAgent,
+                description: None,
+            },
+        ])
+        .unwrap();
+        assert!(hdr.starts_with("<enabled-mcp-servers>"));
+        assert!(hdr.ends_with("</enabled-mcp-servers>"));
+        let pos_a = hdr.find("- alpha (stdio)").unwrap();
+        let pos_z = hdr.find("- zeta (streamable_http): Remote").unwrap();
+        assert!(pos_a < pos_z);
     }
 }

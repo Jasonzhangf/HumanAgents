@@ -983,6 +983,18 @@ impl KernelRuntime {
         provider_id: Option<&str>,
         task_id: Option<&str>,
     ) -> Result<ha_types::QueuedPromptItem, KernelError> {
+        self.enqueue_user_prompt_with_mcp(agent_key, text, images, provider_id, task_id, Vec::new())
+    }
+
+    pub fn enqueue_user_prompt_with_mcp(
+        &self,
+        agent_key: &str,
+        text: &str,
+        images: Vec<ha_types::ImageAttachment>,
+        provider_id: Option<&str>,
+        task_id: Option<&str>,
+        selected_mcp_servers: Vec<String>,
+    ) -> Result<ha_types::QueuedPromptItem, KernelError> {
         let now = chrono::Utc::now().to_rfc3339();
         let item = ha_types::QueuedPromptItem {
             id: format!("q-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
@@ -991,6 +1003,7 @@ impl KernelRuntime {
             images,
             provider_id: provider_id.map(ToString::to_string),
             task_id: task_id.map(ToString::to_string),
+            selected_mcp_servers: ha_operators::mcp_op::normalize_mcp_server_selection(&selected_mcp_servers),
             created_at: now.clone(),
             updated_at: now,
         };
@@ -1088,6 +1101,7 @@ impl KernelRuntime {
                         .join("\n")
                 });
             let mut merged_images = Vec::new();
+            let mut merged_mcp = Vec::new();
             let mut provider_id = None;
             let mut task_id = None;
             for it in &targets {
@@ -1098,6 +1112,7 @@ impl KernelRuntime {
                 if it.task_id.is_some() {
                     task_id = it.task_id.clone();
                 }
+                merged_mcp.extend(it.selected_mcp_servers.iter().cloned());
             }
             let now = chrono::Utc::now().to_rfc3339();
             let item = ha_types::QueuedPromptItem {
@@ -1107,6 +1122,7 @@ impl KernelRuntime {
                 images: merged_images,
                 provider_id,
                 task_id,
+                selected_mcp_servers: ha_operators::mcp_op::normalize_mcp_server_selection(&merged_mcp),
                 created_at: targets[0].created_at.clone(),
                 updated_at: now,
             };

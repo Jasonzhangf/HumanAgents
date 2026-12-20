@@ -212,6 +212,7 @@ impl TaskSnapshotAcc {
                 accepted_delivery_version: None,
                 manager_rejection_reason: None,
                 write_scope: Vec::new(),
+                enabled_mcp_servers: Vec::new(),
                 images: Vec::new(),
                 agent_key: None,
                 workspace_cwd: None,
@@ -515,6 +516,14 @@ fn reduce_created(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     if let Some(arr) = str_vec_field(d, "writeScope") {
         s.write_scope = arr;
     }
+    if let Some(arr) = str_vec_field(d, "enabledMcpServers") {
+        let uniq: std::collections::BTreeSet<String> = arr
+            .into_iter()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .collect();
+        s.enabled_mcp_servers = uniq.into_iter().collect();
+    }
     if let Some(pbe) = d.get("parentBranchEpoch").and_then(Value::as_u64) {
         s.parent_branch_epoch = Some(pbe);
     }
@@ -637,6 +646,15 @@ fn reduce_updated(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     }
     if let Some(required) = d.get("requiresManagerAcceptance").and_then(Value::as_bool) {
         s.requires_manager_acceptance = required;
+    }
+    if let Some(arr) = str_vec_field(d, "enabledMcpServers") {
+        let uniq: std::collections::BTreeSet<String> = s
+            .enabled_mcp_servers
+            .iter()
+            .cloned()
+            .chain(arr.into_iter().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
+            .collect();
+        s.enabled_mcp_servers = uniq.into_iter().collect();
     }
 }
 

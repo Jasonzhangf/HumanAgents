@@ -1,8 +1,12 @@
 //! Layer-2 cold kernel tool handlers for lazy MCP discovery and invocation (`mcp.*`).
+//!
+//! Default-OFF invariant: every task starts with empty `enabled_mcp_servers`. Users explicitly
+//! opt in per command from the composer picker before any MCP server can be listed or invoked.
 
 use super::{err_text, ok_payload, BoxToolFuture, KernelToolCtx};
 use ha_operators::fsm::turn_tool_policy_op::{resolve_tool_surface, ToolPolicyProfile};
 use ha_operators::fsm::AgentErrorCode;
+use ha_operators::mcp_op::{evaluate_mcp_task_scope_admission, normalize_mcp_server_selection};
 use ha_types::ConsoleAgentRole;
 use serde_json::{json, Value};
 
@@ -24,8 +28,22 @@ fn is_readonly_caller(ctx: &KernelToolCtx<'_>) -> bool {
 
 pub(super) fn op_mcp_list_servers(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
+        let enabled = normalize_mcp_server_selection(&ctx.snap.enabled_mcp_servers);
+        if enabled.is_empty() {
+            return ok_payload(json!({
+                "servers": [],
+                "note": "当前命令未选择任何 MCP 插件，默认不加载；如需使用请提示用户在输入框下方勾选。"
+            }));
+        }
         let ws = ctx.snap.workspace_cwd.as_deref();
-        let servers = ctx.rt.mcp_manager.list_servers(ws).await;
+        let servers: Vec<_> = ctx
+            .rt
+            .mcp_manager
+            .list_servers(ws)
+            .await
+            .into_iter()
+            .filter(|s| enabled.iter().any(|name| name == &s.name))
+            .collect();
         ok_payload(json!({ "servers": servers }))
     })
 }
@@ -38,6 +56,9 @@ pub(super) fn op_mcp_list_tools(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 "mcp.list_tools requires non-empty `server`",
             ));
         };
+        if let Err(err) = evaluate_mcp_task_scope_admission(&ctx.snap.enabled_mcp_servers, server) {
+            return Err(err_text(AgentErrorCode::RoleToolNotAllowed, &err));
+        }
         let refresh = ctx.args.bool_or("refresh", false);
         let ws = ctx.snap.workspace_cwd.as_deref();
         match ctx.rt.mcp_manager.list_tools(ws, server, refresh).await {
@@ -61,6 +82,9 @@ pub(super) fn op_mcp_call(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                 "mcp.call requires non-empty `tool`",
             ));
         };
+        if let Err(err) = evaluate_mcp_task_scope_admission(&ctx.snap.enabled_mcp_servers, server) {
+            return Err(err_text(AgentErrorCode::RoleToolNotAllowed, &err));
+        }
         let arguments = ctx
             .args
             .0
@@ -109,6 +133,9 @@ pub(super) fn op_mcp_list_resources(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_>
                 "mcp.list_resources requires non-empty `server`",
             ));
         };
+        if let Err(err) = evaluate_mcp_task_scope_admission(&ctx.snap.enabled_mcp_servers, server) {
+            return Err(err_text(AgentErrorCode::RoleToolNotAllowed, &err));
+        }
         let ws = ctx.snap.workspace_cwd.as_deref();
         match ctx.rt.mcp_manager.list_resources(ws, server).await {
             Ok(resources) => ok_payload(json!({ "server": server, "resources": resources })),
@@ -131,6 +158,9 @@ pub(super) fn op_mcp_read_resource(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                 "mcp.read_resource requires non-empty `uri`",
             ));
         };
+        if let Err(err) = evaluate_mcp_task_scope_admission(&ctx.snap.enabled_mcp_servers, server) {
+            return Err(err_text(AgentErrorCode::RoleToolNotAllowed, &err));
+        }
         let ws = ctx.snap.workspace_cwd.as_deref();
         match ctx.rt.mcp_manager.read_resource(ws, server, uri).await {
             Ok(val) => {

@@ -183,6 +183,7 @@ export const COMPOSER_SUBMIT_ROUTE_TABLE = [
         ...(ctx.steerTaskId ? { taskId: ctx.steerTaskId } : {}),
         ...(ctx.providerId ? { providerId: ctx.providerId } : {}),
         ...(ctx.modelOverride ? { modelOverride: ctx.modelOverride } : {}),
+        ...(ctx.selectedMcpServers.length > 0 ? { selectedMcpServers: ctx.selectedMcpServers } : {}),
       },
     }),
   },
@@ -223,6 +224,7 @@ export const COMPOSER_SUBMIT_ROUTE_TABLE = [
         ...(ctx.focusedLiveTaskId ? { taskId: ctx.focusedLiveTaskId } : {}),
         ...(ctx.providerId ? { providerId: ctx.providerId } : {}),
         ...(ctx.modelOverride ? { modelOverride: ctx.modelOverride } : {}),
+        ...(ctx.selectedMcpServers.length > 0 ? { selectedMcpServers: ctx.selectedMcpServers } : {}),
       },
     }),
   },
@@ -246,6 +248,7 @@ export function planComposerSubmit({
   focusedLiveTaskId = null,
   selectedTaskId = null,
   composerTargetRef = null,
+  selectedMcpServers = [],
 } = {}) {
   const normalizedTrigger = trigger === 'steer' ? 'steer' : 'submit';
   const trimmedInput = String(rawInput || '').trim();
@@ -266,6 +269,11 @@ export function planComposerSubmit({
   const modelOverride = isPinnedModelAgent(agent) ? '' : String(selectedModelId || '');
   const submitMode = busyInputMode === 'queue' ? 'queue' : 'steer';
   const steerTaskId = focusedLiveTaskId || selectedTaskId || null;
+  const normalizedMcpServers = Array.from(new Set(
+    (Array.isArray(selectedMcpServers) ? selectedMcpServers : [])
+      .map((item) => String(item || '').trim())
+      .filter(Boolean),
+  )).sort((a, b) => a.localeCompare(b));
 
   const ctx = {
     trigger: normalizedTrigger,
@@ -285,6 +293,7 @@ export function planComposerSubmit({
     focusedLiveTaskId,
     steerTaskId,
     agentKey: agent?.key || '',
+    selectedMcpServers: normalizedMcpServers,
   };
 
   const matched = COMPOSER_SUBMIT_ROUTE_TABLE.filter((row) => row.when(ctx));
