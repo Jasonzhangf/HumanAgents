@@ -109,6 +109,7 @@ fn s4_swarm_task_spawn_plans_worker_spawn_and_strips_readonly_write_scope() {
                 &ha_types::ProjectConcurrencyConfig {
                     high_concurrency: true,
                     max_concurrency: 8,
+                    berserk_mode: false,
                 },
             )
         },
@@ -155,6 +156,7 @@ fn swarm_fanout_policy_gates_parallel_workers_and_shards_while_allowing_serial_c
         &ha_types::ProjectConcurrencyConfig {
             high_concurrency: false,
             max_concurrency: 2,
+            berserk_mode: false,
         },
     );
     assert_eq!(serial_policy.max_parallel_fanout, 1);
@@ -199,6 +201,7 @@ fn swarm_fanout_policy_gates_parallel_workers_and_shards_while_allowing_serial_c
         &ha_types::ProjectConcurrencyConfig {
             high_concurrency: true,
             max_concurrency: 4,
+            berserk_mode: false,
         },
     );
     assert_eq!(

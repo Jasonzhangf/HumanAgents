@@ -84,12 +84,17 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
   const showSwarmConcurrency = Boolean(targetSwarmProj && !targetSwarmProj.isGlobal);
   const initialMaxConc = Math.max(2, Math.round(Number(targetSwarmProj?.maxConcurrency ?? 8) || 8));
   const initialSwarmEnabled = targetSwarmProj?.highConcurrency !== false && initialMaxConc >= 3;
+  const initialBerserkEnabled = initialSwarmEnabled && Boolean(targetSwarmProj?.berserkMode);
   const swarmConcurrencyFieldHtml = showSwarmConcurrency ? `
     <div class="ws-modal-field ws-modal-swarm-box">
       <span>Swarm 并发控制</span>
       <label class="ws-modal-swarm-toggle-row">
         <input type="checkbox" id="ws-modal-swarm-enabled"${initialSwarmEnabled ? ' checked' : ''} />
         <span>启用 Swarm 多路并行扇出</span>
+      </label>
+      <label class="ws-modal-swarm-toggle-row">
+        <input type="checkbox" id="ws-modal-berserk-mode"${initialBerserkEnabled ? ' checked' : ''} />
+        <span>狂暴模式（允许单需求散出多路 Lead 极致爆发，默认关）</span>
       </label>
       <div class="ws-modal-row" style="align-items:center;flex-wrap:wrap;gap:6px;">
         <div class="ws-modal-swarm-presets" role="group" aria-label="Swarm 并发预设">
@@ -260,20 +265,27 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
   });
 
   const swarmEnabledEl = document.getElementById('ws-modal-swarm-enabled');
+  const berserkModeEl = document.getElementById('ws-modal-berserk-mode');
   const maxConcurrencyEl = document.getElementById('ws-modal-max-concurrency');
   const swarmHintEl = document.getElementById('ws-modal-swarm-hint');
   const syncSwarmModalUi = () => {
     if (!maxConcurrencyEl || !swarmEnabledEl) return;
     const maxVal = Math.min(32, Math.max(2, Math.round(Number(maxConcurrencyEl.value) || 2)));
     const enabled = Boolean(swarmEnabledEl.checked) && maxVal >= 3;
+    const berserk = Boolean(berserkModeEl?.checked) && enabled;
+    if (berserkModeEl && !enabled) {
+      berserkModeEl.checked = false;
+    }
     modal.querySelectorAll('[data-ws-swarm-preset]').forEach((btn) => {
       const pv = Number(btn.getAttribute('data-ws-swarm-preset'));
       btn.classList.toggle('is-active', pv === maxVal);
     });
     if (swarmHintEl) {
-      swarmHintEl.textContent = enabled
-        ? `总并发 ${maxVal}：交互 Agent + 最多 ${maxVal - 1} 路并行 Worker`
-        : `总并发 ${maxVal}：仅交互 Agent 与隐式 Agent 串行推进，禁止多路 Worker 扇出`;
+      swarmHintEl.textContent = !enabled
+        ? `总并发 ${maxVal}：仅交互 Agent 与隐式 Agent 串行推进，禁止多路 Worker 扇出`
+        : berserk
+          ? `总并发 ${maxVal}：狂暴模式已开，允许显式多路拆 Lead 极致爆发（最多 ${maxVal - 1} 路并行 Worker）`
+          : `总并发 ${maxVal}：交互 Agent + 最多 ${maxVal - 1} 路并行 Worker（狂暴模式关，默认单需求交 1 个 Lead）`;
     }
   };
   if (showSwarmConcurrency && swarmEnabledEl && maxConcurrencyEl) {
@@ -282,14 +294,24 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
       const curVal = Math.max(2, Math.round(Number(maxConcurrencyEl.value) || 2));
       if (!swarmEnabledEl.checked) {
         maxConcurrencyEl.value = '2';
+        if (berserkModeEl) berserkModeEl.checked = false;
       } else if (curVal < 3) {
         maxConcurrencyEl.value = '4';
+      }
+      syncSwarmModalUi();
+    });
+    berserkModeEl?.addEventListener('change', () => {
+      const curVal = Math.max(2, Math.round(Number(maxConcurrencyEl.value) || 2));
+      if (berserkModeEl.checked) {
+        if (curVal < 3) maxConcurrencyEl.value = '4';
+        swarmEnabledEl.checked = true;
       }
       syncSwarmModalUi();
     });
     maxConcurrencyEl.addEventListener('input', () => {
       const curVal = Math.max(2, Math.round(Number(maxConcurrencyEl.value) || 2));
       swarmEnabledEl.checked = curVal >= 3;
+      if (berserkModeEl && curVal < 3) berserkModeEl.checked = false;
       syncSwarmModalUi();
     });
     modal.querySelectorAll('[data-ws-swarm-preset]').forEach((btn) => {
@@ -297,6 +319,7 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
         const pv = Math.max(2, Math.round(Number(btn.getAttribute('data-ws-swarm-preset')) || 2));
         maxConcurrencyEl.value = String(pv);
         swarmEnabledEl.checked = pv >= 3;
+        if (berserkModeEl && pv < 3) berserkModeEl.checked = false;
         syncSwarmModalUi();
       });
     });
@@ -330,7 +353,8 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
         ? (() => {
             const maxVal = Math.min(32, Math.max(2, Math.round(Number(maxConcurrencyEl.value) || 2)));
             const enabled = Boolean(swarmEnabledEl.checked) && maxVal >= 3;
-            return { highConcurrency: enabled, maxConcurrency: maxVal };
+            const berserk = Boolean(berserkModeEl?.checked) && enabled;
+            return { highConcurrency: enabled, maxConcurrency: maxVal, berserkMode: berserk };
           })()
         : {};
       if (isCreateWs) {

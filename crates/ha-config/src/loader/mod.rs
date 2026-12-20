@@ -77,6 +77,7 @@ struct ScalarConfigState {
     compact_keep_recent_steps: usize,
     default_project_high_concurrency: bool,
     default_project_max_concurrency: usize,
+    default_project_berserk_mode: bool,
     sandbox: SandboxConfig,
     provider_mode: String,
     default_provider_id: Option<String>,
@@ -238,6 +239,8 @@ const KERNEL_SCALAR_CONFIG_TABLE: &[ScalarConfigSpec] = &[
         |s, v, _| if let Some(b) = val_as_bool(v, false) { s.default_project_high_concurrency = b; }, NO_OV),
     cfg_row(&[], &["execution"], &["default_project_max_concurrency", "project_max_concurrency"],
         |s, v, _| if let Some(n) = val_as_usize(v).filter(|&n| n >= 1) { s.default_project_max_concurrency = n.min(s.max_concurrent_tasks); }, NO_OV),
+    cfg_row(&[], &["execution"], &["default_berserk_mode", "default_project_berserk_mode", "berserk_mode"],
+        |s, v, _| if let Some(b) = val_as_bool(v, false) { s.default_project_berserk_mode = b; }, NO_OV),
     cfg_row(&[], &["sandbox"], &["mode"],
         |s, v, _| if let Some(m) = val_as_str(v) {
             if let Some(&(_, mode)) = appsdk_table_engine::find_rule(SANDBOX_MODE_TABLE, |&(k, _)| k == m)
@@ -344,6 +347,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         compact_keep_recent_steps: DEFAULT_COMPACT_KEEP_RECENT_STEPS,
         default_project_high_concurrency: DEFAULT_PROJECT_HIGH_CONCURRENCY,
         default_project_max_concurrency: DEFAULT_PROJECT_MAX_CONCURRENCY,
+        default_project_berserk_mode: DEFAULT_PROJECT_BERSERK_MODE,
         sandbox: SandboxConfig::default(),
         provider_mode: "rcc".to_string(),
         default_provider_id: None,
@@ -496,6 +500,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
             st.timeout_ms,
             st.default_project_high_concurrency,
             st.default_project_max_concurrency,
+            st.default_project_berserk_mode,
             st.max_concurrent_tasks,
             &mut named_providers,
             &mut provider_pool,
@@ -623,6 +628,7 @@ pub fn resolve_kernel_config(overrides: Option<ConfigOverrides>) -> KernelRuntim
         default_project_max_concurrency: st
             .default_project_max_concurrency
             .min(st.max_concurrent_tasks),
+        default_project_berserk_mode: st.default_project_berserk_mode,
         project_concurrency,
         sandbox: st.sandbox,
         provider_mode: st.provider_mode,

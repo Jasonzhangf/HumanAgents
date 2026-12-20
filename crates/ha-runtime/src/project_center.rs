@@ -479,6 +479,10 @@ impl KernelRuntime {
             .get("globalMaxConcurrency")
             .and_then(Value::as_u64)
             .hash(&mut project_hasher);
+        swarm_concurrency_val
+            .get("berserkMode")
+            .and_then(Value::as_bool)
+            .hash(&mut project_hasher);
 
         let project_version = format!("{pid}:{section_key}:{:016x}", project_hasher.finish());
         if !boot_check

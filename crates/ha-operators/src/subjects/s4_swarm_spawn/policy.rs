@@ -138,6 +138,7 @@ pub fn expand_swarm_spawn_shards(call: &ToolCall) -> Result<Option<Vec<ToolCall>
         effective_worker_queue_cap: 16,
         max_parallel_fanout: 16,
         allow_multi_worker_fanout: true,
+        berserk_mode: false,
     };
     expand_swarm_spawn_shards_with_policy(call, &default_policy)
 }

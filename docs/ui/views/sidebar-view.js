@@ -110,14 +110,17 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
   const rawMaxConc = Number(p.maxConcurrency ?? 8);
   const maxConc = Number.isFinite(rawMaxConc) ? Math.max(2, Math.round(rawMaxConc)) : 8;
   const isSerialSwarm = p.highConcurrency === false || maxConc <= 2;
+  const isBerserk = !isSerialSwarm && Boolean(p.berserkMode);
   const swarmTip = isSerialSwarm
     ? `总并发 ${maxConc}（仅交互+隐式，禁多路扇出）· 点击快速配置`
-    : `Swarm 并发上限 ${maxConc}（最多 ${Math.max(1, maxConc - 1)} 路 Worker）· 点击快速配置`;
-  const rowSerialPillHtml = (!isGlobal && canControlLocal && isSerialSwarm)
-    ? `<button type="button" class="proj-concurrency-pill is-serial is-compact" data-edit-proj="${esc(p.id)}" title="${esc(swarmTip)}" aria-label="配置项目 Swarm 并发">限${esc(maxConc)}</button>`
+    : isBerserk
+      ? `狂暴模式已开 · 总并发 ${maxConc}（允许显式多路拆 Lead 极致爆发）· 点击快速配置`
+      : `Swarm 并发上限 ${maxConc}（最多 ${Math.max(1, maxConc - 1)} 路 Worker · 狂暴关）· 点击快速配置`;
+  const rowSerialPillHtml = (!isGlobal && canControlLocal && (isSerialSwarm || isBerserk))
+    ? `<button type="button" class="proj-concurrency-pill ${isBerserk ? 'is-berserk' : 'is-serial'} is-compact" data-edit-proj="${esc(p.id)}" title="${esc(swarmTip)}" aria-label="配置项目 Swarm 并发">${isBerserk ? `狂暴${esc(maxConc)}` : `限${esc(maxConc)}`}</button>`
     : '';
   const expandedConcPillHtml = (!isGlobal && canControlLocal)
-    ? `<button type="button" class="proj-concurrency-pill${isSerialSwarm ? ' is-serial' : ''}" data-edit-proj="${esc(p.id)}" title="${esc(swarmTip)}" aria-label="配置项目 Swarm 并发">${isSerialSwarm ? `并发 ${esc(maxConc)}` : `Swarm ${esc(maxConc)}`}</button>`
+    ? `<button type="button" class="proj-concurrency-pill${isSerialSwarm ? ' is-serial' : (isBerserk ? ' is-berserk' : '')}" data-edit-proj="${esc(p.id)}" title="${esc(swarmTip)}" aria-label="配置项目 Swarm 并发">${isSerialSwarm ? `并发 ${esc(maxConc)}` : (isBerserk ? `狂暴 ${esc(maxConc)}` : `Swarm ${esc(maxConc)}`)}</button>`
     : '';
   const projActionsHtml = !isGlobal
     ? `<span class="proj-row-right">

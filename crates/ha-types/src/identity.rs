@@ -330,6 +330,8 @@ pub enum BrainRole {
 pub struct ProjectConcurrencyConfig {
     pub high_concurrency: bool,
     pub max_concurrency: usize,
+    #[serde(default)]
+    pub berserk_mode: bool,
 }
 
 

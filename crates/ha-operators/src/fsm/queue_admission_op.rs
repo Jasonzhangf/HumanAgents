@@ -394,8 +394,10 @@ impl ProjectSwarmMode {
 pub struct ProjectSwarmConcurrencyPolicyRule {
     pub swarm_enabled: bool,
     pub tier: ProjectConcurrencyTier,
+    pub berserk_enabled: bool,
     pub mode: ProjectSwarmMode,
     pub allow_multi_worker_fanout: bool,
+    pub berserk_mode: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,6 +408,7 @@ pub struct ProjectSwarmConcurrencyPolicy {
     pub effective_worker_queue_cap: usize,
     pub max_parallel_fanout: usize,
     pub allow_multi_worker_fanout: bool,
+    pub berserk_mode: bool,
 }
 
 // @table:decisions object=ProjectSwarmConcurrencyPolicy module=queue_admission_op
@@ -413,33 +416,73 @@ pub const PROJECT_SWARM_CONCURRENCY_POLICY_TABLE: &[ProjectSwarmConcurrencyPolic
     ProjectSwarmConcurrencyPolicyRule {
         swarm_enabled: false,
         tier: ProjectConcurrencyTier::SerialOnly,
+        berserk_enabled: false,
         mode: ProjectSwarmMode::Serial,
         allow_multi_worker_fanout: false,
+        berserk_mode: false,
+    },
+    ProjectSwarmConcurrencyPolicyRule {
+        swarm_enabled: false,
+        tier: ProjectConcurrencyTier::SerialOnly,
+        berserk_enabled: true,
+        mode: ProjectSwarmMode::Serial,
+        allow_multi_worker_fanout: false,
+        berserk_mode: false,
     },
     ProjectSwarmConcurrencyPolicyRule {
         swarm_enabled: false,
         tier: ProjectConcurrencyTier::BoundedSwarm,
+        berserk_enabled: false,
         mode: ProjectSwarmMode::Serial,
         allow_multi_worker_fanout: false,
+        berserk_mode: false,
+    },
+    ProjectSwarmConcurrencyPolicyRule {
+        swarm_enabled: false,
+        tier: ProjectConcurrencyTier::BoundedSwarm,
+        berserk_enabled: true,
+        mode: ProjectSwarmMode::Serial,
+        allow_multi_worker_fanout: false,
+        berserk_mode: false,
     },
     ProjectSwarmConcurrencyPolicyRule {
         swarm_enabled: true,
         tier: ProjectConcurrencyTier::SerialOnly,
+        berserk_enabled: false,
         mode: ProjectSwarmMode::Serial,
         allow_multi_worker_fanout: false,
+        berserk_mode: false,
+    },
+    ProjectSwarmConcurrencyPolicyRule {
+        swarm_enabled: true,
+        tier: ProjectConcurrencyTier::SerialOnly,
+        berserk_enabled: true,
+        mode: ProjectSwarmMode::Serial,
+        allow_multi_worker_fanout: false,
+        berserk_mode: false,
     },
     ProjectSwarmConcurrencyPolicyRule {
         swarm_enabled: true,
         tier: ProjectConcurrencyTier::BoundedSwarm,
+        berserk_enabled: false,
         mode: ProjectSwarmMode::Parallel,
         allow_multi_worker_fanout: true,
+        berserk_mode: false,
+    },
+    ProjectSwarmConcurrencyPolicyRule {
+        swarm_enabled: true,
+        tier: ProjectConcurrencyTier::BoundedSwarm,
+        berserk_enabled: true,
+        mode: ProjectSwarmMode::Parallel,
+        allow_multi_worker_fanout: true,
+        berserk_mode: true,
     },
 ];
 
 /// Evaluates the single-source per-project Swarm concurrency & fan-out policy.
 ///
 /// When `high_concurrency` is false or `max_concurrency <= 2` (Explicit + Implicit only),
-/// multi-worker fan-out is disabled (`effective_worker_queue_cap = 1`, `max_parallel_fanout = 1`).
+/// multi-worker fan-out and `berserk_mode` are disabled (`effective_worker_queue_cap = 1`, `max_parallel_fanout = 1`).
 pub fn evaluate_project_swarm_concurrency_policy(
     cfg: &ha_types::ProjectConcurrencyConfig,
 ) -> ProjectSwarmConcurrencyPolicy {
@@ -450,7 +493,9 @@ pub fn evaluate_project_swarm_concurrency_policy(
         ProjectConcurrencyTier::BoundedSwarm
     };
     let rule = appsdk_table_engine::find_rule(PROJECT_SWARM_CONCURRENCY_POLICY_TABLE, |r| {
-        r.swarm_enabled == cfg.high_concurrency && r.tier == tier
+        r.swarm_enabled == cfg.high_concurrency
+            && r.tier == tier
+            && r.berserk_enabled == cfg.berserk_mode
     })
     .expect("PROJECT_SWARM_CONCURRENCY_POLICY_TABLE rules must be disjoint")
     .expect("PROJECT_SWARM_CONCURRENCY_POLICY_TABLE must cover all combinations");
@@ -467,6 +512,7 @@ pub fn evaluate_project_swarm_concurrency_policy(
         effective_worker_queue_cap,
         max_parallel_fanout,
         allow_multi_worker_fanout: rule.allow_multi_worker_fanout,
+        berserk_mode: rule.berserk_mode,
     }
 }
 
@@ -589,24 +635,31 @@ mod tests {
     }
 
     #[test]
-    fn project_swarm_concurrency_policy_table_covers_serial_and_parallel_tiers() {
+    fn project_swarm_concurrency_policy_table_covers_serial_parallel_and_berserk_tiers() {
         let cases = [
-            (false, 2, ProjectSwarmMode::Serial, 1, 1, false),
-            (false, 8, ProjectSwarmMode::Serial, 1, 1, false),
-            (true, 2, ProjectSwarmMode::Serial, 1, 1, false),
-            (true, 4, ProjectSwarmMode::Parallel, 3, 3, true),
-            (true, 8, ProjectSwarmMode::Parallel, 7, 7, true),
-            (true, 32, ProjectSwarmMode::Parallel, 31, 16, true),
+            (false, 2, false, ProjectSwarmMode::Serial, 1, 1, false, false),
+            (false, 2, true, ProjectSwarmMode::Serial, 1, 1, false, false),
+            (false, 8, false, ProjectSwarmMode::Serial, 1, 1, false, false),
+            (false, 8, true, ProjectSwarmMode::Serial, 1, 1, false, false),
+            (true, 2, false, ProjectSwarmMode::Serial, 1, 1, false, false),
+            (true, 2, true, ProjectSwarmMode::Serial, 1, 1, false, false),
+            (true, 4, false, ProjectSwarmMode::Parallel, 3, 3, true, false),
+            (true, 8, false, ProjectSwarmMode::Parallel, 7, 7, true, false),
+            (true, 32, false, ProjectSwarmMode::Parallel, 31, 16, true, false),
+            (true, 6, true, ProjectSwarmMode::Parallel, 5, 5, true, true),
+            (true, 32, true, ProjectSwarmMode::Parallel, 31, 16, true, true),
         ];
-        for (high, max_c, exp_mode, exp_qcap, exp_fanout, exp_multi) in cases {
+        for (high, max_c, berserk, exp_mode, exp_qcap, exp_fanout, exp_multi, exp_berserk) in cases {
             let p = evaluate_project_swarm_concurrency_policy(&ha_types::ProjectConcurrencyConfig {
                 high_concurrency: high,
                 max_concurrency: max_c,
+                berserk_mode: berserk,
             });
-            assert_eq!(p.mode, exp_mode, "case=({high},{max_c})");
-            assert_eq!(p.effective_worker_queue_cap, exp_qcap, "case=({high},{max_c})");
-            assert_eq!(p.max_parallel_fanout, exp_fanout, "case=({high},{max_c})");
-            assert_eq!(p.allow_multi_worker_fanout, exp_multi, "case=({high},{max_c})");
+            assert_eq!(p.mode, exp_mode, "case=({high},{max_c},{berserk})");
+            assert_eq!(p.effective_worker_queue_cap, exp_qcap, "case=({high},{max_c},{berserk})");
+            assert_eq!(p.max_parallel_fanout, exp_fanout, "case=({high},{max_c},{berserk})");
+            assert_eq!(p.allow_multi_worker_fanout, exp_multi, "case=({high},{max_c},{berserk})");
+            assert_eq!(p.berserk_mode, exp_berserk, "case=({high},{max_c},{berserk})");
         }
     }
 

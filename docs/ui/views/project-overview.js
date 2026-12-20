@@ -99,11 +99,14 @@ export function resolveProjectSwarmConcurrency(center, proj) {
   const maxConcurrency = Math.min(globalMax, Math.max(2, Math.round(Number(rawMax) || 8)));
   const rawHigh = sc?.highConcurrency ?? proj?.highConcurrency ?? true;
   const highConcurrency = Boolean(rawHigh) && maxConcurrency >= 3;
+  const rawBerserk = sc?.berserkMode ?? proj?.berserkMode ?? false;
+  const berserkMode = Boolean(rawBerserk) && highConcurrency;
   const mode = highConcurrency ? 'parallel' : 'serial';
   const maxParallelFanout = highConcurrency ? Math.min(16, Math.max(1, maxConcurrency - 1)) : 1;
   return {
     highConcurrency,
     maxConcurrency,
+    berserkMode,
     globalMaxConcurrency: globalMax,
     mode,
     maxParallelFanout,
@@ -114,24 +117,32 @@ export function buildSwarmConcurrencyUpdate(current, action) {
   const globalMax = Math.max(2, Number(current?.globalMaxConcurrency || 16));
   const curMax = Math.min(globalMax, Math.max(2, Math.round(Number(current?.maxConcurrency || 8))));
   const curParallel = Boolean(current?.highConcurrency) && curMax >= 3;
+  const curBerserk = Boolean(current?.berserkMode) && curParallel;
   let nextMax = curMax;
   if (action?.type === 'toggle') {
     if (curParallel) {
-      return { highConcurrency: false, maxConcurrency: 2 };
+      return { highConcurrency: false, maxConcurrency: 2, berserkMode: false };
     }
     nextMax = Math.min(globalMax, curMax >= 3 ? curMax : 4);
-    return { highConcurrency: nextMax >= 3, maxConcurrency: nextMax };
+    return { highConcurrency: nextMax >= 3, maxConcurrency: nextMax, berserkMode: false };
+  }
+  if (action?.type === 'toggleBerserk') {
+    if (!curBerserk && !curParallel) {
+      nextMax = Math.min(globalMax, curMax >= 3 ? curMax : 4);
+      return { highConcurrency: nextMax >= 3, maxConcurrency: nextMax, berserkMode: nextMax >= 3 };
+    }
+    return { highConcurrency: curParallel, maxConcurrency: curMax, berserkMode: !curBerserk };
   }
   if (action?.type === 'set') {
     nextMax = Math.min(globalMax, Math.max(2, Math.round(Number(action.value) || 2)));
-    return { highConcurrency: nextMax >= 3, maxConcurrency: nextMax };
+    return { highConcurrency: nextMax >= 3, maxConcurrency: nextMax, berserkMode: nextMax >= 3 ? curBerserk : false };
   }
   if (action?.type === 'step') {
     const delta = Math.round(Number(action.delta) || 0);
     nextMax = Math.min(globalMax, Math.max(2, curMax + delta));
-    return { highConcurrency: nextMax >= 3, maxConcurrency: nextMax };
+    return { highConcurrency: nextMax >= 3, maxConcurrency: nextMax, berserkMode: nextMax >= 3 ? curBerserk : false };
   }
-  return { highConcurrency: curParallel, maxConcurrency: curMax };
+  return { highConcurrency: curParallel, maxConcurrency: curMax, berserkMode: curBerserk };
 }
 
 // @table:ui object=OverviewSectionTab kind=overview_section_tabs module=project_overview
@@ -464,10 +475,13 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     ? SWARM_CONCURRENCY_PRESET_TABLE.filter((p) => p.value <= swarmState.globalMaxConcurrency)
     : [];
   const swarmBarHtml = swarmState ? `
-    <section class="pc-swarm-bar" data-pc-section="swarm-concurrency" data-swarm-mode="${esc(swarmState.mode)}">
+    <section class="pc-swarm-bar" data-pc-section="swarm-concurrency" data-swarm-mode="${esc(swarmState.mode)}" data-berserk-mode="${swarmState.berserkMode ? '1' : '0'}">
       <div class="pc-swarm-main">
         <button type="button" class="pc-swarm-toggle ${swarmState.highConcurrency ? 'is-on' : 'is-off'}" data-pc-swarm-toggle="1" title="切换 Swarm 多路并行扇出开关">
           ${swarmState.highConcurrency ? 'Swarm 并发：开' : 'Swarm 并发：关（仅交互+隐式）'}
+        </button>
+        <button type="button" class="pc-swarm-toggle pc-swarm-berserk ${swarmState.berserkMode ? 'is-berserk' : 'is-off'}" data-pc-swarm-berserk="1" title="狂暴模式：开启后允许显式 Agent 将单条需求拆成多个并行 Lead 极致爆发（默认关）">
+          ${swarmState.berserkMode ? '狂暴模式：开' : '狂暴模式：关'}
         </button>
         <div class="pc-swarm-presets" role="group" aria-label="项目并发档位">
           ${swarmPresets.map((preset) => {
@@ -482,9 +496,11 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
           <button type="button" class="pc-swarm-step-btn" data-pc-swarm-step="1" aria-label="增加并发上限"${swarmState.maxConcurrency >= swarmState.globalMaxConcurrency ? ' disabled' : ''}>+</button>
         </div>
       </div>
-      <div class="pc-swarm-hint" data-pc-swarm-hint="1">${swarmState.highConcurrency
-        ? `总并发 ${esc(swarmState.maxConcurrency)} · 交互 Agent + 最多 ${esc(swarmState.maxParallelFanout)} 路并行 Worker`
-        : `总并发 ${esc(swarmState.maxConcurrency)} · 仅交互 Agent + 隐式 Agent 串行推进，禁止多路 Worker 扇出`}</div>
+      <div class="pc-swarm-hint" data-pc-swarm-hint="1">${!swarmState.highConcurrency
+        ? `总并发 ${esc(swarmState.maxConcurrency)} · 仅交互 Agent + 隐式 Agent 串行推进，禁止多路 Worker 扇出`
+        : swarmState.berserkMode
+          ? `总并发 ${esc(swarmState.maxConcurrency)} · 狂暴模式已开：允许显式多路拆 Lead 极致爆发（Worker 上限 ${esc(swarmState.maxParallelFanout)}）`
+          : `总并发 ${esc(swarmState.maxConcurrency)} · 交互 Agent + 最多 ${esc(swarmState.maxParallelFanout)} 路并行 Worker · 狂暴模式：关（默认单需求交 1 个 Lead）`}</div>
     </section>
   ` : '';
 
@@ -930,7 +946,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
   if (swarmState) {
     const applySwarmUpdate = async (action) => {
       const payload = buildSwarmConcurrencyUpdate(swarmState, action);
-      const btns = containerEl.querySelectorAll('[data-pc-swarm-toggle], [data-pc-swarm-preset], [data-pc-swarm-step]');
+      const btns = containerEl.querySelectorAll('[data-pc-swarm-toggle], [data-pc-swarm-berserk], [data-pc-swarm-preset], [data-pc-swarm-step]');
       btns.forEach((b) => { b.disabled = true; });
       const hintEl = containerEl.querySelector('[data-pc-swarm-hint]');
       if (hintEl) hintEl.textContent = '正在更新 Swarm 并发配置…';
@@ -939,12 +955,14 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
         if (proj && typeof proj === 'object') {
           proj.highConcurrency = payload.highConcurrency;
           proj.maxConcurrency = payload.maxConcurrency;
+          proj.berserkMode = payload.berserkMode;
         }
         for (const ws of (Array.isArray(state.workspaces) ? state.workspaces : [])) {
           for (const p of (Array.isArray(ws?.projects) ? ws.projects : [])) {
             if (p && p.id === projectId) {
               p.highConcurrency = payload.highConcurrency;
               p.maxConcurrency = payload.maxConcurrency;
+              p.berserkMode = payload.berserkMode;
             }
           }
         }
@@ -952,6 +970,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
           if (p && p.id === projectId) {
             p.highConcurrency = payload.highConcurrency;
             p.maxConcurrency = payload.maxConcurrency;
+            p.berserkMode = payload.berserkMode;
           }
         }
         const nextCenter = center ? {
@@ -960,6 +979,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
             ...center.swarmConcurrency,
             highConcurrency: payload.highConcurrency,
             maxConcurrency: payload.maxConcurrency,
+            berserkMode: payload.berserkMode,
             globalMaxConcurrency: swarmState.globalMaxConcurrency,
           },
         } : null;
@@ -976,6 +996,9 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     };
     containerEl.querySelector('[data-pc-swarm-toggle]')?.addEventListener('click', () => {
       void applySwarmUpdate({ type: 'toggle' });
+    });
+    containerEl.querySelector('[data-pc-swarm-berserk]')?.addEventListener('click', () => {
+      void applySwarmUpdate({ type: 'toggleBerserk' });
     });
     containerEl.querySelectorAll('[data-pc-swarm-preset]').forEach((btn) => {
       btn.addEventListener('click', () => {

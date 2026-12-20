@@ -875,7 +875,7 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
     let _ = rt.stop_task(&live_in_b.snapshot.task_id, "cleanup").await;
 
     // 5. Patrol subscription persistence + runtime settings persistence across restart
-    rt.set_project_concurrency(&proj_b, Some(false), Some(2));
+    rt.set_project_concurrency(&proj_b, Some(false), Some(2), None);
     let sub = rt.subscribe_patrol("gp-mvp:ceo", 60, vec![], "watch");
     let rt2 = ha_runtime::KernelRuntime::new(cfg, false);
     assert_eq!(rt2.get_project_concurrency(Some(&proj_b)).max_concurrency, 2);

@@ -1380,6 +1380,7 @@ fn op_project_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     let args = ha_config::JsonOpArgs(&body);
     let high_concurrency = args.opt_bool("highConcurrency");
     let max_concurrency = opt_u64(&body, "maxConcurrency").map(|n| n as usize);
+    let berserk_mode = args.opt_bool("berserkMode");
     sync_ok(
         st.runtime
             .update_project_and_reconcile_automation(
@@ -1393,6 +1394,7 @@ fn op_project_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
                 opt_u64(&body, "autoDispatchCooldownSecs"),
                 high_concurrency,
                 max_concurrency,
+                berserk_mode,
             )
             .map(|(p, auto_status)| {
                 let swarm_conc = st.runtime.project_swarm_concurrency_json(Some(&id));
