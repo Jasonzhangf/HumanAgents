@@ -986,7 +986,13 @@ export function createRuntimeSyncController({
       setPendingUpdateHint(false);
       manualRefreshBtn.disabled = true;
       manualRefreshBtn.textContent = '刷新中…';
-      try { await refreshAll(); } finally {
+      try {
+        window.dispatchEvent(new CustomEvent('ha:check-daemon-release'));
+        await refreshAll();
+        if (typeof refreshLiveJournal === 'function') {
+          await refreshLiveJournal(null);
+        }
+      } finally {
         manualRefreshBtn.disabled = false;
         manualRefreshBtn.textContent = '↻ 刷新';
       }
