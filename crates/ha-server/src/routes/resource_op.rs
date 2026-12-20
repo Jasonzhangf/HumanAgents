@@ -1200,6 +1200,46 @@ fn op_zterm_exec((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
     })
 }
 
+fn op_connection_route_update_policy((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
+    ResourceOpOutcome::Ready(match st.runtime.update_connection_route_policy(&body) {
+        Ok(v) => Json(v).into_response(),
+        Err(err) => super::json_ok_or_bad_request::<String>(Err(err)),
+    })
+}
+
+fn op_connection_route_probe((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    ResourceOpOutcome::Future(Box::pin(async move {
+        let target_id = body
+            .get("nodeId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                let trimmed = id.trim();
+                (!trimmed.is_empty() && trimmed != "global").then(|| trimmed.to_string())
+            });
+        let include_udp = body
+            .get("includeUdpPunch")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if let Some(nid) = target_id {
+            let res = st.runtime.probe_node_routes(&nid, include_udp).await;
+            return Json(res).into_response();
+        }
+        let status = st.runtime.connection_route_status_json(None).await;
+        let mut results = Vec::new();
+        if let Some(nodes) = status.get("nodes").and_then(Value::as_array) {
+            for n in nodes {
+                if let Some(nid) = n.get("nodeId").and_then(Value::as_str) {
+                    results.push(st.runtime.probe_node_routes(nid, include_udp).await);
+                }
+            }
+        }
+        Json(json!({ "ok": true, "results": results })).into_response()
+    }))
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProviderDefaultsReq {
@@ -1642,6 +1682,8 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("daemon.permissions_complete", "RuntimeGovernanceState", None, "human_ui_only", op_daemon_permissions_complete),
     op_row("daemon.restart", "DaemonReleaseManifest", None, "human_ui_only", op_daemon_restart),
     op_row("cluster.promote", "ClusterNodeState", None, "human_ui_only", op_cluster_promote),
+    op_row("connection_route.update_policy", "ConnectionRouteState", None, "human_ui_only", op_connection_route_update_policy),
+    op_row("connection_route.probe", "ConnectionRouteState", None, "human_ui_only", op_connection_route_probe),
     op_row("qqbot.qr_start", "Gateway", None, "human_ui_only", op_qqbot_qr_start),
     op_row("qqbot.qr_cancel", "Gateway", None, "human_ui_only", op_qqbot_qr_cancel),
     op_row("qqbot.pair_code", "Gateway", None, "human_ui_only", op_qqbot_pair_code),

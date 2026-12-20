@@ -4,7 +4,6 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ha_operators::cluster_op::ClusterNodeRole;
-use ha_operators::zterm_bridge_op::ZTermHttpTunnelRequest;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
@@ -54,11 +53,21 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
     let mut seen_ids = HashSet::new();
     seen_ids.insert(cluster.local_node_id.clone());
 
+    let zt_machines = st.runtime.zterm_list_machines().await;
     for peer in cluster.peers.values() {
         if !seen_ids.insert(peer.node_id.clone()) {
             continue;
         }
         let nick = nicknames.get(&peer.node_id).cloned();
+        let route_summary = st.runtime.route_summary_json(&peer.node_id, Some(&zt_machines));
+        let preferred_ep = route_summary
+            .get("activeEndpoint")
+            .and_then(Value::as_str)
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            .map(ToString::to_string)
+            .or_else(|| peer.lan_endpoint.clone())
+            .or_else(|| peer.tailscale_endpoint.clone())
+            .or_else(|| peer.endpoint_url.clone());
         nodes.push(json!({
             "nodeId": peer.node_id,
             "nickname": nick,
@@ -67,7 +76,10 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
             "hasHumanAgent": true,
             "role": role_str(peer.role),
             "online": peer.online,
-            "endpointUrl": peer.endpoint_url,
+            "endpointUrl": preferred_ep,
+            "lanUrl": peer.lan_endpoint,
+            "tailscaleUrl": peer.tailscale_endpoint,
+            "routeSummary": route_summary,
             "daemonVersion": peer.daemon_version,
             "os": peer.os,
             "arch": peer.arch,
@@ -80,7 +92,6 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
     }
 
     // Merge ONLY online ZTerm peers that have actively registered the `humanagent` daemon app.
-    let zt_machines = st.runtime.zterm_list_machines().await;
     if let Some(arr) = zt_machines.get("machines").and_then(|v| v.as_array()) {
         for m in arr {
             let dev_id = m
@@ -115,6 +126,19 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
+            let zt_lan_url = m
+                .get("lanUrl")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let zt_ts_url = m
+                .get("tailscaleUrl")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let route_summary = st.runtime.route_summary_json(dev_id, Some(&zt_machines));
             nodes.push(json!({
                 "nodeId": dev_id,
                 "nickname": nick,
@@ -124,6 +148,9 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
                 "online": true,
                 "hasHumanAgent": true,
                 "endpointUrl": zt_endpoint,
+                "lanUrl": zt_lan_url,
+                "tailscaleUrl": zt_ts_url,
+                "routeSummary": route_summary,
                 "daemonVersion": Value::Null,
                 "os": m.get("os").and_then(|v| v.as_str()).unwrap_or("unknown"),
                 "arch": m.get("arch").and_then(|v| v.as_str()).unwrap_or("unknown"),
@@ -148,42 +175,25 @@ pub async fn get_nodes(State(st): State<AppState>) -> Json<Value> {
 async fn fetch_remote_node_metrics(
     st: &AppState,
     node_id: &str,
-    endpoint_url: Option<&str>,
+    _endpoint_url: Option<&str>,
 ) -> Option<Value> {
-    if let Some(base) = endpoint_url.map(str::trim).filter(|s| !s.is_empty()) {
-        let url = format!("{}/api/system/metrics", base.trim_end_matches('/'));
-        if let Ok(resp) = proxy_http_client()
-            .get(&url)
-            .timeout(std::time::Duration::from_secs(3))
-            .send()
-            .await
-        {
-            if resp.status().is_success() {
-                if let Ok(v) = resp.json::<Value>().await {
-                    return Some(v);
-                }
-            }
-        }
-    }
-    let tunnel_req = ZTermHttpTunnelRequest {
-        request_id: super::new_short_request_id("hreq"),
-        method: "GET".into(),
-        path: "/api/system/metrics".into(),
-        query: None,
-        headers: BTreeMap::new(),
-        body_utf8: None,
-    };
-    let res = tokio::time::timeout(
-        std::time::Duration::from_secs(4),
-        st.runtime.proxy_http_via_zterm(node_id, tunnel_req),
+    let routed = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        st.runtime.execute_routed_node_http(
+            node_id,
+            "GET",
+            "/api/system/metrics",
+            None,
+            &BTreeMap::new(),
+            &[],
+            0,
+        ),
     )
     .await
     .ok()?
     .ok()?;
-    if res.status >= 200 && res.status < 300 {
-        res.body_utf8
-            .as_deref()
-            .and_then(|b| serde_json::from_str::<Value>(b).ok())
+    if routed.status >= 200 && routed.status < 300 {
+        serde_json::from_slice::<Value>(&routed.body).ok()
     } else {
         None
     }

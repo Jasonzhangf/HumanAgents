@@ -14,6 +14,7 @@ pub mod boot_fsm_op;
 pub mod bug_fsm_op;
 pub mod circuit_fsm_op;
 pub mod cluster_lease_fsm_op;
+pub mod connection_route_fsm_op;
 pub mod design_fsm_op;
 pub mod dispatch_policy_op;
 pub mod edge_state_fsm_op;
@@ -76,6 +77,18 @@ pub use cluster_lease_fsm_op::{
     evaluate_cluster_lease_transition,
     evaluate_cross_machine_ticket_transition, ClusterLeaseDecision, ClusterLeaseEvent,
     ClusterRoleState, CrossMachineTicketOp,
+};
+pub use connection_route_fsm_op::{
+    apply_route_health_event, build_stun_binding_request, classify_host_route_kind,
+    evaluate_route_health_transition, evaluate_route_upgrade_policy, is_private_lan_ipv4,
+    is_tailscale_cgnat_ipv4, normalize_route_priority, parse_stun_xor_mapped_ipv4,
+    plan_node_routes, reassemble_udp_chunks, resolve_route_cooldown_ms, split_udp_chunks,
+    ConnectionRoutePolicyConfig, NodeRouteOverride, NodeRoutePlan, PeerRouteCandidate,
+    PlannedRouteEntry, RouteHealthOp, RouteHealthRecord, RouteHealthStatus, RouteSelectionMode,
+    RouteUpgradeDecision, TransportRouteKind, UdpPunchAnswer, UdpPunchControlMsg, UdpPunchOffer,
+    DEFAULT_DIRECT_CONNECT_TIMEOUT_MS, DEFAULT_PROBE_INTERVAL_SECS, DEFAULT_ROUTE_PRIORITY_TABLE,
+    DEFAULT_STUN_SERVERS, DEFAULT_UDP_MAX_CHUNK_BYTES, ROUTE_CANDIDATE_ADMISSION_TABLE,
+    ROUTE_COOLDOWN_BACKOFF_TABLE, ROUTE_UPGRADE_POLICY_TABLE,
 };
 pub use design_fsm_op::{
     enabled_design_operations, evaluate_design_round_transition,

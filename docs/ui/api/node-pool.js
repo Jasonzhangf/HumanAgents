@@ -113,14 +113,26 @@ export class NodeConnectionPool {
       if (!raw?.nodeId) continue;
       seen.add(raw.nodeId);
       const prev = this._nodes.get(raw.nodeId);
-      const endpointUrl = normalizeUrl(raw.endpointUrl);
-      if (prev && normalizeUrl(prev.endpointUrl) !== endpointUrl) {
+      const lanUrl = normalizeUrl(raw.lanUrl);
+      const tailscaleUrl = normalizeUrl(raw.tailscaleUrl);
+      const endpointUrl = lanUrl || tailscaleUrl || normalizeUrl(raw.endpointUrl);
+      const prevMode = prev?.routeSummary?.mode || null;
+      const nextMode = raw?.routeSummary?.mode || null;
+      const prevPin = prev?.routeSummary?.pinnedTransport || null;
+      const nextPin = raw?.routeSummary?.pinnedTransport || null;
+      if (
+        prev
+        && (normalizeUrl(prev.endpointUrl) !== endpointUrl || prevMode !== nextMode || prevPin !== nextPin)
+      ) {
         this._directReachable.delete(raw.nodeId);
         this._clients.delete(raw.nodeId);
       }
       this._nodes.set(raw.nodeId, {
         ...raw,
+        lanUrl: lanUrl || null,
+        tailscaleUrl: tailscaleUrl || null,
         endpointUrl: endpointUrl || null,
+        routeSummary: raw.routeSummary || null,
         proxyBase: raw.proxyBase || `/api/nodes/${encodeURIComponent(raw.nodeId)}/proxy`,
       });
     }
@@ -148,9 +160,16 @@ export class NodeConnectionPool {
       return { mode: 'self', baseUrl: anchorBase };
     }
     const peer = this._nodes.get(id);
+    const pinned = peer?.routeSummary?.mode === 'manual' ? peer?.routeSummary?.pinnedTransport : null;
+    const forceProxyForTransport = pinned === 'udp_punch' || pinned === 'relay';
     const directFailed = this._directReachable.get(id) === false;
-    if (peer?.endpointUrl && !directFailed) {
-      return { mode: 'direct', baseUrl: peer.endpointUrl };
+    const directUrl = pinned === 'lan'
+      ? (peer?.lanUrl || peer?.endpointUrl)
+      : (pinned === 'tailscale'
+        ? (peer?.tailscaleUrl || peer?.endpointUrl)
+        : (peer?.lanUrl || peer?.tailscaleUrl || peer?.endpointUrl));
+    if (!forceProxyForTransport && directUrl && !directFailed) {
+      return { mode: 'direct', baseUrl: directUrl };
     }
     const proxyPath = peer?.proxyBase || `/api/nodes/${encodeURIComponent(id)}/proxy`;
     return {

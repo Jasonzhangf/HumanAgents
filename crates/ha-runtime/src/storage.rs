@@ -52,7 +52,7 @@ impl<'a> StorageLayout<'a> {
         self.daily_backups_root().join(date)
     }
 
-    pub fn management_files(&self) -> [&'static str; 10] {
+    pub fn management_files(&self) -> [&'static str; 11] {
         [
             "workspaces.json",
             "tickets.jsonl",
@@ -61,6 +61,7 @@ impl<'a> StorageLayout<'a> {
             "patrol-jobs.json",
             "pending-timers.json",
             "cluster-state.json",
+            "connection-routes.json",
             "config.toml",
             "runtime-settings.json",
             "AGENTS.md",

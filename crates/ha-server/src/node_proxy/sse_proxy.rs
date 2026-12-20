@@ -9,7 +9,6 @@ use axum::http::{header, HeaderName, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use ha_operators::zterm_bridge_op::ZTermHttpTunnelRequest;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -42,48 +41,63 @@ pub async fn proxy_to_node(
             .into_response();
     }
 
-    let cluster = st.runtime.cluster_status();
-    let mut target_base = if node_id == cluster.local_node_id {
-        st.runtime.advertised_endpoint()
-    } else {
-        cluster.peers.get(&node_id).and_then(|peer| {
-            if peer.online {
-                peer.endpoint_url.clone()
-            } else {
-                None
-            }
-        })
-    };
-    if target_base.is_none() && node_id != cluster.local_node_id {
-        let zt_machines = st.runtime.zterm_list_machines().await;
-        if let Some(arr) = zt_machines.get("machines").and_then(|v| v.as_array()) {
-            target_base = arr.iter().find_map(|m| {
-                let id = m.get("deviceId").and_then(|v| v.as_str())?;
-                if id == node_id {
-                    m.get("endpointUrl")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
-                } else {
-                    None
-                }
-            });
-        }
-    }
-
     let method = req.method().clone();
     let query_raw = req.uri().query().map(ToString::to_string);
-    let query = query_raw
+    let query_suffix = query_raw
         .as_deref()
+        .filter(|q| !q.is_empty())
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
     let clean_rest = rest.trim_start_matches('/').to_string();
 
-    // Transparent SSE stream proxy (direct HTTP when available, or ZTerm SSE envelope tunnel)
+    // Transparent SSE stream proxy: prefer direct LAN/Tailscale HTTP stream when eligible,
+    // otherwise fall back to ZTerm SSE envelope tunnel.
     if method == axum::http::Method::GET
         && (clean_rest == "api/events" || clean_rest == "acp/events")
     {
+        let zt_machines = st.runtime.zterm_list_machines().await;
+        let plan = st.runtime.plan_routes_for_node(&node_id, Some(&zt_machines));
+        for cand in plan.ordered_candidates.iter().filter(|c| c.eligible) {
+            if matches!(
+                cand.kind,
+                ha_operators::fsm::TransportRouteKind::Lan
+                    | ha_operators::fsm::TransportRouteKind::Tailscale
+            ) {
+                let upstream_url = format!(
+                    "{}/{clean_rest}{query_suffix}",
+                    cand.endpoint.trim_end_matches('/')
+                );
+                let direct_resp = st
+                    .runtime
+                    .connection_routes
+                    .fast_http_client()
+                    .get(&upstream_url)
+                    .timeout(std::time::Duration::from_secs(3600))
+                    .header("accept", "text/event-stream")
+                    .header("x-ha-proxy-hop", (hop + 1).to_string())
+                    .send()
+                    .await;
+                if let Ok(resp) = direct_resp {
+                    if resp.status().is_success() {
+                        let mut out = Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, "text/event-stream")
+                            .header(header::CACHE_CONTROL, "no-cache")
+                            .body(Body::from_stream(resp.bytes_stream()))
+                            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                        out.headers_mut().insert(
+                            HeaderName::from_static("x-ha-proxy-transport"),
+                            HeaderValue::from_static(cand.kind.as_wire_header()),
+                        );
+                        out.headers_mut().insert(
+                            HeaderName::from_static("x-ha-proxy-route-mode"),
+                            HeaderValue::from_static(plan.effective_mode.as_wire_header()),
+                        );
+                        return out;
+                    }
+                }
+            }
+        }
         let session_id = query_raw.as_deref().and_then(|q| {
             q.split('&').find_map(|pair| {
                 let (k, v) = pair.split_once('=')?;
@@ -142,66 +156,6 @@ pub async fn proxy_to_node(
         }
     };
 
-    // 1. Direct HTTP forwarding when peer has an advertised endpointUrl
-    if let Some(base) = target_base
-        .as_deref()
-        .map(str::trim)
-        .map(|s| s.trim_end_matches('/'))
-        .filter(|s| !s.is_empty())
-    {
-        let upstream_url = format!("{base}/{clean_rest}{query}");
-        if let Ok(reqwest_method) = reqwest::Method::from_bytes(method.as_str().as_bytes()) {
-            let mut builder = proxy_http_client().request(reqwest_method, &upstream_url);
-            for name in [
-                "content-type",
-                "accept",
-                "authorization",
-                "x-ha-node-id",
-                "x-ha-principal",
-            ] {
-                if let Some(val) = req_headers.get(name) {
-                    if let Ok(s) = val.to_str() {
-                        builder = builder.header(name, s);
-                    }
-                }
-            }
-            builder = builder.header("x-ha-proxy-hop", (hop + 1).to_string());
-            if !body_bytes.is_empty() {
-                builder = builder.body(body_bytes.to_vec());
-            }
-            if let Ok(upstream) = builder.send().await {
-                let status = StatusCode::from_u16(upstream.status().as_u16())
-                    .unwrap_or(StatusCode::BAD_GATEWAY);
-                let content_type = upstream
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("application/json; charset=utf-8")
-                    .to_string();
-                if let Ok(bytes) = upstream.bytes().await {
-                    let mut resp = Response::builder()
-                        .status(status)
-                        .body(Body::from(bytes))
-                        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
-                    if let Ok(hv) = HeaderValue::from_str(&content_type) {
-                        resp.headers_mut().insert(header::CONTENT_TYPE, hv);
-                    }
-                    resp.headers_mut().insert(
-                        HeaderName::from_static("x-ha-proxied-node"),
-                        HeaderValue::from_str(&node_id)
-                            .unwrap_or_else(|_| HeaderValue::from_static("unknown")),
-                    );
-                    resp.headers_mut().insert(
-                        HeaderName::from_static("x-ha-proxy-transport"),
-                        HeaderValue::from_static("direct-http"),
-                    );
-                    return resp;
-                }
-            }
-        }
-    }
-
-    // 2. Transparent fallback to ZTerm envelope HTTP tunnel (zero IP/firewall config required)
     let mut fwd_headers = BTreeMap::new();
     for name in [
         "content-type",
@@ -216,26 +170,27 @@ pub async fn proxy_to_node(
             }
         }
     }
-    let tunnel_req = ZTermHttpTunnelRequest {
-        request_id: super::new_short_request_id("hreq"),
-        method: method.as_str().to_string(),
-        path: format!("/{clean_rest}"),
-        query: query_raw,
-        headers: fwd_headers,
-        body_utf8: if body_bytes.is_empty() {
-            None
-        } else {
-            Some(String::from_utf8_lossy(&body_bytes).to_string())
-        },
-    };
-    match st.runtime.proxy_http_via_zterm(&node_id, tunnel_req).await {
-        Ok(tresp) => {
-            let status = StatusCode::from_u16(tresp.status).unwrap_or(StatusCode::BAD_GATEWAY);
+
+    match st
+        .runtime
+        .execute_routed_node_http(
+            &node_id,
+            method.as_str(),
+            &format!("/{clean_rest}"),
+            query_raw.as_deref(),
+            &fwd_headers,
+            &body_bytes,
+            hop,
+        )
+        .await
+    {
+        Ok(routed) => {
+            let status = StatusCode::from_u16(routed.status).unwrap_or(StatusCode::BAD_GATEWAY);
             let mut resp = Response::builder()
                 .status(status)
-                .body(Body::from(tresp.body_utf8.unwrap_or_default()))
+                .body(Body::from(routed.body))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
-            if let Ok(hv) = HeaderValue::from_str(&tresp.content_type) {
+            if let Ok(hv) = HeaderValue::from_str(&routed.content_type) {
                 resp.headers_mut().insert(header::CONTENT_TYPE, hv);
             }
             resp.headers_mut().insert(
@@ -244,7 +199,16 @@ pub async fn proxy_to_node(
             );
             resp.headers_mut().insert(
                 HeaderName::from_static("x-ha-proxy-transport"),
-                HeaderValue::from_static("zterm-tunnel"),
+                HeaderValue::from_static(routed.transport.as_wire_header()),
+            );
+            resp.headers_mut().insert(
+                HeaderName::from_static("x-ha-proxy-route-mode"),
+                HeaderValue::from_static(routed.mode.as_wire_header()),
+            );
+            resp.headers_mut().insert(
+                HeaderName::from_static("x-ha-proxy-rtt-ms"),
+                HeaderValue::from_str(&routed.rtt_ms.to_string())
+                    .unwrap_or_else(|_| HeaderValue::from_static("0")),
             );
             resp
         }
@@ -252,7 +216,7 @@ pub async fn proxy_to_node(
             StatusCode::BAD_GATEWAY,
             Json(json!({
                 "ok": false,
-                "error": format!("failed to reach node `{node_id}` via direct HTTP or ZTerm tunnel: {err}"),
+                "error": format!("failed to reach node `{node_id}`: {err}"),
                 "code": "node_unreachable",
             })),
         )

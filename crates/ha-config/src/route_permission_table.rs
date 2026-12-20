@@ -56,6 +56,13 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
     RoutePermissionRow {
         actor: "human",
         channel: "http_api",
+        target: "connection_route.*",
+        effect: "allow",
+        guard: "http_ui_op_contract_gate",
+    },
+    RoutePermissionRow {
+        actor: "human",
+        channel: "http_api",
         target: "config.*",
         effect: "allow",
         guard: "http_ui_op_contract_gate",
@@ -211,6 +218,13 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
         actor: "human",
         channel: "http_query",
         target: "cluster.*",
+        effect: "allow",
+        guard: "http_query_readonly_gate",
+    },
+    RoutePermissionRow {
+        actor: "human",
+        channel: "http_query",
+        target: "connection_route.*",
         effect: "allow",
         guard: "http_query_readonly_gate",
     },
@@ -1130,6 +1144,20 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
         target: "ZTERM_HTTP_REQ_TOPIC",
         effect: "allow",
         guard: "zterm_local_bearer_tunnel",
+    },
+    RoutePermissionRow {
+        actor: "cluster_peer",
+        channel: "zterm_envelope",
+        target: "ZTERM_UDP_OFFER_TOPIC",
+        effect: "allow",
+        guard: "zterm_udp_punch_signaling",
+    },
+    RoutePermissionRow {
+        actor: "cluster_peer",
+        channel: "zterm_envelope",
+        target: "ZTERM_UDP_ANSWER_TOPIC",
+        effect: "allow",
+        guard: "zterm_udp_punch_signaling",
     },
     RoutePermissionRow {
         actor: "cluster_peer",

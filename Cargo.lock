@@ -748,6 +748,7 @@ dependencies = [
  "ha-types",
  "pipeline_runtime",
  "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",
