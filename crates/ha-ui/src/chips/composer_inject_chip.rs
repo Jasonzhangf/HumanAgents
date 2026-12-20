@@ -13,8 +13,9 @@ use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
     render_bento_grid, render_dot_label, render_provider_model_picker, BentoTileSpec,
 };
-use crate::ops::{escape_html, ChipEffect, PrimaryScene, UiChipStep, UiCircuit2};
+use crate::ops::{escape_html, PrimaryScene};
 use crate::store::{TargetTaskRef, UiV2AppStore};
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
 pub struct ComposerDockViewModel<'a> {
     pub scene: PrimaryScene,
@@ -131,23 +132,44 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
     Ok(out)
 }
 
+fn step_composer_scene(store: &UiV2AppStore, _req: ()) -> Result<PrimaryScene, String> {
+    Ok(store.scene)
+}
+
+fn step_composer_html(store: &UiV2AppStore, _scene: PrimaryScene) -> Result<String, String> {
+    let vm = project_composer_vm(store)?;
+    emit_composer_dock_html(vm)
+}
+
+/// Netlist-registered `UiV2ComposerDockCircuit` (`StaticChain::bind_chips`).
+#[appsdk_chip_compiler::compile_chips(typed)]
+pub fn ui_v2_composer_dock_circuit() -> impl CompositeChip<UiV2AppStore, (), String> {
+    StaticChain::bind_chips(
+        "UiV2ComposerDockCircuit",
+        "composer_dock_req",
+        "composer_dock_html",
+        [
+            Chip::new(
+                "C4ResolveComposerScene",
+                "composer_dock_req",
+                "resolved_composer_scene",
+                Effect::Pure,
+                step_composer_scene,
+            ),
+            Chip::new(
+                "C4EmitComposerHtml",
+                "resolved_composer_scene",
+                "composer_dock_html",
+                Effect::Pure,
+                step_composer_html,
+            ),
+        ],
+    )
+}
+
 /// Renders the bottom composer bar, Slash menu, FIFO Steer bar, and 3-button origin dock.
 pub fn render_composer_dock_chip(store: &UiV2AppStore) -> Result<String, String> {
-    let s1 = UiChipStep::new(
-        "C4.ProjectComposerVm",
-        "ui_v2_store_ref",
-        "composer_dock_vm",
-        ChipEffect::Pure,
-        project_composer_vm,
-    );
-    let s2 = UiChipStep::new(
-        "C4.EmitComposerHtml",
-        "composer_dock_vm",
-        "composer_dock_html",
-        ChipEffect::DomPatch,
-        emit_composer_dock_html,
-    );
-    UiCircuit2::bind("C4.ComposerDockCircuit", s1, s2).execute(store)
+    ui_v2_composer_dock_circuit().run(store, ())
 }
 
 /// Renders the Bottom-Left (`+`) Multimodal Injection + `MC09 ProviderModelPickerChip` drawer body.

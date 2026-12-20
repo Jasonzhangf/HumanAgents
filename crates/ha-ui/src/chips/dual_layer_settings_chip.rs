@@ -15,8 +15,9 @@ use crate::micro_chips::{
     render_endpoint_account_chip, render_pill_tab_strip, render_planar_group_box,
     render_provider_model_picker, render_two_tier_switcher, PlanarGroupRow, TabOption,
 };
-use crate::ops::{escape_html, ChipEffect, SettingsLayer, UiChipStep, UiCircuit2};
+use crate::ops::{escape_html, SettingsLayer};
 use crate::store::UiV2AppStore;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
 const SERVER_SUB_TABS: &[TabOption<'static>] = &[
     TabOption { key: "providers", label: "Provider 与模型池" },
@@ -241,23 +242,47 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
     Ok(out)
 }
 
-/// Renders `C7 DualLayerSettingsChip` via a compile-time port-checked `UiCircuit2` pipeline.
+fn step_settings_layer(store: &UiV2AppStore, _req: ()) -> Result<SettingsLayer, String> {
+    Ok(store.drawer.settings_layer)
+}
+
+fn step_settings_html(store: &UiV2AppStore, layer: SettingsLayer) -> Result<String, String> {
+    let vm = project_settings_vm(store)?;
+    emit_settings_html(SettingsViewModel {
+        store: vm.store,
+        layer,
+    })
+}
+
+/// Netlist-registered `UiV2DualLayerSettingsCircuit` (`StaticChain::bind_chips`).
+#[appsdk_chip_compiler::compile_chips(typed)]
+pub fn ui_v2_dual_layer_settings_circuit() -> impl CompositeChip<UiV2AppStore, (), String> {
+    StaticChain::bind_chips(
+        "UiV2DualLayerSettingsCircuit",
+        "settings_drawer_req",
+        "settings_drawer_html",
+        [
+            Chip::new(
+                "C7ResolveSettingsLayer",
+                "settings_drawer_req",
+                "resolved_settings_layer",
+                Effect::Pure,
+                step_settings_layer,
+            ),
+            Chip::new(
+                "C7EmitSettingsHtml",
+                "resolved_settings_layer",
+                "settings_drawer_html",
+                Effect::Pure,
+                step_settings_html,
+            ),
+        ],
+    )
+}
+
+/// Renders `C7 DualLayerSettingsChip` via `UiV2DualLayerSettingsCircuit`.
 pub fn render_dual_layer_settings_chip(store: &UiV2AppStore) -> Result<String, String> {
-    let s1 = UiChipStep::new(
-        "C7.ProjectSettingsVm",
-        "ui_v2_store_ref",
-        "settings_vm",
-        ChipEffect::Pure,
-        project_settings_vm,
-    );
-    let s2 = UiChipStep::new(
-        "C7.EmitSettingsHtml",
-        "settings_vm",
-        "settings_html",
-        ChipEffect::DomPatch,
-        emit_settings_html,
-    );
-    UiCircuit2::bind("C7.DualLayerSettingsCircuit", s1, s2).execute(store)
+    ui_v2_dual_layer_settings_circuit().run(store, ())
 }
 
 #[cfg(test)]
