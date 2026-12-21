@@ -453,7 +453,13 @@ pub async fn execute_admitted_tool_operator_with_cancel(
             let snap_mode = shell_snapshot::evaluate_shell_snapshot_mode(ctx.is_runtime_data_root);
             let before = match snap_mode {
                 shell_snapshot::ShellSnapshotMode::SnapshotBeforeAfter => {
-                    match shell_snapshot::snapshot_ctx(ctx) {
+                    match shell_snapshot::snapshot_workspace_async(
+                        ctx.workspace_root.to_path_buf(),
+                        ctx.sandbox.clone(),
+                        abort_rx.as_mut(),
+                    )
+                    .await
+                    {
                         Ok(s) => Some(s),
                         Err(e) => return fail_result(call, &e),
                     }
@@ -532,8 +538,13 @@ pub async fn execute_admitted_tool_operator_with_cancel(
                                 )
                             });
                             file_changes = match before.as_ref() {
-                                Some(before_snap) => match shell_snapshot::snapshot_ctx(ctx)
-                                    .and_then(|after| shell_snapshot::diff_snapshots(before_snap, &after))
+                                Some(before_snap) => match shell_snapshot::snapshot_workspace_async(
+                                    ctx.workspace_root.to_path_buf(),
+                                    ctx.sandbox.clone(),
+                                    abort_rx.as_mut(),
+                                )
+                                .await
+                                .and_then(|after| shell_snapshot::diff_snapshots(before_snap, &after))
                                 {
                                     Ok(changes) => changes,
                                     Err(e) => {

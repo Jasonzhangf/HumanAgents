@@ -779,25 +779,25 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Example: code.query(symbol=\"handle_kernel_tool\", scope=\"crates/ha-runtime\", maxDepth=2, limit=25)."),
 
     // 2. Unified Swarm Orchestration Primitives (7)
-    kr_mut_alias("swarm.spawn", &["task.create"], R::ORCH, perm("ceo", "explicit_or_ceo_target_only", SRC),
+    kr_mut_alias("swarm.spawn", &["task.create"], R::ORCH.or(R::TECH_MASTER), perm("ceo", "explicit_or_ceo_target_only", SRC),
         "Spawn task.",
         SWARM_SPAWN_PARAMS)
-        .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT))
-        .with_l2("Alias: task.create. Explicit omits role to delegate to Implicit Leader. Implicit sets role='worker'|'reviewer'|'auditor' (prefer shards=[...] for parallel fan-out). Example: swarm.spawn(title=\"Fix parser\", directive=\"...\", taskKind=\"bug\", bugIds=[\"BUG-12\"])."),
+        .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT).or(R::TECH_MASTER))
+        .with_l2("Alias: task.create. Explicit omits role to delegate to Implicit Leader. Implicit and direct TechMaster set role='worker'|'reviewer'|'auditor' (prefer shards=[...] for parallel fan-out). Example: swarm.spawn(title=\"Parallel RE\", directive=\"...\", role=\"worker\", shards=[...])."),
     kr_mut_alias("swarm.send", &["comm.send"], R::CONSOLE_ALL, perm("all_agents", "explicit_coalesce_only", SRC),
         "Steer/message.",
         &[opt("taskId", Str, ""), opt("toAgentKey", Str, ""), opt("subject", Str, ""), opt("message", Str, ""), opt("body", Str, ""), opt("directive", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), ""), opt("deliveryEventId", Str, ""), opt("wake", Bool, ""), opt("autoFix", Bool, "")])
-        .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT))
+        .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT).or(R::TECH_MASTER))
         .with_l2("Alias: comm.send. Preferred Tier-1 mid-flight change: steer active tasks in place instead of stopping. Example: swarm.send(taskId=\"t-1\", message=\"Also check edge case\", deliveryMode=\"steer\")."),
     kr_ro_alias("swarm.list", &["scope.status", "board.read"], R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "List tasks.",
         &[opt("projectId", Str, ""), opt("onlySubagents", Bool, ""), opt("includeTickets", Bool, ""), opt("includeHistory", Bool, ""), opt("limit", Num, "")])
-        .with_group(G::Swarm).with_hot(R::MGR_PATROL.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR))
+        .with_group(G::Swarm).with_hot(R::MGR_PATROL.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR).or(R::TECH_MASTER))
         .with_l2("Aliases: scope.status, board.read. Example: swarm.list(onlySubagents=true, includeTickets=false)."),
     kr_ro_alias("swarm.read", &["task.inspect"], R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Read task.",
         &[opt("taskId", Str, ""), opt("checkpointId", Str, ""), opt("indexId", Str, ""), opt("ticketId", Str, ""), opt("includeTranscript", Bool, "")])
-        .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR))
+        .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR).or(R::TECH_MASTER))
         .with_l2("Alias: task.inspect. For checkpoint tree/history or saved live-turn traces, use checkpoint.tree / checkpoint.read."),
     kr_mut_alias("swarm.post", &["board.post"], R::ALL_NON_DESIGN, perm("all_agents", "explicit_coalesce_only", SRC),
         "Post timestamped message to Swarm Board with mentions.",

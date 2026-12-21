@@ -481,6 +481,7 @@ use super::*;
         let classes = [
             SameProjectSwarmCallerClass::ExplicitOrCeo,
             SameProjectSwarmCallerClass::Implicit,
+            SameProjectSwarmCallerClass::TechMasterDirect,
             SameProjectSwarmCallerClass::Other,
         ];
         let roles = [

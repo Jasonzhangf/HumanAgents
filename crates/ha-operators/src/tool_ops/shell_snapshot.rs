@@ -10,7 +10,21 @@ use std::{
     hash::Hasher,
     io::Read,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
+
+pub const SNAPSHOT_CANCELLED_ERR: &str = "snapshot cancelled: task aborted";
+
+#[inline]
+fn check_snapshot_cancelled(cancel: Option<&AtomicBool>) -> Result<(), String> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(SNAPSHOT_CANCELLED_ERR.to_string());
+    }
+    Ok(())
+}
 
 const SNAPSHOT_STREAM_BUF_BYTES: usize = 64 * 1024;
 const MAX_PREVIEW_FILE_BYTES: u64 = 64 * 1024;
@@ -184,11 +198,22 @@ impl WorkspaceSnapshot {
     }
 }
 
+#[cfg(test)]
 fn fingerprint_file(
     path: &Path,
     read_buf: &mut Vec<u8>,
     max_preview_bytes: usize,
 ) -> Result<Option<FileSnapshotEntry>, String> {
+    fingerprint_file_cancellable(path, read_buf, max_preview_bytes, None)
+}
+
+fn fingerprint_file_cancellable(
+    path: &Path,
+    read_buf: &mut Vec<u8>,
+    max_preview_bytes: usize,
+    cancel: Option<&AtomicBool>,
+) -> Result<Option<FileSnapshotEntry>, String> {
+    check_snapshot_cancelled(cancel)?;
     let mut file = match fs::File::open(path) {
         Ok(f) => f,
         Err(e) => match evaluate_snapshot_io_error(e.kind()) {
@@ -216,6 +241,7 @@ fn fingerprint_file(
 
     let mut total_len: u64 = 0;
     loop {
+        check_snapshot_cancelled(cancel)?;
         let n = match file.read(read_buf.as_mut_slice()) {
             Ok(n) => n,
             Err(e) => match evaluate_snapshot_io_error(e.kind()) {
@@ -257,6 +283,15 @@ pub fn snapshot_workspace(
     root: &Path,
     sandbox: &SandboxConfig,
 ) -> Result<WorkspaceSnapshot, String> {
+    snapshot_workspace_cancellable(root, sandbox, None)
+}
+
+pub fn snapshot_workspace_cancellable(
+    root: &Path,
+    sandbox: &SandboxConfig,
+    cancel: Option<&AtomicBool>,
+) -> Result<WorkspaceSnapshot, String> {
+    check_snapshot_cancelled(cancel)?;
     let root = fs::canonicalize(root)
         .map_err(|e| format!("snapshot workspace {}: {e}", root.display()))?;
     let scope = super::fs_sandbox::resolve_write_scope(&root, sandbox)?;
@@ -264,6 +299,7 @@ pub fn snapshot_workspace(
     let mut out = WorkspaceSnapshot::new();
     let mut read_buf = vec![0u8; SNAPSHOT_STREAM_BUF_BYTES];
     for scan in &roots {
+        check_snapshot_cancelled(cancel)?;
         if roots.iter().any(|other| other != scan && scan.starts_with(other)) { continue; }
         if scope.protected.iter().any(|p| scan.starts_with(p)) { continue; }
         match fs::metadata(scan) {
@@ -274,13 +310,16 @@ pub fn snapshot_workspace(
                 &scope.protected,
                 &mut read_buf,
                 &mut out,
+                cancel,
             )?,
             Ok(meta) if meta.is_file() => {
                 let name = scan.strip_prefix(&root).unwrap_or(scan);
                 if ha_types::delivery_path_included(name) {
                     let remaining_preview =
                         MAX_SNAPSHOT_PREVIEW_TOTAL_BYTES.saturating_sub(out.preview_bytes());
-                    if let Some(entry) = fingerprint_file(scan, &mut read_buf, remaining_preview)? {
+                    if let Some(entry) =
+                        fingerprint_file_cancellable(scan, &mut read_buf, remaining_preview, cancel)?
+                    {
                         out.insert_entry(name.to_path_buf(), entry);
                     }
                 }
@@ -291,6 +330,42 @@ pub fn snapshot_workspace(
         }
     }
     Ok(out)
+}
+
+pub async fn snapshot_workspace_async(
+    root: PathBuf,
+    sandbox: SandboxConfig,
+    mut abort_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
+) -> Result<WorkspaceSnapshot, String> {
+    if abort_rx.as_deref().is_some_and(|rx| *rx.borrow()) {
+        return Err(SNAPSHOT_CANCELLED_ERR.to_string());
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_for_thread = Arc::clone(&cancel);
+    let mut handle = tokio::task::spawn_blocking(move || {
+        snapshot_workspace_cancellable(&root, &sandbox, Some(&cancel_for_thread))
+    });
+    let wait_abort = async {
+        if let Some(rx) = abort_rx.as_mut() {
+            while !*rx.borrow() {
+                if rx.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = wait_abort => {
+            cancel.store(true, Ordering::Relaxed);
+            Err(SNAPSHOT_CANCELLED_ERR.to_string())
+        }
+        res = &mut handle => {
+            res.map_err(|e| format!("snapshot blocking task failed: {e}"))?
+        }
+    }
 }
 
 pub fn snapshot_ctx(ctx: &ToolContext<'_>) -> Result<WorkspaceSnapshot, String> {
@@ -304,7 +379,9 @@ fn visit(
     protected: &[PathBuf],
     read_buf: &mut Vec<u8>,
     out: &mut WorkspaceSnapshot,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), String> {
+    check_snapshot_cancelled(cancel)?;
     let entries = match fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(e) => match evaluate_snapshot_io_error(e.kind()) {
@@ -315,6 +392,7 @@ fn visit(
         },
     };
     for entry in entries {
+        check_snapshot_cancelled(cancel)?;
         let entry = match entry {
             Ok(ent) => ent,
             Err(e) => match evaluate_snapshot_io_error(e.kind()) {
@@ -349,11 +427,13 @@ fn visit(
             },
         };
         if kind.is_dir() {
-            visit(root, &p, restricted, protected, read_buf, out)?;
+            visit(root, &p, restricted, protected, read_buf, out, cancel)?;
         } else if kind.is_file() {
             let remaining_preview =
                 MAX_SNAPSHOT_PREVIEW_TOTAL_BYTES.saturating_sub(out.preview_bytes());
-            if let Some(fp) = fingerprint_file(&p, read_buf, remaining_preview)? {
+            if let Some(fp) =
+                fingerprint_file_cancellable(&p, read_buf, remaining_preview, cancel)?
+            {
                 out.insert_entry(rel.to_path_buf(), fp);
             }
         }
@@ -820,6 +900,23 @@ mod tests {
         let missing = dir.join("gone.tmp");
         let mut buf = Vec::new();
         assert_eq!(fingerprint_file(&missing, &mut buf, 1024).unwrap(), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn snapshot_workspace_async_aborts_immediately_when_cancelled() {
+        let dir = fixture("cancel");
+        fs::write(dir.join("a.txt"), "hello").unwrap();
+        let (tx, mut rx) = tokio::sync::watch::channel(true);
+        let err = snapshot_workspace_async(dir.clone(), SandboxConfig::default(), Some(&mut rx))
+            .await
+            .expect_err("pre-cancelled snapshot must fail fast");
+        assert_eq!(err, SNAPSHOT_CANCELLED_ERR);
+        drop(tx);
+        let flag = AtomicBool::new(true);
+        let err_sync = snapshot_workspace_cancellable(&dir, &SandboxConfig::default(), Some(&flag))
+            .expect_err("cancelled atomic flag must abort immediately");
+        assert_eq!(err_sync, SNAPSHOT_CANCELLED_ERR);
         let _ = fs::remove_dir_all(&dir);
     }
 }

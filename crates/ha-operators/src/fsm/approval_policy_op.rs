@@ -787,11 +787,17 @@ pub fn resolve_role_profile_id(
     is_design_agent: bool,
     has_write_scope: bool,
 ) -> RoleProfileId {
+    let effective_base_role = if role == ConsoleAgentRole::TechMaster && subagent_role.is_some() {
+        ConsoleAgentRole::Implicit
+    } else {
+        role
+    };
     appsdk_table_engine::find_rule(SWARM_ROLE_POLICY_TABLE, |row| match row.profile {
         RoleProfileId::DesignAuthor => is_design_agent && has_write_scope,
         RoleProfileId::DesignReadOnly => is_design_agent && !has_write_scope,
-        _ => !is_design_agent && row.scope.base_role == role
-            && (role != ConsoleAgentRole::Implicit || row.scope.subagent_role == subagent_role),
+        _ => !is_design_agent && row.scope.base_role == effective_base_role
+            && (effective_base_role != ConsoleAgentRole::Implicit
+                || row.scope.subagent_role == subagent_role),
     }).expect("unambiguous role profile").expect("registered role profile").profile
 }
 
