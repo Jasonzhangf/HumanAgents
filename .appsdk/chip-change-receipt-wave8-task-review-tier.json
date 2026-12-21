@@ -1,0 +1,64 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/chipization-wave8-runtime-sinking-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-W8-TASK-REVIEW-TIER",
+  "root_cause_layer": "circuit_wiring",
+  "covered_files": [
+    "crates/ha-config/src/chip_registry.rs",
+    "crates/ha-operators/src/subjects/mod.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/mod.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/task_review_tier.rs",
+    "crates/ha-runtime/src/review_gate.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test s5_task_path_review_tier_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/chipization-wave8-runtime-sinking-20261221/crates/ha-operators)\nerror[E0432]: unresolved imports `ha_operators::subjects::s5_turn_verification::TaskPathReviewTierRequest`, `ha_operators::subjects::s5_turn_verification::s5_task_path_review_tier_plan`\n --> crates/ha-operators/tests/s5_task_path_review_tier_whitebox.rs:3:34\n  |\n3 |     S5ReviewTierPlanPolicyTable, TaskPathReviewTierRequest, s5_task_path_review_tier_plan,\n  |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `s5_task_path_review_tier_plan` in `subjects::s5_turn_verification`\n  |                                  |\n  |                                  no `TaskPathReviewTierRequest` in `subjects::s5_turn_verification`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"s5_task_path_review_tier_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-21T02:12:00Z"
+  },
+  "blackbox_repro": {
+    "cmd": "~/.local/bin/chip-netlist build --root . --strict --require-registry --enforce-reuse | python3 -c \"import json,sys; d=json.load(sys.stdin); sys.exit(0 if any(c.get('id')=='S5TaskPathReviewTierPlan' for c in d.get('circuits',[])) else 1)\"",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-21T02:12:03Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test s5_task_path_review_tier_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest whitebox_task_path_review_tier_uses_root_and_non_reviewer_children ... ok\ntest whitebox_task_path_review_tier_skips_reviewer_children_and_detects_high_risk ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/chipization-wave8-runtime-sinking-20261221/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.47s\n     Running tests/s5_task_path_review_tier_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/s5_task_path_review_tier_whitebox-f0225df35302138b)\n",
+    "ran_at": "2026-12-21T02:17:36Z"
+  },
+  "blackbox_green": {
+    "cmd": "~/.local/bin/chip-netlist build --root . --strict --require-registry --enforce-reuse | python3 -c \"import json,sys; d=json.load(sys.stdin); sys.exit(0 if any(c.get('id')=='S5TaskPathReviewTierPlan' for c in d.get('circuits',[])) else 1)\"",
+    "exit_code": 0,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-21T02:17:39Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 613,
+    "circuits": 142,
+    "chips": 309,
+    "registered_chips": 154,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 296,
+    "permissions": 214,
+    "sealed_refs": 8,
+    "indexed_files": 227,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-21T02:17:41Z",
+  "bug_bound_at": "2026-12-21T02:12:03Z",
+  "verified_at": "2026-12-21T02:17:41Z"
+}

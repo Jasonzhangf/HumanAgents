@@ -1085,6 +1085,15 @@ flowchart LR
         CIRC_S5StreamStepRoute_EvaluateTurnStepGuard -->|"guarded_turn_step"| CIRC_S5StreamStepRoute_RouteBackendOrModelStep
         CIRC_S5StreamStepRoute_RouteBackendOrModelStep -->|"admitted_stream_step_route"| CIRC_S5StreamStepRoute_OUT_admitted_stream_step_route
     end
+    subgraph CIRC_S5TaskPathReviewTierPlan["S5TaskPathReviewTierPlan (cold: S5ReviewTierPlanPolicyTable)"]
+        CIRC_S5TaskPathReviewTierPlan_IN_task_path_review_tier_request(["task_path_review_tier_request"])
+        CIRC_S5TaskPathReviewTierPlan_CollectTaskPathReviewFacts["CollectTaskPathReviewFacts [Pure]"]
+        CIRC_S5TaskPathReviewTierPlan_DecideTaskPathReviewTier["DecideTaskPathReviewTier [Pure]"]
+        CIRC_S5TaskPathReviewTierPlan_OUT_task_path_review_tier_decision(["task_path_review_tier_decision"])
+        CIRC_S5TaskPathReviewTierPlan_IN_task_path_review_tier_request -->|"task_path_review_tier_request"| CIRC_S5TaskPathReviewTierPlan_CollectTaskPathReviewFacts
+        CIRC_S5TaskPathReviewTierPlan_CollectTaskPathReviewFacts -->|"task_path_review_tier_facts"| CIRC_S5TaskPathReviewTierPlan_DecideTaskPathReviewTier
+        CIRC_S5TaskPathReviewTierPlan_DecideTaskPathReviewTier -->|"task_path_review_tier_decision"| CIRC_S5TaskPathReviewTierPlan_OUT_task_path_review_tier_decision
+    end
     subgraph CIRC_S5ToolExecGate["S5ToolExecGate (cold: S5ToolExecGatePolicyTable)"]
         CIRC_S5ToolExecGate_IN_tool_exec_gate_request(["tool_exec_gate_request"])
         CIRC_S5ToolExecGate_AssembleEffectiveSandbox["AssembleEffectiveSandbox [Pure]"]
@@ -1855,6 +1864,9 @@ flowchart TD
     FLOW_C_S5ReviewTierPlan --> OBJ_Turn
     FLOW_C_S5StreamStepRoute["Circuit: S5StreamStepRoute"]
     FLOW_C_S5StreamStepRoute --> OBJ_Turn
+    FLOW_C_S5TaskPathReviewTierPlan["Circuit: S5TaskPathReviewTierPlan"]
+    FLOW_C_S5TaskPathReviewTierPlan --> OBJ_Task
+    FLOW_C_S5TaskPathReviewTierPlan --> OBJ_Turn
     FLOW_C_S5ToolExecGate["Circuit: S5ToolExecGate"]
     FLOW_C_S5ToolExecGate --> OBJ_Turn
     FLOW_C_S6ApprovalResolutionPlan["Circuit: S6ApprovalResolutionPlan"]
@@ -3585,6 +3597,18 @@ flowchart LR
     PERM_human_http_query__tech_master_evolution__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__vault__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__zterm__ -->|allows| PCIRC_S5StreamStepRoute
+    PCIRC_S5TaskPathReviewTierPlan["S5TaskPathReviewTierPlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5TaskPathReviewTierPlan
+    PERM_any_kernel_tool__task__ -->|allows| PCIRC_S5TaskPathReviewTierPlan
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5TaskPathReviewTierPlan
+    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S5TaskPathReviewTierPlan
+    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_S5TaskPathReviewTierPlan
+    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_S5TaskPathReviewTierPlan
+    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_S5TaskPathReviewTierPlan
+    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_S5TaskPathReviewTierPlan
+    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S5TaskPathReviewTierPlan
+    PERM_human_http_api__task__ -->|allows| PCIRC_S5TaskPathReviewTierPlan
+    PERM_human_http_query__task__ -->|allows| PCIRC_S5TaskPathReviewTierPlan
     PCIRC_S5ToolExecGate["S5ToolExecGate (Pure)"]
     PERM____deny -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S5ToolExecGate
