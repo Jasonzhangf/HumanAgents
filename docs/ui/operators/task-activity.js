@@ -265,7 +265,7 @@ export function patchTaskLiveActivityInState(
 }
 
 export function resolveCallChainStall(task, allTasks = [], thresholdSecs = STALL_SUSPECT_SECS) {
-  if (!task || !isTaskActiveRun(task) || task.waitingOnTimer) return null;
+  if (!task || !isTaskActiveRun(task) || task.waitingOnTimer || task.waitingOnManagedExec) return null;
   const deps = Array.isArray(task.dependsOn) ? task.dependsOn : [];
   if (isTaskQueued(task) && deps.length > 0 && Array.isArray(allTasks) && allTasks.length > 0) {
     const hasLiveDep = deps.some((depId) => {
@@ -361,7 +361,7 @@ export function renderLastActivitySpanHtml(task, allTasks = [], opts = {}) {
     ...opts,
     mode: opts.mode || 'executing',
     taskId: task.taskId || '',
-    waitingOnTimer: Boolean(task.waitingOnTimer),
+    waitingOnTimer: Boolean(task.waitingOnTimer || task.waitingOnManagedExec),
   });
 }
 

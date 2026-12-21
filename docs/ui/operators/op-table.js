@@ -300,6 +300,16 @@ export function isTaskActiveRun(taskOrStatus) {
   return Boolean(taskStatusEntry(taskOrStatus)?.activeRun);
 }
 
+export function isTaskRunningBackgroundWork(task) {
+  if (!task || typeof task !== 'object') return false;
+  if (task.archived || task.stage === 'closed' || isTaskTerminal(task)) return false;
+  return Boolean(
+    task.waitingOnManagedExec
+    || Number(task.runningManagedExecCount || 0) > 0
+    || task.waitingOnTimer,
+  );
+}
+
 export function isTaskQueued(taskOrStatus) {
   return Boolean(taskStatusEntry(taskOrStatus)?.queued);
 }
@@ -668,6 +678,15 @@ const JOURNAL_STREAM_STATE_TABLE = {
     traceTitle: '执行过程（实时）',
     traceZoneLabel: 'Live 区 · 正在推理',
   },
+  background_exec: {
+    key: 'background_exec',
+    isStreaming: true,
+    showPulse: true,
+    activityMode: 'live',
+    sessionTitle: '后台命令执行中',
+    traceTitle: '后台命令执行中',
+    traceZoneLabel: 'Live 区 · 后台任务运行中',
+  },
   queued: {
     key: 'queued',
     isStreaming: false,
@@ -701,6 +720,9 @@ export function resolveJournalStreamState(task) {
   if (isTaskRuntimeBusy(task)) {
     return JOURNAL_STREAM_STATE_TABLE.executing;
   }
+  if (isTaskRunningBackgroundWork(task)) {
+    return JOURNAL_STREAM_STATE_TABLE.background_exec;
+  }
   if (isTaskQueued(task) || isTaskCreated(task)) {
     return JOURNAL_STREAM_STATE_TABLE.queued;
   }
@@ -716,6 +738,11 @@ const TASK_TIMELINE_BANNER_TABLE = {
     key: 'executing',
     dotHtml: '<span class="pulse-dot"></span>',
     label: '执行中',
+  },
+  background_exec: {
+    key: 'background_exec',
+    dotHtml: '<span class="pulse-dot"></span>',
+    label: '后台命令执行中',
   },
   waiting_human: {
     key: 'waiting_human',
@@ -740,6 +767,13 @@ export function resolveTaskTimelineBannerMeta(task, requiresHuman = false) {
   }
   if (requiresHuman) {
     return TASK_TIMELINE_BANNER_TABLE.waiting_human;
+  }
+  if (isTaskRunningBackgroundWork(task)) {
+    const base = TASK_TIMELINE_BANNER_TABLE.background_exec;
+    return {
+      ...base,
+      label: String(task?.semanticStage || '').trim() || base.label,
+    };
   }
   if (isTaskQueued(task) || isTaskCreated(task)) {
     return TASK_TIMELINE_BANNER_TABLE.queued;

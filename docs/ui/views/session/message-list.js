@@ -649,7 +649,7 @@ export function buildTaskJournalStreamView(focusedTask, entries = [], opts = {})
         prefix: '最近活动 ',
         showClock: false,
         compact: false,
-        waitingOnTimer: Boolean(focusedTask?.waitingOnTimer),
+        waitingOnTimer: Boolean(focusedTask?.waitingOnTimer || focusedTask?.waitingOnManagedExec),
       })
     : esc(activityLabel);
 

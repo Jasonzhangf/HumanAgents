@@ -41,6 +41,7 @@ import {
   isTaskFailed,
   isTaskQueued,
   isTaskRunning,
+  isTaskRunningBackgroundWork,
   isTaskRuntimeBusy,
   isTaskSucceeded,
   isTaskWaitingOrBlocked,
@@ -880,7 +881,7 @@ function collectUserFacingScopedTasksPure({
     if (!t || t.archived) return;
     if (isDesignMemberTask(t) || isMemoryBackgroundTask(t)) return;
     if (excludeIds.has(t.taskId) || relayedIds.has(t.taskId) || seenDelegated.has(t.taskId)) return;
-    if (!isActiveRunningStatus(t.status)) return;
+    if (!isActiveRunningStatus(t.status) && !isTaskRunningBackgroundWork(t)) return;
     seenDelegated.add(t.taskId);
     delegatedCandidates.push(t);
   };
@@ -895,13 +896,13 @@ function collectUserFacingScopedTasksPure({
       t
       && !t.archived
       && (t.agentKey === agent.key || t.creatorId === agent.key || (t.parentTaskId && ownTaskIds.has(t.parentTaskId)))
-      && isLiveSessionStatus(t.status)
+      && (isLiveSessionStatus(t.status) || isTaskRunningBackgroundWork(t))
     ) {
       pushDelegated(t);
     }
   }
 
-  const renderedLiveIds = new Set([...excludeIds, ...relayedIds, ...seenDelegated]);
+  const renderedLiveIds = new Set([...relayedIds, ...seenDelegated]);
   const delegatedLiveTasks = delegatedCandidates.filter(
     (t) => !t.parentTaskId || !renderedLiveIds.has(t.parentTaskId),
   );
@@ -1460,36 +1461,42 @@ export function resolveLiveStepDisplayMeta(row, tableOverride = null) {
 
 export function deriveLiveStepSummaryPure(rowPlans = [], streamState = {}, focusedTask = null, meta = {}, tableOverride = null) {
   const rows = Array.isArray(rowPlans) ? rowPlans : [];
+  const isBgWork = streamState?.key === 'background_exec';
   const isQueued = isTaskQueued(focusedTask);
-  const isActive = Boolean(streamState?.isStreaming) && !isQueued;
+  const isActive = (Boolean(streamState?.isStreaming) || isBgWork) && !isQueued;
   let picked = null;
-  for (let i = rows.length - 1; i >= 0; i -= 1) {
-    if (rows[i]?.rowKind === 'tool' && rows[i]?.isPending) {
-      picked = rows[i];
-      break;
-    }
-  }
-  if (!picked) {
+  if (!isBgWork) {
     for (let i = rows.length - 1; i >= 0; i -= 1) {
-      const k = rows[i]?.rowKind;
-      if (k === 'tool' || k === 'alert' || k === 'reasoning' || k === 'waiting' || k === 'text') {
+      if (rows[i]?.rowKind === 'tool' && rows[i]?.isPending) {
         picked = rows[i];
         break;
+      }
+    }
+    if (!picked) {
+      for (let i = rows.length - 1; i >= 0; i -= 1) {
+        const k = rows[i]?.rowKind;
+        if (k === 'tool' || k === 'alert' || k === 'reasoning' || k === 'waiting' || k === 'text') {
+          picked = rows[i];
+          break;
+        }
       }
     }
   }
   const stepMeta = picked
     ? resolveLiveStepDisplayMeta(picked, tableOverride)
     : resolveLiveStepDisplayMeta({ rowKind: isActive ? 'streaming' : 'text' }, tableOverride);
+  const taskSemanticStage = String(focusedTask?.semanticStage || '').replace(/\s+/g, ' ').trim();
   const taskCurrentStep = String(focusedTask?.currentStep || '').replace(/\s+/g, ' ').trim();
-  const headline = isQueued && !picked
-    ? (streamState?.sessionTitle || '执行过程（排队待执行）')
-    : (picked
-      ? stepMeta.conciseTitle
-      : (taskCurrentStep || (isActive ? '继续处理任务中' : (streamState?.sessionTitle || '执行过程'))));
+  const headline = isBgWork
+    ? (taskSemanticStage || streamState?.sessionTitle || '后台命令执行中')
+    : (isQueued && !picked
+      ? (streamState?.sessionTitle || '执行过程（排队待执行）')
+      : (picked
+        ? stepMeta.conciseTitle
+        : (taskCurrentStep || (isActive ? '继续处理任务中' : (streamState?.sessionTitle || '执行过程')))));
   return {
     headline,
-    iconKey: picked ? stepMeta.iconKey : (isActive ? 'spinner' : (isQueued ? 'comment' : 'check')),
+    iconKey: isBgWork ? 'spinner' : (picked ? stepMeta.iconKey : (isActive ? 'spinner' : (isQueued ? 'comment' : 'check'))),
     isActive,
     isQueued,
     startedAt: focusedTask?.createdAt || '',
@@ -2013,8 +2020,8 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
   const delegatedLiveTasks = !focusedTask ? scopedCollection.delegatedLiveTasks : [];
   const allScopedTasks = !focusedTask ? scopedCollection.allScopedTasks : [];
 
-  const ownRunningTasks = ownLiveTasks.filter((t) => isTaskActiveRun(t) && !isHumanApprovalRequired(t));
-  const scopedDelegatedRunning = scopedDelegatedLiveTasks.filter((t) => isTaskActiveRun(t) && !isHumanApprovalRequired(t));
+  const ownRunningTasks = ownLiveTasks.filter((t) => (isTaskActiveRun(t) || isTaskRunningBackgroundWork(t)) && !isHumanApprovalRequired(t));
+  const scopedDelegatedRunning = scopedDelegatedLiveTasks.filter((t) => (isTaskActiveRun(t) || isTaskRunningBackgroundWork(t)) && !isHumanApprovalRequired(t));
   const unifiedApprovals = [
     ...ownWaitingTasks,
     ...relayedApprovals.filter((t) => t?.taskId && !seenApprovalIds.has(t.taskId)),
@@ -2027,7 +2034,7 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
       ...delegatedLiveTasks,
       ...(allScopedTasks || []).filter(
         (x) => x && !isOwnAgentTask(x) && !isMemoryBackgroundTask(x) && !isDesignMemberTask(x)
-          && isActiveRunningStatus(x.status) && !isHumanApprovalRequired(x),
+          && (isActiveRunningStatus(x.status) || isTaskRunningBackgroundWork(x)) && !isHumanApprovalRequired(x),
       ),
     ]) {
       if (t?.taskId && !delegatedPoolMap.has(t.taskId)) {
@@ -2096,6 +2103,7 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
   const liveJournalTask = focusedTask
     || (surface.showOwnLiveJournalInFirstScreen
       ? (ownRunningTasks.find((t) => isTaskRuntimeBusy(t))
+        || ownRunningTasks.find((t) => isTaskRunningBackgroundWork(t))
         || ownRunningTasks.find((t) => isTaskActiveRun(t) && !isTaskCreated(t))
         || ownRunningTasks[0]
         || null)
@@ -2104,8 +2112,8 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
   const isFocusedStreaming = Boolean(liveJournalStreamState?.isStreaming);
   const hasBusyInLiveZone = Boolean(
     intakeCount > 0
-    || unifiedRunning.some((t) => isTaskRuntimeBusy(t))
-    || delegatedLivePool.some((t) => isTaskRuntimeBusy(t))
+    || unifiedRunning.some((t) => isTaskRuntimeBusy(t) || isTaskRunningBackgroundWork(t))
+    || delegatedLivePool.some((t) => isTaskRuntimeBusy(t) || isTaskRunningBackgroundWork(t))
     || runningDesigns.some((d) => isDesignRunning(d))
     || isFocusedStreaming,
   );
