@@ -776,7 +776,11 @@ model = "claude-sonnet-4-6"
         assert!(sub_tools.contains(&"ask.agent"));
         assert!(sub_tools.contains(&"permission.request"));
 
-        for forbidden in ["swarm.spawn", "task.create", "task.handoff", "ticket.create", "bug.create", "patrol.subscribe", "memory.propose_approval"] {
+        for fanout_tool in ["swarm.spawn", "task.create"] {
+            assert!(standalone_tools.contains(&fanout_tool), "TECH_MASTER must expose `{fanout_tool}` for parallel worker fan-out");
+            assert!(!sub_tools.contains(&fanout_tool), "SUB_TECH_MASTER must not expose `{fanout_tool}`");
+        }
+        for forbidden in ["task.handoff", "ticket.create", "bug.create", "patrol.subscribe", "memory.propose_approval"] {
             assert!(!standalone_tools.contains(&forbidden), "TECH_MASTER must not expose `{forbidden}`");
             assert!(!sub_tools.contains(&forbidden), "SUB_TECH_MASTER must not expose `{forbidden}`");
         }

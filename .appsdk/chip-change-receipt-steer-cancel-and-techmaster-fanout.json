@@ -1,0 +1,77 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/fix-steer-cancel-and-techmaster-fanout-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0155",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-config/build.rs",
+    "crates/ha-config/prompts/items/problem_tech_master.md",
+    "crates/ha-config/prompts/items/role_tech_master.md",
+    "crates/ha-config/prompts/items/user_relation_tech_master.md",
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-operators/src/fsm/approval_policy_op.rs",
+    "crates/ha-operators/src/fsm/dispatch_policy_op/swarm_role.rs",
+    "crates/ha-operators/src/fsm/dispatch_policy_op/tests.rs",
+    "crates/ha-operators/src/subjects/s4_swarm_spawn/classification_archive.rs",
+    "crates/ha-operators/src/tool_ops/mod.rs",
+    "crates/ha-operators/src/tool_ops/shell_snapshot.rs",
+    "crates/ha-operators/tests/steer_snapshot_and_techmaster_fanout_whitebox.rs",
+    "crates/ha-runtime/src/managed_exec/local_exec.rs",
+    "crates/ha-runtime/src/turn_loop/tool_exec.rs",
+    "crates/ha-runtime/tests/steer_cancel_and_techmaster_fanout_blackbox.rs",
+    "crates/ha-types/src/delivery_path.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test --offline -p ha-operators --test steer_snapshot_and_techmaster_fanout_whitebox -- --nocapture",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 3 tests\ntest delivery_path_rules_exclude_flutter_ohos_and_common_build_caches ... FAILED\ntest tech_master_direct_may_fan_out_subagents_and_leaf_tech_master_cannot_recurse ... FAILED\ntest s4_swarm_task_spawn_allows_tech_master_worker_without_bug_ids_or_task_kind ... FAILED\n\nfailures:\n\nfailures:\n    delivery_path_rules_exclude_flutter_ohos_and_common_build_caches\n    s4_swarm_task_spawn_allows_tech_master_worker_without_bug_ids_or_task_kind\n    tech_master_direct_may_fan_out_subagents_and_leaf_tech_master_cannot_recurse\n\ntest result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "agents_and_leaf_tech_master_cannot_recurse' (50766773) panicked at crates/ha-operators/tests/steer_snapshot_and_techmaster_fanout_whitebox.rs:69:29:\ntech_master direct spawn role=None failed: [错误码 HA-ERR-PERM-001 · 角色工具白名单拒绝] 当前角色的工具白名单未开放该工具（如 Explicit/CEO 作为主 Leader 禁止直接写文件，Reviewer/Auditor/Memory 严格只读）（详情：当前角色无权调用 swarm.spawn / task.create 派生子任务，请由主流程完成。）| 允许的下一步：仅调用当前角色允许的工具；需要改代码或执行写操作时，由 Leader 通过 swarm.spawn(role=\"worker\", writeScope=[...]) 委派 Worker（或多任务时 swarm.spawn(role=\"lead\", ...) 指认新 Sub-Leader）\n\nthread 's4_swarm_task_spawn_allows_tech_master_worker_without_bug_ids_or_task_kind' (50766772) panicked at crates/ha-operators/tests/steer_snapshot_and_techmaster_fanout_whitebox.rs:186:10:\nTechMaster worker spawn without bugIds/taskKind must succeed: \"[错误码 HA-ERR-PERM-001 · 角色工具白名单拒绝] 当前角色的工具白名单未开放该工具（如 Explicit/CEO 作为主 Leader 禁止直接写文件，Reviewer/Auditor/Memory 严格只读）（详情：当前角色无权调用 swarm.spawn / task.create 派生子任务，请由主流程完成。）| 允许的下一步：仅调用当前角色允许的工具；需要改代码或执行写操作时，由 Leader 通过 swarm.spawn(role=\\\"worker\\\", writeScope=[...]) 委派 Worker（或多任务时 swarm.spawn(role=\\\"lead\\\", ...) 指认新 Sub-Leader）\"\nerror: test failed, to rerun pass `-p ha-operators --test steer_snapshot_and_techmaster_fanout_whitebox`\n",
+    "ran_at": "2026-12-21T15:27:11Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test --offline -p ha-runtime --test steer_cancel_and_techmaster_fanout_blackbox -- --nocapture",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest tech_master_exposes_swarm_spawn_while_leaf_sub_tech_master_does_not ... FAILED\ntest tech_master_direct_fans_out_sharded_concurrent_workers_under_its_own_session ... FAILED\n\nfailures:\n\nfailures:\n    tech_master_direct_fans_out_sharded_concurrent_workers_under_its_own_session\n    tech_master_exposes_swarm_spawn_while_leaf_sub_tech_master_does_not\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s\n\n",
+    "stderr_tail": "ished `test` profile [unoptimized + debuginfo] target(s) in 0.94s\n     Running tests/steer_cancel_and_techmaster_fanout_blackbox.rs (target/debug/deps/steer_cancel_and_techmaster_fanout_blackbox-40696645af0f8345)\n\nthread 'tech_master_exposes_swarm_spawn_while_leaf_sub_tech_master_does_not' (50768463) panicked at crates/ha-runtime/tests/steer_cancel_and_techmaster_fanout_blackbox.rs:49:5:\nTOOLS_TECH_MASTER must expose swarm.spawn for parallel worker fan-out\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\nthread 'tech_master_direct_fans_out_sharded_concurrent_workers_under_its_own_session' (50768462) panicked at crates/ha-runtime/tests/steer_cancel_and_techmaster_fanout_blackbox.rs:118:5:\nTechMaster sharded swarm.spawn must succeed, got: [错误码 HA-ERR-PERM-001 · 角色工具白名单拒绝] 当前角色的工具白名单未开放该工具（如 Explicit/CEO 作为主 Leader 禁止直接写文件，Reviewer/Auditor/Memory 严格只读）（详情：当前角色无权调用 swarm.spawn / task.create 派生子任务，请由主流程完成。）| 允许的下一步：仅调用当前角色允许的工具；需要改代码或执行写操作时，由 Leader 通过 swarm.spawn(role=\"worker\", writeScope=[...]) 委派 Worker（或多任务时 swarm.spawn(role=\"lead\", ...) 指认新 Sub-Leader）\nerror: test failed, to rerun pass `-p ha-runtime --test steer_cancel_and_techmaster_fanout_blackbox`\n",
+    "ran_at": "2026-12-21T15:27:14Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test --offline -p ha-operators --test steer_snapshot_and_techmaster_fanout_whitebox -- --nocapture",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest delivery_path_rules_exclude_flutter_ohos_and_common_build_caches ... ok\ntest tech_master_direct_may_fan_out_subagents_and_leaf_tech_master_cannot_recurse ... ok\ntest s4_swarm_task_spawn_allows_tech_master_worker_without_bug_ids_or_task_kind ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-steer-cancel-and-techmaster-fanout-20261221/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.26s\n     Running tests/steer_snapshot_and_techmaster_fanout_whitebox.rs (target/debug/deps/steer_snapshot_and_techmaster_fanout_whitebox-f8b239740dabc224)\n",
+    "ran_at": "2026-12-21T15:32:37Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test --offline -p ha-runtime --test steer_cancel_and_techmaster_fanout_blackbox -- --nocapture",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest tech_master_exposes_swarm_spawn_while_leaf_sub_tech_master_does_not ... ok\ntest snapshot_workspace_async_respects_abort_watch ... ok\ntest tech_master_direct_fans_out_sharded_concurrent_workers_under_its_own_session ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s\n\n",
+    "stderr_tail": "nout-20261221/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-steer-cancel-and-techmaster-fanout-20261221/crates/ha-runtime)\nwarning: unused import: `ToolContext`\n  --> crates/ha-runtime/src/managed_exec/mod.rs:25:25\n   |\n25 |     stop_process_group, ToolContext, DEFAULT_SHELL_TIMEOUT_MS, MAX_SHELL...\n   |                         ^^^^^^^^^^^\n   |\n   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default\n\nwarning: unused variable: `holder_owned`\n   --> crates/ha-runtime/src/managed_exec/local_exec.rs:564:29\n    |\n564 |                         let holder_owned = holder.to_string();\n    |                             ^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_holder_owned`\n    |\n    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib) generated 2 warnings (run `cargo fix --lib -p ha-runtime` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.44s\n     Running tests/steer_cancel_and_techmaster_fanout_blackbox.rs (target/debug/deps/steer_cancel_and_techmaster_fanout_blackbox-40696645af0f8345)\n",
+    "ran_at": "2026-12-21T15:32:59Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 618,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "circuit_pure_files": 32,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 296,
+    "permissions": 214,
+    "sealed_refs": 8,
+    "indexed_files": 233,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 5,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-21T15:33:02Z",
+  "bug_bound_at": "2026-12-21T15:27:14Z",
+  "verified_at": "2026-12-21T15:33:02Z"
+}

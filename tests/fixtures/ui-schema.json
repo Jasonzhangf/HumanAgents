@@ -8522,7 +8522,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 15,
+          "roleMask": 79,
           "turnExit": "continue"
         },
         "surfaces": [

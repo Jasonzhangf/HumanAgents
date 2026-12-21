@@ -340,16 +340,26 @@ impl KernelRuntime {
                 let snap_mode = shell_snapshot::evaluate_shell_snapshot_mode(is_runtime_data_root);
                 let before_snap =
                     if !concurrent_local && snap_mode == ShellSnapshotMode::SnapshotBeforeAfter {
-                        let tctx = ToolContext {
-                            task_id,
-                            agent_key: Some(holder),
-                            workspace_root: ws_root,
-                            logs_root: Some(&self.config.logs_root),
-                            sandbox,
-                            is_runtime_data_root,
-                        };
-                        match shell_snapshot::snapshot_ctx(&tctx) {
+                        match shell_snapshot::snapshot_workspace_async(
+                            ws_root.to_path_buf(),
+                            sandbox.clone(),
+                            Some(turn_abort_rx),
+                        )
+                        .await
+                        {
                             Ok(s) => Some(s),
+                            Err(err)
+                                if *turn_abort_rx.borrow()
+                                    || err == shell_snapshot::SNAPSHOT_CANCELLED_ERR =>
+                            {
+                                return failed_local_tool_result(
+                                    call,
+                                    semantic_meta,
+                                    "[tool skipped: task aborted or steered during execution]"
+                                        .into(),
+                                    Vec::new(),
+                                );
+                            }
                             Err(err) => {
                                 return failed_local_tool_result(
                                     call,
@@ -437,18 +447,27 @@ impl KernelRuntime {
                         });
                         let file_changes = match before_snap.as_ref() {
                             Some(before) => {
-                                let tctx = ToolContext {
-                                    task_id,
-                                    agent_key: Some(holder),
-                                    workspace_root: ws_root,
-                                    logs_root: Some(&self.config.logs_root),
-                                    sandbox,
-                                    is_runtime_data_root,
-                                };
-                                match shell_snapshot::snapshot_ctx(&tctx)
-                                    .and_then(|after| shell_snapshot::diff_snapshots(before, &after))
+                                match shell_snapshot::snapshot_workspace_async(
+                                    ws_root.to_path_buf(),
+                                    sandbox.clone(),
+                                    Some(turn_abort_rx),
+                                )
+                                .await
+                                .and_then(|after| shell_snapshot::diff_snapshots(before, &after))
                                 {
                                     Ok(changes) => changes,
+                                    Err(e)
+                                        if *turn_abort_rx.borrow()
+                                            || e == shell_snapshot::SNAPSHOT_CANCELLED_ERR =>
+                                    {
+                                        return failed_local_tool_result(
+                                            call,
+                                            semantic_meta,
+                                            "[tool skipped: task aborted or steered during execution]"
+                                                .into(),
+                                            Vec::new(),
+                                        );
+                                    }
                                     Err(e) => {
                                         let msg = match process_error {
                                             Some(reason) => {
@@ -542,7 +561,6 @@ impl KernelRuntime {
                         let ws_owned = ws_root.to_path_buf();
                         let sb_owned = sandbox.clone();
                         let task_id_owned = task_id.to_string();
-                        let holder_owned = holder.to_string();
                         let call_id_owned = call.call_id.clone();
                         let job_id_owned = job_id.clone();
 
@@ -574,17 +592,15 @@ impl KernelRuntime {
                                     let exit_code = status.code();
                                     let file_changes_recorded = if let Some(ref before) = before_snap
                                     {
-                                        let tctx = ToolContext {
-                                            task_id: &task_id_owned,
-                                            agent_key: Some(&holder_owned),
-                                            workspace_root: &ws_owned,
-                                            logs_root: Some(&rt.config.logs_root),
-                                            sandbox: &sb_owned,
-                                            is_runtime_data_root,
-                                        };
-                                        match shell_snapshot::snapshot_ctx(&tctx).and_then(
-                                            |after| shell_snapshot::diff_snapshots(before, &after),
-                                        ) {
+                                        match shell_snapshot::snapshot_workspace_async(
+                                            ws_owned.clone(),
+                                            sb_owned.clone(),
+                                            Some(&mut job_abort_rx),
+                                        )
+                                        .await
+                                        .and_then(|after| {
+                                            shell_snapshot::diff_snapshots(before, &after)
+                                        }) {
                                             Ok(changes)
                                                 if file_changes_prove_delivery(
                                                     &changes,

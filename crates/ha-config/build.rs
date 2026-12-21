@@ -388,13 +388,15 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
             "leaf SUB_WORKER must never expose `{worker_forbidden}`"
         );
         assert!(
-            !r.roles.contains(RoleSurfaceMask::TECH_MASTER),
-            "TECH_MASTER must never expose `{worker_forbidden}`"
-        );
-        assert!(
             !r.roles.contains(RoleSurfaceMask::SUB_TECH_MASTER),
-            "SUB_TECH_MASTER must never expose `{worker_forbidden}`"
+            "leaf SUB_TECH_MASTER must never expose `{worker_forbidden}`"
         );
+        if matches!(worker_forbidden, "task.handoff" | "ticket.create" | "patrol.subscribe") {
+            assert!(
+                !r.roles.contains(RoleSurfaceMask::TECH_MASTER),
+                "TECH_MASTER must never expose `{worker_forbidden}`"
+            );
+        }
     }
 
     let surfaces: &[(&str, &str, RoleSurfaceMask)] = &[

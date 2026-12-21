@@ -57,6 +57,7 @@ pub enum SwarmTopologyRoute {
 pub enum SameProjectSwarmCallerClass {
     ExplicitOrCeo,
     Implicit,
+    TechMasterDirect,
     Other,
 }
 
@@ -135,6 +136,36 @@ pub const SAME_PROJECT_SWARM_ROLE_ADMISSION_TABLE: &[SameProjectSwarmRoleAdmissi
     },
     SameProjectSwarmRoleAdmissionRow {
         caller_class: SameProjectSwarmCallerClass::Implicit,
+        requested_role: Some(Some(RequestedSwarmRole::Subagent(SubagentRole::TechMaster))),
+        verdict: SameProjectSwarmRoleVerdict::SpawnSubagent(SubagentRole::TechMaster),
+    },
+    SameProjectSwarmRoleAdmissionRow {
+        caller_class: SameProjectSwarmCallerClass::TechMasterDirect,
+        requested_role: Some(Some(RequestedSwarmRole::Lead)),
+        verdict: SameProjectSwarmRoleVerdict::RejectImplicitNestedLead,
+    },
+    SameProjectSwarmRoleAdmissionRow {
+        caller_class: SameProjectSwarmCallerClass::TechMasterDirect,
+        requested_role: Some(None),
+        verdict: SameProjectSwarmRoleVerdict::SpawnSubagent(SubagentRole::Worker),
+    },
+    SameProjectSwarmRoleAdmissionRow {
+        caller_class: SameProjectSwarmCallerClass::TechMasterDirect,
+        requested_role: Some(Some(RequestedSwarmRole::Subagent(SubagentRole::Worker))),
+        verdict: SameProjectSwarmRoleVerdict::SpawnSubagent(SubagentRole::Worker),
+    },
+    SameProjectSwarmRoleAdmissionRow {
+        caller_class: SameProjectSwarmCallerClass::TechMasterDirect,
+        requested_role: Some(Some(RequestedSwarmRole::Subagent(SubagentRole::Reviewer))),
+        verdict: SameProjectSwarmRoleVerdict::SpawnSubagent(SubagentRole::Reviewer),
+    },
+    SameProjectSwarmRoleAdmissionRow {
+        caller_class: SameProjectSwarmCallerClass::TechMasterDirect,
+        requested_role: Some(Some(RequestedSwarmRole::Subagent(SubagentRole::Auditor))),
+        verdict: SameProjectSwarmRoleVerdict::SpawnSubagent(SubagentRole::Auditor),
+    },
+    SameProjectSwarmRoleAdmissionRow {
+        caller_class: SameProjectSwarmCallerClass::TechMasterDirect,
         requested_role: Some(Some(RequestedSwarmRole::Subagent(SubagentRole::TechMaster))),
         verdict: SameProjectSwarmRoleVerdict::SpawnSubagent(SubagentRole::TechMaster),
     },
@@ -245,6 +276,7 @@ pub fn evaluate_swarm_role_and_target_admission(
     let caller_class = match caller_profile {
         RoleProfileId::Explicit | RoleProfileId::Ceo => SameProjectSwarmCallerClass::ExplicitOrCeo,
         RoleProfileId::Implicit => SameProjectSwarmCallerClass::Implicit,
+        RoleProfileId::TechMasterRole => SameProjectSwarmCallerClass::TechMasterDirect,
         _ => SameProjectSwarmCallerClass::Other,
     };
     let rule = appsdk_table_engine::find_rule(SAME_PROJECT_SWARM_ROLE_ADMISSION_TABLE, |r| {
@@ -298,20 +330,25 @@ pub fn evaluate_swarm_role_and_target_admission(
             "Swarm 拓扑深度限制：Implicit 已是当前工程任务唯一 Swarm Leader，严禁嵌套派生下级 `lead`（禁止 Lead -> Lead 套娃）；请直接派生 `worker` / `reviewer` / `auditor` / `tech_master` 子任务。",
         )),
         SameProjectSwarmRoleVerdict::SpawnSubagent(sub_role) => {
+            let target_role = if caller_class == SameProjectSwarmCallerClass::TechMasterDirect {
+                ConsoleAgentRole::TechMaster
+            } else {
+                ConsoleAgentRole::Implicit
+            };
+            let target_agent_key = agent_key_for_project(&effective_proj, target_role);
             if let Some(ref tc) = target_canonical {
-                if tc.role != ConsoleAgentRole::Implicit {
+                if tc.role != target_role {
                     return Err(format_agent_error(
                         AgentErrorCode::RoleToolNotAllowed,
                         &format!(
-                            "Implicit 内部子任务只能在 `{}` 执行域内运行，禁止通过 swarm.spawn 反向派发给 `{}`（如需向上汇报或跨项目请求请通过 turn.end / ask.agent）。",
-                            default_implicit_agent_for_project(&effective_proj),
+                            "内部子任务只能在 `{target_agent_key}` 执行域内运行，禁止通过 swarm.spawn 反向派发给 `{}`（如需向上汇报或跨项目请求请通过 turn.end / ask.agent）。",
                             tc.canonical
                         ),
                     ));
                 }
             }
             Ok(SwarmTopologyRoute::SameProjectSpawnSubagent {
-                assignee_agent_key: agent_key_for_project(&effective_proj, ConsoleAgentRole::Implicit),
+                assignee_agent_key: target_agent_key,
                 project_id: effective_proj,
                 subagent_role: sub_role,
             })

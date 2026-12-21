@@ -82,6 +82,42 @@ pub const DELIVERY_PATH_RULES: &[DeliveryPathRule] = &[
         include: false,
     },
     DeliveryPathRule {
+        component: Some(".dart_tool"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some(".hvigor"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some("oh_modules"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some(".ohos_toolchain"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some(".cxx"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some(".sdk"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some(".idea"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some(".pub-cache"),
+        include: false,
+    },
+    DeliveryPathRule {
+        component: Some("__pycache__"),
+        include: false,
+    },
+    DeliveryPathRule {
         component: None,
         include: true,
     },

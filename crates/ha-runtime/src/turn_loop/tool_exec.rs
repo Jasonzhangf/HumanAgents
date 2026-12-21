@@ -638,6 +638,7 @@ impl KernelRuntime {
                         None
                     };
                     let sb_owned = effective_sandbox.clone();
+                    let batch_abort_rx = abort_rx.clone();
                     set.spawn(async move {
                         let t0 = std::time::Instant::now();
                         let ctx = ToolContext {
@@ -652,7 +653,7 @@ impl KernelRuntime {
                             &ctx,
                             &call,
                             admitted,
-                            None,
+                            Some(batch_abort_rx),
                         )
                         .await;
                         (idx, res, t0.elapsed().as_millis())
@@ -679,9 +680,29 @@ impl KernelRuntime {
                         }
                     }
                 }
-                while let Some(joined) = set.join_next().await {
-                    if let Ok((idx, r, ms)) = joined {
-                        results_by_idx.insert(idx, (r, ms));
+                if aborted_mid_batch {
+                    if tokio::time::timeout(
+                        std::time::Duration::from_millis(200),
+                        async {
+                            while let Some(joined) = set.join_next().await {
+                                if let Ok((idx, r, ms)) = joined {
+                                    results_by_idx.insert(idx, (r, ms));
+                                }
+                            }
+                        },
+                    )
+                    .await
+                    .is_err()
+                    {
+                        eprintln!(
+                            "readonly tool batch drain timed out after abort for {task_id}"
+                        );
+                    }
+                } else {
+                    while let Some(joined) = set.join_next().await {
+                        if let Ok((idx, r, ms)) = joined {
+                            results_by_idx.insert(idx, (r, ms));
+                        }
                     }
                 }
                 // Guarantee 1:1 ToolResult for every authorized parallel call even on abort or panic

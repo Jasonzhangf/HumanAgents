@@ -332,7 +332,11 @@ pub(super) fn adjudicate_swarm_classification_and_archive(
     )?;
 
     let scope = DispatchScopeKind::from_route(&route)?;
-    let inherited_parent_kind = parsed_subagent_role.and(ctx.caller_snap.task_kind);
+    let inherited_parent_kind = parsed_subagent_role.and(
+        ctx.caller_snap.task_kind.or_else(|| {
+            ha_types::is_tech_master_agent_key(ctx.holder).then_some(ha_types::TaskKind::Simple)
+        }),
+    );
     let resolved_kind = evaluate_dispatch_kind_admission_with_source(
         args.alias_trimmed(&["taskKind", "kind"]),
         args.alias_trimmed(&["gateTier", "taskTier", "complexity"]),
