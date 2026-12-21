@@ -804,7 +804,7 @@ flowchart LR
         CIRC_S2StorageRetentionSweepPlan_AdjudicateTier2QuotaAndAlertPla -->|"after_tier2_quota"| CIRC_S2StorageRetentionSweepPlan_RankTier2HeavyBlobCandidates
         CIRC_S2StorageRetentionSweepPlan_RankTier2HeavyBlobCandidates -->|"retention_sweep_plan"| CIRC_S2StorageRetentionSweepPlan_OUT_retention_sweep_plan
     end
-    subgraph CIRC_S4TaskCloseTurn["S4TaskCloseTurn (cold: CloseTurnContext)"]
+    subgraph CIRC_S4TaskCloseTurn["S4TaskCloseTurn (cold: ())"]
         CIRC_S4TaskCloseTurn_IN_close_turn_request(["close_turn_request"])
         CIRC_S4TaskCloseTurn_ValidateCloseTurnOwnership["ValidateCloseTurnOwnership [Pure]"]
         CIRC_S4TaskCloseTurn_AdjudicateCloseTurnConservation["AdjudicateCloseTurnConservation [Pure]"]

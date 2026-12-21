@@ -44,7 +44,6 @@ pub enum EngineeringAcceptanceFailureKind {
     InvalidReportFile,
 }
 
-
 /// Canonical EngineeringAcceptanceFailureKind -> ReviewAcceptanceFailureKind mapping shared by
 /// S5 review acceptance, S4 close-turn, and runtime review-gate projections.
 pub fn engineering_failure_kind_to_review_acceptance(
@@ -166,6 +165,26 @@ pub fn review_report_file_fact_to_close_turn(fact: ReviewReportFileFact) -> Clos
         }
         ReviewReportFileFact::ReadError { path, error } => {
             CloseTurnReportFileFact::ReadError { path, error }
+        }
+    }
+}
+
+/// Canonical CloseTurnDelegatedChildrenFact -> DelegatedChildrenAcceptanceFact mapping.
+pub fn close_turn_delegated_children_fact_to_review(
+    fact: ha_types::CloseTurnDelegatedChildrenFact,
+) -> DelegatedChildrenAcceptanceFact {
+    match fact {
+        ha_types::CloseTurnDelegatedChildrenFact::NotApplicable => {
+            DelegatedChildrenAcceptanceFact::NotApplicable
+        }
+        ha_types::CloseTurnDelegatedChildrenFact::AllPassed { verified_receipt } => {
+            DelegatedChildrenAcceptanceFact::AllPassed { verified_receipt }
+        }
+        ha_types::CloseTurnDelegatedChildrenFact::Failed { kind, reason } => {
+            DelegatedChildrenAcceptanceFact::Failed {
+                kind: review_acceptance_failure_kind_to_engineering(kind),
+                reason,
+            }
         }
     }
 }

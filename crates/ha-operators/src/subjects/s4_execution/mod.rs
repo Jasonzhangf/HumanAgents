@@ -51,7 +51,7 @@ use crate::shared_chips::shared_task_in_project_scope;
 use crate::review_op::{
     adjudicate_engineering_delivery_acceptance, evaluate_review_circuit_breaker,
     format_review_circuit_breaker_error, resolve_dispatch_review_policy, resolve_review_verdict,
-    summarize_valid_review_round, AcceptanceConsumer, DelegatedChildrenAcceptanceFact,
+    summarize_valid_review_round, AcceptanceConsumer,
     EngineeringAcceptanceFailureKind, EngineeringDeliveryAcceptanceFacts,
     EngineeringDeliveryAcceptanceVerdict, ReceiptVerificationFact, ReviewCircuitBreakerAction,
     ReviewCircuitBreakerFacts, ReviewCircuitBreakerSurface,
@@ -64,7 +64,7 @@ use ha_types::{
     is_design_agent_key, is_global_project, parse_canonical_agent_key, project_id_from_agent_key,
     AdjudicatedCloseTurnConservation, AdmittedCloseTurn, AdmittedDeadUpstreamAuditDispatch,
     AdmittedDeadUpstreamCleanupHandoff, AdmittedTaskCreate, AdmittedTaskMutation,
-    AdmittedTaskWakeup, AgentKeyParseReason, CloseTurnContext, CloseTurnDelegatedChildrenFact,
+    AdmittedTaskWakeup, AgentKeyParseReason, CloseTurnContext,
     CloseTurnEffectKind, CloseTurnHybridHandoffAction, CloseTurnMode,
     CloseTurnRequest, ConsoleAgentRole, DeadUpstreamAuditDispatchContext,
     DeadUpstreamAuditDispatchRequest, DeadUpstreamCleanupHandoffContext,
