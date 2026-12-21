@@ -8,7 +8,6 @@ import path from 'node:path';
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 
 const Z2A_CIRCUIT_PURE_FILES = [
-  'crates/ha-types/src/sdk_ops.rs',
   'crates/ha-operators/src/shared_chips.rs',
   'crates/ha-operators/src/subjects/s4_execution/close_turn.rs',
   'crates/ha-operators/src/subjects/s8_design_lifecycle.rs',

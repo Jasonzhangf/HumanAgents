@@ -16,14 +16,13 @@ use crate::subjects::s8_knowledge_design::{
     s8_design_admission, DesignAdmissionRequest, DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
-use ha_types::sdk_ops;
 use ha_types::{
     default_explicit_agent_for_project, AdmittedDesignTransition, BugArchiveRef, BugKind,
     DesignParticipant, DesignReviewEntry, DesignRoundStatus, DesignSession, DesignSessionRef,
     DesignSessionStatus, JournalEntry, ProjectScopeId,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use pipeline_runtime::operators::{arith, cmp, logic, lut, mux};
+use pipeline_runtime::operators::{arith, cmp, logic, lut, mux, parse_gate};
 
 // ---------------------------------------------------------------------------
 // 1. Declarative Design Member Turn Journal Reducer Table
@@ -44,7 +43,7 @@ struct DesignJournalReducerRow {
 }
 
 fn has_non_empty_str(raw: Option<&str>) -> bool {
-    cmp::is_some(&sdk_ops::parse_gate::first_non_empty(&[raw]))
+    cmp::is_some(&parse_gate::first_non_empty(&[raw]))
 }
 
 fn reduce_design_tool_boundary(acc: &mut DesignTurnFoldAcc, _e: &JournalEntry) {
@@ -515,7 +514,7 @@ fn build_design_bug_action(
         |(title, prefix)| format!("{prefix} {title}"),
     );
     let (truncated_body, _) =
-        sdk_ops::parse_gate::truncate_chars(draft_markdown, 1600, DESIGN_EXCERPT_TRUNCATE_SUFFIX);
+        parse_gate::truncate_chars(draft_markdown, 1600, DESIGN_EXCERPT_TRUNCATE_SUFFIX);
     let bug_desc = format!(
         "来自多模型群聊会审 `{session_ref}`（共 {} 轮，{} 位模型成员）。\n\
          引用设计文档：{doc_path}\n\n\
@@ -826,8 +825,8 @@ fn adjudicate_design_round_next_step(
         |r| {
             logic::and3(
                 cmp::eq(r.has_failure, has_failure),
-                sdk_ops::lut::cell_eq(r.unanimous, ev.unanimous),
-                sdk_ops::lut::cell_eq(r.budget_exceeded, budget_exceeded),
+                lut::cell_eq(r.unanimous, ev.unanimous),
+                lut::cell_eq(r.budget_exceeded, budget_exceeded),
             )
         },
         |r| Ok(r.kind),
@@ -1108,7 +1107,7 @@ pub fn plan_design_round_loop_step(session: &DesignSession) -> DesignRoundLoopPl
     let row = lut::lookup_unique(DESIGN_ROUND_LOOP_DECISION_TABLE, |r| {
         logic::and(
             cmp::eq(r.budget_exhausted, budget_exhausted),
-            sdk_ops::lut::cell_eq(r.has_preserved_author, has_preserved_author),
+            lut::cell_eq(r.has_preserved_author, has_preserved_author),
         )
     })
     .expect("DESIGN_ROUND_LOOP_DECISION_TABLE must cover all round loop states");
@@ -1338,8 +1337,8 @@ pub fn plan_design_participant_impacts(
                         DESIGN_PARTICIPANT_IMPACT_TABLE,
                         |r| {
                             logic::and(
-                                sdk_ops::lut::cell_eq(r.provider_changed, provider_changed),
-                                sdk_ops::lut::cell_eq(r.model_changed, model_changed),
+                                lut::cell_eq(r.provider_changed, provider_changed),
+                                lut::cell_eq(r.model_changed, model_changed),
                             )
                         },
                     )

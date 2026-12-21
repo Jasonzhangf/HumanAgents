@@ -10,7 +10,6 @@ mod identity;
 pub mod mcp;
 pub mod ontology;
 pub mod op_args;
-pub mod sdk_ops;
 pub mod task_projection_core;
 mod provider;
 mod task;

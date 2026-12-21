@@ -3,8 +3,7 @@ use super::*;
 use crate::review_op::{
     close_turn_delegated_children_fact_to_review, close_turn_report_file_fact_to_review,
 };
-use ha_types::sdk_ops;
-use pipeline_runtime::operators::{cmp, logic, lut, mux};
+use pipeline_runtime::operators::{cmp, logic, lut, mux, parse_gate};
 
 // ---------------------------------------------------------------------------
 // 4. S4_TASK_CLOSE_TURN (`@chip:circuit-pure`)
@@ -245,7 +244,7 @@ fn parse_close_turn_delivery_outcome(
 fn parse_close_stop_reason(
     raw: Option<&str>,
 ) -> Result<Option<ha_types::CloseStopReason>, KernelError> {
-    sdk_ops::parse_gate::first_non_empty(&[raw])
+    parse_gate::first_non_empty(&[raw])
         .map(|value| {
             ha_types::CloseStopReason::parse_str(value).ok_or_else(|| {
                 KernelError::Invalid(format_agent_error(
@@ -265,7 +264,7 @@ fn is_user_facing_top_level_task(
     closing_self: bool,
 ) -> bool {
     let is_internal_ticket_task = target.is_internal_ticket_task();
-    let has_parent = cmp::is_some(&sdk_ops::parse_gate::first_non_empty(&[target
+    let has_parent = cmp::is_some(&parse_gate::first_non_empty(&[target
         .parent_task_id
         .as_deref()]));
     let target_owner_key = target
@@ -315,7 +314,7 @@ fn validate_task_close_mode(
         ))
     })?;
 
-    let summary = sdk_ops::parse_gate::first_non_empty(&[req.raw_summary])
+    let summary = parse_gate::first_non_empty(&[req.raw_summary])
         .map(ToString::to_string)
         .ok_or_else(|| {
             KernelError::Invalid(format_agent_error(
@@ -358,13 +357,13 @@ fn validate_task_close_mode(
     let parsed_delivery_outcome = parse_close_turn_delivery_outcome(req.raw_delivery_outcome)?;
     let parsed_stop_reason = parse_close_stop_reason(req.raw_stop_reason)?;
     let next_step =
-        sdk_ops::parse_gate::first_non_empty(&[req.raw_next_step]).map(ToString::to_string);
+        parse_gate::first_non_empty(&[req.raw_next_step]).map(ToString::to_string);
     let effective_delivery_outcome = mux::mux2(
         cmp::eq(outcome.as_str(), "succeeded"),
         parsed_delivery_outcome.or(target.delivery_outcome),
         Some(DeliveryOutcome::Rejected),
     );
-    let trimmed_reply = sdk_ops::parse_gate::first_non_empty(&[req.user_reply]);
+    let trimmed_reply = parse_gate::first_non_empty(&[req.user_reply]);
 
     Ok(ValidatedCloseTurnOwnership {
         mode: req.mode,
@@ -510,7 +509,7 @@ fn validate_turn_end_mode(
     outcome: String,
     req: &CloseTurnRequest<'_>,
 ) -> Result<ValidatedCloseTurnOwnership, KernelError> {
-    let explicit_verdict = sdk_ops::parse_gate::first_non_empty(&[req.explicit_verdict])
+    let explicit_verdict = parse_gate::first_non_empty(&[req.explicit_verdict])
         .map(str::to_ascii_lowercase);
     let is_reviewer_turn =
         crate::shared_chips::shared_actor_role_identity("", target.subagent_role, false)
@@ -533,7 +532,7 @@ fn validate_turn_end_mode(
         |_| Ok((None, None)),
     )?;
 
-    let summary = sdk_ops::parse_gate::first_non_empty(&[req.raw_summary])
+    let summary = parse_gate::first_non_empty(&[req.raw_summary])
         .map(ToString::to_string)
         .ok_or_else(|| {
             KernelError::Invalid(format_agent_error(
@@ -541,10 +540,10 @@ fn validate_turn_end_mode(
                 "交还 Ticket/任务时必须携带非空 summary 字段（包含目标、结果与证据），严禁空摘要交回。",
             ))
         })?;
-    let trimmed_user_reply = sdk_ops::parse_gate::first_non_empty(&[req.user_reply]);
+    let trimmed_user_reply = parse_gate::first_non_empty(&[req.user_reply]);
     let explicit_user_summary_provided = cmp::is_some(&trimmed_user_reply);
     let user_summary = trimmed_user_reply.unwrap_or(summary.as_str()).to_string();
-    let wake_on_board = sdk_ops::parse_gate::first_non_empty(&[req.raw_wake_on_board])
+    let wake_on_board = parse_gate::first_non_empty(&[req.raw_wake_on_board])
         .map(|v| {
             let lower = v.to_ascii_lowercase();
             lut::lookup_unique(WAKE_ON_BOARD_TABLE, |r| cmp::eq(r.raw, lower.as_str()))
@@ -1124,7 +1123,7 @@ fn adjudicate_turn_end_mode(
         is_memory_background,
     );
     let has_parent_task = logic::or(
-        cmp::is_some(&sdk_ops::parse_gate::first_non_empty(&[target
+        cmp::is_some(&parse_gate::first_non_empty(&[target
             .parent_task_id
             .as_deref()])),
         cmp::is_some(&target.subagent_role),
@@ -1240,7 +1239,7 @@ fn plan_close_or_admit_side_effects(
     a: AdjudicatedCloseTurnConservation,
 ) -> Result<AdmittedCloseTurn, KernelError> {
     let effective_user_delivery =
-        sdk_ops::parse_gate::first_non_empty_or(&[a.user_reply.as_deref()], a.summary.as_str())
+        parse_gate::first_non_empty_or(&[a.user_reply.as_deref()], a.summary.as_str())
             .to_string();
     Ok(AdmittedCloseTurn {
         mode: a.mode,
@@ -1290,7 +1289,7 @@ fn evaluate_turn_end_hybrid_handoff(
         (target, a, actor_role),
         |(tgt, adj, role)| {
             let parent_tid =
-                sdk_ops::parse_gate::first_non_empty(&[tgt.parent_task_id.as_deref()])
+                parse_gate::first_non_empty(&[tgt.parent_task_id.as_deref()])
                     .map(ToString::to_string);
             let adds_valid_rejection = logic::all(&[
                 cmp::eq(role, HybridHandoffActorRole::Reviewer),
@@ -1351,7 +1350,7 @@ fn plan_turn_end_side_effects(
         summary_fallback,
     );
     let emit_user_chat = logic::and(
-        cmp::is_some(&sdk_ops::parse_gate::first_non_empty(&[Some(
+        cmp::is_some(&parse_gate::first_non_empty(&[Some(
             user_summary.as_str(),
         )])),
         holder_turn_policy.can_emit_user_chat,
