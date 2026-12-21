@@ -893,26 +893,14 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 }
 
 fn classify_swarm_role_label(snap: &ha_types::TaskSnapshot) -> &'static str {
-    match snap.subagent_role {
-        Some(ha_types::SubagentRole::Worker) => "worker",
-        Some(ha_types::SubagentRole::Reviewer) => "reviewer",
-        Some(ha_types::SubagentRole::Auditor) => "auditor",
-        Some(ha_types::SubagentRole::TechMaster) => "tech_master",
-        None => {
-            let r = snap
-                .agent_key
-                .as_deref()
-                .map(ha_types::ConsoleAgentRole::from_agent_key)
-                .unwrap_or(ha_types::ConsoleAgentRole::Implicit);
-            match r {
-                ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit => "leader",
-                ha_types::ConsoleAgentRole::Implicit => "lead",
-                ha_types::ConsoleAgentRole::Patrol => "patrol",
-                ha_types::ConsoleAgentRole::Memory => "memory",
-                ha_types::ConsoleAgentRole::Auditor => "auditor",
-                ha_types::ConsoleAgentRole::TechMaster => "tech_master",
-            }
-        }
+    match ha_operators::shared_chips::actor_role_code_for_agent(
+        snap.agent_key.as_deref().unwrap_or("global:implicit"),
+        snap.subagent_role,
+        false,
+    ) {
+        "ceo" | "explicit" => "leader",
+        "implicit" => "lead",
+        other => other,
     }
 }
 

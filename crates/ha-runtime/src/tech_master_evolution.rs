@@ -87,14 +87,7 @@ fn extract_skill_description(skill_md: &str) -> String {
     "TechMaster evolved skill".to_string()
 }
 
-fn truncate_tail(bytes: &[u8], max_bytes: usize) -> String {
-    let slice = if bytes.len() > max_bytes {
-        &bytes[bytes.len() - max_bytes..]
-    } else {
-        bytes
-    };
-    String::from_utf8_lossy(slice).to_string()
-}
+
 
 fn format_beijing_date_and_hour(now_utc: DateTime<Utc>) -> (String, u32) {
     let offset = ha_operators::patrol_op::resolve_timezone_offset("Asia/Shanghai", now_utc)
@@ -312,8 +305,8 @@ fn run_single_test_script(
                 passed: st.success(),
                 exit_code: code,
                 duration_ms,
-                stdout_tail: truncate_tail(&stdout_buf, TEST_OUTPUT_TAIL_BYTES),
-                stderr_tail: truncate_tail(&stderr_buf, TEST_OUTPUT_TAIL_BYTES),
+                stdout_tail: ha_operators::shared_chips::shared_truncate_byte_tail(&stdout_buf, TEST_OUTPUT_TAIL_BYTES),
+                stderr_tail: ha_operators::shared_chips::shared_truncate_byte_tail(&stderr_buf, TEST_OUTPUT_TAIL_BYTES),
             }
         }
         Err(msg) => EvolutionTestCaseReceipt {
@@ -321,11 +314,11 @@ fn run_single_test_script(
             passed: false,
             exit_code: 124,
             duration_ms,
-            stdout_tail: truncate_tail(&stdout_buf, TEST_OUTPUT_TAIL_BYTES),
+            stdout_tail: ha_operators::shared_chips::shared_truncate_byte_tail(&stdout_buf, TEST_OUTPUT_TAIL_BYTES),
             stderr_tail: if stderr_buf.is_empty() {
                 msg
             } else {
-                format!("{}\n{msg}", truncate_tail(&stderr_buf, TEST_OUTPUT_TAIL_BYTES))
+                format!("{}\n{msg}", ha_operators::shared_chips::shared_truncate_byte_tail(&stderr_buf, TEST_OUTPUT_TAIL_BYTES))
             },
         },
     }

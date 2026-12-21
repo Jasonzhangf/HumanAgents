@@ -474,17 +474,11 @@ fn shorten_record_badge(raw: &str) -> Option<String> {
 
 fn truncate_semantic_chars(s: &str, max_chars: usize) -> String {
     let trimmed = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if trimmed.chars().count() <= max_chars {
+    if trimmed.char_indices().nth(max_chars).is_none() {
         return trimmed;
     }
-    let head_trimmed_len = trimmed
-        .chars()
-        .take(max_chars.saturating_sub(1))
-        .collect::<String>()
-        .trim_end()
-        .chars()
-        .count();
-    crate::projection_op::truncate_chars_with_suffix(&trimmed, head_trimmed_len, "…")
+    let (head, _) = crate::shared_chips::shared_clip_chars_with_suffix(&trimmed, max_chars.saturating_sub(1), "");
+    format!("{}…", head.trim_end())
 }
 
 fn abstract_graph_semantic_title_with_policy(

@@ -486,6 +486,15 @@ flowchart LR
         CIRC_SharedTaskCardProjectionChip_ValidateSharedTaskCardProjecti -->|"validated_task_card_projection"| CIRC_SharedTaskCardProjectionChip_SharedTaskCardProjectionChip
         CIRC_SharedTaskCardProjectionChip_SharedTaskCardProjectionChip -->|"task_card_summary"| CIRC_SharedTaskCardProjectionChip_OUT_task_card_summary
     end
+    subgraph CIRC_SharedTextAndTokenFormatChip["SharedTextAndTokenFormatChip (cold: SharedChipPolicyTable)"]
+        CIRC_SharedTextAndTokenFormatChip_IN_text_format_request(["text_format_request"])
+        CIRC_SharedTextAndTokenFormatChip_ValidateSharedTextAndTokenForm["ValidateSharedTextAndTokenFormatChip [Pure]"]
+        CIRC_SharedTextAndTokenFormatChip_SharedTextAndTokenFormatChip["SharedTextAndTokenFormatChip [Pure]"]
+        CIRC_SharedTextAndTokenFormatChip_OUT_formatted_text_output(["formatted_text_output"])
+        CIRC_SharedTextAndTokenFormatChip_IN_text_format_request -->|"text_format_request"| CIRC_SharedTextAndTokenFormatChip_ValidateSharedTextAndTokenForm
+        CIRC_SharedTextAndTokenFormatChip_ValidateSharedTextAndTokenForm -->|"validated_text_format"| CIRC_SharedTextAndTokenFormatChip_SharedTextAndTokenFormatChip
+        CIRC_SharedTextAndTokenFormatChip_SharedTextAndTokenFormatChip -->|"formatted_text_output"| CIRC_SharedTextAndTokenFormatChip_OUT_formatted_text_output
+    end
     subgraph CIRC_S10ProviderCongestionFeedback["S10ProviderCongestionFeedback (cold: S10ProviderCongestionPolicyTable)"]
         CIRC_S10ProviderCongestionFeedback_IN_provider_congestion_feedba(["provider_congestion_feedback_request"])
         CIRC_S10ProviderCongestionFeedback_ClassifyProviderCongestionSig["ClassifyProviderCongestionSignal [Pure]"]
@@ -1416,6 +1425,15 @@ flowchart LR
         CIRC_UiV2EndpointAccountChip_ui_l0_view_guard -->|"validated_endpoint_account"| CIRC_UiV2EndpointAccountChip_ui_l0_dom_projection
         CIRC_UiV2EndpointAccountChip_ui_l0_dom_projection -->|"endpoint_account_html"| CIRC_UiV2EndpointAccountChip_OUT_endpoint_account_html
     end
+    subgraph CIRC_UiV2FormFieldCardChip["UiV2FormFieldCardChip (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2FormFieldCardChip_IN_form_field_card_req(["form_field_card_req"])
+        CIRC_UiV2FormFieldCardChip_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2FormFieldCardChip_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2FormFieldCardChip_OUT_form_field_card_html(["form_field_card_html"])
+        CIRC_UiV2FormFieldCardChip_IN_form_field_card_req -->|"form_field_card_req"| CIRC_UiV2FormFieldCardChip_ui_l0_view_guard
+        CIRC_UiV2FormFieldCardChip_ui_l0_view_guard -->|"validated_form_field_card"| CIRC_UiV2FormFieldCardChip_ui_l0_dom_projection
+        CIRC_UiV2FormFieldCardChip_ui_l0_dom_projection -->|"form_field_card_html"| CIRC_UiV2FormFieldCardChip_OUT_form_field_card_html
+    end
     subgraph CIRC_UiV2McpPickerChip["UiV2McpPickerChip (cold: UiV2ChipPolicyTable)"]
         CIRC_UiV2McpPickerChip_IN_mcp_picker_req(["mcp_picker_req"])
         CIRC_UiV2McpPickerChip_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
@@ -1776,6 +1794,7 @@ flowchart TD
     FLOW_C_SharedReviewReceiptChip["Circuit: SharedReviewReceiptChip"]
     FLOW_C_SharedTaskCardProjectionChip["Circuit: SharedTaskCardProjectionChip"]
     FLOW_C_SharedTaskCardProjectionChip --> OBJ_Task
+    FLOW_C_SharedTextAndTokenFormatChip["Circuit: SharedTextAndTokenFormatChip"]
     FLOW_C_S10ProviderCongestionFeedback["Circuit: S10ProviderCongestionFeedback"]
     FLOW_C_S10ProviderFailover["Circuit: S10ProviderFailover"]
     FLOW_C_S10ProviderSelect["Circuit: S10ProviderSelect"]
@@ -1923,6 +1942,7 @@ flowchart TD
     FLOW_C_UiV2BatchTriageListChip["Circuit: UiV2BatchTriageListChip"]
     FLOW_C_UiV2BentoGridPickerChip["Circuit: UiV2BentoGridPickerChip"]
     FLOW_C_UiV2EndpointAccountChip["Circuit: UiV2EndpointAccountChip"]
+    FLOW_C_UiV2FormFieldCardChip["Circuit: UiV2FormFieldCardChip"]
     FLOW_C_UiV2McpPickerChip["Circuit: UiV2McpPickerChip"]
     FLOW_C_UiV2PillTabStripChip["Circuit: UiV2PillTabStripChip"]
     FLOW_C_UiV2PlanarGroupListChip["Circuit: UiV2PlanarGroupListChip"]

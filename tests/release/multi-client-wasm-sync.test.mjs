@@ -14,7 +14,7 @@ const EXPECTED_UI_V2_REGISTERED_CHIPS = [
   // L0 shared UI atomic primitives (fan-in >= 2 across L1/L2 UI circuits)
   'ui_l0_view_guard',
   'ui_l0_dom_projection',
-  // L1 registered shared micro-chips (MC01..MC13)
+  // L1 registered shared micro-chips (MC01..MC14)
   'UiV2StatusSemanticChip',
   'UiV2PlanarGroupListChip',
   'UiV2PillTabStripChip',
@@ -28,6 +28,7 @@ const EXPECTED_UI_V2_REGISTERED_CHIPS = [
   'UiV2McpPickerChip',
   'UiV2SectionFoldChip',
   'UiV2ActionBarCardChip',
+  'UiV2FormFieldCardChip',
   // L2 registered composite surface circuits (C1..C7)
   'UiV2AppShellCircuit',
   'UiV2SpaceIndexCircuit',
@@ -122,7 +123,7 @@ test('all UI V2 L0/L1 micro-chips and L2 surface circuits are registered in @tab
   }
 
   const haUiCircuits = netlist.circuits.filter((c) => c.file.startsWith('crates/ha-ui/'));
-  assert.equal(haUiCircuits.length, 20, `expected 20 compiled L1+L2 circuits in crates/ha-ui, got ${haUiCircuits.length}`);
+  assert.equal(haUiCircuits.length, 21, `expected 21 compiled L1+L2 circuits in crates/ha-ui, got ${haUiCircuits.length}`);
 });
 
 test('thin iOS Swift shell and offline WASM sync script adhere to PROTOCOL_V1', () => {

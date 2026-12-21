@@ -1,6 +1,7 @@
-//! Tier-1 Shared Micro-Chip `MC10 EndpointAccountChip` (`O01 + O02 + O03 + O05 + O06 + MC12`).
+//! Tier-1 Shared Micro-Chip `MC10 EndpointAccountChip` (`O01 + O02 + O03 + O05 + O06 + MC12 + MC14`).
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
+use crate::micro_chips::form_field_card::{render_form_bare_rows, FormControlSpec, FormFieldRowSpec};
 use crate::micro_chips::planar_group_list::{render_planar_group_box, PlanarGroupRow};
 use crate::micro_chips::section_fold::{render_sec_label, render_sec_label_raw};
 use crate::micro_chips::status_semantic::render_dot_label;
@@ -168,12 +169,22 @@ fn emit_endpoint_account_chip(
         None => render_dot_label(DotSemantic::None, "尚未探活", false),
     };
 
-    out.push_str(&format!(
-        r#"<div class="mono-field-row"><div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-2);"><span>自定义 IP / 端口地址</span><span>支持 Tailscale / 局域网 / 域名</span></div><input type="text" class="mono-input" id="input-daemon-url" value="{}" autocomplete="off" /></div><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-2);"><span>远端访问令牌（Bearer Token）</span><button type="button" class="text-link-mini" data-ui-act="toggle-token-vis" style="color:#d6d6d6;">{}</button></div><input type="text" class="mono-input" id="input-daemon-token" value="{}" autocomplete="off" /><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;"><span style="font-size:11px;color:var(--text-3);">{health_label}</span><button type="button" class="mini-pill-action" data-ui-act="save-probe-conn" style="background:#ffffff;color:#000000;font-weight:650;">保存并探活</button></div></div></div>"#,
-        escape_html(&conn.active_url),
-        if conn.token_masked { "显示明文" } else { "隐藏" },
-        escape_html(&conn.display_token())
-    ));
+    let disp_tok = conn.display_token();
+    let url_line = [FormControlSpec::text("input-daemon-url", &conn.active_url, "")];
+    let tok_line = [FormControlSpec::text("input-daemon-token", &disp_tok, "")];
+    let toggle_btn = format!(
+        r#"<button type="button" class="text-link-mini" data-ui-act="toggle-token-vis" style="color:#d6d6d6;">{}</button>"#,
+        if conn.token_masked { "显示明文" } else { "隐藏" }
+    );
+    let probe_footer = format!(
+        r#"<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;"><span style="font-size:11px;color:var(--text-3);">{health_label}</span><button type="button" class="mini-pill-action" data-ui-act="save-probe-conn" style="background:#ffffff;color:#000000;font-weight:650;">保存并探活</button></div>"#
+    );
+    let conn_rows = [
+        FormFieldRowSpec::captioned_rich("自定义 IP / 端口地址", "<span>支持 Tailscale / 局域网 / 域名</span>", &url_line, ""),
+        FormFieldRowSpec::captioned_rich("远端访问令牌（Bearer Token）", &toggle_btn, &tok_line, &probe_footer),
+    ];
+    out.push_str(&render_form_bare_rows(&conn_rows));
+    out.push_str("</div>");
 
     let online_cnt = hosts.iter().filter(|h| h.online).count();
     out.push_str(&render_sec_label(

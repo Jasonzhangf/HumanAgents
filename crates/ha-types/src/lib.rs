@@ -32,9 +32,10 @@ pub use ticket_bug::*;
 
 
 pub use task_projection_core::{
-    actor_project_attribution, eval_task_lifecycle_table, evaluate_task_project_scope,
-    lookup_task_lifecycle_flags, shared_task_in_project_scope,
+    actor_project_attribution, actor_role_code, actor_role_code_for_agent,
+    clip_chars_with_suffix, eval_task_lifecycle_table, evaluate_task_project_scope,
+    format_compact_metric_u64, lookup_task_lifecycle_flags, shared_task_in_project_scope,
     task_ancestry_all_closed_with_depth, task_ancestry_root, task_ancestry_root_ref,
-    task_has_ancestor, SharedProjectScopeOutcome, SharedTaskLifecycleFlags,
-    TaskLifecyclePredicateRow, TASK_LIFECYCLE_PREDICATE_TABLE,
+    task_has_ancestor, truncate_utf8_lossy_tail, SharedProjectScopeOutcome,
+    SharedTaskLifecycleFlags, TaskLifecyclePredicateRow, TASK_LIFECYCLE_PREDICATE_TABLE,
 };

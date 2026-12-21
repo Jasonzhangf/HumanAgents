@@ -20,14 +20,15 @@
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
-    render_batch_triage_list, render_bento_grid, render_chip_btn, render_count_pill,
-    render_dot_label, render_empty_group_notice, render_empty_lane_notice,
-    render_entity_action_card, render_fold_trigger, render_hairline_table,
-    render_history_footer_link, render_history_task_tree_item_html,
-    render_inline_input_submit_row, render_live_task_tree_html, render_pill_tab_strip,
-    render_planar_group_box, render_sec_label, render_sec_label_raw, render_sec_label_spaced,
-    render_task_action_card, render_tool_trace_fold, render_unified_diff_card, BatchTriageConfig,
-    BentoTileSpec, ChipBtn, EntityCardSpec, InlineSubmitRowSpec, PlanarGroupRow, TabOption,
+    render_batch_triage_list, render_bento_grid, render_chip_btn, render_chip_btn_strip,
+    render_count_pill, render_dot_label, render_empty_group_notice, render_empty_lane_notice,
+    render_entity_action_card, render_fold_trigger, render_form_control_flex_row,
+    render_form_field_card, render_hairline_table, render_history_footer_link,
+    render_history_task_tree_item_html, render_inline_input_submit_row, render_live_task_tree_html,
+    render_pill_tab_strip, render_planar_group_box, render_sec_label, render_sec_label_raw,
+    render_sec_label_spaced, render_task_action_card, render_tool_trace_fold,
+    render_unified_diff_card, BatchTriageConfig, BentoTileSpec, ChipBtn, EntityCardSpec,
+    FormControlSpec, FormFieldRowSpec, InlineSubmitRowSpec, PlanarGroupRow, TabOption,
     ToolTraceItem, TriageItemRow,
 };
 use crate::ops::{
@@ -444,9 +445,9 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
             });
             let rev_fill = if rev_alert { "#ef4444" } else { "#22c55e" };
 
+            out.push_str(&render_sec_label("Agent 委派拓扑与状态脉冲", &format!("DAG ({})", scoped_tasks.len())));
             out.push_str(&format!(
-                r##"<div class="settings-sec-label"><span>Agent 委派拓扑与状态脉冲</span><span>DAG ({})</span></div><div class="group-box" style="padding:14px;"><svg viewBox="0 0 340 132" width="100%" height="132" fill="none" aria-label="Agent 调用拓扑图"><rect x="8" y="44" width="94" height="44" rx="10" fill="#1e1e1e" stroke="#ffffff" stroke-width="1.4"/><circle cx="22" cy="66" r="3.5" fill="#22c55e"/><text x="32" y="63" fill="#ffffff" font-size="11" font-weight="600">Explicit</text><text x="32" y="77" fill="#9e9e9e" font-size="9.5">交互主控</text><path d="M102 58 L138 32 M102 74 L138 100" stroke="#7a7a7a" stroke-width="1.4"/><rect x="138" y="10" width="96" height="42" rx="10" fill="#181818" stroke="#9e9e9e" stroke-width="1.2"/><circle cx="152" cy="31" r="3.5" fill="#22c55e"/><text x="162" y="28" fill="#ffffff" font-size="10.5">Worker ({worker_cnt})</text><text x="162" y="42" fill="#9e9e9e" font-size="9">执行编队</text><rect x="138" y="80" width="96" height="42" rx="10" fill="#181818" stroke="#ffffff" stroke-width="1.3"/><circle cx="152" cy="101" r="3.5" fill="{rev_fill}"/><text x="162" y="98" fill="#ffffff" font-size="10.5">Reviewer ({rev_cnt})</text><text x="162" y="112" fill="#d6d6d6" font-size="9">独立门禁</text><path d="M234 31 L262 64 M234 101 L262 68" stroke="#7a7a7a" stroke-width="1.3"/><rect x="262" y="45" width="70" height="42" rx="10" fill="#161616" stroke="#7a7a7a" stroke-width="1.2"/><circle cx="275" cy="66" r="3.5" fill="#22c55e"/><text x="284" y="64" fill="#ffffff" font-size="10">Auditor ({aud_cnt})</text><text x="284" y="77" fill="#9e9e9e" font-size="8.8">独立槽位</text></svg></div>"##,
-                scoped_tasks.len()
+                r##"<div class="group-box" style="padding:14px;"><svg viewBox="0 0 340 132" width="100%" height="132" fill="none" aria-label="Agent 调用拓扑图"><rect x="8" y="44" width="94" height="44" rx="10" fill="#1e1e1e" stroke="#ffffff" stroke-width="1.4"/><circle cx="22" cy="66" r="3.5" fill="#22c55e"/><text x="32" y="63" fill="#ffffff" font-size="11" font-weight="600">Explicit</text><text x="32" y="77" fill="#9e9e9e" font-size="9.5">交互主控</text><path d="M102 58 L138 32 M102 74 L138 100" stroke="#7a7a7a" stroke-width="1.4"/><rect x="138" y="10" width="96" height="42" rx="10" fill="#181818" stroke="#9e9e9e" stroke-width="1.2"/><circle cx="152" cy="31" r="3.5" fill="#22c55e"/><text x="162" y="28" fill="#ffffff" font-size="10.5">Worker ({worker_cnt})</text><text x="162" y="42" fill="#9e9e9e" font-size="9">执行编队</text><rect x="138" y="80" width="96" height="42" rx="10" fill="#181818" stroke="#ffffff" stroke-width="1.3"/><circle cx="152" cy="101" r="3.5" fill="{rev_fill}"/><text x="162" y="98" fill="#ffffff" font-size="10.5">Reviewer ({rev_cnt})</text><text x="162" y="112" fill="#d6d6d6" font-size="9">独立门禁</text><path d="M234 31 L262 64 M234 101 L262 68" stroke="#7a7a7a" stroke-width="1.3"/><rect x="262" y="45" width="70" height="42" rx="10" fill="#161616" stroke="#7a7a7a" stroke-width="1.2"/><circle cx="275" cy="66" r="3.5" fill="#22c55e"/><text x="284" y="64" fill="#ffffff" font-size="10">Auditor ({aud_cnt})</text><text x="284" y="77" fill="#9e9e9e" font-size="8.8">独立槽位</text></svg></div>"##
             ));
             if scoped_tasks.is_empty() {
                 out.push_str(&render_empty_group_notice("当前作用域暂无委派任务节点"));
@@ -458,18 +459,12 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
         }
         "design" => {
             out.push_str(&render_sec_label("新建多模型协同设计群聊 (Design Room)", "POST /api/op/design/new"));
-            out.push_str(&format!(
-                r#"<div class="group-box"><div class="mono-field-row"><input type="text" id="input-design-title" class="mono-input" placeholder="设计主题（可选，例如：高并发调度器重构）" autocomplete="off" />{}</div></div>"#,
-                render_inline_input_submit_row(&InlineSubmitRowSpec {
-                    input_id: "input-design-goal",
-                    value: "",
-                    placeholder: "输入设计目标与核心约束（自动分配 ≥3 模型会审）",
-                    submit_label: "+ 创建并启动",
-                    submit_attr: "data-bop-form",
-                    submit_val: "design-create",
-                    chip_submit: false,
-                })
-            ));
+            let d_row1 = [FormControlSpec::text("input-design-title", "", "设计主题（可选，例如：高并发调度器重构）")];
+            let d_row2 = [
+                FormControlSpec::text("input-design-goal", "", "输入设计目标与核心约束（自动分配 ≥3 模型会审）"),
+                FormControlSpec::bop_submit("+ 创建并启动", "design-create"),
+            ];
+            out.push_str(&render_form_field_card(&[FormFieldRowSpec::multi(&d_row1, &[&d_row2])]));
             out.push_str(&render_sec_label(&format!("活跃与历史设计会话 ({})", store.design_sessions.len()), "Sessions"));
             if !store.design_sessions.is_empty() {
                 for d in &store.design_sessions {
@@ -548,7 +543,6 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
             }
             let mut swarm_card = String::new();
             if let Some(proj) = store.active_project() {
-                let pid_esc = escape_html(&proj.id);
                 let next_pause = if proj.paused { "false" } else { "true" };
                 rows.push(PlanarGroupRow {
                     leading_icon: Some((
@@ -577,44 +571,25 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                     highlighted: false,
                 });
 
-                let cur_high = if proj.high_concurrency { "true" } else { "false" };
-                let next_high = if proj.high_concurrency { "false" } else { "true" };
-                let cur_berserk = if proj.berserk_mode { "true" } else { "false" };
-                let next_berserk = if proj.berserk_mode { "false" } else { "true" };
+                let (upd_op, del_op) = (format!("project:{}:update", proj.id), format!("project:{}:delete", proj.id));
+                let (cur_high, next_high) = if proj.high_concurrency { ("true", "false") } else { ("false", "true") };
+                let (cur_berserk, next_berserk) = if proj.berserk_mode { ("true", "false") } else { ("false", "true") };
                 let cur_max = proj.max_concurrency.max(1);
-                let mut preset_btns = String::new();
-                for n in [2u32, 4, 6, 8] {
-                    let st = if cur_max == n {
-                        "background:#ffffff;color:#000000;font-weight:650;"
-                    } else {
-                        ""
-                    };
-                    preset_btns.push_str(&format!(
-                        r#"<button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="true" data-bop-arg2="{n}" data-bop-arg3="{cur_berserk}" style="{st}">{n} 并发</button>"#
-                    ));
+                let cur_max_s = cur_max.to_string();
+                let high_lbl = if proj.high_concurrency { "Swarm 高并发：已开启 ✓" } else { "Swarm 高并发：已关闭" };
+                let berserk_lbl = if proj.berserk_mode { "狂暴模式 (Berserk)：已开启 ✓" } else { "狂暴模式 (Berserk)：已关闭" };
+                let mut swarm_btns = vec![
+                    ChipBtn::bop3(high_lbl, &upd_op, next_high, &cur_max_s, cur_berserk, proj.high_concurrency),
+                    ChipBtn::bop3(berserk_lbl, &upd_op, cur_high, &cur_max_s, next_berserk, proj.berserk_mode),
+                ];
+                for (n, ns, lbl) in [(2u32, "2", "2 并发"), (4, "4", "4 并发"), (6, "6", "6 并发"), (8, "8", "8 并发")] {
+                    swarm_btns.push(ChipBtn::bop3(lbl, &upd_op, "true", ns, cur_berserk, cur_max == n));
                 }
-                let high_style = if proj.high_concurrency {
-                    "background:#ffffff;color:#000000;font-weight:650;"
-                } else {
-                    ""
-                };
-                let berserk_style = if proj.berserk_mode {
-                    "background:#ffffff;color:#000000;font-weight:650;"
-                } else {
-                    ""
-                };
+                swarm_btns.push(ChipBtn::bop("移除项目 ×", &del_op, None, false));
                 swarm_card = format!(
-                    r#"<div class="settings-sec-label"><span>项目级 Swarm 并发与狂暴模式 (project.update)</span><span>上限 {cur_max}</span></div><div class="group-box" style="padding:11px 14px;"><div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;"><button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="{next_high}" data-bop-arg2="{cur_max}" data-bop-arg3="{cur_berserk}" style="{high_style}">{}</button><button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="{cur_high}" data-bop-arg2="{cur_max}" data-bop-arg3="{next_berserk}" style="{berserk_style}">{}</button>{preset_btns}<button type="button" class="chip-btn" data-bop="project:{pid_esc}:delete" title="从工作区移除此项目（不删除磁盘文件）">移除项目 ×</button></div></div>"#,
-                    if proj.high_concurrency {
-                        "Swarm 高并发：已开启 ✓"
-                    } else {
-                        "Swarm 高并发：已关闭"
-                    },
-                    if proj.berserk_mode {
-                        "狂暴模式 (Berserk)：已开启 ✓"
-                    } else {
-                        "狂暴模式 (Berserk)：已关闭"
-                    }
+                    "{}<div class=\"group-box\" style=\"padding:4px 14px 11px;\">{}</div>",
+                    render_sec_label("项目级 Swarm 并发与狂暴模式 (project.update)", &format!("上限 {cur_max}")),
+                    render_chip_btn_strip(&swarm_btns)
                 );
             }
             out.push_str(&render_planar_group_box(&rows));
@@ -634,9 +609,16 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
             }
         }
         "bugs" => {
-            out.push_str(
-                r#"<div class="settings-sec-label"><span>快速登记新缺陷 / 需求 (Bug & Feature Ledger)</span><span>Create</span></div><div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-bug-sev" class="mono-input" style="margin-top:0;width:82px;"><option value="P0">P0</option><option value="P1" selected>P1</option><option value="P2">P2</option><option value="P3">P3</option></select><select id="input-bug-kind" class="mono-input" style="margin-top:0;width:98px;"><option value="bug" selected>Bug</option><option value="feature">Feature</option></select><input type="text" id="input-bug-title" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入缺陷或需求标题..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="bug-create" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 登记</button></div></div></div>"#,
-            );
+            out.push_str(&render_sec_label("快速登记新缺陷 / 需求 (Bug & Feature Ledger)", "Create"));
+            const BUG_SEVS: &[(&str, &str)] = &[("P0", "P0"), ("P1", "P1"), ("P2", "P2"), ("P3", "P3")];
+            const BUG_KINDS: &[(&str, &str)] = &[("bug", "Bug"), ("feature", "Feature")];
+            let bug_ctrls = [
+                FormControlSpec::select("input-bug-sev", BUG_SEVS, "P1", 82),
+                FormControlSpec::select("input-bug-kind", BUG_KINDS, "bug", 98),
+                FormControlSpec::text("input-bug-title", "", "输入缺陷或需求标题..."),
+                FormControlSpec::bop_submit("+ 登记", "bug-create"),
+            ];
+            out.push_str(&render_form_field_card(&[FormFieldRowSpec::controls(&bug_ctrls)]));
             let rows: Vec<TriageItemRow> = store
                 .bugs
                 .iter()
@@ -683,9 +665,13 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
         }
         "tickets" => {
             out.push_str(&render_sec_label("新建结构化工单 (Ticket)", "Create"));
-            out.push_str(
-                r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-ticket-kind" class="mono-input" style="margin-top:0;width:108px;"><option value="feature" selected>Feature</option><option value="bug">Bug</option><option value="dev">Dev</option><option value="work">Work</option><option value="debug">Debug</option><option value="discussion">Discussion</option><option value="search">Search</option></select><input type="text" id="input-ticket-title" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入工单目标与验收条件..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="ticket-create" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 新建工单</button></div></div></div>"#,
-            );
+            const TICKET_KINDS: &[(&str, &str)] = &[("feature", "Feature"), ("bug", "Bug"), ("dev", "Dev"), ("work", "Work"), ("debug", "Debug"), ("discussion", "Discussion"), ("search", "Search")];
+            let tkt_ctrls = [
+                FormControlSpec::select("input-ticket-kind", TICKET_KINDS, "feature", 108),
+                FormControlSpec::text("input-ticket-title", "", "输入工单目标与验收条件..."),
+                FormControlSpec::bop_submit("+ 新建工单", "ticket-create"),
+            ];
+            out.push_str(&render_form_field_card(&[FormFieldRowSpec::controls(&tkt_ctrls)]));
             if !store.tickets.is_empty() {
                 out.push_str(&render_sec_label("结构化工单留痕（查看关联任务 / 完结 / 审计）", "Tickets"));
                 for t in &store.tickets {
@@ -849,19 +835,12 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
             } else {
                 "请求人工接管"
             };
+            let br_ctrls = [FormControlSpec::text("input-browser-url", &bs.url, "输入网址打开或导航..."), FormControlSpec::bop_submit("打开 / 导航", "browser-open")];
             out.push_str(&format!(
-                r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;"><span style="font-weight:600;color:#ffffff;">nn-browser 视口接管 ({})</span>{}</div><div style="display:flex;gap:6px;margin-bottom:10px;"><input type="text" id="input-browser-url" class="mono-input" style="margin-top:0;flex:1;" value="{}" placeholder="输入网址打开或导航..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="browser-open" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">打开 / 导航</button></div>"#,
+                r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;"><span style="font-weight:600;color:#ffffff;">nn-browser 视口接管 ({})</span>{}</div>{}"#, 
                 escape_html(&bs.device),
-                render_dot_label(
-                    if is_human {
-                        DotSemantic::Abnormal
-                    } else {
-                        DotSemantic::Normal
-                    },
-                    mode_text,
-                    true
-                ),
-                escape_html(&bs.url)
+                render_dot_label(if is_human { DotSemantic::Abnormal } else { DotSemantic::Normal }, mode_text, true),
+                render_form_control_flex_row(&br_ctrls, 0, 10)
             ));
             if let Some(ref data_url) = bs.frame_data_url {
                 out.push_str(&format!(
@@ -907,15 +886,16 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
             }
             out.push_str(&render_sec_label("跨 Agent 寻址直达与消息投递 (agent.comm)", "Addressing"));
             out.push_str(&render_planar_group_box(&addr_rows));
-            out.push_str(&format!(
-                r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">跨 Agent 定向协同投递（从 `{}` 发送至目标会话键）</div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-comm-to" class="mono-input" style="margin-top:0;width:150px;" value="{}" placeholder="目标如 global:auditor" autocomplete="off" /><input type="text" id="input-comm-body" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入协同消息内容..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="agent-comm" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">投递 ›</button></div></div></div>"#,
-                escape_html(&store.active_agent_key),
-                escape_html(&proj_exp)
-            ));
+            let comm_caption = format!("跨 Agent 定向协同投递（从 `{}` 发送至目标会话键）", store.active_agent_key);
+            let comm_ctrls = [
+                FormControlSpec::text_w("input-comm-to", &proj_exp, "目标如 global:auditor", 150),
+                FormControlSpec::text("input-comm-body", "", "输入协同消息内容..."),
+                FormControlSpec::bop_submit("投递 ›", "agent-comm"),
+            ];
+            out.push_str(&render_form_field_card(&[FormFieldRowSpec::captioned(&comm_caption, &comm_ctrls, &[])]));
 
-            out.push_str(
-                r#"<div class="settings-sec-label"><span>当前会话免审批安全目录白名单</span><span>Allowed Paths</span></div><div class="group-box">"#,
-            );
+            out.push_str(&render_sec_label("当前会话免审批安全目录白名单", "Allowed Paths"));
+            out.push_str(r#"<div class="group-box">"#);
             if store.allowed_paths.is_empty() {
                 let fallback_p = store
                     .active_project()
@@ -974,18 +954,15 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
             }
 
             out.push_str(&render_sec_label("注册新工作空间 (Workspace)", "POST /api/op/workspace/new"));
-            out.push_str(&format!(
-                r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">工作区名称（可选，留空自动取目录名）</div><input type="text" id="input-ws-name" class="mono-input" placeholder="例如：my-service" autocomplete="off" /></div><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">本地代码目录绝对路径 (cwd)</div>{}</div></div>"#,
-                render_inline_input_submit_row(&InlineSubmitRowSpec {
-                    input_id: "input-ws-cwd",
-                    value: "",
-                    placeholder: "/Volumes/extension/code/my-service",
-                    submit_label: "+ 注册工作区",
-                    submit_attr: "data-ui-act",
-                    submit_val: "create-workspace",
-                    chip_submit: false,
-                })
-            ));
+            let ws_r1 = [FormControlSpec::text("input-ws-name", "", "例如：my-service")];
+            let ws_r2 = [
+                FormControlSpec::text("input-ws-cwd", "", "/Volumes/extension/code/my-service"),
+                FormControlSpec::SubmitBtn { label: "+ 注册工作区", attr: "data-ui-act", val: "create-workspace", chip_style: false },
+            ];
+            out.push_str(&render_form_field_card(&[
+                FormFieldRowSpec::captioned("工作区名称（可选，留空自动取目录名）", &ws_r1, &[]),
+                FormFieldRowSpec::captioned("本地代码目录绝对路径 (cwd)", &ws_r2, &[]),
+            ]));
         }
         "memory" => {
             let rows: Vec<TriageItemRow> = store
@@ -1185,30 +1162,22 @@ fn render_media_preview(store: &UiV2AppStore) -> String {
 }
 
 fn render_html_preview(store: &UiV2AppStore) -> String {
-    let target = if store.preview_target.is_empty() {
-        "index.html"
-    } else {
-        store.preview_target.as_str()
-    };
+    let target = if store.preview_target.is_empty() { "index.html" } else { store.preview_target.as_str() };
     let raw_url = build_raw_media_url(&store.conn.active_url, target);
+    let open_btn = render_chip_btn(&ChipBtn::attr("新标签页打开 ↗", "data-open-ext-url", &raw_url, false));
     format!(
-        r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><strong style="color:#ffffff;">HTML 隔离沙箱预览</strong><button type="button" class="chip-btn" data-open-ext-url="{}">新标签页打开 ↗</button></div><div style="font-size:12px;color:#a0a0a0;margin-bottom:10px;">资源：<code>{}</code></div><iframe sandbox="allow-scripts" src="{}" title="HTML 预览" style="width:100%;height:420px;border:1px solid var(--line-1);border-radius:10px;background:#ffffff;"></iframe></div>"#,
-        escape_html(&raw_url),
+        r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><strong style="color:#ffffff;">HTML 隔离沙箱预览</strong>{open_btn}</div><div style="font-size:12px;color:#a0a0a0;margin-bottom:10px;">资源：<code>{}</code></div><iframe sandbox="allow-scripts" src="{}" title="HTML 预览" style="width:100%;height:420px;border:1px solid var(--line-1);border-radius:10px;background:#ffffff;"></iframe></div>"#,
         escape_html(target),
         escape_html(&raw_url)
     )
 }
 
 fn render_markdown_preview(store: &UiV2AppStore) -> String {
-    let title = if store.markdown_preview_title.is_empty() {
-        store.preview_target.as_str()
-    } else {
-        store.markdown_preview_title.as_str()
-    };
+    let title = if store.markdown_preview_title.is_empty() { store.preview_target.as_str() } else { store.markdown_preview_title.as_str() };
+    let dl_btn = render_chip_btn(&ChipBtn::attr("下载原文件 ↓", "data-open-raw-file", &store.preview_target, false));
     format!(
-        r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><strong style="color:#ffffff;">{}</strong><button type="button" class="chip-btn" data-open-raw-file="{}">下载原文件 ↓</button></div><div class="md-prose" style="color:#eaeaea;font-size:13.5px;line-height:1.68;">{}</div></div>"#,
+        r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><strong style="color:#ffffff;">{}</strong>{dl_btn}</div><div class="md-prose" style="color:#eaeaea;font-size:13.5px;line-height:1.68;">{}</div></div>"#,
         escape_html(title),
-        escape_html(&store.preview_target),
         render_safe_markdown_html(&store.markdown_preview_content)
     )
 }

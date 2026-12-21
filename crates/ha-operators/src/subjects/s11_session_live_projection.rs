@@ -163,12 +163,10 @@ fn match_tool_step_row(raw_name: &str) -> &'static ToolLiveStepProjectionRow {
 fn clip_clean_line(raw: &str, max_chars: usize) -> String {
     let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let trimmed = normalized.trim();
-    if trimmed.chars().count() <= max_chars {
+    if trimmed.char_indices().nth(max_chars).is_none() {
         return trimmed.to_string();
     }
-    let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
-    out.push('…');
-    out
+    crate::shared_chips::shared_clip_chars_with_suffix(trimmed, max_chars.saturating_sub(1), "…").0
 }
 
 fn shorten_path_tail(raw: &str) -> String {

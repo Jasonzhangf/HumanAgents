@@ -9,8 +9,9 @@ pub(crate) mod store;
 pub mod wasm_abi;
 
 pub use micro_chips::{
-    ui_v2_action_bar_card_chip, ui_v2_section_fold_chip, ActionBarCardReq, ChipBtn,
-    EntityCardSpec, InlineSubmitRowSpec, SectionFoldReq,
+    render_chip_btn, ui_v2_action_bar_card_chip, ui_v2_form_field_card_chip,
+    ui_v2_section_fold_chip, ActionBarCardReq, ChipBtn, EntityCardSpec, FormControlSpec,
+    FormFieldCardReq, FormFieldRowSpec, InlineSubmitRowSpec, SectionFoldReq,
 };
 pub use ops::typed_chip_pipe_op::{
     resolve_ui_v2_route, PrimaryScene, RouteTarget, UiRouteRow, UiV2ChipPolicyTable,
@@ -41,6 +42,7 @@ mod registry_governance_tests {
         ("UiV2McpPickerChip", "L1"),
         ("UiV2SectionFoldChip", "L1"),
         ("UiV2ActionBarCardChip", "L1"),
+        ("UiV2FormFieldCardChip", "L1"),
         ("UiV2AppShellCircuit", "L2"),
         ("UiV2SpaceIndexCircuit", "L2"),
         ("UiV2BorderlessStreamCircuit", "L2"),

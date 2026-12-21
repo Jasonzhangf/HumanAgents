@@ -1,5 +1,6 @@
 //! Tier-1 Shared Micro-Chip `MC13 UiV2ActionBarCardChip` (`O01 + O02 + O12`).
 
+use crate::micro_chips::form_field_card::{render_form_control_flex_row, FormControlSpec};
 use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, UiL0DomProjection, UiL0ViewGuard,
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
@@ -13,23 +14,35 @@ pub struct ChipBtn<'a> {
     pub attr1: (&'a str, &'a str),
     pub attr2: Option<(&'a str, &'a str)>,
     pub attr3: Option<(&'a str, &'a str)>,
+    pub attr4: Option<(&'a str, &'a str)>,
     pub primary: bool,
     pub danger: bool,
 }
 
 impl<'a> ChipBtn<'a> {
     pub const fn attr(label: &'a str, k: &'a str, v: &'a str, primary: bool) -> Self {
-        Self { label, attr1: (k, v), attr2: None, attr3: None, primary, danger: false }
+        Self { label, attr1: (k, v), attr2: None, attr3: None, attr4: None, primary, danger: false }
     }
     pub const fn bop(label: &'a str, op: &'a str, arg1: Option<&'a str>, primary: bool) -> Self {
         let attr2 = match arg1 { Some(a) => Some(("data-bop-arg1", a)), None => None };
-        Self { label, attr1: ("data-bop", op), attr2, attr3: None, primary, danger: false }
+        Self { label, attr1: ("data-bop", op), attr2, attr3: None, attr4: None, primary, danger: false }
+    }
+    pub const fn bop3(label: &'a str, op: &'a str, arg1: &'a str, arg2: &'a str, arg3: &'a str, primary: bool) -> Self {
+        Self {
+            label,
+            attr1: ("data-bop", op),
+            attr2: Some(("data-bop-arg1", arg1)),
+            attr3: Some(("data-bop-arg2", arg2)),
+            attr4: Some(("data-bop-arg3", arg3)),
+            primary,
+            danger: false,
+        }
     }
     pub const fn task_act(label: &'a str, act: &'a str, tid: &'a str, primary: bool) -> Self {
-        Self { label, attr1: ("data-task-act", act), attr2: Some(("data-tid", tid)), attr3: None, primary, danger: false }
+        Self { label, attr1: ("data-task-act", act), attr2: Some(("data-tid", tid)), attr3: None, attr4: None, primary, danger: false }
     }
     pub const fn task_danger(label: &'a str, act: &'a str, tid: &'a str) -> Self {
-        Self { label, attr1: ("data-task-act", act), attr2: Some(("data-tid", tid)), attr3: None, primary: false, danger: true }
+        Self { label, attr1: ("data-task-act", act), attr2: Some(("data-tid", tid)), attr3: None, attr4: None, primary: false, danger: true }
     }
     pub const fn with_attr2(mut self, k: &'a str, v: &'a str) -> Self { self.attr2 = Some((k, v)); self }
     pub const fn with_attr3(mut self, k: &'a str, v: &'a str) -> Self { self.attr3 = Some((k, v)); self }
@@ -102,7 +115,7 @@ fn push_btn_html(out: &mut String, btn: &ChipBtn<'_>) {
     let cls = if btn.danger { "chip-btn is-danger" } else { "chip-btn" };
     let st = if btn.primary { r#" style="background:#ffffff;color:#000000;font-weight:650;""# } else { "" };
     out.push_str(&format!(r#"<button type="button" class="{cls}"{st} {}="{}""#, escape_html(btn.attr1.0), escape_html(btn.attr1.1)));
-    for (k, v) in [btn.attr2, btn.attr3].into_iter().flatten() {
+    for (k, v) in [btn.attr2, btn.attr3, btn.attr4].into_iter().flatten() {
         out.push_str(&format!(r#" {}="{}""#, escape_html(k), escape_html(v)));
     }
     out.push_str(&format!(">{}</button>", escape_html(btn.label)));
@@ -137,12 +150,16 @@ fn emit_action_bar_card_html(req: ActionBarCardReq<'_>) -> String {
             o
         }
         ActionBarCardReq::InlineSubmitRow(spec) => {
-            let val_attr = if spec.value.is_empty() { String::new() } else { format!(r#" value="{}""#, escape_html(spec.value)) };
-            let cls = if spec.chip_submit { "chip-btn" } else { "mini-pill-action" };
-            format!(
-                r#"<div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="{}" class="mono-input" style="margin-top:0;flex:1;"{val_attr} placeholder="{}" autocomplete="off" /><button type="button" class="{cls}" {}="{}" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">{}</button></div>"#,
-                escape_html(spec.input_id), escape_html(spec.placeholder), escape_html(spec.submit_attr), escape_html(spec.submit_val), escape_html(spec.submit_label)
-            )
+            let controls = [
+                FormControlSpec::text(spec.input_id, spec.value, spec.placeholder),
+                FormControlSpec::SubmitBtn {
+                    label: spec.submit_label,
+                    attr: spec.submit_attr,
+                    val: spec.submit_val,
+                    chip_style: spec.chip_submit,
+                },
+            ];
+            render_form_control_flex_row(&controls, 6, 0)
         }
     }
 }

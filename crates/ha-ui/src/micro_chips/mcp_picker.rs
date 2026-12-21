@@ -1,9 +1,10 @@
-//! Tier-1 Shared Micro-Chip `MC11 UiV2McpPickerChip` (`O01 + O02 + MC01 + MC02 + MC12 + MC13`).
+//! Tier-1 Shared Micro-Chip `MC11 UiV2McpPickerChip` (`O01 + O02 + MC01 + MC02 + MC12 + MC13 + MC14`).
 
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::action_bar_card::{
     render_chip_btn, render_entity_action_card, ChipBtn, EntityCardSpec,
 };
+use crate::micro_chips::form_field_card::{render_form_field_card, FormControlSpec, FormFieldRowSpec};
 use crate::micro_chips::planar_group_list::{render_planar_group_box, PlanarGroupRow};
 use crate::micro_chips::section_fold::{render_empty_group_notice, render_sec_label};
 use crate::micro_chips::status_semantic::render_dot_label;
@@ -281,9 +282,17 @@ fn emit_mcp_picker_html(req: McpPickerReq<'_>) -> String {
             "新增 / 更新 MCP 服务 (PUT /api/mcp/servers/{name})",
             "Upsert",
         ));
-        out.push_str(
-            r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><input type="text" id="input-mcp-name" class="mono-input" style="margin-top:0;flex:1;" placeholder="服务名 (如 playwright)" autocomplete="off" /><select id="input-mcp-transport" class="mono-input" style="margin-top:0;width:138px;"><option value="stdio" selected>stdio 本地进程</option><option value="streamable_http">Streamable HTTP</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-mcp-target" class="mono-input" style="margin-top:0;flex:1;" placeholder="命令 (如 npx) 或远端 MCP Endpoint" autocomplete="off" /><input type="text" id="input-mcp-args" class="mono-input" style="margin-top:0;flex:1;" placeholder="stdio 参数（空格分隔，HTTP 留空）" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="mcp-upsert" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 保存 MCP</button></div></div></div>"#,
-        );
+        const MCP_TRANSPORTS: &[(&str, &str)] = &[("stdio", "stdio 本地进程"), ("streamable_http", "Streamable HTTP")];
+        let line1 = [
+            FormControlSpec::text("input-mcp-name", "", "服务名 (如 playwright)"),
+            FormControlSpec::select("input-mcp-transport", MCP_TRANSPORTS, "stdio", 138),
+        ];
+        let line2 = [
+            FormControlSpec::text("input-mcp-target", "", "命令 (如 npx) 或远端 MCP Endpoint"),
+            FormControlSpec::text("input-mcp-args", "", "stdio 参数（空格分隔，HTTP 留空）"),
+            FormControlSpec::bop_submit("+ 保存 MCP", "mcp-upsert"),
+        ];
+        out.push_str(&render_form_field_card(&[FormFieldRowSpec::multi(&line1, &[&line2])]));
     } else {
         let jump_rows = vec![PlanarGroupRow::interactive(
             Some((IconId::SysGear, DotSemantic::None)),

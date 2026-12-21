@@ -510,15 +510,7 @@ impl KernelRuntime {
         } else {
             proj
         };
-        let role_seg = match ConsoleAgentRole::from_agent_key(agent_key) {
-            ConsoleAgentRole::Ceo => "ceo",
-            ConsoleAgentRole::Explicit => "explicit",
-            ConsoleAgentRole::Implicit => "implicit",
-            ConsoleAgentRole::Memory => "memory",
-            ConsoleAgentRole::Patrol => "patrol",
-            ConsoleAgentRole::Auditor => "auditor",
-            ConsoleAgentRole::TechMaster => "tech_master",
-        };
+        let role_seg = ConsoleAgentRole::from_agent_key(agent_key).as_str();
         let session_seg = ticket_or_session
             .map(str::trim)
             .filter(|s| !s.is_empty())

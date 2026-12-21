@@ -119,42 +119,7 @@ fn role_display_name(role_code: &str) -> &'static str {
     }
 }
 
-fn role_code_for_actor(actor_key: &str, subagent_role: Option<SubagentRole>) -> &'static str {
-    let trimmed = actor_key.trim();
-    if subagent_role.is_none() {
-        if trimmed == "user" {
-            return "user";
-        } else if trimmed.starts_with("system:") {
-            return "system";
-        }
-    }
-    let id = shared_actor_role_identity(trimmed, subagent_role, false);
-    if id.is_worker {
-        "worker"
-    } else if id.is_reviewer {
-        "reviewer"
-    } else if matches!(subagent_role, Some(SubagentRole::Auditor)) {
-        "auditor"
-    } else if matches!(subagent_role, Some(SubagentRole::TechMaster)) {
-        "tech_master"
-    } else if id.is_ceo {
-        "ceo"
-    } else if id.is_explicit {
-        "explicit"
-    } else if id.is_implicit {
-        "implicit"
-    } else {
-        match ConsoleAgentRole::from_agent_key(trimmed) {
-            ConsoleAgentRole::Ceo => "ceo",
-            ConsoleAgentRole::Explicit => "explicit",
-            ConsoleAgentRole::Implicit => "implicit",
-            ConsoleAgentRole::Patrol => "patrol",
-            ConsoleAgentRole::Memory => "memory",
-            ConsoleAgentRole::Auditor => "auditor",
-            ConsoleAgentRole::TechMaster => "tech_master",
-        }
-    }
-}
+
 
 fn extract_non_global_project_from_actor(key: &str) -> Option<&str> {
     let (prefix, _) = key.trim().split_once(':')?;
@@ -218,21 +183,20 @@ fn resolve_task_hierarchy_titles(
             .filter(|t| !t.is_empty())
     });
 
-    let mut cur_id = s.task_id.as_str();
-    let mut visited: HashSet<&str> = HashSet::from([cur_id]);
-    while let Some(next_pid) = ctx
-        .snaps_by_id
-        .get(cur_id)
-        .and_then(|n| n.parent_task_id.as_deref())
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-    {
-        if !visited.insert(next_pid) {
-            break;
-        }
-        cur_id = next_pid;
-    }
-    let effective_root_id = (cur_id != s.task_id).then(|| cur_id.to_string());
+    let walk_root = crate::shared_chips::task_ancestry_walker_chip()
+        .run(
+            &crate::shared_chips::SharedChipPolicyTable,
+            crate::shared_chips::TaskAncestryWalkerRequest {
+                tasks: &ctx.snaps_by_id,
+                task_id: &s.task_id,
+                snapshot: Some(s),
+                max_hops: 64,
+                close_mode: crate::shared_chips::AncestryCloseMode::Terminal,
+            },
+        )
+        .map(|o| o.root_id)
+        .unwrap_or_else(|_| s.task_id.clone());
+    let effective_root_id = (walk_root != s.task_id).then_some(walk_root);
     let root_title = effective_root_id.as_deref().and_then(|rid| {
         ctx.snaps_by_id
             .get(rid)
@@ -258,7 +222,7 @@ fn format_actor_key_display(
     } else {
         resolve_project_display_name(ctx, proj_id)
     };
-    let role_code = role_code_for_actor(trimmed, None);
+    let role_code = ha_types::actor_role_code(trimmed, None, false);
     format_source_actor_label(proj_id, &proj_name, role_code)
 }
 
@@ -315,9 +279,9 @@ fn resolve_task_source_attribution(
             .unwrap_or("")
     };
     let source_role = if preferred_actor.is_some() && actor_key == preferred_actor.unwrap_or("") {
-        role_code_for_actor(actor_key, None)
+        ha_types::actor_role_code(actor_key, None, false)
     } else {
-        role_code_for_actor(actor_key, snap.subagent_role)
+        ha_types::actor_role_code(actor_key, snap.subagent_role, false)
     };
     let source_actor_label =
         format_source_actor_label(&source_project_id, &source_project_name, source_role);
@@ -350,7 +314,7 @@ pub fn build_activity_feed(snap: &TaskSnapshot) -> Vec<Value> {
             "ts": ckpt.created_at,
             "kind": "checkpoint",
             "label": if ckpt.outcome == "succeeded" { "阶段提交" } else { "阶段记录" },
-            "summary": ckpt.summary.chars().take(180).collect::<String>(),
+            "summary": crate::shared_chips::shared_clip_chars_with_suffix(&ckpt.summary, 180, "").0,
         }));
     }
     if snap.checkpoints.is_empty() {
@@ -359,7 +323,7 @@ pub fn build_activity_feed(snap: &TaskSnapshot) -> Vec<Value> {
                 "ts": ckpt.created_at,
                 "kind": "checkpoint",
                 "label": if ckpt.outcome == "succeeded" { "阶段提交" } else { "阶段记录" },
-                "summary": ckpt.summary.chars().take(180).collect::<String>(),
+                "summary": crate::shared_chips::shared_clip_chars_with_suffix(&ckpt.summary, 180, "").0,
             }));
         }
     }
@@ -368,7 +332,7 @@ pub fn build_activity_feed(snap: &TaskSnapshot) -> Vec<Value> {
             "ts": rec.issued_at,
             "kind": "review",
             "label": if shared_evaluate_review_receipt(rec, &snap.task_id, snap.delivery_version).is_approved_verdict { "审查通过" } else { "审查打回" },
-            "summary": rec.summary.chars().take(180).collect::<String>(),
+            "summary": crate::shared_chips::shared_clip_chars_with_suffix(&rec.summary, 180, "").0,
         }));
     }
     if let Some(note) = snap
@@ -381,7 +345,7 @@ pub fn build_activity_feed(snap: &TaskSnapshot) -> Vec<Value> {
             "ts": snap.updated_at,
             "kind": "progress",
             "label": "最新进展",
-            "summary": note.chars().take(180).collect::<String>(),
+            "summary": crate::shared_chips::shared_clip_chars_with_suffix(note, 180, "").0,
         }));
     }
     if feed.len() > 10 {

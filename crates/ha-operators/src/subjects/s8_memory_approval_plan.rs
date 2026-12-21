@@ -293,14 +293,8 @@ where
 /// Pure character-capped Markdown clipper appending `\n...(truncated)` when truncated.
 pub fn clip_markdown_chars_pure(raw: &str, max_chars: usize) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let clipped: String = trimmed.chars().take(max_chars).collect();
-    Some(if trimmed.chars().count() > max_chars {
-        format!("{clipped}\n...(truncated)")
-    } else {
-        clipped
+    (!trimmed.is_empty()).then(|| {
+        crate::shared_chips::shared_clip_chars_with_suffix(trimmed, max_chars, "\n...(truncated)").0
     })
 }
 
@@ -686,21 +680,24 @@ fn synthesize_memory_audit_inbox_and_task_plan(
         .map(|c| c.summary.as_str())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(closed.output.as_str());
-    let clipped_title: String = closed
-        .title
-        .chars()
-        .take(ctx.policy.audit_title_max_chars)
-        .collect();
+    let clipped_title = crate::shared_chips::shared_clip_chars_with_suffix(
+        &closed.title,
+        ctx.policy.audit_title_max_chars,
+        "",
+    )
+    .0;
     let task_title = format!("{marker} {clipped_title}");
 
     let inbox = MemoryAuditInboxPlan {
         target_agent_key: memory_agent_key.clone(),
         project_id: project_id.clone(),
         title: task_title.clone(),
-        summary: summary
-            .chars()
-            .take(ctx.policy.inbox_summary_max_chars)
-            .collect(),
+        summary: crate::shared_chips::shared_clip_chars_with_suffix(
+            summary,
+            ctx.policy.inbox_summary_max_chars,
+            "",
+        )
+        .0,
         dedupe_key: format!("memory_task:{}", closed.task_id),
         ref_task_id: closed.task_id.clone(),
         ref_ticket_id: closed.ticket_id.clone(),

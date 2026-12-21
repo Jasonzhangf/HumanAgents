@@ -12,8 +12,8 @@
       "sha256": "450d4751a1e47d8ef548b5729a23d4b7785e0ffd12240707288b16c27a3f3afb"
     },
     "ha_ui.wasm": {
-      "bytes": 942615,
-      "sha256": "bcd52a54b6f078dcaa9737ff2b2f5d757ff7040bc58b0039bc03bc81f97810ed"
+      "bytes": 719240,
+      "sha256": "60d0cedefb2973acff816fcf449ecb1764fd06d3cee36fc14d875b6220ba7962"
     }
   }
 }

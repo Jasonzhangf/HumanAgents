@@ -407,15 +407,7 @@ fn render_ask_user_card(turn_id: &str, ask: &AskUserCard) -> String {
 }
 
 fn fmt_compact_tokens_int(tokens: u64) -> String {
-    if tokens >= 1_000_000 {
-        let tenths = tokens / 100_000;
-        format!("{}.{}M tok", tenths / 10, tenths % 10)
-    } else if tokens >= 1_000 {
-        let tenths = tokens / 100;
-        format!("{}.{}K tok", tenths / 10, tenths % 10)
-    } else {
-        format!("{tokens} tok")
-    }
+    ha_types::format_compact_metric_u64(tokens, 1_000, " tok")
 }
 
 fn fmt_cache_pct_int(cached: u64, input: u64) -> Option<String> {

@@ -234,23 +234,11 @@ impl KernelRuntime {
                                         role,
                                         snap.subagent_role,
                                     );
-                                    let role_label = snap
-                                        .subagent_role
-                                        .map(|r| match r {
-                                            ha_types::SubagentRole::Worker => "worker",
-                                            ha_types::SubagentRole::Reviewer => "reviewer",
-                                            ha_types::SubagentRole::Auditor => "auditor",
-                                            ha_types::SubagentRole::TechMaster => "tech_master",
-                                        })
-                                        .unwrap_or(match role {
-                                            ConsoleAgentRole::Ceo => "ceo",
-                                            ConsoleAgentRole::Explicit => "explicit",
-                                            ConsoleAgentRole::Implicit => "implicit",
-                                            ConsoleAgentRole::Memory => "memory",
-                                            ConsoleAgentRole::Patrol => "patrol",
-                                            ConsoleAgentRole::Auditor => "auditor",
-                                            ConsoleAgentRole::TechMaster => "tech_master",
-                                        });
+                                    let role_label = ha_operators::shared_chips::actor_role_code_for_agent(
+                                        holder,
+                                        snap.subagent_role,
+                                        false,
+                                    );
                                     let telemetry_msg = existing_telemetry.unwrap_or_else(|| {
                                         ha_operators::context_op::build_turn_telemetry_tail_message(
                                             &ha_operators::context_op::TurnTelemetrySnapshot {

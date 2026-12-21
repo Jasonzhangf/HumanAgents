@@ -811,3 +811,57 @@ pub fn task_ancestry_all_closed_with_depth(
     }
     (true, depth)
 }
+
+// ============================================================================
+// Cross-crate actor role code & UTF-8 text/token formatting kernels
+// ============================================================================
+
+pub fn actor_role_code_for_agent(
+    actor_key: &str,
+    subagent_role: Option<SubagentRole>,
+    is_design_member: bool,
+) -> &'static str {
+    let trimmed = actor_key.trim();
+    let id = actor_role_identity(trimmed, subagent_role, is_design_member);
+    if id.is_worker { "worker" }
+    else if id.is_reviewer { "reviewer" }
+    else if id.is_auditor { "auditor" }
+    else if id.is_tech_master { "tech_master" }
+    else if id.is_ceo { "ceo" }
+    else if id.is_explicit { "explicit" }
+    else if id.is_implicit { "implicit" }
+    else { ConsoleAgentRole::from_agent_key(trimmed).as_str() }
+}
+
+pub fn actor_role_code(actor_key: &str, subagent_role: Option<SubagentRole>, is_design_member: bool) -> &'static str {
+    let trimmed = actor_key.trim();
+    if subagent_role.is_none() {
+        if trimmed == "user" { return "user"; }
+        if trimmed.starts_with("system:") { return "system"; }
+    }
+    actor_role_code_for_agent(trimmed, subagent_role, is_design_member)
+}
+
+pub fn clip_chars_with_suffix(text: &str, max_chars: usize, suffix: &str) -> (String, bool) {
+    match text.char_indices().nth(max_chars) {
+        None => (text.to_string(), false),
+        Some((idx, _)) => (format!("{}{suffix}", &text[..idx]), true),
+    }
+}
+
+pub fn truncate_utf8_lossy_tail(bytes: &[u8], max_bytes: usize) -> String {
+    let slice = if bytes.len() > max_bytes { &bytes[bytes.len() - max_bytes..] } else { bytes };
+    String::from_utf8_lossy(slice).into_owned()
+}
+
+pub fn format_compact_metric_u64(value: u64, k_threshold: u64, unit_suffix: &str) -> String {
+    if value >= 1_000_000 {
+        let t = value / 100_000;
+        format!("{}.{}M{unit_suffix}", t / 10, t % 10)
+    } else if value >= k_threshold.max(1_000) {
+        let t = value / 100;
+        format!("{}.{}K{unit_suffix}", t / 10, t % 10)
+    } else {
+        format!("{value}{unit_suffix}")
+    }
+}

@@ -4,9 +4,10 @@
 
 use ha_types::TaskSnapshot;
 pub use ha_types::{
-    actor_project_attribution, evaluate_task_project_scope, lookup_task_lifecycle_flags,
+    actor_project_attribution, actor_role_code, actor_role_code_for_agent, clip_chars_with_suffix,
+    evaluate_task_project_scope, format_compact_metric_u64, lookup_task_lifecycle_flags,
     shared_task_in_project_scope, task_ancestry_all_closed_with_depth, task_ancestry_root,
-    task_ancestry_root_ref, task_has_ancestor, SharedProjectScopeOutcome,
+    task_ancestry_root_ref, task_has_ancestor, truncate_utf8_lossy_tail, SharedProjectScopeOutcome,
 };
 use std::collections::HashMap;
 
@@ -136,15 +137,6 @@ fn s5_budget_decide(c: &S5ToolBatchPolicyTable, r: S5ToolBatchBudgetRequest) -> 
     Ok(S5ToolBatchBudgetOutput { consumed_calls, denials })
 }
 
-fn clip_chars_pure(text: &str, max_chars: usize, suffix: &str) -> (String, bool) {
-    if text.chars().count() <= max_chars {
-        return (text.to_string(), false);
-    }
-    let mut cut: String = text.chars().take(max_chars).collect();
-    cut.push_str(suffix);
-    (cut, true)
-}
-
 /// Single owner for bounded/deduped turn file-change persistence.
 pub fn shared_bound_file_changes_for_persistence(
     changes: &[ha_types::FileChangeRecord],
@@ -190,7 +182,7 @@ pub fn shared_bound_file_changes_for_persistence(
         rec.diff = if idx < with_diff {
             rec.diff
                 .as_deref()
-                .map(|d| clip_chars_pure(d, max_diff_chars, "\n... (diff truncated)").0)
+                .map(|d| shared_clip_chars_with_suffix(d, max_diff_chars, "\n... (diff truncated)").0)
         } else {
             None
         };
@@ -807,31 +799,8 @@ fn shared_task_card_project(
         .or(snap.agent_key.as_deref())
         .unwrap_or("");
     let role_id = shared_actor_role_identity(actor_key, snap.subagent_role, snap.is_design_member());
-    let role_label = if role_id.is_worker {
-        "worker"
-    } else if role_id.is_reviewer {
-        "reviewer"
-    } else if matches!(snap.subagent_role, Some(ha_types::SubagentRole::Auditor)) {
-        "auditor"
-    } else if matches!(snap.subagent_role, Some(ha_types::SubagentRole::TechMaster)) {
-        "tech_master"
-    } else if role_id.is_ceo {
-        "ceo"
-    } else if role_id.is_explicit {
-        "explicit"
-    } else if role_id.is_implicit {
-        "implicit"
-    } else {
-        match ha_types::ConsoleAgentRole::from_agent_key(actor_key) {
-            ha_types::ConsoleAgentRole::Ceo => "ceo",
-            ha_types::ConsoleAgentRole::Explicit => "explicit",
-            ha_types::ConsoleAgentRole::Implicit => "implicit",
-            ha_types::ConsoleAgentRole::Patrol => "patrol",
-            ha_types::ConsoleAgentRole::Memory => "memory",
-            ha_types::ConsoleAgentRole::Auditor => "auditor",
-            ha_types::ConsoleAgentRole::TechMaster => "tech_master",
-        }
-    };
+    let role_label =
+        actor_role_code_for_agent(actor_key, snap.subagent_role, snap.is_design_member());
     let has_valid_approved_review = snap.review_receipts.iter().any(|rcpt| {
         shared_evaluate_review_receipt(rcpt, &snap.task_id, snap.delivery_version).is_valid_approval
     });
@@ -870,6 +839,46 @@ pub fn shared_task_card_projection_chip<'a>() -> impl CompositeChip<SharedChipPo
             ),
         ],
     )
+}
+
+/// L1-6: Cross-subject UTF-8 text clipping, byte-tail extraction & compact token metric chip.
+#[derive(Debug, Clone, Copy)]
+pub enum SharedTextFormatRequest<'a> {
+    ClipHead { text: &'a str, max_chars: usize, suffix: &'a str },
+    ByteTail { bytes: &'a [u8], max_bytes: usize },
+    CompactMetric { value: u64, k_threshold: u64, unit_suffix: &'a str },
+}
+const _: () = assert!(std::mem::size_of::<SharedTextFormatRequest<'static>>() <= 64);
+
+fn shared_text_format_validate<'a>(_c: &SharedChipPolicyTable, r: SharedTextFormatRequest<'a>) -> Result<SharedTextFormatRequest<'a>, String> { Ok(r) }
+fn shared_text_format_eval(_c: &SharedChipPolicyTable, r: SharedTextFormatRequest<'_>) -> Result<String, String> {
+    Ok(match r {
+        SharedTextFormatRequest::ClipHead { text, max_chars, suffix } => clip_chars_with_suffix(text, max_chars, suffix).0,
+        SharedTextFormatRequest::ByteTail { bytes, max_bytes } => truncate_utf8_lossy_tail(bytes, max_bytes),
+        SharedTextFormatRequest::CompactMetric { value, k_threshold, unit_suffix } => format_compact_metric_u64(value, k_threshold, unit_suffix),
+    })
+}
+
+#[compile_chips(typed)]
+pub fn shared_text_and_token_format_chip<'a>() -> impl CompositeChip<SharedChipPolicyTable, SharedTextFormatRequest<'a>, String> {
+    StaticChain::bind_chips("SharedTextAndTokenFormatChip", "text_format_request", "formatted_text_output", [
+        Chip::new("ValidateSharedTextAndTokenFormatChip", "text_format_request", "validated_text_format", Effect::Pure, shared_text_format_validate),
+        Chip::new("SharedTextAndTokenFormatChip", "validated_text_format", "formatted_text_output", Effect::Pure, shared_text_format_eval),
+    ])
+}
+
+pub fn shared_clip_chars_with_suffix(text: &str, max_chars: usize, suffix: &str) -> (String, bool) {
+    if text.char_indices().nth(max_chars).is_none() { return (text.to_string(), false); }
+    let out = shared_text_and_token_format_chip().run(&SharedChipPolicyTable, SharedTextFormatRequest::ClipHead { text, max_chars, suffix }).expect("SharedTextAndTokenFormatChip ClipHead is infallible");
+    (out, true)
+}
+
+pub fn shared_truncate_byte_tail(bytes: &[u8], max_bytes: usize) -> String {
+    shared_text_and_token_format_chip().run(&SharedChipPolicyTable, SharedTextFormatRequest::ByteTail { bytes, max_bytes }).expect("SharedTextAndTokenFormatChip ByteTail is infallible")
+}
+
+pub fn shared_format_compact_tokens(tokens: u64) -> String {
+    shared_text_and_token_format_chip().run(&SharedChipPolicyTable, SharedTextFormatRequest::CompactMetric { value: tokens, k_threshold: 1_000, unit_suffix: "" }).expect("SharedTextAndTokenFormatChip CompactMetric is infallible")
 }
 
 #[cfg(test)]

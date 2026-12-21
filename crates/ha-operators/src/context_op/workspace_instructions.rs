@@ -343,16 +343,8 @@ pub fn scan_workspace_instructions_from_disk_with_options(
 }
 
 pub(crate) fn cap_text(raw: &str, max_chars: usize) -> Option<String> {
-    if max_chars == 0 || raw.is_empty() {
-        return None;
-    }
-    let count = raw.chars().count();
-    if count <= max_chars {
-        Some(raw.to_string())
-    } else {
-        let clipped: String = raw.chars().take(max_chars).collect();
-        Some(format!("{clipped}\n...(truncated)"))
-    }
+    (max_chars > 0 && !raw.is_empty())
+        .then(|| crate::shared_chips::shared_clip_chars_with_suffix(raw, max_chars, "\n...(truncated)").0)
 }
 
 pub(crate) fn select_role_workspace_breakdown_only(

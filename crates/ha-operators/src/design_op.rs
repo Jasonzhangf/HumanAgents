@@ -97,7 +97,7 @@ pub fn is_round_unanimously_approved(
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
-    crate::projection_op::truncate_chars_with_suffix(s.trim(), max_chars, "…")
+    crate::shared_chips::shared_clip_chars_with_suffix(s.trim(), max_chars, "…").0
 }
 
 /// Builds the static, KV-cache-friendly prefix shared across all rounds of a Design session.

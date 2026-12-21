@@ -76,15 +76,7 @@ pub fn role_routing_key_for_task_with_subagent(
         }
     }
     let owner = crate::fsm::effective_execution_holder(snap);
-    match ConsoleAgentRole::from_agent_key(owner) {
-        ConsoleAgentRole::Ceo => "ceo",
-        ConsoleAgentRole::Explicit => "explicit",
-        ConsoleAgentRole::Implicit => "implicit",
-        ConsoleAgentRole::Memory => "memory",
-        ConsoleAgentRole::Patrol => "patrol",
-        ConsoleAgentRole::Auditor => "auditor",
-        ConsoleAgentRole::TechMaster => "tech_master",
-    }
+    ConsoleAgentRole::from_agent_key(owner).as_str()
 }
 
 /// Resolves the effective `SubagentDefaultConfig` for `role_key`, preserving backward

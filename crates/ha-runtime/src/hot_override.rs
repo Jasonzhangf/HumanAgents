@@ -50,14 +50,7 @@ fn format_version_id(seq: u64) -> String {
     format!("v{seq:04}")
 }
 
-fn truncate_tail(bytes: &[u8], max_bytes: usize) -> String {
-    let slice = if bytes.len() > max_bytes {
-        &bytes[bytes.len() - max_bytes..]
-    } else {
-        bytes
-    };
-    String::from_utf8_lossy(slice).to_string()
-}
+
 
 fn copy_dir_files(src: &Path, dst: &Path) -> Result<(), String> {
     if !src.is_dir() {
@@ -200,7 +193,7 @@ fn run_script_with_timeout(
     Ok((
         status.success(),
         String::from_utf8_lossy(&stdout_buf).to_string(),
-        truncate_tail(&stderr_buf, TEST_OUTPUT_TAIL_BYTES),
+        ha_operators::shared_chips::shared_truncate_byte_tail(&stderr_buf, TEST_OUTPUT_TAIL_BYTES),
         elapsed_ms,
     ))
 }
@@ -1031,7 +1024,7 @@ impl KernelRuntime {
                     "name": name,
                     "ok": ok,
                     "elapsedMs": elapsed_ms,
-                    "stdoutTail": truncate_tail(stdout.as_bytes(), TEST_OUTPUT_TAIL_BYTES),
+                    "stdoutTail": ha_operators::shared_chips::shared_truncate_byte_tail(stdout.as_bytes(), TEST_OUTPUT_TAIL_BYTES),
                     "stderrTail": stderr,
                 }));
                 if !ok {
@@ -1126,7 +1119,7 @@ impl KernelRuntime {
                     "name": name,
                     "ok": ok,
                     "elapsedMs": elapsed_ms,
-                    "stdoutTail": truncate_tail(stdout.as_bytes(), TEST_OUTPUT_TAIL_BYTES),
+                    "stdoutTail": ha_operators::shared_chips::shared_truncate_byte_tail(stdout.as_bytes(), TEST_OUTPUT_TAIL_BYTES),
                     "stderrTail": stderr,
                 }));
                 if !ok {
@@ -1702,269 +1695,86 @@ impl KernelRuntime {
                 .ok_or_else(|| format!("invalid `kind` `{raw}` (expected skill|prompt|tool)"))
         };
         let resolve_id = || -> Result<String, String> {
-            let id = body
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| target_id.trim());
-            if id.is_empty() || id == "global" {
-                return Err("missing required `id`".to_string());
-            }
+            let id = body.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or_else(|| target_id.trim());
+            if id.is_empty() || id == "global" { return Err("missing required `id`".to_string()); }
             validate_override_slug(id)?;
             Ok(id.to_string())
+        };
+        let parse_mode = || body.get("mode").and_then(Value::as_str).and_then(|s| match s {
+            "overlay" => Some(PromptOverrideMode::Overlay),
+            "replace" => Some(PromptOverrideMode::Replace),
+            _ => None,
+        });
+        let parse_stage_input = |kind: HotOverrideKind, id: String, default_reason: &str, mode_ov: Option<PromptOverrideMode>, fb_ov: Option<bool>| -> Result<HotOverrideStageInput, String> {
+            let parse_map = |field: &str| -> Result<Option<BTreeMap<String, String>>, String> {
+                let Some(v) = body.get(field).filter(|v| !v.is_null()) else { return Ok(None); };
+                let obj = v.as_object().ok_or_else(|| format!("`{field}` must be an object"))?;
+                let mut map = BTreeMap::new();
+                for (k, val) in obj {
+                    map.insert(k.clone(), val.as_str().ok_or_else(|| format!("`{field}.{k}` must be a string"))?.to_string());
+                }
+                Ok(Some(map))
+            };
+            let manifest = match body.get("manifest") {
+                Some(v) if !v.is_null() => Some(serde_json::from_value::<HotToolManifest>(v.clone()).map_err(|e| format!("invalid `manifest`: {e}"))?),
+                _ => None,
+            };
+            Ok(HotOverrideStageInput {
+                kind,
+                id,
+                mode: mode_ov.or_else(parse_mode),
+                content: body.get("content").and_then(Value::as_str).map(ToString::to_string),
+                manifest,
+                scripts: parse_map("scripts")?,
+                tests: parse_map("tests")?,
+                reason: body.get("reason").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(default_reason).to_string(),
+                allow_builtin_fallback: fb_ov.or_else(|| body.get("allowBuiltinFallback").and_then(Value::as_bool)),
+            })
         };
         match action {
             "list" => Ok(self.hot_override_status_json()),
             "inspect" => {
-                let kind = parse_kind()?;
-                let id = resolve_id()?;
+                let (kind, id) = (parse_kind()?, resolve_id()?);
                 let reg = self.load_hot_override_registry()?;
                 let key = HotOverrideEntryState::asset_key(kind, &id);
                 let asset_dir = self.hot_override_asset_dir(kind, &id)?;
-                let content = match kind {
-                    HotOverrideKind::Skill => fs::read_to_string(asset_dir.join("SKILL.md")).ok(),
-                    HotOverrideKind::Prompt => fs::read_to_string(asset_dir.join("prompt.md")).ok(),
-                    HotOverrideKind::Tool => fs::read_to_string(asset_dir.join("manifest.json")).ok(),
+                let file = match kind {
+                    HotOverrideKind::Skill => "SKILL.md",
+                    HotOverrideKind::Prompt => "prompt.md",
+                    HotOverrideKind::Tool => "manifest.json",
                 };
                 Ok(json!({
                     "ok": true,
                     "assetKey": key,
                     "entry": reg.entries.get(&key),
                     "activeDir": asset_dir.display().to_string(),
-                    "activeContent": content,
+                    "activeContent": fs::read_to_string(asset_dir.join(file)).ok(),
                     "repoSourcePathHint": builtin_source_hint(kind, &id),
                 }))
             }
-            "stage_candidate" => {
-                let kind = parse_kind()?;
-                let id = resolve_id()?;
-                let mode = body.get("mode").and_then(Value::as_str).and_then(|s| match s {
-                    "overlay" => Some(PromptOverrideMode::Overlay),
-                    "replace" => Some(PromptOverrideMode::Replace),
-                    _ => None,
-                });
-                let content = body.get("content").and_then(Value::as_str).map(ToString::to_string);
-                let manifest = match body.get("manifest") {
-                    Some(v) if !v.is_null() => Some(
-                        serde_json::from_value::<HotToolManifest>(v.clone())
-                            .map_err(|e| format!("invalid `manifest`: {e}"))?,
-                    ),
-                    _ => None,
-                };
-                let parse_map = |field: &str| -> Result<Option<BTreeMap<String, String>>, String> {
-                    let Some(v) = body.get(field) else {
-                        return Ok(None);
-                    };
-                    if v.is_null() {
-                        return Ok(None);
-                    }
-                    let obj = v
-                        .as_object()
-                        .ok_or_else(|| format!("`{field}` must be an object"))?;
-                    let mut map = BTreeMap::new();
-                    for (k, val) in obj {
-                        let s = val
-                            .as_str()
-                            .ok_or_else(|| format!("`{field}.{k}` must be a string"))?;
-                        map.insert(k.clone(), s.to_string());
-                    }
-                    Ok(Some(map))
-                };
-                let scripts = parse_map("scripts")?;
-                let tests = parse_map("tests")?;
-                let reason = body
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("hot override candidate staged")
-                    .to_string();
-                let allow_builtin_fallback = body.get("allowBuiltinFallback").and_then(Value::as_bool);
-                self.stage_hot_override_candidate(HotOverrideStageInput {
-                    kind,
-                    id,
-                    mode,
-                    content,
-                    manifest,
-                    scripts,
-                    tests,
-                    reason,
-                    allow_builtin_fallback,
-                })
-            }
+            "stage_candidate" => self.stage_hot_override_candidate(parse_stage_input(parse_kind()?, resolve_id()?, "hot override candidate staged", None, None)?),
             "activate" => {
-                let kind = parse_kind()?;
-                let id = resolve_id()?;
-                let ver = body
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "action='activate' requires `version`".to_string())?;
-                let mode = body.get("mode").and_then(Value::as_str).and_then(|s| match s {
-                    "overlay" => Some(PromptOverrideMode::Overlay),
-                    "replace" => Some(PromptOverrideMode::Replace),
-                    _ => None,
-                });
-                let allow_builtin_fallback = body.get("allowBuiltinFallback").and_then(Value::as_bool);
-                let reason = body
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("activate staged candidate");
-                self.activate_staged_hot_override(kind, &id, ver, mode, allow_builtin_fallback, reason)
+                let (kind, id) = (parse_kind()?, resolve_id()?);
+                let ver = body.get("version").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| "action='activate' requires `version`".to_string())?;
+                let reason = body.get("reason").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("activate staged candidate");
+                self.activate_staged_hot_override(kind, &id, ver, parse_mode(), body.get("allowBuiltinFallback").and_then(Value::as_bool), reason)
             }
             "dry_run" => {
-                let kind = parse_kind()?;
-                let id = resolve_id()?;
+                let (kind, id) = (parse_kind()?, resolve_id()?);
                 let ver = body.get("version").and_then(Value::as_str);
-                let mode = body
-                    .get("mode")
-                    .and_then(Value::as_str)
-                    .and_then(|s| match s {
-                        "overlay" => Some(PromptOverrideMode::Overlay),
-                        "replace" => Some(PromptOverrideMode::Replace),
-                        _ => None,
-                    })
-                    .unwrap_or(PromptOverrideMode::Overlay);
-                let allow_builtin_fallback = body
-                    .get("allowBuiltinFallback")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                let directive = body
-                    .get("directive")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "action='dry_run' requires `directive`".to_string())?;
-                let workspace_cwd = body
-                    .get("workspaceCwd")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string);
-                let has_inline_candidate = body.get("content").is_some_and(|v| !v.is_null())
-                    || body.get("manifest").is_some_and(|v| !v.is_null());
-                let stage_input = if ver.is_none() && has_inline_candidate {
-                    let content = body.get("content").and_then(Value::as_str).map(ToString::to_string);
-                    let manifest = match body.get("manifest") {
-                        Some(v) if !v.is_null() => Some(
-                            serde_json::from_value::<HotToolManifest>(v.clone())
-                                .map_err(|e| format!("invalid `manifest`: {e}"))?,
-                        ),
-                        _ => None,
-                    };
-                    let parse_map = |field: &str| -> Result<Option<BTreeMap<String, String>>, String> {
-                        let Some(v) = body.get(field) else {
-                            return Ok(None);
-                        };
-                        if v.is_null() {
-                            return Ok(None);
-                        }
-                        let obj = v
-                            .as_object()
-                            .ok_or_else(|| format!("`{field}` must be an object"))?;
-                        let mut map = BTreeMap::new();
-                        for (k, val) in obj {
-                            let s = val
-                                .as_str()
-                                .ok_or_else(|| format!("`{field}.{k}` must be a string"))?;
-                            map.insert(k.clone(), s.to_string());
-                        }
-                        Ok(Some(map))
-                    };
-                    let scripts = parse_map("scripts")?;
-                    let tests = parse_map("tests")?;
-                    let reason = body
-                        .get("reason")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("dry-run candidate")
-                        .to_string();
-                    Some(HotOverrideStageInput {
-                        kind,
-                        id: id.clone(),
-                        mode: Some(mode),
-                        content,
-                        manifest,
-                        scripts,
-                        tests,
-                        reason,
-                        allow_builtin_fallback: Some(allow_builtin_fallback),
-                    })
+                let mode = parse_mode().unwrap_or(PromptOverrideMode::Overlay);
+                let allow_builtin_fallback = body.get("allowBuiltinFallback").and_then(Value::as_bool).unwrap_or(true);
+                let directive = body.get("directive").and_then(Value::as_str).ok_or_else(|| "action='dry_run' requires `directive`".to_string())?;
+                let workspace_cwd = body.get("workspaceCwd").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string);
+                let has_inline = body.get("content").is_some_and(|v| !v.is_null()) || body.get("manifest").is_some_and(|v| !v.is_null());
+                let stage_input = if ver.is_none() && has_inline {
+                    Some(parse_stage_input(kind, id.clone(), "dry-run candidate", Some(mode), Some(allow_builtin_fallback))?)
                 } else {
                     None
                 };
-                self.spawn_dry_run_shadow_worker(
-                    caller_task_id,
-                    kind,
-                    &id,
-                    ver,
-                    stage_input,
-                    mode,
-                    allow_builtin_fallback,
-                    directive,
-                    workspace_cwd,
-                )
+                self.spawn_dry_run_shadow_worker(caller_task_id, kind, &id, ver, stage_input, mode, allow_builtin_fallback, directive, workspace_cwd)
             }
-            "stage_and_activate" => {
-                let kind = parse_kind()?;
-                let id = resolve_id()?;
-                let mode = body.get("mode").and_then(Value::as_str).and_then(|s| match s {
-                    "overlay" => Some(PromptOverrideMode::Overlay),
-                    "replace" => Some(PromptOverrideMode::Replace),
-                    _ => None,
-                });
-                let content = body.get("content").and_then(Value::as_str).map(ToString::to_string);
-                let manifest = match body.get("manifest") {
-                    Some(v) if !v.is_null() => Some(
-                        serde_json::from_value::<HotToolManifest>(v.clone())
-                            .map_err(|e| format!("invalid `manifest`: {e}"))?,
-                    ),
-                    _ => None,
-                };
-                let parse_map = |field: &str| -> Result<Option<BTreeMap<String, String>>, String> {
-                    let Some(v) = body.get(field) else {
-                        return Ok(None);
-                    };
-                    if v.is_null() {
-                        return Ok(None);
-                    }
-                    let obj = v
-                        .as_object()
-                        .ok_or_else(|| format!("`{field}` must be an object"))?;
-                    let mut map = BTreeMap::new();
-                    for (k, val) in obj {
-                        let s = val
-                            .as_str()
-                            .ok_or_else(|| format!("`{field}.{k}` must be a string"))?;
-                        map.insert(k.clone(), s.to_string());
-                    }
-                    Ok(Some(map))
-                };
-                let scripts = parse_map("scripts")?;
-                let tests = parse_map("tests")?;
-                let reason = body
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("hot override activated")
-                    .to_string();
-                let allow_builtin_fallback = body.get("allowBuiltinFallback").and_then(Value::as_bool);
-                self.stage_and_activate_hot_override(HotOverrideStageInput {
-                    kind,
-                    id,
-                    mode,
-                    content,
-                    manifest,
-                    scripts,
-                    tests,
-                    reason,
-                    allow_builtin_fallback,
-                })
-            }
+            "stage_and_activate" => self.stage_and_activate_hot_override(parse_stage_input(parse_kind()?, resolve_id()?, "hot override activated", None, None)?),
             "rollback" => {
                 let kind = parse_kind()?;
                 let id = resolve_id()?;

@@ -259,7 +259,7 @@ pub fn render_history_task_tree_item_html(node: &TaskTreeNode<'_>, folds: &FoldS
 }
 
 fn truncate_chars(raw: &str, max_chars: usize) -> String {
-    raw.trim().chars().take(max_chars).collect()
+    ha_types::clip_chars_with_suffix(raw.trim(), max_chars, "").0
 }
 
 /// Renders an inline monochrome SVG execution chain diagram for task detail inspection.

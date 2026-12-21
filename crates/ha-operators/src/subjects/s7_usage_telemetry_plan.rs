@@ -208,15 +208,7 @@ fn bucket_start_and_label_pure(ts_ms: i64, hourly: bool, tz_offset_secs: i32) ->
     (start, label)
 }
 
-fn format_compact_tokens(tokens: u64) -> String {
-    if tokens >= 1_000_000 {
-        format!("{:.1}M", tokens as f64 / 1_000_000.0)
-    } else if tokens >= 1_000 {
-        format!("{:.1}K", tokens as f64 / 1_000.0)
-    } else {
-        tokens.to_string()
-    }
-}
+
 
 fn match_known_pattern<'a>(
     known_patterns: &'a [KnownCachePattern],
@@ -525,7 +517,7 @@ fn detect_unattributed_cache_anomalies(
                     "{target_label} 缓存命中率较近{}天历史基线异常下降 {drop:.1} 个百分点（{base_rate:.1}% -> {cur_rate:.1}%），{} 次调用额外未命中约 {} Token",
                     policy.cache_baseline_days,
                     cur.calls,
-                    format_compact_tokens(extra_uncached)
+                    crate::shared_chips::shared_format_compact_tokens(extra_uncached)
                 );
                 push_item(
                     CacheAnomalyItem {
@@ -573,7 +565,7 @@ fn detect_unattributed_cache_anomalies(
                 ((cur.input_tokens as f64) * (gap / 100.0)).round().max(0.0) as u64;
             let summary = format!(
                 "{target_label} 缓存命中率持续偏低（当前 {cur_rate:.1}%，平均单次输入 {} Token，{} 次调用），低于常规目标约 {gap:.1} 个百分点",
-                format_compact_tokens(cur.avg_input()),
+                crate::shared_chips::shared_format_compact_tokens(cur.avg_input()),
                 cur.calls
             );
             push_item(
@@ -701,7 +693,7 @@ fn detect_unattributed_cache_anomalies(
                     "时段 {} 缓存命中率骤降 {drop:.1} 个百分点（基线 {ref_rate:.1}% -> {b_rate:.1}%），{} 次调用额外未命中约 {} Token",
                     b.label,
                     b.calls,
-                    format_compact_tokens(extra_uncached)
+                    crate::shared_chips::shared_format_compact_tokens(extra_uncached)
                 );
                 push_item(
                     CacheAnomalyItem {

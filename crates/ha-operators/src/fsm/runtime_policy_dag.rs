@@ -74,15 +74,7 @@ pub struct RuntimePolicyTableOverride {
 }
 
 fn role_key(role: ConsoleAgentRole) -> &'static str {
-    match role {
-        ConsoleAgentRole::Ceo => "ceo",
-        ConsoleAgentRole::Explicit => "explicit",
-        ConsoleAgentRole::Implicit => "implicit",
-        ConsoleAgentRole::Memory => "memory",
-        ConsoleAgentRole::Patrol => "patrol",
-        ConsoleAgentRole::Auditor => "auditor",
-        ConsoleAgentRole::TechMaster => "tech_master",
-    }
+    role.as_str()
 }
 
 fn parse_role_key(key: &str) -> Result<ConsoleAgentRole, String> {

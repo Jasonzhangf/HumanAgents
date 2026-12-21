@@ -101,17 +101,10 @@ fn plan_role_budget_denials(
     (out.consumed_calls, out.denials)
 }
 
-fn clip_chars(text: &str, max_chars: usize, suffix: &str) -> (String, bool) {
-    if text.chars().count() <= max_chars {
-        return (text.to_string(), false);
-    }
-    let mut cut: String = text.chars().take(max_chars).collect();
-    cut.push_str(suffix);
-    (cut, true)
-}
-
 fn clip_diff_chars(diff: Option<&str>, max_chars: usize) -> Option<String> {
-    diff.map(|d| clip_chars(d, max_chars, "\n... (diff truncated)").0)
+    diff.map(|d| {
+        ha_operators::shared_chips::shared_clip_chars_with_suffix(d, max_chars, "\n... (diff truncated)").0
+    })
 }
 
 pub(crate) fn bound_file_changes_for_persistence(
@@ -194,11 +187,12 @@ pub(crate) fn reduce_single_tool_result(
             .or_else(|| clip_diff_chars(sem.diff.as_deref(), MAX_PERSISTED_FILE_CHANGE_DIFF_CHARS));
         cloned
     });
-    let (bounded_trace_output, trace_output_truncated) = clip_chars(
-        &tr.output,
-        MAX_TRACE_TOOL_OUTPUT_CHARS,
-        "\n... [trace output truncated at 64K chars]",
-    );
+    let (bounded_trace_output, trace_output_truncated) =
+        ha_operators::shared_chips::shared_clip_chars_with_suffix(
+            &tr.output,
+            MAX_TRACE_TOOL_OUTPUT_CHARS,
+            "\n... [trace output truncated at 64K chars]",
+        );
 
     let mut trace_entry = BTreeMap::new();
     trace_entry.insert("callId".into(), Value::String(tr.call_id.clone()));

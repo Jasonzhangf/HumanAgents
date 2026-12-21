@@ -4,15 +4,7 @@ use ha_types::{
 use serde_json::{json, Value};
 
 pub fn truncate_chars_with_suffix(s: &str, max_chars: usize, suffix: &str) -> String {
-    match s.char_indices().nth(max_chars) {
-        None => s.to_string(),
-        Some((byte_idx, _)) => {
-            let mut out = String::with_capacity(byte_idx + suffix.len());
-            out.push_str(&s[..byte_idx]);
-            out.push_str(suffix);
-            out
-        }
-    }
+    crate::shared_chips::shared_clip_chars_with_suffix(s, max_chars, suffix).0
 }
 
 pub fn truncate_chars(s: &str, max_chars: usize) -> String {

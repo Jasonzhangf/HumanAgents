@@ -63,14 +63,7 @@ pub(crate) fn fmt_bytes_gb_int(bytes: u64) -> String {
 }
 
 pub(crate) fn fmt_compact_num(n: u64) -> String {
-    if n >= 1_000_000 {
-        let m_tenths = n / 100_000;
-        format!("{}.{}M", m_tenths / 10, m_tenths % 10)
-    } else if n >= 10_000 {
-        fmt_tenths_k(n)
-    } else {
-        n.to_string()
-    }
+    ha_types::format_compact_metric_u64(n, 10_000, "")
 }
 
 pub(crate) fn value_as_u64_rounded(v: &Value) -> Option<u64> {

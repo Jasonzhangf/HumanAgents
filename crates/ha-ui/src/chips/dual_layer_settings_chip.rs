@@ -13,9 +13,9 @@
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::{
     render_chip_btn, render_dot_label, render_endpoint_account_chip, render_entity_action_card,
-    render_mcp_picker_chip, render_pill_tab_strip, render_planar_group_box,
+    render_form_field_card, render_mcp_picker_chip, render_pill_tab_strip, render_planar_group_box,
     render_provider_model_picker, render_sec_label, render_two_tier_switcher, ChipBtn,
-    EntityCardSpec, PlanarGroupRow, TabOption,
+    EntityCardSpec, FormControlSpec, FormFieldRowSpec, PlanarGroupRow, TabOption,
 };
 use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, SettingsLayer, UiL0DomProjection,
@@ -196,27 +196,28 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
     }
 
     let default_prov_prefill = if !store.default_provider_id.is_empty() {
-        escape_html(&store.default_provider_id)
+        store.default_provider_id.as_str()
     } else {
-        store
-            .provider_pool
-            .first()
-            .map(|p| escape_html(&p.id))
-            .unwrap_or_default()
+        store.provider_pool.first().map(|p| p.id.as_str()).unwrap_or("")
     };
-    let default_model_prefill = if !store.default_model_id.is_empty() {
-        escape_html(&store.default_model_id)
-    } else {
-        String::new()
-    };
-    out.push_str(&format!(
-        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-role-slot" class="mono-input" style="margin-top:0;width:136px;"><option value="worker" selected>Worker 执行</option><option value="reviewer">Reviewer 门禁</option><option value="auditor">Auditor 审计</option><option value="explicit">Explicit 主控</option><option value="implicit">Implicit 编排</option><option value="ceo">CEO 总控</option></select><input type="text" id="input-role-prov" class="mono-input" style="margin-top:0;flex:1;" value="{default_prov_prefill}" placeholder="Provider ID (如 codex-main)" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-role-model" class="mono-input" style="margin-top:0;flex:1;" value="{default_model_prefill}" placeholder="指定模型 ID（留空用该 Provider 默认模型）" autocomplete="off" /><select id="input-role-failover" class="mono-input" style="margin-top:0;width:146px;"><option value="on_failure" selected>故障回退 (on_failure)</option><option value="disabled">禁止回退 (disabled)</option></select><button type="button" class="mini-pill-action" data-bop-form="provider-role-route" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">保存路由</button></div></div></div>"#
-    ));
+    const ROLE_OPTS: &[(&str, &str)] = &[("worker", "Worker 执行"), ("reviewer", "Reviewer 门禁"), ("auditor", "Auditor 审计"), ("explicit", "Explicit 主控"), ("implicit", "Implicit 编排"), ("ceo", "CEO 总控")];
+    const FAILOVER_OPTS: &[(&str, &str)] = &[("on_failure", "故障回退 (on_failure)"), ("disabled", "禁止回退 (disabled)")];
+    let r1 = [FormControlSpec::select("input-role-slot", ROLE_OPTS, "worker", 136), FormControlSpec::text("input-role-prov", default_prov_prefill, "Provider ID (如 codex-main)")];
+    let r2 = [FormControlSpec::text("input-role-model", &store.default_model_id, "指定模型 ID（留空用该 Provider 默认模型）"), FormControlSpec::select("input-role-failover", FAILOVER_OPTS, "on_failure", 146), FormControlSpec::bop_submit("保存路由", "provider-role-route")];
+    out.push_str(&render_form_field_card(&[FormFieldRowSpec::multi(&r1, &[&r2])]));
 
     out.push_str(&render_sec_label("新增 / 更新 Provider（支持 32k maxTokens）", "Upsert"));
-    out.push_str(
-        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><input type="text" id="input-prov-id" class="mono-input" style="margin-top:0;flex:1;" placeholder="Provider ID (如 omlx-local)" autocomplete="off" /><input type="text" id="input-prov-label" class="mono-input" style="margin-top:0;flex:1;" placeholder="显示名称 (如 Local oMLX)" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><select id="input-prov-kind" class="mono-input" style="margin-top:0;flex:1;"><option value="http" selected>HTTP / OpenAI 兼容</option><option value="codex-oauth">Codex OAuth</option><option value="agy">AGY Antigravity</option><option value="pi">Pi Local</option></select><select id="input-prov-proto" class="mono-input" style="margin-top:0;flex:1;"><option value="responses" selected>responses 协议</option><option value="chat-completions">chat-completions</option><option value="anthropic-messages">anthropic-messages</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-base" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Base (如 127.0.0.1:8000/v1)" autocomplete="off" /><input type="password" id="input-prov-key" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Key（本机或 OAuth 可留空）" autocomplete="new-password" /></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-model" class="mono-input" style="margin-top:0;flex:1;" placeholder="默认模型 ID (如 qwen3-coder-next)" autocomplete="off" /><input type="number" id="input-prov-maxtok" class="mono-input" style="margin-top:0;width:108px;" value="32768" min="1024" max="262144" title="单次输出 maxTokens 上限（默认 32768）" /><button type="button" class="mini-pill-action" data-bop-form="provider-upsert" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 保存 Provider</button></div></div></div>"#,
-    );
+    const PROV_KINDS: &[(&str, &str)] = &[("http", "HTTP / OpenAI 兼容"), ("codex-oauth", "Codex OAuth"), ("agy", "AGY Antigravity"), ("pi", "Pi Local")];
+    const PROV_PROTOS: &[(&str, &str)] = &[("responses", "responses 协议"), ("chat-completions", "chat-completions"), ("anthropic-messages", "anthropic-messages")];
+    let p1 = [FormControlSpec::text("input-prov-id", "", "Provider ID (如 omlx-local)"), FormControlSpec::text("input-prov-label", "", "显示名称 (如 Local oMLX)")];
+    let p2 = [FormControlSpec::select("input-prov-kind", PROV_KINDS, "http", 0), FormControlSpec::select("input-prov-proto", PROV_PROTOS, "responses", 0)];
+    let p3 = [FormControlSpec::text("input-prov-base", "", "API Base (如 127.0.0.1:8000/v1)"), FormControlSpec::password("input-prov-key", "API Key（本机或 OAuth 可留空）")];
+    let p4 = [
+        FormControlSpec::text("input-prov-model", "", "默认模型 ID (如 qwen3-coder-next)"),
+        FormControlSpec::TextInput { id: "input-prov-maxtok", input_type: "number", value: "32768", placeholder: "", width_px: 108, extra_attrs: r#" min="1024" max="262144" title="单次输出 maxTokens 上限（默认 32768）""# },
+        FormControlSpec::bop_submit("+ 保存 Provider", "provider-upsert"),
+    ];
+    out.push_str(&render_form_field_card(&[FormFieldRowSpec::multi(&p1, &[&p2, &p3, &p4])]));
 }
 
 fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
@@ -451,9 +452,9 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
                             .collect();
                         out.push_str(&render_planar_group_box(&v_rows));
                     }
-                    out.push_str(
-                        r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">新增/更新机器 sudo & SSH 凭证（仅存本机 ~/.humanagent/security/machine-vault.json）</div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-vault-dev" class="mono-input" style="margin-top:0;flex:1;" placeholder="机器标识 (如 hk-vps)" autocomplete="off" /><input type="text" id="input-vault-user" class="mono-input" style="margin-top:0;flex:1;" placeholder="账号 (如 root)" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="password" id="input-vault-pw" class="mono-input" style="margin-top:0;flex:1;" placeholder="sudo / SSH 密码（绝不回传明文）" autocomplete="new-password" /><button type="button" class="mini-pill-action" data-bop-form="vault-save" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">保存保险箱</button></div></div></div>"#,
-                    );
+                    let v1 = [FormControlSpec::text("input-vault-dev", "", "机器标识 (如 hk-vps)"), FormControlSpec::text("input-vault-user", "", "账号 (如 root)")];
+                    let v2 = [FormControlSpec::password("input-vault-pw", "sudo / SSH 密码（绝不回传明文）"), FormControlSpec::bop_submit("保存保险箱", "vault-save")];
+                    out.push_str(&render_form_field_card(&[FormFieldRowSpec::captioned("新增/更新机器 sudo & SSH 凭证（仅存本机 ~/.humanagent/security/machine-vault.json）", &v1, &[&v2])]));
                 }
                 "ota" => {
                     let staged_label = store
