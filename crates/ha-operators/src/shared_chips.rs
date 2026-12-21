@@ -1220,7 +1220,9 @@ fn shared_task_card_project(
         .unwrap_or("");
     let role_id =
         shared_actor_role_identity(actor_key, snap.subagent_role, snap.is_design_member());
-    let fallback_role = ha_types::ConsoleAgentRole::from_agent_key(actor_key).as_str();
+    let fallback_role = ha_types::lookup_agent_role_identity_by_key(actor_key)
+        .map(|row| row.canonical_segment)
+        .unwrap_or("");
     let role_label = mux::priority_mux(
         [
             (role_id.is_worker, "worker"),

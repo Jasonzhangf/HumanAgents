@@ -5,6 +5,7 @@
 
 import { abortInFlightNavigationReads, apiClient, setDaemonBaseUrl, setActiveRouteBaseUrl } from '../api/client.js';
 import { state } from '../state/store.js';
+import { findProjectHubAgent } from '../operators/agent-identity.js';
 import { restoreNavSnapshot } from '../views/session-view.js';
 import {
   applyUiNavTransition,
@@ -533,7 +534,7 @@ export function registerSidebarEvents(ctx) {
       }
       const proj = findProjectById(pid);
       const keepCurrentAgent = state.projId === pid && proj?.agents?.some((a) => a.key === state.agentKey);
-      const defaultAgent = proj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo') || proj?.agents?.[0] || null;
+      const defaultAgent = findProjectHubAgent(proj);
       const switchedProject = state.projId !== pid;
       abortInFlightNavigationReads();
       setActiveRouteBaseUrl('');

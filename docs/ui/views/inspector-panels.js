@@ -5,6 +5,7 @@
 
 import { apiClient } from '../api/client.js';
 import { MAIN_TAB_PANELS, state, findCurrentSelection, enforceExclusiveSpacePanel } from '../state/store.js';
+import { isCeoRole } from '../operators/agent-identity.js';
 import {
   esc,
   formatOwnerLabel,
@@ -1253,7 +1254,7 @@ async function renderCommPanel({ agent, agentState, sessionHeader, taskId, els }
   const { panelTitleEl, panelContentEl } = els;
   panelTitleEl.textContent = '通讯与权限边界';
   const paths = agentState.allowedPaths || [];
-  const scopeDesc = agent.role === 'ceo'
+  const scopeDesc = isCeoRole(agent)
     ? 'CEO 全项目权限（新路径申请一次后持久化）'
     : `默认限制在当前 cwd（${agentState.project?.cwd || ''}），可追加授权路径`;
   if (deferIfEditing(panelContentEl, () => { void openPanel('comm', taskId, els); })) return;

@@ -41,8 +41,7 @@ pub(crate) fn fold_ready_for_review_wake_plans(
                 .unwrap_or(true),
         };
         let raw_owner = t.current_owner.as_deref().unwrap_or("");
-        let owner_is_user_facing = !raw_owner.is_empty()
-            && crate::stats_op::is_user_facing_role(ConsoleAgentRole::from_agent_key(raw_owner));
+        let owner_is_user_facing = ha_types::is_user_facing_agent_key(raw_owner);
         let fallback_target = (ctx.resolve_fallback_explicit_hub)(t);
         let prospective_target_owner = if owner_is_user_facing {
             raw_owner

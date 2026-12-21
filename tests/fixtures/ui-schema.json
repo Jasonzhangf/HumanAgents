@@ -1,60 +1,148 @@
 {
   "agentRoles": {
     "auditor": {
+      "canonicalSegment": "auditor",
+      "displayName": "深度审计 Auditor",
+      "interactiveComposer": true,
+      "isControlPlane": false,
+      "isGlobalBgSingleton": false,
+      "isInternalBg": true,
+      "isMultiInstanceGroup": true,
+      "isProjectHub": false,
       "isSingleSession": false,
       "isUserFacing": false,
       "isUserFacingSession": true,
       "pinnedModel": true,
-      "shortLabel": "审计"
+      "sessionSurfaceKey": "",
+      "sessionTaskScope": "own_only",
+      "shortLabel": "审计",
+      "virtualPeerEligible": true
     },
     "ceo": {
+      "canonicalSegment": "ceo",
+      "displayName": "CEO",
+      "interactiveComposer": true,
+      "isControlPlane": true,
+      "isGlobalBgSingleton": false,
+      "isInternalBg": false,
+      "isMultiInstanceGroup": false,
+      "isProjectHub": false,
       "isSingleSession": true,
       "isUserFacing": true,
       "isUserFacingSession": true,
       "pinnedModel": false,
-      "shortLabel": "CEO"
+      "sessionSurfaceKey": "user_facing_session",
+      "sessionTaskScope": "ceo_direct_session",
+      "shortLabel": "CEO",
+      "virtualPeerEligible": false
     },
     "explicit": {
+      "canonicalSegment": "explicit",
+      "displayName": "交互 Agent",
+      "interactiveComposer": true,
+      "isControlPlane": true,
+      "isGlobalBgSingleton": false,
+      "isInternalBg": false,
+      "isMultiInstanceGroup": false,
+      "isProjectHub": true,
       "isSingleSession": true,
       "isUserFacing": true,
       "isUserFacingSession": true,
       "pinnedModel": false,
-      "shortLabel": "交互"
+      "sessionSurfaceKey": "user_facing_session",
+      "sessionTaskScope": "hub",
+      "shortLabel": "交互",
+      "virtualPeerEligible": false
     },
     "implicit": {
+      "canonicalSegment": "implicit",
+      "displayName": "隐式编排 Agent",
+      "interactiveComposer": false,
+      "isControlPlane": false,
+      "isGlobalBgSingleton": false,
+      "isInternalBg": false,
+      "isMultiInstanceGroup": true,
+      "isProjectHub": false,
       "isSingleSession": false,
       "isUserFacing": false,
       "isUserFacingSession": false,
       "pinnedModel": false,
-      "shortLabel": "隐式"
+      "sessionSurfaceKey": "",
+      "sessionTaskScope": "own_only",
+      "shortLabel": "隐式",
+      "virtualPeerEligible": false
     },
     "memory": {
+      "canonicalSegment": "memory",
+      "displayName": "记忆 Agent",
+      "interactiveComposer": false,
+      "isControlPlane": false,
+      "isGlobalBgSingleton": true,
+      "isInternalBg": true,
+      "isMultiInstanceGroup": true,
+      "isProjectHub": false,
       "isSingleSession": false,
       "isUserFacing": false,
       "isUserFacingSession": false,
       "pinnedModel": false,
-      "shortLabel": "记忆"
+      "sessionSurfaceKey": "",
+      "sessionTaskScope": "own_only",
+      "shortLabel": "记忆",
+      "virtualPeerEligible": false
     },
     "patrol": {
+      "canonicalSegment": "patrol",
+      "displayName": "全局巡检 Agent",
+      "interactiveComposer": false,
+      "isControlPlane": false,
+      "isGlobalBgSingleton": true,
+      "isInternalBg": true,
+      "isMultiInstanceGroup": true,
+      "isProjectHub": false,
       "isSingleSession": false,
       "isUserFacing": false,
       "isUserFacingSession": false,
       "pinnedModel": false,
-      "shortLabel": "巡检"
+      "sessionSurfaceKey": "",
+      "sessionTaskScope": "own_only",
+      "shortLabel": "巡检",
+      "virtualPeerEligible": false
     },
     "reviewer": {
+      "canonicalSegment": "reviewer",
+      "displayName": "独立 Reviewer",
+      "interactiveComposer": false,
+      "isControlPlane": false,
+      "isGlobalBgSingleton": false,
+      "isInternalBg": false,
+      "isMultiInstanceGroup": false,
+      "isProjectHub": false,
       "isSingleSession": false,
       "isUserFacing": false,
       "isUserFacingSession": false,
       "pinnedModel": false,
-      "shortLabel": "审查"
+      "sessionSurfaceKey": "",
+      "sessionTaskScope": "own_only",
+      "shortLabel": "审查",
+      "virtualPeerEligible": true
     },
     "tech_master": {
-      "isSingleSession": false,
+      "canonicalSegment": "tech_master",
+      "displayName": "技术大师 TechMaster",
+      "interactiveComposer": true,
+      "isControlPlane": true,
+      "isGlobalBgSingleton": false,
+      "isInternalBg": false,
+      "isMultiInstanceGroup": false,
+      "isProjectHub": false,
+      "isSingleSession": true,
       "isUserFacing": true,
       "isUserFacingSession": true,
       "pinnedModel": false,
-      "shortLabel": "技术大师"
+      "sessionSurfaceKey": "isolated_direct_session",
+      "sessionTaskScope": "isolated_direct_session",
+      "shortLabel": "技术大师",
+      "virtualPeerEligible": true
     }
   },
   "bugStatuses": {
@@ -195,6 +283,10 @@
       "waitingHuman": false
     }
   },
+  "globalProjectAliases": [
+    "global",
+    "gp-mvp"
+  ],
   "memberBusinessStatuses": {
     "completed": {
       "badgeCls": "pc-biz-completed",
@@ -524,6 +616,30 @@
         "owner": "crates/ha-runtime/src/workspace/sync.rs",
         "stateful": false,
         "subjectId": "S1_WORKSPACE_GOVERNANCE"
+      },
+      {
+        "idField": "versionId",
+        "layer": "L3Peripheral",
+        "object": "TechMasterEvolution",
+        "owner": "crates/ha-runtime/src/tech_master_evolution.rs",
+        "stateful": true,
+        "subjectId": "S8_KNOWLEDGE_DESIGN"
+      },
+      {
+        "idField": "assetKey",
+        "layer": "L3Peripheral",
+        "object": "HotOverrideAsset",
+        "owner": "crates/ha-runtime/src/hot_override.rs",
+        "stateful": true,
+        "subjectId": "S8_KNOWLEDGE_DESIGN"
+      },
+      {
+        "idField": "nodeId",
+        "layer": "L3Peripheral",
+        "object": "ConnectionRouteState",
+        "owner": "crates/ha-runtime/src/cluster/transport.rs",
+        "stateful": true,
+        "subjectId": "S9_EDGE_CHANNELS"
       }
     ],
     "relations": [
@@ -819,11 +935,11 @@
     ],
     "counts": {
       "acpMethods": 10,
-      "events": 75,
-      "httpUiOps": 115,
-      "modelTools": 93,
-      "operations": 204,
-      "permissions": 160,
+      "events": 78,
+      "httpUiOps": 118,
+      "modelTools": 99,
+      "operations": 213,
+      "permissions": 168,
       "toolDisplay": 101
     },
     "events": [
@@ -910,6 +1026,19 @@
         "coalesce": "tasks_version",
         "consumer": "WebUI",
         "event": "task.updated",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "TaskLifecycle",
+        "source": "crates/ha-runtime/src/task_lifecycle/transitions.rs",
+        "targetOp": "PatchTask",
+        "uiDeltaAction": "patch_task",
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": true,
+        "coalesce": "tasks_version",
+        "consumer": "WebUI",
+        "event": "task.goal_amended",
         "mode": "sse",
         "onFailure": "sse_reconnect",
         "producer": "TaskLifecycle",
@@ -1577,6 +1706,32 @@
         "onFailure": "sse_reconnect",
         "producer": "ClusterSync",
         "source": "crates/ha-runtime/src/cluster/sync.rs",
+        "targetOp": "RefreshCluster",
+        "uiDeltaAction": "refresh_workspaces",
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": false,
+        "coalesce": "none",
+        "consumer": "WebUI",
+        "event": "hot_override.updated",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "HotOverride",
+        "source": "crates/ha-runtime/src/hot_override.rs",
+        "targetOp": "RefreshSettings",
+        "uiDeltaAction": null,
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": false,
+        "coalesce": "none",
+        "consumer": "WebUI",
+        "event": "connection_route.updated",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "ConnectionRoute",
+        "source": "crates/ha-runtime/src/cluster/transport.rs",
         "targetOp": "RefreshCluster",
         "uiDeltaAction": "refresh_workspaces",
         "uiWindowEvent": null
@@ -2590,7 +2745,7 @@
         "id": "ask.user",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Ask user (ends turn).",
+          "description": "Ask user.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -4005,6 +4160,97 @@
           {
             "guard": "human_ui_only",
             "params": {
+              "properties": {
+                "includeUdpPunch": {
+                  "type": "boolean"
+                },
+                "nodeId": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "route": "connection_route.probe",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "connection_route.probe",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "allowManualFallback": {
+                  "type": "boolean"
+                },
+                "clearNodeOverride": {
+                  "type": "boolean"
+                },
+                "defaultMode": {
+                  "enum": [
+                    "auto",
+                    "manual"
+                  ],
+                  "type": "string"
+                },
+                "defaultPriority": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "directConnectTimeoutMs": {
+                  "type": "integer"
+                },
+                "manualTransport": {
+                  "type": "string"
+                },
+                "nodeId": {
+                  "type": "string"
+                },
+                "nodeOverride": {
+                  "type": "object"
+                },
+                "probeIntervalSecs": {
+                  "type": "integer"
+                },
+                "stunServers": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "udpPunchEnabled": {
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "route": "connection_route.update_policy",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "connection_route.update_policy",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
               "properties": {},
               "type": "object"
             },
@@ -4781,6 +5027,107 @@
         "modelTool": null,
         "surfaces": [
           "acp"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "action": {
+                  "enum": [
+                    "list",
+                    "inspect",
+                    "stage_candidate",
+                    "activate",
+                    "stage_and_activate",
+                    "dry_run",
+                    "rollback",
+                    "disable",
+                    "watch_add",
+                    "watch_remove",
+                    "watch_list",
+                    "export_graduation"
+                  ],
+                  "type": "string"
+                },
+                "allowBuiltinFallback": {
+                  "type": "boolean"
+                },
+                "content": {
+                  "type": "string"
+                },
+                "directive": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "skill",
+                    "prompt",
+                    "tool"
+                  ],
+                  "type": "string"
+                },
+                "manifest": {
+                  "type": "object"
+                },
+                "minSamples": {
+                  "type": "integer"
+                },
+                "mode": {
+                  "enum": [
+                    "overlay",
+                    "replace"
+                  ],
+                  "type": "string"
+                },
+                "notes": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "scripts": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "targetSuccessRatePct": {
+                  "type": "integer"
+                },
+                "tests": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "workspaceCwd": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "action"
+              ],
+              "type": "object"
+            },
+            "route": "hot_override.manage",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "hot_override.manage",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
         ]
       },
       {
@@ -7658,7 +8005,7 @@
         "id": "swarm.list",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "List tasks/board/tickets.",
+          "description": "List tasks.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
@@ -7813,7 +8160,7 @@
         "id": "swarm.read",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Read task/receipt/ticket.",
+          "description": "Read task.",
           "execClass": "read_query",
           "exposeToModel": true,
           "params": {
@@ -7935,7 +8282,7 @@
         "id": "swarm.send",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Steer/message task (Tier-1).",
+          "description": "Steer/message.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -8000,7 +8347,7 @@
         "id": "swarm.spawn",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Spawn task or subagents.",
+          "description": "Spawn task.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -8570,7 +8917,7 @@
         "id": "task.close",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Close completed task.",
+          "description": "Close task.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -8586,7 +8933,19 @@
                 ],
                 "type": "string"
               },
+              "nextStep": {
+                "type": "string"
+              },
               "outcome": {
+                "type": "string"
+              },
+              "stopReason": {
+                "enum": [
+                  "completed",
+                  "blocked",
+                  "failed",
+                  "cancelled"
+                ],
                 "type": "string"
               },
               "summary": {
@@ -8596,7 +8955,6 @@
                 "type": "string"
               },
               "userReply": {
-                "description": "Final user answer.",
                 "type": "string"
               }
             },
@@ -8841,7 +9199,7 @@
         "id": "task.set_title",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Set intent title.",
+          "description": "Set title.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -8868,7 +9226,7 @@
             "source": "crates/ha-operators/src/fsm/task_fsm_op.rs:413"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 3,
+          "roleMask": 67,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -9000,6 +9358,440 @@
           },
           "requiresActiveCeoNode": false,
           "roleMask": 15,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "tech_master.evolution_inspect",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Inspect TechMaster evolution state, upgrade history, version diff, attributed traces, or daily retrospectives.",
+          "execClass": "read_query",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "description": "Inspection view",
+                "enum": [
+                  "status",
+                  "history",
+                  "diff",
+                  "traces",
+                  "retrospectives"
+                ],
+                "type": "string"
+              },
+              "fromVersion": {
+                "description": "Base version for action='diff'",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Max entries to return",
+                "type": "integer"
+              },
+              "onlyFailures": {
+                "description": "Filter action='traces' to failures/errors only",
+                "type": "boolean"
+              },
+              "sinceHours": {
+                "description": "Lookback window in hours for action='traces'",
+                "type": "integer"
+              },
+              "toVersion": {
+                "description": "Target version for action='diff'",
+                "type": "string"
+              },
+              "version": {
+                "description": "Version ID (e.g. 'base', 'v0001')",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "tech_master",
+            "additionalActors": [],
+            "guard": "tech_master_only_evolution_read",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4160,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "tech_master.evolution_retrospective",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Persist daily 02:00 CST retrospective summary under retrospectives/YYYY-MM-DD.md and log it in upgrade_history.jsonl.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "actionsTaken": {
+                "description": "Rollbacks, stages, or follow-ups executed",
+                "type": "string"
+              },
+              "date": {
+                "description": "Optional Beijing date YYYY-MM-DD (defaults to current CST date)",
+                "type": "string"
+              },
+              "findings": {
+                "description": "Trace findings, regressions, or rollback root causes",
+                "type": "string"
+              },
+              "summary": {
+                "description": "Daily retrospective summary",
+                "type": "string"
+              }
+            },
+            "required": [
+              "summary"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "tech_master",
+            "additionalActors": [],
+            "guard": "tech_master_only_evolution_retrospective",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4160,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "tech_master.evolution_stage",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Stage a new immutable TechMaster evolution candidate (prompt overlays, exclusive skills, and mandatory verification tests).",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "allowTestRemovalReason": {
+                "description": "Explicit justification required if removing any previously confirmed test",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Why this change is proposed",
+                "type": "string"
+              },
+              "rolePromptOverlay": {
+                "description": "Role prompt overlay appended after immutable L0 base",
+                "type": "string"
+              },
+              "skills": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Map of skill slug -> SKILL.md content (TechMaster-only)",
+                "type": "object"
+              },
+              "systemPromptOverlay": {
+                "description": "System prompt overlay appended after immutable L0 base",
+                "type": "string"
+              },
+              "tests": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Map of test filename -> executable script content (.sh/.py/.js/.mjs)",
+                "type": "object"
+              }
+            },
+            "required": [
+              "reason"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "tech_master",
+            "additionalActors": [],
+            "guard": "tech_master_only_evolution_stage",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4160,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "tech_master.evolution_transition",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Promote a tested candidate (starts 30m verify window), confirm a live upgrade with evidence, or roll back.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "description": "Lifecycle transition",
+                "enum": [
+                  "promote",
+                  "confirm",
+                  "rollback"
+                ],
+                "type": "string"
+              },
+              "evidence": {
+                "description": "Concrete live verification evidence (required for confirm)",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Rollback reason",
+                "type": "string"
+              },
+              "summary": {
+                "description": "Concise verification or rollback summary",
+                "type": "string"
+              },
+              "targetVersion": {
+                "description": "Rollback target ('base' or confirmed version)",
+                "type": "string"
+              },
+              "version": {
+                "description": "Candidate/active version ID (e.g. 'v0001')",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "tech_master",
+            "additionalActors": [],
+            "guard": "tech_master_only_evolution_transition",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4160,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "tech_master.override_manage",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Manage hot-loaded overrides for skills, prompts, and tools under ~/.humanagent/overrides/, watched evolution targets, dry-run shadow workers, and source graduation exports.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "description": "Override management action",
+                "enum": [
+                  "list",
+                  "inspect",
+                  "stage_candidate",
+                  "activate",
+                  "stage_and_activate",
+                  "dry_run",
+                  "rollback",
+                  "disable",
+                  "watch_add",
+                  "watch_remove",
+                  "watch_list",
+                  "export_graduation"
+                ],
+                "type": "string"
+              },
+              "allowBuiltinFallback": {
+                "description": "Allow automatic fallback to Rust builtin if hot tool fails (default: true)",
+                "type": "boolean"
+              },
+              "content": {
+                "description": "Main SKILL.md or prompt.md body",
+                "type": "string"
+              },
+              "directive": {
+                "description": "Shadow worker test task directive for action='dry_run'",
+                "type": "string"
+              },
+              "id": {
+                "description": "Safe asset slug (e.g. 'web-search', 'explicit', 'remote.exec')",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Asset kind",
+                "enum": [
+                  "skill",
+                  "prompt",
+                  "tool"
+                ],
+                "type": "string"
+              },
+              "manifest": {
+                "description": "Tool hot-override manifest JSON",
+                "type": "object"
+              },
+              "minSamples": {
+                "description": "Minimum sample threshold for watched target audit",
+                "type": "integer"
+              },
+              "mode": {
+                "description": "Prompt override mode (default: overlay)",
+                "enum": [
+                  "overlay",
+                  "replace"
+                ],
+                "type": "string"
+              },
+              "notes": {
+                "description": "Optional watch notes",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Why this change is applied or rolled back",
+                "type": "string"
+              },
+              "scripts": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Map of relative filename -> script content",
+                "type": "object"
+              },
+              "targetSuccessRatePct": {
+                "description": "Target success rate percent (0..100) for watched target audit",
+                "type": "integer"
+              },
+              "tests": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Map of test filename -> executable verification script content",
+                "type": "object"
+              },
+              "version": {
+                "description": "Optional staged or rollback version ID",
+                "type": "string"
+              },
+              "workspaceCwd": {
+                "description": "Optional workspace cwd for action='dry_run'",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "tech_master",
+            "additionalActors": [],
+            "guard": "tech_master_only_override_manage",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4160,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "tech_master.override_telemetry",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Inspect trajectory telemetry summaries, failure samples, watched-target audits, and dry-run shadow worker reports.",
+          "execClass": "read_query",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "description": "Telemetry inspection action",
+                "enum": [
+                  "summary",
+                  "samples",
+                  "audit_watched",
+                  "dry_run_report"
+                ],
+                "type": "string"
+              },
+              "id": {
+                "description": "Filter by asset slug",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Filter by asset kind",
+                "enum": [
+                  "skill",
+                  "prompt",
+                  "tool"
+                ],
+                "type": "string"
+              },
+              "limit": {
+                "description": "Max sample entries to return",
+                "type": "integer"
+              },
+              "onlyFailures": {
+                "description": "Filter action='samples' to failures only",
+                "type": "boolean"
+              },
+              "sinceHours": {
+                "description": "Lookback window in hours (default: 24)",
+                "type": "integer"
+              },
+              "taskId": {
+                "description": "Shadow worker taskId for action='dry_run_report'",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "tech_master",
+            "additionalActors": [],
+            "guard": "tech_master_only_override_telemetry",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 4160,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -9556,7 +10348,7 @@
         "id": "turn.end",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Commit checkpoint and end turn.",
+          "description": "End turn.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -9653,7 +10445,7 @@
         "id": "user.present",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Present artifacts/content in UI.",
+          "description": "Present artifacts.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -9749,7 +10541,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 3,
+          "roleMask": 67,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -9765,7 +10557,7 @@
         "id": "user.reply",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Post update/artifact to chat.",
+          "description": "Post update.",
           "execClass": "mutating",
           "exposeToModel": true,
           "params": {
@@ -9840,7 +10632,7 @@
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 3,
+          "roleMask": 67,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -10376,6 +11168,13 @@
         "channel": "http_api",
         "effect": "allow",
         "guard": "http_ui_op_contract_gate",
+        "target": "connection_route.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_api",
+        "effect": "allow",
+        "guard": "http_ui_op_contract_gate",
         "target": "config.*"
       },
       {
@@ -10398,6 +11197,13 @@
         "effect": "allow",
         "guard": "http_ui_op_contract_gate",
         "target": "fs.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_api",
+        "effect": "allow",
+        "guard": "http_ui_op_contract_gate",
+        "target": "hot_override.*"
       },
       {
         "actor": "human",
@@ -10537,6 +11343,13 @@
         "channel": "http_query",
         "effect": "allow",
         "guard": "http_query_readonly_gate",
+        "target": "connection_route.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_query",
+        "effect": "allow",
+        "guard": "http_query_readonly_gate",
         "target": "daemon.*"
       },
       {
@@ -10601,6 +11414,20 @@
         "effect": "allow",
         "guard": "http_query_readonly_gate",
         "target": "task.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_query",
+        "effect": "allow",
+        "guard": "http_query_readonly_gate",
+        "target": "tech_master_evolution.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_query",
+        "effect": "allow",
+        "guard": "http_query_readonly_gate",
+        "target": "hot_override.*"
       },
       {
         "actor": "human",
@@ -10769,6 +11596,13 @@
         "effect": "allow",
         "guard": "operation_contract_permission",
         "target": "task.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
+        "target": "tech_master.*"
       },
       {
         "actor": "any",
@@ -11434,6 +12268,20 @@
         "effect": "allow",
         "guard": "zterm_local_bearer_tunnel",
         "target": "ZTERM_HTTP_REQ_TOPIC"
+      },
+      {
+        "actor": "cluster_peer",
+        "channel": "zterm_envelope",
+        "effect": "allow",
+        "guard": "zterm_udp_punch_signaling",
+        "target": "ZTERM_UDP_OFFER_TOPIC"
+      },
+      {
+        "actor": "cluster_peer",
+        "channel": "zterm_envelope",
+        "effect": "allow",
+        "guard": "zterm_udp_punch_signaling",
+        "target": "ZTERM_UDP_ANSWER_TOPIC"
       },
       {
         "actor": "cluster_peer",
@@ -12335,8 +13183,53 @@
       "object": "MachineVault",
       "params": [],
       "route": "vault.list"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "TechMasterEvolution",
+      "params": [],
+      "route": "tech_master_evolution.status"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "TechMasterEvolution",
+      "params": [
+        "limit"
+      ],
+      "route": "tech_master_evolution.history"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "ConnectionRouteState",
+      "params": [
+        "nodeId"
+      ],
+      "route": "connection_route.status"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "HotOverrideAsset",
+      "params": [],
+      "route": "hot_override.status"
+    },
+    {
+      "guard": "readonly_query",
+      "object": "HotOverrideAsset",
+      "params": [
+        "action",
+        "kind",
+        "id",
+        "taskId",
+        "sinceHours",
+        "onlyFailures",
+        "limit"
+      ],
+      "route": "hot_override.telemetry"
     }
   ],
+  "roleSegmentAliases": {
+    "interaction": "explicit"
+  },
   "roleVisibility": {
     "auditor": {
       "canQueryForeignProjectScope": false,

@@ -13,6 +13,14 @@
 
 import { isTaskTerminal } from './op-table.js';
 import { mergeTaskPreservingFullPayload } from './task-result-expand-chips.js';
+import {
+  getSessionTaskScope,
+  isInternalBgRoleKey,
+  isNonGlobalTask,
+  isTechMasterRole,
+  roleFromAgentKey,
+} from './agent-identity.js';
+export { roleFromAgentKey };
 
 /**
  * @table:dag object=UiStateDeltaDag module=ui_state_dag
@@ -99,43 +107,8 @@ function ensureTasksById(stateObj) {
   return stateObj.tasksById;
 }
 
-/**
- * @table:ui object=UiAgentTaskScope kind=ui_agent_task_scope module=ui_state_dag
- * Mirrors backend `AGENT_SESSION_TASK_SCOPE_TABLE` so Explicit/CEO hubs never pull in
- * isolated `:tech_master` direct-session tasks (or their shadow children), and vice versa.
- */
-export const UI_AGENT_TASK_SCOPE_TABLE = {
-  ceo: 'ceo_direct_session',
-  explicit: 'hub',
-  tech_master: 'isolated_direct_session',
-  implicit: 'own_only',
-  auditor: 'own_only',
-  memory: 'own_only',
-  patrol: 'own_only',
-};
-
-function isInternalBgRoleKey(agentKey) {
-  const role = roleFromAgentKey(agentKey);
-  return role === 'auditor' || role === 'memory' || role === 'patrol';
-}
-
-function isNonGlobalTask(task) {
-  if (!task) return false;
-  const pid = String(task.projectId || '').trim();
-  if (pid && pid !== 'global') return true;
-  for (const raw of [task.agentKey, task.currentOwner]) {
-    const s = String(raw || '').trim();
-    const idx = s.indexOf(':');
-    if (idx > 0 && s.slice(0, idx) !== 'global') return true;
-  }
-  return false;
-}
-
-export function roleFromAgentKey(agentKey) {
-  const s = String(agentKey || '').trim();
-  const idx = s.lastIndexOf(':');
-  return idx >= 0 ? s.slice(idx + 1).toLowerCase() : '';
-}
+// Task scope modes live in `ha_types::AGENT_ROLE_IDENTITY_TABLE.session_task_scope`
+// and are hydrated exclusively via `docs/ui/operators/agent-identity.js`.
 
 function buildTaskLookupMap(tasks) {
   if (tasks instanceof Map) return tasks;
@@ -164,7 +137,7 @@ export function resolveIsolatedTechMasterOwner(task, tasksOrMap = null) {
     }
     for (const raw of [cur.agentKey, cur.currentOwner, cur.creatorId]) {
       const ak = String(raw || '').trim();
-      if (ak && roleFromAgentKey(ak) === 'tech_master') {
+      if (ak && isTechMasterRole(ak)) {
         return ak;
       }
     }
@@ -230,7 +203,7 @@ export function deriveScopedTasks(allTasks = [], agentKey = '', projId = '') {
   const activeProjId = String(projId || '').trim();
   if (!activeAgentKey && !activeProjId) return [];
   const activeRole = roleFromAgentKey(activeAgentKey);
-  const scopeMode = UI_AGENT_TASK_SCOPE_TABLE[activeRole] || (activeAgentKey ? 'own_only' : 'hub');
+  const scopeMode = getSessionTaskScope(activeRole) || (activeAgentKey ? 'own_only' : 'hub');
   const list = Array.isArray(allTasks) ? allTasks : [];
   const byId = buildTaskLookupMap(list);
   return list.filter((t) => {

@@ -426,9 +426,8 @@ impl KernelRuntime {
                     .and_then(|p| p.agent_key.as_deref().or(p.current_owner.as_deref()))
                     .or(snap.creator_id.as_deref())
                     .unwrap_or("");
-                let recipient_is_user_facing = ha_operators::stats_op::is_user_facing_role(
-                    ConsoleAgentRole::from_agent_key(recipient_agent_key),
-                );
+                let recipient_is_user_facing =
+                    ha_types::is_user_facing_agent_key(recipient_agent_key);
                 let is_reviewer = snap.subagent_role == Some(ha_types::SubagentRole::Reviewer);
                 let current_receipt = if is_reviewer
                     && bucket == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed

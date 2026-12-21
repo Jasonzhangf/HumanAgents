@@ -1,4 +1,15 @@
 import { bindTypedChips, chip } from './typed-chip.js';
+import {
+  findProjectHubAgent,
+  isCeoRole,
+  isGlobalProjectId,
+  isImplicitRole,
+  isInternalBgRoleKey,
+  isMemoryRole,
+  isNonGlobalTask,
+  isProjectHubRole,
+  isTechMasterRole,
+} from './agent-identity.js';
 
 /**
  * AppSDK Four-Slot Pure Decision Circuit for Session Stream, Task Pills & Top Dock (`session-stream-chips.js`).
@@ -378,9 +389,7 @@ function resolveSourceMetaFromTopology(rawSender, topology = {}) {
   for (const gp of globalProjects) {
     const a = (gp?.agents || []).find((x) => x.key === key);
     if (a) {
-      const explicitAgent = (gp.agents || []).find((x) => x.role === 'explicit' || x.role === 'ceo')
-        || (gp.agents || []).find((x) => isUserFacingAgent(x))
-        || a;
+      const explicitAgent = findProjectHubAgent(gp) || a;
       return {
         wsName: gp.name || '全局总控处理中心',
         projId: gp.id,
@@ -393,8 +402,7 @@ function resolveSourceMetaFromTopology(rawSender, topology = {}) {
   }
   for (const ws of workspaces) {
     for (const p of (ws?.projects || [])) {
-      const explicitAgent = (p?.agents || []).find((x) => x.role === 'explicit' || x.role === 'ceo')
-        || (p?.agents || []).find((x) => isUserFacingAgent(x));
+      const explicitAgent = findProjectHubAgent(p);
       const a = (p?.agents || []).find((x) => x.key === key);
       if (a) {
         return {
@@ -493,8 +501,8 @@ function resolveMessageChannelMetaPure(m, role, selection = {}, tablesOverride =
   const dispatchRules = tablesOverride?.UI_DISPATCH_SOURCE_RULE_TABLE || UI_DISPATCH_SOURCE_RULE_TABLE;
   const { proj, agent } = selection;
   const wsName = proj?.name ? String(proj.name).replace(/\s*项目$/, '') : '';
-  const selfName = agent?.name || (agent?.role === 'ceo' ? 'CEO' : '当前 Agent');
-  const selfLabel = wsName && agent?.role !== 'ceo' ? `${wsName} · ${selfName}` : selfName;
+  const selfName = agent?.name || (isCeoRole(agent) ? 'CEO' : '当前 Agent');
+  const selfLabel = wsName && !isCeoRole(agent) ? `${wsName} · ${selfName}` : selfName;
   const rawChannel = String(m?.data?.channel || m?.data?.sourceChannel || m?.data?.source || '').trim().toLowerCase();
   const content = String(m?.data?.content || '');
 
@@ -842,11 +850,11 @@ function isMemoryAgentTaskPure(t, topology = {}) {
   const key = t.agentKey;
   if (!key) return false;
   for (const p of (topology.globalProjects || [])) {
-    if ((p?.agents || []).some((a) => a.key === key && a.role === 'memory')) return true;
+    if ((p?.agents || []).some((a) => a.key === key && isMemoryRole(a))) return true;
   }
   for (const w of (topology.workspaces || [])) {
     for (const p of (w?.projects || [])) {
-      if ((p?.agents || []).some((a) => a.key === key && a.role === 'memory')) return true;
+      if ((p?.agents || []).some((a) => a.key === key && isMemoryRole(a))) return true;
     }
   }
   return false;
@@ -865,31 +873,17 @@ function collectUserFacingScopedTasksPure({
   if (!isUserFacing) {
     return { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
   }
-  const isProjectManagerHub = agent?.role === 'explicit';
-  const isCeoSession = agent?.role === 'ceo';
-  const isTechMaster = agent?.role === 'tech_master';
+  const isProjectManagerHub = isProjectHubRole(agent);
+  const isCeoSession = isCeoRole(agent);
+  const isTechMaster = isTechMasterRole(agent);
   const topology = { globalProjects, workspaces };
   const byId = new Map();
   for (const t of allTasks || []) {
     if (t?.taskId) byId.set(t.taskId, t);
   }
-  const isInternalBgRole = (t) => {
-    const ak = String(t?.agentKey || '');
-    const role = ak.includes(':') ? ak.slice(ak.lastIndexOf(':') + 1).toLowerCase() : '';
-    return role === 'auditor' || role === 'memory' || role === 'patrol' || isMemoryAgentTaskPure(t, topology);
-  };
-  const isNonGlobalTask = (t) => {
-    const pid = String(t?.projectId || '').trim();
-    if (pid && pid !== 'global') return true;
-    for (const raw of [t?.agentKey, t?.currentOwner]) {
-      const s = String(raw || '').trim();
-      const idx = s.indexOf(':');
-      if (idx > 0 && s.slice(0, idx) !== 'global') return true;
-    }
-    return false;
-  };
+  const isTaskInternalBg = (t) => isInternalBgRoleKey(t?.agentKey) || isMemoryAgentTaskPure(t, topology);
   const belongsToCeoOwn = (t) => Boolean(
-    t && !isNonGlobalTask(t) && !isInternalBgRole(t) && belongsToDirectSession(t, agent.key, byId),
+    t && !isNonGlobalTask(t) && !isTaskInternalBg(t) && belongsToDirectSession(t, agent.key, byId),
   );
   const snap = computeStatusSnapshot(allTasks, globalProjects, workspaces, authoritativeProjection);
   const rawAgentActive = snap.agentActiveTasks.get(agent.key) || [];
@@ -898,10 +892,10 @@ function collectUserFacingScopedTasksPure({
     : (isCeoSession
       ? rawAgentActive.filter(belongsToCeoOwn)
       : (isProjectManagerHub
-        ? rawAgentActive.filter((t) => (!isIsolatedTechMasterTask(t, byId) && !isInternalBgRole(t)) || t.agentKey === agent.key || t.currentOwner === agent.key)
+        ? rawAgentActive.filter((t) => (!isIsolatedTechMasterTask(t, byId) && !isTaskInternalBg(t)) || t.agentKey === agent.key || t.currentOwner === agent.key)
         : rawAgentActive));
   const projectScoped = isProjectManagerHub && proj?.id
-    ? (snap.projectTasks.get(proj.id) || []).filter((t) => !isIsolatedTechMasterTask(t, byId) && !isInternalBgRole(t))
+    ? (snap.projectTasks.get(proj.id) || []).filter((t) => !isIsolatedTechMasterTask(t, byId) && !isTaskInternalBg(t))
     : [];
 
   const relayedApprovals = [];
@@ -918,7 +912,7 @@ function collectUserFacingScopedTasksPure({
   const pushDelegated = (t) => {
     if (!t || t.archived) return;
     if (isDesignMemberTask(t) || isMemoryBackgroundTask(t)) return;
-    if (isProjectManagerHub && (isIsolatedTechMasterTask(t, byId) || isInternalBgRole(t))) return;
+    if (isProjectManagerHub && (isIsolatedTechMasterTask(t, byId) || isTaskInternalBg(t))) return;
     if (isCeoSession && !belongsToCeoOwn(t)) return;
     if (excludeIds.has(t.taskId) || relayedIds.has(t.taskId) || seenDelegated.has(t.taskId)) return;
     if (!isActiveRunningStatus(t.status) && !isTaskRunningBackgroundWork(t)) return;
@@ -1062,7 +1056,7 @@ function evaluateTaskPillBarPlan(input = {}, tablesOverride = null) {
     openPillTaskId = null,
   } = input;
 
-  const isImplicitView = Boolean(agent && agent.role === 'implicit');
+  const isImplicitView = Boolean(agent && isImplicitRole(agent));
   const isUserFacing = isUserFacingAgent(agent);
   const allById = new Map();
   for (const t of allTasks || []) if (t?.taskId) allById.set(t.taskId, t);
@@ -1799,7 +1793,7 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
 
   const isUserFacing = isUserFacingAgent(agent);
   const isUserFacingSession = isUserFacingSessionAgent(agent);
-  const isImplicitView = Boolean(agent && agent.role === 'implicit');
+  const isImplicitView = Boolean(agent && isImplicitRole(agent));
 
   const preScoped = (!selectedTaskId || isUserFacing)
     ? collectUserFacingScopedTasksPure({ agent, proj, allTasks, globalProjects, workspaces, authoritativeProjection })
@@ -1827,10 +1821,10 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
     ? activeIntakes.filter((it) => {
         if (!it) return false;
         if (it.agentKey && agent?.key) return it.agentKey === agent.key;
-        if (!it.agentKey && it.projectId && proj?.id && agent?.role === 'explicit') {
+        if (!it.agentKey && it.projectId && proj?.id && isProjectHubRole(agent)) {
           return it.projectId === proj.id;
         }
-        return !it.agentKey && (!it.projectId || it.projectId === 'global') && agent?.role === 'ceo';
+        return !it.agentKey && (!it.projectId || isGlobalProjectId(it.projectId)) && isCeoRole(agent);
       })
     : [];
 
@@ -2041,7 +2035,7 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
   for (const t of [...(tasks || []), ...(allTasks || [])]) {
     if (t?.taskId) allById.set(t.taskId, t);
   }
-  const isTechMasterSession = agent?.role === 'tech_master';
+  const isTechMasterSession = isTechMasterRole(agent);
   const isOwnAgentTask = (t) => Boolean(
     t && (
       isTechMasterSession

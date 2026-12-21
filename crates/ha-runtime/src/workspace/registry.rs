@@ -633,8 +633,7 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
                         p.agents.retain(|a| {
                             a.role != "memory"
                                 && a.role != "patrol"
-                                && !a.key.ends_with(":memory")
-                                && !a.key.ends_with(":patrol")
+                                && !ha_types::is_global_bg_singleton_agent_key(&a.key)
                         });
                         if p.agents.len() != before_len {
                             migrated = true;

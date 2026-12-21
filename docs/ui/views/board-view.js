@@ -7,6 +7,7 @@
 
 import { apiClient } from '../api/client.js';
 import { state, resolveProjectName } from '../state/store.js';
+import { isCeoRole } from '../operators/agent-identity.js';
 import {
   esc,
   formatOwnerLabel,
@@ -471,7 +472,7 @@ export function renderBoardView(arg1, arg2, arg3) {
   ensureProjectCenterViewStyles();
 
   const projId = proj?.id || center?.projectId || state.projId || '';
-  const isGlobalCeoBoard = agent?.role === 'ceo';
+  const isGlobalCeoBoard = isCeoRole(agent);
   const projDisplayName = isGlobalCeoBoard
     ? '全局总控 (CEO)'
     : String(center?.projectName || resolveProjectName(projId, proj?.name) || agent?.name || '项目').replace(/\s*项目$/, '');

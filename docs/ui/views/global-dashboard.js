@@ -5,6 +5,7 @@
 
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
+import { isCeoRole, isGlobalProjectId, isProjectHubRole } from '../operators/agent-identity.js';
 import { esc } from '../operators/task-tree.js';
 import { renderMarkdown } from '../operators/checkpoint-view.js';
 import {
@@ -182,9 +183,9 @@ export async function renderGlobalDashboardView(containerEl) {
   const patrolRows = patrolJobs.length > 0
     ? patrolJobs.slice(0, 8).map((j) => {
         const pid = String(j.projectId || 'global');
-        const scope = pid === 'global' ? 'global' : 'workspace';
+        const scope = isGlobalProjectId(pid) ? 'global' : 'workspace';
         const fallbackAgent = (state.agents || []).find((a) => (
-          pid === 'global' ? a.role === 'ceo' : a.projectId === pid && a.role === 'explicit'
+          isGlobalProjectId(pid) ? isCeoRole(a) : a.projectId === pid && isProjectHubRole(a)
         ))?.key || '';
         const targetAgent = j.deliverToAgentKey || fallbackAgent;
         const pillCls = DASH_PATROL_TONE_PILL_TABLE[String(j.tone || '').trim()] || 'muted';

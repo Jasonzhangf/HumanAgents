@@ -1,6 +1,6 @@
 use crate::fsm::task_fsm_op::StartFailure;
 use ha_types::{
-    is_ceo_agent, ConsoleAgentRole, DeliveryOutcome, ImageAttachment, JournalSink, KernelError,
+    is_ceo_agent, DeliveryOutcome, ImageAttachment, JournalSink, KernelError,
     SubagentRole, TaskAuthorityRole, TaskSnapshot, TaskStage, TaskStatus,
 };
 use serde_json::Value;
@@ -419,7 +419,7 @@ pub fn is_scoped_user_facing_agent_key(actor_key: &str) -> bool {
         && !s.eq_ignore_ascii_case("user")
         && !s.eq_ignore_ascii_case("human")
         && !s.starts_with("framework-")
-        && crate::stats_op::is_user_facing_role(ConsoleAgentRole::from_agent_key(s))
+        && ha_types::is_user_facing_agent_key(s)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

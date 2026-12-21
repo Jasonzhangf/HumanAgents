@@ -4,6 +4,14 @@
  */
 
 import { state } from '../state/store.js';
+import {
+  findProjectHubAgent,
+  getAgentRoleDisplayName,
+  isAuditorRole,
+  isGlobalProjectId,
+  isImplicitRole,
+  isTechMasterRole,
+} from '../operators/agent-identity.js';
 import { getDaemonBaseUrl } from '../api/client.js';
 import { esc, formatRoleLabel, renderRoleChipHtml } from '../operators/task-tree.js';
 import {
@@ -170,9 +178,9 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
       ${isExpanded ? `
       <div class="agent-stack">
         ${p.agents.map((a) => {
-          const isImplicit = a.role === 'implicit';
-          const isAuditor = a.role === 'auditor';
-          const isTechMaster = a.role === 'tech_master';
+          const isImplicit = isImplicitRole(a);
+          const isAuditor = isAuditorRole(a);
+          const isTechMaster = isTechMasterRole(a);
           const agentStatus = selectAgentStatus(snap, a);
           const isIndependentAuditRole = (rt) => rt?.subagentRole === 'auditor' || rt?.subagentRole === 'reviewer';
           const projAuditorTasks = isAuditor
@@ -180,7 +188,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                 .filter((t) => {
                   if (!t || t.archived) return false;
                   const sameProj = isGlobal
-                    ? (!t.projectId || t.projectId === p.id || t.projectId === 'global')
+                    ? (!t.projectId || t.projectId === p.id || isGlobalProjectId(t.projectId))
                     : (t.projectId === p.id);
                   return sameProj && (t.subagentRole === 'auditor' || t.agentKey === a.key);
                 })
@@ -191,7 +199,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                 .filter((t) => {
                   if (!t || t.archived) return false;
                   const sameProj = isGlobal
-                    ? (!t.projectId || t.projectId === p.id || t.projectId === 'global')
+                    ? (!t.projectId || t.projectId === p.id || isGlobalProjectId(t.projectId))
                     : (t.projectId === p.id);
                   // TechMaster is a single-session user-facing agent (`isSingleSession: true`).
                   // Only nest genuine child sub-tasks (e.g. dry-run shadow workers) under its row.
@@ -279,7 +287,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
             .filter((t) => {
               if (!t || t.archived) return false;
               return isGlobal
-                ? (!t.projectId || t.projectId === p.id || t.projectId === 'global')
+                ? (!t.projectId || t.projectId === p.id || isGlobalProjectId(t.projectId))
                 : (t.projectId === p.id);
             });
           const renderPeerRoleGroup = (roleName, displayLabel, matcher) => {
@@ -302,23 +310,23 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
           };
           const reviewerGroup = renderPeerRoleGroup(
             'reviewer',
-            '独立 Reviewer',
+            getAgentRoleDisplayName('reviewer') || '独立 Reviewer',
             (t) => t.subagentRole === 'reviewer',
           );
-          const hasAuditorAgent = (p.agents || []).some((a) => a.role === 'auditor');
+          const hasAuditorAgent = (p.agents || []).some((a) => isAuditorRole(a));
           const auditorGroup = hasAuditorAgent
             ? ''
             : renderPeerRoleGroup(
                 'auditor',
-                '深度审计 Auditor',
+                getAgentRoleDisplayName('auditor') || '深度审计 Auditor',
                 (t) => t.subagentRole === 'auditor',
               );
-          const hasTechMasterAgent = (p.agents || []).some((a) => a.role === 'tech_master');
+          const hasTechMasterAgent = (p.agents || []).some((a) => isTechMasterRole(a));
           const techMasterGroup = hasTechMasterAgent
             ? ''
             : renderPeerRoleGroup(
                 'tech_master',
-                '技术大师 TechMaster',
+                getAgentRoleDisplayName('tech_master') || '技术大师 TechMaster',
                 (t) => t.subagentRole === 'tech_master',
               );
           return reviewerGroup + auditorGroup + techMasterGroup;
@@ -601,7 +609,7 @@ export function renderSidebar(globalProjListEl, workspaceTreeEl) {
               <div class="ws-cwd" style="font-size:10px;">${esc(w.cwd)}</div>
               ${(w.projects || []).map((p) => `
                 <div class="proj-node ${isActiveNode && state.projId === p.id && Boolean(state.activePanel) ? 'selected-proj' : ''}" style="margin-top:4px;padding:4px 6px;">
-                  <button type="button" class="proj-row remote-proj-row" data-select-remote-proj="${esc(p.id)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-explicit-key="${esc((p.agents || []).find((x) => x.role === 'explicit' || x.role === 'ceo')?.key || (p.agents || []).find((x) => isUserFacingAgent(x))?.key || p.agents?.[0]?.key || '')}" style="width:100%;background:none;border:none;color:inherit;text-align:left;cursor:pointer;padding:2px 0;font-size:11.5px;font-weight:600;margin-bottom:2px;">${esc(p.name)}</button>
+                  <button type="button" class="proj-row remote-proj-row" data-select-remote-proj="${esc(p.id)}" data-remote-node-id="${esc(n.nodeId)}" data-remote-explicit-key="${esc(findProjectHubAgent(p)?.key || '')}" style="width:100%;background:none;border:none;color:inherit;text-align:left;cursor:pointer;padding:2px 0;font-size:11.5px;font-weight:600;margin-bottom:2px;">${esc(p.name)}</button>
                   ${(p.agents || []).map((a) => renderRemoteAgentWithTasks(a, p.id, 'workspace')).join('')}
                 </div>
               `).join('')}

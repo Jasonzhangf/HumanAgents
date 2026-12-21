@@ -11,6 +11,15 @@
 import { hydrateShellGrammarFromSchema } from './shell-tool.js';
 import { hydrateProviderDefaultsFromBackend } from './provider-kind-table.js';
 import { hydrateOperationRegistryFromSchema } from './operation-registry.js';
+import {
+  hydrateAgentIdentityFromSchema,
+  isUserFacingRole,
+  isUserFacingSessionRole,
+  isSingleSessionRole,
+  isPinnedModelRole,
+  getAgentRoleShortLabel,
+  requireAgentRoleMeta,
+} from './agent-identity.js';
 export {
   hydrateOperationRegistryFromSchema,
   isOperationRegistryHydrated,
@@ -176,43 +185,26 @@ export function classifyApprovalItemKind(item) {
   return row.category;
 }
 
-// Agent role rows live in `ha_operators::status_projection_op::AGENT_ROLE_UI_META_TABLE`;
-// hydrated exclusively from `GET /api/system/ui-schema` (zero local copy).
-const AGENT_ROLE_META = {};
-
-function roleKeyOf(agentOrRole) {
-  if (!agentOrRole) return '';
-  if (typeof agentOrRole === 'string') return agentOrRole.trim().toLowerCase();
-  return String(agentOrRole.role || agentOrRole.ownerRole || '').trim().toLowerCase();
-}
-
-function resolveAgentRoleMeta(agentOrRole) {
-  const key = roleKeyOf(agentOrRole);
-  const row = AGENT_ROLE_META[key];
-  // No fallback to `memory`: an unknown role must surface as an error instead of inheriting a
-  // plausible-looking label that hides a missing role declaration (audit R4).
-  if (!row) throw new Error(`unknown agent role: ${key || '<empty>'}`);
-  return row;
-}
-
+// Agent role rows live in `ha_types::AGENT_ROLE_IDENTITY_TABLE` and are hydrated
+// exclusively in `docs/ui/operators/agent-identity.js` (zero duplicate copy).
 export function isUserFacingAgent(agentOrRole) {
-  return Boolean(AGENT_ROLE_META[roleKeyOf(agentOrRole)]?.isUserFacing);
+  return isUserFacingRole(agentOrRole);
 }
 
 export function isUserFacingSessionAgent(agentOrRole) {
-  return Boolean(AGENT_ROLE_META[roleKeyOf(agentOrRole)]?.isUserFacingSession);
+  return isUserFacingSessionRole(agentOrRole);
 }
 
 export function isSingleSessionAgent(agentOrRole) {
-  return Boolean(AGENT_ROLE_META[roleKeyOf(agentOrRole)]?.isSingleSession);
+  return isSingleSessionRole(agentOrRole);
 }
 
 export function isPinnedModelAgent(agentOrRole) {
-  return Boolean(AGENT_ROLE_META[roleKeyOf(agentOrRole)]?.pinnedModel);
+  return isPinnedModelRole(agentOrRole);
 }
 
 export function resolveAgentRoleShortLabel(agentOrRole) {
-  return resolveAgentRoleMeta(agentOrRole).shortLabel;
+  return getAgentRoleShortLabel(requireAgentRoleMeta(agentOrRole));
 }
 
 // Cluster role rows live in `ha_operators::status_projection_op::CLUSTER_ROLE_UI_META_TABLE`;
@@ -437,7 +429,7 @@ export function hydrateUiSchemaFromBackend(schema) {
   mergeMap(liveSchemaTables.designStatuses, schema.designStatuses);
   mergeMap(liveSchemaTables.memoryStatuses, schema.memoryStatuses);
   mergeMap(liveSchemaTables.roleVisibility, schema.roleVisibility);
-  mergeMap(AGENT_ROLE_META, schema.agentRoles);
+  hydrateAgentIdentityFromSchema(schema);
   mergeMap(CLUSTER_ROLE_META, schema.clusterRoles);
   if (schema.sliceContracts && typeof schema.sliceContracts === 'object') {
     liveSchemaTables.sliceContracts = { ...schema.sliceContracts };

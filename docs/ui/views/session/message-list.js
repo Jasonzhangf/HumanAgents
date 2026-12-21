@@ -6,6 +6,7 @@
 
 import { apiClient } from '../../api/client.js';
 import { state, findCurrentSelection } from '../../state/store.js';
+import { isCeoRole } from '../../operators/agent-identity.js';
 import { commitUiStateDelta } from '../../operators/ui-state-dag.js';
 import { isHumanApprovalRequired } from '../../operators/status-selector.js';
 import { esc, renderRoleChipHtml } from '../../operators/task-tree.js';
@@ -701,7 +702,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   scrollCtrl.bind();
   const { proj } = findCurrentSelection();
   const historyMeta = agent?.key ? state.chatHistoryMetaByAgent?.get?.(agent.key) : null;
-  const cachedDesigns = state.designsByProject?.get?.(agent?.role === 'ceo' ? 'global' : (proj?.id || state.projId || '')) || [];
+  const cachedDesigns = state.designsByProject?.get?.(isCeoRole(agent) ? 'global' : (proj?.id || state.projId || '')) || [];
   const isNarrowViewport = typeof window !== 'undefined' && window.innerWidth <= 759;
 
   const plan = UiSessionLiveZoneAndTimelineChip.evaluate({

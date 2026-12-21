@@ -10,6 +10,7 @@
  */
 
 import { evaluateCeoFabState, clampCeoFabPosition } from '../operators/ceo-fab-chips.js';
+import { findGlobalCeoEntry } from '../operators/agent-identity.js';
 import { getDaemonBaseUrl, getDaemonToken } from '../api/client.js';
 import {
   getClientBootstrap,
@@ -70,9 +71,7 @@ function loadSeenTs() {
 }
 
 function resolveGlobalCeoMeta(state) {
-  const globals = Array.isArray(state?.globalProjects) ? state.globalProjects : [];
-  const globalProj = globals.find((p) => p?.id === 'global') || globals[0] || null;
-  const ceoAgent = globalProj?.agents?.find((a) => a?.role === 'ceo') || null;
+  const { proj: globalProj, agent: ceoAgent } = findGlobalCeoEntry(state?.globalProjects);
   return {
     projId: globalProj?.id || 'global',
     agentKey: ceoAgent?.key || 'global:ceo',
