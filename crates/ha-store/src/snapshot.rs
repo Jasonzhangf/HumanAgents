@@ -1127,6 +1127,117 @@ fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     reduce_checkpoint_from_map(acc, &entry.ts, entry.data.clone());
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointPlaceholderTitleSyncAction {
+    KeepCurrentTitle,
+    PromoteCheckpointTitle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckpointPlaceholderTitleSyncFacts {
+    pub current_title_is_placeholder: bool,
+    pub checkpoint_is_non_rollback: bool,
+    pub checkpoint_title_is_clean: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckpointPlaceholderTitleSyncRule {
+    pub current_title_is_placeholder: Option<bool>,
+    pub checkpoint_is_non_rollback: Option<bool>,
+    pub checkpoint_title_is_clean: Option<bool>,
+    pub action: CheckpointPlaceholderTitleSyncAction,
+}
+
+// @table:decisions object=CheckpointPlaceholderTitleSync module=snapshot
+pub const CHECKPOINT_PLACEHOLDER_TITLE_SYNC_TABLE: &[CheckpointPlaceholderTitleSyncRule] = &[
+    CheckpointPlaceholderTitleSyncRule {
+        current_title_is_placeholder: Some(true),
+        checkpoint_is_non_rollback: Some(true),
+        checkpoint_title_is_clean: Some(true),
+        action: CheckpointPlaceholderTitleSyncAction::PromoteCheckpointTitle,
+    },
+    CheckpointPlaceholderTitleSyncRule {
+        current_title_is_placeholder: Some(false),
+        checkpoint_is_non_rollback: None,
+        checkpoint_title_is_clean: None,
+        action: CheckpointPlaceholderTitleSyncAction::KeepCurrentTitle,
+    },
+    CheckpointPlaceholderTitleSyncRule {
+        current_title_is_placeholder: Some(true),
+        checkpoint_is_non_rollback: Some(false),
+        checkpoint_title_is_clean: None,
+        action: CheckpointPlaceholderTitleSyncAction::KeepCurrentTitle,
+    },
+    CheckpointPlaceholderTitleSyncRule {
+        current_title_is_placeholder: Some(true),
+        checkpoint_is_non_rollback: Some(true),
+        checkpoint_title_is_clean: Some(false),
+        action: CheckpointPlaceholderTitleSyncAction::KeepCurrentTitle,
+    },
+];
+
+pub fn evaluate_checkpoint_placeholder_title_sync(
+    facts: CheckpointPlaceholderTitleSyncFacts,
+) -> CheckpointPlaceholderTitleSyncAction {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(CHECKPOINT_PLACEHOLDER_TITLE_SYNC_TABLE, |r| {
+        m(
+            r.current_title_is_placeholder,
+            facts.current_title_is_placeholder,
+        ) && m(
+            r.checkpoint_is_non_rollback,
+            facts.checkpoint_is_non_rollback,
+        ) && m(r.checkpoint_title_is_clean, facts.checkpoint_title_is_clean)
+    })
+    .expect("unique table rule")
+    .expect("CHECKPOINT_PLACEHOLDER_TITLE_SYNC_TABLE must be complete")
+    .action
+}
+
+fn clean_checkpoint_title_candidate(raw: &str) -> Option<String> {
+    let collapsed: String = raw
+        .replace(['\r', '\n'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let stripped = collapsed
+        .trim()
+        .trim_start_matches(['#', '-', '*', '>', '`', ' ', '•', '·'])
+        .trim_end_matches(['`', ' ', '*', '：', ':'])
+        .trim()
+        .trim_matches(|c: char| {
+            matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’' | '「' | '」' | '【' | '】')
+        })
+        .trim();
+    if stripped.is_empty()
+        || stripped == ha_types::PENDING_REQUIREMENT_TITLE
+        || stripped == "新任务"
+        || stripped == "已完成"
+    {
+        return None;
+    }
+    Some(stripped.chars().take(60).collect())
+}
+
+pub fn resolve_checkpoint_placeholder_title_sync(
+    current_title: &str,
+    ckpt_outcome: &str,
+    ckpt_title: &str,
+) -> Option<String> {
+    let cur = current_title.trim();
+    let current_title_is_placeholder = cur.is_empty() || cur == ha_types::PENDING_REQUIREMENT_TITLE;
+    let checkpoint_is_non_rollback = !ckpt_outcome.trim().eq_ignore_ascii_case("rollback");
+    let cleaned = clean_checkpoint_title_candidate(ckpt_title);
+    match evaluate_checkpoint_placeholder_title_sync(CheckpointPlaceholderTitleSyncFacts {
+        current_title_is_placeholder,
+        checkpoint_is_non_rollback,
+        checkpoint_title_is_clean: cleaned.is_some(),
+    }) {
+        CheckpointPlaceholderTitleSyncAction::PromoteCheckpointTitle => cleaned,
+        CheckpointPlaceholderTitleSyncAction::KeepCurrentTitle => None,
+    }
+}
+
 fn reduce_checkpoint_from_map(
     acc: &mut TaskSnapshotAcc,
     entry_ts: &str,
@@ -1192,6 +1303,11 @@ fn reduce_checkpoint_from_map(
             clipped.push('…');
             clipped
         };
+    }
+    if let Some(promoted) =
+        resolve_checkpoint_placeholder_title_sync(&s.title, &ckpt.outcome, &ckpt.title)
+    {
+        s.title = promoted;
     }
     if ckpt.detail.trim().is_empty() {
         ckpt.detail = ckpt
@@ -1868,6 +1984,65 @@ mod tests {
         assert_eq!(
             snapshot_status(&[created, started, waiting]),
             TaskStatus::Waiting
+        );
+    }
+
+    #[test]
+    fn checkpoint_placeholder_title_sync_table_covers_all_8_combinations_uniquely() {
+        for current_title_is_placeholder in [false, true] {
+            for checkpoint_is_non_rollback in [false, true] {
+                for checkpoint_title_is_clean in [false, true] {
+                    let actual = evaluate_checkpoint_placeholder_title_sync(
+                        CheckpointPlaceholderTitleSyncFacts {
+                            current_title_is_placeholder,
+                            checkpoint_is_non_rollback,
+                            checkpoint_title_is_clean,
+                        },
+                    );
+                    let expected = if current_title_is_placeholder
+                        && checkpoint_is_non_rollback
+                        && checkpoint_title_is_clean
+                    {
+                        CheckpointPlaceholderTitleSyncAction::PromoteCheckpointTitle
+                    } else {
+                        CheckpointPlaceholderTitleSyncAction::KeepCurrentTitle
+                    };
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+        assert_eq!(
+            resolve_checkpoint_placeholder_title_sync(
+                ha_types::PENDING_REQUIREMENT_TITLE,
+                "succeeded",
+                "## 「实测确认 DDG 10/10 明文 URL」",
+            )
+            .as_deref(),
+            Some("实测确认 DDG 10/10 明文 URL")
+        );
+        assert_eq!(
+            resolve_checkpoint_placeholder_title_sync(
+                "已有正式标题",
+                "succeeded",
+                "不应覆盖",
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_checkpoint_placeholder_title_sync(
+                ha_types::PENDING_REQUIREMENT_TITLE,
+                "rollback",
+                "不应提升",
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_checkpoint_placeholder_title_sync(
+                ha_types::PENDING_REQUIREMENT_TITLE,
+                "succeeded",
+                "已完成",
+            ),
+            None
         );
     }
 

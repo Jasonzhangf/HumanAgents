@@ -322,7 +322,27 @@ const CHAT_MODES: &[ModeRule] = &[
     ModeRule {
         state: "",
         fact: true,
-        op: ChatRoute::Steer,
+        op: ChatRoute::Classify,
+    },
+    ModeRule {
+        state: "classify",
+        fact: false,
+        op: ChatRoute::Classify,
+    },
+    ModeRule {
+        state: "classify",
+        fact: true,
+        op: ChatRoute::Classify,
+    },
+    ModeRule {
+        state: "auto",
+        fact: false,
+        op: ChatRoute::Classify,
+    },
+    ModeRule {
+        state: "auto",
+        fact: true,
+        op: ChatRoute::Classify,
     },
     ModeRule {
         state: "steer",
@@ -640,6 +660,24 @@ mod tests {
             derive_auto_project_name(parsed.session_title.as_deref(), None, "fallback").as_deref(),
             Some("修复工作区弹窗与自动命名")
         );
+    }
+
+    #[test]
+    fn chat_route_table_classifies_default_and_classify_while_preserving_explicit_steer_and_queue() {
+        assert_eq!(chat_route(None, false).unwrap(), ChatRoute::Classify);
+        assert_eq!(chat_route(None, true).unwrap(), ChatRoute::Classify);
+        assert_eq!(chat_route(Some(""), true).unwrap(), ChatRoute::Classify);
+        assert_eq!(chat_route(Some("classify"), false).unwrap(), ChatRoute::Classify);
+        assert_eq!(chat_route(Some("classify"), true).unwrap(), ChatRoute::Classify);
+        assert_eq!(chat_route(Some("auto"), false).unwrap(), ChatRoute::Classify);
+        assert_eq!(chat_route(Some("auto"), true).unwrap(), ChatRoute::Classify);
+        assert_eq!(chat_route(Some("steer"), false).unwrap(), ChatRoute::Steer);
+        assert_eq!(chat_route(Some("steer"), true).unwrap(), ChatRoute::Steer);
+        assert_eq!(chat_route(Some("queue"), false).unwrap(), ChatRoute::Classify);
+        assert_eq!(chat_route(Some("queue"), true).unwrap(), ChatRoute::Queue);
+        assert_eq!(chat_route(Some("flush"), false).unwrap(), ChatRoute::Classify);
+        assert_eq!(chat_route(Some("flush"), true).unwrap(), ChatRoute::Classify);
+        assert_eq!(chat_route(Some("unknown"), true), Err(IntakeFailure::InvalidMode));
     }
 
     #[test]

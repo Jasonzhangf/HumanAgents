@@ -863,10 +863,10 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Compat: swarm.send / plan.update.",
         &[req("taskId", Str, ""), opt("title", Str, ""), opt("progressNote", Str, ""), opt("directive", Str, ""), opt("deliveryMode", StrEnum(&["steer", "queue"]), ""), opt("stage", Str, "")])
         .with_group(G::Task).with_hot(R::NONE),
-    kr_mut("task.set_title", R::MGR, perm("explicit", "non_closed_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:413"),
+    kr_mut("task.set_title", R::USER_FACING, perm("explicit", "non_closed_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:413"),
         "Set title.",
         &[req("title", Str, ""), opt("taskId", Str, ""), opt("sessionTitle", Str, "")])
-        .with_group(G::Task).with_hot(R::MGR)
+        .with_group(G::Task).with_hot(R::USER_FACING)
         .with_l2("Emit in your first tool batch on every new natural-language user request (parallel with read_file/swarm.list/ask.user/swarm.spawn/task.close). Never copy raw user text or markdown headings."),
     kr_mut("task.accept", R::MGR.or(R::IMPLICIT), perm_with_additional_actors("explicit", &["implicit"], "manager_current_delivery_only", "crates/ha-runtime/src/dispatch/task/mutate.rs"),
         "Accept the current submitted child task result (internal Manager decision).",

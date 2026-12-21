@@ -516,7 +516,7 @@ pub(super) fn op_task_set_title(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         {
             return err_outcome(
                 AgentErrorCode::RoleToolNotAllowed,
-                "task.set_title 仅允许交互 Agent 或全局 CEO 调用。",
+                "task.set_title 仅允许交互 Agent、全局 CEO 或技术大师调用。",
             );
         }
         let tid = ctx

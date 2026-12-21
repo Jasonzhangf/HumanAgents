@@ -310,33 +310,102 @@ fn adjudicate_chat_intake_dispatch(
         }
     }
 
-    let steer_tid = if validated.is_replay_cutoff {
-        None
-    } else if let Some(tid) = validated.target_task_id {
-        authorize_intake(
-            &validated.agent,
-            &ExplicitIntakeDecision::RouteTask {
-                task_id: tid.clone(),
-                action: "steer".to_string(),
-                directive: validated.text.clone(),
-            },
-            ctx.target_task.as_ref(),
-            false,
-            false,
-        )
-        .map_err(|e| KernelError::from(e).to_string())?;
-        Some(tid)
-    } else if route == ChatRoute::Steer {
-        ctx.agent_live_tasks
-            .iter()
-            .find(|t| {
-                effective_runtime_slot(t) == validated.agent.canonical.as_str()
-                    && t.status.is_live()
-                    && can_steer(&validated.agent, t)
-            })
-            .map(|t| t.task_id.clone())
-    } else {
-        None
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ChatIntakeBusyDispatchAction {
+        RouteUnsteered,
+        SteerExplicitTarget,
+        SteerLiveOwnSlot,
+    }
+
+    struct ChatIntakeBusyDispatchRule {
+        is_replay_cutoff: Option<bool>,
+        route_is_steer: Option<bool>,
+        has_target_task_id: Option<bool>,
+        has_live_own_slot_task: Option<bool>,
+        action: ChatIntakeBusyDispatchAction,
+    }
+
+    // @table:decisions object=ChatIntakeBusyDispatch module=s6_escalation_intake
+    const CHAT_INTAKE_BUSY_DISPATCH_TABLE: &[ChatIntakeBusyDispatchRule] = &[
+        ChatIntakeBusyDispatchRule {
+            is_replay_cutoff: Some(true),
+            route_is_steer: None,
+            has_target_task_id: None,
+            has_live_own_slot_task: None,
+            action: ChatIntakeBusyDispatchAction::RouteUnsteered,
+        },
+        ChatIntakeBusyDispatchRule {
+            is_replay_cutoff: Some(false),
+            route_is_steer: Some(false),
+            has_target_task_id: None,
+            has_live_own_slot_task: None,
+            action: ChatIntakeBusyDispatchAction::RouteUnsteered,
+        },
+        ChatIntakeBusyDispatchRule {
+            is_replay_cutoff: Some(false),
+            route_is_steer: Some(true),
+            has_target_task_id: Some(true),
+            has_live_own_slot_task: None,
+            action: ChatIntakeBusyDispatchAction::SteerExplicitTarget,
+        },
+        ChatIntakeBusyDispatchRule {
+            is_replay_cutoff: Some(false),
+            route_is_steer: Some(true),
+            has_target_task_id: Some(false),
+            has_live_own_slot_task: Some(true),
+            action: ChatIntakeBusyDispatchAction::SteerLiveOwnSlot,
+        },
+        ChatIntakeBusyDispatchRule {
+            is_replay_cutoff: Some(false),
+            route_is_steer: Some(true),
+            has_target_task_id: Some(false),
+            has_live_own_slot_task: Some(false),
+            action: ChatIntakeBusyDispatchAction::RouteUnsteered,
+        },
+    ];
+
+    let live_own_slot_tid = ctx
+        .agent_live_tasks
+        .iter()
+        .find(|t| {
+            effective_runtime_slot(t) == validated.agent.canonical.as_str()
+                && t.status.is_live()
+                && can_steer(&validated.agent, t)
+        })
+        .map(|t| t.task_id.clone());
+
+    let busy_dispatch_rule = appsdk_table_engine::find_rule(CHAT_INTAKE_BUSY_DISPATCH_TABLE, |r| {
+        r.is_replay_cutoff.is_none_or(|v| v == validated.is_replay_cutoff)
+            && r.route_is_steer.is_none_or(|v| v == (route == ChatRoute::Steer))
+            && r.has_target_task_id
+                .is_none_or(|v| v == validated.target_task_id.is_some())
+            && r.has_live_own_slot_task
+                .is_none_or(|v| v == live_own_slot_tid.is_some())
+    })
+    .map_err(|code| code.to_string())?
+    .ok_or_else(|| "CHAT_INTAKE_BUSY_DISPATCH_TABLE_NO_MATCH".to_string())?;
+
+    let steer_tid = match busy_dispatch_rule.action {
+        ChatIntakeBusyDispatchAction::RouteUnsteered => None,
+        ChatIntakeBusyDispatchAction::SteerExplicitTarget => {
+            let tid = validated
+                .target_task_id
+                .expect("has_target_task_id validated by table");
+            authorize_intake(
+                &validated.agent,
+                &ExplicitIntakeDecision::RouteTask {
+                    task_id: tid.clone(),
+                    action: "steer".to_string(),
+                    directive: validated.text.clone(),
+                },
+                ctx.target_task.as_ref(),
+                false,
+                false,
+            )
+            .map_err(|e| KernelError::from(e).to_string())?;
+            Some(tid)
+        }
+        ChatIntakeBusyDispatchAction::SteerLiveOwnSlot => live_own_slot_tid,
     };
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

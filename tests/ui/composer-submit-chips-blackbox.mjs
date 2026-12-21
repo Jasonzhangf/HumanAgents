@@ -139,6 +139,29 @@ test('composer-submit-chips: submit trigger handles normal queue/steer, rerun im
   assert.equal(normalQueue.payload.taskId, 'task-busy-1');
   assert.equal(normalQueue.payload.images.length, 1);
 
+  const normalDefaultClassify = planComposerSubmit({
+    trigger: 'submit',
+    rawInput: '补充：它有一个后台模式',
+    images: [],
+    agent: explicitAgent,
+    busyInputMode: 'steer',
+    focusedLiveTaskId: 'task-busy-1',
+  });
+  assert.equal(normalDefaultClassify.action, 'send');
+  assert.equal(normalDefaultClassify.payload.mode, 'classify');
+  assert.equal(normalDefaultClassify.payload.taskId, 'task-busy-1');
+
+  const explicitSteer = planComposerSubmit({
+    trigger: 'steer',
+    rawInput: '紧急转向',
+    images: [],
+    agent: explicitAgent,
+    busyInputMode: 'steer',
+    focusedLiveTaskId: 'task-busy-1',
+  });
+  assert.equal(explicitSteer.action, 'send');
+  assert.equal(explicitSteer.payload.mode, 'steer');
+
   const slashCmd = planComposerSubmit({
     trigger: 'submit',
     rawInput: '/compact 保留关键结论',

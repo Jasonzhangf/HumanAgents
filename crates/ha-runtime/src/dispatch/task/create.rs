@@ -544,9 +544,8 @@ async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawn
                 .unwrap_or_else(|| ctx.snap.title.clone());
             if (live_parent_title.trim().is_empty()
                 || live_parent_title.trim() == ha_types::PENDING_REQUIREMENT_TITLE)
-                && matches!(
+                && ha_operators::stats_op::is_user_facing_role(
                     ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
-                    ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
                 )
             {
                 if let Ok(synced_title) =
