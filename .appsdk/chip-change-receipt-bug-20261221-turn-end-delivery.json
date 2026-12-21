@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/fix-conclusion-dedupe-and-turn-end-preamble-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1221-TURN-END-INFLIGHT-STANDBY-AND-PREAMBLE",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "appsdk/chip-change-receipt-bug-20261221-turn-end-delivery.json",
+    "crates/ha-operators/src/subjects/s5_close_turn_execution_plan.rs",
+    "crates/ha-operators/src/subjects/s5_stream_step_adjudicator.rs",
+    "crates/ha-operators/tests/closeout_summary_whitebox.rs",
+    "crates/ha-runtime/src/dispatch/task/close_turn.rs",
+    "crates/ha-runtime/tests/review_handoff_blackbox.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-conclusion-fix cargo test -p ha-operators -- terminal_exit_tool_step_suppresses_redundant_chat_preamble",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest subjects::s5_stream_step_adjudicator::tests::terminal_exit_tool_step_suppresses_redundant_chat_preamble ... FAILED\n\nfailures:\n\n---- subjects::s5_stream_step_adjudicator::tests::terminal_exit_tool_step_suppresses_redundant_chat_preamble stdout ----\n\nthread 'subjects::s5_stream_step_adjudicator::tests::terminal_exit_tool_step_suppresses_redundant_chat_preamble' (46803086) panicked at crates/ha-operators/src/subjects/s5_stream_step_adjudicator.rs:1219:9:\nassertion `left == right` failed\n  left: Some(\"Build \")\n right: None\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    subjects::s5_stream_step_adjudicator::tests::terminal_exit_tool_step_suppresses_redundant_chat_preamble\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 523 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target-conclusion-fix/debug/deps/ha_operators-27591e3c68dda0a0)\nerror: test failed, to rerun pass `-p ha-operators --lib`\n",
+    "ran_at": "2026-12-21T10:25:26Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-conclusion-fix cargo test -p ha-runtime --test review_handoff_blackbox idle_turn_end_with_inflight_delegation_emits_standby_user_summary_without_premature_conclusion_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest idle_turn_end_with_inflight_delegation_emits_standby_user_summary_without_premature_conclusion_blackbox ... FAILED\n\nfailures:\n\n---- idle_turn_end_with_inflight_delegation_emits_standby_user_summary_without_premature_conclusion_blackbox stdout ----\n\nthread 'idle_turn_end_with_inflight_delegation_emits_standby_user_summary_without_premature_conclusion_blackbox' (46803650) panicked at crates/ha-runtime/tests/review_handoff_blackbox.rs:1895:5:\nexpected standby userSummary in chat history, got: []\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    idle_turn_end_with_inflight_delegation_emits_standby_user_summary_without_premature_conclusion_blackbox\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.05s\n\n",
+    "stderr_tail": "   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-conclusion-dedupe-and-turn-end-preamble-20261221/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.96s\n     Running tests/review_handoff_blackbox.rs (/Volumes/extension/tmp/humanagent/target-conclusion-fix/debug/deps/review_handoff_blackbox-840dcf74b52d4296)\nerror: test failed, to rerun pass `-p ha-runtime --test review_handoff_blackbox`\n",
+    "ran_at": "2026-12-21T10:25:28Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-conclusion-fix cargo test -p ha-operators -- terminal_exit_tool_step_suppresses_redundant_chat_preamble",
+    "exit_code": 0,
+    "stdout_tail": " 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "niversal_dispatch_return_whitebox-78eadb23d7e4aa27)\n     Running tests/usage_telemetry_whitebox.rs (/Volumes/extension/tmp/humanagent/target-conclusion-fix/debug/deps/usage_telemetry_whitebox-1ad4eec1f6d03dbf)\n     Running tests/wasm_chips_blackbox.rs (/Volumes/extension/tmp/humanagent/target-conclusion-fix/debug/deps/wasm_chips_blackbox-8cf81b1940adf26a)\n     Running tests/wave456_chip_tests.rs (/Volumes/extension/tmp/humanagent/target-conclusion-fix/debug/deps/wave456_chip_tests-992d630f380d05bb)\n     Running tests/wave7b_shared_chip_ablation_whitebox.rs (/Volumes/extension/tmp/humanagent/target-conclusion-fix/debug/deps/wave7b_shared_chip_ablation_whitebox-2a486db3e2a2cddf)\n     Running tests/wave7b_shared_projection_blackbox.rs (/Volumes/extension/tmp/humanagent/target-conclusion-fix/debug/deps/wave7b_shared_projection_blackbox-f5a31dac8fc00d48)\n     Running tests/wave7b_shared_projection_whitebox.rs (/Volumes/extension/tmp/humanagent/target-conclusion-fix/debug/deps/wave7b_shared_projection_whitebox-debabf285614aea1)\n     Running tests/wire_protocol.rs (/Volumes/extension/tmp/humanagent/target-conclusion-fix/debug/deps/wire_protocol-4e2c67560a52d962)\n   Doc-tests ha_operators\n",
+    "ran_at": "2026-12-21T10:26:55Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-conclusion-fix cargo test -p ha-runtime --test review_handoff_blackbox idle_turn_end_with_inflight_delegation_emits_standby_user_summary_without_premature_conclusion_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest idle_turn_end_with_inflight_delegation_emits_standby_user_summary_without_premature_conclusion_blackbox ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.10s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-conclusion-dedupe-and-turn-end-preamble-20261221/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-conclusion-dedupe-and-turn-end-preamble-20261221/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 24.95s\n     Running tests/review_handoff_blackbox.rs (/Volumes/extension/tmp/humanagent/target-conclusion-fix/debug/deps/review_handoff_blackbox-840dcf74b52d4296)\n",
+    "ran_at": "2026-12-21T10:27:21Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 616,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 296,
+    "permissions": 214,
+    "sealed_refs": 8,
+    "indexed_files": 229,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-21T10:27:24Z",
+  "bug_bound_at": "2026-12-21T10:25:28Z",
+  "verified_at": "2026-12-21T10:27:24Z"
+}

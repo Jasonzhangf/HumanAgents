@@ -1813,3 +1813,98 @@ async fn kernel_auto_claims_and_completes_inbox_items_without_manual_calls() {
         "model request must receive inlined <unread-inbox> summary"
     );
 }
+
+#[tokio::test]
+async fn idle_turn_end_with_inflight_delegation_emits_standby_user_summary_without_premature_conclusion_blackbox() {
+    struct TestRoot(std::path::PathBuf);
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let ext_tmp = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+    std::fs::create_dir_all(&ext_tmp).unwrap();
+    let dir = TestRoot(ext_tmp.join(format!(
+        "ha-inflight-standby-{}",
+        uuid::Uuid::new_v4().simple()
+    )));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let rt = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.0.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        true,
+    );
+    let ws = rt.create_workspace_with_machine("standby-test", &dir.0.display().to_string(), None, None);
+    let proj_id = ws.projects[0].id.clone();
+    let holder_key = ha_types::default_explicit_agent_for_project(&proj_id);
+
+    let root = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Inflight standby root".into(),
+                directive: "构建并在完成后汇报".into(),
+                project_id: Some(proj_id),
+                creator_id: Some("user".into()),
+                agent_key: Some(holder_key.clone()),
+                initial_owner: Some(holder_key.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    // Schedule a pending timer (no child tasks) so `turn.end` resolves to `Idle`
+    // while background work is still in flight — mirroring `task-c0264025` Turn 2.
+    rt.schedule_timer(&holder_key, Some(root.task_id.clone()), 60, "build in flight");
+    assert!(rt.has_pending_timer(&root.task_id));
+
+    let user_summary = "构建正在后台跑，完成后立刻跑断言并汇报。";
+    let res = rt
+        .handle_kernel_tool(
+            &root.task_id,
+            &rt.get_task(&root.task_id).unwrap().snapshot,
+            &holder_key,
+            &ToolCall {
+                call_id: "c-standby-turn-end".into(),
+                name: "turn.end".into(),
+                arguments: [
+                    ("deliveryOutcome".into(), json!("executed_pending_review")),
+                    ("outcome".into(), json!("succeeded")),
+                    ("summary".into(), json!("Rebuild in flight.")),
+                    ("userSummary".into(), json!(user_summary)),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(res.ok, "turn.end failed: {}", res.output);
+
+    let history = rt.read_chat_history(Some(&holder_key));
+    let root_msgs: Vec<_> = history
+        .into_iter()
+        .filter(|e| e.data.get("taskId").and_then(Value::as_str) == Some(root.task_id.as_str()))
+        .collect();
+    assert!(
+        root_msgs.iter().any(|e| {
+            e.data
+                .get("content")
+                .and_then(Value::as_str)
+                .is_some_and(|c| c.contains(user_summary))
+        }),
+        "expected standby userSummary in chat history, got: {root_msgs:?}"
+    );
+    assert!(
+        root_msgs
+            .iter()
+            .all(|e| e.data.get("isTaskConclusion").and_then(Value::as_bool) != Some(true)),
+        "inflight turn.end must NOT emit premature isTaskConclusion=true card: {root_msgs:?}"
+    );
+}

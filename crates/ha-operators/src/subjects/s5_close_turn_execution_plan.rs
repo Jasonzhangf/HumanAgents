@@ -126,6 +126,7 @@ pub enum TurnEndUserDeliveryMode {
 pub struct TurnEndUserDeliveryRow {
     pub effect: Option<CloseTurnEffectKind>,
     pub can_emit_user_chat: Option<bool>,
+    pub has_inflight_delegations: Option<bool>,
     pub mode: TurnEndUserDeliveryMode,
 }
 
@@ -134,41 +135,55 @@ pub const TURN_END_USER_DELIVERY_TABLE: &[TurnEndUserDeliveryRow] = &[
     TurnEndUserDeliveryRow {
         effect: Some(CloseTurnEffectKind::Wait),
         can_emit_user_chat: Some(true),
+        has_inflight_delegations: None,
         mode: TurnEndUserDeliveryMode::PlainStandbyNote,
-    },
-    TurnEndUserDeliveryRow {
-        effect: Some(CloseTurnEffectKind::Close),
-        can_emit_user_chat: Some(true),
-        mode: TurnEndUserDeliveryMode::StructuredConclusionCard,
     },
     TurnEndUserDeliveryRow {
         effect: Some(CloseTurnEffectKind::Idle),
         can_emit_user_chat: Some(true),
+        has_inflight_delegations: Some(true),
+        mode: TurnEndUserDeliveryMode::PlainStandbyNote,
+    },
+    TurnEndUserDeliveryRow {
+        effect: Some(CloseTurnEffectKind::Idle),
+        can_emit_user_chat: Some(true),
+        has_inflight_delegations: Some(false),
+        mode: TurnEndUserDeliveryMode::StructuredConclusionCard,
+    },
+    TurnEndUserDeliveryRow {
+        effect: Some(CloseTurnEffectKind::Close),
+        can_emit_user_chat: Some(true),
+        has_inflight_delegations: None,
         mode: TurnEndUserDeliveryMode::StructuredConclusionCard,
     },
     TurnEndUserDeliveryRow {
         effect: Some(CloseTurnEffectKind::Rollback),
         can_emit_user_chat: None,
+        has_inflight_delegations: None,
         mode: TurnEndUserDeliveryMode::None,
     },
     TurnEndUserDeliveryRow {
         effect: Some(CloseTurnEffectKind::Return),
         can_emit_user_chat: None,
+        has_inflight_delegations: None,
         mode: TurnEndUserDeliveryMode::None,
     },
     TurnEndUserDeliveryRow {
         effect: Some(CloseTurnEffectKind::Wait),
         can_emit_user_chat: Some(false),
-        mode: TurnEndUserDeliveryMode::None,
-    },
-    TurnEndUserDeliveryRow {
-        effect: Some(CloseTurnEffectKind::Close),
-        can_emit_user_chat: Some(false),
+        has_inflight_delegations: None,
         mode: TurnEndUserDeliveryMode::None,
     },
     TurnEndUserDeliveryRow {
         effect: Some(CloseTurnEffectKind::Idle),
         can_emit_user_chat: Some(false),
+        has_inflight_delegations: None,
+        mode: TurnEndUserDeliveryMode::None,
+    },
+    TurnEndUserDeliveryRow {
+        effect: Some(CloseTurnEffectKind::Close),
+        can_emit_user_chat: Some(false),
+        has_inflight_delegations: None,
         mode: TurnEndUserDeliveryMode::None,
     },
 ];
@@ -176,11 +191,14 @@ pub const TURN_END_USER_DELIVERY_TABLE: &[TurnEndUserDeliveryRow] = &[
 pub fn evaluate_turn_end_user_delivery(
     effect: CloseTurnEffectKind,
     can_emit_user_chat: bool,
+    has_inflight_delegations: bool,
 ) -> TurnEndUserDeliveryMode {
     appsdk_table_engine::find_rule(TURN_END_USER_DELIVERY_TABLE, |r| {
         r.effect.is_none_or(|e| e == effect)
             && r.can_emit_user_chat
                 .is_none_or(|allowed| allowed == can_emit_user_chat)
+            && r.has_inflight_delegations
+                .is_none_or(|inflight| inflight == has_inflight_delegations)
     })
     .expect("unique table rule")
     .expect("TURN_END_USER_DELIVERY_TABLE is complete and disjoint")
@@ -602,6 +620,7 @@ pub struct TurnEndPostCommitRequest {
     pub check_board_lost_wakeup: bool,
     pub post_review_ok_board_message: bool,
     pub emit_user_chat: bool,
+    pub has_inflight_delegations: bool,
 }
 
 pub struct TurnEndPostCommitContext<'a> {
@@ -691,8 +710,11 @@ fn synthesize_board_catchup_and_review_ok_notices(
         _ => None,
     };
 
-    let user_delivery_mode =
-        evaluate_turn_end_user_delivery(port.req.effect, port.req.emit_user_chat);
+    let user_delivery_mode = evaluate_turn_end_user_delivery(
+        port.req.effect,
+        port.req.emit_user_chat,
+        port.req.has_inflight_delegations,
+    );
     let conclusion_body = (user_delivery_mode == TurnEndUserDeliveryMode::StructuredConclusionCard)
         .then(|| {
             if ctx.admitted.explicit_user_summary_provided
@@ -1145,6 +1167,7 @@ mod tests {
                     check_board_lost_wakeup: false,
                     post_review_ok_board_message: true,
                     emit_user_chat: true,
+                    has_inflight_delegations: false,
                 },
             )
             .unwrap();
@@ -1163,7 +1186,7 @@ mod tests {
     }
 
     #[test]
-    fn turn_end_user_delivery_table_covers_all_effect_and_permission_pairs() {
+    fn turn_end_user_delivery_table_covers_all_effect_permission_and_inflight_combinations() {
         for effect in [
             CloseTurnEffectKind::Rollback,
             CloseTurnEffectKind::Wait,
@@ -1172,15 +1195,28 @@ mod tests {
             CloseTurnEffectKind::Return,
         ] {
             for can_emit in [false, true] {
-                let mode = evaluate_turn_end_user_delivery(effect, can_emit);
-                let expected = match (effect, can_emit) {
-                    (CloseTurnEffectKind::Wait, true) => TurnEndUserDeliveryMode::PlainStandbyNote,
-                    (CloseTurnEffectKind::Close | CloseTurnEffectKind::Idle, true) => {
-                        TurnEndUserDeliveryMode::StructuredConclusionCard
-                    }
-                    _ => TurnEndUserDeliveryMode::None,
-                };
-                assert_eq!(mode, expected, "mismatch for ({effect:?}, {can_emit})");
+                for has_inflight in [false, true] {
+                    let mode = evaluate_turn_end_user_delivery(effect, can_emit, has_inflight);
+                    let expected = match (effect, can_emit, has_inflight) {
+                        (CloseTurnEffectKind::Wait, true, _) => {
+                            TurnEndUserDeliveryMode::PlainStandbyNote
+                        }
+                        (CloseTurnEffectKind::Idle, true, true) => {
+                            TurnEndUserDeliveryMode::PlainStandbyNote
+                        }
+                        (CloseTurnEffectKind::Idle, true, false) => {
+                            TurnEndUserDeliveryMode::StructuredConclusionCard
+                        }
+                        (CloseTurnEffectKind::Close, true, _) => {
+                            TurnEndUserDeliveryMode::StructuredConclusionCard
+                        }
+                        _ => TurnEndUserDeliveryMode::None,
+                    };
+                    assert_eq!(
+                        mode, expected,
+                        "mismatch for ({effect:?}, {can_emit}, {has_inflight})"
+                    );
+                }
             }
         }
     }
