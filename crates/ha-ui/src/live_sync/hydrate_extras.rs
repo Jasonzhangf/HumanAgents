@@ -446,19 +446,22 @@ pub(crate) fn hydrate_patrol_events(store: &mut UiV2AppStore, val: &Value) {
     let Some(events) = val.get("events").and_then(Value::as_array) else {
         return;
     };
-    if store.patrol_items.is_empty() && !events.is_empty() {
-        let mut rows = Vec::new();
-        for ev in events.iter().take(12) {
-            let src = str_or(ev, "sourceId", "kind").unwrap_or("patrol");
-            let summary = str_or(ev, "summary", "title").unwrap_or("巡检事件");
-            rows.push(PatrolStatusRow {
-                job_id: None,
-                title: format!("[{src}] {summary}"),
-                subtitle: str_or(ev, "createdAt", "ts").unwrap_or("").to_string(),
-                dot: DotSemantic::Normal,
-            });
-        }
-        store.patrol_items = rows;
+    store.patrol_items.retain(|r| r.job_id.is_some());
+    for ev in events.iter().take(12) {
+        let src = str_or(ev, "sourceId", "kind").unwrap_or("patrol");
+        let summary = str_or(ev, "summary", "title").unwrap_or("巡检事件");
+        let outcome = str_or(ev, "status", "outcome").unwrap_or("ok");
+        let abnormal = matches!(outcome, "failed" | "error" | "alert" | "abnormal");
+        store.patrol_items.push(PatrolStatusRow {
+            job_id: None,
+            title: format!("[{src}] {summary}"),
+            subtitle: str_or(ev, "createdAt", "ts").unwrap_or("").to_string(),
+            dot: if abnormal {
+                DotSemantic::Abnormal
+            } else {
+                DotSemantic::Normal
+            },
+        });
     }
 }
 

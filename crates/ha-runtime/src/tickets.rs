@@ -600,14 +600,7 @@ impl KernelRuntime {
     /// Returns `true` iff `snap` is a shared long-lived Explicit or CEO conversational Main Session
     /// (which handles intake/triage across many tickets and MUST NEVER be bound as a 1:1 `linked_task_id`).
     pub(crate) fn is_shared_main_session_task(snap: &ha_types::TaskSnapshot) -> bool {
-        let owner = ha_operators::fsm::effective_runtime_slot(snap);
-        ha_operators::fsm::lookup_role_policy_for_key(
-            owner,
-            snap.subagent_role,
-            snap.is_design_member(),
-        )
-        .is_control_plane_slot
-            && snap.parent_task_id.is_none()
+        ha_operators::shared_chips::shared_main_session_classifier(snap)
     }
 
     /// Single-entry invariant: a task can be bound as `Ticket.linked_task_id` ONLY when it is a
@@ -1064,17 +1057,6 @@ impl KernelRuntime {
     /// 5. `Open` Bug with non-empty resolution, no live work, and all linked tickets terminal (with >=1 Resolved) -> Resolved.
     pub fn reconcile_global_ticket_and_bug_states(self: &Arc<Self>) -> Value {
         use ha_types::TaskStatus;
-        let is_live_task_status = |st: &TaskStatus| {
-            matches!(
-                st,
-                TaskStatus::Created
-                    | TaskStatus::Queued
-                    | TaskStatus::Running
-                    | TaskStatus::Waiting
-                    | TaskStatus::Blocked
-                    | TaskStatus::ReadyForReview
-            )
-        };
         // Single-pass lightweight task inspection under one read lock (zero S11 full task projection).
         // Track `(status, bound_ticket_id, is_shared_main_session)` per task so we NEVER auto-close
         // or auto-reject tickets when a shared Explicit/CEO conversational Main Session ends a turn.
@@ -1112,7 +1094,7 @@ impl KernelRuntime {
                 } else {
                     Self::is_shared_main_session_task(snap)
                 };
-                let is_live = is_live_task_status(&eff_status);
+                let is_live = eff_status.is_live();
                 if is_live {
                     live_ids.insert(snap.task_id.clone());
                 }

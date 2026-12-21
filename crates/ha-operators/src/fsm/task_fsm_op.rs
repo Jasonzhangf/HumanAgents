@@ -14,9 +14,8 @@ use ha_types::{
     ApprovalChannel, ConsoleAgentRole, SubagentRole, TaskSnapshot, TaskStage, TaskStatus,
 };
 use ha_config::ha_ontology;
-use pipeline_runtime::ontology::{TransitionRule as OntologyTransitionRule, Transitions};
+use pipeline_runtime::ontology::TransitionRule as OntologyTransitionRule;
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TurnEndStandbyRule {
@@ -473,59 +472,16 @@ const PRIVATE_CLOSED_REOPEN_EDGES: &[TaskEdge] = &[TransitionRule::new(
     TaskLifecycleState::Queued,
 )];
 
-fn task_guard_allow(_: &()) -> Result<(), &'static str> {
-    Ok(())
+fn task_guard_allow(ctx: &()) -> Result<(), &'static str> {
+    super::table_engine::ontology_guard_allow(ctx)
 }
 
-const fn compile_task_ontology_edges<const N: usize>(
-    src: &[TaskEdge],
-) -> [OntologyTransitionRule<TaskLifecycleState, TaskOp, ()>; N] {
-    let mut out = [const { OntologyTransitionRule {
-        from: TaskLifecycleState::Created,
-        op: TaskOp::StartExecution,
-        to: TaskLifecycleState::Running,
-        guard: task_guard_allow,
-    } }; N];
-    let mut i = 0;
-    while i < N {
-        out[i] = OntologyTransitionRule {
-            from: src[i].from,
-            op: src[i].op,
-            to: src[i].to,
-            guard: task_guard_allow,
-        };
-        i += 1;
-    }
-    out
-}
-
-const TASK_ONTOLOGY_TRANSITIONS_BUF: [OntologyTransitionRule<TaskLifecycleState, TaskOp, ()>;
-    TASK_TRANSITIONS.len()] = compile_task_ontology_edges(TASK_TRANSITIONS);
-const PRIVATE_CLOSED_REOPEN_ONTOLOGY_BUF: [OntologyTransitionRule<TaskLifecycleState, TaskOp, ()>;
-    PRIVATE_CLOSED_REOPEN_EDGES.len()] =
-    compile_task_ontology_edges(PRIVATE_CLOSED_REOPEN_EDGES);
-
-/// Returns the single compiled `Ontology::transitions("Task", ...)` table for `Task`.
-pub fn task_transitions() -> &'static Transitions<'static, TaskLifecycleState, TaskOp, ()> {
-    static TRANSITIONS: OnceLock<Transitions<'static, TaskLifecycleState, TaskOp, ()>> =
-        OnceLock::new();
-    TRANSITIONS.get_or_init(|| {
-        ha_ontology()
-            .transitions("Task", &TASK_ONTOLOGY_TRANSITIONS_BUF)
-            .expect("Task transition table must bind cleanly against ha_ontology()")
-    })
-}
-
-fn private_closed_reopen_transitions(
-) -> &'static Transitions<'static, TaskLifecycleState, TaskOp, ()> {
-    static TRANSITIONS: OnceLock<Transitions<'static, TaskLifecycleState, TaskOp, ()>> =
-        OnceLock::new();
-    TRANSITIONS.get_or_init(|| {
-        ha_ontology()
-            .transitions("Task", &PRIVATE_CLOSED_REOPEN_ONTOLOGY_BUF)
-            .expect("Task private closed-reopen edge must bind cleanly against ha_ontology()")
-    })
-}
+super::table_engine::declare_ontology_transitions!(
+    pub fn task_transitions("Task", TASK_TRANSITIONS: TransitionRule<TaskLifecycleState, TaskOp>)
+);
+super::table_engine::declare_ontology_transitions!(
+    fn private_closed_reopen_transitions("Task", PRIVATE_CLOSED_REOPEN_EDGES: TransitionRule<TaskLifecycleState, TaskOp>)
+);
 
 fn eval_task_ontology_edge(
     from: TaskLifecycleState,
@@ -533,17 +489,29 @@ fn eval_task_ontology_edge(
     transitions: &[TaskEdge],
 ) -> Result<Option<TaskLifecycleState>, &'static str> {
     if std::ptr::eq(transitions, TASK_TRANSITIONS) {
-        return match task_transitions().transition(from, op, &()) {
+        return match super::table_engine::ontology_evaluate_transition(
+            task_transitions(),
+            from,
+            op,
+            &(),
+            |_, _| "ONTOLOGY_TRANSITION_MISSING",
+        ) {
             Ok(to) => Ok(Some(to)),
-            Err("ONTOLOGY_TRANSITION_MISSING") => Ok(None),
-            Err(code) => Err(code),
+            Err(code) if code == "ONTOLOGY_TRANSITION_MISSING" => Ok(None),
+            Err(_) => Err("TABLE_RULE_AMBIGUOUS"),
         };
     }
     if std::ptr::eq(transitions, PRIVATE_CLOSED_REOPEN_EDGES) {
-        return match private_closed_reopen_transitions().transition(from, op, &()) {
+        return match super::table_engine::ontology_evaluate_transition(
+            private_closed_reopen_transitions(),
+            from,
+            op,
+            &(),
+            |_, _| "ONTOLOGY_TRANSITION_MISSING",
+        ) {
             Ok(to) => Ok(Some(to)),
-            Err("ONTOLOGY_TRANSITION_MISSING") => Ok(None),
-            Err(code) => Err(code),
+            Err(code) if code == "ONTOLOGY_TRANSITION_MISSING" => Ok(None),
+            Err(_) => Err("TABLE_RULE_AMBIGUOUS"),
         };
     }
     let dynamic_rules: Vec<OntologyTransitionRule<TaskLifecycleState, TaskOp, ()>> = transitions

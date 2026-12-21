@@ -1074,10 +1074,7 @@ pub fn build_escalation_chain_for_origin(
         _ => {
             let requester_proj = project_id
                 .filter(|p| !p.trim().is_empty() && !is_global_project(p))
-                .or_else(|| {
-                    let p = project_id_from_agent_key(requested_by);
-                    (!p.is_empty() && !is_global_project(p)).then_some(p)
-                });
+                .or_else(|| ha_types::actor_project_attribution([Some(requested_by)], is_global_project));
             if let Some(proj) = requester_proj {
                 default_explicit_agent_for_project(proj)
             } else if ConsoleAgentRole::from_agent_key(origin) == ConsoleAgentRole::Explicit

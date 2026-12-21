@@ -130,22 +130,7 @@ impl KernelRuntime {
                 root_from
             });
 
-        let root_task: &TaskSnapshot = {
-            let mut cur = snap;
-            let mut visited = HashSet::new();
-            visited.insert(cur.task_id.clone());
-            while let Some(pid) = cur.parent_task_id.as_deref() {
-                if !visited.insert(pid.to_string()) {
-                    break;
-                }
-                if let Some(parent) = tasks.get(pid) {
-                    cur = parent;
-                } else {
-                    break;
-                }
-            }
-            cur
-        };
+        let root_task: &TaskSnapshot = ha_types::task_ancestry_root_ref(tasks, snap, 32);
 
         ha_operators::escalation_op::resolve_origin_initiator_from_facts(
             ha_operators::escalation_op::OriginInitiatorFacts {

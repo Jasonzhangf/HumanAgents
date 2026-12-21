@@ -132,15 +132,15 @@ impl KernelRuntime {
         match project_id {
             None => true,
             Some(pid) => {
-                if let Some(tp) = t.project_id.as_deref() {
-                    tp == pid
-                } else if let Some(pfx) = prefix {
-                    t.agent_key.as_deref().is_some_and(|k| k.starts_with(pfx))
-                        || t.current_owner.as_deref().is_some_and(|k| k.starts_with(pfx))
-                        || proj_cwd.is_some_and(|c| t.workspace_cwd.as_deref() == Some(c))
-                } else {
-                    false
-                }
+                ha_types::evaluate_task_project_scope(
+                    pid,
+                    t.project_id.as_deref(),
+                    &[t.agent_key.as_deref(), t.current_owner.as_deref()],
+                )
+                .matches_target
+                    || (t.project_id.is_none()
+                        && prefix.is_some()
+                        && proj_cwd.is_some_and(|c| t.workspace_cwd.as_deref() == Some(c)))
             }
         }
     }

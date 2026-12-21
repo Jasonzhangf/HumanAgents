@@ -216,3 +216,45 @@ pub fn resolve_dependency_recovery_owner(
     };
     Ok((row.owner_kind, owner_key))
 }
+
+/// Evaluates whether `task` is an eligible queued/created downstream dependent ready to wake
+/// after `upstream_task_id` changes state, backed by `S4DependencyDependentsSelectorChip`.
+pub fn is_ready_dependency_dependent_candidate(
+    tasks: &HashMap<String, TaskSnapshot>,
+    upstream_task_id: &str,
+    task: &TaskSnapshot,
+    paused: bool,
+    active: bool,
+    queued: bool,
+) -> bool {
+    use pipeline_runtime::ontology::CompositeChip;
+    let eligible = crate::shared_chips::s4_dependency_dependents_selector_chip()
+        .run(
+            &crate::shared_chips::S4_WAKE_POLICY_TABLE,
+            crate::shared_chips::S4DependencySelectorRequest {
+                archived: task.archived,
+                status: task.status,
+                paused,
+                depends_on_task_id: task
+                    .depends_on
+                    .iter()
+                    .any(|dep| dep == upstream_task_id),
+                active,
+                queued,
+            },
+        )
+        .unwrap_or(false);
+    if !eligible {
+        return false;
+    }
+    evaluate_dependency_wait_edge_in_scope(
+        tasks.get(upstream_task_id),
+        task.dependency_requirements
+            .get(upstream_task_id)
+            .copied()
+            .unwrap_or_default(),
+        tasks,
+    )
+    .map(|plan| plan.readiness != DependencyReadiness::Waiting)
+    .unwrap_or(true)
+}

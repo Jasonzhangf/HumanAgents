@@ -689,35 +689,34 @@ pub fn enabled_ticket_operations_with_reason(
         needs_review,
         has_valid_ok_review,
     };
-    ALL_TICKET_OPS
-        .iter()
-        .map(|&op| {
-            let entry = match table.transition(state, op, &probe_facts) {
-                Ok(_) => EnabledOp::allow(op),
-                Err("ONTOLOGY_TRANSITION_MISSING") => {
-                    EnabledOp::deny(op, ticket_deny_reason(rec.status, op))
-                }
-                Err(code) => EnabledOp::deny(op, code),
-            };
-            let plan = ticket_operation_plan(TicketOperationDecisionFacts {
-                op: entry.op,
-                transition_enabled: entry.enabled,
-                has_live_linked_task,
-                needs_review,
-                has_valid_ok_review,
-            });
-            match plan {
-                TicketOperationPlan::KeepBaseDecision | TicketOperationPlan::Allow => entry,
-                TicketOperationPlan::Deny(reason) => EnabledOp::deny(entry.op, reason),
-                TicketOperationPlan::DenyReviewReceipt => EnabledOp::deny(
-                    entry.op,
-                    review_denial_reason.unwrap_or(
-                        "工程类工单必须先由独立 Reviewer 生成 .md 审查报告并签发 verdict=\"ok\" 的 ReviewReceipt 后才可 resolve",
-                    ),
+    super::table_engine::ontology_enabled_operations(
+        table,
+        state,
+        ALL_TICKET_OPS,
+        &probe_facts,
+        |s, op| ticket_deny_reason(s.into_status(), op),
+    )
+    .into_iter()
+    .map(|entry| {
+        let plan = ticket_operation_plan(TicketOperationDecisionFacts {
+            op: entry.op,
+            transition_enabled: entry.enabled,
+            has_live_linked_task,
+            needs_review,
+            has_valid_ok_review,
+        });
+        match plan {
+            TicketOperationPlan::KeepBaseDecision | TicketOperationPlan::Allow => entry,
+            TicketOperationPlan::Deny(reason) => EnabledOp::deny(entry.op, reason),
+            TicketOperationPlan::DenyReviewReceipt => EnabledOp::deny(
+                entry.op,
+                review_denial_reason.unwrap_or(
+                    "工程类工单必须先由独立 Reviewer 生成 .md 审查报告并签发 verdict=\"ok\" 的 ReviewReceipt 后才可 resolve",
                 ),
-            }
-        })
-        .collect()
+            ),
+        }
+    })
+    .collect()
 }
 
 /// Pure ontology-bound state-transition validator for `TicketStatus` edges (`ticket.update` / `resolve` / `reject`).
@@ -738,10 +737,15 @@ pub fn evaluate_ticket_transition(
         needs_review: false,
         has_valid_ok_review: true,
     };
-    let matching_op = ALL_TICKET_OPS
-        .iter()
-        .copied()
-        .find(|&op| table.transition(from_state, op, &probe_facts) == Ok(target_state));
+    let matching_op = ALL_TICKET_OPS.iter().copied().find(|&op| {
+        super::table_engine::ontology_evaluate_transition(
+            table,
+            from_state,
+            op,
+            &probe_facts,
+            |_, _| "ONTOLOGY_TRANSITION_MISSING",
+        ) == Ok(target_state)
+    });
     let Some(op) = matching_op else {
         if is_ticket_terminal(rec.status) {
             return Err(super::error_catalog::format_agent_error(
@@ -765,9 +769,15 @@ pub fn evaluate_ticket_transition(
         needs_review: ticket_kind_requires_review(&rec.kind),
         has_valid_ok_review,
     };
-    match table.transition(from_state, op, &enforce_facts) {
+    match super::table_engine::ontology_evaluate_transition(
+        table,
+        from_state,
+        op,
+        &enforce_facts,
+        |s, o| ticket_deny_reason(s.into_status(), o),
+    ) {
         Ok(next) => Ok(next.into_status()),
-        Err("ERP_REVIEW_RECEIPT_MISSING") => Err(super::error_catalog::format_agent_error(
+        Err(code) if code == "ERP_REVIEW_RECEIPT_MISSING" => Err(super::error_catalog::format_agent_error(
             super::error_catalog::AgentErrorCode::ErpReviewReceiptMissing,
             &format!(
                 "[ERP 工单状态机拒绝] Ticket `{}`（类型 `{}`）进入 Resolved 前必须具备独立 Reviewer 签发的有效 .md ReviewReceipt（verdict=\"ok\"）。",

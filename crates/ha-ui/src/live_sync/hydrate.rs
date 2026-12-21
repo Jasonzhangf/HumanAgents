@@ -189,14 +189,7 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
     })
 }
 
-pub(crate) struct TaskCountRow {
-    task_id: String,
-    project_id: Option<String>,
-    agent_key: Option<String>,
-    status: TaskStatus,
-    archived: bool,
-    has_waiting_question: bool,
-}
+
 
 pub(crate) fn extract_task_live_telemetry(outer: &Value) -> Option<(String, TaskLiveTelemetry)> {
     let v = outer.get("snapshot").unwrap_or(outer);
@@ -365,47 +358,32 @@ pub(crate) fn hydrate_active_intakes(store: &mut UiV2AppStore, val: &Value) {
 }
 
 pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
-    let rows: Vec<TaskCountRow> = store
+    let tasks: Vec<ha_types::TaskSnapshot> = store
         .sse_store
         .tasks()
         .values()
-        .map(|t| TaskCountRow {
-            task_id: t.task_id.clone(),
-            project_id: t.project_id.clone(),
-            agent_key: t.agent_key.clone(),
-            status: t.status,
-            archived: t.archived,
-            has_waiting_question: t.waiting_question.is_some(),
-        })
+        .filter(|t| !t.archived)
+        .cloned()
         .collect();
     for proj in &mut store.projects {
         let mut running = 0u32;
         let mut alert_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let prefix = format!("{}:", proj.id);
-        for row in &rows {
-            if row.archived {
-                continue;
-            }
-            let matches_proj = row.project_id.as_deref() == Some(proj.id.as_str())
-                || row
-                    .agent_key
-                    .as_deref()
-                    .is_some_and(|k| k.starts_with(&prefix));
-            if !matches_proj {
+        for t in &tasks {
+            if !ha_types::shared_task_in_project_scope(t, &proj.id) {
                 continue;
             }
             if matches!(
-                row.status,
+                t.status,
                 TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
             ) {
                 running = running.saturating_add(1);
             }
             if matches!(
-                row.status,
+                t.status,
                 TaskStatus::ReadyForReview | TaskStatus::Blocked | TaskStatus::Failed
-            ) || row.has_waiting_question
+            ) || t.waiting_question.is_some()
             {
-                alert_ids.insert(row.task_id.clone());
+                alert_ids.insert(t.task_id.clone());
             }
         }
         for ap in &store.approval_items {
@@ -1041,6 +1019,12 @@ pub(crate) fn hydrate_patrol_array(store: &mut UiV2AppStore, pjobs: &[Value]) {
             },
         });
     }
+    rows.extend(
+        store
+            .patrol_items
+            .drain(..)
+            .filter(|r| r.job_id.is_none()),
+    );
     store.patrol_items = rows;
 }
 
@@ -1051,6 +1035,9 @@ pub(crate) fn hydrate_patrol_jobs(store: &mut UiV2AppStore, val: &Value) {
         .or_else(|| val.as_array())
     {
         hydrate_patrol_array(store, arr);
+    }
+    if val.get("events").is_some() {
+        super::hydrate_extras::hydrate_patrol_events(store, val);
     }
 }
 
