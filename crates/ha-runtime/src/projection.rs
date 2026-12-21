@@ -540,12 +540,36 @@ impl KernelRuntime {
                     .as_ref()
                     .filter(|a| a.kind == ha_types::ApprovalKind::Permission)
                     .and_then(|a| ha_operators::tool_ops::extract_outside_workspace_path(&a.reason));
-                let (attributed_project_id, attributed_agent_key) =
+                let (mut attributed_project_id, mut attributed_agent_key) =
                     ha_operators::status_projection_op::attribute_task_scope(
                         &effective,
                         &known_project_ids,
                         &known_agent_keys,
                     );
+                if ha_types::is_global_project(&attributed_project_id) {
+                    let owning_pid =
+                        Self::resolve_task_owning_project_in_state(&st, &effective, None);
+                    if !ha_types::is_global_project(&owning_pid)
+                        && known_project_ids.contains(&owning_pid)
+                    {
+                        attributed_project_id = owning_pid.clone();
+                        let same_proj_tech = ha_types::agent_key_for_project(
+                            &owning_pid,
+                            ha_types::ConsoleAgentRole::TechMaster,
+                        );
+                        let same_proj_explicit = ha_types::agent_key_for_project(
+                            &owning_pid,
+                            ha_types::ConsoleAgentRole::Explicit,
+                        );
+                        if effective.subagent_role == Some(ha_types::SubagentRole::TechMaster)
+                            && known_agent_keys.contains(&same_proj_tech)
+                        {
+                            attributed_agent_key = same_proj_tech;
+                        } else if known_agent_keys.contains(&same_proj_explicit) {
+                            attributed_agent_key = same_proj_explicit;
+                        }
+                    }
+                }
                 let milestone = ha_operators::subjects::s11_session_live_projection::s11_subagent_milestone_plan()
                     .run(
                         &ha_operators::subjects::s11_session_live_projection::SubagentMilestonePlanContext {
@@ -1773,9 +1797,20 @@ impl KernelRuntime {
             && !boot_check
             && target_pid.is_some_and(ha_types::is_global_project);
 
+        let normalize_snap_owner = |snap: &TaskSnapshot| -> TaskSnapshot {
+            let mut cloned = snap.clone();
+            let raw_pid = cloned.project_id.as_deref().map(str::trim).unwrap_or("");
+            if raw_pid.is_empty() || ha_types::is_global_project(raw_pid) {
+                let owning_pid = Self::resolve_task_owning_project_in_state(&st, snap, None);
+                if !ha_types::is_global_project(&owning_pid) {
+                    cloned.project_id = Some(owning_pid);
+                }
+            }
+            cloned
+        };
         let snaps: Vec<TaskSnapshot> = if mode == BoardProjectionMode::ProjectCenter {
             if is_global_project_center {
-                st.tasks.values().cloned().collect()
+                st.tasks.values().map(normalize_snap_owner).collect()
             } else if let Some(pid) = target_pid {
                 let prefix = format!("{pid}:");
                 let cwd_opt = scoped_proj_cwd
@@ -1790,15 +1825,15 @@ impl KernelRuntime {
                             Some(pid),
                             Some(prefix.as_str()),
                             cwd_opt,
-                        )
+                        ) || Self::resolve_task_owning_project_in_state(&st, snap, None) == pid
                     })
-                    .cloned()
+                    .map(normalize_snap_owner)
                     .collect()
             } else {
-                st.tasks.values().cloned().collect()
+                st.tasks.values().map(normalize_snap_owner).collect()
             }
         } else {
-            st.tasks.values().cloned().collect()
+            st.tasks.values().map(normalize_snap_owner).collect()
         };
 
         (

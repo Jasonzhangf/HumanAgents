@@ -453,6 +453,199 @@ async fn ceo_dispatched_project_human_approval_keeps_owning_project_in_inbox_and
 }
 
 #[tokio::test]
+async fn dry_run_and_global_stamped_project_task_stays_in_owning_project_overview_and_inbox() {
+    let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+    std::fs::create_dir_all(&base).unwrap();
+    let dir = base.join(format!(
+        "ha-s6-dryrun-cwd-owner-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ws_dir = dir.join("server-ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace_with_machine(
+        "server",
+        ws_dir.to_str().unwrap(),
+        None,
+        None,
+    );
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = default_explicit_agent_for_project(&proj_id);
+    let tech_master_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::TechMaster);
+
+    // Creator task lives in `proj_id` (`server`) with `workspace_cwd = ws_dir`.
+    let creator = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Organize server workspace".into(),
+                directive: "Audit server tools".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(tech_master_key.clone()),
+                agent_key: Some(tech_master_key),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    // Simulate legacy `[Dry-Run]` task stamped with `project_id="global"`, `agent_key="global:tech_master"`,
+    // while `creator_id = creator.task_id` and `workspace_cwd = ws_dir`.
+    let child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "[Dry-Run] skill:web-search@v0001".into(),
+                directive: "Shadow eval inside server workspace".into(),
+                project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()),
+                creator_id: Some(creator.task_id.clone()),
+                initial_owner: Some("global:tech_master".into()),
+                agent_key: Some("global:tech_master".into()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                subagent_role: Some(ha_types::SubagentRole::TechMaster),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let res = call_tool(
+        &rt,
+        &child,
+        "global:tech_master",
+        "ask.user",
+        json!({
+            "question": "Confirm v0006 in server workspace?",
+            "options": ["Confirm", "Rollback"],
+            "approvalItem": "Confirm v0006",
+            "background": "Shadow dry-run ran in server workspace.",
+            "doneSoFar": "Verified core fixes.",
+            "blocker": "Waiting for human decision on concurrent edit.",
+            "whyHumanRequired": "Cross-owner decision.",
+            "whyAgentCannotDo": "Outside agent authority."
+        }),
+    )
+    .await;
+    assert!(res.ok, "{}", res.output);
+
+    // 1. Approval inbox MUST attribute to `proj_id`, NOT `global`.
+    let inbox = rt.approval_inbox_query_handle().list_approval_inbox();
+    assert_eq!(inbox["totalItems"], 1);
+    assert_eq!(
+        inbox["tickets"][0]["items"][0]["projectId"].as_str(),
+        Some(proj_id.as_str()),
+        "legacy global-stamped dry-run approval must resolve back to owning project"
+    );
+
+    // 2. Owning project explicit agent sees it; CEO does NOT.
+    assert!(rt
+        .list_pending_approvals_for_agent(Some(&explicit_key))
+        .iter()
+        .any(|t| t.snapshot.task_id == child.task_id));
+    assert!(!rt
+        .list_pending_approvals_for_agent(Some(DEFAULT_CEO_AGENT_KEY))
+        .iter()
+        .any(|t| t.snapshot.task_id == child.task_id));
+
+    // 3. Owning project Overview (`project_center_projection`) includes it in `needsAttention`.
+    let center = rt.project_center_projection(&proj_id, None, Some(&explicit_key));
+    let needs_att = center["overview"]["needsAttention"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        needs_att
+            .iter()
+            .any(|it| it["sourceTaskId"].as_str() == Some(child.task_id.as_str())
+                && it["sourceProjectId"].as_str() == Some(proj_id.as_str())),
+        "owning project Overview must surface the approval in needsAttention, got: {needs_att:?}"
+    );
+
+    // 4. Projected task and authoritative status projection attribute it to `proj_id`, NOT `global`.
+    let projected = rt.get_task(&child.task_id).expect("projected child task");
+    assert_eq!(projected.attributed_project_id, Some(proj_id.clone()));
+    let auth = rt.authoritative_status_projection();
+    assert_eq!(
+        auth.projects
+            .get(ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+            .map(|p| p.waiting_count)
+            .unwrap_or(0),
+        0,
+        "global project waitingCount must be 0 when approval belongs to local project"
+    );
+    assert!(
+        auth.projects
+            .get(&proj_id)
+            .map(|p| p.waiting_count)
+            .unwrap_or(0)
+            >= 1,
+        "owning project waitingCount must include its human approval"
+    );
+
+    // 5. Real `parent_task_id` child with agent-key `creator_id` and `workspace_cwd = None`
+    //    MUST also inherit `proj_id` and emit `parentTaskId` in CEO `runningByProject[].activeTasks`.
+    let parent_child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Parent-linked child without cwd".into(),
+                directive: "Verify parent_task_id ownership and tree projection".into(),
+                project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()),
+                parent_task_id: Some(creator.task_id.clone()),
+                creator_id: Some("global:tech_master".into()),
+                initial_owner: Some("global:tech_master".into()),
+                agent_key: Some("global:tech_master".into()),
+                workspace_cwd: None,
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let pc_proj = rt.get_task(&parent_child.task_id).expect("parent-linked child");
+    assert_eq!(pc_proj.attributed_project_id, Some(proj_id.clone()));
+
+    let ceo_center = rt.project_center_projection(
+        ha_types::DEFAULT_GLOBAL_PROJECT_ID,
+        None,
+        Some(DEFAULT_CEO_AGENT_KEY),
+    );
+    let rbp = ceo_center["overview"]["tieredOverview"]["runningByProject"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let proj_grp = rbp
+        .iter()
+        .find(|g| g["projectId"].as_str() == Some(proj_id.as_str()));
+    let has_parent_id = proj_grp
+        .and_then(|g| g["activeTasks"].as_array())
+        .is_some_and(|arr| {
+            arr.iter().any(|t| {
+                t["taskId"].as_str() == Some(parent_child.task_id.as_str())
+                    && t["parentTaskId"].as_str() == Some(creator.task_id.as_str())
+            })
+        });
+    assert!(
+        has_parent_id,
+        "CEO runningByProject[].activeTasks must emit parentTaskId for tree nesting, got: {rbp:?}"
+    );
+
+    std::fs::remove_dir_all(&dir).expect("cleanup temp dir");
+}
+
+#[tokio::test]
 async fn s6_inbox_intake_enforces_target_validation_dedupe_and_terminal_rollover() {
     let dir = std::env::temp_dir().join(format!(
         "ha-s6-inbox-blackbox-{}",

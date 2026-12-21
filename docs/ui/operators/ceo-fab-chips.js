@@ -13,6 +13,7 @@ import { bindTypedChips, chip } from './typed-chip.js';
  */
 
 import {
+  attributeTaskScope,
   computeStatusSnapshot,
   isDesignMemberTask,
   isHumanApprovalRequired,
@@ -83,11 +84,8 @@ function taskActivityMs(t) {
 function isGlobalCeoDomainTask(t) {
   if (!t || !t.taskId || t.archived) return false;
   if (isDesignMemberTask(t) || isMemoryBackgroundTask(t)) return false;
-  return (
-    t.projectId === 'global'
-    || t.agentKey === 'global:ceo'
-    || t.agentKey === 'global:implicit'
-  );
+  const { projectId } = attributeTaskScope(t);
+  return projectId === 'global';
 }
 
 function pickVisualSpec(id, table = CEO_FAB_VISUAL_STATE_TABLE) {

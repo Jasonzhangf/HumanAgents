@@ -346,7 +346,8 @@ impl KernelRuntime {
                         Some(pid),
                         Some(prefix.as_str()),
                         cwd_opt,
-                    );
+                    )
+                    || Self::resolve_task_owning_project_in_state(&st, snap, None) == pid;
                 scope_match
                     && ha_operators::project_center_op::project_center_task_visible(snap)
             });

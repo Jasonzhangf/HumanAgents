@@ -14,6 +14,7 @@ import {
   resolveRemoteDispatchMeta,
 } from '../operators/op-table.js';
 import {
+  attributeTaskScope,
   computeStatusSnapshot,
   selectProjectStatus,
   selectAgentStatus,
@@ -136,17 +137,24 @@ export async function renderGlobalDashboardView(containerEl) {
       ].join('')
     : '<div class="dash-empty">暂无多机节点信息</div>';
 
-  // Block 2: Pending Approvals summary (direct link to dedicated Approval Inbox)
+  // Block 2: Pending Approvals summary (read-only projection per owning project)
   const approvalRows = inboxTickets.length > 0
-    ? inboxTickets.slice(0, 6).map((tk) => `
-        <button type="button" class="dash-row dash-row-link" data-open-approval-inbox="1">
+    ? inboxTickets.slice(0, 6).map((tk) => {
+        const pid = String(tk.projectId || '').trim();
+        const isLocalProj = pid && pid !== 'global';
+        const attrs = isLocalProj
+          ? `data-select-agent="${esc(`${pid}:explicit`)}" data-proj-id="${esc(pid)}" data-scope-type="workspace"`
+          : 'data-open-approval-inbox="1"';
+        return `
+        <button type="button" class="dash-row dash-row-link" ${attrs}>
           <div class="dash-row-main">
             <span class="dash-row-title">${esc(tk.ticketTitle || tk.ticketKey)}</span>
-            <span class="dash-row-sub">${esc(tk.projectName || tk.projectId)} · ${esc(tk.ticketKey)}</span>
+            <span class="dash-row-sub">${esc(tk.projectName || tk.projectId)}${isLocalProj ? ' · 归属原项目' : ''}</span>
           </div>
-          <span class="dash-pill warn">${tk.itemCount} 项待审</span>
+          <span class="dash-pill warn">${tk.itemCount} 项待审 ›</span>
         </button>
-      `).join('')
+      `;
+      }).join('')
     : '<div class="dash-empty">当前无待审批项</div>';
 
   // Block 3: Live Running Tasks (flat clickable rows, symmetric back navigation)
@@ -195,89 +203,172 @@ export async function renderGlobalDashboardView(containerEl) {
       }).join('')
     : '<div class="dash-empty">当前暂无周期巡检任务</div>';
 
-  // Project Blocks: 1 uniform block per project in the same responsive grid (width > phone)
+  // Compact Square Project Tiles with 3-Level Progressive Disclosure (active projects first, idle folded)
   const allProjects = [
     ...state.globalProjects.map((p) => ({ scope: 'global', wsName: 'CEO 全局', p })),
     ...state.workspaces.flatMap((w) => w.projects.map((p) => ({ scope: 'workspace', wsName: w.name, p }))),
   ];
-  const projectBlocks = allProjects.map(({ scope, wsName, p }) => {
+  const activeProjTiles = [];
+  const idleProjTiles = [];
+  for (const item of allProjects) {
+    const { scope, wsName, p } = item;
     const ps = selectProjectStatus(snap, p.id);
-    const defaultAgent = (p.agents || [])[0]?.key || '';
-    const statusBadge = ps.liveCount > 0 && ps.waitingCount > 0
-      ? `<span class="dash-pill busy">忙碌 ${ps.liveCount} · 待审 ${ps.waitingCount}</span>`
-      : (ps.liveCount > 0
-        ? `<span class="dash-pill busy"><span class="pulse-dot"></span>忙碌 ${ps.liveCount}</span>`
-        : (ps.waitingCount > 0
-          ? `<span class="dash-pill warn">待审 ${ps.waitingCount}</span>`
-          : '<span class="dash-pill ok">空闲</span>'));
-    const agentRows = (p.agents || []).map((a) => {
-      const as = selectAgentStatus(snap, a);
-      const pillClass = as.runtimeStatus === 'offline'
-        ? 'muted'
-        : (as.liveCount > 0 ? 'busy' : (as.waitingCount > 0 ? 'warn' : 'ok'));
-      return `<button type="button" class="dash-row dash-row-link" data-select-agent="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${esc(scope)}">
-        <span class="dash-row-title">${esc(a.name)}</span>
-        <span class="dash-pill ${pillClass}">${esc(as.shortLabel)}</span>
-      </button>`;
-    }).join('');
-    const latestTask = (snap.projectTasks.get(p.id) || [])
-      .slice()
-      .sort((a, b) => Date.parse(b.updatedAt || b.createdAt || '') - Date.parse(a.updatedAt || a.createdAt || ''))[0] || null;
-    const latestSummaryMd = latestTask
-      ? String(latestTask.checkpoint?.compressed?.result || latestTask.checkpoint?.summary || latestTask.title || '').trim()
-      : '';
-    const projectMdBlock = latestSummaryMd
-      ? `<div class="dash-proj-md md-body">${renderMarkdown(latestSummaryMd.slice(0, 240))}</div>`
-      : '';
-    return `
-      <section class="dash-block">
-        <div class="dash-block-head">
-          <div class="dash-block-title-wrap">
-            <span class="dash-block-kicker">${esc(wsName)}</span>
-            <h4 class="dash-block-title">${esc(p.name)}</h4>
+    const pLiveTasks = liveTasks.filter((t) => attributeTaskScope(t).projectId === p.id);
+    const projTickets = inboxTickets.filter((tk) => String(tk.projectId || '').trim() === p.id);
+    const projWaitingCount = Math.max(ps.waitingCount, projTickets.reduce((n, tk) => n + Number(tk.itemCount || 0), 0));
+    const latestTask = pLiveTasks[0] || (snap.projectTasks.get(p.id) || [])[0] || null;
+    const summaryLine = latestTask
+      ? String(latestTask.title || latestTask.checkpoint?.summary || '').trim()
+      : (projWaitingCount > 0 ? `原项目有 ${projWaitingCount} 项待裁决` : '当前无运行任务');
+    const entry = { scope, wsName, p, ps, pLiveTasks, projWaitingCount, summaryLine };
+    if (projWaitingCount > 0 || ps.liveCount > 0 || pLiveTasks.length > 0) {
+      activeProjTiles.push(entry);
+    } else {
+      idleProjTiles.push(entry);
+    }
+  }
+  activeProjTiles.sort((a, b) => (
+    (b.projWaitingCount - a.projWaitingCount)
+    || (b.ps.liveCount - a.ps.liveCount)
+    || String(a.p.name).localeCompare(String(b.p.name))
+  ));
+
+  const dashExpandedPid = String(state.dashExpandedProjectId || '').trim();
+  const dashExpanded = activeProjTiles.find((x) => x.p.id === dashExpandedPid) || null;
+  const renderDashTaskTree = (tasks) => {
+    if (!tasks.length) {
+      return '<div class="dash-empty">暂无实时运行任务</div>';
+    }
+    const byId = new Map(tasks.map((t) => [t.taskId, t]));
+    const kids = new Map();
+    const roots = [];
+    for (const t of tasks) {
+      if (t.parentTaskId && byId.has(t.parentTaskId)) {
+        if (!kids.has(t.parentTaskId)) kids.set(t.parentTaskId, []);
+        kids.get(t.parentTaskId).push(t);
+      } else {
+        roots.push(t);
+      }
+    }
+    const renderNode = (t, depth = 0, seen = new Set()) => {
+      if (!t || seen.has(t.taskId) || depth > 4) return '';
+      const nextSeen = new Set(seen);
+      nextSeen.add(t.taskId);
+      const lastActHtml = renderLastActivitySpanHtml(t, allTasks, { prefix: '最近执行 ', compact: true });
+      const stallBadge = renderStallBadgeHtml(t, allTasks);
+      const childHtml = (kids.get(t.taskId) || []).length > 0
+        ? `<div class="pc-ceo-task-children">${kids.get(t.taskId).map((c) => renderNode(c, depth + 1, nextSeen)).join('')}</div>`
+        : '';
+      return `
+        <div class="pc-ceo-task-branch is-live">
+          <button type="button" class="dash-row dash-row-link" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || t.currentOwner || '')}" data-proj-id="${esc(t.attributedProjectId || t.projectId || '')}">
+            <div class="dash-row-main">
+              <span class="dash-row-title">${esc(t.title || t.taskId)}</span>
+              <span class="dash-row-sub">${esc(t.semanticStage || '执行中')}${lastActHtml ? ` · ${lastActHtml}` : ''}</span>
+            </div>
+            <span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+              ${stallBadge}
+              <span class="dash-pill busy"><span class="pulse-dot"></span>运行中</span>
+            </span>
+          </button>
+          ${childHtml}
+        </div>
+      `;
+    };
+    return `<div class="pc-ceo-task-tree">${roots.map((r) => renderNode(r, 0)).join('')}</div>`;
+  };
+
+  const dashTileBoardHtml = activeProjTiles.length > 0
+    ? `
+      <div class="pc-ceo-tile-grid">
+        ${activeProjTiles.map(({ p, ps, projWaitingCount, summaryLine }) => {
+          const isAlert = projWaitingCount > 0;
+          const isOpen = dashExpanded?.p.id === p.id;
+          return `
+            <button type="button" class="pc-ceo-proj-tile ${isAlert ? 'is-alert' : 'is-live'}${isOpen ? ' is-expanded' : ''}" data-dash-ceo-tile="${esc(p.id)}" aria-expanded="${isOpen ? 'true' : 'false'}">
+              <span class="pc-ceo-tile-head">
+                <span class="pc-ceo-dot ${isAlert ? 'is-alert' : 'is-live'}" aria-hidden="true"></span>
+                <span class="pc-ceo-tile-name">${esc(p.name)}</span>
+              </span>
+              <span class="pc-ceo-tile-summary">${esc(summaryLine)}</span>
+              <span class="pc-ceo-tile-foot">
+                <span class="pc-ceo-tile-pills">
+                  ${isAlert ? `<span class="pc-ceo-tile-pill is-alert">${projWaitingCount} 待审</span>` : ''}
+                  ${ps.liveCount > 0 ? `<span class="pc-ceo-tile-pill is-live">${ps.liveCount} 运行</span>` : ''}
+                </span>
+                <span class="pc-ceo-tile-caret">${isOpen ? '收起 ▴' : '展开 ▾'}</span>
+              </span>
+            </button>
+          `;
+        }).join('')}
+      </div>
+      ${dashExpanded ? `
+        <div class="pc-ceo-tile-drawer">
+          <div class="pc-ceo-tile-drawer-head">
+            <span class="pc-ceo-tile-drawer-title">
+              <span class="pc-ceo-dot ${dashExpanded.projWaitingCount > 0 ? 'is-alert' : 'is-live'}" aria-hidden="true"></span>
+              <span>${esc(dashExpanded.p.name)}</span>
+            </span>
+            <span class="pc-ceo-tile-drawer-actions">
+              <button type="button" class="subtle-btn" data-select-agent="${esc((dashExpanded.p.agents || [])[0]?.key || '')}" data-proj-id="${esc(dashExpanded.p.id)}" data-scope-type="${esc(dashExpanded.scope)}">进入原项目 ›</button>
+              <button type="button" class="subtle-btn" data-dash-ceo-tile="${esc(dashExpanded.p.id)}">收起</button>
+            </span>
           </div>
-          ${statusBadge}
+          ${dashExpanded.projWaitingCount > 0 && dashExpanded.p.id !== 'global' ? `
+            <div class="pc-ceo-tile-approval-proj">
+              <span>原项目有 ${dashExpanded.projWaitingCount} 项待审批（归属该项目，CEO 仅做投影）</span>
+              <button type="button" class="subtle-btn" data-select-agent="${esc(`${dashExpanded.p.id}:explicit`)}" data-proj-id="${esc(dashExpanded.p.id)}" data-scope-type="${esc(dashExpanded.scope)}">前往原项目审批 ›</button>
+            </div>
+          ` : ''}
+          ${renderDashTaskTree(dashExpanded.pLiveTasks)}
         </div>
-        ${projectMdBlock}
-        <div class="dash-block-body">
-          ${agentRows}
+      ` : ''}
+    `
+    : '<div class="dash-empty">当前无活跃项目</div>';
+
+  const idleProjFoldHtml = idleProjTiles.length > 0
+    ? `<details class="pc-deliverable-history" style="margin-top:8px;">
+        <summary>空闲项目（${idleProjTiles.length} 个）</summary>
+        <div class="dash-block-body" style="margin-top:6px;">
+          ${idleProjTiles.map(({ scope, p }) => `
+            <button type="button" class="dash-row dash-row-link" data-select-agent="${esc((p.agents || [])[0]?.key || '')}" data-proj-id="${esc(p.id)}" data-scope-type="${esc(scope)}">
+              <span class="dash-row-title">${esc(p.name)}</span>
+              <span class="dash-pill ok">空闲 ›</span>
+            </button>
+          `).join('')}
         </div>
-        <div class="dash-block-foot">
-          <span class="dash-foot-path" title="${esc(p.cwd || '')}">${esc(p.cwd || '')}</span>
-          <button type="button" class="subtle-btn" data-select-agent="${esc(defaultAgent)}" data-proj-id="${esc(p.id)}" data-scope-type="${esc(scope)}">进入 ›</button>
-        </div>
-      </section>
-    `;
-  }).join('');
+      </details>`
+    : '';
 
   const nextHtml = `<div class="global-dashboard-root">
     <div class="history-head">
       <div>
         <h3 style="margin:0;font-size:16px;">全局总览</h3>
-        <div class="task-meta">运行中 ${snap.globalLiveCount} · 待审批 ${totalWaitingItems}（${totalWaitingTickets} 单） · 项目 ${allProjects.length}</div>
+        <div class="task-meta">运行中 ${snap.globalLiveCount} · 待审投影 ${totalWaitingItems}（${totalWaitingTickets} 单） · 项目 ${allProjects.length}</div>
       </div>
       <button type="button" class="subtle-btn" data-back-to-session="true">返回会话</button>
     </div>
+
+    <section class="dash-block" style="margin-bottom:12px;">
+      <div class="dash-block-head">
+        <div class="dash-block-title-wrap">
+          <span class="dash-block-kicker">活跃项目</span>
+          <h4 class="dash-block-title">项目实时态势（点卡片展开分层任务）</h4>
+        </div>
+        <span class="dash-pill ${activeProjTiles.length > 0 ? 'busy' : 'ok'}">${activeProjTiles.length} 活跃</span>
+      </div>
+      ${dashTileBoardHtml}
+      ${idleProjFoldHtml}
+    </section>
 
     <div class="dash-grid">
       <section class="dash-block">
         <div class="dash-block-head">
           <div class="dash-block-title-wrap">
-            <span class="dash-block-kicker">系统状态</span>
-            <h4 class="dash-block-title">运行任务</h4>
+            <span class="dash-block-kicker">只读投影</span>
+            <h4 class="dash-block-title">各项目待审批汇总</h4>
           </div>
-          <span class="dash-pill ${snap.globalLiveCount > 0 ? 'busy' : 'ok'}">${snap.globalLiveCount > 0 ? `运行 ${snap.globalLiveCount}` : '全部空闲'}</span>
-        </div>
-        <div class="dash-block-body">${liveRows}</div>
-      </section>
-
-      <section class="dash-block">
-        <div class="dash-block-head">
-          <div class="dash-block-title-wrap">
-            <span class="dash-block-kicker">统一审批</span>
-            <h4 class="dash-block-title">待审批收件箱</h4>
-          </div>
-          <button type="button" class="subtle-btn" data-open-approval-inbox="1">${totalWaitingTickets > 0 ? `前往审批（${totalWaitingTickets} 单）›` : '打开收件箱 ›'}</button>
+          <button type="button" class="subtle-btn" data-open-approval-inbox="1">${totalWaitingTickets > 0 ? `汇总视图（${totalWaitingTickets} 单）›` : '打开收件箱 ›'}</button>
         </div>
         <div class="dash-block-body">${approvalRows}</div>
       </section>
@@ -303,8 +394,6 @@ export async function renderGlobalDashboardView(containerEl) {
         </div>
         <div class="dash-block-body">${patrolRows}</div>
       </section>
-
-      ${projectBlocks}
     </div>
   </div>`;
 
@@ -313,6 +402,14 @@ export async function renderGlobalDashboardView(containerEl) {
   }
   containerEl.innerHTML = nextHtml;
   containerEl.dataset.lastGlobalDashHtml = nextHtml;
+  containerEl.querySelectorAll('[data-dash-ceo-tile]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pid = btn.getAttribute('data-dash-ceo-tile') || '';
+      state.dashExpandedProjectId = state.dashExpandedProjectId === pid ? '' : pid;
+      delete containerEl.dataset.lastGlobalDashHtml;
+      void renderGlobalDashboardView(containerEl);
+    });
+  });
   if (alreadyMounted) {
     containerEl.scrollTop = prevScrollTop;
   }

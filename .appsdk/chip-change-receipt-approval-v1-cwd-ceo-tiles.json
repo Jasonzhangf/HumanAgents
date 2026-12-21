@@ -1,0 +1,72 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/approval-v1-cwd-owner-and-ceo-tiles-20261220",
+  "phase": "verified_green",
+  "bug_id": "BUG-APPROVAL-V1-CWD-OWNERSHIP-AND-CEO-TILES-01",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "appsdk/chip-change-receipt-approval-v1-cwd-ceo-tiles.json",
+    "crates/ha-operators/src/escalation_op.rs",
+    "crates/ha-operators/src/subjects/s11_project_center/overview.rs",
+    "crates/ha-runtime/src/escalation/mod.rs",
+    "crates/ha-runtime/src/hot_override.rs",
+    "crates/ha-runtime/src/project_center.rs",
+    "crates/ha-runtime/src/projection.rs",
+    "crates/ha-runtime/tests/s6_escalation_intake_blackbox.rs",
+    "docs/ui/operators/ceo-fab-chips.js",
+    "docs/ui/styles.css",
+    "docs/ui/views/global-dashboard.js",
+    "docs/ui/views/project-overview.js",
+    "tests/ui/ceo-tiles-and-approval-projection.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/approval-v1-tiles-target cargo test -p ha-operators --lib approval_owning_project_",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "    creator_task_project_id: None,\n     |                 ^^^^^^^^^^^^^^^^^^^^^^^ `escalation_op::ApprovalOwningProjectFacts<'_>` does not have this field\n     |\n     = note: all struct fields are already assigned\n\nerror[E0560]: struct `escalation_op::ApprovalOwningProjectFacts<'_>` has no field named `creator_task_agent_key`\n    --> crates/ha-operators/src/escalation_op.rs:1664:17\n     |\n1664 |                 creator_task_agent_key: None,\n     |                 ^^^^^^^^^^^^^^^^^^^^^^ `escalation_op::ApprovalOwningProjectFacts<'_>` does not have this field\n     |\n     = note: all struct fields are already assigned\n\nerror[E0560]: struct `escalation_op::ApprovalOwningProjectFacts<'_>` has no field named `workspace_cwd_project_id`\n    --> crates/ha-operators/src/escalation_op.rs:1665:17\n     |\n1665 |                 workspace_cwd_project_id: Some(\"proj-43ed7fd5\"),\n     |                 ^^^^^^^^^^^^^^^^^^^^^^^^ `escalation_op::ApprovalOwningProjectFacts<'_>` does not have this field\n     |\n     = note: all struct fields are already assigned\n\nFor more information about this error, try `rustc --explain E0560`.\nerror: could not compile `ha-operators` (lib test) due to 9 previous errors\n",
+    "ran_at": "2026-12-21T06:09:11Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/approval-v1-tiles-target cargo test -p ha-runtime --test s6_escalation_intake_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 4 tests\ntest s6_inbox_intake_enforces_target_validation_dedupe_and_terminal_rollover ... ok\ntest s6_escalation_triage_routes_implicit_explicit_and_capability_end_to_end ... ok\ntest dry_run_and_global_stamped_project_task_stays_in_owning_project_overview_and_inbox ... FAILED\ntest ceo_dispatched_project_human_approval_keeps_owning_project_in_inbox_and_stays_in_project ... ok\n\nfailures:\n\n---- dry_run_and_global_stamped_project_task_stays_in_owning_project_overview_and_inbox stdout ----\n\nthread 'dry_run_and_global_stamped_project_task_stays_in_owning_project_overview_and_inbox' (43851189) panicked at crates/ha-runtime/tests/s6_escalation_intake_blackbox.rs:545:5:\nassertion `left == right` failed: legacy global-stamped dry-run approval must resolve back to owning project\n  left: Some(\"global\")\n right: Some(\"proj-d659a937\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    dry_run_and_global_stamped_project_task_stays_in_owning_project_overview_and_inbox\n\ntest result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s\n\n",
+    "stderr_tail": "   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/approval-v1-cwd-owner-and-ceo-tiles-20261220/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 19.95s\n     Running tests/s6_escalation_intake_blackbox.rs (/Volumes/extension/tmp/humanagent/approval-v1-tiles-target/debug/deps/s6_escalation_intake_blackbox-0f54f9b75f9f03a2)\nerror: test failed, to rerun pass `-p ha-runtime --test s6_escalation_intake_blackbox`\n",
+    "ran_at": "2026-12-21T06:09:33Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/approval-v1-tiles-target cargo test -p ha-operators --lib approval_owning_project_",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest escalation_op::tests::approval_owning_project_resolves_from_creator_task_and_workspace_cwd ... ok\ntest escalation_op::tests::approval_owning_project_table_prefers_concrete_project_over_global_ticket ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 519 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/approval-v1-tiles-target/debug/deps/ha_operators-27591e3c68dda0a0)\n",
+    "ran_at": "2026-12-21T06:17:25Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/approval-v1-tiles-target cargo test -p ha-runtime --test s6_escalation_intake_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 4 tests\ntest ceo_dispatched_project_human_approval_keeps_owning_project_in_inbox_and_stays_in_project ... ok\ntest dry_run_and_global_stamped_project_task_stays_in_owning_project_overview_and_inbox ... ok\ntest s6_inbox_intake_enforces_target_validation_dedupe_and_terminal_rollover ... ok\ntest s6_escalation_triage_routes_implicit_explicit_and_capability_end_to_end ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/s6_escalation_intake_blackbox.rs (/Volumes/extension/tmp/humanagent/approval-v1-tiles-target/debug/deps/s6_escalation_intake_blackbox-0f54f9b75f9f03a2)\n",
+    "ran_at": "2026-12-21T06:17:26Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 616,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 296,
+    "permissions": 214,
+    "sealed_refs": 8,
+    "indexed_files": 229,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-21T06:17:28Z",
+  "bug_bound_at": "2026-12-21T06:09:33Z",
+  "verified_at": "2026-12-21T06:17:28Z"
+}
