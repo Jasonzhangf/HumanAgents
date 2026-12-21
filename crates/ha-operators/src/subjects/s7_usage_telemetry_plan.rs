@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S7 Multi-Dimensional Usage Telemetry & Prompt-Cache Anomaly Planner
 //! (`S7_USAGE_TELEMETRY_AGGREGATION`):
 //! pure, zero-IO, zero-wall-clock `#[appsdk_chip_compiler::compile_chips(typed)]`
@@ -19,6 +20,7 @@ use crate::stats_op::{
 use appsdk_chip_compiler::compile_chips;
 use chrono::{DateTime, FixedOffset, Utc};
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic, mux};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Cold tunable policy parameters for usage aggregation & cache anomaly detection (replaceable in tests).
@@ -98,50 +100,44 @@ struct Accum {
 impl Accum {
     fn add(&mut self, r: &UsageLedgerRecord) {
         self.calls += 1;
-        if r.ok {
-            self.success_calls += 1;
-        } else {
-            self.error_calls += 1;
-        }
+        self.success_calls += u64::from(r.ok);
+        self.error_calls += u64::from(logic::not(r.ok));
         self.input_tokens += r.input_tokens;
         self.output_tokens += r.output_tokens;
         self.cached_input_tokens += r.cached_input_tokens;
-        let eff_total = if r.total_tokens > 0 {
-            r.total_tokens
-        } else {
-            r.input_tokens + r.output_tokens
-        };
+        let eff_total = mux::mux2(
+            r.total_tokens > 0,
+            r.total_tokens,
+            r.input_tokens + r.output_tokens,
+        );
         self.total_tokens += eff_total;
         self.total_latency_ms += r.latency_ms;
     }
 
     fn finalize(&self, grand_total_tokens: u64) -> MetricTotals {
         let round1 = |v: f64| (v * 10.0).round() / 10.0;
-        let error_rate = if self.calls > 0 {
-            round1((self.error_calls as f64 / self.calls as f64) * 100.0)
-        } else {
-            0.0
-        };
-        let avg_tokens_per_call = if self.calls > 0 {
-            self.total_tokens / self.calls
-        } else {
-            0
-        };
-        let cache_hit_rate = if self.input_tokens > 0 {
-            round1(((self.cached_input_tokens as f64 / self.input_tokens as f64) * 100.0).min(100.0))
-        } else {
-            0.0
-        };
-        let avg_latency_ms = if self.calls > 0 {
-            self.total_latency_ms / self.calls
-        } else {
-            0
-        };
-        let share_percent = if grand_total_tokens > 0 {
-            round1((self.total_tokens as f64 / grand_total_tokens as f64) * 100.0)
-        } else {
-            0.0
-        };
+        let calls_den = self.calls.max(1);
+        let input_den = self.input_tokens.max(1);
+        let grand_den = grand_total_tokens.max(1);
+        let error_rate = mux::mux2(
+            self.calls > 0,
+            round1((self.error_calls as f64 / calls_den as f64) * 100.0),
+            0.0,
+        );
+        let avg_tokens_per_call =
+            mux::mux2(self.calls > 0, self.total_tokens / calls_den, 0);
+        let cache_hit_rate = mux::mux2(
+            self.input_tokens > 0,
+            round1(((self.cached_input_tokens as f64 / input_den as f64) * 100.0).min(100.0)),
+            0.0,
+        );
+        let avg_latency_ms =
+            mux::mux2(self.calls > 0, self.total_latency_ms / calls_den, 0);
+        let share_percent = mux::mux2(
+            grand_total_tokens > 0,
+            round1((self.total_tokens as f64 / grand_den as f64) * 100.0),
+            0.0,
+        );
         MetricTotals {
             calls: self.calls,
             success_calls: self.success_calls,
@@ -175,24 +171,22 @@ impl CacheAcc {
     }
 
     fn hit_rate(&self) -> f64 {
-        if self.input_tokens == 0 {
-            return 0.0;
-        }
-        let raw = ((self.cached_input_tokens as f64 / self.input_tokens as f64) * 100.0).min(100.0);
-        (raw * 10.0).round() / 10.0
+        let den = self.input_tokens.max(1);
+        let raw = ((self.cached_input_tokens as f64 / den as f64) * 100.0).min(100.0);
+        mux::mux2(
+            self.input_tokens == 0,
+            0.0,
+            (raw * 10.0).round() / 10.0,
+        )
     }
 
     fn avg_input(&self) -> u64 {
-        if self.calls == 0 {
-            0
-        } else {
-            self.input_tokens / self.calls
-        }
+        mux::mux2(self.calls == 0, 0, self.input_tokens / self.calls.max(1))
     }
 }
 
 fn bucket_start_and_label_pure(ts_ms: i64, hourly: bool, tz_offset_secs: i32) -> (i64, String) {
-    let bucket_ms = if hourly { 3_600_000 } else { 86_400_000 };
+    let bucket_ms = mux::mux2(hourly, 3_600_000, 86_400_000);
     let offset_ms = i64::from(tz_offset_secs) * 1000;
     let start = (ts_ms + offset_ms).div_euclid(bucket_ms) * bucket_ms - offset_ms;
     let offset = FixedOffset::east_opt(tz_offset_secs)
@@ -200,22 +194,24 @@ fn bucket_start_and_label_pure(ts_ms: i64, hourly: bool, tz_offset_secs: i32) ->
     let dt = DateTime::<Utc>::from_timestamp_millis(start)
         .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
         .with_timezone(&offset);
-    let label = if hourly {
-        dt.format("%m-%d %H:00").to_string()
-    } else {
-        dt.format("%Y-%m-%d").to_string()
-    };
+    let label = mux::mux2_owned(
+        hourly,
+        dt.format("%m-%d %H:00").to_string(),
+        dt.format("%Y-%m-%d").to_string(),
+    );
     (start, label)
 }
 
 fn format_compact_tokens(tokens: u64) -> String {
-    if tokens >= 1_000_000 {
-        format!("{:.1}M", tokens as f64 / 1_000_000.0)
-    } else if tokens >= 1_000 {
-        format!("{:.1}K", tokens as f64 / 1_000.0)
-    } else {
-        tokens.to_string()
-    }
+    mux::mux2_owned(
+        tokens >= 1_000_000,
+        format!("{:.1}M", tokens as f64 / 1_000_000.0),
+        mux::mux2_owned(
+            tokens >= 1_000,
+            format!("{:.1}K", tokens as f64 / 1_000.0),
+            tokens.to_string(),
+        ),
+    )
 }
 
 fn match_known_pattern<'a>(
@@ -228,41 +224,27 @@ fn match_known_pattern<'a>(
     })
 }
 
+fn dimensional_value_matches(want: &Option<String>, actual: &str) -> bool {
+    want.as_deref()
+        .is_none_or(|expected| expected.is_empty() || actual == expected)
+}
+
 pub fn matches_dimensional_filters_pure(r: &UsageLedgerRecord, filter: &StatsFilter) -> bool {
-    if let Some(ref p) = filter.provider_id {
-        if !p.is_empty() && r.provider_id != *p {
-            return false;
-        }
-    }
-    if let Some(ref m) = filter.model {
-        if !m.is_empty() && r.model != *m {
-            return false;
-        }
-    }
-    if let Some(ref pr) = filter.project_id {
-        if !pr.is_empty() && r.project_id != *pr {
-            return false;
-        }
-    }
-    if let Some(ref ac) = filter.agent_category {
-        if !ac.is_empty() && r.agent_category != *ac {
-            return false;
-        }
-    }
-    if let Some(ref wr) = filter.work_role {
-        if !wr.is_empty() && r.work_role != *wr {
-            return false;
-        }
-    }
-    true
+    logic::and4(
+        dimensional_value_matches(&filter.provider_id, &r.provider_id),
+        dimensional_value_matches(&filter.model, &r.model),
+        dimensional_value_matches(&filter.project_id, &r.project_id),
+        dimensional_value_matches(&filter.agent_category, &r.agent_category),
+    ) && dimensional_value_matches(&filter.work_role, &r.work_role)
 }
 
 fn hit_rate_pct(r: &UsageLedgerRecord) -> f64 {
-    if r.input_tokens == 0 {
-        0.0
-    } else {
-        ((r.cached_input_tokens as f64 / r.input_tokens as f64) * 100.0).min(100.0)
-    }
+    let den = r.input_tokens.max(1);
+    mux::mux2(
+        r.input_tokens == 0,
+        0.0,
+        ((r.cached_input_tokens as f64 / den as f64) * 100.0).min(100.0),
+    )
 }
 
 /// Pure table-driven root-cause classifier (`CACHE_DROP_CAUSE_SPEC_TABLE`) parameterized by
@@ -271,9 +253,18 @@ pub fn attribute_cache_drop_causes_with_policy(
     policy: &UsageTelemetryPolicyTable,
     records: &[&UsageLedgerRecord],
 ) -> Vec<CacheDropAttribution> {
-    if records.is_empty() {
-        return Vec::new();
-    }
+    mux::mux2_lazy(
+        records.is_empty(),
+        (),
+        |_| Vec::new(),
+        |_| attribute_cache_drop_causes_nonempty(policy, records),
+    )
+}
+
+fn attribute_cache_drop_causes_nonempty(
+    policy: &UsageTelemetryPolicyTable,
+    records: &[&UsageLedgerRecord],
+) -> Vec<CacheDropAttribution> {
     let mut by_task: BTreeMap<String, Vec<&UsageLedgerRecord>> = BTreeMap::new();
     for (idx, r) in records.iter().enumerate() {
         let key = r
@@ -305,120 +296,152 @@ pub fn attribute_cache_drop_causes_with_policy(
             let cur = seq[i];
             let uncached = cur.input_tokens.saturating_sub(cur.cached_input_tokens);
             let cur_rate = hit_rate_pct(cur);
-            if i > 0 {
-                let prev = seq[i - 1];
+            let prev = i.checked_sub(1).map(|prev_idx| seq[prev_idx]);
+            let reset_recent = prev.is_some_and(|prev| {
                 let dt_ms = cur.ts_ms.saturating_sub(prev.ts_ms);
                 let is_compaction = prev.input_tokens >= 20_000
-                    && cur.input_tokens.saturating_mul(100) < prev.input_tokens.saturating_mul(70);
-                if cur.provider_id != prev.provider_id
-                    || cur.model != prev.model
-                    || is_compaction
-                    || dt_ms >= policy.idle_ttl_expiry_ms
-                {
-                    had_high_hit_recently = false;
-                }
-            }
-            if cur_rate >= 55.0 {
-                had_high_hit_recently = true;
-            }
-            if uncached < policy.attribution_min_uncached_tokens || cur_rate >= 80.0 {
-                continue;
-            }
+                    && cur.input_tokens.saturating_mul(100)
+                        < prev.input_tokens.saturating_mul(70);
+                logic::or4(
+                    cur.provider_id != prev.provider_id,
+                    cur.model != prev.model,
+                    is_compaction,
+                    dt_ms >= policy.idle_ttl_expiry_ms,
+                )
+            });
+            had_high_hit_recently = logic::or(
+                logic::and(logic::not(reset_recent), had_high_hit_recently),
+                cur_rate >= 55.0,
+            );
+            let skip = logic::or(
+                uncached < policy.attribution_min_uncached_tokens,
+                cur_rate >= 80.0,
+            );
+            logic::not(skip).then(|| {
+                let facts = mux::mux2_lazy(
+                    prev.is_none(),
+                    prev,
+                    |_| CacheDropStepFacts {
+                        is_first_step: true,
+                        provider_or_model_changed: false,
+                        is_compaction: false,
+                        is_idle_ttl_expiry: false,
+                        is_route_bounce: false,
+                        is_prefix_floor_stuck: false,
+                    },
+                    |prev| {
+                        let prev = prev.expect("checked previous record");
+                        let prev_rate = hit_rate_pct(prev);
+                        let dt_ms = cur.ts_ms.saturating_sub(prev.ts_ms);
+                        let next_rate = seq.get(i + 1).map(|n| hit_rate_pct(n));
+                        let is_compaction = prev.input_tokens >= 20_000
+                            && cur.input_tokens.saturating_mul(100)
+                                < prev.input_tokens.saturating_mul(70);
+                        let route_bounce_first = logic::and4(
+                            cur.input_tokens >= prev.input_tokens,
+                            prev_rate >= 55.0,
+                            cur_rate + 35.0 <= prev_rate,
+                            logic::or(
+                                next_rate.is_some_and(|nr| nr >= 55.0),
+                                dt_ms <= 120_000 && cur_rate <= 15.0 && prev_rate >= 70.0,
+                            ),
+                        );
+                        let route_bounce_second = logic::and4(
+                            had_high_hit_recently,
+                            dt_ms < policy.idle_ttl_expiry_ms,
+                            cur.input_tokens >= prev.input_tokens,
+                            cur.cached_input_tokens == 0 && prev_rate <= 15.0,
+                        );
+                        CacheDropStepFacts {
+                            is_first_step: false,
+                            provider_or_model_changed: cur.provider_id != prev.provider_id
+                                || cur.model != prev.model,
+                            is_compaction,
+                            is_idle_ttl_expiry: dt_ms >= policy.idle_ttl_expiry_ms
+                                && prev_rate >= 55.0
+                                && cur_rate + 25.0 <= prev_rate,
+                            is_route_bounce: logic::or(
+                                route_bounce_first,
+                                route_bounce_second,
+                            ),
+                            is_prefix_floor_stuck: cur.input_tokens > prev.input_tokens
+                                && cur.cached_input_tokens > 0
+                                && cur.cached_input_tokens.abs_diff(prev.cached_input_tokens) <= 256,
+                        }
+                    },
+                );
+                let code = evaluate_cache_drop_cause_row(facts).code;
 
-            let facts = if i == 0 {
-                CacheDropStepFacts {
-                    is_first_step: true,
-                    provider_or_model_changed: false,
-                    is_compaction: false,
-                    is_idle_ttl_expiry: false,
-                    is_route_bounce: false,
-                    is_prefix_floor_stuck: false,
-                }
-            } else {
-                let prev = seq[i - 1];
-                let prev_rate = hit_rate_pct(prev);
-                let dt_ms = cur.ts_ms.saturating_sub(prev.ts_ms);
-                let next_rate = seq.get(i + 1).map(|n| hit_rate_pct(n));
-                CacheDropStepFacts {
-                    is_first_step: false,
-                    provider_or_model_changed: cur.provider_id != prev.provider_id
-                        || cur.model != prev.model,
-                    is_compaction: prev.input_tokens >= 20_000
-                        && cur.input_tokens.saturating_mul(100)
-                            < prev.input_tokens.saturating_mul(70),
-                    is_idle_ttl_expiry: dt_ms >= policy.idle_ttl_expiry_ms
-                        && prev_rate >= 55.0
-                        && cur_rate + 25.0 <= prev_rate,
-                    is_route_bounce: (cur.input_tokens >= prev.input_tokens
-                        && prev_rate >= 55.0
-                        && cur_rate + 35.0 <= prev_rate
-                        && (next_rate.is_some_and(|nr| nr >= 55.0)
-                            || (dt_ms <= 120_000 && cur_rate <= 15.0 && prev_rate >= 70.0)))
-                        || (had_high_hit_recently
-                            && dt_ms < policy.idle_ttl_expiry_ms
-                            && cur.input_tokens >= prev.input_tokens
-                            && cur.cached_input_tokens == 0
-                            && prev_rate <= 15.0),
-                    is_prefix_floor_stuck: cur.input_tokens > prev.input_tokens
-                        && cur.cached_input_tokens > 0
-                        && cur.cached_input_tokens.abs_diff(prev.cached_input_tokens) <= 256,
-                }
-            };
-            let code = evaluate_cache_drop_cause_row(facts).code;
-
-            let acc = buckets.entry(code).or_default();
-            acc.uncached_tokens = acc.uncached_tokens.saturating_add(uncached);
-            acc.occurrences = acc.occurrences.saturating_add(1);
-            if is_real_task {
-                *acc.task_uncached.entry(task_key.clone()).or_insert(0) += uncached;
-            }
-            total_attributed_uncached = total_attributed_uncached.saturating_add(uncached);
+                let acc = buckets.entry(code).or_default();
+                acc.uncached_tokens = acc.uncached_tokens.saturating_add(uncached);
+                acc.occurrences = acc.occurrences.saturating_add(1);
+                is_real_task.then(|| {
+                    *acc.task_uncached.entry(task_key.clone()).or_insert(0) += uncached;
+                });
+                total_attributed_uncached =
+                    total_attributed_uncached.saturating_add(uncached);
+            });
         }
     }
 
-    if total_attributed_uncached == 0 {
-        return Vec::new();
-    }
+    logic::not(total_attributed_uncached == 0)
+        .then(|| -> Vec<CacheDropAttribution> {
+            let meta_for = |code: &str| -> (&'static str, &'static str) {
+                appsdk_table_engine::find_rule(CACHE_DROP_CAUSE_SPEC_TABLE, |r| r.code == code)
+                    .expect("CACHE_DROP_CAUSE_SPEC_TABLE must have unique codes")
+                    .map(|r| (r.label, r.detail))
+                    .unwrap_or((
+                        "新增上下文 / 其他前缀未命中",
+                        "单步新增大块文件读取或未归类的上游缓存淘汰",
+                    ))
+            };
 
-    let meta_for = |code: &str| -> (&'static str, &'static str) {
-        appsdk_table_engine::find_rule(CACHE_DROP_CAUSE_SPEC_TABLE, |r| r.code == code)
-            .expect("CACHE_DROP_CAUSE_SPEC_TABLE must have unique codes")
-            .map(|r| (r.label, r.detail))
-            .unwrap_or((
-                "新增上下文 / 其他前缀未命中",
-                "单步新增大块文件读取或未归类的上游缓存淘汰",
-            ))
-    };
+            let mut out: Vec<CacheDropAttribution> = buckets
+                .into_iter()
+                .filter_map(|(code, acc)| {
+                    let share =
+                        (((acc.uncached_tokens as f64 / total_attributed_uncached as f64) * 100.0)
+                            * 10.0)
+                            .round()
+                            / 10.0;
+                    logic::and(share >= 5.0, acc.occurrences > 0).then(|| {
+                        let mut tasks: Vec<(String, u64)> = acc.task_uncached.into_iter().collect();
+                        tasks.sort_by(|a, b| b.1.cmp(&a.1));
+                        let sample_task_ids: Vec<String> =
+                            tasks.into_iter().take(3).map(|(t, _)| t).collect();
+                        let (label, detail) = meta_for(code);
+                        CacheDropAttribution {
+                            code: code.to_string(),
+                            label: label.to_string(),
+                            uncached_tokens: acc.uncached_tokens,
+                            share_percent: share,
+                            occurrences: acc.occurrences,
+                            sample_task_ids,
+                            detail: detail.to_string(),
+                        }
+                    })
+                })
+                .collect();
 
-    let mut out: Vec<CacheDropAttribution> = buckets
-        .into_iter()
-        .filter_map(|(code, acc)| {
-            let share = (((acc.uncached_tokens as f64 / total_attributed_uncached as f64) * 100.0)
-                * 10.0)
-                .round()
-                / 10.0;
-            if share < 5.0 || acc.occurrences == 0 {
-                return None;
-            }
-            let mut tasks: Vec<(String, u64)> = acc.task_uncached.into_iter().collect();
-            tasks.sort_by(|a, b| b.1.cmp(&a.1));
-            let sample_task_ids: Vec<String> = tasks.into_iter().take(3).map(|(t, _)| t).collect();
-            let (label, detail) = meta_for(code);
-            Some(CacheDropAttribution {
-                code: code.to_string(),
-                label: label.to_string(),
-                uncached_tokens: acc.uncached_tokens,
-                share_percent: share,
-                occurrences: acc.occurrences,
-                sample_task_ids,
-                detail: detail.to_string(),
-            })
+            out.sort_by(|a, b| b.uncached_tokens.cmp(&a.uncached_tokens));
+            out.truncate(policy.attribution_max_top_causes);
+            out
         })
-        .collect();
+        .unwrap_or_default()
+}
 
-    out.sort_by(|a, b| b.uncached_tokens.cmp(&a.uncached_tokens));
-    out.truncate(policy.attribution_max_top_causes);
-    out
+fn emit_cache_anomaly(
+    item: CacheAnomalyItem,
+    is_suppressed: bool,
+    active: &mut Vec<CacheAnomalyItem>,
+    suppressed: &mut Vec<CacheAnomalyItem>,
+) {
+    mux::mux2_lazy(
+        is_suppressed,
+        (item, active, suppressed),
+        |(item, _, suppressed)| suppressed.push(item),
+        |(item, active, _)| active.push(item),
+    );
 }
 
 fn detect_unattributed_cache_anomalies(
@@ -443,23 +466,33 @@ fn detect_unattributed_cache_anomalies(
     let mut cur_indices = Vec::<usize>::new();
 
     for (idx, r) in records.iter().enumerate() {
-        if !r.ok || r.input_tokens == 0 || !matches_dimensional_filters_pure(r, filter) {
-            continue;
-        }
-        let pm_key = (r.provider_id.clone(), r.model.clone());
-        let role_key = (r.agent_category.clone(), r.work_role.clone());
-        if r.ts_ms >= filter.start_ms && r.ts_ms <= filter.end_ms {
-            cur_indices.push(idx);
-            cur_global.add(r);
-            cur_pm.entry(pm_key).or_default().add(r);
-            cur_proj.entry(r.project_id.clone()).or_default().add(r);
-            cur_role.entry(role_key).or_default().add(r);
-        } else if r.ts_ms >= baseline_start_ms && r.ts_ms < filter.start_ms {
-            base_global.add(r);
-            base_pm.entry(pm_key).or_default().add(r);
-            base_proj.entry(r.project_id.clone()).or_default().add(r);
-            base_role.entry(role_key).or_default().add(r);
-        }
+        let usable = logic::and3(
+            r.ok,
+            r.input_tokens > 0,
+            matches_dimensional_filters_pure(r, filter),
+        );
+        usable.then(|| {
+            let pm_key = (r.provider_id.clone(), r.model.clone());
+            let role_key = (r.agent_category.clone(), r.work_role.clone());
+            let in_current = cmp::in_range_incl(r.ts_ms, filter.start_ms, filter.end_ms);
+            in_current.then(|| {
+                cur_indices.push(idx);
+                cur_global.add(r);
+                cur_pm.entry(pm_key.clone()).or_default().add(r);
+                cur_proj.entry(r.project_id.clone()).or_default().add(r);
+                cur_role.entry(role_key.clone()).or_default().add(r);
+            });
+            logic::and(
+                logic::not(in_current),
+                cmp::in_range_half_open(r.ts_ms, baseline_start_ms, filter.start_ms),
+            )
+            .then(|| {
+                base_global.add(r);
+                base_pm.entry(pm_key).or_default().add(r);
+                base_proj.entry(r.project_id.clone()).or_default().add(r);
+                base_role.entry(role_key).or_default().add(r);
+            });
+        });
     }
 
     let mut active_alerts = Vec::<CacheAnomalyItem>::new();
@@ -475,16 +508,19 @@ fn detect_unattributed_cache_anomalies(
     let bucket_drop_crit = tenths_to_pct(policy.bucket_drop_crit_tenths);
 
     let mut push_item = |mut item: CacheAnomalyItem, auto_known_reason: Option<&str>| {
-        if let Some(pat) = match_known_pattern(known_patterns, &item.scope, &item.target_key) {
-            item.known_pattern_id = Some(pat.id.clone());
-            item.known_pattern_reason = Some(pat.reason.clone());
-            suppressed_items.push(item);
-        } else if let Some(reason) = auto_known_reason {
-            item.known_pattern_reason = Some(reason.to_string());
-            suppressed_items.push(item);
-        } else {
-            active_alerts.push(item);
-        }
+        let pat = match_known_pattern(known_patterns, &item.scope, &item.target_key);
+        let known_reason = pat
+            .map(|p| p.reason.clone())
+            .or_else(|| auto_known_reason.map(ToString::to_string));
+        item.known_pattern_id = pat.map(|p| p.id.clone());
+        item.known_pattern_reason = known_reason;
+        let is_suppressed = item.known_pattern_reason.is_some();
+        emit_cache_anomaly(
+            item,
+            is_suppressed,
+            &mut active_alerts,
+            &mut suppressed_items,
+        );
     };
 
     let mut evaluate_group = |scope: &str,
@@ -493,81 +529,77 @@ fn detect_unattributed_cache_anomalies(
                               cur: CacheAcc,
                               base: CacheAcc,
                               check_no_cache_reporting: bool| {
-        let auto_no_cache = check_no_cache_reporting
-            && cur.cached_input_tokens == 0
-            && base.cached_input_tokens == 0
-            && (cur.calls + base.calls) >= policy.no_cache_auto_suppress_calls
-            && (cur.input_tokens + base.input_tokens) >= policy.no_cache_auto_suppress_input;
+        let auto_no_cache = logic::and4(
+            check_no_cache_reporting,
+            cur.cached_input_tokens == 0,
+            base.cached_input_tokens == 0,
+            cur.calls + base.calls >= policy.no_cache_auto_suppress_calls,
+        ) && cur.input_tokens + base.input_tokens >= policy.no_cache_auto_suppress_input;
         let auto_reason = auto_no_cache
             .then_some("该 Provider/Model 历史未上报缓存命中字段，已自动归类为已知规律");
 
         let cur_rate = cur.hit_rate();
         let base_rate = base.hit_rate();
-        let mut flagged_drop = false;
+        let drop_eligible = logic::and(
+            logic::and4(
+                cur.calls >= policy.min_cur_calls_drop,
+                cur.input_tokens >= policy.min_cur_input_drop,
+                base.calls >= policy.min_base_calls_drop,
+                base.input_tokens >= policy.min_base_input_drop,
+            ),
+            base_rate >= min_base_hit_rate,
+        );
+        let drop = ((base_rate - cur_rate) * 10.0).round() / 10.0;
+        let flagged_drop = logic::and(drop_eligible, drop >= drop_warn_points);
+        flagged_drop.then(|| {
+            let severity = mux::mux2(drop >= drop_crit_points, "critical", "warning");
+            let extra_uncached =
+                ((cur.input_tokens as f64) * (drop / 100.0)).round().max(0.0) as u64;
+            let summary = format!(
+                "{target_label} 缓存命中率较近{}天历史基线异常下降 {drop:.1} 个百分点（{base_rate:.1}% -> {cur_rate:.1}%），{} 次调用额外未命中约 {} Token",
+                policy.cache_baseline_days,
+                cur.calls,
+                format_compact_tokens(extra_uncached)
+            );
+            push_item(
+                CacheAnomalyItem {
+                    id: format!("historical_drop:{scope}:{target_key}"),
+                    kind: "historical_drop".to_string(),
+                    severity: severity.to_string(),
+                    scope: scope.to_string(),
+                    target_key: target_key.clone(),
+                    target_label: target_label.clone(),
+                    current_hit_rate: cur_rate,
+                    baseline_hit_rate: Some(base_rate),
+                    drop_points: Some(drop),
+                    calls: cur.calls,
+                    input_tokens: cur.input_tokens,
+                    extra_uncached_tokens: extra_uncached,
+                    summary,
+                    attributions: Vec::new(),
+                    known_pattern_id: None,
+                    known_pattern_reason: None,
+                },
+                auto_reason,
+            );
+        });
 
-        if cur.calls >= policy.min_cur_calls_drop
-            && cur.input_tokens >= policy.min_cur_input_drop
-            && base.calls >= policy.min_base_calls_drop
-            && base.input_tokens >= policy.min_base_input_drop
-            && base_rate >= min_base_hit_rate
-        {
-            let drop = ((base_rate - cur_rate) * 10.0).round() / 10.0;
-            if drop >= drop_warn_points {
-                flagged_drop = true;
-                let severity = if drop >= drop_crit_points {
-                    "critical"
-                } else {
-                    "warning"
-                };
-                let extra_uncached =
-                    ((cur.input_tokens as f64) * (drop / 100.0)).round().max(0.0) as u64;
-                let summary = format!(
-                    "{target_label} 缓存命中率较近{}天历史基线异常下降 {drop:.1} 个百分点（{base_rate:.1}% -> {cur_rate:.1}%），{} 次调用额外未命中约 {} Token",
-                    policy.cache_baseline_days,
-                    cur.calls,
-                    format_compact_tokens(extra_uncached)
-                );
-                push_item(
-                    CacheAnomalyItem {
-                        id: format!("historical_drop:{scope}:{target_key}"),
-                        kind: "historical_drop".to_string(),
-                        severity: severity.to_string(),
-                        scope: scope.to_string(),
-                        target_key: target_key.clone(),
-                        target_label: target_label.clone(),
-                        current_hit_rate: cur_rate,
-                        baseline_hit_rate: Some(base_rate),
-                        drop_points: Some(drop),
-                        calls: cur.calls,
-                        input_tokens: cur.input_tokens,
-                        extra_uncached_tokens: extra_uncached,
-                        summary,
-                        attributions: Vec::new(),
-                        known_pattern_id: None,
-                        known_pattern_reason: None,
-                    },
-                    auto_reason,
-                );
-            }
-        }
-
-        if !flagged_drop
-            && cur.calls >= policy.min_cur_calls_low
-            && cur.input_tokens >= policy.min_cur_input_low
-            && cur.avg_input() >= policy.min_avg_input_for_low
-            && cur_rate < sustained_low_warn
-        {
-            let severity = if cur_rate < sustained_low_crit {
-                "critical"
-            } else {
-                "warning"
-            };
-            let target_ref =
-                if base.calls >= policy.min_base_calls_drop && base_rate >= sustained_low_warn {
-                    base_rate
-                } else {
-                    sustained_low_target
-                };
+        let sustained_low = logic::and(
+            logic::and4(
+                logic::not(flagged_drop),
+                cur.calls >= policy.min_cur_calls_low,
+                cur.input_tokens >= policy.min_cur_input_low,
+                cur.avg_input() >= policy.min_avg_input_for_low,
+            ),
+            cur_rate < sustained_low_warn,
+        );
+        sustained_low.then(|| {
+            let severity = mux::mux2(cur_rate < sustained_low_crit, "critical", "warning");
+            let target_ref = mux::mux2(
+                base.calls >= policy.min_base_calls_drop && base_rate >= sustained_low_warn,
+                base_rate,
+                sustained_low_target,
+            );
             let gap = ((target_ref - cur_rate).max(0.0) * 10.0).round() / 10.0;
             let extra_uncached =
                 ((cur.input_tokens as f64) * (gap / 100.0)).round().max(0.0) as u64;
@@ -598,7 +630,7 @@ fn detect_unattributed_cache_anomalies(
                 },
                 auto_reason,
             );
-        }
+        });
     };
 
     evaluate_group(
@@ -625,13 +657,16 @@ fn detect_unattributed_cache_anomalies(
     }
     for (proj_id, cur) in &cur_proj {
         let base = base_proj.get(proj_id).copied().unwrap_or_default();
-        let label = project_names.get(proj_id).cloned().unwrap_or_else(|| {
-            if proj_id.is_empty() {
-                "未归属项目".to_string()
-            } else {
-                proj_id.clone()
-            }
-        });
+        let label = project_names
+            .get(proj_id)
+            .cloned()
+            .unwrap_or_else(|| {
+                mux::mux2_owned(
+                    proj_id.is_empty(),
+                    "未归属项目".to_string(),
+                    proj_id.clone(),
+                )
+            });
         evaluate_group(
             "project",
             proj_id.clone(),
@@ -661,77 +696,86 @@ fn detect_unattributed_cache_anomalies(
         .iter()
         .filter(|b| b.calls >= policy.min_bucket_calls && b.input_tokens >= policy.min_bucket_input)
         .map(|b| {
-            let r = ((b.cached_input_tokens as f64 / b.input_tokens as f64) * 100.0).min(100.0);
+            let r = ((b.cached_input_tokens as f64 / b.input_tokens.max(1) as f64) * 100.0)
+                .min(100.0);
             (r * 10.0).round() / 10.0
         })
         .collect();
-    let ref_bucket_rate = if base_global.calls >= policy.min_base_calls_drop
-        && base_global.input_tokens >= policy.min_base_input_drop
-        && base_global.hit_rate() >= min_base_hit_rate
-    {
-        Some(base_global.hit_rate())
-    } else if bucket_rates.len() >= 3 {
-        bucket_rates.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let med = bucket_rates[bucket_rates.len() / 2];
-        (med >= min_base_hit_rate).then_some(med)
-    } else {
-        None
-    };
+    let base_ref = logic::and4(
+        base_global.calls >= policy.min_base_calls_drop,
+        base_global.input_tokens >= policy.min_base_input_drop,
+        base_global.hit_rate() >= min_base_hit_rate,
+        true,
+    );
+    let ref_bucket_rate = mux::mux2_lazy(
+        base_ref,
+        (),
+        |_| Some(base_global.hit_rate()),
+        |_| {
+            mux::mux2_lazy(
+                bucket_rates.len() >= 3,
+                &mut bucket_rates,
+                |rates| {
+                    rates.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    let med = rates[rates.len() / 2];
+                    (med >= min_base_hit_rate).then_some(med)
+                },
+                |_| None,
+            )
+        },
+    );
 
-    if let Some(ref_rate) = ref_bucket_rate {
+    ref_bucket_rate.map(|ref_rate| {
         for b in time_series {
-            if b.calls < policy.min_bucket_calls || b.input_tokens < policy.min_bucket_input {
-                continue;
-            }
-            let b_rate = (((b.cached_input_tokens as f64 / b.input_tokens as f64) * 100.0)
-                .min(100.0)
-                * 10.0)
-                .round()
-                / 10.0;
-            let drop = ((ref_rate - b_rate) * 10.0).round() / 10.0;
-            if drop >= bucket_drop_warn {
-                let severity = if drop >= bucket_drop_crit {
-                    "critical"
-                } else {
-                    "warning"
-                };
-                let extra_uncached =
-                    ((b.input_tokens as f64) * (drop / 100.0)).round().max(0.0) as u64;
-                let summary = format!(
-                    "时段 {} 缓存命中率骤降 {drop:.1} 个百分点（基线 {ref_rate:.1}% -> {b_rate:.1}%），{} 次调用额外未命中约 {} Token",
-                    b.label,
-                    b.calls,
-                    format_compact_tokens(extra_uncached)
-                );
-                push_item(
-                    CacheAnomalyItem {
-                        id: format!("bucket_drop:time_bucket:{}", b.label),
-                        kind: "bucket_drop".to_string(),
-                        severity: severity.to_string(),
-                        scope: "time_bucket".to_string(),
-                        target_key: b.label.clone(),
-                        target_label: format!("时段 {}", b.label),
-                        current_hit_rate: b_rate,
-                        baseline_hit_rate: Some(ref_rate),
-                        drop_points: Some(drop),
-                        calls: b.calls,
-                        input_tokens: b.input_tokens,
-                        extra_uncached_tokens: extra_uncached,
-                        summary,
-                        attributions: Vec::new(),
-                        known_pattern_id: None,
-                        known_pattern_reason: None,
-                    },
-                    None,
-                );
-            }
+            let eligible =
+                b.calls >= policy.min_bucket_calls && b.input_tokens >= policy.min_bucket_input;
+            eligible.then(|| {
+                let b_rate = (((b.cached_input_tokens as f64 / b.input_tokens.max(1) as f64)
+                    * 100.0)
+                    .min(100.0)
+                    * 10.0)
+                    .round()
+                    / 10.0;
+                let drop = ((ref_rate - b_rate) * 10.0).round() / 10.0;
+                (drop >= bucket_drop_warn).then(|| {
+                    let severity = mux::mux2(drop >= bucket_drop_crit, "critical", "warning");
+                    let extra_uncached =
+                        ((b.input_tokens as f64) * (drop / 100.0)).round().max(0.0) as u64;
+                    let summary = format!(
+                        "时段 {} 缓存命中率骤降 {drop:.1} 个百分点（基线 {ref_rate:.1}% -> {b_rate:.1}%），{} 次调用额外未命中约 {} Token",
+                        b.label,
+                        b.calls,
+                        format_compact_tokens(extra_uncached)
+                    );
+                    push_item(
+                        CacheAnomalyItem {
+                            id: format!("bucket_drop:time_bucket:{}", b.label),
+                            kind: "bucket_drop".to_string(),
+                            severity: severity.to_string(),
+                            scope: "time_bucket".to_string(),
+                            target_key: b.label.clone(),
+                            target_label: format!("时段 {}", b.label),
+                            current_hit_rate: b_rate,
+                            baseline_hit_rate: Some(ref_rate),
+                            drop_points: Some(drop),
+                            calls: b.calls,
+                            input_tokens: b.input_tokens,
+                            extra_uncached_tokens: extra_uncached,
+                            summary,
+                            attributions: Vec::new(),
+                            known_pattern_id: None,
+                            known_pattern_reason: None,
+                        },
+                        None,
+                    );
+                });
+            });
         }
-    }
+    });
 
     (active_alerts, suppressed_items, cur_indices)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn populate_and_sort_cache_anomalies(
     policy: &UsageTelemetryPolicyTable,
     records: &[UsageLedgerRecord],
@@ -739,8 +783,7 @@ fn populate_and_sort_cache_anomalies(
     filter: &StatsFilter,
     time_series: &[TimeBucketPoint],
     known_patterns: &[KnownCachePattern],
-    active_alerts: &mut Vec<CacheAnomalyItem>,
-    suppressed_items: &mut Vec<CacheAnomalyItem>,
+    bundle: &mut UnattributedAnomalyBundle,
 ) -> CacheAnomalyReport {
     let bucket_ranges: BTreeMap<&str, (i64, i64)> = time_series
         .iter()
@@ -773,7 +816,7 @@ fn populate_and_sort_cache_anomalies(
         }),
     ];
 
-    for item in active_alerts.iter_mut() {
+    for item in bundle.active_alerts.iter_mut() {
         let range_opt = bucket_ranges.get(item.target_key.as_str()).copied();
         let matched: Vec<&UsageLedgerRecord> = appsdk_table_engine::find_rule(
             CACHE_ALERT_SCOPE_MATCH_TABLE,
@@ -793,40 +836,43 @@ fn populate_and_sort_cache_anomalies(
 
     let sort_items = |items: &mut Vec<CacheAnomalyItem>| {
         items.sort_by(|a, b| {
-            let sev_rank = |s: &str| if s == "critical" { 0 } else { 1 };
+            let sev_rank = |s: &str| -> u8 { mux::mux2(s == "critical", 0, 1) };
             sev_rank(&a.severity)
                 .cmp(&sev_rank(&b.severity))
                 .then_with(|| b.extra_uncached_tokens.cmp(&a.extra_uncached_tokens))
         });
     };
-    sort_items(active_alerts);
-    sort_items(suppressed_items);
+    sort_items(&mut bundle.active_alerts);
+    sort_items(&mut bundle.suppressed_items);
 
-    let critical_count = active_alerts
+    let critical_count = bundle
+        .active_alerts
         .iter()
         .filter(|a| a.severity == "critical")
         .count();
-    let warning_count = active_alerts
+    let warning_count = bundle
+        .active_alerts
         .iter()
         .filter(|a| a.severity == "warning")
         .count();
-    let status = if critical_count > 0 {
-        "critical"
-    } else if warning_count > 0 {
-        "warning"
-    } else {
-        "healthy"
-    }
-    .to_string();
+    let status = mux::mux2_owned(
+        critical_count > 0,
+        "critical".to_string(),
+        mux::mux2_owned(
+            warning_count > 0,
+            "warning".to_string(),
+            "healthy".to_string(),
+        ),
+    );
 
     CacheAnomalyReport {
         status,
         warning_count,
         critical_count,
-        suppressed_count: suppressed_items.len(),
+        suppressed_count: bundle.suppressed_items.len(),
         baseline_days: policy.cache_baseline_days,
-        active_alerts: std::mem::take(active_alerts),
-        suppressed_items: std::mem::take(suppressed_items),
+        active_alerts: std::mem::take(&mut bundle.active_alerts),
+        suppressed_items: std::mem::take(&mut bundle.suppressed_items),
         known_patterns: known_patterns.to_vec(),
     }
 }
@@ -917,112 +963,125 @@ fn fold_dimensional_usage_buckets(
     let mut ts_acc = BTreeMap::<i64, TimeBucketPoint>::new();
 
     for r in ctx.records {
-        if r.ts_ms < ctx.filter.start_ms || r.ts_ms > ctx.filter.end_ms {
-            continue;
-        }
-        avail_providers.insert(r.provider_id.clone());
-        avail_models.insert(r.model.clone());
-        let pname = ctx
-            .project_names
-            .get(&r.project_id)
-            .cloned()
-            .unwrap_or_else(|| r.project_id.clone());
-        avail_projects.insert(r.project_id.clone(), pname);
+        cmp::in_range_incl(r.ts_ms, ctx.filter.start_ms, ctx.filter.end_ms).then(|| {
+            avail_providers.insert(r.provider_id.clone());
+            avail_models.insert(r.model.clone());
+            let pname = ctx
+                .project_names
+                .get(&r.project_id)
+                .cloned()
+                .unwrap_or_else(|| r.project_id.clone());
+            avail_projects.insert(r.project_id.clone(), pname);
 
-        if !matches_dimensional_filters_pure(r, ctx.filter) {
-            continue;
-        }
-        if r.ts_ms > 0 && r.ts_ms < actual_min_ts_ms {
-            actual_min_ts_ms = r.ts_ms;
-        }
+            matches_dimensional_filters_pure(r, ctx.filter).then(|| {
+                actual_min_ts_ms = mux::mux2(
+                    r.ts_ms > 0 && r.ts_ms < actual_min_ts_ms,
+                    r.ts_ms,
+                    actual_min_ts_ms,
+                );
 
-        summary_acc.add(r);
-        by_model_acc.entry(r.model.clone()).or_default().add(r);
-        by_pkm_acc
-            .entry((r.provider_id.clone(), r.key_id.clone(), r.model.clone()))
-            .or_default()
-            .add(r);
-        by_project_acc
-            .entry(r.project_id.clone())
-            .or_default()
-            .add(r);
-        by_agent_cat_acc
-            .entry(r.agent_category.clone())
-            .or_default()
-            .add(r);
-        by_work_role_acc
-            .entry(r.work_role.clone())
-            .or_default()
-            .add(r);
-        by_proj_agent_role_acc
-            .entry((
-                r.project_id.clone(),
-                r.agent_category.clone(),
-                r.work_role.clone(),
-            ))
-            .or_default()
-            .add(r);
-        if let Some(tid) = r.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let ta = by_task_acc.entry(tid.to_string()).or_insert_with(|| TaskAccum {
-                project_id: r.project_id.clone(),
-                agent_key: r.agent_key.clone(),
-                agent_category: r.agent_category.clone(),
-                work_role: r.work_role.clone(),
-                first_ts_ms: r.ts_ms,
-                last_ts_ms: r.ts_ms,
-                last_latency_ms: r.latency_ms,
-                ..Default::default()
+                summary_acc.add(r);
+                by_model_acc
+                    .entry(r.model.clone())
+                    .or_default()
+                    .add(r);
+                by_pkm_acc
+                    .entry((r.provider_id.clone(), r.key_id.clone(), r.model.clone()))
+                    .or_default()
+                    .add(r);
+                by_project_acc
+                    .entry(r.project_id.clone())
+                    .or_default()
+                    .add(r);
+                by_agent_cat_acc
+                    .entry(r.agent_category.clone())
+                    .or_default()
+                    .add(r);
+                by_work_role_acc
+                    .entry(r.work_role.clone())
+                    .or_default()
+                    .add(r);
+                by_proj_agent_role_acc
+                    .entry((
+                        r.project_id.clone(),
+                        r.agent_category.clone(),
+                        r.work_role.clone(),
+                    ))
+                    .or_default()
+                    .add(r);
+                r.task_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|tid| {
+                        let ta = by_task_acc.entry(tid.to_string()).or_insert_with(|| TaskAccum {
+                            project_id: r.project_id.clone(),
+                            agent_key: r.agent_key.clone(),
+                            agent_category: r.agent_category.clone(),
+                            work_role: r.work_role.clone(),
+                            first_ts_ms: r.ts_ms,
+                            last_ts_ms: r.ts_ms,
+                            last_latency_ms: r.latency_ms,
+                            ..Default::default()
+                        });
+                        ta.metrics.add(r);
+                        ta.first_ts_ms = ta.first_ts_ms.min(r.ts_ms);
+                        let is_latest = r.ts_ms >= ta.last_ts_ms;
+                        ta.last_ts_ms = mux::mux2(is_latest, r.ts_ms, ta.last_ts_ms);
+                        ta.last_latency_ms =
+                            mux::mux2(is_latest, r.latency_ms, ta.last_latency_ms);
+                        ta.project_id = mux::mux2_owned(
+                            is_latest && !r.project_id.is_empty(),
+                            r.project_id.clone(),
+                            ta.project_id.clone(),
+                        );
+                        ta.agent_key = mux::mux2_owned(
+                            is_latest && !r.agent_key.is_empty(),
+                            r.agent_key.clone(),
+                            ta.agent_key.clone(),
+                        );
+                        ta.agent_category = mux::mux2_owned(
+                            is_latest && !r.agent_category.is_empty(),
+                            r.agent_category.clone(),
+                            ta.agent_category.clone(),
+                        );
+                        ta.work_role = mux::mux2_owned(
+                            is_latest && !r.work_role.is_empty(),
+                            r.work_role.clone(),
+                            ta.work_role.clone(),
+                        );
+                        logic::not(r.model.trim().is_empty()).then(|| {
+                            *ta.model_calls
+                                .entry(r.model.trim().to_string())
+                                .or_insert(0) += 1;
+                        });
+                    });
+
+                let (b_start, b_label) =
+                    bucket_start_and_label_pure(r.ts_ms, req.hourly_buckets, req.tz_offset_secs);
+                let eff_total = mux::mux2(
+                    r.total_tokens > 0,
+                    r.total_tokens,
+                    r.input_tokens + r.output_tokens,
+                );
+                let entry = ts_acc.entry(b_start).or_insert_with(|| TimeBucketPoint {
+                    bucket_start_ms: b_start,
+                    label: b_label,
+                    calls: 0,
+                    errors: 0,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    cached_input_tokens: 0,
+                    total_tokens: 0,
+                });
+                entry.calls += 1;
+                entry.errors += u64::from(logic::not(r.ok));
+                entry.input_tokens += r.input_tokens;
+                entry.output_tokens += r.output_tokens;
+                entry.cached_input_tokens += r.cached_input_tokens;
+                entry.total_tokens += eff_total;
             });
-            ta.metrics.add(r);
-            if r.ts_ms < ta.first_ts_ms {
-                ta.first_ts_ms = r.ts_ms;
-            }
-            if r.ts_ms >= ta.last_ts_ms {
-                ta.last_ts_ms = r.ts_ms;
-                ta.last_latency_ms = r.latency_ms;
-                if !r.project_id.is_empty() {
-                    ta.project_id = r.project_id.clone();
-                }
-                if !r.agent_key.is_empty() {
-                    ta.agent_key = r.agent_key.clone();
-                }
-                if !r.agent_category.is_empty() {
-                    ta.agent_category = r.agent_category.clone();
-                }
-                if !r.work_role.is_empty() {
-                    ta.work_role = r.work_role.clone();
-                }
-            }
-            if !r.model.trim().is_empty() {
-                *ta.model_calls.entry(r.model.trim().to_string()).or_insert(0) += 1;
-            }
-        }
-
-        let (b_start, b_label) =
-            bucket_start_and_label_pure(r.ts_ms, req.hourly_buckets, req.tz_offset_secs);
-        let eff_total = if r.total_tokens > 0 {
-            r.total_tokens
-        } else {
-            r.input_tokens + r.output_tokens
-        };
-        let entry = ts_acc.entry(b_start).or_insert_with(|| TimeBucketPoint {
-            bucket_start_ms: b_start,
-            label: b_label,
-            calls: 0,
-            errors: 0,
-            input_tokens: 0,
-            output_tokens: 0,
-            cached_input_tokens: 0,
-            total_tokens: 0,
         });
-        entry.calls += 1;
-        if !r.ok {
-            entry.errors += 1;
-        }
-        entry.input_tokens += r.input_tokens;
-        entry.output_tokens += r.output_tokens;
-        entry.cached_input_tokens += r.cached_input_tokens;
-        entry.total_tokens += eff_total;
     }
 
     let grand_total = summary_acc.total_tokens;
@@ -1131,20 +1190,24 @@ fn fold_dimensional_usage_buckets(
                 .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
                 .map(|(m, _)| m.clone())
                 .unwrap_or_default();
-            let wall_ms = if let Some(m) = meta.and_then(|m| m.created_at_ms.map(|c| (m, c))) {
-                let (m, created_ms) = m;
-                let end_ms = if m.is_terminal {
-                    m.updated_at_ms.unwrap_or(ta.last_ts_ms)
-                } else {
-                    req.now_ms
-                };
-                end_ms.saturating_sub(created_ms).max(0) as u64
-            } else {
-                ta.last_ts_ms
-                    .saturating_sub(ta.first_ts_ms)
-                    .max(0) as u64
-                    + ta.last_latency_ms
-            };
+            let wall_ms = meta
+                .and_then(|m| m.created_at_ms.map(|c| (m, c)))
+                .map_or_else(
+                    || {
+                        ta.last_ts_ms
+                            .saturating_sub(ta.first_ts_ms)
+                            .max(0) as u64
+                            + ta.last_latency_ms
+                    },
+                    |(m, created_ms)| {
+                        let end_ms = mux::mux2(
+                            m.is_terminal,
+                            m.updated_at_ms.unwrap_or(ta.last_ts_ms),
+                            req.now_ms,
+                        );
+                        end_ms.saturating_sub(created_ms).max(0) as u64
+                    },
+                );
             let duration_ms = wall_ms.max(ta.metrics.total_latency_ms);
             TaskUsageStatsRow {
                 task_id,
@@ -1173,11 +1236,11 @@ fn fold_dimensional_usage_buckets(
     });
     by_task.truncate(300);
 
-    let effective_start_ms = if ctx.filter.start_ms == 0 && actual_min_ts_ms != i64::MAX {
-        actual_min_ts_ms
-    } else {
-        ctx.filter.start_ms
-    };
+    let effective_start_ms = mux::mux2(
+        ctx.filter.start_ms == 0 && actual_min_ts_ms != i64::MAX,
+        actual_min_ts_ms,
+        ctx.filter.start_ms,
+    );
 
     Ok(FoldedUsageDimensions {
         hourly_buckets: req.hourly_buckets,
@@ -1221,15 +1284,16 @@ fn attribute_cache_drop_root_causes(
     ctx: &UsageTelemetryPlanContext<'_>,
     mut bundle: UnattributedAnomalyBundle,
 ) -> Result<UsageStatsReport, String> {
+    let time_series = bundle.dims.time_series.clone();
+    let cur_indices = bundle.cur_indices.clone();
     let cache_anomalies = populate_and_sort_cache_anomalies(
         ctx.policy,
         ctx.records,
-        &bundle.cur_indices,
+        &cur_indices,
         ctx.filter,
-        &bundle.dims.time_series,
+        &time_series,
         ctx.known_patterns,
-        &mut bundle.active_alerts,
-        &mut bundle.suppressed_items,
+        &mut bundle,
     );
     let d = bundle.dims;
     Ok(UsageStatsReport {
@@ -1237,11 +1301,7 @@ fn attribute_cache_drop_root_causes(
         range_key: ctx.range_key.to_string(),
         start_ms: d.effective_start_ms,
         end_ms: ctx.filter.end_ms,
-        bucket_unit: if d.hourly_buckets {
-            "hour".into()
-        } else {
-            "day".into()
-        },
+        bucket_unit: mux::mux2_owned(d.hourly_buckets, "hour".into(), "day".into()),
         timezone: ctx.resolved_timezone.to_string(),
         summary: d.summary,
         time_series: d.time_series,
