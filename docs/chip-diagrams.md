@@ -2,6 +2,12 @@
 
 ```mermaid
 stateDiagram-v2
+    M_HeldInputs_S_Idle --> M_HeldInputs_S_Holding: "HeldInputs.PushDown"
+    M_HeldInputs_S_Holding --> M_HeldInputs_S_Holding: "HeldInputs.PushDown"
+    M_HeldInputs_S_Holding --> M_HeldInputs_S_Idle: "HeldInputs.PopLastUp"
+    M_HeldInputs_S_Holding --> M_HeldInputs_S_Holding: "HeldInputs.PopMoreUp"
+    M_HeldInputs_S_Idle --> M_HeldInputs_S_Idle: "HeldInputs.ReleaseAll"
+    M_HeldInputs_S_Holding --> M_HeldInputs_S_Idle: "HeldInputs.ReleaseAll"
     [*] --> M_CheckpointCursor_S_Active
     [*] --> M_CheckpointCursor_S_Unknown
     M_CheckpointCursor_S_Active --> M_CheckpointCursor_S_Active: "CheckpointCursor.InspectTree"
@@ -715,7 +721,7 @@ flowchart LR
         CIRC_S2AuditTaskPlan_ValidateAuditPlanTarget -->|"validated_audit_plan_target"| CIRC_S2AuditTaskPlan_SynthesizeAuditTaskCreateInput
         CIRC_S2AuditTaskPlan_SynthesizeAuditTaskCreateInput -->|"admitted_audit_task_plan"| CIRC_S2AuditTaskPlan_OUT_admitted_audit_task_plan
     end
-    subgraph CIRC_S3RemoteTicketRecoveryPlan["S3RemoteTicketRecoveryPlan (cold: RemoteTicketRecoveryContext<'a>)"]
+    subgraph CIRC_S3RemoteTicketRecoveryPlan["S3RemoteTicketRecoveryPlan (cold: ())"]
         CIRC_S3RemoteTicketRecoveryPlan_IN_remote_ticket_recovery_reques(["remote_ticket_recovery_request"])
         CIRC_S3RemoteTicketRecoveryPlan_ClassifyRecoverableInboundDirect["ClassifyRecoverableInboundDirection [Pure]"]
         CIRC_S3RemoteTicketRecoveryPlan_ResolveLocalTicketReturnPayload["ResolveLocalTicketReturnPayload [Pure]"]
@@ -724,7 +730,7 @@ flowchart LR
         CIRC_S3RemoteTicketRecoveryPlan_ClassifyRecoverableInboundDirect -->|"classified_recovery_direction"| CIRC_S3RemoteTicketRecoveryPlan_ResolveLocalTicketReturnPayload
         CIRC_S3RemoteTicketRecoveryPlan_ResolveLocalTicketReturnPayload -->|"remote_ticket_recovery_plan"| CIRC_S3RemoteTicketRecoveryPlan_OUT_remote_ticket_recovery_plan
     end
-    subgraph CIRC_S3IncomingTicketReportSettlementPlan["S3IncomingTicketReportSettlementPlan (cold: IncomingTicketReportContext<'a>)"]
+    subgraph CIRC_S3IncomingTicketReportSettlementPlan["S3IncomingTicketReportSettlementPlan (cold: ())"]
         CIRC_S3IncomingTicketReportSettlementPlan_IN_incoming_ticket_rep(["incoming_ticket_report_request"])
         CIRC_S3IncomingTicketReportSettlementPlan_ValidateOriginAndPrevi["ValidateOriginAndPreviewReportFsm [Pure]"]
         CIRC_S3IncomingTicketReportSettlementPlan_AdjudicatePreEvidenceT["AdjudicatePreEvidenceTicketAndOriginTask [Pure]"]
@@ -735,7 +741,7 @@ flowchart LR
         CIRC_S3IncomingTicketReportSettlementPlan_AdjudicatePreEvidenceT -->|"pre_evidence_adjudicated_report"| CIRC_S3IncomingTicketReportSettlementPlan_SynthesizeCeoReportNot
         CIRC_S3IncomingTicketReportSettlementPlan_SynthesizeCeoReportNot -->|"incoming_ticket_report_plan"| CIRC_S3IncomingTicketReportSettlementPlan_OUT_incoming_ticket_re
     end
-    subgraph CIRC_S9ProviderErrorIntakePlan["S9ProviderErrorIntakePlan (cold: ProviderErrorIntakeContext<'a>)"]
+    subgraph CIRC_S9ProviderErrorIntakePlan["S9ProviderErrorIntakePlan (cold: ())"]
         CIRC_S9ProviderErrorIntakePlan_IN_provider_error_intake_request(["provider_error_intake_request"])
         CIRC_S9ProviderErrorIntakePlan_L0IdempotencyGate["L0IdempotencyGate [Pure]"]
         CIRC_S9ProviderErrorIntakePlan_SynthesizeCeoProviderRepairDirect["SynthesizeCeoProviderRepairDirective [Pure]"]
@@ -2830,6 +2836,36 @@ flowchart LR
     TGT_ZTERM_SSE_EVENT_TOPIC[("ZTERM_SSE_EVENT_TOPIC")]
     ACT_cluster_peer -->|"zterm_envelope"| PERM_cluster_peer_zterm_envelope__ZTERM_SSE_EVENT_TOPIC
     PERM_cluster_peer_zterm_envelope__ZTERM_SSE_EVENT_TOPIC -->|"allow"| TGT_ZTERM_SSE_EVENT_TOPIC
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
+    ACT_Actor(["Actor"])
+    PERM____deny{"*->deny"}
+    TGT_Target[("Target")]
+    ACT_Actor -->|"*"| PERM____deny
+    PERM____deny -->|"deny"| TGT_Target
     ACT_Actor(["Actor"])
     PERM____deny{"*->deny"}
     TGT_Target[("Target")]

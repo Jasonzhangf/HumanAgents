@@ -1,5 +1,7 @@
-use super::*;
+// @chip:circuit-pure
 use super::policy::is_active_ticket_status;
+use super::*;
+use pipeline_runtime::operators::{cmp, logic, mux};
 
 #[derive(Debug, Clone)]
 pub struct CoalesceIntoLiveLeaderPlan {
@@ -64,46 +66,55 @@ fn resolve_explicit_and_inherited_tickets(
     let explicit_ticket_arg = args
         .alias_trimmed(&["ticketId", "ticket_id"])
         .filter(|s| !s.is_empty());
-    let explicit_ticket = if let Some(req_tid) = explicit_ticket_arg {
-        let t = (ctx.lookup_ticket)(req_tid).ok_or_else(|| {
-            format_agent_error(
-                AgentErrorCode::ResourceNotFound,
-                &format!("派发契约拒绝：指定的 ticketId `{req_tid}` 不存在。"),
-            )
-        })?;
-        if canonical_project_id(&t.project_id) != canonical_project_id(dispatch_proj) {
-            return Err(format_agent_error(
-                AgentErrorCode::InvalidInput,
-                &format!(
-                    "派发契约拒绝：ticketId `{req_tid}` 归属项目 `{}`，与目标项目 `{dispatch_proj}` 不一致。",
-                    t.project_id
-                ),
-            ));
-        }
-        if !is_active_ticket_status(t.status) {
-            return Err(format_agent_error(
-                AgentErrorCode::InvalidInput,
-                &format!(
-                    "派发契约拒绝：ticketId `{req_tid}` 已处于终态（{:?}），禁止继续绑定新派发任务。",
-                    t.status
-                ),
-            ));
-        }
-        Some(t)
-    } else {
-        None
-    };
+    let explicit_ticket = explicit_ticket_arg
+        .map(|req_tid| -> Result<TicketRecord, String> {
+            let t = (ctx.lookup_ticket)(req_tid).ok_or_else(|| {
+                format_agent_error(
+                    AgentErrorCode::ResourceNotFound,
+                    &format!("派发契约拒绝：指定的 ticketId `{req_tid}` 不存在。"),
+                )
+            })?;
+            let same_project = cmp::eq(
+                canonical_project_id(&t.project_id),
+                canonical_project_id(dispatch_proj),
+            );
+            let Some(()) = same_project.then_some(()) else {
+                return Err(format_agent_error(
+                    AgentErrorCode::InvalidInput,
+                    &format!(
+                        "派发契约拒绝：ticketId `{req_tid}` 归属项目 `{}`，与目标项目 `{dispatch_proj}` 不一致。",
+                        t.project_id
+                    ),
+                ));
+            };
+            let Some(()) = is_active_ticket_status(t.status).then_some(()) else {
+                return Err(format_agent_error(
+                    AgentErrorCode::InvalidInput,
+                    &format!(
+                        "派发契约拒绝：ticketId `{req_tid}` 已处于终态（{:?}），禁止继续绑定新派发任务。",
+                        t.status
+                    ),
+                ));
+            };
+            Ok(t)
+        })
+        .transpose()?;
 
-    let inheritable_parent_ticket = if !is_cross_project && !explicit_caller_has_bugs {
-        ctx.caller_snap.ticket_id.as_deref().and_then(|ptid| {
-            (ctx.lookup_ticket)(ptid).filter(|t| {
-                is_active_ticket_status(t.status)
-                    && canonical_project_id(&t.project_id) == canonical_project_id(dispatch_proj)
+    let inheritable_parent_ticket = logic::and(!is_cross_project, !explicit_caller_has_bugs)
+        .then(|| {
+            ctx.caller_snap.ticket_id.as_deref().and_then(|ptid| {
+                (ctx.lookup_ticket)(ptid).filter(|t| {
+                    logic::and(
+                        is_active_ticket_status(t.status),
+                        cmp::eq(
+                            canonical_project_id(&t.project_id),
+                            canonical_project_id(dispatch_proj),
+                        ),
+                    )
+                })
             })
         })
-    } else {
-        None
-    };
+        .flatten();
     Ok((explicit_ticket, inheritable_parent_ticket))
 }
 
@@ -113,34 +124,42 @@ fn parse_swarm_dependency_requirements(
 ) -> Result<(Vec<String>, BTreeMap<String, DependencyRequirement>), String> {
     let depends_on = args.str_vec("dependsOn");
     let mut dependency_requirements = BTreeMap::new();
-    if let Some(requirements) = arguments
+    let Some(requirements) = arguments
         .get("dependencyRequirements")
         .and_then(Value::as_object)
-    {
-        for (dependency_id, raw_requirement) in requirements {
-            let requirement = match raw_requirement.as_str() {
-                Some("submitted") => DependencyRequirement::Submitted,
-                Some("accepted") => DependencyRequirement::Accepted,
-                Some("verified") => DependencyRequirement::Verified,
-                _ => {
-                    return Err(format_agent_error(
-                        AgentErrorCode::InvalidInput,
-                        &format!(
-                            "dependencyRequirements[{dependency_id}] must be submitted, accepted, or verified"
-                        ),
-                    ))
-                }
+    else {
+        return Ok((depends_on, dependency_requirements));
+    };
+    for (dependency_id, raw_requirement) in requirements {
+        let raw = raw_requirement.as_str();
+        let requirement = 'req: {
+            let Some("submitted") = raw else {
+                let Some("accepted") = raw else {
+                    let Some("verified") = raw else {
+                        return Err(format_agent_error(
+                            AgentErrorCode::InvalidInput,
+                            &format!(
+                                "dependencyRequirements[{dependency_id}] must be submitted, accepted, or verified"
+                            ),
+                        ));
+                    };
+                    break 'req DependencyRequirement::Verified;
+                };
+                break 'req DependencyRequirement::Accepted;
             };
-            if !depends_on.iter().any(|id| id == dependency_id) {
-                return Err(format_agent_error(
-                    AgentErrorCode::InvalidInput,
-                    &format!(
-                        "dependencyRequirements references `{dependency_id}` outside dependsOn"
-                    ),
-                ));
-            }
-            dependency_requirements.insert(dependency_id.clone(), requirement);
-        }
+            break 'req DependencyRequirement::Submitted;
+        };
+        let Some(()) = depends_on
+            .iter()
+            .any(|id| id == dependency_id)
+            .then_some(())
+        else {
+            return Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                &format!("dependencyRequirements references `{dependency_id}` outside dependsOn"),
+            ));
+        };
+        dependency_requirements.insert(dependency_id.clone(), requirement);
     }
     Ok((depends_on, dependency_requirements))
 }
@@ -157,25 +176,23 @@ fn resolve_and_validate_dispatch_bugs(
     let mut auto_reopen_bug_ids = Vec::new();
     let canon_dispatch_proj = canonical_project_id(dispatch_proj);
     for bid in candidate_bug_ids {
-        match (ctx.lookup_bug)(bid) {
-            Some(b) => {
-                let mut is_closed_like = b.status.is_closed_like();
-                if is_closed_like && canonical_project_id(&b.project_id) == canon_dispatch_proj {
-                    auto_reopen_bug_ids.push(b.bug_id.clone());
-                    is_closed_like = false;
-                }
-                resolved_bug_facts.push(DispatchBugFact {
-                    bug_id: b.bug_id,
-                    project_id: b.project_id,
-                    kind: b.kind,
-                    is_closed_like,
-                });
-            }
-            None if explicit_caller_has_bugs => {
-                missing_bug_ids.push(bid.clone());
-            }
-            None => {}
-        }
+        let Some(b) = (ctx.lookup_bug)(bid) else {
+            explicit_caller_has_bugs.then(|| missing_bug_ids.push(bid.clone()));
+            continue;
+        };
+        let closed_like = b.status.is_closed_like();
+        let auto_reopen = logic::and(
+            closed_like,
+            cmp::eq(canonical_project_id(&b.project_id), canon_dispatch_proj),
+        );
+        auto_reopen.then(|| auto_reopen_bug_ids.push(b.bug_id.clone()));
+        let is_closed_like = logic::and(closed_like, logic::not(auto_reopen));
+        resolved_bug_facts.push(DispatchBugFact {
+            bug_id: b.bug_id,
+            project_id: b.project_id,
+            kind: b.kind,
+            is_closed_like,
+        });
     }
     let bug_ids = validate_dispatch_archive_facts(
         dispatch_proj,
@@ -197,13 +214,13 @@ fn find_coalescing_live_implicit_leader(
     effective_directive: &str,
     auto_reopen_bug_ids: &[String],
 ) -> Option<CoalesceIntoLiveLeaderPlan> {
-    let is_same_project_implicit_handoff = matches!(
-        route,
-        SwarmTopologyRoute::SameProjectHandoffToImplicitLeader { .. }
-    );
-    if !is_same_project_implicit_handoff || bug_ids.is_empty() {
+    let SwarmTopologyRoute::SameProjectHandoffToImplicitLeader { .. } = route else {
         return None;
-    }
+    };
+    let is_same_project_implicit_handoff = true;
+    let Some(()) = logic::not(bug_ids.is_empty()).then_some(()) else {
+        return None;
+    };
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     for t in ctx.tasks.values() {
         let candidate_is_live_implicit = !t.archived
@@ -216,14 +233,15 @@ fn find_coalescing_live_implicit_leader(
         let conflict_bid = (candidate_is_live_implicit && !matches_explicit_ticket)
             .then(|| {
                 let live_bugs = (ctx.resolve_task_bug_ids)(&t.task_id);
-                bug_ids
-                    .iter()
-                    .find(|bid| live_bugs.iter().any(|lb| lb.eq_ignore_ascii_case(bid.as_str())))
+                bug_ids.iter().find(|bid| {
+                    live_bugs
+                        .iter()
+                        .any(|lb| lb.eq_ignore_ascii_case(bid.as_str()))
+                })
             })
             .flatten();
-        let should_coalesce = appsdk_table_engine::find_rule(
-            IMPLICIT_LEADER_CONFLICT_DECISION_TABLE,
-            |r| {
+        let should_coalesce =
+            appsdk_table_engine::find_rule(IMPLICIT_LEADER_CONFLICT_DECISION_TABLE, |r| {
                 m(
                     r.is_same_project_implicit_handoff,
                     is_same_project_implicit_handoff,
@@ -232,37 +250,68 @@ fn find_coalescing_live_implicit_leader(
                     candidate_is_live_implicit,
                 ) && m(r.matches_explicit_ticket, matches_explicit_ticket)
                     && m(r.has_overlapping_bug, conflict_bid.is_some())
-            },
-        )
-        .expect("IMPLICIT_LEADER_CONFLICT_DECISION_TABLE rules must be disjoint")
-        .expect("IMPLICIT_LEADER_CONFLICT_DECISION_TABLE must be exhaustive")
-        .should_coalesce;
+            })
+            .expect("IMPLICIT_LEADER_CONFLICT_DECISION_TABLE rules must be disjoint")
+            .expect("IMPLICIT_LEADER_CONFLICT_DECISION_TABLE must be exhaustive")
+            .should_coalesce;
 
-        if should_coalesce {
+        let Some(coalesce_plan) = should_coalesce.then(|| {
             let conflict_bug_id = conflict_bid.expect("checked overlapping bug").clone();
             let trimmed = effective_directive.trim();
-            let coalesced_text = if trimmed.is_empty() {
-                title.to_string()
-            } else {
-                trimmed.to_string()
-            };
-            return Some(CoalesceIntoLiveLeaderPlan {
+            let coalesced_text =
+                mux::mux2_owned(trimmed.is_empty(), title.to_string(), trimmed.to_string());
+            CoalesceIntoLiveLeaderPlan {
                 live_task_id: t.task_id.clone(),
                 conflict_bug_id,
                 assignee_agent_key: assignee_agent_key.to_string(),
                 coalesced_text,
                 auto_reopen_bug_ids: auto_reopen_bug_ids.to_vec(),
-            });
-        }
+            }
+        }) else {
+            continue;
+        };
+        return Some(coalesce_plan);
     }
     None
+}
+
+fn route_replay_payload(
+    body: &ResolvedSwarmRouteBody,
+) -> Option<(String, &'static str, Option<&'static str>)> {
+    let ResolvedSwarmRouteBody::ReplayExisting {
+        existing_task_id,
+        swarm_role_label,
+        next_action_hint,
+    } = body
+    else {
+        return None;
+    };
+    Some((
+        existing_task_id.clone(),
+        *swarm_role_label,
+        *next_action_hint,
+    ))
 }
 
 pub(super) fn adjudicate_swarm_classification_and_archive(
     ctx: &SwarmSpawnContext<'_>,
     resolved_box: ResolvedSwarmRoutePort,
 ) -> Result<AdjudicatedSwarmArchivePort, String> {
-    let (
+    let body = *resolved_box.0;
+    let replay = route_replay_payload(&body);
+    let is_replay = replay.is_some();
+    let Some(()) = logic::not(is_replay).then_some(()) else {
+        let (existing_task_id, swarm_role_label, next_action_hint) =
+            replay.expect("replay payload checked");
+        return Ok(AdjudicatedSwarmArchivePort(Box::new(
+            AdjudicatedSwarmArchiveBody::ReplayExisting {
+                existing_task_id,
+                swarm_role_label,
+                next_action_hint,
+            },
+        )));
+    };
+    let ResolvedSwarmRouteBody::Proceed {
         arguments,
         candidate_task_id,
         title,
@@ -274,45 +323,9 @@ pub(super) fn adjudicate_swarm_classification_and_archive(
         parsed_subagent_role,
         target_proj_id,
         explicit_delivery_id,
-    ) = match *resolved_box.0 {
-        ResolvedSwarmRouteBody::ReplayExisting {
-            existing_task_id,
-            swarm_role_label,
-            next_action_hint,
-        } => {
-            return Ok(AdjudicatedSwarmArchivePort(Box::new(
-                AdjudicatedSwarmArchiveBody::ReplayExisting {
-                    existing_task_id,
-                    swarm_role_label,
-                    next_action_hint,
-                },
-            )));
-        }
-        ResolvedSwarmRouteBody::Proceed {
-            arguments,
-            candidate_task_id,
-            title,
-            effective_directive,
-            route,
-            is_cross_project,
-            dispatch_proj,
-            assignee_agent_key,
-            parsed_subagent_role,
-            target_proj_id,
-            explicit_delivery_id,
-        } => (
-            arguments,
-            candidate_task_id,
-            title,
-            effective_directive,
-            route,
-            is_cross_project,
-            dispatch_proj,
-            assignee_agent_key,
-            parsed_subagent_role,
-            target_proj_id,
-            explicit_delivery_id,
-        ),
+    } = body
+    else {
+        return Err("classification_archive: expected Proceed route body".to_string());
     };
 
     let args = JsonOpArgs(&arguments);
@@ -332,11 +345,9 @@ pub(super) fn adjudicate_swarm_classification_and_archive(
     )?;
 
     let scope = DispatchScopeKind::from_route(&route)?;
-    let inherited_parent_kind = parsed_subagent_role.and(
-        ctx.caller_snap.task_kind.or_else(|| {
-            ha_types::is_tech_master_agent_key(ctx.holder).then_some(ha_types::TaskKind::Simple)
-        }),
-    );
+    let inherited_parent_kind = parsed_subagent_role.and(ctx.caller_snap.task_kind.or_else(|| {
+        ha_types::is_tech_master_agent_key(ctx.holder).then_some(ha_types::TaskKind::Simple)
+    }));
     let resolved_kind = evaluate_dispatch_kind_admission_with_source(
         args.alias_trimmed(&["taskKind", "kind"]),
         args.alias_trimmed(&["gateTier", "taskTier", "complexity"]),
@@ -361,32 +372,40 @@ pub(super) fn adjudicate_swarm_classification_and_archive(
     let after_task_id = args.alias_trimmed(&["afterTaskId", "after_task_id"]);
     let deferred = args.bool_or("deferred", false);
 
-    let resolved_steer_target = if delivery_mode == DispatchDeliveryMode::Steer {
-        steer_target_tid.map(String::from).or_else(|| {
-            (ctx.list_agent_tasks)(&assignee_agent_key)
-                .into_iter()
-                .find(|t| matches!(t.status, TaskStatus::Running | TaskStatus::Waiting))
-                .map(|t| t.task_id)
-        })
-    } else {
-        None
-    };
-    let queue_order_predecessor = if delivery_mode == DispatchDeliveryMode::Queue {
-        after_task_id.map(String::from).or_else(|| {
-            (ctx.list_agent_tasks)(&assignee_agent_key)
-                .into_iter()
-                .find(|t| {
-                    t.task_id != ctx.caller_task_id
-                        && matches!(
-                            t.status,
-                            TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
+    let resolved_steer_target = cmp::eq(delivery_mode, DispatchDeliveryMode::Steer)
+        .then(|| {
+            steer_target_tid.map(String::from).or_else(|| {
+                (ctx.list_agent_tasks)(&assignee_agent_key)
+                    .into_iter()
+                    .find(|t| {
+                        logic::or(
+                            cmp::eq(t.status, TaskStatus::Running),
+                            cmp::eq(t.status, TaskStatus::Waiting),
                         )
-                })
-                .map(|t| t.task_id)
+                    })
+                    .map(|t| t.task_id)
+            })
         })
-    } else {
-        None
-    };
+        .flatten();
+    let queue_order_predecessor = cmp::eq(delivery_mode, DispatchDeliveryMode::Queue)
+        .then(|| {
+            after_task_id.map(String::from).or_else(|| {
+                (ctx.list_agent_tasks)(&assignee_agent_key)
+                    .into_iter()
+                    .find(|t| {
+                        logic::and(
+                            cmp::ne(t.task_id.as_str(), ctx.caller_task_id),
+                            logic::or3(
+                                cmp::eq(t.status, TaskStatus::Running),
+                                cmp::eq(t.status, TaskStatus::Queued),
+                                cmp::eq(t.status, TaskStatus::Created),
+                            ),
+                        )
+                    })
+                    .map(|t| t.task_id)
+            })
+        })
+        .flatten();
     let role_has_configured_provider = parsed_subagent_role
         .and_then(lookup_subagent_role_dispatch)
         .is_some_and(|row| (ctx.subagent_role_has_provider)(row.provider_role_key));
@@ -394,7 +413,11 @@ pub(super) fn adjudicate_swarm_classification_and_archive(
     let candidate_inbound_ticket_id = explicit_ticket
         .as_ref()
         .map(|t| t.ticket_id.as_str())
-        .or_else(|| inheritable_parent_ticket.as_ref().map(|t| t.ticket_id.as_str()));
+        .or_else(|| {
+            inheritable_parent_ticket
+                .as_ref()
+                .map(|t| t.ticket_id.as_str())
+        });
     let has_reusable_implicit_for_ticket = !is_cross_project
         && parsed_subagent_role.is_none()
         && candidate_inbound_ticket_id.is_some_and(|tkt| {
@@ -435,27 +458,36 @@ pub(super) fn adjudicate_swarm_classification_and_archive(
         has_dependencies: will_have_dependencies,
     })?;
 
-    let candidate_bug_ids: Vec<String> = match dispatch_plan.archive_source {
-        ArchiveSource::ExplicitBugIds => raw_bug_ids,
-        ArchiveSource::ExplicitTicketBugs => explicit_ticket
-            .as_ref()
-            .map(|t| t.bug_ids.clone())
-            .unwrap_or_default(),
-        ArchiveSource::ParentTaskLineage => (ctx.resolve_task_bug_ids)(ctx.caller_task_id),
-        ArchiveSource::NoneRequiredOrEmpty => Vec::new(),
+    let candidate_bug_ids: Vec<String> = 'archive: {
+        let ArchiveSource::ExplicitBugIds = dispatch_plan.archive_source else {
+            let ArchiveSource::ExplicitTicketBugs = dispatch_plan.archive_source else {
+                let ArchiveSource::ParentTaskLineage = dispatch_plan.archive_source else {
+                    break 'archive Vec::new();
+                };
+                break 'archive (ctx.resolve_task_bug_ids)(ctx.caller_task_id);
+            };
+            break 'archive explicit_ticket
+                .as_ref()
+                .map(|t| t.bug_ids.clone())
+                .unwrap_or_default();
+        };
+        break 'archive raw_bug_ids;
     };
 
     let coupled_ticket_for_kind = explicit_ticket
         .clone()
         .or_else(|| inheritable_parent_ticket.clone());
-    if let Some(ref coupled_tkt) = coupled_ticket_for_kind {
-        validate_task_ticket_kind_coupling(
-            TaskCategory::Standard,
-            Some(admission.task_kind),
-            Some(coupled_tkt.kind.as_str()),
-            !candidate_bug_ids.is_empty(),
-        )?;
-    }
+    coupled_ticket_for_kind
+        .as_ref()
+        .map(|coupled_tkt| -> Result<(), String> {
+            validate_task_ticket_kind_coupling(
+                TaskCategory::Standard,
+                Some(admission.task_kind),
+                Some(coupled_tkt.kind.as_str()),
+                !candidate_bug_ids.is_empty(),
+            )
+        })
+        .transpose()?;
 
     let (bug_ids, auto_reopen_bug_ids) = resolve_and_validate_dispatch_bugs(
         ctx,
@@ -465,7 +497,7 @@ pub(super) fn adjudicate_swarm_classification_and_archive(
         explicit_caller_has_bugs,
     )?;
 
-    if let Some(coalesce_plan) = find_coalescing_live_implicit_leader(
+    let coalesce_plan = find_coalescing_live_implicit_leader(
         ctx,
         &route,
         &assignee_agent_key,
@@ -474,39 +506,38 @@ pub(super) fn adjudicate_swarm_classification_and_archive(
         &title,
         &effective_directive,
         &auto_reopen_bug_ids,
-    ) {
-        return Ok(AdjudicatedSwarmArchivePort(Box::new(
-            AdjudicatedSwarmArchiveBody::CoalesceIntoLiveLeader(Box::new(coalesce_plan)),
-        )));
-    }
-
-    Ok(AdjudicatedSwarmArchivePort(Box::new(
-        AdjudicatedSwarmArchiveBody::Proceed {
-            arguments,
-            candidate_task_id,
-            title,
-            effective_directive,
-            route,
-            dispatch_proj,
-            assignee_agent_key,
-            parsed_subagent_role,
-            target_proj_id,
-            explicit_delivery_id,
-            admission,
-            dispatch_plan,
-            explicit_ticket,
-            inheritable_parent_ticket,
-            bug_ids,
-            depends_on,
-            dependency_requirements,
-            requires_manager_acceptance,
-            write_scope,
-            explicit_worktree_cwd,
-            explicit_provider_arg,
-            resolved_steer_target,
-            queue_order_predecessor,
-            deferred,
-            auto_reopen_bug_ids,
-        },
-    )))
+    );
+    let out = 'out: {
+        let Some(coalesce_plan) = coalesce_plan else {
+            break 'out AdjudicatedSwarmArchiveBody::Proceed {
+                arguments,
+                candidate_task_id,
+                title,
+                effective_directive,
+                route,
+                dispatch_proj,
+                assignee_agent_key,
+                parsed_subagent_role,
+                target_proj_id,
+                explicit_delivery_id,
+                admission,
+                dispatch_plan,
+                explicit_ticket,
+                inheritable_parent_ticket,
+                bug_ids,
+                depends_on,
+                dependency_requirements,
+                requires_manager_acceptance,
+                write_scope,
+                explicit_worktree_cwd,
+                explicit_provider_arg,
+                resolved_steer_target,
+                queue_order_predecessor,
+                deferred,
+                auto_reopen_bug_ids,
+            };
+        };
+        break 'out AdjudicatedSwarmArchiveBody::CoalesceIntoLiveLeader(Box::new(coalesce_plan));
+    };
+    Ok(AdjudicatedSwarmArchivePort(Box::new(out)))
 }

@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S3 Commitment (`Ticket`) operators composed via compile-time `#[compile_chips(typed)]` wiring.
 //!
 //! - `s3_ticket_create_admission()`: `ValidateCrossProjectScope -> AdjudicateDispatchKindAndArchive`
@@ -34,6 +35,7 @@ use ha_types::{
     ProjectScopeId, RemoteTicketOrigin, TaskKind, TicketCommitmentRef, TicketRecord, TicketStatus,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic};
 
 /// Kind and archive facts supplied at the ticket admission boundary.
 #[derive(Debug, Clone)]
@@ -161,14 +163,18 @@ fn validate_cross_project_scope(
 ) -> Result<ValidatedTicketScope, String> {
     let project = ProjectScopeId::parse(&req.target_project_id)?;
     let from_agent_key = req.from_agent_key.trim().to_string();
-    if from_agent_key.is_empty() {
+    let Some(()) = logic::not(from_agent_key.is_empty()).then_some(()) else {
         return Err("fromAgentKey must not be empty".to_string());
-    }
+    };
     let caller_proj = project_id_from_agent_key(&from_agent_key);
     let target_canon = canonical_project_id(project.as_str());
-    if policy.forbid_same_project_ticket && target_canon == caller_proj {
+    let internal_ticket_forbidden = logic::and(
+        policy.forbid_same_project_ticket,
+        cmp::eq(target_canon, caller_proj),
+    );
+    let Some(()) = logic::not(internal_ticket_forbidden).then_some(()) else {
         return Err("同项目执行须使用 task.create，不能创建内部 Ticket".to_string());
-    }
+    };
 
     let expected_explicit = default_explicit_agent_for_project(project.as_str());
     let assignee_agent_key = req
@@ -179,30 +185,37 @@ fn validate_cross_project_scope(
         .map(str::to_string)
         .unwrap_or_else(|| expected_explicit.clone());
 
-    if !lookup_role_policy_for_key(&assignee_agent_key, None, false).external_inbound_allowed {
+    let Some(()) = lookup_role_policy_for_key(&assignee_agent_key, None, false)
+        .external_inbound_allowed
+        .then_some(())
+    else {
         return Err(format_agent_error(
             AgentErrorCode::CrossProjectAccessDenied,
             &format!(
                 "跨项目封装红线：跨项目 Ticket 只能挂单到目标项目的显式 Agent（{expected_explicit}），禁止直接指派给对方隐式 Agent（{assignee_agent_key}）。"
             ),
         ));
-    }
-    if policy.require_target_explicit_assignee
-        && !req.allow_remote_explicit_assignee
-        && assignee_agent_key != expected_explicit
-    {
+    };
+    let invalid_explicit_assignee = logic::and(
+        policy.require_target_explicit_assignee,
+        logic::and(
+            !req.allow_remote_explicit_assignee,
+            cmp::ne(assignee_agent_key.as_str(), expected_explicit.as_str()),
+        ),
+    );
+    let Some(()) = logic::not(invalid_explicit_assignee).then_some(()) else {
         return Err(format_agent_error(
             AgentErrorCode::CrossProjectAccessDenied,
             "跨项目 Ticket 只能交给目标项目的显式 Agent",
         ));
-    }
+    };
     let title = req.title.trim().to_string();
-    if title.is_empty() {
+    let Some(()) = logic::not(title.is_empty()).then_some(()) else {
         return Err(format_agent_error(
             AgentErrorCode::InvalidInput,
             "派发契约拒绝：ticket.create 缺少必填字段 title。",
         ));
-    }
+    };
 
     Ok(ValidatedTicketScope {
         project,
@@ -214,33 +227,40 @@ fn validate_cross_project_scope(
     })
 }
 
-fn adjudicate_kind_and_archive(scope: ValidatedTicketScope) -> Result<AdmittedTicketDispatch, String> {
-    let (canonical_kind, bug_ids) = match scope.kind_archive {
-        TicketKindArchiveFacts::Raw {
+fn adjudicate_kind_and_archive(
+    scope: ValidatedTicketScope,
+) -> Result<AdmittedTicketDispatch, String> {
+    let (canonical_kind, bug_ids) = 'archive: {
+        let TicketKindArchiveFacts::Raw {
             raw_kind,
             resolved_bug_facts,
             missing_bug_ids,
-        } => {
-            let norm = raw_kind.trim();
-            let admission = evaluate_dispatch_kind_admission(
-                (!norm.is_empty()).then_some(norm),
-                None,
-                None,
-                None,
-                None,
-            )?;
-            let validated_ids = validate_dispatch_archive_facts(
-                scope.project.as_str(),
+        } = scope.kind_archive
+        else {
+            let TicketKindArchiveFacts::PreAdmitted {
                 admission,
-                &resolved_bug_facts,
-                &missing_bug_ids,
-            )?;
-            (admission.wire_name, validated_ids)
-        }
-        TicketKindArchiveFacts::PreAdmitted {
+                validated_bug_ids,
+            } = scope.kind_archive
+            else {
+                return Err("ticket kind archive facts missing".to_string());
+            };
+            break 'archive (admission.wire_name, validated_bug_ids);
+        };
+        let norm = raw_kind.trim();
+        let admission = evaluate_dispatch_kind_admission(
+            (!norm.is_empty()).then_some(norm),
+            None,
+            None,
+            None,
+            None,
+        )?;
+        let validated_ids = validate_dispatch_archive_facts(
+            scope.project.as_str(),
             admission,
-            validated_bug_ids,
-        } => (admission.wire_name, validated_bug_ids),
+            &resolved_bug_facts,
+            &missing_bug_ids,
+        )?;
+        break 'archive (admission.wire_name, validated_ids);
     };
 
     let mut bugs = Vec::with_capacity(bug_ids.len());
@@ -281,8 +301,15 @@ fn adjudicate_delegation_reuse(
     dispatch: AdmittedTicketDispatch,
 ) -> Result<AdmittedTicketDispatchPlan, String> {
     let is_single_bug_archive = dispatch.bugs.len() == 1;
-    let (delegation_identity, upgrade_kind_to_engineering) =
-        if is_single_bug_archive && delegation.existing_commitment == ExistingTicketCommitmentState::Active {
+    let active_reuse = logic::and(
+        is_single_bug_archive,
+        cmp::eq(
+            delegation.existing_commitment,
+            ExistingTicketCommitmentState::Active,
+        ),
+    );
+    let (delegation_identity, upgrade_kind_to_engineering) = active_reuse
+        .then(|| {
             let existing_from = delegation.existing_from_agent_key.as_deref().unwrap_or("");
             let identity = classify_ticket_delegation_identity(
                 existing_from,
@@ -295,9 +322,8 @@ fn adjudicate_delegation_reuse(
                 .as_deref()
                 .is_some_and(|k| should_upgrade_ticket_kind_on_reuse(k, &dispatch.kind));
             (identity, upgrade)
-        } else {
-            (TicketDelegationIdentity::SameCrossProjectDelegation, false)
-        };
+        })
+        .unwrap_or((TicketDelegationIdentity::SameCrossProjectDelegation, false));
 
     let reuse_action = evaluate_ticket_reuse_delegation(TicketReuseDelegationFacts {
         is_single_bug_archive,
@@ -305,9 +331,13 @@ fn adjudicate_delegation_reuse(
         delegation_identity,
         upgrade_kind_to_engineering,
     })?;
-    if reuse_action == TicketReuseDelegationAction::RejectDistinctDelegation {
+    let Some(()) = cmp::ne(
+        reuse_action,
+        TicketReuseDelegationAction::RejectDistinctDelegation,
+    )
+    .then_some(()) else {
         return Err("Bug already has an active Ticket for a different delegation".to_string());
-    }
+    };
 
     let parent_action = evaluate_ticket_parent_inheritance(delegation.parent_ticket_facts);
     let default_task_kind = lookup_ticket_kind_spec(&dispatch.kind)
@@ -353,7 +383,8 @@ pub fn s3_ticket_create_admission(
 /// as a nested sub-chip followed by `AdjudicateDelegationReuse`.
 #[compile_chips(typed)]
 pub fn s3_ticket_dispatch(
-) -> impl CompositeChip<TicketDelegationContext, TicketDispatchRequest, AdmittedTicketDispatchPlan> {
+) -> impl CompositeChip<TicketDelegationContext, TicketDispatchRequest, AdmittedTicketDispatchPlan>
+{
     StaticChain::bind_chips(
         "S3TicketDispatch",
         "ticket_dispatch_request",
@@ -429,17 +460,19 @@ fn validate_settlement_request<'a>(
     let project = ProjectScopeId::parse(&ticket.project_id)?;
     let ticket_ref = TicketCommitmentRef::new(&ticket.ticket_id, project)?;
     let resolution = req.resolution.trim().to_string();
-    if resolution.is_empty() {
+    let Some(()) = logic::not(resolution.is_empty()).then_some(()) else {
         return Err(format_agent_error(
             AgentErrorCode::MissingRequiredSummary,
             "交还 Ticket 必须携带非空 summary / resolution 字段，严禁空摘要结案。",
         ));
-    }
-    if let Some(key) = req.remote_report_idempotency_key {
-        if key.trim().is_empty() {
-            return Err("remote Ticket report requires a non-empty idempotency key".to_string());
-        }
-    }
+    };
+    let empty_idempotency_key = req
+        .remote_report_idempotency_key
+        .map(|key| key.trim().is_empty())
+        .unwrap_or(false);
+    let Some(()) = logic::not(empty_idempotency_key).then_some(()) else {
+        return Err("remote Ticket report requires a non-empty idempotency key".to_string());
+    };
     Ok(ValidatedTicketSettlementRequest {
         ticket_ref,
         actor: req.actor.to_string(),
@@ -454,7 +487,7 @@ fn verify_delivery_acceptance<'a>(
     req: ValidatedTicketSettlementRequest,
 ) -> Result<VerifiedTicketSettlementAcceptance, String> {
     let ticket = ctx.ticket;
-    if req.rejected {
+    let Some(()) = logic::not(req.rejected).then_some(()) else {
         return Ok(VerifiedTicketSettlementAcceptance {
             ticket_ref: req.ticket_ref,
             rejected: true,
@@ -462,39 +495,48 @@ fn verify_delivery_acceptance<'a>(
             delivery_outcome: DeliveryOutcome::Rejected,
             has_valid_ok_review: false,
         });
-    }
+    };
 
-    match ctx.acceptance_verdict.as_ref() {
-        Some(EngineeringDeliveryAcceptanceVerdict::Allow { .. }) => {}
-        Some(EngineeringDeliveryAcceptanceVerdict::Deny { reason, .. }) => {
-            return Err(reason.clone());
-        }
-        None => {
-            return Err(format_agent_error(
-                AgentErrorCode::ErpReviewReceiptMissing,
-                &format!(
-                    "[ERP 工单状态机拒绝] Ticket `{}` 缺少工程交付验收裁决，禁止直接核销。",
-                    ticket.ticket_id
-                ),
-            ));
-        }
-    }
+    let missing_acceptance = || {
+        format_agent_error(
+            AgentErrorCode::ErpReviewReceiptMissing,
+            &format!(
+                "[ERP 工单状态机拒绝] Ticket `{}` 缺少工程交付验收裁决，禁止直接核销。",
+                ticket.ticket_id
+            ),
+        )
+    };
+    let Some(verdict) = ctx.acceptance_verdict.as_ref() else {
+        return Err(missing_acceptance());
+    };
+    let EngineeringDeliveryAcceptanceVerdict::Allow { .. } = verdict else {
+        let EngineeringDeliveryAcceptanceVerdict::Deny { reason, .. } = verdict else {
+            return Err(missing_acceptance());
+        };
+        return Err(reason.clone());
+    };
 
     let delivery_outcome = ctx.delivery_outcome.clone()?;
-    if delivery_outcome == DeliveryOutcome::Rejected {
+    let Some(()) = cmp::ne(delivery_outcome, DeliveryOutcome::Rejected).then_some(()) else {
         return Err(format!(
             "Ticket {} 不能以 rejected 交付结果核销 resolve，请使用 ticket.reject。",
             ticket.ticket_id
         ));
-    }
+    };
 
-    if !ticket.bug_ids.is_empty() && req.actor != "system:reconcile" {
+    logic::and(
+        !ticket.bug_ids.is_empty(),
+        cmp::ne(req.actor.as_str(), "system:reconcile"),
+    )
+    .then(|| {
         evaluate_bug_ticket_conservation(BugTicketConservationFacts {
             has_unresolved_linked_bug: ctx.has_unresolved_linked_bug,
             resolves_bug_with_delivery: delivery_outcome.resolves_business_archive(),
             has_other_active_ticket_for_bug: ctx.has_other_active_ticket,
-        })?;
-    }
+        })
+    })
+    .transpose()?
+    .map(|_| ());
 
     Ok(VerifiedTicketSettlementAcceptance {
         ticket_ref: req.ticket_ref,
@@ -512,18 +554,24 @@ fn evaluate_settlement_transition<'a>(
     verified: VerifiedTicketSettlementAcceptance,
 ) -> Result<AdmittedTicketSettlement, String> {
     let ticket = ctx.ticket;
-    let next_status = if verified.rejected {
-        evaluate_ticket_transition(ticket, TicketStatus::Rejected, false)?
-    } else {
-        evaluate_ticket_resolve_guard(
-            ticket,
-            &TicketResolveGuardContext {
-                has_valid_ok_review: verified.has_valid_ok_review,
-                acceptance_denial_reason: None,
-                is_last_active_ticket_for_tasks: !ctx.has_other_active_ticket,
-                has_unclosed_live_tasks: ctx.has_unclosed_live_tasks,
-            },
-        )?
+    let resolve_status = logic::not(verified.rejected)
+        .then(|| {
+            evaluate_ticket_resolve_guard(
+                ticket,
+                &TicketResolveGuardContext {
+                    has_valid_ok_review: verified.has_valid_ok_review,
+                    acceptance_denial_reason: None,
+                    is_last_active_ticket_for_tasks: !ctx.has_other_active_ticket,
+                    has_unclosed_live_tasks: ctx.has_unclosed_live_tasks,
+                },
+            )
+        })
+        .transpose()?;
+    let next_status = 'status: {
+        let Some(status) = resolve_status else {
+            break 'status evaluate_ticket_transition(ticket, TicketStatus::Rejected, false)?;
+        };
+        break 'status status;
     };
 
     Ok(AdmittedTicketSettlement::new(
@@ -537,7 +585,8 @@ fn evaluate_settlement_transition<'a>(
 /// Full S3 Ticket settlement chip (`S3TicketSettlement`).
 #[compile_chips(typed)]
 pub fn s3_ticket_settlement<'a>(
-) -> impl CompositeChip<TicketSettlementContext<'a>, TicketSettlementRequest<'a>, AdmittedTicketSettlement> {
+) -> impl CompositeChip<TicketSettlementContext<'a>, TicketSettlementRequest<'a>, AdmittedTicketSettlement>
+{
     StaticChain::bind_chips(
         "S3TicketSettlement",
         "ticket_settlement_request",
@@ -628,26 +677,38 @@ mod tests {
     fn inspect_and_port_wiring_match_all_s3_chips() {
         let adm_insp = s3_ticket_create_admission().inspect();
         assert_eq!(
-            adm_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
-            ["ValidateCrossProjectScope", "AdjudicateDispatchKindAndArchive"]
+            adm_insp
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "ValidateCrossProjectScope",
+                "AdjudicateDispatchKindAndArchive"
+            ]
         );
         pipeline_runtime::graph_topology(&adm_insp.graph).unwrap();
         assert_eq!(adm_insp.graph.id, "S3TicketCreateAdmission");
 
         let disp_insp = s3_ticket_dispatch().inspect();
         assert_eq!(
-            disp_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
-            [
-                "AdmitTicketCreate",
-                "AdjudicateDelegationReuse",
-            ]
+            disp_insp
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
+            ["AdmitTicketCreate", "AdjudicateDelegationReuse",]
         );
         pipeline_runtime::graph_topology(&disp_insp.graph).unwrap();
         assert_eq!(disp_insp.graph.id, "S3TicketDispatch");
 
         let settle_insp = s3_ticket_settlement().inspect();
         assert_eq!(
-            settle_insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
+            settle_insp
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
             [
                 "ValidateSettlementRequest",
                 "VerifyDeliveryAcceptance",
@@ -664,10 +725,20 @@ mod tests {
         let same_proj = s3_ticket_dispatch()
             .run(
                 &TicketDelegationContext::default(),
-                raw_req("proj-a", "proj-a:explicit", None, "bogus", "Local handoff", vec![]),
+                raw_req(
+                    "proj-a",
+                    "proj-a:explicit",
+                    None,
+                    "bogus",
+                    "Local handoff",
+                    vec![],
+                ),
             )
             .unwrap_err();
-        assert!(same_proj.contains("同项目执行须使用 task.create"), "{same_proj}");
+        assert!(
+            same_proj.contains("同项目执行须使用 task.create"),
+            "{same_proj}"
+        );
 
         // Non-explicit assignee (`proj-b:implicit`) stops at step 1 before step 2 (`bogus`) runs.
         let implicit_err = s3_ticket_dispatch()
@@ -734,10 +805,11 @@ mod tests {
                 can_forward_cross_project_parent: false,
             },
         };
-        let plan = s3_ticket_dispatch()
-            .run(&reuse_ctx, req.clone())
-            .unwrap();
-        assert_eq!(plan.reuse_action, TicketReuseDelegationAction::ReuseKeepKind);
+        let plan = s3_ticket_dispatch().run(&reuse_ctx, req.clone()).unwrap();
+        assert_eq!(
+            plan.reuse_action,
+            TicketReuseDelegationAction::ReuseKeepKind
+        );
         assert_eq!(plan.dispatch.project.as_str(), "proj-b");
         assert_eq!(plan.dispatch.assignee_agent_key, "proj-b:explicit");
         assert_eq!(plan.dispatch.bugs.len(), 1);
@@ -756,9 +828,7 @@ mod tests {
             incoming_remote_origin: None,
             ..Default::default()
         };
-        let conflict = s3_ticket_dispatch()
-            .run(&conflict_ctx, req)
-            .unwrap_err();
+        let conflict = s3_ticket_dispatch().run(&conflict_ctx, req).unwrap_err();
         assert!(conflict.contains("different delegation"), "{conflict}");
     }
 
@@ -833,8 +903,14 @@ mod tests {
             )
             .unwrap();
         assert_eq!(ok_resolve.to, TicketStatus::Resolved);
-        assert_eq!(ok_resolve.delivery_outcome, DeliveryOutcome::VerifiedDelivered);
-        assert_eq!(ok_resolve.resolution.as_deref(), Some("verified and reviewed"));
+        assert_eq!(
+            ok_resolve.delivery_outcome,
+            DeliveryOutcome::VerifiedDelivered
+        );
+        assert_eq!(
+            ok_resolve.resolution.as_deref(),
+            Some("verified and reviewed")
+        );
 
         // Terminal Resolved cannot be rejected in step 3.
         let resolved_ticket = sample_ticket("bug", TicketStatus::Resolved);
