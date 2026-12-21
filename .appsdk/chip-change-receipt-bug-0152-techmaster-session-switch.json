@@ -1,0 +1,69 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/fix-techmaster-session-switch-hydration-table-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0152",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "docs/ui/app.js",
+    "docs/ui/events/session/task-action-events.js",
+    "docs/ui/events/sidebar-events.js",
+    "docs/ui/operators/runtime-sync-chips.js",
+    "docs/ui/operators/runtime-sync.js",
+    "docs/ui/operators/ui-route-table.js",
+    "docs/ui/state/store.js",
+    "docs/ui/views/session/task-header.js"
+  ],
+  "whitebox_repro": {
+    "cmd": "node --test tests/ui/session-switch-hydration-whitebox.mjs",
+    "exit_code": 1,
+    "stdout_tail": " yet hydrated and drops stale agent replies\n  ---\n  duration_ms: 0.076708\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/fix-techmaster-session-switch-hydration-table-20261221/tests/ui/session-switch-hydration-whitebox.mjs:151:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    + actual - expected\n    \n    + 'undefined'\n    - 'function'\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 'function'\n  actual: 'undefined'\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/fix-techmaster-session-switch-hydration-table-20261221/tests/ui/session-switch-hydration-whitebox.mjs:152:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n    Test.postRun (node:internal/test_runner/test:1173:19)\n    Test.run (node:internal/test_runner/test:1101:12)\n    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 0\n# fail 3\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 85.528291\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-21T13:42:37Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/ui/session-switch-hydration-blackbox.mjs",
+    "exit_code": 1,
+    "stdout_tail": "sion/worktrees/humanagent/fix-techmaster-session-switch-hydration-table-20261221/tests/ui/session-switch-hydration-blackbox.mjs:369:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    'true' !== 'false'\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 'false'\n  actual: 'true'\n  operator: 'strictEqual'\n  stack: |-\n    file:///Volumes/extension/worktrees/humanagent/fix-techmaster-session-switch-hydration-table-20261221/tests/ui/session-switch-hydration-blackbox.mjs:372:10\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/fix-techmaster-session-switch-hydration-table-20261221/tests/ui/session-switch-hydration-blackbox.mjs:108:13)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n    Test.postRun (node:internal/test_runner/test:1173:19)\n    Test.run (node:internal/test_runner/test:1101:12)\n    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)\n  ...\n1..4\n# tests 4\n# suites 0\n# pass 0\n# fail 4\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 260.29025\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-21T13:42:37Z"
+  },
+  "whitebox_green": {
+    "cmd": "node --test tests/ui/session-switch-hydration-whitebox.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: UiBootTierPlanChip.evaluatePersistedRestore: preserves saved Session view and expands non-global project\nok 1 - UiBootTierPlanChip.evaluatePersistedRestore: preserves saved Session view and expands non-global project\n  ---\n  duration_ms: 0.685833\n  type: 'test'\n  ...\n# Subtest: UiBootTierPlanChip.evaluateSessionHydration: hydrates when cached meta exists but hydratedChatAgentKey differs, and defers during same-epoch refresh\nok 2 - UiBootTierPlanChip.evaluateSessionHydration: hydrates when cached meta exists but hydratedChatAgentKey differs, and defers during same-epoch refresh\n  ---\n  duration_ms: 0.119708\n  type: 'test'\n  ...\n# Subtest: UiBootTierPlanChip.evaluateChatCommit: commits cached 304 delta when agent is not yet hydrated and drops stale agent replies\nok 3 - UiBootTierPlanChip.evaluateChatCommit: commits cached 304 delta when agent is not yet hydrated and drops stale agent replies\n  ---\n  duration_ms: 0.088458\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 82.7635\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-21T13:44:48Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/ui/session-switch-hydration-blackbox.mjs",
+    "exit_code": 0,
+    "stdout_tail": "ssion (activePanel=null), expands project, and hydrates chat\n  ---\n  duration_ms: 2.688334\n  type: 'test'\n  ...\n# (node:91126) ExperimentalWarning: The MockTimers API is an experimental feature and might change at any time\n# (Use `node --trace-warnings ...` to show where the warning was created)\n# Subtest: Scenario 2: switching away and returning via Session tab re-hydrates cached 304 messages and fences navEpoch/panelEpoch\nok 2 - Scenario 2: switching away and returning via Session tab re-hydrates cached 304 messages and fences navEpoch/panelEpoch\n  ---\n  duration_ms: 22.618375\n  type: 'test'\n  ...\n# Subtest: Scenario 3: stale saved hint falls back to global:ceo and still fetches chat history\nok 3 - Scenario 3: stale saved hint falls back to global:ceo and still fetches chat history\n  ---\n  duration_ms: 0.7905\n  type: 'test'\n  ...\n# Subtest: Scenario 4: syncProjectCenterTabBar keeps Session aria-selected and aria-pressed consistent\nok 4 - Scenario 4: syncProjectCenterTabBar keeps Session aria-selected and aria-pressed consistent\n  ---\n  duration_ms: 0.37725\n  type: 'test'\n  ...\n1..4\n# tests 4\n# suites 0\n# pass 4\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 120.218542\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-21T13:44:48Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 617,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "circuit_pure_files": 11,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 296,
+    "permissions": 214,
+    "sealed_refs": 8,
+    "indexed_files": 230,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 5,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-21T13:44:50Z",
+  "bug_bound_at": "2026-12-21T13:42:37Z",
+  "verified_at": "2026-12-21T13:44:50Z"
+}

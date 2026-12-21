@@ -147,6 +147,103 @@ export const UI_TIER1_PRELOAD_PLAN_TABLE = [
 ];
 
 /**
+ * @table:ui object=UiPersistedSelectionRestore kind=ui_persisted_selection_restore module=runtime_sync_chips
+ * Ordered rules governing reload / cold-boot restoration of `activePanel` and sidebar project expansion.
+ */
+export const UI_PERSISTED_SELECTION_RESTORE_TABLE = [
+  {
+    id: 'url_override',
+    when: ({ savedSelection }) => Boolean(savedSelection && savedSelection.source === 'url'),
+    resolvePanel: () => null,
+    expandNonGlobalProject: true,
+  },
+  {
+    id: 'saved_valid_tab_panel',
+    when: ({ savedSelection, validMainTabPanels }) => Boolean(
+      savedSelection
+        && savedSelection.hasExplicitPanel
+        && typeof savedSelection.activePanel === 'string'
+        && savedSelection.activePanel
+        && validMainTabPanels?.has?.(savedSelection.activePanel),
+    ),
+    resolvePanel: ({ savedSelection }) => savedSelection.activePanel,
+    expandNonGlobalProject: true,
+  },
+  {
+    id: 'saved_session_or_legacy',
+    when: ({ savedSelection }) => Boolean(savedSelection && savedSelection.agentKey && savedSelection.projId),
+    resolvePanel: () => null,
+    expandNonGlobalProject: true,
+  },
+  {
+    id: 'cold_boot_no_selection',
+    when: () => true,
+    resolvePanel: () => 'overview',
+    expandNonGlobalProject: false,
+  },
+];
+
+/**
+ * @table:ui object=UiSessionHydrationPolicy kind=ui_session_hydration_policy module=runtime_sync_chips
+ * Ordered rules deciding whether `ensureSessionHydrated()` fetches chat history or defers to an active refresh.
+ */
+export const UI_SESSION_HYDRATION_POLICY_TABLE = [
+  {
+    id: 'no_agent',
+    action: 'skip',
+    when: ({ agentKey }) => !agentKey,
+  },
+  {
+    id: 'active_same_epoch_refresh',
+    action: 'defer_to_active_refresh',
+    when: ({ refreshInFlight, refreshInFlightEpoch, currentEpoch }) => Boolean(
+      refreshInFlight && Number(refreshInFlightEpoch) === Number(currentEpoch),
+    ),
+  },
+  {
+    id: 'messages_not_hydrated_for_agent',
+    action: 'hydrate_now',
+    when: ({ agentKey, hydratedChatAgentKey }) => Boolean(agentKey && hydratedChatAgentKey !== agentKey),
+  },
+  {
+    id: 'missing_meta_or_pending',
+    action: 'hydrate_now',
+    when: ({ hasLoadedMeta, pendingChat, pendingChatQueue }) => Boolean(
+      !hasLoadedMeta || pendingChat || pendingChatQueue,
+    ),
+  },
+  {
+    id: 'already_hydrated',
+    action: 'skip',
+    when: () => true,
+  },
+];
+
+/**
+ * @table:ui object=UiChatCommitPolicy kind=ui_chat_commit_policy module=runtime_sync_chips
+ * Ordered rules deciding how `commitHydratedChatResponse()` handles fresh vs HTTP 304 cached replies.
+ */
+export const UI_CHAT_COMMIT_POLICY_TABLE = [
+  {
+    id: 'stale_or_missing_agent',
+    action: 'drop_stale_agent',
+    when: ({ agentKey, activeAgentKey }) => Boolean(!agentKey || (activeAgentKey && agentKey !== activeAgentKey)),
+  },
+  {
+    id: 'unhydrated_agent_or_fresh',
+    action: 'commit_chat_delta',
+    when: ({ agentKey, hydratedChatAgentKey, unchanged, hasDirtySet }) => Boolean(
+      hydratedChatAgentKey !== agentKey || !unchanged || !hasDirtySet,
+    ),
+  },
+  {
+    id: 'unchanged_already_hydrated',
+    action: 'meta_only',
+    when: () => true,
+  },
+];
+
+/**
  * @table:ui object=UiPostRefreshTrailing kind=ui_post_refresh_trailing module=runtime_sync_chips
  * Trailing-edge recovery parameters when an admitted `refreshAll` finishes.
  */
@@ -861,6 +958,63 @@ function evaluateSseFlushBatch(hotInput = {}, coldOverride = null) {
   };
 }
 
+function evaluatePersistedRestore(hotInput = {}, coldOverride = null) {
+  const table = coldOverride?.persistedRestoreTable || UI_PERSISTED_SELECTION_RESTORE_TABLE;
+  const savedSelection = hotInput.savedSelection || null;
+  const rawTabs = hotInput.validMainTabPanels;
+  const validMainTabPanels = rawTabs instanceof Set
+    ? rawTabs
+    : new Set(Array.isArray(rawTabs) ? rawTabs : []);
+  const row = table.find((r) => r.when({ savedSelection, validMainTabPanels }))
+    || table[table.length - 1];
+  const isNonGlobal = Boolean(
+    savedSelection
+      && savedSelection.projId
+      && savedSelection.projId !== 'global'
+      && savedSelection.scopeType !== 'global',
+  );
+  return {
+    matchedRule: row.id,
+    nextActivePanel: row.resolvePanel({ savedSelection, validMainTabPanels }),
+    shouldExpandProject: Boolean(row.expandNonGlobalProject && isNonGlobal),
+  };
+}
+
+function evaluateSessionHydration(hotInput = {}, coldOverride = null) {
+  const table = coldOverride?.sessionHydrationTable || UI_SESSION_HYDRATION_POLICY_TABLE;
+  const ctx = {
+    agentKey: String(hotInput.agentKey || '').trim(),
+    hydratedChatAgentKey: hotInput.hydratedChatAgentKey || null,
+    hasLoadedMeta: Boolean(hotInput.hasLoadedMeta),
+    pendingChat: Boolean(hotInput.pendingChat),
+    pendingChatQueue: Boolean(hotInput.pendingChatQueue),
+    refreshInFlight: Boolean(hotInput.refreshInFlight),
+    refreshInFlightEpoch: Number(hotInput.refreshInFlightEpoch ?? -1),
+    currentEpoch: Number(hotInput.currentEpoch ?? 0),
+  };
+  const row = table.find((r) => r.when(ctx)) || table[table.length - 1];
+  return {
+    matchedRule: row.id,
+    action: row.action,
+  };
+}
+
+function evaluateChatCommit(hotInput = {}, coldOverride = null) {
+  const table = coldOverride?.chatCommitTable || UI_CHAT_COMMIT_POLICY_TABLE;
+  const ctx = {
+    agentKey: String(hotInput.agentKey || '').trim(),
+    activeAgentKey: String(hotInput.activeAgentKey || '').trim(),
+    hydratedChatAgentKey: hotInput.hydratedChatAgentKey || null,
+    unchanged: Boolean(hotInput.unchanged),
+    hasDirtySet: Boolean(hotInput.hasDirtySet),
+  };
+  const row = table.find((r) => r.when(ctx)) || table[table.length - 1];
+  return {
+    matchedRule: row.id,
+    action: row.action,
+  };
+}
+
 // cold: &UiProjectionPolicyTable
 export const UiBootTierPlanChip = bindTypedChips('UiBootTierPlanChip', 'ui_input', 'ui_output', [chip('ValidateUiBootTierPlanChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateBootTierPlan'), chip('ProjectUiBootTierPlanChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateBootTierPlan')], {
   id: 'UiBootTierPlanChip',
@@ -871,9 +1025,15 @@ export const UiBootTierPlanChip = bindTypedChips('UiBootTierPlanChip', 'ui_input
     UI_REFRESH_ADMISSION_TABLE,
     UI_TIER1_PRELOAD_PLAN_TABLE,
     UI_POST_REFRESH_TRAILING_TABLE,
+    UI_PERSISTED_SELECTION_RESTORE_TABLE,
+    UI_SESSION_HYDRATION_POLICY_TABLE,
+    UI_CHAT_COMMIT_POLICY_TABLE,
   },
   evaluate: evaluateBootTierPlan,
-  evaluateTrailing: evaluatePostRefreshTrailing,});
+  evaluateTrailing: evaluatePostRefreshTrailing,
+  evaluatePersistedRestore,
+  evaluateSessionHydration,
+  evaluateChatCommit,});
 
 // cold: &UiProjectionPolicyTable
 export const UiSseIntakeChip = bindTypedChips('UiSseIntakeChip', 'ui_input', 'ui_output', [chip('ValidateUiSseIntakeChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateSseDeltaIntake'), chip('ProjectUiSseIntakeChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateSseDeltaIntake')], {

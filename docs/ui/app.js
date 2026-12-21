@@ -273,11 +273,12 @@ registerDomEvents({
   renderChat: (agent) => renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl }),
   renderTaskPills: () => renderTaskPills(els.taskPillBarEl),
   openPanel: (kind, taskId) => lazyOpenPanel(kind, taskId, els),
-  closePanel: async () => {
+  closePanel: async ({ skipHydrate = false } = {}) => {
     await lazyClosePanel(els);
-    runtimeSync.ensureSessionHydrated?.();
+    if (!skipHydrate) runtimeSync.ensureSessionHydrated?.();
     void appRenderer.schedule(['main'], { immediate: true });
   },
+  persistLastLocalSelection: () => runtimeSync.persistLastLocalSelection?.(),
   syncSplitShell: () => syncSplitShellVisibility(els),
   syncTabBar: () => syncProjectCenterTabBar(state.activePanel),
 });

@@ -284,7 +284,7 @@ function findTaskById(tid) {
   return tid ? (state.tasks.find((t) => t.taskId === tid) || state.allTasks.find((t) => t.taskId === tid) || null) : null;
 }
 
-export function registerPanelControls({ openPanel, closePanel }) {
+export function registerPanelControls({ openPanel, closePanel, persistLastLocalSelection }) {
   for (const [id, fn] of [
     ['close-panel-btn', () => closePanel()],
     ['open-context-btn', () => void openPanel('context')],
@@ -301,7 +301,7 @@ export function registerPanelControls({ openPanel, closePanel }) {
   ]) document.getElementById(id)?.addEventListener('click', fn);
 }
 
-export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll, openPanel, closePanel, syncTabBar }) {
+export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll, openPanel, closePanel, syncTabBar, persistLastLocalSelection }) {
   toggleRuntimeBtn?.addEventListener('click', async () => {
     const { proj, agent } = findCurrentSelection();
     if (state.viewMode === 'project' && proj) {
@@ -322,8 +322,14 @@ export function registerRuntimeControls({ els: { toggleRuntimeBtn }, refreshAll,
 
   const switchCenterTabZeroReload = (panelKind) => {
     if (!panelKind) return;
-    if (panelKind === 'session') { closePanel(); return; }
+    if (panelKind === 'session') {
+      applyUiNavTransition(state, 'open_agent_session', { keepRemoteNode: Boolean(state.activeNodeId) });
+      persistLastLocalSelection?.();
+      closePanel();
+      return;
+    }
     applyUiNavTransition(state, 'switch_center_tab', { panelKind, mobilePane: 'center' });
+    persistLastLocalSelection?.();
     void openPanel(panelKind);
   };
 

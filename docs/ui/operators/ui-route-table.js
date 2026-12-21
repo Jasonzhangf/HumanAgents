@@ -545,6 +545,7 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
   // never leaves previous node/project data visible on screen.
   if (nodeChanged) {
     stateObj.messages = [];
+    stateObj.hydratedChatAgentKey = null;
     stateObj.authoritativeProjection = null;
     stateObj.tasksVersion = 0;
     stateObj.focusedTaskLoad = null;
@@ -561,6 +562,7 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
   } else {
     if (agentChanged) {
       stateObj.messages = [];
+      stateObj.hydratedChatAgentKey = null;
       stateObj.queuedPrompts = [];
       stateObj.composerTargetRef = null;
       stateObj.pendingIntakeStartedAt = null;

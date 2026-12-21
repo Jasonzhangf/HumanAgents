@@ -84,6 +84,7 @@ export const UI_STORE_SCHEMA_TABLE = [
   { key: 'sessionInitialPinUntil', group: 'session', createDefault: () => 0 },
   { key: 'pendingPrependScroll', group: 'session', createDefault: () => null },
   { key: 'chatHistoryMetaByAgent', group: 'session', createDefault: () => new Map() },
+  { key: 'hydratedChatAgentKey', group: 'session', createDefault: () => null },
   { key: 'liveStreamOpenFolds', group: 'session', createDefault: () => new Set() },
   { key: 'liveStreamScrollByTask', group: 'session', createDefault: () => new Map() },
   { key: 'focusedJournalHtmlByTask', group: 'session', createDefault: () => new Map() },
