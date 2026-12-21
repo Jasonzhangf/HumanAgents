@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::{cmp, logic, mux};
 
 
 // ---------------------------------------------------------------------------
@@ -105,9 +107,9 @@ pub fn build_fold_commit_receipt_pure(
         ("estimatedTokensAfter".into(), json!(after)),
         ("hasHandoff".into(), json!(has_handoff)),
     ]);
-    if let Some(id) = effective_through {
+    effective_through.map(|id| {
         receipt.insert("historyThroughId".into(), json!(id));
-    }
+    });
     FoldCommitReceipt {
         event_kind: FOLD_EVENT,
         payload: receipt,
@@ -130,21 +132,26 @@ pub fn task_input_spec(entry: &JournalEntry) -> Result<&'static TaskInputSourceS
 
 /// Only snapshots predating typed inbox progress contained these generated envelopes.
 pub fn legacy_inbox_notice_pure(msg: &ModelMessage) -> bool {
-    if msg.role != MessageRole::User
-        || !msg.images.is_empty()
-        || msg.tool_call_id.is_some()
-        || !msg.tool_calls.is_empty()
-    {
+    let bad_shape = logic::or3(
+        cmp::ne(msg.role, MessageRole::User),
+        !msg.images.is_empty(),
+        logic::or(msg.tool_call_id.is_some(), !msg.tool_calls.is_empty()),
+    );
+    let Some(()) = logic::not(bad_shape).then_some(()) else {
         return false;
-    }
+    };
     let text = &msg.content;
-    text.strip_prefix("<unread-inbox count=\"")
+    let inbox_match = text
+        .strip_prefix("<unread-inbox count=\"")
         .and_then(|s| s.split_once("\">\n- [来自 "))
         .is_some_and(|(count, body)| {
             count.parse::<usize>().is_ok() && body.ends_with("\n</unread-inbox>")
-        })
-        || (text.starts_with("<swarm-updates>\n## Swarm 异步回调与通知（共 ")
-            && text.ends_with("\n</swarm-updates>"))
+        });
+    let swarm_match = logic::and(
+        text.starts_with("<swarm-updates>\n## Swarm 异步回调与通知（共 "),
+        text.ends_with("\n</swarm-updates>"),
+    );
+    logic::or(inbox_match, swarm_match)
 }
 
 /// Fast zero-IO precheck returning `true` only when `journal_entries` contains at least one
@@ -157,45 +164,42 @@ pub fn journal_needs_legacy_mail_history(
 ) -> bool {
     let looks_like_envelope = |text: &str, created: bool| -> bool {
         let trimmed = text.trim();
-        let envelope = if !created && trimmed.starts_with("[复用") {
-            let Some((_, inner)) = trimmed.split_once("]\n") else {
-                return false;
-            };
-            inner
-        } else {
-            trimmed
+        let is_reuse = logic::and(logic::not(created), trimmed.starts_with("[复用"));
+        let envelope = mux::mux2_lazy(
+            is_reuse,
+            trimmed,
+            |t| t.split_once("]\n").map(|(_, inner)| inner),
+            |t| Some(t),
+        );
+        let Some(envelope) = envelope else {
+            return false;
         };
-        envelope.starts_with("[来自 ") && envelope.contains("]\n")
+        logic::and(
+            envelope.starts_with("[来自 "),
+            envelope.contains("]\n"),
+        )
     };
     let directive_is_envelope = looks_like_envelope(snap_directive, true);
     for entry in journal_entries {
-        match entry.kind.as_str() {
-            "task.created" if directive_is_envelope => {
-                if entry.data.get("agentKey").and_then(Value::as_str) == Some(recipient)
-                    && entry.data.get("creatorId").and_then(Value::as_str) != Some("user")
-                    && entry
-                        .data
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .is_some_and(|t| t.starts_with("收到消息唤醒："))
-                {
-                    return true;
-                }
-            }
-            "task.input" => {
-                if entry.data.get("source").and_then(Value::as_str) == Some("comm_send")
-                    && entry.data.get("isHumanOrigin") != Some(&Value::Bool(true))
-                    && entry
-                        .data
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .is_some_and(|text| looks_like_envelope(text, false))
-                {
-                    return true;
-                }
-            }
-            _ => {}
-        }
+        let field = |key: &str| entry.data.get(key).and_then(Value::as_str);
+        let created_match = logic::and4(
+            logic::not(cmp::ne(entry.kind.as_str(), "task.created")),
+            directive_is_envelope,
+            cmp::eq(field("agentKey"), Some(recipient)),
+            logic::and(
+                cmp::ne(field("creatorId"), Some("user")),
+                field("title").is_some_and(|t| t.starts_with("收到消息唤醒：")),
+            ),
+        );
+        let input_match = logic::and4(
+            !cmp::ne(entry.kind.as_str(), "task.input"),
+            cmp::eq(field("source"), Some("comm_send")),
+            entry.data.get("isHumanOrigin") != Some(&Value::Bool(true)),
+            field("text").is_some_and(|text| looks_like_envelope(text, false)),
+        );
+        let Some(()) = logic::not(logic::or(created_match, input_match)).then_some(()) else {
+            return true;
+        };
     }
     false
 }
@@ -209,51 +213,72 @@ pub fn legacy_mail_wake_pure(
 ) -> bool {
     let field = |key: &str| entry.data.get(key).and_then(Value::as_str);
     let created = entry.kind == "task.created";
-    if created {
-        if field("agentKey") != Some(recipient)
-            || field("creatorId") == Some("user")
-            || !field("title").is_some_and(|t| t.starts_with("收到消息唤醒："))
-        {
-            return false;
-        }
-    } else if entry.kind != "task.input"
-        || field("source") != Some("comm_send")
-        || entry.data.get("isHumanOrigin") == Some(&Value::Bool(true))
-    {
+    let created_ok = logic::or(
+        logic::not(created),
+        logic::and3(
+            cmp::eq(field("agentKey"), Some(recipient)),
+            cmp::ne(field("creatorId"), Some("user")),
+            field("title").is_some_and(|t| t.starts_with("收到消息唤醒：")),
+        ),
+    );
+    let input_ok = logic::or(
+        created,
+        logic::and3(
+            cmp::eq(entry.kind.as_str(), "task.input"),
+            cmp::eq(field("source"), Some("comm_send")),
+            entry.data.get("isHumanOrigin") != Some(&Value::Bool(true)),
+        ),
+    );
+    let Some(()) = logic::not(logic::and(created_ok, input_ok)).then_some(()) else {
         return false;
-    }
-    let envelope = if !created && text.starts_with("[复用") {
-        let Some((_, inner)) = text.split_once("]\n") else {
-            return false;
-        };
-        inner
-    } else {
-        text
     };
-    if !envelope.starts_with("[来自 ") || !envelope.contains("]\n") {
+    let is_reuse = logic::and(logic::not(created), text.starts_with("[复用"));
+    let envelope = mux::mux2_lazy(
+        is_reuse,
+        text,
+        |t| t.split_once("]\n").map(|(_, inner)| inner),
+        |t| Some(t),
+    );
+    let Some(envelope) = envelope else {
         return false;
-    }
+    };
+    let Some(()) = logic::not(logic::and(
+        envelope.starts_with("[来自 "),
+        envelope.contains("]\n"),
+    ))
+    .then_some(())
+    else {
+        return false;
+    };
     mail_history.iter().any(|mail| {
         let get = |key: &str| mail.data.get(key).and_then(Value::as_str);
-        if mail.kind != "comm.message" || get("to") != Some(recipient) || mail.ts > entry.ts {
-            return false;
-        }
+        let mail_ok = logic::and3(
+            cmp::eq(mail.kind.as_str(), "comm.message"),
+            cmp::eq(get("to"), Some(recipient)),
+            mail.ts <= entry.ts,
+        );
         let (Some(from), Some(subject), Some(body)) = (get("from"), get("subject"), get("body"))
         else {
             return false;
         };
-        if envelope != format!("[来自 {from} · {subject}]\n{body}").trim() {
-            return false;
-        }
+        let envelope_matches =
+            envelope == format!("[来自 {from} · {subject}]\n{body}").trim();
         let title = format!("收到消息唤醒：{subject}");
-        if created {
-            field("title") == Some(title.as_str())
-        } else {
-            text == envelope
-                || ["复用唯一显式主 Session", "复用/唤醒隐式 Session"]
+        let created_match = logic::and(created, cmp::eq(field("title"), Some(title.as_str())));
+        let reuse_match = logic::and(
+            logic::not(created),
+            logic::or(
+                text == envelope,
+                ["复用唯一显式主 Session", "复用/唤醒隐式 Session"]
                     .iter()
-                    .any(|tag| text == format!("[{tag} · {title}]\n{envelope}"))
-        }
+                    .any(|tag| text == format!("[{tag} · {title}]\n{envelope}")),
+            ),
+        );
+        logic::and3(
+            mail_ok,
+            envelope_matches,
+            logic::or(created_match, reuse_match),
+        )
     })
 }
 
@@ -263,18 +288,28 @@ pub fn collect_provider_escalation_child_ids(journal_entries: &[JournalEntry]) -
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for entry in journal_entries {
-        if input_source(&entry.kind) == Some(InputSource::Provider) {
-            if let Some(cid) = entry
-                .data
-                .get("childTaskId")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                if seen.insert(cid.to_string()) {
-                    out.push(cid.to_string());
-                }
-            }
-        }
+        let is_provider = logic::not(cmp::ne(
+            input_source(&entry.kind),
+            Some(InputSource::Provider),
+        ));
+        let cid = mux::mux2_lazy(
+            is_provider,
+            entry,
+            |e| {
+                e.data
+                    .get("childTaskId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            },
+            |_| None,
+        );
+        let Some(cid) = cid else {
+            continue;
+        };
+        let Some(()) = seen.insert(cid.to_string()).then_some(()) else {
+            continue;
+        };
+        out.push(cid.to_string());
     }
     out
 }
@@ -304,24 +339,145 @@ pub fn has_unconsumed_midturn_input_pure(entries: &[JournalEntry], immediate_onl
         .unwrap_or(0);
     let presented_live = committed_input_seq(entries);
     let presented_notice = committed_notice_seq(entries);
-    entries.iter().any(|e| match input_source(&e.kind) {
-        None => false,
-        Some(InputSource::Input) => match task_input_spec(e) {
-            Ok(spec) => {
-                let unconsumed = if spec.live_delivery {
-                    e.seq > presented_live
-                } else if spec.is_human_origin {
-                    e.seq > last_started_seq
-                } else {
-                    e.seq > last_started_seq && e.seq > presented_notice
+    entries.iter().any(|e| {
+        let src = input_source(&e.kind);
+        let is_input = src == Some(InputSource::Input);
+        let is_wake = src == Some(InputSource::Wake);
+        let is_provider = src == Some(InputSource::Provider);
+        let input_case = mux::mux2_lazy(
+            is_input,
+            e,
+            |entry| {
+                let Ok(spec) = task_input_spec(entry) else {
+                    return entry.seq > last_started_seq;
                 };
-                unconsumed && (!immediate_only || !spec.coalesce_notification)
-            }
-            Err(_) => e.seq > last_started_seq,
-        },
-        Some(InputSource::Wake) => e.seq > last_started_seq && e.seq > presented_notice,
-        Some(InputSource::Provider) => e.seq > last_started_seq,
+                let unconsumed = mux::mux2(
+                    spec.live_delivery,
+                    entry.seq > presented_live,
+                    mux::mux2(
+                        spec.is_human_origin,
+                        entry.seq > last_started_seq,
+                        logic::and(entry.seq > last_started_seq, entry.seq > presented_notice),
+                    ),
+                );
+                logic::and(
+                    unconsumed,
+                    logic::or(logic::not(immediate_only), logic::not(spec.coalesce_notification)),
+                )
+            },
+            |_| false,
+        );
+        logic::or3(
+            input_case,
+            mux::mux2(
+                is_wake,
+                logic::and(e.seq > last_started_seq, e.seq > presented_notice),
+                false,
+            ),
+            mux::mux2(is_provider, e.seq > last_started_seq, false),
+        )
     })
+}
+
+fn resolve_preloaded_board_single(
+    task_id: &str,
+    recipient: &str,
+    root: &str,
+    seq: u64,
+    content: &str,
+) -> Result<Vec<(Option<(String, u64)>, String)>, KernelError> {
+    evaluate_board_delivery_resolution(&BoardDeliveryResolutionRequest {
+        task_id: task_id.to_string(),
+        delivery_task_id: recipient.to_string(),
+        batch_reaches_through: true,
+        through_already_seen: false,
+    })
+    .map_err(KernelError::Invalid)?;
+    Ok(vec![(Some((root.to_string(), seq)), content.to_string())])
+}
+
+fn resolve_preloaded_board_batch(
+    task_id: &str,
+    recipient: &str,
+    root_id: &str,
+    through: u64,
+    batch_reaches_through: bool,
+    posts: &[(u64, String)],
+    through_already_seen: bool,
+) -> Result<Vec<(Option<(String, u64)>, String)>, KernelError> {
+    let outcome = evaluate_board_delivery_resolution(&BoardDeliveryResolutionRequest {
+        task_id: task_id.to_string(),
+        delivery_task_id: recipient.to_string(),
+        batch_reaches_through,
+        through_already_seen,
+    })
+    .map_err(KernelError::Invalid)?;
+    let emit = cmp::eq(outcome, BoardBatchOutcome::EmitBatch);
+    let skip = cmp::eq(outcome, BoardBatchOutcome::SkipAlreadyDelivered);
+    mux::mux2_lazy(
+        emit,
+        (),
+        |_| {
+            Ok(posts
+                .iter()
+                .map(|(seq, digest)| (Some((root_id.to_string(), *seq)), digest.clone()))
+                .collect())
+        },
+        |_| {
+            mux::mux2_lazy(
+                skip,
+                (),
+                |_| Ok::<Vec<(Option<(String, u64)>, String)>, KernelError>(Vec::new()),
+                |_| {
+                    Err(KernelError::Invalid(format!(
+                        "missing Board history through #{through}"
+                    )))
+                },
+            )
+        },
+    )
+}
+
+fn resolve_preloaded_swarm_payload(
+    task_id: &str,
+    layout: &TurnLayout,
+    entry: &PreloadedSwarmInputEntry,
+) -> Result<Vec<(Option<(String, u64)>, String)>, KernelError> {
+    let PreloadedSwarmPayload::PlainText(text) = &entry.payload else {
+        let PreloadedSwarmPayload::BoardSingle {
+            recipient,
+            root,
+            seq,
+            content,
+        } = &entry.payload
+        else {
+            let PreloadedSwarmPayload::BoardBatch {
+                recipient,
+                root_id,
+                through,
+                batch_reaches_through,
+                posts,
+            } = &entry.payload
+            else {
+                return Ok(Vec::new());
+            };
+            let through_already_seen = layout
+                .inbox
+                .board_seen
+                .contains(&(root_id.clone(), *through));
+            return resolve_preloaded_board_batch(
+                task_id,
+                recipient,
+                root_id,
+                *through,
+                *batch_reaches_through,
+                posts,
+                through_already_seen,
+            );
+        };
+        return resolve_preloaded_board_single(task_id, recipient, root, *seq, content);
+    };
+    Ok(vec![(None, text.clone())])
 }
 
 /// Pure live swarm-input appender enforcing `Stage::Live` token budget and board delivery dedupe.
@@ -337,66 +493,19 @@ pub fn append_preloaded_swarm_inputs_pure(
     let mut used = None;
     let mut leading = None;
     for entry in entries {
-        if entry.seq <= layout.inbox.task_input_seq {
+        let Some(()) = (entry.seq > layout.inbox.task_input_seq)
+            .then_some(())
+        else {
             continue;
-        }
-        let resolved_items: Vec<(Option<(String, u64)>, String)> = match &entry.payload {
-            PreloadedSwarmPayload::PlainText(text) => vec![(None, text.clone())],
-            PreloadedSwarmPayload::BoardSingle {
-                recipient,
-                root,
-                seq,
-                content,
-            } => {
-                evaluate_board_delivery_resolution(&BoardDeliveryResolutionRequest {
-                    task_id: task_id.to_string(),
-                    delivery_task_id: recipient.clone(),
-                    batch_reaches_through: true,
-                    through_already_seen: false,
-                })
-                .map_err(KernelError::Invalid)?;
-                vec![(Some((root.clone(), *seq)), content.clone())]
-            }
-            PreloadedSwarmPayload::BoardBatch {
-                recipient,
-                root_id,
-                through,
-                batch_reaches_through,
-                posts,
-            } => {
-                let through_already_seen = layout
-                    .inbox
-                    .board_seen
-                    .contains(&(root_id.clone(), *through));
-                let outcome = evaluate_board_delivery_resolution(&BoardDeliveryResolutionRequest {
-                    task_id: task_id.to_string(),
-                    delivery_task_id: recipient.clone(),
-                    batch_reaches_through: *batch_reaches_through,
-                    through_already_seen,
-                })
-                .map_err(KernelError::Invalid)?;
-                match outcome {
-                    BoardBatchOutcome::EmitBatch => posts
-                        .iter()
-                        .map(|(seq, digest)| (Some((root_id.clone(), *seq)), digest.clone()))
-                        .collect(),
-                    BoardBatchOutcome::SkipAlreadyDelivered => Vec::new(),
-                    BoardBatchOutcome::ErrorMissingHistory => {
-                        return Err(KernelError::Invalid(format!(
-                            "missing Board history through #{through}"
-                        )));
-                    }
-                }
-            }
         };
-
+        let resolved_items = resolve_preloaded_swarm_payload(task_id, layout, entry)?;
         for (board, content) in resolved_items {
-            if board
+            let seen = board
                 .as_ref()
-                .is_some_and(|key| layout.inbox.board_seen.contains(key))
-            {
+                .is_some_and(|key| layout.inbox.board_seen.contains(key));
+            let Some(()) = logic::not(seen).then_some(()) else {
                 continue;
-            }
+            };
             let mut layers = Layers::default();
             layers.put(
                 Layer::Internal,
@@ -408,37 +517,43 @@ pub fn append_preloaded_swarm_inputs_pure(
             );
             let row = layers.compose(TURN_LAYERS, vec![]);
             let cost = budget.tokens(&row) - budget.tokens(&[]);
-            let total = used.get_or_insert_with(|| layout.request_tokens(budget, messages, prompt));
-            if budget.decide(Stage::Live, *total + cost) != Action::Send {
+            let total_now = *used.get_or_insert_with(|| layout.request_tokens(budget, messages, prompt));
+            let can_send = cmp::eq(budget.decide(Stage::Live, total_now + cost), Action::Send);
+            let Some(()) = can_send.then_some(()) else {
                 layout.input_scan_seq = entry.seq.saturating_sub(1);
-                return Ok(if layout.inbox.pending_task_inputs {
-                    0
-                } else {
-                    cost
-                });
-            }
-            if let Some((root, seq)) = board {
-                layout.inbox.prepare_board(&root, seq);
-            } else {
-                layout.inbox.pending_task_inputs = true;
-                if entry.is_directed {
-                    layout.inbox.directed_positions.push(messages.len());
-                }
-            }
-            if *leading
-                .get_or_insert_with(|| !messages.iter().any(|m| m.role == MessageRole::Assistant))
-            {
-                layout.inbox.leading.push(messages.len());
-            }
+                return Ok(mux::mux2(
+                    layout.inbox.pending_task_inputs,
+                    0,
+                    cost,
+                ));
+            };
+            let is_board = board.is_some();
+            board.as_ref().map(|(root, seq)| {
+                layout.inbox.prepare_board(root, *seq);
+            });
+            logic::not(is_board)
+                .then(|| {
+                    layout.inbox.pending_task_inputs = true;
+                    entry
+                        .is_directed
+                        .then(|| layout.inbox.directed_positions.push(messages.len()))
+                        .unwrap_or(());
+                })
+                .unwrap_or(());
+            let no_assistant = messages.iter().all(|m| cmp::ne(m.role, MessageRole::Assistant));
+            let is_leading = *leading.get_or_insert_with(|| no_assistant);
+            is_leading
+                .then(|| layout.inbox.leading.push(messages.len()))
+                .unwrap_or(());
             messages.extend(row);
-            *total += cost;
+            used = Some(total_now + cost);
         }
         layout.inbox.task_input_seq = entry.seq;
         layout.inbox.pending = true;
     }
-    if let Some(last_seq) = tail_last_seq {
+    tail_last_seq.map(|last_seq| {
         layout.input_scan_seq = last_seq;
-    }
+    });
     Ok(0)
 }
 
@@ -454,29 +569,32 @@ pub fn prepare_rotated_checkpoint_draft_input_pure(
     summary_text: &str,
 ) -> Result<CommitCheckpointInput, RetryError> {
     let trimmed = summary_text.trim();
-    if trimmed.is_empty() {
+    let Some(()) = logic::not(trimmed.is_empty()).then_some(()) else {
         return Err(context_retry_error(
             "context.budget.empty_handoff",
             "轮内阶段总结为空",
         ));
-    }
-    if summary_tokens >= budget_trigger {
+    };
+    let Some(()) = (summary_tokens < budget_trigger).then_some(()) else {
         return Err(context_retry_error(
             "context.budget",
             format!(
                 "模型输出的阶段总结 {summary_tokens} tokens 未低于触发线 {budget_trigger}"
             ),
         ));
-    }
+    };
     let reason_label = lookup_rotation_reason_label(reason);
     let max_chars = policy.rotation_short_summary_chars.max(2);
-    let short_summary: String = if trimmed.chars().count() <= max_chars {
-        trimmed.to_string()
-    } else {
-        let mut s: String = trimmed.chars().take(max_chars - 1).collect();
-        s.push('…');
-        s
-    };
+    let short_summary: String = mux::mux2_lazy(
+        trimmed.chars().count() <= max_chars,
+        (),
+        |_| trimmed.to_string(),
+        |_| {
+            let mut s: String = trimmed.chars().take(max_chars - 1).collect();
+            s.push('…');
+            s
+        },
+    );
     Ok(CommitCheckpointInput {
         outcome: "continued".into(),
         summary: short_summary.clone(),
