@@ -1,0 +1,75 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/chip-z2a-core-decisions-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-Z2A-ZERO-BRANCH-CORE-DECISIONS",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "appsdk/chip-change-receipt-z2a-core-decisions.json",
+    "crates/ha-operators/src/review_op/acceptance_facts.rs",
+    "crates/ha-operators/src/subjects/s4_execution/close_turn.rs",
+    "crates/ha-operators/src/subjects/s4_execution/mod.rs",
+    "crates/ha-operators/src/subjects/s5_terminal_review_plan.rs",
+    "crates/ha-operators/src/subjects/s8_design_lifecycle.rs",
+    "crates/ha-operators/tests/z2a_core_decisions_zero_branch_whitebox.rs",
+    "crates/ha-runtime/tests/review_handoff_blackbox.rs",
+    "crates/ha-runtime/tests/tech_master_evolution_isolation_blackbox.rs",
+    "crates/ha-types/src/sdk_ops.rs",
+    "docs/chip-diagrams.md",
+    "docs/chip-netlist.md",
+    "tests/release/z0z1-zero-branch-shared-chips.test.mjs",
+    "tests/release/z2a-zero-branch-core-decisions.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "export RUSTUP_HOME=/Users/fanzhang/.rustup CARGO_HOME=/Users/fanzhang/.cargo PATH=/opt/homebrew/bin:/usr/local/bin:/Users/fanzhang/.cargo/bin:/Users/fanzhang/.local/bin:$PATH && cargo test --offline -p ha-operators --test z2a_core_decisions_zero_branch_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   |            ---------------- `CloseTurnRequest<'_>` defined here\n    |\nhelp: `CloseTurnRequest<'_>` is a tuple struct, use the appropriate syntax\n    |\n127 -             CloseTurnRequest {\n128 -                 mode: CloseTurnMode::TurnEnd,\n129 -                 target_task_id: \"t-rev\",\n130 -                 caller_task_id: \"t-rev\",\n131 -                 holder: \"proj-z2:implicit\",\n132 -                 outcome: \"succeeded\",\n133 -                 raw_summary: Some(\"LGTM\"),\n134 -                 user_reply: None,\n135 -                 raw_stop_reason: None,\n136 -                 raw_next_step: None,\n137 -                 raw_delivery_outcome: None,\n138 -                 checkpoint_title: None,\n139 -                 should_rollback: false,\n140 -                 explicit_verdict: None,\n141 -                 wait_since_board_seq: None,\n142 -                 raw_wake_on_board: Some(\"mentions_only\"),\n143 -             },\n127 +             CloseTurnRequest<'_>(/* Box<CloseTurnRequestBody<'a>> */),\n    |\n\nFor more information about this error, try `rustc --explain E0560`.\nerror: could not compile `ha-operators` (test \"z2a_core_decisions_zero_branch_whitebox\") due to 45 previous errors\n",
+    "ran_at": "2026-12-21T12:17:50Z"
+  },
+  "blackbox_repro": {
+    "cmd": "export PATH=/opt/homebrew/bin:/usr/local/bin:/Users/fanzhang/.local/bin:$PATH && node --test tests/release/z2a-zero-branch-core-decisions.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": " s8_design_lifecycle.rs, and s5_terminal_review_plan.rs pass @chip:circuit-pure --enforce-zero-branch\nnot ok 1 - Z2A: close_turn.rs, s8_design_lifecycle.rs, and s5_terminal_review_plan.rs pass @chip:circuit-pure --enforce-zero-branch\n  ---\n  duration_ms: 3453.009083\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/chip-z2a-core-decisions-20261221/tests/release/z2a-zero-branch-core-decisions.test.mjs:18:1'\n  failureType: 'testCodeFailure'\n  error: 'crates/ha-operators/src/subjects/s4_execution/close_turn.rs must be governed by // @chip:circuit-pure'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/chip-z2a-core-decisions-20261221/tests/release/z2a-zero-branch-core-decisions.test.mjs:43:12)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3552.052542\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-21T12:17:54Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test --offline -p ha-operators --test z2a_core_decisions_zero_branch_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 4 tests\ntest z2a_target_files_declare_circuit_pure_header_and_zero_sdk_ops_drift ... ok\ntest z2a_s4_close_turn_enforces_top_level_contract_and_reviewer_receipt_guards ... ok\ntest z2a_s5_terminal_review_plan_preserves_wire_tables_and_three_circuits ... ok\ntest z2a_s8_design_lifecycle_truncates_utf8_deliverables_and_settles_rounds_purely ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/chip-z2a-core-decisions-20261221/crates/ha-operators)\n   Compiling ha-types v0.1.0 (/Volumes/extension/worktrees/humanagent/chip-z2a-core-decisions-20261221/crates/ha-types)\n   Compiling ha-config v0.1.0 (/Volumes/extension/worktrees/humanagent/chip-z2a-core-decisions-20261221/crates/ha-config)\n   Compiling ha-store v0.1.0 (/Volumes/extension/worktrees/humanagent/chip-z2a-core-decisions-20261221/crates/ha-store)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.39s\n     Running tests/z2a_core_decisions_zero_branch_whitebox.rs (target/debug/deps/z2a_core_decisions_zero_branch_whitebox-925251d786dd62b7)\n",
+    "ran_at": "2026-12-21T12:45:41Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/z2a-zero-branch-core-decisions.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: Z2A: close_turn.rs, s8_design_lifecycle.rs, and s5_terminal_review_plan.rs pass @chip:circuit-pure --enforce-zero-branch\nok 1 - Z2A: close_turn.rs, s8_design_lifecycle.rs, and s5_terminal_review_plan.rs pass @chip:circuit-pure --enforce-zero-branch\n  ---\n  duration_ms: 3065.881458\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3149.365542\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-21T12:45:45Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 617,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "circuit_pure_files": 5,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 296,
+    "permissions": 214,
+    "sealed_refs": 8,
+    "indexed_files": 230,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 5,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-21T12:45:47Z",
+  "bug_bound_at": "2026-12-21T12:17:54Z",
+  "verified_at": "2026-12-21T12:45:47Z"
+}

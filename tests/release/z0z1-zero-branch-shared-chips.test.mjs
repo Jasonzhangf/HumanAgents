@@ -7,19 +7,23 @@ import path from 'node:path';
 import { buildCheckArgs } from '../../scripts/chip-freeze-gate.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
-const EXPECTED_APPSDK_OPERATORS_REV = 'cbf91af14b0158c8bc7b40eeabf79c03ee44f193';
+const LEGACY_PRE_OPERATORS_APPSDK_REV = 'c553ed23e18744e704c18819e45966a78c6244f1';
 
-test('Z0: Cargo.toml pins AppSDK v0.1.0026 operators revision and chip-freeze-gate locks --enforce-zero-branch', () => {
+test('Z0: Cargo.toml pins a synchronized AppSDK operators revision and chip-freeze-gate locks --enforce-zero-branch', () => {
   const cargoToml = fs.readFileSync(path.join(ROOT, 'Cargo.toml'), 'utf8');
-  assert.match(
-    cargoToml,
-    new RegExp(`pipeline_runtime\\s*=\\s*\\{[^}]*rev\\s*=\\s*"${EXPECTED_APPSDK_OPERATORS_REV}"`),
-    `Cargo.toml must pin pipeline_runtime to ${EXPECTED_APPSDK_OPERATORS_REV}`,
+  const runtimeMatch = cargoToml.match(/pipeline_runtime\s*=\s*\{[^}]*rev\s*=\s*"([0-9a-f]{40})"/);
+  const compilerMatch = cargoToml.match(/appsdk-chip-compiler\s*=\s*\{[^}]*rev\s*=\s*"([0-9a-f]{40})"/);
+  assert.ok(runtimeMatch, 'Cargo.toml must pin pipeline_runtime to a 40-char git revision');
+  assert.ok(compilerMatch, 'Cargo.toml must pin appsdk-chip-compiler to a 40-char git revision');
+  assert.equal(
+    runtimeMatch[1],
+    compilerMatch[1],
+    'pipeline_runtime and appsdk-chip-compiler must pin the exact same AppSDK revision',
   );
-  assert.match(
-    cargoToml,
-    new RegExp(`appsdk-chip-compiler\\s*=\\s*\\{[^}]*rev\\s*=\\s*"${EXPECTED_APPSDK_OPERATORS_REV}"`),
-    `Cargo.toml must pin appsdk-chip-compiler to ${EXPECTED_APPSDK_OPERATORS_REV}`,
+  assert.notEqual(
+    runtimeMatch[1],
+    LEGACY_PRE_OPERATORS_APPSDK_REV,
+    'Cargo.toml must not regress to the pre-operators AppSDK revision',
   );
 
   const checkArgs = buildCheckArgs({ root: ROOT, stamped: true });

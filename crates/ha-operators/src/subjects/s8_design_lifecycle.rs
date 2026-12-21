@@ -1,27 +1,29 @@
+// @chip:circuit-pure
 //! S8 Collaborative Design Lifecycle & Deliverable Planner (`S8_DESIGN_DELIVERABLE_PLAN` &
 //! `S8_DESIGN_ROUND_SETTLEMENT`): pure `#[appsdk_chip_compiler::compile_chips(typed)]`
 //! `CompositeChip` circuits for Design turn journal folding, round countersignature settlement,
 //! final deliverable composition, and Design -> Bug/Feature ledger conversion planning.
 //!
-//! Zero IO, zero `std::fs`, zero `RwLock`, and zero wall-clock or RNG calls.
+//! Zero IO, zero `std::fs`, zero `RwLock`, zero wall-clock or RNG calls, and zero handwritten
+//! `if` / `match` branches (`@chip:circuit-pure`).
 
 use crate::design_op::{
     build_human_readable_changelog, is_round_unanimously_approved, normalize_round_budget,
     select_round_author_index,
 };
-use crate::fsm::{
-    evaluate_design_round_transition, DesignOp, DesignRoundOp, EnabledOp,
-};
+use crate::fsm::{evaluate_design_round_transition, DesignOp, DesignRoundOp, EnabledOp};
 use crate::subjects::s8_knowledge_design::{
     s8_design_admission, DesignAdmissionRequest, DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
+use ha_types::sdk_ops;
 use ha_types::{
     default_explicit_agent_for_project, AdmittedDesignTransition, BugArchiveRef, BugKind,
     DesignParticipant, DesignReviewEntry, DesignRoundStatus, DesignSession, DesignSessionRef,
     DesignSessionStatus, JournalEntry, ProjectScopeId,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{arith, cmp, logic, lut, mux};
 
 // ---------------------------------------------------------------------------
 // 1. Declarative Design Member Turn Journal Reducer Table
@@ -41,59 +43,76 @@ struct DesignJournalReducerRow {
     apply: fn(&mut DesignTurnFoldAcc, &JournalEntry),
 }
 
+fn has_non_empty_str(raw: Option<&str>) -> bool {
+    cmp::is_some(&sdk_ops::parse_gate::first_non_empty(&[raw]))
+}
+
 fn reduce_design_tool_boundary(acc: &mut DesignTurnFoldAcc, _e: &JournalEntry) {
-    if !acc.current_turn_text.trim().is_empty() {
-        acc.last_non_empty_turn_text = acc.current_turn_text.clone();
-    }
-    acc.current_turn_text.clear();
+    let has_current = has_non_empty_str(Some(acc.current_turn_text.as_str()));
+    mux::mux2_lazy(
+        has_current,
+        acc,
+        |a| {
+            a.last_non_empty_turn_text = a.current_turn_text.clone();
+            a.current_turn_text.clear();
+        },
+        |a| a.current_turn_text.clear(),
+    );
 }
 
 fn reduce_design_model_text(acc: &mut DesignTurnFoldAcc, e: &JournalEntry) {
-    if let Some(t) = e.data.get("text").and_then(|v| v.as_str()) {
-        acc.current_turn_text.push_str(t);
-    }
+    e.data
+        .get("text")
+        .and_then(|v| v.as_str())
+        .into_iter()
+        .for_each(|t| acc.current_turn_text.push_str(t));
 }
 
 fn reduce_design_turn_end(acc: &mut DesignTurnFoldAcc, e: &JournalEntry) {
-    if let Some(s) = e.data.get("summary").and_then(|v| v.as_str()) {
-        if !s.trim().is_empty() {
-            acc.last_turn_summary = s.to_string();
-        }
-    }
+    let raw_opt = e.data.get("summary").and_then(|v| v.as_str());
+    let keep = has_non_empty_str(raw_opt);
+    raw_opt
+        .filter(|_| keep)
+        .into_iter()
+        .for_each(|s| acc.last_turn_summary = s.to_string());
 }
 
 fn reduce_design_task_closed(acc: &mut DesignTurnFoldAcc, e: &JournalEntry) {
-    if let Some(s) = e.data.get("summary").and_then(|v| v.as_str()) {
-        if !s.trim().is_empty() {
-            acc.last_closed_summary = s.to_string();
-        }
-    }
+    let raw_opt = e.data.get("summary").and_then(|v| v.as_str());
+    let keep = has_non_empty_str(raw_opt);
+    raw_opt
+        .filter(|_| keep)
+        .into_iter()
+        .for_each(|s| acc.last_closed_summary = s.to_string());
 }
 
 fn reduce_design_checkpoint(acc: &mut DesignTurnFoldAcc, e: &JournalEntry) {
-    if let Some(s) = e
+    let raw_opt = e
         .data
         .get("compressed")
         .and_then(|c| c.get("result"))
-        .and_then(|v| v.as_str())
-    {
-        if !s.trim().is_empty() && acc.last_closed_summary.is_empty() {
-            acc.last_closed_summary = s.to_string();
-        }
-    }
+        .and_then(|v| v.as_str());
+    let keep = logic::and(
+        has_non_empty_str(raw_opt),
+        acc.last_closed_summary.is_empty(),
+    );
+    raw_opt
+        .filter(|_| keep)
+        .into_iter()
+        .for_each(|s| acc.last_closed_summary = s.to_string());
 }
 
 fn reduce_design_task_error(acc: &mut DesignTurnFoldAcc, e: &JournalEntry) {
-    if let Some(m) = e
+    let raw_opt = e
         .data
         .get("message")
         .or_else(|| e.data.get("reason"))
-        .and_then(|v| v.as_str())
-    {
-        if !m.trim().is_empty() {
-            acc.last_error = Some(m.to_string());
-        }
-    }
+        .and_then(|v| v.as_str());
+    let keep = has_non_empty_str(raw_opt);
+    raw_opt
+        .filter(|_| keep)
+        .into_iter()
+        .for_each(|m| acc.last_error = Some(m.to_string()));
 }
 
 // @table:protocols module=design object=DesignTurnOutput
@@ -136,24 +155,28 @@ static DESIGN_TURN_JOURNAL_REDUCER_TABLE: &[DesignJournalReducerRow] = &[
 pub fn fold_design_turn_journal(entries: &[JournalEntry]) -> (String, Option<String>) {
     let mut acc = DesignTurnFoldAcc::default();
     for e in entries {
-        if let Some(row) = appsdk_table_engine::find_rule(DESIGN_TURN_JOURNAL_REDUCER_TABLE, |r| {
-            r.kind == e.kind.as_str()
+        lut::lookup_unique(DESIGN_TURN_JOURNAL_REDUCER_TABLE, |r| {
+            cmp::eq(r.kind, e.kind.as_str())
         })
-        .expect("DESIGN_TURN_JOURNAL_REDUCER_TABLE must have unique kinds")
-        {
-            (row.apply)(&mut acc, e);
-        }
+        .ok()
+        .into_iter()
+        .for_each(|row| (row.apply)(&mut acc, e));
     }
-    if !acc.current_turn_text.trim().is_empty() {
-        acc.last_non_empty_turn_text = acc.current_turn_text;
-    }
-    let combined_out = if !acc.last_non_empty_turn_text.trim().is_empty() {
-        acc.last_non_empty_turn_text
-    } else if !acc.last_closed_summary.trim().is_empty() {
-        acc.last_closed_summary
-    } else {
-        acc.last_turn_summary
-    };
+    let has_trailing = has_non_empty_str(Some(acc.current_turn_text.as_str()));
+    acc.last_non_empty_turn_text = mux::mux2_owned(
+        has_trailing,
+        acc.current_turn_text,
+        acc.last_non_empty_turn_text,
+    );
+    let has_turn_text = has_non_empty_str(Some(acc.last_non_empty_turn_text.as_str()));
+    let has_closed = has_non_empty_str(Some(acc.last_closed_summary.as_str()));
+    let combined_out = mux::priority_mux_owned(
+        [
+            (has_turn_text, acc.last_non_empty_turn_text),
+            (has_closed, acc.last_closed_summary),
+        ],
+        acc.last_turn_summary,
+    );
     (combined_out, acc.last_error)
 }
 
@@ -166,15 +189,12 @@ pub fn adjudicate_design_member_turn_output(
     entries: &[JournalEntry],
 ) -> Result<String, String> {
     let (combined_out, last_error) = fold_design_turn_journal(entries);
-    if let Some(err) = last_error {
-        return Err(err);
-    }
-    if task_failed_or_stopped {
-        return Err(format!("Design 推理任务 {task_id} 执行失败"));
-    }
-    if combined_out.trim().is_empty() {
-        return Err(format!("{participant_name} ({participant_model}) 返回了空内容"));
-    }
+    last_error.map_or(Ok(()), Err)?;
+    mux::require(logic::not(task_failed_or_stopped), "DESIGN_TASK_FAILED")
+        .map_err(|_| format!("Design 推理任务 {task_id} 执行失败"))?;
+    let has_output = has_non_empty_str(Some(combined_out.as_str()));
+    mux::require(has_output, "DESIGN_EMPTY_OUTPUT")
+        .map_err(|_| format!("{participant_name} ({participant_model}) 返回了空内容"))?;
     Ok(combined_out)
 }
 
@@ -191,6 +211,61 @@ pub fn compose_final_design_deliverable_markdown(
     doc.push('\n');
     (changelog, doc)
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DesignBudgetContinueMode {
+    ReadyOverrideOrKeep,
+    FailedAtLeastNextRound,
+    AddExtraToCompleted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DesignContinuePolicyRow {
+    status: DesignSessionStatus,
+    budget_mode: DesignBudgetContinueMode,
+    design_op: DesignOp,
+    was_approved: bool,
+}
+
+// @table:decisions module=design object=DesignContinuePolicy
+const DESIGN_CONTINUE_POLICY_TABLE: &[DesignContinuePolicyRow] = &[
+    DesignContinuePolicyRow {
+        status: DesignSessionStatus::Ready,
+        budget_mode: DesignBudgetContinueMode::ReadyOverrideOrKeep,
+        design_op: DesignOp::Start,
+        was_approved: false,
+    },
+    DesignContinuePolicyRow {
+        status: DesignSessionStatus::Failed,
+        budget_mode: DesignBudgetContinueMode::FailedAtLeastNextRound,
+        design_op: DesignOp::Resume,
+        was_approved: false,
+    },
+    DesignContinuePolicyRow {
+        status: DesignSessionStatus::Approved,
+        budget_mode: DesignBudgetContinueMode::AddExtraToCompleted,
+        design_op: DesignOp::Revise,
+        was_approved: true,
+    },
+    DesignContinuePolicyRow {
+        status: DesignSessionStatus::Running,
+        budget_mode: DesignBudgetContinueMode::AddExtraToCompleted,
+        design_op: DesignOp::Resume,
+        was_approved: false,
+    },
+    DesignContinuePolicyRow {
+        status: DesignSessionStatus::PausedForHuman,
+        budget_mode: DesignBudgetContinueMode::AddExtraToCompleted,
+        design_op: DesignOp::Resume,
+        was_approved: false,
+    },
+    DesignContinuePolicyRow {
+        status: DesignSessionStatus::Stopped,
+        budget_mode: DesignBudgetContinueMode::AddExtraToCompleted,
+        design_op: DesignOp::Resume,
+        was_approved: false,
+    },
+];
 
 /// Pure round-budget & transition planner for `continue_design_session`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,39 +284,54 @@ pub fn plan_design_continue(
     let completed_count = session
         .rounds
         .iter()
-        .filter(|r| r.status == DesignRoundStatus::Completed)
+        .filter(|r| cmp::eq(r.status, DesignRoundStatus::Completed))
         .count() as u32;
     let next_current_round = completed_count + 1;
-    let next_round_budget = if session.status == DesignSessionStatus::Ready {
-        match extra_rounds {
-            Some(req_rounds) => normalize_round_budget(Some(req_rounds)),
-            None => session.round_budget,
-        }
-    } else if session.status == DesignSessionStatus::Failed {
-        session.round_budget.max(next_current_round)
-    } else {
-        let add = normalize_round_budget(extra_rounds);
-        completed_count.saturating_add(add)
-    };
-    let was_approved = session.status == DesignSessionStatus::Approved;
-    let design_op = match session.status {
-        DesignSessionStatus::Ready => DesignOp::Start,
-        DesignSessionStatus::Approved => DesignOp::Revise,
-        _ => DesignOp::Resume,
-    };
-    let status_message = if was_approved {
-        format!(
-            "已基于用户新反馈重新开启第 {} 轮评审（定稿后若已关联 Feature/Bug 将自动同步更新）…",
-            next_current_round
-        )
-    } else {
-        format!("已启动，正在进入第 {} 轮设计…", next_current_round)
-    };
+    let policy = lut::lookup_unique(DESIGN_CONTINUE_POLICY_TABLE, |r| {
+        cmp::eq(r.status, session.status)
+    })
+    .expect("DESIGN_CONTINUE_POLICY_TABLE covers every DesignSessionStatus");
+
+    let ready_budget = extra_rounds.map_or(session.round_budget, |req_rounds| {
+        normalize_round_budget(Some(req_rounds))
+    });
+    let failed_budget = arith::max_u32(session.round_budget, next_current_round);
+    let added_budget = completed_count.saturating_add(normalize_round_budget(extra_rounds));
+    let next_round_budget = mux::priority_mux(
+        [
+            (
+                cmp::eq(
+                    policy.budget_mode,
+                    DesignBudgetContinueMode::ReadyOverrideOrKeep,
+                ),
+                ready_budget,
+            ),
+            (
+                cmp::eq(
+                    policy.budget_mode,
+                    DesignBudgetContinueMode::FailedAtLeastNextRound,
+                ),
+                failed_budget,
+            ),
+        ],
+        added_budget,
+    );
+    let status_message = mux::mux2_lazy(
+        policy.was_approved,
+        next_current_round,
+        |round| {
+            format!(
+                "已基于用户新反馈重新开启第 {} 轮评审（定稿后若已关联 Feature/Bug 将自动同步更新）…",
+                round
+            )
+        },
+        |round| format!("已启动，正在进入第 {} 轮设计…", round),
+    );
     DesignContinuePlan {
         next_current_round,
         next_round_budget,
-        design_op,
-        was_approved,
+        design_op: policy.design_op,
+        was_approved: policy.was_approved,
         status_message,
     }
 }
@@ -316,53 +406,84 @@ pub struct DesignDeliverablePlanBody {
 #[derive(Debug, Clone)]
 pub struct AdmittedDesignDeliverablePlan(pub Box<DesignDeliverablePlanBody>);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DesignDeliverableBugKindRow {
+    wire_kind: &'static str,
+    kind: BugKind,
+    kind_label: &'static str,
+    title_prefix: &'static str,
+}
+
+// @table:decisions module=design object=DesignDeliverableKind
+const DESIGN_DELIVERABLE_BUG_KIND_TABLE: &[DesignDeliverableBugKindRow] = &[
+    DesignDeliverableBugKindRow {
+        wire_kind: "bug",
+        kind: BugKind::Bug,
+        kind_label: "bug",
+        title_prefix: "[Design Bug]",
+    },
+    DesignDeliverableBugKindRow {
+        wire_kind: "feature",
+        kind: BugKind::Feature,
+        kind_label: "feature",
+        title_prefix: "[Design Feature]",
+    },
+];
+
+const DESIGN_EXCERPT_TRUNCATE_SUFFIX: &str =
+    "\n\n（摘要已截断，完整设计方案请直接查阅上方独立文档文件。）";
+
 fn resolve_design_draft_and_scope(
     ctx: &DesignDeliverableContext<'_>,
     req: DesignDeliverablePlanRequest,
 ) -> Result<ValidatedDesignDeliverableDraft, String> {
-    let target_bug_kind = match req.mode {
-        DesignDeliverableMode::FinalizeOnly => None,
-        DesignDeliverableMode::DeliverToBug => {
-            let raw = ctx.kind_raw.unwrap_or("").trim().to_ascii_lowercase();
-            let pair = match raw.as_str() {
-                "bug" => (BugKind::Bug, "bug"),
-                "feature" => (BugKind::Feature, "feature"),
-                other => {
-                    return Err(format!(
-                        "不支持的转化类型 `{other}`：仅允许 `bug` 或 `feature`"
-                    ));
-                }
-            };
-            Some(pair)
-        }
-    };
+    let is_deliver_to_bug = cmp::eq(req.mode, DesignDeliverableMode::DeliverToBug);
+    let target_bug_kind = mux::mux2_lazy(
+        is_deliver_to_bug,
+        ctx.kind_raw,
+        |kind_raw| {
+            let normalized = kind_raw.unwrap_or("").trim().to_ascii_lowercase();
+            lut::lookup_unique(DESIGN_DELIVERABLE_BUG_KIND_TABLE, |r| {
+                cmp::eq(r.wire_kind, normalized.as_str())
+            })
+            .map(|row| Some((row.kind.clone(), row.kind_label)))
+            .map_err(|_| {
+                format!("不支持的转化类型 `{normalized}`：仅允许 `bug` 或 `feature`")
+            })
+        },
+        |_| Ok(None),
+    )?;
 
     let shared_disk = ctx
         .shared_doc_disk_body
-        .filter(|s| !s.trim().is_empty())
+        .filter(|s| has_non_empty_str(Some(s)))
         .map(ToString::to_string);
     let latest_round_draft = || {
         ctx.session
             .rounds
             .iter()
             .rev()
-            .find(|r| !r.draft_markdown.trim().is_empty())
+            .find(|r| has_non_empty_str(Some(r.draft_markdown.as_str())))
             .map(|r| r.draft_markdown.clone())
     };
 
-    let draft_markdown = match req.mode {
-        DesignDeliverableMode::FinalizeOnly => shared_disk
-            .or_else(latest_round_draft)
-            .ok_or_else(|| "当前尚无已生成的设计方案草稿，无法定稿。".to_string())?,
-        DesignDeliverableMode::DeliverToBug => ctx
-            .session
-            .final_design_markdown
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .or(shared_disk)
-            .or_else(latest_round_draft)
-            .ok_or_else(|| "尚无设计方案内容可转化为 Bug / Feature 需求。".to_string())?,
-    };
+    let draft_markdown = mux::mux2_lazy(
+        is_deliver_to_bug,
+        (ctx, shared_disk, latest_round_draft),
+        |(c, disk, round_fn)| {
+            c.session
+                .final_design_markdown
+                .clone()
+                .filter(|s| has_non_empty_str(Some(s.as_str())))
+                .or(disk)
+                .or_else(round_fn)
+                .ok_or_else(|| "尚无设计方案内容可转化为 Bug / Feature 需求。".to_string())
+        },
+        |(_, disk, round_fn)| {
+            disk.or_else(round_fn)
+                .ok_or_else(|| "当前尚无已生成的设计方案草稿，无法定稿。".to_string())
+        },
+    )?;
 
     let project = ProjectScopeId::parse(&ctx.session.project_id)?;
     let session_ref = DesignSessionRef::new(&ctx.session.design_id, project)?;
@@ -375,71 +496,52 @@ fn resolve_design_draft_and_scope(
     })
 }
 
-fn synthesize_design_deliverable_plan(
+fn build_design_bug_action(
     ctx: &DesignDeliverableContext<'_>,
-    validated: ValidatedDesignDeliverableDraft,
-) -> Result<AdmittedDesignDeliverablePlan, String> {
-    let (changelog_markdown, final_doc_markdown) =
-        compose_final_design_deliverable_markdown(ctx.session, &validated.draft_markdown);
+    session_ref: &DesignSessionRef,
+    draft_markdown: &str,
+    kind: BugKind,
+    kind_label: &'static str,
+) -> DesignBugDeliverableAction {
+    let doc_path = ctx.final_doc_path_display;
+    let title_prefix = lut::lookup_unique(DESIGN_DELIVERABLE_BUG_KIND_TABLE, |r| {
+        cmp::eq(r.kind_label, kind_label)
+    })
+    .map_or("[Design Feature]", |r| r.title_prefix);
+    let bug_title = mux::mux2_lazy(
+        ctx.session.title.starts_with("[Design"),
+        (&ctx.session.title, title_prefix),
+        |(title, _)| title.clone(),
+        |(title, prefix)| format!("{prefix} {title}"),
+    );
+    let (truncated_body, _) =
+        sdk_ops::parse_gate::truncate_chars(draft_markdown, 1600, DESIGN_EXCERPT_TRUNCATE_SUFFIX);
+    let bug_desc = format!(
+        "来自多模型群聊会审 `{session_ref}`（共 {} 轮，{} 位模型成员）。\n\
+         引用设计文档：{doc_path}\n\n\
+         ## 原始目标\n{}\n\n\
+         ## 最终方案摘要\n{truncated_body}",
+        ctx.session.rounds.len(),
+        ctx.session.participants.len(),
+        ctx.session.goal,
+    );
 
-    let approve_transition = if validated.mode == DesignDeliverableMode::FinalizeOnly
-        && ctx.session.status != DesignSessionStatus::Approved
-    {
-        Some(
-            s8_design_admission().run(
-                &DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE,
-                DesignAdmissionRequest {
-                    design_id: ctx.session.design_id.clone(),
-                    project_id: ctx.session.project_id.clone(),
-                    current_status: ctx.session.status,
-                    op: DesignOp::Approve,
-                    has_draft: true,
-                },
-            )?,
-        )
-    } else {
-        None
-    };
-
-    let bug_action = if let Some((kind, kind_label)) = validated.target_bug_kind {
-        let doc_path = ctx.final_doc_path_display;
-        let title_prefix = if kind_label == "bug" {
-            "[Design Bug]"
-        } else {
-            "[Design Feature]"
-        };
-        let bug_title = if ctx.session.title.starts_with("[Design") {
-            ctx.session.title.clone()
-        } else {
-            format!("{title_prefix} {}", ctx.session.title)
-        };
-        let excerpt: String = validated.draft_markdown.chars().take(1600).collect();
-        let suffix = if validated.draft_markdown.chars().count() > 1600 {
-            "\n\n（摘要已截断，完整设计方案请直接查阅上方独立文档文件。）"
-        } else {
-            ""
-        };
-        let session_ref = &validated.session_ref;
-        let bug_desc = format!(
-            "来自多模型群聊会审 `{session_ref}`（共 {} 轮，{} 位模型成员）。\n\
-             引用设计文档：{doc_path}\n\n\
-             ## 原始目标\n{}\n\n\
-             ## 最终方案摘要\n{excerpt}{suffix}",
-            ctx.session.rounds.len(),
-            ctx.session.participants.len(),
-            ctx.session.goal,
-        );
-
-        let update_existing = if ctx.existing_bug_exists {
+    let update_existing = ctx
+        .existing_bug_exists
+        .then(|| {
             ctx.session
                 .delivered_bug_id
                 .as_deref()
                 .and_then(|bid| BugArchiveRef::new(bid, session_ref.project().clone()).ok())
-        } else {
-            None
-        };
+        })
+        .flatten();
 
-        if let Some(bug_ref) = update_existing {
+    let has_existing = cmp::is_some(&update_existing);
+    mux::mux2_lazy(
+        has_existing,
+        (update_existing, bug_title, bug_desc),
+        |(bug_opt, title, desc)| {
+            let bug_ref = bug_opt.expect("has_existing guarantees Some(bug_ref)");
             let version_note = format!(
                 "设计方案 `{session_ref}` 已修订至第 {} 轮新版本，关联文档已同步更新：{doc_path}",
                 ctx.session.rounds.len(),
@@ -450,39 +552,81 @@ fn synthesize_design_deliverable_plan(
                 "需求 {bug_ref} 关联的设计方案 `{session_ref}` 已更新至第 {} 轮新版本，最新文档路径：{doc_path}。若已有在途开发任务，请按最新设计同步调整。",
                 ctx.session.rounds.len(),
             );
-            Some(DesignBugDeliverableAction::UpdateExistingBug {
+            DesignBugDeliverableAction::UpdateExistingBug {
                 bug_ref,
-                bug_title,
-                bug_desc,
+                bug_title: title,
+                bug_desc: desc,
                 version_note,
                 explicit_agent_key,
                 comm_subject: "关联设计方案已更新版本",
                 comm_body,
-            })
-        } else {
+            }
+        },
+        |(_, title, desc)| {
             let tags = vec![
                 "design-deliverable".to_string(),
                 kind_label.to_string(),
                 session_ref.to_string(),
             ];
-            let evidence = if doc_path.trim().is_empty() {
-                Vec::new()
-            } else {
-                vec![doc_path.to_string()]
-            };
-            Some(DesignBugDeliverableAction::CreateNewBug {
+            let evidence = mux::mux2_lazy(
+                has_non_empty_str(Some(doc_path)),
+                doc_path,
+                |p| vec![p.to_string()],
+                |_| Vec::new(),
+            );
+            DesignBugDeliverableAction::CreateNewBug {
                 kind,
                 kind_label,
-                bug_title,
-                bug_desc,
+                bug_title: title,
+                bug_desc: desc,
                 severity: ctx.severity.map(ToString::to_string),
                 tags,
                 evidence,
-            })
-        }
-    } else {
-        None
-    };
+            }
+        },
+    )
+}
+
+fn synthesize_design_deliverable_plan(
+    ctx: &DesignDeliverableContext<'_>,
+    validated: ValidatedDesignDeliverableDraft,
+) -> Result<AdmittedDesignDeliverablePlan, String> {
+    let (changelog_markdown, final_doc_markdown) =
+        compose_final_design_deliverable_markdown(ctx.session, &validated.draft_markdown);
+
+    let needs_approve = logic::and(
+        cmp::eq(validated.mode, DesignDeliverableMode::FinalizeOnly),
+        cmp::ne(ctx.session.status, DesignSessionStatus::Approved),
+    );
+    let approve_transition = mux::mux2_lazy(
+        needs_approve,
+        ctx.session,
+        |sess| {
+            s8_design_admission()
+                .run(
+                    &DEFAULT_S8_DESIGN_ADMISSION_POLICY_TABLE,
+                    DesignAdmissionRequest {
+                        design_id: sess.design_id.clone(),
+                        project_id: sess.project_id.clone(),
+                        current_status: sess.status,
+                        op: DesignOp::Approve,
+                        has_draft: true,
+                    },
+                )
+                .map(Some)
+        },
+        |_| Ok(None),
+    )?;
+
+    let bug_action = validated.target_bug_kind.map(|(kind, kind_label)| {
+        build_design_bug_action(
+            ctx,
+            &validated.session_ref,
+            &validated.draft_markdown,
+            kind,
+            kind_label,
+        )
+    });
 
     Ok(AdmittedDesignDeliverablePlan(Box::new(
         DesignDeliverablePlanBody {
@@ -499,7 +643,8 @@ fn synthesize_design_deliverable_plan(
 /// Compile-time wired 2-stage S8 Design Deliverable & Bug Conversion planner (`S8DesignDeliverablePlan`).
 #[compile_chips(typed)]
 pub fn s8_design_deliverable_plan<'a>(
-) -> impl CompositeChip<DesignDeliverableContext<'a>, DesignDeliverablePlanRequest, AdmittedDesignDeliverablePlan, > + 'a {
+) -> impl CompositeChip<DesignDeliverableContext<'a>, DesignDeliverablePlanRequest, AdmittedDesignDeliverablePlan> + 'a
+{
     StaticChain::bind_chips(
         "S8DesignDeliverablePlan",
         "design_deliverable_plan_request",
@@ -575,6 +720,50 @@ pub enum AdmittedDesignRoundOutcome {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DesignRoundNextStepKind {
+    RoundFailed,
+    UnanimousApproved,
+    PauseBudgetExhausted,
+    AdvanceToNextRound,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DesignRoundNextStepRule {
+    has_failure: bool,
+    unanimous: Option<bool>,
+    budget_exceeded: Option<bool>,
+    kind: DesignRoundNextStepKind,
+}
+
+// @table:decisions module=design object=DesignRoundNextStep
+const DESIGN_ROUND_NEXT_STEP_TABLE: &[DesignRoundNextStepRule] = &[
+    DesignRoundNextStepRule {
+        has_failure: true,
+        unanimous: None,
+        budget_exceeded: None,
+        kind: DesignRoundNextStepKind::RoundFailed,
+    },
+    DesignRoundNextStepRule {
+        has_failure: false,
+        unanimous: Some(true),
+        budget_exceeded: None,
+        kind: DesignRoundNextStepKind::UnanimousApproved,
+    },
+    DesignRoundNextStepRule {
+        has_failure: false,
+        unanimous: Some(false),
+        budget_exceeded: Some(true),
+        kind: DesignRoundNextStepKind::PauseBudgetExhausted,
+    },
+    DesignRoundNextStepRule {
+        has_failure: false,
+        unanimous: Some(false),
+        budget_exceeded: Some(false),
+        kind: DesignRoundNextStepKind::AdvanceToNextRound,
+    },
+];
+
 fn evaluate_design_round_reviews(
     ctx: &DesignRoundSettlementContext<'_>,
     req: DesignRoundSettlementRequest,
@@ -590,29 +779,38 @@ fn evaluate_design_round_reviews(
         })
         .collect();
 
-    if !failed_reviewers.is_empty() || ctx.reviews.len() < expected_reviewers {
-        let err_summary = if failed_reviewers.is_empty() {
-            format!(
-                "期望 {} 位评审员返回结果，实际仅收到 {} 位",
-                expected_reviewers,
-                ctx.reviews.len()
-            )
-        } else {
-            failed_reviewers.join("；")
-        };
-        return Ok(EvaluatedDesignRoundReviews {
-            req,
-            failure_summary: Some(err_summary),
-            unanimous: false,
-        });
-    }
-
-    let unanimous = is_round_unanimously_approved(ctx.reviews, expected_reviewers);
-    Ok(EvaluatedDesignRoundReviews {
-        req,
-        failure_summary: None,
-        unanimous,
-    })
+    let has_failed_entries = logic::not(failed_reviewers.is_empty());
+    let has_failure = logic::or(
+        has_failed_entries,
+        cmp::lt(ctx.reviews.len(), expected_reviewers),
+    );
+    mux::mux2_lazy(
+        has_failure,
+        (ctx, req, expected_reviewers, failed_reviewers, has_failed_entries),
+        |(c, r, expected, failed, has_entries)| {
+            let err_summary = mux::mux2_lazy(
+                has_entries,
+                (failed, expected, c.reviews.len()),
+                |(list, _, _)| list.join("；"),
+                |(_, exp, actual)| {
+                    format!("期望 {} 位评审员返回结果，实际仅收到 {} 位", exp, actual)
+                },
+            );
+            Ok(EvaluatedDesignRoundReviews {
+                req: r,
+                failure_summary: Some(err_summary),
+                unanimous: false,
+            })
+        },
+        |(c, r, expected, _, _)| {
+            let unanimous = is_round_unanimously_approved(c.reviews, expected);
+            Ok(EvaluatedDesignRoundReviews {
+                req: r,
+                failure_summary: None,
+                unanimous,
+            })
+        },
+    )
 }
 
 fn adjudicate_design_round_next_step(
@@ -620,69 +818,105 @@ fn adjudicate_design_round_next_step(
     ev: EvaluatedDesignRoundReviews,
 ) -> Result<AdmittedDesignRoundOutcome, String> {
     let round_num = ev.req.round_num;
-    if let Some(err_summary) = ev.failure_summary {
-        let next_round_status =
-            evaluate_design_round_transition(ev.req.current_round_status, DesignRoundOp::Fail)
-                .unwrap_or(ev.req.current_round_status);
-        return Ok(AdmittedDesignRoundOutcome::RoundFailed {
-            next_round_status,
-            session_fail_message: format!(
-                "第 {} 轮评审失败（已自动停机）：{}",
-                round_num, err_summary
-            ),
-            err_summary,
-        });
-    }
-
-    let next_round_status =
-        evaluate_design_round_transition(ev.req.current_round_status, DesignRoundOp::Complete)
-            .unwrap_or(ev.req.current_round_status);
-
-    if ev.unanimous {
-        let final_doc_body = ctx
-            .shared_doc_disk_body
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(ctx.round_summary)
-            .to_string();
-        return Ok(AdmittedDesignRoundOutcome::UnanimousApproved {
-            next_round_status,
-            final_doc_body,
-            session_approve_message: format!(
-                "全部 {} 位成员已在第 {} 轮全票会签通过！已生成最终共享文档与人类可读变更单。",
-                ctx.participants.len(),
-                round_num
-            ),
-        });
-    }
-
     let next_round = round_num + 1;
-    if next_round > ev.req.round_budget {
-        return Ok(AdmittedDesignRoundOutcome::PauseBudgetExhausted {
-            next_round_status,
-            next_round,
-            session_pause_message: format!(
-                "已完成 {} 轮讨论，尚未全票通过；可换模型或补充人类意见后继续讨论，或直接定稿。",
-                round_num
-            ),
-        });
-    }
+    let has_failure = cmp::is_some(&ev.failure_summary);
+    let budget_exceeded = cmp::gt(next_round, ev.req.round_budget);
+    let step_kind = lut::pla_unique(
+        DESIGN_ROUND_NEXT_STEP_TABLE,
+        |r| {
+            logic::and3(
+                cmp::eq(r.has_failure, has_failure),
+                sdk_ops::lut::cell_eq(r.unanimous, ev.unanimous),
+                sdk_ops::lut::cell_eq(r.budget_exceeded, budget_exceeded),
+            )
+        },
+        |r| Ok(r.kind),
+    )
+    .map_err(str::to_string)?;
 
-    let next_author_idx = select_round_author_index(next_round, ctx.participants.len());
-    let next_author = &ctx.participants[next_author_idx];
-    Ok(AdmittedDesignRoundOutcome::AdvanceToNextRound {
-        next_round_status,
-        next_round,
-        next_status_message: format!(
-            "第 {} 轮未全票通过，构建权移交至 {} ({})，准备第 {} 轮补丁修订…",
-            round_num, next_author.name, next_author.model, next_round
-        ),
-    })
+    mux::mux2_lazy(
+        cmp::eq(step_kind, DesignRoundNextStepKind::RoundFailed),
+        (ctx, ev, step_kind, round_num, next_round),
+        |(_, ev_in, _, rnum, _)| {
+            let err_summary = ev_in.failure_summary.unwrap_or_default();
+            let next_round_status = evaluate_design_round_transition(
+                ev_in.req.current_round_status,
+                DesignRoundOp::Fail,
+            )
+            .unwrap_or(ev_in.req.current_round_status);
+            Ok(AdmittedDesignRoundOutcome::RoundFailed {
+                next_round_status,
+                session_fail_message: format!(
+                    "第 {} 轮评审失败（已自动停机）：{}",
+                    rnum, err_summary
+                ),
+                err_summary,
+            })
+        },
+        |(c, ev_in, kind, rnum, nround)| {
+            let next_round_status = evaluate_design_round_transition(
+                ev_in.req.current_round_status,
+                DesignRoundOp::Complete,
+            )
+            .unwrap_or(ev_in.req.current_round_status);
+            mux::mux2_lazy(
+                cmp::eq(kind, DesignRoundNextStepKind::UnanimousApproved),
+                (c, kind, next_round_status, rnum, nround),
+                |(c_in, _, status, rn, _)| {
+                    let final_doc_body = c_in
+                        .shared_doc_disk_body
+                        .filter(|s| has_non_empty_str(Some(s)))
+                        .unwrap_or(c_in.round_summary)
+                        .to_string();
+                    Ok(AdmittedDesignRoundOutcome::UnanimousApproved {
+                        next_round_status: status,
+                        final_doc_body,
+                        session_approve_message: format!(
+                            "全部 {} 位成员已在第 {} 轮全票会签通过！已生成最终共享文档与人类可读变更单。",
+                            c_in.participants.len(),
+                            rn
+                        ),
+                    })
+                },
+                |(c_in, k, status, rn, nr)| {
+                    mux::mux2_lazy(
+                        cmp::eq(k, DesignRoundNextStepKind::PauseBudgetExhausted),
+                        (c_in, status, rn, nr),
+                        |(_, st, r_curr, r_next)| {
+                            Ok(AdmittedDesignRoundOutcome::PauseBudgetExhausted {
+                                next_round_status: st,
+                                next_round: r_next,
+                                session_pause_message: format!(
+                                    "已完成 {} 轮讨论，尚未全票通过；可换模型或补充人类意见后继续讨论，或直接定稿。",
+                                    r_curr
+                                ),
+                            })
+                        },
+                        |(c_adv, st, r_curr, r_next)| {
+                            let next_author_idx =
+                                select_round_author_index(r_next, c_adv.participants.len());
+                            let next_author = &c_adv.participants[next_author_idx];
+                            Ok(AdmittedDesignRoundOutcome::AdvanceToNextRound {
+                                next_round_status: st,
+                                next_round: r_next,
+                                next_status_message: format!(
+                                    "第 {} 轮未全票通过，构建权移交至 {} ({})，准备第 {} 轮补丁修订…",
+                                    r_curr, next_author.name, next_author.model, r_next
+                                ),
+                            })
+                        },
+                    )
+                },
+            )
+        },
+    )
 }
 
 /// Compile-time wired 2-stage S8 Design Round Settlement planner (`S8DesignRoundSettlement`).
 #[compile_chips(typed)]
 pub fn s8_design_round_settlement<'a>(
-) -> impl CompositeChip<DesignRoundSettlementContext<'a>, DesignRoundSettlementRequest, AdmittedDesignRoundOutcome, > + 'a {
+) -> impl CompositeChip<DesignRoundSettlementContext<'a>, DesignRoundSettlementRequest, AdmittedDesignRoundOutcome> + 'a
+{
     StaticChain::bind_chips(
         "S8DesignRoundSettlement",
         "design_round_settlement_request",
@@ -766,10 +1000,7 @@ pub const DESIGN_CONTROL_PROJECTION_TABLE: &[DesignControlProjectionRow] = &[
 ];
 
 fn is_design_op_enabled(ops: &[EnabledOp<DesignOp>], target: DesignOp) -> bool {
-    matches!(
-        appsdk_table_engine::find_rule(ops, |entry| entry.op == target),
-        Ok(Some(entry)) if entry.enabled
-    )
+    lut::lookup_unique(ops, |entry| cmp::eq(entry.op, target)).is_ok_and(|entry| entry.enabled)
 }
 
 /// Pure table-driven projection of Design UI control bar capabilities.
@@ -777,26 +1008,32 @@ pub fn project_design_control(
     session: &DesignSession,
     ops: &[EnabledOp<DesignOp>],
 ) -> serde_json::Value {
-    let row = appsdk_table_engine::find_rule(DESIGN_CONTROL_PROJECTION_TABLE, |r| {
-        r.status == session.status
+    let row = lut::lookup_unique(DESIGN_CONTROL_PROJECTION_TABLE, |r| {
+        cmp::eq(r.status, session.status)
     })
-    .expect("DESIGN_CONTROL_PROJECTION_TABLE must be conflict-free")
     .expect("DESIGN_CONTROL_PROJECTION_TABLE must cover every DesignSessionStatus");
 
-    let can_continue = is_design_op_enabled(ops, DesignOp::Start)
-        || is_design_op_enabled(ops, DesignOp::Resume);
+    let can_continue = logic::or(
+        is_design_op_enabled(ops, DesignOp::Start),
+        is_design_op_enabled(ops, DesignOp::Resume),
+    );
     let can_revise = is_design_op_enabled(ops, DesignOp::Revise);
-    let can_edit_models = row.can_edit_models && can_continue;
-    let default_continue_rounds = match row.default_continue_rounds {
-        Some(n) => Some(n),
-        None if row.bar_mode == "ready" => Some(session.round_budget.max(1)),
-        None => None,
-    };
-    let message_submit_target = if row.message_submit_target == "revise" && !can_revise {
-        serde_json::Value::Null
-    } else {
-        serde_json::json!(row.message_submit_target)
-    };
+    let can_edit_models = logic::and(row.can_edit_models, can_continue);
+    let ready_fallback = mux::gate_opt(
+        cmp::eq(row.bar_mode, "ready"),
+        arith::max_u32(session.round_budget, 1),
+    );
+    let default_continue_rounds = row.default_continue_rounds.or(ready_fallback);
+    let hide_revise_target = logic::and(
+        cmp::eq(row.message_submit_target, "revise"),
+        logic::not(can_revise),
+    );
+    let message_submit_target = mux::mux2_lazy(
+        hide_revise_target,
+        row.message_submit_target,
+        |_| serde_json::Value::Null,
+        |target| serde_json::json!(target),
+    );
 
     serde_json::json!({
         "barMode": row.bar_mode,
@@ -809,10 +1046,6 @@ pub fn project_design_control(
 // ---------------------------------------------------------------------------
 // 5. Declarative Design Round Loop & Doc Materialization Policy Tables
 // ---------------------------------------------------------------------------
-
-fn opt_eq_bool(rule: Option<bool>, actual: bool) -> bool {
-    rule.map_or(true, |expected| expected == actual)
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DesignRoundLoopAction {
@@ -862,62 +1095,77 @@ pub struct DesignRoundLoopPlan {
 
 /// Pure table-driven round-loop orchestration planner for `run_design_session_loop`.
 pub fn plan_design_round_loop_step(session: &DesignSession) -> DesignRoundLoopPlan {
-    let round_num = session.current_round.max(1);
-    let budget_exhausted = round_num > session.round_budget;
-    let existing_round = session.rounds.iter().find(|r| r.round == round_num);
-    let has_preserved_author = existing_round
-        .map(|r| {
-            !r.draft_markdown.trim().is_empty()
-                || r.revision_summary
-                    .as_deref()
-                    .map(|s| !s.trim().is_empty())
-                    .unwrap_or(false)
-        })
-        .unwrap_or(false);
+    let round_num = arith::max_u32(session.current_round, 1);
+    let budget_exhausted = cmp::gt(round_num, session.round_budget);
+    let existing_round = session.rounds.iter().find(|r| cmp::eq(r.round, round_num));
+    let has_preserved_author = existing_round.is_some_and(|r| {
+        logic::or(
+            has_non_empty_str(Some(r.draft_markdown.as_str())),
+            has_non_empty_str(r.revision_summary.as_deref()),
+        )
+    });
 
-    let row = appsdk_table_engine::find_rule(DESIGN_ROUND_LOOP_DECISION_TABLE, |r| {
-        r.budget_exhausted == budget_exhausted
-            && opt_eq_bool(r.has_preserved_author, has_preserved_author)
+    let row = lut::lookup_unique(DESIGN_ROUND_LOOP_DECISION_TABLE, |r| {
+        logic::and(
+            cmp::eq(r.budget_exhausted, budget_exhausted),
+            sdk_ops::lut::cell_eq(r.has_preserved_author, has_preserved_author),
+        )
     })
-    .expect("DESIGN_ROUND_LOOP_DECISION_TABLE must be conflict-free")
     .expect("DESIGN_ROUND_LOOP_DECISION_TABLE must cover all round loop states");
 
     let author_idx = select_round_author_index(round_num, session.participants.len());
-    let status_message = match row.action {
-        DesignRoundLoopAction::PauseBudgetExhausted => format!(
-            "已完成 {} 轮讨论，尚未全票通过；可补充意见后继续讨论，或直接定稿。",
-            session.rounds.len()
-        ),
-        DesignRoundLoopAction::ResumeReviewFromCheckpoint => String::new(),
-        DesignRoundLoopAction::RunAuthoringPhase => {
-            let author = &session.participants[author_idx];
+    let is_pause = cmp::eq(row.action, DesignRoundLoopAction::PauseBudgetExhausted);
+    let is_resume = cmp::eq(
+        row.action,
+        DesignRoundLoopAction::ResumeReviewFromCheckpoint,
+    );
+    let status_message = mux::mux2_lazy(
+        is_pause,
+        (session, round_num, author_idx, is_resume),
+        |(sess, _, _, _)| {
             format!(
-                "第 {} 轮：构建权已交由主笔 {} ({}) 编辑共享文档 design.md（其余成员静默等待）…",
-                round_num, author.name, author.model
+                "已完成 {} 轮讨论，尚未全票通过；可补充意见后继续讨论，或直接定稿。",
+                sess.rounds.len()
             )
-        }
-    };
+        },
+        |(sess, rnum, aidx, resume)| {
+            mux::mux2_lazy(
+                resume,
+                (sess, rnum, aidx),
+                |_| String::new(),
+                |(s, rn, idx)| {
+                    let author = &s.participants[idx];
+                    format!(
+                        "第 {} 轮：构建权已交由主笔 {} ({}) 编辑共享文档 design.md（其余成员静默等待）…",
+                        rn, author.name, author.model
+                    )
+                },
+            )
+        },
+    );
 
     let legacy_draft_fallback = session
         .rounds
         .iter()
         .rev()
-        .find(|r| !r.draft_markdown.trim().is_empty())
+        .find(|r| has_non_empty_str(Some(r.draft_markdown.as_str())))
         .map(|r| r.draft_markdown.clone());
 
     let preserved_reviews = existing_round
         .map(|r| {
             r.reviews
                 .iter()
-                .filter(|rev| rev.error.is_none())
+                .filter(|rev| cmp::is_none(&rev.error))
                 .cloned()
                 .collect()
         })
         .unwrap_or_default();
 
-    let (preserved_author_summary, preserved_diff_path, preserved_diff_preview) =
-        if row.action == DesignRoundLoopAction::ResumeReviewFromCheckpoint {
-            let er = existing_round.expect("ResumeReviewFromCheckpoint requires existing_round");
+    let (preserved_author_summary, preserved_diff_path, preserved_diff_preview) = mux::mux2_lazy(
+        is_resume,
+        existing_round,
+        |er_opt| {
+            let er = er_opt.expect("ResumeReviewFromCheckpoint requires existing_round");
             (
                 Some(
                     er.revision_summary
@@ -927,9 +1175,9 @@ pub fn plan_design_round_loop_step(session: &DesignSession) -> DesignRoundLoopPl
                 er.diff_path.clone(),
                 er.diff_preview.clone(),
             )
-        } else {
-            (None, None, None)
-        };
+        },
+        |_| (None, None, None),
+    );
 
     DesignRoundLoopPlan {
         round_num,
@@ -1022,14 +1270,92 @@ pub fn decide_design_doc_materialize(
     doc_is_empty_or_missing: bool,
     fallback_non_empty: bool,
 ) -> DesignDocMaterializeAction {
-    appsdk_table_engine::find_rule(DESIGN_DOC_MATERIALIZE_POLICY_TABLE, |r| {
-        r.phase == phase
-            && r.doc_is_empty_or_missing == doc_is_empty_or_missing
-            && r.fallback_non_empty == fallback_non_empty
+    lut::lookup_unique(DESIGN_DOC_MATERIALIZE_POLICY_TABLE, |r| {
+        logic::and3(
+            cmp::eq(r.phase, phase),
+            cmp::eq(r.doc_is_empty_or_missing, doc_is_empty_or_missing),
+            cmp::eq(r.fallback_non_empty, fallback_non_empty),
+        )
     })
-    .expect("DESIGN_DOC_MATERIALIZE_POLICY_TABLE must be conflict-free")
     .expect("DESIGN_DOC_MATERIALIZE_POLICY_TABLE must cover all combinations")
     .action
+}
+
+// ---------------------------------------------------------------------------
+// 6. Design participant model-change impact plan
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesignParticipantImpact {
+    pub participant_id: String,
+    pub provider_changed: bool,
+    pub model_changed: bool,
+    pub reset_conversation: bool,
+    pub reset_agy_session: bool,
+    pub reset_pi_session: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ParticipantImpactRule {
+    provider_changed: Option<bool>,
+    model_changed: Option<bool>,
+    reset: bool,
+}
+
+// @table:decisions object=DesignParticipantImpact module=s8_design_lifecycle
+const DESIGN_PARTICIPANT_IMPACT_TABLE: &[ParticipantImpactRule] = &[
+    ParticipantImpactRule {
+        provider_changed: Some(false),
+        model_changed: Some(false),
+        reset: false,
+    },
+    ParticipantImpactRule {
+        provider_changed: None,
+        model_changed: Some(true),
+        reset: true,
+    },
+    ParticipantImpactRule {
+        provider_changed: Some(true),
+        model_changed: None,
+        reset: true,
+    },
+];
+
+/// Computes which existing participants require their conversation/backend sessions cleared.
+pub fn plan_design_participant_impacts(
+    existing: &[DesignParticipant],
+    next: &[DesignParticipant],
+) -> Vec<DesignParticipantImpact> {
+    next.iter()
+        .filter_map(|participant| {
+            existing
+                .iter()
+                .find(|p| cmp::eq(&p.id, &participant.id))
+                .map(|previous| {
+                    let provider_changed = cmp::ne(&previous.provider_id, &participant.provider_id);
+                    let model_changed = cmp::ne(&previous.model, &participant.model);
+                    let reset = appsdk_table_engine::find_rule(
+                        DESIGN_PARTICIPANT_IMPACT_TABLE,
+                        |r| {
+                            logic::and(
+                                sdk_ops::lut::cell_eq(r.provider_changed, provider_changed),
+                                sdk_ops::lut::cell_eq(r.model_changed, model_changed),
+                            )
+                        },
+                    )
+                    .expect("DESIGN_PARTICIPANT_IMPACT_TABLE must be conflict free")
+                    .is_some_and(|r| r.reset);
+                    DesignParticipantImpact {
+                        participant_id: participant.id.clone(),
+                        provider_changed,
+                        model_changed,
+                        reset_conversation: reset,
+                        reset_agy_session: reset,
+                        reset_pi_session: reset,
+                    }
+                })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1233,7 +1559,10 @@ mod tests {
             p_resume.action,
             DesignRoundLoopAction::ResumeReviewFromCheckpoint
         );
-        assert_eq!(p_resume.preserved_author_summary.as_deref(), Some("Summary"));
+        assert_eq!(
+            p_resume.preserved_author_summary.as_deref(),
+            Some("Summary")
+        );
         assert_eq!(p_resume.preserved_reviews.len(), 1);
 
         assert_eq!(
@@ -1261,62 +1590,4 @@ mod tests {
             DesignDocMaterializeAction::Skip
         );
     }
-}
-
-// ---------------------------------------------------------------------------
-// Design participant model-change impact plan
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DesignParticipantImpact {
-    pub participant_id: String,
-    pub provider_changed: bool,
-    pub model_changed: bool,
-    pub reset_conversation: bool,
-    pub reset_agy_session: bool,
-    pub reset_pi_session: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ParticipantImpactRule {
-    provider_changed: Option<bool>,
-    model_changed: Option<bool>,
-    reset: bool,
-}
-
-// @table:decisions object=DesignParticipantImpact module=s8_design_lifecycle
-const DESIGN_PARTICIPANT_IMPACT_TABLE: &[ParticipantImpactRule] = &[
-    ParticipantImpactRule { provider_changed: Some(false), model_changed: Some(false), reset: false },
-    ParticipantImpactRule { provider_changed: None, model_changed: Some(true), reset: true },
-    ParticipantImpactRule { provider_changed: Some(true), model_changed: None, reset: true },
-];
-
-/// Computes which existing participants require their conversation/backend sessions cleared.
-pub fn plan_design_participant_impacts(
-    existing: &[DesignParticipant],
-    next: &[DesignParticipant],
-) -> Vec<DesignParticipantImpact> {
-    let mut impacts = Vec::new();
-    for participant in next {
-        let Some(previous) = existing.iter().find(|p| p.id == participant.id) else {
-            continue;
-        };
-        let provider_changed = previous.provider_id != participant.provider_id;
-        let model_changed = previous.model != participant.model;
-        let reset = appsdk_table_engine::find_rule(DESIGN_PARTICIPANT_IMPACT_TABLE, |r| {
-            r.provider_changed.is_none_or(|v| v == provider_changed)
-                && r.model_changed.is_none_or(|v| v == model_changed)
-        })
-        .expect("DESIGN_PARTICIPANT_IMPACT_TABLE must be conflict free")
-        .is_some_and(|r| r.reset);
-        impacts.push(DesignParticipantImpact {
-            participant_id: participant.id.clone(),
-            provider_changed,
-            model_changed,
-            reset_conversation: reset,
-            reset_agy_session: reset,
-            reset_pi_session: reset,
-        });
-    }
-    impacts
 }

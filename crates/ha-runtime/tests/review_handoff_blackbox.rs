@@ -1822,9 +1822,7 @@ async fn idle_turn_end_with_inflight_delegation_emits_standby_user_summary_witho
             drop(std::fs::remove_dir_all(&self.0));
         }
     }
-    let ext_tmp = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
-    std::fs::create_dir_all(&ext_tmp).unwrap();
-    let dir = TestRoot(ext_tmp.join(format!(
+    let dir = TestRoot(std::env::temp_dir().join(format!(
         "ha-inflight-standby-{}",
         uuid::Uuid::new_v4().simple()
     )));

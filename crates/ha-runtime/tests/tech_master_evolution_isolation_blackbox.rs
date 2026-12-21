@@ -13,9 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 fn make_isolated_runtime(label: &str) -> (Arc<KernelRuntime>, PathBuf) {
-    let base = PathBuf::from("/Volumes/extension/tmp/humanagent");
-    std::fs::create_dir_all(&base).expect("create extension tmp base");
-    let dir = base.join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "ha-tm-evo-iso-{label}-{}",
         uuid::Uuid::new_v4().simple()
     ));
@@ -30,7 +28,7 @@ fn make_isolated_runtime(label: &str) -> (Arc<KernelRuntime>, PathBuf) {
 
 fn cleanup_dir(dir: &PathBuf) {
     if dir.exists() {
-        let _ = std::fs::remove_dir_all(dir);
+        std::fs::remove_dir_all(dir).expect("cleanup isolated data_root");
     }
 }
 
