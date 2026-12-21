@@ -15,11 +15,12 @@
 //!    Unifies Static / Stable / Dynamic zone membership, parent child-outcome progress labels, and
 //!    conclusion-deduplicated settled prose updates.
 
+use crate::shared_chips::{shared_actor_role_identity, shared_task_lifecycle_flags};
 use crate::status_projection_op::{resolve_task_semantic_stage, WaitingSemanticFacts};
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     CallChainStallDiagnosis, DeliveryOutcome, LiveToolPhase, LiveToolStep, MilestoneKind,
-    ParsedShellTool, SubagentRole, TaskLiveStats, TaskMilestoneProjection, TaskProseUpdate,
+    ParsedShellTool, TaskLiveStats, TaskMilestoneProjection, TaskProseUpdate,
     TaskSnapshot, TaskStage, TaskStatus, ToolCall, ToolSemantic,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
@@ -789,11 +790,10 @@ fn resolve_subagent_milestone_state(
     ctx: &SubagentMilestonePlanContext<'_>,
     req: SubagentMilestonePlanRequest,
 ) -> Result<ResolvedMilestoneState, String> {
+    let lifecycle_flags = shared_task_lifecycle_flags(ctx.snap.status);
     let is_problem = ctx.snap.delivery_outcome == Some(DeliveryOutcome::Rejected)
-        || matches!(
-            ctx.snap.status,
-            TaskStatus::Failed | TaskStatus::Blocked | TaskStatus::Waiting
-        )
+        || (lifecycle_flags.is_failed_or_cancelled && ctx.snap.status == TaskStatus::Failed)
+        || lifecycle_flags.is_waiting_or_paused
         || ctx.stall_diagnosis.is_some_and(|d| d.suspected)
         || ctx.snap.pending_approval.is_some()
         || ctx.snap.error.is_some();
@@ -849,9 +849,12 @@ fn resolve_subagent_milestone_state(
     .expect("SUBAGENT_MILESTONE_VISIBILITY_TABLE must resolve every task state");
 
     let mut handoff_to = row.handoff_to.map(ToString::to_string);
-    if ctx.snap.subagent_role == Some(SubagentRole::Reviewer)
-        && row.kind == MilestoneKind::Completed
-    {
+    let snap_role = shared_actor_role_identity(
+        ctx.snap.agent_key.as_deref().unwrap_or(""),
+        ctx.snap.subagent_role,
+        ctx.snap.is_design_member(),
+    );
+    if snap_role.is_reviewer && row.kind == MilestoneKind::Completed {
         handoff_to = Some("独立审查结论已交回 Lead".to_string());
     } else if req.waiting_on_timer && row.kind == MilestoneKind::Active {
         handoff_to = Some("等待后台命令或定时器恢复".to_string());
@@ -1077,6 +1080,9 @@ pub fn derive_milestone_waiting_facts(snap: &TaskSnapshot) -> WaitingSemanticFac
     let _ = resolve_task_semantic_stage(snap.status, snap.stage);
     WaitingSemanticFacts::default()
 }
+
+#[cfg(test)]
+use ha_types::SubagentRole;
 
 #[cfg(test)]
 mod tests {

@@ -7,13 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 /// SharedMainSessionClassifierChip: root control-plane task (no parent, control-plane runtime slot).
 pub fn shared_main_session_classifier(snap: &TaskSnapshot) -> bool {
-    snap.parent_task_id.is_none()
-        && shared_actor_role_identity(
-            crate::fsm::effective_runtime_slot(snap),
-            snap.subagent_role,
-            snap.is_design_member(),
-        )
-        .is_control_plane
+    ha_types::task_projection_core::is_main_session_task(snap)
 }
 
 /// TaskAncestryWalkerChip: walk `parent_task_id` chain up to `max_hops` (cycle-safe).
@@ -68,11 +62,7 @@ pub fn actor_project_attribution<'a>(
     keys: impl IntoIterator<Item = Option<&'a str>>,
     is_global: impl Fn(&str) -> bool,
 ) -> Option<&'a str> {
-    keys.into_iter().flatten().find_map(|key| {
-        let trimmed = key.trim();
-        let (proj, _) = trimmed.split_once(':')?;
-        (!proj.is_empty() && !is_global(proj)).then_some(proj)
-    })
+    ha_types::task_projection_core::actor_project_attribution(keys, is_global)
 }
 
 // ---- Formal chip circuits for shared primitives (real pure functions, not passthrough) ----
@@ -462,15 +452,12 @@ pub struct SharedActorRoleRequest<'a> {
     pub is_design_member: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SharedActorRoleIdentity {
-    pub is_ceo: bool,
-    pub is_explicit: bool,
-    pub is_implicit: bool,
-    pub is_reviewer: bool,
-    pub is_worker: bool,
-    pub is_control_plane: bool,
-}
+pub type SharedActorRoleIdentity = ha_types::task_projection_core::ActorRoleIdentity;
+
+pub use ha_types::task_projection_core::{
+    TaskLifecycleFlags as SharedTaskLifecycleFlags, TaskLifecyclePredicatePolicy,
+    TaskLifecyclePredicateRow, TASK_LIFECYCLE_PREDICATE_POLICY, TASK_LIFECYCLE_PREDICATE_TABLE,
+};
 
 pub fn shared_actor_role_identity(
     actor_key: &str,
@@ -500,22 +487,11 @@ fn shared_actor_role_eval(
     _c: &SharedChipPolicyTable,
     r: SharedActorRoleRequest<'_>,
 ) -> Result<SharedActorRoleIdentity, String> {
-    let policy =
-        crate::fsm::lookup_role_policy_for_key(r.actor_key, r.subagent_role, r.is_design_member);
-    let slot = r.actor_key.trim().rsplit(':').next().unwrap_or("").trim();
-    let is_ceo = slot.eq_ignore_ascii_case("ceo");
-    let is_explicit = slot.eq_ignore_ascii_case("explicit");
-    let is_implicit = slot.eq_ignore_ascii_case("implicit") && r.subagent_role.is_none();
-    let is_reviewer = matches!(r.subagent_role, Some(ha_types::SubagentRole::Reviewer));
-    let is_worker = matches!(r.subagent_role, Some(ha_types::SubagentRole::Worker));
-    Ok(SharedActorRoleIdentity {
-        is_ceo,
-        is_explicit,
-        is_implicit,
-        is_reviewer,
-        is_worker,
-        is_control_plane: policy.is_control_plane_slot,
-    })
+    Ok(ha_types::task_projection_core::actor_role_identity(
+        r.actor_key,
+        r.subagent_role,
+        r.is_design_member,
+    ))
 }
 
 #[compile_chips(typed)]
@@ -546,129 +522,6 @@ pub fn shared_actor_role_chip<'a>(
 }
 
 /// L1-2: Declarative table-driven task lifecycle predicate chip.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TaskLifecyclePredicateRow {
-    pub status: ha_types::TaskStatus,
-    pub flags: SharedTaskLifecycleFlags,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct SharedTaskLifecycleFlags {
-    pub is_terminal: bool,
-    pub is_live: bool,
-    pub is_waiting_or_paused: bool,
-    pub is_closed_success: bool,
-    pub is_failed_or_cancelled: bool,
-}
-
-pub const TASK_LIFECYCLE_PREDICATE_TABLE: &[TaskLifecyclePredicateRow] = &[
-    TaskLifecyclePredicateRow {
-        status: ha_types::TaskStatus::Created,
-        flags: SharedTaskLifecycleFlags {
-            is_terminal: false,
-            is_live: true,
-            is_waiting_or_paused: false,
-            is_closed_success: false,
-            is_failed_or_cancelled: false,
-        },
-    },
-    TaskLifecyclePredicateRow {
-        status: ha_types::TaskStatus::Queued,
-        flags: SharedTaskLifecycleFlags {
-            is_terminal: false,
-            is_live: true,
-            is_waiting_or_paused: false,
-            is_closed_success: false,
-            is_failed_or_cancelled: false,
-        },
-    },
-    TaskLifecyclePredicateRow {
-        status: ha_types::TaskStatus::Running,
-        flags: SharedTaskLifecycleFlags {
-            is_terminal: false,
-            is_live: true,
-            is_waiting_or_paused: false,
-            is_closed_success: false,
-            is_failed_or_cancelled: false,
-        },
-    },
-    TaskLifecyclePredicateRow {
-        status: ha_types::TaskStatus::Waiting,
-        flags: SharedTaskLifecycleFlags {
-            is_terminal: false,
-            is_live: true,
-            is_waiting_or_paused: true,
-            is_closed_success: false,
-            is_failed_or_cancelled: false,
-        },
-    },
-    TaskLifecyclePredicateRow {
-        status: ha_types::TaskStatus::Blocked,
-        flags: SharedTaskLifecycleFlags {
-            is_terminal: false,
-            is_live: true,
-            is_waiting_or_paused: true,
-            is_closed_success: false,
-            is_failed_or_cancelled: false,
-        },
-    },
-    TaskLifecyclePredicateRow {
-        status: ha_types::TaskStatus::ReadyForReview,
-        flags: SharedTaskLifecycleFlags {
-            is_terminal: false,
-            is_live: true,
-            is_waiting_or_paused: false,
-            is_closed_success: false,
-            is_failed_or_cancelled: false,
-        },
-    },
-    TaskLifecyclePredicateRow {
-        status: ha_types::TaskStatus::Succeeded,
-        flags: SharedTaskLifecycleFlags {
-            is_terminal: true,
-            is_live: false,
-            is_waiting_or_paused: false,
-            is_closed_success: true,
-            is_failed_or_cancelled: false,
-        },
-    },
-    TaskLifecyclePredicateRow {
-        status: ha_types::TaskStatus::Stopped,
-        flags: SharedTaskLifecycleFlags {
-            is_terminal: true,
-            is_live: false,
-            is_waiting_or_paused: false,
-            is_closed_success: false,
-            is_failed_or_cancelled: true,
-        },
-    },
-    TaskLifecyclePredicateRow {
-        status: ha_types::TaskStatus::Failed,
-        flags: SharedTaskLifecycleFlags {
-            is_terminal: true,
-            is_live: false,
-            is_waiting_or_paused: false,
-            is_closed_success: false,
-            is_failed_or_cancelled: true,
-        },
-    },
-];
-
-#[derive(Debug, Clone, Copy)]
-pub struct TaskLifecyclePredicatePolicy {
-    pub table: &'static [TaskLifecyclePredicateRow],
-}
-
-pub const TASK_LIFECYCLE_PREDICATE_POLICY: TaskLifecyclePredicatePolicy =
-    TaskLifecyclePredicatePolicy {
-        table: TASK_LIFECYCLE_PREDICATE_TABLE,
-    };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SharedTaskLifecycleRequest {
-    pub status: ha_types::TaskStatus,
-}
-
 pub fn shared_task_lifecycle_flags(status: ha_types::TaskStatus) -> SharedTaskLifecycleFlags {
     shared_task_lifecycle_chip()
         .run(
@@ -689,10 +542,7 @@ fn shared_task_lifecycle_eval(
     c: &TaskLifecyclePredicatePolicy,
     r: SharedTaskLifecycleRequest,
 ) -> Result<SharedTaskLifecycleFlags, String> {
-    appsdk_table_engine::find_rule(c.table, |row| row.status == r.status)
-        .map_err(|e| format!("TASK_LIFECYCLE_PREDICATE_TABLE conflict: {e}"))?
-        .map(|row| row.flags)
-        .ok_or_else(|| format!("TASK_LIFECYCLE_PREDICATE_TABLE missing status {:?}", r.status))
+    ha_types::task_projection_core::task_lifecycle_flags_with_table(c.table, r.status)
 }
 
 #[compile_chips(typed)]
@@ -720,6 +570,11 @@ pub fn shared_task_lifecycle_chip(
             ),
         ],
     )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SharedTaskLifecycleRequest {
+    pub status: ha_types::TaskStatus,
 }
 
 // ============================================================================

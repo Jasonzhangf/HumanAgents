@@ -15,7 +15,9 @@
 //! `search_bugs_scored`, `bug_severity_rank`, and `appsdk_table_engine::find_rule`.
 //! Zero filesystem/network IO, zero wall-clock/RNG side effects, zero Envelope/Observation wrappers.
 
-use crate::shared_chips::{shared_task_in_project_scope, shared_task_lifecycle_flags};
+use crate::shared_chips::{
+    shared_actor_role_identity, shared_task_in_project_scope, shared_task_lifecycle_flags,
+};
 use crate::l0_shared::{L0ScopeGuard, L0FilterProjection, l0_scope_guard, l0_filter_projection};
 use crate::bug_op::{bug_severity_rank, normalize_bug_severity, search_bugs_scored};
 use crate::fsm::{
@@ -43,7 +45,7 @@ use ha_types::{
     DispatchPurposeKind, ProjectScopeId, ProjectedBoardLaneCounts, ProjectedBoardLaneKind,
     ProjectedBugDispatchGateStatus, ProjectedBugOpCapability, ProjectedBugViewCounts,
     ProjectedBugViewItem, ProjectedCenterBoardCounts, ProjectedCenterColumnKind,
-    ProjectedTaskBoardFacts, ReasoningTarget, SubagentRole, TaskSnapshot, TaskStage, TaskStatus,
+    ProjectedTaskBoardFacts, ReasoningTarget, TaskSnapshot, TaskStage, TaskStatus,
     ValidatedBoardProjectionScope, ValidatedBugViewInputs, DEFAULT_CEO_AGENT_KEY,
 };
 pub use super::s11_project_center::*;
@@ -412,7 +414,12 @@ fn evaluate_board_projection(
         if eff_flags.is_live && eff != TaskStatus::ReadyForReview {
             let entry = live_children_flags.entry(pid).or_insert((false, false));
             entry.0 = true;
-            entry.1 |= child.subagent_role == Some(SubagentRole::Reviewer);
+            let child_role = shared_actor_role_identity(
+                child.agent_key.as_deref().unwrap_or(""),
+                child.subagent_role,
+                child.is_design_member(),
+            );
+            entry.1 |= child_role.is_reviewer;
         }
     }
 
@@ -1121,6 +1128,9 @@ pub fn evaluate_session_chat_persistence(
 ) -> Result<SessionChatPersistenceDecision, String> {
     evaluate_session_chat_persistence_with_table(SESSION_CHAT_PERSISTENCE_TABLE, event_kind)
 }
+
+#[cfg(test)]
+use ha_types::SubagentRole;
 
 #[cfg(test)]
 mod tests {

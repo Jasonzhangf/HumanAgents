@@ -1,5 +1,5 @@
 use ha_types::{
-    project_id_from_agent_key, AgentRuntimeStatus, SubagentRole, TaskSnapshot, TaskStage,
+    project_id_from_agent_key, AgentRuntimeStatus, TaskSnapshot, TaskStage,
     TaskStatus, TicketStatus, DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
 };
 pub use ha_types::{
@@ -7,6 +7,7 @@ pub use ha_types::{
     ProjectStatusProjection, ReasoningTarget,
 };
 pub use crate::stats_op::is_user_facing_role;
+use crate::shared_chips::{shared_actor_role_identity, shared_task_lifecycle_flags};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Default)]
@@ -615,7 +616,9 @@ pub fn project_authoritative_status_snapshot_with_active(
     active_task_ids: &HashSet<String>,
     tasks_version: u64,
 ) -> AuthoritativeStatusProjection {
-    let parents_with_open_child: HashSet<&str> = tasks.iter().filter(|t| !t.archived && !t.status.is_terminal())
+    let parents_with_open_child: HashSet<&str> = tasks
+        .iter()
+        .filter(|t| !t.archived && !shared_task_lifecycle_flags(t.status).is_terminal)
         .filter_map(|t| t.parent_task_id.as_deref())
         .collect();
 
@@ -638,7 +641,7 @@ pub fn project_authoritative_status_snapshot_with_active(
     let mut global_waiting = 0usize;
 
     for t in tasks {
-        if t.archived || t.status.is_terminal() {
+        if t.archived || shared_task_lifecycle_flags(t.status).is_terminal {
             continue;
         }
         if t.is_design_member() {
@@ -647,21 +650,20 @@ pub fn project_authoritative_status_snapshot_with_active(
         let is_execution_active = is_execution_active_task_status(t.status);
         let is_wait = is_attention_task_status(t.status);
         let (proj_id, agent_key) = attribute_task_scope(t, known_project_ids, known_agent_keys);
-        let role = ha_types::ConsoleAgentRole::from_agent_key(&agent_key);
-        let is_explicit_or_ceo = matches!(
-            role,
-            ha_types::ConsoleAgentRole::Explicit | ha_types::ConsoleAgentRole::Ceo
-        );
-        let is_independent_audit = matches!(
-            t.subagent_role,
-            Some(SubagentRole::Auditor) | Some(SubagentRole::Reviewer)
-        );
+        let agent_role = shared_actor_role_identity(&agent_key, None, t.is_design_member());
+        let task_role =
+            shared_actor_role_identity(&agent_key, t.subagent_role, t.is_design_member());
+        let is_explicit_or_ceo = agent_role.is_explicit
+            || agent_role.is_ceo
+            || ha_types::ConsoleAgentRole::from_agent_key(&agent_key)
+                == ha_types::ConsoleAgentRole::Explicit;
+        let is_independent_audit = task_role.is_reviewer || task_role.is_auditor;
         let is_actively_reasoning = active_task_ids.contains(&t.task_id);
         let delegated_explicit_not_reasoning = is_explicit_or_ceo
             && parents_with_open_child.contains(t.task_id.as_str())
             && !is_actively_reasoning;
 
-        let counts_as_live = if role == ha_types::ConsoleAgentRole::Implicit && is_independent_audit
+        let counts_as_live = if agent_role.is_implicit && is_independent_audit
         {
             false
         } else {
@@ -712,7 +714,7 @@ pub fn project_authoritative_status_snapshot_with_active(
             }
         }
 
-        let is_non_terminal_implicit_runtime = role == ha_types::ConsoleAgentRole::Implicit
+        let is_non_terminal_implicit_runtime = agent_role.is_implicit
             && !is_independent_audit
             && !t.status.is_terminal();
         if is_non_terminal_implicit_runtime {
@@ -738,7 +740,7 @@ pub fn project_authoritative_status_snapshot_with_active(
     };
     for (agent_key, proj) in agent_map.iter_mut() {
         let is_implicit_agent =
-            ha_types::ConsoleAgentRole::from_agent_key(agent_key) == ha_types::ConsoleAgentRole::Implicit;
+            shared_actor_role_identity(agent_key, None, false).is_implicit;
         proj.active_task_ids.sort_by(|a_id, b_id| {
             let ta = task_by_id.get(a_id.as_str()).copied();
             let tb = task_by_id.get(b_id.as_str()).copied();

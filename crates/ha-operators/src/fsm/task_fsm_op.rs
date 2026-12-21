@@ -738,17 +738,8 @@ pub fn effective_execution_holder(snap: &TaskSnapshot) -> &str {
     effective_runtime_slot(snap)
 }
 
-const SLOT_SOURCES: &[fn(&TaskSnapshot) -> Option<&str>] = &[
-    |s| s.agent_key.as_deref(),
-    |s| s.current_owner.as_deref(),
-    |_| Some(ha_types::DEFAULT_CEO_AGENT_KEY),
-];
-
 pub fn effective_runtime_slot(snap: &TaskSnapshot) -> &str {
-    let source = appsdk_table_engine::decide(&(SLOT_SOURCES).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let source = *__r; {
-        source(snap).map(str::trim).is_some_and(|s| !s.is_empty() && s != "user")
-    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).expect("missing runtime slot source");
-    source(snap).expect("selected runtime slot").trim()
+    ha_types::task_projection_core::effective_runtime_slot(snap)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
