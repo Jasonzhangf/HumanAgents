@@ -23,6 +23,7 @@ import {
   isTaskBlocked,
   isTaskFailed,
   isTaskReadyForReview,
+  isTaskRunningBackgroundWork,
   isTaskRuntimeBusy,
   isTaskSucceeded,
   isTaskTerminal,
@@ -47,7 +48,7 @@ function isLiveDelegatedCandidate(t) {
   if (t.stage === 'closed') return false;
   if (isDesignMemberTask(t) || isMemoryBackgroundTask(t)) return false;
   if (isTaskTerminal(t)) return false;
-  return isTaskActiveRun(t) || isTaskReadyForReview(t) || isTaskBlocked(t);
+  return isTaskActiveRun(t) || isTaskRunningBackgroundWork(t) || isTaskReadyForReview(t) || isTaskBlocked(t);
 }
 
 function isMechanicalProgressText(raw) {
@@ -225,7 +226,7 @@ function renderChildCardHtml(child, rootId, fallbackProjId) {
         mode: timerMode,
         compact: true,
         liveGreen: timerMode === 'executing',
-        waitingOnTimer: Boolean(child.waitingOnTimer),
+        waitingOnTimer: Boolean(child.waitingOnTimer || child.waitingOnManagedExec),
       })
     : '';
   const ticketBadge = child.ticketId
@@ -405,7 +406,7 @@ export function renderLiveDelegatedFeedHtml(delegatedTasks = [], allTasks = [], 
           mode: rootTimerMode,
           compact: true,
           liveGreen: rootTimerMode === 'executing',
-          waitingOnTimer: Boolean(root.waitingOnTimer),
+          waitingOnTimer: Boolean(root.waitingOnTimer || root.waitingOnManagedExec),
         })
       : '';
     const rootSummary = rootMilestone?.summary || '';
