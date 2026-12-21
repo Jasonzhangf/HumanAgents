@@ -1,0 +1,73 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/fix-supplement-classify-and-placeholder-title-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1221-SUPPLEMENT-CLASSIFY-AND-PLACEHOLDER-TITLE",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "appsdk/chip-change-receipt-bug-20261221-supplement-title.json",
+    "crates/ha-config/prompts/items/role_tech_master.md",
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-operators/src/intake_op.rs",
+    "crates/ha-operators/src/subjects/s6_escalation_intake/chat_intake_route.rs",
+    "crates/ha-operators/src/subjects/s6_escalation_intake/tests.rs",
+    "crates/ha-runtime/src/dispatch/task/create.rs",
+    "crates/ha-runtime/src/dispatch/task/mutate.rs",
+    "crates/ha-runtime/tests/goal_amend_and_techmaster_blackbox.rs",
+    "crates/ha-store/src/snapshot.rs",
+    "docs/ui/operators/composer-submit-chips.js",
+    "tests/ui/composer-submit-chips-blackbox.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ontology-gates-fix cargo test -p ha-operators busy_default_submit_routes_to_classify_for_supplement_instead_of_bypassing_to_steer",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest subjects::s6_escalation_intake::tests::busy_default_submit_routes_to_classify_for_supplement_instead_of_bypassing_to_steer ... FAILED\n\nfailures:\n\n---- subjects::s6_escalation_intake::tests::busy_default_submit_routes_to_classify_for_supplement_instead_of_bypassing_to_steer stdout ----\n\nthread 'subjects::s6_escalation_intake::tests::busy_default_submit_routes_to_classify_for_supplement_instead_of_bypassing_to_steer' (47370252) panicked at crates/ha-operators/src/subjects/s6_escalation_intake/tests.rs:855:9:\nassertion `left == right` failed: busy default submit must route through ClassifyNewOrSteer instead of bypassing straight to SteerTask\n  left: SteerTask { task_id: \"task-s6-0001\" }\n right: ClassifyNewOrSteer\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    subjects::s6_escalation_intake::tests::busy_default_submit_routes_to_classify_for_supplement_instead_of_bypassing_to_steer\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 528 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/ha_operators-27591e3c68dda0a0)\nerror: test failed, to rerun pass `-p ha-operators --lib`\n",
+    "ran_at": "2026-12-21T11:12:34Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ontology-gates-fix cargo test -p ha-runtime --test goal_amend_and_techmaster_blackbox tech_master_set_title_checkpoint_title_sync_and_busy_supplement_classify",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest tech_master_set_title_checkpoint_title_sync_and_busy_supplement_classify ... FAILED\n\nfailures:\n\n---- tech_master_set_title_checkpoint_title_sync_and_busy_supplement_classify stdout ----\n\nthread 'tech_master_set_title_checkpoint_title_sync_and_busy_supplement_classify' (47370699) panicked at crates/ha-runtime/tests/goal_amend_and_techmaster_blackbox.rs:194:5:\ntask.set_title must be exposed to RoleSurfaceMask::TECH_MASTER\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    tech_master_set_title_checkpoint_title_sync_and_busy_supplement_classify\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-supplement-classify-and-placeholder-title-20261221/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.86s\n     Running tests/goal_amend_and_techmaster_blackbox.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/goal_amend_and_techmaster_blackbox-03ec117f6eb6eef8)\nerror: test failed, to rerun pass `-p ha-runtime --test goal_amend_and_techmaster_blackbox`\n",
+    "ran_at": "2026-12-21T11:12:37Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ontology-gates-fix cargo test -p ha-operators busy_default_submit_routes_to_classify_for_supplement_instead_of_bypassing_to_steer",
+    "exit_code": 0,
+    "stdout_tail": " 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "versal_dispatch_return_whitebox-78eadb23d7e4aa27)\n     Running tests/usage_telemetry_whitebox.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/usage_telemetry_whitebox-1ad4eec1f6d03dbf)\n     Running tests/wasm_chips_blackbox.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/wasm_chips_blackbox-8cf81b1940adf26a)\n     Running tests/wave456_chip_tests.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/wave456_chip_tests-992d630f380d05bb)\n     Running tests/wave7b_shared_chip_ablation_whitebox.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/wave7b_shared_chip_ablation_whitebox-2a486db3e2a2cddf)\n     Running tests/wave7b_shared_projection_blackbox.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/wave7b_shared_projection_blackbox-f5a31dac8fc00d48)\n     Running tests/wave7b_shared_projection_whitebox.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/wave7b_shared_projection_whitebox-debabf285614aea1)\n     Running tests/wire_protocol.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/wire_protocol-4e2c67560a52d962)\n",
+    "ran_at": "2026-12-21T11:15:54Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ontology-gates-fix cargo test -p ha-runtime --test goal_amend_and_techmaster_blackbox tech_master_set_title_checkpoint_title_sync_and_busy_supplement_classify",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest tech_master_set_title_checkpoint_title_sync_and_busy_supplement_classify ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.15s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-supplement-classify-and-placeholder-title-20261221/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-supplement-classify-and-placeholder-title-20261221/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.54s\n     Running tests/goal_amend_and_techmaster_blackbox.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/goal_amend_and_techmaster_blackbox-03ec117f6eb6eef8)\n",
+    "ran_at": "2026-12-21T11:16:02Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 616,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "circuit_pure_files": 0,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 296,
+    "permissions": 214,
+    "sealed_refs": 8,
+    "indexed_files": 229,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-21T11:16:04Z",
+  "bug_bound_at": "2026-12-21T11:12:37Z",
+  "verified_at": "2026-12-21T11:16:04Z"
+}

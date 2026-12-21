@@ -826,3 +826,98 @@ use super::*;
             }
         }
     }
+
+    #[test]
+    fn busy_default_submit_routes_to_classify_for_supplement_instead_of_bypassing_to_steer() {
+        let proj = "proj-supp";
+        let exp = format!("{proj}:explicit");
+        let mut active_human = sample_task(proj, &exp, TaskStatus::Running);
+        active_human.task_id = "task-s6-0001".into();
+
+        let admitted = s6_chat_intake_route()
+            .run(
+                &ChatIntakeContext {
+                    agent_live_tasks: vec![active_human.clone()],
+                    mode: None,
+                    target_task_id: Some("task-s6-0001".into()),
+                    target_task: Some(active_human),
+                    target_task_belongs_to_agent_project: true,
+                    ..Default::default()
+                },
+                ChatIntakeRouteRequest {
+                    text: "补充：它有一个后台模式",
+                    raw_agent_key: Some(&exp),
+                    provider_id: None,
+                    delivery_event_id: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            admitted.dispatch,
+            ChatIntakeDispatchKind::ClassifyNewOrSteer,
+            "busy default submit must route through ClassifyNewOrSteer instead of bypassing straight to SteerTask"
+        );
+
+        // Exhaustive matrix over (is_replay_cutoff, explicit_steer_mode, has_target_task_id, has_live_own_slot_task).
+        for is_replay_cutoff in [false, true] {
+            for explicit_steer_mode in [false, true] {
+                for has_target_task_id in [false, true] {
+                    for has_live_own_slot_task in [false, true] {
+                        let mut live_snap = sample_task(proj, &exp, TaskStatus::Running);
+                        live_snap.task_id = "task-live-slot".into();
+                        let mut target_snap = sample_task(proj, &exp, TaskStatus::Running);
+                        target_snap.task_id = "task-target".into();
+                        let routed = s6_chat_intake_route()
+                            .run(
+                                &ChatIntakeContext {
+                                    is_replay_cutoff,
+                                    mode: explicit_steer_mode.then(|| "steer".to_string()),
+                                    agent_live_tasks: if has_live_own_slot_task {
+                                        vec![live_snap]
+                                    } else {
+                                        Vec::new()
+                                    },
+                                    target_task_id: has_target_task_id
+                                        .then(|| "task-target".to_string()),
+                                    target_task: has_target_task_id.then_some(target_snap),
+                                    target_task_belongs_to_agent_project: has_target_task_id,
+                                    ..Default::default()
+                                },
+                                ChatIntakeRouteRequest {
+                                    text: "补充或转向测试",
+                                    raw_agent_key: Some(&exp),
+                                    provider_id: None,
+                                    delivery_event_id: None,
+                                },
+                            )
+                            .unwrap();
+                        let expected = if is_replay_cutoff || !explicit_steer_mode {
+                            if has_live_own_slot_task {
+                                ChatIntakeDispatchKind::ClassifyNewOrSteer
+                            } else {
+                                ChatIntakeDispatchKind::DirectLocalDispatch {
+                                    title: ha_types::PENDING_REQUIREMENT_TITLE.into(),
+                                }
+                            }
+                        } else if has_target_task_id {
+                            ChatIntakeDispatchKind::SteerTask {
+                                task_id: "task-target".into(),
+                            }
+                        } else if has_live_own_slot_task {
+                            ChatIntakeDispatchKind::SteerTask {
+                                task_id: "task-live-slot".into(),
+                            }
+                        } else {
+                            ChatIntakeDispatchKind::DirectLocalDispatch {
+                                title: ha_types::PENDING_REQUIREMENT_TITLE.into(),
+                            }
+                        };
+                        assert_eq!(
+                            routed.dispatch, expected,
+                            "matrix mismatch for replay={is_replay_cutoff}, steer={explicit_steer_mode}, target={has_target_task_id}, live={has_live_own_slot_task}"
+                        );
+                    }
+                }
+            }
+        }
+    }

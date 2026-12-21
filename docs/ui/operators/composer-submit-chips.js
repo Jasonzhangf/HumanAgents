@@ -267,7 +267,7 @@ export function planComposerSubmit({
   const outgoingInput = buildOutgoingComposerText(trimmedInput, activeTargetRef, isSlashCmd, effectiveFiles);
   const providerId = isPinnedModelAgent(agent) ? '' : String(selectedProviderId || '');
   const modelOverride = isPinnedModelAgent(agent) ? '' : String(selectedModelId || '');
-  const submitMode = busyInputMode === 'queue' ? 'queue' : 'steer';
+  const submitMode = busyInputMode === 'queue' ? 'queue' : 'classify';
   const steerTaskId = focusedLiveTaskId || selectedTaskId || null;
   const normalizedMcpServers = Array.from(new Set(
     (Array.isArray(selectedMcpServers) ? selectedMcpServers : [])
