@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S5 Close-Turn, Delegated Finish & Post-Commit Execution Planner
 //! (`S5_CLOSE_TURN_EXECUTION_PLAN`):
 //! pure, zero-IO `#[appsdk_chip_compiler::compile_chips(typed)]` `CompositeChip` circuits and
@@ -21,6 +22,7 @@ use ha_types::{
     ReviewReceipt, SubagentRole, TaskSnapshot, TaskStatus,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic, mux};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -209,16 +211,40 @@ pub fn evaluate_turn_end_user_delivery(
 // 2. Pure Error Formatting, Journal & Wire Response Helpers
 // ---------------------------------------------------------------------------
 
+fn is_task_close_forbidden(err: &KernelError) -> bool {
+    let KernelError::TaskCloseForbidden { .. } = err else {
+        return false;
+    };
+    true
+}
+
+fn is_cas_conflict(err: &KernelError) -> bool {
+    let KernelError::CasConflict { .. } = err else {
+        return false;
+    };
+    true
+}
+
+fn is_unknown_task(err: &KernelError) -> bool {
+    let KernelError::UnknownTask(_) = err else {
+        return false;
+    };
+    true
+}
+
 pub fn format_close_turn_kernel_error_pure(err: KernelError) -> String {
-    match err {
-        KernelError::TaskCloseForbidden { .. } => {
-            format_agent_error(AgentErrorCode::TaskCloseForbidden, &err.to_string())
-        }
-        KernelError::CasConflict { .. } | KernelError::UnknownTask(_) => {
-            format_agent_error(AgentErrorCode::OperationFailed, &err.to_string())
-        }
-        other => other.to_string(),
-    }
+    let raw = err.to_string();
+    let forbidden = is_task_close_forbidden(&err);
+    let operation_failed = logic::or(is_cas_conflict(&err), is_unknown_task(&err));
+    mux::mux2_owned(
+        forbidden,
+        format_agent_error(AgentErrorCode::TaskCloseForbidden, &raw),
+        mux::mux2_owned(
+            operation_failed,
+            format_agent_error(AgentErrorCode::OperationFailed, &raw),
+            raw,
+        ),
+    )
 }
 
 pub fn format_close_turn_operation_error_pure(err: KernelError) -> String {
@@ -247,9 +273,12 @@ pub fn build_review_report_written_event_and_ack_pure(
         "reviewedDeliveryVersion".into(),
         Value::from(plan.reviewed_delivery_version),
     );
-    if let Some(ref rtkt) = plan.review_ticket_id {
-        ev_data.insert("reviewTicketId".into(), Value::String(rtkt.clone()));
-    }
+    plan.review_ticket_id
+        .as_ref()
+        .map(|rtkt| {
+            ev_data.insert("reviewTicketId".into(), Value::String(rtkt.clone()));
+        })
+        .unwrap_or(());
     let ack = json!({
         "ok": true,
         "reportPath": abs_path,
@@ -326,17 +355,16 @@ pub fn build_board_lost_wakeup_catchup_spec_pure(
     since_seq: u64,
     unseen_seqs: &[u64],
 ) -> Option<(u64, &'static str, &'static str, String)> {
-    if unseen_seqs.is_empty() {
-        return None;
-    }
-    let max_seq = unseen_seqs.iter().copied().max().unwrap_or(since_seq);
-    let correlation_id = format!("swarm-board-catchup:{task_id}:{max_seq}");
-    Some((
-        max_seq,
-        policy.board_lost_wakeup_reason,
-        policy.board_lost_wakeup_title_zh,
-        correlation_id,
-    ))
+    logic::not(unseen_seqs.is_empty()).then(|| {
+        let max_seq = unseen_seqs.iter().copied().max().unwrap_or(since_seq);
+        let correlation_id = format!("swarm-board-catchup:{task_id}:{max_seq}");
+        (
+            max_seq,
+            policy.board_lost_wakeup_reason,
+            policy.board_lost_wakeup_title_zh,
+            correlation_id,
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -377,11 +405,12 @@ fn detect_explicit_delegated_reviewer_verdict(
     ctx: &DelegatedTurnFinishContext<'_>,
     req: DelegatedTurnFinishRequest,
 ) -> Result<DetectedDelegatedReviewerVerdictPort, String> {
-    let parsed_reviewer = if req.subagent_role == Some(SubagentRole::Reviewer) {
-        parse_explicit_delegated_review_verdict(ctx.result)
-    } else {
-        None
-    };
+    let parsed_reviewer = mux::mux2_lazy(
+        cmp::eq(req.subagent_role, Some(SubagentRole::Reviewer)),
+        ctx,
+        |ctx| parse_explicit_delegated_review_verdict(ctx.result),
+        |_| None,
+    );
     Ok(DetectedDelegatedReviewerVerdictPort { parsed_reviewer })
 }
 
@@ -465,14 +494,11 @@ pub struct TurnEndJournalMutationContext<'a> {
 }
 
 #[derive(Debug, Clone)]
-pub enum PreCheckpointUpdatesPort {
-    Rollback {
-        rollback_event: BTreeMap<String, Value>,
-    },
-    CheckpointUpdates {
-        turn_count: u64,
-        pre_updates: Vec<(&'static str, BTreeMap<String, Value>)>,
-    },
+pub struct PreCheckpointUpdatesPort {
+    pub is_rollback: bool,
+    pub rollback_event: Option<BTreeMap<String, Value>>,
+    pub turn_count: u64,
+    pub pre_updates: Vec<(&'static str, BTreeMap<String, Value>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -489,75 +515,110 @@ pub enum AdmittedTurnEndJournalMutationPlan {
     },
 }
 
+fn build_rollback_event(ctx: &TurnEndJournalMutationContext<'_>) -> BTreeMap<String, Value> {
+    let mut rb = BTreeMap::from([
+        (
+            "checkpointId".into(),
+            json!(format!("rb-{}", ctx.rollback_short_id)),
+        ),
+        (
+            "reason".into(),
+            json!(ctx
+                .raw_rollback_reason
+                .unwrap_or(ctx.policy.default_rollback_reason_zh)),
+        ),
+        ("summary".into(), json!(ctx.admitted.summary)),
+    ]);
+    ctx.raw_rollback_to_cid
+        .or(ctx.authorized_checkpoint_id)
+        .map(|parent_cid| {
+            rb.insert("parentCheckpointId".into(), json!(parent_cid));
+        })
+        .unwrap_or(());
+    ctx.raw_purpose
+        .map(|p| {
+            rb.insert("purpose".into(), json!(p));
+        })
+        .unwrap_or(());
+    rb
+}
+
+fn build_pre_checkpoint_updates(ctx: &TurnEndJournalMutationContext<'_>) -> Vec<(&'static str, BTreeMap<String, Value>)> {
+    let mut pre_updates = Vec::new();
+    ctx.admitted
+        .parsed_delivery_outcome
+        .map(|parsed| {
+            let mut upd = BTreeMap::new();
+            upd.insert(
+                "deliveryOutcome".into(),
+                Value::String(parsed.as_str().to_string()),
+            );
+            pre_updates.push(("deliveryOutcome", upd));
+        })
+        .unwrap_or(());
+    logic::or(
+        ctx.admitted.wait_since_board_seq.is_some(),
+        ctx.admitted.wake_on_board.is_some(),
+    )
+    .then(|| {
+        let mut upd = BTreeMap::new();
+        ctx.admitted
+            .wait_since_board_seq
+            .map(|seq| {
+                upd.insert("lastBoardSeq".into(), Value::from(seq));
+            })
+            .unwrap_or(());
+        ctx.admitted
+            .wake_on_board
+            .as_ref()
+            .map(|mode| {
+                upd.insert("wakeOnBoard".into(), Value::String(mode.clone()));
+            })
+            .unwrap_or(());
+        pre_updates.push(("Swarm Board 游标", upd));
+    })
+    .unwrap_or(());
+    pre_updates
+}
+
 fn resolve_rollback_or_pre_checkpoint_updates(
     ctx: &TurnEndJournalMutationContext<'_>,
     req: TurnEndJournalMutationRequest,
 ) -> Result<PreCheckpointUpdatesPort, String> {
-    if req.effect == CloseTurnEffectKind::Rollback {
-        let mut rb = BTreeMap::from([
-            (
-                "checkpointId".into(),
-                json!(format!("rb-{}", ctx.rollback_short_id)),
-            ),
-            (
-                "reason".into(),
-                json!(ctx
-                    .raw_rollback_reason
-                    .unwrap_or(ctx.policy.default_rollback_reason_zh)),
-            ),
-            ("summary".into(), json!(ctx.admitted.summary)),
-        ]);
-        if let Some(parent_cid) = ctx.raw_rollback_to_cid.or(ctx.authorized_checkpoint_id) {
-            rb.insert("parentCheckpointId".into(), json!(parent_cid));
-        }
-        if let Some(p) = ctx.raw_purpose {
-            rb.insert("purpose".into(), json!(p));
-        }
-        return Ok(PreCheckpointUpdatesPort::Rollback { rollback_event: rb });
-    }
-
-    let mut pre_updates = Vec::new();
-    if let Some(parsed) = ctx.admitted.parsed_delivery_outcome {
-        let mut upd = BTreeMap::new();
-        upd.insert(
-            "deliveryOutcome".into(),
-            Value::String(parsed.as_str().to_string()),
-        );
-        pre_updates.push(("deliveryOutcome", upd));
-    }
-    if ctx.admitted.wait_since_board_seq.is_some() || ctx.admitted.wake_on_board.is_some() {
-        let mut upd = BTreeMap::new();
-        if let Some(seq) = ctx.admitted.wait_since_board_seq {
-            upd.insert("lastBoardSeq".into(), Value::from(seq));
-        }
-        if let Some(ref mode) = ctx.admitted.wake_on_board {
-            upd.insert("wakeOnBoard".into(), Value::String(mode.clone()));
-        }
-        pre_updates.push(("Swarm Board 游标", upd));
-    }
-
-    Ok(PreCheckpointUpdatesPort::CheckpointUpdates {
-        turn_count: req.turn_count,
-        pre_updates,
-    })
+    Ok(mux::mux2_owned(
+        cmp::eq(req.effect, CloseTurnEffectKind::Rollback),
+        PreCheckpointUpdatesPort {
+            is_rollback: true,
+            rollback_event: Some(build_rollback_event(ctx)),
+            turn_count: req.turn_count,
+            pre_updates: Vec::new(),
+        },
+        PreCheckpointUpdatesPort {
+            is_rollback: false,
+            rollback_event: None,
+            turn_count: req.turn_count,
+            pre_updates: build_pre_checkpoint_updates(ctx),
+        },
+    ))
 }
 
 fn build_turn_end_checkpoint_mutation_spec(
     ctx: &TurnEndJournalMutationContext<'_>,
     port: PreCheckpointUpdatesPort,
 ) -> Result<AdmittedTurnEndJournalMutationPlan, String> {
-    match port {
-        PreCheckpointUpdatesPort::Rollback { rollback_event } => {
-            Ok(AdmittedTurnEndJournalMutationPlan::Rollback { rollback_event })
-        }
-        PreCheckpointUpdatesPort::CheckpointUpdates {
-            turn_count,
-            pre_updates,
-        } => {
+    mux::mux2_lazy(
+        port.is_rollback,
+        port,
+        |port| {
+            Ok(AdmittedTurnEndJournalMutationPlan::Rollback {
+                rollback_event: port.rollback_event.unwrap_or_default(),
+            })
+        },
+        |port| {
             let checkpoint_input = CommitCheckpointInput {
                 outcome: ctx.admitted.outcome.clone(),
                 summary: ctx.admitted.summary.clone(),
-                turn_count,
+                turn_count: port.turn_count,
                 compressed: Some(CompressedCheckpoint {
                     summary: ctx.admitted.summary.clone(),
                     purpose: ctx.raw_purpose.map(String::from),
@@ -570,14 +631,14 @@ fn build_turn_end_checkpoint_mutation_spec(
                 recovery_state: None,
             };
             Ok(AdmittedTurnEndJournalMutationPlan::CommitCheckpoint {
-                pre_updates,
+                pre_updates: port.pre_updates,
                 checkpoint_input,
                 turn_end_task_status: ctx.admitted.turn_end_task_status,
                 retain_from_queue: ctx.admitted.retain_from_queue,
                 update_in_memory_task: ctx.admitted.update_in_memory_task,
             })
-        }
-    }
+        },
+    )
 }
 
 /// Compile-time validated pure circuit #2: constructs the atomic task-journal mutation plan
@@ -670,75 +731,96 @@ fn adjudicate_post_commit_effect_choreography(
     })
 }
 
+fn standby_waiting_children(route: TurnEndPostCommitRoute) -> Option<bool> {
+    let TurnEndPostCommitRoute::BoardLostWakeupStandby { waiting_children } = route else {
+        return None;
+    };
+    Some(waiting_children)
+}
+
+fn is_authorized_return_route(route: TurnEndPostCommitRoute) -> bool {
+    let TurnEndPostCommitRoute::AuthorizedReturnHandoff = route else {
+        return false;
+    };
+    true
+}
+
+fn resolve_conclusion_body(ctx: &TurnEndPostCommitContext<'_>) -> String {
+    let explicit_summary = ctx.admitted.user_summary.trim();
+    let explicit_ready = logic::and(
+        ctx.admitted.explicit_user_summary_provided,
+        logic::not(explicit_summary.is_empty()),
+    );
+    let fallback = ctx
+        .committed
+        .checkpoint
+        .as_ref()
+        .and_then(|c| c.compressed.as_ref())
+        .and_then(|cc| cc.result.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            let us = ctx.admitted.user_summary.trim();
+            mux::mux2(
+                logic::not(us.is_empty()),
+                us,
+                ctx.admitted.summary.as_str(),
+            )
+        });
+    mux::mux2_owned(
+        explicit_ready,
+        explicit_summary.to_string(),
+        fallback.to_string(),
+    )
+}
+
 fn synthesize_board_catchup_and_review_ok_notices(
     ctx: &TurnEndPostCommitContext<'_>,
     port: PostCommitChoreographyPort,
 ) -> Result<AdmittedTurnEndPostCommitPlan, String> {
-    let (wait_or_idle_broadcast, board_catchup_since_seq) = match port.route {
-        TurnEndPostCommitRoute::BoardLostWakeupStandby { waiting_children } => {
-            let payload = if waiting_children {
-                json!({ "taskId": ctx.task_id, "standbyWaitingChildren": true })
-            } else {
-                json!({ "taskId": ctx.task_id, "idleYielded": true })
-            };
+    let (wait_or_idle_broadcast, board_catchup_since_seq) =
+        standby_waiting_children(port.route).map_or((None, None), |waiting_children| {
+            let payload = mux::mux2_owned(
+                waiting_children,
+                json!({ "taskId": ctx.task_id, "standbyWaitingChildren": true }),
+                json!({ "taskId": ctx.task_id, "idleYielded": true }),
+            );
             let since_seq = ctx
                 .admitted
                 .wait_since_board_seq
                 .or(ctx.committed.last_board_seq);
             (Some(payload), since_seq)
-        }
-        _ => (None, None),
-    };
+        });
 
-    let review_ok_board_message = if port.route == TurnEndPostCommitRoute::AuthorizedReturnHandoff
-        && port.req.post_review_ok_board_message
-    {
-        Some(format!(
+    let review_ok_ready = logic::and(
+        is_authorized_return_route(port.route),
+        port.req.post_review_ok_board_message,
+    );
+    let review_ok_board_message = review_ok_ready.then(|| {
+        format!(
             "[review ok] Reviewer `{}`（{}）验收通过（reviewedVersion={:?}）：{}",
             ctx.committed.task_id,
             ctx.committed.title,
             ctx.admitted.reviewed_delivery_version,
             ctx.admitted.user_summary
-        ))
-    } else {
-        None
-    };
+        )
+    });
 
-    let auto_rename_project = match (ctx.snap_project_id, ctx.admitted.auto_project_name.as_deref())
-    {
-        (Some(pid), Some(name)) => Some((pid.to_string(), name.to_string())),
-        _ => None,
-    };
+    let auto_rename_project = ctx
+        .snap_project_id
+        .zip(ctx.admitted.auto_project_name.as_deref())
+        .map(|(pid, name)| (pid.to_string(), name.to_string()));
 
     let user_delivery_mode = evaluate_turn_end_user_delivery(
         port.req.effect,
         port.req.emit_user_chat,
         port.req.has_inflight_delegations,
     );
-    let conclusion_body = (user_delivery_mode == TurnEndUserDeliveryMode::StructuredConclusionCard)
-        .then(|| {
-            if ctx.admitted.explicit_user_summary_provided
-                && !ctx.admitted.user_summary.trim().is_empty()
-            {
-                return ctx.admitted.user_summary.trim().to_string();
-            }
-            ctx.committed
-                .checkpoint
-                .as_ref()
-                .and_then(|c| c.compressed.as_ref())
-                .and_then(|cc| cc.result.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| {
-                    let us = ctx.admitted.user_summary.trim();
-                    if !us.is_empty() {
-                        us
-                    } else {
-                        ctx.admitted.summary.as_str()
-                    }
-                })
-                .to_string()
-        });
+    let conclusion_body = cmp::eq(
+        user_delivery_mode,
+        TurnEndUserDeliveryMode::StructuredConclusionCard,
+    )
+    .then(|| resolve_conclusion_body(ctx));
 
     Ok(AdmittedTurnEndPostCommitPlan {
         ensure_checkpoint_index: port.ensure_checkpoint_index,
@@ -863,40 +945,60 @@ fn adjudicate_delegated_outcome_notice_kind(
 
 fn format_inline_child_telemetry(ctx: &DelegatedOutcomeNoticeContext<'_>) -> String {
     let mut sections = Vec::new();
-    if !ctx.changed_files.is_empty() {
-        let shown: Vec<&str> = ctx.changed_files.iter().take(15).map(String::as_str).collect();
-        let extra = ctx.changed_files.len().saturating_sub(shown.len());
-        let suffix = if extra > 0 {
-            format!("（另有 {} 个文件未展开）", extra)
-        } else {
-            String::new()
-        };
-        sections.push(format!(
-            "变更文件（共 {} 个）：{}{}",
-            ctx.changed_files.len(),
-            shown.join(", "),
-            suffix
-        ));
-    }
-    if let Some(ver) = ctx
-        .latest_verification
+    logic::not(ctx.changed_files.is_empty())
+        .then(|| {
+            let shown: Vec<&str> = ctx
+                .changed_files
+                .iter()
+                .take(15)
+                .map(String::as_str)
+                .collect();
+            let extra = ctx.changed_files.len().saturating_sub(shown.len());
+            let suffix = mux::mux2_owned(
+                extra > 0,
+                format!("（另有 {} 个文件未展开）", extra),
+                String::new(),
+            );
+            sections.push(format!(
+                "变更文件（共 {} 个）：{}{}",
+                ctx.changed_files.len(),
+                shown.join(", "),
+                suffix
+            ));
+        })
+        .unwrap_or(());
+    ctx.latest_verification
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        sections.push(format!("最近验证回执：{}", ver));
-    }
-    if let Some(tier) = ctx
-        .review_tier_label
+        .map(|ver| {
+            sections.push(format!("最近验证回执：{}", ver));
+        })
+        .unwrap_or(());
+    ctx.review_tier_label
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        sections.push(format!("建议审查分级：{}", tier));
-    }
-    if sections.is_empty() {
-        String::new()
-    } else {
-        format!("\n{}", sections.join("\n"))
-    }
+        .map(|tier| {
+            sections.push(format!("建议审查分级：{}", tier));
+        })
+        .unwrap_or(());
+    mux::mux2_owned(
+        sections.is_empty(),
+        String::new(),
+        format!("\n{}", sections.join("\n")),
+    )
+}
+
+fn delegated_reply_format_rule(ctx: &DelegatedOutcomeNoticeContext<'_>) -> &'static str {
+    let is_concise_l0 = logic::or(
+        ctx.review_tier_label
+            .is_some_and(|t| t.starts_with("L0")),
+        logic::and(ctx.changed_files.len() <= 3, ctx.receipt.is_none()),
+    );
+    mux::mux2(
+        is_concise_l0,
+        "`userReply` 直接用精炼结论（建议 <= 5 行，写清结论/改动文件与验证结果，免写四段式长文模板），严禁只回「已在上一条回复交付」等空话。",
+        "`userReply` 将与终结 checkpoint 同步生成唯一一张结构化 Summary 卡片，必须直接呈现最终结论/核心产物或报告路径、验证证据与待定决策，按【结论摘要】【执行来龙去脉】【核心结果与证据】【遗留问题与下一步】写全，严禁只回「已在上一条回复交付」等空话。",
+    )
 }
 
 fn format_delegated_outcome_notice(
@@ -904,54 +1006,64 @@ fn format_delegated_outcome_notice(
     kind: DelegatedOutcomeNoticeKind,
 ) -> Result<String, String> {
     let inline_meta = format_inline_child_telemetry(ctx);
-    let text = match kind {
-        DelegatedOutcomeNoticeKind::ReviewerReceiptJson => json!({
-            "kind": "review_handoff",
-            "reviewerTaskId": ctx.task_id,
-            "currentDeliveryVersion": ctx.current_delivery_version,
-            "reviewedDeliveryVersion": ctx.receipt.and_then(|r| r.reviewed_delivery_version),
-            "receipt": ctx.receipt,
-        })
-        .to_string(),
-        DelegatedOutcomeNoticeKind::ReviewerPlainNotice => format!(
-            "[派发任务结果通知]\nReviewer 子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n结果/原因：{}",
-            ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail
-        ),
-        DelegatedOutcomeNoticeKind::InternalLeaderChildReturn => format!(
-            "[子任务结果回报]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n交付结果：\n{}{}\n\n以上摘要、变更文件与验证回执已由内核内联，请直接决策下一步（如 L0 可直接收口、L1 等全部切片完再派 1 次汇总 Reviewer、L2 必派 Reviewer），无需重复调用 swarm.list / swarm.read / comm.inbox。",
-            ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta
-        ),
-        DelegatedOutcomeNoticeKind::UserFacingChildCloseout => {
-            let is_concise_l0 = ctx
-                .review_tier_label
-                .is_some_and(|t| t.starts_with("L0"))
-                || (ctx.changed_files.len() <= 3 && ctx.receipt.is_none());
-            let reply_format_rule = if is_concise_l0 {
-                "`userReply` 直接用精炼结论（建议 <= 5 行，写清结论/改动文件与验证结果，免写四段式长文模板），严禁只回「已在上一条回复交付」等空话。"
-            } else {
-                "`userReply` 将与终结 checkpoint 同步生成唯一一张结构化 Summary 卡片，必须直接呈现最终结论/核心产物或报告路径、验证证据与待定决策，按【结论摘要】【执行来龙去脉】【核心结果与证据】【遗留问题与下一步】写全，严禁只回「已在上一条回复交付」等空话。"
-            };
-            format!(
-                "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}{}\n\n请立即核对以上结果并推进父任务收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性关闭主会话（框架会自动级联关闭已交付下级任务；严禁把 `userReply` 传给子任务 ID）；\n2. {}\n3. 若子任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
-                ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta, reply_format_rule
+    let text = mux::mux2_lazy(
+        cmp::eq(kind, DelegatedOutcomeNoticeKind::ReviewerReceiptJson),
+        (),
+        |_| {
+            json!({
+                "kind": "review_handoff",
+                "reviewerTaskId": ctx.task_id,
+                "currentDeliveryVersion": ctx.current_delivery_version,
+                "reviewedDeliveryVersion": ctx.receipt.and_then(|r| r.reviewed_delivery_version),
+                "receipt": ctx.receipt,
+            })
+            .to_string()
+        },
+        |_| {
+            mux::mux2_lazy(
+                cmp::eq(kind, DelegatedOutcomeNoticeKind::ReviewerPlainNotice),
+                (),
+                |_| {
+                    format!(
+                        "[派发任务结果通知]\nReviewer 子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n结果/原因：{}",
+                        ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail
+                    )
+                },
+                |_| {
+                    mux::mux2_lazy(
+                        cmp::eq(kind, DelegatedOutcomeNoticeKind::InternalLeaderChildReturn),
+                        (),
+                        |_| {
+                            format!(
+                                "[子任务结果回报]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n交付结果：\n{}{}\n\n以上摘要、变更文件与验证回执已由内核内联，请直接决策下一步（如 L0 可直接收口、L1 等全部切片完再派 1 次汇总 Reviewer、L2 必派 Reviewer），无需重复调用 swarm.list / swarm.read / comm.inbox。",
+                                ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta
+                            )
+                        },
+                        |_| {
+                            mux::mux2_lazy(
+                                cmp::eq(kind, DelegatedOutcomeNoticeKind::UserFacingChildCloseout),
+                                (),
+                                |_| {
+                                    let reply_format_rule = delegated_reply_format_rule(ctx);
+                                    format!(
+                                        "[派发任务结果通知 · 必须向用户交代]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}{}\n\n请立即核对以上结果并推进父任务收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性关闭主会话（框架会自动级联关闭已交付下级任务；严禁把 `userReply` 传给子任务 ID）；\n2. {}\n3. 若子任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
+                                        ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta, reply_format_rule
+                                    )
+                                },
+                                |_| {
+                                    let reply_format_rule = delegated_reply_format_rule(ctx);
+                                    format!(
+                                        "[派发任务结果通知 · 必须向用户交代]\n你派发的并行任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}{}\n\n请向用户汇报结论并按需收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性完成本轮交付（框架会自动级联收口已交付的派生任务；严禁把 `userReply` 传给子任务 ID）；\n2. {}\n3. 若任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
+                                        ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta, reply_format_rule
+                                    )
+                                },
+                            )
+                        },
+                    )
+                },
             )
-        }
-        DelegatedOutcomeNoticeKind::UserFacingDetachedCloseout => {
-            let is_concise_l0 = ctx
-                .review_tier_label
-                .is_some_and(|t| t.starts_with("L0"))
-                || (ctx.changed_files.len() <= 3 && ctx.receipt.is_none());
-            let reply_format_rule = if is_concise_l0 {
-                "`userReply` 直接用精炼结论（建议 <= 5 行，写清结论/改动文件与验证结果，免写四段式长文模板），严禁只回「已在上一条回复交付」等空话。"
-            } else {
-                "`userReply` 将与终结 checkpoint 同步生成唯一一张结构化 Summary 卡片，必须直接呈现最终结论/核心产物或报告路径、验证证据与待定决策，按【结论摘要】【执行来龙去脉】【核心结果与证据】【遗留问题与下一步】写全，严禁只回「已在上一条回复交付」等空话。"
-            };
-            format!(
-                "[派发任务结果通知 · 必须向用户交代]\n你派发的并行任务「{}」（{}，执行方 {}）已进入「{}」状态。\n执行方完整交付结果：\n{}{}\n\n请向用户汇报结论并按需收口：\n1. 若已可向用户交付，请直接调用当前主会话的 `task.close(taskId=\"\", outcome=\"succeeded\", summary=\"一句简短总结\", userReply=\"...\")` 一次性完成本轮交付（框架会自动级联收口已交付的派生任务；严禁把 `userReply` 传给子任务 ID）；\n2. {}\n3. 若任务失败/受阻/停止，请决定重试改派或向用户清晰说明原因与下一步。",
-                ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta, reply_format_rule
-            )
-        }
-    };
+        },
+    );
     Ok(text)
 }
 

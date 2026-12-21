@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S5 Turn Close & Ownership Return Settlement (`S5_OWNERSHIP_RETURN_SETTLEMENT`,
 //! `S5_HYBRID_PEER_HANDOFF_SETTLEMENT`):
 //! pure, zero-IO `#[appsdk_chip_compiler::compile_chips(typed)]` `CompositeChip` circuits and
@@ -26,6 +27,7 @@ use ha_types::{
     SubagentRole, TaskSnapshot, TaskStage, TaskStatus, TicketRecord,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic, mux};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -167,12 +169,15 @@ pub fn evaluate_ticket_delivery_outcome_pure(
     explicit: Option<DeliveryOutcome>,
 ) -> Result<DeliveryOutcome, String> {
     let recorded = rec.remote_delivery_outcome.or(linked_task_outcome);
-    let has_rejected_conflict = matches!(
-        (explicit, recorded),
-        (Some(requested), Some(current))
-            if (requested == DeliveryOutcome::Rejected || current == DeliveryOutcome::Rejected)
-                && requested != current
-    );
+    let has_rejected_conflict = explicit.zip(recorded).is_some_and(|(requested, current)| {
+        logic::and(
+            logic::or(
+                cmp::eq(requested, DeliveryOutcome::Rejected),
+                cmp::eq(current, DeliveryOutcome::Rejected),
+            ),
+            cmp::ne(requested, current),
+        )
+    });
     let exempt = lookup_admission_by_wire_kind(&rec.kind)
         .is_some_and(|row| row.review_policy == DispatchReviewPolicy::Exempt);
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
@@ -186,21 +191,47 @@ pub fn evaluate_ticket_delivery_outcome_pure(
     .expect("TICKET_DELIVERY_OUTCOME_DECISION_TABLE must be exhaustive")
     .decision;
 
-    match decision {
-        TicketDeliveryOutcomeDecision::RejectConflict => Err(format!(
-            "Ticket {} deliveryOutcome 与当前绑定 Task 的结构化结果不一致",
-            rec.ticket_id
-        )),
-        TicketDeliveryOutcomeDecision::UseExplicit => Ok(explicit.expect("checked has_explicit")),
-        TicketDeliveryOutcomeDecision::UseRecorded => Ok(recorded.expect("checked has_recorded")),
-        TicketDeliveryOutcomeDecision::DefaultExemptVerified => {
-            Ok(DeliveryOutcome::VerifiedDelivered)
-        }
-        TicketDeliveryOutcomeDecision::MissingStructuredOutcome => Err(format!(
-            "Ticket {} 缺少结构化 deliveryOutcome，不能凭摘要或 ReviewReceipt 核销",
-            rec.ticket_id
-        )),
-    }
+    let state = (rec.ticket_id.as_str(), explicit, recorded);
+    mux::mux2_lazy(
+        cmp::eq(decision, TicketDeliveryOutcomeDecision::RejectConflict),
+        state,
+        |(ticket_id, _, _)| {
+            Err(format!(
+                "Ticket {} deliveryOutcome 与当前绑定 Task 的结构化结果不一致",
+                ticket_id
+            ))
+        },
+        |state| {
+            mux::mux2_lazy(
+                cmp::eq(decision, TicketDeliveryOutcomeDecision::UseExplicit),
+                state,
+                |(_, explicit, _)| Ok(explicit.expect("checked has_explicit")),
+                |state| {
+                    mux::mux2_lazy(
+                        cmp::eq(decision, TicketDeliveryOutcomeDecision::UseRecorded),
+                        state,
+                        |(_, _, recorded)| Ok(recorded.expect("checked has_recorded")),
+                        |state| {
+                            mux::mux2_lazy(
+                                cmp::eq(
+                                    decision,
+                                    TicketDeliveryOutcomeDecision::DefaultExemptVerified,
+                                ),
+                                state,
+                                |_| Ok(DeliveryOutcome::VerifiedDelivered),
+                                |(ticket_id, _, _)| {
+                                    Err(format!(
+                                        "Ticket {} 缺少结构化 deliveryOutcome，不能凭摘要或 ReviewReceipt 核销",
+                                        ticket_id
+                                    ))
+                                },
+                            )
+                        },
+                    )
+                },
+            )
+        },
+    )
 }
 
 /// Resolves `DispatchReviewPolicy` for a ticket wire `kind`.
@@ -208,11 +239,11 @@ pub fn resolve_ticket_wire_review_policy(kind: &str) -> DispatchReviewPolicy {
     lookup_admission_by_wire_kind(kind)
         .map(|r| r.review_policy)
         .unwrap_or_else(|| {
-            if ticket_kind_requires_review(kind) {
-                DispatchReviewPolicy::RequiredOnEngineeringDelivery
-            } else {
-                DispatchReviewPolicy::Exempt
-            }
+            mux::mux2(
+                ticket_kind_requires_review(kind),
+                DispatchReviewPolicy::RequiredOnEngineeringDelivery,
+                DispatchReviewPolicy::Exempt,
+            )
         })
 }
 
@@ -302,21 +333,41 @@ pub fn verify_remote_ticket_report_fact(
     .expect("REMOTE_REPORT_PROOF_DECISION_TABLE must be exhaustive")
     .verdict;
 
-    match (verdict, proof) {
-        (RemoteReportProofVerdict::MissingPath, _) | (_, None) => ReviewReportFileFact::MissingPath,
-        (RemoteReportProofVerdict::PathMismatch, Some(p)) => ReviewReportFileFact::PathMismatch {
-            path: p.review_report_path.clone(),
-            receipt_path: receipt.report_path.clone().unwrap_or_default(),
+    let missing_path = logic::or(
+        cmp::eq(verdict, RemoteReportProofVerdict::MissingPath),
+        proof.is_none(),
+    );
+    mux::mux2_lazy(
+        missing_path,
+        proof,
+        |_| ReviewReportFileFact::MissingPath,
+        |proof| {
+            let p = proof.expect("proof present");
+            let receipt_path = receipt.report_path.clone().unwrap_or_default();
+            mux::mux2_lazy(
+                cmp::eq(verdict, RemoteReportProofVerdict::PathMismatch),
+                p,
+                |p| ReviewReportFileFact::PathMismatch {
+                    path: p.review_report_path.clone(),
+                    receipt_path,
+                },
+                |p| {
+                    mux::mux2_lazy(
+                        cmp::eq(verdict, RemoteReportProofVerdict::TooShort),
+                        p,
+                        |p| ReviewReportFileFact::TooShort {
+                            path: p.review_report_path.clone(),
+                            bytes: p.review_report_bytes,
+                        },
+                        |p| ReviewReportFileFact::Valid {
+                            path: p.review_report_path.clone(),
+                            bytes: p.review_report_bytes,
+                        },
+                    )
+                },
+            )
         },
-        (RemoteReportProofVerdict::TooShort, Some(p)) => ReviewReportFileFact::TooShort {
-            path: p.review_report_path.clone(),
-            bytes: p.review_report_bytes,
-        },
-        (RemoteReportProofVerdict::Valid, Some(p)) => ReviewReportFileFact::Valid {
-            path: p.review_report_path.clone(),
-            bytes: p.review_report_bytes,
-        },
-    }
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -387,6 +438,22 @@ pub const DELEGATED_STEP_ROLE_LABEL_TABLE: &[DelegatedStepRoleLabelRule] = &[
 
 /// Folds direct standard child tasks into deterministic `delegated_steps` JSON summaries
 /// for `TaskConclusionMeta`.
+fn task_status_outcome_fallback(status: TaskStatus) -> &'static str {
+    mux::mux2(
+        cmp::eq(status, TaskStatus::Succeeded),
+        "succeeded",
+        mux::mux2(
+            cmp::eq(status, TaskStatus::Failed),
+            "failed",
+            mux::mux2(
+                cmp::eq(status, TaskStatus::Blocked),
+                "blocked",
+                mux::mux2(cmp::eq(status, TaskStatus::Stopped), "stopped", "running"),
+            ),
+        ),
+    )
+}
+
 pub fn fold_delegated_conclusion_steps<'a, I>(
     parent_task_id: &str,
     all_tasks: I,
@@ -424,13 +491,7 @@ where
                 .checkpoint
                 .as_ref()
                 .map(|ck| ck.outcome.as_str())
-                .unwrap_or_else(|| match c.status {
-                    TaskStatus::Succeeded => "succeeded",
-                    TaskStatus::Failed => "failed",
-                    TaskStatus::Blocked => "blocked",
-                    TaskStatus::Stopped => "stopped",
-                    _ => "running",
-                });
+                .unwrap_or_else(|| task_status_outcome_fallback(c.status));
             let step_summary: String = c
                 .checkpoint
                 .as_ref()
@@ -465,14 +526,43 @@ pub fn validate_resumed_review_return_event(
     report_path: Option<&str>,
     version: Option<u64>,
 ) -> Result<Option<(String, ReviewReceipt)>, String> {
-    if current.subagent_role != Some(SubagentRole::Reviewer) {
-        return Ok(None);
-    }
+    mux::mux2_lazy(
+        cmp::eq(current.subagent_role, Some(SubagentRole::Reviewer)),
+        (),
+        |_| Ok(None),
+        |_| {
+            validate_resumed_review_return_event_body(
+                current,
+                events,
+                holder,
+                outcome,
+                verdict,
+                report_path,
+                version,
+            )
+        },
+    )
+}
+
+fn validate_resumed_review_return_event_body(
+    current: &TaskSnapshot,
+    events: &[JournalEntry],
+    holder: &str,
+    outcome: &str,
+    verdict: Option<&str>,
+    report_path: Option<&str>,
+    version: Option<u64>,
+) -> Result<Option<(String, ReviewReceipt)>, String> {
     let id = current.task_id.as_str();
     let Some(event) = events
         .iter()
         .rev()
-        .take_while(|e| !matches!(e.kind.as_str(), "task.reopened" | "task.started"))
+        .take_while(|e| {
+            logic::not(logic::or(
+                cmp::eq(e.kind.as_str(), "task.reopened"),
+                cmp::eq(e.kind.as_str(), "task.started"),
+            ))
+        })
         .find(|e| {
             e.kind == "task.handoff"
                 && e.data.get("ownerEpoch").and_then(Value::as_u64) == Some(current.owner_epoch)
@@ -490,22 +580,25 @@ pub fn validate_resumed_review_return_event(
         .get("toOwner")
         .and_then(Value::as_str)
         .ok_or_else(|| "review handoff missing receiver".to_string())?;
-    if current.current_owner.as_deref() != Some(target)
-        || receipt.reviewer_agent_key != holder
-        || receipt.reviewer_task_id != id
-        || receipt.reviewed_task_id != current.parent_task_id
-        || receipt.reviewed_delivery_version != version
-        || receipt.report_path.as_deref() != report_path
-        || Some(receipt.verdict.as_str()) != resolve_review_verdict(verdict, outcome)?
-        || event.data.get("reason").and_then(Value::as_str)
-            != Some(
-                evaluate_ownership_return_disposition(outcome, current.subagent_role)?
-                    .handoff_reason,
-            )
-    {
-        return Err(format!("conflicting review return for {id}"));
-    }
-    Ok(Some((target.to_string(), receipt)))
+    let disposition = evaluate_ownership_return_disposition(outcome, current.subagent_role)?;
+    let expected_verdict = resolve_review_verdict(verdict, outcome)?;
+    let checks = [
+        current.current_owner.as_deref() != Some(target),
+        receipt.reviewer_agent_key != holder,
+        receipt.reviewer_task_id != id,
+        receipt.reviewed_task_id != current.parent_task_id,
+        receipt.reviewed_delivery_version != version,
+        receipt.report_path.as_deref() != report_path,
+        Some(receipt.verdict.as_str()) != expected_verdict,
+        event.data.get("reason").and_then(Value::as_str) != Some(disposition.handoff_reason),
+    ];
+    let conflict = checks.into_iter().any(|mismatch| mismatch);
+    mux::mux2_lazy(
+        conflict,
+        (target, receipt),
+        |_| Err(format!("conflicting review return for {id}")),
+        |(target, receipt)| Ok(Some((target.to_string(), receipt))),
+    )
 }
 
 /// Pure non-blocking Manager Advisory folding over task journal entries: returns an advisory
@@ -521,40 +614,58 @@ pub fn evaluate_unproductive_handoff_advisory_from_events(
         .iter()
         .rev()
         .find(|e| {
-            matches!(
-                e.kind.as_str(),
-                "task.input" | "task.approval_resolved" | "checkpoint"
-            ) || (e.kind == "tool.result"
-                && e.data.get("ok").and_then(Value::as_bool) == Some(true)
-                && e.data.get("name").and_then(Value::as_str) != Some("task.handoff"))
+            logic::or(
+                logic::or3(
+                    cmp::eq(e.kind.as_str(), "task.input"),
+                    cmp::eq(e.kind.as_str(), "task.approval_resolved"),
+                    cmp::eq(e.kind.as_str(), "checkpoint"),
+                ),
+                logic::and(
+                    cmp::eq(e.kind.as_str(), "tool.result"),
+                    logic::and(
+                        cmp::eq(e.data.get("ok").and_then(Value::as_bool), Some(true)),
+                        cmp::ne(
+                            e.data.get("name").and_then(Value::as_str),
+                            Some("task.handoff"),
+                        ),
+                    ),
+                ),
+            )
         })
         .map(|e| e.seq)
         .unwrap_or(0);
     let norm_pair = |a: &str, b: &str| -> (String, String) {
-        if a <= b {
-            (a.to_string(), b.to_string())
-        } else {
-            (b.to_string(), a.to_string())
-        }
+        let (lo, hi) = mux::mux2(a <= b, (a, b), (b, a));
+        (lo.to_string(), hi.to_string())
     };
     let target_pair = norm_pair(from_owner, to_owner);
     let mut pair_bounces = 0usize;
-    for e in entries.iter().filter(|e| e.seq > last_progress_seq) {
-        if e.kind == "task.handoff" {
+    entries
+        .iter()
+        .filter(|e| {
+            logic::and(
+                e.seq > last_progress_seq,
+                cmp::eq(e.kind.as_str(), "task.handoff"),
+            )
+        })
+        .for_each(|e| {
             let a = e.data.get("fromOwner").and_then(Value::as_str).unwrap_or("");
             let b = e.data.get("toOwner").and_then(Value::as_str).unwrap_or("");
-            if !a.is_empty() && !b.is_empty() && norm_pair(a, b) == target_pair {
-                pair_bounces += 1;
-            }
-        }
-    }
-    if pair_bounces >= 6 {
-        Some(format!(
-            "Manager 提示：该任务在无新进展（无新 checkpoint/有效工具结果）的情况下已在 {from_owner} ↔ {to_owner} 之间连续往返 {pair_bounces} 次。请由显式 Manager 自行调用 task.inspect / checkpoint.read 核查细节，并决定调整方案或直接调用 task.close 停止关闭。"
-        ))
-    } else {
-        None
-    }
+            let matches_pair = logic::and4(
+                logic::not(a.is_empty()),
+                logic::not(b.is_empty()),
+                cmp::eq(norm_pair(a, b), target_pair.clone()),
+                true,
+            );
+            matches_pair
+                .then(|| {
+                    pair_bounces += 1;
+                })
+                .unwrap_or(());
+        });
+    (pair_bounces >= 6).then(|| format!(
+        "Manager 提示：该任务在无新进展（无新 checkpoint/有效工具结果）的情况下已在 {from_owner} ↔ {to_owner} 之间连续往返 {pair_bounces} 次。请由显式 Manager 自行调用 task.inspect / checkpoint.read 核查细节，并决定调整方案或直接调用 task.close 停止关闭。"
+    ))
 }
 
 /// Pure specification returned by `plan_review_report_write` for `review.write_report`.
@@ -578,14 +689,41 @@ pub fn plan_review_report_write(
     generated_at_rfc3339: &str,
 ) -> Result<AdmittedReviewReportWritePlan, String> {
     let content = raw_content.trim();
-    if content.len() < MIN_REVIEW_REPORT_BYTES {
-        return Err(format_agent_error(
-            AgentErrorCode::InvalidInput,
-            &format!(
-                "review.write_report 拒绝空/过短内容：审查报告必须至少 {MIN_REVIEW_REPORT_BYTES} 字节，包含核查文件、Gate 1 正确性实测证据、Gate 2 计划一致性核对及结论。"
-            ),
-        ));
-    }
+    mux::mux2_lazy(
+        content.len() < MIN_REVIEW_REPORT_BYTES,
+        (),
+        |_| {
+            Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                &format!(
+                    "review.write_report 拒绝空/过短内容：审查报告必须至少 {MIN_REVIEW_REPORT_BYTES} 字节，包含核查文件、Gate 1 正确性实测证据、Gate 2 计划一致性核对及结论。"
+                ),
+            ))
+        },
+        |_| {
+            plan_review_report_write_body(
+                snap,
+                task_id,
+                holder,
+                raw_content,
+                raw_title,
+                reviewer_events,
+                generated_at_rfc3339,
+            )
+        },
+    )
+}
+
+fn plan_review_report_write_body(
+    snap: &TaskSnapshot,
+    task_id: &str,
+    holder: &str,
+    raw_content: &str,
+    raw_title: Option<&str>,
+    reviewer_events: &[JournalEntry],
+    generated_at_rfc3339: &str,
+) -> Result<AdmittedReviewReportWritePlan, String> {
+    let content = raw_content.trim();
     let parent_task_id = snap
         .parent_task_id
         .as_deref()
@@ -633,11 +771,11 @@ pub fn plan_review_report_write(
     let safe_slug: String = slug_src
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
-                c
-            } else {
-                '-'
-            }
+            mux::mux2(
+                logic::or(c.is_ascii_alphanumeric(), ['-', '_', '.'].contains(&c)),
+                c,
+                '-',
+            )
         })
         .collect();
     let file_name = format!("{safe_slug}-{task_id}.md");
@@ -694,19 +832,21 @@ pub struct OwnershipReturnSettlementRequestBody {
 pub struct OwnershipReturnSettlementRequest(pub Box<OwnershipReturnSettlementRequestBody>);
 
 #[derive(Debug, Clone)]
-pub enum ResolvedOwnershipReceiverBody {
-    NoReturn,
-    Proceed {
-        req: OwnershipReturnSettlementRequestBody,
-        holder_role: ConsoleAgentRole,
-        is_non_explicit: bool,
-        target: String,
-        parent_unaccounted_delivery_sources: Vec<String>,
-        review_receipt: Option<ReviewReceipt>,
-        target_stage: TaskStage,
-        handoff_reason: &'static str,
-        delivery_card_status: &'static str,
-    },
+pub struct ResolvedOwnershipProceed {
+    pub req: OwnershipReturnSettlementRequestBody,
+    pub holder_role: ConsoleAgentRole,
+    pub is_non_explicit: bool,
+    pub target: String,
+    pub parent_unaccounted_delivery_sources: Vec<String>,
+    pub review_receipt: Option<ReviewReceipt>,
+    pub target_stage: TaskStage,
+    pub handoff_reason: &'static str,
+    pub delivery_card_status: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedOwnershipReceiverBody {
+    pub proceed: Option<ResolvedOwnershipProceed>,
 }
 
 /// Stage 1 -> Stage 2 port (`8B`).
@@ -741,6 +881,37 @@ pub enum AdmittedOwnershipReturnSettlement {
     Execute(Box<OwnershipReturnExecutionPlan>),
 }
 
+fn collect_parent_unaccounted_delivery_sources(
+    ctx: &OwnershipReturnContext<'_>,
+    snap: &TaskSnapshot,
+    task_id: &str,
+) -> Vec<String> {
+    let mut candidate_sources: Vec<String> = Vec::new();
+    for src in &snap.accounted_delivery_sources {
+        let tok = mux::mux2_owned(
+            src.starts_with("self:"),
+            format!("child:{task_id}:{src}"),
+            src.clone(),
+        );
+        logic::and(
+            logic::not(tok.trim().is_empty()),
+            logic::not(candidate_sources.iter().any(|x| x == &tok)),
+        )
+        .then(|| candidate_sources.push(tok))
+        .unwrap_or(());
+    }
+    candidate_sources
+        .into_iter()
+        .filter(|tok| {
+            logic::not(
+                ctx.parent_accounted_delivery_sources
+                    .iter()
+                    .any(|existing| existing == tok),
+            )
+        })
+        .collect()
+}
+
 fn resolve_ownership_return_receiver(
     ctx: &OwnershipReturnContext<'_>,
     req_box: OwnershipReturnSettlementRequest,
@@ -750,9 +921,12 @@ fn resolve_ownership_return_receiver(
     let task_id = snap.task_id.as_str();
     let holder = req.holder.as_str();
     let holder_role = ConsoleAgentRole::from_agent_key(holder);
-    let is_non_explicit = matches!(holder_role, ConsoleAgentRole::Implicit | ConsoleAgentRole::Memory);
+    let is_non_explicit = logic::or(
+        cmp::eq(holder_role, ConsoleAgentRole::Implicit),
+        cmp::eq(holder_role, ConsoleAgentRole::Memory),
+    );
 
-    let target = if is_non_explicit {
+    let lineage_target = || {
         let candidates = LineageReturnCandidates {
             parent_agent_key: ctx.parent_agent_key,
             ticket_issuer_key: ctx.ticket_issuer_key,
@@ -760,19 +934,28 @@ fn resolve_ownership_return_receiver(
             origin_initiator_key: Some(ctx.origin_initiator_key),
             project_id: snap.project_id.as_deref(),
         };
-        resolve_lineage_return_target(&candidates, holder, ctx.registered_agents)
-    } else {
-        let Some(dispatcher) = ctx
-            .parent_agent_key
-            .or(snap.creator_id.as_deref())
-            .map(str::trim)
-            .filter(|k| !k.is_empty() && *k != "user")
-        else {
-            return Ok(ResolvedOwnershipReceiverPort(Box::new(
-                ResolvedOwnershipReceiverBody::NoReturn,
-            )));
-        };
-        dispatcher.to_string()
+        Some(resolve_lineage_return_target(
+            &candidates,
+            holder,
+            ctx.registered_agents,
+        ))
+    };
+    let explicit_target = ctx
+        .parent_agent_key
+        .or(snap.creator_id.as_deref())
+        .map(str::trim)
+        .filter(|k| !k.is_empty() && *k != "user")
+        .map(str::to_string);
+    let target_opt = mux::mux2_lazy(
+        is_non_explicit,
+        explicit_target,
+        |_| lineage_target(),
+        |dispatcher| dispatcher,
+    );
+    let Some(target) = target_opt else {
+        return Ok(ResolvedOwnershipReceiverPort(Box::new(
+            ResolvedOwnershipReceiverBody { proceed: None },
+        )));
     };
 
     let is_subagent = snap.subagent_role.is_some()
@@ -780,40 +963,27 @@ fn resolve_ownership_return_receiver(
             .parent_task_id
             .as_deref()
             .is_some_and(|p| !p.trim().is_empty());
-    if target.trim().is_empty() || (target == holder && !is_subagent) {
+    let invalid_target = logic::or(
+        target.trim().is_empty(),
+        logic::and(target == holder, logic::not(is_subagent)),
+    );
+    let Some(()) = logic::not(invalid_target).then_some(()) else {
         return Ok(ResolvedOwnershipReceiverPort(Box::new(
-            ResolvedOwnershipReceiverBody::NoReturn,
+            ResolvedOwnershipReceiverBody { proceed: None },
         )));
-    }
+    };
 
-    let mut parent_unaccounted_delivery_sources = Vec::new();
-    if snap.subagent_role != Some(SubagentRole::Reviewer)
-        && snap
-            .parent_task_id
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty())
-    {
-        let mut candidate_sources: Vec<String> = Vec::new();
-        for src in &snap.accounted_delivery_sources {
-            let tok = if src.starts_with("self:") {
-                format!("child:{task_id}:{src}")
-            } else {
-                src.clone()
-            };
-            if !tok.trim().is_empty() && !candidate_sources.iter().any(|x| x == &tok) {
-                candidate_sources.push(tok);
-            }
-        }
-        for tok in candidate_sources {
-            if !ctx
-                .parent_accounted_delivery_sources
-                .iter()
-                .any(|existing| existing == &tok)
-            {
-                parent_unaccounted_delivery_sources.push(tok);
-            }
-        }
-    }
+    let has_parent_task_id = snap
+        .parent_task_id
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let wants_parent_sources = logic::and(
+        cmp::ne(snap.subagent_role, Some(SubagentRole::Reviewer)),
+        has_parent_task_id,
+    );
+    let parent_unaccounted_delivery_sources = wants_parent_sources
+        .then(|| collect_parent_unaccounted_delivery_sources(ctx, snap, task_id))
+        .unwrap_or_default();
 
     let review_receipt = snap
         .parent_task_id
@@ -837,16 +1007,18 @@ fn resolve_ownership_return_receiver(
     let disposition = evaluate_ownership_return_disposition(&req.outcome, snap.subagent_role)?;
 
     Ok(ResolvedOwnershipReceiverPort(Box::new(
-        ResolvedOwnershipReceiverBody::Proceed {
-            req,
-            holder_role,
-            is_non_explicit,
-            target,
-            parent_unaccounted_delivery_sources,
-            review_receipt,
-            target_stage: disposition.target_stage,
-            handoff_reason: disposition.handoff_reason,
-            delivery_card_status: disposition.delivery_card_status,
+        ResolvedOwnershipReceiverBody {
+            proceed: Some(ResolvedOwnershipProceed {
+                req,
+                holder_role,
+                is_non_explicit,
+                target,
+                parent_unaccounted_delivery_sources,
+                review_receipt,
+                target_stage: disposition.target_stage,
+                handoff_reason: disposition.handoff_reason,
+                delivery_card_status: disposition.delivery_card_status,
+            }),
         },
     )))
 }
@@ -855,7 +1027,7 @@ fn build_ownership_return_settlement_plan(
     ctx: &OwnershipReturnContext<'_>,
     resolved_box: ResolvedOwnershipReceiverPort,
 ) -> Result<AdmittedOwnershipReturnSettlement, String> {
-    let (
+    let Some(ResolvedOwnershipProceed {
         req,
         holder_role,
         is_non_explicit,
@@ -865,42 +1037,24 @@ fn build_ownership_return_settlement_plan(
         target_stage,
         handoff_reason,
         delivery_card_status,
-    ) = match *resolved_box.0 {
-        ResolvedOwnershipReceiverBody::NoReturn => {
-            return Ok(AdmittedOwnershipReturnSettlement::NoReturn);
-        }
-        ResolvedOwnershipReceiverBody::Proceed {
-            req,
-            holder_role,
-            is_non_explicit,
-            target,
-            parent_unaccounted_delivery_sources,
-            review_receipt,
-            target_stage,
-            handoff_reason,
-            delivery_card_status,
-        } => (
-            req,
-            holder_role,
-            is_non_explicit,
-            target,
-            parent_unaccounted_delivery_sources,
-            review_receipt,
-            target_stage,
-            handoff_reason,
-            delivery_card_status,
-        ),
+    }) = resolved_box.0.proceed
+    else {
+        return Ok(AdmittedOwnershipReturnSettlement::NoReturn);
     };
 
     let snap = ctx.effective_snap;
     let clean_summary = req.summary_note.trim();
     let target_role = ConsoleAgentRole::from_agent_key(&target);
-    let final_summary_card = if is_non_explicit
-        && !clean_summary.is_empty()
-        && holder_role != ConsoleAgentRole::Memory
-        && !ctx.has_open_parent_to_wake
-        && crate::stats_op::is_user_facing_role(target_role)
-    {
+    let emit_final_summary_card = logic::and(
+        logic::and4(
+            is_non_explicit,
+            logic::not(clean_summary.is_empty()),
+            cmp::ne(holder_role, ConsoleAgentRole::Memory),
+            logic::not(ctx.has_open_parent_to_wake),
+        ),
+        crate::stats_op::is_user_facing_role(target_role),
+    );
+    let final_summary_card = emit_final_summary_card.then(|| {
         let event_card = json!({
             "kind": "task_delivery",
             "status": delivery_card_status,
@@ -912,24 +1066,24 @@ fn build_ownership_return_settlement_plan(
             "projectDone": !ctx.project_has_other_live_tasks,
             "summary": clean_summary,
         });
-        Some(HumanTaskDeliveryCardPlan {
+        HumanTaskDeliveryCardPlan {
             target_agent: target.clone(),
             clean_summary: clean_summary.to_string(),
             event_card,
-        })
-    } else {
-        None
-    };
+        }
+    });
 
-    let parent_task_id_for_delivery_sources = if !parent_unaccounted_delivery_sources.is_empty() {
+    let parent_task_id_for_delivery_sources = logic::not(
+        parent_unaccounted_delivery_sources.is_empty(),
+    )
+    .then(|| {
         snap.parent_task_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
-    } else {
-        None
-    };
+    })
+    .flatten();
 
     Ok(AdmittedOwnershipReturnSettlement::Execute(Box::new(
         OwnershipReturnExecutionPlan {
@@ -994,11 +1148,8 @@ pub struct HybridPeerHandoffRequestBody {
 pub struct HybridPeerHandoffRequest(pub Box<HybridPeerHandoffRequestBody>);
 
 #[derive(Debug, Clone)]
-pub enum ResolvedHybridPeerTargetBody {
-    NotApplicable,
-    LeaderReceipt {
-        receipt: Value,
-    },
+pub struct ResolvedHybridPeerTargetBody {
+    pub receipt: Option<Value>,
 }
 
 /// Stage 1 -> Stage 2 port (`8B`).
@@ -1012,47 +1163,50 @@ pub enum AdmittedHybridPeerHandoffPlan {
     LeaderWakeReceipt(Value),
 }
 
+fn hybrid_wake_leader_fields(
+    action: &CloseTurnHybridHandoffAction,
+) -> Option<(&Option<String>, bool)> {
+    let CloseTurnHybridHandoffAction::WakeLeader {
+        target_task_id,
+        rejection_breaker_tripped,
+    } = action
+    else {
+        return None;
+    };
+    Some((target_task_id, *rejection_breaker_tripped))
+}
+
 fn resolve_hybrid_peer_handoff_target(
     _ctx: &HybridPeerHandoffContext<'_>,
     req_box: HybridPeerHandoffRequest,
 ) -> Result<ResolvedHybridPeerTargetPort, String> {
     let req = *req_box.0;
-    match req.action {
-        CloseTurnHybridHandoffAction::NotApplicable => Ok(ResolvedHybridPeerTargetPort(Box::new(
-            ResolvedHybridPeerTargetBody::NotApplicable,
-        ))),
-        CloseTurnHybridHandoffAction::WakeLeader {
-            target_task_id,
-            rejection_breaker_tripped,
-        } => {
+    let receipt = hybrid_wake_leader_fields(&req.action).map(
+        |(target_task_id, rejection_breaker_tripped)| {
             let action_name = HybridBoardHandoffAction::WakeLeader.as_str();
-            Ok(ResolvedHybridPeerTargetPort(Box::new(
-                ResolvedHybridPeerTargetBody::LeaderReceipt {
-                    receipt: json!({
-                        "action": action_name,
-                        "targetTaskId": target_task_id,
-                        "targetRole": "leader",
-                        "wokeLeader": true,
-                        "rejectionBreakerTripped": rejection_breaker_tripped,
-                    }),
-                },
-            )))
-        }
-    }
+            json!({
+                "action": action_name,
+                "targetTaskId": target_task_id,
+                "targetRole": "leader",
+                "wokeLeader": true,
+                "rejectionBreakerTripped": rejection_breaker_tripped,
+            })
+        },
+    );
+    Ok(ResolvedHybridPeerTargetPort(Box::new(
+        ResolvedHybridPeerTargetBody { receipt },
+    )))
 }
 
 fn build_hybrid_peer_handoff_settlement_plan(
     _ctx: &HybridPeerHandoffContext<'_>,
     resolved_box: ResolvedHybridPeerTargetPort,
 ) -> Result<AdmittedHybridPeerHandoffPlan, String> {
-    match *resolved_box.0 {
-        ResolvedHybridPeerTargetBody::NotApplicable => {
-            Ok(AdmittedHybridPeerHandoffPlan::NotApplicable)
-        }
-        ResolvedHybridPeerTargetBody::LeaderReceipt { receipt } => {
-            Ok(AdmittedHybridPeerHandoffPlan::LeaderWakeReceipt(receipt))
-        }
-    }
+    Ok(resolved_box
+        .0
+        .receipt
+        .map(AdmittedHybridPeerHandoffPlan::LeaderWakeReceipt)
+        .unwrap_or(AdmittedHybridPeerHandoffPlan::NotApplicable))
 }
 
 /// Compile-time wired S5 Hybrid Peer Handoff Settlement planner (`S5HybridPeerHandoffSettlement`).
