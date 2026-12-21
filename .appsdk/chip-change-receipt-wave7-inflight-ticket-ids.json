@@ -1,0 +1,63 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/chipization-wave7-runtime-and-microchips-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-W7-INFLIGHT-TICKET-IDS",
+  "root_cause_layer": "circuit_wiring",
+  "covered_files": [
+    "crates/ha-config/src/chip_registry.rs",
+    "crates/ha-operators/src/subjects/mod.rs",
+    "crates/ha-operators/src/subjects/s3_in_flight_ticket_ids.rs",
+    "crates/ha-runtime/src/tickets.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test s3_in_flight_ticket_ids_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/chipization-wave7-runtime-and-microchips-20261221/crates/ha-operators)\nerror[E0432]: unresolved import `ha_operators::subjects::s3_in_flight_ticket_ids`\n --> crates/ha-operators/tests/s3_in_flight_ticket_ids_whitebox.rs:1:29\n  |\n1 | use ha_operators::subjects::s3_in_flight_ticket_ids::{\n  |                             ^^^^^^^^^^^^^^^^^^^^^^^ could not find `s3_in_flight_ticket_ids` in `subjects`\n\nerror[E0432]: unresolved import `ha_operators::subjects::s3_in_flight_ticket_ids`\n  --> crates/ha-operators/tests/s3_in_flight_ticket_ids_whitebox.rs:73:33\n   |\n73 |     use ha_operators::subjects::s3_in_flight_ticket_ids::{\n   |                                 ^^^^^^^^^^^^^^^^^^^^^^^ could not find `s3_in_flight_ticket_ids` in `subjects`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"s3_in_flight_ticket_ids_whitebox\") due to 2 previous errors\n",
+    "ran_at": "2026-12-21T01:16:59Z"
+  },
+  "blackbox_repro": {
+    "cmd": "~/.local/bin/chip-netlist build --root . --strict --require-registry --enforce-reuse | grep -q 'S3InFlightTicketIdsPlan'",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-21T01:17:02Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test s3_in_flight_ticket_ids_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest whitebox_ignores_level_and_frozen_when_policy_disables_them ... ok\ntest whitebox_selects_dedicated_frozen_shared_and_parent_closure_tickets ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.76s\n     Running tests/s3_in_flight_ticket_ids_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/s3_in_flight_ticket_ids_whitebox-69bd8b7c7b6abbf8)\n",
+    "ran_at": "2026-12-21T01:26:02Z"
+  },
+  "blackbox_green": {
+    "cmd": "~/.local/bin/chip-netlist build --root . --strict --require-registry --enforce-reuse | grep -q 'S3InFlightTicketIdsPlan'",
+    "exit_code": 0,
+    "stdout_tail": "",
+    "stderr_tail": "Traceback (most recent call last):\n  File \"/Users/fanzhang/.local/bin/chip-netlist\", line 1553, in <module>\n    raise SystemExit(main())\n  File \"/Users/fanzhang/.local/bin/chip-netlist\", line 1528, in main\n    write_output(payload, args.out)\n  File \"/Users/fanzhang/.local/bin/chip-netlist\", line 1514, in write_output\n    sys.stdout.write(text)\nBrokenPipeError: [Errno 32] Broken pipe\n",
+    "ran_at": "2026-12-21T01:26:05Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 611,
+    "circuits": 141,
+    "chips": 307,
+    "registered_chips": 153,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 296,
+    "permissions": 214,
+    "sealed_refs": 8,
+    "indexed_files": 226,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-21T01:26:07Z",
+  "bug_bound_at": "2026-12-21T01:17:02Z",
+  "verified_at": "2026-12-21T01:26:07Z"
+}

@@ -652,71 +652,51 @@ impl KernelRuntime {
         &self,
         tickets: &[TicketRecord],
     ) -> std::collections::HashSet<String> {
-        use ha_types::TaskStatus;
-        let (live_dedicated_tasks, shared_main_tasks, live_explicit_projects) = {
-            let st = self.read_state();
-            let mut live_ded = std::collections::HashSet::<String>::new();
-            let mut shared_main = std::collections::HashSet::<String>::new();
-            let mut live_exp_projs = std::collections::HashSet::<String>::new();
-            if st.startup_inference_gate.paused {
-                for pid in &st.startup_inference_gate.pending_task_ids {
-                    live_ded.insert(pid.clone());
-                }
-            }
-            for frozen_id in Self::collect_paused_task_ids_in_state(&st) {
-                live_ded.insert(frozen_id);
-            }
-            for t in st.tasks.values() {
-                if t.archived || t.stage == Some(TaskStage::Closed) {
-                    continue;
-                }
-                let eff = Self::effective_task_status_in_state(&st, t);
-                let is_shared = Self::is_shared_main_session_task(t);
-                if is_shared {
-                    shared_main.insert(t.task_id.clone());
-                    if matches!(eff, TaskStatus::Running | TaskStatus::Queued) {
-                        if let Some(ref pid) = t.project_id {
-                            live_exp_projs.insert(pid.clone());
-                        }
-                    }
-                } else if eff.is_in_flight() {
-                    live_ded.insert(t.task_id.clone());
-                }
-            }
-            (live_ded, shared_main, live_exp_projs)
+        use ha_operators::subjects::s3_in_flight_ticket_ids::{
+            evaluate_in_flight_ticket_ids, InFlightTaskFact, InFlightTicketFact,
+            InFlightTicketsRequest,
         };
-
-        let mut in_flight = std::collections::HashSet::<String>::new();
-        // Pass 1: direct dedicated-task or active-triage tickets (strict memory truth)
-        for t in tickets {
-            if t.status.is_terminal() {
-                continue;
+        let req = {
+            let st = self.read_state();
+            let mut frozen_task_ids = if st.startup_inference_gate.paused {
+                st.startup_inference_gate.pending_task_ids.clone()
+            } else {
+                Vec::new()
+            };
+            frozen_task_ids.extend(Self::collect_paused_task_ids_in_state(&st));
+            let tasks = st
+                .tasks
+                .values()
+                .map(|t| InFlightTaskFact {
+                    task_id: t.task_id.clone(),
+                    project_id: t.project_id.clone(),
+                    effective_status: Self::effective_task_status_in_state(&st, t),
+                    archived: t.archived,
+                    closed: t.stage == Some(TaskStage::Closed),
+                    is_shared_main: Self::is_shared_main_session_task(t),
+                })
+                .collect();
+            let ticket_facts = tickets
+                .iter()
+                .map(|t| InFlightTicketFact {
+                    ticket_id: t.ticket_id.clone(),
+                    project_id: t.project_id.clone(),
+                    linked_task_id: t.linked_task_id.clone(),
+                    parent_ticket_id: t.parent_ticket_id.clone(),
+                    is_terminal: t.status.is_terminal(),
+                })
+                .collect();
+            InFlightTicketsRequest {
+                tasks,
+                frozen_task_ids,
+                tickets: ticket_facts,
             }
-            match t.linked_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(ltid) if !shared_main_tasks.contains(ltid) => {
-                    if live_dedicated_tasks.contains(ltid) {
-                        in_flight.insert(t.ticket_id.clone());
-                    }
-                }
-                _ => {
-                    // Phase A: ONLY in-flight while target project's Explicit Main Session is
-                    // genuinely Running or Queued in memory right now.
-                    if live_explicit_projects.contains(&t.project_id) {
-                        in_flight.insert(t.ticket_id.clone());
-                    }
-                }
-            }
-        }
-        // Pass 2: parent tickets with any in-flight child ticket are also in-flight
-        let child_parents: Vec<String> = tickets
-            .iter()
-            .filter(|c| in_flight.contains(&c.ticket_id))
-            .filter_map(|c| c.parent_ticket_id.clone())
-            .collect();
-        for pid in child_parents {
-            in_flight.insert(pid);
-        }
-        in_flight
+        };
+        evaluate_in_flight_ticket_ids(req)
+            .expect("S3InFlightTicketIdsPlan")
+            .ticket_ids
+            .into_iter()
+            .collect()
     }
 
     /// Finds an existing persistent non-terminal Ticket (`Open` | `Triaged` | `InProgress`)
