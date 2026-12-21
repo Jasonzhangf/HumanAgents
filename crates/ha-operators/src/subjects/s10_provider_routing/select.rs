@@ -38,15 +38,19 @@ fn validate_provider_select_input<'a>(
                 |_| -> Result<(String, bool, Option<String>, Option<String>), String> {
                     let agent_key = clean_opt(req.agent_key)
                         .ok_or_else(|| "agentKey must not be empty for Intake selection".to_string())?;
-                    let rk = mux::mux2(
-                        cmp::eq(
-                            ConsoleAgentRole::from_agent_key(&agent_key),
-                            ConsoleAgentRole::Ceo,
-                        ),
-                        "ceo",
-                        "explicit",
-                    );
-                    Ok((rk.to_string(), false, None, None))
+                    let agent_role = ConsoleAgentRole::from_agent_key(&agent_key);
+                    let role_rule = appsdk_table_engine::find_rule(
+                        INTAKE_AGENT_ROLE_ROUTING_TABLE,
+                        |r| r.agent_role == agent_role,
+                    )
+                    .map_err(str::to_string)?
+                    .ok_or_else(|| "INTAKE_AGENT_ROLE_ROUTING_TABLE missing agent role".to_string())?;
+                    Ok((
+                        role_rule.role_key.to_string(),
+                        false,
+                        clean_opt(req.provider_id),
+                        clean_opt(req.model_override),
+                    ))
                 },
                 |_| {
                     mux::mux2_lazy(
@@ -487,25 +491,30 @@ fn resolve_intake(
     role_provider: Option<&str>,
     role_model: Option<&str>,
 ) -> Result<AdmittedProviderSelect, String> {
-    appsdk_table_engine::find_rule(PROVIDER_SELECT_PRIORITY_TABLE, |r| {
+    let priority_rule = appsdk_table_engine::find_rule(PROVIDER_SELECT_PRIORITY_TABLE, |r| {
         r.mode == ProviderSelectMode::Intake
     })
     .map_err(str::to_string)?
     .ok_or_else(|| "PROVIDER_SELECT_PRIORITY_TABLE missing Intake rule".to_string())?;
 
-    let effective_pid = role_provider.or(ctx.clean_default_provider_id());
+    let effective_pid = mux::mux2(
+        cmp::eq(priority_rule.source, ProviderPrimarySource::TaskFirstThenRole),
+        validated.snap_provider_id.as_deref().or(role_provider),
+        role_provider,
+    )
+    .or(ctx.clean_default_provider_id());
     let candidate_with_model = effective_pid
         .and_then(|pid| lookup_pool_spec(&ctx.pool, pid))
         .map(|spec| {
             let entry = to_pool_entry(spec);
             let chosen = resolve_model_for_provider_entry(
                 &entry,
-                None,
+                validated.snap_model_override.as_deref(),
                 role_model,
                 role_provider,
                 ctx.clean_default_provider_id(),
                 ctx.clean_default_model_id(),
-                None,
+                validated.snap_provider_id.as_deref(),
             );
             (spec, chosen)
         })
@@ -594,16 +603,11 @@ fn resolve_task_turn(
     .map_err(str::to_string)?
     .ok_or_else(|| "PROVIDER_SELECT_PRIORITY_TABLE missing TaskTurn rule".to_string())?;
 
-    let role_first = role_provider.or(validated.snap_provider_id.as_deref());
     let task_first = validated.snap_provider_id.as_deref().or(role_provider);
     let effective_pid = mux::mux2(
-        cmp::eq(priority_rule.source, ProviderPrimarySource::RoleFirstThenTask),
-        role_first,
-        mux::mux2(
-            cmp::eq(priority_rule.source, ProviderPrimarySource::TaskFirstThenRole),
-            task_first,
-            role_provider,
-        ),
+        cmp::eq(priority_rule.source, ProviderPrimarySource::TaskFirstThenRole),
+        task_first,
+        role_provider,
     )
     .or(ctx.clean_default_provider_id());
 

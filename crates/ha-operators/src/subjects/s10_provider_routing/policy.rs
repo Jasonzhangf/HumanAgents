@@ -4,9 +4,7 @@ use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProviderPrimarySource {
-    RoleFirstThenTask,
     TaskFirstThenRole,
-    RoleOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +19,7 @@ pub(crate) const PROVIDER_SELECT_PRIORITY_TABLE: &[ProviderSelectPriorityRule] =
     ProviderSelectPriorityRule {
         mode: ProviderSelectMode::TaskTurn,
         is_subagent: Some(true),
-        source: ProviderPrimarySource::RoleFirstThenTask,
+        source: ProviderPrimarySource::TaskFirstThenRole,
     },
     ProviderSelectPriorityRule {
         mode: ProviderSelectMode::TaskTurn,
@@ -31,7 +29,45 @@ pub(crate) const PROVIDER_SELECT_PRIORITY_TABLE: &[ProviderSelectPriorityRule] =
     ProviderSelectPriorityRule {
         mode: ProviderSelectMode::Intake,
         is_subagent: None,
-        source: ProviderPrimarySource::RoleOnly,
+        source: ProviderPrimarySource::TaskFirstThenRole,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IntakeAgentRoleRoutingRule {
+    pub(crate) agent_role: ConsoleAgentRole,
+    pub(crate) role_key: &'static str,
+}
+
+// @table:decisions object=IntakeAgentRoleRouting module=s10_provider_routing
+pub(crate) const INTAKE_AGENT_ROLE_ROUTING_TABLE: &[IntakeAgentRoleRoutingRule] = &[
+    IntakeAgentRoleRoutingRule {
+        agent_role: ConsoleAgentRole::Ceo,
+        role_key: "ceo",
+    },
+    IntakeAgentRoleRoutingRule {
+        agent_role: ConsoleAgentRole::Explicit,
+        role_key: "explicit",
+    },
+    IntakeAgentRoleRoutingRule {
+        agent_role: ConsoleAgentRole::Implicit,
+        role_key: "implicit",
+    },
+    IntakeAgentRoleRoutingRule {
+        agent_role: ConsoleAgentRole::TechMaster,
+        role_key: "tech_master",
+    },
+    IntakeAgentRoleRoutingRule {
+        agent_role: ConsoleAgentRole::Auditor,
+        role_key: "auditor",
+    },
+    IntakeAgentRoleRoutingRule {
+        agent_role: ConsoleAgentRole::Memory,
+        role_key: "memory",
+    },
+    IntakeAgentRoleRoutingRule {
+        agent_role: ConsoleAgentRole::Patrol,
+        role_key: "patrol",
     },
 ];
 

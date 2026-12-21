@@ -590,6 +590,7 @@ pub struct IntakeSettlementRequestBody {
     pub user_text: String,
     pub images: Vec<ImageAttachment>,
     pub chosen_provider: Option<String>,
+    pub chosen_model: Option<String>,
     pub delivery_event_id: Option<String>,
     pub parsed: IntakeParseResult,
 }
@@ -665,6 +666,7 @@ pub fn plan_cross_project_explicit_dispatch(
     directive: &str,
     images: Vec<ImageAttachment>,
     provider_id: Option<String>,
+    model_override: Option<String>,
 ) -> Result<(String, String, &'static str, TaskCreateInput), KernelError> {
     let agent = chat_agent(eff_agent)?;
     allow_project_route(&agent, target_project_id, target_project_cwd.is_some())?;
@@ -680,6 +682,7 @@ pub fn plan_cross_project_explicit_dispatch(
         agent_key: Some(target_explicit.clone()),
         workspace_cwd: target_project_cwd,
         provider_id,
+        model_override,
         images,
         ..Default::default()
     };
@@ -785,6 +788,7 @@ fn build_intake_settlement_plan(
                     &req.user_text,
                     req.images,
                     req.chosen_provider,
+                    req.chosen_model,
                 )
                 .map_err(|e| e.to_string())?;
             IntakeSettlementAction::RouteProject {
@@ -803,6 +807,7 @@ fn build_intake_settlement_plan(
                 agent_key: Some(eff_agent_key.clone()),
                 initial_owner: Some(eff_agent_key.clone()),
                 provider_id: req.chosen_provider,
+                model_override: req.chosen_model,
                 images: req.images,
                 ..Default::default()
             };
@@ -821,6 +826,7 @@ fn build_intake_settlement_plan(
                 initial_owner: Some(eff_agent_key.clone()),
                 agent_key: Some(eff_agent_key.clone()),
                 provider_id: req.chosen_provider,
+                model_override: req.chosen_model,
                 images: req.images,
                 delivery_event_id: req.delivery_event_id,
                 ..Default::default()
@@ -1244,6 +1250,7 @@ mod tests {
                     user_text: "修复 proj-a 缓存".into(),
                     images: Vec::new(),
                     chosen_provider: Some("prov-1".into()),
+                    chosen_model: None,
                     delivery_event_id: Some("ev-99".into()),
                     parsed: IntakeParseResult {
                         decision: ExplicitIntakeDecision::RouteProject {
@@ -1280,6 +1287,7 @@ mod tests {
                 user_text: "跨项目越权".into(),
                 images: Vec::new(),
                 chosen_provider: None,
+                chosen_model: None,
                 delivery_event_id: None,
                 parsed: IntakeParseResult {
                     decision: ExplicitIntakeDecision::RouteProject {

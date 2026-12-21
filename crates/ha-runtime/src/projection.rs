@@ -1665,6 +1665,7 @@ impl KernelRuntime {
                 pre_plan.inherited_provider.as_deref(),
                 None,
                 None,
+                None,
                 Some((seq, pre_plan.target_entry.ts.as_str())),
             )
             .await?;

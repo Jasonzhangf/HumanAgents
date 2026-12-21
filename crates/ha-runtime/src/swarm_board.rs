@@ -621,6 +621,10 @@ impl KernelRuntime {
         }
         data.insert("reason".into(), Value::String(clean_reason.to_string()));
         data.insert("switchedBy".into(), Value::String(actor.to_string()));
+        data.insert(
+            "overrideSource".into(),
+            Value::String("explicit_task".to_string()),
+        );
 
         self.store
             .append(&self.store.journal_path(task_id), "task.model_switched", data)?;

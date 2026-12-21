@@ -163,10 +163,62 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
         store
             .project_provider_overrides
             .get(&store.active_project_id)
+            .map(|ov| &ov.subagent_defaults)
             .unwrap_or(&store.role_routing)
     } else {
         &store.role_routing
     };
+
+    out.push_str(&render_sec_label("分项目路由覆盖与 CEO 独立路由", "Scopes"));
+    let mut scope_rows = Vec::new();
+    let ceo_slot = store.role_routing.get("ceo");
+    let ceo_p = ceo_slot
+        .map(|s| s.provider.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(store.default_provider_id.as_str());
+    let ceo_m = ceo_slot
+        .map(|s| s.model.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(store.default_model_id.as_str());
+    scope_rows.push(PlanarGroupRow::static_kv(
+        "CEO 独立路由 (global:ceo)",
+        if ceo_m.is_empty() {
+            ceo_p.to_string()
+        } else {
+            format!("{ceo_p} / {ceo_m}")
+        },
+        DotSemantic::Normal,
+    ));
+    for (pid, ov) in &store.project_provider_overrides {
+        let p_disp = if ov.default_provider.is_empty() {
+            store.default_provider_id.as_str()
+        } else {
+            ov.default_provider.as_str()
+        };
+        let m_disp = if ov.default_model.is_empty() {
+            if ov.default_provider.is_empty() {
+                store.default_model_id.as_str()
+            } else {
+                "默认"
+            }
+        } else {
+            ov.default_model.as_str()
+        };
+        let role_suffix = if ov.subagent_defaults.is_empty() {
+            String::new()
+        } else {
+            format!(" · {} 角色覆盖", ov.subagent_defaults.len())
+        };
+        scope_rows.push(PlanarGroupRow::interactive(
+            None,
+            format!("项目 {pid}"),
+            Some(format!("{p_disp} / {m_disp}{role_suffix}")),
+            "恢复继承 ›",
+            "data-bop",
+            format!("provider:{}:clear_project_override", escape_html(pid)),
+        ));
+    }
+    out.push_str(&render_planar_group_box(&scope_rows));
 
     out.push_str(&render_sec_label("分角色模型路由与禁止回退策略 (subagentDefaults)", "Routing"));
     if !active_role_map.is_empty() {

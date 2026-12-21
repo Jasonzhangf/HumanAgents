@@ -11,7 +11,12 @@ import { openImageLightbox } from './task-action-events.js';
 import { isTaskLive, isUserFacingAgent } from '../../operators/op-table.js';
 import { commitUiStateDelta } from '../../operators/ui-state-dag.js';
 import { runUiEffect } from '../../operators/ui-effect-table.js';
-import { clearComposerTargetRef, renderComposerTargetRef } from '../../views/session/composer-bar.js';
+import {
+  clearComposerTargetRef,
+  didLastComposerOverrideSaveFail,
+  renderComposerTargetRef,
+  waitForComposerOverrideSave,
+} from '../../views/session/composer-bar.js';
 import {
   COMPOSER_ATTACHMENT_POLICY_TABLE,
   evaluateAttachmentCandidate,
@@ -601,6 +606,7 @@ export function createComposerEvents(ctx) {
   });
 
   async function submitComposer(trigger) {
+    await waitForComposerOverrideSave();
     const input = chatInput.value.trim();
     const imagesToSend = getPendingImages().slice();
     const filesToSend = getPendingFiles().slice();
@@ -609,6 +615,7 @@ export function createComposerEvents(ctx) {
       ? (state.tasks.find((t) => t.taskId === state.selectedTaskId) || state.allTasks.find((t) => t.taskId === state.selectedTaskId))
       : null;
     const isFocusedLive = Boolean(focusedLiveTask && focusedLiveTask.agentKey === agent?.key && isTaskLive(focusedLiveTask));
+    const useDynamicSessionRouting = Boolean(agent && !didLastComposerOverrideSaveFail());
     const plan = planComposerSubmit({
       trigger,
       rawInput: input,
@@ -618,8 +625,8 @@ export function createComposerEvents(ctx) {
       rerunFromSeq: state.rerunFromSeq,
       rerunAgentKey: state.rerunAgentKey,
       rerunImages: state.rerunImages,
-      selectedProviderId: state.selectedProviderId,
-      selectedModelId: state.selectedModelId,
+      selectedProviderId: useDynamicSessionRouting ? '' : state.selectedProviderId,
+      selectedModelId: useDynamicSessionRouting ? '' : state.selectedModelId,
       busyInputMode: state.busyInputMode,
       focusedLiveTaskId: isFocusedLive ? focusedLiveTask.taskId : null,
       selectedTaskId: state.selectedTaskId || null,

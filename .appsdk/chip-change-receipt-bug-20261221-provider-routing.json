@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/provider-routing-session-override-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1221-PROVIDER-SESSION-OVERRIDE-AND-TASK-PRIORITY",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-operators/src/provider_routing_op.rs",
+    "crates/ha-operators/src/subjects/s10_provider_routing/policy.rs",
+    "crates/ha-operators/src/subjects/s10_provider_routing/select.rs",
+    "crates/ha-operators/src/subjects/s6_intake_settlement.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/provider-routing-target cargo test --offline -p ha-operators s10_provider_select_enforces_subagent_role_priority_protocol_and_auth_eligibility",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest subjects::s10_provider_routing::tests::s10_provider_select_enforces_subagent_role_priority_protocol_and_auth_eligibility ... FAILED\n\nfailures:\n\n---- subjects::s10_provider_routing::tests::s10_provider_select_enforces_subagent_role_priority_protocol_and_auth_eligibility stdout ----\n\nthread 'subjects::s10_provider_routing::tests::s10_provider_select_enforces_subagent_role_priority_protocol_and_auth_eligibility' (49837490) panicked at crates/ha-operators/src/subjects/s10_provider_routing/tests.rs:162:9:\nassertion `left == right` failed\n  left: \"codex-oauth\"\n right: \"rcc-anthropic\"\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    subjects::s10_provider_routing::tests::s10_provider_select_enforces_subagent_role_priority_protocol_and_auth_eligibility\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 530 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/provider-routing-target/debug/deps/ha_operators-9ba9fb0d470f9ec0)\nerror: test failed, to rerun pass `-p ha-operators --lib`\n",
+    "ran_at": "2026-12-21T14:25:46Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/provider-routing-target cargo test --offline -p ha-server --test provider_session_override_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "ault' (49838804) panicked at crates/ha-server/tests/provider_session_override_blackbox.rs:198:5:\nassertion `left == right` failed\n  left: String(\"p2\")\n right: \"p1\"\n\n---- subagent_switch_model_overrides_role_routing_without_touching_project_overrides stdout ----\n\nthread 'subagent_switch_model_overrides_role_routing_without_touching_project_overrides' (49838807) panicked at crates/ha-server/tests/provider_session_override_blackbox.rs:293:5:\nassertion `left == right` failed\n  left: \"p1\"\n right: \"p2\"\n\n---- chat_endpoint_preserves_model_override_on_created_task stdout ----\n\nthread 'chat_endpoint_preserves_model_override_on_created_task' (49838805) panicked at crates/ha-server/tests/provider_session_override_blackbox.rs:236:5:\nassertion `left == right` failed\n  left: Null\n right: true\n\n\nfailures:\n    ceo_routing_scope_updates_only_ceo_role_without_mutating_global_default\n    chat_endpoint_preserves_model_override_on_created_task\n    project_override_syncs_open_session_task_and_wins_over_global_role_routing\n    subagent_switch_model_overrides_role_routing_without_touching_project_overrides\n\ntest result: FAILED. 0 passed; 4 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s\n\n",
+    "stderr_tail": "   Compiling ha-server v0.1.0 (/Volumes/extension/worktrees/humanagent/provider-routing-session-override-20261221/crates/ha-server)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.30s\n     Running tests/provider_session_override_blackbox.rs (/Volumes/extension/tmp/humanagent/provider-routing-target/debug/deps/provider_session_override_blackbox-f3604421e57449d9)\nerror: test failed, to rerun pass `-p ha-server --test provider_session_override_blackbox`\n",
+    "ran_at": "2026-12-21T14:25:50Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/provider-routing-target cargo test --offline -p ha-operators s10_provider_select_enforces_subagent_role_priority_protocol_and_auth_eligibility && CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/provider-routing-target cargo test --offline -p ha-operators build_ceo_session_override_config_covers_table_and_prunes_default_model && CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/provider-routing-target cargo test --offline -p ha-ui --test provider_session_override_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 1 test\ntest v2_project_session_and_ceo_provider_override_lifecycle ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "_whitebox.rs (/Volumes/extension/tmp/humanagent/provider-routing-target/debug/deps/z2e_intake_verify_continuity_zero_branch_whitebox-77e7b3ebf731ef21)\n     Running tests/z2g_provider_routing_zero_branch_whitebox.rs (/Volumes/extension/tmp/humanagent/provider-routing-target/debug/deps/z2g_provider_routing_zero_branch_whitebox-ca3dc0a1ca9d8cb6)\n     Running tests/z2h_select_s11_graph_projection_zero_branch_whitebox.rs (/Volumes/extension/tmp/humanagent/provider-routing-target/debug/deps/z2h_select_s11_graph_projection_zero_branch_whitebox-97997505893a729c)\n   Compiling ha-types v0.1.0 (/Volumes/extension/worktrees/humanagent/provider-routing-session-override-20261221/crates/ha-types)\n   Compiling ha-config v0.1.0 (/Volumes/extension/worktrees/humanagent/provider-routing-session-override-20261221/crates/ha-config)\n   Compiling ha-ui v0.1.0 (/Volumes/extension/worktrees/humanagent/provider-routing-session-override-20261221/crates/ha-ui)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.47s\n     Running tests/provider_session_override_whitebox.rs (/Volumes/extension/tmp/humanagent/provider-routing-target/debug/deps/provider_session_override_whitebox-b02afb89d6be3ba7)\n",
+    "ran_at": "2026-12-21T14:48:33Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/provider-routing-target cargo test --offline -p ha-server --test provider_session_override_blackbox && node --test tests/ui/provider-session-override.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "\ntest project_override_syncs_open_session_task_and_wins_over_global_role_routing ... ok\ntest chat_endpoint_preserves_model_override_on_created_task ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s\n\nTAP version 13\n# Subtest: project session persists project override with syncOpenSessionAgentKey and preserves subagentDefaults\nok 1 - project session persists project override with syncOpenSessionAgentKey and preserves subagentDefaults\n  ---\n  duration_ms: 1.42725\n  type: 'test'\n  ...\n# Subtest: CEO session persists routingScope=ceo with syncOpenSessionAgentKey\nok 2 - CEO session persists routingScope=ceo with syncOpenSessionAgentKey\n  ---\n  duration_ms: 0.085625\n  type: 'test'\n  ...\n# Subtest: pinned auditor session is noop\nok 3 - pinned auditor session is noop\n  ---\n  duration_ms: 0.115208\n  type: 'test'\n  ...\n# Subtest: resolveComposerEffectiveOverride resolves CEO role override vs global default\nok 4 - resolveComposerEffectiveOverride resolves CEO role override vs global default\n  ---\n  duration_ms: 0.131416\n  type: 'test'\n  ...\n1..4\n# tests 4\n# suites 0\n# pass 4\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 96.523208\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.19s\n     Running tests/provider_session_override_blackbox.rs (/Volumes/extension/tmp/humanagent/provider-routing-target/debug/deps/provider_session_override_blackbox-f3604421e57449d9)\n",
+    "ran_at": "2026-12-21T14:48:33Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 618,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "circuit_pure_files": 23,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 296,
+    "permissions": 214,
+    "sealed_refs": 8,
+    "indexed_files": 233,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 5,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-21T14:48:36Z",
+  "bug_bound_at": "2026-12-21T14:25:59Z",
+  "verified_at": "2026-12-21T14:48:36Z"
+}

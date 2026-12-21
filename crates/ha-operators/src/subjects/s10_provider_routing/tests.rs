@@ -104,8 +104,8 @@
 
         let agy = mk_candidate("agy-native", "agy", Some("gemini-4-neon-medium"), &[]);
 
-        // Subagent reviewer (`task_review`) forces role_provider (`codex-oauth`) ahead of ad-hoc snap provider (`rcc-anthropic`).
-        let review_snap = mk_task(Some(SubagentRole::Reviewer), Some("rcc-anthropic"));
+        // Subagent reviewer (`task_review`) WITHOUT explicit task provider_id resolves role_provider (`codex-oauth`).
+        let review_snap = mk_task(Some(SubagentRole::Reviewer), None);
         let review_ctx = ProviderRoutingContext {
             role_defaults: vec![RoleRoutingSpec {
                 role_key: "task_review".into(),
@@ -140,6 +140,84 @@
         assert_eq!(admitted.effective_effort.as_deref(), Some("medium"));
         assert!(admitted.requires_oauth_token);
         assert!(admitted.auth_and_probe_routable);
+
+        // A3: Subagent reviewer WITH explicit per-task provider_id/model_override wins over role_provider.
+        let mut review_override_snap = mk_task(Some(SubagentRole::Reviewer), Some("rcc-anthropic"));
+        review_override_snap.model_override = Some("claude-sonnet-4".into());
+        let review_override_admitted = s10_provider_select()
+            .run(
+                &review_ctx,
+                ProviderSelectRequest {
+                    mode: ProviderSelectMode::TaskTurn,
+                    is_subagent: review_override_snap.subagent_role.is_some(),
+                    provider_id: review_override_snap.provider_id.as_deref(),
+                    model_override: review_override_snap.model_override.as_deref(),
+                    agent_key: None,
+                    allow_default_fallback: false,
+                    require_enabled: true,
+                    require_auth_and_circuit: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(review_override_admitted.selected_provider_id, "rcc-anthropic");
+        assert_eq!(
+            review_override_admitted.selected_model.as_deref(),
+            Some("claude-sonnet-4")
+        );
+
+        // Intake respects tech_master role key and explicit provider_id/model_override.
+        let intake_ctx = ProviderRoutingContext {
+            role_defaults: vec![RoleRoutingSpec {
+                role_key: "tech_master".into(),
+                provider: Some("codex-oauth".into()),
+                model: Some("gpt-6.2-sol".into()),
+                effort: Some("medium".into()),
+                ..Default::default()
+            }],
+            pool: vec![codex.clone(), anth.clone()],
+            default_provider_id: Some("codex-oauth".into()),
+            default_endpoint: Some(mk_default_endpoint()),
+            provider_mode: "rcc".into(),
+            ..Default::default()
+        };
+        let intake_tm = s10_provider_select()
+            .run(
+                &intake_ctx,
+                ProviderSelectRequest {
+                    mode: ProviderSelectMode::Intake,
+                    is_subagent: false,
+                    provider_id: None,
+                    model_override: None,
+                    agent_key: Some("proj-1:tech_master"),
+                    allow_default_fallback: false,
+                    require_enabled: false,
+                    require_auth_and_circuit: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(intake_tm.role_key, "tech_master");
+        assert_eq!(intake_tm.selected_provider_id, "codex-oauth");
+
+        let intake_override = s10_provider_select()
+            .run(
+                &intake_ctx,
+                ProviderSelectRequest {
+                    mode: ProviderSelectMode::Intake,
+                    is_subagent: false,
+                    provider_id: Some("rcc-anthropic"),
+                    model_override: Some("claude-sonnet-4"),
+                    agent_key: Some("proj-1:tech_master"),
+                    allow_default_fallback: false,
+                    require_enabled: false,
+                    require_auth_and_circuit: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(intake_override.selected_provider_id, "rcc-anthropic");
+        assert_eq!(
+            intake_override.selected_model.as_deref(),
+            Some("claude-sonnet-4")
+        );
 
         // AGY transport builds `agy://humanagent?effort=high` for worker default effort.
         let worker_snap = mk_task(Some(SubagentRole::Worker), None);

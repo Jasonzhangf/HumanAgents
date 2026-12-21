@@ -144,6 +144,7 @@ export function openComposerProviderPicker({
   providerPool = [],
   activeProjectId = '',
   activeProjectName = '',
+  routingScope = '',
   activeOverride = null,
   selectedProviderId = '',
   selectedModelId = '',
@@ -227,14 +228,19 @@ export function openComposerProviderPicker({
   };
 
   const render = () => {
+    const isCeoScope = routingScope === 'ceo' || (!hasProjectScope && activeProjectId === 'global');
     const scopeText = hasProjectScope
       ? `项目：${activeProjectName || activeProjectId}`
-      : '当前会话';
+      : (isCeoScope ? 'CEO 独立路由 (global:ceo)' : '当前会话');
     const footerHtml = hasProjectScope
       ? `<div class="ha-picker-footer">
           <button type="button" class="subtle-btn ha-picker-detail-btn" data-picker-open-settings="1">在系统设置中细化该项目配置 →</button>
         </div>`
-      : '';
+      : (isCeoScope
+        ? `<div class="ha-picker-footer">
+            <button type="button" class="subtle-btn ha-picker-detail-btn" data-picker-open-settings="1">在系统设置中细化 CEO 路由 →</button>
+          </div>`
+        : '');
 
     if (step === 'provider') {
       overlay.innerHTML = `

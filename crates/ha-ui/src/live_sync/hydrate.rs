@@ -146,6 +146,7 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
         dispatch_purpose: None,
         provider_id: None,
         model_override: None,
+        provider_override_pinned: false,
         depends_on: Vec::new(),
         dependency_requirements: BTreeMap::new(),
         accepted_delivery_event_id: None,
@@ -900,16 +901,6 @@ pub(crate) fn hydrate_providers_config(store: &mut UiV2AppStore, val: &Value) {
         let mut pool = Vec::with_capacity(arr.len());
         for p in arr {
             if let Some(opt) = parse_provider_pool_entry(p) {
-                if opt.id == def_prov || store.provider_model.active_provider == "自动路由" {
-                    store.provider_model.active_provider = opt.label.clone();
-                    if !def_model.is_empty() {
-                        store.provider_model.active_model = def_model.to_string();
-                    } else if let Some(first_m) = opt.models.first() {
-                        store.provider_model.active_model = first_m.clone();
-                    }
-                    store.provider_model.quota_summary = opt.quota_note.clone();
-                    store.provider_model.quota_healthy = opt.healthy;
-                }
                 pool.push(opt);
             }
         }
@@ -921,13 +912,27 @@ pub(crate) fn hydrate_providers_config(store: &mut UiV2AppStore, val: &Value) {
     if let Some(po_obj) = val.get("projectOverrides").and_then(Value::as_object) {
         let mut overrides = BTreeMap::new();
         for (pid, pval) in po_obj {
-            let sub = parse_role_routing_map(pval.get("subagentDefaults").or(Some(pval)));
-            overrides.insert(pid.clone(), sub);
+            let dp = str_or(pval, "defaultProvider", "default_provider")
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let dm = str_or(pval, "defaultModel", "default_model")
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let sub = parse_role_routing_map(pval.get("subagentDefaults"));
+            overrides.insert(
+                pid.clone(),
+                crate::store::ProjectProviderOverrideState {
+                    default_provider: dp,
+                    default_model: dm,
+                    subagent_defaults: sub,
+                },
+            );
         }
-        store.provider_model.project_override_enabled =
-            !store.active_project_id.is_empty() && overrides.contains_key(&store.active_project_id);
         store.project_provider_overrides = overrides;
     }
+    store.sync_active_provider_model_from_scope();
 }
 
 pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
@@ -967,16 +972,6 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
         let mut pool = Vec::new();
         for p in provs {
             if let Some(opt) = parse_provider_pool_entry(p) {
-                if opt.id == def_prov || store.provider_model.active_provider == "自动路由" {
-                    store.provider_model.active_provider = opt.label.clone();
-                    if let Some(first_m) = opt.models.first() {
-                        store.provider_model.active_model = first_m.clone();
-                    } else if !def_model.is_empty() {
-                        store.provider_model.active_model = def_model.to_string();
-                    }
-                    store.provider_model.quota_summary = opt.quota_note.clone();
-                    store.provider_model.quota_healthy = opt.healthy;
-                }
                 pool.push(opt);
             }
         }
@@ -984,9 +979,7 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
             store.provider_pool = pool;
         }
     }
-    if !def_model.is_empty() && store.provider_model.active_model == "加载中..." {
-        store.provider_model.active_model = def_model.to_string();
-    }
+    store.sync_active_provider_model_from_scope();
     if !def_prov.is_empty() && store.provider_model.active_provider == "自动路由" {
         store.provider_model.active_provider = def_prov.to_string();
         store.provider_model.quota_summary = "守护进程默认路由已连接".to_string();

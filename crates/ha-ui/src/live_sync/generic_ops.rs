@@ -51,7 +51,7 @@ fn resolve_provider_kind(store: &UiV2AppStore, pid: &str, raw_kind: &str) -> Str
         .unwrap_or_else(|| "http".to_string())
 }
 
-fn serialize_role_routing_map(map: &BTreeMap<String, RoleRoutingSlot>) -> String {
+pub(crate) fn serialize_role_routing_map(map: &BTreeMap<String, RoleRoutingSlot>) -> String {
     let mut out = String::from("{");
     for (idx, (role, slot)) in map.iter().enumerate() {
         if idx > 0 {
@@ -622,39 +622,68 @@ pub fn on_generic_backend_op(
                     fallback_provider: String::new(),
                     fallback_model: String::new(),
                 };
-                let sub_json = if is_proj_override {
-                    let entry = store.project_provider_overrides.entry(store.active_project_id.clone()).or_default();
-                    entry.insert(role.to_string(), slot);
-                    serialize_role_routing_map(entry)
+                let extra = if is_proj_override {
+                    let entry = store
+                        .project_provider_overrides
+                        .entry(store.active_project_id.clone())
+                        .or_default();
+                    entry.subagent_defaults.insert(role.to_string(), slot);
+                    let sub_json = serialize_role_routing_map(&entry.subagent_defaults);
+                    let mut s = format!(
+                        "\"subagentDefaults\":{sub_json},\"projectId\":{}",
+                        q(&store.active_project_id)
+                    );
+                    if !entry.default_provider.is_empty() {
+                        s.push_str(&format!(",\"defaultProvider\":{}", q(&entry.default_provider)));
+                    }
+                    if !entry.default_model.is_empty() {
+                        s.push_str(&format!(",\"defaultModel\":{}", q(&entry.default_model)));
+                    }
+                    s
                 } else {
                     store.role_routing.insert(role.to_string(), slot);
-                    serialize_role_routing_map(&store.role_routing)
+                    let sub_json = serialize_role_routing_map(&store.role_routing);
+                    let mut s = format!("\"subagentDefaults\":{sub_json}");
+                    if !store.default_provider_id.is_empty() {
+                        s.push_str(&format!(",\"defaultProvider\":{}", q(&store.default_provider_id)));
+                    }
+                    if !store.default_model_id.is_empty() {
+                        s.push_str(&format!(",\"defaultModel\":{}", q(&store.default_model_id)));
+                    }
+                    s
                 };
                 let notice = format!(
                     "已更新角色 `{role}` 路由：{prov} / {} ({})",
                     if model.is_empty() { "默认模型" } else { model },
                     if failover == "disabled" { "禁止回退" } else { "故障回退" }
                 );
-                let mut extra = format!("\"subagentDefaults\":{sub_json}");
-                if !store.default_provider_id.is_empty() {
-                    extra.push_str(&format!(",\"defaultProvider\":{}", q(&store.default_provider_id)));
-                }
-                if !store.default_model_id.is_empty() {
-                    extra.push_str(&format!(",\"defaultModel\":{}", q(&store.default_model_id)));
-                }
-                if is_proj_override {
-                    extra.push_str(&format!(",\"projectId\":{}", q(&store.active_project_id)));
-                }
                 notify_push_op(store, notice, "op:provider.set_defaults", "provider", "defaults", "set_defaults", &extra);
             }
         }
         ("provider", "clear_project_override") => {
             let pid = if target_id.trim().is_empty() { store.active_project_id.clone() } else { target_id.trim().to_string() };
             store.project_provider_overrides.remove(&pid);
-            store.provider_model.project_override_enabled = false;
+            store.sync_active_provider_model_from_scope();
             store.remote_flags.status_notice = Some(format!("已清除项目 `{pid}` 的独立模型覆盖，恢复跟随全局路由"));
             if !pid.is_empty() && store.live_sync_enabled {
-                push_op_json(store, "op:provider.set_defaults", "provider", "defaults", "set_defaults", &format!("\"projectId\":{},\"clearProjectOverride\":true", q(&pid)));
+                let prefix = format!("{pid}:");
+                let ak = if store.active_agent_key.starts_with(&prefix) {
+                    store.active_agent_key.clone()
+                } else {
+                    format!("{pid}:explicit")
+                };
+                push_op_json(
+                    store,
+                    "op:provider.set_defaults",
+                    "provider",
+                    "defaults",
+                    "set_defaults",
+                    &format!(
+                        "\"projectId\":{},\"clearProjectOverride\":true,\"syncOpenSessionAgentKey\":{}",
+                        q(&pid),
+                        q(&ak)
+                    ),
+                );
             }
         }
         ("provider", "health_probe") => {

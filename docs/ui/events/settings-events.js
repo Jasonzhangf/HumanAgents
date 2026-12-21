@@ -12,8 +12,15 @@ import {
   resolveProjectProviderOverride,
   rebuildComposerModelOptions,
   setComposerOverrideSaveInFlight,
+  setComposerOverrideSavePromise,
+  setLastComposerOverrideSaveFailed,
   mergePoolModelsIntoProviders,
 } from '../views/session-view.js';
+import {
+  planComposerRoutingPersist,
+  resolveComposerEffectiveOverride,
+} from '../operators/composer-routing-chips.js';
+import { isGlobalProjectId } from '../operators/agent-identity.js';
 import { openComposerProviderPicker } from '../components/composer-provider-picker.js';
 import { isSingleSessionAgent } from '../operators/op-table.js';
 import { runUiEffect } from '../operators/ui-effect-table.js';
@@ -72,37 +79,98 @@ export function registerSettingsEvents(ctx) {
   const modelSelect = document.getElementById('model-select');
   const providerPickerBtn = document.getElementById('composer-provider-picker-btn');
   const projectOverrideBtn = document.getElementById('composer-project-override-btn');
+  const showComposerRoutingError = (msg) => {
+    const banner = document.getElementById('composer-error-banner');
+    const textEl = document.getElementById('composer-error-text');
+    if (banner && textEl) {
+      textEl.textContent = String(msg || '保存会话路由覆盖失败');
+      banner.classList.remove('hidden');
+    }
+  };
+  const hideComposerRoutingError = () => {
+    const banner = document.getElementById('composer-error-banner');
+    const textEl = document.getElementById('composer-error-text');
+    if (banner) banner.classList.add('hidden');
+    if (textEl) textEl.textContent = '';
+  };
   const persistComposerProjectProviderOverride = async () => {
     const { agent, project } = findCurrentSelection();
-    const projectId = String(project?.id || agent?.projectId || '').trim();
-    if (!projectId || projectId === 'global') return;
-    const existing = resolveProjectProviderOverride(projectId);
-    const subagentDefaults = (existing?.subagentDefaults && typeof existing.subagentDefaults === 'object')
-      ? existing.subagentDefaults
-      : {};
+    const plan = planComposerRoutingPersist({
+      agent,
+      project,
+      projects: state.projects,
+      selectedProviderId: state.selectedProviderId || '',
+      selectedModelId: state.selectedModelId || '',
+      projectOverrides: state.projectProviderOverrides,
+      roleRouting: state.roleRouting,
+    });
+    if (plan.action === 'noop' || !plan.payload) return;
     setComposerOverrideSaveInFlight(true);
-    try {
-      const res = await apiClient.updateProviderDefaults({
-        projectId,
-        defaultProvider: state.selectedProviderId || '',
-        defaultModel: state.selectedModelId || '',
-        subagentDefaults,
-      });
-      if (res && !res.aborted) {
+    const savePromise = (async () => {
+      try {
+        const res = await apiClient.updateProviderDefaults(plan.payload);
+        if (!res || res.aborted || res.ok === false) {
+          if (res?.aborted) return;
+          const errMsg = res?.error || res?.message || '保存会话路由覆盖失败';
+          setLastComposerOverrideSaveFailed(true);
+          showComposerRoutingError(errMsg);
+          const fallback = resolveComposerEffectiveOverride({
+            agent,
+            project,
+            projects: state.projects,
+            projectOverrides: state.projectProviderOverrides,
+            roleRouting: state.roleRouting,
+            defaultProvider: state.defaultProvider,
+            defaultModel: state.defaultModel,
+          });
+          state.selectedProviderId = fallback.defaultProvider || '';
+          state.selectedModelId = fallback.defaultModel || '';
+          return;
+        }
         if (res.projectOverrides && typeof res.projectOverrides === 'object') {
           state.projectProviderOverrides = res.projectOverrides;
+        }
+        if (res.subagentDefaults && typeof res.subagentDefaults === 'object') {
+          state.roleRouting = res.subagentDefaults;
         }
         if (Array.isArray(res.pool)) {
           state.providerPool = res.pool;
         }
-        const pruned = resolveProjectProviderOverride(projectId);
-        state.selectedProviderId = pruned?.defaultProvider || '';
-        state.selectedModelId = pruned?.defaultModel || '';
+        setLastComposerOverrideSaveFailed(false);
+        hideComposerRoutingError();
+        const synced = resolveComposerEffectiveOverride({
+          agent,
+          project,
+          projects: state.projects,
+          projectOverrides: state.projectProviderOverrides,
+          roleRouting: state.roleRouting,
+          defaultProvider: state.defaultProvider,
+          defaultModel: state.defaultModel,
+        });
+        state.selectedProviderId = synced.defaultProvider || '';
+        state.selectedModelId = synced.defaultModel || '';
+      } catch (err) {
+        setLastComposerOverrideSaveFailed(true);
+        showComposerRoutingError(`保存会话路由覆盖失败：${err?.message || err}`);
+        const fallback = resolveComposerEffectiveOverride({
+          agent,
+          project,
+          projects: state.projects,
+          projectOverrides: state.projectProviderOverrides,
+          roleRouting: state.roleRouting,
+          defaultProvider: state.defaultProvider,
+          defaultModel: state.defaultModel,
+        });
+        state.selectedProviderId = fallback.defaultProvider || '';
+        state.selectedModelId = fallback.defaultModel || '';
+      } finally {
+        setComposerOverrideSaveInFlight(false);
+        setComposerOverrideSavePromise(null);
+        syncProviderSelector();
       }
-    } finally {
-      setComposerOverrideSaveInFlight(false);
-      syncProviderSelector();
-    }
+    })();
+    setComposerOverrideSavePromise(savePromise);
+    return savePromise;
   };
   providerPickerBtn?.addEventListener('click', () => {
     if (providerPickerBtn.disabled) return;
@@ -113,14 +181,22 @@ export function registerSettingsEvents(ctx) {
     const roleSlot = isSingleSessionAgent(activeRole) ? routing[activeRole] : null;
     const effDefaultProvId = roleSlot?.provider || state.defaultProvider || '';
     const effDefaultModelId = roleSlot?.model || state.defaultModel || '';
-    const activeOverride = (activeProjectId && activeProjectId !== 'global')
-      ? resolveProjectProviderOverride(activeProjectId)
-      : null;
+    const effectiveOv = resolveComposerEffectiveOverride({
+      agent,
+      project,
+      projects: state.projects,
+      projectOverrides: state.projectProviderOverrides,
+      roleRouting: routing,
+      defaultProvider: state.defaultProvider,
+      defaultModel: state.defaultModel,
+    });
+    const activeOverride = effectiveOv.isOverridden ? effectiveOv : null;
     openComposerProviderPicker({
       providers: Array.isArray(state.providers) ? state.providers : [],
       providerPool: Array.isArray(state.providerPool) ? state.providerPool : [],
       activeProjectId,
       activeProjectName: project?.name || activeProjectId,
+      routingScope: effectiveOv.scope,
       activeOverride,
       selectedProviderId: state.selectedProviderId || '',
       selectedModelId: state.selectedModelId || '',
@@ -133,9 +209,10 @@ export function registerSettingsEvents(ctx) {
         }
       },
       onOpenProjectSettings: (pid) => {
+        const isGlobal = !pid || isGlobalProjectId(pid);
         void openSettingsModal({
           tab: 'providers',
-          routingScope: pid || 'global',
+          routingScope: isGlobal ? 'ceo' : pid,
           onChanged: refreshAll,
         });
       },
@@ -156,9 +233,10 @@ export function registerSettingsEvents(ctx) {
   projectOverrideBtn?.addEventListener('click', () => {
     const { agent, project } = findCurrentSelection();
     const activeProjectId = String(project?.id || agent?.projectId || '').trim();
+    const isGlobal = !activeProjectId || isGlobalProjectId(activeProjectId);
     void openSettingsModal({
       tab: 'providers',
-      routingScope: (activeProjectId && activeProjectId !== 'global') ? activeProjectId : 'global',
+      routingScope: isGlobal ? 'ceo' : activeProjectId,
       onChanged: refreshAll,
     });
   });

@@ -4,6 +4,160 @@ use ha_config::{
 use ha_types::{ConsoleAgentRole, DispatchPurposeKind, SubagentRole, TaskSnapshot};
 use std::collections::{BTreeMap, HashSet};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderDefaultsScope {
+    ProjectOverride,
+    CeoRoleOverride,
+    GlobalDefaults,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderDefaultsScopeRule {
+    pub has_non_global_project_id: bool,
+    pub is_ceo_scope: bool,
+    pub scope: ProviderDefaultsScope,
+}
+
+// @table:decisions object=ProviderDefaultsScope module=provider_routing
+pub const PROVIDER_DEFAULTS_SCOPE_TABLE: &[ProviderDefaultsScopeRule] = &[
+    ProviderDefaultsScopeRule {
+        has_non_global_project_id: true,
+        is_ceo_scope: false,
+        scope: ProviderDefaultsScope::ProjectOverride,
+    },
+    ProviderDefaultsScopeRule {
+        has_non_global_project_id: true,
+        is_ceo_scope: true,
+        scope: ProviderDefaultsScope::ProjectOverride,
+    },
+    ProviderDefaultsScopeRule {
+        has_non_global_project_id: false,
+        is_ceo_scope: true,
+        scope: ProviderDefaultsScope::CeoRoleOverride,
+    },
+    ProviderDefaultsScopeRule {
+        has_non_global_project_id: false,
+        is_ceo_scope: false,
+        scope: ProviderDefaultsScope::GlobalDefaults,
+    },
+];
+
+pub fn resolve_provider_defaults_scope(
+    has_non_global_project_id: bool,
+    is_ceo_scope: bool,
+) -> Result<ProviderDefaultsScope, &'static str> {
+    appsdk_table_engine::find_rule(PROVIDER_DEFAULTS_SCOPE_TABLE, |r| {
+        r.has_non_global_project_id == has_non_global_project_id
+            && r.is_ceo_scope == is_ceo_scope
+    })?
+    .map(|r| r.scope)
+    .ok_or("TABLE_NO_MATCH")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CeoOverrideOutcome {
+    ClearBoth,
+    ModelOnly,
+    ExplicitBoth,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CeoOverrideRule {
+    has_input: bool,
+    effective_same_as_global_prov: bool,
+    has_non_default_model: bool,
+    outcome: CeoOverrideOutcome,
+}
+
+// @table:decisions object=CeoSessionOverride module=provider_routing
+const CEO_SESSION_OVERRIDE_TABLE: &[CeoOverrideRule] = &[
+    CeoOverrideRule {
+        has_input: false,
+        effective_same_as_global_prov: true,
+        has_non_default_model: false,
+        outcome: CeoOverrideOutcome::ClearBoth,
+    },
+    CeoOverrideRule {
+        has_input: true,
+        effective_same_as_global_prov: true,
+        has_non_default_model: true,
+        outcome: CeoOverrideOutcome::ModelOnly,
+    },
+    CeoOverrideRule {
+        has_input: true,
+        effective_same_as_global_prov: true,
+        has_non_default_model: false,
+        outcome: CeoOverrideOutcome::ClearBoth,
+    },
+    CeoOverrideRule {
+        has_input: true,
+        effective_same_as_global_prov: false,
+        has_non_default_model: true,
+        outcome: CeoOverrideOutcome::ExplicitBoth,
+    },
+    CeoOverrideRule {
+        has_input: true,
+        effective_same_as_global_prov: false,
+        has_non_default_model: false,
+        outcome: CeoOverrideOutcome::ExplicitBoth,
+    },
+];
+
+/// Pure operator constructing the updated `subagents.ceo` role config when switching
+/// Provider or Model inside the CEO (`global:ceo`) session composer.
+/// Preserves CEO effort and explicit failover settings while never mutating global defaults.
+pub fn build_ceo_session_override_config(
+    existing: Option<&SubagentDefaultConfig>,
+    global_default_provider: Option<&str>,
+    global_default_model: Option<&str>,
+    chosen_provider: Option<&str>,
+    chosen_model: Option<&str>,
+) -> SubagentDefaultConfig {
+    let norm = |s: Option<&str>| {
+        s.map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(ToString::to_string)
+    };
+    let mut cfg = existing.cloned().unwrap_or_default();
+    let prov = norm(chosen_provider);
+    let model = norm(chosen_model);
+    let g_prov = norm(global_default_provider);
+    let g_model = norm(global_default_model);
+
+    let has_input = prov.is_some() || model.is_some();
+    let effective_same_as_global_prov = match (prov.as_deref(), g_prov.as_deref()) {
+        (None, _) => true,
+        (Some(p), Some(gp)) => canonical_provider_id(p) == canonical_provider_id(gp),
+        (Some(_), None) => false,
+    };
+    let has_non_default_model = model.is_some() && model != g_model;
+    let outcome = appsdk_table_engine::find_rule(CEO_SESSION_OVERRIDE_TABLE, |r| {
+        r.has_input == has_input
+            && (!has_input
+                || (r.effective_same_as_global_prov == effective_same_as_global_prov
+                    && r.has_non_default_model == has_non_default_model))
+    })
+    .expect("unique CEO override rule")
+    .expect("CEO_SESSION_OVERRIDE_TABLE is exhaustive")
+    .outcome;
+
+    match outcome {
+        CeoOverrideOutcome::ClearBoth => {
+            cfg.provider = None;
+            cfg.model = None;
+        }
+        CeoOverrideOutcome::ModelOnly => {
+            cfg.provider = None;
+            cfg.model = model;
+        }
+        CeoOverrideOutcome::ExplicitBoth => {
+            cfg.provider = prov;
+            cfg.model = model;
+        }
+    }
+    cfg
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct DispatchPurposeRouteRow {
     pub purpose_kind: DispatchPurposeKind,
@@ -1058,5 +1212,62 @@ mod tests {
             pruned.subagent_defaults["explicit"].failover_strategy.as_deref(),
             Some("disabled")
         );
+    }
+
+    #[test]
+    fn build_ceo_session_override_config_covers_table_and_prunes_default_model() {
+        let existing = SubagentDefaultConfig {
+            provider: None,
+            model: Some("m1-alt".into()),
+            effort: Some("high".into()),
+            fallback_provider: Some("fb".into()),
+            ..Default::default()
+        };
+        // Switching back to global default model with empty provider prunes both to None.
+        let cleared = build_ceo_session_override_config(
+            Some(&existing),
+            Some("p1"),
+            Some("m1"),
+            None,
+            Some("m1"),
+        );
+        assert_eq!(cleared.provider, None);
+        assert_eq!(cleared.model, None);
+        assert_eq!(cleared.effort.as_deref(), Some("high"));
+        assert_eq!(cleared.fallback_provider.as_deref(), Some("fb"));
+
+        // Non-default model on inherited global provider stores model only.
+        let model_only = build_ceo_session_override_config(
+            Some(&existing),
+            Some("p1"),
+            Some("m1"),
+            None,
+            Some("m1-alt"),
+        );
+        assert_eq!(model_only.provider, None);
+        assert_eq!(model_only.model.as_deref(), Some("m1-alt"));
+
+        // Different provider stores both explicitly.
+        let both = build_ceo_session_override_config(
+            Some(&existing),
+            Some("p1"),
+            Some("m1"),
+            Some("p2"),
+            Some("m2"),
+        );
+        assert_eq!(both.provider.as_deref(), Some("p2"));
+        assert_eq!(both.model.as_deref(), Some("m2"));
+
+        // Both empty clears both while preserving effort/fallback.
+        let empty = build_ceo_session_override_config(
+            Some(&existing),
+            Some("p1"),
+            Some("m1"),
+            Some(""),
+            Some(""),
+        );
+        assert_eq!(empty.provider, None);
+        assert_eq!(empty.model, None);
+        assert_eq!(empty.effort.as_deref(), Some("high"));
     }
 }
