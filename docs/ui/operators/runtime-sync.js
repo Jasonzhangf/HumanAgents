@@ -21,6 +21,7 @@ import {
   createSyncCircuitLedger,
   hasPendingSseDeltaWork,
 } from './runtime-sync-chips.js';
+import { MAIN_TAB_PANELS } from '../state/store.js';
 import { isAbortError } from '../api/client.js';
 import { isSystemPermissionGranted, isTaskRuntimeBusy } from './op-table.js';
 import { commitUiStateDelta } from './ui-state-dag.js';
@@ -76,6 +77,7 @@ export function createRuntimeSyncController({
         projId: state.projId,
         agentKey: state.agentKey,
         scopeType: state.scopeType || 'global',
+        activePanel: state.activePanel ?? null,
       }));
     } catch {}
   };
@@ -90,16 +92,27 @@ export function createRuntimeSyncController({
         const derivedProj = urlProj || (urlAgent.includes(':') ? urlAgent.split(':')[0] : 'global') || 'global';
         const derivedAgent = urlAgent || (derivedProj === 'global' ? 'global:ceo' : `${derivedProj}:explicit`);
         return {
+          source: 'url',
           projId: derivedProj,
           agentKey: derivedAgent,
-          scopeType: derivedProj === 'global' ? 'global' : 'project',
+          scopeType: derivedProj === 'global' ? 'global' : 'workspace',
+          hasExplicitPanel: false,
+          activePanel: null,
         };
       }
     } catch {}
     try {
       const parsed = JSON.parse(localStorage.getItem(LAST_SELECTION_STORAGE_KEY) || 'null');
       if (parsed && typeof parsed.agentKey === 'string' && parsed.agentKey && typeof parsed.projId === 'string' && parsed.projId) {
-        return parsed;
+        const hasExplicitPanel = Object.prototype.hasOwnProperty.call(parsed, 'activePanel');
+        return {
+          source: 'storage',
+          projId: parsed.projId,
+          agentKey: parsed.agentKey,
+          scopeType: parsed.scopeType || (parsed.projId === 'global' ? 'global' : 'workspace'),
+          hasExplicitPanel,
+          activePanel: hasExplicitPanel ? (parsed.activePanel ?? null) : null,
+        };
       }
     } catch {}
     return null;
@@ -121,12 +134,14 @@ export function createRuntimeSyncController({
 
   function commitHydratedChatResponse(agentKey, chatRes, dirtySet = null) {
     if (!chatRes || chatRes.aborted || !agentKey) return;
-    const hadHydratedSession = Boolean(
-      state.chatHistoryMetaByAgent instanceof Map
-        && state.chatHistoryMetaByAgent.has(agentKey)
-        && Array.isArray(state.messages)
-        && state.messages.length > 0,
-    );
+    const commitPlan = UiBootTierPlanChip.evaluateChatCommit({
+      agentKey,
+      activeAgentKey: state.agentKey || '',
+      hydratedChatAgentKey: state.hydratedChatAgentKey || null,
+      unchanged: Boolean(chatRes.unchanged),
+      hasDirtySet: Boolean(dirtySet),
+    });
+    if (commitPlan.action === 'drop_stale_agent') return;
     if (!state.chatHistoryMetaByAgent) state.chatHistoryMetaByAgent = new Map();
     const prevMeta = state.chatHistoryMetaByAgent.get(agentKey) || {};
     state.chatHistoryMetaByAgent.set(agentKey, {
@@ -135,11 +150,12 @@ export function createRuntimeSyncController({
       oldestSeq: Number(chatRes.oldestSeq || chatRes.messages?.[0]?.seq || prevMeta.oldestSeq || 0),
       sessionBoundaryTs: chatRes.sessionBoundaryTs || null,
     });
-    if (!chatRes.unchanged || !hadHydratedSession || !dirtySet) {
+    if (commitPlan.action === 'commit_chat_delta') {
       const res = commitUiStateDelta(state, 'chat_delta', {
         messages: chatRes.messages || [],
         tasks: chatRes.tasks || [],
       });
+      state.hydratedChatAgentKey = agentKey;
       if (dirtySet) {
         for (const r of res.dirtyRegions) dirtySet.add(r);
       }
@@ -752,11 +768,22 @@ export function createRuntimeSyncController({
     let usedSavedHint = false;
     if (!state.agentKey && !state.projId && !state.activeNodeId) {
       const savedSel = readLastLocalSelection();
+      const restorePlan = UiBootTierPlanChip.evaluatePersistedRestore({
+        savedSelection: savedSel,
+        validMainTabPanels: MAIN_TAB_PANELS,
+      });
       if (savedSel) {
         state.projId = savedSel.projId;
         state.agentKey = savedSel.agentKey;
         state.scopeType = savedSel.scopeType || 'global';
+        state.activePanel = restorePlan.nextActivePanel;
+        if (restorePlan.shouldExpandProject && state.projId) {
+          state.collapsedProjIds?.delete?.(state.projId);
+          state.expandedProjIds?.add?.(state.projId);
+        }
         usedSavedHint = true;
+      } else {
+        state.activePanel = restorePlan.nextActivePanel;
       }
     }
     const startGuard = captureNavGuard(state);
@@ -842,18 +869,28 @@ export function createRuntimeSyncController({
       }
 
       const sel = readCurrentSelection();
+      let savedHintFellBack = false;
       if (usedSavedHint && (sel.proj?.id !== state.projId || sel.agent?.key !== state.agentKey)) {
         state.projId = sel.proj?.id || null;
         state.agentKey = sel.agent?.key || null;
         state.scopeType = sel.scopeType || 'global';
+        state.hydratedChatAgentKey = null;
         fetchedAgentKey = state.agentKey;
         chatRes = null;
         queueRes = null;
+        savedHintFellBack = true;
       }
       if (!state.agentKey && sel.agent) state.agentKey = sel.agent.key;
       if (!state.projId && sel.proj) state.projId = sel.proj.id;
       persistLastLocalSelection();
-      if (tierPlan.deferFastChatAfterPaint && state.agentKey) {
+      if (savedHintFellBack && state.agentKey) {
+        ledger.pending.chat = true;
+        ledger.pending.chatQueue = true;
+        scheduleLane('fastChat', 0);
+      } else if (tierPlan.loadChatInTier1 && state.agentKey && (!chatRes || chatRes.aborted)) {
+        ledger.pending.chat = true;
+        scheduleLane('fastChat', SYNC_LANE_SPEC_TABLE.fastChat.busyRetryDelayMs);
+      } else if (tierPlan.deferFastChatAfterPaint && state.agentKey) {
         ledger.pending.chat = true;
         ledger.pending.chatQueue = true;
         scheduleLane('fastChat', tierPlan.deferredFastChatDelayMs);
@@ -941,14 +978,26 @@ export function createRuntimeSyncController({
   }
 
   function ensureSessionHydrated() {
-    if (!state.agentKey) return;
-    const hasLoadedMeta = Boolean(state.chatHistoryMetaByAgent instanceof Map && state.chatHistoryMetaByAgent.has(state.agentKey));
-    if (!hasLoadedMeta || ledger.pending.chat || ledger.pending.chatQueue) {
-      ledger.pending.chat = true;
-      ledger.pending.chatQueue = true;
-      cancelLaneTimer('fastChat');
-      void flushFastChat();
-    }
+    const hasLoadedMeta = Boolean(
+      state.agentKey
+        && state.chatHistoryMetaByAgent instanceof Map
+        && state.chatHistoryMetaByAgent.has(state.agentKey),
+    );
+    const plan = UiBootTierPlanChip.evaluateSessionHydration({
+      agentKey: state.agentKey || '',
+      hydratedChatAgentKey: state.hydratedChatAgentKey || null,
+      hasLoadedMeta,
+      pendingChat: ledger.pending.chat,
+      pendingChatQueue: ledger.pending.chatQueue,
+      refreshInFlight: ledger.refresh.inFlight,
+      refreshInFlightEpoch: ledger.refresh.inFlightEpoch,
+      currentEpoch: Number(state.navEpoch || 0),
+    });
+    if (plan.action !== 'hydrate_now') return;
+    ledger.pending.chat = true;
+    ledger.pending.chatQueue = true;
+    cancelLaneTimer('fastChat');
+    void flushFastChat();
   }
 
   function start() {
@@ -1048,5 +1097,12 @@ export function createRuntimeSyncController({
     });
   }
 
-  return { refreshAll, refreshRemoteNodeSnapshot, syncEventStreamTarget, ensureSessionHydrated, start };
+  return {
+    refreshAll,
+    refreshRemoteNodeSnapshot,
+    syncEventStreamTarget,
+    ensureSessionHydrated,
+    persistLastLocalSelection,
+    start,
+  };
 }

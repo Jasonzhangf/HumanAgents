@@ -532,11 +532,16 @@ export function registerSidebarEvents(ctx) {
         state.expandedProjIds.add(pid);
       }
       const proj = findProjectById(pid);
+      const keepCurrentAgent = state.projId === pid && proj?.agents?.some((a) => a.key === state.agentKey);
       const defaultAgent = proj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo') || proj?.agents?.[0] || null;
       const switchedProject = state.projId !== pid;
       abortInFlightNavigationReads();
       setActiveRouteBaseUrl('');
-      applyUiNavTransition(state, 'select_project', { projId: pid, scopeType: scope, agentKey: defaultAgent?.key || state.agentKey });
+      applyUiNavTransition(state, 'select_project', {
+        projId: pid,
+        scopeType: scope,
+        agentKey: keepCurrentAgent ? state.agentKey : (defaultAgent?.key || state.agentKey),
+      });
       els.sidePanelEl?.classList.add('hidden');
       if (switchedProject && els.tabPanelContentEl) {
         delete els.tabPanelContentEl.dataset.lastBoardHtml;
@@ -632,7 +637,7 @@ export function registerSidebarEvents(ctx) {
         keepRemoteNode: Boolean(state.activeNodeId),
       });
       if (els.chatFeedEl) delete els.chatFeedEl.dataset.lastHtml;
-      closePanel();
+      closePanel({ skipHydrate: true });
       renderSidebar();
       renderView();
       void refreshAll();
@@ -647,7 +652,7 @@ export function registerSidebarEvents(ctx) {
         keepRemoteNode: Boolean(state.activeNodeId),
       });
       if (els.chatFeedEl) delete els.chatFeedEl.dataset.lastHtml;
-      closePanel();
+      closePanel({ skipHydrate: true });
       renderSidebar();
       renderView();
       void refreshAll();
@@ -673,7 +678,7 @@ export function registerSidebarEvents(ctx) {
       });
       if (els.chatFeedEl) delete els.chatFeedEl.dataset.lastHtml;
       setSidebarOpen(false);
-      closePanel();
+      closePanel({ skipHydrate: true });
       renderSidebar();
       renderView();
       void refreshAll();
@@ -706,7 +711,7 @@ export function registerSidebarEvents(ctx) {
       setSidebarOpen(false);
       els.sidePanelEl?.classList.add('hidden');
       els.agentTabPanelEl?.classList.add('hidden');
-      closePanel();
+      closePanel({ skipHydrate: true });
       renderSidebar();
       renderView();
       window.dispatchEvent(new CustomEvent('ha:agent-changed', { detail: { agentKey: nextAgentKey } }));

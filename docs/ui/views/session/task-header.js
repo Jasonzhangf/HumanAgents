@@ -421,7 +421,8 @@ export function syncProjectCenterTabBar(activePanel = state.activePanel) {
     b.classList.toggle('active', isAct);
     if (b.getAttribute('role') === 'tab') {
       b.setAttribute('aria-selected', isAct ? 'true' : 'false');
-    } else if (b.dataset.panel === 'session') {
+    }
+    if (b.dataset.panel === 'session') {
       b.setAttribute('aria-pressed', isAct ? 'true' : 'false');
     }
   }
