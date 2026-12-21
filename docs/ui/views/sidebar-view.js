@@ -18,6 +18,7 @@ import {
   computeStatusSnapshot,
   isHumanApprovalRequired,
   isLiveTaskStatus,
+  resolveReviewOwnerWaitingApproval,
   selectAgentStatus,
   selectProjectStatus,
 } from '../operators/status-selector.js';
@@ -232,12 +233,18 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                 const rtAct = state.viewMode === 'agent' && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
                 const isRunning = isTaskRunning(rt);
                 const isWaiting = isTaskWaitingOrBlocked(rt);
-                const needsAttention = isHumanApprovalRequired(rt) || isTaskBlocked(rt);
+                const reviewOwnerWait = resolveReviewOwnerWaitingApproval(rt, state.allTasks || []);
+                const needsAttention = isHumanApprovalRequired(rt) || isTaskBlocked(rt) || Boolean(reviewOwnerWait);
                 const dotCls = isRunning ? 'rt-dot live' : (needsAttention ? 'rt-dot waiting' : (isWaiting ? 'rt-dot standby' : 'rt-dot queued'));
-                const rtStatusText = resolveSidebarChildStatusLabel(rt);
-                const briefRaw = String(rt.checkpoint?.summary || rt.directive || '').replace(/\s+/g, ' ').trim();
+                const rtStatusText = reviewOwnerWait ? reviewOwnerWait.badgeText : resolveSidebarChildStatusLabel(rt);
+                const briefRaw = reviewOwnerWait
+                  ? reviewOwnerWait.hintText
+                  : String(rt.checkpoint?.summary || rt.directive || '').replace(/\s+/g, ' ').trim();
                 const briefText = briefRaw.length > 26 ? `${briefRaw.slice(0, 26)}…` : briefRaw;
                 const roleChipHtml = renderRoleChipHtml(rt, { fallbackRole: 'lead' });
+                const jumpApprovalBtn = reviewOwnerWait
+                  ? `<button type="button" class="subtle-btn" data-select-agent="${esc(reviewOwnerWait.ownerKey)}" data-proj-id="${esc(reviewOwnerWait.ownerProjId)}" data-scope-type="${esc(reviewOwnerWait.ownerScopeType)}" title="前往 ${esc(reviewOwnerWait.ownerLabel)} 处理审批 ${esc(reviewOwnerWait.approvalId)}" style="font-size:10px;padding:1px 5px;flex-shrink:0;">去审批 ›</button>`
+                  : '';
                 return `<div class="implicit-rt-row-wrap">
                   <button type="button" class="implicit-rt-row ${rtAct ? 'active' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}" title="${esc(rt.title)} — ${esc(briefRaw)}">
                     <div class="implicit-rt-main">
@@ -248,6 +255,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                     </div>
                     ${briefText ? `<div class="implicit-rt-brief">${esc(briefText)}</div>` : ''}
                   </button>
+                  ${jumpApprovalBtn}
                   ${taskStopButton(rt.taskId)}
                 </div>`;
               }).join('')}</div>`

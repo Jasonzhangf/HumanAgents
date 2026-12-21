@@ -12,9 +12,16 @@ import {
   isSingleSessionAgent,
   isTaskActiveRun,
   isTaskLive,
+  isTaskReadyForReview,
   isTaskWaitingOrBlocked,
   resolveAgentRuntimeLabels,
 } from './op-table.js';
+import {
+  getAgentRoleDisplayName,
+  isCeoRole,
+  isGlobalProjectId,
+  parseAgentKeyIdentity,
+} from './agent-identity.js';
 
 export function isLiveTaskStatus(status) {
   return isTaskActiveRun(status) && status !== 'created';
@@ -247,6 +254,98 @@ export function selectTaskTreeStatus(rootTask) {
     descendantCount,
     liveDescendantCount,
   };
+}
+
+/**
+ * Mirrors backend `REVIEW_OWNER_HUMAN_WAIT_SCOPE_TABLE` (5 disjoint rows, 16 cells).
+ * Determines whether a human-waiting task on the review owner actually belongs to
+ * (or supersedes) a `ReadyForReview` task.
+ */
+// @table:decisions object=ReviewOwnerHumanWaitScope module=status_selector
+export const REVIEW_OWNER_HUMAN_WAIT_SCOPE_TABLE = [
+  { isSameTaskOrLineage: true, isSameTicket: null, isOwnerSharedMainSession: null, humanWaitCreatedAtOrAfterReview: null, relation: 'blocks_review_wakeup' },
+  { isSameTaskOrLineage: false, isSameTicket: true, isOwnerSharedMainSession: null, humanWaitCreatedAtOrAfterReview: null, relation: 'blocks_review_wakeup' },
+  { isSameTaskOrLineage: false, isSameTicket: false, isOwnerSharedMainSession: true, humanWaitCreatedAtOrAfterReview: true, relation: 'blocks_review_wakeup' },
+  { isSameTaskOrLineage: false, isSameTicket: false, isOwnerSharedMainSession: false, humanWaitCreatedAtOrAfterReview: null, relation: 'unrelated_does_not_block' },
+  { isSameTaskOrLineage: false, isSameTicket: false, isOwnerSharedMainSession: true, humanWaitCreatedAtOrAfterReview: false, relation: 'unrelated_does_not_block' },
+];
+
+export function evaluateReviewOwnerHumanWaitScope(facts) {
+  const m = (expected, actual) => expected === null || expected === actual;
+  const hit = REVIEW_OWNER_HUMAN_WAIT_SCOPE_TABLE.find((r) => (
+    m(r.isSameTaskOrLineage, Boolean(facts.isSameTaskOrLineage))
+    && m(r.isSameTicket, Boolean(facts.isSameTicket))
+    && m(r.isOwnerSharedMainSession, Boolean(facts.isOwnerSharedMainSession))
+    && m(r.humanWaitCreatedAtOrAfterReview, Boolean(facts.humanWaitCreatedAtOrAfterReview))
+  ));
+  return hit ? hit.relation : 'unrelated_does_not_block';
+}
+
+function hasAncestorTaskId(task, targetId, byId) {
+  const visited = new Set();
+  let cur = task;
+  for (let i = 0; i < 16 && cur; i += 1) {
+    const pid = String(cur.parentTaskId || '').trim();
+    if (!pid || visited.has(pid)) return false;
+    if (pid === targetId) return true;
+    visited.add(pid);
+    cur = byId.get(pid) || null;
+  }
+  return false;
+}
+
+/**
+ * Resolves the active human-approval task on `task.currentOwner` when `task` is in
+ * `ready_for_review` and the review owner is waiting on a human decision covering it.
+ */
+export function resolveReviewOwnerWaitingApproval(task, allTasks = []) {
+  if (!task || task.archived || task.stage === 'closed' || !isTaskReadyForReview(task)) {
+    return null;
+  }
+  const ownerKey = String(task.currentOwner || '').trim();
+  if (!ownerKey) return null;
+  const list = Array.isArray(allTasks) ? allTasks : [];
+  const byId = new Map();
+  for (const item of list) {
+    if (item?.taskId) byId.set(item.taskId, item);
+  }
+  const reviewMs = Date.parse(task.updatedAt || task.createdAt || '') || 0;
+  const ckptId = String(task.checkpoint?.checkpointId || '').trim();
+  const wakePrefix = `review:${task.taskId}:${task.ownerEpoch ?? 0}:`;
+  for (const ownerTask of list) {
+    if (!ownerTask || ownerTask.archived || ownerTask.stage === 'closed') continue;
+    if (ownerTask.agentKey !== ownerKey && ownerTask.currentOwner !== ownerKey) continue;
+    if (!isHumanApprovalRequired(ownerTask)) continue;
+    const approvalMs = Date.parse(ownerTask.pendingApproval?.createdAt || ownerTask.updatedAt || '') || 0;
+    const consumedDelivery = Array.isArray(ownerTask.consumedDeliveryIds)
+      && ownerTask.consumedDeliveryIds.some((cid) => (
+        (ckptId && cid === ckptId) || String(cid || '').startsWith(wakePrefix)
+      ));
+    const relation = evaluateReviewOwnerHumanWaitScope({
+      isSameTaskOrLineage: ownerTask.taskId === task.taskId || hasAncestorTaskId(task, ownerTask.taskId, byId),
+      isSameTicket: Boolean(task.ticketId && ownerTask.ticketId === task.ticketId),
+      isOwnerSharedMainSession: !ownerTask.parentTaskId && !ownerTask.subagentRole && ownerTask.agentKey === ownerKey,
+      humanWaitCreatedAtOrAfterReview: consumedDelivery || (approvalMs > 0 && reviewMs > 0 && approvalMs >= reviewMs),
+    });
+    if (relation === 'blocks_review_wakeup') {
+      const parsedOwner = parseAgentKeyIdentity(ownerKey);
+      const ownerLabel = getAgentRoleDisplayName(ownerKey) || ownerKey;
+      const ownerProjId = parsedOwner.projectId || (isCeoRole(ownerKey) ? 'global' : '');
+      const ownerScopeType = isGlobalProjectId(ownerProjId) ? 'global' : 'workspace';
+      const approvalId = String(ownerTask.pendingApproval?.approvalId || '').trim();
+      return {
+        ownerKey,
+        ownerLabel,
+        ownerTaskId: ownerTask.taskId,
+        approvalId,
+        ownerProjId,
+        ownerScopeType,
+        badgeText: '待你审批',
+        hintText: `验收方 ${ownerLabel} 正在等你审批`,
+      };
+    }
+  }
+  return null;
 }
 
 /**

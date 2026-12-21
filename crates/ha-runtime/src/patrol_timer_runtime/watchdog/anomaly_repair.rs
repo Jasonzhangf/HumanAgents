@@ -772,6 +772,9 @@ impl KernelRuntime {
             );
             woken_reviewers.push(r.task_id.clone());
         }
+        if !woken_reviewers.is_empty() {
+            self.persist_watchdog_woken_state();
+        }
         if any_needs_drain {
             self.drain_queue();
         }
@@ -865,6 +868,7 @@ impl KernelRuntime {
                         }),
                     );
                     anomaly_ids.push(t.task_id.clone());
+                    self.persist_watchdog_woken_state();
                 }
                 Err(err) => {
                     eprintln!(

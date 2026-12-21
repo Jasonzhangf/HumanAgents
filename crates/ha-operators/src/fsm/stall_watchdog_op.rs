@@ -1300,6 +1300,188 @@ pub fn evaluate_review_wakeup_retry_policy(facts: ReviewWakeupRetryFacts) -> Rev
     .action
 }
 
+// ---------------------------------------------------------------------------
+// 5. Scoped Review Owner Human-Wait Guard & Boot Wakeup Hydration Tables
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewOwnerHumanWaitRelation {
+    BlocksReviewWakeup,
+    UnrelatedDoesNotBlock,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewOwnerHumanWaitScopeFacts {
+    pub is_same_task_or_lineage: bool,
+    pub is_same_ticket: bool,
+    pub is_owner_shared_main_session: bool,
+    pub human_wait_created_at_or_after_review: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewOwnerHumanWaitScopeRule {
+    pub is_same_task_or_lineage: Option<bool>,
+    pub is_same_ticket: Option<bool>,
+    pub is_owner_shared_main_session: Option<bool>,
+    pub human_wait_created_at_or_after_review: Option<bool>,
+    pub relation: ReviewOwnerHumanWaitRelation,
+}
+
+// @table:decisions object=ReviewOwnerHumanWaitScope module=stall-watchdog
+pub const REVIEW_OWNER_HUMAN_WAIT_SCOPE_TABLE: &[ReviewOwnerHumanWaitScopeRule] = &[
+    ReviewOwnerHumanWaitScopeRule {
+        is_same_task_or_lineage: Some(true),
+        is_same_ticket: None,
+        is_owner_shared_main_session: None,
+        human_wait_created_at_or_after_review: None,
+        relation: ReviewOwnerHumanWaitRelation::BlocksReviewWakeup,
+    },
+    ReviewOwnerHumanWaitScopeRule {
+        is_same_task_or_lineage: Some(false),
+        is_same_ticket: Some(true),
+        is_owner_shared_main_session: None,
+        human_wait_created_at_or_after_review: None,
+        relation: ReviewOwnerHumanWaitRelation::BlocksReviewWakeup,
+    },
+    ReviewOwnerHumanWaitScopeRule {
+        is_same_task_or_lineage: Some(false),
+        is_same_ticket: Some(false),
+        is_owner_shared_main_session: Some(true),
+        human_wait_created_at_or_after_review: Some(true),
+        relation: ReviewOwnerHumanWaitRelation::BlocksReviewWakeup,
+    },
+    ReviewOwnerHumanWaitScopeRule {
+        is_same_task_or_lineage: Some(false),
+        is_same_ticket: Some(false),
+        is_owner_shared_main_session: Some(false),
+        human_wait_created_at_or_after_review: None,
+        relation: ReviewOwnerHumanWaitRelation::UnrelatedDoesNotBlock,
+    },
+    ReviewOwnerHumanWaitScopeRule {
+        is_same_task_or_lineage: Some(false),
+        is_same_ticket: Some(false),
+        is_owner_shared_main_session: Some(true),
+        human_wait_created_at_or_after_review: Some(false),
+        relation: ReviewOwnerHumanWaitRelation::UnrelatedDoesNotBlock,
+    },
+];
+
+pub fn evaluate_review_owner_human_wait_scope(
+    facts: ReviewOwnerHumanWaitScopeFacts,
+) -> ReviewOwnerHumanWaitRelation {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(REVIEW_OWNER_HUMAN_WAIT_SCOPE_TABLE, |r| {
+        m(r.is_same_task_or_lineage, facts.is_same_task_or_lineage)
+            && m(r.is_same_ticket, facts.is_same_ticket)
+            && m(r.is_owner_shared_main_session, facts.is_owner_shared_main_session)
+            && m(
+                r.human_wait_created_at_or_after_review,
+                facts.human_wait_created_at_or_after_review,
+            )
+    })
+    .expect("REVIEW_OWNER_HUMAN_WAIT_SCOPE_TABLE rules must be disjoint")
+    .expect("REVIEW_OWNER_HUMAN_WAIT_SCOPE_TABLE must be exhaustive")
+    .relation
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BootReviewWakeupHydrationAction {
+    KeepMaxAttemptMarker,
+    SeedFromJournalMarker,
+    SeedFromPersistedMarker,
+    ClearOrNone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootReviewWakeupHydrationFacts {
+    pub is_unsettled_review: bool,
+    pub has_persisted_marker: bool,
+    pub has_journal_marker: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootReviewWakeupHydrationRule {
+    pub is_unsettled_review: Option<bool>,
+    pub has_persisted_marker: Option<bool>,
+    pub has_journal_marker: Option<bool>,
+    pub action: BootReviewWakeupHydrationAction,
+}
+
+// @table:decisions object=BootReviewWakeupHydration module=stall-watchdog
+pub const BOOT_REVIEW_WAKEUP_HYDRATION_TABLE: &[BootReviewWakeupHydrationRule] = &[
+    BootReviewWakeupHydrationRule {
+        is_unsettled_review: Some(true),
+        has_persisted_marker: Some(true),
+        has_journal_marker: Some(true),
+        action: BootReviewWakeupHydrationAction::KeepMaxAttemptMarker,
+    },
+    BootReviewWakeupHydrationRule {
+        is_unsettled_review: Some(true),
+        has_persisted_marker: Some(false),
+        has_journal_marker: Some(true),
+        action: BootReviewWakeupHydrationAction::SeedFromJournalMarker,
+    },
+    BootReviewWakeupHydrationRule {
+        is_unsettled_review: Some(true),
+        has_persisted_marker: Some(true),
+        has_journal_marker: Some(false),
+        action: BootReviewWakeupHydrationAction::SeedFromPersistedMarker,
+    },
+    BootReviewWakeupHydrationRule {
+        is_unsettled_review: Some(true),
+        has_persisted_marker: Some(false),
+        has_journal_marker: Some(false),
+        action: BootReviewWakeupHydrationAction::ClearOrNone,
+    },
+    BootReviewWakeupHydrationRule {
+        is_unsettled_review: Some(false),
+        has_persisted_marker: None,
+        has_journal_marker: Some(true),
+        action: BootReviewWakeupHydrationAction::SeedFromJournalMarker,
+    },
+    BootReviewWakeupHydrationRule {
+        is_unsettled_review: Some(false),
+        has_persisted_marker: Some(true),
+        has_journal_marker: Some(false),
+        action: BootReviewWakeupHydrationAction::SeedFromPersistedMarker,
+    },
+    BootReviewWakeupHydrationRule {
+        is_unsettled_review: Some(false),
+        has_persisted_marker: Some(false),
+        has_journal_marker: Some(false),
+        action: BootReviewWakeupHydrationAction::ClearOrNone,
+    },
+];
+
+pub fn evaluate_boot_review_wakeup_hydration(
+    facts: BootReviewWakeupHydrationFacts,
+) -> BootReviewWakeupHydrationAction {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(BOOT_REVIEW_WAKEUP_HYDRATION_TABLE, |r| {
+        m(r.is_unsettled_review, facts.is_unsettled_review)
+            && m(r.has_persisted_marker, facts.has_persisted_marker)
+            && m(r.has_journal_marker, facts.has_journal_marker)
+    })
+    .expect("BOOT_REVIEW_WAKEUP_HYDRATION_TABLE rules must be disjoint")
+    .expect("BOOT_REVIEW_WAKEUP_HYDRATION_TABLE must be exhaustive")
+    .action
+}
+
+pub fn merge_review_wakeup_markers(a: &str, b: &str) -> String {
+    let (attempt_a, ts_a) = parse_review_wakeup_marker(Some(a));
+    let (attempt_b, ts_b) = parse_review_wakeup_marker(Some(b));
+    let (attempt, ts) = if (attempt_a, ts_a) >= (attempt_b, ts_b) {
+        (attempt_a, ts_a)
+    } else {
+        (attempt_b, ts_b)
+    };
+    format_review_wakeup_marker(attempt, ts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

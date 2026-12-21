@@ -94,16 +94,57 @@ pub(crate) fn fold_ready_for_review_wake_plans(
                     .get(id)
                     .is_some_and(|live| effective_execution_holder(live) == prospective_target_owner)
             });
+        let ckpt_id = t.checkpoint.as_ref().map(|c| c.checkpoint_id.as_str());
+        let wake_prefix = format!("review:{}:{}:", t.task_id, t.owner_epoch);
+        let review_ts = DateTime::parse_from_rfc3339(&t.updated_at)
+            .map(|dt| dt.with_timezone(&Utc))
+            .ok();
         let target_owner_waits_for_human = tasks.values().any(|live| {
-            !live.archived
-                && live.stage != Some(TaskStage::Closed)
-                && (live.agent_key.as_deref() == Some(prospective_target_owner)
-                    || live.current_owner.as_deref() == Some(prospective_target_owner))
-                && task_waits_for_approval(live)
-                && live
+            if live.archived
+                || live.stage == Some(TaskStage::Closed)
+                || (live.agent_key.as_deref() != Some(prospective_target_owner)
+                    && live.current_owner.as_deref() != Some(prospective_target_owner))
+                || !task_waits_for_approval(live)
+                || !live
                     .pending_approval
                     .as_ref()
                     .is_some_and(|p| p.requires_human)
+            {
+                return false;
+            }
+            let approval_created_at = live
+                .pending_approval
+                .as_ref()
+                .map(|p| p.created_at.as_str())
+                .unwrap_or(live.updated_at.as_str());
+            let approval_ts = DateTime::parse_from_rfc3339(approval_created_at)
+                .map(|dt| dt.with_timezone(&Utc))
+                .ok();
+            let consumed_review_delivery = live.consumed_delivery_ids.iter().any(|cid| {
+                ckpt_id.is_some_and(|id| cid == id) || cid.starts_with(&wake_prefix)
+            });
+            let human_wait_created_at_or_after_review = consumed_review_delivery
+                || match (approval_ts, review_ts) {
+                    (Some(a), Some(r)) => a >= r,
+                    _ => approval_created_at >= t.updated_at.as_str(),
+                };
+            let is_same_task_or_lineage =
+                live.task_id == t.task_id || ha_types::task_has_ancestor(tasks, t, &live.task_id, 16);
+            let is_same_ticket = t
+                .ticket_id
+                .as_deref()
+                .is_some_and(|tk| !tk.is_empty() && live.ticket_id.as_deref() == Some(tk));
+            let is_owner_shared_main_session = live.parent_task_id.is_none()
+                && live.subagent_role.is_none()
+                && live.agent_key.as_deref() == Some(prospective_target_owner);
+            crate::fsm::evaluate_review_owner_human_wait_scope(
+                crate::fsm::ReviewOwnerHumanWaitScopeFacts {
+                    is_same_task_or_lineage,
+                    is_same_ticket,
+                    is_owner_shared_main_session,
+                    human_wait_created_at_or_after_review,
+                },
+            ) == crate::fsm::ReviewOwnerHumanWaitRelation::BlocksReviewWakeup
         });
         let target_owner_is_ceo = prospective_target_owner == DEFAULT_CEO_AGENT_KEY;
         let (attempt_count, last_ts) =

@@ -279,3 +279,79 @@ async fn non_ceo_rfr_at_attempt_two_escalates_to_ceo_without_bumping_owner_epoch
     );
     cleanup_dir(&dir);
 }
+
+#[tokio::test]
+async fn review_wakeup_attempts_survive_boot_hydration_without_resetting_to_zero() {
+    let dir = make_temp_root("boot-hydration");
+    let store = JsonlStore::new(&dir);
+    let child = task_create_op(
+        &store,
+        TaskCreateInput {
+            title: "child with persisted journal wakeup".into(),
+            directive: "work".into(),
+            project_id: Some("proj-d".into()),
+            creator_id: Some("proj-d:explicit".into()),
+            initial_owner: Some("proj-d:implicit".into()),
+            agent_key: Some("proj-d:implicit".into()),
+            ..Default::default()
+        },
+    )
+    .expect("create child");
+    store
+        .append(
+            &store.journal_path(&child.task_id),
+            "task.handoff",
+            BTreeMap::from([
+                ("fromOwner".into(), json!("proj-d:implicit")),
+                ("toOwner".into(), json!("proj-d:explicit")),
+                ("ownerEpoch".into(), json!(2)),
+                ("stage".into(), json!("ready_for_review")),
+                ("reason".into(), json!("execution_completed_return_to_creator")),
+            ]),
+        )
+        .expect("handoff to explicit");
+
+    let sig = format!("review:{}:2", child.task_id);
+    // Append a journal task.review_wakeup with attempt=2 from an older timestamp (no watchdog-woken-state.json!).
+    // Write a raw line with explicit backdated RFC3339 timestamp so cooldown is elapsed.
+    let old_rfc3339 = (Utc::now() - chrono::Duration::seconds(600)).to_rfc3339();
+    let jpath = store.journal_path(&child.task_id);
+    let next_seq = store.replay(&jpath).last().map(|e| e.seq + 1).unwrap_or(1);
+    let raw_line = serde_json::to_string(&json!({
+        "seq": next_seq,
+        "ts": old_rfc3339,
+        "kind": "task.review_wakeup",
+        "data": {
+            "signature": sig,
+            "owner": "proj-d:explicit",
+            "attempt": 2,
+            "deliveryEventId": format!("{sig}:2")
+        }
+    }))
+    .unwrap();
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().append(true).open(&jpath).unwrap();
+    writeln!(f, "{raw_line}").unwrap();
+    drop(f);
+
+    // Boot runtime cleanly and run anomaly repair: must resume from attempt=2 -> attempt=3 (CEO escalation), NOT reset to 1!
+    let rt = boot_runtime(&dir);
+    let _report = rt.inspect_task_anomalies();
+    let events = store.replay(&jpath);
+    let last_wakeup = events
+        .iter()
+        .rev()
+        .find(|e| e.kind == "task.review_wakeup")
+        .expect("task.review_wakeup appended");
+    assert_eq!(
+        last_wakeup.data.get("attempt").and_then(|v| v.as_u64()),
+        Some(3),
+        "boot hydration must preserve journal review wakeup attempt=2 and continue at 3"
+    );
+    assert_eq!(
+        last_wakeup.data.get("owner").and_then(|v| v.as_str()),
+        Some(DEFAULT_CEO_AGENT_KEY),
+        "attempt 3 must escalate to global:ceo"
+    );
+    cleanup_dir(&dir);
+}
