@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::{cmp, logic, mux};
 
 // ---------------------------------------------------------------------------
 // 2. S5StreamStepRouteChip: EvaluateTurnStepGuard -> RouteBackendOrModelStep
@@ -82,7 +84,14 @@ pub const STEP_ENTRY_ROUTE_TABLE: &[StreamStepEntryRouteRule] = &[
         agy_prepared: Some(false),
         is_pi_backend: Some(false),
         pi_prepared: None,
-        route: || (StreamStepRoute::AgyBranch { needs_prepare: true }, true),
+        route: || {
+            (
+                StreamStepRoute::AgyBranch {
+                    needs_prepare: true,
+                },
+                true,
+            )
+        },
     },
     StreamStepEntryRouteRule {
         aborted: Some(false),
@@ -90,7 +99,14 @@ pub const STEP_ENTRY_ROUTE_TABLE: &[StreamStepEntryRouteRule] = &[
         agy_prepared: Some(true),
         is_pi_backend: Some(false),
         pi_prepared: None,
-        route: || (StreamStepRoute::AgyBranch { needs_prepare: false }, true),
+        route: || {
+            (
+                StreamStepRoute::AgyBranch {
+                    needs_prepare: false,
+                },
+                true,
+            )
+        },
     },
     StreamStepEntryRouteRule {
         aborted: Some(false),
@@ -98,7 +114,14 @@ pub const STEP_ENTRY_ROUTE_TABLE: &[StreamStepEntryRouteRule] = &[
         agy_prepared: None,
         is_pi_backend: Some(true),
         pi_prepared: Some(false),
-        route: || (StreamStepRoute::PiBranch { needs_prepare: true }, true),
+        route: || {
+            (
+                StreamStepRoute::PiBranch {
+                    needs_prepare: true,
+                },
+                true,
+            )
+        },
     },
     StreamStepEntryRouteRule {
         aborted: Some(false),
@@ -106,7 +129,14 @@ pub const STEP_ENTRY_ROUTE_TABLE: &[StreamStepEntryRouteRule] = &[
         agy_prepared: None,
         is_pi_backend: Some(true),
         pi_prepared: Some(true),
-        route: || (StreamStepRoute::PiBranch { needs_prepare: false }, true),
+        route: || {
+            (
+                StreamStepRoute::PiBranch {
+                    needs_prepare: false,
+                },
+                true,
+            )
+        },
     },
 ];
 
@@ -294,68 +324,59 @@ fn evaluate_turn_step_guard(
     req: StreamStepRouteRequest,
 ) -> Result<GuardedTurnStep, String> {
     let phase = req.counters.phase;
-    if phase == TurnLoopState::Unknown {
+    let Some(()) = cmp::ne(phase, TurnLoopState::Unknown).then_some(()) else {
         return Err("turn loop phase is Unknown; refusing stream step routing".to_string());
-    }
-    let required_op = match (req.stage, req.aborted) {
-        (
-            StreamStepStage::PostStep {
-                step_ended: true, ..
-            },
-            _,
-        ) => TurnOp::Finalize,
-        (_, true) => {
-            if matches!(
-                phase,
-                TurnLoopState::Done | TurnLoopState::Failed | TurnLoopState::Aborted
-            ) {
-                TurnOp::Finalize
-            } else {
-                TurnOp::Abort
-            }
-        }
-        (
-            StreamStepStage::Entry {
-                is_agy_backend: true,
-                agy_prepared: true,
-                ..
-            },
-            false,
-        )
-        | (
-            StreamStepStage::Entry {
-                is_pi_backend: true,
-                pi_prepared: true,
-                ..
-            },
-            false,
-        )
-        | (StreamStepStage::Prepared, false) => TurnOp::CallModel,
-        (StreamStepStage::Entry { .. }, false) => TurnOp::CompactContext,
-        (
-            StreamStepStage::PostStep {
-                step_ended: false, ..
-            },
-            false,
-        ) => {
-            // Continuing to the next iteration must land in a state where either `CompactContext`
-            // or `CallModel` is legal under `TURN_TRANSITIONS`.
-            if is_turn_op_enabled(phase, TurnOp::CompactContext)
-                || is_turn_op_enabled(phase, TurnOp::CallModel)
-            {
-                TurnOp::CompactContext
-            } else {
-                return Err(format!(
-                    "turn phase `{phase:?}` cannot continue live stream loop under TURN_TRANSITIONS"
-                ));
-            }
-        }
     };
-    if !is_turn_op_enabled(phase, required_op) {
+    let terminal_phase = logic::or3(
+        cmp::eq(phase, TurnLoopState::Done),
+        cmp::eq(phase, TurnLoopState::Failed),
+        cmp::eq(phase, TurnLoopState::Aborted),
+    );
+    let required_op = 'op: {
+        let StreamStepStage::PostStep { step_ended, .. } = req.stage else {
+            let StreamStepStage::Entry {
+                is_agy_backend,
+                agy_prepared,
+                is_pi_backend,
+                pi_prepared,
+            } = req.stage
+            else {
+                let Some(()) = logic::not(req.aborted).then_some(()) else {
+                    break 'op mux::mux2(terminal_phase, TurnOp::Finalize, TurnOp::Abort);
+                };
+                break 'op TurnOp::CallModel;
+            };
+            let Some(()) = logic::not(req.aborted).then_some(()) else {
+                break 'op mux::mux2(terminal_phase, TurnOp::Finalize, TurnOp::Abort);
+            };
+            let prepared = logic::or(
+                logic::and(is_agy_backend, agy_prepared),
+                logic::and(is_pi_backend, pi_prepared),
+            );
+            break 'op mux::mux2(prepared, TurnOp::CallModel, TurnOp::CompactContext);
+        };
+        let Some(()) = logic::not(step_ended).then_some(()) else {
+            break 'op TurnOp::Finalize;
+        };
+        let Some(()) = logic::not(req.aborted).then_some(()) else {
+            break 'op mux::mux2(terminal_phase, TurnOp::Finalize, TurnOp::Abort);
+        };
+        let can_continue = logic::or(
+            is_turn_op_enabled(phase, TurnOp::CompactContext),
+            is_turn_op_enabled(phase, TurnOp::CallModel),
+        );
+        let Some(()) = can_continue.then_some(()) else {
+            return Err(format!(
+                "turn phase `{phase:?}` cannot continue live stream loop under TURN_TRANSITIONS"
+            ));
+        };
+        break 'op TurnOp::CompactContext;
+    };
+    let Some(()) = is_turn_op_enabled(phase, required_op).then_some(()) else {
         return Err(format!(
             "TURN_TRANSITIONS 拒绝在状态 `{phase:?}` 下执行 `{required_op:?}`"
         ));
-    }
+    };
     Ok(GuardedTurnStep {
         turn_step: req.turn_step,
         phase,
@@ -370,74 +391,82 @@ fn route_backend_or_model_step(
     policy: &S5StreamStepRoutePolicyTable,
     guarded: GuardedTurnStep,
 ) -> Result<AdmittedStreamStepRoute, String> {
-    if let StreamStepStage::Entry {
+    let StreamStepStage::Entry {
         is_agy_backend,
         agy_prepared,
         is_pi_backend,
         pi_prepared,
     } = guarded.stage
-    {
-        if matches!(
-            guarded.phase,
-            TurnLoopState::Done | TurnLoopState::Failed | TurnLoopState::Aborted | TurnLoopState::Unknown
-        ) {
-            return Err(format!("cannot enter step in terminal phase {:?}", guarded.phase));
-        }
+    else {
+        let (stage_kind, step_ended, has_tool_calls, rotated_checkpoint) = 'stage: {
+            let StreamStepStage::Prepared = guarded.stage else {
+                let StreamStepStage::PostStep {
+                    step_ended,
+                    has_tool_calls,
+                    rotated_checkpoint,
+                } = guarded.stage
+                else {
+                    return Err("entry stage handled before stage routing".to_string());
+                };
+                break 'stage (
+                    StreamStepStageKind::PostStep,
+                    step_ended,
+                    has_tool_calls,
+                    rotated_checkpoint,
+                );
+            };
+            break 'stage (StreamStepStageKind::Prepared, false, false, false);
+        };
+        let phase_is_aborted = cmp::eq(guarded.phase, TurnLoopState::Aborted);
+        let phase_is_failed = cmp::eq(guarded.phase, TurnLoopState::Failed);
         let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-        let rule = appsdk_table_engine::find_rule(policy.entry_rules, |r| {
-            m(r.aborted, guarded.aborted)
-                && m(r.is_agy_backend, is_agy_backend)
-                && m(r.agy_prepared, agy_prepared)
-                && m(r.is_pi_backend, is_pi_backend)
-                && m(r.pi_prepared, pi_prepared)
+        let rule = appsdk_table_engine::find_rule(policy.stage_rules, |r| {
+            r.stage == stage_kind
+                && m(r.aborted, guarded.aborted)
+                && m(r.step_ended, step_ended)
+                && m(r.phase_is_aborted, phase_is_aborted)
+                && m(r.phase_is_failed, phase_is_failed)
+                && m(r.has_tool_calls, has_tool_calls)
+                && m(r.rotated_checkpoint, rotated_checkpoint)
         })
         .map_err(str::to_string)?
-        .ok_or_else(|| "STEP_ENTRY_ROUTE_TABLE matched no rule".to_string())?;
-        let (route, continue_loop) = (rule.route)();
-        return Ok(AdmittedStreamStepRoute {
-            turn_step: guarded.turn_step,
-            route,
-            continue_loop,
-        });
-    }
-
-    let (stage_kind, step_ended, has_tool_calls, rotated_checkpoint) = match guarded.stage {
-        StreamStepStage::Entry { .. } => unreachable!("handled above"),
-        StreamStepStage::Prepared => (StreamStepStageKind::Prepared, false, false, false),
-        StreamStepStage::PostStep {
-            step_ended,
-            has_tool_calls,
-            rotated_checkpoint,
-        } => (
-            StreamStepStageKind::PostStep,
-            step_ended,
-            has_tool_calls,
-            rotated_checkpoint,
-        ),
+        .ok_or_else(|| "S5_STREAM_STEP_ROUTE_TABLE matched no rule".to_string())?;
+        return Ok((rule.build)(&guarded));
     };
-    let phase_is_aborted = guarded.phase == TurnLoopState::Aborted;
-    let phase_is_failed = guarded.phase == TurnLoopState::Failed;
+    let terminal_phase = logic::or3(
+        cmp::eq(guarded.phase, TurnLoopState::Done),
+        cmp::eq(guarded.phase, TurnLoopState::Failed),
+        cmp::eq(guarded.phase, TurnLoopState::Aborted),
+    ) || cmp::eq(guarded.phase, TurnLoopState::Unknown);
+    let Some(()) = logic::not(terminal_phase).then_some(()) else {
+        return Err(format!(
+            "cannot enter step in terminal phase {:?}",
+            guarded.phase
+        ));
+    };
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-
-    let rule = appsdk_table_engine::find_rule(policy.stage_rules, |r| {
-        r.stage == stage_kind
-            && m(r.aborted, guarded.aborted)
-            && m(r.step_ended, step_ended)
-            && m(r.phase_is_aborted, phase_is_aborted)
-            && m(r.phase_is_failed, phase_is_failed)
-            && m(r.has_tool_calls, has_tool_calls)
-            && m(r.rotated_checkpoint, rotated_checkpoint)
+    let rule = appsdk_table_engine::find_rule(policy.entry_rules, |r| {
+        m(r.aborted, guarded.aborted)
+            && m(r.is_agy_backend, is_agy_backend)
+            && m(r.agy_prepared, agy_prepared)
+            && m(r.is_pi_backend, is_pi_backend)
+            && m(r.pi_prepared, pi_prepared)
     })
     .map_err(str::to_string)?
-    .ok_or_else(|| "S5_STREAM_STEP_ROUTE_TABLE matched no rule".to_string())?;
-
-    Ok((rule.build)(&guarded))
+    .ok_or_else(|| "STEP_ENTRY_ROUTE_TABLE matched no rule".to_string())?;
+    let (route, continue_loop) = (rule.route)();
+    Ok(AdmittedStreamStepRoute {
+        turn_step: guarded.turn_step,
+        route,
+        continue_loop,
+    })
 }
 
 /// Compile-time wired S5 live stream step routing chip (`S5StreamStepRoute`).
 #[compile_chips(typed)]
 pub fn s5_stream_step_route(
-) -> impl CompositeChip<S5StreamStepRoutePolicyTable, StreamStepRouteRequest, AdmittedStreamStepRoute, > {
+) -> impl CompositeChip<S5StreamStepRoutePolicyTable, StreamStepRouteRequest, AdmittedStreamStepRoute>
+{
     StaticChain::bind_chips(
         "S5StreamStepRoute",
         "stream_step_route_request",

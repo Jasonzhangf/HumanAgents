@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 // ---- Shared TGS tree/phase/approval pure helpers (S11TaskTreeStatusAndPhaseChip) ----
+use pipeline_runtime::operators::{cmp, logic, mux};
 
 pub fn tree_effective_task_status(
     effective_status: ha_types::TaskStatus,
@@ -9,19 +11,18 @@ pub fn tree_effective_task_status(
     desc_blocked_waiting_human: bool,
 ) -> ha_types::TaskStatus {
     use ha_types::TaskStatus;
-    if crate::status_projection_op::is_execution_active_task_status(effective_status)
-        || tree_live_descendant_count > 0
-    {
-        TaskStatus::Running
-    } else if human_approval_required || desc_waiting_human {
-        if effective_blocked || desc_blocked_waiting_human {
-            TaskStatus::Blocked
-        } else {
-            TaskStatus::Waiting
-        }
-    } else {
-        effective_status
-    }
+    let execution_active = logic::or(
+        crate::status_projection_op::is_execution_active_task_status(effective_status),
+        tree_live_descendant_count > 0,
+    );
+    let approval_wait = logic::or(human_approval_required, desc_waiting_human);
+    let blocked = logic::or(effective_blocked, desc_blocked_waiting_human);
+    let approval_status = mux::mux2(blocked, TaskStatus::Blocked, TaskStatus::Waiting);
+    mux::mux2(
+        execution_active,
+        TaskStatus::Running,
+        mux::mux2(approval_wait, approval_status, effective_status),
+    )
 }
 
 /// Pure human-approval-required predicate reused by projection and dispatch.
@@ -29,23 +30,23 @@ pub fn is_human_approval_required_pure(
     eff_status: ha_types::TaskStatus,
     snap: &ha_types::TaskSnapshot,
 ) -> bool {
-    if !crate::status_projection_op::is_attention_task_status(eff_status) {
+    let Some(()) = crate::status_projection_op::is_attention_task_status(eff_status).then_some(())
+    else {
         return false;
-    }
-    if snap.archived
-        || matches!(
-            snap.task_category,
-            ha_types::TaskCategory::DesignMember
-                | ha_types::TaskCategory::MemoryAudit
-                | ha_types::TaskCategory::SystemDiagnostic
-        )
-        || matches!(
-            snap.subagent_role,
-            Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor)
-        )
-    {
+    };
+    let excluded_category = logic::or3(
+        cmp::eq(snap.task_category, ha_types::TaskCategory::DesignMember),
+        cmp::eq(snap.task_category, ha_types::TaskCategory::MemoryAudit),
+        cmp::eq(snap.task_category, ha_types::TaskCategory::SystemDiagnostic),
+    );
+    let excluded_role = logic::or(
+        cmp::eq(snap.subagent_role, Some(ha_types::SubagentRole::Reviewer)),
+        cmp::eq(snap.subagent_role, Some(ha_types::SubagentRole::Auditor)),
+    );
+    let excluded = logic::or3(snap.archived, excluded_category, excluded_role);
+    let Some(()) = logic::not(excluded).then_some(()) else {
         return false;
-    }
+    };
     snap.pending_approval
         .as_ref()
         .is_some_and(|a| a.requires_human && a.current_approver == "human")
@@ -89,19 +90,25 @@ pub fn resolve_projected_execution_phase_pure(
     self_rejected: bool,
     desc_has_rejected_reviewer: bool,
 ) -> &'static str {
-    match subagent_role {
-        Some(ha_types::SubagentRole::Auditor) => return "auditing",
-        Some(ha_types::SubagentRole::Reviewer) => return "reviewing",
-        _ => {}
-    }
-    if has_live_auditor {
-        return "auditing";
-    }
-    if has_live_reviewer {
-        return "reviewing";
-    }
-    if self_rejected || parent_rejected || prior_sibling_rejected || desc_has_rejected_reviewer {
-        return "rework";
-    }
-    "executing"
+    let role_is_auditor = cmp::eq(subagent_role, Some(ha_types::SubagentRole::Auditor));
+    let role_is_reviewer = cmp::eq(subagent_role, Some(ha_types::SubagentRole::Reviewer));
+    let rework = logic::or3(parent_rejected, prior_sibling_rejected, self_rejected)
+        || desc_has_rejected_reviewer;
+    mux::mux2(
+        role_is_auditor,
+        "auditing",
+        mux::mux2(
+            role_is_reviewer,
+            "reviewing",
+            mux::mux2(
+                has_live_auditor,
+                "auditing",
+                mux::mux2(
+                    has_live_reviewer,
+                    "reviewing",
+                    mux::mux2(rework, "rework", "executing"),
+                ),
+            ),
+        ),
+    )
 }

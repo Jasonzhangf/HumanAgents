@@ -683,7 +683,7 @@ flowchart LR
         CIRC_S2BugCreate_ValidateBugCreateScope -->|"validated_bug_create"| CIRC_S2BugCreate_NormalizeBugCreate
         CIRC_S2BugCreate_NormalizeBugCreate -->|"admitted_bug_create"| CIRC_S2BugCreate_OUT_admitted_bug_create
     end
-    subgraph CIRC_S2BugTransition["S2BugTransition (cold: S2BugPolicyTable)"]
+    subgraph CIRC_S2BugTransition["S2BugTransition (cold: ())"]
         CIRC_S2BugTransition_IN_bug_transition_request(["bug_transition_request"])
         CIRC_S2BugTransition_L0FsmGuard["L0FsmGuard [Pure]"]
         CIRC_S2BugTransition_EvaluateBugFsmTransition["EvaluateBugFsmTransition [Pure]"]
@@ -692,7 +692,7 @@ flowchart LR
         CIRC_S2BugTransition_L0FsmGuard -->|"bug_close_checked"| CIRC_S2BugTransition_EvaluateBugFsmTransition
         CIRC_S2BugTransition_EvaluateBugFsmTransition -->|"admitted_bug_transition"| CIRC_S2BugTransition_OUT_admitted_bug_transition
     end
-    subgraph CIRC_S2BugDispatch["S2BugDispatch (cold: S2BugPolicyTable)"]
+    subgraph CIRC_S2BugDispatch["S2BugDispatch (cold: ())"]
         CIRC_S2BugDispatch_IN_bug_dispatch_request(["bug_dispatch_request"])
         CIRC_S2BugDispatch_CheckBugDispatchEnabled["CheckBugDispatchEnabled [Pure]"]
         CIRC_S2BugDispatch_AdmitBugDispatchKind["AdmitBugDispatchKind [Pure]"]
@@ -1055,7 +1055,7 @@ flowchart LR
         CIRC_S5PiRpcTurnSettlement_ValidatePiRpcTurnSettlement -->|"validated_pi_rpc_turn_settlement"| CIRC_S5PiRpcTurnSettlement_SelectPiRpcTurnSettlementAction
         CIRC_S5PiRpcTurnSettlement_SelectPiRpcTurnSettlementAction -->|"pi_rpc_turn_settlement_action"| CIRC_S5PiRpcTurnSettlement_OUT_pi_rpc_turn_settlement_action
     end
-    subgraph CIRC_S5CheckpointRotationResponse["S5CheckpointRotationResponse (cold: S5CheckpointRotationPolicyTable)"]
+    subgraph CIRC_S5CheckpointRotationResponse["S5CheckpointRotationResponse (cold: ())"]
         CIRC_S5CheckpointRotationResponse_IN_checkpoint_rotation_respons(["checkpoint_rotation_response_request"])
         CIRC_S5CheckpointRotationResponse_EvaluateRotationResponseGuard["EvaluateRotationResponseGuard [Pure]"]
         CIRC_S5CheckpointRotationResponse_DecideCheckpointRotationAction["DecideCheckpointRotationAction [Pure]"]
