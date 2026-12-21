@@ -256,7 +256,7 @@ impl KernelRuntime {
             tid: String,
             snap: TaskSnapshot,
             last_patrol_wakeup: Option<String>,
-            last_review_wakeup: Option<String>,
+            last_review_wakeup: Option<(String, String)>,
             has_unfinished_turn: bool,
         }
 
@@ -331,7 +331,7 @@ impl KernelRuntime {
             String,
             TaskSnapshot,
             Option<String>,
-            Option<String>,
+            Option<(String, String)>,
             bool,
         );
         let mut hydrated_batch: Vec<HydratedBatchItem> = Vec::with_capacity(loaded_tasks.len());
@@ -391,8 +391,8 @@ impl KernelRuntime {
             if !snap.archived && snap.parent_task_id.is_none() && snap.subagent_role.is_none() {
                 if let Some(ak) = snap.agent_key.as_deref() {
                     if matches!(
-                        ha_types::ConsoleAgentRole::from_agent_key(ak),
-                        ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit
+                        ha_types::try_parse_agent_role_from_key(ak),
+                        Some(ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit)
                     ) {
                         let replace = latest_main_by_agent
                             .get(ak)
@@ -417,6 +417,8 @@ impl KernelRuntime {
                 if let Some(last_sig) = last_patrol_wakeup {
                     st.patrol_woken_parents.insert(tid.clone(), last_sig);
                 }
+                let current_sig = format!("review:{}:{}", tid, snap.owner_epoch);
+                let rev_prefix = format!("review:{tid}:");
                 let owner_key = snap.current_owner.as_deref().unwrap_or("");
                 let owner_settled_or_stopped =
                     latest_main_by_agent.get(owner_key).is_some_and(|(m_status, m_stage, m_ts)| {
@@ -424,19 +426,44 @@ impl KernelRuntime {
                             || ((*m_stage == Some(TaskStage::Closed) || m_status.is_terminal())
                                 && *m_ts >= snap.updated_at)
                     });
-                if is_unsettled_review && !owner_settled_or_stopped {
-                    // Restart clears stale `review:` dedupe flags only while the owner session
-                    // is still active/unsettled; persisted `zombie-rfr:` keys ALWAYS survive
-                    // restarts so watchdog never re-fires on already-notified historical handoffs.
-                    let rev_prefix = format!("review:{tid}:");
+                let journal_for_current = last_review_wakeup
+                    .as_ref()
+                    .filter(|(sig, _)| !is_unsettled_review || sig == &current_sig);
+                let persisted_marker = st.patrol_woken_parents.get(&current_sig).cloned();
+                let hydration_action = ha_operators::fsm::evaluate_boot_review_wakeup_hydration(
+                    ha_operators::fsm::BootReviewWakeupHydrationFacts {
+                        is_unsettled_review: is_unsettled_review && !owner_settled_or_stopped,
+                        has_persisted_marker: persisted_marker.is_some(),
+                        has_journal_marker: journal_for_current.is_some(),
+                    },
+                );
+                if is_unsettled_review {
                     let before_len = st.patrol_woken_parents.len();
-                    st.patrol_woken_parents.retain(|k, _| !k.starts_with(&rev_prefix));
+                    st.patrol_woken_parents
+                        .retain(|k, _| !k.starts_with(&rev_prefix) || k == &current_sig);
                     if st.patrol_woken_parents.len() != before_len {
                         cleared_stale_review = true;
                     }
-                } else if let Some(rev_sig) = last_review_wakeup {
-                    st.patrol_woken_parents
-                        .insert(rev_sig, "woken".to_string());
+                }
+                match hydration_action {
+                    ha_operators::fsm::BootReviewWakeupHydrationAction::KeepMaxAttemptMarker => {
+                        let p = persisted_marker.as_deref().unwrap_or("");
+                        let (_, j) = journal_for_current.expect("checked has_journal_marker");
+                        let merged = ha_operators::fsm::merge_review_wakeup_markers(p, j);
+                        if persisted_marker.as_deref() != Some(merged.as_str()) {
+                            st.patrol_woken_parents.insert(current_sig, merged);
+                            cleared_stale_review = true;
+                        }
+                    }
+                    ha_operators::fsm::BootReviewWakeupHydrationAction::SeedFromJournalMarker => {
+                        let (sig, marker) = journal_for_current.expect("checked has_journal_marker");
+                        if st.patrol_woken_parents.get(sig).map(String::as_str) != Some(marker.as_str()) {
+                            st.patrol_woken_parents.insert(sig.clone(), marker.clone());
+                            cleared_stale_review = true;
+                        }
+                    }
+                    ha_operators::fsm::BootReviewWakeupHydrationAction::SeedFromPersistedMarker
+                    | ha_operators::fsm::BootReviewWakeupHydrationAction::ClearOrNone => {}
                 }
                 st.tasks.insert(tid, snap);
             }

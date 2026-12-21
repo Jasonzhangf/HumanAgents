@@ -155,7 +155,7 @@ pub(crate) struct TaskSnapshotAcc {
     has_created: bool,
     has_started: bool,
     last_patrol_wakeup: Option<String>,
-    last_review_wakeup: Option<String>,
+    last_review_wakeup: Option<(String, String)>,
     participant_map: BTreeMap<String, TaskParticipant>,
     pending_verification_cmds: BTreeMap<String, String>,
     uncheckpointed_delivery_write: bool,
@@ -336,7 +336,7 @@ impl TaskSnapshotAcc {
         }
     }
 
-    fn into_output(mut self) -> Option<(TaskSnapshot, Option<String>, Option<String>)> {
+    fn into_output(mut self) -> Option<(TaskSnapshot, Option<String>, Option<(String, String)>)> {
         if !self.has_any || !self.has_created {
             return None;
         }
@@ -401,7 +401,17 @@ fn reduce_patrol_wakeup(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
 
 fn reduce_review_wakeup(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     if let Some(sig) = str_field(&entry.data, "signature") {
-        acc.last_review_wakeup = Some(sig);
+        let attempt = entry
+            .data
+            .get("attempt")
+            .and_then(|v| v.as_u64())
+            .map(|v| v.max(1) as u32)
+            .unwrap_or(1);
+        let ts = chrono::DateTime::parse_from_rfc3339(&entry.ts)
+            .map(|dt| dt.timestamp())
+            .unwrap_or(0);
+        let marker = format!("woken:{attempt}:{ts}");
+        acc.last_review_wakeup = Some((sig, marker));
     }
 }
 
@@ -1785,7 +1795,7 @@ impl JsonlStore {
     pub fn rebuild_task_snapshot_with_wakeups(
         &self,
         task_id: &str,
-    ) -> Option<(TaskSnapshot, Option<String>, Option<String>)> {
+    ) -> Option<(TaskSnapshot, Option<String>, Option<(String, String)>)> {
         use std::io::{BufRead, Seek, SeekFrom};
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;

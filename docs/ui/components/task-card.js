@@ -60,7 +60,11 @@ import {
   isTaskStatus,
 } from '../operators/op-table.js';
 import { formatDurationMs } from '../operators/shell-tool.js';
-import { isHumanApprovalRequired, resolveExecutionPhase } from '../operators/status-selector.js';
+import {
+  isHumanApprovalRequired,
+  resolveExecutionPhase,
+  resolveReviewOwnerWaitingApproval,
+} from '../operators/status-selector.js';
 import {
   isTaskOpEnabled,
   renderLastActivitySpanHtml,
@@ -535,6 +539,16 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       : '';
     const hasActions = Boolean(debugBtns || finishedOpBtnsHtml);
     const finishedStatsBarHtml = renderTaskExecutionStatsBarHtml(t, { compact: true, showLiveTimer: false });
+    const reviewOwnerWait = resolveReviewOwnerWaitingApproval(t, state.allTasks || state.tasks || []);
+    const reviewOwnerWaitBannerHtml = reviewOwnerWait
+      ? `<div class="sub-card" style="margin-top:8px;border-color:rgba(251,191,36,0.45);background:rgba(251,191,36,0.08);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:12px;color:#fbbf24;">验收方 ${esc(reviewOwnerWait.ownerLabel)} 正在等待你的审批决定${reviewOwnerWait.approvalId ? `（${esc(reviewOwnerWait.approvalId)}）` : ''}</span>
+          <span style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="subtle-btn" data-select-agent="${esc(reviewOwnerWait.ownerKey)}" data-proj-id="${esc(reviewOwnerWait.ownerProjId)}" data-scope-type="${esc(reviewOwnerWait.ownerScopeType)}" data-nav-push="1">前往 ${esc(reviewOwnerWait.ownerLabel)} 审批 →</button>
+            <button type="button" class="subtle-btn" data-open-approval-inbox="1">打开审批收件箱</button>
+          </span>
+        </div>`
+      : '';
     return `
       <article class="task-card ${borderClass}${isFocus} codex-finished-card" data-task-id="${esc(t.taskId)}">
         <div class="task-head" ${canEnterDirect ? `data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}" title="点击查看任务详情"` : ''}>
@@ -542,6 +556,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
           <span class="task-stage">${stageDot}<span>${esc(t.semanticStage || '已完成')}</span></span>
         </div>
         ${finishedStatsBarHtml}
+        ${reviewOwnerWaitBannerHtml}
         ${!hasSpokenConclusion ? conclusionHtml : ''}
         ${editedFilesHtml}
         ${isDebug ? renderCompactBranchChips() : ''}
