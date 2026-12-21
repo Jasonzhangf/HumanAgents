@@ -138,7 +138,7 @@ pub fn can_actor_close_task(
         && snap.parent_task_id.is_none()
         && snap.subagent_role.is_none()
         && snap.agent_key.as_deref() == Some(caller_id)
-        && crate::stats_op::is_user_facing_role(ConsoleAgentRole::from_agent_key(caller_id));
+        && is_scoped_user_facing_agent_key(caller_id);
 
     appsdk_table_engine::decide(&(TASK_CLOSE_AUTHORITY_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
         rule.caller_non_empty.is_none_or(|v| v == caller_non_empty)
@@ -411,6 +411,158 @@ pub struct TaskCreateInput {
     pub images: Vec<ImageAttachment>,
 }
 
+/// Returns `true` strictly for non-empty, `:`-scoped, non-framework agent keys whose role is user-facing.
+pub fn is_scoped_user_facing_agent_key(actor_key: &str) -> bool {
+    let s = actor_key.trim();
+    !s.is_empty()
+        && s.contains(':')
+        && !s.eq_ignore_ascii_case("user")
+        && !s.eq_ignore_ascii_case("human")
+        && !s.starts_with("framework-")
+        && crate::stats_op::is_user_facing_role(ConsoleAgentRole::from_agent_key(s))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskCreateManagerSource {
+    ExplicitInput,
+    CurrentOwnerUserFacing,
+    ProjectDefaultExplicit,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskCreateManagerFacts {
+    pub has_explicit_manager_id: bool,
+    pub creator_is_user: bool,
+    pub is_root_non_subagent: bool,
+    pub owner_is_scoped_user_facing_agent: bool,
+    pub has_project_id: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskCreateManagerRule {
+    pub has_explicit_manager_id: Option<bool>,
+    pub creator_is_user: Option<bool>,
+    pub is_root_non_subagent: Option<bool>,
+    pub owner_is_scoped_user_facing_agent: Option<bool>,
+    pub has_project_id: Option<bool>,
+    pub source: TaskCreateManagerSource,
+}
+
+// @table:decisions object=TaskCreateManagerResolution module=task-ops
+pub const TASK_CREATE_MANAGER_RESOLUTION_TABLE: &[TaskCreateManagerRule] = &[
+    TaskCreateManagerRule {
+        has_explicit_manager_id: Some(true),
+        creator_is_user: None,
+        is_root_non_subagent: None,
+        owner_is_scoped_user_facing_agent: None,
+        has_project_id: None,
+        source: TaskCreateManagerSource::ExplicitInput,
+    },
+    TaskCreateManagerRule {
+        has_explicit_manager_id: Some(false),
+        creator_is_user: Some(true),
+        is_root_non_subagent: Some(true),
+        owner_is_scoped_user_facing_agent: Some(true),
+        has_project_id: None,
+        source: TaskCreateManagerSource::CurrentOwnerUserFacing,
+    },
+    TaskCreateManagerRule {
+        has_explicit_manager_id: Some(false),
+        creator_is_user: Some(false),
+        is_root_non_subagent: None,
+        owner_is_scoped_user_facing_agent: None,
+        has_project_id: Some(true),
+        source: TaskCreateManagerSource::ProjectDefaultExplicit,
+    },
+    TaskCreateManagerRule {
+        has_explicit_manager_id: Some(false),
+        creator_is_user: Some(true),
+        is_root_non_subagent: Some(false),
+        owner_is_scoped_user_facing_agent: None,
+        has_project_id: Some(true),
+        source: TaskCreateManagerSource::ProjectDefaultExplicit,
+    },
+    TaskCreateManagerRule {
+        has_explicit_manager_id: Some(false),
+        creator_is_user: Some(true),
+        is_root_non_subagent: Some(true),
+        owner_is_scoped_user_facing_agent: Some(false),
+        has_project_id: Some(true),
+        source: TaskCreateManagerSource::ProjectDefaultExplicit,
+    },
+    TaskCreateManagerRule {
+        has_explicit_manager_id: Some(false),
+        creator_is_user: Some(false),
+        is_root_non_subagent: None,
+        owner_is_scoped_user_facing_agent: None,
+        has_project_id: Some(false),
+        source: TaskCreateManagerSource::None,
+    },
+    TaskCreateManagerRule {
+        has_explicit_manager_id: Some(false),
+        creator_is_user: Some(true),
+        is_root_non_subagent: Some(false),
+        owner_is_scoped_user_facing_agent: None,
+        has_project_id: Some(false),
+        source: TaskCreateManagerSource::None,
+    },
+    TaskCreateManagerRule {
+        has_explicit_manager_id: Some(false),
+        creator_is_user: Some(true),
+        is_root_non_subagent: Some(true),
+        owner_is_scoped_user_facing_agent: Some(false),
+        has_project_id: Some(false),
+        source: TaskCreateManagerSource::None,
+    },
+];
+
+pub fn evaluate_task_create_manager_source(
+    facts: TaskCreateManagerFacts,
+) -> TaskCreateManagerSource {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(TASK_CREATE_MANAGER_RESOLUTION_TABLE, |r| {
+        m(r.has_explicit_manager_id, facts.has_explicit_manager_id)
+            && m(r.creator_is_user, facts.creator_is_user)
+            && m(r.is_root_non_subagent, facts.is_root_non_subagent)
+            && m(
+                r.owner_is_scoped_user_facing_agent,
+                facts.owner_is_scoped_user_facing_agent,
+            )
+            && m(r.has_project_id, facts.has_project_id)
+    })
+    .expect("unique table rule")
+    .expect("TASK_CREATE_MANAGER_RESOLUTION_TABLE must be complete")
+    .source
+}
+
+pub fn resolve_task_create_manager_id(
+    explicit_manager_id: Option<&str>,
+    creator_id: &str,
+    has_parent_task: bool,
+    has_subagent_role: bool,
+    current_owner: &str,
+    project_id: Option<&str>,
+) -> Option<String> {
+    let clean_explicit = explicit_manager_id.map(str::trim).filter(|s| !s.is_empty());
+    let clean_project = project_id.map(str::trim).filter(|s| !s.is_empty());
+    let source = evaluate_task_create_manager_source(TaskCreateManagerFacts {
+        has_explicit_manager_id: clean_explicit.is_some(),
+        creator_is_user: creator_id.eq_ignore_ascii_case("user"),
+        is_root_non_subagent: !has_parent_task && !has_subagent_role,
+        owner_is_scoped_user_facing_agent: is_scoped_user_facing_agent_key(current_owner),
+        has_project_id: clean_project.is_some(),
+    });
+    match source {
+        TaskCreateManagerSource::ExplicitInput => clean_explicit.map(ToString::to_string),
+        TaskCreateManagerSource::CurrentOwnerUserFacing => Some(current_owner.trim().to_string()),
+        TaskCreateManagerSource::ProjectDefaultExplicit => {
+            clean_project.map(ha_types::default_explicit_agent_for_project)
+        }
+        TaskCreateManagerSource::None => None,
+    }
+}
+
 pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result<TaskSnapshot, KernelError> {
     let task_id = input
         .task_id
@@ -423,20 +575,14 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
         .initial_owner
         .or_else(|| input.agent_key.clone())
         .unwrap_or_else(|| creator_id.clone());
-    let manager_id = input.manager_id.or_else(|| {
-        if creator_id.eq_ignore_ascii_case("user")
-            && input.parent_task_id.is_none()
-            && input.subagent_role.is_none()
-            && crate::stats_op::is_user_facing_role(ConsoleAgentRole::from_agent_key(&current_owner))
-        {
-            Some(current_owner.clone())
-        } else {
-            input
-                .project_id
-                .as_deref()
-                .map(ha_types::default_explicit_agent_for_project)
-        }
-    });
+    let manager_id = resolve_task_create_manager_id(
+        input.manager_id.as_deref(),
+        &creator_id,
+        input.parent_task_id.is_some(),
+        input.subagent_role.is_some(),
+        &current_owner,
+        input.project_id.as_deref(),
+    );
     let requires_creator_close =
         creator_id != current_owner && !creator_id.eq_ignore_ascii_case("user");
 
@@ -1095,5 +1241,88 @@ mod tests {
         assert!(!can_actor_close_task(&sub, "p1:tech_master", &[]));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn task_create_without_agent_key_never_sets_bare_user_as_manager_id() {
+        let dir = std::path::PathBuf::from(format!(
+            "/Volumes/extension/tmp/humanagent/ha-task-ops-mgr-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let store = ha_store::JsonlStore::new(&dir);
+        let created = task_create_op(
+            &store,
+            TaskCreateInput {
+                title: "Ask default options".into(),
+                directive: "Need choice".into(),
+                project_id: Some("gp-mvp".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(created.manager_id.as_deref(), Some("global:ceo"));
+    }
+
+    #[test]
+    fn task_create_manager_resolution_table_covers_all_32_combinations_uniquely() {
+        for has_explicit_manager_id in [false, true] {
+            for creator_is_user in [false, true] {
+                for is_root_non_subagent in [false, true] {
+                    for owner_is_scoped_user_facing_agent in [false, true] {
+                        for has_project_id in [false, true] {
+                            let actual = evaluate_task_create_manager_source(TaskCreateManagerFacts {
+                                has_explicit_manager_id,
+                                creator_is_user,
+                                is_root_non_subagent,
+                                owner_is_scoped_user_facing_agent,
+                                has_project_id,
+                            });
+                            let expected = if has_explicit_manager_id {
+                                TaskCreateManagerSource::ExplicitInput
+                            } else if creator_is_user
+                                && is_root_non_subagent
+                                && owner_is_scoped_user_facing_agent
+                            {
+                                TaskCreateManagerSource::CurrentOwnerUserFacing
+                            } else if has_project_id {
+                                TaskCreateManagerSource::ProjectDefaultExplicit
+                            } else {
+                                TaskCreateManagerSource::None
+                            };
+                            assert_eq!(actual, expected);
+                        }
+                    }
+                }
+            }
+        }
+
+        assert_eq!(
+            resolve_task_create_manager_id(
+                None,
+                "user",
+                false,
+                false,
+                "p1:tech_master",
+                Some("p1"),
+            )
+            .as_deref(),
+            Some("p1:tech_master")
+        );
+        assert_eq!(
+            resolve_task_create_manager_id(None, "user", false, false, "user", Some("gp-mvp"))
+                .as_deref(),
+            Some("global:ceo")
+        );
+        assert_eq!(
+            resolve_task_create_manager_id(None, "user", false, false, "user", Some("p1"))
+                .as_deref(),
+            Some("p1:explicit")
+        );
+        assert!(!is_scoped_user_facing_agent_key("user"));
+        assert!(!is_scoped_user_facing_agent_key("human"));
+        assert!(!is_scoped_user_facing_agent_key("framework-monitor"));
+        assert!(is_scoped_user_facing_agent_key("p1:tech_master"));
     }
 }

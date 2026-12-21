@@ -1218,7 +1218,7 @@ async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
     let mut end_args = std::collections::BTreeMap::new();
     end_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
     end_args.insert("summary".into(), serde_json::Value::String("Trying to stop without receiver".into()));
-    let ended_standby = rt
+    let silent_end = rt
         .handle_kernel_tool(
             &top.snapshot.task_id,
             &top.snapshot,
@@ -1226,13 +1226,33 @@ async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
             &ha_types::ToolCall {
                 call_id: "c-stop-bad".into(),
                 name: "turn.end".into(),
+                arguments: end_args.clone(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!silent_end.ok, "top-level turn.end without userSummary must be rejected: {}", silent_end.output);
+    assert_ne!(
+        rt.get_task(&top.snapshot.task_id).unwrap().snapshot.stage,
+        Some(ha_types::TaskStage::Closed)
+    );
+    end_args.insert("userSummary".into(), serde_json::Value::String("当前阶段待命，等待进一步指令。".into()));
+    let ended_standby = rt
+        .handle_kernel_tool(
+            &top.snapshot.task_id,
+            &top.snapshot,
+            "gp-mvp:ceo",
+            &ha_types::ToolCall {
+                call_id: "c-stop-standby".into(),
+                name: "turn.end".into(),
                 arguments: end_args,
             },
             &[],
         )
         .await
         .unwrap();
-    assert!(ended_standby.ok, "top-level turn.end should yield cleanly to standby: {}", ended_standby.output);
+    assert!(ended_standby.ok, "top-level turn.end with userSummary should yield cleanly to standby: {}", ended_standby.output);
     assert_ne!(
         rt.get_task(&top.snapshot.task_id).unwrap().snapshot.stage,
         Some(ha_types::TaskStage::Closed)
@@ -1293,6 +1313,8 @@ async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
     let mut close_args = std::collections::BTreeMap::new();
     close_args.insert("taskId".into(), serde_json::Value::String(top_parent.snapshot.task_id.clone()));
     close_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    close_args.insert("stopReason".into(), serde_json::Value::String("completed".into()));
+    close_args.insert("nextStep".into(), serde_json::Value::String("无需后续动作".into()));
     close_args.insert("summary".into(), serde_json::Value::String("All delivered".into()));
     close_args.insert("userReply".into(), serde_json::Value::String("### 结论摘要\nAll delivered".into()));
     let closed = rt
@@ -1309,7 +1331,7 @@ async fn gate_ontology_execution_authority_conservation_and_cascade_close() {
         )
         .await
         .unwrap();
-    assert!(closed.ok);
+    assert!(closed.ok, "{}", closed.output);
     assert_eq!(rt.get_task(&child.snapshot.task_id).unwrap().snapshot.stage, Some(TaskStage::Closed));
 
     // 3. Implicit calling permission.request transfers current_owner back to its dispatcher (creator_id)
@@ -1463,10 +1485,11 @@ async fn gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option() {
     ask_empty.insert("blocker".into(), serde_json::Value::String("需确定目标方案方向".into()));
     ask_empty.insert("whyHumanRequired".into(), serde_json::Value::String("属于产品方向选择".into()));
     ask_empty.insert("whyAgentCannotDo".into(), serde_json::Value::String("未经用户确认不得擅自决定产品方向".into()));
-    let _ = rt
+    let ask_res = rt
         .handle_kernel_tool(&t2.snapshot.task_id, &t2.snapshot, "gp-mvp:ceo", &ha_types::ToolCall { call_id: "a1".into(), name: "ask.user".into(), arguments: ask_empty }, &[])
         .await
         .unwrap();
+    assert!(ask_res.ok, "ask.user with empty options must succeed: {}", ask_res.output);
     let pa2 = rt.get_task(&t2.snapshot.task_id).unwrap().snapshot.pending_ask.unwrap();
     assert!(pa2.options.is_empty(), "passive framework must not fabricate default options");
 
@@ -1818,7 +1841,7 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
     let mut bad_end = std::collections::BTreeMap::new();
     bad_end.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
     bad_end.insert("summary".into(), serde_json::Value::String("Trying silent exit to user".into()));
-    let ended_user_standby = rt
+    let silent_user_end = rt
         .handle_kernel_tool(
             &user_task.snapshot.task_id,
             &user_task.snapshot,
@@ -1826,13 +1849,33 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
             &ha_types::ToolCall {
                 call_id: "c-user-end-bad".into(),
                 name: "turn.end".into(),
+                arguments: bad_end.clone(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(!silent_user_end.ok, "creator_id == user without userSummary must be rejected: {}", silent_user_end.output);
+    assert_ne!(
+        rt.get_task(&user_task.snapshot.task_id).unwrap().snapshot.stage,
+        Some(ha_types::TaskStage::Closed)
+    );
+    bad_end.insert("userSummary".into(), serde_json::Value::String("当前阶段待命，等待用户回复。".into()));
+    let ended_user_standby = rt
+        .handle_kernel_tool(
+            &user_task.snapshot.task_id,
+            &user_task.snapshot,
+            &explicit_key,
+            &ha_types::ToolCall {
+                call_id: "c-user-end-standby".into(),
+                name: "turn.end".into(),
                 arguments: bad_end,
             },
             &[],
         )
         .await
         .unwrap();
-    assert!(ended_user_standby.ok, "creator_id == user should yield cleanly to standby: {}", ended_user_standby.output);
+    assert!(ended_user_standby.ok, "creator_id == user with userSummary should yield cleanly to standby: {}", ended_user_standby.output);
     assert_ne!(
         rt.get_task(&user_task.snapshot.task_id).unwrap().snapshot.stage,
         Some(ha_types::TaskStage::Closed)
@@ -1875,6 +1918,8 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
     let mut close_args = std::collections::BTreeMap::new();
     close_args.insert("taskId".into(), serde_json::Value::String(parent.snapshot.task_id.clone()));
     close_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    close_args.insert("stopReason".into(), serde_json::Value::String("completed".into()));
+    close_args.insert("nextStep".into(), serde_json::Value::String("无需后续动作".into()));
     close_args.insert("summary".into(), serde_json::Value::String("Premature close while review runs".into()));
     close_args.insert("userReply".into(), serde_json::Value::String("### 结论摘要\nPremature close while review runs".into()));
     let premature = rt
@@ -1899,6 +1944,9 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
     let mut stop_close = std::collections::BTreeMap::new();
     stop_close.insert("taskId".into(), serde_json::Value::String(parent.snapshot.task_id.clone()));
     stop_close.insert("outcome".into(), serde_json::Value::String("stopped".into()));
+    stop_close.insert("stopReason".into(), serde_json::Value::String("cancelled".into()));
+    stop_close.insert("nextStep".into(), serde_json::Value::String("父任务已提前停止".into()));
+    stop_close.insert("userReply".into(), serde_json::Value::String("父任务已提前停止。".into()));
     stop_close.insert("summary".into(), serde_json::Value::String("Parent stopped early".into()));
     let stopped_res = rt
         .handle_kernel_tool(
@@ -1970,6 +2018,8 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
     let mut ceo_close = std::collections::BTreeMap::new();
     ceo_close.insert("taskId".into(), serde_json::Value::String(ceo_t.snapshot.task_id.clone()));
     ceo_close.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    ceo_close.insert("stopReason".into(), serde_json::Value::String("completed".into()));
+    ceo_close.insert("nextStep".into(), serde_json::Value::String("无需后续动作".into()));
     ceo_close.insert("summary".into(), serde_json::Value::String("Trying to close before ticket resolves".into()));
     ceo_close.insert("userReply".into(), serde_json::Value::String("### 结论摘要\nTrying to close before ticket resolves".into()));
     let premature_tkt = rt
@@ -2127,6 +2177,8 @@ async fn gate_memory_agent_activates_on_task_close_and_self_closes_without_recur
     let mut close_args = std::collections::BTreeMap::new();
     close_args.insert("taskId".into(), serde_json::Value::String(top.snapshot.task_id.clone()));
     close_args.insert("outcome".into(), serde_json::Value::String("succeeded".into()));
+    close_args.insert("stopReason".into(), serde_json::Value::String("completed".into()));
+    close_args.insert("nextStep".into(), serde_json::Value::String("无需后续动作".into()));
     close_args.insert("summary".into(), serde_json::Value::String("Feature delivered cleanly".into()));
     close_args.insert("userReply".into(), serde_json::Value::String("### 结论摘要\nFeature delivered cleanly".into()));
     let close_res = rt
@@ -2143,7 +2195,7 @@ async fn gate_memory_agent_activates_on_task_close_and_self_closes_without_recur
         )
         .await
         .unwrap();
-    assert!(close_res.ok);
+    assert!(close_res.ok, "{}", close_res.output);
 
     let marker = format!("[记忆审计:{}]", top.snapshot.task_id);
     let mut mem_tasks = Vec::new();
@@ -4692,7 +4744,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
         )
         .unwrap()
         .snapshot;
-    let _ = rt
+    let plan_close = rt
         .handle_kernel_tool(
             &plan_task.task_id,
             &plan_task,
@@ -4703,7 +4755,10 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
                 arguments: [
                     ("taskId".into(), serde_json::json!(plan_task.task_id)),
                     ("outcome".into(), serde_json::json!("succeeded")),
+                    ("stopReason".into(), serde_json::json!("completed")),
+                    ("nextStep".into(), serde_json::json!("等待用户确认方案后进入编码")),
                     ("deliveryOutcome".into(), serde_json::json!("plan_proposed")),
+                    ("userReply".into(), serde_json::json!("已完成方案设计，等待确认。")),
                     ("summary".into(), serde_json::json!("Only proposed plan")),
                 ]
                 .into_iter()
@@ -4713,6 +4768,11 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
         )
         .await
         .unwrap();
+    assert!(
+        plan_close.ok,
+        "plan_task close must succeed with plan_proposed: {}",
+        plan_close.output
+    );
     assert!(ha_runtime::bugs::update_bug_via_chip(&rt, &bug_plan.bug_id, Some(ha_types::BugStatus::Resolved), Some("try close"), None, Some("plan done"), None, false, None, &explicit_key)
         .is_err());
 
