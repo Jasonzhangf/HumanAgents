@@ -198,7 +198,7 @@ fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
     let backdrop_html = if needs_backdrop {
         r#"<div class="ha-overlay-backdrop" data-ui-act="close-overlays" aria-hidden="true"></div>"#
     } else {
-        r#"<div class="ha-overlay-backdrop" hidden aria-hidden="true"></div>"#
+        r#"<div class="ha-overlay-backdrop" data-ui-act="close-overlays" hidden aria-hidden="true"></div>"#
     };
 
     let drawer_section = if drawer_open {
@@ -306,6 +306,10 @@ mod tests {
         let mut mobile = UiV2AppStore::new(392);
         let m_html = render_app_shell_chip(&mobile).unwrap();
         assert!(m_html.contains("is-mobile-four-corner"));
+        assert!(
+            m_html.contains(r#"class="ha-overlay-backdrop" data-ui-act="close-overlays" hidden"#),
+            "closed shell backdrop must still carry data-ui-act=\"close-overlays\" so DOM patch sync never drops tap-outside exit"
+        );
         assert!(m_html.contains("id=\"btn-tl-spaces\""));
         assert!(m_html.contains("id=\"btn-tr-settings\""));
         assert!(m_html.contains("切回 V1"));
@@ -342,6 +346,23 @@ mod tests {
         assert!(d_html.contains("is-three-col"));
         assert!(d_html.contains("ha-left-column is-docked"));
         assert!(d_html.contains("ha-adaptive-drawer is-right-docked"));
+        // Tapping outside left sheet or bottom drawer via CloseOverlays exits cleanly.
+        mobile
+            .apply_action(UiV2Action::Resize {
+                viewport_width_px: 392,
+            })
+            .unwrap();
+        mobile
+            .apply_action(UiV2Action::Route {
+                action_key: "nav.left_spaces".to_string(),
+            })
+            .unwrap();
+        assert!(mobile.drawer.left_sheet_open);
+        let sheet_html = render_app_shell_chip(&mobile).unwrap();
+        assert!(sheet_html.contains(r#"class="ha-overlay-backdrop" data-ui-act="close-overlays" aria-hidden="true""#));
+        mobile.apply_action(UiV2Action::CloseOverlays).unwrap();
+        assert!(!mobile.drawer.left_sheet_open);
+        assert!(!mobile.drawer.drawer_open);
         assert!(!d_html.to_ascii_lowercase().contains("3b82f6"));
     }
 }

@@ -115,3 +115,31 @@
         );
         assert!(store.usage_kpis.is_some());
     }
+
+    #[test]
+    fn hydrate_workspaces_prefers_ws_name_for_primary_project_and_cleans_secondary() {
+        let mut store = UiV2AppStore::new(392);
+        ingest_http_response(
+            &mut store,
+            "workspaces",
+            200,
+            "application/json",
+            r#"{"workspaces":[
+                {"id":"ws-aitest","name":"AItest","cwd":"/Users/fanzhang/code/AItest","projects":[
+                    {"id":"proj-9beca9c3","name":"ledger-service 公平性…","cwd":"/Users/fanzhang/code/AItest"},
+                    {"id":"proj-sub","name":"exam 子项目","cwd":"/Users/fanzhang/code/AItest/exam"}
+                ]},
+                {"id":"ws-rc","name":"routecodex","cwd":"/Volumes/extension/worktrees/routecodex/routecodex","projects":[
+                    {"id":"proj-rc","name":"routecodex 项目","cwd":"/Volumes/extension/worktrees/routecodex/routecodex"}
+                ]},
+                {"id":"ws-empty","name":"","cwd":"/srv/fallback-name","projects":[
+                    {"id":"proj-empty","name":"   ","cwd":"/srv/fallback-name"}
+                ]}
+            ]}"#,
+        );
+        assert_eq!(store.projects.len(), 4);
+        assert_eq!(store.projects[0].name, "AItest");
+        assert_eq!(store.projects[1].name, "exam 子");
+        assert_eq!(store.projects[2].name, "routecodex");
+        assert_eq!(store.projects[3].name, "fallback-name");
+    }

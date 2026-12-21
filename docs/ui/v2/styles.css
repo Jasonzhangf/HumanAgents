@@ -87,6 +87,12 @@ button {
   inset: 0;
   background: rgba(0, 0, 0, 0.54);
   z-index: 48;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.ha-overlay-backdrop[hidden] {
+  display: none;
 }
 
 /* Left Column (C2 SpaceIndexChip) */

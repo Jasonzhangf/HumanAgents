@@ -306,6 +306,7 @@
       const curBackdrop = existingShell.querySelector('.ha-overlay-backdrop');
       const nxtBackdrop = nextShell.querySelector('.ha-overlay-backdrop');
       if (curBackdrop && nxtBackdrop) {
+        curBackdrop.setAttribute('data-ui-act', nxtBackdrop.getAttribute('data-ui-act') || 'close-overlays');
         if (nxtBackdrop.hasAttribute('hidden')) curBackdrop.setAttribute('hidden', '');
         else curBackdrop.removeAttribute('hidden');
       }
@@ -763,6 +764,12 @@
       const anchor = ev.target.closest('a[href]');
       if (anchor) return;
 
+      const backdrop = ev.target.closest('.ha-overlay-backdrop');
+      if (backdrop && !backdrop.hasAttribute('hidden')) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({ act: 'close_overlays' }, true);
+      }
+
       const brImg = ev.target.closest('#ha-v2-browser-img');
       if (brImg && brImg.dataset.brHuman === '1') {
         const rect = brImg.getBoundingClientRect();
@@ -1191,6 +1198,18 @@
         const text = ev.target.value;
         ev.target.value = '';
         dispatchAction({ act: 'submit_prompt', text }, true);
+      }
+    });
+
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Escape' || ev.isComposing) return;
+      const activeEl = document.activeElement;
+      const tag = activeEl && activeEl.tagName ? String(activeEl.tagName).toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const backdrop = rootEl.querySelector('.ha-overlay-backdrop');
+      if (backdrop && !backdrop.hasAttribute('hidden')) {
+        ev.preventDefault();
+        dispatchAction({ act: 'close_overlays' }, true);
       }
     });
 

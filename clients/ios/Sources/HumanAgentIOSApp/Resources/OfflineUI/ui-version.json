@@ -4,16 +4,16 @@
   "compatibleApiRange": ">=1.0.0 <2.0.0",
   "bundleAssets": {
     "index.html": {
-      "bytes": 50938,
-      "sha256": "57daa33375bca55376122471eecd2dcc3f316a971a768104366029881cecefca"
+      "bytes": 51843,
+      "sha256": "1210a40e8263422fb8893795112775b951b0047bea5fb56c5d11cf2814ca0cd2"
     },
     "styles.css": {
-      "bytes": 30849,
-      "sha256": "450d4751a1e47d8ef548b5729a23d4b7785e0ffd12240707288b16c27a3f3afb"
+      "bytes": 30943,
+      "sha256": "c708c21244188f4ed63f4d1e45044648f21f7cd2e688a2185769e36aab539eb9"
     },
     "ha_ui.wasm": {
-      "bytes": 942615,
-      "sha256": "bcd52a54b6f078dcaa9737ff2b2f5d757ff7040bc58b0039bc03bc81f97810ed"
+      "bytes": 944286,
+      "sha256": "9526d08e9f81ffd8f78daa23efa3a50bbdd25e0bab89ff479ea71cf5f92b4c23"
     }
   }
 }

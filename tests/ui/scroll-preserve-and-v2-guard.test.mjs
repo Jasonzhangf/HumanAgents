@@ -113,6 +113,9 @@ test('V2 index.html and styles.css contain equality, in-place drawer, drill pin,
   assert.match(html, /data-drill-view/);
   assert.match(html, /isUserAction/);
   assert.match(html, /ingest_http_response/);
+  assert.match(html, /curBackdrop\.setAttribute\('data-ui-act'/);
+  assert.match(html, /ev\.target\.closest\('\.ha-overlay-backdrop'\)/);
+  assert.match(html, /act: 'close_overlays'/);
 
   assert.match(css, /-webkit-overflow-scrolling:\s*touch/);
   assert.match(css, /overscroll-behavior:\s*contain/);

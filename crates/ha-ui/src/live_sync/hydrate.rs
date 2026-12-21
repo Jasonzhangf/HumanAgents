@@ -494,7 +494,8 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
         let ws_name = ws
             .get("name")
             .and_then(Value::as_str)
-            .unwrap_or("Workspace")
+            .map(str::trim)
+            .unwrap_or("")
             .to_string();
         let host_id = ws
             .get("machineId")
@@ -504,29 +505,66 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
             .unwrap_or("local")
             .to_string();
         let ws_cwd = ws.get("cwd").and_then(Value::as_str).unwrap_or("");
+        let ws_cwd_base = ws_cwd
+            .rsplit(|c| c == '/' || c == '\\')
+            .find(|seg| !seg.is_empty())
+            .unwrap_or("");
+        let ws_group_name = if !ws_name.is_empty() {
+            ws_name.clone()
+        } else if !ws_cwd_base.is_empty() {
+            ws_cwd_base.to_string()
+        } else {
+            ws_id.clone()
+        };
         next_workspaces.push(WorkspaceEntryRow {
             id: ws_id,
-            name: ws_name.clone(),
+            name: ws_group_name.clone(),
             cwd: ws_cwd.to_string(),
         });
         if let Some(projs) = ws.get("projects").and_then(Value::as_array) {
-            for p in projs {
+            for (idx, p) in projs.iter().enumerate() {
                 let id = p.get("id").and_then(Value::as_str).unwrap_or("").trim();
                 if id.is_empty() {
                     continue;
                 }
-                let name = p
+                let raw_proj_name = p
                     .get("name")
                     .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(&ws_name)
-                    .to_string();
+                    .map(str::trim)
+                    .unwrap_or("");
+                let clean_proj_name = raw_proj_name
+                    .strip_suffix("项目")
+                    .map(str::trim)
+                    .unwrap_or(raw_proj_name);
                 let cwd = p
                     .get("cwd")
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(ws_cwd)
                     .to_string();
+                let cwd_basename = cwd
+                    .rsplit(|c| c == '/' || c == '\\')
+                    .find(|seg| !seg.is_empty())
+                    .unwrap_or("");
+                let name = if idx == 0 {
+                    if !ws_name.is_empty() {
+                        ws_name.clone()
+                    } else if !clean_proj_name.is_empty() {
+                        clean_proj_name.to_string()
+                    } else if !cwd_basename.is_empty() {
+                        cwd_basename.to_string()
+                    } else {
+                        id.to_string()
+                    }
+                } else if !clean_proj_name.is_empty() {
+                    clean_proj_name.to_string()
+                } else if !ws_name.is_empty() {
+                    ws_name.clone()
+                } else if !cwd_basename.is_empty() {
+                    cwd_basename.to_string()
+                } else {
+                    id.to_string()
+                };
                 let paused = p.get("paused").and_then(Value::as_bool).unwrap_or(false);
                 let high_concurrency = p
                     .get("highConcurrency")
@@ -562,7 +600,7 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
                 next_projects.push(WorkspaceProjectEntry {
                     id: id.to_string(),
                     name,
-                    workspace_group: ws_name.clone(),
+                    workspace_group: ws_group_name.clone(),
                     host_id: host_id.clone(),
                     cwd,
                     pinned: is_local,
