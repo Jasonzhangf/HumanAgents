@@ -333,11 +333,13 @@ fn collect_overview_needs_attention(
                 || s.dispatch_purpose
                     .as_ref()
                     .is_some_and(|dp| lookup_dispatch_purpose_policy(dp.kind).is_memory_background);
-            let is_internal_non_human_role = is_mem
-                || matches!(
-                    s.subagent_role,
-                    Some(SubagentRole::Reviewer | SubagentRole::Auditor)
-                );
+            let actor_role = shared_actor_role_identity(
+                s.agent_key.as_deref().unwrap_or(""),
+                s.subagent_role,
+                s.is_design_member(),
+            );
+            let is_internal_non_human_role =
+                is_mem || actor_role.is_reviewer || actor_role.is_auditor;
             let has_explicit_human_approval = s
                 .pending_approval
                 .as_ref()
@@ -879,18 +881,12 @@ fn build_project_overview_json(
                             cid != &s.task_id
                                 && topo.index_by_id.get(cid).is_some_and(|&cidx| {
                                     let cs = &ctx.tasks[cidx].snapshot;
+                                    let cs_flags = shared_task_lifecycle_flags(cs.status);
                                     !cs.archived
                                         && cs.subagent_role == s.subagent_role
                                         && cs.created_at > s.created_at
-                                        && matches!(
-                                            cs.status,
-                                            TaskStatus::Running
-                                                | TaskStatus::Queued
-                                                | TaskStatus::Created
-                                                | TaskStatus::Waiting
-                                                | TaskStatus::ReadyForReview
-                                                | TaskStatus::Succeeded
-                                        )
+                                        && ((cs_flags.is_live && cs.status != TaskStatus::Blocked)
+                                            || cs_flags.is_closed_success)
                                 })
                         })
                     })

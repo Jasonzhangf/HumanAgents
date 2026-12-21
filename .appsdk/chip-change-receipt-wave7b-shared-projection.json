@@ -1,0 +1,75 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/wave7b-shared-projection-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-W7B-SHARED-PROJECTION",
+  "root_cause_layer": "circuit_wiring",
+  "covered_files": [
+    "appsdk/chip-change-receipt-wave7b-shared-projection.json",
+    "crates/ha-operators/src/fsm/board_fsm_op.rs",
+    "crates/ha-operators/src/fsm/task_fsm_op.rs",
+    "crates/ha-operators/src/shared_chips.rs",
+    "crates/ha-operators/src/status_projection_op.rs",
+    "crates/ha-operators/src/subjects/s11_project_center/overview.rs",
+    "crates/ha-operators/src/subjects/s11_projection.rs",
+    "crates/ha-operators/src/subjects/s11_session_live_projection.rs",
+    "crates/ha-operators/tests/wave7b_shared_projection_blackbox.rs",
+    "crates/ha-operators/tests/wave7b_shared_projection_whitebox.rs",
+    "crates/ha-types/src/lib.rs",
+    "crates/ha-types/src/task_projection_core.rs",
+    "crates/ha-ui/src/icons.rs",
+    "crates/ha-ui/src/ops/task_fsm_gate_op.rs",
+    "crates/ha-ui/tests/wave7b_shared_projection_blackbox.rs",
+    "docs/chip-netlist.md"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test wave7b_shared_projection_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/wave7b-shared-projection-20261221/crates/ha-operators)\nerror[E0432]: unresolved import `ha_types::task_projection_core`\n --> crates/ha-operators/tests/wave7b_shared_projection_whitebox.rs:1:15\n  |\n1 | use ha_types::task_projection_core::{\n  |               ^^^^^^^^^^^^^^^^^^^^ could not find `task_projection_core` in `ha_types`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"wave7b_shared_projection_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-21T02:52:43Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test wave7b_shared_projection_blackbox && CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-ui --test wave7b_shared_projection_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/wave7b-shared-projection-20261221/crates/ha-operators)\nerror[E0432]: unresolved import `ha_types::task_projection_core`\n --> crates/ha-operators/tests/wave7b_shared_projection_blackbox.rs:6:15\n  |\n6 | use ha_types::task_projection_core::BoardLane;\n  |               ^^^^^^^^^^^^^^^^^^^^ could not find `task_projection_core` in `ha_types`\n\nerror[E0433]: cannot find `task_projection_core` in `ha_types`\n  --> crates/ha-operators/tests/wave7b_shared_projection_blackbox.rs:31:19\n   |\n31 |         ha_types::task_projection_core::task_lifecycle_flags(TaskStatus::Running).is_live\n   |                   ^^^^^^^^^^^^^^^^^^^^ could not find `task_projection_core` in `ha_types`\n\nSome errors have detailed explanations: E0432, E0433.\nFor more information about an error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"wave7b_shared_projection_blackbox\") due to 2 previous errors\n",
+    "ran_at": "2026-12-21T02:52:44Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test wave7b_shared_projection_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest whitebox_shared_projection_core_role_bucket_tree_and_actions ... ok\ntest whitebox_shared_projection_core_lifecycle_and_board_lane_are_single_source ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/wave7b-shared-projection-20261221/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.51s\n     Running tests/wave7b_shared_projection_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/wave7b_shared_projection_whitebox-debabf285614aea1)\n",
+    "ran_at": "2026-12-21T03:01:52Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test wave7b_shared_projection_blackbox && CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-ui --test wave7b_shared_projection_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_backend_projection_and_shared_core_agree_on_public_api ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 1 test\ntest blackbox_ui_public_entry_and_shared_core_types_are_available ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/wave7b-shared-projection-20261221/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.98s\n     Running tests/wave7b_shared_projection_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/wave7b_shared_projection_blackbox-f5a31dac8fc00d48)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s\n     Running tests/wave7b_shared_projection_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/wave7b_shared_projection_blackbox-cfcc4675fbcd5a2f)\n",
+    "ran_at": "2026-12-21T03:01:55Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 614,
+    "circuits": 142,
+    "chips": 309,
+    "registered_chips": 154,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 296,
+    "permissions": 214,
+    "sealed_refs": 8,
+    "indexed_files": 227,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-21T03:01:57Z",
+  "bug_bound_at": "2026-12-21T02:52:44Z",
+  "verified_at": "2026-12-21T03:01:57Z"
+}

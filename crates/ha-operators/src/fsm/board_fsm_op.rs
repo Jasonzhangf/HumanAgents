@@ -2,19 +2,10 @@
 //! Single authoritative lane mapping shared between backend `unified_state_snapshot` /
 //! `ProjectedTask.board_lane` and frontend `board-view.js` so "在线运行中" vs "已完成" never drift.
 
-use super::task_fsm_op::{classify_task_lifecycle_state, TaskLifecycleState};
+use super::task_fsm_op::TaskLifecycleState;
 use ha_types::TaskSnapshot;
-use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BoardLane {
-    Running,
-    Waiting,
-    ReadyForReview,
-    Completed,
-    Archived,
-}
+pub use ha_types::task_projection_core::BoardLane;
 
 // @table:decisions object=BoardLane module=board_fsm_op
 pub const BOARD_LANE_TABLE: &[(TaskLifecycleState, BoardLane)] = &[
@@ -40,9 +31,9 @@ pub fn classify_board_lane_for_state(state: TaskLifecycleState) -> BoardLane {
         .expect("BOARD_LANE_TABLE exhaustively covers every TaskLifecycleState")
 }
 
-/// Single authoritative table-driven Board lane classifier.
+/// Single authoritative Board lane classifier backed by the shared pure projection kernel.
 pub fn classify_board_lane(snap: &TaskSnapshot) -> BoardLane {
-    classify_board_lane_for_state(classify_task_lifecycle_state(snap))
+    ha_types::task_projection_core::classify_board_lane_snapshot(snap)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +79,7 @@ pub fn task_matches_status_group(snap: &TaskSnapshot, group: Option<&str>) -> bo
 
 #[cfg(test)]
 mod tests {
+    use super::super::task_fsm_op::classify_task_lifecycle_state;
     use super::*;
     use ha_types::{TaskStage, TaskStatus};
 
