@@ -313,7 +313,8 @@ mod tests {
         assert!(m_html.contains("id=\"btn-tl-spaces\""));
         assert!(m_html.contains("id=\"btn-tr-settings\""));
         assert!(m_html.contains("切回 V1"));
-        assert!(m_html.contains("CEO · 2"));
+        assert!(!m_html.contains("CEO · 2"));
+        assert!(m_html.contains(">CEO<"));
         assert!(!m_html.to_ascii_lowercase().contains("3b82f6"));
 
         mobile

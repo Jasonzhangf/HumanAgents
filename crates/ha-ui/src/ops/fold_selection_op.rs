@@ -34,6 +34,11 @@ impl FoldSet {
         self.expanded.insert(k);
     }
 
+    /// Closes all currently expanded keys matching `prefix`.
+    pub fn close_with_prefix(&mut self, prefix: &str) {
+        self.expanded.retain(|k| !k.starts_with(prefix));
+    }
+
     #[cfg(test)]
     pub fn set_open(&mut self, key: impl Into<String>, open: bool) {
         let k = key.into();

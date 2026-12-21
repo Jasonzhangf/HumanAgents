@@ -39,6 +39,9 @@ pub struct CeoPulseProjectView<'a> {
     pub name: String,
     pub bucket: CeoPulseBucket,
     pub status_text: String,
+    pub summary_line: String,
+    pub running_count: usize,
+    pub approval_count: usize,
     pub active_tasks: Vec<&'a TaskSnapshot>,
 }
 
@@ -78,7 +81,7 @@ pub struct StreamCanvasViewModel<'a> {
     pub drill_project_id: Option<String>,
     pub drill_project_name: String,
     pub live_hydrating: bool,
-    pub pending_approvals_count: usize,
+    pub total_projected_approvals_count: usize,
     pub scene_approvals: Vec<&'a ApprovalInboxItem>,
     pub show_scroll_jump_pill: bool,
     pub unread_below_count: u32,
@@ -103,7 +106,7 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
     let turns = store.turns_for_active_session();
     let all_tasks: Vec<&TaskSnapshot> = store.sse_store.tasks().values().collect();
     let online_hosts = store.hosts.iter().filter(|h| h.online).count().max(1);
-    let pending_approvals_count = store.ceo_pending_approval_count();
+    let total_projected_approvals_count = store.total_projected_approval_count();
     let scene_approvals = store.active_scene_approvals();
 
     let mut ceo_pulse_projects: Vec<CeoPulseProjectView<'_>> = Vec::new();
@@ -139,30 +142,48 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
                     .iter()
                     .filter(|t| classify_task_timeline_bucket(t) == TaskTimelineBucket::Active)
                     .count();
-                let effective_alert = p.alert_count as usize + attn_count;
-                let effective_live = p.running_count as usize + live_count;
+                let proj_inbox_ap_count = store.approvals_for_project(&p.id).len();
+                let approval_count = attn_count.max(p.alert_count as usize).max(proj_inbox_ap_count);
+                let running_count = live_count.max(p.running_count as usize);
 
-                if effective_alert > 0 {
-                    let display_cnt = attn_count.max(p.alert_count as usize);
+                let lead_task = p_active
+                    .iter()
+                    .copied()
+                    .find(|t| classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention)
+                    .or_else(|| p_active.iter().copied().find(|t| t.parent_task_id.is_none()))
+                    .or_else(|| p_active.first().copied());
+                let summary_line = match lead_task {
+                    Some(t) if !t.title.trim().is_empty() => t.title.trim().to_string(),
+                    _ if approval_count > 0 => format!("原项目有 {approval_count} 项待审批"),
+                    _ if running_count > 0 => format!("{running_count} 个任务推进中"),
+                    _ => "当前无运行任务".to_string(),
+                };
+
+                if approval_count > 0 {
                     alert_list.push((
-                        effective_alert,
+                        approval_count,
                         CeoPulseProjectView {
                             id: &p.id,
                             name: p.name.clone(),
                             bucket: CeoPulseBucket::Alert,
-                            status_text: format!("{display_cnt} 待拍板"),
+                            status_text: format!("{approval_count} 待审"),
+                            summary_line,
+                            running_count,
+                            approval_count,
                             active_tasks: p_active,
                         },
                     ));
-                } else if effective_live > 0 {
-                    let display_cnt = live_count.max(p.running_count as usize);
+                } else if running_count > 0 {
                     live_list.push((
-                        effective_live,
+                        running_count,
                         CeoPulseProjectView {
                             id: &p.id,
                             name: p.name.clone(),
                             bucket: CeoPulseBucket::Live,
-                            status_text: format!("{display_cnt} 运行中"),
+                            status_text: format!("{running_count} 运行中"),
+                            summary_line,
+                            running_count,
+                            approval_count: 0,
                             active_tasks: p_active,
                         },
                     ));
@@ -172,6 +193,9 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
                         name: p.name.clone(),
                         bucket: CeoPulseBucket::Idle,
                         status_text: "空闲".to_string(),
+                        summary_line,
+                        running_count: 0,
+                        approval_count: 0,
                         active_tasks: Vec::new(),
                     });
                 }
@@ -200,7 +224,7 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
             (
                 "CEO 全局总控".to_string(),
                 format!(
-                    "在线主机 {online_hosts} 台 · 活跃项目 {active_projects_count} 个 · 待拍板 {pending_approvals_count} 项 · 已收拢历史任务"
+                    "在线主机 {online_hosts} 台 · 活跃项目 {active_projects_count} 个 · 待审投影 {total_projected_approvals_count} 项 · 已收拢历史任务"
                 ),
             )
         }
@@ -370,7 +394,7 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         drill_project_id,
         drill_project_name,
         live_hydrating: store.live_hydrating,
-        pending_approvals_count,
+        total_projected_approvals_count,
         scene_approvals,
         show_scroll_jump_pill: store.scroll_anchor.reading_locked,
         unread_below_count: store.scroll_anchor.unread_below_count,
@@ -947,10 +971,10 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
         render_drill_detail_view(&vm, &mut out);
     } else {
         if vm.scene == PrimaryScene::CeoOriginHome && !vm.ceo_pulse_projects.is_empty() {
-            let pulse_right = if vm.pending_approvals_count > 0 {
+            let pulse_right = if vm.total_projected_approvals_count > 0 {
                 format!(
-                    r#"<button type="button" class="text-link" data-route="nav.ceo_pulse">待拍板 {} 项 ›</button>"#,
-                    vm.pending_approvals_count
+                    r#"<button type="button" class="text-link" data-route="nav.ceo_pulse">待审投影 {} 项 ›</button>"#,
+                    vm.total_projected_approvals_count
                 )
             } else {
                 r#"<button type="button" class="text-link" data-goto-panel="board">看板 ›</button>"#
@@ -959,38 +983,82 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
             out.push_str(&format!(
                 r#"<section class="tree-block" aria-label="项目实时态势"><div class="section-head"><span class="section-head-title">项目实时态势</span>{pulse_right}</div>"#
             ));
+            let mut active_projects: Vec<&CeoPulseProjectView<'_>> = Vec::new();
             let mut idle_projects: Vec<&CeoPulseProjectView<'_>> = Vec::new();
             for p in &vm.ceo_pulse_projects {
                 match p.bucket {
-                    CeoPulseBucket::Alert => {
-                        out.push_str(&format!(
-                            r#"<div class="pulse-project is-alert-proj"><button type="button" class="pulse-proj-row" data-select-project="{}"><span class="pulse-proj-name"><span class="dot alert"></span><span>{}</span></span><span class="pulse-proj-meta is-alert">{} ›</span></button>"#,
-                            escape_html(p.id),
-                            escape_html(&p.name),
-                            escape_html(&p.status_text),
-                        ));
-                        if !p.active_tasks.is_empty() {
-                            let tree = build_task_tree_nodes(&p.active_tasks);
-                            out.push_str(&render_live_task_tree_html(&tree, false));
-                        }
-                        out.push_str("</div>");
-                    }
-                    CeoPulseBucket::Live => {
-                        out.push_str(&format!(
-                            r#"<div class="pulse-project is-live-proj"><button type="button" class="pulse-proj-row" data-select-project="{}"><span class="pulse-proj-name"><span class="dot live"></span><span>{}</span></span><span class="pulse-proj-meta is-live">{} ›</span></button>"#,
-                            escape_html(p.id),
-                            escape_html(&p.name),
-                            escape_html(&p.status_text),
-                        ));
-                        if !p.active_tasks.is_empty() {
-                            let tree = build_task_tree_nodes(&p.active_tasks);
-                            out.push_str(&render_live_task_tree_html(&tree, false));
-                        }
-                        out.push_str("</div>");
-                    }
+                    CeoPulseBucket::Alert | CeoPulseBucket::Live => active_projects.push(p),
                     CeoPulseBucket::Idle => idle_projects.push(p),
                 }
             }
+
+            if !active_projects.is_empty() {
+                let mut expanded_proj: Option<&CeoPulseProjectView<'_>> = None;
+                out.push_str(r#"<div class="ceo-tile-grid">"#);
+                for p in &active_projects {
+                    let is_alert = p.bucket == CeoPulseBucket::Alert;
+                    let tile_key = format!("ceo_proj_tile:{}", p.id);
+                    let is_open = vm.folds.is_open(&tile_key);
+                    if is_open {
+                        expanded_proj = Some(*p);
+                    }
+                    let state_cls = if is_alert { "is-alert" } else { "is-live" };
+                    let expanded_cls = if is_open { " is-expanded" } else { "" };
+                    let dot_cls = if is_alert { "alert" } else { "live" };
+                    let chevron = if is_open { "收起 ▴" } else { "展开 ▾" };
+                    let mut badges = String::new();
+                    if p.approval_count > 0 {
+                        badges.push_str(&format!(
+                            r#"<span class="ceo-tile-pill is-alert">{} 待审</span>"#,
+                            p.approval_count
+                        ));
+                    }
+                    if p.running_count > 0 {
+                        badges.push_str(&format!(
+                            r#"<span class="ceo-tile-pill is-live">{} 运行</span>"#,
+                            p.running_count
+                        ));
+                    }
+                    out.push_str(&format!(
+                        r#"<button type="button" class="ceo-proj-tile {state_cls}{expanded_cls}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="ceo-tile-head"><span class="dot {dot_cls}"></span><span class="ceo-tile-name">{}</span></span><span class="ceo-tile-summary">{}</span><span class="ceo-tile-foot"><span class="ceo-tile-pills">{badges}</span><span class="ceo-tile-caret">{chevron}</span></span></button>"#,
+                        escape_html(&tile_key),
+                        escape_html(&p.name),
+                        escape_html(&p.summary_line),
+                    ));
+                }
+                out.push_str("</div>");
+
+                if let Some(ep) = expanded_proj {
+                    let is_alert = ep.bucket == CeoPulseBucket::Alert;
+                    let dot_cls = if is_alert { "alert" } else { "live" };
+                    let tile_key = format!("ceo_proj_tile:{}", ep.id);
+                    out.push_str(&format!(
+                        r#"<div class="ceo-tile-drawer" data-expanded-project="{}"><div class="ceo-tile-drawer-head"><span class="pulse-proj-name"><span class="dot {dot_cls}"></span><span>{}</span><span class="node-state">{}</span></span><span class="ceo-tile-drawer-actions"><button type="button" class="text-link" data-select-project="{}">进入原项目 ›</button><button type="button" class="text-link-mini" data-toggle-fold="{}">收起</button></span></div>"#,
+                        escape_html(ep.id),
+                        escape_html(&ep.name),
+                        escape_html(&ep.status_text),
+                        escape_html(ep.id),
+                        escape_html(&tile_key),
+                    ));
+                    if ep.approval_count > 0 {
+                        out.push_str(&format!(
+                            r#"<div class="ceo-tile-approval-proj"><span><span class="dot alert"></span> 原项目有 {} 项待审批（归属该项目，CEO 仅做投影）</span><button type="button" class="text-link" data-select-project="{}">前往原项目审批 ›</button></div>"#,
+                            ep.approval_count,
+                            escape_html(ep.id),
+                        ));
+                    }
+                    if !ep.active_tasks.is_empty() {
+                        let tree = build_task_tree_nodes(&ep.active_tasks);
+                        out.push_str(&render_live_task_tree_html(&tree, false));
+                    } else {
+                        out.push_str(
+                            r#"<div class="ceo-tile-empty">暂无实时运行任务树，点击右上角进入原项目查看</div>"#,
+                        );
+                    }
+                    out.push_str("</div>");
+                }
+            }
+
             if !idle_projects.is_empty() {
                 let idle_open = vm.folds.is_open("ceo_idle_projects");
                 out.push_str(&render_fold_trigger("ceo_idle_projects", &format!("空闲项目（{} 个）", idle_projects.len()), idle_open));
@@ -1209,8 +1277,15 @@ mod tests {
         assert!(!ceo_html.contains("(global:ceo)"));
         assert!(ceo_html.contains("项目实时态势"));
         assert!(ceo_html.contains("跨机项目实时脉冲"));
-        assert!(ceo_html.contains(r#"data-select-project="humanagent""#));
+        assert!(ceo_html.contains(r#"data-toggle-fold="ceo_proj_tile:humanagent""#));
         assert!(ceo_html.contains(r#"data-goto-panel="history""#));
+        store
+            .apply_action(UiV2Action::ToggleFold {
+                fold_key: "ceo_proj_tile:humanagent".into(),
+            })
+            .unwrap();
+        let ceo_expanded = render_borderless_stream_chip(&store).unwrap();
+        assert!(ceo_expanded.contains(r#"data-select-project="humanagent""#));
 
         store
             .apply_action(UiV2Action::SelectProject {
