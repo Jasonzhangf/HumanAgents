@@ -469,6 +469,7 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
               : '<button type="submit" class="send-btn">提交</button>'}
             <button type="button" class="subtle-btn danger-btn" data-reject-task="${esc(t.taskId)}">拒绝并关闭</button>
           </form>
+          <div class="waiting-submit-error" role="alert" hidden></div>
         </div>`
       : `<div class="task-waiting readonly-relay">
           <div class="ask-question-label">内部协调中（无需人工审批）· 已回传至 ${esc(relayOwnerLabel)} 自动处理</div>
@@ -647,6 +648,33 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
   const fallbackLastAct = isRunning ? renderLastActivitySpanHtml(t, fallbackAllTasks, { prefix: '最近 ', compact: true }) : '';
   const fallbackStallBanner = isRunning ? renderStallDiagnosisBannerHtml(t, fallbackAllTasks, { readOnly }) : '';
   const fallbackStatsBarHtml = renderTaskExecutionStatsBarHtml(t, { compact: true, showLiveTimer: isRunning });
+  const isFallbackDebug = allowUserAction && Boolean(state.debugOpen);
+  const hasHumanDecisionCard = allowUserAction && requiresHumanAction && (isWaitingTask || showApprovalCard);
+  const footerPolicy = evaluateSessionFallbackFooterPolicy({
+    hasHumanDecisionCard,
+    isDebug: isFallbackDebug,
+  });
+  const fallbackPrimaryActionBtns = [
+    canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">进入会话 →</button>` : '',
+    footerPolicy.showLifecycleOps ? fallbackOpBtnsHtml : '',
+    footerPolicy.showRemove ? `<button type="button" class="subtle-btn" data-remove-task="${esc(t.taskId)}">移除</button>` : '',
+  ].filter(Boolean).join('\n        ');
+  const fallbackActionsHtml = readOnly || !fallbackPrimaryActionBtns
+    ? ''
+    : `<div class="task-actions">
+        ${fallbackPrimaryActionBtns}
+      </div>`;
+  const fallbackDebugFoldHtml = readOnly || !footerPolicy.showDebugFold
+    ? ''
+    : `<details class="stable-steps-fold task-card-debug-fold" data-fold-key="waitdebug:${esc(t.taskId)}">
+        <summary>调试观测入口</summary>
+        <div class="task-actions" style="margin-top:6px;">
+          <button type="button" class="subtle-btn" data-open-task-tree="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">任务拆解</button>
+          <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
+          <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
+          <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
+        </div>
+      </details>`;
   return `
     <article class="task-card ${borderClass}${isFocus}" data-task-id="${esc(t.taskId)}">
       <div class="task-head" ${canEnterDirect ? `data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}" title="点击直接进入该任务"` : ''}>
@@ -668,17 +696,28 @@ export function renderTaskCardHtml(t, hasSpokenConclusion = false, opts = {}) {
       ${!showApprovalCard ? errHtml : ''}
       ${approvalCardHtml}
       ${waitingHtml}
-      ${readOnly ? '' : `<div class="task-actions">
-        ${canEnterDirect ? `<button type="button" class="send-btn" data-enter-task="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">进入会话 →</button>` : ''}
-        <button type="button" class="subtle-btn" data-open-task-tree="${esc(t.taskId)}" data-agent-key="${esc(t.agentKey || state.agentKey || '')}" data-proj-id="${esc(t.projectId || state.projId || '')}">任务拆解</button>
-        <button type="button" class="subtle-btn" data-open-callchain-task="${esc(t.taskId)}">调用链</button>
-        <button type="button" class="subtle-btn" data-trace-task="${esc(t.taskId)}">只读观测</button>
-        <button type="button" class="subtle-btn" data-ckpt-task="${esc(t.taskId)}">Checkpoint</button>
-        ${fallbackOpBtnsHtml}
-        <button type="button" class="subtle-btn" data-remove-task="${esc(t.taskId)}">移除</button>
-      </div>`}
+      ${fallbackActionsHtml}
+      ${fallbackDebugFoldHtml}
     </article>
   `;
+}
+
+/**
+ * @table:ui object=SessionWaitingCardFooterPolicy kind=session_waiting_card_footer_policy module=task_card
+ * Pure policy table controlling fallback card footer actions and diagnostic fold visibility.
+ */
+const SESSION_WAITING_CARD_FOOTER_POLICY_TABLE = Object.freeze([
+  Object.freeze({ hasHumanDecisionCard: true,  isDebug: false, showLifecycleOps: false, showDebugFold: false, showRemove: false }),
+  Object.freeze({ hasHumanDecisionCard: true,  isDebug: true,  showLifecycleOps: false, showDebugFold: true,  showRemove: false }),
+  Object.freeze({ hasHumanDecisionCard: false, isDebug: false, showLifecycleOps: true,  showDebugFold: false, showRemove: false }),
+  Object.freeze({ hasHumanDecisionCard: false, isDebug: true,  showLifecycleOps: true,  showDebugFold: true,  showRemove: true  }),
+]);
+
+function evaluateSessionFallbackFooterPolicy({ hasHumanDecisionCard = false, isDebug = false } = {}) {
+  const row = SESSION_WAITING_CARD_FOOTER_POLICY_TABLE.find(
+    (r) => r.hasHumanDecisionCard === Boolean(hasHumanDecisionCard) && r.isDebug === Boolean(isDebug),
+  );
+  return row || SESSION_WAITING_CARD_FOOTER_POLICY_TABLE[0];
 }
 
 const SESSION_FINISHED_OP_TABLE = [

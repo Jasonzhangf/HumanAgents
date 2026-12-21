@@ -967,6 +967,18 @@ button[data-set-button-style][aria-pressed="true"] {
   resize: vertical;
   overflow-y: auto;
 }
+.waiting-submit-error {
+  margin-top: 2px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--fail-border);
+  background: rgba(248, 113, 113, 0.12);
+  color: #fca5a5;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+.waiting-submit-error[hidden] { display: none !important; }
 
 .composer {
   position: relative;

@@ -328,3 +328,73 @@ test('UiSessionCardFocusAndBatchChip: batch review tokens, 6-row card click prec
   assert.equal(agentDrill.payload.scopeType, 'global');
   assert.equal(agentDrill.payload.keepRemoteNode, true);
 });
+
+test('UiWaitingAnswerRouteChip: TechMaster isolated direct session routing and non-hijack guard', () => {
+  // 1) Direct TechMaster waiting task routes reply back to tech_master (not project explicit)
+  const tmDirect = UiWaitingAnswerRouteChip.evaluate({
+    taskId: 'task-60d48fc9',
+    rawInput: '选 A',
+    isMulti: false,
+    askedBy: 'proj-cb4a27fd:tech_master',
+    targetTaskAgentKey: 'proj-cb4a27fd:tech_master',
+    proxyAgent: 'human',
+    creatorId: 'user',
+    currentAgentKey: 'proj-cb4a27fd:tech_master',
+    roleByAgentKey: {
+      'proj-cb4a27fd:tech_master': 'tech_master',
+    },
+    projectRoleAgents: {
+      explicit: 'proj-cb4a27fd:explicit',
+      ceo: 'global:ceo',
+    },
+  });
+  assert.equal(tmDirect.shouldSubmit, true);
+  assert.equal(tmDirect.targetAgentKey, 'proj-cb4a27fd:tech_master');
+  assert.equal(tmDirect.payload.agentKey, 'proj-cb4a27fd:tech_master');
+
+  // 2) TechMaster shadow-worker waiting task viewed from CEO still routes to owning tech_master
+  const tmShadow = UiWaitingAnswerRouteChip.evaluate({
+    taskId: 'task-tm-shadow',
+    rawInput: '继续验证',
+    isMulti: false,
+    isolatedDirectSessionOwner: 'proj-cb4a27fd:tech_master',
+    askedBy: 'proj-cb4a27fd:implicit',
+    currentAgentKey: 'global:ceo',
+    roleByAgentKey: {
+      'proj-cb4a27fd:tech_master': 'tech_master',
+      'proj-cb4a27fd:implicit': 'implicit',
+      'global:ceo': 'ceo',
+    },
+    projectRoleAgents: {
+      explicit: 'proj-cb4a27fd:explicit',
+      ceo: 'global:ceo',
+    },
+  });
+  assert.equal(tmShadow.shouldSubmit, true);
+  assert.equal(tmShadow.targetAgentKey, 'proj-cb4a27fd:tech_master');
+  assert.equal(tmShadow.payload.agentKey, 'proj-cb4a27fd:tech_master');
+
+  // 3) Non-TechMaster waiting task viewed while currentAgentKey is tech_master must NOT be hijacked
+  const nonTmTask = UiWaitingAnswerRouteChip.evaluate({
+    taskId: 'task-exp-shared',
+    rawInput: '批准',
+    isMulti: false,
+    isolatedDirectSessionOwner: '',
+    targetTaskAgentKey: 'proj-cb4a27fd:implicit',
+    askedBy: 'proj-cb4a27fd:implicit',
+    proxyAgent: 'proj-cb4a27fd:explicit',
+    currentAgentKey: 'proj-cb4a27fd:tech_master',
+    roleByAgentKey: {
+      'proj-cb4a27fd:implicit': 'implicit',
+      'proj-cb4a27fd:explicit': 'explicit',
+      'proj-cb4a27fd:tech_master': 'tech_master',
+    },
+    projectRoleAgents: {
+      explicit: 'proj-cb4a27fd:explicit',
+      ceo: 'global:ceo',
+    },
+  });
+  assert.equal(nonTmTask.shouldSubmit, true);
+  assert.equal(nonTmTask.targetAgentKey, 'proj-cb4a27fd:explicit');
+  assert.equal(nonTmTask.payload.agentKey, 'proj-cb4a27fd:explicit');
+});

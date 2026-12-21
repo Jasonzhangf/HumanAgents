@@ -281,10 +281,21 @@ export function registerPermissionsEvents(ctx) {
     `button[${attr}]`,
     async (btn) => {
       const tid = btn.getAttribute(attr);
-      const note = btn.closest(cardSel)?.querySelector('.approval-note-input')?.value?.trim() || '';
+      const card = btn.closest(cardSel);
+      const note = card?.querySelector('.approval-note-input, .waiting-reply-textarea')?.value?.trim() || '';
+      const origText = btn.textContent;
       btn.disabled = true;
-      await apiClient.approveTask(tid, decision, note);
-      await refreshAll();
+      try {
+        await apiClient.approveTask(tid, decision, note);
+        await refreshAll();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = origText;
+        const msg = `审批操作失败：${err?.message || err}`;
+        if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+          window.alert(msg);
+        }
+      }
     },
   ]);
 
