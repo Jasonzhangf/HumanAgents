@@ -1,10 +1,11 @@
+// @chip:circuit-pure
 //! S4 Task Close Settlement & S2 Storage Retention Sweep Circuits (`S4_ARCHIVE_DAG_SETTLEMENT`):
 //! pure `#[appsdk_chip_compiler::compile_chips(typed)]` `CompositeChip` pipelines and
-//! zero-IO helpers separating task closure authority/delivery/plan-step reconciliation,
+//! zero-IO, zero-branch helpers separating task closure authority/delivery/plan-step reconciliation,
 //! chronological checklist merging, archived task search filtering, and two-tier storage
 //! retention sweep planning from `ha-runtime/src/task_archive.rs`.
 //!
-//! Compiled `Effect::Pure` circuits:
+//! Compiled `Effect::Pure` circuits (`@chip:circuit-pure`):
 //! 1. `S4TaskCloseSettlementPlan`:
 //!    `AdjudicateCloseAuthorityAndDescendants -> ResolveCloseDeliveryAndProcessLabel -> ReconcileCloseTerminalPlanSteps`
 //! 2. `S2StorageRetentionSweepPlan`:
@@ -20,6 +21,7 @@ use ha_types::{
     DeliveryOutcome, PlanStep, PlanStepStatus, TaskSnapshot, TaskStage, DEFAULT_GLOBAL_PROJECT_ID,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic, lut, mux, parse_gate};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -27,37 +29,35 @@ use std::collections::{HashMap, HashSet};
 // 1. Declarative Cold Policy Tables
 // ---------------------------------------------------------------------------
 
+#[repr(usize)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseOutcomeCode {
-    Succeeded,
-    Failed,
-    Stopped,
+    Succeeded = 0,
+    Failed = 1,
+    Stopped = 2,
 }
+
+const CLOSE_OUTCOME_CODE_STRINGS: [&str; 3] = ["succeeded", "failed", "stopped"];
 
 impl CloseOutcomeCode {
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Succeeded => "succeeded",
-            Self::Failed => "failed",
-            Self::Stopped => "stopped",
-        }
+        CLOSE_OUTCOME_CODE_STRINGS[self as usize]
     }
 }
 
 pub fn parse_close_outcome_code(raw: &str) -> Result<CloseOutcomeCode, String> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "succeeded" => Ok(CloseOutcomeCode::Succeeded),
-        "failed" => Ok(CloseOutcomeCode::Failed),
-        "stopped" => Ok(CloseOutcomeCode::Stopped),
-        other => Err(format!(
-            "无效的 task.close outcome：{other}（仅支持 succeeded | failed | stopped）"
-        )),
-    }
+    let lower = raw.trim().to_ascii_lowercase();
+    lut::lookup_unique(TASK_CLOSE_OUTCOME_POLICY_TABLE, |r| {
+        cmp::eq(r.wire, lower.as_str())
+    })
+    .map(|r| r.code)
+    .map_err(|_| format!("无效的 task.close outcome：{lower}（仅支持 succeeded | failed | stopped）"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CloseOutcomePolicyRow {
     pub code: CloseOutcomeCode,
+    pub wire: &'static str,
     pub is_succeeded: bool,
     pub process_label: &'static str,
 }
@@ -66,16 +66,19 @@ pub struct CloseOutcomePolicyRow {
 pub const TASK_CLOSE_OUTCOME_POLICY_TABLE: &[CloseOutcomePolicyRow] = &[
     CloseOutcomePolicyRow {
         code: CloseOutcomeCode::Succeeded,
+        wire: "succeeded",
         is_succeeded: true,
         process_label: "完成验收并关闭任务",
     },
     CloseOutcomePolicyRow {
         code: CloseOutcomeCode::Failed,
+        wire: "failed",
         is_succeeded: false,
         process_label: "关闭非成功终态任务",
     },
     CloseOutcomePolicyRow {
         code: CloseOutcomeCode::Stopped,
+        wire: "stopped",
         is_succeeded: false,
         process_label: "关闭非成功终态任务",
     },
@@ -150,6 +153,95 @@ const STORAGE_TIER2_QUOTA_POLICY_TABLE: &[StorageTier2QuotaRule] = &[
     },
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StorageTier2QuotaActionRow {
+    mode: StorageTier2QuotaMode,
+    backup_required_warning: bool,
+    can_reclaim_heavy_blobs: bool,
+    broadcast_kind: Option<&'static str>,
+    include_constrained_mode_field: bool,
+}
+
+// @table:decisions object=StorageTier2QuotaAction module=s4_archive_dag_settlement
+const STORAGE_TIER2_QUOTA_ACTION_TABLE: &[StorageTier2QuotaActionRow] = &[
+    StorageTier2QuotaActionRow {
+        mode: StorageTier2QuotaMode::UnderQuota,
+        backup_required_warning: false,
+        can_reclaim_heavy_blobs: false,
+        broadcast_kind: None,
+        include_constrained_mode_field: false,
+    },
+    StorageTier2QuotaActionRow {
+        mode: StorageTier2QuotaMode::BackupDirConfiguredReclaim,
+        backup_required_warning: false,
+        can_reclaim_heavy_blobs: true,
+        broadcast_kind: None,
+        include_constrained_mode_field: false,
+    },
+    StorageTier2QuotaActionRow {
+        mode: StorageTier2QuotaMode::ConstrainedPruneWithWarning,
+        backup_required_warning: true,
+        can_reclaim_heavy_blobs: true,
+        broadcast_kind: Some("runtime.storage_heavy_logs_pruning"),
+        include_constrained_mode_field: true,
+    },
+    StorageTier2QuotaActionRow {
+        mode: StorageTier2QuotaMode::PrimaryRefuseWithoutBackup,
+        backup_required_warning: true,
+        can_reclaim_heavy_blobs: false,
+        broadcast_kind: Some("runtime.storage_backup_required"),
+        include_constrained_mode_field: false,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HeavyBlobPriorityRule {
+    is_protected_core: bool,
+    is_tool_output: Option<bool>,
+    is_trace_or_live_ctx: Option<bool>,
+    is_log_ext: Option<bool>,
+    priority: Option<u8>,
+}
+
+// @table:decisions object=HeavyTaskBlobPriority module=s4_archive_dag_settlement
+const HEAVY_TASK_BLOB_PRIORITY_TABLE: &[HeavyBlobPriorityRule] = &[
+    HeavyBlobPriorityRule {
+        is_protected_core: true,
+        is_tool_output: None,
+        is_trace_or_live_ctx: None,
+        is_log_ext: None,
+        priority: None,
+    },
+    HeavyBlobPriorityRule {
+        is_protected_core: false,
+        is_tool_output: Some(true),
+        is_trace_or_live_ctx: None,
+        is_log_ext: None,
+        priority: Some(0),
+    },
+    HeavyBlobPriorityRule {
+        is_protected_core: false,
+        is_tool_output: Some(false),
+        is_trace_or_live_ctx: Some(true),
+        is_log_ext: None,
+        priority: Some(1),
+    },
+    HeavyBlobPriorityRule {
+        is_protected_core: false,
+        is_tool_output: Some(false),
+        is_trace_or_live_ctx: Some(false),
+        is_log_ext: Some(true),
+        priority: Some(2),
+    },
+    HeavyBlobPriorityRule {
+        is_protected_core: false,
+        is_tool_output: Some(false),
+        is_trace_or_live_ctx: Some(false),
+        is_log_ext: Some(false),
+        priority: None,
+    },
+];
+
 // ---------------------------------------------------------------------------
 // 2. Pure PlanStep Chronological Merger, Archive Helpers & Blob Classifier
 // ---------------------------------------------------------------------------
@@ -165,42 +257,65 @@ pub fn merge_task_plan_steps_chronological(
     let mut seen_ids = HashSet::new();
 
     for (idx, mut step) in incoming.into_iter().enumerate() {
-        if step.id.trim().is_empty() {
-            step.id = format!("step-{}", idx + 1);
-        }
+        step.id = parse_gate::first_non_empty(&[Some(step.id.as_str())])
+            .map_or_else(|| format!("step-{}", idx + 1), str::to_string);
         seen_ids.insert(step.id.clone());
-        if let Some(old) = prev_steps.iter().find(|p| p.id == step.id) {
-            if old.title != step.title && step.previous_title.is_none() {
-                step.previous_title = Some(old.title.clone());
-                if let Ok(next_st) = evaluate_plan_step_transition(&step.status, PlanStepOp::Edit) {
-                    step = PlanStep {
-                        status: next_st,
-                        ..step
-                    };
-                }
-            } else if step.previous_title.is_none() {
-                step.previous_title = old.previous_title.clone();
-            }
-        }
-        incoming_merged.push(step);
+        let reconciled_step = match_prev_plan_step(&prev_steps, step);
+        incoming_merged.push(reconciled_step);
     }
 
     let mut merged: Vec<PlanStep> = Vec::with_capacity(incoming_merged.len() + prev_steps.len());
-    for old in prev_steps {
-        if !seen_ids.contains(&old.id) {
-            let removed_status = evaluate_plan_step_transition(&old.status, PlanStepOp::Remove)
-                .unwrap_or(PlanStepStatus::Removed);
-            merged.push(PlanStep {
-                id: old.id,
-                title: old.title,
-                status: removed_status,
-                previous_title: old.previous_title,
-            });
-        }
+    for old in prev_steps
+        .into_iter()
+        .filter(|old| logic::not(seen_ids.contains(&old.id)))
+    {
+        let removed_status = evaluate_plan_step_transition(&old.status, PlanStepOp::Remove)
+            .unwrap_or(PlanStepStatus::Removed);
+        merged.push(PlanStep {
+            id: old.id,
+            title: old.title,
+            status: removed_status,
+            previous_title: old.previous_title,
+        });
     }
     merged.extend(incoming_merged);
-    let any_done = merged.iter().any(|s| s.status == PlanStepStatus::Done);
+    let any_done = merged
+        .iter()
+        .any(|s| cmp::eq(s.status, PlanStepStatus::Done));
     (merged, any_done)
+}
+
+fn match_prev_plan_step(prev_steps: &[PlanStep], step: PlanStep) -> PlanStep {
+    let found = prev_steps.iter().find(|p| cmp::eq(&p.id, &step.id));
+    mux::mux2_lazy(
+        cmp::is_some(&found),
+        (found, step),
+        |(old_opt, step_in)| {
+            let old = old_opt.expect("found is Some");
+            let no_prev_title = cmp::is_none(&step_in.previous_title);
+            let title_edited = logic::and(cmp::ne(&old.title, &step_in.title), no_prev_title);
+            mux::mux2_lazy(
+                title_edited,
+                (old, step_in),
+                |(prev, mut cur)| {
+                    cur.previous_title = Some(prev.title.clone());
+                    cur.status = evaluate_plan_step_transition(&cur.status, PlanStepOp::Edit)
+                        .unwrap_or(cur.status);
+                    cur
+                },
+                |(prev, mut cur)| {
+                    cur.previous_title = mux::mux2_lazy(
+                        no_prev_title,
+                        (prev, cur.previous_title),
+                        |(p, _)| p.previous_title.clone(),
+                        |(_, existing)| existing,
+                    );
+                    cur
+                },
+            )
+        },
+        |(_, step_in)| step_in,
+    )
 }
 
 /// Reconciles any open checklist steps when a task reaches a terminal state.
@@ -209,14 +324,16 @@ pub fn reconcile_terminal_plan_steps(
     current_steps: &[PlanStep],
     outcome_str: &str,
 ) -> Option<Vec<PlanStep>> {
-    let task_succeeded = outcome_str == "succeeded";
+    let task_succeeded = cmp::eq(outcome_str, "succeeded");
     let mut steps = current_steps.to_vec();
     let mut changed = false;
     for step in &mut steps {
-        if let Some(next_st) = reconcile_plan_step_on_task_terminal(&step.status, task_succeeded) {
-            step.status = next_st;
-            changed = true;
-        }
+        reconcile_plan_step_on_task_terminal(&step.status, task_succeeded)
+            .into_iter()
+            .for_each(|next_st| {
+                step.status = next_st;
+                changed = true;
+            });
     }
     changed.then_some(steps)
 }
@@ -226,99 +343,118 @@ pub fn trim_archived_snapshot_in_memory(
     policy: &StorageRetentionPolicyTable,
 ) {
     snap.images.clear();
-    if snap.output.chars().count() > policy.archived_output_max_chars {
-        snap.output = snap
-            .output
-            .chars()
-            .take(policy.archived_output_max_chars)
-            .collect();
-    }
+    snap.output =
+        parse_gate::truncate_chars(&snap.output, policy.archived_output_max_chars, "").0;
 }
 
 pub fn matches_archived_task_query(snap: &TaskSnapshot, normalized_lower_query: &str) -> bool {
-    if !snap.archived || normalized_lower_query.is_empty() {
-        return false;
-    }
-    snap.task_id.to_ascii_lowercase().contains(normalized_lower_query)
-        || snap.title.to_ascii_lowercase().contains(normalized_lower_query)
-        || snap.directive.to_ascii_lowercase().contains(normalized_lower_query)
-        || snap
-            .checkpoint
-            .as_ref()
-            .is_some_and(|c| c.summary.to_ascii_lowercase().contains(normalized_lower_query))
+    let query_valid = logic::and(snap.archived, logic::not(normalized_lower_query.is_empty()));
+    mux::mux2_lazy(
+        query_valid,
+        (snap, normalized_lower_query),
+        |(s, q)| {
+            logic::any(&[
+                s.task_id.to_ascii_lowercase().contains(q),
+                s.title.to_ascii_lowercase().contains(q),
+                s.directive.to_ascii_lowercase().contains(q),
+                s.checkpoint
+                    .as_ref()
+                    .is_some_and(|c| c.summary.to_ascii_lowercase().contains(q)),
+            ])
+        },
+        |_| false,
+    )
 }
 
 /// Resolves a task's authoritative terminal completion timestamp so post-completion metadata
 /// events (such as Tier-1 `task.archived`) never mask its true completion age or day bucket.
 pub fn terminal_activity_timestamp(snap: &TaskSnapshot) -> &str {
-    snap.closed_at
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            snap.checkpoint
-                .as_ref()
-                .map(|c| c.created_at.as_str())
-                .filter(|s| !s.trim().is_empty())
-        })
-        .unwrap_or(snap.updated_at.as_str())
+    let ck_created = snap.checkpoint.as_ref().map(|c| c.created_at.as_str());
+    parse_gate::first_non_empty_or(
+        &[snap.closed_at.as_deref(), ck_created],
+        snap.updated_at.as_str(),
+    )
 }
 
 /// Classifies a task directory entry into heavy-blob cleanup priority (`0` = tool outputs,
 /// `1` = trace/live-turn-context, `2` = `*.log`).
 /// HARD INVARIANT: `journal.jsonl` and `snapshot.json` ALWAYS return `None`.
 pub fn classify_heavy_task_blob_priority(file_name: &str) -> Option<u8> {
-    if file_name == "journal.jsonl" || file_name == "snapshot.json" {
-        return None;
-    }
-    if matches!(file_name, "tool-outputs" | "tool_outputs")
-        || (file_name.starts_with("tool-") && file_name.ends_with(".txt"))
-    {
-        Some(0)
-    } else if matches!(file_name, "trace.jsonl" | "live-turn-context.json") {
-        Some(1)
-    } else if file_name.ends_with(".log") {
-        Some(2)
-    } else {
-        None
-    }
+    let is_protected_core = logic::or(
+        cmp::eq(file_name, "journal.jsonl"),
+        cmp::eq(file_name, "snapshot.json"),
+    );
+    let is_tool_output = logic::or3(
+        cmp::eq(file_name, "tool-outputs"),
+        cmp::eq(file_name, "tool_outputs"),
+        logic::and(file_name.starts_with("tool-"), file_name.ends_with(".txt")),
+    );
+    let is_trace_or_live_ctx = logic::or(
+        cmp::eq(file_name, "trace.jsonl"),
+        cmp::eq(file_name, "live-turn-context.json"),
+    );
+    let is_log_ext = file_name.ends_with(".log");
+
+    lut::lookup_unique(HEAVY_TASK_BLOB_PRIORITY_TABLE, |r| {
+        logic::and4(
+            cmp::eq(r.is_protected_core, is_protected_core),
+            lut::cell_eq(r.is_tool_output, is_tool_output),
+            lut::cell_eq(r.is_trace_or_live_ctx, is_trace_or_live_ctx),
+            lut::cell_eq(r.is_log_ext, is_log_ext),
+        )
+    })
+    .expect("HEAVY_TASK_BLOB_PRIORITY_TABLE is exhaustive and mutually exclusive")
+    .priority
 }
 
 pub fn distill_task_summary_text(
     snap: &TaskSnapshot,
     policy: &StorageRetentionPolicyTable,
 ) -> String {
-    let mut parts = Vec::new();
-    if let Some(ref ck) = snap.checkpoint {
-        if !ck.title.trim().is_empty() {
-            parts.push(ck.title.trim().to_string());
-        }
-        if !ck.summary.trim().is_empty() && ck.summary.trim() != ck.title.trim() {
-            parts.push(ck.summary.trim().to_string());
-        }
-    }
-    let out_clean = snap.output.trim();
-    if parts.is_empty() && !out_clean.is_empty() {
-        parts.push(
-            out_clean
-                .chars()
-                .take(policy.summary_output_clip_chars)
-                .collect(),
-        );
-    }
-    if parts.is_empty() && !snap.directive.trim().is_empty() {
-        parts.push(
-            snap.directive
-                .trim()
-                .chars()
-                .take(policy.summary_directive_clip_chars)
-                .collect(),
-        );
-    }
-    parts
-        .join(" — ")
-        .chars()
-        .take(policy.summary_total_clip_chars)
-        .collect()
+    let mut parts: Vec<String> = Vec::new();
+    snap.checkpoint.as_ref().into_iter().for_each(|ck| {
+        let title_opt = parse_gate::first_non_empty(&[Some(ck.title.as_str())]);
+        title_opt.into_iter().for_each(|t| parts.push(t.to_string()));
+        parse_gate::first_non_empty(&[Some(ck.summary.as_str())])
+            .filter(|s| cmp::ne(Some(*s), title_opt))
+            .into_iter()
+            .for_each(|s| parts.push(s.to_string()));
+    });
+
+    let use_output = logic::and(
+        parts.is_empty(),
+        cmp::is_some(&parse_gate::first_non_empty(&[Some(snap.output.as_str())])),
+    );
+    mux::mux2_lazy(
+        use_output,
+        (&mut parts, snap.output.trim(), policy.summary_output_clip_chars),
+        |(vec_p, out_clean, max_c)| {
+            vec_p.push(parse_gate::truncate_chars(out_clean, max_c, "").0);
+        },
+        |_| {},
+    );
+
+    let use_directive = logic::and(
+        parts.is_empty(),
+        cmp::is_some(&parse_gate::first_non_empty(&[Some(
+            snap.directive.as_str(),
+        )])),
+    );
+    mux::mux2_lazy(
+        use_directive,
+        (
+            &mut parts,
+            snap.directive.trim(),
+            policy.summary_directive_clip_chars,
+        ),
+        |(vec_p, dir_clean, max_c)| {
+            vec_p.push(parse_gate::truncate_chars(dir_clean, max_c, "").0);
+        },
+        |_| {},
+    );
+
+    let joined = parts.join(" — ");
+    parse_gate::truncate_chars(&joined, policy.summary_total_clip_chars, "").0
 }
 
 pub fn build_evicted_task_summary_record(
@@ -329,6 +465,11 @@ pub fn build_evicted_task_summary_record(
     policy: &StorageRetentionPolicyTable,
 ) -> Value {
     let summary = distill_task_summary_text(snap, policy);
+    let action = mux::mux2(
+        cmp::is_some(&backup_path),
+        "heavy_logs_moved_to_backup",
+        "heavy_logs_pruned_task_preserved",
+    );
     let mut rec = json!({
         "taskId": snap.task_id,
         "projectId": snap.project_id,
@@ -340,21 +481,14 @@ pub fn build_evicted_task_summary_record(
         "evictedAt": evicted_at_rfc3339,
         "reclaimedBytes": reclaimed_bytes,
         "summary": summary,
+        "action": action,
     });
-    if let Some(obj) = rec.as_object_mut() {
-        if let Some(bp) = backup_path {
+    rec.as_object_mut()
+        .zip(backup_path)
+        .into_iter()
+        .for_each(|(obj, bp)| {
             obj.insert("backupPath".into(), Value::String(bp.to_string()));
-            obj.insert(
-                "action".into(),
-                Value::String("heavy_logs_moved_to_backup".into()),
-            );
-        } else {
-            obj.insert(
-                "action".into(),
-                Value::String("heavy_logs_pruned_task_preserved".into()),
-            );
-        }
-    }
+        });
     rec
 }
 
@@ -363,15 +497,19 @@ pub fn should_emit_storage_ceo_alert(
     prev_alert_secs: i64,
     policy: &StorageRetentionPolicyTable,
 ) -> bool {
-    if prev_alert_secs <= 0 {
-        return true;
-    }
-    crate::shared_chips::eval_shared_time_window(
-        now_secs.max(0) as u64,
-        prev_alert_secs as u64,
-        policy.ceo_alert_cooldown_secs.max(0) as u64,
+    mux::mux2_lazy(
+        cmp::le(prev_alert_secs, 0),
+        (now_secs, prev_alert_secs, policy),
+        |_| true,
+        |(now_s, prev_s, pol)| {
+            crate::shared_chips::eval_shared_time_window(
+                now_s.max(0) as u64,
+                prev_s as u64,
+                pol.ceo_alert_cooldown_secs.max(0) as u64,
+            )
+            .expired
+        },
     )
-    .expired
 }
 
 // ---------------------------------------------------------------------------
@@ -411,20 +549,16 @@ pub enum TaskCloseSettlementOutput {
     },
 }
 
-enum CloseStage1Carry {
-    Rejected(TaskCloseRejection),
-    Authorized(TaskCloseSettlementRequest),
+struct CloseStage1Carry(Result<TaskCloseSettlementRequest, TaskCloseRejection>);
+
+struct ResolvedCloseDelivery {
+    normalized_outcome: &'static str,
+    process_label: &'static str,
+    initial_delivery: Option<DeliveryOutcome>,
+    effective_delivery: Option<DeliveryOutcome>,
 }
 
-enum CloseStage2Carry {
-    Rejected(TaskCloseRejection),
-    Resolved {
-        normalized_outcome: &'static str,
-        process_label: &'static str,
-        initial_delivery: Option<DeliveryOutcome>,
-        effective_delivery: Option<DeliveryOutcome>,
-    },
-}
+struct CloseStage2Carry(Result<ResolvedCloseDelivery, TaskCloseRejection>);
 
 /// Fast pure authority & closed-state precheck so runtime can validate actor access before running
 /// delivery-receipt IO checks.
@@ -432,17 +566,18 @@ pub fn precheck_task_close_authority(
     snap: &TaskSnapshot,
     actor: &str,
 ) -> Result<Option<DeliveryOutcome>, TaskCloseRejection> {
-    if snap.archived || snap.stage == Some(TaskStage::Closed) {
-        return Err(TaskCloseRejection::AlreadyClosedOrArchived {
+    let already_closed = logic::or(snap.archived, cmp::eq(snap.stage, Some(TaskStage::Closed)));
+    mux::require(logic::not(already_closed), "ALREADY_CLOSED").map_err(|_| {
+        TaskCloseRejection::AlreadyClosedOrArchived {
             task_id: snap.task_id.clone(),
-        });
-    }
-    if !can_actor_close_task(snap, actor, &[]) {
-        return Err(TaskCloseRejection::Forbidden {
+        }
+    })?;
+    mux::require(can_actor_close_task(snap, actor, &[]), "FORBIDDEN").map_err(|_| {
+        TaskCloseRejection::Forbidden {
             task_id: snap.task_id.clone(),
             caller_id: actor.to_string(),
-        });
-    }
+        }
+    })?;
     Ok(snap.delivery_outcome)
 }
 
@@ -450,82 +585,77 @@ fn adjudicate_close_authority_and_descendants(
     ctx: &TaskCloseSettlementContext<'_>,
     req: TaskCloseSettlementRequest,
 ) -> Result<CloseStage1Carry, String> {
-    if let Err(rej) = precheck_task_close_authority(ctx.task, ctx.actor) {
-        return Ok(CloseStage1Carry::Rejected(rej));
-    }
-    if !ctx.live_descendant_ids.is_empty() {
-        return Ok(CloseStage1Carry::Rejected(
-            TaskCloseRejection::HasLiveDescendants {
+    let res = precheck_task_close_authority(ctx.task, ctx.actor).and_then(|_| {
+        mux::require(ctx.live_descendant_ids.is_empty(), "HAS_LIVE_DESCENDANTS")
+            .map(|()| req)
+            .map_err(|_| TaskCloseRejection::HasLiveDescendants {
                 task_id: ctx.task.task_id.clone(),
                 live_ids: ctx.live_descendant_ids.to_vec(),
-            },
-        ));
-    }
-    Ok(CloseStage1Carry::Authorized(req))
+            })
+    });
+    Ok(CloseStage1Carry(res))
 }
 
 fn resolve_close_delivery_and_process_label(
     ctx: &TaskCloseSettlementContext<'_>,
     carry: CloseStage1Carry,
 ) -> Result<CloseStage2Carry, String> {
-    let req = match carry {
-        CloseStage1Carry::Rejected(r) => return Ok(CloseStage2Carry::Rejected(r)),
-        CloseStage1Carry::Authorized(r) => r,
-    };
-    let policy_row = appsdk_table_engine::find_rule(TASK_CLOSE_OUTCOME_POLICY_TABLE, |r| {
-        r.code == req.outcome_code
-    })
-    .expect("TASK_CLOSE_OUTCOME_POLICY_TABLE is mutually exclusive")
-    .expect("TASK_CLOSE_OUTCOME_POLICY_TABLE covers all CloseOutcomeCode variants");
+    let resolved = carry.0.map(|req| {
+        let policy_row = appsdk_table_engine::find_rule(TASK_CLOSE_OUTCOME_POLICY_TABLE, |r| {
+            cmp::eq(r.code, req.outcome_code)
+        })
+        .expect("TASK_CLOSE_OUTCOME_POLICY_TABLE is mutually exclusive")
+        .expect("TASK_CLOSE_OUTCOME_POLICY_TABLE covers all CloseOutcomeCode variants");
 
-    let initial_delivery = if policy_row.is_succeeded {
-        req.requested_delivery.or(ctx.task.delivery_outcome)
-    } else {
-        Some(DeliveryOutcome::Rejected)
-    };
-    let effective_delivery = if policy_row.is_succeeded
-        && req.has_verified_receipt
-        && initial_delivery != Some(DeliveryOutcome::Rejected)
-    {
-        Some(DeliveryOutcome::VerifiedDelivered)
-    } else {
-        initial_delivery
-    };
-    Ok(CloseStage2Carry::Resolved {
-        normalized_outcome: req.outcome_code.as_str(),
-        process_label: policy_row.process_label,
-        initial_delivery,
-        effective_delivery,
-    })
+        let initial_delivery = mux::mux2(
+            policy_row.is_succeeded,
+            req.requested_delivery.or(ctx.task.delivery_outcome),
+            Some(DeliveryOutcome::Rejected),
+        );
+        let promote_verified = logic::and3(
+            policy_row.is_succeeded,
+            req.has_verified_receipt,
+            cmp::ne(initial_delivery, Some(DeliveryOutcome::Rejected)),
+        );
+        let effective_delivery = mux::mux2(
+            promote_verified,
+            Some(DeliveryOutcome::VerifiedDelivered),
+            initial_delivery,
+        );
+        ResolvedCloseDelivery {
+            normalized_outcome: req.outcome_code.as_str(),
+            process_label: policy_row.process_label,
+            initial_delivery,
+            effective_delivery,
+        }
+    });
+    Ok(CloseStage2Carry(resolved))
 }
 
 fn reconcile_close_terminal_plan_steps(
     ctx: &TaskCloseSettlementContext<'_>,
     carry: CloseStage2Carry,
 ) -> Result<TaskCloseSettlementOutput, String> {
-    match carry {
-        CloseStage2Carry::Rejected(r) => Ok(TaskCloseSettlementOutput::Rejected(r)),
-        CloseStage2Carry::Resolved {
-            normalized_outcome,
-            process_label,
-            initial_delivery,
-            effective_delivery,
-        } => {
+    Ok(carry.0.map_or_else(
+        TaskCloseSettlementOutput::Rejected,
+        |res| {
             let reconciled_plan_steps =
-                reconcile_terminal_plan_steps(&ctx.task.plan_steps, normalized_outcome);
-            Ok(TaskCloseSettlementOutput::Admitted {
-                normalized_outcome,
-                process_label,
-                initial_delivery,
-                effective_delivery,
+                reconcile_terminal_plan_steps(&ctx.task.plan_steps, res.normalized_outcome);
+            TaskCloseSettlementOutput::Admitted {
+                normalized_outcome: res.normalized_outcome,
+                process_label: res.process_label,
+                initial_delivery: res.initial_delivery,
+                effective_delivery: res.effective_delivery,
                 reconciled_plan_steps,
-            })
-        }
-    }
+            }
+        },
+    ))
 }
 
 #[compile_chips(typed)]
-pub fn s4_task_close_settlement_plan<'a>() -> impl CompositeChip<TaskCloseSettlementContext<'a>, TaskCloseSettlementRequest, TaskCloseSettlementOutput, > {
+pub fn s4_task_close_settlement_plan<'a>(
+) -> impl CompositeChip<TaskCloseSettlementContext<'a>, TaskCloseSettlementRequest, TaskCloseSettlementOutput>
+{
     StaticChain::bind_chips(
         "S4TaskCloseSettlementPlan",
         "close_settlement_req",
@@ -634,47 +764,53 @@ pub fn plan_tier1_auto_archive_candidates(
     auto_archive_after_days: u64,
     policy: &StorageRetentionPolicyTable,
 ) -> Vec<Tier1AutoArchiveCandidate> {
-    if auto_archive_after_days == 0 {
-        return Vec::new();
-    }
-    let now = Utc
-        .timestamp_opt(now_epoch_secs, 0)
-        .single()
-        .unwrap_or_else(Utc::now);
-    let cutoff = now - Duration::days(auto_archive_after_days as i64);
+    mux::mux2_lazy(
+        cmp::eq(auto_archive_after_days, 0),
+        (tasks, now_epoch_secs, auto_archive_after_days, policy),
+        |_| Vec::new(),
+        |(all_tasks, now_secs, after_days, pol)| {
+            let now = Utc
+                .timestamp_opt(now_secs, 0)
+                .single()
+                .unwrap_or_else(Utc::now);
+            let cutoff = now - Duration::days(after_days as i64);
 
-    let mut out: Vec<Tier1AutoArchiveCandidate> = tasks
-        .values()
-        .filter(|t| {
-            !t.archived && crate::shared_chips::shared_task_lifecycle_flags(t.status).is_terminal
-        })
-        .filter(|t| {
-            DateTime::parse_from_rfc3339(terminal_activity_timestamp(t))
-                .is_ok_and(|dt| dt.with_timezone(&Utc) <= cutoff)
-        })
-        .map(|snap| {
-            let pid = snap
-                .project_id
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
-                .to_string();
-            let distilled = distill_task_summary_text(snap, policy);
-            let summary_text = if distilled.is_empty() {
-                snap.title.clone()
-            } else {
-                distilled
-            };
-            Tier1AutoArchiveCandidate {
-                task_id: snap.task_id.clone(),
-                project_id: pid,
-                title: snap.title.clone(),
-                summary_text,
-            }
-        })
-        .collect();
-    out.sort_by(|a, b| a.task_id.cmp(&b.task_id));
-    out
+            let mut out: Vec<Tier1AutoArchiveCandidate> = all_tasks
+                .values()
+                .filter(|t| {
+                    logic::and(
+                        logic::not(t.archived),
+                        crate::shared_chips::shared_task_lifecycle_flags(t.status).is_terminal,
+                    )
+                })
+                .filter(|t| {
+                    DateTime::parse_from_rfc3339(terminal_activity_timestamp(t))
+                        .is_ok_and(|dt| cmp::le(dt.with_timezone(&Utc), cutoff))
+                })
+                .map(|snap| {
+                    let pid = parse_gate::first_non_empty_or(
+                        &[snap.project_id.as_deref()],
+                        DEFAULT_GLOBAL_PROJECT_ID,
+                    )
+                    .to_string();
+                    let distilled = distill_task_summary_text(snap, pol);
+                    let summary_text = mux::mux2_owned(
+                        distilled.is_empty(),
+                        snap.title.clone(),
+                        distilled,
+                    );
+                    Tier1AutoArchiveCandidate {
+                        task_id: snap.task_id.clone(),
+                        project_id: pid,
+                        title: snap.title.clone(),
+                        summary_text,
+                    }
+                })
+                .collect();
+            out.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+            out
+        },
+    )
 }
 
 fn select_tier1_auto_archive_candidates(
@@ -696,95 +832,104 @@ fn select_tier1_auto_archive_candidates(
     })
 }
 
+fn build_tier2_storage_alert_plan(
+    ctx: &StorageRetentionContext<'_>,
+    req: StorageRetentionSweepRequest,
+    action_row: &StorageTier2QuotaActionRow,
+) -> Option<StorageAlertPlan> {
+    action_row.broadcast_kind.map(|broadcast_kind| {
+        let mode_name = mux::mux2(ctx.headless, "headless", "low_power");
+        let used_mb = req.current_managed_bytes / (1024 * 1024);
+        let msg = mux::mux2_lazy(
+            action_row.include_constrained_mode_field,
+            (mode_name, used_mb, ctx.max_sessions_mb),
+            |(m_name, mb, max_mb)| {
+                format!(
+                    "无头/低功耗节点（模式：{m_name}）本地重型执行日志已达 {mb} MB（上限 {max_mb} MB），且未配置独立备份目录。系统即将优先清理最旧任务的大体积工具输出与 trace 日志（任务记录、用户输入、Checkpoint、修改文件清单与最终报告永久保留）。如需保留全部重型日志，请配置 [storage].sessions_backup_dir。"
+                )
+            },
+            |(_, mb, max_mb)| {
+                format!(
+                    "主节点本地 sessions 占用已达 {mb} MB（上限 {max_mb} MB），且未配置备份目录，系统已拒绝静默删除。请立即配置 [storage].sessions_backup_dir 以按天无损搬移备份。"
+                )
+            },
+        );
+        let broadcast_payload = mux::mux2_lazy(
+            action_row.include_constrained_mode_field,
+            (&msg, mode_name),
+            |(m, m_name)| {
+                json!({
+                    "totalBytes": req.current_managed_bytes,
+                    "limitBytes": req.max_sessions_bytes,
+                    "maxSessionsMb": ctx.max_sessions_mb,
+                    "mode": m_name,
+                    "message": m
+                })
+            },
+            |(m, _)| {
+                json!({
+                    "totalBytes": req.current_managed_bytes,
+                    "limitBytes": req.max_sessions_bytes,
+                    "maxSessionsMb": ctx.max_sessions_mb,
+                    "message": m
+                })
+            },
+        );
+        StorageAlertPlan {
+            broadcast_kind,
+            broadcast_payload,
+            alert_message: msg,
+        }
+    })
+}
+
 fn adjudicate_tier2_quota_and_alert_plan(
     ctx: &StorageRetentionContext<'_>,
     carry: RetentionStage1Carry,
 ) -> Result<RetentionStage2Carry, String> {
     let req = carry.req;
-    let over_quota = req.max_sessions_bytes > 0 && req.current_managed_bytes > req.max_sessions_bytes;
-    let is_constrained_mode = ctx.headless || ctx.low_power;
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let over_quota = logic::and(
+        cmp::gt(req.max_sessions_bytes, 0),
+        cmp::gt(req.current_managed_bytes, req.max_sessions_bytes),
+    );
+    let is_constrained_mode = logic::or(ctx.headless, ctx.low_power);
 
     let rule = appsdk_table_engine::find_rule(STORAGE_TIER2_QUOTA_POLICY_TABLE, |r| {
-        m(r.over_quota, over_quota)
-            && m(r.has_backup_dir, ctx.has_backup_dir)
-            && m(r.is_constrained_mode, is_constrained_mode)
+        logic::and3(
+            lut::cell_eq(r.over_quota, over_quota),
+            lut::cell_eq(r.has_backup_dir, ctx.has_backup_dir),
+            lut::cell_eq(r.is_constrained_mode, is_constrained_mode),
+        )
     })
     .expect("STORAGE_TIER2_QUOTA_POLICY_TABLE is mutually exclusive")
     .expect("STORAGE_TIER2_QUOTA_POLICY_TABLE is total");
 
-    let mut backup_required_warning = false;
-    let mut alert_plan = None;
-    let mut can_reclaim_heavy_blobs = false;
+    let action_row = lut::lookup_unique(STORAGE_TIER2_QUOTA_ACTION_TABLE, |r| {
+        cmp::eq(r.mode, rule.mode)
+    })
+    .expect("STORAGE_TIER2_QUOTA_ACTION_TABLE covers every StorageTier2QuotaMode");
 
-    match rule.mode {
-        StorageTier2QuotaMode::UnderQuota => {}
-        StorageTier2QuotaMode::BackupDirConfiguredReclaim => {
-            can_reclaim_heavy_blobs = true;
-        }
-        StorageTier2QuotaMode::ConstrainedPruneWithWarning => {
-            backup_required_warning = true;
-            can_reclaim_heavy_blobs = true;
-            let mode_name = if ctx.headless { "headless" } else { "low_power" };
-            let msg = format!(
-                "无头/低功耗节点（模式：{mode_name}）本地重型执行日志已达 {} MB（上限 {} MB），且未配置独立备份目录。系统即将优先清理最旧任务的大体积工具输出与 trace 日志（任务记录、用户输入、Checkpoint、修改文件清单与最终报告永久保留）。如需保留全部重型日志，请配置 [storage].sessions_backup_dir。",
-                req.current_managed_bytes / (1024 * 1024),
-                ctx.max_sessions_mb
-            );
-            alert_plan = Some(StorageAlertPlan {
-                broadcast_kind: "runtime.storage_heavy_logs_pruning",
-                broadcast_payload: json!({
-                    "totalBytes": req.current_managed_bytes,
-                    "limitBytes": req.max_sessions_bytes,
-                    "maxSessionsMb": ctx.max_sessions_mb,
-                    "mode": mode_name,
-                    "message": msg
-                }),
-                alert_message: msg,
-            });
-        }
-        StorageTier2QuotaMode::PrimaryRefuseWithoutBackup => {
-            backup_required_warning = true;
-            can_reclaim_heavy_blobs = false;
-            let msg = format!(
-                "主节点本地 sessions 占用已达 {} MB（上限 {} MB），且未配置备份目录，系统已拒绝静默删除。请立即配置 [storage].sessions_backup_dir 以按天无损搬移备份。",
-                req.current_managed_bytes / (1024 * 1024),
-                ctx.max_sessions_mb
-            );
-            alert_plan = Some(StorageAlertPlan {
-                broadcast_kind: "runtime.storage_backup_required",
-                broadcast_payload: json!({
-                    "totalBytes": req.current_managed_bytes,
-                    "limitBytes": req.max_sessions_bytes,
-                    "maxSessionsMb": ctx.max_sessions_mb,
-                    "message": msg
-                }),
-                alert_message: msg,
-            });
-        }
-    }
-
+    let alert_plan = build_tier2_storage_alert_plan(ctx, req, action_row);
     let target_bytes =
         req.max_sessions_bytes.saturating_mul(ctx.policy.target_watermark_pct) / 100;
     let now = Utc
         .timestamp_opt(req.now_epoch_secs, 0)
         .single()
         .unwrap_or_else(Utc::now);
-    let protect_recent_cutoff = if req.max_sessions_bytes >= ctx.policy.protect_recent_min_cap_bytes
-    {
-        Some(now - Duration::hours(ctx.policy.protect_recent_hours))
-    } else {
-        None
-    };
+    let protect_recent_cutoff = cmp::ge(
+        req.max_sessions_bytes,
+        ctx.policy.protect_recent_min_cap_bytes,
+    )
+    .then(|| now - Duration::hours(ctx.policy.protect_recent_hours));
 
     Ok(RetentionStage2Carry {
         req,
         tier1_candidates: carry.tier1_candidates,
         newly_archived_ids: carry.newly_archived_ids,
         quota_mode: rule.mode,
-        backup_required_warning,
+        backup_required_warning: action_row.backup_required_warning,
         alert_plan,
-        can_reclaim_heavy_blobs,
+        can_reclaim_heavy_blobs: action_row.can_reclaim_heavy_blobs,
         target_bytes,
         protect_recent_cutoff,
     })
@@ -794,48 +939,70 @@ fn rank_tier2_heavy_blob_candidates(
     ctx: &StorageRetentionContext<'_>,
     carry: RetentionStage2Carry,
 ) -> Result<StorageRetentionSweepOutput, String> {
-    let mut tier2_blob_candidates = Vec::new();
-    if carry.can_reclaim_heavy_blobs {
-        let now = Utc
-            .timestamp_opt(carry.req.now_epoch_secs, 0)
-            .single()
-            .unwrap_or_else(Utc::now);
-        let fallback_day = now.format("%Y-%m-%d").to_string();
+    let tier2_blob_candidates = mux::mux2_lazy(
+        carry.can_reclaim_heavy_blobs,
+        (
+            ctx,
+            carry.req.now_epoch_secs,
+            carry.protect_recent_cutoff,
+            &carry.newly_archived_ids,
+        ),
+        |(c, now_secs, cutoff_opt, newly_arch)| {
+            let now = Utc
+                .timestamp_opt(now_secs, 0)
+                .single()
+                .unwrap_or_else(Utc::now);
+            let fallback_day = now.format("%Y-%m-%d").to_string();
 
-        let mut raw_list: Vec<(bool, String, String, String)> = ctx
-            .tasks
-            .values()
-            .filter(|t| crate::shared_chips::shared_task_lifecycle_flags(t.status).is_terminal)
-            .filter(|t| {
-                let Some(cutoff) = carry.protect_recent_cutoff else {
-                    return true;
-                };
-                DateTime::parse_from_rfc3339(terminal_activity_timestamp(t))
-                    .map(|dt| dt.with_timezone(&Utc) <= cutoff)
-                    .unwrap_or(true)
-            })
-            .map(|t| {
-                let is_archived = t.archived || carry.newly_archived_ids.contains(&t.task_id);
-                let term_ts = terminal_activity_timestamp(t);
-                let day_bucket = term_ts
-                    .get(..10)
-                    .filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-' && d.as_bytes()[7] == b'-')
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| fallback_day.clone());
-                (!is_archived, term_ts.to_string(), t.task_id.clone(), day_bucket)
-            })
-            .collect();
-        // Archived tasks first (`false < true`), then oldest terminal timestamp first
-        raw_list.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+            let mut raw_list: Vec<(bool, String, String, String)> = c
+                .tasks
+                .values()
+                .filter(|t| crate::shared_chips::shared_task_lifecycle_flags(t.status).is_terminal)
+                .filter(|t| {
+                    cutoff_opt.is_none_or(|cutoff| {
+                        DateTime::parse_from_rfc3339(terminal_activity_timestamp(t))
+                            .map(|dt| cmp::le(dt.with_timezone(&Utc), cutoff))
+                            .unwrap_or(true)
+                    })
+                })
+                .map(|t| {
+                    let is_archived = logic::or(t.archived, newly_arch.contains(&t.task_id));
+                    let term_ts = terminal_activity_timestamp(t);
+                    let day_bucket = term_ts
+                        .get(..10)
+                        .filter(|d| {
+                            logic::and3(
+                                cmp::eq(d.len(), 10),
+                                cmp::eq(d.as_bytes()[4], b'-'),
+                                cmp::eq(d.as_bytes()[7], b'-'),
+                            )
+                        })
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| fallback_day.clone());
+                    (
+                        logic::not(is_archived),
+                        term_ts.to_string(),
+                        t.task_id.clone(),
+                        day_bucket,
+                    )
+                })
+                .collect();
+            raw_list.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
 
-        tier2_blob_candidates = raw_list
-            .into_iter()
-            .map(|(_, _, task_id, day_bucket)| Tier2HeavyBlobCandidate {
-                task_id,
-                day_bucket,
-            })
-            .collect();
-    }
+            raw_list
+                .into_iter()
+                .map(|(_, _, task_id, day_bucket)| Tier2HeavyBlobCandidate {
+                    task_id,
+                    day_bucket,
+                })
+                .collect()
+        },
+        |_| Vec::new(),
+    );
 
     Ok(StorageRetentionSweepOutput {
         tier1_archive_candidates: carry.tier1_candidates,
@@ -849,7 +1016,9 @@ fn rank_tier2_heavy_blob_candidates(
 }
 
 #[compile_chips(typed)]
-pub fn s2_storage_retention_sweep_plan<'a>() -> impl CompositeChip<StorageRetentionContext<'a>, StorageRetentionSweepRequest, StorageRetentionSweepOutput, > {
+pub fn s2_storage_retention_sweep_plan<'a>(
+) -> impl CompositeChip<StorageRetentionContext<'a>, StorageRetentionSweepRequest, StorageRetentionSweepOutput>
+{
     StaticChain::bind_chips(
         "S2StorageRetentionSweepPlan",
         "retention_sweep_req",
@@ -969,12 +1138,13 @@ pub fn evaluate_session_ttl_retention(
     memory_ready: bool,
     ttl_elapsed: bool,
 ) -> Result<SessionTtlRetentionAction, String> {
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let row = appsdk_table_engine::find_rule(SESSION_TTL_RETENTION_TABLE, |r| {
-        r.class == class
-            && m(r.root_and_parent_closed, root_and_parent_closed)
-            && m(r.memory_ready, memory_ready)
-            && m(r.ttl_elapsed, ttl_elapsed)
+        logic::and4(
+            cmp::eq(r.class, class),
+            lut::cell_eq(r.root_and_parent_closed, root_and_parent_closed),
+            lut::cell_eq(r.memory_ready, memory_ready),
+            lut::cell_eq(r.ttl_elapsed, ttl_elapsed),
+        )
     })
     .map_err(|code| format!("SESSION_TTL_RETENTION_TABLE conflict: {code}"))?
     .ok_or_else(|| {
@@ -1003,16 +1173,24 @@ fn is_shared_main_session_pure(snap: &TaskSnapshot) -> bool {
 }
 
 fn classify_session_retention_class(snap: &TaskSnapshot) -> SessionRetentionClass {
-    if is_shared_main_session_pure(snap) {
-        SessionRetentionClass::SharedMainSession
-    } else if snap.subagent_role.is_some()
-        || snap.parent_task_id.is_some()
-        || snap.skips_memory_curation()
-    {
-        SessionRetentionClass::SubagentOrSystemTransient
-    } else {
-        SessionRetentionClass::StandardRootTask
-    }
+    let is_transient = logic::or3(
+        cmp::is_some(&snap.subagent_role),
+        cmp::is_some(&snap.parent_task_id),
+        snap.skips_memory_curation(),
+    );
+    mux::priority_mux(
+        [
+            (
+                is_shared_main_session_pure(snap),
+                SessionRetentionClass::SharedMainSession,
+            ),
+            (
+                is_transient,
+                SessionRetentionClass::SubagentOrSystemTransient,
+            ),
+        ],
+        SessionRetentionClass::StandardRootTask,
+    )
 }
 
 fn ancestors_and_self_closed_with_depth(
@@ -1053,40 +1231,46 @@ pub fn plan_session_ttl_purge_candidates(
 
     for snap in tasks.values() {
         let class = classify_session_retention_class(snap);
-        let retention_days = match class {
-            SessionRetentionClass::SubagentOrSystemTransient => subagent_retention_days,
-            SessionRetentionClass::StandardRootTask | SessionRetentionClass::SharedMainSession => {
-                global_retention_days
-            }
-        };
-        let ttl_elapsed = retention_days > 0
-            && DateTime::parse_from_rfc3339(terminal_activity_timestamp(snap)).is_ok_and(|dt| {
+        let retention_days = mux::mux2(
+            cmp::eq(class, SessionRetentionClass::SubagentOrSystemTransient),
+            subagent_retention_days,
+            global_retention_days,
+        );
+        let ttl_elapsed = logic::and(
+            cmp::gt(retention_days, 0),
+            DateTime::parse_from_rfc3339(terminal_activity_timestamp(snap)).is_ok_and(|dt| {
                 let cutoff = now - Duration::days(retention_days as i64);
-                dt.with_timezone(&Utc) <= cutoff
-            });
+                cmp::le(dt.with_timezone(&Utc), cutoff)
+            }),
+        );
         let (root_and_parent_closed, depth) = ancestors_and_self_closed_with_depth(tasks, snap);
-        let memory_ready = snap.memory_scanned_at.is_some() || memory_audit_disabled;
+        let memory_ready = logic::or(
+            cmp::is_some(&snap.memory_scanned_at),
+            memory_audit_disabled,
+        );
 
-        let Ok(action) = evaluate_session_ttl_retention(
-            class,
-            root_and_parent_closed,
-            memory_ready,
-            ttl_elapsed,
-        ) else {
-            continue;
-        };
-
-        match action {
-            SessionTtlRetentionAction::Keep => {}
-            SessionTtlRetentionAction::PruneOldTails => {
-                if global_retention_days > 0 {
-                    shared_main_tail_prune_task_ids.push(snap.task_id.clone());
-                }
-            }
-            SessionTtlRetentionAction::PurgeTaskArtifacts => {
-                purge_entries.push((depth, snap.task_id.clone()));
-            }
-        }
+        evaluate_session_ttl_retention(class, root_and_parent_closed, memory_ready, ttl_elapsed)
+            .ok()
+            .into_iter()
+            .for_each(|action| {
+                let is_prune_tails = logic::and(
+                    cmp::eq(action, SessionTtlRetentionAction::PruneOldTails),
+                    cmp::gt(global_retention_days, 0),
+                );
+                mux::mux2_lazy(
+                    is_prune_tails,
+                    (&mut shared_main_tail_prune_task_ids, &snap.task_id),
+                    |(vec_tail, tid)| vec_tail.push(tid.clone()),
+                    |_| {},
+                );
+                let is_purge = cmp::eq(action, SessionTtlRetentionAction::PurgeTaskArtifacts);
+                mux::mux2_lazy(
+                    is_purge,
+                    (&mut purge_entries, depth, &snap.task_id),
+                    |(vec_purge, d, tid)| vec_purge.push((d, tid.clone())),
+                    |_| {},
+                );
+            });
     }
 
     purge_entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
@@ -1127,7 +1311,11 @@ mod tests {
         let insp_close = s4_task_close_settlement_plan().inspect();
         assert_eq!(insp_close.graph.id, "S4TaskCloseSettlementPlan");
         assert_eq!(
-            insp_close.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
+            insp_close
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
             [
                 "AdjudicateCloseAuthorityAndDescendants",
                 "ResolveCloseDeliveryAndProcessLabel",
@@ -1139,7 +1327,11 @@ mod tests {
         let insp_ret = s2_storage_retention_sweep_plan().inspect();
         assert_eq!(insp_ret.graph.id, "S2StorageRetentionSweepPlan");
         assert_eq!(
-            insp_ret.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
+            insp_ret
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
             [
                 "SelectTier1AutoArchiveCandidates",
                 "AdjudicateTier2QuotaAndAlertPlan",
@@ -1152,7 +1344,12 @@ mod tests {
     #[test]
     fn s4_task_close_settlement_enforces_live_descendants_upgrades_verified_delivery_and_reconciles_steps() {
         let exp = default_explicit_agent_for_project("proj-a");
-        let mut snap = mk_task("t-close-1", &exp, TaskStatus::ReadyForReview, "2026-12-15T18:00:00Z");
+        let mut snap = mk_task(
+            "t-close-1",
+            &exp,
+            TaskStatus::ReadyForReview,
+            "2026-12-15T18:00:00Z",
+        );
         snap.plan_steps = vec![PlanStep {
             id: "step-1".into(),
             title: "Verify gates".into(),
@@ -1160,7 +1357,6 @@ mod tests {
             previous_title: None,
         }];
 
-        // Blocked when live descendants remain
         let live_kids = vec!["t-child-running".to_string()];
         let blocked_out = s4_task_close_settlement_plan()
             .run(
@@ -1181,7 +1377,6 @@ mod tests {
             TaskCloseSettlementOutput::Rejected(TaskCloseRejection::HasLiveDescendants { .. })
         ));
 
-        // Admitted when no live descendants: upgrades delivery to VerifiedDelivered and marks open step Done
         let admitted = s4_task_close_settlement_plan()
             .run(
                 &TaskCloseSettlementContext {
@@ -1227,7 +1422,7 @@ mod tests {
             .map(|t| (t.task_id.clone(), t))
             .collect();
 
-        let cap = 20 * 1024 * 1024; // 20 MiB (>= 10 MiB recent protection threshold)
+        let cap = 20 * 1024 * 1024;
         let req = StorageRetentionSweepRequest {
             now_epoch_secs: now_dt.timestamp(),
             current_managed_bytes: 25 * 1024 * 1024,
@@ -1235,7 +1430,6 @@ mod tests {
             auto_archive_after_days: 7,
         };
 
-        // 1. Default policy (80% watermark, 24h recent protection): t-12h is protected, only t-old eligible
         let out_default = s2_storage_retention_sweep_plan()
             .run(
                 &StorageRetentionContext {
@@ -1255,7 +1449,6 @@ mod tests {
         assert_eq!(out_default.tier2_blob_candidates[0].task_id, "t-old");
         assert_eq!(out_default.tier2_blob_candidates[0].day_bucket, "2026-12-01");
 
-        // 2. Cold-table replacement (50% watermark, 6h protection): both t-old and t-12h eligible, archived t-old ranked first
         let custom_policy = StorageRetentionPolicyTable {
             target_watermark_pct: 50,
             protect_recent_hours: 6,
@@ -1276,11 +1469,14 @@ mod tests {
             .unwrap();
         assert_eq!(out_custom.target_bytes, (cap * 50) / 100);
         assert_eq!(
-            out_custom.tier2_blob_candidates.iter().map(|c| c.task_id.as_str()).collect::<Vec<_>>(),
+            out_custom
+                .tier2_blob_candidates
+                .iter()
+                .map(|c| c.task_id.as_str())
+                .collect::<Vec<_>>(),
             ["t-old", "t-12h"]
         );
 
-        // Hard invariant check on blob priority classifier
         assert_eq!(classify_heavy_task_blob_priority("journal.jsonl"), None);
         assert_eq!(classify_heavy_task_blob_priority("snapshot.json"), None);
         assert_eq!(classify_heavy_task_blob_priority("tool-outputs"), Some(0));
@@ -1387,7 +1583,6 @@ mod tests {
 
         let plan = plan_session_ttl_purge_candidates(&tasks, now_secs, 1, 7, false);
         assert_eq!(plan.shared_main_tail_prune_task_ids, vec!["t-main"]);
-        // Leaf-to-parent order: grandchild (depth 2) -> child (depth 1) -> root & sys (depth 0)
         assert_eq!(
             plan.purge_task_ids,
             vec![
@@ -1398,7 +1593,6 @@ mod tests {
             ]
         );
 
-        // When memory audit is disabled, unscanned old root becomes eligible too.
         let plan_audit_off = plan_session_ttl_purge_candidates(&tasks, now_secs, 1, 7, true);
         assert!(plan_audit_off
             .purge_task_ids
