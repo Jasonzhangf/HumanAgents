@@ -6,8 +6,9 @@
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
-    render_bento_grid, render_dot_label, render_mcp_picker_chip, render_planar_group_box,
-    render_provider_model_picker, render_selected_mcp_pills_bar, BentoTileSpec, PlanarGroupRow,
+    render_bento_grid, render_chip_btn, render_dot_label, render_mcp_picker_chip,
+    render_planar_group_box, render_provider_model_picker, render_sec_label,
+    render_sec_label_spaced, render_selected_mcp_pills_bar, BentoTileSpec, ChipBtn, PlanarGroupRow,
 };
 use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, PrimaryScene, UiL0DomProjection,
@@ -110,20 +111,18 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
     }
 
     if !vm.queued_prompts.is_empty() {
-        let item_btns = match vm.queued_items.first() {
-            Some(first) => {
-                let qid = escape_html(&first.id);
-                format!(
-                    r#"<button type="button" class="chip-btn" data-bop="chat_queue:{qid}:steer" title="立即将首条排队指令插队注入当前轮">立即插队</button><button type="button" class="chip-btn" data-bop="chat_queue:{qid}:delete" title="移除首条排队指令">×</button>"#
-                )
-            }
-            None => String::new(),
-        };
+        let mut bar_btns = String::new();
+        if let Some(first) = vm.queued_items.first() {
+            let (op_s, op_d) = (format!("chat_queue:{}:steer", first.id), format!("chat_queue:{}:delete", first.id));
+            bar_btns.push_str(&render_chip_btn(&ChipBtn::bop("立即插队", &op_s, None, false)));
+            bar_btns.push_str(&render_chip_btn(&ChipBtn::bop("×", &op_d, None, false)));
+        }
+        let merge_lbl = format!("合并 Steer ({})", vm.queued_prompts.len());
+        bar_btns.push_str(&render_chip_btn(&ChipBtn::attr(&merge_lbl, "data-ui-act", "merge-steer-queue", true)));
         out.push_str(&format!(
-            r#"<div class="queued-steer-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;margin-bottom:8px;border-radius:12px;background:#161616;border:1px solid rgba(255,255,255,0.09);font-size:12px;"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{} · 「{}」</span><div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">{item_btns}<button type="button" class="chip-btn" data-ui-act="merge-steer-queue" style="background:#ffffff;color:#000000;font-weight:650;">合并 Steer ({})</button></div></div>"#,
+            r#"<div class="queued-steer-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;margin-bottom:8px;border-radius:12px;background:#161616;border:1px solid rgba(255,255,255,0.09);font-size:12px;"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{} · 「{}」</span><div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">{bar_btns}</div></div>"#,
             render_dot_label(DotSemantic::Normal, "排队待发", true),
             escape_html(&vm.queued_prompts[0]),
-            vm.queued_prompts.len()
         ));
     }
 
@@ -141,18 +140,9 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
 
     if vm.scene == PrimaryScene::ImplicitReadonlyDrill {
         let jump_btn = match (vm.drill_owner_session, vm.drill_owner_label.as_deref()) {
-            (Some(ak), Some(lbl)) => format!(
-                r#"<button type="button" class="chip-btn" data-select-session="{}" style="background:#ffffff;color:#000000;font-weight:650;">跳转至 {} 发指令 ↗</button>"#,
-                escape_html(ak),
-                escape_html(lbl)
-            ),
-            (Some(ak), None) => format!(
-                r#"<button type="button" class="chip-btn" data-select-session="{}" style="background:#ffffff;color:#000000;font-weight:650;">跳转至所属会话发指令 ↗</button>"#,
-                escape_html(ak)
-            ),
-            _ => String::from(
-                r#"<button type="button" class="chip-btn" data-ui-act="exit-drill" style="background:#ffffff;color:#000000;font-weight:650;">← 返回上一会话发指令</button>"#,
-            ),
+            (Some(ak), Some(lbl)) => render_chip_btn(&ChipBtn::attr(&format!("跳转至 {lbl} 发指令 ↗"), "data-select-session", ak, true)),
+            (Some(ak), None) => render_chip_btn(&ChipBtn::attr("跳转至所属会话发指令 ↗", "data-select-session", ak, true)),
+            _ => render_chip_btn(&ChipBtn::attr("← 返回上一会话发指令", "data-ui-act", "exit-drill", true)),
         };
         out.push_str(&format!(
             r#"<div class="readonly-composer-lock" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:16px;background:#141414;color:#b8b8b8;font-size:12.5px;"><span>当前为任务详情与审计轨迹视图</span>{jump_btn}</div>"#
@@ -325,20 +315,11 @@ fn emit_composer_inject_drawer_html(store: &UiV2AppStore) -> String {
     }];
 
     let mut out = String::with_capacity(3800);
-    out.push_str(
-        r#"<div class="settings-sec-label"><span>多模态附件与目录授权</span><span>Multimodal</span></div>"#,
-    );
+    out.push_str(&render_sec_label("多模态附件与目录授权", "Multimodal"));
     out.push_str(&render_bento_grid("data-bridge-pick", &media_tiles));
     out.push_str(&render_planar_group_box(&busy_rows));
-    out.push_str(&render_mcp_picker_chip(
-        &store.mcp_servers,
-        &store.mcp_candidates,
-        &store.selected_mcp_servers,
-        false,
-    ));
-    out.push_str(
-        r#"<div class="settings-sec-label" style="margin-top:12px;"><span>两步式 Provider → 模型与上下文预算</span><span>MC09</span></div>"#,
-    );
+    out.push_str(&render_mcp_picker_chip(&store.mcp_servers, &store.mcp_candidates, &store.selected_mcp_servers, false));
+    out.push_str(&render_sec_label_spaced("两步式 Provider → 模型与上下文预算", "MC09", 12));
     out.push_str(&render_provider_model_picker(
         &store.provider_model,
         false,

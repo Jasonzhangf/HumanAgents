@@ -5,6 +5,7 @@
 //! `agentKey` session, plus `询问交互`, `指示处理`, `拓扑图`, `查看 Review 留痕`, `验收关闭`, `恢复执行`, `停止`).
 
 use crate::icons::DotSemantic;
+use crate::micro_chips::action_bar_card::{render_chip_btn, ChipBtn};
 use crate::micro_chips::status_semantic::render_dot_label;
 use crate::ops::{
     classify_task_timeline_bucket, derive_task_actions, derive_task_semantic_dot, escape_html,
@@ -74,51 +75,27 @@ fn emit_task_action_card(snap: &TaskSnapshot) -> String {
     let (role_ic, role_badge) = resolve_task_role_badge(snap);
     let status_lbl = task_status_short_label(snap);
 
-    let mut btns = String::with_capacity(actions.len() * 120);
-    let tid = escape_html(&snap.task_id);
-    let ttitle = escape_html(&snap.title);
+    let mut btns = String::with_capacity(actions.len() * 110);
+    let (tid_raw, title_raw) = (snap.task_id.as_str(), snap.title.as_str());
     for act in actions {
-        let lbl = escape_html(act.label());
-        match act {
-            UiTaskAction::AcceptClose => btns.push_str(&format!(
-                r#"<button type="button" class="chip-btn" style="background:#ffffff;color:#000000;font-weight:600;" data-task-act="accept_close" data-tid="{tid}">{lbl}</button>"#
-            )),
-            UiTaskAction::StopTask => btns.push_str(&format!(
-                r#"<button type="button" class="chip-btn is-danger" data-task-act="stop" data-tid="{tid}">{lbl}</button>"#
-            )),
-            UiTaskAction::ResumeTask => btns.push_str(&format!(
-                r#"<button type="button" class="chip-btn" data-task-act="resume" data-tid="{tid}">{lbl}</button>"#
-            )),
-            UiTaskAction::AskInteract => btns.push_str(&format!(
-                r#"<button type="button" class="chip-btn" data-del-ref="ask" data-tid="{tid}" data-ttitle="{ttitle}">{lbl}</button>"#
-            )),
-            UiTaskAction::InstructSteer => btns.push_str(&format!(
-                r#"<button type="button" class="chip-btn" data-del-ref="instruct" data-tid="{tid}" data-ttitle="{ttitle}">{lbl}</button>"#
-            )),
-            UiTaskAction::InspectSession => btns.push_str(&format!(
-                r#"<button type="button" class="chip-btn" data-drill-task="{tid}">{lbl}</button>"#
-            )),
-            UiTaskAction::JumpOwnerSession => {
-                if let Some(ak) = snap.agent_key.as_deref().filter(|k| !k.trim().is_empty()) {
-                    btns.push_str(&format!(
-                        r#"<button type="button" class="chip-btn" data-select-session="{}">{lbl}</button>"#,
-                        escape_html(ak)
-                    ));
-                }
-            }
-            UiTaskAction::OpenGraph => btns.push_str(&format!(
-                r#"<button type="button" class="chip-btn" data-goto-panel="graph" data-tid="{tid}">{lbl}</button>"#
-            )),
-            UiTaskAction::ViewReviewReceipt => btns.push_str(&format!(
-                r#"<button type="button" class="chip-btn" data-goto-panel="tickets" data-tid="{tid}">{lbl}</button>"#
-            )),
-            UiTaskAction::ResolveApproval | UiTaskAction::AnswerPendingAsk => {
-                btns.push_str(&format!(
-                    r#"<button type="button" class="chip-btn" style="background:#ffffff;color:#000000;font-weight:600;" data-open-pulse="{tid}">{lbl}</button>"#
-                ));
-            }
+        let lbl = act.label();
+        let spec = match act {
+            UiTaskAction::AcceptClose => Some(ChipBtn::task_act(lbl, "accept_close", tid_raw, true)),
+            UiTaskAction::StopTask => Some(ChipBtn::task_danger(lbl, "stop", tid_raw)),
+            UiTaskAction::ResumeTask => Some(ChipBtn::task_act(lbl, "resume", tid_raw, false)),
+            UiTaskAction::AskInteract => Some(ChipBtn::attr(lbl, "data-del-ref", "ask", false).with_attr2("data-tid", tid_raw).with_attr3("data-ttitle", title_raw)),
+            UiTaskAction::InstructSteer => Some(ChipBtn::attr(lbl, "data-del-ref", "instruct", false).with_attr2("data-tid", tid_raw).with_attr3("data-ttitle", title_raw)),
+            UiTaskAction::InspectSession => Some(ChipBtn::attr(lbl, "data-drill-task", tid_raw, false)),
+            UiTaskAction::JumpOwnerSession => snap.agent_key.as_deref().filter(|k| !k.trim().is_empty()).map(|ak| ChipBtn::attr(lbl, "data-select-session", ak, false)),
+            UiTaskAction::OpenGraph => Some(ChipBtn::attr(lbl, "data-goto-panel", "graph", false).with_attr2("data-tid", tid_raw)),
+            UiTaskAction::ViewReviewReceipt => Some(ChipBtn::attr(lbl, "data-goto-panel", "tickets", false).with_attr2("data-tid", tid_raw)),
+            UiTaskAction::ResolveApproval | UiTaskAction::AnswerPendingAsk => Some(ChipBtn::attr(lbl, "data-open-pulse", tid_raw, true)),
+        };
+        if let Some(btn) = spec {
+            btns.push_str(&render_chip_btn(&btn));
         }
     }
+    let (tid, ttitle) = (escape_html(tid_raw), escape_html(title_raw));
 
     format!(
         r#"<div class="live-del-row" data-task-card="{tid}"><button type="button" class="task-card-head-btn" data-drill-task="{tid}" style="width:100%;display:flex;justify-content:space-between;align-items:flex-start;gap:8px;font-size:13px;text-align:left;"><span style="display:inline-flex;align-items:flex-start;gap:6px;min-width:0;flex:1;">{}<span style="min-width:0;"><span class="role-tag" style="margin-right:6px;">{}</span>{ttitle}</span></span><span style="color:#a0a0a0;font-size:11.5px;flex-shrink:0;">{}</span></button><div class="live-del-actions" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">{btns}</div></div>"#,
