@@ -122,6 +122,21 @@ fn build_macos_shim(manifest_dir: &Path) {
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=ha_cua_objc");
+    if let Ok(rt_out) = Command::new("/usr/bin/clang")
+        .arg("--print-file-name=libclang_rt.osx.a")
+        .output()
+    {
+        let rt_str = String::from_utf8_lossy(&rt_out.stdout).trim().to_string();
+        if rt_out.status.success() && !rt_str.is_empty() {
+            let rt_path = Path::new(&rt_str);
+            if let Some(parent) = rt_path.parent() {
+                if parent.exists() {
+                    println!("cargo:rustc-link-search=native={}", parent.display());
+                    println!("cargo:rustc-link-lib=static=clang_rt.osx");
+                }
+            }
+        }
+    }
     for fw in [
         "Foundation",
         "AppKit",

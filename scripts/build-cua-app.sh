@@ -33,7 +33,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 mkdir -p "$TARGET_DIR" "$INSTALL_ROOT"
-CARGO_TARGET_DIR="$TARGET_DIR" cargo build --release --manifest-path "$REPO_ROOT/Cargo.toml" -p ha-cua --bin ha-cua
+MACOSX_DEPLOYMENT_TARGET=14.0 CARGO_TARGET_DIR="$TARGET_DIR" cargo build --release --manifest-path "$REPO_ROOT/Cargo.toml" -p ha-cua --bin ha-cua
 
 APP_NAME="HumanAgent CUA.app"
 STAGE_DIR="$INSTALL_ROOT/.stage-$$"
