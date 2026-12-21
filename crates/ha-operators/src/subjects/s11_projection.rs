@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S11 Projection (`S11_PROJECTION`, layer `L3Peripheral` read-model):
 //! pure compile-time-typed `CompositeChip` pipelines.
 //!
@@ -50,6 +51,7 @@ use ha_types::{
 };
 pub use super::s11_project_center::*;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic, mux};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,34 +256,55 @@ const TASK_RUNTIME_STATUS_PROJECTION_TABLE: &[TaskRuntimeStatusProjectionRow] = 
 ];
 
 fn map_board_lane(lane: BoardLane) -> ProjectedBoardLaneKind {
-    match lane {
-        BoardLane::Running => ProjectedBoardLaneKind::Running,
-        BoardLane::Waiting => ProjectedBoardLaneKind::Waiting,
-        BoardLane::ReadyForReview => ProjectedBoardLaneKind::ReadyForReview,
-        BoardLane::Completed => ProjectedBoardLaneKind::Completed,
-        BoardLane::Archived => ProjectedBoardLaneKind::Archived,
-    }
+    mux::mux2(
+        cmp::eq(lane, BoardLane::Running),
+        ProjectedBoardLaneKind::Running,
+        mux::mux2(
+            cmp::eq(lane, BoardLane::Waiting),
+            ProjectedBoardLaneKind::Waiting,
+            mux::mux2(
+                cmp::eq(lane, BoardLane::ReadyForReview),
+                ProjectedBoardLaneKind::ReadyForReview,
+                mux::mux2(
+                    cmp::eq(lane, BoardLane::Completed),
+                    ProjectedBoardLaneKind::Completed,
+                    ProjectedBoardLaneKind::Archived,
+                ),
+            ),
+        ),
+    )
 }
 
 fn map_center_column(col: ProjectCenterBoardColumn) -> ProjectedCenterColumnKind {
-    match col {
-        ProjectCenterBoardColumn::Pending => ProjectedCenterColumnKind::Pending,
-        ProjectCenterBoardColumn::InProgress => ProjectedCenterColumnKind::InProgress,
-        ProjectCenterBoardColumn::PendingReview => ProjectedCenterColumnKind::PendingReview,
-        ProjectCenterBoardColumn::Done => ProjectedCenterColumnKind::Done,
-    }
+    mux::mux2(
+        cmp::eq(col, ProjectCenterBoardColumn::Pending),
+        ProjectedCenterColumnKind::Pending,
+        mux::mux2(
+            cmp::eq(col, ProjectCenterBoardColumn::InProgress),
+            ProjectedCenterColumnKind::InProgress,
+            mux::mux2(
+                cmp::eq(col, ProjectCenterBoardColumn::PendingReview),
+                ProjectedCenterColumnKind::PendingReview,
+                ProjectedCenterColumnKind::Done,
+            ),
+        ),
+    )
 }
 
 pub fn resolve_section_routing(raw: Option<&str>) -> Result<BoardSectionRoutingRow, String> {
-    let key = raw
+    let normalized = raw
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| match s.to_ascii_lowercase().as_str() {
-            "overview" => "overview",
-            "board" => "board",
-            "members" => "members",
-            "graph" => "graph",
-            _ => "all",
+        .map(str::to_ascii_lowercase);
+    let key = normalized
+        .as_deref()
+        .and_then(|value| {
+            appsdk_table_engine::find_rule(BOARD_SECTION_ROUTING_TABLE, |row| {
+                row.wire.eq_ignore_ascii_case(value)
+            })
+            .ok()
+            .flatten()
+            .map(|row| row.wire)
         })
         .unwrap_or("all");
     appsdk_table_engine::find_rule(BOARD_SECTION_ROUTING_TABLE, |r| r.wire == key)
@@ -301,39 +324,51 @@ impl L0ScopeGuard<BoardProjectionContext> for BoardProjectionRequest {
     type Output = ValidatedBoardProjectionScope;
     fn guard(ctx: &BoardProjectionContext, req: Self) -> Result<Self::Output, String> {
     let requested_project = ProjectScopeId::parse_optional(ctx.project_id.as_deref());
-    let caller_raw = match req.mode {
-        BoardProjectionMode::AuthoritativeStatus | BoardProjectionMode::ProjectCenter => {
-            let trimmed = ctx.caller_agent_key.trim();
-            if trimmed.is_empty() {
-                if let Some(ref pid) = requested_project {
-                    if is_global_project(pid.as_str()) {
-                        DEFAULT_CEO_AGENT_KEY.to_string()
-                    } else {
-                        default_explicit_agent_for_project(pid.as_str())
-                    }
-                } else {
-                    DEFAULT_CEO_AGENT_KEY.to_string()
-                }
-            } else {
-                trimmed.to_string()
-            }
-        }
-        BoardProjectionMode::UnifiedStateSnapshot | BoardProjectionMode::ScopeStatus => {
-            ctx.caller_agent_key.clone()
-        }
-    };
+    let mode_uses_default_ceo = logic::or(
+        cmp::eq(req.mode, BoardProjectionMode::AuthoritativeStatus),
+        cmp::eq(req.mode, BoardProjectionMode::ProjectCenter),
+    );
+    let trimmed_caller = ctx.caller_agent_key.trim();
+    let default_for_requested = requested_project
+        .as_ref()
+        .map(|pid| {
+            mux::mux2_owned(
+                is_global_project(pid.as_str()),
+                DEFAULT_CEO_AGENT_KEY.to_string(),
+                default_explicit_agent_for_project(pid.as_str()),
+            )
+        })
+        .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.to_string());
+    let caller_raw = mux::mux2_lazy(
+        mode_uses_default_ceo,
+        (),
+        |_| {
+            mux::mux2_owned(
+                trimmed_caller.is_empty(),
+                default_for_requested,
+                trimmed_caller.to_string(),
+            )
+        },
+        |_| ctx.caller_agent_key.clone(),
+    );
 
     let scope = BoardScopeRef::new(&caller_raw, requested_project.clone())?;
     let vis = lookup_scope_visibility(scope.caller_role());
     let caller_proj = project_id_from_agent_key(scope.caller_agent_key());
+    let caller_project_scope = logic::not(caller_proj.is_empty())
+        .then(|| ProjectScopeId::parse(caller_proj))
+        .transpose()?;
 
-    let scoped_project = if vis.can_query_foreign_project_scope {
-        requested_project.clone()
-    } else if !caller_proj.is_empty() {
-        Some(ProjectScopeId::parse(caller_proj)?)
-    } else {
-        requested_project.clone()
-    };
+    let scoped_project = mux::mux2_lazy(
+        vis.can_query_foreign_project_scope,
+        (),
+        |_| requested_project.clone(),
+        |_| {
+            caller_project_scope
+                .clone()
+                .or_else(|| requested_project.clone())
+        },
+    );
 
     let section_row = resolve_section_routing(ctx.section.as_deref())?;
     let root_task_id = ctx
@@ -343,12 +378,16 @@ impl L0ScopeGuard<BoardProjectionContext> for BoardProjectionRequest {
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
-    let default_viewer = match scoped_project.as_ref() {
-        Some(pid) if !is_global_project(pid.as_str()) => {
-            default_explicit_agent_for_project(pid.as_str())
-        }
-        _ => DEFAULT_CEO_AGENT_KEY.to_string(),
-    };
+    let default_viewer = scoped_project
+        .as_ref()
+        .map(|pid| {
+            mux::mux2_owned(
+                is_global_project(pid.as_str()),
+                DEFAULT_CEO_AGENT_KEY.to_string(),
+                default_explicit_agent_for_project(pid.as_str()),
+            )
+        })
+        .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.to_string());
     let viewer_agent_key = ctx
         .viewer_agent_key
         .as_deref()
@@ -398,10 +437,7 @@ fn evaluate_board_projection(
 
     // Precompute live child / reviewer flags per parent using effective task statuses.
     let mut live_children_flags: HashMap<&str, (bool, bool)> = HashMap::new();
-    for child in &ctx.tasks {
-        if child.archived {
-            continue;
-        }
+    for child in ctx.tasks.iter().filter(|child| !child.archived) {
         let Some(pid) = child.parent_task_id.as_deref().filter(|s| !s.is_empty()) else {
             continue;
         };
@@ -411,16 +447,25 @@ fn evaluate_board_projection(
             queued_set.contains(&child.task_id),
         );
         let eff_flags = shared_task_lifecycle_flags(eff);
-        if eff_flags.is_live && eff != TaskStatus::ReadyForReview {
-            let entry = live_children_flags.entry(pid).or_insert((false, false));
-            entry.0 = true;
-            let child_role = shared_actor_role_identity(
-                child.agent_key.as_deref().unwrap_or(""),
-                child.subagent_role,
-                child.is_design_member(),
-            );
-            entry.1 |= child_role.is_reviewer;
-        }
+        let live_non_review = logic::and(
+            eff_flags.is_live,
+            cmp::ne(eff, TaskStatus::ReadyForReview),
+        );
+        mux::mux2_lazy(
+            live_non_review,
+            (),
+            |_| {
+                let entry = live_children_flags.entry(pid).or_insert((false, false));
+                entry.0 = true;
+                let child_role = shared_actor_role_identity(
+                    child.agent_key.as_deref().unwrap_or(""),
+                    child.subagent_role,
+                    child.is_design_member(),
+                );
+                entry.1 |= child_role.is_reviewer;
+            },
+            |_| {},
+        );
     }
 
     let mut effective_snaps: Vec<TaskSnapshot> = Vec::with_capacity(ctx.tasks.len());
@@ -438,11 +483,19 @@ fn evaluate_board_projection(
         );
         eff_snap.status = eff;
 
-        let is_in_flight =
-            !eff_snap.archived && eff_snap.stage != Some(TaskStage::Closed) && eff.is_in_flight();
-        if is_in_flight {
-            in_flight_task_ids.insert(eff_snap.task_id.clone());
-        }
+        let is_in_flight = logic::and3(
+            !eff_snap.archived,
+            cmp::ne(eff_snap.stage, Some(TaskStage::Closed)),
+            eff.is_in_flight(),
+        );
+        mux::mux2_lazy(
+            is_in_flight,
+            (),
+            |_| {
+                in_flight_task_ids.insert(eff_snap.task_id.clone());
+            },
+            |_| {},
+        );
 
         let is_active = eff == TaskStatus::Running;
         let is_queued = eff == TaskStatus::Queued;
@@ -451,10 +504,14 @@ fn evaluate_board_projection(
             .get(&eff_snap.task_id)
             .copied()
             .unwrap_or(0);
-        let waiting_on_timer = !is_active && timer_set.contains(&eff_snap.task_id);
-        let waiting_on_managed_exec = !is_active && managed_exec_count > 0;
-        let is_hold_state =
-            shared_task_lifecycle_flags(eff).is_waiting_or_paused || eff == TaskStatus::ReadyForReview;
+        let waiting_on_timer =
+            logic::and(logic::not(is_active), timer_set.contains(&eff_snap.task_id));
+        let waiting_on_managed_exec =
+            logic::and(logic::not(is_active), cmp::gt(managed_exec_count, 0));
+        let is_hold_state = logic::or(
+            shared_task_lifecycle_flags(eff).is_waiting_or_paused,
+            cmp::eq(eff, TaskStatus::ReadyForReview),
+        );
         let runtime_status = project_task_runtime_status(
             is_active,
             waiting_on_timer || waiting_on_managed_exec,
@@ -470,20 +527,43 @@ fn evaluate_board_projection(
         let semantic_stage = crate::subjects::s11_runtime_projection_plan::resolve_projected_task_semantic_stage(
             &eff_snap,
             waiting_on_timer,
-            if is_active { 0 } else { managed_exec_count },
+            mux::mux2(is_active, 0, managed_exec_count),
             has_live_child,
             has_live_reviewer,
         );
 
         let board_lane_raw = classify_board_lane(&eff_snap);
         let board_lane = map_board_lane(board_lane_raw);
-        match board_lane {
-            ProjectedBoardLaneKind::Running => lane_counts.running += 1,
-            ProjectedBoardLaneKind::Waiting => lane_counts.waiting += 1,
-            ProjectedBoardLaneKind::ReadyForReview => lane_counts.ready_for_review += 1,
-            ProjectedBoardLaneKind::Completed => lane_counts.completed += 1,
-            ProjectedBoardLaneKind::Archived => lane_counts.archived += 1,
-        }
+        mux::mux2_lazy(
+            cmp::eq(board_lane, ProjectedBoardLaneKind::Running),
+            (),
+            |_| lane_counts.running += 1,
+            |_| {},
+        );
+        mux::mux2_lazy(
+            cmp::eq(board_lane, ProjectedBoardLaneKind::Waiting),
+            (),
+            |_| lane_counts.waiting += 1,
+            |_| {},
+        );
+        mux::mux2_lazy(
+            cmp::eq(board_lane, ProjectedBoardLaneKind::ReadyForReview),
+            (),
+            |_| lane_counts.ready_for_review += 1,
+            |_| {},
+        );
+        mux::mux2_lazy(
+            cmp::eq(board_lane, ProjectedBoardLaneKind::Completed),
+            (),
+            |_| lane_counts.completed += 1,
+            |_| {},
+        );
+        mux::mux2_lazy(
+            cmp::eq(board_lane, ProjectedBoardLaneKind::Archived),
+            (),
+            |_| lane_counts.archived += 1,
+            |_| {},
+        );
 
         let is_closed = eff_snap.stage == Some(TaskStage::Closed);
         let awaits_review = task_awaits_review(&eff_snap, has_live_reviewer);
@@ -493,18 +573,43 @@ fn evaluate_board_projection(
             awaits_review,
         })?;
         let center_column = map_center_column(center_col_raw);
-        if !eff_snap.archived
-            && !eff_snap.is_design_member()
-            && !eff_snap.is_memory_background()
-            && !eff_snap.is_system_wakeup_or_diagnostic()
-        {
-            match center_column {
-                ProjectedCenterColumnKind::Pending => center_counts.pending += 1,
-                ProjectedCenterColumnKind::InProgress => center_counts.in_progress += 1,
-                ProjectedCenterColumnKind::PendingReview => center_counts.pending_review += 1,
-                ProjectedCenterColumnKind::Done => center_counts.done += 1,
-            }
-        }
+        let counted_in_center = logic::and4(
+            !eff_snap.archived,
+            !eff_snap.is_design_member(),
+            !eff_snap.is_memory_background(),
+            !eff_snap.is_system_wakeup_or_diagnostic(),
+        );
+        mux::mux2_lazy(
+            counted_in_center,
+            (),
+            |_| {
+                mux::mux2_lazy(
+                    cmp::eq(center_column, ProjectedCenterColumnKind::Pending),
+                    (),
+                    |_| center_counts.pending += 1,
+                    |_| {},
+                );
+                mux::mux2_lazy(
+                    cmp::eq(center_column, ProjectedCenterColumnKind::InProgress),
+                    (),
+                    |_| center_counts.in_progress += 1,
+                    |_| {},
+                );
+                mux::mux2_lazy(
+                    cmp::eq(center_column, ProjectedCenterColumnKind::PendingReview),
+                    (),
+                    |_| center_counts.pending_review += 1,
+                    |_| {},
+                );
+                mux::mux2_lazy(
+                    cmp::eq(center_column, ProjectedCenterColumnKind::Done),
+                    (),
+                    |_| center_counts.done += 1,
+                    |_| {},
+                );
+            },
+            |_| {},
+        );
 
         let has_ever_run = task_has_ever_run(&eff_snap);
         let is_live = is_execution_active_task_status(eff);
@@ -787,10 +892,18 @@ fn evaluate_bug_view_projection(
                 .unwrap_or(true)
         })
         .filter(|b| policy.retain_closed || !b.status.is_closed_like())
-        .filter(|b| match validated.status_group.as_deref() {
-            Some("active") | Some("open") => !b.status.is_closed_like(),
-            Some("closed") => b.status.is_closed_like(),
-            _ => true,
+        .filter(|b| {
+            let group = validated.status_group.as_deref();
+            let wants_open = logic::or(
+                cmp::eq(group, Some("active")),
+                cmp::eq(group, Some("open")),
+            );
+            let wants_closed = cmp::eq(group, Some("closed"));
+            mux::mux2(
+                wants_open,
+                !b.status.is_closed_like(),
+                mux::mux2(wants_closed, b.status.is_closed_like(), true),
+            )
         })
         .cloned()
         .collect();
@@ -802,33 +915,61 @@ fn evaluate_bug_view_projection(
             .then_with(|| a.bug_id.cmp(&b.bug_id))
     });
 
-    let matched = if policy.apply_search_scoring {
-        search_bugs_scored(filtered, &validated.query)
-    } else {
-        filtered
-    };
+    let matched = mux::mux2_lazy(
+        policy.apply_search_scoring,
+        filtered,
+        |bugs| search_bugs_scored(bugs, &validated.query),
+        |bugs| bugs,
+    );
 
     let mut counts = ProjectedBugViewCounts {
         total: matched.len(),
         ..Default::default()
     };
     for b in &matched {
-        match b.status {
-            BugStatus::Open => counts.open += 1,
-            BugStatus::InProgress => counts.in_progress += 1,
-            BugStatus::Reopened => counts.reopened += 1,
-            BugStatus::Resolved => counts.resolved += 1,
-            BugStatus::Closed => counts.closed += 1,
-            BugStatus::Unknown => counts.unknown += 1,
-        }
+        mux::mux2_lazy(
+            cmp::eq(b.status, BugStatus::Open),
+            (),
+            |_| counts.open += 1,
+            |_| {},
+        );
+        mux::mux2_lazy(
+            cmp::eq(b.status, BugStatus::InProgress),
+            (),
+            |_| counts.in_progress += 1,
+            |_| {},
+        );
+        mux::mux2_lazy(
+            cmp::eq(b.status, BugStatus::Reopened),
+            (),
+            |_| counts.reopened += 1,
+            |_| {},
+        );
+        mux::mux2_lazy(
+            cmp::eq(b.status, BugStatus::Resolved),
+            (),
+            |_| counts.resolved += 1,
+            |_| {},
+        );
+        mux::mux2_lazy(
+            cmp::eq(b.status, BugStatus::Closed),
+            (),
+            |_| counts.closed += 1,
+            |_| {},
+        );
+        mux::mux2_lazy(
+            cmp::eq(b.status, BugStatus::Unknown),
+            (),
+            |_| counts.unknown += 1,
+            |_| {},
+        );
     }
 
     let total_matched = matched.len();
     let page_iter = matched.into_iter().skip(validated.offset);
-    let page: Vec<BugRecord> = match validated.limit {
-        Some(lim) => page_iter.take(lim).collect(),
-        None => page_iter.collect(),
-    };
+    let page: Vec<BugRecord> = page_iter
+        .take(validated.limit.unwrap_or(usize::MAX))
+        .collect();
     let has_more = validated.offset.saturating_add(page.len()) < total_matched;
 
     let items: Vec<ProjectedBugViewItem> = page
@@ -935,9 +1076,13 @@ impl L0FilterProjection<DeadUpstreamAuditProjectionContext<'_>> for DeadUpstream
     type Output = SelectedDeadUpstreamAudits;
     fn project(ctx: &DeadUpstreamAuditProjectionContext<'_>, req: Self) -> Result<Self::Output, String> {
     let pid = canonical_project_id(&req.project_id).trim().to_string();
-    if pid.is_empty() {
-        return Err("projectId must not be empty".into());
-    }
+    let empty_pid = cmp::eq(pid.as_str(), "");
+    mux::mux2_lazy(
+        empty_pid,
+        (),
+        |_| -> Result<(), String> { Err("projectId must not be empty".into()) },
+        |_| -> Result<(), String> { Ok(()) },
+    )?;
     let dead_set: HashSet<&str> = req.dead_node_ids.iter().map(String::as_str).collect();
     let candidates: Vec<(&TaskSnapshot, Vec<String>)> = ctx
         .tasks
@@ -986,41 +1131,44 @@ fn project_dead_upstream_audit_phases(
     ctx: &DeadUpstreamAuditProjectionContext<'_>,
     sel: SelectedDeadUpstreamAudits,
 ) -> Result<DeadUpstreamGraphAuditView, String> {
-    let project_audit = match sel.ranked_audit_ids.first() {
-        Some((audit_id, covered)) => {
+    let project_audit = sel
+        .ranked_audit_ids
+        .first()
+        .map(|(audit_id, covered)| -> Result<_, String> {
             let audit_snap = ctx
                 .tasks
                 .get(audit_id)
                 .ok_or_else(|| format!("selected audit task disappeared: {audit_id}"))?;
             let cleanup_snap = find_cleanup_task_for_dead_audit(ctx.tasks, audit_id);
-            Some(project_dead_upstream_audit_entry(
+            project_dead_upstream_audit_entry(
                 audit_snap,
                 cleanup_snap,
                 ctx.active_ids,
                 covered,
-            )?)
-        }
-        None => None,
-    };
+            )
+        })
+        .transpose()?;
 
     let mut node_audits = BTreeMap::new();
     for dead_tid in sel.dead_node_ids {
-        if let Some((audit_id, covered)) = sel
+        let Some((audit_id, covered)) = sel
             .ranked_audit_ids
             .iter()
             .find(|(_, cov)| cov.iter().any(|id| id == &dead_tid))
-        {
-            if let Some(audit_snap) = ctx.tasks.get(audit_id) {
-                let cleanup_snap = find_cleanup_task_for_dead_audit(ctx.tasks, audit_id);
-                let proj = project_dead_upstream_audit_entry(
-                    audit_snap,
-                    cleanup_snap,
-                    ctx.active_ids,
-                    covered,
-                )?;
-                node_audits.insert(dead_tid, proj);
-            }
-        }
+        else {
+            continue;
+        };
+        let Some(audit_snap) = ctx.tasks.get(audit_id) else {
+            continue;
+        };
+        let cleanup_snap = find_cleanup_task_for_dead_audit(ctx.tasks, audit_id);
+        let proj = project_dead_upstream_audit_entry(
+            audit_snap,
+            cleanup_snap,
+            ctx.active_ids,
+            covered,
+        )?;
+        node_audits.insert(dead_tid, proj);
     }
 
     Ok(DeadUpstreamGraphAuditView {

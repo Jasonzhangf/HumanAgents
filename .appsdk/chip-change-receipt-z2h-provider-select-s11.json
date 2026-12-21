@@ -1,0 +1,68 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/chip-z2h-select-s11-graph-projection-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-Z2H-PROVIDER-SELECT-S11-PROJECTION-ZERO-BRANCH",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "appsdk/chip-change-receipt-z2h-provider-select-s11.json",
+    "crates/ha-operators/src/subjects/s10_provider_routing/select.rs",
+    "crates/ha-operators/src/subjects/s11_graph_semantic_plan.rs",
+    "crates/ha-operators/src/subjects/s11_projection.rs",
+    "crates/ha-operators/tests/z2h_select_s11_graph_projection_zero_branch_whitebox.rs",
+    "docs/chip-netlist.md",
+    "tests/release/z2h-zero-branch-provider-select-s11.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test --offline -p ha-operators --test z2h_select_s11_graph_projection_zero_branch_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 3 tests\ntest z2h_provider_select_default_pool_resolves_spec ... ok\ntest z2h_projection_and_graph_semantic_helpers_preserve_behavior ... ok\ntest z2h_target_files_declare_circuit_pure_headers ... FAILED\n\nfailures:\n\n---- z2h_target_files_declare_circuit_pure_headers stdout ----\n\nthread 'z2h_target_files_declare_circuit_pure_headers' (49435019) panicked at crates/ha-operators/tests/z2h_select_s11_graph_projection_zero_branch_whitebox.rs:47:9:\nsrc/subjects/s10_provider_routing/select.rs must declare // @chip:circuit-pure\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    z2h_target_files_declare_circuit_pure_headers\n\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/z2h_select_s11_graph_projection_zero_branch_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/z2h_select_s11_graph_projection_zero_branch_whitebox-97997505893a729c)\nerror: test failed, to rerun pass `-p ha-operators --test z2h_select_s11_graph_projection_zero_branch_whitebox`\n",
+    "ran_at": "2026-12-21T14:00:51Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/z2h-zero-branch-provider-select-s11.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "ct, s11 graph semantic and projection circuits pass @chip:circuit-pure --enforce-zero-branch\nnot ok 1 - Z2H: provider select, s11 graph semantic and projection circuits pass @chip:circuit-pure --enforce-zero-branch\n  ---\n  duration_ms: 3080.848958\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/chip-z2h-select-s11-graph-projection-20261221/tests/release/z2h-zero-branch-provider-select-s11.test.mjs:15:1'\n  failureType: 'testCodeFailure'\n  error: 'crates/ha-operators/src/subjects/s10_provider_routing/select.rs must be circuit-pure'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/chip-z2h-select-s11-graph-projection-20261221/tests/release/z2h-zero-branch-provider-select-s11.test.mjs:33:12)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3161.088833\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-21T14:00:54Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test --offline -p ha-operators --test z2h_select_s11_graph_projection_zero_branch_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest z2h_provider_select_default_pool_resolves_spec ... ok\ntest z2h_projection_and_graph_semantic_helpers_preserve_behavior ... ok\ntest z2h_target_files_declare_circuit_pure_headers ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/z2h_select_s11_graph_projection_zero_branch_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/z2h_select_s11_graph_projection_zero_branch_whitebox-97997505893a729c)\n",
+    "ran_at": "2026-12-21T14:07:51Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/z2h-zero-branch-provider-select-s11.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: Z2H: provider select, s11 graph semantic and projection circuits pass @chip:circuit-pure --enforce-zero-branch\nok 1 - Z2H: provider select, s11 graph semantic and projection circuits pass @chip:circuit-pure --enforce-zero-branch\n  ---\n  duration_ms: 3174.269625\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3253.970917\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-21T14:07:54Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 616,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "circuit_pure_files": 23,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 296,
+    "permissions": 214,
+    "sealed_refs": 8,
+    "indexed_files": 229,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 5,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-21T14:07:56Z",
+  "bug_bound_at": "2026-12-21T14:00:54Z",
+  "verified_at": "2026-12-21T14:07:56Z"
+}
