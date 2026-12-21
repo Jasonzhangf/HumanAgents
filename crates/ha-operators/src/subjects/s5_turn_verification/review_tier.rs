@@ -1,3 +1,5 @@
+// @chip:circuit-pure
+use pipeline_runtime::operators::{cmp, mux};
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -87,21 +89,34 @@ fn plan_review_tier_step(
     let rule = appsdk_table_engine::find_rule(REVIEW_TIER_MODE_TABLE, |r| r.mode == req.mode)
         .map_err(str::to_string)?
         .ok_or_else(|| "REVIEW_TIER_MODE_TABLE missing mode".to_string())?;
-    let tier = match rule.route {
-        ReviewTierModeRoute::EvaluateFacts => crate::review_op::evaluate_review_tier(
-            crate::review_op::ReviewTierFacts {
+    let tier = mux::mux2_lazy(
+        cmp::eq(rule.route, ReviewTierModeRoute::EvaluateFacts),
+        req,
+        |req| {
+            crate::review_op::evaluate_review_tier(crate::review_op::ReviewTierFacts {
                 has_recorded_paths: req.has_recorded_paths,
                 touches_high_risk_surface: req.touches_high_risk_surface,
                 is_docs_or_config_only: req.is_docs_or_config_only,
                 changed_file_count_le_3: req.changed_file_count_le_3,
                 has_mechanical_verification: req.has_mechanical_verification,
-            },
-        )?,
-        ReviewTierModeRoute::PendingEdits => ReviewTier::L1ConsolidatedRoot,
-        ReviewTierModeRoute::RemoteReceipt => ReviewTier::L2MandatoryFull,
-        ReviewTierModeRoute::Precomputed => req.precomputed_tier,
-        ReviewTierModeRoute::DefaultL1 => ReviewTier::L1ConsolidatedRoot,
-    };
+            })
+        },
+        |req| {
+            Ok(mux::priority_mux(
+                [
+                    (
+                        cmp::eq(rule.route, ReviewTierModeRoute::RemoteReceipt),
+                        ReviewTier::L2MandatoryFull,
+                    ),
+                    (
+                        cmp::eq(rule.route, ReviewTierModeRoute::Precomputed),
+                        req.precomputed_tier,
+                    ),
+                ],
+                ReviewTier::L1ConsolidatedRoot,
+            ))
+        },
+    )?;
     Ok((req, tier))
 }
 

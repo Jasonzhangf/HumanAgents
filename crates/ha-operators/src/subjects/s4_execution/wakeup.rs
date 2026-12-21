@@ -1,3 +1,5 @@
+// @chip:circuit-pure
+use pipeline_runtime::operators::{cmp, mux};
 use super::*;
 
 
@@ -160,11 +162,15 @@ fn plan_task_wakeup_route<'a>(
     .expect("TASK_WAKEUP_ROUTE_DECISION_TABLE must be exhaustive")
     .route;
 
-    if route == TaskWakeupRoute::ReopenAndEnqueue {
-        if let Some(snap) = ctx.snapshot {
-            evaluate_task_transition(snap, TaskOp::Reopen, &TaskOpContext::default())?;
-        }
-    }
+    mux::gate_opt(
+        cmp::eq(route, TaskWakeupRoute::ReopenAndEnqueue),
+        ctx.snapshot,
+    )
+    .flatten()
+    .into_iter()
+    .try_for_each(|snap| {
+        evaluate_task_transition(snap, TaskOp::Reopen, &TaskOpContext::default()).map(|_| ())
+    })?;
 
     Ok(AdmittedTaskWakeup {
         task: task_ref,

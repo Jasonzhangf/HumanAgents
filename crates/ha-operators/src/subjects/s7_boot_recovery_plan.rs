@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S7 Boot Recovery Planner (`S7_BOOT_RECOVERY_PLAN`):
 //! pure `#[appsdk_chip_compiler::compile_chips(typed)]` circuit wrapping the deterministic
 //! boot recovery decision operator `resolve_boot_recovery_plan`.
@@ -6,6 +7,7 @@ use crate::fsm::boot_fsm_op::{resolve_boot_recovery_plan_with_paused_tasks, Boot
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{TaskSnapshot, TicketRecord};
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::mux;
 use std::collections::HashSet;
 
 pub struct BootRecoveryContext<'a> {
@@ -44,19 +46,23 @@ fn plan_boot_recovery(
     ctx: &BootRecoveryContext<'_>,
     validated: ValidatedBootRecoveryRequest,
 ) -> Result<AdmittedBootRecoveryPlan, String> {
-    if !validated.recovery_enabled {
-        return Ok(AdmittedBootRecoveryPlan(None));
-    }
-    let plan = resolve_boot_recovery_plan_with_paused_tasks(
-        ctx.tasks,
-        ctx.tickets,
-        ctx.shared_main_with_unfinished_turn,
-        ctx.pending_timer_task_ids,
-        ctx.paused_projects,
-        ctx.paused_agents,
-        ctx.paused_task_ids,
+    let plan = mux::mux2_lazy(
+        validated.recovery_enabled,
+        ctx,
+        |ctx| {
+            Some(Box::new(resolve_boot_recovery_plan_with_paused_tasks(
+                ctx.tasks,
+                ctx.tickets,
+                ctx.shared_main_with_unfinished_turn,
+                ctx.pending_timer_task_ids,
+                ctx.paused_projects,
+                ctx.paused_agents,
+                ctx.paused_task_ids,
+            )))
+        },
+        |_| None,
     );
-    Ok(AdmittedBootRecoveryPlan(Some(Box::new(plan))))
+    Ok(AdmittedBootRecoveryPlan(plan))
 }
 
 /// Compile-time wired S7 boot recovery planning chip.

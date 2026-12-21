@@ -1,3 +1,5 @@
+// @chip:circuit-pure
+use pipeline_runtime::operators::{cmp, mux};
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -173,17 +175,21 @@ pub fn evaluate_provider_congestion_gate_with_table(
             "PROVIDER_CONGESTION_GATE_TABLE missing rule for (cooldown_active={cooldown_active}, slot_exhausted={slot_exhausted})"
         )
     })?;
-    Ok(match row.action {
-        ProviderCongestionGateAction::Admit => AdmittedProviderCongestionGate::Admit,
-        ProviderCongestionGateAction::WaitCooldown => {
-            AdmittedProviderCongestionGate::WaitCooldown {
-                wait_ms: cooldown_wait_ms,
-            }
-        }
-        ProviderCongestionGateAction::WaitInflightSlot => {
-            AdmittedProviderCongestionGate::WaitInflightSlot
-        }
-    })
+    Ok(mux::priority_mux(
+        [
+            (
+                cmp::eq(row.action, ProviderCongestionGateAction::WaitCooldown),
+                AdmittedProviderCongestionGate::WaitCooldown {
+                    wait_ms: cooldown_wait_ms,
+                },
+            ),
+            (
+                cmp::eq(row.action, ProviderCongestionGateAction::WaitInflightSlot),
+                AdmittedProviderCongestionGate::WaitInflightSlot,
+            ),
+        ],
+        AdmittedProviderCongestionGate::Admit,
+    ))
 }
 
 pub fn evaluate_provider_congestion_gate(
@@ -274,17 +280,20 @@ fn transition_provider_congestion_and_delay(
     let shared_cooldown_remaining_ms = next_state
         .cooldown_until_ms
         .saturating_sub(classified.now_ms);
-    let effective_retry_delay_ms = if classified.attempt > 0 {
-        compute_effective_retry_delay_ms(
-            classified.attempt,
-            classified.base_delay_ms,
-            shared_cooldown_remaining_ms,
-            classified.is_congestion,
-            classified.jitter_seed,
-        )
-    } else {
-        0
-    };
+    let effective_retry_delay_ms = mux::mux2_lazy(
+        cmp::gt(classified.attempt, 0),
+        classified,
+        |c| {
+            compute_effective_retry_delay_ms(
+                c.attempt,
+                c.base_delay_ms,
+                shared_cooldown_remaining_ms,
+                c.is_congestion,
+                c.jitter_seed,
+            )
+        },
+        |_| 0,
+    );
     let notify_waiters = classified.notify_waiters
         && (next_state.max_inflight_cap != classified.prev_state.max_inflight_cap
             || next_state.level < classified.prev_state.level
