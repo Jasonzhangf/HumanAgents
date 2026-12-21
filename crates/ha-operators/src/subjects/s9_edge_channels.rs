@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S9 Edge Channels (`QQBot` inbound dispatch + `ClusterNode` routing):
 //! pure compile-time-typed `CompositeChip` pipelines.
 //!
@@ -12,6 +13,7 @@
 
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic, mux};
 use crate::qqbot_op::{
     parse_qq_slash_command, resolve_qqbot_route_pure, QqResolvedRoute, QqSlashCommandKind,
     QqWorkspaceRouteView,
@@ -132,15 +134,17 @@ fn validate_qqbot_inbound_payload<'a>(
 ) -> Result<ValidatedQqbotInbound, String> {
     let inbound = EdgeInboundRef::new(req.channel, req.sender_id, req.batch_id)?;
     let local_node_id = ctx.local_node_id.trim();
-    if local_node_id.is_empty() {
+    let Some(()) = (!local_node_id.is_empty()).then_some(()) else {
         return Err("localNodeId must not be empty".to_string());
-    }
-    if req.text.trim().is_empty()
-        && ctx.attachments.is_empty()
-        && ctx.failed_attachments.is_empty()
-    {
+    };
+    let empty_payload = logic::and3(
+        req.text.trim().is_empty(),
+        ctx.attachments.is_empty(),
+        ctx.failed_attachments.is_empty(),
+    );
+    let Some(()) = logic::not(empty_payload).then_some(()) else {
         return Err("qqbot inbound payload must contain text or attachments".to_string());
-    }
+    };
 
     Ok(ValidatedQqbotInbound {
         inbound,
@@ -150,11 +154,15 @@ fn validate_qqbot_inbound_payload<'a>(
 }
 
 fn to_slash_command(kind: QqSlashCommandKind) -> QqbotSlashCommand {
-    match kind {
-        QqSlashCommandKind::ListTargets => QqbotSlashCommand::ListTargets,
-        QqSlashCommandKind::Status => QqbotSlashCommand::Status,
-        QqSlashCommandKind::Help => QqbotSlashCommand::Help,
-    }
+    mux::mux2(
+        cmp::eq(kind, QqSlashCommandKind::ListTargets),
+        QqbotSlashCommand::ListTargets,
+        mux::mux2(
+            cmp::eq(kind, QqSlashCommandKind::Status),
+            QqbotSlashCommand::Status,
+            QqbotSlashCommand::Help,
+        ),
+    )
 }
 
 fn assemble_local_qqbot_prompt<'a>(
@@ -166,33 +174,41 @@ fn assemble_local_qqbot_prompt<'a>(
     let mut lines = vec![format!(
         "[QQBot 用户来信 · 等价用户输入通道 · 哪里入哪里出：必须使用 qqbot.send 原路回复，正文第一行必须写 {sender_header}]"
     )];
-    if ctx.is_quote_reply {
-        if let Some(qt) = ctx.quoted_text {
-            if !qt.trim().is_empty() {
-                lines.push(format!(
-                    "（引用消息：{}）",
-                    qt.trim()
-                        .chars()
-                        .take(quoted_preview_max_chars)
-                        .collect::<String>()
-                ));
-            }
-        }
+    ctx.is_quote_reply
+        .then(|| ctx.quoted_text)
+        .flatten()
+        .map(str::trim)
+        .filter(|qt| !qt.is_empty())
+        .map(|qt| {
+            lines.push(format!(
+                "（引用消息：{}）",
+                qt.chars().take(quoted_preview_max_chars).collect::<String>()
+            ));
+        });
+    (!body.is_empty())
+        .then(|| lines.push(body.to_string()))
+        .unwrap_or(());
+    for att in ctx.attachments.iter().filter(|att| !att.path.is_empty()) {
+        lines.push(format!("附件路径：{}", att.path));
     }
-    if !body.is_empty() {
-        lines.push(body.to_string());
-    }
-    for att in ctx.attachments {
-        if !att.path.is_empty() {
-            lines.push(format!("附件路径：{}", att.path));
-        }
-    }
-    if !ctx.failed_attachments.is_empty() {
-        let serialized = serde_json::to_string(ctx.failed_attachments)
-            .map_err(|e| format!("failed to serialize failedAttachments: {e}"))?;
-        lines.push(format!("部分附件下载失败：{serialized}"));
-    }
+    let serialized = logic::not(ctx.failed_attachments.is_empty())
+        .then(|| {
+            serde_json::to_string(ctx.failed_attachments)
+                .map_err(|e| format!("failed to serialize failedAttachments: {e}"))
+        })
+        .transpose()?;
+    serialized.map(|serialized| lines.push(format!("部分附件下载失败：{serialized}")));
     Ok(lines.join("\n"))
+}
+
+fn qq_resolved_route_kind(route: &QqResolvedRoute) -> QqbotResolvedRouteKind {
+    let QqResolvedRoute::LocalAgent { .. } = route else {
+        let QqResolvedRoute::RemoteProject { .. } = route else {
+            return QqbotResolvedRouteKind::NotFound;
+        };
+        return QqbotResolvedRouteKind::RemoteProject;
+    };
+    QqbotResolvedRouteKind::LocalAgent
 }
 
 /// Step 2 (`s9_qqbot_inbound`): resolves slash commands via `parse_qq_slash_command`, target
@@ -203,23 +219,22 @@ fn resolve_qqbot_inbound_route<'a>(
 ) -> Result<AdmittedQqbotInbound, String> {
     let policy = ctx.policy;
     let slash_kind = parse_qq_slash_command(&validated.text);
-    let resolved_route = if slash_kind.is_none() {
-        Some(resolve_qqbot_route_pure(
-            &validated.text,
-            ctx.quoted_address,
-            &validated.local_node_id,
-            ctx.workspaces,
-            ctx.peer_ids,
-        ))
-    } else {
-        None
-    };
+    let resolved_route = mux::mux2_lazy(
+        slash_kind.is_none(),
+        (),
+        |_| {
+            Some(resolve_qqbot_route_pure(
+                &validated.text,
+                ctx.quoted_address,
+                &validated.local_node_id,
+                ctx.workspaces,
+                ctx.peer_ids,
+            ))
+        },
+        |_| None,
+    );
 
-    let route_kind = resolved_route.as_ref().map(|r| match r {
-        QqResolvedRoute::LocalAgent { .. } => QqbotResolvedRouteKind::LocalAgent,
-        QqResolvedRoute::RemoteProject { .. } => QqbotResolvedRouteKind::RemoteProject,
-        QqResolvedRoute::NotFound { .. } => QqbotResolvedRouteKind::NotFound,
-    });
+    let route_kind = resolved_route.as_ref().map(qq_resolved_route_kind);
 
     let has_slash = slash_kind.is_some();
     let rule = appsdk_table_engine::find_rule(policy.dispatch_rules, |r| {
@@ -228,15 +243,42 @@ fn resolve_qqbot_inbound_route<'a>(
     .map_err(str::to_string)?
     .ok_or_else(|| "QQBOT_INBOUND_DISPATCH_RULE_TABLE missing rule".to_string())?;
 
-    let route = match rule.disposition {
-        QqbotInboundDisposition::SlashCommand => {
-            let kind = slash_kind.ok_or_else(|| "missing slash command kind".to_string())?;
-            QqbotDispatchRoute::SlashCommand {
-                command: to_slash_command(kind),
-                raw_text: validated.text.trim().to_string(),
-            }
-        }
-        QqbotInboundDisposition::RemoteNodeForward => {
+    let route = 'route: {
+        let QqbotInboundDisposition::SlashCommand = rule.disposition else {
+            let QqbotInboundDisposition::RemoteNodeForward = rule.disposition else {
+                let QqbotInboundDisposition::LocalChatDeliver = rule.disposition else {
+                    let Some(QqResolvedRoute::NotFound { requested }) = resolved_route else {
+                        return Err("missing NotFound route resolution".to_string());
+                    };
+                    let reply_text = format!(
+                        "[CEO] 未找到投递目标「{requested}」，请发送 /list 查看所有可用目标（支持 [project] 与 [machine.project]）。"
+                    );
+                    break 'route QqbotDispatchRoute::RejectInvalid {
+                        requested,
+                        reply_text,
+                    };
+                };
+                let Some(QqResolvedRoute::LocalAgent {
+                    agent_key,
+                    sender_header,
+                    body,
+                }) = resolved_route
+                else {
+                    return Err("missing LocalAgent route resolution".to_string());
+                };
+                let assembled_prompt = assemble_local_qqbot_prompt(
+                    &sender_header,
+                    &body,
+                    ctx,
+                    policy.quoted_preview_max_chars,
+                )?;
+                break 'route QqbotDispatchRoute::LocalChatDeliver {
+                    agent_key,
+                    sender_header,
+                    body,
+                    assembled_prompt,
+                };
+            };
             let Some(QqResolvedRoute::RemoteProject {
                 machine_id,
                 project_address,
@@ -247,49 +289,19 @@ fn resolve_qqbot_inbound_route<'a>(
                 return Err("missing RemoteProject route resolution".to_string());
             };
             let forwarded_text = format!("[{project_address}] {body}");
-            QqbotDispatchRoute::RemoteNodeForward {
+            break 'route QqbotDispatchRoute::RemoteNodeForward {
                 machine_id,
                 project_address,
                 sender_header,
                 body,
                 forwarded_text,
-            }
-        }
-        QqbotInboundDisposition::LocalChatDeliver => {
-            let Some(QqResolvedRoute::LocalAgent {
-                agent_key,
-                sender_header,
-                body,
-            }) = resolved_route
-            else {
-                return Err("missing LocalAgent route resolution".to_string());
             };
-            let assembled_prompt =
-                assemble_local_qqbot_prompt(
-                    &sender_header,
-                    &body,
-                    ctx,
-                    policy.quoted_preview_max_chars,
-                )?;
-            QqbotDispatchRoute::LocalChatDeliver {
-                agent_key,
-                sender_header,
-                body,
-                assembled_prompt,
-            }
-        }
-        QqbotInboundDisposition::RejectInvalid => {
-            let Some(QqResolvedRoute::NotFound { requested }) = resolved_route else {
-                return Err("missing NotFound route resolution".to_string());
-            };
-            let reply_text = format!(
-                "[CEO] 未找到投递目标「{requested}」，请发送 /list 查看所有可用目标（支持 [project] 与 [machine.project]）。"
-            );
-            QqbotDispatchRoute::RejectInvalid {
-                requested,
-                reply_text,
-            }
-        }
+        };
+        let kind = slash_kind.ok_or_else(|| "missing slash command kind".to_string())?;
+        break 'route QqbotDispatchRoute::SlashCommand {
+            command: to_slash_command(kind),
+            raw_text: validated.text.trim().to_string(),
+        };
     };
 
     Ok(AdmittedQqbotInbound {
@@ -465,45 +477,50 @@ fn validate_cluster_target(
     req: ClusterRouteRequest,
 ) -> Result<ValidatedClusterTarget, String> {
     let route = ClusterRouteRef::new(&req.local_node_id, &req.target_node_id, &req.topic)?;
-    if policy.forbid_self_routing
-        && route
+    let self_routing = logic::and(
+        policy.forbid_self_routing,
+        route
             .target_node_id()
-            .eq_ignore_ascii_case(route.local_node_id())
-    {
+            .eq_ignore_ascii_case(route.local_node_id()),
+    );
+    let Some(()) = logic::not(self_routing).then_some(()) else {
         return Err(format!(
             "cannot route cluster dispatch `{}` to local node `{}`",
             route.topic(),
             route.local_node_id()
         ));
-    }
+    };
 
-    let endpoint_url = match req
+    let endpoint_candidate = req
         .endpoint_url
         .as_deref()
         .map(|s| s.trim().trim_end_matches('/'))
-        .filter(|s| !s.is_empty())
-    {
-        Some(url) => {
-            if !policy
-                .allowed_http_schemes
-                .iter()
-                .any(|scheme| url.starts_with(scheme))
-            {
-                return Err(format!(
-                    "cluster peer endpointUrl must start with http:// or https://: {url}"
-                ));
-            }
-            Some(url.to_string())
-        }
-        None => None,
+        .filter(|s| !s.is_empty());
+    let endpoint_invalid = endpoint_candidate.is_some_and(|url| {
+        !policy
+            .allowed_http_schemes
+            .iter()
+            .any(|scheme| url.starts_with(scheme))
+    });
+    let Some(()) = logic::not(endpoint_invalid).then_some(()) else {
+        let url = endpoint_candidate.expect("endpoint invalid checked");
+        return Err(format!(
+            "cluster peer endpointUrl must start with http:// or https://: {url}"
+        ));
     };
+    let endpoint_url = endpoint_candidate.map(ToString::to_string);
 
-    if req.require_known_peer && !req.peer_known && endpoint_url.is_none() {
+    let unknown_target = logic::and3(
+        req.require_known_peer,
+        logic::not(req.peer_known),
+        endpoint_url.is_none(),
+    );
+    let Some(()) = logic::not(unknown_target).then_some(()) else {
         return Err(format!(
             "unknown cluster target node `{}`",
             route.target_node_id()
         ));
-    }
+    };
 
     Ok(ValidatedClusterTarget {
         route,
@@ -521,15 +538,18 @@ fn adjudicate_cluster_dispatch(
     validated: ValidatedClusterTarget,
 ) -> Result<AdmittedClusterRoute, String> {
     let topic = validated.route.topic();
-    let topic_spec = match appsdk_table_engine::find_rule(policy.topic_endpoints, |r| {
-        r.topic == Some(topic)
-    })
-    .map_err(str::to_string)?
-    {
-        Some(spec) => spec,
-        None => appsdk_table_engine::find_rule(policy.topic_endpoints, |r| r.topic.is_none())
+    let exact_topic_spec =
+        appsdk_table_engine::find_rule(policy.topic_endpoints, |r| r.topic == Some(topic))
+            .map_err(str::to_string)?;
+    let topic_spec = 'topic: {
+        let Some(spec) = exact_topic_spec else {
+            break 'topic appsdk_table_engine::find_rule(policy.topic_endpoints, |r| {
+                r.topic.is_none()
+            })
             .map_err(str::to_string)?
-            .ok_or_else(|| "CLUSTER_TOPIC_ENDPOINT_TABLE missing rule".to_string())?,
+            .ok_or_else(|| "CLUSTER_TOPIC_ENDPOINT_TABLE missing rule".to_string())?;
+        };
+        break 'topic spec;
     };
 
     let http_url = validated
@@ -548,20 +568,22 @@ fn adjudicate_cluster_dispatch(
     .map_err(str::to_string)?
     .ok_or_else(|| "CLUSTER_DISPATCH_ROUTE_TABLE missing rule".to_string())?;
 
-    let transport = match route_rule.disposition {
-        ClusterRouteDisposition::DirectHttpWithZtermFallback => {
-            let url = http_url
-                .clone()
-                .ok_or_else(|| "missing http_url for DirectHttpWithZtermFallback".to_string())?;
-            ClusterTransportPlan::DirectHttpWithZtermFallback {
-                http_url: url,
-                zterm_delivery_mode: topic_spec.zterm_delivery_mode,
-            }
-        }
-        ClusterRouteDisposition::ZtermRelay => ClusterTransportPlan::ZtermRelay {
-            delivery_mode: topic_spec.zterm_delivery_mode,
-        },
-        ClusterRouteDisposition::DurableOutboxQueue => ClusterTransportPlan::DurableOutboxQueue,
+    let transport = 'transport: {
+        let ClusterRouteDisposition::DirectHttpWithZtermFallback = route_rule.disposition else {
+            let ClusterRouteDisposition::ZtermRelay = route_rule.disposition else {
+                break 'transport ClusterTransportPlan::DurableOutboxQueue;
+            };
+            break 'transport ClusterTransportPlan::ZtermRelay {
+                delivery_mode: topic_spec.zterm_delivery_mode,
+            };
+        };
+        let url = http_url
+            .clone()
+            .ok_or_else(|| "missing http_url for DirectHttpWithZtermFallback".to_string())?;
+        break 'transport ClusterTransportPlan::DirectHttpWithZtermFallback {
+            http_url: url,
+            zterm_delivery_mode: topic_spec.zterm_delivery_mode,
+        };
     };
 
     Ok(AdmittedClusterRoute {
@@ -613,10 +635,11 @@ pub enum BrowserSessionBackend {
 
 impl BrowserSessionBackend {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::EgoBrowser => "ego-browser",
-            Self::ChromeCdp => "chrome-cdp",
-        }
+        mux::mux2(
+            cmp::eq(self, BrowserSessionBackend::EgoBrowser),
+            "ego-browser",
+            "chrome-cdp",
+        )
     }
 }
 

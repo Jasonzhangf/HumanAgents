@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S5 Stream Step Output, Error Failover & Clock Anchor Adjudicator
 //! (`S5_STREAM_STEP_ADJUDICATOR`):
 //! pure, zero-IO, zero-wall-clock `#[appsdk_chip_compiler::compile_chips(typed)]`
@@ -27,6 +28,7 @@ use ha_types::{
     MessageRole, ModelMessage, ModelUsage, ToolCall, ToolDefinition,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic, mux};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -57,18 +59,22 @@ pub fn resolve_stream_stat_project_id_pure(
     snap_project_id: Option<&str>,
 ) -> String {
     let holder_proj = project_id_from_agent_key(holder);
-    if !holder_proj.is_empty()
-        && !is_global_project(holder_proj)
-        && holder_proj != "framework-monitor"
-    {
-        holder_proj.to_string()
-    } else {
-        snap_project_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| canonical_project_id(s).to_string())
-            .unwrap_or_else(|| holder_proj.to_string())
-    }
+    let use_holder = logic::and(
+        !holder_proj.is_empty(),
+        logic::and(!is_global_project(holder_proj), cmp::ne(holder_proj, "framework-monitor")),
+    );
+    mux::mux2_lazy(
+        use_holder,
+        (),
+        |_| holder_proj.to_string(),
+        |_| {
+            snap_project_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| canonical_project_id(s).to_string())
+                .unwrap_or_else(|| holder_proj.to_string())
+        },
+    )
 }
 
 /// Pure step clock anchor injector controlled by `policy.step_clock_anchor_min_secs`.
@@ -81,13 +87,17 @@ pub fn maybe_build_step_clock_anchor_message_pure(
     turn_count: u64,
     step_iso: &str,
 ) -> Option<ModelMessage> {
-    if pending_rotation_active
-        || step_retries > 0
-        || step_index <= 1
-        || elapsed_secs < policy.step_clock_anchor_min_secs
-    {
+    let blocked = logic::or3(
+        pending_rotation_active,
+        step_retries > 0,
+        logic::or(
+            step_index <= 1,
+            elapsed_secs < policy.step_clock_anchor_min_secs,
+        ),
+    );
+    let Some(()) = logic::not(blocked).then_some(()) else {
         return None;
-    }
+    };
     let anchor = build_step_clock_anchor(turn_count, step_index, step_iso, Some(elapsed_secs));
     Some(ModelMessage {
         role: MessageRole::User,
@@ -147,26 +157,33 @@ pub struct StreamAttemptEventFold {
 
 impl StreamAttemptEventFold {
     pub fn observe(&mut self, evt: ha_types::ModelEvent, elapsed_ms: u64) {
-        match evt {
-            ha_types::ModelEvent::ReasoningDelta { delta } => {
+        let ha_types::ModelEvent::Error {
+            code,
+            message,
+            retryable,
+        } = evt
+        else {
+            let ha_types::ModelEvent::Completed {
+                text,
+                tool_calls,
+                usage,
+            } = evt
+            else {
+                let ha_types::ModelEvent::ReasoningDelta { delta } = evt else {
+                    self.first_token_ms.get_or_insert(elapsed_ms);
+                    return;
+                };
                 self.first_token_ms.get_or_insert(elapsed_ms);
                 self.reasoning.push_str(&delta);
-            }
-            ha_types::ModelEvent::FirstToken
-            | ha_types::ModelEvent::TextDelta { .. }
-            | ha_types::ModelEvent::ToolCall { .. } => {
-                self.first_token_ms.get_or_insert(elapsed_ms);
-            }
-            ha_types::ModelEvent::Completed { text, tool_calls, usage } => {
-                self.first_token_ms.get_or_insert(elapsed_ms);
-                self.text = text;
-                self.calls = tool_calls;
-                self.usage = usage;
-            }
-            ha_types::ModelEvent::Error { code, message, retryable } => {
-                self.error = Some((code, message, retryable));
-            }
-        }
+                return;
+            };
+            self.first_token_ms.get_or_insert(elapsed_ms);
+            self.text = text;
+            self.calls = tool_calls;
+            self.usage = usage;
+            return;
+        };
+        self.error = Some((code, message, retryable));
     }
 }
 
@@ -384,10 +401,12 @@ fn normalize_model_output_telemetry(
         .map_err(|code| code.to_string())?
         .ok_or_else(|| "missing stream output tool visibility rule".to_string())?
         .visibility;
-    let effective_tool_calls: &[ToolCall] = match tool_call_visibility {
-        StreamOutputToolCallVisibility::CompactionMaskTools => &[],
-        StreamOutputToolCallVisibility::PassThroughTools => ctx.tool_calls,
-    };
+    let effective_tool_calls: &[ToolCall] = mux::mux2_lazy(
+        cmp::eq(tool_call_visibility, StreamOutputToolCallVisibility::CompactionMaskTools),
+        (),
+        |_| &[][..],
+        |_| ctx.tool_calls,
+    );
 
     let has_valid_response = !(effective_tool_calls.is_empty() && ctx.text.trim().is_empty());
     let confirm_resume_and_inbox = has_valid_response && !pending_rotation_active;
@@ -412,11 +431,12 @@ fn normalize_model_output_telemetry(
         latency_ms: req.call_latency_ms,
     };
 
-    let debug_exchange_data = if ctx.save_success_logs_enabled {
+    let debug_exchange_data = ctx.save_success_logs_enabled.then(|| {
         let req_id = ctx.debug_request_id.unwrap_or("").to_string();
-        let cache_hit = ctx.usage.and_then(|u| match (u.input_tokens, u.cached_input_tokens) {
-            (Some(i), Some(c)) if i > 0 => Some(((c as f64 / i as f64) * 1000.0).round() / 10.0),
-            _ => None,
+        let cache_hit = ctx.usage.and_then(|u| {
+            let i = u.input_tokens?;
+            let c = u.cached_input_tokens?;
+            (i > 0).then(|| ((c as f64 / i as f64) * 1000.0).round() / 10.0)
         });
         let mut dbg_data = BTreeMap::new();
         dbg_data.insert("requestId".into(), Value::String(req_id));
@@ -439,9 +459,7 @@ fn normalize_model_output_telemetry(
             }),
         );
         Some(dbg_data)
-    } else {
-        None
-    };
+    }).flatten();
 
     let reasoning_journal_data = (!pending_rotation_active && !ctx.reasoning.trim().is_empty())
         .then(|| {
@@ -483,148 +501,182 @@ fn synthesize_post_decision_output_plan(
         tool_call_id: None,
     };
 
-    let action = match ctx.resolved_decision {
-        None => PostDecisionOutputActionPlan::PendingRotationHandledSeparately,
-        Some(TurnStepDecision::TryFailoverOnEmptyResponse) => {
-            let (to_pid, to_model) = ctx
-                .failover_target
-                .ok_or_else(|| "missing admitted backup endpoint".to_string())?;
-            PostDecisionOutputActionPlan::FailoverEmptyResponse {
-                failover_journal_data: build_empty_response_failover_journal_pure(
-                    ctx.resolved_provider_id,
-                    ctx.model_name,
-                    to_pid,
-                    to_model,
-                    "consecutive_empty_responses",
+    let action = 'act: {
+        let Some(decision) = ctx.resolved_decision else {
+            break 'act PostDecisionOutputActionPlan::PendingRotationHandledSeparately;
+        };
+        let TurnStepDecision::TryFailoverOnEmptyResponse = decision else {
+            let TurnStepDecision::RetryEmptyResponse {
+                next_empty_count,
+                delay_secs,
+                append_nudge,
+                nudge_text,
+            } = decision
+            else {
+                let TurnStepDecision::FailTerminalEmptyResponse { max_retries } = decision else {
+                    let TurnStepDecision::NudgeExitContract { nudge_text, .. } = decision else {
+                        let TurnStepDecision::FailMissingExitContract { for_non_explicit } =
+                            decision
+                        else {
+                            let TurnStepDecision::CompletePlainText(effect) = decision else {
+                                let effective_tool_calls: &[ToolCall] = mux::mux2_lazy(
+                                    cmp::eq(
+                                        norm.tool_call_visibility,
+                                        StreamOutputToolCallVisibility::CompactionMaskTools,
+                                    ),
+                                    (),
+                                    |_| &[][..],
+                                    |_| ctx.tool_calls,
+                                );
+                                let includes_terminal_exit_tool =
+                                    effective_tool_calls.iter().any(|c| {
+                                        ["turn.end", "task.close"].contains(&c.name.as_str())
+                                    });
+                                let append_explicit_chat_text = cmp::eq(
+                                    evaluate_stream_tool_step_chat_policy(
+                                        req.is_user_facing_holder,
+                                        !ctx.cleaned_text.is_empty(),
+                                        includes_terminal_exit_tool,
+                                    ),
+                                    StreamToolStepChatPolicy::AppendPreamble,
+                                )
+                                .then(|| ctx.cleaned_text.to_string());
+                                break 'act PostDecisionOutputActionPlan::ExecuteToolCalls {
+                                    append_explicit_chat_text,
+                                    assistant_msg: ModelMessage {
+                                        role: MessageRole::Assistant,
+                                        content: ctx.text.to_string(),
+                                        images: Vec::new(),
+                                        tool_calls: effective_tool_calls.to_vec(),
+                                        tool_call_id: None,
+                                    },
+                                };
+                            };
+                            let process_text = mux::mux2_lazy(
+                                ctx.turn_tool_trace.is_empty(),
+                                (),
+                                |_| "直接模型推理并输出结论".to_string(),
+                                |_| {
+                                    let preview = ctx
+                                        .turn_tool_trace
+                                        .iter()
+                                        .take(ctx.policy.plain_text_trace_preview_max)
+                                        .cloned()
+                                        .collect::<Vec<_>>()
+                                        .join(" → ");
+                                    format!(
+                                        "执行 {} 次工具调用：{preview}",
+                                        ctx.turn_tool_trace.len()
+                                    )
+                                },
+                            );
+                            break 'act PostDecisionOutputActionPlan::CompletePlainText {
+                                assistant_msg: plain_assistant_msg(),
+                                effect: *effect,
+                                process_text,
+                            };
+                        };
+                        break 'act mux::mux2_lazy(
+                            *for_non_explicit,
+                            (),
+                            |_| {
+                                let issue_report = mux::mux2_lazy(
+                                    !ctx.text.trim().is_empty(),
+                                    (),
+                                    |_| {
+                                        format!(
+                                            "执行方连续未调用停机合同工具（turn.end / ask.agent / permission.request），框架拒绝自动转换为审批，任务按契约违规显式失败：{}",
+                                            ctx.text.trim()
+                                        )
+                                    },
+                                    |_| {
+                                        "执行方连续未调用停机合同工具且无输出，框架拒绝自动转换为审批，任务按契约违规显式失败。".to_string()
+                                    },
+                                );
+                                PostDecisionOutputActionPlan::FailMissingExitContract {
+                                    assistant_msg: plain_assistant_msg(),
+                                    append_explicit_chat_text: None,
+                                    checkpoint_summary: issue_report,
+                                    checkpoint_process: "非显式执行方未调用合法收口工具，显式失败",
+                                    return_failed_turn_to_creator: true,
+                                }
+                            },
+                            |_| {
+                                let append_explicit_chat_text =
+                                    (!ctx.cleaned_text.is_empty()
+                                        && req.is_user_facing_holder)
+                                        .then(|| ctx.cleaned_text.to_string());
+                                let fail_msg = mux::mux2_lazy(
+                                    !ctx.cleaned_text.is_empty(),
+                                    (),
+                                    |_| {
+                                        let excerpt: String = ctx
+                                            .cleaned_text
+                                            .chars()
+                                            .take(ctx.policy.explicit_fail_excerpt_max_chars)
+                                            .collect();
+                                        format!(
+                                            "显式 Agent 连续未调用合法收口工具（task.close / ask.user / task.create / task.handoff），框架拒绝自动转换为人类审批，任务显式失败：{excerpt}"
+                                        )
+                                    },
+                                    |_| {
+                                        "显式 Agent 连续未调用合法收口工具且无输出，框架拒绝自动转换为人类审批，任务显式失败。".to_string()
+                                    },
+                                );
+                                PostDecisionOutputActionPlan::FailMissingExitContract {
+                                    assistant_msg: plain_assistant_msg(),
+                                    append_explicit_chat_text,
+                                    checkpoint_summary: fail_msg,
+                                    checkpoint_process: "未调用合法收口工具，框架拒绝兜底转换",
+                                    return_failed_turn_to_creator: false,
+                                }
+                            },
+                        );
+                    };
+                    break 'act PostDecisionOutputActionPlan::NudgeExitContract {
+                        assistant_msg: plain_assistant_msg(),
+                        next_prompt: TransientPrompt::ExitContract(*nudge_text),
+                    };
+                };
+                let error_summary = format!(
+                    "上游模型连续 {} 次返回空响应（无正文且无工具调用），任务未完成且拒绝伪装成功收口（已执行 {} 次工具调用）。",
+                    max_retries,
+                    ctx.turn_tool_trace.len()
+                );
+                let request_context = json!({
+                    "messageCount": ctx.messages.len(),
+                    "toolNames": ctx.tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
+                    "stepIndex": req.step_index,
+                });
+                break 'act PostDecisionOutputActionPlan::FailTerminalEmptyResponse {
+                    error_code: "UPSTREAM_EMPTY_RESPONSE",
+                    error_summary,
+                    request_context,
+                };
+            };
+            break 'act PostDecisionOutputActionPlan::RetryEmptyResponse {
+                retry_receipt_data: build_empty_response_retry_journal_pure(
+                    *next_empty_count,
+                    *delay_secs,
+                    "upstream_empty_response",
                 ),
-            }
-        }
-        Some(TurnStepDecision::RetryEmptyResponse {
-            next_empty_count,
-            delay_secs,
-            append_nudge,
-            nudge_text,
-        }) => PostDecisionOutputActionPlan::RetryEmptyResponse {
-            retry_receipt_data: build_empty_response_retry_journal_pure(
-                *next_empty_count,
-                *delay_secs,
-                "upstream_empty_response",
+                delay_secs: *delay_secs,
+                next_prompt: (*append_nudge)
+                    .then(|| TransientPrompt::EmptyResponse(*nudge_text)),
+            };
+        };
+        let (to_pid, to_model) = ctx
+            .failover_target
+            .ok_or_else(|| "missing admitted backup endpoint".to_string())?;
+        break 'act PostDecisionOutputActionPlan::FailoverEmptyResponse {
+            failover_journal_data: build_empty_response_failover_journal_pure(
+                ctx.resolved_provider_id,
+                ctx.model_name,
+                to_pid,
+                to_model,
+                "consecutive_empty_responses",
             ),
-            delay_secs: *delay_secs,
-            next_prompt: (*append_nudge)
-                .then(|| TransientPrompt::EmptyResponse(*nudge_text)),
-        },
-        Some(TurnStepDecision::FailTerminalEmptyResponse { max_retries }) => {
-            let error_summary = format!(
-                "上游模型连续 {} 次返回空响应（无正文且无工具调用），任务未完成且拒绝伪装成功收口（已执行 {} 次工具调用）。",
-                max_retries,
-                ctx.turn_tool_trace.len()
-            );
-            let request_context = json!({
-                "messageCount": ctx.messages.len(),
-                "toolNames": ctx.tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
-                "stepIndex": req.step_index,
-            });
-            PostDecisionOutputActionPlan::FailTerminalEmptyResponse {
-                error_code: "UPSTREAM_EMPTY_RESPONSE",
-                error_summary,
-                request_context,
-            }
-        }
-        Some(TurnStepDecision::NudgeExitContract { nudge_text, .. }) => {
-            PostDecisionOutputActionPlan::NudgeExitContract {
-                assistant_msg: plain_assistant_msg(),
-                next_prompt: TransientPrompt::ExitContract(*nudge_text),
-            }
-        }
-        Some(TurnStepDecision::FailMissingExitContract { for_non_explicit }) => {
-            if *for_non_explicit {
-                let issue_report = if !ctx.text.trim().is_empty() {
-                    format!(
-                        "执行方连续未调用停机合同工具（turn.end / ask.agent / permission.request），框架拒绝自动转换为审批，任务按契约违规显式失败：{}",
-                        ctx.text.trim()
-                    )
-                } else {
-                    "执行方连续未调用停机合同工具且无输出，框架拒绝自动转换为审批，任务按契约违规显式失败。"
-                        .to_string()
-                };
-                PostDecisionOutputActionPlan::FailMissingExitContract {
-                    assistant_msg: plain_assistant_msg(),
-                    append_explicit_chat_text: None,
-                    checkpoint_summary: issue_report,
-                    checkpoint_process: "非显式执行方未调用合法收口工具，显式失败",
-                    return_failed_turn_to_creator: true,
-                }
-            } else {
-                let append_explicit_chat_text =
-                    (!ctx.cleaned_text.is_empty() && req.is_user_facing_holder)
-                        .then(|| ctx.cleaned_text.to_string());
-                let fail_msg = if !ctx.cleaned_text.is_empty() {
-                    let excerpt: String = ctx
-                        .cleaned_text
-                        .chars()
-                        .take(ctx.policy.explicit_fail_excerpt_max_chars)
-                        .collect();
-                    format!(
-                        "显式 Agent 连续未调用合法收口工具（task.close / ask.user / task.create / task.handoff），框架拒绝自动转换为人类审批，任务显式失败：{excerpt}"
-                    )
-                } else {
-                    "显式 Agent 连续未调用合法收口工具且无输出，框架拒绝自动转换为人类审批，任务显式失败。"
-                        .to_string()
-                };
-                PostDecisionOutputActionPlan::FailMissingExitContract {
-                    assistant_msg: plain_assistant_msg(),
-                    append_explicit_chat_text,
-                    checkpoint_summary: fail_msg,
-                    checkpoint_process: "未调用合法收口工具，框架拒绝兜底转换",
-                    return_failed_turn_to_creator: false,
-                }
-            }
-        }
-        Some(TurnStepDecision::CompletePlainText(effect)) => {
-            let process_text = if ctx.turn_tool_trace.is_empty() {
-                "直接模型推理并输出结论".to_string()
-            } else {
-                let preview = ctx
-                    .turn_tool_trace
-                    .iter()
-                    .take(ctx.policy.plain_text_trace_preview_max)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(" → ");
-                format!("执行 {} 次工具调用：{preview}", ctx.turn_tool_trace.len())
-            };
-            PostDecisionOutputActionPlan::CompletePlainText {
-                assistant_msg: plain_assistant_msg(),
-                effect: *effect,
-                process_text,
-            }
-        }
-        Some(TurnStepDecision::ExecuteToolCalls) => {
-            let effective_tool_calls: &[ToolCall] = match norm.tool_call_visibility {
-                StreamOutputToolCallVisibility::CompactionMaskTools => &[],
-                StreamOutputToolCallVisibility::PassThroughTools => ctx.tool_calls,
-            };
-            let includes_terminal_exit_tool = effective_tool_calls
-                .iter()
-                .any(|c| matches!(c.name.as_str(), "turn.end" | "task.close"));
-            let append_explicit_chat_text = (evaluate_stream_tool_step_chat_policy(
-                req.is_user_facing_holder,
-                !ctx.cleaned_text.is_empty(),
-                includes_terminal_exit_tool,
-            ) == StreamToolStepChatPolicy::AppendPreamble)
-                .then(|| ctx.cleaned_text.to_string());
-            PostDecisionOutputActionPlan::ExecuteToolCalls {
-                append_explicit_chat_text,
-                assistant_msg: ModelMessage {
-                    role: MessageRole::Assistant,
-                    content: ctx.text.to_string(),
-                    images: Vec::new(),
-                    tool_calls: effective_tool_calls.to_vec(),
-                    tool_call_id: None,
-                },
-            }
-        }
+        };
     };
 
     Ok(StreamStepOutputPlan {
@@ -736,6 +788,19 @@ pub struct StreamStepErrorPlan {
     pub follow_up: StreamErrorFollowUpPlan,
 }
 
+fn turn_op_for_error_decision(decision: &TurnErrorDecision) -> TurnOp {
+    let TurnErrorDecision::Abort = decision else {
+        let TurnErrorDecision::FailTerminal = decision else {
+            let TurnErrorDecision::Retry = decision else {
+                return TurnOp::Failover;
+            };
+            return TurnOp::Retry;
+        };
+        return TurnOp::Fail;
+    };
+    TurnOp::Abort
+}
+
 fn classify_and_resolve_stream_error_decision(
     ctx: &StreamStepErrorContext<'_>,
     req: StreamStepErrorRequest,
@@ -748,12 +813,7 @@ fn classify_and_resolve_stream_error_decision(
         req.aborted,
     );
     let decision = plan.resolve(req.has_backup_candidate, req.aborted);
-    let turn_op = match decision {
-        TurnErrorDecision::Abort => TurnOp::Abort,
-        TurnErrorDecision::FailTerminal => TurnOp::Fail,
-        TurnErrorDecision::Retry => TurnOp::Retry,
-        TurnErrorDecision::Failover { .. } => TurnOp::Failover,
-    };
+    let turn_op = turn_op_for_error_decision(&decision);
     let mut next_counters = ctx.counters_before;
     next_counters.transition(turn_op)?;
     Ok(ResolvedStreamErrorDecision {
@@ -765,30 +825,43 @@ fn classify_and_resolve_stream_error_decision(
     })
 }
 
+fn stream_error_retry_backoff(
+    decision: &TurnErrorDecision,
+    used: usize,
+    base_delay_ms: u64,
+) -> Option<(usize, u64)> {
+    let TurnErrorDecision::Retry = decision else {
+        let TurnErrorDecision::Failover { delay_secs } = decision else {
+            return None;
+        };
+        return (*delay_secs > 0).then_some((used.max(1), base_delay_ms));
+    };
+    Some((used.max(1), base_delay_ms))
+}
+
+fn stream_error_records_provider_failure(decision: &TurnErrorDecision) -> bool {
+    let TurnErrorDecision::FailTerminal = decision else {
+        let TurnErrorDecision::Failover { .. } = decision else {
+            return false;
+        };
+        return true;
+    };
+    true
+}
+
 fn synthesize_stream_error_settlement_plan(
     ctx: &StreamStepErrorContext<'_>,
     resolved: ResolvedStreamErrorDecision,
 ) -> Result<StreamStepErrorPlan, String> {
     let req = resolved.req;
     let step_index = resolved.next_counters.step_index;
-    let retry_backoff_attempt_and_base_ms = match resolved.decision {
-        // Backoff escalation and the `task.retry` attempt label follow the submission-wide
-        // retry budget, so a failover or a tool step cannot restart the 2s/4s/8s curve from the
-        // top while the turn keeps reporting "attempt 1" (BUG-2026-1218-R1b).
-        TurnErrorDecision::Retry => Some((
-            resolved.next_counters.retry_budget.used().max(1),
-            ctx.policy.default_retry_base_delay_ms,
-        )),
-        TurnErrorDecision::Failover { delay_secs } if delay_secs > 0 => Some((
-            resolved.next_counters.retry_budget.used().max(1),
-            ctx.policy.default_retry_base_delay_ms,
-        )),
-        _ => None,
-    };
-    let record_provider_failure_outcome = matches!(
-        resolved.decision,
-        TurnErrorDecision::FailTerminal | TurnErrorDecision::Failover { .. }
+    let retry_backoff_attempt_and_base_ms = stream_error_retry_backoff(
+        &resolved.decision,
+        resolved.next_counters.retry_budget.used(),
+        ctx.policy.default_retry_base_delay_ms,
     );
+    let record_provider_failure_outcome =
+        stream_error_records_provider_failure(&resolved.decision);
 
     let ts_str = format_epoch_ms_secs_rfc3339(req.now_epoch_ms);
     let build_failed_usage = || UsageLedgerRecord {
@@ -813,79 +886,81 @@ fn synthesize_stream_error_settlement_plan(
 
     let tool_names: Vec<String> = ctx.tools.iter().map(|t| t.name.clone()).collect();
 
-    let (failed_usage_record, follow_up) = match resolved.decision {
-        TurnErrorDecision::Abort => (None, StreamErrorFollowUpPlan::Abort),
-        TurnErrorDecision::Retry => (None, StreamErrorFollowUpPlan::RetryContinue),
-        TurnErrorDecision::Failover { .. } => {
-            let (to_pid, to_model) = ctx
-                .failover_target
-                .ok_or_else(|| "missing admitted backup endpoint".to_string())?;
-            let error_sample = ErrorSampleRecord {
-                sample_id: format!("err-{}-{}", req.now_epoch_ms, ctx.sample_id_suffix),
-                ts: ts_str.clone(),
-                ts_ms: req.now_epoch_ms,
-                phase: "execution.failover".into(),
-                code: ctx.error_code.to_string(),
-                message: ctx.error_message.to_string(),
-                retryable: ctx.error_retryable,
-                provider_id: ctx.resolved_provider_id.to_string(),
-                key_id: ctx.resolved_key_id.to_string(),
-                model: ctx.model_name.to_string(),
-                task_id: Some(ctx.task_id.to_string()),
-                agent_key: Some(ctx.holder.to_string()),
-                project_id: Some(ctx.stat_project_id.to_string()),
-                tried_providers: ctx.tried_providers_after_insert.to_vec(),
-                request_context: Some(json!({
-                    "messageCount": ctx.message_count,
-                    "toolNames": tool_names,
-                    "stepIndex": step_index,
-                    "baseUrl": ctx.base_url,
-                })),
-                raw_response_tail: Vec::new(),
+    let (failed_usage_record, follow_up) = 'settle: {
+        let TurnErrorDecision::Abort = &resolved.decision else {
+            let TurnErrorDecision::Retry = &resolved.decision else {
+                let TurnErrorDecision::Failover { .. } = &resolved.decision else {
+                    let error_summary = format!(
+                        "Provider 执行失败（provider={} model={} kind={:?} code={}）：{}",
+                        ctx.resolved_provider_id,
+                        ctx.model_name,
+                        resolved.error_kind,
+                        ctx.error_code,
+                        ctx.error_message
+                    );
+                    let request_context = json!({
+                        "messageCount": ctx.message_count,
+                        "toolNames": tool_names,
+                        "stepIndex": step_index,
+                        "baseUrl": ctx.base_url,
+                        "errorKind": resolved.error_kind,
+                    });
+                    break 'settle (
+                        Some(build_failed_usage()),
+                        StreamErrorFollowUpPlan::FailTerminalBreak {
+                            error_summary,
+                            request_context,
+                        },
+                    );
+                };
+                let (to_pid, to_model) = ctx
+                    .failover_target
+                    .ok_or_else(|| "missing admitted backup endpoint".to_string())?;
+                let error_sample = ErrorSampleRecord {
+                    sample_id: format!("err-{}-{}", req.now_epoch_ms, ctx.sample_id_suffix),
+                    ts: ts_str.clone(),
+                    ts_ms: req.now_epoch_ms,
+                    phase: "execution.failover".into(),
+                    code: ctx.error_code.to_string(),
+                    message: ctx.error_message.to_string(),
+                    retryable: ctx.error_retryable,
+                    provider_id: ctx.resolved_provider_id.to_string(),
+                    key_id: ctx.resolved_key_id.to_string(),
+                    model: ctx.model_name.to_string(),
+                    task_id: Some(ctx.task_id.to_string()),
+                    agent_key: Some(ctx.holder.to_string()),
+                    project_id: Some(ctx.stat_project_id.to_string()),
+                    tried_providers: ctx.tried_providers_after_insert.to_vec(),
+                    request_context: Some(json!({
+                        "messageCount": ctx.message_count,
+                        "toolNames": tool_names,
+                        "stepIndex": step_index,
+                        "baseUrl": ctx.base_url,
+                    })),
+                    raw_response_tail: Vec::new(),
+                };
+                let failover_journal_base = BTreeMap::from([
+                    (
+                        "fromProvider".into(),
+                        Value::String(ctx.resolved_provider_id.to_string()),
+                    ),
+                    ("fromModel".into(), Value::String(ctx.model_name.to_string())),
+                    ("toProvider".into(), Value::String(to_pid.to_string())),
+                    ("toModel".into(), Value::String(to_model.to_string())),
+                    ("errorKind".into(), json!(resolved.error_kind)),
+                    ("error".into(), Value::String(ctx.error_message.to_string())),
+                ]);
+                break 'settle (
+                    Some(build_failed_usage()),
+                    StreamErrorFollowUpPlan::FailoverContinue {
+                        error_sample,
+                        failover_journal_base,
+                    },
+                );
             };
-            let failover_journal_base = BTreeMap::from([
-                (
-                    "fromProvider".into(),
-                    Value::String(ctx.resolved_provider_id.to_string()),
-                ),
-                ("fromModel".into(), Value::String(ctx.model_name.to_string())),
-                ("toProvider".into(), Value::String(to_pid.to_string())),
-                ("toModel".into(), Value::String(to_model.to_string())),
-                ("errorKind".into(), json!(resolved.error_kind)),
-                ("error".into(), Value::String(ctx.error_message.to_string())),
-            ]);
-            (
-                Some(build_failed_usage()),
-                StreamErrorFollowUpPlan::FailoverContinue {
-                    error_sample,
-                    failover_journal_base,
-                },
-            )
-        }
-        TurnErrorDecision::FailTerminal => {
-            let error_summary = format!(
-                "Provider 执行失败（provider={} model={} kind={:?} code={}）：{}",
-                ctx.resolved_provider_id,
-                ctx.model_name,
-                resolved.error_kind,
-                ctx.error_code,
-                ctx.error_message
-            );
-            let request_context = json!({
-                "messageCount": ctx.message_count,
-                "toolNames": tool_names,
-                "stepIndex": step_index,
-                "baseUrl": ctx.base_url,
-                "errorKind": resolved.error_kind,
-            });
-            (
-                Some(build_failed_usage()),
-                StreamErrorFollowUpPlan::FailTerminalBreak {
-                    error_summary,
-                    request_context,
-                },
-            )
-        }
+            break 'settle (None, StreamErrorFollowUpPlan::RetryContinue);
+        };
+        break 'settle (None, StreamErrorFollowUpPlan::Abort);
     };
 
     Ok(StreamStepErrorPlan {
