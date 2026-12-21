@@ -1,3 +1,5 @@
+// @chip:circuit-pure
+use pipeline_runtime::operators::{cmp, logic, mux};
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,18 +78,16 @@ pub fn is_candidate_auth_and_probe_routable(
     spec: &ProviderCandidateSpec,
     provider_mode: &str,
 ) -> bool {
-    if !spec.enabled {
-        return false;
-    }
-    if resolve_provider_transport_mode(&spec.kind) == ProviderTransportMode::CodexOauth
-        && !spec.oauth_authorized
-    {
-        return false;
-    }
-    if provider_mode != "fake" && !spec.circuit_routable {
-        return false;
-    }
-    true
+    let enabled_ok = spec.enabled;
+    let oauth_ok = logic::implies(
+        cmp::eq(
+            resolve_provider_transport_mode(&spec.kind),
+            ProviderTransportMode::CodexOauth,
+        ),
+        spec.oauth_authorized,
+    );
+    let circuit_ok = logic::or(cmp::eq(provider_mode, "fake"), spec.circuit_routable);
+    logic::and3(enabled_ok, oauth_ok, circuit_ok)
 }
 
 pub(crate) fn clean_opt(v: Option<&str>) -> Option<String> {
@@ -154,11 +154,15 @@ pub(crate) fn lookup_pool_spec<'a>(
     raw_pid: &str,
 ) -> Option<&'a ProviderCandidateSpec> {
     let trimmed = raw_pid.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let canon = canonical_provider_id(trimmed);
-    pool.iter()
-        .find(|e| e.id == trimmed)
-        .or_else(|| pool.iter().find(|e| canonical_provider_id(&e.id) == canon))
+    mux::mux2_lazy(
+        trimmed.is_empty(),
+        (),
+        |_| None,
+        |_| {
+            let canon = canonical_provider_id(trimmed);
+            pool.iter()
+                .find(|e| e.id == trimmed)
+                .or_else(|| pool.iter().find(|e| canonical_provider_id(&e.id) == canon))
+        },
+    )
 }
