@@ -432,7 +432,7 @@ flowchart LR
         CIRC_SharedFsmTransitionChip_ValidateSharedFsmTransitionChip -->|"validated_fsm_transition"| CIRC_SharedFsmTransitionChip_SharedFsmTransitionChip
         CIRC_SharedFsmTransitionChip_SharedFsmTransitionChip -->|"fsm_next_state"| CIRC_SharedFsmTransitionChip_OUT_fsm_next_state
     end
-    subgraph CIRC_SharedTimeWindowChip["SharedTimeWindowChip (cold: SharedTimeWindowPolicyTable)"]
+    subgraph CIRC_SharedTimeWindowChip["SharedTimeWindowChip (cold: ())"]
         CIRC_SharedTimeWindowChip_IN_time_window_request(["time_window_request"])
         CIRC_SharedTimeWindowChip_ValidateSharedTimeWindowChip["ValidateSharedTimeWindowChip [Pure]"]
         CIRC_SharedTimeWindowChip_SharedTimeWindowChip["SharedTimeWindowChip [Pure]"]
@@ -450,7 +450,7 @@ flowchart LR
         CIRC_SharedActorRoleChip_ValidateSharedActorRoleChip -->|"validated_actor_role"| CIRC_SharedActorRoleChip_SharedActorRoleChip
         CIRC_SharedActorRoleChip_SharedActorRoleChip -->|"actor_role_identity"| CIRC_SharedActorRoleChip_OUT_actor_role_identity
     end
-    subgraph CIRC_SharedTaskLifecycleChip["SharedTaskLifecycleChip (cold: TaskLifecyclePredicatePolicy)"]
+    subgraph CIRC_SharedTaskLifecycleChip["SharedTaskLifecycleChip (cold: ())"]
         CIRC_SharedTaskLifecycleChip_IN_task_lifecycle_request(["task_lifecycle_request"])
         CIRC_SharedTaskLifecycleChip_ValidateSharedTaskLifecycleChip["ValidateSharedTaskLifecycleChip [Pure]"]
         CIRC_SharedTaskLifecycleChip_SharedTaskLifecycleChip["SharedTaskLifecycleChip [Pure]"]
@@ -468,7 +468,7 @@ flowchart LR
         CIRC_SharedProjectScopeChip_ValidateSharedProjectScopeChip -->|"validated_project_scope"| CIRC_SharedProjectScopeChip_SharedProjectScopeChip
         CIRC_SharedProjectScopeChip_SharedProjectScopeChip -->|"project_scope_outcome"| CIRC_SharedProjectScopeChip_OUT_project_scope_outcome
     end
-    subgraph CIRC_SharedReviewReceiptChip["SharedReviewReceiptChip (cold: SharedReviewReceiptPolicyTable)"]
+    subgraph CIRC_SharedReviewReceiptChip["SharedReviewReceiptChip (cold: ())"]
         CIRC_SharedReviewReceiptChip_IN_review_receipt_request(["review_receipt_request"])
         CIRC_SharedReviewReceiptChip_ValidateSharedReviewReceiptChip["ValidateSharedReviewReceiptChip [Pure]"]
         CIRC_SharedReviewReceiptChip_SharedReviewReceiptChip["SharedReviewReceiptChip [Pure]"]
@@ -477,7 +477,7 @@ flowchart LR
         CIRC_SharedReviewReceiptChip_ValidateSharedReviewReceiptChip -->|"validated_review_receipt"| CIRC_SharedReviewReceiptChip_SharedReviewReceiptChip
         CIRC_SharedReviewReceiptChip_SharedReviewReceiptChip -->|"review_receipt_outcome"| CIRC_SharedReviewReceiptChip_OUT_review_receipt_outcome
     end
-    subgraph CIRC_SharedTaskCardProjectionChip["SharedTaskCardProjectionChip (cold: SharedChipPolicyTable)"]
+    subgraph CIRC_SharedTaskCardProjectionChip["SharedTaskCardProjectionChip (cold: ())"]
         CIRC_SharedTaskCardProjectionChip_IN_task_card_projection_reques(["task_card_projection_request"])
         CIRC_SharedTaskCardProjectionChip_ValidateSharedTaskCardProjecti["ValidateSharedTaskCardProjectionChip [Pure]"]
         CIRC_SharedTaskCardProjectionChip_SharedTaskCardProjectionChip["SharedTaskCardProjectionChip [Pure]"]
