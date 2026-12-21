@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S5 Task-Path Review Tier circuit (`S5TaskPathReviewTierPlan`).
 //!
 //! Extracted from `crates/ha-runtime/src/review_gate.rs::compute_task_review_tier_in_state`:
@@ -12,6 +13,7 @@ use crate::review_op::{
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{SubagentRole, TaskSnapshot};
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Borrowed task + children adjacency facts for task-path review tier planning.
@@ -38,27 +40,34 @@ fn collect_task_path_review_facts<'a>(
     let mut visited: HashSet<&str> = HashSet::from([task.task_id.as_str()]);
     let mut queue: VecDeque<&str> = VecDeque::from([task.task_id.as_str()]);
     while let Some(cur) = queue.pop_front() {
-        if let Some(kids) = req.children_by_parent.get(cur) {
-            for &kid in kids {
-                if !kid.archived
-                    && kid.subagent_role != Some(SubagentRole::Reviewer)
-                    && visited.insert(kid.task_id.as_str())
-                {
-                    descendants.push(kid);
-                    queue.push_back(kid.task_id.as_str());
-                }
-            }
+        let accepted = req
+            .children_by_parent
+            .get(cur)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|kid| logic::not(kid.archived))
+            .filter(|kid| cmp::ne(kid.subagent_role, Some(SubagentRole::Reviewer)))
+            .filter(|kid| visited.insert(kid.task_id.as_str()));
+        for kid in accepted {
+            descendants.push(kid);
+            queue.push_back(kid.task_id.as_str());
         }
     }
     let changed_paths = collect_task_changed_paths_pure(task, descendants.iter().copied());
     let mut has_pass = false;
     let mut has_fail = false;
     for snap in std::iter::once(task).chain(descendants) {
-        match snap.latest_verification.as_ref() {
-            Some((true, _)) => has_pass = true,
-            Some((false, _)) => has_fail = true,
-            None => {}
-        }
+        let pass = snap
+            .latest_verification
+            .as_ref()
+            .is_some_and(|(ok, _)| *ok);
+        let fail = snap
+            .latest_verification
+            .as_ref()
+            .is_some_and(|(ok, _)| logic::not(*ok));
+        has_pass = logic::or(has_pass, pass);
+        has_fail = logic::or(has_fail, fail);
     }
     Ok(TaskPathReviewTierFacts {
         changed_paths,
