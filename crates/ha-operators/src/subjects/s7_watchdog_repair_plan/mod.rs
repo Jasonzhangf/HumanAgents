@@ -28,7 +28,7 @@ use crate::fsm::{
     AbnormalChildAlertAction, AbnormalChildAlertFacts, ChildWaveContinuationItemAction,
     ChildWaveContinuationItemFacts, ChildWaveSettlementAction, ChildWaveSettlementFacts,
     OrphanLivePoolAction, OrphanLivePoolFacts, ReviewWakeupCandidateAction,
-    ReviewWakeupCandidateFacts, ReviewWakeupRetryAction, ReviewWakeupRetryFacts,
+    ReviewWakeupCandidateFacts, ReviewWakeupRetryFacts,
     ReviewWakeupRouteAction, TaskOutcomeNotifyAction, TaskOutcomeNotifyFacts,
     TaskOutcomeStatusBucket, TicketHolderWatchdogFacts, TicketHolderWatchdogOp,
     WatchdogOrphanChildPruneAction, WatchdogOrphanChildPruneFacts, ANOMALY_WAVE_FRESHNESS_SECS,
