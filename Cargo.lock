@@ -713,6 +713,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ha-cua"
+version = "0.1.0"
+dependencies = [
+ "appsdk-table-engine",
+ "base64 0.22.1",
+ "core-foundation-sys",
+ "ha-compile-gate",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "ha-operators"
 version = "0.1.0"
 dependencies = [
