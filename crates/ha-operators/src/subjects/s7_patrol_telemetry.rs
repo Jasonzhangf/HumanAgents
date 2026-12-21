@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S7 Patrol & Telemetry (`WatchdogSweep` + `PatrolEvent` ingestion):
 //! pure compile-time-typed `CompositeChip` pipelines.
 //!
@@ -12,8 +13,6 @@
 //! `clamp_silence_secs`, `compute_fingerprint`, `parse_severity`). Zero IO, zero wall-clock/RNG
 //! side effects.
 
-use appsdk_chip_compiler::compile_chips;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::fsm::{
     evaluate_patrol_event_transition, evaluate_patrol_trigger, PatrolEventState, PatrolStateView,
     PatrolTriggerDecision,
@@ -22,10 +21,13 @@ use crate::patrol_pool_op::{
     clamp_silence_secs, compute_fingerprint, normalize_patrol_dedup_key, normalize_patrol_pool_key,
     parse_severity, PatrolEventIngestPayload, PatrolPoolEvent, PatrolSourceConfig,
 };
+use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     AdmittedPatrolEvent, AdmittedWatchdogSweep, InboxPriority, PatrolIngestDecision,
     PatrolSweepRef, ProjectScopeId, WatchdogSweepPhase, WatchdogSweepPhasePlan,
 };
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic, mux};
 use serde_json::Value;
 
 // ---------------------------------------------------------------------------
@@ -157,24 +159,24 @@ fn plan_anomaly_sweep_phases(
     .ok_or_else(|| "WATCHDOG_SWEEP_PHASE_POLICY_TABLE missing rule".to_string())?;
 
     let mut phases = Vec::with_capacity(7);
-    if rule.reconcile_global_ledgers {
-        phases.push(WatchdogSweepPhase::ReconcileGlobalLedgers);
-    }
-    if rule.sweep_orphans {
-        phases.push(WatchdogSweepPhase::SweepMissingLivePoolOrphans);
-    }
-    if rule.alert_abnormal_children {
-        phases.push(WatchdogSweepPhase::AlertAbnormalChildrenImmediate);
-    }
-    if rule.wake_settled_child_waves {
-        phases.push(WatchdogSweepPhase::WakeSettledChildWaves);
-    }
-    if rule.wake_ready_for_review_owners {
-        phases.push(WatchdogSweepPhase::WakeReadyForReviewOwners);
-    }
-    if rule.sweep_unattended_ticket_holders {
-        phases.push(WatchdogSweepPhase::SweepUnattendedTicketHolders);
-    }
+    rule.reconcile_global_ledgers
+        .then(|| phases.push(WatchdogSweepPhase::ReconcileGlobalLedgers))
+        .unwrap_or(());
+    rule.sweep_orphans
+        .then(|| phases.push(WatchdogSweepPhase::SweepMissingLivePoolOrphans))
+        .unwrap_or(());
+    rule.alert_abnormal_children
+        .then(|| phases.push(WatchdogSweepPhase::AlertAbnormalChildrenImmediate))
+        .unwrap_or(());
+    rule.wake_settled_child_waves
+        .then(|| phases.push(WatchdogSweepPhase::WakeSettledChildWaves))
+        .unwrap_or(());
+    rule.wake_ready_for_review_owners
+        .then(|| phases.push(WatchdogSweepPhase::WakeReadyForReviewOwners))
+        .unwrap_or(());
+    rule.sweep_unattended_ticket_holders
+        .then(|| phases.push(WatchdogSweepPhase::SweepUnattendedTicketHolders))
+        .unwrap_or(());
     phases.push(WatchdogSweepPhase::PersistAndFinalizeSweep);
 
     let phase_plan = WatchdogSweepPhasePlan::new(phases, validated.persist_on_changes)?;
@@ -327,23 +329,26 @@ fn validate_patrol_event_input(
     req: PatrolEventIngestRequest,
 ) -> Result<ValidatedPatrolEventInput, String> {
     let sid = req.payload.source_id.trim();
-    if sid.is_empty() {
+    let Some(()) = logic::not(sid.is_empty()).then_some(()) else {
         return Err("sourceId 不能为空".to_string());
-    }
+    };
     let Some(source) = req.source else {
         return Err(format!(
             "未注册的外部巡检源：{sid}（必须由外部配置预先登记）"
         ));
     };
-    if source.source_id.trim() != sid {
+    let Some(()) = cmp::eq(source.source_id.trim(), sid).then_some(()) else {
         return Err(format!("外部巡检源标识不匹配：{sid}"));
-    }
-    if source.enabled && policy.require_token_when_enabled {
-        let provided = req.provided_token.as_deref().map(str::trim).unwrap_or("");
-        if provided.is_empty() || provided != source.token {
-            return Err(format!("外部巡检源鉴权失败（X-Patrol-Token 无效）：{sid}"));
-        }
-    }
+    };
+    let auth_required = logic::and(source.enabled, policy.require_token_when_enabled);
+    let provided = req.provided_token.as_deref().map(str::trim).unwrap_or("");
+    let auth_failed = logic::and(
+        auth_required,
+        logic::or(provided.is_empty(), provided != source.token),
+    );
+    let Some(()) = logic::not(auth_failed).then_some(()) else {
+        return Err(format!("外部巡检源鉴权失败（X-Patrol-Token 无效）：{sid}"));
+    };
 
     let project = ProjectScopeId::parse_optional(Some(source.project_id.as_str()));
     let sweep = PatrolSweepRef::new(sid, project)?;
@@ -391,18 +396,20 @@ fn adjudicate_patrol_silence_and_diff(
     policy: &S7PatrolIngestPolicyTable,
     validated: ValidatedPatrolEventInput,
 ) -> Result<AdmittedPatrolEvent, String> {
-    let (next_state, diff_detected) = match validated.existing_event.as_ref() {
-        Some(existing) => {
-            let prev_state = PatrolEventState::parse_persisted(&existing.status);
-            let next_state =
-                evaluate_patrol_event_transition(prev_state, validated.incoming_state.to_op())
-                    .unwrap_or(validated.incoming_state);
-            let next_status_str = next_state.as_str();
-            let diff = existing.fingerprint != validated.fingerprint
-                || existing.status != next_status_str;
-            (next_state, diff)
-        }
-        None => (validated.incoming_state, true),
+    let (next_state, diff_detected) = 'existing: {
+        let Some(existing) = validated.existing_event.as_ref() else {
+            break 'existing (validated.incoming_state, true);
+        };
+        let prev_state = PatrolEventState::parse_persisted(&existing.status);
+        let next_state =
+            evaluate_patrol_event_transition(prev_state, validated.incoming_state.to_op())
+                .unwrap_or(validated.incoming_state);
+        let next_status_str = next_state.as_str();
+        let diff = logic::or(
+            cmp::ne(&existing.fingerprint, &validated.fingerprint),
+            cmp::ne(&existing.status, &next_status_str.to_string()),
+        );
+        break 'existing (next_state, diff);
     };
     let status = next_state.as_str();
     let is_recovery_ok = next_state == PatrolEventState::Ok;
@@ -417,21 +424,24 @@ fn adjudicate_patrol_silence_and_diff(
         diff_detected,
         lock_secs,
     );
-    let (trigger_kind, remaining_silence_secs) = match trigger {
-        PatrolTriggerDecision::SkipDisabled => (PatrolTriggerKind::Disabled, 0),
-        PatrolTriggerDecision::SkipNoNewEvents => (
-            PatrolTriggerKind::NoNewEvents,
-            validated
-                .silenced_until_epoch
-                .map(|u| (u - validated.now_epoch).max(0))
-                .unwrap_or(0),
-        ),
-        PatrolTriggerDecision::SkipSilenced { remaining_secs } => {
-            (PatrolTriggerKind::Silenced, remaining_secs.max(0))
-        }
-        PatrolTriggerDecision::Wake { .. } => (PatrolTriggerKind::Wake, 0),
+    let (trigger_kind, remaining_silence_secs) = 'trigger: {
+        let PatrolTriggerDecision::SkipDisabled = trigger else {
+            let PatrolTriggerDecision::SkipNoNewEvents = trigger else {
+                let PatrolTriggerDecision::SkipSilenced { remaining_secs } = trigger else {
+                    break 'trigger (PatrolTriggerKind::Wake, 0);
+                };
+                break 'trigger (PatrolTriggerKind::Silenced, remaining_secs.max(0));
+            };
+            break 'trigger (
+                PatrolTriggerKind::NoNewEvents,
+                validated
+                    .silenced_until_epoch
+                    .map(|u| (u - validated.now_epoch).max(0))
+                    .unwrap_or(0),
+            );
+        };
+        break 'trigger (PatrolTriggerKind::Disabled, 0);
     };
-
     let m_opt = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
     let rule = appsdk_table_engine::find_rule(policy.disposition_rules, |r| {
         r.trigger == trigger_kind && m_opt(r.is_recovery_ok, is_recovery_ok)
@@ -439,16 +449,26 @@ fn adjudicate_patrol_silence_and_diff(
     .map_err(str::to_string)?
     .ok_or_else(|| "PATROL_INGEST_DISPOSITION_TABLE missing rule".to_string())?;
 
-    let decision = match rule.disposition {
-        PatrolIngestDisposition::SkipDisabled => PatrolIngestDecision::SkipDisabled,
-        PatrolIngestDisposition::MergeUnchanged => PatrolIngestDecision::MergeUnchanged,
-        PatrolIngestDisposition::QueueRecoveryOk => PatrolIngestDecision::QueueRecoveryOk,
-        PatrolIngestDisposition::QueueChangedSilenced => {
-            PatrolIngestDecision::QueueChangedSilenced {
-                retry_after_secs: remaining_silence_secs,
-            }
-        }
-        PatrolIngestDisposition::QueueChangedReady => PatrolIngestDecision::QueueChangedReady,
+    let decision = 'decision: {
+        let PatrolIngestDisposition::QueueChangedSilenced = rule.disposition else {
+            let unit = mux::mux2_owned(
+                cmp::eq(rule.disposition, PatrolIngestDisposition::SkipDisabled),
+                PatrolIngestDecision::SkipDisabled,
+                mux::mux2_owned(
+                    cmp::eq(rule.disposition, PatrolIngestDisposition::MergeUnchanged),
+                    PatrolIngestDecision::MergeUnchanged,
+                    mux::mux2_owned(
+                        cmp::eq(rule.disposition, PatrolIngestDisposition::QueueRecoveryOk),
+                        PatrolIngestDecision::QueueRecoveryOk,
+                        PatrolIngestDecision::QueueChangedReady,
+                    ),
+                ),
+            );
+            break 'decision unit;
+        };
+        break 'decision PatrolIngestDecision::QueueChangedSilenced {
+            retry_after_secs: remaining_silence_secs,
+        };
     };
 
     AdmittedPatrolEvent::new(
@@ -571,7 +591,10 @@ mod tests {
         assert!(err.contains("sweepId"), "{err}");
 
         let full = s7_watchdog_sweep()
-            .run(&DEFAULT_S7_WATCHDOG_SWEEP_POLICY_TABLE, WatchdogSweepRequest::default())
+            .run(
+                &DEFAULT_S7_WATCHDOG_SWEEP_POLICY_TABLE,
+                WatchdogSweepRequest::default(),
+            )
             .unwrap();
         assert_eq!(
             full.phase_plan.phases(),
@@ -598,7 +621,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            scoped_no_tickets.sweep.project().map(ProjectScopeId::as_str),
+            scoped_no_tickets
+                .sweep
+                .project()
+                .map(ProjectScopeId::as_str),
             Some("proj-a")
         );
         assert!(!scoped_no_tickets
@@ -791,22 +817,25 @@ pub use super::s7_watchdog_repair_plan::*;
 /// authoritative patrol runner whitelist. A project-scoped Patrol key collapses to global:patrol.
 pub fn plan_patrol_runner_key(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let Some(()) = logic::not(trimmed.is_empty()).then_some(()) else {
         return Err("巡检执行体 runnerAgentKey 不能为空".to_string());
-    }
-    let normalized = if ha_types::ConsoleAgentRole::from_agent_key(trimmed)
-        == ha_types::ConsoleAgentRole::Patrol
-    {
-        ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string()
-    } else {
-        trimmed.to_string()
     };
+    let is_patrol = cmp::eq(
+        ha_types::ConsoleAgentRole::from_agent_key(trimmed),
+        ha_types::ConsoleAgentRole::Patrol,
+    );
+    let normalized = mux::mux2_owned(
+        is_patrol,
+        ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string(),
+        trimmed.to_string(),
+    );
     let role = ha_types::ConsoleAgentRole::from_agent_key(&normalized);
-    if !crate::fsm::patrol_fsm_op::is_allowed_patrol_runner_role(role) {
+    let allowed = crate::fsm::patrol_fsm_op::is_allowed_patrol_runner_role(role);
+    let Some(()) = allowed.then_some(()) else {
         return Err(format!(
             "巡检执行体 runnerAgentKey 必须为全局 Patrol (global:patrol) 或 Explicit/CEO 角色，禁止使用：{normalized}"
         ));
-    }
+    };
     Ok(normalized)
 }
 
@@ -851,10 +880,7 @@ pub fn plan_patrol_check_update(
 
 /// Selects the patrol job targeted by an external project event: enabled project-scoped jobs
 /// take priority over disabled jobs, preserving the caller-provided ordering within each tier.
-pub fn select_patrol_event_job(
-    jobs: &[ha_types::PatrolJob],
-    project_id: &str,
-) -> Option<String> {
+pub fn select_patrol_event_job(jobs: &[ha_types::PatrolJob], project_id: &str) -> Option<String> {
     let in_scope = |j: &ha_types::PatrolJob| {
         j.project_id == project_id || j.target_project_ids.iter().any(|t| t == project_id)
     };
