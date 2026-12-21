@@ -14,6 +14,7 @@ to justify why the write does not belong to a store/IO shell instead.
 | `crates/ha-runtime/src/dispatch/context_memory.rs` | 1 |
 | `crates/ha-runtime/src/dispatch/task/close_turn.rs` | 2 |
 | `crates/ha-runtime/src/ext_cli_common.rs` | 4 |
+| `crates/ha-runtime/src/hot_override.rs` | 13 |
 | `crates/ha-runtime/src/image_gen.rs` | 9 |
 | `crates/ha-runtime/src/lib.rs` | 1 |
 | `crates/ha-runtime/src/managed_exec/capture.rs` | 2 |
@@ -34,6 +35,7 @@ to justify why the write does not belong to a store/IO shell instead.
 | `crates/ha-runtime/src/task_lifecycle/mod.rs` | 2 |
 | `crates/ha-runtime/src/task_lifecycle/transitions.rs` | 3 |
 | `crates/ha-runtime/src/turn_loop/context.rs` | 11 |
+| `crates/ha-runtime/src/turn_loop/finalize.rs` | 3 |
 | `crates/ha-runtime/src/turn_loop/tool_exec.rs` | 2 |
 | `crates/ha-runtime/src/workspace/registry.rs` | 4 |
 | `crates/ha-runtime/src/workspace/sync.rs` | 5 |

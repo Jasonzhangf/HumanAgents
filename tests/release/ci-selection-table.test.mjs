@@ -16,9 +16,10 @@ test('changing a CI declaration changes the real selector plan', () => {
     const names = planAffectedCi(['crates/ha-runtime/src/lib.rs'], opts).map((step) => step.name);
     assert.equal(names[0], 'test:rust(ha-runtime,ha-server)');
     assert.equal(names[1], 'quality-gates');
-    assert.match(names[2], /^tableAudit:(strict|skip)$/);
-    assert.equal(names[3], 'chipFreezeGate');
-    assert.equal(names[4], 'test:gates');
+    assert.match(names[2], /^tableAudit:(strict|missing-tool)$/);
+    assert.equal(names[3], 'chipDocsDrift');
+    assert.equal(names[4], 'chipFreezeGate');
+    assert.equal(names[5], 'test:gates');
     runtimeRule.plan = ['ha-runtime'];
     assert.deepEqual(
       planAffectedCi(['crates/ha-runtime/src/lib.rs'], opts).map((step) => step.name),
@@ -153,17 +154,20 @@ test('changing a UI view rule in FILE_RULES changes the real selector plan', () 
   try {
     const names = planAffectedCi(['docs/ui/views/design-view.js'], opts).map((step) => step.name);
     assert.equal(names[0], 'quality-gates');
-    assert.match(names[1], /^tableAudit:(strict|skip)$/);
-    assert.equal(names[2], 'chipFreezeGate');
+    assert.match(names[1], /^tableAudit:(strict|missing-tool)$/);
+    assert.equal(names[2], 'chipDocsDrift');
+    assert.equal(names[3], 'chipFreezeGate');
     assert.deepEqual(
-      names.slice(3),
+      names.slice(4),
       ['test:gates', 'test:ui:syntax', 'test:ui:behavior', 'test:ui:design'],
     );
     uiViewRule.plan = ['ui', 'gates'];
     const narrowed = planAffectedCi(['docs/ui/views/design-view.js'], opts).map((step) => step.name);
     assert.equal(narrowed[0], 'quality-gates');
-    assert.match(narrowed[1], /^tableAudit:(strict|skip)$/);
-    assert.deepEqual(narrowed.slice(3), ['test:gates', 'test:ui:syntax']);
+    assert.match(narrowed[1], /^tableAudit:(strict|missing-tool)$/);
+    assert.equal(narrowed[2], 'chipDocsDrift');
+    assert.equal(narrowed[3], 'chipFreezeGate');
+    assert.deepEqual(narrowed.slice(4), ['test:gates', 'test:ui:syntax']);
   } finally {
     uiViewRule.plan = originalPlan;
   }

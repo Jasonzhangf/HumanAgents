@@ -22,6 +22,36 @@ stateDiagram-v2
     M_CrossMachineTicket_S_Blocked --> M_CrossMachineTicket_S_Completed: "CrossMachineTicket.Complete"
     M_CrossMachineTicket_S_Blocked --> M_CrossMachineTicket_S_Blocked: "CrossMachineTicket.Block"
     M_CrossMachineTicket_S_Completed --> [*]
+    [*] --> M_ConnectionRouteState_S_Unknown
+    M_ConnectionRouteState_S_Unknown --> M_ConnectionRouteState_S_Probing: "ConnectionRouteState.StartProbe"
+    M_ConnectionRouteState_S_Unknown --> M_ConnectionRouteState_S_Healthy: "ConnectionRouteState.ProbeSucceeded"
+    M_ConnectionRouteState_S_Unknown --> M_ConnectionRouteState_S_Healthy: "ConnectionRouteState.RequestSucceeded"
+    M_ConnectionRouteState_S_Unknown --> M_ConnectionRouteState_S_Failed: "ConnectionRouteState.ProbeFailed"
+    M_ConnectionRouteState_S_Unknown --> M_ConnectionRouteState_S_Degraded: "ConnectionRouteState.RequestFailed"
+    M_ConnectionRouteState_S_Probing --> M_ConnectionRouteState_S_Healthy: "ConnectionRouteState.ProbeSucceeded"
+    M_ConnectionRouteState_S_Probing --> M_ConnectionRouteState_S_Failed: "ConnectionRouteState.ProbeFailed"
+    M_ConnectionRouteState_S_Healthy --> M_ConnectionRouteState_S_Probing: "ConnectionRouteState.StartProbe"
+    M_ConnectionRouteState_S_Healthy --> M_ConnectionRouteState_S_Healthy: "ConnectionRouteState.ProbeSucceeded"
+    M_ConnectionRouteState_S_Healthy --> M_ConnectionRouteState_S_Healthy: "ConnectionRouteState.RequestSucceeded"
+    M_ConnectionRouteState_S_Healthy --> M_ConnectionRouteState_S_Degraded: "ConnectionRouteState.RequestFailed"
+    M_ConnectionRouteState_S_Healthy --> M_ConnectionRouteState_S_Failed: "ConnectionRouteState.ProbeFailed"
+    M_ConnectionRouteState_S_Degraded --> M_ConnectionRouteState_S_Probing: "ConnectionRouteState.StartProbe"
+    M_ConnectionRouteState_S_Degraded --> M_ConnectionRouteState_S_Healthy: "ConnectionRouteState.ProbeSucceeded"
+    M_ConnectionRouteState_S_Degraded --> M_ConnectionRouteState_S_Healthy: "ConnectionRouteState.RequestSucceeded"
+    M_ConnectionRouteState_S_Degraded --> M_ConnectionRouteState_S_Failed: "ConnectionRouteState.RequestFailed"
+    M_ConnectionRouteState_S_Degraded --> M_ConnectionRouteState_S_Failed: "ConnectionRouteState.ProbeFailed"
+    M_ConnectionRouteState_S_Degraded --> M_ConnectionRouteState_S_Unknown: "ConnectionRouteState.CooldownExpired"
+    M_ConnectionRouteState_S_Failed --> M_ConnectionRouteState_S_Probing: "ConnectionRouteState.StartProbe"
+    M_ConnectionRouteState_S_Failed --> M_ConnectionRouteState_S_Healthy: "ConnectionRouteState.ProbeSucceeded"
+    M_ConnectionRouteState_S_Failed --> M_ConnectionRouteState_S_Healthy: "ConnectionRouteState.RequestSucceeded"
+    M_ConnectionRouteState_S_Failed --> M_ConnectionRouteState_S_Failed: "ConnectionRouteState.ProbeFailed"
+    M_ConnectionRouteState_S_Failed --> M_ConnectionRouteState_S_Failed: "ConnectionRouteState.RequestFailed"
+    M_ConnectionRouteState_S_Failed --> M_ConnectionRouteState_S_Unknown: "ConnectionRouteState.CooldownExpired"
+    M_ConnectionRouteState_S_Unknown --> M_ConnectionRouteState_S_Unknown: "ConnectionRouteState.Reset"
+    M_ConnectionRouteState_S_Probing --> M_ConnectionRouteState_S_Unknown: "ConnectionRouteState.Reset"
+    M_ConnectionRouteState_S_Healthy --> M_ConnectionRouteState_S_Unknown: "ConnectionRouteState.Reset"
+    M_ConnectionRouteState_S_Degraded --> M_ConnectionRouteState_S_Unknown: "ConnectionRouteState.Reset"
+    M_ConnectionRouteState_S_Failed --> M_ConnectionRouteState_S_Unknown: "ConnectionRouteState.Reset"
     [*] --> M_DesignRound_S_Authoring
     [*] --> M_DesignRound_S_Failed
     M_DesignRound_S_Authoring --> M_DesignRound_S_Reviewing: "DesignRound.BeginReview"
@@ -98,6 +128,33 @@ stateDiagram-v2
     M_ErrorHandling_S_Aborted --> [*]
     M_ErrorHandling_S_DeferredClosed --> [*]
     M_ErrorHandling_S_TerminalFailed --> [*]
+    [*] --> M_HotOverrideAsset_S_Disabled
+    M_HotOverrideAsset_S_Disabled --> M_HotOverrideAsset_S_Active: "HotOverrideAsset.Activate"
+    M_HotOverrideAsset_S_Disabled --> M_HotOverrideAsset_S_Verifying: "HotOverrideAsset.EnterVerify"
+    M_HotOverrideAsset_S_Disabled --> M_HotOverrideAsset_S_Disabled: "HotOverrideAsset.Disable"
+    M_HotOverrideAsset_S_Disabled --> M_HotOverrideAsset_S_RolledBack: "HotOverrideAsset.Rollback"
+    M_HotOverrideAsset_S_Active --> M_HotOverrideAsset_S_Active: "HotOverrideAsset.Activate"
+    M_HotOverrideAsset_S_Active --> M_HotOverrideAsset_S_Verifying: "HotOverrideAsset.EnterVerify"
+    M_HotOverrideAsset_S_Active --> M_HotOverrideAsset_S_Active: "HotOverrideAsset.RecordSuccess"
+    M_HotOverrideAsset_S_Active --> M_HotOverrideAsset_S_Active: "HotOverrideAsset.RecordFailure"
+    M_HotOverrideAsset_S_Active --> M_HotOverrideAsset_S_CircuitBroken: "HotOverrideAsset.TripCircuit"
+    M_HotOverrideAsset_S_Active --> M_HotOverrideAsset_S_RolledBack: "HotOverrideAsset.Rollback"
+    M_HotOverrideAsset_S_Active --> M_HotOverrideAsset_S_Disabled: "HotOverrideAsset.Disable"
+    M_HotOverrideAsset_S_Verifying --> M_HotOverrideAsset_S_Active: "HotOverrideAsset.Confirm"
+    M_HotOverrideAsset_S_Verifying --> M_HotOverrideAsset_S_Active: "HotOverrideAsset.Activate"
+    M_HotOverrideAsset_S_Verifying --> M_HotOverrideAsset_S_Verifying: "HotOverrideAsset.RecordSuccess"
+    M_HotOverrideAsset_S_Verifying --> M_HotOverrideAsset_S_Verifying: "HotOverrideAsset.RecordFailure"
+    M_HotOverrideAsset_S_Verifying --> M_HotOverrideAsset_S_CircuitBroken: "HotOverrideAsset.TripCircuit"
+    M_HotOverrideAsset_S_Verifying --> M_HotOverrideAsset_S_RolledBack: "HotOverrideAsset.Rollback"
+    M_HotOverrideAsset_S_Verifying --> M_HotOverrideAsset_S_Disabled: "HotOverrideAsset.Disable"
+    M_HotOverrideAsset_S_CircuitBroken --> M_HotOverrideAsset_S_Active: "HotOverrideAsset.Activate"
+    M_HotOverrideAsset_S_CircuitBroken --> M_HotOverrideAsset_S_Verifying: "HotOverrideAsset.EnterVerify"
+    M_HotOverrideAsset_S_CircuitBroken --> M_HotOverrideAsset_S_RolledBack: "HotOverrideAsset.Rollback"
+    M_HotOverrideAsset_S_CircuitBroken --> M_HotOverrideAsset_S_Disabled: "HotOverrideAsset.Disable"
+    M_HotOverrideAsset_S_RolledBack --> M_HotOverrideAsset_S_Active: "HotOverrideAsset.Activate"
+    M_HotOverrideAsset_S_RolledBack --> M_HotOverrideAsset_S_Verifying: "HotOverrideAsset.EnterVerify"
+    M_HotOverrideAsset_S_RolledBack --> M_HotOverrideAsset_S_RolledBack: "HotOverrideAsset.Rollback"
+    M_HotOverrideAsset_S_RolledBack --> M_HotOverrideAsset_S_Disabled: "HotOverrideAsset.Disable"
     M_InboxItem_S_Queued --> M_InboxItem_S_Claimed: "InboxItem.Claim"
     M_InboxItem_S_Queued --> M_InboxItem_S_Done: "InboxItem.Complete"
     M_InboxItem_S_Queued --> M_InboxItem_S_Dismissed: "InboxItem.Dismiss"
@@ -229,6 +286,14 @@ stateDiagram-v2
     M_Task_S_Failed --> [*]
     M_Task_S_IdleYielded --> [*]
     M_Task_S_Stopped --> [*]
+    [*] --> M_TechMasterEvolution_S_Base
+    M_TechMasterEvolution_S_Base --> M_TechMasterEvolution_S_Verifying: "TechMasterEvolution.Promote"
+    M_TechMasterEvolution_S_Confirmed --> M_TechMasterEvolution_S_Verifying: "TechMasterEvolution.Promote"
+    M_TechMasterEvolution_S_RolledBack --> M_TechMasterEvolution_S_Verifying: "TechMasterEvolution.Promote"
+    M_TechMasterEvolution_S_Verifying --> M_TechMasterEvolution_S_Confirmed: "TechMasterEvolution.Confirm"
+    M_TechMasterEvolution_S_Verifying --> M_TechMasterEvolution_S_RolledBack: "TechMasterEvolution.SelfRollback"
+    M_TechMasterEvolution_S_Verifying --> M_TechMasterEvolution_S_RolledBack: "TechMasterEvolution.VerifyTimeout"
+    M_TechMasterEvolution_S_Confirmed --> M_TechMasterEvolution_S_RolledBack: "TechMasterEvolution.SelfRollback"
     [*] --> M_TicketHolder_S_IdleUnattended
     [*] --> M_TicketHolder_S_ProviderErrorBlocked
     [*] --> M_TicketHolder_S_Unknown
@@ -358,14 +423,77 @@ flowchart LR
         CIRC_S4DependencyDependentsSelectorChip_ValidateS4DependencyDepe -->|"validated_dependents"| CIRC_S4DependencyDependentsSelectorChip_S4DependencyDependentsSe
         CIRC_S4DependencyDependentsSelectorChip_S4DependencyDependentsSe -->|"dependent_tasks"| CIRC_S4DependencyDependentsSelectorChip_OUT_dependent_tasks
     end
-    subgraph CIRC_S10ProviderSelect["S10ProviderSelect (cold: ProviderRoutingContext)"]
-        CIRC_S10ProviderSelect_IN_provider_select_request(["provider_select_request"])
-        CIRC_S10ProviderSelect_ValidateProviderSelectInput["ValidateProviderSelectInput [Pure]"]
-        CIRC_S10ProviderSelect_ResolveProviderEndpointPlan["ResolveProviderEndpointPlan [Pure]"]
-        CIRC_S10ProviderSelect_OUT_admitted_provider_select(["admitted_provider_select"])
-        CIRC_S10ProviderSelect_IN_provider_select_request -->|"provider_select_request"| CIRC_S10ProviderSelect_ValidateProviderSelectInput
-        CIRC_S10ProviderSelect_ValidateProviderSelectInput -->|"validated_provider_select"| CIRC_S10ProviderSelect_ResolveProviderEndpointPlan
-        CIRC_S10ProviderSelect_ResolveProviderEndpointPlan -->|"admitted_provider_select"| CIRC_S10ProviderSelect_OUT_admitted_provider_select
+    subgraph CIRC_SharedFsmTransitionChip["SharedFsmTransitionChip (cold: SharedFsmTransitionPolicy<S, Op, Ctx>)"]
+        CIRC_SharedFsmTransitionChip_IN_fsm_transition_request(["fsm_transition_request"])
+        CIRC_SharedFsmTransitionChip_ValidateSharedFsmTransitionChip["ValidateSharedFsmTransitionChip [Pure]"]
+        CIRC_SharedFsmTransitionChip_SharedFsmTransitionChip["SharedFsmTransitionChip [Pure]"]
+        CIRC_SharedFsmTransitionChip_OUT_fsm_next_state(["fsm_next_state"])
+        CIRC_SharedFsmTransitionChip_IN_fsm_transition_request -->|"fsm_transition_request"| CIRC_SharedFsmTransitionChip_ValidateSharedFsmTransitionChip
+        CIRC_SharedFsmTransitionChip_ValidateSharedFsmTransitionChip -->|"validated_fsm_transition"| CIRC_SharedFsmTransitionChip_SharedFsmTransitionChip
+        CIRC_SharedFsmTransitionChip_SharedFsmTransitionChip -->|"fsm_next_state"| CIRC_SharedFsmTransitionChip_OUT_fsm_next_state
+    end
+    subgraph CIRC_SharedTimeWindowChip["SharedTimeWindowChip (cold: SharedTimeWindowPolicyTable)"]
+        CIRC_SharedTimeWindowChip_IN_time_window_request(["time_window_request"])
+        CIRC_SharedTimeWindowChip_ValidateSharedTimeWindowChip["ValidateSharedTimeWindowChip [Pure]"]
+        CIRC_SharedTimeWindowChip_SharedTimeWindowChip["SharedTimeWindowChip [Pure]"]
+        CIRC_SharedTimeWindowChip_OUT_time_window_outcome(["time_window_outcome"])
+        CIRC_SharedTimeWindowChip_IN_time_window_request -->|"time_window_request"| CIRC_SharedTimeWindowChip_ValidateSharedTimeWindowChip
+        CIRC_SharedTimeWindowChip_ValidateSharedTimeWindowChip -->|"validated_time_window"| CIRC_SharedTimeWindowChip_SharedTimeWindowChip
+        CIRC_SharedTimeWindowChip_SharedTimeWindowChip -->|"time_window_outcome"| CIRC_SharedTimeWindowChip_OUT_time_window_outcome
+    end
+    subgraph CIRC_SharedActorRoleChip["SharedActorRoleChip (cold: SharedChipPolicyTable)"]
+        CIRC_SharedActorRoleChip_IN_actor_role_request(["actor_role_request"])
+        CIRC_SharedActorRoleChip_ValidateSharedActorRoleChip["ValidateSharedActorRoleChip [Pure]"]
+        CIRC_SharedActorRoleChip_SharedActorRoleChip["SharedActorRoleChip [Pure]"]
+        CIRC_SharedActorRoleChip_OUT_actor_role_identity(["actor_role_identity"])
+        CIRC_SharedActorRoleChip_IN_actor_role_request -->|"actor_role_request"| CIRC_SharedActorRoleChip_ValidateSharedActorRoleChip
+        CIRC_SharedActorRoleChip_ValidateSharedActorRoleChip -->|"validated_actor_role"| CIRC_SharedActorRoleChip_SharedActorRoleChip
+        CIRC_SharedActorRoleChip_SharedActorRoleChip -->|"actor_role_identity"| CIRC_SharedActorRoleChip_OUT_actor_role_identity
+    end
+    subgraph CIRC_SharedTaskLifecycleChip["SharedTaskLifecycleChip (cold: TaskLifecyclePredicatePolicy)"]
+        CIRC_SharedTaskLifecycleChip_IN_task_lifecycle_request(["task_lifecycle_request"])
+        CIRC_SharedTaskLifecycleChip_ValidateSharedTaskLifecycleChip["ValidateSharedTaskLifecycleChip [Pure]"]
+        CIRC_SharedTaskLifecycleChip_SharedTaskLifecycleChip["SharedTaskLifecycleChip [Pure]"]
+        CIRC_SharedTaskLifecycleChip_OUT_task_lifecycle_flags(["task_lifecycle_flags"])
+        CIRC_SharedTaskLifecycleChip_IN_task_lifecycle_request -->|"task_lifecycle_request"| CIRC_SharedTaskLifecycleChip_ValidateSharedTaskLifecycleChip
+        CIRC_SharedTaskLifecycleChip_ValidateSharedTaskLifecycleChip -->|"validated_task_lifecycle"| CIRC_SharedTaskLifecycleChip_SharedTaskLifecycleChip
+        CIRC_SharedTaskLifecycleChip_SharedTaskLifecycleChip -->|"task_lifecycle_flags"| CIRC_SharedTaskLifecycleChip_OUT_task_lifecycle_flags
+    end
+    subgraph CIRC_SharedProjectScopeChip["SharedProjectScopeChip (cold: SharedChipPolicyTable)"]
+        CIRC_SharedProjectScopeChip_IN_project_scope_request(["project_scope_request"])
+        CIRC_SharedProjectScopeChip_ValidateSharedProjectScopeChip["ValidateSharedProjectScopeChip [Pure]"]
+        CIRC_SharedProjectScopeChip_SharedProjectScopeChip["SharedProjectScopeChip [Pure]"]
+        CIRC_SharedProjectScopeChip_OUT_project_scope_outcome(["project_scope_outcome"])
+        CIRC_SharedProjectScopeChip_IN_project_scope_request -->|"project_scope_request"| CIRC_SharedProjectScopeChip_ValidateSharedProjectScopeChip
+        CIRC_SharedProjectScopeChip_ValidateSharedProjectScopeChip -->|"validated_project_scope"| CIRC_SharedProjectScopeChip_SharedProjectScopeChip
+        CIRC_SharedProjectScopeChip_SharedProjectScopeChip -->|"project_scope_outcome"| CIRC_SharedProjectScopeChip_OUT_project_scope_outcome
+    end
+    subgraph CIRC_SharedReviewReceiptChip["SharedReviewReceiptChip (cold: SharedReviewReceiptPolicyTable)"]
+        CIRC_SharedReviewReceiptChip_IN_review_receipt_request(["review_receipt_request"])
+        CIRC_SharedReviewReceiptChip_ValidateSharedReviewReceiptChip["ValidateSharedReviewReceiptChip [Pure]"]
+        CIRC_SharedReviewReceiptChip_SharedReviewReceiptChip["SharedReviewReceiptChip [Pure]"]
+        CIRC_SharedReviewReceiptChip_OUT_review_receipt_outcome(["review_receipt_outcome"])
+        CIRC_SharedReviewReceiptChip_IN_review_receipt_request -->|"review_receipt_request"| CIRC_SharedReviewReceiptChip_ValidateSharedReviewReceiptChip
+        CIRC_SharedReviewReceiptChip_ValidateSharedReviewReceiptChip -->|"validated_review_receipt"| CIRC_SharedReviewReceiptChip_SharedReviewReceiptChip
+        CIRC_SharedReviewReceiptChip_SharedReviewReceiptChip -->|"review_receipt_outcome"| CIRC_SharedReviewReceiptChip_OUT_review_receipt_outcome
+    end
+    subgraph CIRC_SharedTaskCardProjectionChip["SharedTaskCardProjectionChip (cold: SharedChipPolicyTable)"]
+        CIRC_SharedTaskCardProjectionChip_IN_task_card_projection_reques(["task_card_projection_request"])
+        CIRC_SharedTaskCardProjectionChip_ValidateSharedTaskCardProjecti["ValidateSharedTaskCardProjectionChip [Pure]"]
+        CIRC_SharedTaskCardProjectionChip_SharedTaskCardProjectionChip["SharedTaskCardProjectionChip [Pure]"]
+        CIRC_SharedTaskCardProjectionChip_OUT_task_card_summary(["task_card_summary"])
+        CIRC_SharedTaskCardProjectionChip_IN_task_card_projection_reques -->|"task_card_projection_request"| CIRC_SharedTaskCardProjectionChip_ValidateSharedTaskCardProjecti
+        CIRC_SharedTaskCardProjectionChip_ValidateSharedTaskCardProjecti -->|"validated_task_card_projection"| CIRC_SharedTaskCardProjectionChip_SharedTaskCardProjectionChip
+        CIRC_SharedTaskCardProjectionChip_SharedTaskCardProjectionChip -->|"task_card_summary"| CIRC_SharedTaskCardProjectionChip_OUT_task_card_summary
+    end
+    subgraph CIRC_S10ProviderCongestionFeedback["S10ProviderCongestionFeedback (cold: S10ProviderCongestionPolicyTable)"]
+        CIRC_S10ProviderCongestionFeedback_IN_provider_congestion_feedba(["provider_congestion_feedback_request"])
+        CIRC_S10ProviderCongestionFeedback_ClassifyProviderCongestionSig["ClassifyProviderCongestionSignal [Pure]"]
+        CIRC_S10ProviderCongestionFeedback_TransitionProviderCongestionA["TransitionProviderCongestionAndDelay [Pure]"]
+        CIRC_S10ProviderCongestionFeedback_OUT_admitted_provider_congest(["admitted_provider_congestion_feedback"])
+        CIRC_S10ProviderCongestionFeedback_IN_provider_congestion_feedba -->|"provider_congestion_feedback_request"| CIRC_S10ProviderCongestionFeedback_ClassifyProviderCongestionSig
+        CIRC_S10ProviderCongestionFeedback_ClassifyProviderCongestionSig -->|"classified_provider_congestion_signal"| CIRC_S10ProviderCongestionFeedback_TransitionProviderCongestionA
+        CIRC_S10ProviderCongestionFeedback_TransitionProviderCongestionA -->|"admitted_provider_congestion_feedback"| CIRC_S10ProviderCongestionFeedback_OUT_admitted_provider_congest
     end
     subgraph CIRC_S10ProviderFailover["S10ProviderFailover (cold: ProviderRoutingContext)"]
         CIRC_S10ProviderFailover_IN_provider_failover_request(["provider_failover_request"])
@@ -376,14 +504,14 @@ flowchart LR
         CIRC_S10ProviderFailover_ValidateProviderFailoverScope -->|"validated_provider_failover"| CIRC_S10ProviderFailover_AdjudicateProviderFailoverPlan
         CIRC_S10ProviderFailover_AdjudicateProviderFailoverPlan -->|"admitted_provider_failover"| CIRC_S10ProviderFailover_OUT_admitted_provider_failover
     end
-    subgraph CIRC_S10ProviderCongestionFeedback["S10ProviderCongestionFeedback (cold: S10ProviderCongestionPolicyTable)"]
-        CIRC_S10ProviderCongestionFeedback_IN_provider_congestion_feedba(["provider_congestion_feedback_request"])
-        CIRC_S10ProviderCongestionFeedback_ClassifyProviderCongestionSig["ClassifyProviderCongestionSignal [Pure]"]
-        CIRC_S10ProviderCongestionFeedback_TransitionProviderCongestionA["TransitionProviderCongestionAndDelay [Pure]"]
-        CIRC_S10ProviderCongestionFeedback_OUT_admitted_provider_congest(["admitted_provider_congestion_feedback"])
-        CIRC_S10ProviderCongestionFeedback_IN_provider_congestion_feedba -->|"provider_congestion_feedback_request"| CIRC_S10ProviderCongestionFeedback_ClassifyProviderCongestionSig
-        CIRC_S10ProviderCongestionFeedback_ClassifyProviderCongestionSig -->|"classified_provider_congestion_signal"| CIRC_S10ProviderCongestionFeedback_TransitionProviderCongestionA
-        CIRC_S10ProviderCongestionFeedback_TransitionProviderCongestionA -->|"admitted_provider_congestion_feedback"| CIRC_S10ProviderCongestionFeedback_OUT_admitted_provider_congest
+    subgraph CIRC_S10ProviderSelect["S10ProviderSelect (cold: ProviderRoutingContext)"]
+        CIRC_S10ProviderSelect_IN_provider_select_request(["provider_select_request"])
+        CIRC_S10ProviderSelect_ValidateProviderSelectInput["ValidateProviderSelectInput [Pure]"]
+        CIRC_S10ProviderSelect_ResolveProviderEndpointPlan["ResolveProviderEndpointPlan [Pure]"]
+        CIRC_S10ProviderSelect_OUT_admitted_provider_select(["admitted_provider_select"])
+        CIRC_S10ProviderSelect_IN_provider_select_request -->|"provider_select_request"| CIRC_S10ProviderSelect_ValidateProviderSelectInput
+        CIRC_S10ProviderSelect_ValidateProviderSelectInput -->|"validated_provider_select"| CIRC_S10ProviderSelect_ResolveProviderEndpointPlan
+        CIRC_S10ProviderSelect_ResolveProviderEndpointPlan -->|"admitted_provider_select"| CIRC_S10ProviderSelect_OUT_admitted_provider_select
     end
     subgraph CIRC_S11UpstreamDepReadinessPlan["S11UpstreamDepReadinessPlan (cold: UpstreamDepReadinessContext<'a>)"]
         CIRC_S11UpstreamDepReadinessPlan_IN_upstream_dep_readiness_reque(["upstream_dep_readiness_request"])
@@ -412,14 +540,23 @@ flowchart LR
         CIRC_S11GraphCriticalPathPlan_L0DagCascade -->|"topological_cycle_safe_order"| CIRC_S11GraphCriticalPathPlan_RelaxLongestWeightedCriticalPath
         CIRC_S11GraphCriticalPathPlan_RelaxLongestWeightedCriticalPath -->|"graph_critical_path_result"| CIRC_S11GraphCriticalPathPlan_OUT_graph_critical_path_result
     end
-    subgraph CIRC_S11ProjectOverview["S11ProjectOverview (cold: ProjectCenterReadContext)"]
-        CIRC_S11ProjectOverview_IN_project_overview_request(["project_overview_request"])
-        CIRC_S11ProjectOverview_IndexProjectTaskTopology["IndexProjectTaskTopology [Pure]"]
-        CIRC_S11ProjectOverview_AdjudicateOverviewAndDeliverables["AdjudicateOverviewAndDeliverables [Pure]"]
-        CIRC_S11ProjectOverview_OUT_admitted_project_overview(["admitted_project_overview"])
-        CIRC_S11ProjectOverview_IN_project_overview_request -->|"project_overview_request"| CIRC_S11ProjectOverview_IndexProjectTaskTopology
-        CIRC_S11ProjectOverview_IndexProjectTaskTopology -->|"indexed_overview_scope"| CIRC_S11ProjectOverview_AdjudicateOverviewAndDeliverables
-        CIRC_S11ProjectOverview_AdjudicateOverviewAndDeliverables -->|"admitted_project_overview"| CIRC_S11ProjectOverview_OUT_admitted_project_overview
+    subgraph CIRC_S11ProjectBoard["S11ProjectBoard (cold: ProjectCenterReadContext)"]
+        CIRC_S11ProjectBoard_IN_project_board_request(["project_board_request"])
+        CIRC_S11ProjectBoard_IndexProjectBoardScope["IndexProjectBoardScope [Pure]"]
+        CIRC_S11ProjectBoard_AdjudicateProjectBoard["AdjudicateProjectBoard [Pure]"]
+        CIRC_S11ProjectBoard_OUT_admitted_project_board(["admitted_project_board"])
+        CIRC_S11ProjectBoard_IN_project_board_request -->|"project_board_request"| CIRC_S11ProjectBoard_IndexProjectBoardScope
+        CIRC_S11ProjectBoard_IndexProjectBoardScope -->|"indexed_board_scope"| CIRC_S11ProjectBoard_AdjudicateProjectBoard
+        CIRC_S11ProjectBoard_AdjudicateProjectBoard -->|"admitted_project_board"| CIRC_S11ProjectBoard_OUT_admitted_project_board
+    end
+    subgraph CIRC_S11ExecutionGraph["S11ExecutionGraph (cold: ProjectCenterReadContext)"]
+        CIRC_S11ExecutionGraph_IN_project_execution_graph_request(["project_execution_graph_request"])
+        CIRC_S11ExecutionGraph_SynthesizeDecompositionAndDepEdges["SynthesizeDecompositionAndDepEdges [Pure]"]
+        CIRC_S11ExecutionGraph_ComputeCriticalPathAndAuditOverlay["ComputeCriticalPathAndAuditOverlay [Pure]"]
+        CIRC_S11ExecutionGraph_OUT_admitted_project_execution_graph(["admitted_project_execution_graph"])
+        CIRC_S11ExecutionGraph_IN_project_execution_graph_request -->|"project_execution_graph_request"| CIRC_S11ExecutionGraph_SynthesizeDecompositionAndDepEdges
+        CIRC_S11ExecutionGraph_SynthesizeDecompositionAndDepEdges -->|"synthesized_execution_topology"| CIRC_S11ExecutionGraph_ComputeCriticalPathAndAuditOverlay
+        CIRC_S11ExecutionGraph_ComputeCriticalPathAndAuditOverlay -->|"admitted_project_execution_graph"| CIRC_S11ExecutionGraph_OUT_admitted_project_execution_graph
     end
     subgraph CIRC_S11MemberDualStatus["S11MemberDualStatus (cold: ProjectCenterReadContext)"]
         CIRC_S11MemberDualStatus_IN_project_member_status_request(["project_member_status_request"])
@@ -430,14 +567,14 @@ flowchart LR
         CIRC_S11MemberDualStatus_AggregateManagementMemberLoad -->|"management_member_projection"| CIRC_S11MemberDualStatus_RankExecutionMemberDualStatus
         CIRC_S11MemberDualStatus_RankExecutionMemberDualStatus -->|"admitted_project_members"| CIRC_S11MemberDualStatus_OUT_admitted_project_members
     end
-    subgraph CIRC_S11ExecutionGraph["S11ExecutionGraph (cold: ProjectCenterReadContext)"]
-        CIRC_S11ExecutionGraph_IN_project_execution_graph_request(["project_execution_graph_request"])
-        CIRC_S11ExecutionGraph_SynthesizeDecompositionAndDepEdges["SynthesizeDecompositionAndDepEdges [Pure]"]
-        CIRC_S11ExecutionGraph_ComputeCriticalPathAndAuditOverlay["ComputeCriticalPathAndAuditOverlay [Pure]"]
-        CIRC_S11ExecutionGraph_OUT_admitted_project_execution_graph(["admitted_project_execution_graph"])
-        CIRC_S11ExecutionGraph_IN_project_execution_graph_request -->|"project_execution_graph_request"| CIRC_S11ExecutionGraph_SynthesizeDecompositionAndDepEdges
-        CIRC_S11ExecutionGraph_SynthesizeDecompositionAndDepEdges -->|"synthesized_execution_topology"| CIRC_S11ExecutionGraph_ComputeCriticalPathAndAuditOverlay
-        CIRC_S11ExecutionGraph_ComputeCriticalPathAndAuditOverlay -->|"admitted_project_execution_graph"| CIRC_S11ExecutionGraph_OUT_admitted_project_execution_graph
+    subgraph CIRC_S11ProjectOverview["S11ProjectOverview (cold: ProjectCenterReadContext)"]
+        CIRC_S11ProjectOverview_IN_project_overview_request(["project_overview_request"])
+        CIRC_S11ProjectOverview_IndexProjectTaskTopology["IndexProjectTaskTopology [Pure]"]
+        CIRC_S11ProjectOverview_AdjudicateOverviewAndDeliverables["AdjudicateOverviewAndDeliverables [Pure]"]
+        CIRC_S11ProjectOverview_OUT_admitted_project_overview(["admitted_project_overview"])
+        CIRC_S11ProjectOverview_IN_project_overview_request -->|"project_overview_request"| CIRC_S11ProjectOverview_IndexProjectTaskTopology
+        CIRC_S11ProjectOverview_IndexProjectTaskTopology -->|"indexed_overview_scope"| CIRC_S11ProjectOverview_AdjudicateOverviewAndDeliverables
+        CIRC_S11ProjectOverview_AdjudicateOverviewAndDeliverables -->|"admitted_project_overview"| CIRC_S11ProjectOverview_OUT_admitted_project_overview
     end
     subgraph CIRC_S11BoardProjection["S11BoardProjection (cold: BoardProjectionContext)"]
         CIRC_S11BoardProjection_IN_board_projection_request(["board_projection_request"])
@@ -636,6 +773,15 @@ flowchart LR
         CIRC_S3TicketSettlement_VerifyDeliveryAcceptance -->|"verified_settlement_acceptance"| CIRC_S3TicketSettlement_EvaluateSettlementTransition
         CIRC_S3TicketSettlement_EvaluateSettlementTransition -->|"admitted_ticket_settlement"| CIRC_S3TicketSettlement_OUT_admitted_ticket_settlement
     end
+    subgraph CIRC_S3InFlightTicketIdsPlan["S3InFlightTicketIdsPlan (cold: InFlightTicketPolicyTable)"]
+        CIRC_S3InFlightTicketIdsPlan_IN_in_flight_tickets_request(["in_flight_tickets_request"])
+        CIRC_S3InFlightTicketIdsPlan_ClassifyInFlightTaskScopes["ClassifyInFlightTaskScopes [Pure]"]
+        CIRC_S3InFlightTicketIdsPlan_SelectInFlightTicketIds["SelectInFlightTicketIds [Pure]"]
+        CIRC_S3InFlightTicketIdsPlan_OUT_in_flight_tickets_selection(["in_flight_tickets_selection"])
+        CIRC_S3InFlightTicketIdsPlan_IN_in_flight_tickets_request -->|"in_flight_tickets_request"| CIRC_S3InFlightTicketIdsPlan_ClassifyInFlightTaskScopes
+        CIRC_S3InFlightTicketIdsPlan_ClassifyInFlightTaskScopes -->|"in_flight_task_scopes"| CIRC_S3InFlightTicketIdsPlan_SelectInFlightTicketIds
+        CIRC_S3InFlightTicketIdsPlan_SelectInFlightTicketIds -->|"in_flight_tickets_selection"| CIRC_S3InFlightTicketIdsPlan_OUT_in_flight_tickets_selection
+    end
     subgraph CIRC_S4TaskCloseSettlementPlan["S4TaskCloseSettlementPlan (cold: TaskCloseSettlementContext<'a>)"]
         CIRC_S4TaskCloseSettlementPlan_IN_close_settlement_req(["close_settlement_req"])
         CIRC_S4TaskCloseSettlementPlan_AdjudicateCloseAuthorityAndDescen["AdjudicateCloseAuthorityAndDescendants [Pure]"]
@@ -658,35 +804,6 @@ flowchart LR
         CIRC_S2StorageRetentionSweepPlan_AdjudicateTier2QuotaAndAlertPla -->|"after_tier2_quota"| CIRC_S2StorageRetentionSweepPlan_RankTier2HeavyBlobCandidates
         CIRC_S2StorageRetentionSweepPlan_RankTier2HeavyBlobCandidates -->|"retention_sweep_plan"| CIRC_S2StorageRetentionSweepPlan_OUT_retention_sweep_plan
     end
-    subgraph CIRC_S4TaskCreateAdmission["S4TaskCreateAdmission (cold: HashMap<String, TaskSnapshot>)"]
-        CIRC_S4TaskCreateAdmission_IN_task_create_request(["task_create_request"])
-        CIRC_S4TaskCreateAdmission_ValidateInboundTrust["ValidateInboundTrust [Pure]"]
-        CIRC_S4TaskCreateAdmission_NormalizeTaskIdentityAndLineage["NormalizeTaskIdentityAndLineage [Pure]"]
-        CIRC_S4TaskCreateAdmission_AdjudicateWaitGraphAdmission["AdjudicateWaitGraphAdmission [Pure]"]
-        CIRC_S4TaskCreateAdmission_OUT_admitted_task_create(["admitted_task_create"])
-        CIRC_S4TaskCreateAdmission_IN_task_create_request -->|"task_create_request"| CIRC_S4TaskCreateAdmission_ValidateInboundTrust
-        CIRC_S4TaskCreateAdmission_ValidateInboundTrust -->|"validated_task_create_trust"| CIRC_S4TaskCreateAdmission_NormalizeTaskIdentityAndLineage
-        CIRC_S4TaskCreateAdmission_NormalizeTaskIdentityAndLineage -->|"normalized_task_create"| CIRC_S4TaskCreateAdmission_AdjudicateWaitGraphAdmission
-        CIRC_S4TaskCreateAdmission_AdjudicateWaitGraphAdmission -->|"admitted_task_create"| CIRC_S4TaskCreateAdmission_OUT_admitted_task_create
-    end
-    subgraph CIRC_S4TaskWakeup["S4TaskWakeup (cold: TaskWakeupContext<'a>)"]
-        CIRC_S4TaskWakeup_IN_task_wakeup_request(["task_wakeup_request"])
-        CIRC_S4TaskWakeup_L0IdempotencyGate["L0IdempotencyGate [Pure]"]
-        CIRC_S4TaskWakeup_PlanTaskWakeupRoute["PlanTaskWakeupRoute [Pure]"]
-        CIRC_S4TaskWakeup_OUT_admitted_task_wakeup(["admitted_task_wakeup"])
-        CIRC_S4TaskWakeup_IN_task_wakeup_request -->|"task_wakeup_request"| CIRC_S4TaskWakeup_L0IdempotencyGate
-        CIRC_S4TaskWakeup_L0IdempotencyGate -->|"wakeup_idempotency_checked"| CIRC_S4TaskWakeup_PlanTaskWakeupRoute
-        CIRC_S4TaskWakeup_PlanTaskWakeupRoute -->|"admitted_task_wakeup"| CIRC_S4TaskWakeup_OUT_admitted_task_wakeup
-    end
-    subgraph CIRC_S4TaskMutation["S4TaskMutation (cold: TaskMutationContext<'a>)"]
-        CIRC_S4TaskMutation_IN_task_mutation_request(["task_mutation_request"])
-        CIRC_S4TaskMutation_ValidateTaskMutationTarget["ValidateTaskMutationTarget [Pure]"]
-        CIRC_S4TaskMutation_PlanRunningDeliveryOrPatch["PlanRunningDeliveryOrPatch [Pure]"]
-        CIRC_S4TaskMutation_OUT_admitted_task_mutation(["admitted_task_mutation"])
-        CIRC_S4TaskMutation_IN_task_mutation_request -->|"task_mutation_request"| CIRC_S4TaskMutation_ValidateTaskMutationTarget
-        CIRC_S4TaskMutation_ValidateTaskMutationTarget -->|"validated_task_mutation_target"| CIRC_S4TaskMutation_PlanRunningDeliveryOrPatch
-        CIRC_S4TaskMutation_PlanRunningDeliveryOrPatch -->|"admitted_task_mutation"| CIRC_S4TaskMutation_OUT_admitted_task_mutation
-    end
     subgraph CIRC_S4TaskCloseTurn["S4TaskCloseTurn (cold: CloseTurnContext)"]
         CIRC_S4TaskCloseTurn_IN_close_turn_request(["close_turn_request"])
         CIRC_S4TaskCloseTurn_ValidateCloseTurnOwnership["ValidateCloseTurnOwnership [Pure]"]
@@ -697,6 +814,17 @@ flowchart LR
         CIRC_S4TaskCloseTurn_ValidateCloseTurnOwnership -->|"validated_close_turn_ownership"| CIRC_S4TaskCloseTurn_AdjudicateCloseTurnConservation
         CIRC_S4TaskCloseTurn_AdjudicateCloseTurnConservation -->|"adjudicated_close_turn_conservation"| CIRC_S4TaskCloseTurn_PlanCloseTurnSideEffects
         CIRC_S4TaskCloseTurn_PlanCloseTurnSideEffects -->|"admitted_close_turn"| CIRC_S4TaskCloseTurn_OUT_admitted_close_turn
+    end
+    subgraph CIRC_S4TaskCreateAdmission["S4TaskCreateAdmission (cold: HashMap<String, TaskSnapshot>)"]
+        CIRC_S4TaskCreateAdmission_IN_task_create_request(["task_create_request"])
+        CIRC_S4TaskCreateAdmission_ValidateInboundTrust["ValidateInboundTrust [Pure]"]
+        CIRC_S4TaskCreateAdmission_NormalizeTaskIdentityAndLineage["NormalizeTaskIdentityAndLineage [Pure]"]
+        CIRC_S4TaskCreateAdmission_AdjudicateWaitGraphAdmission["AdjudicateWaitGraphAdmission [Pure]"]
+        CIRC_S4TaskCreateAdmission_OUT_admitted_task_create(["admitted_task_create"])
+        CIRC_S4TaskCreateAdmission_IN_task_create_request -->|"task_create_request"| CIRC_S4TaskCreateAdmission_ValidateInboundTrust
+        CIRC_S4TaskCreateAdmission_ValidateInboundTrust -->|"validated_task_create_trust"| CIRC_S4TaskCreateAdmission_NormalizeTaskIdentityAndLineage
+        CIRC_S4TaskCreateAdmission_NormalizeTaskIdentityAndLineage -->|"normalized_task_create"| CIRC_S4TaskCreateAdmission_AdjudicateWaitGraphAdmission
+        CIRC_S4TaskCreateAdmission_AdjudicateWaitGraphAdmission -->|"admitted_task_create"| CIRC_S4TaskCreateAdmission_OUT_admitted_task_create
     end
     subgraph CIRC_S4DeadUpstreamAuditDispatch["S4DeadUpstreamAuditDispatch (cold: DeadUpstreamAuditDispatchContext<'a>)"]
         CIRC_S4DeadUpstreamAuditDispatch_IN_dead_upstream_audit_dispatch(["dead_upstream_audit_dispatch_request"])
@@ -715,6 +843,24 @@ flowchart LR
         CIRC_S4DeadUpstreamCleanupHandoff_IN_dead_upstream_cleanup_hando -->|"dead_upstream_cleanup_handoff_request"| CIRC_S4DeadUpstreamCleanupHandoff_EvaluateDeadUpstreamCleanupGat
         CIRC_S4DeadUpstreamCleanupHandoff_EvaluateDeadUpstreamCleanupGat -->|"evaluated_dead_upstream_cleanup_gate"| CIRC_S4DeadUpstreamCleanupHandoff_BuildDeadUpstreamCleanupTask
         CIRC_S4DeadUpstreamCleanupHandoff_BuildDeadUpstreamCleanupTask -->|"admitted_dead_upstream_cleanup_handoff"| CIRC_S4DeadUpstreamCleanupHandoff_OUT_admitted_dead_upstream_cle
+    end
+    subgraph CIRC_S4TaskMutation["S4TaskMutation (cold: TaskMutationContext<'a>)"]
+        CIRC_S4TaskMutation_IN_task_mutation_request(["task_mutation_request"])
+        CIRC_S4TaskMutation_ValidateTaskMutationTarget["ValidateTaskMutationTarget [Pure]"]
+        CIRC_S4TaskMutation_PlanRunningDeliveryOrPatch["PlanRunningDeliveryOrPatch [Pure]"]
+        CIRC_S4TaskMutation_OUT_admitted_task_mutation(["admitted_task_mutation"])
+        CIRC_S4TaskMutation_IN_task_mutation_request -->|"task_mutation_request"| CIRC_S4TaskMutation_ValidateTaskMutationTarget
+        CIRC_S4TaskMutation_ValidateTaskMutationTarget -->|"validated_task_mutation_target"| CIRC_S4TaskMutation_PlanRunningDeliveryOrPatch
+        CIRC_S4TaskMutation_PlanRunningDeliveryOrPatch -->|"admitted_task_mutation"| CIRC_S4TaskMutation_OUT_admitted_task_mutation
+    end
+    subgraph CIRC_S4TaskWakeup["S4TaskWakeup (cold: TaskWakeupContext<'a>)"]
+        CIRC_S4TaskWakeup_IN_task_wakeup_request(["task_wakeup_request"])
+        CIRC_S4TaskWakeup_L0IdempotencyGate["L0IdempotencyGate [Pure]"]
+        CIRC_S4TaskWakeup_PlanTaskWakeupRoute["PlanTaskWakeupRoute [Pure]"]
+        CIRC_S4TaskWakeup_OUT_admitted_task_wakeup(["admitted_task_wakeup"])
+        CIRC_S4TaskWakeup_IN_task_wakeup_request -->|"task_wakeup_request"| CIRC_S4TaskWakeup_L0IdempotencyGate
+        CIRC_S4TaskWakeup_L0IdempotencyGate -->|"wakeup_idempotency_checked"| CIRC_S4TaskWakeup_PlanTaskWakeupRoute
+        CIRC_S4TaskWakeup_PlanTaskWakeupRoute -->|"admitted_task_wakeup"| CIRC_S4TaskWakeup_OUT_admitted_task_wakeup
     end
     subgraph CIRC_S4SwarmTaskSpawn["S4SwarmTaskSpawn (cold: SwarmSpawnContext<'a>)"]
         CIRC_S4SwarmTaskSpawn_IN_swarm_task_spawn_request(["swarm_task_spawn_request"])
@@ -825,6 +971,15 @@ flowchart LR
         CIRC_S5ToolSandboxPlan_EnforceWorkspaceAndSafetyBoundary -->|"boundary_cleared_tool"| CIRC_S5ToolSandboxPlan_SynthesizeToolExecutionPlan
         CIRC_S5ToolSandboxPlan_SynthesizeToolExecutionPlan -->|"admitted_tool_execution"| CIRC_S5ToolSandboxPlan_OUT_admitted_tool_execution
     end
+    subgraph CIRC_S5AgyContextPreparationPlan["S5AgyContextPreparationPlan (cold: AgyContextPrepContext<'a>)"]
+        CIRC_S5AgyContextPreparationPlan_IN_agy_prep_req(["agy_prep_req"])
+        CIRC_S5AgyContextPreparationPlan_AppendLiveSwarmInputsAndEvaluat["AppendLiveSwarmInputsAndEvaluateResume [Pure]"]
+        CIRC_S5AgyContextPreparationPlan_RenderFullAgyPayloadAndFoldIfNe["RenderFullAgyPayloadAndFoldIfNeeded [Pure]"]
+        CIRC_S5AgyContextPreparationPlan_OUT_admitted_agy_context(["admitted_agy_context"])
+        CIRC_S5AgyContextPreparationPlan_IN_agy_prep_req -->|"agy_prep_req"| CIRC_S5AgyContextPreparationPlan_AppendLiveSwarmInputsAndEvaluat
+        CIRC_S5AgyContextPreparationPlan_AppendLiveSwarmInputsAndEvaluat -->|"agy_resume_eval"| CIRC_S5AgyContextPreparationPlan_RenderFullAgyPayloadAndFoldIfNe
+        CIRC_S5AgyContextPreparationPlan_RenderFullAgyPayloadAndFoldIfNe -->|"admitted_agy_context"| CIRC_S5AgyContextPreparationPlan_OUT_admitted_agy_context
+    end
     subgraph CIRC_S5TurnContextPrefixAndResumePlan["S5TurnContextPrefixAndResumePlan (cold: TurnContextPrefixContext<'a>)"]
         CIRC_S5TurnContextPrefixAndResumePlan_IN_prefix_req(["prefix_req"])
         CIRC_S5TurnContextPrefixAndResumePlan_ResolveTurnDirectiveFromJo["ResolveTurnDirectiveFromJournal [Pure]"]
@@ -836,16 +991,14 @@ flowchart LR
         CIRC_S5TurnContextPrefixAndResumePlan_ComposeFrozenPrefixAndHand -->|"composed_prefix"| CIRC_S5TurnContextPrefixAndResumePlan_ReconcileCachedLiveResumeP
         CIRC_S5TurnContextPrefixAndResumePlan_ReconcileCachedLiveResumeP -->|"admitted_prefix_plan"| CIRC_S5TurnContextPrefixAndResumePlan_OUT_admitted_prefix_plan
     end
-    subgraph CIRC_S5TurnContextTailProjectionPlan["S5TurnContextTailProjectionPlan (cold: TurnContextTailContext<'a>)"]
-        CIRC_S5TurnContextTailProjectionPlan_IN_tail_req(["tail_req"])
-        CIRC_S5TurnContextTailProjectionPlan_ApplySavedHandoffTailToLive["ApplySavedHandoffTailToLive [Pure]"]
-        CIRC_S5TurnContextTailProjectionPlan_FoldJournalFollowupAndRunti["FoldJournalFollowupAndRuntimeNotices [Pure]"]
-        CIRC_S5TurnContextTailProjectionPlan_ComposeTailLayersAndDiagnos["ComposeTailLayersAndDiagnosis [Pure]"]
-        CIRC_S5TurnContextTailProjectionPlan_OUT_admitted_context_assemb(["admitted_context_assembly"])
-        CIRC_S5TurnContextTailProjectionPlan_IN_tail_req -->|"tail_req"| CIRC_S5TurnContextTailProjectionPlan_ApplySavedHandoffTailToLive
-        CIRC_S5TurnContextTailProjectionPlan_ApplySavedHandoffTailToLive -->|"handoff_applied"| CIRC_S5TurnContextTailProjectionPlan_FoldJournalFollowupAndRunti
-        CIRC_S5TurnContextTailProjectionPlan_FoldJournalFollowupAndRunti -->|"folded_tail_inputs"| CIRC_S5TurnContextTailProjectionPlan_ComposeTailLayersAndDiagnos
-        CIRC_S5TurnContextTailProjectionPlan_ComposeTailLayersAndDiagnos -->|"admitted_context_assembly"| CIRC_S5TurnContextTailProjectionPlan_OUT_admitted_context_assemb
+    subgraph CIRC_S5CheckpointRotationCommitPlan["S5CheckpointRotationCommitPlan (cold: CheckpointRotationCommitContext<'a>)"]
+        CIRC_S5CheckpointRotationCommitPlan_IN_rotation_commit_req(["rotation_commit_req"])
+        CIRC_S5CheckpointRotationCommitPlan_L0ThresholdFold["L0ThresholdFold [Pure]"]
+        CIRC_S5CheckpointRotationCommitPlan_SplitDisplacedRetainedStepsO["SplitDisplacedRetainedStepsOrPublish [Pure]"]
+        CIRC_S5CheckpointRotationCommitPlan_OUT_admitted_rotation_decisi(["admitted_rotation_decision"])
+        CIRC_S5CheckpointRotationCommitPlan_IN_rotation_commit_req -->|"rotation_commit_req"| CIRC_S5CheckpointRotationCommitPlan_L0ThresholdFold
+        CIRC_S5CheckpointRotationCommitPlan_L0ThresholdFold -->|"post_rotation_budget"| CIRC_S5CheckpointRotationCommitPlan_SplitDisplacedRetainedStepsO
+        CIRC_S5CheckpointRotationCommitPlan_SplitDisplacedRetainedStepsO -->|"admitted_rotation_decision"| CIRC_S5CheckpointRotationCommitPlan_OUT_admitted_rotation_decisi
     end
     subgraph CIRC_S5StepContextBudgetPlan["S5StepContextBudgetPlan (cold: StepContextBudgetContext<'a>)"]
         CIRC_S5StepContextBudgetPlan_IN_step_budget_req(["step_budget_req"])
@@ -858,23 +1011,16 @@ flowchart LR
         CIRC_S5StepContextBudgetPlan_SliceCheckpointRotationWindow -->|"sliced_rotation_window"| CIRC_S5StepContextBudgetPlan_FitAuxiliaryCompactionPrompt
         CIRC_S5StepContextBudgetPlan_FitAuxiliaryCompactionPrompt -->|"admitted_step_budget"| CIRC_S5StepContextBudgetPlan_OUT_admitted_step_budget
     end
-    subgraph CIRC_S5AgyContextPreparationPlan["S5AgyContextPreparationPlan (cold: AgyContextPrepContext<'a>)"]
-        CIRC_S5AgyContextPreparationPlan_IN_agy_prep_req(["agy_prep_req"])
-        CIRC_S5AgyContextPreparationPlan_AppendLiveSwarmInputsAndEvaluat["AppendLiveSwarmInputsAndEvaluateResume [Pure]"]
-        CIRC_S5AgyContextPreparationPlan_RenderFullAgyPayloadAndFoldIfNe["RenderFullAgyPayloadAndFoldIfNeeded [Pure]"]
-        CIRC_S5AgyContextPreparationPlan_OUT_admitted_agy_context(["admitted_agy_context"])
-        CIRC_S5AgyContextPreparationPlan_IN_agy_prep_req -->|"agy_prep_req"| CIRC_S5AgyContextPreparationPlan_AppendLiveSwarmInputsAndEvaluat
-        CIRC_S5AgyContextPreparationPlan_AppendLiveSwarmInputsAndEvaluat -->|"agy_resume_eval"| CIRC_S5AgyContextPreparationPlan_RenderFullAgyPayloadAndFoldIfNe
-        CIRC_S5AgyContextPreparationPlan_RenderFullAgyPayloadAndFoldIfNe -->|"admitted_agy_context"| CIRC_S5AgyContextPreparationPlan_OUT_admitted_agy_context
-    end
-    subgraph CIRC_S5CheckpointRotationCommitPlan["S5CheckpointRotationCommitPlan (cold: CheckpointRotationCommitContext<'a>)"]
-        CIRC_S5CheckpointRotationCommitPlan_IN_rotation_commit_req(["rotation_commit_req"])
-        CIRC_S5CheckpointRotationCommitPlan_L0ThresholdFold["L0ThresholdFold [Pure]"]
-        CIRC_S5CheckpointRotationCommitPlan_SplitDisplacedRetainedStepsO["SplitDisplacedRetainedStepsOrPublish [Pure]"]
-        CIRC_S5CheckpointRotationCommitPlan_OUT_admitted_rotation_decisi(["admitted_rotation_decision"])
-        CIRC_S5CheckpointRotationCommitPlan_IN_rotation_commit_req -->|"rotation_commit_req"| CIRC_S5CheckpointRotationCommitPlan_L0ThresholdFold
-        CIRC_S5CheckpointRotationCommitPlan_L0ThresholdFold -->|"post_rotation_budget"| CIRC_S5CheckpointRotationCommitPlan_SplitDisplacedRetainedStepsO
-        CIRC_S5CheckpointRotationCommitPlan_SplitDisplacedRetainedStepsO -->|"admitted_rotation_decision"| CIRC_S5CheckpointRotationCommitPlan_OUT_admitted_rotation_decisi
+    subgraph CIRC_S5TurnContextTailProjectionPlan["S5TurnContextTailProjectionPlan (cold: TurnContextTailContext<'a>)"]
+        CIRC_S5TurnContextTailProjectionPlan_IN_tail_req(["tail_req"])
+        CIRC_S5TurnContextTailProjectionPlan_ApplySavedHandoffTailToLive["ApplySavedHandoffTailToLive [Pure]"]
+        CIRC_S5TurnContextTailProjectionPlan_FoldJournalFollowupAndRunti["FoldJournalFollowupAndRuntimeNotices [Pure]"]
+        CIRC_S5TurnContextTailProjectionPlan_ComposeTailLayersAndDiagnos["ComposeTailLayersAndDiagnosis [Pure]"]
+        CIRC_S5TurnContextTailProjectionPlan_OUT_admitted_context_assemb(["admitted_context_assembly"])
+        CIRC_S5TurnContextTailProjectionPlan_IN_tail_req -->|"tail_req"| CIRC_S5TurnContextTailProjectionPlan_ApplySavedHandoffTailToLive
+        CIRC_S5TurnContextTailProjectionPlan_ApplySavedHandoffTailToLive -->|"handoff_applied"| CIRC_S5TurnContextTailProjectionPlan_FoldJournalFollowupAndRunti
+        CIRC_S5TurnContextTailProjectionPlan_FoldJournalFollowupAndRunti -->|"folded_tail_inputs"| CIRC_S5TurnContextTailProjectionPlan_ComposeTailLayersAndDiagnos
+        CIRC_S5TurnContextTailProjectionPlan_ComposeTailLayersAndDiagnos -->|"admitted_context_assembly"| CIRC_S5TurnContextTailProjectionPlan_OUT_admitted_context_assemb
     end
     subgraph CIRC_S5OwnershipReturnSettlement["S5OwnershipReturnSettlement (cold: OwnershipReturnContext<'a>)"]
         CIRC_S5OwnershipReturnSettlement_IN_ownership_return_settlement_(["ownership_return_settlement_request"])
@@ -894,7 +1040,7 @@ flowchart LR
         CIRC_S5HybridPeerHandoffSettlement_ResolveHybridPeerHandoffTarge -->|"resolved_hybrid_peer_target"| CIRC_S5HybridPeerHandoffSettlement_BuildHybridPeerHandoffSettlem
         CIRC_S5HybridPeerHandoffSettlement_BuildHybridPeerHandoffSettlem -->|"admitted_hybrid_peer_handoff_plan"| CIRC_S5HybridPeerHandoffSettlement_OUT_admitted_hybrid_peer_hand
     end
-    subgraph CIRC_S5PiRpcTurnSettlement["S5PiRpcTurnSettlement (cold: ())"]
+    subgraph CIRC_S5PiRpcTurnSettlement["S5PiRpcTurnSettlement (cold: S5PiRpcTurnSettlementPolicyTable)"]
         CIRC_S5PiRpcTurnSettlement_IN_pi_rpc_turn_settlement_request(["pi_rpc_turn_settlement_request"])
         CIRC_S5PiRpcTurnSettlement_ValidatePiRpcTurnSettlement["ValidatePiRpcTurnSettlement [Pure]"]
         CIRC_S5PiRpcTurnSettlement_SelectPiRpcTurnSettlementAction["SelectPiRpcTurnSettlementAction [Pure]"]
@@ -902,6 +1048,42 @@ flowchart LR
         CIRC_S5PiRpcTurnSettlement_IN_pi_rpc_turn_settlement_request -->|"pi_rpc_turn_settlement_request"| CIRC_S5PiRpcTurnSettlement_ValidatePiRpcTurnSettlement
         CIRC_S5PiRpcTurnSettlement_ValidatePiRpcTurnSettlement -->|"validated_pi_rpc_turn_settlement"| CIRC_S5PiRpcTurnSettlement_SelectPiRpcTurnSettlementAction
         CIRC_S5PiRpcTurnSettlement_SelectPiRpcTurnSettlementAction -->|"pi_rpc_turn_settlement_action"| CIRC_S5PiRpcTurnSettlement_OUT_pi_rpc_turn_settlement_action
+    end
+    subgraph CIRC_S5CheckpointRotationResponse["S5CheckpointRotationResponse (cold: S5CheckpointRotationPolicyTable)"]
+        CIRC_S5CheckpointRotationResponse_IN_checkpoint_rotation_respons(["checkpoint_rotation_response_request"])
+        CIRC_S5CheckpointRotationResponse_EvaluateRotationResponseGuard["EvaluateRotationResponseGuard [Pure]"]
+        CIRC_S5CheckpointRotationResponse_DecideCheckpointRotationAction["DecideCheckpointRotationAction [Pure]"]
+        CIRC_S5CheckpointRotationResponse_OUT_checkpoint_rotation_action(["checkpoint_rotation_action"])
+        CIRC_S5CheckpointRotationResponse_IN_checkpoint_rotation_respons -->|"checkpoint_rotation_response_request"| CIRC_S5CheckpointRotationResponse_EvaluateRotationResponseGuard
+        CIRC_S5CheckpointRotationResponse_EvaluateRotationResponseGuard -->|"guarded_checkpoint_rotation_response"| CIRC_S5CheckpointRotationResponse_DecideCheckpointRotationAction
+        CIRC_S5CheckpointRotationResponse_DecideCheckpointRotationAction -->|"checkpoint_rotation_action"| CIRC_S5CheckpointRotationResponse_OUT_checkpoint_rotation_action
+    end
+    subgraph CIRC_S5ReviewAcceptance["S5ReviewAcceptance (cold: S5ReviewAcceptancePolicyTable)"]
+        CIRC_S5ReviewAcceptance_IN_review_acceptance_request(["review_acceptance_request"])
+        CIRC_S5ReviewAcceptance_ValidateReviewSubject["ValidateReviewSubject [Pure]"]
+        CIRC_S5ReviewAcceptance_AdjudicateEngineeringDelivery["AdjudicateEngineeringDelivery [Pure]"]
+        CIRC_S5ReviewAcceptance_OUT_admitted_review_acceptance(["admitted_review_acceptance"])
+        CIRC_S5ReviewAcceptance_IN_review_acceptance_request -->|"review_acceptance_request"| CIRC_S5ReviewAcceptance_ValidateReviewSubject
+        CIRC_S5ReviewAcceptance_ValidateReviewSubject -->|"validated_review_subject"| CIRC_S5ReviewAcceptance_AdjudicateEngineeringDelivery
+        CIRC_S5ReviewAcceptance_AdjudicateEngineeringDelivery -->|"admitted_review_acceptance"| CIRC_S5ReviewAcceptance_OUT_admitted_review_acceptance
+    end
+    subgraph CIRC_S5ReviewTierPlan["S5ReviewTierPlan (cold: S5ReviewTierPlanPolicyTable)"]
+        CIRC_S5ReviewTierPlan_IN_review_tier_plan_request(["review_tier_plan_request"])
+        CIRC_S5ReviewTierPlan_PlanReviewTier["PlanReviewTier [Pure]"]
+        CIRC_S5ReviewTierPlan_EvaluateReviewDelegationGate["EvaluateReviewDelegationGate [Pure]"]
+        CIRC_S5ReviewTierPlan_OUT_review_tier_plan_decision(["review_tier_plan_decision"])
+        CIRC_S5ReviewTierPlan_IN_review_tier_plan_request -->|"review_tier_plan_request"| CIRC_S5ReviewTierPlan_PlanReviewTier
+        CIRC_S5ReviewTierPlan_PlanReviewTier -->|"planned_review_tier"| CIRC_S5ReviewTierPlan_EvaluateReviewDelegationGate
+        CIRC_S5ReviewTierPlan_EvaluateReviewDelegationGate -->|"review_tier_plan_decision"| CIRC_S5ReviewTierPlan_OUT_review_tier_plan_decision
+    end
+    subgraph CIRC_S5StreamStepRoute["S5StreamStepRoute (cold: S5StreamStepRoutePolicyTable)"]
+        CIRC_S5StreamStepRoute_IN_stream_step_route_request(["stream_step_route_request"])
+        CIRC_S5StreamStepRoute_EvaluateTurnStepGuard["EvaluateTurnStepGuard [Pure]"]
+        CIRC_S5StreamStepRoute_RouteBackendOrModelStep["RouteBackendOrModelStep [Pure]"]
+        CIRC_S5StreamStepRoute_OUT_admitted_stream_step_route(["admitted_stream_step_route"])
+        CIRC_S5StreamStepRoute_IN_stream_step_route_request -->|"stream_step_route_request"| CIRC_S5StreamStepRoute_EvaluateTurnStepGuard
+        CIRC_S5StreamStepRoute_EvaluateTurnStepGuard -->|"guarded_turn_step"| CIRC_S5StreamStepRoute_RouteBackendOrModelStep
+        CIRC_S5StreamStepRoute_RouteBackendOrModelStep -->|"admitted_stream_step_route"| CIRC_S5StreamStepRoute_OUT_admitted_stream_step_route
     end
     subgraph CIRC_S5ToolExecGate["S5ToolExecGate (cold: S5ToolExecGatePolicyTable)"]
         CIRC_S5ToolExecGate_IN_tool_exec_gate_request(["tool_exec_gate_request"])
@@ -914,41 +1096,25 @@ flowchart LR
         CIRC_S5ToolExecGate_FilterAuthorizedToolCalls -->|"filtered_tool_calls"| CIRC_S5ToolExecGate_PlanToolBatchExecution
         CIRC_S5ToolExecGate_PlanToolBatchExecution -->|"admitted_tool_batch"| CIRC_S5ToolExecGate_OUT_admitted_tool_batch
     end
-    subgraph CIRC_S5StreamStepRoute["S5StreamStepRoute (cold: S5StreamStepRoutePolicyTable)"]
-        CIRC_S5StreamStepRoute_IN_stream_step_route_request(["stream_step_route_request"])
-        CIRC_S5StreamStepRoute_EvaluateTurnStepGuard["EvaluateTurnStepGuard [Pure]"]
-        CIRC_S5StreamStepRoute_RouteBackendOrModelStep["RouteBackendOrModelStep [Pure]"]
-        CIRC_S5StreamStepRoute_OUT_admitted_stream_step_route(["admitted_stream_step_route"])
-        CIRC_S5StreamStepRoute_IN_stream_step_route_request -->|"stream_step_route_request"| CIRC_S5StreamStepRoute_EvaluateTurnStepGuard
-        CIRC_S5StreamStepRoute_EvaluateTurnStepGuard -->|"guarded_turn_step"| CIRC_S5StreamStepRoute_RouteBackendOrModelStep
-        CIRC_S5StreamStepRoute_RouteBackendOrModelStep -->|"admitted_stream_step_route"| CIRC_S5StreamStepRoute_OUT_admitted_stream_step_route
+    subgraph CIRC_S6ApprovalResolutionPlan["S6ApprovalResolutionPlan (cold: S6ApprovalResolutionPolicyTable)"]
+        CIRC_S6ApprovalResolutionPlan_IN_approval_resolution_request(["approval_resolution_request"])
+        CIRC_S6ApprovalResolutionPlan_L0FsmGuard["L0FsmGuard [Pure]"]
+        CIRC_S6ApprovalResolutionPlan_AdjudicateApprovalDisposition["AdjudicateApprovalDisposition [Pure]"]
+        CIRC_S6ApprovalResolutionPlan_SynthesizeApprovalExecutionPlan["SynthesizeApprovalExecutionPlan [Pure]"]
+        CIRC_S6ApprovalResolutionPlan_OUT_admitted_approval_resolution_p(["admitted_approval_resolution_plan"])
+        CIRC_S6ApprovalResolutionPlan_IN_approval_resolution_request -->|"approval_resolution_request"| CIRC_S6ApprovalResolutionPlan_L0FsmGuard
+        CIRC_S6ApprovalResolutionPlan_L0FsmGuard -->|"validated_approval_resolution"| CIRC_S6ApprovalResolutionPlan_AdjudicateApprovalDisposition
+        CIRC_S6ApprovalResolutionPlan_AdjudicateApprovalDisposition -->|"adjudicated_approval_resolution"| CIRC_S6ApprovalResolutionPlan_SynthesizeApprovalExecutionPlan
+        CIRC_S6ApprovalResolutionPlan_SynthesizeApprovalExecutionPlan -->|"admitted_approval_resolution_plan"| CIRC_S6ApprovalResolutionPlan_OUT_admitted_approval_resolution_p
     end
-    subgraph CIRC_S5ReviewAcceptance["S5ReviewAcceptance (cold: S5ReviewAcceptancePolicyTable)"]
-        CIRC_S5ReviewAcceptance_IN_review_acceptance_request(["review_acceptance_request"])
-        CIRC_S5ReviewAcceptance_ValidateReviewSubject["ValidateReviewSubject [Pure]"]
-        CIRC_S5ReviewAcceptance_AdjudicateEngineeringDelivery["AdjudicateEngineeringDelivery [Pure]"]
-        CIRC_S5ReviewAcceptance_OUT_admitted_review_acceptance(["admitted_review_acceptance"])
-        CIRC_S5ReviewAcceptance_IN_review_acceptance_request -->|"review_acceptance_request"| CIRC_S5ReviewAcceptance_ValidateReviewSubject
-        CIRC_S5ReviewAcceptance_ValidateReviewSubject -->|"validated_review_subject"| CIRC_S5ReviewAcceptance_AdjudicateEngineeringDelivery
-        CIRC_S5ReviewAcceptance_AdjudicateEngineeringDelivery -->|"admitted_review_acceptance"| CIRC_S5ReviewAcceptance_OUT_admitted_review_acceptance
-    end
-    subgraph CIRC_S5CheckpointRotationResponse["S5CheckpointRotationResponse (cold: S5CheckpointRotationPolicyTable)"]
-        CIRC_S5CheckpointRotationResponse_IN_checkpoint_rotation_respons(["checkpoint_rotation_response_request"])
-        CIRC_S5CheckpointRotationResponse_EvaluateRotationResponseGuard["EvaluateRotationResponseGuard [Pure]"]
-        CIRC_S5CheckpointRotationResponse_DecideCheckpointRotationAction["DecideCheckpointRotationAction [Pure]"]
-        CIRC_S5CheckpointRotationResponse_OUT_checkpoint_rotation_action(["checkpoint_rotation_action"])
-        CIRC_S5CheckpointRotationResponse_IN_checkpoint_rotation_respons -->|"checkpoint_rotation_response_request"| CIRC_S5CheckpointRotationResponse_EvaluateRotationResponseGuard
-        CIRC_S5CheckpointRotationResponse_EvaluateRotationResponseGuard -->|"guarded_checkpoint_rotation_response"| CIRC_S5CheckpointRotationResponse_DecideCheckpointRotationAction
-        CIRC_S5CheckpointRotationResponse_DecideCheckpointRotationAction -->|"checkpoint_rotation_action"| CIRC_S5CheckpointRotationResponse_OUT_checkpoint_rotation_action
-    end
-    subgraph CIRC_S5ReviewTierPlan["S5ReviewTierPlan (cold: ())"]
-        CIRC_S5ReviewTierPlan_IN_review_tier_plan_request(["review_tier_plan_request"])
-        CIRC_S5ReviewTierPlan_PlanReviewTier["PlanReviewTier [Pure]"]
-        CIRC_S5ReviewTierPlan_EvaluateReviewDelegationGate["EvaluateReviewDelegationGate [Pure]"]
-        CIRC_S5ReviewTierPlan_OUT_review_tier_plan_decision(["review_tier_plan_decision"])
-        CIRC_S5ReviewTierPlan_IN_review_tier_plan_request -->|"review_tier_plan_request"| CIRC_S5ReviewTierPlan_PlanReviewTier
-        CIRC_S5ReviewTierPlan_PlanReviewTier -->|"planned_review_tier"| CIRC_S5ReviewTierPlan_EvaluateReviewDelegationGate
-        CIRC_S5ReviewTierPlan_EvaluateReviewDelegationGate -->|"review_tier_plan_decision"| CIRC_S5ReviewTierPlan_OUT_review_tier_plan_decision
+    subgraph CIRC_S6ChatIntakeRoute["S6ChatIntakeRoute (cold: ChatIntakeContext)"]
+        CIRC_S6ChatIntakeRoute_IN_chat_intake_route_request(["chat_intake_route_request"])
+        CIRC_S6ChatIntakeRoute_ValidateChatIntakeInput["ValidateChatIntakeInput [Pure]"]
+        CIRC_S6ChatIntakeRoute_AdjudicateChatIntakeDispatch["AdjudicateChatIntakeDispatch [Pure]"]
+        CIRC_S6ChatIntakeRoute_OUT_admitted_chat_intake_route(["admitted_chat_intake_route"])
+        CIRC_S6ChatIntakeRoute_IN_chat_intake_route_request -->|"chat_intake_route_request"| CIRC_S6ChatIntakeRoute_ValidateChatIntakeInput
+        CIRC_S6ChatIntakeRoute_ValidateChatIntakeInput -->|"validated_chat_intake"| CIRC_S6ChatIntakeRoute_AdjudicateChatIntakeDispatch
+        CIRC_S6ChatIntakeRoute_AdjudicateChatIntakeDispatch -->|"admitted_chat_intake_route"| CIRC_S6ChatIntakeRoute_OUT_admitted_chat_intake_route
     end
     subgraph CIRC_S6EscalationTriage["S6EscalationTriage (cold: EscalationTriageContext<'a>)"]
         CIRC_S6EscalationTriage_IN_escalation_triage_request(["escalation_triage_request"])
@@ -969,26 +1135,6 @@ flowchart LR
         CIRC_S6InboxIntake_IN_inbox_intake_request -->|"inbox_intake_request"| CIRC_S6InboxIntake_ValidateInboxTarget
         CIRC_S6InboxIntake_ValidateInboxTarget -->|"validated_inbox_target"| CIRC_S6InboxIntake_AdjudicateInboxIntake
         CIRC_S6InboxIntake_AdjudicateInboxIntake -->|"admitted_inbox_intake"| CIRC_S6InboxIntake_OUT_admitted_inbox_intake
-    end
-    subgraph CIRC_S6ChatIntakeRoute["S6ChatIntakeRoute (cold: ChatIntakeContext)"]
-        CIRC_S6ChatIntakeRoute_IN_chat_intake_route_request(["chat_intake_route_request"])
-        CIRC_S6ChatIntakeRoute_ValidateChatIntakeInput["ValidateChatIntakeInput [Pure]"]
-        CIRC_S6ChatIntakeRoute_AdjudicateChatIntakeDispatch["AdjudicateChatIntakeDispatch [Pure]"]
-        CIRC_S6ChatIntakeRoute_OUT_admitted_chat_intake_route(["admitted_chat_intake_route"])
-        CIRC_S6ChatIntakeRoute_IN_chat_intake_route_request -->|"chat_intake_route_request"| CIRC_S6ChatIntakeRoute_ValidateChatIntakeInput
-        CIRC_S6ChatIntakeRoute_ValidateChatIntakeInput -->|"validated_chat_intake"| CIRC_S6ChatIntakeRoute_AdjudicateChatIntakeDispatch
-        CIRC_S6ChatIntakeRoute_AdjudicateChatIntakeDispatch -->|"admitted_chat_intake_route"| CIRC_S6ChatIntakeRoute_OUT_admitted_chat_intake_route
-    end
-    subgraph CIRC_S6ApprovalResolutionPlan["S6ApprovalResolutionPlan (cold: S6ApprovalResolutionPolicyTable)"]
-        CIRC_S6ApprovalResolutionPlan_IN_approval_resolution_request(["approval_resolution_request"])
-        CIRC_S6ApprovalResolutionPlan_L0FsmGuard["L0FsmGuard [Pure]"]
-        CIRC_S6ApprovalResolutionPlan_AdjudicateApprovalDisposition["AdjudicateApprovalDisposition [Pure]"]
-        CIRC_S6ApprovalResolutionPlan_SynthesizeApprovalExecutionPlan["SynthesizeApprovalExecutionPlan [Pure]"]
-        CIRC_S6ApprovalResolutionPlan_OUT_admitted_approval_resolution_p(["admitted_approval_resolution_plan"])
-        CIRC_S6ApprovalResolutionPlan_IN_approval_resolution_request -->|"approval_resolution_request"| CIRC_S6ApprovalResolutionPlan_L0FsmGuard
-        CIRC_S6ApprovalResolutionPlan_L0FsmGuard -->|"validated_approval_resolution"| CIRC_S6ApprovalResolutionPlan_AdjudicateApprovalDisposition
-        CIRC_S6ApprovalResolutionPlan_AdjudicateApprovalDisposition -->|"adjudicated_approval_resolution"| CIRC_S6ApprovalResolutionPlan_SynthesizeApprovalExecutionPlan
-        CIRC_S6ApprovalResolutionPlan_SynthesizeApprovalExecutionPlan -->|"admitted_approval_resolution_plan"| CIRC_S6ApprovalResolutionPlan_OUT_admitted_approval_resolution_p
     end
     subgraph CIRC_S6IntakeSettlement["S6IntakeSettlement (cold: IntakeSettlementContext<'a>)"]
         CIRC_S6IntakeSettlement_IN_intake_settlement_request(["intake_settlement_request"])
@@ -1159,6 +1305,170 @@ flowchart LR
         CIRC_S9BrowserTakeoverPlan_IN_browser_takeover_plan_request -->|"browser_takeover_plan_request"| CIRC_S9BrowserTakeoverPlan_ValidateBrowserTakeoverIntent
         CIRC_S9BrowserTakeoverPlan_ValidateBrowserTakeoverIntent -->|"validated_browser_takeover"| CIRC_S9BrowserTakeoverPlan_PlanBrowserTakeoverTransition
         CIRC_S9BrowserTakeoverPlan_PlanBrowserTakeoverTransition -->|"browser_takeover_plan"| CIRC_S9BrowserTakeoverPlan_OUT_browser_takeover_plan
+    end
+    subgraph CIRC_UiV2AppShellCircuit["UiV2AppShellCircuit (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2AppShellCircuit_IN_ui_v2_store_ref(["ui_v2_store_ref"])
+        CIRC_UiV2AppShellCircuit_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2AppShellCircuit_AssembleAppShellSlots["AssembleAppShellSlots [Pure]"]
+        CIRC_UiV2AppShellCircuit_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2AppShellCircuit_OUT_app_shell_html(["app_shell_html"])
+        CIRC_UiV2AppShellCircuit_IN_ui_v2_store_ref -->|"ui_v2_store_ref"| CIRC_UiV2AppShellCircuit_ui_l0_view_guard
+        CIRC_UiV2AppShellCircuit_ui_l0_view_guard -->|"shell_layout_plan"| CIRC_UiV2AppShellCircuit_AssembleAppShellSlots
+        CIRC_UiV2AppShellCircuit_AssembleAppShellSlots -->|"assembled_shell_slots"| CIRC_UiV2AppShellCircuit_ui_l0_dom_projection
+        CIRC_UiV2AppShellCircuit_ui_l0_dom_projection -->|"app_shell_html"| CIRC_UiV2AppShellCircuit_OUT_app_shell_html
+    end
+    subgraph CIRC_UiV2BorderlessStreamCircuit["UiV2BorderlessStreamCircuit (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2BorderlessStreamCircuit_IN_ui_v2_store_ref(["ui_v2_store_ref"])
+        CIRC_UiV2BorderlessStreamCircuit_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2BorderlessStreamCircuit_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2BorderlessStreamCircuit_OUT_borderless_stream_html(["borderless_stream_html"])
+        CIRC_UiV2BorderlessStreamCircuit_IN_ui_v2_store_ref -->|"ui_v2_store_ref"| CIRC_UiV2BorderlessStreamCircuit_ui_l0_view_guard
+        CIRC_UiV2BorderlessStreamCircuit_ui_l0_view_guard -->|"stream_canvas_vm"| CIRC_UiV2BorderlessStreamCircuit_ui_l0_dom_projection
+        CIRC_UiV2BorderlessStreamCircuit_ui_l0_dom_projection -->|"borderless_stream_html"| CIRC_UiV2BorderlessStreamCircuit_OUT_borderless_stream_html
+    end
+    subgraph CIRC_UiV2CeoPulseCkptCircuit["UiV2CeoPulseCkptCircuit (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2CeoPulseCkptCircuit_IN_ui_v2_store_ref(["ui_v2_store_ref"])
+        CIRC_UiV2CeoPulseCkptCircuit_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2CeoPulseCkptCircuit_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2CeoPulseCkptCircuit_OUT_ceo_pulse_html(["ceo_pulse_html"])
+        CIRC_UiV2CeoPulseCkptCircuit_IN_ui_v2_store_ref -->|"ui_v2_store_ref"| CIRC_UiV2CeoPulseCkptCircuit_ui_l0_view_guard
+        CIRC_UiV2CeoPulseCkptCircuit_ui_l0_view_guard -->|"ceo_pulse_vm"| CIRC_UiV2CeoPulseCkptCircuit_ui_l0_dom_projection
+        CIRC_UiV2CeoPulseCkptCircuit_ui_l0_dom_projection -->|"ceo_pulse_html"| CIRC_UiV2CeoPulseCkptCircuit_OUT_ceo_pulse_html
+    end
+    subgraph CIRC_UiV2ComposerInjectCircuit["UiV2ComposerInjectCircuit (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2ComposerInjectCircuit_IN_composer_surface_req(["composer_surface_req"])
+        CIRC_UiV2ComposerInjectCircuit_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2ComposerInjectCircuit_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2ComposerInjectCircuit_OUT_composer_surface_html(["composer_surface_html"])
+        CIRC_UiV2ComposerInjectCircuit_IN_composer_surface_req -->|"composer_surface_req"| CIRC_UiV2ComposerInjectCircuit_ui_l0_view_guard
+        CIRC_UiV2ComposerInjectCircuit_ui_l0_view_guard -->|"composer_surface_vm"| CIRC_UiV2ComposerInjectCircuit_ui_l0_dom_projection
+        CIRC_UiV2ComposerInjectCircuit_ui_l0_dom_projection -->|"composer_surface_html"| CIRC_UiV2ComposerInjectCircuit_OUT_composer_surface_html
+    end
+    subgraph CIRC_UiV2DualLayerSettingsCircuit["UiV2DualLayerSettingsCircuit (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2DualLayerSettingsCircuit_IN_ui_v2_store_ref(["ui_v2_store_ref"])
+        CIRC_UiV2DualLayerSettingsCircuit_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2DualLayerSettingsCircuit_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2DualLayerSettingsCircuit_OUT_dual_settings_html(["dual_settings_html"])
+        CIRC_UiV2DualLayerSettingsCircuit_IN_ui_v2_store_ref -->|"ui_v2_store_ref"| CIRC_UiV2DualLayerSettingsCircuit_ui_l0_view_guard
+        CIRC_UiV2DualLayerSettingsCircuit_ui_l0_view_guard -->|"dual_settings_vm"| CIRC_UiV2DualLayerSettingsCircuit_ui_l0_dom_projection
+        CIRC_UiV2DualLayerSettingsCircuit_ui_l0_dom_projection -->|"dual_settings_html"| CIRC_UiV2DualLayerSettingsCircuit_OUT_dual_settings_html
+    end
+    subgraph CIRC_UiV2ProjectGlobalPanelsCircuit["UiV2ProjectGlobalPanelsCircuit (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2ProjectGlobalPanelsCircuit_IN_ui_v2_store_ref(["ui_v2_store_ref"])
+        CIRC_UiV2ProjectGlobalPanelsCircuit_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2ProjectGlobalPanelsCircuit_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2ProjectGlobalPanelsCircuit_OUT_project_panels_html(["project_panels_html"])
+        CIRC_UiV2ProjectGlobalPanelsCircuit_IN_ui_v2_store_ref -->|"ui_v2_store_ref"| CIRC_UiV2ProjectGlobalPanelsCircuit_ui_l0_view_guard
+        CIRC_UiV2ProjectGlobalPanelsCircuit_ui_l0_view_guard -->|"project_panels_vm"| CIRC_UiV2ProjectGlobalPanelsCircuit_ui_l0_dom_projection
+        CIRC_UiV2ProjectGlobalPanelsCircuit_ui_l0_dom_projection -->|"project_panels_html"| CIRC_UiV2ProjectGlobalPanelsCircuit_OUT_project_panels_html
+    end
+    subgraph CIRC_UiV2SpaceIndexCircuit["UiV2SpaceIndexCircuit (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2SpaceIndexCircuit_IN_ui_v2_store_ref(["ui_v2_store_ref"])
+        CIRC_UiV2SpaceIndexCircuit_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2SpaceIndexCircuit_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2SpaceIndexCircuit_OUT_space_index_html(["space_index_html"])
+        CIRC_UiV2SpaceIndexCircuit_IN_ui_v2_store_ref -->|"ui_v2_store_ref"| CIRC_UiV2SpaceIndexCircuit_ui_l0_view_guard
+        CIRC_UiV2SpaceIndexCircuit_ui_l0_view_guard -->|"space_index_vm"| CIRC_UiV2SpaceIndexCircuit_ui_l0_dom_projection
+        CIRC_UiV2SpaceIndexCircuit_ui_l0_dom_projection -->|"space_index_html"| CIRC_UiV2SpaceIndexCircuit_OUT_space_index_html
+    end
+    subgraph CIRC_UiV2BatchTriageListChip["UiV2BatchTriageListChip (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2BatchTriageListChip_IN_batch_triage_req(["batch_triage_req"])
+        CIRC_UiV2BatchTriageListChip_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2BatchTriageListChip_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2BatchTriageListChip_OUT_batch_triage_html(["batch_triage_html"])
+        CIRC_UiV2BatchTriageListChip_IN_batch_triage_req -->|"batch_triage_req"| CIRC_UiV2BatchTriageListChip_ui_l0_view_guard
+        CIRC_UiV2BatchTriageListChip_ui_l0_view_guard -->|"validated_batch_triage"| CIRC_UiV2BatchTriageListChip_ui_l0_dom_projection
+        CIRC_UiV2BatchTriageListChip_ui_l0_dom_projection -->|"batch_triage_html"| CIRC_UiV2BatchTriageListChip_OUT_batch_triage_html
+    end
+    subgraph CIRC_UiV2BentoGridPickerChip["UiV2BentoGridPickerChip (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2BentoGridPickerChip_IN_bento_grid_req(["bento_grid_req"])
+        CIRC_UiV2BentoGridPickerChip_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2BentoGridPickerChip_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2BentoGridPickerChip_OUT_bento_grid_html(["bento_grid_html"])
+        CIRC_UiV2BentoGridPickerChip_IN_bento_grid_req -->|"bento_grid_req"| CIRC_UiV2BentoGridPickerChip_ui_l0_view_guard
+        CIRC_UiV2BentoGridPickerChip_ui_l0_view_guard -->|"validated_bento_grid"| CIRC_UiV2BentoGridPickerChip_ui_l0_dom_projection
+        CIRC_UiV2BentoGridPickerChip_ui_l0_dom_projection -->|"bento_grid_html"| CIRC_UiV2BentoGridPickerChip_OUT_bento_grid_html
+    end
+    subgraph CIRC_UiV2EndpointAccountChip["UiV2EndpointAccountChip (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2EndpointAccountChip_IN_endpoint_account_req(["endpoint_account_req"])
+        CIRC_UiV2EndpointAccountChip_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2EndpointAccountChip_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2EndpointAccountChip_OUT_endpoint_account_html(["endpoint_account_html"])
+        CIRC_UiV2EndpointAccountChip_IN_endpoint_account_req -->|"endpoint_account_req"| CIRC_UiV2EndpointAccountChip_ui_l0_view_guard
+        CIRC_UiV2EndpointAccountChip_ui_l0_view_guard -->|"validated_endpoint_account"| CIRC_UiV2EndpointAccountChip_ui_l0_dom_projection
+        CIRC_UiV2EndpointAccountChip_ui_l0_dom_projection -->|"endpoint_account_html"| CIRC_UiV2EndpointAccountChip_OUT_endpoint_account_html
+    end
+    subgraph CIRC_UiV2McpPickerChip["UiV2McpPickerChip (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2McpPickerChip_IN_mcp_picker_req(["mcp_picker_req"])
+        CIRC_UiV2McpPickerChip_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2McpPickerChip_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2McpPickerChip_OUT_mcp_picker_html(["mcp_picker_html"])
+        CIRC_UiV2McpPickerChip_IN_mcp_picker_req -->|"mcp_picker_req"| CIRC_UiV2McpPickerChip_ui_l0_view_guard
+        CIRC_UiV2McpPickerChip_ui_l0_view_guard -->|"validated_mcp_picker"| CIRC_UiV2McpPickerChip_ui_l0_dom_projection
+        CIRC_UiV2McpPickerChip_ui_l0_dom_projection -->|"mcp_picker_html"| CIRC_UiV2McpPickerChip_OUT_mcp_picker_html
+    end
+    subgraph CIRC_UiV2PillTabStripChip["UiV2PillTabStripChip (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2PillTabStripChip_IN_pill_tab_req(["pill_tab_req"])
+        CIRC_UiV2PillTabStripChip_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2PillTabStripChip_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2PillTabStripChip_OUT_pill_tab_html(["pill_tab_html"])
+        CIRC_UiV2PillTabStripChip_IN_pill_tab_req -->|"pill_tab_req"| CIRC_UiV2PillTabStripChip_ui_l0_view_guard
+        CIRC_UiV2PillTabStripChip_ui_l0_view_guard -->|"validated_pill_tab"| CIRC_UiV2PillTabStripChip_ui_l0_dom_projection
+        CIRC_UiV2PillTabStripChip_ui_l0_dom_projection -->|"pill_tab_html"| CIRC_UiV2PillTabStripChip_OUT_pill_tab_html
+    end
+    subgraph CIRC_UiV2PlanarGroupListChip["UiV2PlanarGroupListChip (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2PlanarGroupListChip_IN_planar_group_req(["planar_group_req"])
+        CIRC_UiV2PlanarGroupListChip_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2PlanarGroupListChip_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2PlanarGroupListChip_OUT_planar_group_html(["planar_group_html"])
+        CIRC_UiV2PlanarGroupListChip_IN_planar_group_req -->|"planar_group_req"| CIRC_UiV2PlanarGroupListChip_ui_l0_view_guard
+        CIRC_UiV2PlanarGroupListChip_ui_l0_view_guard -->|"validated_planar_group"| CIRC_UiV2PlanarGroupListChip_ui_l0_dom_projection
+        CIRC_UiV2PlanarGroupListChip_ui_l0_dom_projection -->|"planar_group_html"| CIRC_UiV2PlanarGroupListChip_OUT_planar_group_html
+    end
+    subgraph CIRC_UiV2PresentDeliverableChip["UiV2PresentDeliverableChip (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2PresentDeliverableChip_IN_present_deliverable_req(["present_deliverable_req"])
+        CIRC_UiV2PresentDeliverableChip_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2PresentDeliverableChip_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2PresentDeliverableChip_OUT_present_deliverable_html(["present_deliverable_html"])
+        CIRC_UiV2PresentDeliverableChip_IN_present_deliverable_req -->|"present_deliverable_req"| CIRC_UiV2PresentDeliverableChip_ui_l0_view_guard
+        CIRC_UiV2PresentDeliverableChip_ui_l0_view_guard -->|"validated_present_deliverable"| CIRC_UiV2PresentDeliverableChip_ui_l0_dom_projection
+        CIRC_UiV2PresentDeliverableChip_ui_l0_dom_projection -->|"present_deliverable_html"| CIRC_UiV2PresentDeliverableChip_OUT_present_deliverable_html
+    end
+    subgraph CIRC_UiV2ProviderModelPickerChip["UiV2ProviderModelPickerChip (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2ProviderModelPickerChip_IN_provider_picker_req(["provider_picker_req"])
+        CIRC_UiV2ProviderModelPickerChip_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2ProviderModelPickerChip_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2ProviderModelPickerChip_OUT_provider_picker_html(["provider_picker_html"])
+        CIRC_UiV2ProviderModelPickerChip_IN_provider_picker_req -->|"provider_picker_req"| CIRC_UiV2ProviderModelPickerChip_ui_l0_view_guard
+        CIRC_UiV2ProviderModelPickerChip_ui_l0_view_guard -->|"validated_provider_picker"| CIRC_UiV2ProviderModelPickerChip_ui_l0_dom_projection
+        CIRC_UiV2ProviderModelPickerChip_ui_l0_dom_projection -->|"provider_picker_html"| CIRC_UiV2ProviderModelPickerChip_OUT_provider_picker_html
+    end
+    subgraph CIRC_UiV2StatusSemanticChip["UiV2StatusSemanticChip (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2StatusSemanticChip_IN_status_semantic_req(["status_semantic_req"])
+        CIRC_UiV2StatusSemanticChip_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2StatusSemanticChip_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2StatusSemanticChip_OUT_status_semantic_html(["status_semantic_html"])
+        CIRC_UiV2StatusSemanticChip_IN_status_semantic_req -->|"status_semantic_req"| CIRC_UiV2StatusSemanticChip_ui_l0_view_guard
+        CIRC_UiV2StatusSemanticChip_ui_l0_view_guard -->|"validated_status_semantic"| CIRC_UiV2StatusSemanticChip_ui_l0_dom_projection
+        CIRC_UiV2StatusSemanticChip_ui_l0_dom_projection -->|"status_semantic_html"| CIRC_UiV2StatusSemanticChip_OUT_status_semantic_html
+    end
+    subgraph CIRC_UiV2TaskActionStripChip["UiV2TaskActionStripChip (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2TaskActionStripChip_IN_task_action_req(["task_action_req"])
+        CIRC_UiV2TaskActionStripChip_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2TaskActionStripChip_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2TaskActionStripChip_OUT_task_action_html(["task_action_html"])
+        CIRC_UiV2TaskActionStripChip_IN_task_action_req -->|"task_action_req"| CIRC_UiV2TaskActionStripChip_ui_l0_view_guard
+        CIRC_UiV2TaskActionStripChip_ui_l0_view_guard -->|"validated_task_action"| CIRC_UiV2TaskActionStripChip_ui_l0_dom_projection
+        CIRC_UiV2TaskActionStripChip_ui_l0_dom_projection -->|"task_action_html"| CIRC_UiV2TaskActionStripChip_OUT_task_action_html
+    end
+    subgraph CIRC_UiV2ToolTraceFoldChip["UiV2ToolTraceFoldChip (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2ToolTraceFoldChip_IN_tool_trace_req(["tool_trace_req"])
+        CIRC_UiV2ToolTraceFoldChip_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2ToolTraceFoldChip_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2ToolTraceFoldChip_OUT_tool_trace_html(["tool_trace_html"])
+        CIRC_UiV2ToolTraceFoldChip_IN_tool_trace_req -->|"tool_trace_req"| CIRC_UiV2ToolTraceFoldChip_ui_l0_view_guard
+        CIRC_UiV2ToolTraceFoldChip_ui_l0_view_guard -->|"validated_tool_trace"| CIRC_UiV2ToolTraceFoldChip_ui_l0_dom_projection
+        CIRC_UiV2ToolTraceFoldChip_ui_l0_dom_projection -->|"tool_trace_html"| CIRC_UiV2ToolTraceFoldChip_OUT_tool_trace_html
     end
     subgraph CIRC_UiBoardProjectionChip["UiBoardProjectionChip (cold: UiProjectionPolicyTable)"]
         CIRC_UiBoardProjectionChip_IN_ui_input(["ui_input"])
@@ -1393,6 +1703,9 @@ flowchart TD
     OBJ_KernelTomlConfig[("KernelTomlConfig")]
     OBJ_CodeIntelAndErrorSamples[("CodeIntelAndErrorSamples")]
     OBJ_AgentAllowedPathsAndNicknames[("AgentAllowedPathsAndNicknames")]
+    OBJ_TechMasterEvolution[("TechMasterEvolution")]
+    OBJ_HotOverrideAsset[("HotOverrideAsset")]
+    OBJ_ConnectionRouteState[("ConnectionRouteState")]
     OBJ_workspace_scopes_bug -->|"Workspace"| OBJ_scopes
     OBJ_workspace_scopes_ticket -->|"Workspace"| OBJ_scopes
     OBJ_autodispatch_throttles_bug -->|"AutoDispatchState"| OBJ_throttles
@@ -1427,15 +1740,25 @@ flowchart TD
     FLOW_C_S5ToolBatchBudgetAndFileChangeChip --> WASM_inference_budget_chip_0_1_0
     FLOW_C_S4TimerWakeSettlementChip["Circuit: S4TimerWakeSettlementChip"]
     FLOW_C_S4DependencyDependentsSelectorChip["Circuit: S4DependencyDependentsSelectorChip"]
-    FLOW_C_S10ProviderSelect["Circuit: S10ProviderSelect"]
-    FLOW_C_S10ProviderFailover["Circuit: S10ProviderFailover"]
+    FLOW_C_SharedFsmTransitionChip["Circuit: SharedFsmTransitionChip"]
+    FLOW_C_SharedTimeWindowChip["Circuit: SharedTimeWindowChip"]
+    FLOW_C_SharedActorRoleChip["Circuit: SharedActorRoleChip"]
+    FLOW_C_SharedTaskLifecycleChip["Circuit: SharedTaskLifecycleChip"]
+    FLOW_C_SharedTaskLifecycleChip --> OBJ_Task
+    FLOW_C_SharedProjectScopeChip["Circuit: SharedProjectScopeChip"]
+    FLOW_C_SharedReviewReceiptChip["Circuit: SharedReviewReceiptChip"]
+    FLOW_C_SharedTaskCardProjectionChip["Circuit: SharedTaskCardProjectionChip"]
+    FLOW_C_SharedTaskCardProjectionChip --> OBJ_Task
     FLOW_C_S10ProviderCongestionFeedback["Circuit: S10ProviderCongestionFeedback"]
+    FLOW_C_S10ProviderFailover["Circuit: S10ProviderFailover"]
+    FLOW_C_S10ProviderSelect["Circuit: S10ProviderSelect"]
     FLOW_C_S11UpstreamDepReadinessPlan["Circuit: S11UpstreamDepReadinessPlan"]
     FLOW_C_S11GraphSemanticAbstractionPlan["Circuit: S11GraphSemanticAbstractionPlan"]
     FLOW_C_S11GraphCriticalPathPlan["Circuit: S11GraphCriticalPathPlan"]
-    FLOW_C_S11ProjectOverview["Circuit: S11ProjectOverview"]
-    FLOW_C_S11MemberDualStatus["Circuit: S11MemberDualStatus"]
+    FLOW_C_S11ProjectBoard["Circuit: S11ProjectBoard"]
     FLOW_C_S11ExecutionGraph["Circuit: S11ExecutionGraph"]
+    FLOW_C_S11MemberDualStatus["Circuit: S11MemberDualStatus"]
+    FLOW_C_S11ProjectOverview["Circuit: S11ProjectOverview"]
     FLOW_C_S11BoardProjection["Circuit: S11BoardProjection"]
     FLOW_C_S11BugViewProjection["Circuit: S11BugViewProjection"]
     FLOW_C_S11BugViewProjection --> OBJ_Bug
@@ -1471,20 +1794,22 @@ flowchart TD
     FLOW_C_S3TicketDispatch --> OBJ_Ticket
     FLOW_C_S3TicketSettlement["Circuit: S3TicketSettlement"]
     FLOW_C_S3TicketSettlement --> OBJ_Ticket
+    FLOW_C_S3InFlightTicketIdsPlan["Circuit: S3InFlightTicketIdsPlan"]
+    FLOW_C_S3InFlightTicketIdsPlan --> OBJ_Ticket
     FLOW_C_S4TaskCloseSettlementPlan["Circuit: S4TaskCloseSettlementPlan"]
     FLOW_C_S4TaskCloseSettlementPlan --> OBJ_Task
     FLOW_C_S2StorageRetentionSweepPlan["Circuit: S2StorageRetentionSweepPlan"]
-    FLOW_C_S4TaskCreateAdmission["Circuit: S4TaskCreateAdmission"]
-    FLOW_C_S4TaskCreateAdmission --> OBJ_Task
-    FLOW_C_S4TaskWakeup["Circuit: S4TaskWakeup"]
-    FLOW_C_S4TaskWakeup --> OBJ_Task
-    FLOW_C_S4TaskMutation["Circuit: S4TaskMutation"]
-    FLOW_C_S4TaskMutation --> OBJ_Task
     FLOW_C_S4TaskCloseTurn["Circuit: S4TaskCloseTurn"]
     FLOW_C_S4TaskCloseTurn --> OBJ_Task
     FLOW_C_S4TaskCloseTurn --> OBJ_Turn
+    FLOW_C_S4TaskCreateAdmission["Circuit: S4TaskCreateAdmission"]
+    FLOW_C_S4TaskCreateAdmission --> OBJ_Task
     FLOW_C_S4DeadUpstreamAuditDispatch["Circuit: S4DeadUpstreamAuditDispatch"]
     FLOW_C_S4DeadUpstreamCleanupHandoff["Circuit: S4DeadUpstreamCleanupHandoff"]
+    FLOW_C_S4TaskMutation["Circuit: S4TaskMutation"]
+    FLOW_C_S4TaskMutation --> OBJ_Task
+    FLOW_C_S4TaskWakeup["Circuit: S4TaskWakeup"]
+    FLOW_C_S4TaskWakeup --> OBJ_Task
     FLOW_C_S4SwarmTaskSpawn["Circuit: S4SwarmTaskSpawn"]
     FLOW_C_S4SwarmTaskSpawn --> OBJ_Task
     FLOW_C_S5DelegatedTurnFinishPlan["Circuit: S5DelegatedTurnFinishPlan"]
@@ -1502,41 +1827,41 @@ flowchart TD
     FLOW_C_S5TicketDeliveryAcceptancePlan --> OBJ_Ticket
     FLOW_C_S5CascadeCloseChildrenPlan["Circuit: S5CascadeCloseChildrenPlan"]
     FLOW_C_S5ToolSandboxPlan["Circuit: S5ToolSandboxPlan"]
+    FLOW_C_S5AgyContextPreparationPlan["Circuit: S5AgyContextPreparationPlan"]
+    FLOW_C_S5AgyContextPreparationPlan --> OBJ_Turn
     FLOW_C_S5TurnContextPrefixAndResumePlan["Circuit: S5TurnContextPrefixAndResumePlan"]
     FLOW_C_S5TurnContextPrefixAndResumePlan --> OBJ_Turn
-    FLOW_C_S5TurnContextTailProjectionPlan["Circuit: S5TurnContextTailProjectionPlan"]
-    FLOW_C_S5TurnContextTailProjectionPlan --> OBJ_Turn
+    FLOW_C_S5CheckpointRotationCommitPlan["Circuit: S5CheckpointRotationCommitPlan"]
+    FLOW_C_S5CheckpointRotationCommitPlan --> OBJ_Turn
     FLOW_C_S5StepContextBudgetPlan["Circuit: S5StepContextBudgetPlan"]
     FLOW_C_S5StepContextBudgetPlan --> OBJ_Turn
     WASM_inference_budget_chip[["Sealed WASM: inference-budget-chip"]]
     FLOW_C_S5StepContextBudgetPlan --> WASM_inference_budget_chip
     WASM_inference_budget_chip_0_1_0[["Sealed WASM: inference-budget-chip@0.1.0"]]
     FLOW_C_S5StepContextBudgetPlan --> WASM_inference_budget_chip_0_1_0
-    FLOW_C_S5AgyContextPreparationPlan["Circuit: S5AgyContextPreparationPlan"]
-    FLOW_C_S5AgyContextPreparationPlan --> OBJ_Turn
-    FLOW_C_S5CheckpointRotationCommitPlan["Circuit: S5CheckpointRotationCommitPlan"]
-    FLOW_C_S5CheckpointRotationCommitPlan --> OBJ_Turn
+    FLOW_C_S5TurnContextTailProjectionPlan["Circuit: S5TurnContextTailProjectionPlan"]
+    FLOW_C_S5TurnContextTailProjectionPlan --> OBJ_Turn
     FLOW_C_S5OwnershipReturnSettlement["Circuit: S5OwnershipReturnSettlement"]
     FLOW_C_S5OwnershipReturnSettlement --> OBJ_Turn
     FLOW_C_S5HybridPeerHandoffSettlement["Circuit: S5HybridPeerHandoffSettlement"]
     FLOW_C_S5HybridPeerHandoffSettlement --> OBJ_Turn
     FLOW_C_S5PiRpcTurnSettlement["Circuit: S5PiRpcTurnSettlement"]
     FLOW_C_S5PiRpcTurnSettlement --> OBJ_Turn
-    FLOW_C_S5ToolExecGate["Circuit: S5ToolExecGate"]
-    FLOW_C_S5ToolExecGate --> OBJ_Turn
-    FLOW_C_S5StreamStepRoute["Circuit: S5StreamStepRoute"]
-    FLOW_C_S5StreamStepRoute --> OBJ_Turn
-    FLOW_C_S5ReviewAcceptance["Circuit: S5ReviewAcceptance"]
-    FLOW_C_S5ReviewAcceptance --> OBJ_Turn
     FLOW_C_S5CheckpointRotationResponse["Circuit: S5CheckpointRotationResponse"]
     FLOW_C_S5CheckpointRotationResponse --> OBJ_Turn
+    FLOW_C_S5ReviewAcceptance["Circuit: S5ReviewAcceptance"]
+    FLOW_C_S5ReviewAcceptance --> OBJ_Turn
     FLOW_C_S5ReviewTierPlan["Circuit: S5ReviewTierPlan"]
     FLOW_C_S5ReviewTierPlan --> OBJ_Turn
-    FLOW_C_S6EscalationTriage["Circuit: S6EscalationTriage"]
-    FLOW_C_S6InboxIntake["Circuit: S6InboxIntake"]
-    FLOW_C_S6ChatIntakeRoute["Circuit: S6ChatIntakeRoute"]
+    FLOW_C_S5StreamStepRoute["Circuit: S5StreamStepRoute"]
+    FLOW_C_S5StreamStepRoute --> OBJ_Turn
+    FLOW_C_S5ToolExecGate["Circuit: S5ToolExecGate"]
+    FLOW_C_S5ToolExecGate --> OBJ_Turn
     FLOW_C_S6ApprovalResolutionPlan["Circuit: S6ApprovalResolutionPlan"]
     FLOW_C_S6ApprovalResolutionPlan --> OBJ_Approval
+    FLOW_C_S6ChatIntakeRoute["Circuit: S6ChatIntakeRoute"]
+    FLOW_C_S6EscalationTriage["Circuit: S6EscalationTriage"]
+    FLOW_C_S6InboxIntake["Circuit: S6InboxIntake"]
     FLOW_C_S6IntakeSettlement["Circuit: S6IntakeSettlement"]
     FLOW_C_S7BootRecoveryPlan["Circuit: S7BootRecoveryPlan"]
     FLOW_C_S7WatchdogSweep["Circuit: S7WatchdogSweep"]
@@ -1557,6 +1882,25 @@ flowchart TD
     FLOW_C_S9ClusterRoute["Circuit: S9ClusterRoute"]
     FLOW_C_S9BrowserOpPlan["Circuit: S9BrowserOpPlan"]
     FLOW_C_S9BrowserTakeoverPlan["Circuit: S9BrowserTakeoverPlan"]
+    FLOW_C_UiV2AppShellCircuit["Circuit: UiV2AppShellCircuit"]
+    FLOW_C_UiV2BorderlessStreamCircuit["Circuit: UiV2BorderlessStreamCircuit"]
+    FLOW_C_UiV2CeoPulseCkptCircuit["Circuit: UiV2CeoPulseCkptCircuit"]
+    FLOW_C_UiV2ComposerInjectCircuit["Circuit: UiV2ComposerInjectCircuit"]
+    FLOW_C_UiV2DualLayerSettingsCircuit["Circuit: UiV2DualLayerSettingsCircuit"]
+    FLOW_C_UiV2ProjectGlobalPanelsCircuit["Circuit: UiV2ProjectGlobalPanelsCircuit"]
+    FLOW_C_UiV2SpaceIndexCircuit["Circuit: UiV2SpaceIndexCircuit"]
+    FLOW_C_UiV2BatchTriageListChip["Circuit: UiV2BatchTriageListChip"]
+    FLOW_C_UiV2BentoGridPickerChip["Circuit: UiV2BentoGridPickerChip"]
+    FLOW_C_UiV2EndpointAccountChip["Circuit: UiV2EndpointAccountChip"]
+    FLOW_C_UiV2McpPickerChip["Circuit: UiV2McpPickerChip"]
+    FLOW_C_UiV2PillTabStripChip["Circuit: UiV2PillTabStripChip"]
+    FLOW_C_UiV2PlanarGroupListChip["Circuit: UiV2PlanarGroupListChip"]
+    FLOW_C_UiV2PresentDeliverableChip["Circuit: UiV2PresentDeliverableChip"]
+    FLOW_C_UiV2ProviderModelPickerChip["Circuit: UiV2ProviderModelPickerChip"]
+    FLOW_C_UiV2StatusSemanticChip["Circuit: UiV2StatusSemanticChip"]
+    FLOW_C_UiV2TaskActionStripChip["Circuit: UiV2TaskActionStripChip"]
+    FLOW_C_UiV2TaskActionStripChip --> OBJ_Task
+    FLOW_C_UiV2ToolTraceFoldChip["Circuit: UiV2ToolTraceFoldChip"]
     FLOW_C_UiBoardProjectionChip["Circuit: UiBoardProjectionChip"]
     FLOW_C_UiCeoFabStateChip["Circuit: UiCeoFabStateChip"]
     FLOW_C_UiComposerSubmitCircuit["Circuit: UiComposerSubmitCircuit"]
@@ -1640,6 +1984,11 @@ flowchart LR
     ACT_human -->|"http_api"| PERM_human_http_api__cluster__
     PERM_human_http_api__cluster__ -->|"allow"| TGT_cluster__
     ACT_human(["human"])
+    PERM_human_http_api__connection_route__{"human:http_api->connection_route.*"}
+    TGT_connection_route__[("connection_route.*")]
+    ACT_human -->|"http_api"| PERM_human_http_api__connection_route__
+    PERM_human_http_api__connection_route__ -->|"allow"| TGT_connection_route__
+    ACT_human(["human"])
     PERM_human_http_api__config__{"human:http_api->config.*"}
     TGT_config__[("config.*")]
     ACT_human -->|"http_api"| PERM_human_http_api__config__
@@ -1660,6 +2009,11 @@ flowchart LR
     ACT_human -->|"http_api"| PERM_human_http_api__fs__
     PERM_human_http_api__fs__ -->|"allow"| TGT_fs__
     ACT_human(["human"])
+    PERM_human_http_api__hot_override__{"human:http_api->hot_override.*"}
+    TGT_hot_override__[("hot_override.*")]
+    ACT_human -->|"http_api"| PERM_human_http_api__hot_override__
+    PERM_human_http_api__hot_override__ -->|"allow"| TGT_hot_override__
+    ACT_human(["human"])
     PERM_human_http_api__memory__{"human:http_api->memory.*"}
     TGT_memory__[("memory.*")]
     ACT_human -->|"http_api"| PERM_human_http_api__memory__
@@ -1679,6 +2033,11 @@ flowchart LR
     TGT_patrol__[("patrol.*")]
     ACT_human -->|"http_api"| PERM_human_http_api__patrol__
     PERM_human_http_api__patrol__ -->|"allow"| TGT_patrol__
+    ACT_human(["human"])
+    PERM_human_http_api__mcp__{"human:http_api->mcp.*"}
+    TGT_mcp__[("mcp.*")]
+    ACT_human -->|"http_api"| PERM_human_http_api__mcp__
+    PERM_human_http_api__mcp__ -->|"allow"| TGT_mcp__
     ACT_human(["human"])
     PERM_human_http_api__project__{"human:http_api->project.*"}
     TGT_project__[("project.*")]
@@ -1750,6 +2109,11 @@ flowchart LR
     ACT_human -->|"http_query"| PERM_human_http_query__cluster__
     PERM_human_http_query__cluster__ -->|"allow"| TGT_cluster__
     ACT_human(["human"])
+    PERM_human_http_query__connection_route__{"human:http_query->connection_route.*"}
+    TGT_connection_route__[("connection_route.*")]
+    ACT_human -->|"http_query"| PERM_human_http_query__connection_route__
+    PERM_human_http_query__connection_route__ -->|"allow"| TGT_connection_route__
+    ACT_human(["human"])
     PERM_human_http_query__daemon__{"human:http_query->daemon.*"}
     TGT_daemon__[("daemon.*")]
     ACT_human -->|"http_query"| PERM_human_http_query__daemon__
@@ -1799,6 +2163,16 @@ flowchart LR
     TGT_task__[("task.*")]
     ACT_human -->|"http_query"| PERM_human_http_query__task__
     PERM_human_http_query__task__ -->|"allow"| TGT_task__
+    ACT_human(["human"])
+    PERM_human_http_query__tech_master_evolution__{"human:http_query->tech_master_evolution.*"}
+    TGT_tech_master_evolution__[("tech_master_evolution.*")]
+    ACT_human -->|"http_query"| PERM_human_http_query__tech_master_evolution__
+    PERM_human_http_query__tech_master_evolution__ -->|"allow"| TGT_tech_master_evolution__
+    ACT_human(["human"])
+    PERM_human_http_query__hot_override__{"human:http_query->hot_override.*"}
+    TGT_hot_override__[("hot_override.*")]
+    ACT_human -->|"http_query"| PERM_human_http_query__hot_override__
+    PERM_human_http_query__hot_override__ -->|"allow"| TGT_hot_override__
     ACT_human(["human"])
     PERM_human_http_query__vault__{"human:http_query->vault.*"}
     TGT_vault__[("vault.*")]
@@ -1920,6 +2294,11 @@ flowchart LR
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__task__
     PERM_any_kernel_tool__task__ -->|"allow"| TGT_task__
     ACT_any(["any"])
+    PERM_any_kernel_tool__tech_master__{"any:kernel_tool->tech_master.*"}
+    TGT_tech_master__[("tech_master.*")]
+    ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__tech_master__
+    PERM_any_kernel_tool__tech_master__ -->|"allow"| TGT_tech_master__
+    ACT_any(["any"])
     PERM_any_kernel_tool__ticket__{"any:kernel_tool->ticket.*"}
     TGT_ticket__[("ticket.*")]
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__ticket__
@@ -1929,6 +2308,11 @@ flowchart LR
     TGT_timer__[("timer.*")]
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__timer__
     PERM_any_kernel_tool__timer__ -->|"allow"| TGT_timer__
+    ACT_any(["any"])
+    PERM_any_kernel_tool__tool__{"any:kernel_tool->tool.*"}
+    TGT_tool__[("tool.*")]
+    ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__tool__
+    PERM_any_kernel_tool__tool__ -->|"allow"| TGT_tool__
     ACT_any(["any"])
     PERM_any_kernel_tool__turn__{"any:kernel_tool->turn.*"}
     TGT_turn__[("turn.*")]
@@ -2155,6 +2539,31 @@ flowchart LR
     ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_safety_guard
     PERM_http_client_http_gateway___api_safety_guard -->|"allow"| TGT__api_safety_guard
     ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_mcp_servers{"http_client:http_gateway->/api/mcp/servers"}
+    TGT__api_mcp_servers[("/api/mcp/servers")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_mcp_servers
+    PERM_http_client_http_gateway___api_mcp_servers -->|"allow"| TGT__api_mcp_servers
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_mcp_servers__name_{"http_client:http_gateway->/api/mcp/servers/{name}"}
+    TGT__api_mcp_servers__name_[("/api/mcp/servers/{name}")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_mcp_servers__name_
+    PERM_http_client_http_gateway___api_mcp_servers__name_ -->|"allow"| TGT__api_mcp_servers__name_
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_mcp_servers__name__probe{"http_client:http_gateway->/api/mcp/servers/{name}/probe"}
+    TGT__api_mcp_servers__name__probe[("/api/mcp/servers/{name}/probe")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_mcp_servers__name__probe
+    PERM_http_client_http_gateway___api_mcp_servers__name__probe -->|"allow"| TGT__api_mcp_servers__name__probe
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_mcp_external_candidates{"http_client:http_gateway->/api/mcp/external-candidates"}
+    TGT__api_mcp_external_candidates[("/api/mcp/external-candidates")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_mcp_external_candidates
+    PERM_http_client_http_gateway___api_mcp_external_candidates -->|"allow"| TGT__api_mcp_external_candidates
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_mcp_import{"http_client:http_gateway->/api/mcp/import"}
+    TGT__api_mcp_import[("/api/mcp/import")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_mcp_import
+    PERM_http_client_http_gateway___api_mcp_import -->|"allow"| TGT__api_mcp_import
+    ACT_http_client(["http_client"])
     PERM_http_client_http_gateway___api_workspaces{"http_client:http_gateway->/api/workspaces"}
     TGT__api_workspaces[("/api/workspaces")]
     ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_workspaces
@@ -2364,6 +2773,16 @@ flowchart LR
     TGT_ZTERM_HTTP_REQ_TOPIC[("ZTERM_HTTP_REQ_TOPIC")]
     ACT_cluster_peer -->|"zterm_envelope"| PERM_cluster_peer_zterm_envelope__ZTERM_HTTP_REQ_TOPIC
     PERM_cluster_peer_zterm_envelope__ZTERM_HTTP_REQ_TOPIC -->|"allow"| TGT_ZTERM_HTTP_REQ_TOPIC
+    ACT_cluster_peer(["cluster_peer"])
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_OFFER_TOPIC{"cluster_peer:zterm_envelope->ZTERM_UDP_OFFER_TOPIC"}
+    TGT_ZTERM_UDP_OFFER_TOPIC[("ZTERM_UDP_OFFER_TOPIC")]
+    ACT_cluster_peer -->|"zterm_envelope"| PERM_cluster_peer_zterm_envelope__ZTERM_UDP_OFFER_TOPIC
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_OFFER_TOPIC -->|"allow"| TGT_ZTERM_UDP_OFFER_TOPIC
+    ACT_cluster_peer(["cluster_peer"])
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_ANSWER_TOPIC{"cluster_peer:zterm_envelope->ZTERM_UDP_ANSWER_TOPIC"}
+    TGT_ZTERM_UDP_ANSWER_TOPIC[("ZTERM_UDP_ANSWER_TOPIC")]
+    ACT_cluster_peer -->|"zterm_envelope"| PERM_cluster_peer_zterm_envelope__ZTERM_UDP_ANSWER_TOPIC
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_ANSWER_TOPIC -->|"allow"| TGT_ZTERM_UDP_ANSWER_TOPIC
     ACT_cluster_peer(["cluster_peer"])
     PERM_cluster_peer_zterm_envelope__ZTERM_HTTP_RESP_TOPIC{"cluster_peer:zterm_envelope->ZTERM_HTTP_RESP_TOPIC"}
     TGT_ZTERM_HTTP_RESP_TOPIC[("ZTERM_HTTP_RESP_TOPIC")]
@@ -2618,12 +3037,36 @@ flowchart LR
     PERM_any_kernel_tool__session__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__swarm__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__tech_master__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__ticket__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__timer__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__tool__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PCIRC_SharedFsmTransitionChip["SharedFsmTransitionChip (Pure)"]
+    PERM____deny -->|allows| PCIRC_SharedFsmTransitionChip
+    PCIRC_SharedTaskLifecycleChip["SharedTaskLifecycleChip (Pure)"]
+    PERM_any_kernel_tool__task__ -->|allows| PCIRC_SharedTaskLifecycleChip
+    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_SharedTaskLifecycleChip
+    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_SharedTaskLifecycleChip
+    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_SharedTaskLifecycleChip
+    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_SharedTaskLifecycleChip
+    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_SharedTaskLifecycleChip
+    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_SharedTaskLifecycleChip
+    PERM_human_http_api__task__ -->|allows| PCIRC_SharedTaskLifecycleChip
+    PERM_human_http_query__task__ -->|allows| PCIRC_SharedTaskLifecycleChip
+    PCIRC_SharedTaskCardProjectionChip["SharedTaskCardProjectionChip (Pure)"]
+    PERM_any_kernel_tool__task__ -->|allows| PCIRC_SharedTaskCardProjectionChip
+    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_SharedTaskCardProjectionChip
+    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_SharedTaskCardProjectionChip
+    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_SharedTaskCardProjectionChip
+    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_SharedTaskCardProjectionChip
+    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_SharedTaskCardProjectionChip
+    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_SharedTaskCardProjectionChip
+    PERM_human_http_api__task__ -->|allows| PCIRC_SharedTaskCardProjectionChip
+    PERM_human_http_query__task__ -->|allows| PCIRC_SharedTaskCardProjectionChip
     PCIRC_S11BugViewProjection["S11BugViewProjection (Pure)"]
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S11BugViewProjection
     PERM_http_client_http_gateway___api_agents__key__debug_context -->|allows| PCIRC_S11BugViewProjection
@@ -2653,8 +3096,10 @@ flowchart LR
     PERM_any_kernel_tool__session__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__swarm__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_S11LiveToolStepPlan
+    PERM_any_kernel_tool__tech_master__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__ticket__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__timer__ -->|allows| PCIRC_S11LiveToolStepPlan
+    PERM_any_kernel_tool__tool__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S11LiveToolStepPlan
@@ -2709,6 +3154,8 @@ flowchart LR
     PERM_cluster_peer_zterm_envelope__ZTERM_HTTP_RESP_TOPIC -->|allows| PCIRC_S3RemoteTicketRecoveryPlan
     PERM_cluster_peer_zterm_envelope__ZTERM_SSE_EVENT_TOPIC -->|allows| PCIRC_S3RemoteTicketRecoveryPlan
     PERM_cluster_peer_zterm_envelope__ZTERM_SSE_SUB_TOPIC -->|allows| PCIRC_S3RemoteTicketRecoveryPlan
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_ANSWER_TOPIC -->|allows| PCIRC_S3RemoteTicketRecoveryPlan
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_OFFER_TOPIC -->|allows| PCIRC_S3RemoteTicketRecoveryPlan
     PERM_cluster_peer_zterm_envelope__comm_send -->|allows| PCIRC_S3RemoteTicketRecoveryPlan
     PERM_cluster_peer_zterm_envelope__provider_error -->|allows| PCIRC_S3RemoteTicketRecoveryPlan
     PERM_cluster_peer_zterm_envelope__qqbot_inbound -->|allows| PCIRC_S3RemoteTicketRecoveryPlan
@@ -2728,6 +3175,8 @@ flowchart LR
     PERM_cluster_peer_zterm_envelope__ZTERM_HTTP_RESP_TOPIC -->|allows| PCIRC_S3IncomingTicketReportSettlementPlan
     PERM_cluster_peer_zterm_envelope__ZTERM_SSE_EVENT_TOPIC -->|allows| PCIRC_S3IncomingTicketReportSettlementPlan
     PERM_cluster_peer_zterm_envelope__ZTERM_SSE_SUB_TOPIC -->|allows| PCIRC_S3IncomingTicketReportSettlementPlan
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_ANSWER_TOPIC -->|allows| PCIRC_S3IncomingTicketReportSettlementPlan
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_OFFER_TOPIC -->|allows| PCIRC_S3IncomingTicketReportSettlementPlan
     PERM_cluster_peer_zterm_envelope__comm_send -->|allows| PCIRC_S3IncomingTicketReportSettlementPlan
     PERM_cluster_peer_zterm_envelope__provider_error -->|allows| PCIRC_S3IncomingTicketReportSettlementPlan
     PERM_cluster_peer_zterm_envelope__qqbot_inbound -->|allows| PCIRC_S3IncomingTicketReportSettlementPlan
@@ -2747,6 +3196,8 @@ flowchart LR
     PERM_cluster_peer_zterm_envelope__ZTERM_HTTP_RESP_TOPIC -->|allows| PCIRC_S9ProviderErrorIntakePlan
     PERM_cluster_peer_zterm_envelope__ZTERM_SSE_EVENT_TOPIC -->|allows| PCIRC_S9ProviderErrorIntakePlan
     PERM_cluster_peer_zterm_envelope__ZTERM_SSE_SUB_TOPIC -->|allows| PCIRC_S9ProviderErrorIntakePlan
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_ANSWER_TOPIC -->|allows| PCIRC_S9ProviderErrorIntakePlan
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_OFFER_TOPIC -->|allows| PCIRC_S9ProviderErrorIntakePlan
     PERM_cluster_peer_zterm_envelope__comm_send -->|allows| PCIRC_S9ProviderErrorIntakePlan
     PERM_cluster_peer_zterm_envelope__provider_error -->|allows| PCIRC_S9ProviderErrorIntakePlan
     PERM_cluster_peer_zterm_envelope__qqbot_inbound -->|allows| PCIRC_S9ProviderErrorIntakePlan
@@ -2781,6 +3232,14 @@ flowchart LR
     PERM_cluster_peer_zterm_envelope__ticket_rejected -->|allows| PCIRC_S3TicketSettlement
     PERM_cluster_peer_zterm_envelope__ticket_resolved -->|allows| PCIRC_S3TicketSettlement
     PERM_human_http_api__ticket__ -->|allows| PCIRC_S3TicketSettlement
+    PCIRC_S3InFlightTicketIdsPlan["S3InFlightTicketIdsPlan (Pure)"]
+    PERM_any_kernel_tool__ticket__ -->|allows| PCIRC_S3InFlightTicketIdsPlan
+    PERM_cluster_peer_zterm_envelope__CLUSTER_TICKET_DISPATCH_PROTOC -->|allows| PCIRC_S3InFlightTicketIdsPlan
+    PERM_cluster_peer_zterm_envelope__CLUSTER_TICKET_REPORT_PROTOCOL -->|allows| PCIRC_S3InFlightTicketIdsPlan
+    PERM_cluster_peer_zterm_envelope__ticket_create -->|allows| PCIRC_S3InFlightTicketIdsPlan
+    PERM_cluster_peer_zterm_envelope__ticket_rejected -->|allows| PCIRC_S3InFlightTicketIdsPlan
+    PERM_cluster_peer_zterm_envelope__ticket_resolved -->|allows| PCIRC_S3InFlightTicketIdsPlan
+    PERM_human_http_api__ticket__ -->|allows| PCIRC_S3InFlightTicketIdsPlan
     PCIRC_S4TaskCloseSettlementPlan["S4TaskCloseSettlementPlan (Pure)"]
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4TaskCloseSettlementPlan
     PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4TaskCloseSettlementPlan
@@ -2792,36 +3251,6 @@ flowchart LR
     PERM_human_http_api__task__ -->|allows| PCIRC_S4TaskCloseSettlementPlan
     PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskCloseSettlementPlan
     PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S4TaskCloseSettlementPlan
-    PCIRC_S4TaskCreateAdmission["S4TaskCreateAdmission (Pure)"]
-    PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4TaskCreateAdmission
-    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4TaskCreateAdmission
-    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_S4TaskCreateAdmission
-    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_S4TaskCreateAdmission
-    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_S4TaskCreateAdmission
-    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_S4TaskCreateAdmission
-    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S4TaskCreateAdmission
-    PERM_human_http_api__task__ -->|allows| PCIRC_S4TaskCreateAdmission
-    PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskCreateAdmission
-    PCIRC_S4TaskWakeup["S4TaskWakeup (Pure)"]
-    PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4TaskWakeup
-    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4TaskWakeup
-    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_S4TaskWakeup
-    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_S4TaskWakeup
-    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_S4TaskWakeup
-    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_S4TaskWakeup
-    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S4TaskWakeup
-    PERM_human_http_api__task__ -->|allows| PCIRC_S4TaskWakeup
-    PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskWakeup
-    PCIRC_S4TaskMutation["S4TaskMutation (Pure)"]
-    PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4TaskMutation
-    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4TaskMutation
-    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_S4TaskMutation
-    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_S4TaskMutation
-    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_S4TaskMutation
-    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_S4TaskMutation
-    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S4TaskMutation
-    PERM_human_http_api__task__ -->|allows| PCIRC_S4TaskMutation
-    PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskMutation
     PCIRC_S4TaskCloseTurn["S4TaskCloseTurn (Pure)"]
     PERM____deny -->|allows| PCIRC_S4TaskCloseTurn
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4TaskCloseTurn
@@ -2835,6 +3264,36 @@ flowchart LR
     PERM_human_http_api__task__ -->|allows| PCIRC_S4TaskCloseTurn
     PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskCloseTurn
     PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S4TaskCloseTurn
+    PCIRC_S4TaskCreateAdmission["S4TaskCreateAdmission (Pure)"]
+    PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4TaskCreateAdmission
+    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4TaskCreateAdmission
+    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_S4TaskCreateAdmission
+    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_S4TaskCreateAdmission
+    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_S4TaskCreateAdmission
+    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_S4TaskCreateAdmission
+    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S4TaskCreateAdmission
+    PERM_human_http_api__task__ -->|allows| PCIRC_S4TaskCreateAdmission
+    PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskCreateAdmission
+    PCIRC_S4TaskMutation["S4TaskMutation (Pure)"]
+    PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4TaskMutation
+    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4TaskMutation
+    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_S4TaskMutation
+    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_S4TaskMutation
+    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_S4TaskMutation
+    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_S4TaskMutation
+    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S4TaskMutation
+    PERM_human_http_api__task__ -->|allows| PCIRC_S4TaskMutation
+    PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskMutation
+    PCIRC_S4TaskWakeup["S4TaskWakeup (Pure)"]
+    PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4TaskWakeup
+    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4TaskWakeup
+    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_S4TaskWakeup
+    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_S4TaskWakeup
+    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_S4TaskWakeup
+    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_S4TaskWakeup
+    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S4TaskWakeup
+    PERM_human_http_api__task__ -->|allows| PCIRC_S4TaskWakeup
+    PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskWakeup
     PCIRC_S4SwarmTaskSpawn["S4SwarmTaskSpawn (Pure)"]
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4SwarmTaskSpawn
     PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4SwarmTaskSpawn
@@ -2897,27 +3356,29 @@ flowchart LR
     PERM_any_kernel_tool__session__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__swarm__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_S5ToolSandboxPlan
+    PERM_any_kernel_tool__tech_master__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__ticket__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__timer__ -->|allows| PCIRC_S5ToolSandboxPlan
+    PERM_any_kernel_tool__tool__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_S5ToolSandboxPlan
-    PCIRC_S5TurnContextPrefixAndResumePlan["S5TurnContextPrefixAndResumePlan (Pure)"]
-    PERM____deny -->|allows| PCIRC_S5TurnContextPrefixAndResumePlan
-    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5TurnContextPrefixAndResumePlan
-    PCIRC_S5TurnContextTailProjectionPlan["S5TurnContextTailProjectionPlan (Pure)"]
-    PERM____deny -->|allows| PCIRC_S5TurnContextTailProjectionPlan
-    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5TurnContextTailProjectionPlan
-    PCIRC_S5StepContextBudgetPlan["S5StepContextBudgetPlan (Pure)"]
-    PERM____deny -->|allows| PCIRC_S5StepContextBudgetPlan
-    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5StepContextBudgetPlan
     PCIRC_S5AgyContextPreparationPlan["S5AgyContextPreparationPlan (Pure)"]
     PERM____deny -->|allows| PCIRC_S5AgyContextPreparationPlan
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5AgyContextPreparationPlan
+    PCIRC_S5TurnContextPrefixAndResumePlan["S5TurnContextPrefixAndResumePlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5TurnContextPrefixAndResumePlan
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5TurnContextPrefixAndResumePlan
     PCIRC_S5CheckpointRotationCommitPlan["S5CheckpointRotationCommitPlan (Pure)"]
     PERM____deny -->|allows| PCIRC_S5CheckpointRotationCommitPlan
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5CheckpointRotationCommitPlan
+    PCIRC_S5StepContextBudgetPlan["S5StepContextBudgetPlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5StepContextBudgetPlan
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5StepContextBudgetPlan
+    PCIRC_S5TurnContextTailProjectionPlan["S5TurnContextTailProjectionPlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5TurnContextTailProjectionPlan
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5TurnContextTailProjectionPlan
     PCIRC_S5OwnershipReturnSettlement["S5OwnershipReturnSettlement (Pure)"]
     PERM____deny -->|allows| PCIRC_S5OwnershipReturnSettlement
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5OwnershipReturnSettlement
@@ -2931,6 +3392,8 @@ flowchart LR
     PERM_cluster_peer_zterm_envelope__ZTERM_HTTP_RESP_TOPIC -->|allows| PCIRC_S5HybridPeerHandoffSettlement
     PERM_cluster_peer_zterm_envelope__ZTERM_SSE_EVENT_TOPIC -->|allows| PCIRC_S5HybridPeerHandoffSettlement
     PERM_cluster_peer_zterm_envelope__ZTERM_SSE_SUB_TOPIC -->|allows| PCIRC_S5HybridPeerHandoffSettlement
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_ANSWER_TOPIC -->|allows| PCIRC_S5HybridPeerHandoffSettlement
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_OFFER_TOPIC -->|allows| PCIRC_S5HybridPeerHandoffSettlement
     PERM_cluster_peer_zterm_envelope__comm_send -->|allows| PCIRC_S5HybridPeerHandoffSettlement
     PERM_cluster_peer_zterm_envelope__provider_error -->|allows| PCIRC_S5HybridPeerHandoffSettlement
     PERM_cluster_peer_zterm_envelope__qqbot_inbound -->|allows| PCIRC_S5HybridPeerHandoffSettlement
@@ -2943,36 +3406,15 @@ flowchart LR
     PCIRC_S5PiRpcTurnSettlement["S5PiRpcTurnSettlement (Pure)"]
     PERM____deny -->|allows| PCIRC_S5PiRpcTurnSettlement
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5PiRpcTurnSettlement
-    PCIRC_S5ToolExecGate["S5ToolExecGate (Pure)"]
-    PERM____deny -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__board__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__browser__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__exec__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__memory__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__node__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__permission__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__plan__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__policy__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__qqbot__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__remote__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__review__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__scope__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__session__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__swarm__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__task__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__ticket__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__timer__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__user__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S5ToolExecGate
-    PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_S5ToolExecGate
+    PCIRC_S5CheckpointRotationResponse["S5CheckpointRotationResponse (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5CheckpointRotationResponse
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5CheckpointRotationResponse
+    PCIRC_S5ReviewAcceptance["S5ReviewAcceptance (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5ReviewAcceptance
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5ReviewAcceptance
+    PCIRC_S5ReviewTierPlan["S5ReviewTierPlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5ReviewTierPlan
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5ReviewTierPlan
     PCIRC_S5StreamStepRoute["S5StreamStepRoute (Pure)"]
     PERM____deny -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S5StreamStepRoute
@@ -2997,8 +3439,10 @@ flowchart LR
     PERM_any_kernel_tool__session__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__swarm__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_any_kernel_tool__tech_master__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__ticket__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__timer__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_any_kernel_tool__tool__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S5StreamStepRoute
@@ -3010,6 +3454,8 @@ flowchart LR
     PERM_cluster_peer_zterm_envelope__ZTERM_HTTP_RESP_TOPIC -->|allows| PCIRC_S5StreamStepRoute
     PERM_cluster_peer_zterm_envelope__ZTERM_SSE_EVENT_TOPIC -->|allows| PCIRC_S5StreamStepRoute
     PERM_cluster_peer_zterm_envelope__ZTERM_SSE_SUB_TOPIC -->|allows| PCIRC_S5StreamStepRoute
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_ANSWER_TOPIC -->|allows| PCIRC_S5StreamStepRoute
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_OFFER_TOPIC -->|allows| PCIRC_S5StreamStepRoute
     PERM_cluster_peer_zterm_envelope__comm_send -->|allows| PCIRC_S5StreamStepRoute
     PERM_cluster_peer_zterm_envelope__provider_error -->|allows| PCIRC_S5StreamStepRoute
     PERM_cluster_peer_zterm_envelope__qqbot_inbound -->|allows| PCIRC_S5StreamStepRoute
@@ -3059,6 +3505,11 @@ flowchart LR
     PERM_http_client_http_gateway___api_events -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_health -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_liveness -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_mcp_external_candidates -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_mcp_import -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_mcp_servers -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_mcp_servers__name_ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_mcp_servers__name__probe -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_memory_pending -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_meta -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_nodes -->|allows| PCIRC_S5StreamStepRoute
@@ -3095,9 +3546,12 @@ flowchart LR
     PERM_human_http_api__chat_queue__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__cluster__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__config__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_human_http_api__connection_route__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__daemon__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__design__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__fs__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_human_http_api__hot_override__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_human_http_api__mcp__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__memory__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__memory_conflict__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__node__ -->|allows| PCIRC_S5StreamStepRoute
@@ -3116,9 +3570,11 @@ flowchart LR
     PERM_human_http_query__chat__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__checkpoint__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__cluster__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_human_http_query__connection_route__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__daemon__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__design__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__fs__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_human_http_query__hot_override__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__memory__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__patrol__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__project__ -->|allows| PCIRC_S5StreamStepRoute
@@ -3126,17 +3582,46 @@ flowchart LR
     PERM_human_http_query__qqbot__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__runtime__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__task__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_human_http_query__tech_master_evolution__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__vault__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__zterm__ -->|allows| PCIRC_S5StreamStepRoute
-    PCIRC_S5ReviewAcceptance["S5ReviewAcceptance (Pure)"]
-    PERM____deny -->|allows| PCIRC_S5ReviewAcceptance
-    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5ReviewAcceptance
-    PCIRC_S5CheckpointRotationResponse["S5CheckpointRotationResponse (Pure)"]
-    PERM____deny -->|allows| PCIRC_S5CheckpointRotationResponse
-    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5CheckpointRotationResponse
-    PCIRC_S5ReviewTierPlan["S5ReviewTierPlan (Pure)"]
-    PERM____deny -->|allows| PCIRC_S5ReviewTierPlan
-    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5ReviewTierPlan
+    PCIRC_S5ToolExecGate["S5ToolExecGate (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__board__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__browser__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__exec__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__memory__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__node__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__permission__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__plan__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__policy__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__qqbot__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__remote__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__review__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__scope__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__session__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__swarm__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__task__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__tech_master__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__ticket__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__timer__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__tool__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__user__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_S5ToolExecGate
+    PCIRC_S6ApprovalResolutionPlan["S6ApprovalResolutionPlan (Pure)"]
+    PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S6ApprovalResolutionPlan
+    PERM_external_acp_acp_jsonrpc__ha_approval_resolve -->|allows| PCIRC_S6ApprovalResolutionPlan
+    PERM_http_client_http_gateway___api_approvals_inbox -->|allows| PCIRC_S6ApprovalResolutionPlan
+    PERM_human_http_api__approval_inbox__ -->|allows| PCIRC_S6ApprovalResolutionPlan
     PCIRC_S6ChatIntakeRoute["S6ChatIntakeRoute (Pure)"]
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__ask__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -3160,8 +3645,10 @@ flowchart LR
     PERM_any_kernel_tool__session__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__swarm__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_any_kernel_tool__tech_master__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__ticket__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__timer__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_any_kernel_tool__tool__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -3173,6 +3660,8 @@ flowchart LR
     PERM_cluster_peer_zterm_envelope__ZTERM_HTTP_RESP_TOPIC -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_cluster_peer_zterm_envelope__ZTERM_SSE_EVENT_TOPIC -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_cluster_peer_zterm_envelope__ZTERM_SSE_SUB_TOPIC -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_ANSWER_TOPIC -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_OFFER_TOPIC -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_cluster_peer_zterm_envelope__comm_send -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_cluster_peer_zterm_envelope__provider_error -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_cluster_peer_zterm_envelope__qqbot_inbound -->|allows| PCIRC_S6ChatIntakeRoute
@@ -3222,6 +3711,11 @@ flowchart LR
     PERM_http_client_http_gateway___api_events -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_health -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_liveness -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_mcp_external_candidates -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_mcp_import -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_mcp_servers -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_mcp_servers__name_ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_mcp_servers__name__probe -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_memory_pending -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_meta -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_nodes -->|allows| PCIRC_S6ChatIntakeRoute
@@ -3258,9 +3752,12 @@ flowchart LR
     PERM_human_http_api__chat_queue__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__cluster__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__config__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_human_http_api__connection_route__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__daemon__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__design__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__fs__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_human_http_api__hot_override__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_human_http_api__mcp__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__memory__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__memory_conflict__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__node__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -3279,9 +3776,11 @@ flowchart LR
     PERM_human_http_query__chat__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__checkpoint__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__cluster__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_human_http_query__connection_route__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__daemon__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__design__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__fs__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_human_http_query__hot_override__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__memory__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__patrol__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__project__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -3289,13 +3788,9 @@ flowchart LR
     PERM_human_http_query__qqbot__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__runtime__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__task__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_human_http_query__tech_master_evolution__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__vault__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__zterm__ -->|allows| PCIRC_S6ChatIntakeRoute
-    PCIRC_S6ApprovalResolutionPlan["S6ApprovalResolutionPlan (Pure)"]
-    PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S6ApprovalResolutionPlan
-    PERM_external_acp_acp_jsonrpc__ha_approval_resolve -->|allows| PCIRC_S6ApprovalResolutionPlan
-    PERM_http_client_http_gateway___api_approvals_inbox -->|allows| PCIRC_S6ApprovalResolutionPlan
-    PERM_human_http_api__approval_inbox__ -->|allows| PCIRC_S6ApprovalResolutionPlan
     PCIRC_S8MemorySettlement["S8MemorySettlement (Pure)"]
     PERM_law_memory_no_fs_write_memory__agent -->|allows| PCIRC_S8MemorySettlement
     PCIRC_S8MemoryCurationActivationPlan["S8MemoryCurationActivationPlan (Pure)"]
@@ -3333,8 +3828,10 @@ flowchart LR
     PERM_any_kernel_tool__session__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__swarm__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_any_kernel_tool__tech_master__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__ticket__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__timer__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_any_kernel_tool__tool__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__user__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__vault__ -->|allows| PCIRC_S9ClusterRoute
@@ -3346,6 +3843,8 @@ flowchart LR
     PERM_cluster_peer_zterm_envelope__ZTERM_HTTP_RESP_TOPIC -->|allows| PCIRC_S9ClusterRoute
     PERM_cluster_peer_zterm_envelope__ZTERM_SSE_EVENT_TOPIC -->|allows| PCIRC_S9ClusterRoute
     PERM_cluster_peer_zterm_envelope__ZTERM_SSE_SUB_TOPIC -->|allows| PCIRC_S9ClusterRoute
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_ANSWER_TOPIC -->|allows| PCIRC_S9ClusterRoute
+    PERM_cluster_peer_zterm_envelope__ZTERM_UDP_OFFER_TOPIC -->|allows| PCIRC_S9ClusterRoute
     PERM_cluster_peer_zterm_envelope__comm_send -->|allows| PCIRC_S9ClusterRoute
     PERM_cluster_peer_zterm_envelope__provider_error -->|allows| PCIRC_S9ClusterRoute
     PERM_cluster_peer_zterm_envelope__qqbot_inbound -->|allows| PCIRC_S9ClusterRoute
@@ -3395,6 +3894,11 @@ flowchart LR
     PERM_http_client_http_gateway___api_events -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_health -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_liveness -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_mcp_external_candidates -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_mcp_import -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_mcp_servers -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_mcp_servers__name_ -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_mcp_servers__name__probe -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_memory_pending -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_meta -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_nodes -->|allows| PCIRC_S9ClusterRoute
@@ -3431,9 +3935,12 @@ flowchart LR
     PERM_human_http_api__chat_queue__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__cluster__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__config__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_human_http_api__connection_route__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__daemon__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__design__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__fs__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_human_http_api__hot_override__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_human_http_api__mcp__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__memory__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__memory_conflict__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__node__ -->|allows| PCIRC_S9ClusterRoute
@@ -3452,9 +3959,11 @@ flowchart LR
     PERM_human_http_query__chat__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__checkpoint__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__cluster__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_human_http_query__connection_route__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__daemon__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__design__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__fs__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_human_http_query__hot_override__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__memory__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__patrol__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__project__ -->|allows| PCIRC_S9ClusterRoute
@@ -3462,8 +3971,51 @@ flowchart LR
     PERM_human_http_query__qqbot__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__runtime__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__task__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_human_http_query__tech_master_evolution__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__vault__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__zterm__ -->|allows| PCIRC_S9ClusterRoute
+    PCIRC_UiV2TaskActionStripChip["UiV2TaskActionStripChip (Pure)"]
+    PERM_any_kernel_tool__task__ -->|allows| PCIRC_UiV2TaskActionStripChip
+    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_UiV2TaskActionStripChip
+    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_UiV2TaskActionStripChip
+    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_UiV2TaskActionStripChip
+    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_UiV2TaskActionStripChip
+    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_UiV2TaskActionStripChip
+    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_UiV2TaskActionStripChip
+    PERM_human_http_api__task__ -->|allows| PCIRC_UiV2TaskActionStripChip
+    PERM_human_http_query__task__ -->|allows| PCIRC_UiV2TaskActionStripChip
+    PCIRC_UiV2ToolTraceFoldChip["UiV2ToolTraceFoldChip (Pure)"]
+    PERM____deny -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__approval__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__ask__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__board__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__browser__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__bug__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__comm__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__exec__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__memory__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__node__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__patrol__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__permission__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__plan__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__policy__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__qqbot__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__remote__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__review__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__scope__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__session__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__swarm__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__task__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__tech_master__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__ticket__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__timer__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__tool__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__user__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__vault__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__workspace__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PCIRC_UiPanelOpenTransitionChip["UiPanelOpenTransitionChip (Pure)"]
     PERM____deny -->|allows| PCIRC_UiPanelOpenTransitionChip
     PCIRC_UiWaitingAnswerRouteChip["UiWaitingAnswerRouteChip (Pure)"]

@@ -143,6 +143,7 @@ function buildAppsdkVerifyStep(projectRoot) {
 function findTableAuditTool(projectRoot) {
   const candidates = [
     process.env.TABLE_TOOL_PATH,
+    join(projectRoot, 'scripts/tools/table_tool.py'),
     join(homedir(), '.agents/skills/table-driven-architecture/scripts/table_tool.py'),
     join(projectRoot, '.agents/skills/table-driven-architecture/scripts/table_tool.py'),
   ].filter(Boolean);
@@ -152,12 +153,26 @@ function findTableAuditTool(projectRoot) {
 function buildTableAuditStep(projectRoot) {
   const tool = findTableAuditTool(projectRoot);
   if (!tool) {
-    return { name: 'tableAudit:skip', skipReason: 'table_tool.py not found (set TABLE_TOOL_PATH)' };
+    return {
+      name: 'tableAudit:missing-tool',
+      cmd: 'node',
+      args: ['-e', "console.error('table_tool.py not found (set TABLE_TOOL_PATH)'); process.exit(1)"],
+      cwd: projectRoot,
+    };
   }
   return {
     name: 'tableAudit:strict',
     cmd: 'python3',
     args: [tool, 'audit', '--root', '.', '--live', '--check-code', '--strict'],
+    cwd: projectRoot,
+  };
+}
+
+function buildChipDocsDriftStep(projectRoot) {
+  return {
+    name: 'chipDocsDrift',
+    cmd: 'node',
+    args: ['scripts/check-chip-docs-drift.mjs'],
     cwd: projectRoot,
   };
 }
@@ -220,6 +235,9 @@ export const FILE_RULES = [
   { when: { root: 'crates' }, plan: ['rust', 'gates'] },
   { when: { subdir: 'docs/ui/views' }, plan: ['ui', 'uiBehavior', 'uiDesign', 'gates'] },
   { when: { directory: 'docs/ui' }, plan: ['ui', 'uiBehavior', 'gates'] },
+  { when: { file: 'docs/chip-netlist.md' }, plan: ['gates'] },
+  { when: { file: 'docs/chip-diagrams.md' }, plan: ['gates'] },
+  { when: { directory: 'scripts/tools' }, plan: ['gates', 'tableAudit'] },
   { when: { directory: 'clients/shared-bridge' }, plan: ['ui', 'uiBehavior', 'gates'] },
   { when: { file: 'tests/ui/design-navigation-blackbox.mjs' }, plan: ['ui', 'uiBehavior', 'uiDesign'] },
   { when: { directory: 'tests/ui' }, plan: ['ui', 'uiBehavior'] },
@@ -234,12 +252,13 @@ export const FILE_RULES = [
   { when: { file: 'scripts/install-appsdk-table-engine.py' }, plan: ['gates'] },
   { when: { file: 'scripts/install-appsdk-sealed-chips.py' }, plan: ['gates'] },
   { when: { file: 'scripts/chip-freeze-gate.mjs' }, plan: ['gates'] },
+  { when: { file: 'scripts/check-chip-docs-drift.mjs' }, plan: ['gates'] },
   { when: { file: 'scripts/install-ci-tools.sh' }, plan: ['gates'] },
   { when: { directory: '.github/workflows' }, plan: ['gates'] },
   { when: {}, plan: [] },
 ];
 
-const LINUX = ['rust', 'gates', 'tableAudit', 'chipFreezeGate', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'mia'];
+const LINUX = ['rust', 'gates', 'tableAudit', 'chipDocsDrift', 'chipFreezeGate', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'mia'];
 const STEPS = [
   { when: { full: true, platform: 'linux' }, plan: LINUX },
   { when: { full: true, platform: 'macos' }, plan: ['macos'] },
@@ -247,7 +266,7 @@ const STEPS = [
   ...['linux', 'all'].map(platform => ({ when: { full: true, platform, withRcc: true }, plan: ['rcc'] })),
   { when: { full: false, rust: true }, plan: ['rust'] },
   { when: { full: false, rust: false, packages: true }, plan: ['packages'] },
-  { when: { full: false, gates: true }, plan: ['quality', 'tableAudit', 'chipFreezeGate'] },
+  { when: { full: false, gates: true }, plan: ['quality', 'tableAudit', 'chipDocsDrift', 'chipFreezeGate'] },
   { when: { full: true, platform: 'linux' }, plan: ['quality', 'clippy'] },
   { when: { full: true, platform: 'all' }, plan: ['quality', 'clippy'] },
   ...['gates', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'macos', 'android', 'mia'].map(plan => ({ when: { full: false, [plan]: true }, plan })),
@@ -286,6 +305,7 @@ function planCi(changedFiles, opts) {
     quality: () => ({ name: 'quality-gates', cmd: 'node', args: ['scripts/quality-gates.mjs'] }),
     clippy: () => ({ name: 'clippy-gate', cmd: 'node', args: ['scripts/clippy-gate.mjs'] }),
     tableAudit: () => buildTableAuditStep(opts.projectRoot),
+    chipDocsDrift: () => buildChipDocsDriftStep(opts.projectRoot),
     chipFreezeGate: () => buildChipFreezeGateStep(opts.projectRoot, opts.base),
     appsdkVerify: () => buildAppsdkVerifyStep(opts.projectRoot),
     ui: () => pnpm('test:ui:syntax'),

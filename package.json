@@ -17,6 +17,7 @@
     "test": "pnpm run test:quality && pnpm run test:rust && pnpm run test:gates && pnpm run test:ui:syntax && pnpm run test:ui:behavior",
     "ci": "node scripts/run-ci.mjs",
     "ci:full": "node scripts/run-ci.mjs --full",
-    "test:quality": "node scripts/quality-gates.mjs"
+    "test:quality": "node scripts/quality-gates.mjs",
+    "test:chip-docs-drift": "node scripts/check-chip-docs-drift.mjs"
   }
 }

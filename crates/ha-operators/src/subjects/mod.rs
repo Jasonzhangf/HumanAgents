@@ -57,6 +57,7 @@ pub mod s2_archive;
 pub mod s2_bug_automation;
 pub mod s3_cluster_ticket_sync;
 pub mod s3_commitment;
+pub mod s3_in_flight_ticket_ids;
 pub mod s4_archive_dag_settlement;
 pub mod s4_execution;
 pub mod s4_swarm_spawn;
@@ -138,6 +139,7 @@ pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
     // s3: commitment & cluster ticket sync (6)
     compiled_chip("s3_ticket_create_admission", "s3_commitment"),
     compiled_chip("s3_ticket_dispatch", "s3_commitment"),
+    compiled_chip("s3_in_flight_ticket_ids_plan", "s3_in_flight_ticket_ids"),
     compiled_chip("s3_ticket_settlement", "s3_commitment"),
     compiled_chip("s3_remote_ticket_recovery_plan", "s3_cluster_ticket_sync"),
     compiled_chip("s3_incoming_ticket_report_settlement_plan", "s3_cluster_ticket_sync"),
