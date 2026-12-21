@@ -322,6 +322,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             check_board_lost_wakeup: admitted.check_board_lost_wakeup,
             post_review_ok_board_message: admitted.post_review_ok_board_message,
             emit_user_chat: admitted.emit_user_chat,
+            has_inflight_delegations: ctx.rt.has_inflight_delegations(ctx.task_id),
         },
     )?;
 

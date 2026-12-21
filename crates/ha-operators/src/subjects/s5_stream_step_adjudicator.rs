@@ -218,6 +218,66 @@ pub const STREAM_OUTPUT_TOOL_VISIBILITY_TABLE: &[StreamOutputToolVisibilityRow] 
     },
 ];
 
+/// Declarative chat-preamble policy for user-facing `ExecuteToolCalls` steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamToolStepChatPolicy {
+    AppendPreamble,
+    SuppressPreamble,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamToolStepChatRow {
+    pub is_user_facing_holder: Option<bool>,
+    pub has_nonempty_text: Option<bool>,
+    pub includes_terminal_exit_tool: Option<bool>,
+    pub policy: StreamToolStepChatPolicy,
+}
+
+// @table:decisions object=StreamToolStepChatPolicy module=s5_stream_step_adjudicator
+pub const STREAM_TOOL_STEP_CHAT_POLICY_TABLE: &[StreamToolStepChatRow] = &[
+    StreamToolStepChatRow {
+        is_user_facing_holder: Some(false),
+        has_nonempty_text: None,
+        includes_terminal_exit_tool: None,
+        policy: StreamToolStepChatPolicy::SuppressPreamble,
+    },
+    StreamToolStepChatRow {
+        is_user_facing_holder: Some(true),
+        has_nonempty_text: Some(false),
+        includes_terminal_exit_tool: None,
+        policy: StreamToolStepChatPolicy::SuppressPreamble,
+    },
+    StreamToolStepChatRow {
+        is_user_facing_holder: Some(true),
+        has_nonempty_text: Some(true),
+        includes_terminal_exit_tool: Some(true),
+        policy: StreamToolStepChatPolicy::SuppressPreamble,
+    },
+    StreamToolStepChatRow {
+        is_user_facing_holder: Some(true),
+        has_nonempty_text: Some(true),
+        includes_terminal_exit_tool: Some(false),
+        policy: StreamToolStepChatPolicy::AppendPreamble,
+    },
+];
+
+pub fn evaluate_stream_tool_step_chat_policy(
+    is_user_facing_holder: bool,
+    has_nonempty_text: bool,
+    includes_terminal_exit_tool: bool,
+) -> StreamToolStepChatPolicy {
+    appsdk_table_engine::find_rule(STREAM_TOOL_STEP_CHAT_POLICY_TABLE, |r| {
+        r.is_user_facing_holder
+            .is_none_or(|v| v == is_user_facing_holder)
+            && r.has_nonempty_text.is_none_or(|v| v == has_nonempty_text)
+            && r.includes_terminal_exit_tool
+                .is_none_or(|v| v == includes_terminal_exit_tool)
+    })
+    .expect("STREAM_TOOL_STEP_CHAT_POLICY_TABLE rules must be disjoint")
+    .expect("STREAM_TOOL_STEP_CHAT_POLICY_TABLE must be exhaustive")
+    .policy
+}
+
 /// Read-only context for `S5StreamStepOutputAdjudicator`.
 pub struct StreamStepOutputContext<'a> {
     pub policy: &'a StreamStepPolicyTable,
@@ -545,9 +605,15 @@ fn synthesize_post_decision_output_plan(
                 StreamOutputToolCallVisibility::CompactionMaskTools => &[],
                 StreamOutputToolCallVisibility::PassThroughTools => ctx.tool_calls,
             };
-            let append_explicit_chat_text =
-                (req.is_user_facing_holder && !ctx.cleaned_text.is_empty())
-                    .then(|| ctx.cleaned_text.to_string());
+            let includes_terminal_exit_tool = effective_tool_calls
+                .iter()
+                .any(|c| matches!(c.name.as_str(), "turn.end" | "task.close"));
+            let append_explicit_chat_text = (evaluate_stream_tool_step_chat_policy(
+                req.is_user_facing_holder,
+                !ctx.cleaned_text.is_empty(),
+                includes_terminal_exit_tool,
+            ) == StreamToolStepChatPolicy::AppendPreamble)
+                .then(|| ctx.cleaned_text.to_string());
             PostDecisionOutputActionPlan::ExecuteToolCalls {
                 append_explicit_chat_text,
                 assistant_msg: ModelMessage {
@@ -1158,5 +1224,91 @@ mod tests {
     #[test]
     fn tech_master_holder_key_is_user_facing() {
         assert!(is_user_facing_holder_key_pure("proj-a:tech_master"));
+    }
+
+    #[test]
+    fn terminal_exit_tool_step_suppresses_redundant_chat_preamble() {
+        let timing = json!({ "durationMs": 42 });
+        let run_case = |is_user_facing_holder: bool, cleaned_text: &str, tool_name: &str| {
+            let tool_calls = vec![ToolCall {
+                call_id: "call_1".into(),
+                name: tool_name.into(),
+                arguments: BTreeMap::new(),
+            }];
+            let out_ctx = StreamStepOutputContext {
+                policy: &DEFAULT_STREAM_STEP_POLICY_TABLE,
+                task_id: "task-preamble",
+                holder: "proj-a:tech_master",
+                stat_project_id: "proj-a",
+                stat_agent_cat: "tech_master",
+                stat_work_role: "interaction",
+                resolved_provider_id: "p1",
+                resolved_key_id: "k1",
+                model_name: "gpt-5.4",
+                text: cleaned_text,
+                cleaned_text,
+                reasoning: "",
+                tool_calls: &tool_calls,
+                pending_rotation_active: false,
+                usage: None,
+                round_model_timing: &timing,
+                save_success_logs_enabled: false,
+                debug_request_id: None,
+                messages: &[],
+                tools: &[],
+                turn_tool_trace: &[],
+                resolved_decision: Some(&TurnStepDecision::ExecuteToolCalls),
+                failover_target: None,
+            };
+            let plan = s5_stream_step_output_adjudicator()
+                .run(
+                    &out_ctx,
+                    StreamStepOutputRequest {
+                        step_index: 1,
+                        call_latency_ms: 42,
+                        now_epoch_ms: 1_760_000_000_000,
+                        pending_rotation_active: false,
+                        is_user_facing_holder,
+                    },
+                )
+                .expect("output plan");
+            let PostDecisionOutputActionPlan::ExecuteToolCalls {
+                append_explicit_chat_text,
+                ..
+            } = plan.action
+            else {
+                panic!("expected ExecuteToolCalls");
+            };
+            append_explicit_chat_text
+        };
+
+        assert_eq!(run_case(true, "Build ", "turn.end"), None);
+        assert_eq!(run_case(true, "Build ", "task.close"), None);
+        assert_eq!(run_case(true, "Build ", "read_file").as_deref(), Some("Build "));
+        assert_eq!(run_case(false, "Build ", "read_file"), None);
+    }
+
+    #[test]
+    fn stream_tool_step_chat_policy_table_covers_all_8_combinations() {
+        for user_facing in [false, true] {
+            for nonempty in [false, true] {
+                for terminal_exit in [false, true] {
+                    let policy = evaluate_stream_tool_step_chat_policy(
+                        user_facing,
+                        nonempty,
+                        terminal_exit,
+                    );
+                    let expected = if user_facing && nonempty && !terminal_exit {
+                        StreamToolStepChatPolicy::AppendPreamble
+                    } else {
+                        StreamToolStepChatPolicy::SuppressPreamble
+                    };
+                    assert_eq!(
+                        policy, expected,
+                        "mismatch for ({user_facing}, {nonempty}, {terminal_exit})"
+                    );
+                }
+            }
+        }
     }
 }

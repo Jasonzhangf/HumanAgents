@@ -205,6 +205,7 @@ fn turn_end_conclusion_body_prefers_explicit_user_summary_over_compressed_result
                 check_board_lost_wakeup: true,
                 post_review_ok_board_message: false,
                 emit_user_chat: true,
+                has_inflight_delegations: false,
             },
         )
         .expect("post commit plan");
@@ -236,6 +237,7 @@ fn turn_end_conclusion_body_prefers_explicit_user_summary_over_compressed_result
                 check_board_lost_wakeup: true,
                 post_review_ok_board_message: false,
                 emit_user_chat: true,
+                has_inflight_delegations: false,
             },
         )
         .expect("fallback post commit plan");
@@ -244,6 +246,29 @@ fn turn_end_conclusion_body_prefers_explicit_user_summary_over_compressed_result
         Some("internal english result"),
         "when no explicit userSummary is provided, compressed.result remains the fallback"
     );
+
+    let post_inflight = s5_turn_end_post_commit_plan()
+        .run(
+            &TurnEndPostCommitContext {
+                task_id: "t-1",
+                snap_project_id: Some("proj-a"),
+                committed: &committed,
+                admitted: &implicit_admitted,
+            },
+            TurnEndPostCommitRequest {
+                effect: CloseTurnEffectKind::Idle,
+                check_board_lost_wakeup: true,
+                post_review_ok_board_message: false,
+                emit_user_chat: true,
+                has_inflight_delegations: true,
+            },
+        )
+        .expect("inflight standby post commit plan");
+    assert_eq!(
+        post_inflight.user_delivery_mode,
+        TurnEndUserDeliveryMode::PlainStandbyNote
+    );
+    assert_eq!(post_inflight.conclusion_body, None);
 }
 
 #[test]
