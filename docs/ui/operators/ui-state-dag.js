@@ -131,7 +131,7 @@ function isNonGlobalTask(task) {
   return false;
 }
 
-function roleFromAgentKey(agentKey) {
+export function roleFromAgentKey(agentKey) {
   const s = String(agentKey || '').trim();
   const idx = s.lastIndexOf(':');
   return idx >= 0 ? s.slice(idx + 1).toLowerCase() : '';

@@ -40,6 +40,10 @@ import {
   UiSessionCardFocusAndBatchChip,
   UiWaitingAnswerRouteChip,
 } from '../../operators/task-action-chips.js';
+import {
+  resolveIsolatedTechMasterOwner,
+  roleFromAgentKey,
+} from '../../operators/ui-state-dag.js';
 
 const _lazyMods = new Map();
 function loadLazyMod(spec) {
@@ -357,11 +361,24 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
   function buildWaitingRouteContext(taskId) {
     const targetTask = findTaskById(taskId);
     const curSel = findCurrentSelection();
-    const candidates = [targetTask?.pendingAsk?.askedBy, targetTask?.proxyAgent, curSel.agent?.key, targetTask?.creatorId].filter(Boolean);
+    const taskPool = [...(state.allTasks || []), ...(state.tasks || [])];
+    const isolatedDirectSessionOwner = targetTask ? resolveIsolatedTechMasterOwner(targetTask, taskPool) : '';
+    const candidates = [
+      isolatedDirectSessionOwner,
+      targetTask?.agentKey,
+      targetTask?.pendingAsk?.askedBy,
+      targetTask?.proxyAgent,
+      curSel.agent?.key,
+      targetTask?.creatorId,
+    ].filter(Boolean);
     const roleByAgentKey = {};
-    for (const k of candidates) roleByAgentKey[k] = findAgentByKey(k)?.role || '';
+    for (const k of candidates) {
+      roleByAgentKey[k] = findAgentByKey(k)?.role || roleFromAgentKey(k) || '';
+    }
     const pid = targetTask?.projectId || curSel.proj?.id;
     return {
+      isolatedDirectSessionOwner,
+      targetTaskAgentKey: targetTask?.agentKey || '',
       askedBy: targetTask?.pendingAsk?.askedBy || '',
       proxyAgent: targetTask?.proxyAgent || '',
       currentAgentKey: curSel.agent?.key || '',
@@ -374,16 +391,50 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     };
   }
 
-  async function submitWaitingAnswer(taskId, rawInput, { isMulti = false, multiSelected = [] } = {}) {
+  async function submitWaitingAnswer(taskId, rawInput, { isMulti = false, multiSelected = [], formEl = null, submitBtn = null } = {}) {
     const plan = UiWaitingAnswerRouteChip.evaluate({
       taskId, rawInput, isMulti, multiSelected, ...buildWaitingRouteContext(taskId),
     });
     if (!plan.shouldSubmit) return plan;
-    state.waitingDrafts.delete(taskId);
-    if (plan.clearMultiSelection) state.askMultiSelectedByTask?.delete?.(taskId);
-    await apiClient.sendChat(plan.payload);
-    await refreshAll();
-    return plan;
+    const resolvedForm = formEl
+      || (typeof document !== 'undefined' && taskId ? document.querySelector(`form[data-waiting-task="${CSS.escape(taskId)}"]`) : null);
+    const resolvedBtn = submitBtn
+      || resolvedForm?.querySelector?.('button[type="submit"], button[data-ask-multi-submit]')
+      || null;
+    const errorEl = resolvedForm?.parentElement?.querySelector?.('.waiting-submit-error') || null;
+    if (errorEl) {
+      errorEl.hidden = true;
+      errorEl.textContent = '';
+    }
+    const origBtnText = resolvedBtn ? resolvedBtn.textContent : '';
+    if (resolvedBtn) {
+      resolvedBtn.disabled = true;
+      resolvedBtn.textContent = '提交中...';
+    }
+    try {
+      const res = await apiClient.sendChat(plan.payload);
+      if (res && res.ok === false) {
+        throw new Error(res.error || '提交回复失败');
+      }
+      state.waitingDrafts.delete(taskId);
+      if (plan.clearMultiSelection) state.askMultiSelectedByTask?.delete?.(taskId);
+      await refreshAll();
+      return plan;
+    } catch (err) {
+      if (rawInput) state.waitingDrafts.set(taskId, rawInput);
+      if (resolvedBtn) {
+        resolvedBtn.disabled = false;
+        resolvedBtn.textContent = origBtnText;
+      }
+      const msg = `提交失败：${err?.message || err}`;
+      if (errorEl) {
+        errorEl.textContent = msg;
+        errorEl.hidden = false;
+      } else if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+        window.alert(msg);
+      }
+      return { ...plan, ok: false, error: err };
+    }
   }
 
   document.addEventListener('input', (e) => {
@@ -420,6 +471,8 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       await submitWaitingAnswer(taskId, rawInput, {
         isMulti,
         multiSelected: isMulti ? Array.from(state.askMultiSelectedByTask?.get?.(taskId) || []) : [],
+        formEl: waitingForm,
+        submitBtn: waitingForm.querySelector('button[type="submit"]'),
       });
     }],
     ['form[data-edit-ckpt-form]', async (editCkptForm) => {
@@ -597,9 +650,8 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       const formEl = btn.closest('form[data-waiting-task]');
       const extraText = formEl?.querySelector('textarea, input')?.value?.trim() || String(state.waitingDrafts?.get?.(tid) || '').trim();
       const multiSelected = Array.from(state.askMultiSelectedByTask?.get?.(tid) || []);
-      if (!extraText && multiSelected.length === 0) { formEl?.querySelector('input')?.focus(); return; }
-      btn.disabled = true;
-      await submitWaitingAnswer(tid, extraText, { isMulti: true, multiSelected });
+      if (!extraText && multiSelected.length === 0) { formEl?.querySelector('textarea, input')?.focus(); return; }
+      await submitWaitingAnswer(tid, extraText, { isMulti: true, multiSelected, formEl, submitBtn: btn });
     }],
     ['button[data-ask-opt][data-ask-task]', async (btn) => {
       const tid = btn.getAttribute('data-ask-task');
@@ -631,7 +683,7 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
         return;
       }
       state.customAskOpenTaskIds?.delete?.(tid);
-      await submitWaitingAnswer(tid, btn.getAttribute('data-ask-opt'));
+      await submitWaitingAnswer(tid, btn.getAttribute('data-ask-opt'), { submitBtn: btn });
     }],
     ['button[data-top-dock-toggle]', (btn) => applyPillOverlayTransition({ action: 'toggle_top_dock', tab: btn.getAttribute('data-top-dock-toggle') })],
     ['button[data-top-dock-close]', () => applyPillOverlayTransition({ action: 'close_top_dock' })],

@@ -21,7 +21,8 @@ import { bindTypedChips, chip } from './typed-chip.js';
  * Candidate role priority and formatting rules for `ask.user` replies.
  */
 export const UI_WAITING_ANSWER_ROUTE_TABLE = {
-  preferredCandidateRoles: ['ceo', 'explicit'],
+  isolatedDirectSessionRoles: ['tech_master'],
+  preferredCandidateRoles: ['tech_master', 'ceo', 'explicit'],
   fallbackProjectRoles: ['explicit', 'ceo'],
   multiHeaderLine: '已选择：',
   multiBulletPrefix: '- ',
@@ -148,14 +149,44 @@ function evaluateWaitingAnswerPlan(hotInput = {}, coldOverride = null) {
   }
 
   const roleByKey = hotInput.roleByAgentKey || {};
-  const candidates = [
+  const resolveCandidateRole = (agentKey) => {
+    const key = String(agentKey || '').trim();
+    if (!key) return '';
+    if (roleByKey[key]) return roleByKey[key];
+    const colonIdx = key.lastIndexOf(':');
+    return colonIdx >= 0 ? key.slice(colonIdx + 1).trim() : '';
+  };
+  const isolatedRoles = Array.isArray(cfg.isolatedDirectSessionRoles)
+    ? cfg.isolatedDirectSessionRoles
+    : [];
+  const preferredRoles = Array.isArray(cfg.preferredCandidateRoles)
+    ? cfg.preferredCandidateRoles
+    : [];
+  const taskOwnedCandidates = [
+    hotInput.isolatedDirectSessionOwner,
+    hotInput.targetTaskAgentKey,
     hotInput.askedBy,
     hotInput.proxyAgent,
-    hotInput.currentAgentKey,
     hotInput.creatorId,
   ].filter(Boolean);
+  let targetAgentKey = taskOwnedCandidates.find((k) => {
+    const role = resolveCandidateRole(k);
+    return isolatedRoles.includes(role) && preferredRoles.includes(role);
+  }) || null;
 
-  let targetAgentKey = candidates.find((k) => cfg.preferredCandidateRoles.includes(roleByKey[k])) || null;
+  if (!targetAgentKey) {
+    const currentRole = resolveCandidateRole(hotInput.currentAgentKey);
+    const currentIsIsolated = isolatedRoles.includes(currentRole);
+    const sharedCandidates = [
+      hotInput.targetTaskAgentKey,
+      hotInput.askedBy,
+      hotInput.proxyAgent,
+      currentIsIsolated ? null : hotInput.currentAgentKey,
+      hotInput.creatorId,
+    ].filter(Boolean);
+    targetAgentKey = sharedCandidates.find((k) => preferredRoles.includes(resolveCandidateRole(k))) || null;
+  }
+
   if (!targetAgentKey) {
     const projectRoleAgents = hotInput.projectRoleAgents || {};
     for (const fallbackRole of cfg.fallbackProjectRoles) {
@@ -164,7 +195,10 @@ function evaluateWaitingAnswerPlan(hotInput = {}, coldOverride = null) {
         break;
       }
     }
-    if (!targetAgentKey) targetAgentKey = hotInput.currentAgentKey || null;
+    if (!targetAgentKey) {
+      const currentRole = resolveCandidateRole(hotInput.currentAgentKey);
+      targetAgentKey = isolatedRoles.includes(currentRole) ? null : (hotInput.currentAgentKey || null);
+    }
   }
 
   return {
