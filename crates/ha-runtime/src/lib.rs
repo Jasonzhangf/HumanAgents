@@ -117,6 +117,10 @@ pub(crate) struct LiveTurnContext {
     pub(crate) workspace_cwd: Option<String>,
     pub(crate) checkpoint_count: usize,
     pub(crate) seen_journal_len: usize,
+    #[serde(default)]
+    pub(crate) seen_goal_patch_seq: u64,
+    #[serde(default)]
+    pub(crate) folded_goal_patch_seq: u64,
     pub(crate) messages: Vec<ha_types::ModelMessage>,
 }
 
@@ -240,6 +244,7 @@ pub struct KernelRuntime {
     pub(crate) managed_exec_delivery_lock: std::sync::Mutex<()>,
     pub(crate) tech_master_evolution_lock: std::sync::Mutex<()>,
     pub(crate) hot_override_lock: std::sync::Mutex<()>,
+    pub(crate) goal_amend_lock: std::sync::Mutex<()>,
     pub(crate) usage_ledger_cache: std::sync::Mutex<stats::UsageLedgerIncrementalCache>,
     pub(crate) zterm_machines_cache: tokio::sync::Mutex<Option<(Instant, Value)>>,
     pub(crate) pending_http_tunnels: std::sync::Mutex<
@@ -421,6 +426,7 @@ impl KernelRuntime {
             managed_exec_delivery_lock: std::sync::Mutex::new(()),
             tech_master_evolution_lock: std::sync::Mutex::new(()),
             hot_override_lock: std::sync::Mutex::new(()),
+            goal_amend_lock: std::sync::Mutex::new(()),
             usage_ledger_cache: std::sync::Mutex::new(stats::UsageLedgerIncrementalCache::default()),
             zterm_machines_cache: tokio::sync::Mutex::new(None),
             pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),

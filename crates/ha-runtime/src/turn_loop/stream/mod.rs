@@ -492,6 +492,8 @@ impl KernelRuntime {
             workspace_cwd: snap.workspace_cwd.clone(),
             checkpoint_count: layout.checkpoint_count,
             seen_journal_len: layout.journal_len,
+            seen_goal_patch_seq: layout.seen_goal_patch_seq,
+            folded_goal_patch_seq: layout.folded_goal_patch_seq,
             messages,
         })
     }

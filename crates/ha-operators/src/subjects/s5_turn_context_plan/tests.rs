@@ -406,6 +406,8 @@ use super::prefix::detect_locked_base_prefix_len;
             journal_len: 1,
             checkpoint_count: 0,
             input_scan_seq: 0,
+            seen_goal_patch_seq: 0,
+            folded_goal_patch_seq: 0,
             frozen_len: 2,
             history_boundary: 0,
             has_handoff: false,
@@ -495,6 +497,8 @@ use super::prefix::detect_locked_base_prefix_len;
                 journal_len: 1,
                 checkpoint_count: 0,
                 input_scan_seq: 0,
+                seen_goal_patch_seq: 0,
+                folded_goal_patch_seq: 0,
                 frozen_len: 2,
                 history_boundary: 0,
                 has_handoff: false,
@@ -620,6 +624,8 @@ use super::prefix::detect_locked_base_prefix_len;
             workspace_cwd: None,
             checkpoint_count: 1,
             seen_journal_len: 3,
+            seen_goal_patch_seq: 0,
+            folded_goal_patch_seq: 0,
             messages: vec![
                 ModelMessage {
                     role: MessageRole::System,
@@ -824,6 +830,8 @@ use super::prefix::detect_locked_base_prefix_len;
             workspace_cwd: None,
             checkpoint_count: 0,
             seen_journal_len: 1,
+            seen_goal_patch_seq: 0,
+            folded_goal_patch_seq: 0,
             messages: vec![
                 ModelMessage {
                     role: MessageRole::System,
@@ -1085,6 +1093,8 @@ use super::prefix::detect_locked_base_prefix_len;
             workspace_cwd: None,
             checkpoint_count: 0,
             seen_journal_len: entries.len(),
+            seen_goal_patch_seq: 0,
+            folded_goal_patch_seq: 0,
             messages: turn1_msgs.clone(),
         };
         let prefix_ctx = TurnContextPrefixContext {

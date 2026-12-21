@@ -28,6 +28,8 @@ pub(crate) struct TurnToolState {
     pub consecutive_tool_failures: u8,
     pub consumed_journal_len: usize,
     pub checkpoint_count: usize,
+    pub seen_goal_patch_seq: u64,
+    pub folded_goal_patch_seq: u64,
 }
 
 pub(crate) struct ToolBatchOutcome {
@@ -1165,6 +1167,8 @@ impl KernelRuntime {
             snap.workspace_cwd.as_deref(),
             state.checkpoint_count,
             seen_journal_len,
+            state.seen_goal_patch_seq,
+            state.folded_goal_patch_seq,
             &state.messages,
         );
         ToolBatchOutcome {

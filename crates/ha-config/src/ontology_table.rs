@@ -369,6 +369,7 @@ pub static RUNTIME_EVENTS_TABLE: &[RuntimeEventRow] = &[
     ev("system.boot_recovery", "boot", "KernelRuntime", "BootRecoveryPlanner", "ResumeOrWake", "once_per_boot", "mark_stopped", false, None, "crates/ha-runtime/src/lib.rs"),
     ev("task.created", "sse", "TaskLifecycle", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/task_lifecycle/create.rs"),
     ev("task.updated", "sse", "TaskLifecycle", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/task_lifecycle/transitions.rs"),
+    ev("task.goal_amended", "sse", "TaskLifecycle", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/task_lifecycle/transitions.rs"),
     ev("task.model_switched", "sse", "SwarmBoard", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/swarm_board.rs"),
     ev("swarm.board_message", "sse", "SwarmBoard", "WebUI", "RefreshSwarmBoard", "seq", "sse_reconnect", false, Some("refresh_active_module"), "crates/ha-runtime/src/swarm_board.rs"),
     ev("task.started", "sse", "TurnLoop", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/turn_loop/mod.rs"),

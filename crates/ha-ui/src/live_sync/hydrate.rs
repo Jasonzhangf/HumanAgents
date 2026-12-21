@@ -115,6 +115,8 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
         task_id,
         title,
         directive,
+        goal_patches: Vec::new(),
+        active_goal_patch_seq: 0,
         project_id,
         parent_task_id: str_or(v, "parentTaskId", "parent_task_id").map(str::to_string),
         ticket_id: str_or(v, "ticketId", "ticket_id").map(str::to_string),

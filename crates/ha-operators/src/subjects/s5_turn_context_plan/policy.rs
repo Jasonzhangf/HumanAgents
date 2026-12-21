@@ -121,6 +121,65 @@ pub const AGY_EXECUTION_SCOPE_READONLY_TABLE: &[AgyExecutionScopeReadonlyRow] = 
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoalPatchProjectionMode {
+    None,
+    WarmTailPatchPointer,
+    WarmAlreadySynced,
+    ColdFoldIntoDirective,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GoalPatchProjectionPolicyRow {
+    pub has_goal_patches: bool,
+    pub resumed_live: Option<bool>,
+    pub has_unseen_patches: Option<bool>,
+    pub mode: GoalPatchProjectionMode,
+}
+
+// @table:decisions object=GoalPatchProjectionPolicy module=s5_turn_context_plan
+pub const GOAL_PATCH_PROJECTION_POLICY_TABLE: &[GoalPatchProjectionPolicyRow] = &[
+    GoalPatchProjectionPolicyRow {
+        has_goal_patches: false,
+        resumed_live: None,
+        has_unseen_patches: None,
+        mode: GoalPatchProjectionMode::None,
+    },
+    GoalPatchProjectionPolicyRow {
+        has_goal_patches: true,
+        resumed_live: Some(true),
+        has_unseen_patches: Some(true),
+        mode: GoalPatchProjectionMode::WarmTailPatchPointer,
+    },
+    GoalPatchProjectionPolicyRow {
+        has_goal_patches: true,
+        resumed_live: Some(true),
+        has_unseen_patches: Some(false),
+        mode: GoalPatchProjectionMode::WarmAlreadySynced,
+    },
+    GoalPatchProjectionPolicyRow {
+        has_goal_patches: true,
+        resumed_live: Some(false),
+        has_unseen_patches: None,
+        mode: GoalPatchProjectionMode::ColdFoldIntoDirective,
+    },
+];
+
+pub fn evaluate_goal_patch_projection_mode(
+    has_goal_patches: bool,
+    resumed_live: bool,
+    has_unseen_patches: bool,
+) -> Result<GoalPatchProjectionMode, String> {
+    appsdk_table_engine::find_rule(GOAL_PATCH_PROJECTION_POLICY_TABLE, |r| {
+        r.has_goal_patches == has_goal_patches
+            && r.resumed_live.is_none_or(|v| v == resumed_live)
+            && r.has_unseen_patches.is_none_or(|v| v == has_unseen_patches)
+    })
+    .map_err(|code| code.to_string())?
+    .map(|r| r.mode)
+    .ok_or_else(|| "missing GOAL_PATCH_PROJECTION_POLICY_TABLE rule".to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WarmPrefixLockStrategy {
     ExactPrefix,
     DetectLockedBase,
@@ -186,6 +245,8 @@ pub struct TurnLayout {
     pub journal_len: usize,
     pub checkpoint_count: usize,
     pub input_scan_seq: u64,
+    pub seen_goal_patch_seq: u64,
+    pub folded_goal_patch_seq: u64,
     pub frozen_len: usize,
     pub history_boundary: usize,
     pub has_handoff: bool,

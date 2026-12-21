@@ -2,6 +2,40 @@ use crate::fsm::{self, ApprovalRouteTarget, ApprovalTrigger, TaskOp, TaskOpConte
 use ha_types::{CanonicalAgentKey, ConsoleAgentRole, KernelError, TaskSnapshot};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteTaskActionMode {
+    Amend,
+    Steer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RouteTaskActionRule {
+    pub action: &'static str,
+    pub mode: RouteTaskActionMode,
+}
+
+// @table:decisions object=IntakeRouteTaskAction module=intake_op
+pub const ROUTE_TASK_ACTION_TABLE: &[RouteTaskActionRule] = &[
+    RouteTaskActionRule {
+        action: "amend",
+        mode: RouteTaskActionMode::Amend,
+    },
+    RouteTaskActionRule {
+        action: "steer",
+        mode: RouteTaskActionMode::Steer,
+    },
+];
+
+pub fn parse_route_task_action(raw: &str) -> Option<RouteTaskActionMode> {
+    let trimmed = raw.trim();
+    appsdk_table_engine::find_rule(ROUTE_TASK_ACTION_TABLE, |r| {
+        r.action.eq_ignore_ascii_case(trimmed)
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.mode)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExplicitIntakeDecision {
@@ -216,7 +250,11 @@ pub fn parse_intake_result(raw: &str, _original: &str) -> IntakeParseResult {
             task_id,
             action,
             directive,
-        } => valid_field(task_id) && action.eq_ignore_ascii_case("steer") && valid_field(directive),
+        } => {
+            valid_field(task_id)
+                && parse_route_task_action(action).is_some()
+                && valid_field(directive)
+        }
         Relay { args } => relay_valid(args),
         Rejected(_) => false,
     };

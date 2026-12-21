@@ -191,6 +191,10 @@ pub struct CachedLiveTurnContext {
     pub workspace_cwd: Option<String>,
     pub checkpoint_count: usize,
     pub seen_journal_len: usize,
+    #[serde(default)]
+    pub seen_goal_patch_seq: u64,
+    #[serde(default)]
+    pub folded_goal_patch_seq: u64,
     pub messages: Vec<ModelMessage>,
 }
 

@@ -155,6 +155,8 @@ use super::capture::*;
             consecutive_tool_failures: 0,
             consumed_journal_len: 0,
             checkpoint_count: 1,
+            seen_goal_patch_seq: 0,
+            folded_goal_patch_seq: 0,
         }
     }
 

@@ -594,12 +594,28 @@ pub struct TaskProseUpdate {
     pub turn_count: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalPatchEntry {
+    pub patch_seq: u64,
+    pub text: String,
+    pub ts: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_event_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskSnapshot {
     pub task_id: String,
     pub title: String,
     pub directive: String,
+    /// Append-only goal supplement/amendment patches for this same task so warm KV-cache
+    /// prefixes stay frozen and cold rebuilds fold patches into `Layer::Directive`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goal_patches: Vec<GoalPatchEntry>,
+    #[serde(default)]
+    pub active_goal_patch_seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

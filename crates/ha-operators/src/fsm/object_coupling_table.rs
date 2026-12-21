@@ -1556,6 +1556,15 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
         ui_tag_label: "用户 Steer 转向",
     },
     TaskInputSourceSpec {
+        source: "amend",
+        live_delivery: false,
+        is_human_origin: true,
+        mirror_to_chat: true,
+        coalesce_notification: false,
+        model_tag_zh: "用户目标补充/变更",
+        ui_tag_label: "需求补充 / 变更",
+    },
+    TaskInputSourceSpec {
         source: "answer",
         live_delivery: false,
         is_human_origin: true,
