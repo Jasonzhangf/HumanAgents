@@ -84,6 +84,8 @@ pub enum DispatchPurposeKind {
     DeadUpstreamAudit,
     /// Explicit / CEO Stage-2 cleanup handoff spawned from a completed DeadUpstreamAudit.
     DeadUpstreamCleanup,
+    /// TechMaster-exclusive daily 02:00 CST self-evolution & trajectory audit (isolated from Patrol and business traces).
+    TechMasterRetrospective,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

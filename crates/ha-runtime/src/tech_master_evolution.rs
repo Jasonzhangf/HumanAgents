@@ -1086,7 +1086,14 @@ impl KernelRuntime {
                     .agent_key
                     .as_deref()
                     .is_some_and(|k| k.ends_with(":tech_master"));
-            if !is_tm {
+            let is_periodic_retro = t
+                .snapshot
+                .dispatch_purpose
+                .as_ref()
+                .is_some_and(|dp| {
+                    dp.kind == ha_types::DispatchPurposeKind::TechMasterRetrospective
+                });
+            if !is_tm || is_periodic_retro {
                 continue;
             }
             if let Some(c) = cutoff {
@@ -1333,15 +1340,8 @@ impl KernelRuntime {
             return Ok(None);
         }
 
-        let directive = format!(
-            "[TechMaster Daily 02:00 CST Memory & Evolution Retrospective — {today_cst}]\n\
-             It is past 02:00 Asia/Shanghai. Execute your daily proactive retrospective:\n\
-             1. Review the injected Boot Upgrade-History Briefing and run `tech_master.evolution_inspect(action=\"history\", limit=50)`.\n\
-             2. Run `tech_master.evolution_inspect(action=\"traces\", sinceHours=24, limit=100)` to audit past 24h tool errors, failures, and regressions by `evolutionVersion`.\n\
-             3. Run `tech_master.override_telemetry(action=\"audit_watched\", sinceHours=24)` to inspect watched hot-override targets (e.g. `web-search`). For `needs_improvement`, research better strategies via GitHub/web search and activate a tested hot override; for `auto_rollback_recommended`, roll back immediately; for `ready_to_graduate_to_source`, run `export_graduation` to prepare source integration.\n\
-             4. If the active version shows clear regression, immediately call `tech_master.evolution_transition(action=\"rollback\", reason=\"...\")`.\n\
-             5. Persist your structured summary via `tech_master.evolution_retrospective(date=\"{today_cst}\", summary=\"...\", findings=\"...\", actionsTaken=\"...\")`."
-        );
+        let directive = ha_config::PROMPT_TECH_MASTER_PERIODIC_RETROSPECTIVE
+            .replace("{{DATE}}", &today_cst);
         let created = self
             .create_task(
                 TaskCreateInput {
@@ -1350,6 +1350,12 @@ impl KernelRuntime {
                     project_id: Some("global".to_string()),
                     initial_owner: Some(TECH_MASTER_GLOBAL_AGENT_KEY.to_string()),
                     agent_key: Some(TECH_MASTER_GLOBAL_AGENT_KEY.to_string()),
+                    dispatch_purpose: Some(ha_types::DispatchPurpose {
+                        kind: ha_types::DispatchPurposeKind::TechMasterRetrospective,
+                        source_task_id: None,
+                        target_id: Some(format!("daily-retrospective:{today_cst}")),
+                        scope_ids: Vec::new(),
+                    }),
                     ..Default::default()
                 },
                 true,

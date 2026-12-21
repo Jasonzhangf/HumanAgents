@@ -789,6 +789,64 @@ pub fn aggregate_telemetry_records(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotOverrideTechMasterScopeVerdict {
+    Allow,
+    DenyForeignRolePrompt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HotOverrideTechMasterScopeRule {
+    pub kind: HotOverrideKind,
+    pub is_tech_master_target: Option<bool>,
+    pub verdict: HotOverrideTechMasterScopeVerdict,
+}
+
+// @table:decisions object=HotOverrideTechMasterScope module=hot_override_fsm_op
+pub const HOT_OVERRIDE_TECH_MASTER_TARGET_SCOPE_TABLE: &[HotOverrideTechMasterScopeRule] = &[
+    HotOverrideTechMasterScopeRule {
+        kind: HotOverrideKind::Prompt,
+        is_tech_master_target: Some(true),
+        verdict: HotOverrideTechMasterScopeVerdict::Allow,
+    },
+    HotOverrideTechMasterScopeRule {
+        kind: HotOverrideKind::Prompt,
+        is_tech_master_target: Some(false),
+        verdict: HotOverrideTechMasterScopeVerdict::DenyForeignRolePrompt,
+    },
+    HotOverrideTechMasterScopeRule {
+        kind: HotOverrideKind::Skill,
+        is_tech_master_target: None,
+        verdict: HotOverrideTechMasterScopeVerdict::Allow,
+    },
+    HotOverrideTechMasterScopeRule {
+        kind: HotOverrideKind::Tool,
+        is_tech_master_target: None,
+        verdict: HotOverrideTechMasterScopeVerdict::Allow,
+    },
+];
+
+/// Enforces that TechMaster can only override its own `tech_master` prompt, never other roles.
+pub fn evaluate_tech_master_override_target_scope(
+    kind: HotOverrideKind,
+    target_id: &str,
+) -> Result<(), String> {
+    let trimmed = target_id.trim();
+    let is_tech_master_target = trimmed == "tech_master";
+    let matched = appsdk_table_engine::find_rule(
+        HOT_OVERRIDE_TECH_MASTER_TARGET_SCOPE_TABLE,
+        |r| r.kind == kind && r.is_tech_master_target.is_none_or(|b| b == is_tech_master_target),
+    )
+    .expect("HOT_OVERRIDE_TECH_MASTER_TARGET_SCOPE_TABLE must stay conflict-free")
+    .expect("HOT_OVERRIDE_TECH_MASTER_TARGET_SCOPE_TABLE must be exhaustive");
+    match matched.verdict {
+        HotOverrideTechMasterScopeVerdict::Allow => Ok(()),
+        HotOverrideTechMasterScopeVerdict::DenyForeignRolePrompt => Err(format!(
+            "隔离门禁拒绝：TechMaster 仅允许覆盖自身 prompt（id=\"tech_master\"），严禁修改其他角色 `{trimmed}` 的系统提示词。"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -858,6 +916,22 @@ mod tests {
             description: None,
         })
         .is_err());
+    }
+
+    #[test]
+    fn tech_master_override_target_scope_allows_self_prompt_and_denies_foreign_roles() {
+        assert!(evaluate_tech_master_override_target_scope(HotOverrideKind::Prompt, "tech_master").is_ok());
+        for other in ["explicit", "ceo", "implicit", "patrol", "memory", "auditor"] {
+            let err = evaluate_tech_master_override_target_scope(HotOverrideKind::Prompt, other)
+                .expect_err("foreign role prompt must be denied");
+            assert!(err.contains("tech_master") && err.contains(other));
+        }
+        for id in ["web-search", "custom-skill"] {
+            assert!(evaluate_tech_master_override_target_scope(HotOverrideKind::Skill, id).is_ok());
+        }
+        for id in ["exec_command", "remote.exec"] {
+            assert!(evaluate_tech_master_override_target_scope(HotOverrideKind::Tool, id).is_ok());
+        }
     }
 
     #[test]

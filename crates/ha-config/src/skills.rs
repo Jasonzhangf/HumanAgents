@@ -183,6 +183,10 @@ pub const DEAD_UPSTREAM_AUDIT_PROMPT_TEMPLATE: &str =
 pub const DEAD_UPSTREAM_CLEANUP_PROMPT_TEMPLATE: &str =
     include_str!("../prompts/dead_upstream_cleanup.md");
 
+/// Cold prompt template for TechMaster-exclusive daily 02:00 CST self-evolution retrospectives.
+pub const PROMPT_TECH_MASTER_PERIODIC_RETROSPECTIVE: &str =
+    include_str!("../prompts/tech_master_periodic_retrospective.md");
+
 const COMPILED_PROMPT_CEO: &str =
     include_str!(concat!(env!("OUT_DIR"), "/compiled_prompts/ceo.md"));
 const COMPILED_PROMPT_EXPLICIT: &str =
