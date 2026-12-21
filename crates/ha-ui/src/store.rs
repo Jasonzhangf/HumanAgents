@@ -1317,6 +1317,217 @@ impl UiV2AppStore {
         ha_types::shared_task_in_project_scope(snap, project_id)
     }
 
+    /// Walks `parent_task_id` / `task-` `creator_id` (max depth 16, cycle-safe) and returns
+    /// the owning `:tech_master` agent key if `snap` is a direct TechMaster session task or child.
+    pub fn resolve_isolated_tech_master_owner(&self, snap: &TaskSnapshot) -> Option<String> {
+        let tasks = self.sse_store.tasks();
+        let mut cur = Some(snap);
+        let mut visited: Vec<&str> = Vec::new();
+        for _ in 0..16 {
+            let node = cur?;
+            let tid = node.task_id.as_str();
+            if !tid.is_empty() {
+                if visited.contains(&tid) {
+                    break;
+                }
+                visited.push(tid);
+            }
+            for raw in [
+                node.agent_key.as_deref(),
+                node.current_owner.as_deref(),
+                node.creator_id.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let ak = raw.trim();
+                if ha_types::ConsoleAgentRole::from_agent_key(ak)
+                    == ha_types::ConsoleAgentRole::TechMaster
+                {
+                    return Some(ak.to_string());
+                }
+            }
+            let next_id = node
+                .parent_task_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    node.creator_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| s.starts_with("task-"))
+                });
+            cur = next_id.and_then(|id| tasks.get(id));
+        }
+        None
+    }
+
+    pub fn is_isolated_tech_master_task(&self, snap: &TaskSnapshot) -> bool {
+        self.resolve_isolated_tech_master_owner(snap).is_some()
+    }
+
+    pub fn task_belongs_to_tech_master_session(&self, snap: &TaskSnapshot, tm_key: &str) -> bool {
+        let target = tm_key.trim();
+        if target.is_empty() {
+            return false;
+        }
+        if snap.agent_key.as_deref() == Some(target)
+            || snap.current_owner.as_deref() == Some(target)
+            || snap.creator_id.as_deref() == Some(target)
+        {
+            return true;
+        }
+        let tasks = self.sse_store.tasks();
+        let mut cur = snap;
+        let mut visited: Vec<&str> = Vec::new();
+        for _ in 0..16 {
+            let tid = cur.task_id.as_str();
+            if !tid.is_empty() {
+                if visited.contains(&tid) {
+                    break;
+                }
+                visited.push(tid);
+            }
+            let next_id = cur
+                .parent_task_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    cur.creator_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| s.starts_with("task-"))
+                });
+            let Some(anc) = next_id.and_then(|id| tasks.get(id)) else {
+                break;
+            };
+            if anc.agent_key.as_deref() == Some(target)
+                || anc.current_owner.as_deref() == Some(target)
+                || anc.creator_id.as_deref() == Some(target)
+            {
+                return true;
+            }
+            cur = anc;
+        }
+        false
+    }
+
+    pub fn task_has_ancestor_owned_by(&self, snap: &TaskSnapshot, owner_key: &str) -> bool {
+        let target = owner_key.trim();
+        if target.is_empty() {
+            return false;
+        }
+        if snap.creator_id.as_deref().map(str::trim) == Some(target) {
+            return true;
+        }
+        let tasks = self.sse_store.tasks();
+        let mut cur = snap;
+        let mut visited: Vec<&str> = Vec::new();
+        for _ in 0..16 {
+            let tid = cur.task_id.as_str();
+            if !tid.is_empty() {
+                if visited.contains(&tid) {
+                    break;
+                }
+                visited.push(tid);
+            }
+            let next_id = cur
+                .parent_task_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    cur.creator_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| s.starts_with("task-"))
+                });
+            let Some(anc) = next_id.and_then(|id| tasks.get(id)) else {
+                break;
+            };
+            if anc.agent_key.as_deref() == Some(target)
+                || anc.current_owner.as_deref() == Some(target)
+                || anc.creator_id.as_deref().map(str::trim) == Some(target)
+            {
+                return true;
+            }
+            cur = anc;
+        }
+        false
+    }
+
+    pub fn task_belongs_to_session_lane(
+        &self,
+        snap: &TaskSnapshot,
+        agent_key: &str,
+        project_id: &str,
+    ) -> bool {
+        let ak = agent_key.trim();
+        let pid = project_id.trim();
+        if ak.is_empty() {
+            return false;
+        }
+        let is_direct_actor_match =
+            snap.agent_key.as_deref() == Some(ak) || snap.current_owner.as_deref() == Some(ak);
+        let own_role = snap
+            .agent_key
+            .as_deref()
+            .map(ha_types::ConsoleAgentRole::from_agent_key);
+        let is_internal_bg_role = matches!(
+            own_role,
+            Some(
+                ha_types::ConsoleAgentRole::Auditor
+                    | ha_types::ConsoleAgentRole::Memory
+                    | ha_types::ConsoleAgentRole::Patrol
+            )
+        );
+        if ak == self.ceo_agent_key || ak == "global:ceo" {
+            let non_global_proj = snap
+                .project_id
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|p| !p.is_empty() && !ha_types::is_global_project(p));
+            let non_global_actor = [snap.agent_key.as_deref(), snap.current_owner.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(|k| ha_types::project_id_from_agent_key(k.trim()))
+                .any(|p| !p.is_empty() && !ha_types::is_global_project(p));
+            if non_global_proj || non_global_actor || is_internal_bg_role {
+                return false;
+            }
+            return is_direct_actor_match || self.task_has_ancestor_owned_by(snap, ak);
+        }
+        if ak.ends_with(":tech_master") {
+            return self.task_belongs_to_tech_master_session(snap, ak);
+        }
+        if ak.ends_with(":explicit") {
+            let belongs_proj = if !pid.is_empty() {
+                self.task_belongs_to_project(snap, pid)
+            } else {
+                is_direct_actor_match
+            };
+            if !belongs_proj {
+                return false;
+            }
+            if is_direct_actor_match {
+                return true;
+            }
+            return !self.is_isolated_tech_master_task(snap) && !is_internal_bg_role;
+        }
+        is_direct_actor_match
+    }
+
+    /// Strict session-lane filter keeping `global:ceo`, `<project>:explicit`,
+    /// `<project>:tech_master`, and internal roles completely independent.
+    pub fn task_belongs_to_active_session_lane(&self, snap: &TaskSnapshot) -> bool {
+        if self.scene == PrimaryScene::CeoOriginHome {
+            return self.task_belongs_to_session_lane(snap, &self.ceo_agent_key, "global");
+        }
+        self.task_belongs_to_session_lane(snap, &self.active_agent_key, &self.active_project_id)
+    }
+
     /// Single source of truth for default expansion of `space_proj:<id>` in the Space Index tree.
     pub fn is_space_project_default_open(&self, project_id: &str) -> bool {
         let target = project_id.trim();
@@ -1365,13 +1576,17 @@ impl UiV2AppStore {
         if let Some(list) = self.session_turns.get(&self.active_agent_key) {
             return list.as_slice();
         }
-        if self.scene == PrimaryScene::CeoOriginHome {
+        if self.active_agent_key == self.ceo_agent_key || self.active_agent_key == "global:ceo" {
             return self.ceo_turns.as_slice();
         }
-        self.project_turns
-            .get(&self.active_project_id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        if self.active_agent_key.ends_with(":explicit") {
+            return self
+                .project_turns
+                .get(&self.active_project_id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+        }
+        &[]
     }
 
     pub fn is_approval_for_project(&self, item: &ApprovalInboxItem, project_id: &str) -> bool {
@@ -1420,7 +1635,37 @@ impl UiV2AppStore {
     pub fn active_scene_approvals(&self) -> Vec<&ApprovalInboxItem> {
         match self.scene {
             PrimaryScene::ProjectExplicitSession => {
-                self.approvals_for_project(&self.active_project_id)
+                let ak = self.active_agent_key.as_str();
+                let proj_approvals = self.approvals_for_project(&self.active_project_id);
+                if ak.ends_with(":tech_master") {
+                    proj_approvals
+                        .into_iter()
+                        .filter(|it| {
+                            it.origin_initiator == ak
+                                || it.issued_by == ak
+                                || self
+                                    .sse_store
+                                    .get_task(&it.id)
+                                    .is_some_and(|t| self.task_belongs_to_tech_master_session(t, ak))
+                        })
+                        .collect()
+                } else if ak.ends_with(":explicit") {
+                    proj_approvals
+                        .into_iter()
+                        .filter(|it| {
+                            ha_types::ConsoleAgentRole::from_agent_key(&it.origin_initiator)
+                                != ha_types::ConsoleAgentRole::TechMaster
+                                && ha_types::ConsoleAgentRole::from_agent_key(&it.issued_by)
+                                    != ha_types::ConsoleAgentRole::TechMaster
+                                && self
+                                    .sse_store
+                                    .get_task(&it.id)
+                                    .is_none_or(|t| !self.is_isolated_tech_master_task(t))
+                        })
+                        .collect()
+                } else {
+                    proj_approvals
+                }
             }
             PrimaryScene::CeoOriginHome => self.ceo_scoped_approvals(),
             PrimaryScene::ImplicitReadonlyDrill => {
@@ -1512,6 +1757,12 @@ impl UiV2AppStore {
                         }
                         if sc == PrimaryScene::CeoOriginHome {
                             let ceo_key = self.ceo_agent_key.clone();
+                            if self.active_agent_key != ceo_key {
+                                self.queued_prompt_items.clear();
+                                self.queued_prompts.clear();
+                                self.target_task_ref = None;
+                                self.pending_submission = None;
+                            }
                             self.active_agent_key = ceo_key.clone();
                             live_sync::on_session_selected(self, &ceo_key);
                         } else if sc == PrimaryScene::ProjectExplicitSession {
@@ -1520,6 +1771,12 @@ impl UiV2AppStore {
                                 .map(|p| p.explicit_agent_key.clone())
                                 .filter(|k| !k.is_empty())
                                 .unwrap_or_else(|| format!("{}:explicit", self.active_project_id));
+                            if self.active_agent_key != ak {
+                                self.queued_prompt_items.clear();
+                                self.queued_prompts.clear();
+                                self.target_task_ref = None;
+                                self.pending_submission = None;
+                            }
                             self.active_agent_key = ak.clone();
                             let pid = self.active_project_id.clone();
                             live_sync::on_project_selected(self, &pid, &ak);
@@ -1567,6 +1824,12 @@ impl UiV2AppStore {
                 };
                 self.active_project_id = clean_id.to_string();
                 self.folds.open(format!("space_proj:{clean_id}"));
+                if self.active_agent_key != explicit_ak {
+                    self.queued_prompt_items.clear();
+                    self.queued_prompts.clear();
+                    self.target_task_ref = None;
+                    self.pending_submission = None;
+                }
                 self.active_agent_key = explicit_ak.clone();
                 self.scene = PrimaryScene::ProjectExplicitSession;
                 self.active_drill_task_id = None;
@@ -1580,6 +1843,12 @@ impl UiV2AppStore {
                 let clean_ak = agent_key.trim();
                 if clean_ak.is_empty() {
                     return Err("agent_key 不能为空".to_string());
+                }
+                if self.active_agent_key != clean_ak {
+                    self.queued_prompt_items.clear();
+                    self.queued_prompts.clear();
+                    self.target_task_ref = None;
+                    self.pending_submission = None;
                 }
                 self.active_agent_key = clean_ak.to_string();
                 self.active_drill_task_id = None;
@@ -1891,7 +2160,7 @@ impl UiV2AppStore {
                         self.session_turns.insert(ak, Vec::new());
                         if self.scene == PrimaryScene::CeoOriginHome {
                             self.ceo_turns.clear();
-                        } else {
+                        } else if self.active_agent_key.ends_with(":explicit") {
                             self.project_turns
                                 .insert(self.active_project_id.clone(), Vec::new());
                         }
@@ -2044,7 +2313,7 @@ impl UiV2AppStore {
                     .push(new_turn.clone());
                 if self.scene == PrimaryScene::CeoOriginHome {
                     self.ceo_turns.push(new_turn);
-                } else {
+                } else if self.active_agent_key.ends_with(":explicit") {
                     self.project_turns
                         .entry(self.active_project_id.clone())
                         .or_default()

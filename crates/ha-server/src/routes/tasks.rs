@@ -310,7 +310,6 @@ fn select_latest_own_task_for_context(
                 && t.snapshot.stage != Some(ha_types::TaskStage::Closed)
         })
         .or_else(|| own.first().copied())
-        .or_else(|| tasks.first())
         .cloned()
 }
 

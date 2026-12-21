@@ -45,20 +45,22 @@ pub mod turn_fsm_op;
 pub mod turn_tool_policy_op;
 
 pub use approval_policy_op::{
-    authorize_approval_resolution, export_approval_authority_matrix_json,
-    is_external_inbound_role_allowed,
+    authorize_approval_resolution, evaluate_session_task_visibility,
+    export_approval_authority_matrix_json, is_external_inbound_role_allowed,
     is_role_workspace_sandbox_unrestricted, lookup_approval_kind_event, lookup_approval_policy,
     lookup_role_policy, lookup_role_policy_for_key, lookup_role_scope_and_tool,
     lookup_sandbox_mode_policy, lookup_scope_visibility, lookup_swarm_role_policy,
-    lookup_task_dispatch_policy, projected_approval_authority_rules, resolve_escalation_route,
-    resolve_next_approval_escalation, resolve_role_profile_id,
-    should_extend_sandbox_with_write_scope, ApprovalKindEventRow, ApprovalPolicyRule,
+    lookup_task_dispatch_policy, projected_approval_authority_rules,
+    resolve_agent_session_task_scope, resolve_escalation_route, resolve_next_approval_escalation,
+    resolve_role_profile_id, should_extend_sandbox_with_write_scope, AgentSessionTaskScopeMode,
+    AgentSessionTaskScopeRule, ApprovalKindEventRow, ApprovalPolicyRule,
     ApprovalResolutionDirective, ApprovalResolutionRule, ApprovalRouteEntry, ApprovalRouteTarget,
     ApprovalTrigger, CrossProjectCoordPolicy, ExecutionScopeKind, ResolvedApprovalEscalation,
     RoleApprovalRoutes, RoleProfileId, RoleScopeAndToolRule, SandboxModePolicyRule,
-    ScopeVisibilityRule, SwarmRolePolicyRow, TaskCloseAuthorityScope, TaskDispatchPolicyRule,
-    ToolConfigAuthority, APPROVAL_KIND_EVENT_TABLE, APPROVAL_RESOLUTION_TABLE,
-    SANDBOX_MODE_POLICY_TABLE, SWARM_ROLE_POLICY_TABLE,
+    ScopeVisibilityRule, SessionTaskVisibilityFacts, SessionTaskVisibilityRule,
+    SwarmRolePolicyRow, TaskCloseAuthorityScope, TaskDispatchPolicyRule, ToolConfigAuthority,
+    AGENT_SESSION_TASK_SCOPE_TABLE, APPROVAL_KIND_EVENT_TABLE, APPROVAL_RESOLUTION_TABLE,
+    SANDBOX_MODE_POLICY_TABLE, SESSION_TASK_VISIBILITY_TABLE, SWARM_ROLE_POLICY_TABLE,
 };
 pub use board_fsm_op::{
     classify_board_lane, classify_board_lane_for_state, BoardLane, BOARD_LANE_TABLE,

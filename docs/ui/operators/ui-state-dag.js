@@ -100,22 +100,161 @@ function ensureTasksById(stateObj) {
 }
 
 /**
+ * @table:ui object=UiAgentTaskScope kind=ui_agent_task_scope module=ui_state_dag
+ * Mirrors backend `AGENT_SESSION_TASK_SCOPE_TABLE` so Explicit/CEO hubs never pull in
+ * isolated `:tech_master` direct-session tasks (or their shadow children), and vice versa.
+ */
+export const UI_AGENT_TASK_SCOPE_TABLE = {
+  ceo: 'ceo_direct_session',
+  explicit: 'hub',
+  tech_master: 'isolated_direct_session',
+  implicit: 'own_only',
+  auditor: 'own_only',
+  memory: 'own_only',
+  patrol: 'own_only',
+};
+
+function isInternalBgRoleKey(agentKey) {
+  const role = roleFromAgentKey(agentKey);
+  return role === 'auditor' || role === 'memory' || role === 'patrol';
+}
+
+function isNonGlobalTask(task) {
+  if (!task) return false;
+  const pid = String(task.projectId || '').trim();
+  if (pid && pid !== 'global') return true;
+  for (const raw of [task.agentKey, task.currentOwner]) {
+    const s = String(raw || '').trim();
+    const idx = s.indexOf(':');
+    if (idx > 0 && s.slice(0, idx) !== 'global') return true;
+  }
+  return false;
+}
+
+function roleFromAgentKey(agentKey) {
+  const s = String(agentKey || '').trim();
+  const idx = s.lastIndexOf(':');
+  return idx >= 0 ? s.slice(idx + 1).toLowerCase() : '';
+}
+
+function buildTaskLookupMap(tasks) {
+  if (tasks instanceof Map) return tasks;
+  const map = new Map();
+  for (const t of Array.isArray(tasks) ? tasks : []) {
+    if (t?.taskId) map.set(t.taskId, t);
+  }
+  return map;
+}
+
+/**
+ * Resolves the owning `:tech_master` agent key when `task` is a direct TechMaster session task
+ * or a descendant spawned via `parentTaskId` / `task-` `creatorId` (max depth 16, cycle-safe).
+ * `subagentRole === 'tech_master'` subworkers hosted under `:implicit` return `''` unless an
+ * ancestor task belongs to a direct `:tech_master` session.
+ */
+export function resolveIsolatedTechMasterOwner(task, tasksOrMap = null) {
+  const byId = buildTaskLookupMap(tasksOrMap);
+  const visited = new Set();
+  let cur = task;
+  for (let i = 0; i < 16 && cur; i += 1) {
+    const tid = cur.taskId || '';
+    if (tid) {
+      if (visited.has(tid)) break;
+      visited.add(tid);
+    }
+    for (const raw of [cur.agentKey, cur.currentOwner, cur.creatorId]) {
+      const ak = String(raw || '').trim();
+      if (ak && roleFromAgentKey(ak) === 'tech_master') {
+        return ak;
+      }
+    }
+    const parentId = String(cur.parentTaskId || '').trim();
+    const creatorId = String(cur.creatorId || '').trim();
+    const nextId = parentId || (creatorId.startsWith('task-') ? creatorId : '');
+    cur = nextId ? byId.get(nextId) || null : null;
+  }
+  return '';
+}
+
+export function isIsolatedTechMasterTask(task, tasksOrMap = null) {
+  return Boolean(resolveIsolatedTechMasterOwner(task, tasksOrMap));
+}
+
+export function belongsToDirectSession(task, ownerAgentKey, tasksOrMap = null) {
+  const targetKey = String(ownerAgentKey || '').trim();
+  if (!task || !targetKey) return false;
+  if (
+    task.agentKey === targetKey
+    || task.currentOwner === targetKey
+    || task.creatorId === targetKey
+  ) {
+    return true;
+  }
+  const byId = buildTaskLookupMap(tasksOrMap);
+  const visited = new Set();
+  let cur = task;
+  for (let i = 0; i < 16 && cur; i += 1) {
+    const tid = cur.taskId || '';
+    if (tid) {
+      if (visited.has(tid)) break;
+      visited.add(tid);
+    }
+    const parentId = String(cur.parentTaskId || '').trim();
+    const creatorId = String(cur.creatorId || '').trim();
+    const nextId = parentId || (creatorId.startsWith('task-') ? creatorId : '');
+    if (!nextId) break;
+    const anc = byId.get(nextId) || null;
+    if (!anc) break;
+    if (
+      anc.agentKey === targetKey
+      || anc.currentOwner === targetKey
+      || anc.creatorId === targetKey
+    ) {
+      return true;
+    }
+    cur = anc;
+  }
+  return false;
+}
+
+export function belongsToTechMasterSession(task, techMasterKey, tasksOrMap = null) {
+  return belongsToDirectSession(task, techMasterKey, tasksOrMap);
+}
+
+/**
  * Pure scoped task derivation from `allTasks` for `(agentKey, projId)`.
- * Keeps `state.tasks` strictly isolated to the active project/agent immediately on switch.
+ * Keeps `state.tasks` strictly isolated to the active session lane immediately on switch.
  */
 export function deriveScopedTasks(allTasks = [], agentKey = '', projId = '') {
-  const activeAgentKey = String(agentKey || '');
-  const activeProjId = String(projId || '');
+  const activeAgentKey = String(agentKey || '').trim();
+  const activeProjId = String(projId || '').trim();
   if (!activeAgentKey && !activeProjId) return [];
-  const activeRole = activeAgentKey.includes(':')
-    ? activeAgentKey.slice(activeAgentKey.lastIndexOf(':') + 1)
-    : '';
-  return (Array.isArray(allTasks) ? allTasks : []).filter((t) => {
+  const activeRole = roleFromAgentKey(activeAgentKey);
+  const scopeMode = UI_AGENT_TASK_SCOPE_TABLE[activeRole] || (activeAgentKey ? 'own_only' : 'hub');
+  const list = Array.isArray(allTasks) ? allTasks : [];
+  const byId = buildTaskLookupMap(list);
+  return list.filter((t) => {
     if (!t || t.archived) return false;
+    if (scopeMode === 'ceo_direct_session') {
+      if (isNonGlobalTask(t) || isInternalBgRoleKey(t.agentKey)) return false;
+      return belongsToDirectSession(t, activeAgentKey, byId);
+    }
+    if (scopeMode === 'isolated_direct_session') {
+      return belongsToTechMasterSession(t, activeAgentKey, byId);
+    }
+    if (scopeMode === 'own_only') {
+      return Boolean(activeAgentKey && (t.agentKey === activeAgentKey || t.currentOwner === activeAgentKey));
+    }
+    // Hub (`explicit`): own actor matches + project tasks excluding isolated TechMaster and background roles.
     if (activeAgentKey && (t.agentKey === activeAgentKey || t.currentOwner === activeAgentKey)) {
       return true;
     }
-    if (activeProjId && t.projectId === activeProjId && activeRole !== 'implicit') {
+    if (
+      activeProjId
+      && t.projectId === activeProjId
+      && !isIsolatedTechMasterTask(t, byId)
+      && !isInternalBgRoleKey(t.agentKey)
+    ) {
       return true;
     }
     return false;

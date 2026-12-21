@@ -544,6 +544,7 @@ pub(crate) fn hydrate_chat_history(
     }
 
     if let Some(tasks_arr) = val.get("tasks").and_then(Value::as_array) {
+        let mut hydrated_snaps = Vec::new();
         for t in tasks_arr {
             if let Some(snap) = project_task_snapshot_value(t) {
                 store.live_tasks_hydrated = true;
@@ -553,32 +554,48 @@ pub(crate) fn hydrate_chat_history(
                 let title = snap.title.clone();
                 let status = snap.status;
                 let _merged = store.sse_store.upsert_task_snapshot(None, snap);
-                if status == TaskStatus::Waiting {
-                    if let Some(q_text) = waiting_q {
-                        let card = AskUserCard {
-                            question: q_text,
-                            options: if ask_opts.is_empty() {
-                                vec!["确认继续".to_string()]
-                            } else {
-                                ask_opts
-                            },
-                            resolved_choice: None,
-                        };
-                        if let Some(last) = turns.last_mut() {
-                            last.turn_id = format!("task-{tid}");
-                            last.pending_ask = Some(card);
-                        } else {
-                            turns.push(ConversationTurnEntry {
-                                turn_id: format!("task-{tid}"),
-                                seq: None,
-                                user_prompt: title,
-                                tool_traces: Vec::new(),
-                                assistant_markdown: String::new(),
-                                deliverables: Vec::new(),
-                                pending_ask: Some(card),
-                            });
-                        }
-                    }
+                hydrated_snaps.push((tid, title, status, waiting_q, ask_opts));
+            }
+        }
+        let target_pid = if agent_key == store.ceo_agent_key || agent_key == "global:ceo" {
+            "global"
+        } else {
+            ha_types::project_id_from_agent_key(agent_key)
+        };
+        for (tid, title, status, waiting_q, ask_opts) in hydrated_snaps {
+            if status != TaskStatus::Waiting {
+                continue;
+            }
+            let belongs_to_session = store
+                .sse_store
+                .get_task(&tid)
+                .is_some_and(|s| store.task_belongs_to_session_lane(s, agent_key, target_pid));
+            if !belongs_to_session {
+                continue;
+            }
+            if let Some(q_text) = waiting_q {
+                let card = AskUserCard {
+                    question: q_text,
+                    options: if ask_opts.is_empty() {
+                        vec!["确认继续".to_string()]
+                    } else {
+                        ask_opts
+                    },
+                    resolved_choice: None,
+                };
+                if let Some(last) = turns.last_mut() {
+                    last.turn_id = format!("task-{tid}");
+                    last.pending_ask = Some(card);
+                } else {
+                    turns.push(ConversationTurnEntry {
+                        turn_id: format!("task-{tid}"),
+                        seq: None,
+                        user_prompt: title,
+                        tool_traces: Vec::new(),
+                        assistant_markdown: String::new(),
+                        deliverables: Vec::new(),
+                        pending_ask: Some(card),
+                    });
                 }
             }
         }

@@ -59,9 +59,98 @@ fn map_slash_kind(kind: SessionSlashCommandKind) -> ChatSlashCommandKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatIntakeTargetTaskAccessFacts {
+    pub agent_is_tech_master: bool,
+    pub target_is_tech_master_direct_session: bool,
+    pub agent_matches_target_actor: bool,
+    pub target_belongs_to_agent_project: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatIntakeTargetTaskAccessRule {
+    pub agent_is_tech_master: Option<bool>,
+    pub target_is_tech_master_direct_session: Option<bool>,
+    pub agent_matches_target_actor: Option<bool>,
+    pub target_belongs_to_agent_project: Option<bool>,
+    pub allowed: bool,
+}
+
+// @table:decisions object=ChatIntakeTargetTaskAccess module=s6_escalation_intake
+// Blocks cross-session ResumeWaiting / Enqueue / SteerTask between `:tech_master` and
+// `:explicit` / `:implicit` / `global:ceo` even inside the same project or after `ask.agent`
+// temporarily moves `current_owner` onto `:explicit`.
+pub const CHAT_INTAKE_TARGET_TASK_ACCESS_TABLE: &[ChatIntakeTargetTaskAccessRule] = &[
+    ChatIntakeTargetTaskAccessRule {
+        agent_is_tech_master: Some(false),
+        target_is_tech_master_direct_session: Some(true),
+        agent_matches_target_actor: None,
+        target_belongs_to_agent_project: None,
+        allowed: false,
+    },
+    ChatIntakeTargetTaskAccessRule {
+        agent_is_tech_master: None,
+        target_is_tech_master_direct_session: None,
+        agent_matches_target_actor: Some(true),
+        target_belongs_to_agent_project: None,
+        allowed: true,
+    },
+    ChatIntakeTargetTaskAccessRule {
+        agent_is_tech_master: Some(true),
+        target_is_tech_master_direct_session: None,
+        agent_matches_target_actor: Some(false),
+        target_belongs_to_agent_project: None,
+        allowed: false,
+    },
+    ChatIntakeTargetTaskAccessRule {
+        agent_is_tech_master: Some(false),
+        target_is_tech_master_direct_session: Some(false),
+        agent_matches_target_actor: Some(false),
+        target_belongs_to_agent_project: Some(true),
+        allowed: true,
+    },
+    ChatIntakeTargetTaskAccessRule {
+        agent_is_tech_master: Some(false),
+        target_is_tech_master_direct_session: Some(false),
+        agent_matches_target_actor: Some(false),
+        target_belongs_to_agent_project: Some(false),
+        allowed: false,
+    },
+];
+
+pub fn evaluate_chat_intake_target_task_access(facts: ChatIntakeTargetTaskAccessFacts) -> bool {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::decide(
+        &CHAT_INTAKE_TARGET_TASK_ACCESS_TABLE.iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| {
+            let r = *__r;
+            m(r.agent_is_tech_master, facts.agent_is_tech_master)
+                && m(
+                    r.target_is_tech_master_direct_session,
+                    facts.target_is_tech_master_direct_session,
+                )
+                && m(
+                    r.agent_matches_target_actor,
+                    facts.agent_matches_target_actor,
+                )
+                && m(
+                    r.target_belongs_to_agent_project,
+                    facts.target_belongs_to_agent_project,
+                )
+        },
+        |__r| Ok(*__r),
+    )
+    .expect("CHAT_INTAKE_TARGET_TASK_ACCESS_TABLE evaluation must not fail")
+    .into_iter()
+    .next()
+    .expect("CHAT_INTAKE_TARGET_TASK_ACCESS_TABLE must cover all boolean combinations")
+    .allowed
+}
+
 /// Step 1 (`s6_chat_intake_route`): validates canonical chat agent identity, normalizes provider
 /// and delivery idempotency fields, detects session slash commands, and enforces target task
-/// existence and project scope.
+/// existence, project scope, and strict Explicit vs TechMaster session isolation.
 fn validate_chat_intake_input<'a>(
     ctx: &ChatIntakeContext,
     req: ChatIntakeRouteRequest<'a>,
@@ -87,7 +176,37 @@ fn validate_chat_intake_input<'a>(
     };
 
     if slash_command.is_none() && ctx.target_task_id.is_some() {
-        if ctx.target_task.is_none() || !ctx.target_task_belongs_to_agent_project {
+        let Some(ref target) = ctx.target_task else {
+            return Err(KernelError::from(IntakeFailure::Forbidden).to_string());
+        };
+        let agent_is_tech_master = agent.role == ConsoleAgentRole::TechMaster;
+        let resolved_tm_owner = ctx
+            .target_isolated_direct_session_owner
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                [
+                    target.agent_key.as_deref(),
+                    target.current_owner.as_deref(),
+                    target.creator_id.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .map(str::trim)
+                .find(|ak| ConsoleAgentRole::from_agent_key(ak) == ConsoleAgentRole::TechMaster)
+            });
+        let target_is_tech_master_direct_session = resolved_tm_owner.is_some();
+        let agent_matches_target_actor = target.agent_key.as_deref()
+            == Some(agent.canonical.as_str())
+            || target.current_owner.as_deref() == Some(agent.canonical.as_str())
+            || (agent_is_tech_master && resolved_tm_owner == Some(agent.canonical.as_str()));
+        if !evaluate_chat_intake_target_task_access(ChatIntakeTargetTaskAccessFacts {
+            agent_is_tech_master,
+            target_is_tech_master_direct_session,
+            agent_matches_target_actor,
+            target_belongs_to_agent_project: ctx.target_task_belongs_to_agent_project,
+        }) {
             return Err(KernelError::from(IntakeFailure::Forbidden).to_string());
         }
     }

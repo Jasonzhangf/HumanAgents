@@ -744,3 +744,414 @@ async fn s6_inbox_intake_enforces_target_validation_dedupe_and_terminal_rollover
     assert_ne!(fresh.id, first.id);
     assert_eq!(fresh.status, InboxItemStatus::Queued);
 }
+
+#[tokio::test]
+async fn explicit_and_tech_master_sessions_are_strictly_isolated() {
+    struct Guard(std::path::PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            if self.0.exists() {
+                if let Err(err) = std::fs::remove_dir_all(&self.0) {
+                    eprintln!("cleanup {} failed: {err}", self.0.display());
+                }
+            }
+        }
+    }
+    let dir = Guard(
+        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent").join(format!(
+            "ha-s6-session-iso-{}",
+            uuid::Uuid::new_v4().simple()
+        )),
+    );
+    let ws_dir = dir.0.join("iso-ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.0.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace_with_machine("iso-proj", ws_dir.to_str().unwrap(), None, None);
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = default_explicit_agent_for_project(&proj_id);
+    let implicit_key = format!("{proj_id}:implicit");
+    let tech_master_key =
+        ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::TechMaster);
+
+    // Pause project inference so tasks stay in predictable states for assertions.
+    let paused = rt.pause_project(&proj_id).await;
+    assert_eq!(paused["ok"], true, "pause_project must succeed: {paused}");
+
+    let explicit_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Explicit main task".into(),
+                directive: "Coordinate project".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let implicit_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit delegated task".into(),
+                directive: "Implement feature".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(explicit_task.task_id.clone()),
+                creator_id: Some(explicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let tm_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "TechMaster direct task".into(),
+                directive: "Probe binary".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some("user".into()),
+                initial_owner: Some(tech_master_key.clone()),
+                agent_key: Some(tech_master_key.clone()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let tm_child_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "TechMaster shadow child".into(),
+                directive: "Shadow eval".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(tm_task.task_id.clone()),
+                creator_id: Some(tm_task.task_id.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::TechMaster),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let implicit_tm_subworker = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Implicit TechMaster subworker".into(),
+                directive: "Run under implicit lead".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: Some(implicit_task.task_id.clone()),
+                creator_id: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                subagent_role: Some(ha_types::SubagentRole::TechMaster),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let tm_standalone_child = rt
+        .create_task(
+            TaskCreateInput {
+                title: "TechMaster standalone creator child".into(),
+                directive: "Created by tech_master without parent_task_id".into(),
+                project_id: Some(proj_id.clone()),
+                parent_task_id: None,
+                creator_id: Some(tech_master_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                agent_key: Some(implicit_key.clone()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    // Put tm_task into Waiting on human reply.
+    let ask_res = call_tool(
+        &rt,
+        &tm_task,
+        &tech_master_key,
+        "ask.user",
+        json!({
+            "question": "Pick approach E?",
+            "options": ["Option E", "Option F"],
+            "approvalItem": "Pick approach",
+            "background": "Evaluating recall gap.",
+            "doneSoFar": "Measured baseline.",
+            "blocker": "Awaiting decision.",
+            "whyHumanRequired": "Direction choice.",
+            "whyAgentCannotDo": "Product tradeoff."
+        }),
+    )
+    .await;
+    assert!(ask_res.ok, "{}", ask_res.output);
+
+    let explicit_sliced_ids: Vec<String> = rt
+        .list_tasks_for_agent_sliced(Some(&explicit_key), false, None, None)
+        .0
+        .into_iter()
+        .map(|t| t.snapshot.task_id)
+        .collect();
+    assert!(explicit_sliced_ids.contains(&explicit_task.task_id));
+    assert!(explicit_sliced_ids.contains(&implicit_task.task_id));
+    assert!(explicit_sliced_ids.contains(&implicit_tm_subworker.task_id));
+    assert!(
+        !explicit_sliced_ids.contains(&tm_task.task_id),
+        "explicit sliced list leaked tech_master task: {explicit_sliced_ids:?}"
+    );
+    assert!(
+        !explicit_sliced_ids.contains(&tm_child_task.task_id),
+        "explicit sliced list leaked tech_master child task: {explicit_sliced_ids:?}"
+    );
+    assert!(
+        !explicit_sliced_ids.contains(&tm_standalone_child.task_id),
+        "explicit sliced list leaked tech_master standalone creator child: {explicit_sliced_ids:?}"
+    );
+
+    let tm_sliced_ids: Vec<String> = rt
+        .list_tasks_for_agent_sliced(Some(&tech_master_key), false, None, None)
+        .0
+        .into_iter()
+        .map(|t| t.snapshot.task_id)
+        .collect();
+    assert!(tm_sliced_ids.contains(&tm_task.task_id));
+    assert!(tm_sliced_ids.contains(&tm_child_task.task_id));
+    assert!(tm_sliced_ids.contains(&tm_standalone_child.task_id));
+    assert!(
+        !tm_sliced_ids.contains(&explicit_task.task_id),
+        "tech_master sliced list leaked explicit task: {tm_sliced_ids:?}"
+    );
+    assert!(
+        !tm_sliced_ids.contains(&implicit_task.task_id),
+        "tech_master sliced list leaked implicit task: {tm_sliced_ids:?}"
+    );
+    assert!(
+        !tm_sliced_ids.contains(&implicit_tm_subworker.task_id),
+        "tech_master sliced list leaked implicit subworker: {tm_sliced_ids:?}"
+    );
+
+    let explicit_raw_ids: Vec<String> = rt
+        .list_tasks_for_agent(Some(&explicit_key))
+        .into_iter()
+        .map(|t| t.snapshot.task_id)
+        .collect();
+    assert!(!explicit_raw_ids.contains(&tm_task.task_id));
+    assert!(!explicit_raw_ids.contains(&tm_child_task.task_id));
+
+    let tm_raw_ids: Vec<String> = rt
+        .list_tasks_for_agent(Some(&tech_master_key))
+        .into_iter()
+        .map(|t| t.snapshot.task_id)
+        .collect();
+    assert!(tm_raw_ids.contains(&tm_task.task_id));
+    assert!(tm_raw_ids.contains(&tm_child_task.task_id));
+    assert!(!tm_raw_ids.contains(&explicit_task.task_id));
+    assert!(!tm_raw_ids.contains(&implicit_task.task_id));
+
+    // CEO session MUST stay strictly isolated from project tasks (explicit, implicit, tech_master, and children).
+    let ceo_sliced_ids: Vec<String> = rt
+        .list_tasks_for_agent_sliced(Some("global:ceo"), false, None, None)
+        .0
+        .into_iter()
+        .map(|t| t.snapshot.task_id)
+        .collect();
+    let ceo_raw_ids: Vec<String> = rt
+        .list_tasks_for_agent(Some("global:ceo"))
+        .into_iter()
+        .map(|t| t.snapshot.task_id)
+        .collect();
+    for forbidden in [
+        &explicit_task.task_id,
+        &implicit_task.task_id,
+        &tm_task.task_id,
+        &tm_child_task.task_id,
+        &implicit_tm_subworker.task_id,
+        &tm_standalone_child.task_id,
+    ] {
+        assert!(
+            !ceo_sliced_ids.contains(forbidden),
+            "CEO sliced session list leaked project task {forbidden}: {ceo_sliced_ids:?}"
+        );
+        assert!(
+            !ceo_raw_ids.contains(forbidden),
+            "CEO raw session list leaked project task {forbidden}: {ceo_raw_ids:?}"
+        );
+    }
+
+    // Cross-session receive_chat targeting MUST fail without polluting chat history or waking task.
+    let exp_to_tm = rt
+        .receive_chat(
+            "hijack reply from explicit",
+            Some(&explicit_key),
+            Some(&tm_task.task_id),
+            vec![],
+        )
+        .await;
+    assert!(
+        exp_to_tm.is_err(),
+        "explicit targeting tech_master waiting task must be rejected, got: {exp_to_tm:?}"
+    );
+    assert!(
+        rt.read_chat_history(Some(&explicit_key)).is_empty(),
+        "rejected explicit->tech_master reply must not write to explicit chat history"
+    );
+    assert_eq!(
+        rt.get_task(&tm_task.task_id).unwrap().snapshot.status,
+        TaskStatus::Waiting,
+        "rejected explicit->tech_master reply must not wake tech_master task"
+    );
+
+    let tm_to_exp = rt
+        .receive_chat(
+            "hijack reply from tech_master",
+            Some(&tech_master_key),
+            Some(&explicit_task.task_id),
+            vec![],
+        )
+        .await;
+    assert!(
+        tm_to_exp.is_err(),
+        "tech_master targeting explicit task must be rejected, got: {tm_to_exp:?}"
+    );
+    assert!(
+        rt.read_chat_history(Some(&tech_master_key)).is_empty(),
+        "rejected tech_master->explicit reply must not write to tech_master chat history"
+    );
+
+    // Put tm_child_task into Waiting on human reply via public ask.agent + escalate path so
+    // ResumeWaiting exercises the shadow-child ancestor gate directly.
+    let child_ask = call_tool(
+        &rt,
+        &tm_child_task,
+        &implicit_key,
+        "ask.agent",
+        json!({
+            "question": "Approve shadow child step?",
+            "options": ["Proceed", "Abort"]
+        }),
+    )
+    .await;
+    assert!(child_ask.ok, "{}", child_ask.output);
+    for _ in 0..4 {
+        let Some(ap) = rt
+            .get_task(&tm_child_task.task_id)
+            .unwrap()
+            .snapshot
+            .pending_approval
+        else {
+            break;
+        };
+        if ap.requires_human && ap.current_approver == "human" {
+            break;
+        }
+        let escalated = rt
+            .resolve_task_approval_decision(
+                &tm_child_task.task_id,
+                "escalate",
+                &ap.current_approver,
+                Some("escalate to human"),
+                ha_types::ApprovalChannel::Agent,
+            )
+            .await;
+        if let Err(err) = escalated {
+            panic!("escalate shadow child failed: {err}");
+        }
+    }
+    let child_ap = rt
+        .get_task(&tm_child_task.task_id)
+        .unwrap()
+        .snapshot
+        .pending_approval
+        .expect("shadow child must have pending approval");
+    assert!(
+        child_ap.requires_human && child_ap.current_approver == "human",
+        "shadow child approval must reach human before testing ResumeWaiting: {child_ap:?}"
+    );
+
+    // Cross-session receive_chat targeting TechMaster shadow child MUST also fail for explicit.
+    let exp_to_tm_child = rt
+        .receive_chat(
+            "hijack shadow child from explicit",
+            Some(&explicit_key),
+            Some(&tm_child_task.task_id),
+            vec![],
+        )
+        .await;
+    assert!(
+        exp_to_tm_child.is_err(),
+        "explicit targeting tech_master shadow child must be rejected, got: {exp_to_tm_child:?}"
+    );
+    assert!(
+        rt.read_chat_history(Some(&explicit_key)).is_empty(),
+        "rejected explicit->tm_child reply must not write to explicit chat history"
+    );
+
+    // Same-lane tech_master targeting its own waiting shadow child MUST succeed (not self-rejected).
+    let tm_to_own_child = rt
+        .receive_chat(
+            "Proceed",
+            Some(&tech_master_key),
+            Some(&tm_child_task.task_id),
+            vec![],
+        )
+        .await;
+    assert!(
+        tm_to_own_child.is_ok(),
+        "tech_master targeting its own shadow child must succeed: {tm_to_own_child:?}"
+    );
+
+    // Same-lane tech_master reply MUST succeed and write ONLY to tech_master chat history.
+    let tm_own_reply = rt
+        .receive_chat(
+            "Option E",
+            Some(&tech_master_key),
+            Some(&tm_task.task_id),
+            vec![],
+        )
+        .await;
+    assert!(tm_own_reply.is_ok(), "{tm_own_reply:?}");
+    assert!(
+        !rt.read_chat_history(Some(&tech_master_key)).is_empty(),
+        "tech_master reply must be recorded in tech_master chat history"
+    );
+    assert!(
+        rt.read_chat_history(Some(&explicit_key)).is_empty(),
+        "tech_master reply must never leak into explicit chat history"
+    );
+}

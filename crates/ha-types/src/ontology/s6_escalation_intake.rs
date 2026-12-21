@@ -170,6 +170,7 @@ pub struct ChatIntakeContext {
     pub target_task: Option<TaskSnapshot>,
     pub target_task_id: Option<String>,
     pub target_task_belongs_to_agent_project: bool,
+    pub target_isolated_direct_session_owner: Option<String>,
     pub active_tasks: Vec<TaskSnapshot>,
     pub agent_live_tasks: Vec<TaskSnapshot>,
     pub is_fake_provider: bool,

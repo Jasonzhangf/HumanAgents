@@ -10,6 +10,10 @@ import { state, findCurrentSelection } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
 import { formatTimelineTimestamp } from '../operators/op-table.js';
 import { projectCheckpoint3Layers, renderMarkdown } from '../operators/checkpoint-view.js';
+import {
+  belongsToTechMasterSession,
+  isIsolatedTechMasterTask,
+} from '../operators/ui-state-dag.js';
 
 const MOBILE_OVERLAY_MAX_WIDTH = 639;
 
@@ -91,12 +95,22 @@ function collectScopedTasks({ agent, proj, tasks = [], allTasks = [], selectedTa
   }
   const agentKey = String(agent?.key || '').trim();
   const projId = String(proj?.id || '').trim();
+  const isTechMaster = agent?.role === 'tech_master';
   const isExplicitOrCeo = agent?.role === 'explicit' || agent?.role === 'ceo';
   return all.filter((t) => {
+    if (isTechMaster) {
+      return belongsToTechMasterSession(t, agentKey, poolMap);
+    }
     if (agentKey && (t.agentKey === agentKey || t.proxyAgent === agentKey || t.creatorId === agentKey)) {
       return true;
     }
-    if (isExplicitOrCeo && projId && projId !== 'global' && t.projectId === projId) {
+    if (
+      isExplicitOrCeo
+      && projId
+      && projId !== 'global'
+      && t.projectId === projId
+      && !isIsolatedTechMasterTask(t, poolMap)
+    ) {
       return true;
     }
     return false;

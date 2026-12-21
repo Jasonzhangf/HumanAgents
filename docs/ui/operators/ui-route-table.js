@@ -642,10 +642,10 @@ export function isNavGuardCurrent(stateObj, guard, {
 }
 
 const UI_AGENT_ROLE_SURFACE_TABLE = {
-  ceo: { interactiveComposer: true, userFacingSession: true },
-  explicit: { interactiveComposer: true, userFacingSession: true },
+  ceo: { interactiveComposer: true, userFacingSession: true, sessionSurfaceKey: 'user_facing_session' },
+  explicit: { interactiveComposer: true, userFacingSession: true, sessionSurfaceKey: 'user_facing_session' },
   auditor: { interactiveComposer: true, userFacingSession: false },
-  tech_master: { interactiveComposer: true, userFacingSession: true },
+  tech_master: { interactiveComposer: true, userFacingSession: true, sessionSurfaceKey: 'isolated_direct_session' },
   implicit: { interactiveComposer: false, userFacingSession: false },
   memory: { interactiveComposer: false, userFacingSession: false },
   patrol: { interactiveComposer: false, userFacingSession: false },
@@ -656,12 +656,13 @@ const TAB_PANEL_KIND_SET = new Set(TAB_PANEL_KINDS);
 
 function lookupAgentRoleSurface(agentRole) {
   const key = String(agentRole || '').toLowerCase();
-  if (!key) return { hasRole: false, interactiveComposer: false, userFacingSession: false };
+  if (!key) return { hasRole: false, interactiveComposer: false, userFacingSession: false, sessionSurfaceKey: '' };
   const row = UI_AGENT_ROLE_SURFACE_TABLE[key] || UI_AGENT_ROLE_SURFACE_TABLE.implicit;
   return {
     hasRole: true,
     interactiveComposer: Boolean(row.interactiveComposer),
     userFacingSession: Boolean(row.userFacingSession),
+    sessionSurfaceKey: String(row.sessionSurfaceKey || ''),
   };
 }
 
@@ -918,6 +919,21 @@ export const UI_SESSION_SURFACE_TABLE = {
     showTopDockBar: true,
     showTopTaskPillBar: false,
   },
+  isolated_direct_session: {
+    showMessages: true,
+    showGroupOverview: false,
+    showTaskCardsInTimeline: false,
+    showRunningTaskCardsInLiveZone: true,
+    showDelegatedTasksInLiveZone: false,
+    showDelegatedProgressFeedInLiveZone: false,
+    showOnlyDelegatedInLiveZone: false,
+    showOwnLiveJournalInFirstScreen: true,
+    allowEnterOwnRootTask: false,
+    showHumanApprovalCards: true,
+    showBoardJumpBar: false,
+    showTopDockBar: false,
+    showTopTaskPillBar: false,
+  },
   focused_task_session: {
     showMessages: true,
     showGroupOverview: false,
@@ -979,8 +995,8 @@ export const LIVE_DELEGATED_ACTION_TABLE = {
  */
 export function resolveSessionSurface({ agentRole = '', hasFocusedTask = false } = {}) {
   const roleSurface = lookupAgentRoleSurface(agentRole);
-  if (roleSurface.userFacingSession) {
-    return UI_SESSION_SURFACE_TABLE.user_facing_session;
+  if (roleSurface.sessionSurfaceKey && UI_SESSION_SURFACE_TABLE[roleSurface.sessionSurfaceKey]) {
+    return UI_SESSION_SURFACE_TABLE[roleSurface.sessionSurfaceKey];
   }
   if (hasFocusedTask) return UI_SESSION_SURFACE_TABLE.focused_task_session;
   return UI_SESSION_SURFACE_TABLE.implicit_overview_session;

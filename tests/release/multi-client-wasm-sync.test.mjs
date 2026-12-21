@@ -667,31 +667,41 @@ test('UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 
   const extractAttrValues = (html, attr) =>
     [...html.matchAll(new RegExp(`${attr}="([^"]*)"`, 'g'))].map((m) => m[1]);
 
-  // 1. CEO Home
+  // 1. CEO Session (strictly isolated) & CEO Overview (project pulse tiles)
   const ceoC3 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
-  assert.ok(ceoC3.includes('HumanAgent') && ceoC3.includes('router-network') && ceoC3.includes('项目实时态势'), 'CEO Home must show HumanAgent, router-network, and 项目实时态势');
-  assert.ok(ceoC3.indexOf('HumanAgent') < ceoC3.indexOf('router-network'), 'Attention project must appear before live project on CEO Home');
-  assert.ok(ceoC3.includes('空闲项目') && ceoC3.includes('data-toggle-fold="ceo_idle_projects"'), 'Idle projects must fold under ceo_idle_projects');
-  assert.ok(ceoC3.includes('ceo-tile-grid') && ceoC3.includes('ceo-proj-tile'), 'CEO Home Level 1 must render compact square project tiles');
-  assert.ok(!ceoC3.includes('tree-branch'), 'CEO Home Level 1 must not flatly expand running task trees');
+  assert.ok(ceoC3.includes('CEO 全局总控') && ceoC3.includes('CEO 独立会话'), 'CEO Session must show isolated header');
+  assert.ok(!ceoC3.includes('项目实时态势') && !ceoC3.includes('ceo-tile-grid'), 'CEO Session must not mix in Overview pulse tiles');
+  assert.ok(!ceoC3.includes('HumanAgent') && !ceoC3.includes('router-network'), 'CEO Session must not mix in project tasks');
+  callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'open_panel', panel_tab: 'overview' },
+  });
+  const ceoOv = callWasmJson(ex, { cmd: 'render_surface', surface: 'c6' }).payload.html;
+  assert.ok(ceoOv.includes('HumanAgent') && ceoOv.includes('router-network') && ceoOv.includes('项目实时态势'), 'CEO Overview must show HumanAgent, router-network, and 项目实时态势');
+  assert.ok(ceoOv.indexOf('HumanAgent') < ceoOv.indexOf('router-network'), 'Attention project must appear before live project on CEO Overview');
+  assert.ok(ceoOv.includes('空闲项目') && ceoOv.includes('data-toggle-fold="ceo_idle_projects"'), 'Idle projects must fold under ceo_idle_projects');
+  assert.ok(ceoOv.includes('ceo-tile-grid') && ceoOv.includes('ceo-proj-tile'), 'CEO Overview Level 1 must render compact square project tiles');
+  assert.ok(!ceoOv.includes('tree-branch'), 'CEO Overview Level 1 must not flatly expand running task trees');
   callWasmJson(ex, {
     cmd: 'dispatch_action',
     action: { act: 'toggle_fold', fold_key: 'ceo_proj_tile:proj-43ed7fd5' },
   });
-  const ceoExpandedRn = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
+  const ceoExpandedRn = callWasmJson(ex, { cmd: 'render_surface', surface: 'c6' }).payload.html;
   for (const cls of ['ceo-tile-drawer', 'tree-branch', 'edge-live', 'edge-wait']) {
-    assert.ok(ceoExpandedRn.includes(cls), `CEO Home Level 2 expanded router-network tile must render ${cls}`);
+    assert.ok(ceoExpandedRn.includes(cls), `CEO Overview Level 2 expanded router-network tile must render ${cls}`);
   }
   callWasmJson(ex, {
     cmd: 'dispatch_action',
     action: { act: 'toggle_fold', fold_key: 'ceo_proj_tile:humanagent' },
   });
-  const ceoExpandedHa = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
-  assert.ok(ceoExpandedHa.includes('edge-alert'), 'CEO Home Level 2 expanded HumanAgent tile must render edge-alert');
+  const ceoExpandedHa = callWasmJson(ex, { cmd: 'render_surface', surface: 'c6' }).payload.html;
+  assert.ok(ceoExpandedHa.includes('edge-alert'), 'CEO Overview Level 2 expanded HumanAgent tile must render edge-alert');
   assert.ok(!stripHtmlTags(ceoC3).includes('proj-43ed7fd5'), 'CEO Home visible text must not leak proj-43ed7fd5');
+  assert.ok(!stripHtmlTags(ceoOv).includes('proj-43ed7fd5'), 'CEO Overview visible text must not leak proj-43ed7fd5');
   assert.ok(!stripHtmlTags(hydrated.payload.shellHtml).includes('proj-43ed7fd5'), 'CEO Home shellHtml visible text must not leak proj-43ed7fd5');
   for (const leaked of ['(global:ceo)', '[Agent]', 'Turn #', '/srv/secret/', '安装 sculta-3d 并落地配套 Skill']) {
     assert.ok(!ceoC3.includes(leaked), `CEO Home must not leak ${leaked}`);
+    assert.ok(!ceoOv.includes(leaked), `CEO Overview must not leak ${leaked}`);
     assert.ok(!hydrated.payload.shellHtml.includes(leaked), `CEO Home shellHtml must not leak ${leaked}`);
   }
 
