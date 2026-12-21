@@ -292,6 +292,81 @@ pub fn on_provider_defaults_changed(store: &mut UiV2AppStore, provider_id: &str,
     );
 }
 
+pub fn on_session_provider_changed(store: &mut UiV2AppStore, provider_id: &str, model: &str) {
+    if !store.live_sync_enabled {
+        return;
+    }
+    let mut extra = format!("\"defaultProvider\":{}", q(provider_id));
+    let clean_m = model.trim();
+    if !clean_m.is_empty() && clean_m != "加载中..." {
+        extra.push_str(&format!(",\"defaultModel\":{}", q(clean_m)));
+    }
+    match store.resolve_active_provider_scope() {
+        crate::store::UiV2ProviderScope::Project => {
+            let pid = store.active_project_id.clone();
+            let ak = if store.active_agent_key.trim().is_empty() {
+                format!("{pid}:explicit")
+            } else {
+                store.active_agent_key.clone()
+            };
+            let sub_json = store
+                .project_provider_overrides
+                .get(&pid)
+                .map(|ov| super::generic_ops::serialize_role_routing_map(&ov.subagent_defaults))
+                .unwrap_or_else(|| "{}".to_string());
+            extra.push_str(&format!(
+                ",\"projectId\":{},\"subagentDefaults\":{},\"syncOpenSessionAgentKey\":{}",
+                q(&pid),
+                sub_json,
+                q(&ak)
+            ));
+        }
+        crate::store::UiV2ProviderScope::Ceo => {
+            let ak = if store.active_agent_key.trim().is_empty() {
+                store.ceo_agent_key.clone()
+            } else {
+                store.active_agent_key.clone()
+            };
+            extra.push_str(&format!(
+                ",\"routingScope\":\"ceo\",\"syncOpenSessionAgentKey\":{}",
+                q(&ak)
+            ));
+        }
+        crate::store::UiV2ProviderScope::Global => {}
+    }
+    push_op_json(
+        store,
+        "op:provider.set_defaults",
+        "provider",
+        "defaults",
+        "set_defaults",
+        &extra,
+    );
+}
+
+pub fn on_project_override_cleared(store: &mut UiV2AppStore, project_id: &str) {
+    if !store.live_sync_enabled || project_id.trim().is_empty() {
+        return;
+    }
+    let ak = if store.active_agent_key.trim().is_empty() {
+        format!("{}:explicit", project_id.trim())
+    } else {
+        store.active_agent_key.clone()
+    };
+    push_op_json(
+        store,
+        "op:provider.set_defaults",
+        "provider",
+        "defaults",
+        "set_defaults",
+        &format!(
+            "\"projectId\":{},\"clearProjectOverride\":true,\"syncOpenSessionAgentKey\":{}",
+            q(project_id.trim()),
+            q(&ak)
+        ),
+    );
+}
+
 pub fn on_triage_submitted(
     store: &mut UiV2AppStore,
     domain: &str,

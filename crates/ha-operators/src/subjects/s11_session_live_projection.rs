@@ -1125,6 +1125,7 @@ mod tests {
             dispatch_purpose: None,
             provider_id: None,
             model_override: None,
+            provider_override_pinned: false,
             depends_on: Vec::new(),
             dependency_requirements: Default::default(),
             accepted_delivery_event_id: None,

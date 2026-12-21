@@ -225,6 +225,98 @@ impl KernelRuntime {
         Ok(view)
     }
 
+    pub fn update_ceo_provider_override(
+        &self,
+        default_provider: Option<String>,
+        default_model: Option<String>,
+    ) -> Result<Value, KernelError> {
+        let next_ceo = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            let global_def_prov = st
+                .default_provider_id
+                .as_deref()
+                .map(ha_config::canonical_provider_id);
+            let global_def_model = st.default_model_id.as_deref();
+            ha_operators::provider_routing_op::build_ceo_session_override_config(
+                st.subagent_defaults.get("ceo"),
+                global_def_prov,
+                global_def_model,
+                default_provider.as_deref(),
+                default_model.as_deref(),
+            )
+        };
+        let mut ceo_only = BTreeMap::new();
+        ceo_only.insert("ceo".to_string(), next_ceo.clone());
+        ha_config::update_provider_defaults_in_config_toml(
+            &self.config.data_root,
+            None,
+            None,
+            &ceo_only,
+        )
+        .map_err(KernelError::Invalid)?;
+        {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            if next_ceo.is_empty() {
+                st.subagent_defaults.remove("ceo");
+            } else {
+                st.subagent_defaults.insert("ceo".to_string(), next_ceo);
+            }
+        }
+        let view = self.get_provider_pool_config();
+        self.broadcast_update("providers.updated", view.clone());
+        Ok(view)
+    }
+
+    pub fn sync_open_session_tasks_to_routing(
+        self: &Arc<Self>,
+        agent_key: &str,
+    ) -> Result<usize, KernelError> {
+        let clean_ak = agent_key.trim();
+        if clean_ak.is_empty() {
+            return Ok(0);
+        }
+        let target_ids: Vec<String> = {
+            let st = self.read_state();
+            st.tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.stage != Some(ha_types::TaskStage::Closed)
+                        && t.agent_key.as_deref() == Some(clean_ak)
+                        && !t.provider_override_pinned
+                        && (t.provider_id.is_some() || t.model_override.is_some())
+                })
+                .map(|t| t.task_id.clone())
+                .collect()
+        };
+        let mut updated_count = 0usize;
+        for tid in target_ids {
+            let mut data = BTreeMap::new();
+            data.insert("providerId".into(), Value::String(String::new()));
+            data.insert("modelOverride".into(), Value::String(String::new()));
+            data.insert("reason".into(), Value::String("跟随会话路由覆盖更新".into()));
+            data.insert("switchedBy".into(), Value::String("session:routing_sync".into()));
+            data.insert("overrideSource".into(), Value::String("session_routing_sync".into()));
+            self.store
+                .append(&self.store.journal_path(&tid), "task.model_switched", data)?;
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
+                self.write_state().tasks.insert(tid.clone(), rebuilt.clone());
+                self.bump_tasks_version();
+                self.broadcast_update(
+                    "task.model_switched",
+                    json!({
+                        "taskId": tid,
+                        "providerId": rebuilt.provider_id,
+                        "modelOverride": rebuilt.model_override,
+                        "reason": "跟随会话路由覆盖更新",
+                    }),
+                );
+                updated_count += 1;
+            }
+        }
+        Ok(updated_count)
+    }
+
     pub fn update_project_provider_overrides(
         &self,
         project_id: &str,
@@ -1027,13 +1119,23 @@ pub async fn resolve_live_intake_endpoint_via_chip(
     rt: &KernelRuntime,
     agent_key: &str,
 ) -> Result<(ModelEndpointConfig, String, String), String> {
+    resolve_live_intake_endpoint_with_override_via_chip(rt, agent_key, None, None).await
+}
+
+/// Authoritative S10 runtime Intake endpoint resolver honoring optional explicit session/task overrides.
+pub async fn resolve_live_intake_endpoint_with_override_via_chip(
+    rt: &KernelRuntime,
+    agent_key: &str,
+    explicit_provider_id: Option<&str>,
+    explicit_model_override: Option<&str>,
+) -> Result<(ModelEndpointConfig, String, String), String> {
     let admitted = admit_provider_select(
         rt,
         ProviderSelectMode::Intake,
         None,
         Some(agent_key),
-        None,
-        None,
+        explicit_provider_id,
+        explicit_model_override,
         true,
         false,
         false,

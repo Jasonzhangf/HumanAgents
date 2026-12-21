@@ -184,6 +184,51 @@ pub struct ProviderPoolOption {
     pub quota_note: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectProviderOverrideState {
+    pub default_provider: String,
+    pub default_model: String,
+    pub subagent_defaults: BTreeMap<String, RoleRoutingSlot>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiV2ProviderScope {
+    Project,
+    Ceo,
+    Global,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UiV2ProviderScopeRule {
+    pub has_non_global_project: bool,
+    pub is_ceo_session: bool,
+    pub scope: UiV2ProviderScope,
+}
+
+// @table:decisions object=UiV2ProviderScope module=store
+pub const UI_V2_PROVIDER_SCOPE_TABLE: &[UiV2ProviderScopeRule] = &[
+    UiV2ProviderScopeRule {
+        has_non_global_project: true,
+        is_ceo_session: false,
+        scope: UiV2ProviderScope::Project,
+    },
+    UiV2ProviderScopeRule {
+        has_non_global_project: true,
+        is_ceo_session: true,
+        scope: UiV2ProviderScope::Project,
+    },
+    UiV2ProviderScopeRule {
+        has_non_global_project: false,
+        is_ceo_session: true,
+        scope: UiV2ProviderScope::Ceo,
+    },
+    UiV2ProviderScopeRule {
+        has_non_global_project: false,
+        is_ceo_session: false,
+        scope: UiV2ProviderScope::Global,
+    },
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RoleRoutingSlot {
     pub provider: String,
@@ -707,7 +752,7 @@ pub struct UiV2AppStore {
     pub default_provider_id: String,
     pub default_model_id: String,
     pub role_routing: BTreeMap<String, RoleRoutingSlot>,
-    pub project_provider_overrides: BTreeMap<String, BTreeMap<String, RoleRoutingSlot>>,
+    pub project_provider_overrides: BTreeMap<String, ProjectProviderOverrideState>,
     pub provider_model: ProviderModelViewState,
     pub mcp_servers: Vec<McpServerRow>,
     pub mcp_candidates: Vec<McpCandidateRow>,
@@ -1228,6 +1273,102 @@ impl UiV2AppStore {
 
     pub fn active_project(&self) -> Option<&WorkspaceProjectEntry> {
         self.projects.iter().find(|p| p.id == self.active_project_id)
+    }
+
+    pub fn resolve_active_provider_scope(&self) -> UiV2ProviderScope {
+        let has_non_global_project = !self.active_project_id.trim().is_empty()
+            && !self.active_project_id.eq_ignore_ascii_case("global");
+        let is_ceo_session = !self.active_agent_key.trim().is_empty()
+            && (self.active_agent_key == self.ceo_agent_key
+                || self.active_agent_key.eq_ignore_ascii_case("global:ceo"))
+            || self.active_project_id.eq_ignore_ascii_case("global");
+        appsdk_table_engine::find_rule(UI_V2_PROVIDER_SCOPE_TABLE, |r| {
+            r.has_non_global_project == has_non_global_project
+                && r.is_ceo_session == is_ceo_session
+        })
+        .expect("unique UI_V2_PROVIDER_SCOPE_TABLE rule")
+        .expect("UI_V2_PROVIDER_SCOPE_TABLE is exhaustive")
+        .scope
+    }
+
+    /// Synchronizes `provider_model.{active_provider, active_model, quota_*, project_override_enabled}`
+    /// from the current session scope (project override, CEO override, or global default)
+    /// without ever mutating `default_provider_id` / `default_model_id`.
+    pub fn sync_active_provider_model_from_scope(&mut self) {
+        let scope = self.resolve_active_provider_scope();
+        let (eff_pid, eff_model, is_proj_override) = match scope {
+            UiV2ProviderScope::Project => {
+                if let Some(ov) = self.project_provider_overrides.get(&self.active_project_id) {
+                    let has_any = !ov.default_provider.is_empty()
+                        || !ov.default_model.is_empty()
+                        || !ov.subagent_defaults.is_empty();
+                    let pid = if !ov.default_provider.is_empty() {
+                        ov.default_provider.clone()
+                    } else {
+                        self.default_provider_id.clone()
+                    };
+                    let model = if !ov.default_model.is_empty() {
+                        ov.default_model.clone()
+                    } else if !ov.default_provider.is_empty() {
+                        String::new()
+                    } else {
+                        self.default_model_id.clone()
+                    };
+                    (pid, model, has_any)
+                } else {
+                    (
+                        self.default_provider_id.clone(),
+                        self.default_model_id.clone(),
+                        false,
+                    )
+                }
+            }
+            UiV2ProviderScope::Ceo => {
+                let ceo = self.role_routing.get("ceo");
+                let pid = ceo
+                    .map(|c| c.provider.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| self.default_provider_id.clone());
+                let model = ceo
+                    .map(|c| c.model.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| {
+                        if pid == self.default_provider_id {
+                            self.default_model_id.clone()
+                        } else {
+                            String::new()
+                        }
+                    });
+                (pid, model, false)
+            }
+            UiV2ProviderScope::Global => (
+                self.default_provider_id.clone(),
+                self.default_model_id.clone(),
+                false,
+            ),
+        };
+        self.provider_model.project_override_enabled = is_proj_override;
+        if let Some(opt) = self
+            .provider_pool
+            .iter()
+            .find(|p| p.id == eff_pid || p.label == eff_pid)
+        {
+            self.provider_model.active_provider = opt.label.clone();
+            if !eff_model.is_empty() {
+                self.provider_model.active_model = eff_model;
+            } else if let Some(first_m) = opt.models.first() {
+                self.provider_model.active_model = first_m.clone();
+            }
+            self.provider_model.quota_summary = opt.quota_note.clone();
+            self.provider_model.quota_healthy = opt.healthy;
+        } else if !eff_pid.is_empty() {
+            self.provider_model.active_provider = eff_pid;
+            if !eff_model.is_empty() {
+                self.provider_model.active_model = eff_model;
+            }
+        }
     }
 
     /// Resolves a readable project display name without leaking raw `proj-xxxx` IDs.
@@ -1833,6 +1974,7 @@ impl UiV2AppStore {
                 self.active_agent_key = explicit_ak.clone();
                 self.scene = PrimaryScene::ProjectExplicitSession;
                 self.active_drill_task_id = None;
+                self.sync_active_provider_model_from_scope();
                 live_sync::on_project_selected(self, clean_id, &explicit_ak);
                 let _decision = self.scroll_anchor.jump_to_bottom();
                 if self.drawer.viewport_width_px < crate::ops::DESKTOP_DOCK_BREAKPOINT_PX {
@@ -1853,6 +1995,7 @@ impl UiV2AppStore {
                 self.active_agent_key = clean_ak.to_string();
                 self.active_drill_task_id = None;
                 if clean_ak == self.ceo_agent_key {
+                    self.active_project_id = "global".to_string();
                     self.scene = PrimaryScene::CeoOriginHome;
                 } else {
                     if let Some((proj_prefix, _)) = clean_ak.split_once(':') {
@@ -1865,6 +2008,7 @@ impl UiV2AppStore {
                     }
                     self.scene = PrimaryScene::ProjectExplicitSession;
                 }
+                self.sync_active_provider_model_from_scope();
                 live_sync::on_session_selected(self, clean_ak);
                 let _decision = self.scroll_anchor.jump_to_bottom();
                 if self.drawer.viewport_width_px < crate::ops::DESKTOP_THREE_COL_BREAKPOINT_PX {
@@ -2077,16 +2221,36 @@ impl UiV2AppStore {
                         .unwrap_or(0);
                     let next = &self.provider_pool[(cur_idx + 1) % self.provider_pool.len()];
                     let next_id = next.id.clone();
-                    self.default_provider_id = next_id.clone();
+                    let next_model = next
+                        .models
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| self.provider_model.active_model.clone());
                     self.provider_model.active_provider = next.label.clone();
-                    if let Some(m) = next.models.first() {
-                        self.provider_model.active_model = m.clone();
-                        self.default_model_id = m.clone();
-                    }
+                    self.provider_model.active_model = next_model.clone();
                     self.provider_model.quota_summary = next.quota_note.clone();
                     self.provider_model.quota_healthy = next.healthy;
-                    let next_model = self.provider_model.active_model.clone();
-                    live_sync::on_provider_defaults_changed(self, &next_id, &next_model);
+                    match self.resolve_active_provider_scope() {
+                        UiV2ProviderScope::Project => {
+                            let pid = self.active_project_id.clone();
+                            let ov = self.project_provider_overrides.entry(pid).or_default();
+                            ov.default_provider = next_id.clone();
+                            ov.default_model = next_model.clone();
+                            self.provider_model.project_override_enabled = true;
+                        }
+                        UiV2ProviderScope::Ceo => {
+                            let ceo = self.role_routing.entry("ceo".to_string()).or_default();
+                            ceo.provider = next_id.clone();
+                            ceo.model = next_model.clone();
+                        }
+                        UiV2ProviderScope::Global => {
+                            self.default_provider_id = next_id.clone();
+                            if !next_model.is_empty() {
+                                self.default_model_id = next_model.clone();
+                            }
+                        }
+                    }
+                    live_sync::on_session_provider_changed(self, &next_id, &next_model);
                 } else {
                     let next = match self.provider_model.active_provider.as_str() {
                         "Codex OAuth" => ("AGY Antigravity", "claude-opus-4-6", "MAX · 周剩 91%"),
@@ -2116,8 +2280,24 @@ impl UiV2AppStore {
                         .unwrap_or(0);
                     let next_m = models[(idx + 1) % models.len()].clone();
                     self.provider_model.active_model = next_m.clone();
-                    self.default_model_id = next_m.clone();
-                    live_sync::on_provider_defaults_changed(self, &pid, &next_m);
+                    match self.resolve_active_provider_scope() {
+                        UiV2ProviderScope::Project => {
+                            let proj_id = self.active_project_id.clone();
+                            let ov = self.project_provider_overrides.entry(proj_id).or_default();
+                            ov.default_provider = pid.clone();
+                            ov.default_model = next_m.clone();
+                            self.provider_model.project_override_enabled = true;
+                        }
+                        UiV2ProviderScope::Ceo => {
+                            let ceo = self.role_routing.entry("ceo".to_string()).or_default();
+                            ceo.provider = pid.clone();
+                            ceo.model = next_m.clone();
+                        }
+                        UiV2ProviderScope::Global => {
+                            self.default_model_id = next_m.clone();
+                        }
+                    }
+                    live_sync::on_session_provider_changed(self, &pid, &next_m);
                 } else {
                     self.provider_model.active_model =
                         match self.provider_model.active_model.as_str() {
@@ -2128,8 +2308,34 @@ impl UiV2AppStore {
                 }
             }
             UiV2Action::ToggleProjectOverride => {
-                self.provider_model.project_override_enabled =
-                    !self.provider_model.project_override_enabled;
+                if self.resolve_active_provider_scope() == UiV2ProviderScope::Project {
+                    let proj_id = self.active_project_id.clone();
+                    if self.provider_model.project_override_enabled {
+                        self.project_provider_overrides.remove(&proj_id);
+                        self.provider_model.project_override_enabled = false;
+                        self.sync_active_provider_model_from_scope();
+                        live_sync::on_project_override_cleared(self, &proj_id);
+                    } else {
+                        let cur_pid = self
+                            .provider_pool
+                            .iter()
+                            .find(|p| {
+                                p.label == self.provider_model.active_provider
+                                    || p.id == self.provider_model.active_provider
+                            })
+                            .map(|p| p.id.clone())
+                            .unwrap_or_else(|| self.default_provider_id.clone());
+                        let cur_model = self.provider_model.active_model.clone();
+                        let ov = self.project_provider_overrides.entry(proj_id).or_default();
+                        ov.default_provider = cur_pid.clone();
+                        ov.default_model = cur_model.clone();
+                        self.provider_model.project_override_enabled = true;
+                        live_sync::on_session_provider_changed(self, &cur_pid, &cur_model);
+                    }
+                } else {
+                    self.provider_model.project_override_enabled =
+                        !self.provider_model.project_override_enabled;
+                }
             }
             UiV2Action::ToggleTurbo => {
                 self.provider_model.turbo_enabled = !self.provider_model.turbo_enabled;
@@ -2604,6 +2810,7 @@ fn build_seed_snapshot(
         dispatch_purpose: None,
         provider_id: None,
         model_override: None,
+        provider_override_pinned: false,
         depends_on: Vec::new(),
         dependency_requirements: BTreeMap::new(),
         accepted_delivery_event_id: None,

@@ -13,15 +13,42 @@ import {
   isSingleSessionAgent,
   isUserFacingSessionAgent,
 } from '../../operators/op-table.js';
+import {
+  resolveComposerEffectiveOverride,
+  resolveComposerProjectOverride,
+} from '../../operators/composer-routing-chips.js';
 
 let lastQuotaPillProviderId = '';
 let lastQuotaPillFetchedAt = 0;
 let lastSyncedScopeKey = '';
 let lastSyncedOverrideJson = '';
 let composerOverrideSaveInFlight = false;
+let composerOverrideSavePromise = null;
+let lastComposerOverrideSaveFailed = false;
 
 export function setComposerOverrideSaveInFlight(flag) {
   composerOverrideSaveInFlight = Boolean(flag);
+}
+
+export function setComposerOverrideSavePromise(promise) {
+  composerOverrideSavePromise = promise || null;
+}
+
+export async function waitForComposerOverrideSave() {
+  if (!composerOverrideSavePromise) return;
+  try {
+    await composerOverrideSavePromise;
+  } catch {
+    // Error is already surfaced via composer error banner by settings-events.
+  }
+}
+
+export function setLastComposerOverrideSaveFailed(flag) {
+  lastComposerOverrideSaveFailed = Boolean(flag);
+}
+
+export function didLastComposerOverrideSaveFail() {
+  return lastComposerOverrideSaveFailed;
 }
 
 export function getModelsForProvider(providerId) {
@@ -52,21 +79,7 @@ export function getModelsForProvider(providerId) {
 }
 
 export function resolveProjectProviderOverride(projectId) {
-  const sid = String(projectId || '').trim();
-  if (!sid || sid === 'global') return null;
-  const overrides = (state.projectProviderOverrides && typeof state.projectProviderOverrides === 'object')
-    ? state.projectProviderOverrides
-    : {};
-  if (overrides[sid]) return overrides[sid];
-  const lower = sid.toLowerCase();
-  const projects = Array.isArray(state.projects) ? state.projects : [];
-  const pMeta = projects.find((p) => p && p.id === sid);
-  if (pMeta?.name && overrides[pMeta.name]) return overrides[pMeta.name];
-  for (const [k, v] of Object.entries(overrides)) {
-    if (k.toLowerCase() === lower) return v;
-    if (pMeta?.name && k.toLowerCase() === String(pMeta.name).trim().toLowerCase()) return v;
-  }
-  return null;
+  return resolveComposerProjectOverride(state.projectProviderOverrides, projectId, state.projects);
 }
 
 export function mergePoolModelsIntoProviders(providers, pool) {
@@ -317,19 +330,39 @@ export function syncProviderSelector(rtStatusRes = null) {
   if (modelWrapEl) modelWrapEl.classList.remove('hidden');
   if (providers.length === 0) return;
 
-  const isProjectScoped = Boolean(activeProjectId && activeProjectId !== 'global');
-  const activeProjOverride = isProjectScoped ? resolveProjectProviderOverride(activeProjectId) : null;
-  const scopeKey = `${agent?.key || ''}::${activeProjectId}`;
-  const overrideJson = JSON.stringify({
-    p: activeProjOverride?.defaultProvider || '',
-    m: activeProjOverride?.defaultModel || '',
+  const effectiveOv = resolveComposerEffectiveOverride({
+    agent,
+    project,
+    projects: state.projects,
+    projectOverrides: state.projectProviderOverrides,
+    roleRouting: routing,
+    defaultProvider: state.defaultProvider,
+    defaultModel: state.defaultModel,
   });
-  if (!composerOverrideSaveInFlight && isProjectScoped && (scopeKey !== lastSyncedScopeKey || overrideJson !== lastSyncedOverrideJson)) {
-    state.selectedProviderId = activeProjOverride?.defaultProvider || '';
-    state.selectedModelId = activeProjOverride?.defaultModel || '';
+  const isProjectScoped = effectiveOv.scope === 'project';
+  const isCeoScoped = effectiveOv.scope === 'ceo';
+  const activeProjOverride = isProjectScoped ? resolveProjectProviderOverride(effectiveOv.projectId) : null;
+  const scopeKey = `${agent?.key || ''}::${effectiveOv.scope}::${effectiveOv.projectId}`;
+  const scopeChanged = scopeKey !== lastSyncedScopeKey;
+  if (scopeChanged) {
+    lastComposerOverrideSaveFailed = false;
+    const errBanner = document.getElementById('composer-error-banner');
+    const errText = document.getElementById('composer-error-text');
+    if (errBanner && errText && String(errText.textContent || '').includes('保存会话路由覆盖失败')) {
+      errBanner.classList.add('hidden');
+      errText.textContent = '';
+    }
+  }
+  const overrideJson = JSON.stringify({
+    p: effectiveOv.defaultProvider || '',
+    m: effectiveOv.defaultModel || '',
+  });
+  if (!composerOverrideSaveInFlight && (isProjectScoped || isCeoScoped) && (scopeChanged || overrideJson !== lastSyncedOverrideJson)) {
+    state.selectedProviderId = effectiveOv.defaultProvider || '';
+    state.selectedModelId = effectiveOv.defaultModel || '';
     lastSyncedScopeKey = scopeKey;
     lastSyncedOverrideJson = overrideJson;
-  } else if (!isProjectScoped && scopeKey !== lastSyncedScopeKey) {
+  } else if (!isProjectScoped && !isCeoScoped && scopeChanged) {
     state.selectedProviderId = '';
     state.selectedModelId = '';
     lastSyncedScopeKey = scopeKey;
@@ -370,12 +403,8 @@ export function syncProviderSelector(rtStatusRes = null) {
   const fallbackModel = activeSelVal
     ? (providers.find((p) => p.id === activeSelVal)?.model || '')
     : (roleSlot?.model || state.defaultModel || effectiveProvObj?.model || '');
-  const hasAnyProjectOverride = Boolean(
-    isProjectScoped && activeProjOverride && (
-      activeProjOverride.defaultProvider
-      || activeProjOverride.defaultModel
-      || (activeProjOverride.subagentDefaults && Object.keys(activeProjOverride.subagentDefaults).length > 0)
-    )
+  const hasAnyScopeOverride = Boolean(
+    effectiveOv.hasAnyProjectOverride || (isCeoScoped && effectiveOv.isOverridden)
   );
   const hasSelectionOverride = Boolean(activeSelVal || state.selectedModelId);
   if (pickerLabelEl) {
@@ -386,10 +415,10 @@ export function syncProviderSelector(rtStatusRes = null) {
       : `默认 · ${provDisplay} · ${modelDisplay}`;
   }
   if (pickerBtnEl) {
-    pickerBtnEl.classList.toggle('is-project-override', hasAnyProjectOverride || hasSelectionOverride);
+    pickerBtnEl.classList.toggle('is-project-override', hasAnyScopeOverride || hasSelectionOverride);
   }
   if (projOverrideBtnEl) {
-    projOverrideBtnEl.classList.toggle('hidden', !hasAnyProjectOverride);
+    projOverrideBtnEl.classList.toggle('hidden', !hasAnyScopeOverride);
   }
   rebuildComposerModelOptions(effectiveProvId, state.selectedModelId || '', fallbackModel);
   void refreshComposerQuotaPill(effectiveProvId, false);

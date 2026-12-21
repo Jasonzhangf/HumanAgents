@@ -208,6 +208,7 @@ impl TaskSnapshotAcc {
                 dispatch_purpose: None,
                 provider_id: None,
                 model_override: None,
+                provider_override_pinned: false,
                 depends_on: Vec::new(),
                 dependency_requirements: BTreeMap::new(),
                 accepted_delivery_event_id: None,
@@ -1725,6 +1726,12 @@ fn reduce_model_switched(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     if let Some(model) = str_field(d, "modelOverride").map(|v| v.trim().to_string()) {
         s.model_override = if model.is_empty() { None } else { Some(model) };
     }
+    let has_override = s.provider_id.is_some() || s.model_override.is_some();
+    s.provider_override_pinned = match str_field(d, "overrideSource").as_deref() {
+        Some("explicit_task") => has_override,
+        Some("session_routing_sync") => false,
+        _ => has_override,
+    };
 }
 
 fn reduce_manager_accepted(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {

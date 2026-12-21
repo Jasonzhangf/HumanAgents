@@ -1253,6 +1253,10 @@ struct ProviderDefaultsReq {
     #[serde(default)]
     project_id: Option<String>,
     #[serde(default)]
+    routing_scope: Option<String>,
+    #[serde(default)]
+    sync_open_session_agent_key: Option<String>,
+    #[serde(default)]
     clear_project_override: bool,
     default_provider: Option<String>,
     default_model: Option<String>,
@@ -1285,11 +1289,117 @@ fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("global"))
             .map(ToString::to_string);
-        if let Some(pid) = scoped_pid {
-            let warnings = if req.clear_project_override {
-                Vec::new()
-            } else {
+        let is_ceo_scope = req
+            .routing_scope
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| s.eq_ignore_ascii_case("ceo"));
+        let sync_ak = req
+            .sync_open_session_agent_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let scope = match ha_operators::provider_routing_op::resolve_provider_defaults_scope(
+            scoped_pid.is_some(),
+            is_ceo_scope,
+        ) {
+            Ok(s) => s,
+            Err(e) => return super::json_ok_or_bad_request::<String>(Err(e.to_string())),
+        };
+        match scope {
+            ha_operators::provider_routing_op::ProviderDefaultsScope::ProjectOverride => {
+                let Some(pid) = scoped_pid else {
+                    return super::json_ok_or_bad_request::<String>(Err(
+                        "projectId is required for project provider override".to_string(),
+                    ));
+                };
+                let warnings = if req.clear_project_override {
+                    Vec::new()
+                } else {
+                    match st
+                        .runtime
+                        .validate_provider_routing_with_probe(
+                            req.default_provider.as_deref(),
+                            &req.subagent_defaults,
+                        )
+                        .await
+                    {
+                        Ok(w) => w,
+                        Err(e) => return super::json_ok_or_bad_request::<String>(Err(e.to_string())),
+                    }
+                };
+                match st.runtime.update_project_provider_overrides(
+                    &pid,
+                    req.default_provider,
+                    req.default_model,
+                    req.subagent_defaults,
+                    req.clear_project_override,
+                ) {
+                    Ok(mut view) => {
+                        if let Some(ref ak) = sync_ak {
+                            if let Err(e) = st.runtime.sync_open_session_tasks_to_routing(ak) {
+                                return super::json_ok_or_bad_request::<String>(Err(format!(
+                                    "项目路由配置已保存，但同步当前会话未结案任务失败：{e}"
+                                )));
+                            }
+                        }
+                        if !warnings.is_empty() {
+                            if let Some(obj) = view.as_object_mut() {
+                                obj.insert("warnings".into(), json!(warnings));
+                            }
+                        }
+                        super::json_ok_or_bad_request::<String>(Ok(view))
+                    }
+                    Err(e) => super::json_ok_or_bad_request::<String>(Err(e.to_string())),
+                }
+            }
+            ha_operators::provider_routing_op::ProviderDefaultsScope::CeoRoleOverride => {
+                let empty_roles = std::collections::BTreeMap::new();
+                let warnings = if req
+                    .default_provider
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty())
+                {
+                    match st
+                        .runtime
+                        .validate_provider_routing_with_probe(
+                            req.default_provider.as_deref(),
+                            &empty_roles,
+                        )
+                        .await
+                    {
+                        Ok(w) => w,
+                        Err(e) => return super::json_ok_or_bad_request::<String>(Err(e.to_string())),
+                    }
+                } else {
+                    Vec::new()
+                };
                 match st
+                    .runtime
+                    .update_ceo_provider_override(req.default_provider, req.default_model)
+                {
+                    Ok(mut view) => {
+                        if let Some(ref ak) = sync_ak {
+                            if let Err(e) = st.runtime.sync_open_session_tasks_to_routing(ak) {
+                                return super::json_ok_or_bad_request::<String>(Err(format!(
+                                    "CEO 路由配置已保存，但同步当前会话未结案任务失败：{e}"
+                                )));
+                            }
+                        }
+                        if !warnings.is_empty() {
+                            if let Some(obj) = view.as_object_mut() {
+                                obj.insert("warnings".into(), json!(warnings));
+                            }
+                        }
+                        super::json_ok_or_bad_request::<String>(Ok(view))
+                    }
+                    Err(e) => super::json_ok_or_bad_request::<String>(Err(e.to_string())),
+                }
+            }
+            ha_operators::provider_routing_op::ProviderDefaultsScope::GlobalDefaults => {
+                let warnings = match st
                     .runtime
                     .validate_provider_routing_with_probe(
                         req.default_provider.as_deref(),
@@ -1299,56 +1409,28 @@ fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
                 {
                     Ok(w) => w,
                     Err(e) => return super::json_ok_or_bad_request::<String>(Err(e.to_string())),
+                };
+                if let Some(img_cfg) = req.image_generation {
+                    if let Err(e) = st.runtime.update_image_generation_config(img_cfg) {
+                        return super::json_ok_or_bad_request::<String>(Err(e.to_string()));
+                    }
                 }
-            };
-            return match st.runtime.update_project_provider_overrides(
-                &pid,
-                req.default_provider,
-                req.default_model,
-                req.subagent_defaults,
-                req.clear_project_override,
-            ) {
-                Ok(mut view) => {
-                    if !warnings.is_empty() {
-                        if let Some(obj) = view.as_object_mut() {
-                            obj.insert("warnings".into(), json!(warnings));
+                match st.runtime.update_provider_defaults(
+                    req.default_provider,
+                    req.default_model,
+                    req.subagent_defaults,
+                ) {
+                    Ok(mut view) => {
+                        if !warnings.is_empty() {
+                            if let Some(obj) = view.as_object_mut() {
+                                obj.insert("warnings".into(), json!(warnings));
+                            }
                         }
+                        super::json_ok_or_bad_request::<String>(Ok(view))
                     }
-                    super::json_ok_or_bad_request::<String>(Ok(view))
+                    Err(e) => super::json_ok_or_bad_request::<String>(Err(e.to_string())),
                 }
-                Err(e) => super::json_ok_or_bad_request::<String>(Err(e.to_string())),
-            };
-        }
-        let warnings = match st
-            .runtime
-            .validate_provider_routing_with_probe(
-                req.default_provider.as_deref(),
-                &req.subagent_defaults,
-            )
-            .await
-        {
-            Ok(w) => w,
-            Err(e) => return super::json_ok_or_bad_request::<String>(Err(e.to_string())),
-        };
-        if let Some(img_cfg) = req.image_generation {
-            if let Err(e) = st.runtime.update_image_generation_config(img_cfg) {
-                return super::json_ok_or_bad_request::<String>(Err(e.to_string()));
             }
-        }
-        match st.runtime.update_provider_defaults(
-            req.default_provider,
-            req.default_model,
-            req.subagent_defaults,
-        ) {
-            Ok(mut view) => {
-                if !warnings.is_empty() {
-                    if let Some(obj) = view.as_object_mut() {
-                        obj.insert("warnings".into(), json!(warnings));
-                    }
-                }
-                super::json_ok_or_bad_request::<String>(Ok(view))
-            }
-            Err(e) => super::json_ok_or_bad_request::<String>(Err(e.to_string())),
         }
     })
 }

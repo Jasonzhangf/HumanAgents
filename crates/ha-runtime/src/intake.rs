@@ -226,6 +226,7 @@ pub(crate) struct PreparedChatIntake {
     pub(crate) text: String,
     pub(crate) images: Vec<ImageAttachment>,
     pub(crate) chosen_provider: Option<String>,
+    pub(crate) chosen_model: Option<String>,
     pub(crate) delivery_event_id: Option<String>,
     pub(crate) selected_mcp_servers: Vec<String>,
     pub(crate) action: PreparedIntakeAction,
@@ -522,6 +523,7 @@ impl KernelRuntime {
                 directive,
                 images,
                 provider_id,
+                None,
             )?;
         let canonical = intake_op::chat_agent(eff_agent)?;
         self.execute_cross_project_dispatch_plan(
@@ -867,6 +869,32 @@ impl KernelRuntime {
         delivery_event_id: Option<&str>,
         selected_mcp_servers: Vec<String>,
     ) -> Result<Value, KernelError> {
+        self.receive_chat_with_model_mcp_and_delivery_id(
+            text,
+            agent_key,
+            task_id,
+            images,
+            provider_id,
+            None,
+            mode,
+            delivery_event_id,
+            selected_mcp_servers,
+        )
+        .await
+    }
+
+    pub async fn receive_chat_with_model_mcp_and_delivery_id(
+        self: &Arc<Self>,
+        text: &str,
+        agent_key: Option<&str>,
+        task_id: Option<&str>,
+        images: Vec<ImageAttachment>,
+        provider_id: Option<&str>,
+        model_override: Option<&str>,
+        mode: Option<&str>,
+        delivery_event_id: Option<&str>,
+        selected_mcp_servers: Vec<String>,
+    ) -> Result<Value, KernelError> {
         let mut prepared = self
             .prepare_chat_intake(
                 text,
@@ -874,6 +902,7 @@ impl KernelRuntime {
                 task_id,
                 images,
                 provider_id,
+                model_override,
                 mode,
                 delivery_event_id,
                 None,
@@ -1061,10 +1090,15 @@ impl KernelRuntime {
         task_id: Option<&str>,
         images: Vec<ImageAttachment>,
         provider_id: Option<&str>,
+        model_override: Option<&str>,
         mode: Option<&str>,
         delivery_event_id: Option<&str>,
         cutoff: Option<(u64, &str)>,
     ) -> Result<PreparedChatIntake, KernelError> {
+        let chosen_model = model_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
         let normalized_delivery_id = delivery_event_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1086,6 +1120,7 @@ impl KernelRuntime {
                     text: text.to_string(),
                     images,
                     chosen_provider,
+                    chosen_model,
                     delivery_event_id: normalized_delivery_id,
                     selected_mcp_servers: Vec::new(),
                     action: PreparedIntakeAction::Deduped(cached.clone()),
@@ -1122,6 +1157,7 @@ impl KernelRuntime {
                 text: text.to_string(),
                 images,
                 chosen_provider: admitted.chosen_provider,
+                chosen_model,
                 delivery_event_id: admitted.delivery_event_id,
                 selected_mcp_servers: Vec::new(),
                 action: PreparedIntakeAction::SlashCommand { kind, args },
@@ -1150,6 +1186,7 @@ impl KernelRuntime {
                 text: text.to_string(),
                 images,
                 chosen_provider,
+                chosen_model,
                 delivery_event_id: normalized_delivery_id,
                 selected_mcp_servers: Vec::new(),
                 action: PreparedIntakeAction::Enqueue {
@@ -1168,6 +1205,7 @@ impl KernelRuntime {
                     text: text.to_string(),
                     images,
                     chosen_provider,
+                    chosen_model,
                     delivery_event_id: normalized_delivery_id,
                     selected_mcp_servers: Vec::new(),
                     action: PreparedIntakeAction::ResumeWaiting {
@@ -1183,6 +1221,7 @@ impl KernelRuntime {
                     text: text.to_string(),
                     images,
                     chosen_provider,
+                    chosen_model,
                     delivery_event_id: normalized_delivery_id,
                     selected_mcp_servers: Vec::new(),
                     action: PreparedIntakeAction::Enqueue { task_id },
@@ -1203,9 +1242,14 @@ impl KernelRuntime {
             ha_types::ChatIntakeDispatchKind::DirectLocalDispatch { title } => {
                 guard.update_stage("routing", 0, None, None);
                 if self.config.provider_mode != "fake" {
-                    if let Err(err) = crate::provider_router::resolve_live_intake_endpoint_via_chip(self, &eff_agent)
-                        .await
-                        .map_err(|_| KernelError::from(IntakeFailure::Endpoint))
+                    if let Err(err) = crate::provider_router::resolve_live_intake_endpoint_with_override_via_chip(
+                        self,
+                        &eff_agent,
+                        chosen_provider.as_deref(),
+                        chosen_model.as_deref(),
+                    )
+                    .await
+                    .map_err(|_| KernelError::from(IntakeFailure::Endpoint))
                     {
                         guard.fail(&err.to_string());
                         return Err(err);
@@ -1232,6 +1276,8 @@ impl KernelRuntime {
                             &images,
                             cutoff,
                             Some(&guard),
+                            chosen_provider.as_deref(),
+                            chosen_model.as_deref(),
                         )
                         .await
                     {
@@ -1267,6 +1313,7 @@ impl KernelRuntime {
                 user_text: text.to_string(),
                 images: images.clone(),
                 chosen_provider: chosen_provider.clone(),
+                chosen_model: chosen_model.clone(),
                 delivery_event_id: normalized_delivery_id.clone(),
                 parsed,
             })),
@@ -1283,6 +1330,7 @@ impl KernelRuntime {
             text: text.to_string(),
             images,
             chosen_provider,
+            chosen_model,
             delivery_event_id: normalized_delivery_id,
             selected_mcp_servers: Vec::new(),
             action: PreparedIntakeAction::Settlement(settlement),
@@ -1299,6 +1347,7 @@ impl KernelRuntime {
             text,
             images,
             chosen_provider,
+            chosen_model: _chosen_model,
             delivery_event_id,
             selected_mcp_servers,
             action,
@@ -1788,12 +1837,19 @@ impl KernelRuntime {
         images: &[ImageAttachment],
         cutoff: Option<(u64, &str)>,
         guard: Option<&ActiveIntakeGuard>,
+        explicit_provider_id: Option<&str>,
+        explicit_model_override: Option<&str>,
     ) -> Result<IntakeParseResult, KernelError> {
         let static_sys = build_intake_system_prompt(agent_key);
         let dynamic_ref = self.build_intake_context_reference_with_cutoff(agent_key, cutoff);
-        let (mut live_endpoint, mut live_provider_id, mut live_key_id) = crate::provider_router::resolve_live_intake_endpoint_via_chip(self, agent_key)
-            .await
-            .map_err(|_| IntakeFailure::Endpoint)?;
+        let (mut live_endpoint, mut live_provider_id, mut live_key_id) = crate::provider_router::resolve_live_intake_endpoint_with_override_via_chip(
+            self,
+            agent_key,
+            explicit_provider_id,
+            explicit_model_override,
+        )
+        .await
+        .map_err(|_| IntakeFailure::Endpoint)?;
         use ha_operators::context_op::layers::{Layer, Layers, INTAKE_LAYERS};
         let mut layers = Layers::default();
         layers.put(Layer::System, static_sys, vec![]);

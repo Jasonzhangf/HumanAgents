@@ -117,6 +117,7 @@ fn intake_parses_and_settles_amend_separately_from_steer() {
                 user_text: "补充：还要兼容移动窄屏".to_string(),
                 images: vec![],
                 chosen_provider: None,
+                chosen_model: None,
                 delivery_event_id: Some("del-amend-1".to_string()),
                 parsed,
             })),

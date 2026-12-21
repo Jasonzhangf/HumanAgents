@@ -960,6 +960,8 @@ pub struct ChatBody {
     agent_key: Option<String>,
     task_id: Option<String>,
     provider_id: Option<String>,
+    #[serde(default, alias = "modelOverride")]
+    model_override: Option<String>,
     mode: Option<String>,
     request_id: Option<String>,
     delivery_event_id: Option<String>,
@@ -992,17 +994,19 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
     let task_id = body.task_id;
     let images = body.images;
     let provider_id = body.provider_id;
+    let model_override = body.model_override;
     let mode = body.mode;
     let selected_mcp_servers = body.selected_mcp_servers;
     super::json_ok_or_bad_request(
         run_detached_kernel_call(async move {
             let res = rt
-                .receive_chat_with_mcp_and_delivery_id(
+                .receive_chat_with_model_mcp_and_delivery_id(
                     &text,
                     agent_key.as_deref(),
                     task_id.as_deref(),
                     images,
                     provider_id.as_deref(),
+                    model_override.as_deref(),
                     mode.as_deref(),
                     delivery_id.as_deref(),
                     selected_mcp_servers,
