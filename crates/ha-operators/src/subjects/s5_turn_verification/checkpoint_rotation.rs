@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::{cmp, logic};
 
 // ---------------------------------------------------------------------------
 // 5. S5CheckpointRotationResponseChip:
@@ -88,22 +90,25 @@ pub const CHECKPOINT_ROTATION_RESPONSE_TABLE: &[CheckpointRotationResponseRule] 
 fn checkpoint_rotation_action_from_turn_decision(
     decision: TurnStepDecision,
 ) -> CheckpointRotationAction {
-    match decision {
-        TurnStepDecision::TryFailoverOnEmptyResponse => {
-            CheckpointRotationAction::TryFailoverEmptySummary
-        }
-        TurnStepDecision::RetryEmptyResponse {
-            next_empty_count,
-            delay_secs,
-            ..
-        } => CheckpointRotationAction::RetryEmptySummary {
-            next_empty_count,
-            delay_secs,
-        },
-        TurnStepDecision::FailTerminalEmptyResponse { max_retries } => {
-            CheckpointRotationAction::FailTerminalEmptySummary { max_retries }
-        }
-        other => unreachable!("unexpected empty response decision: {other:?}"),
+    'out: {
+        let TurnStepDecision::TryFailoverOnEmptyResponse = decision else {
+            let TurnStepDecision::RetryEmptyResponse {
+                next_empty_count,
+                delay_secs,
+                ..
+            } = decision
+            else {
+                let TurnStepDecision::FailTerminalEmptyResponse { max_retries } = decision else {
+                    unreachable!("unexpected empty response decision");
+                };
+                break 'out CheckpointRotationAction::FailTerminalEmptySummary { max_retries };
+            };
+            break 'out CheckpointRotationAction::RetryEmptySummary {
+                next_empty_count,
+                delay_secs,
+            };
+        };
+        break 'out CheckpointRotationAction::TryFailoverEmptySummary;
     }
 }
 
@@ -140,31 +145,51 @@ fn evaluate_rotation_response_guard(
     req: CheckpointRotationResponseRequest,
 ) -> Result<GuardedCheckpointRotationResponse, String> {
     let phase = req.counters.phase;
-    if phase == TurnLoopState::Unknown {
-        return Err("turn loop phase is Unknown; refusing checkpoint rotation response".to_string());
-    }
-    if req.aborted {
-        if !matches!(
-            phase,
-            TurnLoopState::Done | TurnLoopState::Failed | TurnLoopState::Aborted
-        ) && !is_turn_op_enabled(phase, TurnOp::Abort)
-        {
-            return Err(format!("TURN_TRANSITIONS 拒绝在状态 `{phase:?}` 下中止轮转"));
-        }
-    } else if req.has_summary_text {
-        if !is_turn_op_enabled(phase, TurnOp::RotateCheckpoint) {
-            return Err(format!(
-                "TURN_TRANSITIONS 拒绝在状态 `{phase:?}` 下提交阶段总结 Checkpoint"
-            ));
-        }
-    } else if !is_turn_op_enabled(phase, TurnOp::Empty)
-        && !is_turn_op_enabled(phase, TurnOp::SwitchEmpty)
-        && !is_turn_op_enabled(phase, TurnOp::Fail)
-    {
-        return Err(format!(
-            "TURN_TRANSITIONS 拒绝在状态 `{phase:?}` 下处理空阶段总结"
-        ));
-    }
+    let Some(()) = cmp::ne(phase, TurnLoopState::Unknown).then_some(()) else {
+        return Err(
+            "turn loop phase is Unknown; refusing checkpoint rotation response".to_string(),
+        );
+    };
+    let terminal_phase = logic::or3(
+        cmp::eq(phase, TurnLoopState::Done),
+        cmp::eq(phase, TurnLoopState::Failed),
+        cmp::eq(phase, TurnLoopState::Aborted),
+    );
+    let validation: Result<(), String> = 'v: {
+        let Some(()) = logic::not(req.aborted).then_some(()) else {
+            let allowed = logic::or(terminal_phase, is_turn_op_enabled(phase, TurnOp::Abort));
+            break 'v logic::not(allowed)
+                .then(|| {
+                    Err(format!(
+                        "TURN_TRANSITIONS 拒绝在状态 `{phase:?}` 下中止轮转"
+                    ))
+                })
+                .unwrap_or(Ok(()));
+        };
+        let Some(()) = logic::not(req.has_summary_text).then_some(()) else {
+            let allowed = is_turn_op_enabled(phase, TurnOp::RotateCheckpoint);
+            break 'v logic::not(allowed)
+                .then(|| {
+                    Err(format!(
+                        "TURN_TRANSITIONS 拒绝在状态 `{phase:?}` 下提交阶段总结 Checkpoint"
+                    ))
+                })
+                .unwrap_or(Ok(()));
+        };
+        let allowed = logic::or3(
+            is_turn_op_enabled(phase, TurnOp::Empty),
+            is_turn_op_enabled(phase, TurnOp::SwitchEmpty),
+            is_turn_op_enabled(phase, TurnOp::Fail),
+        );
+        break 'v logic::not(allowed)
+            .then(|| {
+                Err(format!(
+                    "TURN_TRANSITIONS 拒绝在状态 `{phase:?}` 下处理空阶段总结"
+                ))
+            })
+            .unwrap_or(Ok(()));
+    };
+    validation?;
 
     let design_permitted = !req.is_design_agent || policy.allow_design_agent_failover;
     let allow_failover_switch = design_permitted
@@ -197,24 +222,30 @@ fn decide_checkpoint_rotation_action(
     .map_err(str::to_string)?
     .ok_or_else(|| "CHECKPOINT_ROTATION_RESPONSE_TABLE missing rule".to_string())?;
 
-    Ok(match rule.route {
-        CheckpointRotationRouteKind::Abort => CheckpointRotationAction::Abort,
-        CheckpointRotationRouteKind::CommitSummary => CheckpointRotationAction::CommitSummary,
-        CheckpointRotationRouteKind::TryFailoverEmptySummary => {
-            CheckpointRotationAction::TryFailoverEmptySummary
-        }
-        CheckpointRotationRouteKind::EvaluateEmptyRetry => {
-            checkpoint_rotation_action_from_turn_decision(evaluate_empty_response_retry(
-                &guarded.counters,
-            ))
-        }
-    })
+    let action = 'act: {
+        let CheckpointRotationRouteKind::Abort = rule.route else {
+            let CheckpointRotationRouteKind::CommitSummary = rule.route else {
+                let CheckpointRotationRouteKind::TryFailoverEmptySummary = rule.route else {
+                    break 'act checkpoint_rotation_action_from_turn_decision(
+                        evaluate_empty_response_retry(&guarded.counters),
+                    );
+                };
+                break 'act CheckpointRotationAction::TryFailoverEmptySummary;
+            };
+            break 'act CheckpointRotationAction::CommitSummary;
+        };
+        break 'act CheckpointRotationAction::Abort;
+    };
+    Ok(action)
 }
 
 /// Compile-time wired S5 checkpoint rotation response chip (`S5CheckpointRotationResponse`).
 #[compile_chips(typed)]
-pub fn s5_checkpoint_rotation_response(
-) -> impl CompositeChip<S5CheckpointRotationPolicyTable, CheckpointRotationResponseRequest, CheckpointRotationAction, > {
+pub fn s5_checkpoint_rotation_response() -> impl CompositeChip<
+    S5CheckpointRotationPolicyTable,
+    CheckpointRotationResponseRequest,
+    CheckpointRotationAction,
+> {
     StaticChain::bind_chips(
         "S5CheckpointRotationResponse",
         "checkpoint_rotation_response_request",
