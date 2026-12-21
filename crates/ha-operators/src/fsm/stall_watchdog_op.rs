@@ -945,6 +945,8 @@ pub enum ReviewWakeupCandidateAction {
     Skip,
     WakeDirectExplicitOwner,
     HandoffAndWakeFallbackExplicitHub,
+    EscalateToCeo,
+    ConvergeFailed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -952,10 +954,11 @@ pub struct ReviewWakeupCandidateFacts {
     pub eligible_orphan_review_status: bool,
     pub parent_cannot_wake: bool,
     pub in_active_or_queue: bool,
+    pub has_live_children: bool,
     pub owner_is_user_facing: bool,
     pub is_top_level_empty_owner: bool,
     pub within_freshness_window: bool,
-    pub already_woken_for_epoch: bool,
+    pub retry_action: ReviewWakeupRetryAction,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -964,33 +967,124 @@ pub struct ReviewWakeupCandidateRule {
     pub eligible_orphan_review_status: Option<bool>,
     pub parent_cannot_wake: Option<bool>,
     pub in_active_or_queue: Option<bool>,
+    pub has_live_children: Option<bool>,
     pub owner_is_user_facing: Option<bool>,
     pub is_top_level_empty_owner: Option<bool>,
     pub within_freshness_window: Option<bool>,
-    pub already_woken_for_epoch: Option<bool>,
+    pub retry_action: Option<ReviewWakeupRetryAction>,
     pub action: ReviewWakeupCandidateAction,
 }
 
 // @table:decisions object=ReviewWakeupCandidate module=stall-watchdog
 pub const REVIEW_WAKEUP_CANDIDATE_TABLE: &[ReviewWakeupCandidateRule] = &[
     ReviewWakeupCandidateRule {
+        eligible_orphan_review_status: Some(false),
+        parent_cannot_wake: None,
+        in_active_or_queue: None,
+        has_live_children: None,
+        owner_is_user_facing: None,
+        is_top_level_empty_owner: None,
+        within_freshness_window: None,
+        retry_action: None,
+        action: ReviewWakeupCandidateAction::Skip,
+    },
+    ReviewWakeupCandidateRule {
+        eligible_orphan_review_status: Some(true),
+        parent_cannot_wake: Some(false),
+        in_active_or_queue: None,
+        has_live_children: None,
+        owner_is_user_facing: None,
+        is_top_level_empty_owner: None,
+        within_freshness_window: None,
+        retry_action: None,
+        action: ReviewWakeupCandidateAction::Skip,
+    },
+    ReviewWakeupCandidateRule {
+        eligible_orphan_review_status: Some(true),
+        parent_cannot_wake: Some(true),
+        in_active_or_queue: Some(true),
+        has_live_children: None,
+        owner_is_user_facing: None,
+        is_top_level_empty_owner: None,
+        within_freshness_window: None,
+        retry_action: None,
+        action: ReviewWakeupCandidateAction::Skip,
+    },
+    ReviewWakeupCandidateRule {
         eligible_orphan_review_status: Some(true),
         parent_cannot_wake: Some(true),
         in_active_or_queue: Some(false),
+        has_live_children: Some(true),
+        owner_is_user_facing: None,
+        is_top_level_empty_owner: None,
+        within_freshness_window: None,
+        retry_action: None,
+        action: ReviewWakeupCandidateAction::Skip,
+    },
+    ReviewWakeupCandidateRule {
+        eligible_orphan_review_status: Some(true),
+        parent_cannot_wake: Some(true),
+        in_active_or_queue: Some(false),
+        has_live_children: Some(false),
+        owner_is_user_facing: None,
+        is_top_level_empty_owner: None,
+        within_freshness_window: Some(false),
+        retry_action: None,
+        action: ReviewWakeupCandidateAction::ConvergeFailed,
+    },
+    ReviewWakeupCandidateRule {
+        eligible_orphan_review_status: Some(true),
+        parent_cannot_wake: Some(true),
+        in_active_or_queue: Some(false),
+        has_live_children: Some(false),
+        owner_is_user_facing: None,
+        is_top_level_empty_owner: None,
+        within_freshness_window: Some(true),
+        retry_action: Some(ReviewWakeupRetryAction::Skip),
+        action: ReviewWakeupCandidateAction::Skip,
+    },
+    ReviewWakeupCandidateRule {
+        eligible_orphan_review_status: Some(true),
+        parent_cannot_wake: Some(true),
+        in_active_or_queue: Some(false),
+        has_live_children: Some(false),
+        owner_is_user_facing: None,
+        is_top_level_empty_owner: None,
+        within_freshness_window: Some(true),
+        retry_action: Some(ReviewWakeupRetryAction::ConvergeFailed),
+        action: ReviewWakeupCandidateAction::ConvergeFailed,
+    },
+    ReviewWakeupCandidateRule {
+        eligible_orphan_review_status: Some(true),
+        parent_cannot_wake: Some(true),
+        in_active_or_queue: Some(false),
+        has_live_children: Some(false),
+        owner_is_user_facing: None,
+        is_top_level_empty_owner: None,
+        within_freshness_window: Some(true),
+        retry_action: Some(ReviewWakeupRetryAction::EscalateToCeo),
+        action: ReviewWakeupCandidateAction::EscalateToCeo,
+    },
+    ReviewWakeupCandidateRule {
+        eligible_orphan_review_status: Some(true),
+        parent_cannot_wake: Some(true),
+        in_active_or_queue: Some(false),
+        has_live_children: Some(false),
         owner_is_user_facing: Some(true),
         is_top_level_empty_owner: None,
         within_freshness_window: Some(true),
-        already_woken_for_epoch: Some(false),
+        retry_action: Some(ReviewWakeupRetryAction::DeliverToOwner),
         action: ReviewWakeupCandidateAction::WakeDirectExplicitOwner,
     },
     ReviewWakeupCandidateRule {
         eligible_orphan_review_status: Some(true),
         parent_cannot_wake: Some(true),
         in_active_or_queue: Some(false),
+        has_live_children: Some(false),
         owner_is_user_facing: Some(false),
-        is_top_level_empty_owner: Some(false),
+        is_top_level_empty_owner: None,
         within_freshness_window: Some(true),
-        already_woken_for_epoch: Some(false),
+        retry_action: Some(ReviewWakeupRetryAction::DeliverToOwner),
         action: ReviewWakeupCandidateAction::HandoffAndWakeFallbackExplicitHub,
     },
 ];
@@ -999,33 +1093,64 @@ pub fn evaluate_review_wakeup_candidate(
     facts: ReviewWakeupCandidateFacts,
 ) -> ReviewWakeupCandidateAction {
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let ma = |opt: Option<ReviewWakeupRetryAction>, actual: ReviewWakeupRetryAction| {
+        opt.is_none_or(|v| v == actual)
+    };
     appsdk_table_engine::find_rule(REVIEW_WAKEUP_CANDIDATE_TABLE, |r| {
         m(
             r.eligible_orphan_review_status,
             facts.eligible_orphan_review_status,
         ) && m(r.parent_cannot_wake, facts.parent_cannot_wake)
             && m(r.in_active_or_queue, facts.in_active_or_queue)
+            && m(r.has_live_children, facts.has_live_children)
             && m(r.owner_is_user_facing, facts.owner_is_user_facing)
             && m(r.is_top_level_empty_owner, facts.is_top_level_empty_owner)
             && m(r.within_freshness_window, facts.within_freshness_window)
-            && m(r.already_woken_for_epoch, facts.already_woken_for_epoch)
+            && ma(r.retry_action, facts.retry_action)
     })
     .expect("REVIEW_WAKEUP_CANDIDATE_TABLE rules must be disjoint")
-    .map(|r| r.action)
-    .unwrap_or(ReviewWakeupCandidateAction::Skip)
+    .expect("REVIEW_WAKEUP_CANDIDATE_TABLE must be exhaustive")
+    .action
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewWakeupAttemptBucket {
+    Zero,
+    MidRetry,
+    FinalRetry,
+    Exhausted,
+}
+
+impl ReviewWakeupAttemptBucket {
+    pub fn from_attempt_count(attempt_count: u32) -> Self {
+        let final_retry = MAX_REVIEW_WAKEUP_ATTEMPTS.saturating_sub(1);
+        if attempt_count == 0 {
+            Self::Zero
+        } else if attempt_count < final_retry {
+            Self::MidRetry
+        } else if attempt_count == final_retry {
+            Self::FinalRetry
+        } else {
+            Self::Exhausted
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewWakeupRetryAction {
     Skip,
-    Deliver,
+    DeliverToOwner,
+    EscalateToCeo,
+    ConvergeFailed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReviewWakeupRetryFacts {
     pub target_owner_is_busy: bool,
     pub target_owner_waits_for_human: bool,
+    pub target_owner_is_ceo: bool,
     pub attempt_count: u32,
     pub cooldown_elapsed: bool,
 }
@@ -1035,62 +1160,96 @@ pub struct ReviewWakeupRetryFacts {
 pub struct ReviewWakeupRetryRule {
     pub target_owner_is_busy: Option<bool>,
     pub target_owner_waits_for_human: Option<bool>,
-    pub first_attempt_only: Option<bool>,
-    pub retry_budget_available: Option<bool>,
+    pub target_owner_is_ceo: Option<bool>,
+    pub attempt_bucket: Option<ReviewWakeupAttemptBucket>,
     pub cooldown_elapsed: Option<bool>,
     pub action: ReviewWakeupRetryAction,
 }
 
 /// @table:decisions object=ReviewWakeupRetryPolicy module=stall-watchdog
-/// Allows bounded, cooldown-gated redelivery of unsettled `ReadyForReview` handoffs when the
-/// target explicit owner is idle (e.g., after a provider failure or premature turn exit), while
-/// never consuming attempts while the owner is busy or waiting on human approval.
+/// Disjoint 10-row (64-cell exhaustive) policy for unsettled `ReadyForReview` wakeups:
+///   busy/human-waiting -> Skip (never consume retry attempts);
+///   Zero / MidRetry -> DeliverToOwner (cooldown-gated after attempt 0);
+///   FinalRetry -> EscalateToCeo for non-CEO owners, DeliverToOwner for CEO;
+///   Exhausted -> ConvergeFailed after cooldown (never Skip forever).
 pub const REVIEW_WAKEUP_RETRY_POLICY_TABLE: &[ReviewWakeupRetryRule] = &[
     ReviewWakeupRetryRule {
         target_owner_is_busy: Some(true),
         target_owner_waits_for_human: None,
-        first_attempt_only: None,
-        retry_budget_available: None,
+        target_owner_is_ceo: None,
+        attempt_bucket: None,
         cooldown_elapsed: None,
         action: ReviewWakeupRetryAction::Skip,
     },
     ReviewWakeupRetryRule {
         target_owner_is_busy: Some(false),
         target_owner_waits_for_human: Some(true),
-        first_attempt_only: None,
-        retry_budget_available: None,
+        target_owner_is_ceo: None,
+        attempt_bucket: None,
         cooldown_elapsed: None,
         action: ReviewWakeupRetryAction::Skip,
     },
     ReviewWakeupRetryRule {
         target_owner_is_busy: Some(false),
         target_owner_waits_for_human: Some(false),
-        first_attempt_only: Some(true),
-        retry_budget_available: None,
+        target_owner_is_ceo: None,
+        attempt_bucket: Some(ReviewWakeupAttemptBucket::Zero),
         cooldown_elapsed: None,
-        action: ReviewWakeupRetryAction::Deliver,
+        action: ReviewWakeupRetryAction::DeliverToOwner,
     },
     ReviewWakeupRetryRule {
         target_owner_is_busy: Some(false),
         target_owner_waits_for_human: Some(false),
-        first_attempt_only: Some(false),
-        retry_budget_available: Some(true),
+        target_owner_is_ceo: None,
+        attempt_bucket: Some(ReviewWakeupAttemptBucket::MidRetry),
         cooldown_elapsed: Some(true),
-        action: ReviewWakeupRetryAction::Deliver,
+        action: ReviewWakeupRetryAction::DeliverToOwner,
     },
     ReviewWakeupRetryRule {
         target_owner_is_busy: Some(false),
         target_owner_waits_for_human: Some(false),
-        first_attempt_only: Some(false),
-        retry_budget_available: Some(false),
-        cooldown_elapsed: None,
+        target_owner_is_ceo: None,
+        attempt_bucket: Some(ReviewWakeupAttemptBucket::MidRetry),
+        cooldown_elapsed: Some(false),
         action: ReviewWakeupRetryAction::Skip,
     },
     ReviewWakeupRetryRule {
         target_owner_is_busy: Some(false),
         target_owner_waits_for_human: Some(false),
-        first_attempt_only: Some(false),
-        retry_budget_available: Some(true),
+        target_owner_is_ceo: Some(false),
+        attempt_bucket: Some(ReviewWakeupAttemptBucket::FinalRetry),
+        cooldown_elapsed: Some(true),
+        action: ReviewWakeupRetryAction::EscalateToCeo,
+    },
+    ReviewWakeupRetryRule {
+        target_owner_is_busy: Some(false),
+        target_owner_waits_for_human: Some(false),
+        target_owner_is_ceo: Some(true),
+        attempt_bucket: Some(ReviewWakeupAttemptBucket::FinalRetry),
+        cooldown_elapsed: Some(true),
+        action: ReviewWakeupRetryAction::DeliverToOwner,
+    },
+    ReviewWakeupRetryRule {
+        target_owner_is_busy: Some(false),
+        target_owner_waits_for_human: Some(false),
+        target_owner_is_ceo: None,
+        attempt_bucket: Some(ReviewWakeupAttemptBucket::FinalRetry),
+        cooldown_elapsed: Some(false),
+        action: ReviewWakeupRetryAction::Skip,
+    },
+    ReviewWakeupRetryRule {
+        target_owner_is_busy: Some(false),
+        target_owner_waits_for_human: Some(false),
+        target_owner_is_ceo: None,
+        attempt_bucket: Some(ReviewWakeupAttemptBucket::Exhausted),
+        cooldown_elapsed: Some(true),
+        action: ReviewWakeupRetryAction::ConvergeFailed,
+    },
+    ReviewWakeupRetryRule {
+        target_owner_is_busy: Some(false),
+        target_owner_waits_for_human: Some(false),
+        target_owner_is_ceo: None,
+        attempt_bucket: Some(ReviewWakeupAttemptBucket::Exhausted),
         cooldown_elapsed: Some(false),
         action: ReviewWakeupRetryAction::Skip,
     },
@@ -1124,14 +1283,16 @@ pub fn format_review_wakeup_marker(attempt: u32, now_epoch_secs: i64) -> String 
 }
 
 pub fn evaluate_review_wakeup_retry_policy(facts: ReviewWakeupRetryFacts) -> ReviewWakeupRetryAction {
-    let first_attempt_only = facts.attempt_count == 0;
-    let retry_budget_available = facts.attempt_count < MAX_REVIEW_WAKEUP_ATTEMPTS;
+    let attempt_bucket = ReviewWakeupAttemptBucket::from_attempt_count(facts.attempt_count);
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    let mb = |opt: Option<ReviewWakeupAttemptBucket>, actual: ReviewWakeupAttemptBucket| {
+        opt.is_none_or(|v| v == actual)
+    };
     appsdk_table_engine::find_rule(REVIEW_WAKEUP_RETRY_POLICY_TABLE, |r| {
         m(r.target_owner_is_busy, facts.target_owner_is_busy)
             && m(r.target_owner_waits_for_human, facts.target_owner_waits_for_human)
-            && m(r.first_attempt_only, first_attempt_only)
-            && m(r.retry_budget_available, retry_budget_available)
+            && m(r.target_owner_is_ceo, facts.target_owner_is_ceo)
+            && mb(r.attempt_bucket, attempt_bucket)
             && m(r.cooldown_elapsed, facts.cooldown_elapsed)
     })
     .expect("REVIEW_WAKEUP_RETRY_POLICY_TABLE rules must be disjoint")
@@ -1256,10 +1417,11 @@ mod tests {
                 eligible_orphan_review_status: true,
                 parent_cannot_wake: true,
                 in_active_or_queue: false,
+                has_live_children: false,
                 owner_is_user_facing: false,
                 is_top_level_empty_owner: false,
                 within_freshness_window: true,
-                already_woken_for_epoch: false,
+                retry_action: ReviewWakeupRetryAction::DeliverToOwner,
             }),
             ReviewWakeupCandidateAction::HandoffAndWakeFallbackExplicitHub
         );

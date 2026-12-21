@@ -58,6 +58,7 @@ pub struct DeadNodeRebuildNotifyPlan {
 pub enum WatchdogAutoCloseReason {
     ForcedDeadNodeKill,
     OrphanTerminalAutoClose,
+    ReviewAcceptanceTimeout,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,11 +105,27 @@ pub struct ReadyForReviewWakePlan {
     pub target_owner: String,
     pub owner_epoch: u64,
     pub is_orphan_fallback: bool,
+    pub is_ceo_escalation: bool,
     pub next_attempt: u32,
     pub delivery_event_id: String,
     pub recorded_at_epoch_secs: i64,
     pub review_directive: String,
     pub route_action: ReviewWakeupRouteAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadyForReviewTimeoutPlan {
+    pub task_id: String,
+    pub project_id: Option<String>,
+    pub title: String,
+    pub turn_count: u64,
+    pub signature: String,
+    pub raw_owner: String,
+    pub notify_owner: String,
+    pub owner_epoch: u64,
+    pub summary: String,
+    pub notice: String,
+    pub delivery_event_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,6 +174,7 @@ pub struct AdmittedWatchdogRepairBody {
     pub active_requeue_waves: Vec<ActiveRequeueWavePlan>,
     pub full_parent_wave_wakes: Vec<FullParentWaveWakePlan>,
     pub ready_for_review_wakes: Vec<ReadyForReviewWakePlan>,
+    pub ready_for_review_timeouts: Vec<ReadyForReviewTimeoutPlan>,
     pub holder_wake_batches: Vec<HolderWakeBatchPlan>,
     pub provider_error_escalations: Vec<ProviderErrorEscalationPlan>,
     pub unknown_watchdog_anomalies: Vec<String>,

@@ -82,6 +82,10 @@ impl KernelRuntime {
                             &plan.ready_for_review_wakes,
                             &mut ctx.woken_reviewers,
                         );
+                        self.apply_ready_for_review_timeout_plans(
+                            &plan.ready_for_review_timeouts,
+                            &mut ctx.anomaly_ids,
+                        );
                     }
                 }
                 WatchdogSweepPhase::SweepUnattendedTicketHolders => {
@@ -477,6 +481,12 @@ impl KernelRuntime {
                             "outcome": fc.close_outcome,
                             "orphanTerminalAutoClosed": true,
                         }),
+                        WatchdogAutoCloseReason::ReviewAcceptanceTimeout => json!({
+                            "taskId": tid,
+                            "closed": true,
+                            "outcome": fc.close_outcome,
+                            "reviewAcceptanceTimeout": true,
+                        }),
                     };
                     self.broadcast_update("task.updated", payload);
                     anomaly_ids.push(fc.task_id.clone());
@@ -647,7 +657,7 @@ impl KernelRuntime {
     ) {
         let mut any_needs_drain = false;
         for r in plans {
-            if r.is_orphan_fallback {
+            if r.is_orphan_fallback && !r.is_ceo_escalation {
                 let from_actor = if r.raw_owner.is_empty() {
                     "framework-monitor"
                 } else {
@@ -687,7 +697,9 @@ impl KernelRuntime {
                     }
                 }
                 ReviewWakeupRouteAction::WakeTargetOwnerRuntime => {
-                    let wakeup_kind = if r.is_orphan_fallback {
+                    let wakeup_kind = if r.is_ceo_escalation {
+                        "review_wakeup_ceo_escalation"
+                    } else if r.is_orphan_fallback {
                         "orphan_review_wakeup"
                     } else {
                         "review_wakeup"
@@ -762,6 +774,104 @@ impl KernelRuntime {
         }
         if any_needs_drain {
             self.drain_queue();
+        }
+    }
+
+    fn apply_ready_for_review_timeout_plans(
+        self: &Arc<Self>,
+        plans: &[ha_operators::subjects::s7_watchdog_repair_plan::ReadyForReviewTimeoutPlan],
+        anomaly_ids: &mut Vec<String>,
+    ) {
+        for t in plans {
+            let tid = t.task_id.as_str();
+            if let Err(err) = commit_checkpoint(
+                &self.store,
+                tid,
+                CommitCheckpointInput {
+                    outcome: "failed".into(),
+                    summary: t.summary.clone(),
+                    turn_count: t.turn_count,
+                    compressed: Some(ha_types::CompressedCheckpoint {
+                        summary: t.summary.clone(),
+                        purpose: Some(t.title.clone()),
+                        process: Some("待验收超时自动失败收口".into()),
+                        result: Some(t.summary.clone()),
+                        key_facts: Vec::new(),
+                        artifacts: Vec::new(),
+                        file_changes: Vec::new(),
+                    }),
+                    recovery_state: None,
+                },
+            ) {
+                eprintln!(
+                    "[ha-runtime][watchdog] could not persist review-timeout checkpoint for {tid}: {err}"
+                );
+                continue;
+            }
+            match ha_operators::task_ops::task_close_with_delivery_op(
+                &self.store,
+                tid,
+                "admin",
+                &[],
+                "failed",
+                Some(&t.summary),
+                Some(ha_types::DeliveryOutcome::Rejected),
+            ) {
+                Ok(closed) => {
+                    let abort_tx = {
+                        let mut st = self.write_state();
+                        st.tasks.insert(t.task_id.clone(), closed);
+                        st.queue.retain(|id| id != tid);
+                        st.pending_requeue.remove(tid);
+                        st.patrol_woken_parents.remove(&t.signature);
+                        Self::cancel_coalesced_notification_wake_in_state(&mut st, tid);
+                        st.active.remove(tid);
+                        st.abort_txs.remove(tid)
+                    };
+                    if let Some(tx) = abort_tx {
+                        if let Err(_closed) = tx.send(true) {}
+                    }
+                    if let Err(err) = self.send_agent_comm(
+                        "framework-monitor",
+                        &t.notify_owner,
+                        "待验收超时自动失败收口",
+                        &t.notice,
+                    ) {
+                        eprintln!(
+                            "[ha-runtime][watchdog] send_agent_comm timeout notice to {} failed: {err}",
+                            t.notify_owner
+                        );
+                    }
+                    if let Err(err) = self.append_chat_with_delivery_id(
+                        "system",
+                        &t.notice,
+                        Some(&t.notify_owner),
+                        Some(tid),
+                        &[],
+                        Some(&t.delivery_event_id),
+                    ) {
+                        eprintln!(
+                            "[ha-runtime][watchdog] append_chat_with_delivery_id timeout notice failed for {tid}: {err}"
+                        );
+                    }
+                    self.broadcast_update(
+                        "task.updated",
+                        json!({
+                            "taskId": tid,
+                            "status": "failed",
+                            "stage": "closed",
+                            "reviewAcceptanceTimeout": true,
+                            "reason": format!("{:?}", WatchdogAutoCloseReason::ReviewAcceptanceTimeout),
+                        }),
+                    );
+                    anomaly_ids.push(t.task_id.clone());
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[ha-runtime][watchdog] failed to close timed-out ReadyForReview task {tid}: {err}"
+                    );
+                }
+            }
         }
     }
 

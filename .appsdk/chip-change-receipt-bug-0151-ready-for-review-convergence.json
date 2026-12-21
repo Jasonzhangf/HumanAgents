@@ -1,0 +1,68 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/fix-ready-for-review-dead-state-table-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-proj-787818a8-0151",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-operators/src/fsm/mod.rs",
+    "crates/ha-operators/src/fsm/stall_watchdog_op.rs",
+    "crates/ha-operators/src/subjects/s7_watchdog_repair_plan/mod.rs",
+    "crates/ha-operators/src/subjects/s7_watchdog_repair_plan/review_wakes.rs",
+    "crates/ha-operators/src/subjects/s7_watchdog_repair_plan/tests.rs",
+    "crates/ha-operators/src/subjects/s7_watchdog_repair_plan/types.rs",
+    "crates/ha-runtime/src/patrol_timer_runtime/watchdog/anomaly_repair.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test --offline -p ha-operators --test ready_for_review_convergence_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "ry_policy_never_skips_exhausted_ready_for_review_after_cooldown stdout ----\n\nthread 'retry_policy_never_skips_exhausted_ready_for_review_after_cooldown' (49277197) panicked at crates/ha-operators/tests/ready_for_review_convergence_whitebox.rs:96:5:\nassertion `left != right` failed: exhausted ReadyForReview wakeup budget after cooldown must converge, never Skip forever\n  left: Skip\n right: Skip\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- watchdog_plan_converges_consumed_owner_ceo_exhausted_stale_ownerless_and_skips_live_children stdout ----\n\nthread 'watchdog_plan_converges_consumed_owner_ceo_exhausted_stale_ownerless_and_skips_live_children' (49277198) panicked at crates/ha-operators/tests/ready_for_review_convergence_whitebox.rs:133:5:\nassertion `left == right` failed: closed owner that consumed checkpoint without closing child must still be woken\n  left: 0\n right: 1\n\n\nfailures:\n    retry_policy_never_skips_exhausted_ready_for_review_after_cooldown\n    watchdog_plan_converges_consumed_owner_ceo_exhausted_stale_ownerless_and_skips_live_children\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.20s\n     Running tests/ready_for_review_convergence_whitebox.rs (target/debug/deps/ready_for_review_convergence_whitebox-5b2bf53f9a5ea1a6)\nerror: test failed, to rerun pass `-p ha-operators --test ready_for_review_convergence_whitebox`\n",
+    "ran_at": "2026-12-21T13:49:36Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test --offline -p ha-runtime --test ready_for_review_convergence_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "still_woken_for_rfr stdout ----\n\nthread 'closed_owner_that_consumed_checkpoint_is_still_woken_for_rfr' (49277248) panicked at crates/ha-runtime/tests/ready_for_review_convergence_blackbox.rs:124:5:\nexpected task-331a2cd7 in wokenReviewers, got {\"anomalyIds\":[],\"ok\":true,\"reconcile\":{\"bugIds\":[],\"ok\":true,\"reconciledBugs\":0,\"reconciledTickets\":0,\"ticketIds\":[]},\"reportedProviderErrorTickets\":[],\"wokenOrphanTickets\":[],\"wokenParents\":[],\"wokenReviewers\":[]}\n\n---- non_ceo_rfr_at_attempt_two_escalates_to_ceo_without_bumping_owner_epoch stdout ----\n\nthread 'non_ceo_rfr_at_attempt_two_escalates_to_ceo_without_bumping_owner_epoch' (49277250) panicked at crates/ha-runtime/tests/ready_for_review_convergence_blackbox.rs:265:5:\nassertion `left == right` failed: attempt 3 on non-CEO owner must escalate to global:ceo\n  left: Some(\"proj-c:explicit\")\n right: Some(\"global:ceo\")\n\n\nfailures:\n    closed_owner_that_consumed_checkpoint_is_still_woken_for_rfr\n    exhausted_ceo_rfr_converges_to_failed_with_notice_and_clears_marker\n    non_ceo_rfr_at_attempt_two_escalates_to_ceo_without_bumping_owner_epoch\n\ntest result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/ready_for_review_convergence_blackbox.rs (target/debug/deps/ready_for_review_convergence_blackbox-18eba7d78749d021)\nerror: test failed, to rerun pass `-p ha-runtime --test ready_for_review_convergence_blackbox`\n",
+    "ran_at": "2026-12-21T13:49:36Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test --offline -p ha-operators --test ready_for_review_convergence_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest retry_policy_never_skips_exhausted_ready_for_review_after_cooldown ... ok\ntest retry_policy_table_covers_all_64_cells_disjointly_and_exhaustively ... ok\ntest watchdog_plan_converges_consumed_owner_ceo_exhausted_stale_ownerless_and_skips_live_children ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/ready_for_review_convergence_whitebox.rs (target/debug/deps/ready_for_review_convergence_whitebox-5b2bf53f9a5ea1a6)\n",
+    "ran_at": "2026-12-21T13:55:46Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test --offline -p ha-runtime --test ready_for_review_convergence_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest exhausted_ceo_rfr_converges_to_failed_with_notice_and_clears_marker ... ok\ntest non_ceo_rfr_at_attempt_two_escalates_to_ceo_without_bumping_owner_epoch ... ok\ntest closed_owner_that_consumed_checkpoint_is_still_woken_for_rfr ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s\n\n",
+    "stderr_tail": "   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-ready-for-review-dead-state-table-20261221/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.33s\n     Running tests/ready_for_review_convergence_blackbox.rs (target/debug/deps/ready_for_review_convergence_blackbox-18eba7d78749d021)\n",
+    "ran_at": "2026-12-21T13:55:51Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 617,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "circuit_pure_files": 16,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 296,
+    "permissions": 214,
+    "sealed_refs": 8,
+    "indexed_files": 230,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 5,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-21T13:55:54Z",
+  "bug_bound_at": "2026-12-21T13:49:36Z",
+  "verified_at": "2026-12-21T13:55:54Z"
+}
