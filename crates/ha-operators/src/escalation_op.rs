@@ -688,6 +688,9 @@ pub enum ApprovalOwningProjectSource {
     RegisteredTaskCurrentOwnerPrefix,
     RegisteredRequestedByPrefix,
     RegisteredTicketProjectId,
+    RegisteredCreatorTaskProjectId,
+    RegisteredCreatorTaskAgentKeyPrefix,
+    RegisteredWorkspaceCwdProjectId,
     UnregisteredTaskProjectId,
     UnregisteredTaskAgentKeyPrefix,
     GlobalProjectFallback,
@@ -724,6 +727,18 @@ pub const APPROVAL_OWNING_PROJECT_SOURCE_TABLE: &[ApprovalOwningProjectRule] = &
         rationale: "其次使用工单自身的已注册非全局 projectId",
     },
     ApprovalOwningProjectRule {
+        source: ApprovalOwningProjectSource::RegisteredCreatorTaskProjectId,
+        rationale: "其次使用创建者父任务已注册的非全局 projectId（覆盖历史 global 标记的 Dry-Run 子任务）",
+    },
+    ApprovalOwningProjectRule {
+        source: ApprovalOwningProjectSource::RegisteredCreatorTaskAgentKeyPrefix,
+        rationale: "其次使用创建者父任务 agentKey 前缀对应的已注册非全局项目",
+    },
+    ApprovalOwningProjectRule {
+        source: ApprovalOwningProjectSource::RegisteredWorkspaceCwdProjectId,
+        rationale: "其次使用任务 workspaceCwd 匹配的已注册非全局项目",
+    },
+    ApprovalOwningProjectRule {
         source: ApprovalOwningProjectSource::UnregisteredTaskProjectId,
         rationale: "回退使用非空非全局的任务 projectId",
     },
@@ -744,6 +759,9 @@ pub struct ApprovalOwningProjectFacts<'a> {
     pub task_current_owner: Option<&'a str>,
     pub requested_by: Option<&'a str>,
     pub ticket_project_id: Option<&'a str>,
+    pub creator_task_project_id: Option<&'a str>,
+    pub creator_task_agent_key: Option<&'a str>,
+    pub workspace_cwd_project_id: Option<&'a str>,
     pub registered_projects: &'a HashSet<String>,
 }
 
@@ -775,6 +793,18 @@ pub fn resolve_approval_owning_project(facts: ApprovalOwningProjectFacts<'_>) ->
             }
             ApprovalOwningProjectSource::RegisteredTicketProjectId => {
                 non_global(facts.ticket_project_id)
+                    .filter(|p| facts.registered_projects.contains(*p))
+            }
+            ApprovalOwningProjectSource::RegisteredCreatorTaskProjectId => {
+                non_global(facts.creator_task_project_id)
+                    .filter(|p| facts.registered_projects.contains(*p))
+            }
+            ApprovalOwningProjectSource::RegisteredCreatorTaskAgentKeyPrefix => {
+                non_global_prefix(facts.creator_task_agent_key)
+                    .filter(|p| facts.registered_projects.contains(*p))
+            }
+            ApprovalOwningProjectSource::RegisteredWorkspaceCwdProjectId => {
+                non_global(facts.workspace_cwd_project_id)
                     .filter(|p| facts.registered_projects.contains(*p))
             }
             ApprovalOwningProjectSource::UnregisteredTaskProjectId => {
@@ -1586,6 +1616,9 @@ mod tests {
                 task_current_owner: Some("proj-alpha:explicit"),
                 requested_by: Some("proj-alpha:explicit"),
                 ticket_project_id: Some("global"),
+                creator_task_project_id: None,
+                creator_task_agent_key: None,
+                workspace_cwd_project_id: None,
                 registered_projects: &registered,
             }),
             "proj-alpha"
@@ -1598,6 +1631,9 @@ mod tests {
                 task_current_owner: None,
                 requested_by: Some("global:ceo"),
                 ticket_project_id: Some("global"),
+                creator_task_project_id: None,
+                creator_task_agent_key: None,
+                workspace_cwd_project_id: None,
                 registered_projects: &registered,
             }),
             "proj-beta"
@@ -1610,9 +1646,65 @@ mod tests {
                 task_current_owner: Some("global:ceo"),
                 requested_by: Some("global:ceo"),
                 ticket_project_id: Some("global"),
+                creator_task_project_id: None,
+                creator_task_agent_key: None,
+                workspace_cwd_project_id: None,
                 registered_projects: &registered,
             }),
             "global"
+        );
+    }
+
+    #[test]
+    fn approval_owning_project_resolves_from_creator_task_and_workspace_cwd() {
+        let registered: HashSet<String> = ["global", "proj-43ed7fd5"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        // Legacy global-stamped Dry-Run child spawned by a local creator task with matching cwd.
+        assert_eq!(
+            resolve_approval_owning_project(ApprovalOwningProjectFacts {
+                task_project_id: Some("global"),
+                task_agent_key: Some("global:tech_master"),
+                task_current_owner: Some("user"),
+                requested_by: Some("global:tech_master"),
+                ticket_project_id: None,
+                creator_task_project_id: Some("proj-43ed7fd5"),
+                creator_task_agent_key: Some("proj-43ed7fd5:tech_master"),
+                workspace_cwd_project_id: Some("proj-43ed7fd5"),
+                registered_projects: &registered,
+            }),
+            "proj-43ed7fd5"
+        );
+        // Creator task missing project_id falls back to creator task agent_key prefix.
+        assert_eq!(
+            resolve_approval_owning_project(ApprovalOwningProjectFacts {
+                task_project_id: Some("global"),
+                task_agent_key: Some("global:tech_master"),
+                task_current_owner: None,
+                requested_by: Some("global:tech_master"),
+                ticket_project_id: None,
+                creator_task_project_id: None,
+                creator_task_agent_key: Some("proj-43ed7fd5:tech_master"),
+                workspace_cwd_project_id: None,
+                registered_projects: &registered,
+            }),
+            "proj-43ed7fd5"
+        );
+        // Missing creator task falls back to workspace_cwd match.
+        assert_eq!(
+            resolve_approval_owning_project(ApprovalOwningProjectFacts {
+                task_project_id: Some("global"),
+                task_agent_key: Some("global:tech_master"),
+                task_current_owner: Some("user"),
+                requested_by: Some("global:tech_master"),
+                ticket_project_id: None,
+                creator_task_project_id: None,
+                creator_task_agent_key: None,
+                workspace_cwd_project_id: Some("proj-43ed7fd5"),
+                registered_projects: &registered,
+            }),
+            "proj-43ed7fd5"
         );
     }
 }

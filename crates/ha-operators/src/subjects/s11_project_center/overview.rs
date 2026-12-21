@@ -1149,6 +1149,7 @@ fn build_project_overview_json(
                     s.task_id.clone(),
                     json!({
                         "taskId": s.task_id,
+                        "parentTaskId": s.parent_task_id,
                         "title": s.title,
                         "displayTitle": display_title,
                         "owner": owner,
@@ -1211,7 +1212,7 @@ fn build_project_overview_json(
                 });
                 let total_active = acc.in_progress + acc.pending_review + acc.waiting;
                 let active_tasks: Vec<Value> =
-                    acc.tasks.into_iter().take(6).map(|(_, _, _, v)| v).collect();
+                    acc.tasks.into_iter().take(24).map(|(_, _, _, v)| v).collect();
                 let val = json!({
                     "projectId": pid,
                     "projectName": acc.project_name,

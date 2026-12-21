@@ -1284,13 +1284,21 @@ impl KernelRuntime {
                 .cloned()
                 .or_else(|| self.store.rebuild_task_snapshot(cid))
         });
-        let project_id = caller_snap
-            .as_ref()
-            .and_then(|s| s.project_id.as_deref())
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .unwrap_or("global")
-            .to_string();
+        let inherited_cwd = workspace_cwd
+            .or_else(|| caller_snap.as_ref().and_then(|s| s.workspace_cwd.clone()));
+        let project_id = {
+            let st = self.read_state();
+            if let Some(ref csnap) = caller_snap {
+                let mut probe = csnap.clone();
+                if inherited_cwd.is_some() {
+                    probe.workspace_cwd = inherited_cwd.clone();
+                }
+                Self::resolve_task_owning_project_in_state(&st, &probe, None)
+            } else {
+                Self::match_workspace_cwd_project_id_in_state(&st, inherited_cwd.as_deref())
+                    .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string())
+            }
+        };
         let caller_agent_key = caller_snap
             .as_ref()
             .and_then(|s| s.agent_key.as_deref().or(s.current_owner.as_deref()))
@@ -1302,8 +1310,6 @@ impl KernelRuntime {
             });
         let shadow_agent_key =
             ha_types::agent_key_for_project(&project_id, ha_types::ConsoleAgentRole::Implicit);
-        let inherited_cwd = workspace_cwd
-            .or_else(|| caller_snap.as_ref().and_then(|s| s.workspace_cwd.clone()));
 
         let created = self
             .create_task(

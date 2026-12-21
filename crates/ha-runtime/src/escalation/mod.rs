@@ -45,6 +45,88 @@ impl KernelRuntime {
             runtime: Arc::clone(self),
         }
     }
+    pub(crate) fn match_workspace_cwd_project_id_in_state(
+        st: &crate::RuntimeState,
+        raw_cwd: Option<&str>,
+    ) -> Option<String> {
+        let task_cwd = raw_cwd?.trim().trim_end_matches('/');
+        if task_cwd.is_empty() {
+            return None;
+        }
+        let mut best: Option<(usize, String)> = None;
+        for w in &st.workspaces.workspaces {
+            for p in &w.projects {
+                if ha_types::is_global_project(&p.id) {
+                    continue;
+                }
+                let raw_pcwd = if p.cwd.trim().is_empty() {
+                    w.cwd.trim()
+                } else {
+                    p.cwd.trim()
+                };
+                let pcwd = raw_pcwd.trim_end_matches('/');
+                if pcwd.is_empty() {
+                    continue;
+                }
+                let matched = task_cwd == pcwd
+                    || (task_cwd.starts_with(pcwd)
+                        && task_cwd.as_bytes().get(pcwd.len()) == Some(&b'/'));
+                if matched && best.as_ref().is_none_or(|(len, _)| pcwd.len() > *len) {
+                    best = Some((pcwd.len(), p.id.clone()));
+                }
+            }
+        }
+        best.map(|(_, pid)| pid)
+    }
+
+    pub(crate) fn resolve_task_owning_project_in_state(
+        st: &crate::RuntimeState,
+        snap: &TaskSnapshot,
+        ticket_project_id: Option<&str>,
+    ) -> String {
+        let mut reg = HashSet::new();
+        for p in &st.workspaces.global_projects {
+            reg.insert(p.id.clone());
+        }
+        for w in &st.workspaces.workspaces {
+            for p in &w.projects {
+                reg.insert(p.id.clone());
+            }
+        }
+        let creator_snap = snap
+            .parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .and_then(|pid| st.tasks.get(pid))
+            .or_else(|| {
+                snap.creator_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty() && id.starts_with("task-"))
+                    .and_then(|cid| st.tasks.get(cid))
+            });
+        let workspace_cwd_project_id =
+            Self::match_workspace_cwd_project_id_in_state(st, snap.workspace_cwd.as_deref());
+        ha_operators::escalation_op::resolve_approval_owning_project(
+            ha_operators::escalation_op::ApprovalOwningProjectFacts {
+                task_project_id: snap.project_id.as_deref(),
+                task_agent_key: snap.agent_key.as_deref(),
+                task_current_owner: snap.current_owner.as_deref(),
+                requested_by: snap
+                    .pending_approval
+                    .as_ref()
+                    .map(|ap| ap.requested_by.as_str()),
+                ticket_project_id,
+                creator_task_project_id: creator_snap.and_then(|c| c.project_id.as_deref()),
+                creator_task_agent_key: creator_snap
+                    .and_then(|c| c.agent_key.as_deref().or(c.current_owner.as_deref())),
+                workspace_cwd_project_id: workspace_cwd_project_id.as_deref(),
+                registered_projects: &reg,
+            },
+        )
+    }
+
     /// List all blocked/waiting tasks awaiting approval or feedback visible to `agent_key`
     /// (including tasks initiated by `agent_key` even if delegated to a child agent/project).
     /// Non-global project approvals initiated inside `<project>:explicit` remain scoped to that
@@ -91,15 +173,6 @@ impl KernelRuntime {
         };
         let snaps: Vec<TaskSnapshot> = {
             let st = self.read_state();
-            let mut reg = HashSet::new();
-            for p in &st.workspaces.global_projects {
-                reg.insert(p.id.clone());
-            }
-            for w in &st.workspaces.workspaces {
-                for p in &w.projects {
-                    reg.insert(p.id.clone());
-                }
-            }
             st.tasks
                 .values()
                 .filter(|t| !t.archived && t.subagent_role != Some(ha_types::SubagentRole::Reviewer))
@@ -114,19 +187,8 @@ impl KernelRuntime {
                     let ticket_project_id = root_tkt_id
                         .and_then(|id| tickets_by_id.get(id))
                         .map(|rec| rec.project_id.as_str());
-                    let owning_proj = ha_operators::escalation_op::resolve_approval_owning_project(
-                        ha_operators::escalation_op::ApprovalOwningProjectFacts {
-                            task_project_id: t.project_id.as_deref(),
-                            task_agent_key: t.agent_key.as_deref(),
-                            task_current_owner: t.current_owner.as_deref(),
-                            requested_by: t
-                                .pending_approval
-                                .as_ref()
-                                .map(|ap| ap.requested_by.as_str()),
-                            ticket_project_id,
-                            registered_projects: &reg,
-                        },
-                    );
+                    let owning_proj =
+                        Self::resolve_task_owning_project_in_state(&st, t, ticket_project_id);
                     let task_is_global_project = ha_types::is_global_project(&owning_proj);
                     let root_issuer = resolve_root_ticket_issuer(t);
                     let viewer_matches_approval_chain = t.pending_approval.as_ref().is_some_and(|ap| {
@@ -208,16 +270,11 @@ impl KernelRuntime {
 
         // Prefer human-readable Workspace name (e.g. `routecodex`, `humanagent`, `全局总控处理中心`)
         // over truncated auto-generated project titles or raw `proj--...` IDs.
-        let (proj_names, registered_projs): (
-            std::collections::HashMap<String, String>,
-            HashSet<String>,
-        ) = {
+        let proj_names: std::collections::HashMap<String, String> = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let mut names = std::collections::HashMap::new();
-            let mut reg = HashSet::new();
             for p in &st.workspaces.global_projects {
                 names.insert(p.id.clone(), p.name.clone());
-                reg.insert(p.id.clone());
             }
             for w in &st.workspaces.workspaces {
                 for p in &w.projects {
@@ -227,10 +284,9 @@ impl KernelRuntime {
                         p.name.clone()
                     };
                     names.insert(p.id.clone(), display);
-                    reg.insert(p.id.clone());
                 }
             }
-            (names, reg)
+            names
         };
 
         let tickets_by_id: std::collections::HashMap<String, ha_types::TicketRecord> = self
@@ -289,16 +345,14 @@ impl KernelRuntime {
             let canonical_tkt = tickets_by_id.get(&ticket_key);
 
             let ap = s.pending_approval.as_ref();
-            let raw_proj = ha_operators::escalation_op::resolve_approval_owning_project(
-                ha_operators::escalation_op::ApprovalOwningProjectFacts {
-                    task_project_id: s.project_id.as_deref(),
-                    task_agent_key: s.agent_key.as_deref(),
-                    task_current_owner: s.current_owner.as_deref(),
-                    requested_by: ap.map(|a| a.requested_by.as_str()),
-                    ticket_project_id: canonical_tkt.map(|r| r.project_id.as_str()),
-                    registered_projects: &registered_projs,
-                },
-            );
+            let raw_proj = {
+                let st = self.read_state();
+                Self::resolve_task_owning_project_in_state(
+                    &st,
+                    s,
+                    canonical_tkt.map(|r| r.project_id.as_str()),
+                )
+            };
             let proj_name = proj_names
                 .get(&raw_proj)
                 .cloned()

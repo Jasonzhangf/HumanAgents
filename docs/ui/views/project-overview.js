@@ -811,18 +811,77 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     `;
   };
 
-  const humanUrgentHtml = humanUrgentEntries.length > 0
+  const ceoOwnHumanUrgent = isGlobalCeoScope
+    ? humanUrgentEntries.filter(({ item }) => !item.sourceProjectId || item.sourceProjectId === 'global')
+    : humanUrgentEntries;
+  const projectProjectedHumanUrgent = isGlobalCeoScope
+    ? humanUrgentEntries.filter(({ item }) => item.sourceProjectId && item.sourceProjectId !== 'global')
+    : [];
+
+  const projectedApprovalsByProject = new Map();
+  for (const entry of projectProjectedHumanUrgent) {
+    const it = entry.item || {};
+    const pid = String(it.sourceProjectId || '').trim();
+    if (!pid || pid === 'global') continue;
+    const pname = it.sourceProjectName || pid;
+    if (!projectedApprovalsByProject.has(pid)) {
+      projectedApprovalsByProject.set(pid, {
+        projectId: pid,
+        projectName: pname,
+        count: 0,
+        leadTitle: it.displayTitle || cleanTaskDisplayTitle(it.title || it.id || ''),
+      });
+    }
+    projectedApprovalsByProject.get(pid).count += 1;
+  }
+
+  const ceoProjectionBannerHtml = projectedApprovalsByProject.size > 0
     ? `
-      <section class="pc-section pc-tier-section is-urgent-tier" id="pc-overview-attention" data-pc-tier="urgent" data-pc-urgent-role="human"${needsAttention.length > 0 ? ' data-pc-section="needs-attention"' : ''}>
+      <section class="pc-section pc-tier-section" id="pc-overview-proj-approvals" data-pc-tier="urgent" data-pc-urgent-role="projection">
         <div class="pc-section-head">
-          <h4 class="pc-section-title">需要你裁决 <span class="pc-section-count">${humanUrgentEntries.length}</span></h4>
+          <h4 class="pc-section-title">各项目待裁决汇总投影 <span class="pc-section-count">${projectProjectedHumanUrgent.length}</span></h4>
+          <span class="pc-scope-chip">归属原项目 · CEO 只读投影</span>
         </div>
-        ${renderGroupedUrgentCardsHtml(humanUrgentEntries, true)}
+        <div class="pc-ceo-proj-strip">
+          ${Array.from(projectedApprovalsByProject.values()).map((grp) => `
+            <button type="button" class="pc-ceo-proj-pill" data-pc-open-project="${esc(grp.projectId)}">
+              <span class="pc-ceo-dot is-alert" aria-hidden="true"></span>
+              <span>${esc(grp.projectName)}</span>
+              <strong>${esc(grp.count)} 项</strong>
+              <span class="pc-ceo-proj-go">前往原项目裁决 →</span>
+            </button>
+          `).join('')}
+        </div>
       </section>
     `
-    : ((isGlobalCeoScope && internalUrgentEntries.length === 0) || activeOverviewTab === 'human'
-      ? `<section class="pc-section pc-tier-calm" id="pc-overview-attention" data-pc-tier="urgent" data-pc-urgent-role="human"><span>✓ 当前无待你裁决事项。</span></section>`
-      : '');
+    : '';
+
+  const humanUrgentHtml = isGlobalCeoScope
+    ? `
+      ${ceoOwnHumanUrgent.length > 0 ? `
+        <section class="pc-section pc-tier-section is-urgent-tier" id="pc-overview-attention" data-pc-tier="urgent" data-pc-urgent-role="human"${needsAttention.length > 0 ? ' data-pc-section="needs-attention"' : ''}>
+          <div class="pc-section-head">
+            <h4 class="pc-section-title">全局总控自身待裁决 <span class="pc-section-count">${ceoOwnHumanUrgent.length}</span></h4>
+          </div>
+          ${renderGroupedUrgentCardsHtml(ceoOwnHumanUrgent, true)}
+        </section>
+      ` : (projectProjectedHumanUrgent.length === 0 && (internalUrgentEntries.length === 0 || activeOverviewTab === 'human')
+        ? `<section class="pc-section pc-tier-calm" id="pc-overview-attention" data-pc-tier="urgent" data-pc-urgent-role="human"><span>✓ 全局总控自身当前无待你裁决事项。</span></section>`
+        : '')}
+      ${ceoProjectionBannerHtml}
+    `
+    : (humanUrgentEntries.length > 0
+      ? `
+        <section class="pc-section pc-tier-section is-urgent-tier" id="pc-overview-attention" data-pc-tier="urgent" data-pc-urgent-role="human"${needsAttention.length > 0 ? ' data-pc-section="needs-attention"' : ''}>
+          <div class="pc-section-head">
+            <h4 class="pc-section-title">需要你裁决 <span class="pc-section-count">${humanUrgentEntries.length}</span></h4>
+          </div>
+          ${renderGroupedUrgentCardsHtml(humanUrgentEntries, true)}
+        </section>
+      `
+      : (activeOverviewTab === 'human'
+        ? `<section class="pc-section pc-tier-calm" id="pc-overview-attention" data-pc-tier="urgent" data-pc-urgent-role="human"><span>✓ 当前无待你裁决事项。</span></section>`
+        : ''));
 
   const internalUrgentHtml = internalUrgentEntries.length > 0
     ? `
@@ -883,78 +942,176 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     </section>
   `;
 
-  // Tier 2: Running Scope (CEO grouped by project; Single Project shows executing + work goals)
+  // Tier 2: Running Scope (CEO renders compact square tiles with 3-level progressive disclosure;
+  // Single Project shows executing + work goals)
+  const renderCeoTaskTreeHtml = (tasks) => {
+    const list = Array.isArray(tasks) ? tasks : [];
+    if (list.length === 0) {
+      return '<div class="pc-empty">暂无实时运行任务树，点击右上角进入原项目查看。</div>';
+    }
+    const byId = new Map(list.map((tk) => [String(tk.taskId || ''), tk]));
+    const childrenMap = new Map();
+    const roots = [];
+    for (const tk of list) {
+      const pid = String(tk.parentTaskId || '').trim();
+      if (pid && byId.has(pid) && pid !== String(tk.taskId || '')) {
+        if (!childrenMap.has(pid)) childrenMap.set(pid, []);
+        childrenMap.get(pid).push(tk);
+      } else {
+        roots.push(tk);
+      }
+    }
+    const renderNode = (tk, depth = 0, visited = new Set()) => {
+      const tid = String(tk.taskId || '');
+      if (!tid || visited.has(tid) || depth > 4) return '';
+      const nextVisited = new Set(visited);
+      nextVisited.add(tid);
+      const displayTitle = tk.displayTitle || cleanTaskDisplayTitle(tk.title || tid);
+      const actorLabel = formatAttributedOwnerLabel(tk);
+      const rowLive = Boolean(tk.isRuntimeBusy) || tk.boardLane === 'in_progress';
+      const rowPulseHtml = rowLive ? '<span class="pulse-dot"></span>' : '';
+      const rowActivityIso = tk.lastActivityAt || tk.updatedAt || '';
+      const rowTimerHtml = rowActivityIso
+        ? renderLastActivityIsoSpanHtml(rowActivityIso, {
+            taskId: tid,
+            mode: rowLive ? 'executing' : 'waiting',
+            compact: true,
+            liveGreen: rowLive,
+            waitingOnTimer: Boolean(tk.waitingOnTimer),
+          })
+        : '';
+      const kids = childrenMap.get(tid) || [];
+      const kidsHtml = kids.length > 0
+        ? `<div class="pc-ceo-task-children">${kids.map((c) => renderNode(c, depth + 1, nextVisited)).join('')}</div>`
+        : '';
+      return `
+        <div class="pc-ceo-task-branch${rowLive ? ' is-live' : ''}">
+          <div class="pc-project-task-row is-clickable${rowLive ? ' is-live-running' : ''}" data-pc-exec-task="${esc(tid)}">
+            <div class="pc-item-row">
+              <span class="pc-item-title${rowLive ? ' pc-item-title-live' : ''}" title="${esc(tk.title || '')}">${rowPulseHtml}<span>${esc(displayTitle)}</span></span>
+              ${rowTimerHtml}
+            </div>
+            <div class="pc-item-meta">
+              ${actorLabel ? `<span class="pc-source-pill">${esc(actorLabel)}</span>` : ''}
+              ${tk.currentProgress ? `<span class="pc-item-summary">${esc(tk.currentProgress)}</span>` : ''}
+            </div>
+            ${renderTaskExecutionStatsBarHtml(tk, { compact: true, showLiveTimer: true })}
+          </div>
+          ${kidsHtml}
+        </div>
+      `;
+    };
+    return `<div class="pc-ceo-task-tree">${roots.map((r) => renderNode(r, 0)).join('')}</div>`;
+  };
+
   let runningHtml = '';
-  if (isGlobalCeoScope && runningByProject.length > 0) {
+  if (isGlobalCeoScope && (runningByProject.length > 0 || projectedApprovalsByProject.size > 0)) {
+    const mergedByProj = new Map();
+    for (const grp of runningByProject) {
+      const pid = String(grp.projectId || '').trim();
+      if (!pid) continue;
+      mergedByProj.set(pid, {
+        projectId: pid,
+        projectName: grp.projectName || pid,
+        inProgressCount: Number(grp.inProgressCount || 0),
+        pendingReviewCount: Number(grp.pendingReviewCount || 0),
+        waitingCount: Number(grp.waitingCount || 0),
+        humanApprovalCount: 0,
+        leadSummary: '',
+        activeTasks: Array.isArray(grp.activeTasks) ? grp.activeTasks : [],
+        lastActivityAt: grp.lastActivityAt || grp.latestUpdatedAt || '',
+      });
+    }
+    for (const [pid, apGrp] of projectedApprovalsByProject.entries()) {
+      if (!mergedByProj.has(pid)) {
+        mergedByProj.set(pid, {
+          projectId: pid,
+          projectName: apGrp.projectName,
+          inProgressCount: 0,
+          pendingReviewCount: 0,
+          waitingCount: 0,
+          humanApprovalCount: apGrp.count,
+          leadSummary: apGrp.leadTitle || `原项目有 ${apGrp.count} 项待审批`,
+          activeTasks: [],
+          lastActivityAt: '',
+        });
+      } else {
+        const cur = mergedByProj.get(pid);
+        cur.humanApprovalCount = apGrp.count;
+        if (!cur.leadSummary && apGrp.leadTitle) cur.leadSummary = apGrp.leadTitle;
+      }
+    }
+    const ceoTiles = Array.from(mergedByProj.values()).map((t) => {
+      if (!t.leadSummary) {
+        const firstTask = t.activeTasks.find((x) => !x.parentTaskId) || t.activeTasks[0];
+        t.leadSummary = firstTask
+          ? (firstTask.displayTitle || cleanTaskDisplayTitle(firstTask.title || firstTask.taskId || ''))
+          : (t.humanApprovalCount > 0
+            ? `原项目有 ${t.humanApprovalCount} 项待裁决`
+            : `${t.inProgressCount + t.waitingCount} 个任务推进中`);
+      }
+      return t;
+    }).sort((a, b) => (
+      (b.humanApprovalCount - a.humanApprovalCount)
+      || (b.inProgressCount - a.inProgressCount)
+      || String(a.projectName).localeCompare(String(b.projectName))
+    ));
+    const expandedPid = String(state?.ceoExpandedProjectId || '').trim();
+    const expandedTile = ceoTiles.find((t) => t.projectId === expandedPid) || null;
+    const expandedDrawerHtml = expandedTile
+      ? `
+        <div class="pc-ceo-tile-drawer" data-pc-expanded-project="${esc(expandedTile.projectId)}">
+          <div class="pc-ceo-tile-drawer-head">
+            <span class="pc-ceo-tile-drawer-title">
+              <span class="pc-ceo-dot ${expandedTile.humanApprovalCount > 0 ? 'is-alert' : 'is-live'}" aria-hidden="true"></span>
+              <span>${esc(expandedTile.projectName)}</span>
+            </span>
+            <span class="pc-ceo-tile-drawer-actions">
+              ${expandedTile.projectId !== 'global' ? `<button type="button" class="subtle-btn pc-touch-btn" data-pc-open-project="${esc(expandedTile.projectId)}">进入原项目 →</button>` : ''}
+              <button type="button" class="subtle-btn pc-touch-btn" data-pc-ceo-tile="${esc(expandedTile.projectId)}">收起</button>
+            </span>
+          </div>
+          ${expandedTile.humanApprovalCount > 0 && expandedTile.projectId !== 'global' ? `
+            <div class="pc-ceo-tile-approval-proj">
+              <span>原项目有 ${esc(expandedTile.humanApprovalCount)} 项待你裁决（归属该项目，CEO 仅做投影）</span>
+              <button type="button" class="subtle-btn pc-touch-btn" data-pc-open-project="${esc(expandedTile.projectId)}">前往原项目裁决 →</button>
+            </div>
+          ` : ''}
+          ${renderCeoTaskTreeHtml(expandedTile.activeTasks)}
+        </div>
+      `
+      : '';
+
     runningHtml = `
       <section class="pc-section pc-tier-section" id="pc-overview-running" data-pc-tier="running" data-pc-section="running-by-project">
         <div class="pc-section-head">
-          <h4 class="pc-section-title">进行中项目 <span class="pc-section-count">${runningByProject.length}</span></h4>
+          <h4 class="pc-section-title">活跃项目总览 <span class="pc-section-count">${ceoTiles.length}</span></h4>
           <button type="button" class="subtle-btn" data-pc-nav-panel="board">全部看板 →</button>
         </div>
-        <div class="pc-list">
-          ${runningByProject.map((grp, gIdx) => {
-            const activeTasks = Array.isArray(grp.activeTasks) ? grp.activeTasks : [];
-            const grpActivityIso = grp.lastActivityAt || grp.latestUpdatedAt || '';
-            const grpIsLive = Number(grp.inProgressCount || 0) > 0 || Boolean(grp.hasBusyNode);
-            const grpPulseHtml = grpIsLive ? '<span class="pulse-dot"></span>' : '';
-            const grpTimerHtml = grpActivityIso
-              ? renderLastActivityIsoSpanHtml(grpActivityIso, {
-                  mode: grpIsLive ? 'executing' : 'waiting',
-                  compact: true,
-                  liveGreen: grpIsLive,
-                })
-              : '';
-            const openByDefault = gIdx < 3 ? ' open' : '';
+        <div class="pc-ceo-tile-grid">
+          ${ceoTiles.map((tile) => {
+            const isAlert = tile.humanApprovalCount > 0;
+            const isOpen = expandedTile?.projectId === tile.projectId;
             return `
-              <details class="pc-project-group" data-pc-project-group="${esc(grp.projectId || '')}"${openByDefault}>
-                <summary class="pc-project-group-summary">
-                  <span class="pc-project-group-title pc-item-title-live">${grpPulseHtml}<span>${esc(grp.projectName || grp.projectId || '未命名项目')}</span></span>
-                  <span class="pc-item-meta">
-                    ${Number(grp.inProgressCount || 0) > 0 ? `<span class="pc-status-badge pc-biz-executing">运行 ${Number(grp.inProgressCount)}</span>` : ''}
-                    ${Number(grp.pendingReviewCount || 0) > 0 ? `<span class="pc-status-badge pc-biz-review">待审 ${Number(grp.pendingReviewCount)}</span>` : ''}
-                    ${Number(grp.waitingCount || 0) > 0 ? `<span class="pc-status-badge pc-biz-waiting">等待 ${Number(grp.waitingCount)}</span>` : ''}
-                    ${grpTimerHtml}
+              <button type="button" class="pc-ceo-proj-tile ${isAlert ? 'is-alert' : 'is-live'}${isOpen ? ' is-expanded' : ''}" data-pc-ceo-tile="${esc(tile.projectId)}" aria-expanded="${isOpen ? 'true' : 'false'}">
+                <span class="pc-ceo-tile-head">
+                  <span class="pc-ceo-dot ${isAlert ? 'is-alert' : 'is-live'}" aria-hidden="true"></span>
+                  <span class="pc-ceo-tile-name">${esc(tile.projectName)}</span>
+                </span>
+                <span class="pc-ceo-tile-summary">${esc(tile.leadSummary)}</span>
+                <span class="pc-ceo-tile-foot">
+                  <span class="pc-ceo-tile-pills">
+                    ${isAlert ? `<span class="pc-ceo-tile-pill is-alert">${esc(tile.humanApprovalCount)} 待审</span>` : ''}
+                    ${tile.inProgressCount > 0 ? `<span class="pc-ceo-tile-pill is-live">${esc(tile.inProgressCount)} 运行</span>` : ''}
+                    ${!isAlert && tile.inProgressCount === 0 && tile.waitingCount > 0 ? `<span class="pc-ceo-tile-pill">${esc(tile.waitingCount)} 等待</span>` : ''}
                   </span>
-                </summary>
-                <div class="pc-project-group-body pc-project-group-body-grid">
-                  ${activeTasks.map((tk) => {
-                    const displayTitle = tk.displayTitle || cleanTaskDisplayTitle(tk.title || tk.taskId || '');
-                    const actorLabel = formatAttributedOwnerLabel(tk);
-                    const rowLive = Boolean(tk.isRuntimeBusy) || tk.boardLane === 'in_progress';
-                    const rowPulseHtml = rowLive ? '<span class="pulse-dot"></span>' : '';
-                    const rowActivityIso = tk.lastActivityAt || tk.updatedAt || '';
-                    const rowTimerHtml = rowActivityIso
-                      ? renderLastActivityIsoSpanHtml(rowActivityIso, {
-                          taskId: tk.taskId || '',
-                          mode: rowLive ? 'executing' : 'waiting',
-                          compact: true,
-                          liveGreen: rowLive,
-                          waitingOnTimer: Boolean(tk.waitingOnTimer),
-                        })
-                      : '';
-                    return `
-                      <div class="pc-project-task-row is-clickable${rowLive ? ' is-live-running' : ''}" data-pc-exec-task="${esc(tk.taskId || '')}">
-                        <div class="pc-item-row">
-                          <span class="pc-item-title${rowLive ? ' pc-item-title-live' : ''}" title="${esc(tk.title || '')}">${rowPulseHtml}<span>${esc(displayTitle)}</span></span>
-                          ${rowTimerHtml}
-                        </div>
-                        <div class="pc-item-meta">
-                          ${actorLabel ? `<span class="pc-source-pill">${esc(actorLabel)}</span>` : ''}
-                          ${tk.currentProgress ? `<span class="pc-item-summary">${esc(tk.currentProgress)}</span>` : ''}
-                        </div>
-                        ${renderTaskExecutionStatsBarHtml(tk, { compact: true, showLiveTimer: true })}
-                      </div>
-                    `;
-                  }).join('')}
-                  ${grp.projectId && grp.projectId !== 'global' ? `<div class="pc-project-group-foot">
-                    <button type="button" class="subtle-btn pc-touch-btn" data-pc-open-project="${esc(grp.projectId)}">进入项目 →</button>
-                  </div>` : ''}
-                </div>
-              </details>
+                  <span class="pc-ceo-tile-caret">${isOpen ? '收起 ▴' : '展开 ▾'}</span>
+                </span>
+              </button>
             `;
           }).join('')}
         </div>
+        ${expandedDrawerHtml}
       </section>
     `;
   } else {
@@ -1230,6 +1387,15 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
       });
     });
   }
+
+  containerEl.querySelectorAll('[data-pc-ceo-tile]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pid = btn.getAttribute('data-pc-ceo-tile') || '';
+      state.ceoExpandedProjectId = state.ceoExpandedProjectId === pid ? '' : pid;
+      delete containerEl.dataset.lastOverviewHtml;
+      renderProjectCenterOverview(containerEl, data, callbacks);
+    });
+  });
 
   containerEl.querySelectorAll('[data-pc-overview-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {

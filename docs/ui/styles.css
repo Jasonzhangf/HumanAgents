@@ -10585,3 +10585,195 @@ details.live-zone[open] .live-zone-fold-hint {
     opacity: 0;
   }
 }
+
+/* CEO Compact Square Project Summary Tiles & 3-Level Progressive Disclosure (V1) */
+.pc-ceo-proj-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pc-ceo-proj-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #f4f4f5;
+  font-size: 12px;
+  cursor: pointer;
+}
+.pc-ceo-proj-pill:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.pc-ceo-proj-go {
+  color: rgba(212, 212, 216, 0.88);
+  font-size: 11.5px;
+}
+.pc-ceo-tile-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (min-width: 760px) {
+  .pc-ceo-tile-grid {
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  }
+}
+.pc-ceo-proj-tile {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 124px;
+  aspect-ratio: 1 / 0.88;
+  padding: 12px;
+  border-radius: 12px;
+  background: #101012;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f4f4f5;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.pc-ceo-proj-tile:hover {
+  background: #17171a;
+  border-color: rgba(255, 255, 255, 0.28);
+}
+.pc-ceo-proj-tile.is-alert {
+  border-color: rgba(239, 68, 68, 0.42);
+}
+.pc-ceo-proj-tile.is-expanded {
+  background: #19191c;
+  border-color: #ffffff;
+}
+.pc-ceo-tile-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.pc-ceo-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #71717a;
+}
+.pc-ceo-dot.is-alert {
+  background: #ef4444;
+}
+.pc-ceo-dot.is-live {
+  background: #22c55e;
+}
+.pc-ceo-tile-name {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pc-ceo-tile-summary {
+  font-size: 12px;
+  line-height: 1.45;
+  color: rgba(212, 212, 216, 0.8);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  flex: 1;
+}
+.pc-ceo-tile-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.pc-ceo-tile-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.pc-ceo-tile-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #d4d4d8;
+  white-space: nowrap;
+}
+.pc-ceo-tile-pill.is-alert {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.42);
+}
+.pc-ceo-tile-pill.is-live {
+  color: #bbf7d0;
+  border-color: rgba(34, 197, 94, 0.36);
+}
+.pc-ceo-tile-caret {
+  font-size: 10.5px;
+  color: rgba(161, 161, 170, 0.9);
+  white-space: nowrap;
+}
+.pc-ceo-tile-drawer {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #101012;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+.pc-ceo-tile-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.pc-ceo-tile-drawer-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: #ffffff;
+}
+.pc-ceo-tile-drawer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.pc-ceo-tile-approval-proj {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.08);
+  border: 1px solid rgba(239, 68, 68, 0.32);
+  font-size: 12px;
+  color: #f4f4f5;
+}
+.pc-ceo-task-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pc-ceo-task-children {
+  margin-left: 12px;
+  padding-left: 12px;
+  margin-top: 6px;
+  border-left: 1px solid rgba(255, 255, 255, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
