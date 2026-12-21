@@ -177,6 +177,8 @@ impl TaskSnapshotAcc {
                 task_id: task_id.to_string(),
                 title: task_id.to_string(),
                 directive: String::new(),
+                goal_patches: Vec::new(),
+                active_goal_patch_seq: 0,
                 project_id: None,
                 parent_task_id: None,
                 ticket_id: None,
@@ -656,6 +658,55 @@ fn reduce_updated(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
             .collect();
         s.enabled_mcp_servers = uniq.into_iter().collect();
     }
+}
+
+fn reduce_goal_amended(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
+    let s = &mut acc.snap;
+    let d = &entry.data;
+    let text = str_field(d, "patchText")
+        .or_else(|| str_field(d, "text"))
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    let Some(text) = text else {
+        return;
+    };
+    let delivery_event_id = str_field(d, "deliveryEventId")
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty());
+    if let Some(ref did) = delivery_event_id {
+        if s.goal_patches
+            .iter()
+            .any(|p| p.delivery_event_id.as_deref() == Some(did.as_str()))
+        {
+            return;
+        }
+    }
+    let patch_seq = d
+        .get("patchSeq")
+        .and_then(Value::as_u64)
+        .filter(|seq| *seq > 0)
+        .unwrap_or_else(|| s.active_goal_patch_seq.saturating_add(1));
+    if s.goal_patches.iter().any(|p| p.patch_seq == patch_seq) {
+        return;
+    }
+    s.goal_patches.push(ha_types::GoalPatchEntry {
+        patch_seq,
+        text: text.clone(),
+        ts: entry.ts.clone(),
+        delivery_event_id,
+    });
+    s.active_goal_patch_seq = s.active_goal_patch_seq.max(patch_seq);
+    s.progress_note = Some(format!(
+        "目标补充 #{patch_seq}：{}",
+        text.chars().take(80).collect::<String>()
+    ));
+    if let Some(st) = str_field(d, "stage").and_then(|raw| parse_stage(&raw)) {
+        s.stage = Some(st);
+    }
+    if !entry.ts.is_empty() {
+        s.updated_at = entry.ts.clone();
+    }
+    // Never overwrite `s.directive` so frozen warm KV-cache prefixes stay byte-identical.
 }
 
 fn reduce_handoff(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -1504,6 +1555,7 @@ pub static TASK_JOURNAL_REDUCER_TABLE: &[TaskJournalReducerRow] = &[
     reducer_row("task.reopened", reduce_reopened),
     reducer_row("task.resumed", reduce_resumed_entry),
     reducer_row("task.updated", reduce_updated),
+    reducer_row("task.goal_amended", reduce_goal_amended),
     reducer_row("task.handoff", reduce_handoff),
     reducer_row("task.lease_acquired", reduce_legacy_lease_acquired),
     reducer_row("task.lease_recovered", reduce_legacy_lease_acquired),

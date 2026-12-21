@@ -228,12 +228,23 @@ fn fold_journal_followup_and_runtime_notices(
                         serde_json::from_value::<Vec<ha_types::ImageAttachment>>(v.clone()).ok()
                     })
                     .unwrap_or_default();
+                let is_amend_source =
+                    entry.data.get("source").and_then(Value::as_str) == Some("amend");
                 if !text.is_empty() || !images.is_empty() {
                     if spec.is_human_origin {
-                        followup_inputs.push((
-                            format!("[{} @ {}]\n{}", spec.model_tag_zh, entry.ts, text),
-                            images,
-                        ));
+                        if is_amend_source && ctx.snap.active_goal_patch_seq > 0 {
+                            if !images.is_empty() {
+                                followup_inputs.push((
+                                    format!("[{} @ {}]\n（附带图片见本条）", spec.model_tag_zh, entry.ts),
+                                    images,
+                                ));
+                            }
+                        } else {
+                            followup_inputs.push((
+                                format!("[{} @ {}]\n{}", spec.model_tag_zh, entry.ts, text),
+                                images,
+                            ));
+                        }
                     } else {
                         internal_inputs.push((
                             format!("[{} @ {}]\n{}", spec.model_tag_zh, entry.ts, text),
@@ -339,6 +350,36 @@ fn compose_tail_layers_and_diagnosis(
     };
     if let Some(pointer) = pointer_block {
         layers.put(Layer::CheckpointPointer, pointer, vec![]);
+    }
+
+    let goal_patch_mode = evaluate_goal_patch_projection_mode(
+        !ctx.snap.goal_patches.is_empty(),
+        folded.resumed_live,
+        ctx.snap.active_goal_patch_seq > folded.layout.seen_goal_patch_seq,
+    )?;
+    if goal_patch_mode == GoalPatchProjectionMode::WarmTailPatchPointer {
+        let mut unseen: Vec<&ha_types::GoalPatchEntry> = ctx
+            .snap
+            .goal_patches
+            .iter()
+            .filter(|p| p.patch_seq > folded.layout.seen_goal_patch_seq)
+            .collect();
+        unseen.sort_by_key(|p| p.patch_seq);
+        if !unseen.is_empty() {
+            let mut ptr = format!(
+                "<goal-patch-pointer task-id=\"{}\" base-folded-seq=\"{}\" active-patch-seq=\"{}\" patch-count=\"{}\" cache-mode=\"warm_tail_patch\">\n当前任务目标已收到补充/变更（同一任务，热缓存前缀保持冻结，以下补丁指针指向最新生效目标，与原目标冲突处以最新补丁为准）：",
+                ctx.snap.task_id,
+                folded.layout.folded_goal_patch_seq,
+                ctx.snap.active_goal_patch_seq,
+                unseen.len()
+            );
+            for p in unseen {
+                ptr.push_str(&format!("\n- [Patch #{} @ {}] {}", p.patch_seq, p.ts, p.text));
+            }
+            ptr.push_str("\n</goal-patch-pointer>");
+            layers.put(Layer::GoalPatchPointer, ptr, vec![]);
+        }
+        folded.layout.seen_goal_patch_seq = ctx.snap.active_goal_patch_seq;
     }
 
     if let Some(reason) = ctx

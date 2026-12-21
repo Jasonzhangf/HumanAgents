@@ -725,6 +725,8 @@ impl KernelRuntime {
                             consecutive_tool_failures: *consecutive_tool_failures,
                             consumed_journal_len: layout.journal_len,
                             checkpoint_count: layout.checkpoint_count,
+                            seen_goal_patch_seq: layout.seen_goal_patch_seq,
+                            folded_goal_patch_seq: layout.folded_goal_patch_seq,
                             inbox: std::mem::take(&mut layout.inbox),
                         },
                     )

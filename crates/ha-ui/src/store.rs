@@ -2286,6 +2286,8 @@ fn build_seed_snapshot(
         task_id: task_id.to_string(),
         title: title.to_string(),
         directive: title.to_string(),
+        goal_patches: Vec::new(),
+        active_goal_patch_seq: 0,
         project_id: Some("humanagent".to_string()),
         parent_task_id: None,
         ticket_id: Some("TKT-204".to_string()),

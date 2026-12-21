@@ -646,6 +646,8 @@ impl KernelRuntime {
                 workspace_cwd: ctx.workspace_cwd,
                 checkpoint_count: ctx.checkpoint_count,
                 seen_journal_len: ctx.seen_journal_len,
+                seen_goal_patch_seq: ctx.seen_goal_patch_seq,
+                folded_goal_patch_seq: ctx.folded_goal_patch_seq,
                 messages: ctx.messages,
             });
 

@@ -33,6 +33,8 @@ pub struct ResolvedTurnDirectivePort {
 #[derive(Debug, Clone)]
 pub struct ComposedPrefixAndHandoffPort {
     pub has_candidate_tail: bool,
+    pub raw_base_directive: String,
+    pub directive_msg_idx: usize,
     pub messages: Vec<ModelMessage>,
     pub layout: TurnLayout,
     pub handoff: Option<CheckpointData>,
@@ -96,6 +98,36 @@ fn resolve_turn_directive_from_journal(
     })
 }
 
+pub(super) fn format_folded_directive_with_goal_patches(
+    base_directive: &str,
+    patches: &[ha_types::GoalPatchEntry],
+    through_seq: u64,
+) -> String {
+    if through_seq == 0 || patches.is_empty() {
+        return base_directive.to_owned();
+    }
+    let mut selected: Vec<&ha_types::GoalPatchEntry> = patches
+        .iter()
+        .filter(|p| p.patch_seq <= through_seq)
+        .collect();
+    if selected.is_empty() {
+        return base_directive.to_owned();
+    }
+    selected.sort_by_key(|p| p.patch_seq);
+    let mut block = format!(
+        "<folded-goal-patches through-seq=\"{through_seq}\">\n以下补充/变更已合入本任务目标（与原目标冲突处以编号更大的补充为准）："
+    );
+    for p in selected {
+        block.push_str(&format!("\n- [Patch #{} @ {}] {}", p.patch_seq, p.ts, p.text));
+    }
+    block.push_str("\n</folded-goal-patches>");
+    if base_directive.trim().is_empty() {
+        block
+    } else {
+        format!("{base_directive}\n\n{block}")
+    }
+}
+
 fn compose_frozen_prefix_and_handoff(
     ctx: &TurnContextPrefixContext<'_>,
     resolved: ResolvedTurnDirectivePort,
@@ -113,9 +145,21 @@ fn compose_frozen_prefix_and_handoff(
             layers.put(Layer::Persona, persona.clone(), vec![]);
         }
     }
+    let candidate_folded_seq = if !resolved.has_candidate_tail {
+        ctx.cached_live
+            .as_ref()
+            .map_or(ctx.snap.active_goal_patch_seq, |c| c.folded_goal_patch_seq)
+    } else {
+        ctx.snap.active_goal_patch_seq
+    };
+    let folded_directive = format_folded_directive_with_goal_patches(
+        &resolved.directive,
+        &ctx.snap.goal_patches,
+        candidate_folded_seq,
+    );
     layers.put(
         Layer::Directive,
-        resolved.directive.clone(),
+        folded_directive,
         ctx.snap.images.clone(),
     );
     let lineage = crate::checkpoint_tree_op::resolve_active_checkpoint_lineage(
@@ -157,6 +201,11 @@ fn compose_frozen_prefix_and_handoff(
     if let Some(message) = history {
         layers.put(Layer::Checkpoints, message, vec![]);
     }
+    let directive_msg_idx = prefix_rules
+        .iter()
+        .take_while(|r| r.layer != Layer::Directive)
+        .filter(|r| layers.contains(r.layer))
+        .count();
     let messages = layers.compose(prefix_rules, vec![]);
     let inbox =
         InboxNotices::from_journal(ctx.journal_entries, ctx.holder).map_err(|e| e.to_string())?;
@@ -165,16 +214,20 @@ fn compose_frozen_prefix_and_handoff(
         journal_len: ctx.journal_entries.len(),
         checkpoint_count: ctx.snap.checkpoints.len(),
         input_scan_seq: 0,
+        seen_goal_patch_seq: candidate_folded_seq,
+        folded_goal_patch_seq: candidate_folded_seq,
         frozen_len: messages.len(),
         history_boundary,
         has_handoff,
         token_cursor: Default::default(),
         retained_steps: 0,
         resume_prompt: None,
-        latest_instruction: resolved.directive,
+        latest_instruction: resolved.directive.clone(),
     };
     Ok(ComposedPrefixAndHandoffPort {
         has_candidate_tail: resolved.has_candidate_tail,
+        raw_base_directive: resolved.directive,
+        directive_msg_idx,
         messages,
         layout,
         handoff,
@@ -186,6 +239,7 @@ const DYNAMIC_TAIL_WRAPPERS: &[&str] = &[
     "<latest-user-decisions",
     "<runtime-executor-notice",
     "<runtime-provider-notice",
+    "<goal-patch-pointer",
     "<manager-scope-diagnosis",
     "<manager-delivery-rejection",
     "<swarm-updates>",
@@ -321,6 +375,8 @@ fn reconcile_cached_live_resume_prefix(
                     let split_at = locked_prefix_len.expect("Continue requires locked_prefix_len");
                     journal_scan_start = seen;
                     resumed_live = true;
+                    prefix.layout.seen_goal_patch_seq = cached.seen_goal_patch_seq;
+                    prefix.layout.folded_goal_patch_seq = cached.folded_goal_patch_seq;
                     live = cached.messages.split_off(split_at);
                     prefix.messages = cached.messages;
                     prefix.layout.frozen_len = split_at;
@@ -377,6 +433,18 @@ fn reconcile_cached_live_resume_prefix(
             }
             sanitize_tool_call_pairing(&mut live);
         }
+    }
+
+    if !resumed_live && prefix.layout.folded_goal_patch_seq < ctx.snap.active_goal_patch_seq {
+        if let Some(dir_msg) = prefix.messages.get_mut(prefix.directive_msg_idx) {
+            dir_msg.content = format_folded_directive_with_goal_patches(
+                &prefix.raw_base_directive,
+                &ctx.snap.goal_patches,
+                ctx.snap.active_goal_patch_seq,
+            );
+        }
+        prefix.layout.folded_goal_patch_seq = ctx.snap.active_goal_patch_seq;
+        prefix.layout.seen_goal_patch_seq = ctx.snap.active_goal_patch_seq;
     }
 
     let handoff_tail_load = prefix.handoff.map(|ckpt| {

@@ -230,43 +230,44 @@ fn adjudicate_chat_intake_dispatch(
         is_replay_cutoff: Option<bool>,
         is_fake_provider: Option<bool>,
         can_route_cross_project: Option<bool>,
-        has_ambiguous_own_slot_tasks: Option<bool>,
+        has_active_own_slot_task: Option<bool>,
         mode: UnsteeredIntakeMode,
     }
 
-    // Project Interaction Agent (`!can_route_cross_project`) is itself the concurrent human-facing
-    // router: whenever `<= 1` live steerable task sits on its own control-plane slot, skip the
-    // auxiliary Intake LLM round-trip in 0ms (`DirectLocalDispatch`), both on normal turns and
-    // on session rerun cutoffs (`is_replay_cutoff = None`). CEO (`can_route_cross_project = true`)
-    // still classifies cross-project reruns via auxiliary model.
+    // Project Interaction Agent (`!can_route_cross_project`) skips the auxiliary Intake LLM
+    // round-trip in 0ms (`DirectLocalDispatch`) ONLY when zero live steerable tasks sit on its
+    // own control-plane slot. Whenever `>= 1` live steerable own-slot task exists, route through
+    // `ClassifyViaAuxiliaryModel` so user input is classified as supplement/amendment vs a new
+    // independent requirement instead of blindly creating a second task. CEO
+    // (`can_route_cross_project = true`) still classifies cross-project requests via model.
     // @table:decisions object=ChatIntake kind=unsteered_fastpath_routing module=s6_escalation_intake
     const CHAT_INTAKE_UNSTEERED_ROUTE_TABLE: &[UnsteeredIntakeRouteRule] = &[
         UnsteeredIntakeRouteRule {
             is_replay_cutoff: None,
             is_fake_provider: Some(true),
             can_route_cross_project: None,
-            has_ambiguous_own_slot_tasks: None,
+            has_active_own_slot_task: None,
             mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
         },
         UnsteeredIntakeRouteRule {
             is_replay_cutoff: None,
             is_fake_provider: Some(false),
             can_route_cross_project: Some(true),
-            has_ambiguous_own_slot_tasks: None,
+            has_active_own_slot_task: None,
             mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
         },
         UnsteeredIntakeRouteRule {
             is_replay_cutoff: None,
             is_fake_provider: Some(false),
             can_route_cross_project: Some(false),
-            has_ambiguous_own_slot_tasks: Some(true),
+            has_active_own_slot_task: Some(true),
             mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
         },
         UnsteeredIntakeRouteRule {
             is_replay_cutoff: None,
             is_fake_provider: Some(false),
             can_route_cross_project: Some(false),
-            has_ambiguous_own_slot_tasks: Some(false),
+            has_active_own_slot_task: Some(false),
             mode: UnsteeredIntakeMode::DirectLocalDispatch,
         },
     ];
@@ -287,13 +288,13 @@ fn adjudicate_chat_intake_dispatch(
                         && can_steer(&validated.agent, t)
                 })
                 .count();
-            let has_ambiguous_own_slot_tasks = own_slot_steerable_count > 1;
+            let has_active_own_slot_task = own_slot_steerable_count >= 1;
             let matched = appsdk_table_engine::find_rule(CHAT_INTAKE_UNSTEERED_ROUTE_TABLE, |r| {
                 r.is_replay_cutoff.is_none_or(|v| v == validated.is_replay_cutoff)
                     && r.is_fake_provider.is_none_or(|v| v == ctx.is_fake_provider)
                     && r.can_route_cross_project.is_none_or(|v| v == can_route_cross_project)
-                    && r.has_ambiguous_own_slot_tasks
-                        .is_none_or(|v| v == has_ambiguous_own_slot_tasks)
+                    && r.has_active_own_slot_task
+                        .is_none_or(|v| v == has_active_own_slot_task)
             })
             .map_err(|code| code.to_string())?
             .ok_or_else(|| "CHAT_INTAKE_UNSTEERED_ROUTE_TABLE_NO_MATCH".to_string())?;

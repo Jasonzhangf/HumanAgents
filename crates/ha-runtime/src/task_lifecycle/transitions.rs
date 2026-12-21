@@ -869,6 +869,8 @@ impl KernelRuntime {
         workspace_cwd: Option<&str>,
         checkpoint_count: usize,
         seen_journal_len: usize,
+        seen_goal_patch_seq: u64,
+        folded_goal_patch_seq: u64,
         messages: &[ha_types::ModelMessage],
     ) {
         let mut end = messages.len();
@@ -890,6 +892,8 @@ impl KernelRuntime {
             workspace_cwd: Option<&'a str>,
             checkpoint_count: usize,
             seen_journal_len: usize,
+            seen_goal_patch_seq: u64,
+            folded_goal_patch_seq: u64,
             messages: &'a [ha_types::ModelMessage],
         }
         let path = self.live_turn_context_path(task_id);
@@ -908,6 +912,8 @@ impl KernelRuntime {
             workspace_cwd,
             checkpoint_count,
             seen_journal_len,
+            seen_goal_patch_seq,
+            folded_goal_patch_seq,
             messages: &messages[..end],
         };
         if let Ok(raw) = serde_json::to_string(&payload) {
@@ -1088,6 +1094,112 @@ impl KernelRuntime {
             "resumedTaskIds": resumed,
             "count": resumed.len(),
         })
+    }
+
+    /// Appends a non-destructive goal supplement/amendment patch to an existing task without
+    /// replacing its immutable `directive` or killing a running turn (warm KV-cache safe).
+    pub async fn amend_task_goal_with_delivery_id(
+        self: &Arc<Self>,
+        task_id: &str,
+        patch_text: &str,
+        images: Vec<ImageAttachment>,
+        delivery_event_id: Option<&str>,
+    ) -> Result<ProjectedTask, KernelError> {
+        let trimmed = patch_text.trim();
+        if trimmed.is_empty() {
+            return Err(KernelError::Invalid("目标补充内容不能为空".to_string()));
+        }
+        let clean_delivery_id = delivery_event_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(ToOwned::to_owned);
+
+        let result = {
+            let _amend_guard = self.goal_amend_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let (already_recorded, next_seq, needs_stage_exec) = {
+                let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+                let snap = st
+                    .tasks
+                    .get(task_id)
+                    .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
+                if snap.archived || snap.stage == Some(TaskStage::Closed) {
+                    return Err(KernelError::Invalid(format!(
+                        "任务 {task_id} 已关闭或归档，无法补充目标"
+                    )));
+                }
+                let dedup = clean_delivery_id.as_deref().is_some_and(|did| {
+                    snap.goal_patches
+                        .iter()
+                        .any(|p| p.delivery_event_id.as_deref() == Some(did))
+                });
+                let active = st.active.contains(task_id);
+                let needs_exec = !active && snap.stage != Some(TaskStage::Executing);
+                (dedup, snap.active_goal_patch_seq.saturating_add(1), needs_exec)
+            };
+            if already_recorded {
+                None
+            } else {
+                let mut amend_data = BTreeMap::new();
+                amend_data.insert("patchSeq".into(), Value::from(next_seq));
+                amend_data.insert("patchText".into(), Value::String(trimmed.to_string()));
+                amend_data.insert("rawUserText".into(), Value::String(trimmed.to_string()));
+                if let Some(ref did) = clean_delivery_id {
+                    amend_data.insert("deliveryEventId".into(), Value::String(did.clone()));
+                }
+                if needs_stage_exec {
+                    amend_data.insert("stage".into(), Value::String("executing".into()));
+                }
+                let jpath = self.store.journal_path(task_id);
+                self.store.append(&jpath, "task.goal_amended", amend_data)?;
+
+                self.record_task_input_with_event_id(
+                    task_id,
+                    trimmed,
+                    "amend",
+                    Some(trimmed),
+                    &images,
+                    false,
+                    clean_delivery_id.as_deref(),
+                )?;
+
+                if let Some(current) = self.store.rebuild_task_snapshot(task_id) {
+                    self.cache_task_snapshot(task_id, current);
+                }
+                let is_active_now = self
+                    .state
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .active
+                    .contains(task_id);
+                Some((next_seq, is_active_now))
+            }
+        };
+
+        let Some((next_seq, is_active_now)) = result else {
+            return self
+                .get_task(task_id)
+                .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()));
+        };
+
+        self.broadcast_update(
+            "task.goal_amended",
+            serde_json::json!({ "taskId": task_id, "goalPatchSeq": next_seq }),
+        );
+        if !is_active_now {
+            if self.enqueue_without_drain(task_id)? {
+                self.drain_queue();
+            } else if !self
+                .state
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .active
+                .contains(task_id)
+            {
+                return Err(KernelError::Invalid(format!("任务 {task_id} 尚未确认恢复入队")));
+            }
+        }
+        self.get_task(task_id)
+            .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))
     }
 
     /// Steers a running or stopped task to a corrected goal and immediately resumes execution.

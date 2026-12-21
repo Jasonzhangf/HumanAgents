@@ -14,7 +14,8 @@ use crate::escalation_op::HUMAN_APPROVAL_BRIEF_FIELDS_TABLE;
 use crate::fsm::lookup_scope_visibility;
 use crate::intake_op::{
     allow_project_route, authorize_intake, can_steer, chat_agent, derive_auto_project_name,
-    ExplicitIntakeDecision, IntakeFailure, IntakeParseResult,
+    parse_route_task_action, ExplicitIntakeDecision, IntakeFailure, IntakeParseResult,
+    RouteTaskActionMode,
 };
 use crate::task_ops::TaskCreateInput;
 use appsdk_chip_compiler::compile_chips;
@@ -630,6 +631,10 @@ pub enum IntakeSettlementAction {
     DispatchLocal {
         task_input: TaskCreateInput,
     },
+    AmendExistingTask {
+        task_id: String,
+        directive: String,
+    },
     SteerExistingTask {
         task_id: String,
         directive: String,
@@ -822,12 +827,19 @@ fn build_intake_settlement_plan(
             };
             IntakeSettlementAction::DispatchLocal { task_input }
         }
-        ExplicitIntakeDecision::RouteTask { task_id, .. } => {
-            IntakeSettlementAction::SteerExistingTask {
+        ExplicitIntakeDecision::RouteTask {
+            task_id, action, ..
+        } => match parse_route_task_action(&action) {
+            Some(RouteTaskActionMode::Amend) => IntakeSettlementAction::AmendExistingTask {
                 task_id,
                 directive: req.user_text,
-            }
-        }
+            },
+            Some(RouteTaskActionMode::Steer) => IntakeSettlementAction::SteerExistingTask {
+                task_id,
+                directive: req.user_text,
+            },
+            None => return Err(KernelError::from(IntakeFailure::InvalidDecision).to_string()),
+        },
         ExplicitIntakeDecision::Rejected(reason) => {
             return Err(KernelError::from(reason).to_string());
         }
@@ -928,11 +940,12 @@ pub fn build_intake_system_prompt(agent_key: &str) -> String {
 
     format!(
         "You are the Two-Tier Intake Router of HumanAgent ({agent_key}). Output ONLY a single valid raw JSON object (no surrounding prose, no markdown fences, NEVER emit <tool_call>). ALWAYS include \"sessionTitle\": \"<4-14字简短中文会话/项目名>\" summarizing the current conversation/checkpoint topic.\n\
-         PRIORITY RULE: The user's latest message is ALWAYS the top-priority command. Explicit/CEO agents support CONCURRENT multi-request dispatch: whenever the user sends a new or independent request (even while another task is running in the same project, or even if the message starts with \"继续...\"), default to `dispatch` so Explicit handles and dispatches it independently without hijacking unrelated running tasks.\n\
-         MID-FLIGHT SWARM / REQUIREMENT CHANGES: If the user adds a constraint, changes a requirement, or corrects ongoing execution (e.g., headless test mode, forbidding focus stealing, scope changes), NEVER emit `route_task` with a `steerable=no` taskId (such as internal implicit orchestrator, `worker`, `planner`, or `reviewer`). Either emit `route_task(action=\"steer\")` targeting THIS agent's own `steerable=yes` task, OR emit `dispatch` to THIS agent so Explicit/CEO immediately wakes up, replies to the user first, and propagates the updated constraint to the Swarm.\n\
+         FIRST STEP — SUPPLEMENT/AMENDMENT VS NEW REQUIREMENT (NOT ALWAYS NEW): Before creating a new task, inspect every active `steerable=yes` task owned by THIS agent. Do NOT treat every user message as a brand-new requirement.\n\
+         - SAME TASK SUPPLEMENT / CHANGE (`action=\"amend\"`): If an active `steerable=yes` task on THIS agent exists and the user adds details, constraints, edge cases, follow-up modifications, or scope adjustments to that SAME goal (keeping it ONE task without aborting running work), emit {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"amend\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}.\n\
+         - URGENT REDIRECT / ABORT-AND-STEER (`action=\"steer\"`): Only if the user explicitly asks to urgently cancel, halt, or replace the running execution path of a specific `steerable=yes` task, emit {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}.\n\
+         - MID-FLIGHT SAFETY: NEVER emit `route_task` with a `steerable=no` taskId (such as internal implicit orchestrator, `worker`, `planner`, or `reviewer`). If the active task is `steerable=no` or no matching `steerable=yes` task exists, emit `dispatch` to THIS agent so Explicit/CEO immediately handles and propagates the update.\n\
          {role_routing_rule}\n\
-         - If request needs execution or routing/dispatch within this agent's own scope (DEFAULT for all actionable user requests) -> {{\"kind\":\"dispatch\",\"title\":\"<8-24字纯文本语义需求标题，总结真实意图，严禁直接截断原文或保留Markdown标题符号>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
-         - Only if user explicitly asks to cancel/correct a specific running task with `steerable=yes` -> {{\"kind\":\"route_task\",\"taskId\":\"<id>\",\"action\":\"steer\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
+         - Only when the message is a genuinely separate, unrelated new requirement (or no matching `steerable=yes` task exists) -> {{\"kind\":\"dispatch\",\"title\":\"<8-24字纯文本语义需求标题，总结真实意图，严禁直接截断原文或保留Markdown标题符号>\",\"directive\":\"...\",\"sessionTitle\":\"...\"}}\n\
          - If pure general Q&A with NO tool/file needed -> {{\"kind\":\"answer\",\"answer\":\"...\",\"sessionTitle\":\"...\"}}\n\
          - Only when human input is required, explicitly request ask.user: {{\"kind\":\"relay\",\"ask.user\":{{\"question\":\"...\",\"options\":[\"...\",\"...\"],{approval_fields}}},\"sessionTitle\":\"...\"}}. Fill every field yourself with 2-4 actionable options."
     )

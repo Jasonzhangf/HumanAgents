@@ -1094,6 +1094,8 @@ mod tests {
             task_id: id.to_string(),
             title: "Audit projection flow".to_string(),
             directive: "Inspect liveStats".to_string(),
+            goal_patches: Vec::new(),
+            active_goal_patch_seq: 0,
             project_id: Some("humanagent".to_string()),
             parent_task_id: Some("root-1".to_string()),
             ticket_id: None,

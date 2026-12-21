@@ -1628,6 +1628,55 @@ impl KernelRuntime {
                             }
                         }
                     }
+                    IntakeSettlementAction::AmendExistingTask { task_id, directive } => {
+                        if let Err(err) = self.merge_task_enabled_mcp_servers(&task_id, &selected_mcp_servers) {
+                            if let Some(g) = guard.take() {
+                                g.fail(&err.to_string());
+                            }
+                            return Err(err);
+                        }
+                        let amend_ws_cwd = self
+                            .get_task(&task_id)
+                            .and_then(|t| t.snapshot.workspace_cwd);
+                        let effective_directive = match self.resolve_selected_mcp_header(
+                            amend_ws_cwd.as_deref(),
+                            &selected_mcp_servers,
+                        ) {
+                            Some(hdr) => format!("{hdr}\n\n{directive}"),
+                            None => directive,
+                        };
+                        match self
+                            .amend_task_goal_with_delivery_id(
+                                &task_id,
+                                &effective_directive,
+                                images,
+                                delivery_event_id.as_deref(),
+                            )
+                            .await
+                        {
+                            Ok(amended) => {
+                                let patch_seq = amended.snapshot.active_goal_patch_seq;
+                                let mut res = json!({
+                                    "decision": {
+                                        "kind": "amended",
+                                        "taskId": task_id,
+                                        "patchSeq": patch_seq
+                                    },
+                                    "task": amended
+                                });
+                                if let Some(g) = guard.take() {
+                                    g.complete(&mut res, Some(&task_id));
+                                }
+                                Ok(res)
+                            }
+                            Err(err) => {
+                                if let Some(g) = guard.take() {
+                                    g.fail(&err.to_string());
+                                }
+                                Err(err)
+                            }
+                        }
+                    }
                     IntakeSettlementAction::SteerExistingTask { task_id, directive } => {
                         if let Err(err) = self.merge_task_enabled_mcp_servers(&task_id, &selected_mcp_servers) {
                             if let Some(g) = guard.take() {

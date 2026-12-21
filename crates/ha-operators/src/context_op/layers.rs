@@ -149,6 +149,7 @@ pub enum Layer {
     Checkpoints,
     Active,
     CheckpointPointer,
+    GoalPatchPointer,
     Internal,
     Followup,
     Executor,
@@ -366,6 +367,7 @@ pub const TURN_LAYERS: &[LayerRule] = &[
     user(Checkpoints, 0),
     user(Active, 0),
     user(CheckpointPointer, 0),
+    user(GoalPatchPointer, 0),
     user(Internal, 0),
     user(Followup, 0),
     user(Executor, 8),
@@ -382,6 +384,10 @@ pub const INTAKE_LAYERS: &[LayerRule] = &[SYSTEM, user(IntakeReference, 0), user
 pub struct Layers(std::collections::BTreeMap<Layer, ModelMessage>);
 
 impl Layers {
+    pub fn contains(&self, key: Layer) -> bool {
+        self.0.contains_key(&key)
+    }
+
     pub fn put(&mut self, key: Layer, content: String, images: Vec<ha_types::ImageAttachment>) {
         self.0.insert(
             key,
