@@ -1819,7 +1819,7 @@ async fn idle_turn_end_with_inflight_delegation_emits_standby_user_summary_witho
     struct TestRoot(std::path::PathBuf);
     impl Drop for TestRoot {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            drop(std::fs::remove_dir_all(&self.0));
         }
     }
     let ext_tmp = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");

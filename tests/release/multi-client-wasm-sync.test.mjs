@@ -104,10 +104,13 @@ test('V1 production UI remains intact at docs/ui while V2 coexists under docs/ui
 
 test('all UI V2 L0/L1 micro-chips and L2 surface circuits are registered in @table:chips and pass chip-netlist strict reuse audit with zero dead chips', () => {
   const defaultBin = path.join(os.homedir(), '.local', 'bin', 'chip-netlist');
-  const netlistBin = process.env.CHIP_NETLIST_BIN || (fs.existsSync(defaultBin) ? defaultBin : 'chip-netlist');
+  const bundledBin = path.join(ROOT, 'scripts', 'tools', 'chip-netlist.py');
+  const netlistBin =
+    process.env.CHIP_NETLIST_BIN ||
+    (fs.existsSync(defaultBin) ? defaultBin : fs.existsSync(bundledBin) ? bundledBin : 'chip-netlist');
   const res = spawnSync(
     netlistBin,
-    ['build', '--root', ROOT, '--strict', '--require-registry', '--enforce-reuse'],
+    ['build', '--root', ROOT, '--strict', '--require-registry', '--enforce-reuse', '--enforce-zero-branch'],
     { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
   );
   assert.equal(res.status, 0, `chip-netlist strict registry & reuse check failed: ${res.stderr || res.stdout}`);
@@ -115,6 +118,7 @@ test('all UI V2 L0/L1 micro-chips and L2 surface circuits are registered in @tab
   assert.deepEqual(netlist.topology_errors, []);
   assert.deepEqual(netlist.registry_errors, []);
   assert.deepEqual(netlist.reuse_errors, []);
+  assert.deepEqual(netlist.zero_branch_errors, []);
 
   const registeredIds = new Set(netlist.chip_registry.map((r) => r.chip_id));
   for (const id of EXPECTED_UI_V2_REGISTERED_CHIPS) {

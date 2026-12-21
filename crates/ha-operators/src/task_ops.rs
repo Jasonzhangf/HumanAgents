@@ -1249,7 +1249,7 @@ mod tests {
             "/Volumes/extension/tmp/humanagent/ha-task-ops-mgr-test-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        let _ = std::fs::create_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create test dir");
         let store = ha_store::JsonlStore::new(&dir);
         let created = task_create_op(
             &store,
@@ -1261,7 +1261,7 @@ mod tests {
             },
         )
         .unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        drop(std::fs::remove_dir_all(&dir));
         assert_eq!(created.manager_id.as_deref(), Some("global:ceo"));
     }
 

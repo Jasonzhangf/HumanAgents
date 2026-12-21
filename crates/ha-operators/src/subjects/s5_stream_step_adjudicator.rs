@@ -1277,7 +1277,8 @@ mod tests {
                 ..
             } = plan.action
             else {
-                panic!("expected ExecuteToolCalls");
+                assert!(false, "expected ExecuteToolCalls");
+                return None;
             };
             append_explicit_chat_text
         };

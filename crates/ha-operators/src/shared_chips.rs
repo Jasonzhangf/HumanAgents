@@ -1,14 +1,19 @@
-//! Cross-subject shared classifier / walker primitives (pure, zero IO).
-//! Consolidated from duplicated Subject-local loops (SharedMainSessionClassifierChip,
-//! TaskAncestryWalkerChip, ActorProjectAttributionChip).
+// @chip:circuit-pure
+//! Cross-subject shared classifier / walker / policy micro-chips (pure, zero IO, zero handwritten branch).
+//! Consolidated from duplicated Subject-local loops and governed under `@chip:circuit-pure`
+//! using `pipeline_runtime::operators` + `ha_types::sdk_ops` + `@table:decisions`.
 
+use appsdk_chip_compiler::compile_chips;
+use ha_types::sdk_ops;
 use ha_types::TaskSnapshot;
 pub use ha_types::{
     actor_project_attribution, evaluate_task_project_scope, lookup_task_lifecycle_flags,
     shared_task_in_project_scope, task_ancestry_all_closed_with_depth, task_ancestry_root,
     task_ancestry_root_ref, task_has_ancestor, SharedProjectScopeOutcome,
 };
-use std::collections::HashMap;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic, lut, mux};
+use std::collections::{BTreeSet, HashMap};
 
 /// SharedMainSessionClassifierChip: root control-plane task (no parent, control-plane runtime slot).
 pub fn shared_main_session_classifier(snap: &TaskSnapshot) -> bool {
@@ -17,9 +22,6 @@ pub fn shared_main_session_classifier(snap: &TaskSnapshot) -> bool {
 
 // ---- Formal chip circuits for shared primitives (real pure functions, not passthrough) ----
 
-use appsdk_chip_compiler::compile_chips;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SharedChipPolicyTable;
 
@@ -27,14 +29,42 @@ pub struct SharedChipPolicyTable;
 pub struct SharedMainSessionClassifierRequest<'a> {
     pub snapshot: &'a TaskSnapshot,
 }
-fn shared_main_validate<'a>(_c: &SharedChipPolicyTable, r: SharedMainSessionClassifierRequest<'a>) -> Result<SharedMainSessionClassifierRequest<'a>, String> { Ok(r) }
-fn shared_main_classify(_c: &SharedChipPolicyTable, r: SharedMainSessionClassifierRequest<'_>) -> Result<bool, String> { Ok(shared_main_session_classifier(r.snapshot)) }
+fn shared_main_validate<'a>(
+    _c: &SharedChipPolicyTable,
+    r: SharedMainSessionClassifierRequest<'a>,
+) -> Result<SharedMainSessionClassifierRequest<'a>, String> {
+    Ok(r)
+}
+fn shared_main_classify(
+    _c: &SharedChipPolicyTable,
+    r: SharedMainSessionClassifierRequest<'_>,
+) -> Result<bool, String> {
+    Ok(shared_main_session_classifier(r.snapshot))
+}
 #[compile_chips(typed)]
-pub fn shared_main_session_classifier_chip<'a>() -> impl CompositeChip<SharedChipPolicyTable, SharedMainSessionClassifierRequest<'a>, bool> {
-    StaticChain::bind_chips("SharedMainSessionClassifierChip", "task_snapshot_ref", "shared_main_session_bool", [
-        Chip::new("ValidateSharedMainSessionClassifierChip", "task_snapshot_ref", "validated_main_session", Effect::Pure, shared_main_validate),
-        Chip::new("SharedMainSessionClassifierChip", "validated_main_session", "shared_main_session_bool", Effect::Pure, shared_main_classify),
-    ])
+pub fn shared_main_session_classifier_chip<'a>(
+) -> impl CompositeChip<SharedChipPolicyTable, SharedMainSessionClassifierRequest<'a>, bool> {
+    StaticChain::bind_chips(
+        "SharedMainSessionClassifierChip",
+        "task_snapshot_ref",
+        "shared_main_session_bool",
+        [
+            Chip::new(
+                "ValidateSharedMainSessionClassifierChip",
+                "task_snapshot_ref",
+                "validated_main_session",
+                Effect::Pure,
+                shared_main_validate,
+            ),
+            Chip::new(
+                "SharedMainSessionClassifierChip",
+                "validated_main_session",
+                "shared_main_session_bool",
+                Effect::Pure,
+                shared_main_classify,
+            ),
+        ],
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -53,96 +83,266 @@ pub struct TaskAncestryWalkerRequest<'a> {
     pub close_mode: AncestryCloseMode,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskAncestryWalkerOutput { pub root_id: String, pub all_closed: bool, pub depth: usize }
-fn ancestry_validate<'a>(_c: &SharedChipPolicyTable, r: TaskAncestryWalkerRequest<'a>) -> Result<TaskAncestryWalkerRequest<'a>, String> { Ok(r) }
-fn ancestry_walk(_c: &SharedChipPolicyTable, r: TaskAncestryWalkerRequest<'_>) -> Result<TaskAncestryWalkerOutput, String> {
+pub struct TaskAncestryWalkerOutput {
+    pub root_id: String,
+    pub all_closed: bool,
+    pub depth: usize,
+}
+fn ancestry_validate<'a>(
+    _c: &SharedChipPolicyTable,
+    r: TaskAncestryWalkerRequest<'a>,
+) -> Result<TaskAncestryWalkerRequest<'a>, String> {
+    Ok(r)
+}
+fn ancestry_walk(
+    _c: &SharedChipPolicyTable,
+    r: TaskAncestryWalkerRequest<'_>,
+) -> Result<TaskAncestryWalkerOutput, String> {
     let root_id = task_ancestry_root(r.tasks, r.task_id, r.max_hops);
     let snap_opt = r.snapshot.or_else(|| r.tasks.get(r.task_id));
-    let (all_closed, depth) = match snap_opt {
-        Some(snap) => task_ancestry_all_closed_with_depth(r.tasks, snap, |t| match r.close_mode {
-            AncestryCloseMode::ClosedOnly => t.stage == Some(ha_types::TaskStage::Closed),
-            AncestryCloseMode::Terminal => t.status.is_terminal(),
-        }),
-        None => (false, 0),
-    };
-    Ok(TaskAncestryWalkerOutput { root_id, all_closed, depth })
+    let (all_closed, depth) = snap_opt.map_or((false, 0), |snap| {
+        task_ancestry_all_closed_with_depth(r.tasks, snap, |t| {
+            mux::mux2(
+                cmp::eq(r.close_mode, AncestryCloseMode::ClosedOnly),
+                cmp::eq(t.stage, Some(ha_types::TaskStage::Closed)),
+                t.status.is_terminal(),
+            )
+        })
+    });
+    Ok(TaskAncestryWalkerOutput {
+        root_id,
+        all_closed,
+        depth,
+    })
 }
 #[compile_chips(typed)]
-pub fn task_ancestry_walker_chip<'a>() -> impl CompositeChip<SharedChipPolicyTable, TaskAncestryWalkerRequest<'a>, TaskAncestryWalkerOutput> {
-    StaticChain::bind_chips("TaskAncestryWalkerChip", "task_map_and_start_id", "ancestor_walk_result", [
-        Chip::new("ValidateTaskAncestryWalkerChip", "task_map_and_start_id", "validated_ancestry_walk", Effect::Pure, ancestry_validate),
-        Chip::new("TaskAncestryWalkerChip", "validated_ancestry_walk", "ancestor_walk_result", Effect::Pure, ancestry_walk),
-    ])
+pub fn task_ancestry_walker_chip<'a>(
+) -> impl CompositeChip<SharedChipPolicyTable, TaskAncestryWalkerRequest<'a>, TaskAncestryWalkerOutput>
+{
+    StaticChain::bind_chips(
+        "TaskAncestryWalkerChip",
+        "task_map_and_start_id",
+        "ancestor_walk_result",
+        [
+            Chip::new(
+                "ValidateTaskAncestryWalkerChip",
+                "task_map_and_start_id",
+                "validated_ancestry_walk",
+                Effect::Pure,
+                ancestry_validate,
+            ),
+            Chip::new(
+                "TaskAncestryWalkerChip",
+                "validated_ancestry_walk",
+                "ancestor_walk_result",
+                Effect::Pure,
+                ancestry_walk,
+            ),
+        ],
+    )
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct ActorProjectAttributionRequest<'a> { pub keys: Vec<Option<&'a str>> }
-fn actor_validate<'a>(_c: &SharedChipPolicyTable, r: ActorProjectAttributionRequest<'a>) -> Result<ActorProjectAttributionRequest<'a>, String> { Ok(r) }
-fn actor_attr(_c: &SharedChipPolicyTable, r: ActorProjectAttributionRequest<'_>) -> Result<Option<String>, String> {
-    Ok(actor_project_attribution(r.keys.iter().copied(), ha_types::is_global_project).map(str::to_string))
+pub struct ActorProjectAttributionRequest<'a> {
+    pub keys: Vec<Option<&'a str>>,
+}
+fn actor_validate<'a>(
+    _c: &SharedChipPolicyTable,
+    r: ActorProjectAttributionRequest<'a>,
+) -> Result<ActorProjectAttributionRequest<'a>, String> {
+    Ok(r)
+}
+fn actor_attr(
+    _c: &SharedChipPolicyTable,
+    r: ActorProjectAttributionRequest<'_>,
+) -> Result<Option<String>, String> {
+    Ok(
+        actor_project_attribution(r.keys.iter().copied(), ha_types::is_global_project)
+            .map(str::to_string),
+    )
 }
 #[compile_chips(typed)]
-pub fn actor_project_attribution_chip<'a>() -> impl CompositeChip<SharedChipPolicyTable, ActorProjectAttributionRequest<'a>, Option<String>> {
-    StaticChain::bind_chips("ActorProjectAttributionChip", "actor_keys", "attributed_project_id", [
-        Chip::new("ValidateActorProjectAttributionChip", "actor_keys", "validated_actor_attribution", Effect::Pure, actor_validate),
-        Chip::new("ActorProjectAttributionChip", "validated_actor_attribution", "attributed_project_id", Effect::Pure, actor_attr),
-    ])
+pub fn actor_project_attribution_chip<'a>(
+) -> impl CompositeChip<SharedChipPolicyTable, ActorProjectAttributionRequest<'a>, Option<String>> {
+    StaticChain::bind_chips(
+        "ActorProjectAttributionChip",
+        "actor_keys",
+        "attributed_project_id",
+        [
+            Chip::new(
+                "ValidateActorProjectAttributionChip",
+                "actor_keys",
+                "validated_actor_attribution",
+                Effect::Pure,
+                actor_validate,
+            ),
+            Chip::new(
+                "ActorProjectAttributionChip",
+                "validated_actor_attribution",
+                "attributed_project_id",
+                Effect::Pure,
+                actor_attr,
+            ),
+        ],
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct S5ToolBatchPolicyTable { pub enforcement_hard: bool, pub max_tool_calls: usize, pub max_changed_files: usize, pub max_changes: usize, pub with_diff: usize, pub max_diff_chars: usize }
-
-#[derive(Debug, Clone, Default)]
-pub struct S5ToolBatchBudgetRequest { pub used_calls: usize, pub existing_paths: Vec<String>, pub call_write_paths: Vec<Option<String>> }
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct S5ToolBatchBudgetOutput { pub consumed_calls: usize, pub denials: Vec<(usize, String)> }
-fn s5_budget_validate(_c: &S5ToolBatchPolicyTable, r: S5ToolBatchBudgetRequest) -> Result<S5ToolBatchBudgetRequest, String> { Ok(r) }
-fn s5_budget_decide(c: &S5ToolBatchPolicyTable, r: S5ToolBatchBudgetRequest) -> Result<S5ToolBatchBudgetOutput, String> {
-    if !c.enforcement_hard {
-        return Ok(S5ToolBatchBudgetOutput {
-            consumed_calls: r.call_write_paths.len(),
-            denials: Vec::new(),
-        });
-    }
-    let remaining = c.max_tool_calls.saturating_sub(r.used_calls);
-    let consumed_calls = r.call_write_paths.len().min(remaining);
-    let mut changed: std::collections::BTreeSet<String> = r.existing_paths.into_iter().collect();
-    let mut denials = Vec::new();
-    for (idx, path_opt) in r.call_write_paths.iter().enumerate() {
-        if idx >= remaining {
-            denials.push((
-                idx,
-                format!(
-                    "[role turn budget denied: max_tool_calls={} already consumed={}]",
-                    c.max_tool_calls, r.used_calls
-                ),
-            ));
-            continue;
-        }
-        if let Some(path) = path_opt {
-            if !changed.contains(path) && changed.len() >= c.max_changed_files {
-                denials.push((
-                    idx,
-                    format!(
-                        "[role turn budget denied: max_changed_files={} reached for `{}`]",
-                        c.max_changed_files, path
-                    ),
-                ));
-                continue;
-            }
-            changed.insert(path.clone());
-        }
-    }
-    Ok(S5ToolBatchBudgetOutput { consumed_calls, denials })
+pub struct S5ToolBatchPolicyTable {
+    pub enforcement_hard: bool,
+    pub max_tool_calls: usize,
+    pub max_changed_files: usize,
+    pub max_changes: usize,
+    pub with_diff: usize,
+    pub max_diff_chars: usize,
 }
 
-fn clip_chars_pure(text: &str, max_chars: usize, suffix: &str) -> (String, bool) {
-    if text.chars().count() <= max_chars {
-        return (text.to_string(), false);
-    }
-    let mut cut: String = text.chars().take(max_chars).collect();
-    cut.push_str(suffix);
-    (cut, true)
+#[derive(Debug, Clone, Default)]
+pub struct S5ToolBatchBudgetRequest {
+    pub used_calls: usize,
+    pub existing_paths: Vec<String>,
+    pub call_write_paths: Vec<Option<String>>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct S5ToolBatchBudgetOutput {
+    pub consumed_calls: usize,
+    pub denials: Vec<(usize, String)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum S5CallBudgetAction {
+    DenyMaxToolCalls,
+    DenyMaxChangedFiles,
+    AdmitAndTrackWrite,
+    AdmitReadOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct S5CallBudgetRule {
+    over_call_limit: bool,
+    has_write_path: Option<bool>,
+    exceeds_changed_files: Option<bool>,
+    action: S5CallBudgetAction,
+}
+
+// @table:decisions object=S5ToolBatchBudget module=shared_chips
+const S5_CALL_BUDGET_DECISION_TABLE: &[S5CallBudgetRule] = &[
+    S5CallBudgetRule {
+        over_call_limit: true,
+        has_write_path: None,
+        exceeds_changed_files: None,
+        action: S5CallBudgetAction::DenyMaxToolCalls,
+    },
+    S5CallBudgetRule {
+        over_call_limit: false,
+        has_write_path: Some(true),
+        exceeds_changed_files: Some(true),
+        action: S5CallBudgetAction::DenyMaxChangedFiles,
+    },
+    S5CallBudgetRule {
+        over_call_limit: false,
+        has_write_path: Some(true),
+        exceeds_changed_files: Some(false),
+        action: S5CallBudgetAction::AdmitAndTrackWrite,
+    },
+    S5CallBudgetRule {
+        over_call_limit: false,
+        has_write_path: Some(false),
+        exceeds_changed_files: None,
+        action: S5CallBudgetAction::AdmitReadOnly,
+    },
+];
+
+fn s5_budget_validate(
+    _c: &S5ToolBatchPolicyTable,
+    r: S5ToolBatchBudgetRequest,
+) -> Result<S5ToolBatchBudgetRequest, String> {
+    Ok(r)
+}
+fn s5_budget_decide(
+    c: &S5ToolBatchPolicyTable,
+    r: S5ToolBatchBudgetRequest,
+) -> Result<S5ToolBatchBudgetOutput, String> {
+    mux::mux2_lazy(
+        c.enforcement_hard,
+        r,
+        |req| {
+            let remaining = c.max_tool_calls.saturating_sub(req.used_calls);
+            let consumed_calls = req.call_write_paths.len().min(remaining);
+            let mut changed: BTreeSet<String> = req.existing_paths.into_iter().collect();
+            let mut denials = Vec::new();
+            for (idx, path_opt) in req.call_write_paths.iter().enumerate() {
+                let over_call_limit = cmp::ge(idx, remaining);
+                let has_write_path = cmp::is_some(path_opt);
+                let path_str = path_opt.as_deref().unwrap_or("");
+                let exceeds_changed_files = logic::and3(
+                    has_write_path,
+                    logic::not(changed.contains(path_str)),
+                    cmp::ge(changed.len(), c.max_changed_files),
+                );
+                let action = lut::pla_unique(
+                    S5_CALL_BUDGET_DECISION_TABLE,
+                    |row| {
+                        logic::and3(
+                            cmp::eq(row.over_call_limit, over_call_limit),
+                            sdk_ops::lut::cell_eq(row.has_write_path, has_write_path),
+                            sdk_ops::lut::cell_eq(row.exceeds_changed_files, exceeds_changed_files),
+                        )
+                    },
+                    |row| Ok(row.action),
+                )
+                .map_err(str::to_string)?;
+
+                let track_write = cmp::eq(action, S5CallBudgetAction::AdmitAndTrackWrite);
+                mux::mux2_lazy(
+                    track_write,
+                    &mut changed,
+                    |set| {
+                        set.insert(path_str.to_string());
+                    },
+                    |_| {},
+                );
+
+                let deny_calls = cmp::eq(action, S5CallBudgetAction::DenyMaxToolCalls);
+                let deny_files = cmp::eq(action, S5CallBudgetAction::DenyMaxChangedFiles);
+                let is_denied = logic::or(deny_calls, deny_files);
+                mux::mux2_lazy(
+                    is_denied,
+                    &mut denials,
+                    |out| {
+                        let msg = mux::mux2_lazy(
+                            deny_calls,
+                            (),
+                            |()| {
+                                format!(
+                                    "[role turn budget denied: max_tool_calls={} already consumed={}]",
+                                    c.max_tool_calls, req.used_calls
+                                )
+                            },
+                            |()| {
+                                format!(
+                                    "[role turn budget denied: max_changed_files={} reached for `{}`]",
+                                    c.max_changed_files, path_str
+                                )
+                            },
+                        );
+                        out.push((idx, msg));
+                    },
+                    |_| {},
+                );
+            }
+            Ok(S5ToolBatchBudgetOutput {
+                consumed_calls,
+                denials,
+            })
+        },
+        |req| {
+            Ok(S5ToolBatchBudgetOutput {
+                consumed_calls: req.call_write_paths.len(),
+                denials: Vec::new(),
+            })
+        },
+    )
 }
 
 /// Single owner for bounded/deduped turn file-change persistence.
@@ -152,68 +352,112 @@ pub fn shared_bound_file_changes_for_persistence(
     with_diff: usize,
     max_diff_chars: usize,
 ) -> Vec<ha_types::FileChangeRecord> {
-    if changes.is_empty() {
-        return Vec::new();
-    }
-    let mut by_path: std::collections::BTreeMap<String, ha_types::FileChangeRecord> =
-        std::collections::BTreeMap::new();
-    let mut order = Vec::new();
-    for rec in changes {
-        if let Some(existing) = by_path.get_mut(&rec.path) {
-            let proved_before = existing.byte_evidence.as_ref().is_some_and(|e| e.proves_change());
-            let mut next = rec.clone();
-            if proved_before && !next.byte_evidence.as_ref().is_some_and(|e| e.proves_change()) {
-                next.byte_evidence = existing.byte_evidence.clone();
-            }
-            *existing = next;
-        } else {
-            order.push(rec.path.clone());
-            by_path.insert(rec.path.clone(), rec.clone());
-        }
-    }
-    let mut proving = Vec::new();
-    let mut others = Vec::new();
-    for path in order {
-        if let Some(rec) = by_path.remove(&path) {
-            if ha_types::file_changes_prove_delivery(
-                std::slice::from_ref(&rec),
+    let coalesced = sdk_ops::fold::coalesce_by_key(
+        changes.iter().cloned(),
+        |rec| rec.path.clone(),
+        |existing, mut next| {
+            let proved_before = existing
+                .byte_evidence
+                .as_ref()
+                .is_some_and(|e| e.proves_change());
+            let proved_next = next
+                .byte_evidence
+                .as_ref()
+                .is_some_and(|e| e.proves_change());
+            let carry_prior_proof = logic::and(proved_before, logic::not(proved_next));
+            next.byte_evidence = mux::mux2(
+                carry_prior_proof,
+                existing.byte_evidence,
+                next.byte_evidence,
+            );
+            next
+        },
+    );
+    let selected = sdk_ops::fold::prioritize_and_take(
+        coalesced,
+        |rec| {
+            ha_types::file_changes_prove_delivery(
+                std::slice::from_ref(rec),
                 ha_types::DeliveryPolicyVersion::Current,
-            ) {
-                proving.push(rec);
-            } else {
-                others.push(rec);
-            }
-        }
-    }
-    let mut out = Vec::with_capacity((proving.len() + others.len()).min(max_changes));
-    for (idx, mut rec) in proving.into_iter().chain(others).take(max_changes).enumerate() {
-        rec.diff = if idx < with_diff {
-            rec.diff
-                .as_deref()
-                .map(|d| clip_chars_pure(d, max_diff_chars, "\n... (diff truncated)").0)
-        } else {
-            None
-        };
-        out.push(rec);
-    }
-    out
+            )
+        },
+        max_changes,
+    );
+    selected
+        .into_iter()
+        .enumerate()
+        .map(|(idx, mut rec)| {
+            rec.diff = mux::mux2_lazy(
+                cmp::lt(idx, with_diff),
+                rec.diff,
+                |diff_opt| {
+                    diff_opt.map(|d| {
+                        sdk_ops::parse_gate::truncate_chars(
+                            &d,
+                            max_diff_chars,
+                            "\n... (diff truncated)",
+                        )
+                        .0
+                    })
+                },
+                |_| None,
+            );
+            rec
+        })
+        .collect()
 }
 #[compile_chips(typed)]
-pub fn s5_tool_batch_budget_and_file_change_chip() -> impl CompositeChip<S5ToolBatchPolicyTable, S5ToolBatchBudgetRequest, S5ToolBatchBudgetOutput> {
-    StaticChain::bind_chips("S5ToolBatchBudgetAndFileChangeChip", "tool_batch_and_edits", "budget_denials_and_bound_changes", [
-        Chip::new("ValidateS5ToolBatchBudgetAndFileChangeChip", "tool_batch_and_edits", "validated_tool_batch", Effect::Pure, s5_budget_validate),
-        Chip::new("S5ToolBatchBudgetAndFileChangeChip", "validated_tool_batch", "budget_denials_and_bound_changes", Effect::Pure, s5_budget_decide),
-    ])
+pub fn s5_tool_batch_budget_and_file_change_chip(
+) -> impl CompositeChip<S5ToolBatchPolicyTable, S5ToolBatchBudgetRequest, S5ToolBatchBudgetOutput> {
+    StaticChain::bind_chips(
+        "S5ToolBatchBudgetAndFileChangeChip",
+        "tool_batch_and_edits",
+        "budget_denials_and_bound_changes",
+        [
+            Chip::new(
+                "ValidateS5ToolBatchBudgetAndFileChangeChip",
+                "tool_batch_and_edits",
+                "validated_tool_batch",
+                Effect::Pure,
+                s5_budget_validate,
+            ),
+            Chip::new(
+                "S5ToolBatchBudgetAndFileChangeChip",
+                "validated_tool_batch",
+                "budget_denials_and_bound_changes",
+                Effect::Pure,
+                s5_budget_decide,
+            ),
+        ],
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct S4WakePolicyTable { pub idle_debounce_ms: u64 }
-pub const S4_WAKE_POLICY_TABLE: S4WakePolicyTable = S4WakePolicyTable { idle_debounce_ms: 25 };
+pub struct S4WakePolicyTable {
+    pub idle_debounce_ms: u64,
+}
+pub const S4_WAKE_POLICY_TABLE: S4WakePolicyTable = S4WakePolicyTable {
+    idle_debounce_ms: 25,
+};
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct S4TimerWakeRequest { pub timer_present: bool, pub target_inactive_or_delivered: bool, pub agent_paused: bool, pub agent_busy: bool, pub idle_debounce_satisfied: bool }
-fn s4_wake_validate(_c: &S4WakePolicyTable, r: S4TimerWakeRequest) -> Result<S4TimerWakeRequest, String> { Ok(r) }
-fn s4_wake_decide(_c: &S4WakePolicyTable, r: S4TimerWakeRequest) -> Result<crate::fsm::TimerFireAdmissionAction, String> {
+pub struct S4TimerWakeRequest {
+    pub timer_present: bool,
+    pub target_inactive_or_delivered: bool,
+    pub agent_paused: bool,
+    pub agent_busy: bool,
+    pub idle_debounce_satisfied: bool,
+}
+fn s4_wake_validate(
+    _c: &S4WakePolicyTable,
+    r: S4TimerWakeRequest,
+) -> Result<S4TimerWakeRequest, String> {
+    Ok(r)
+}
+fn s4_wake_decide(
+    _c: &S4WakePolicyTable,
+    r: S4TimerWakeRequest,
+) -> Result<crate::fsm::TimerFireAdmissionAction, String> {
     crate::fsm::evaluate_timer_fire_admission(crate::fsm::TimerFireAdmissionFacts {
         timer_present: r.timer_present,
         target_inactive_or_delivered: r.target_inactive_or_delivered,
@@ -223,38 +467,97 @@ fn s4_wake_decide(_c: &S4WakePolicyTable, r: S4TimerWakeRequest) -> Result<crate
     })
 }
 
-pub fn evaluate_timer_fire_admission_via_chip(req: S4TimerWakeRequest) -> Result<crate::fsm::TimerFireAdmissionAction, String> {
+pub fn evaluate_timer_fire_admission_via_chip(
+    req: S4TimerWakeRequest,
+) -> Result<crate::fsm::TimerFireAdmissionAction, String> {
     s4_timer_wake_settlement_chip().run(&S4_WAKE_POLICY_TABLE, req)
 }
 #[compile_chips(typed)]
-pub fn s4_timer_wake_settlement_chip() -> impl CompositeChip<S4WakePolicyTable, S4TimerWakeRequest, crate::fsm::TimerFireAdmissionAction> {
-    StaticChain::bind_chips("S4TimerWakeSettlementChip", "timer_wake_request", "timer_wake_settlement", [
-        Chip::new("ValidateS4TimerWakeSettlementChip", "timer_wake_request", "validated_timer_wake", Effect::Pure, s4_wake_validate),
-        Chip::new("S4TimerWakeSettlementChip", "validated_timer_wake", "timer_wake_settlement", Effect::Pure, s4_wake_decide),
-    ])
+pub fn s4_timer_wake_settlement_chip(
+) -> impl CompositeChip<S4WakePolicyTable, S4TimerWakeRequest, crate::fsm::TimerFireAdmissionAction>
+{
+    StaticChain::bind_chips(
+        "S4TimerWakeSettlementChip",
+        "timer_wake_request",
+        "timer_wake_settlement",
+        [
+            Chip::new(
+                "ValidateS4TimerWakeSettlementChip",
+                "timer_wake_request",
+                "validated_timer_wake",
+                Effect::Pure,
+                s4_wake_validate,
+            ),
+            Chip::new(
+                "S4TimerWakeSettlementChip",
+                "validated_timer_wake",
+                "timer_wake_settlement",
+                Effect::Pure,
+                s4_wake_decide,
+            ),
+        ],
+    )
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct S4DependencySelectorRequest { pub archived: bool, pub status: ha_types::TaskStatus, pub paused: bool, pub depends_on_task_id: bool, pub active: bool, pub queued: bool }
-fn s4_dep_validate(_c: &S4WakePolicyTable, r: S4DependencySelectorRequest) -> Result<S4DependencySelectorRequest, String> { Ok(r) }
+pub struct S4DependencySelectorRequest {
+    pub archived: bool,
+    pub status: ha_types::TaskStatus,
+    pub paused: bool,
+    pub depends_on_task_id: bool,
+    pub active: bool,
+    pub queued: bool,
+}
+fn s4_dep_validate(
+    _c: &S4WakePolicyTable,
+    r: S4DependencySelectorRequest,
+) -> Result<S4DependencySelectorRequest, String> {
+    Ok(r)
+}
 fn s4_dep_select(_c: &S4WakePolicyTable, r: S4DependencySelectorRequest) -> Result<bool, String> {
-    Ok(!r.archived
-        && matches!(r.status, ha_types::TaskStatus::Queued | ha_types::TaskStatus::Created)
-        && !r.paused
-        && r.depends_on_task_id
-        && !r.active
-        && !r.queued)
+    let status_ready = logic::or(
+        cmp::eq(r.status, ha_types::TaskStatus::Queued),
+        cmp::eq(r.status, ha_types::TaskStatus::Created),
+    );
+    Ok(logic::all(&[
+        logic::not(r.archived),
+        status_ready,
+        logic::not(r.paused),
+        r.depends_on_task_id,
+        logic::not(r.active),
+        logic::not(r.queued),
+    ]))
 }
 
 pub fn is_ready_dependency_dependent_candidate(req: S4DependencySelectorRequest) -> bool {
-    s4_dependency_dependents_selector_chip().run(&S4_WAKE_POLICY_TABLE, req).unwrap_or(false)
+    s4_dependency_dependents_selector_chip()
+        .run(&S4_WAKE_POLICY_TABLE, req)
+        .unwrap_or(false)
 }
 #[compile_chips(typed)]
-pub fn s4_dependency_dependents_selector_chip() -> impl CompositeChip<S4WakePolicyTable, S4DependencySelectorRequest, bool> {
-    StaticChain::bind_chips("S4DependencyDependentsSelectorChip", "completed_task_and_graph", "dependent_tasks", [
-        Chip::new("ValidateS4DependencyDependentsSelectorChip", "completed_task_and_graph", "validated_dependents", Effect::Pure, s4_dep_validate),
-        Chip::new("S4DependencyDependentsSelectorChip", "validated_dependents", "dependent_tasks", Effect::Pure, s4_dep_select),
-    ])
+pub fn s4_dependency_dependents_selector_chip(
+) -> impl CompositeChip<S4WakePolicyTable, S4DependencySelectorRequest, bool> {
+    StaticChain::bind_chips(
+        "S4DependencyDependentsSelectorChip",
+        "completed_task_and_graph",
+        "dependent_tasks",
+        [
+            Chip::new(
+                "ValidateS4DependencyDependentsSelectorChip",
+                "completed_task_and_graph",
+                "validated_dependents",
+                Effect::Pure,
+                s4_dep_validate,
+            ),
+            Chip::new(
+                "S4DependencyDependentsSelectorChip",
+                "validated_dependents",
+                "dependent_tasks",
+                Effect::Pure,
+                s4_dep_select,
+            ),
+        ],
+    )
 }
 
 // ============================================================================
@@ -262,7 +565,11 @@ pub fn s4_dependency_dependents_selector_chip() -> impl CompositeChip<S4WakePoli
 // ============================================================================
 
 /// L0-1: Universal ontology-bound FSM transition evaluation chip shared by all FSMs.
-pub struct SharedFsmTransitionPolicy<S: Copy + Eq + Ord + 'static, Op: Copy + Eq + Ord + 'static, Ctx: 'static> {
+pub struct SharedFsmTransitionPolicy<
+    S: Copy + Eq + Ord + 'static,
+    Op: Copy + Eq + Ord + 'static,
+    Ctx: 'static,
+> {
     pub table: &'static pipeline_runtime::ontology::Transitions<'static, S, Op, Ctx>,
     pub deny_reason: fn(S, Op) -> &'static str,
 }
@@ -273,7 +580,12 @@ pub struct SharedFsmTransitionRequest<'a, S: Copy + Eq + Ord, Op: Copy + Eq + Or
     pub ctx: &'a Ctx,
 }
 
-fn shared_fsm_validate<'a, S: Copy + Eq + Ord + 'static, Op: Copy + Eq + Ord + 'static, Ctx: 'static>(
+fn shared_fsm_validate<
+    'a,
+    S: Copy + Eq + Ord + 'static,
+    Op: Copy + Eq + Ord + 'static,
+    Ctx: 'static,
+>(
     _c: &SharedFsmTransitionPolicy<S, Op, Ctx>,
     r: SharedFsmTransitionRequest<'a, S, Op, Ctx>,
 ) -> Result<SharedFsmTransitionRequest<'a, S, Op, Ctx>, String> {
@@ -284,11 +596,14 @@ fn shared_fsm_eval<S: Copy + Eq + Ord + 'static, Op: Copy + Eq + Ord + 'static, 
     c: &SharedFsmTransitionPolicy<S, Op, Ctx>,
     r: SharedFsmTransitionRequest<'_, S, Op, Ctx>,
 ) -> Result<S, String> {
-    match c.table.transition(r.state, r.op, r.ctx) {
-        Ok(next) => Ok(next),
-        Err("ONTOLOGY_TRANSITION_MISSING") => Err((c.deny_reason)(r.state, r.op).to_string()),
-        Err(code) => Err(code.to_string()),
-    }
+    c.table.transition(r.state, r.op, r.ctx).map_err(|code| {
+        mux::mux2_lazy(
+            cmp::eq(code, "ONTOLOGY_TRANSITION_MISSING"),
+            code,
+            |_| (c.deny_reason)(r.state, r.op).to_string(),
+            str::to_string,
+        )
+    })
 }
 
 #[compile_chips(typed)]
@@ -297,7 +612,9 @@ pub fn shared_fsm_transition_chip<
     S: Copy + Eq + Ord + 'static,
     Op: Copy + Eq + Ord + 'static,
     Ctx: 'static,
->() -> impl CompositeChip<SharedFsmTransitionPolicy<S, Op, Ctx>, SharedFsmTransitionRequest<'a, S, Op, Ctx>, S> {
+>(
+) -> impl CompositeChip<SharedFsmTransitionPolicy<S, Op, Ctx>, SharedFsmTransitionRequest<'a, S, Op, Ctx>, S>
+{
     StaticChain::bind_chips(
         "SharedFsmTransitionChip",
         "fsm_transition_request",
@@ -346,7 +663,11 @@ pub struct SharedTimeWindowOutcome {
     pub expired: bool,
 }
 
-pub fn eval_shared_time_window(now_ms: u64, anchor_ms: u64, window_ms: u64) -> SharedTimeWindowOutcome {
+pub fn eval_shared_time_window(
+    now_ms: u64,
+    anchor_ms: u64,
+    window_ms: u64,
+) -> SharedTimeWindowOutcome {
     shared_time_window_chip()
         .run(
             &SHARED_TIME_WINDOW_POLICY_TABLE,
@@ -371,25 +692,25 @@ fn shared_time_window_eval(
     r: SharedTimeWindowRequest,
 ) -> Result<SharedTimeWindowOutcome, String> {
     let elapsed_ms = r.now_ms.saturating_sub(r.anchor_ms);
-    if r.window_ms == 0 {
-        return Ok(SharedTimeWindowOutcome {
-            elapsed_ms,
-            remaining_ms: 0,
-            expired: c.zero_window_expires_immediately,
-        });
-    }
     let remaining_ms = r.window_ms.saturating_sub(elapsed_ms);
+    let expired = mux::mux2(
+        cmp::eq(r.window_ms, 0),
+        c.zero_window_expires_immediately,
+        cmp::ge(elapsed_ms, r.window_ms),
+    );
     Ok(SharedTimeWindowOutcome {
         elapsed_ms,
         remaining_ms,
-        expired: elapsed_ms >= r.window_ms,
+        expired,
     })
 }
 
 #[compile_chips(typed)]
-pub fn shared_time_window_chip(
-) -> impl CompositeChip<SharedTimeWindowPolicyTable, SharedTimeWindowRequest, SharedTimeWindowOutcome>
-{
+pub fn shared_time_window_chip() -> impl CompositeChip<
+    SharedTimeWindowPolicyTable,
+    SharedTimeWindowRequest,
+    SharedTimeWindowOutcome,
+> {
     StaticChain::bind_chips(
         "SharedTimeWindowChip",
         "time_window_request",
@@ -515,9 +836,11 @@ fn shared_task_lifecycle_eval(
 }
 
 #[compile_chips(typed)]
-pub fn shared_task_lifecycle_chip(
-) -> impl CompositeChip<TaskLifecyclePredicatePolicy, SharedTaskLifecycleRequest, SharedTaskLifecycleFlags>
-{
+pub fn shared_task_lifecycle_chip() -> impl CompositeChip<
+    TaskLifecyclePredicatePolicy,
+    SharedTaskLifecycleRequest,
+    SharedTaskLifecycleFlags,
+> {
     StaticChain::bind_chips(
         "SharedTaskLifecycleChip",
         "task_lifecycle_request",
@@ -629,6 +952,62 @@ pub enum SharedReviewVersionPolicy {
     CloseoutAllowPriorOk,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReviewVersionFreshnessEval {
+    NotRequiredFresh,
+    MissingVersionStale,
+    RequireExactMatch,
+    RequirePriorNonZeroOrZeroAtZero,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SharedReviewVersionFreshnessRule {
+    require_matching: bool,
+    policy: Option<SharedReviewVersionPolicy>,
+    is_approved_verdict: Option<bool>,
+    has_version: Option<bool>,
+    eval: ReviewVersionFreshnessEval,
+}
+
+// @table:decisions object=SharedReviewReceiptVersionPolicy module=shared_chips
+const SHARED_REVIEW_VERSION_FRESHNESS_TABLE: &[SharedReviewVersionFreshnessRule] = &[
+    SharedReviewVersionFreshnessRule {
+        require_matching: false,
+        policy: None,
+        is_approved_verdict: None,
+        has_version: None,
+        eval: ReviewVersionFreshnessEval::NotRequiredFresh,
+    },
+    SharedReviewVersionFreshnessRule {
+        require_matching: true,
+        policy: None,
+        is_approved_verdict: None,
+        has_version: Some(false),
+        eval: ReviewVersionFreshnessEval::MissingVersionStale,
+    },
+    SharedReviewVersionFreshnessRule {
+        require_matching: true,
+        policy: Some(SharedReviewVersionPolicy::StrictCurrent),
+        is_approved_verdict: None,
+        has_version: Some(true),
+        eval: ReviewVersionFreshnessEval::RequireExactMatch,
+    },
+    SharedReviewVersionFreshnessRule {
+        require_matching: true,
+        policy: Some(SharedReviewVersionPolicy::CloseoutAllowPriorOk),
+        is_approved_verdict: Some(false),
+        has_version: Some(true),
+        eval: ReviewVersionFreshnessEval::RequireExactMatch,
+    },
+    SharedReviewVersionFreshnessRule {
+        require_matching: true,
+        policy: Some(SharedReviewVersionPolicy::CloseoutAllowPriorOk),
+        is_approved_verdict: Some(true),
+        has_version: Some(true),
+        eval: ReviewVersionFreshnessEval::RequirePriorNonZeroOrZeroAtZero,
+    },
+];
+
 #[derive(Debug, Clone, Copy)]
 pub struct SharedReviewReceiptRequest<'a> {
     pub receipt: &'a ha_types::ReviewReceipt,
@@ -694,35 +1073,65 @@ fn shared_review_receipt_eval(
     let reviewer = r.receipt.reviewer_task_id.trim();
     let reviewed = r.receipt.reviewed_task_id.as_deref().map(str::trim);
     let is_approved_verdict = r.receipt.verdict.trim().eq_ignore_ascii_case("ok");
-    let is_self_signed = !expected.is_empty() && reviewer == expected;
-    let target_matches = !expected.is_empty() && reviewed == Some(expected);
-    let is_stale_version = if !c.require_matching_delivery_version {
-        false
-    } else {
-        match (r.version_policy, r.receipt.reviewed_delivery_version) {
-            (SharedReviewVersionPolicy::StrictCurrent, Some(v)) => v != r.current_delivery_version,
-            // A receipt that fails to bind any delivery version can never prove freshness.
-            (SharedReviewVersionPolicy::StrictCurrent, None) => true,
-            (SharedReviewVersionPolicy::CloseoutAllowPriorOk, _) if !is_approved_verdict => {
-                r.receipt.reviewed_delivery_version != Some(r.current_delivery_version)
-            }
-            (SharedReviewVersionPolicy::CloseoutAllowPriorOk, Some(v)) => {
-                v > r.current_delivery_version || (r.current_delivery_version > 0 && v == 0)
-            }
-            (SharedReviewVersionPolicy::CloseoutAllowPriorOk, None) => true,
-        }
-    };
-    let has_report_path = r
+    let expected_non_empty = logic::not(expected.is_empty());
+    let is_self_signed = logic::and(expected_non_empty, cmp::eq(reviewer, expected));
+    let target_matches = logic::and(expected_non_empty, cmp::eq(reviewed, Some(expected)));
+
+    let v_opt = r.receipt.reviewed_delivery_version;
+    let has_version = cmp::is_some(&v_opt);
+    let freshness_eval = lut::pla_unique(
+        SHARED_REVIEW_VERSION_FRESHNESS_TABLE,
+        |row| {
+            logic::and4(
+                cmp::eq(row.require_matching, c.require_matching_delivery_version),
+                sdk_ops::lut::cell_eq(row.policy, r.version_policy),
+                sdk_ops::lut::cell_eq(row.is_approved_verdict, is_approved_verdict),
+                sdk_ops::lut::cell_eq(row.has_version, has_version),
+            )
+        },
+        |row| Ok(row.eval),
+    )
+    .map_err(str::to_string)?;
+
+    let exact_mismatch = v_opt.map_or(true, |v| cmp::ne(v, r.current_delivery_version));
+    let prior_invalid = v_opt.map_or(true, |v| {
+        logic::or(
+            cmp::gt(v, r.current_delivery_version),
+            logic::and(cmp::gt(r.current_delivery_version, 0), cmp::eq(v, 0)),
+        )
+    });
+    let is_stale_version = mux::priority_mux(
+        [
+            (
+                cmp::eq(freshness_eval, ReviewVersionFreshnessEval::NotRequiredFresh),
+                false,
+            ),
+            (
+                cmp::eq(freshness_eval, ReviewVersionFreshnessEval::MissingVersionStale),
+                true,
+            ),
+            (
+                cmp::eq(freshness_eval, ReviewVersionFreshnessEval::RequireExactMatch),
+                exact_mismatch,
+            ),
+        ],
+        prior_invalid,
+    );
+
+    let has_report_path = cmp::is_some(&sdk_ops::parse_gate::first_non_empty(&[r
         .receipt
         .report_path
-        .as_deref()
-        .map(|p| !p.trim().is_empty())
-        .unwrap_or(false);
-    let is_valid_approval = is_approved_verdict
-        && target_matches
-        && (!c.require_independent_reviewer || !is_self_signed)
-        && (!c.require_matching_delivery_version || !is_stale_version)
-        && (!c.require_report_path || has_report_path);
+        .as_deref()]));
+    let is_valid_approval = logic::all(&[
+        is_approved_verdict,
+        target_matches,
+        logic::implies(c.require_independent_reviewer, logic::not(is_self_signed)),
+        logic::implies(
+            c.require_matching_delivery_version,
+            logic::not(is_stale_version),
+        ),
+        logic::implies(c.require_report_path, has_report_path),
+    ]);
     Ok(SharedReviewReceiptOutcome {
         is_approved_verdict,
         target_matches,
@@ -734,7 +1143,11 @@ fn shared_review_receipt_eval(
 }
 
 #[compile_chips(typed)]
-pub fn shared_review_receipt_chip<'a>() -> impl CompositeChip<SharedReviewReceiptPolicyTable, SharedReviewReceiptRequest<'a>, SharedReviewReceiptOutcome> {
+pub fn shared_review_receipt_chip<'a>() -> impl CompositeChip<
+    SharedReviewReceiptPolicyTable,
+    SharedReviewReceiptRequest<'a>,
+    SharedReviewReceiptOutcome,
+> {
     StaticChain::bind_chips(
         "SharedReviewReceiptChip",
         "review_receipt_request",
@@ -806,36 +1219,32 @@ fn shared_task_card_project(
         .as_deref()
         .or(snap.agent_key.as_deref())
         .unwrap_or("");
-    let role_id = shared_actor_role_identity(actor_key, snap.subagent_role, snap.is_design_member());
-    let role_label = if role_id.is_worker {
-        "worker"
-    } else if role_id.is_reviewer {
-        "reviewer"
-    } else if matches!(snap.subagent_role, Some(ha_types::SubagentRole::Auditor)) {
-        "auditor"
-    } else if matches!(snap.subagent_role, Some(ha_types::SubagentRole::TechMaster)) {
-        "tech_master"
-    } else if role_id.is_ceo {
-        "ceo"
-    } else if role_id.is_explicit {
-        "explicit"
-    } else if role_id.is_implicit {
-        "implicit"
-    } else {
-        match ha_types::ConsoleAgentRole::from_agent_key(actor_key) {
-            ha_types::ConsoleAgentRole::Ceo => "ceo",
-            ha_types::ConsoleAgentRole::Explicit => "explicit",
-            ha_types::ConsoleAgentRole::Implicit => "implicit",
-            ha_types::ConsoleAgentRole::Patrol => "patrol",
-            ha_types::ConsoleAgentRole::Memory => "memory",
-            ha_types::ConsoleAgentRole::Auditor => "auditor",
-            ha_types::ConsoleAgentRole::TechMaster => "tech_master",
-        }
-    };
+    let role_id =
+        shared_actor_role_identity(actor_key, snap.subagent_role, snap.is_design_member());
+    let fallback_role = ha_types::ConsoleAgentRole::from_agent_key(actor_key).as_str();
+    let role_label = mux::priority_mux(
+        [
+            (role_id.is_worker, "worker"),
+            (role_id.is_reviewer, "reviewer"),
+            (
+                cmp::eq(snap.subagent_role, Some(ha_types::SubagentRole::Auditor)),
+                "auditor",
+            ),
+            (
+                cmp::eq(snap.subagent_role, Some(ha_types::SubagentRole::TechMaster)),
+                "tech_master",
+            ),
+            (role_id.is_ceo, "ceo"),
+            (role_id.is_explicit, "explicit"),
+            (role_id.is_implicit, "implicit"),
+        ],
+        fallback_role,
+    );
     let has_valid_approved_review = snap.review_receipts.iter().any(|rcpt| {
-        shared_evaluate_review_receipt(rcpt, &snap.task_id, snap.delivery_version).is_valid_approval
+        shared_evaluate_review_receipt(rcpt, &snap.task_id, snap.delivery_version)
+            .is_valid_approval
     });
-    let is_awaiting_review = snap.status == ha_types::TaskStatus::ReadyForReview;
+    let is_awaiting_review = cmp::eq(snap.status, ha_types::TaskStatus::ReadyForReview);
     Ok(SharedTaskCardSummary {
         task_id: snap.task_id.clone(),
         display_title: snap.title.trim().to_string(),
@@ -848,7 +1257,11 @@ fn shared_task_card_project(
 }
 
 #[compile_chips(typed)]
-pub fn shared_task_card_projection_chip<'a>() -> impl CompositeChip<SharedChipPolicyTable, SharedTaskCardProjectionRequest<'a>, SharedTaskCardSummary> {
+pub fn shared_task_card_projection_chip<'a>() -> impl CompositeChip<
+    SharedChipPolicyTable,
+    SharedTaskCardProjectionRequest<'a>,
+    SharedTaskCardSummary,
+> {
     StaticChain::bind_chips(
         "SharedTaskCardProjectionChip",
         "task_card_projection_request",
@@ -877,13 +1290,31 @@ mod tests {
     use super::*;
     #[test]
     fn actor_attribution_skips_global_and_missing() {
-        let keys = vec![Some("global:ceo".to_string()), None, Some("proj-1:explicit".to_string())];
-        assert_eq!(actor_project_attribution(keys.iter().map(|k| k.as_deref()), |p| p == "global"), Some("proj-1"));
+        let keys = vec![
+            Some("global:ceo".to_string()),
+            None,
+            Some("proj-1:explicit".to_string()),
+        ];
+        assert_eq!(
+            actor_project_attribution(keys.iter().map(|k| k.as_deref()), |p| p == "global"),
+            Some("proj-1")
+        );
     }
     #[test]
     fn budget_denies_over_call_limit() {
-        let c = S5ToolBatchPolicyTable { enforcement_hard: true, max_tool_calls: 2, max_changed_files: 10, max_changes: 10, with_diff: 1, max_diff_chars: 100 };
-        let req = S5ToolBatchBudgetRequest { used_calls: 1, existing_paths: vec![], call_write_paths: vec![Some("a".into()), Some("b".into())] };
+        let c = S5ToolBatchPolicyTable {
+            enforcement_hard: true,
+            max_tool_calls: 2,
+            max_changed_files: 10,
+            max_changes: 10,
+            with_diff: 1,
+            max_diff_chars: 100,
+        };
+        let req = S5ToolBatchBudgetRequest {
+            used_calls: 1,
+            existing_paths: vec![],
+            call_write_paths: vec![Some("a".into()), Some("b".into())],
+        };
         let out = s5_budget_decide(&c, req).unwrap();
         assert_eq!(out.consumed_calls, 1);
         assert_eq!(out.denials.len(), 1);
@@ -892,11 +1323,42 @@ mod tests {
     #[test]
     fn timer_wake_and_dependency_selector_real_decisions() {
         let c = S4_WAKE_POLICY_TABLE;
-        let fire = s4_wake_decide(&c, S4TimerWakeRequest { timer_present: true, target_inactive_or_delivered: true, agent_paused: false, agent_busy: false, idle_debounce_satisfied: true });
+        let fire = s4_wake_decide(
+            &c,
+            S4TimerWakeRequest {
+                timer_present: true,
+                target_inactive_or_delivered: true,
+                agent_paused: false,
+                agent_busy: false,
+                idle_debounce_satisfied: true,
+            },
+        );
         assert!(fire.is_ok());
-        let sel = s4_dep_select(&c, S4DependencySelectorRequest { archived: false, status: ha_types::TaskStatus::Queued, paused: false, depends_on_task_id: true, active: false, queued: false }).unwrap();
+        let sel = s4_dep_select(
+            &c,
+            S4DependencySelectorRequest {
+                archived: false,
+                status: ha_types::TaskStatus::Queued,
+                paused: false,
+                depends_on_task_id: true,
+                active: false,
+                queued: false,
+            },
+        )
+        .unwrap();
         assert!(sel);
-        let sel_archived = s4_dep_select(&c, S4DependencySelectorRequest { archived: true, status: ha_types::TaskStatus::Queued, paused: false, depends_on_task_id: true, active: false, queued: false }).unwrap();
+        let sel_archived = s4_dep_select(
+            &c,
+            S4DependencySelectorRequest {
+                archived: true,
+                status: ha_types::TaskStatus::Queued,
+                paused: false,
+                depends_on_task_id: true,
+                active: false,
+                queued: false,
+            },
+        )
+        .unwrap();
         assert!(!sel_archived);
     }
 }

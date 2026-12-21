@@ -11,7 +11,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 function gateBin() {
-  return process.env.CHIP_CHANGE_GATE_BIN || `${process.env.HOME}/.local/bin/chip-change-gate`;
+  if (process.env.CHIP_CHANGE_GATE_BIN) return process.env.CHIP_CHANGE_GATE_BIN;
+  const localBin = `${process.env.HOME}/.local/bin/chip-change-gate`;
+  if (existsSync(localBin)) return localBin;
+  return resolve(REPO_ROOT, 'scripts', 'tools', 'chip-change-gate.py');
 }
 
 function discoverCommittedReceipt(root, { range = '', stamped = false } = {}) {
@@ -47,6 +50,7 @@ export function buildCheckArgs({ root = REPO_ROOT, stamped = false, range = '', 
   if (range) args.push('--range', range);
   else if (files.length > 0) args.push('--files', ...files);
   else if (stamped) args.push('--staged');
+  args.push('--require-registry', '--enforce-reuse', '--enforce-zero-branch');
   if (message) args.push('--commit-msg', message);
   if (messageFile) args.push('--commit-msg-file', messageFile);
   const resolvedReceipt =
