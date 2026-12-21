@@ -1,10 +1,9 @@
 // @chip:circuit-pure
 //! Cross-subject shared classifier / walker / policy micro-chips (pure, zero IO, zero handwritten branch).
 //! Consolidated from duplicated Subject-local loops and governed under `@chip:circuit-pure`
-//! using `pipeline_runtime::operators` + `ha_types::sdk_ops` + `@table:decisions`.
+//! using `pipeline_runtime::operators` + `@table:decisions`.
 
 use appsdk_chip_compiler::compile_chips;
-use ha_types::sdk_ops;
 use ha_types::TaskSnapshot;
 pub use ha_types::{
     actor_project_attribution, evaluate_task_project_scope, lookup_task_lifecycle_flags,
@@ -12,7 +11,7 @@ pub use ha_types::{
     task_ancestry_root_ref, task_has_ancestor, SharedProjectScopeOutcome,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use pipeline_runtime::operators::{cmp, logic, lut, mux};
+use pipeline_runtime::operators::{cmp, fold, logic, lut, mux, parse_gate};
 use std::collections::{BTreeSet, HashMap};
 
 /// SharedMainSessionClassifierChip: root control-plane task (no parent, control-plane runtime slot).
@@ -285,8 +284,8 @@ fn s5_budget_decide(
                     |row| {
                         logic::and3(
                             cmp::eq(row.over_call_limit, over_call_limit),
-                            sdk_ops::lut::cell_eq(row.has_write_path, has_write_path),
-                            sdk_ops::lut::cell_eq(row.exceeds_changed_files, exceeds_changed_files),
+                            lut::cell_eq(row.has_write_path, has_write_path),
+                            lut::cell_eq(row.exceeds_changed_files, exceeds_changed_files),
                         )
                     },
                     |row| Ok(row.action),
@@ -352,7 +351,7 @@ pub fn shared_bound_file_changes_for_persistence(
     with_diff: usize,
     max_diff_chars: usize,
 ) -> Vec<ha_types::FileChangeRecord> {
-    let coalesced = sdk_ops::fold::coalesce_by_key(
+    let coalesced = fold::coalesce_by_key(
         changes.iter().cloned(),
         |rec| rec.path.clone(),
         |existing, mut next| {
@@ -373,7 +372,7 @@ pub fn shared_bound_file_changes_for_persistence(
             next
         },
     );
-    let selected = sdk_ops::fold::prioritize_and_take(
+    let selected = fold::prioritize_and_take(
         coalesced,
         |rec| {
             ha_types::file_changes_prove_delivery(
@@ -392,7 +391,7 @@ pub fn shared_bound_file_changes_for_persistence(
                 rec.diff,
                 |diff_opt| {
                     diff_opt.map(|d| {
-                        sdk_ops::parse_gate::truncate_chars(
+                        parse_gate::truncate_chars(
                             &d,
                             max_diff_chars,
                             "\n... (diff truncated)",
@@ -1084,9 +1083,9 @@ fn shared_review_receipt_eval(
         |row| {
             logic::and4(
                 cmp::eq(row.require_matching, c.require_matching_delivery_version),
-                sdk_ops::lut::cell_eq(row.policy, r.version_policy),
-                sdk_ops::lut::cell_eq(row.is_approved_verdict, is_approved_verdict),
-                sdk_ops::lut::cell_eq(row.has_version, has_version),
+                lut::cell_eq(row.policy, r.version_policy),
+                lut::cell_eq(row.is_approved_verdict, is_approved_verdict),
+                lut::cell_eq(row.has_version, has_version),
             )
         },
         |row| Ok(row.eval),
@@ -1118,7 +1117,7 @@ fn shared_review_receipt_eval(
         prior_invalid,
     );
 
-    let has_report_path = cmp::is_some(&sdk_ops::parse_gate::first_non_empty(&[r
+    let has_report_path = cmp::is_some(&parse_gate::first_non_empty(&[r
         .receipt
         .report_path
         .as_deref()]));

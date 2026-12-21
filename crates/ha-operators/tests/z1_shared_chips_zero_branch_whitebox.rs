@@ -13,13 +13,12 @@ use ha_operators::shared_chips::{
     SharedTaskCardProjectionRequest, SharedTaskLifecycleRequest, SharedTimeWindowPolicyTable,
     SharedTimeWindowRequest, TaskAncestryWalkerRequest, TASK_LIFECYCLE_PREDICATE_POLICY,
 };
-use ha_types::sdk_ops;
 use ha_types::{
     ByteChangeEvidence, FileChangeRecord, ReviewReceipt, SubagentRole, TaskSnapshot, TaskStage,
     TaskStatus,
 };
 use pipeline_runtime::ontology::{CompositeChip, TransitionRule, Transitions};
-use pipeline_runtime::operators::{arith, cmp, logic, lut, mux, BASE_OPERATORS};
+use pipeline_runtime::operators::{arith, cmp, fold, logic, lut, mux, parse_gate, BASE_OPERATORS};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -61,9 +60,9 @@ fn sample_receipt(reviewed_task_id: Option<&str>, verdict: &str, version: Option
 }
 
 #[test]
-fn whitebox_z0_appsdk_operators_and_z1_upstream_sdk_ops_contracts() {
-    // 1. Verify AppSDK v0.1.0026 base operators catalog (>= 77 base operators across 11 groups).
-    assert!(BASE_OPERATORS.len() >= 77);
+fn whitebox_z0_appsdk_105_operators_upstream_contracts() {
+    // 1. Verify upstream AppSDK (c98f2c95+) base operators catalog (>= 105 base operators across 11 groups).
+    assert!(BASE_OPERATORS.len() >= 105);
     assert!(logic::and3(true, logic::not(false), cmp::ge(5u32, 5)));
     assert_eq!(mux::mux2(true, "yes", "no"), "yes");
     assert_eq!(arith::clamp_u64(150, 0, 100), 100);
@@ -77,64 +76,64 @@ fn whitebox_z0_appsdk_operators_and_z1_upstream_sdk_ops_contracts() {
         Row { a: Some(true), out: 1 },
         Row { a: Some(false), out: 2 },
     ];
-    let hit = lut::pla_unique(ROWS, |r| sdk_ops::lut::cell_eq(r.a, true), |r| Ok(r.out))
+    let hit = lut::pla_unique(ROWS, |r| lut::cell_eq(r.a, true), |r| Ok(r.out))
         .expect("unique PLA hit");
     assert_eq!(hit, 1);
-    assert!(sdk_ops::lut::cell_eq::<u8>(None, 99));
-    assert!(!sdk_ops::lut::cell_eq(Some(10u8), 99));
+    assert!(lut::cell_eq::<u8>(None, 99));
+    assert!(!lut::cell_eq(Some(10u8), 99));
 
-    // 2. Verify sdk_ops::parse_gate
+    // 2. Verify upstream parse_gate
     assert_eq!(
-        sdk_ops::parse_gate::first_non_empty(&[None, Some("   "), Some("  alpha  "), Some("beta")]),
+        parse_gate::first_non_empty(&[None, Some("   "), Some("  alpha  "), Some("beta")]),
         Some("alpha")
     );
     assert_eq!(
-        sdk_ops::parse_gate::first_non_empty(&[None, Some(""), Some(" \t\n ")]),
+        parse_gate::first_non_empty(&[None, Some(""), Some(" \t\n ")]),
         None
     );
     assert_eq!(
-        sdk_ops::parse_gate::first_non_empty_or(&[None, Some("  ")], "fallback"),
+        parse_gate::first_non_empty_or(&[None, Some("  ")], "fallback"),
         "fallback"
     );
 
     assert_eq!(
-        sdk_ops::parse_gate::truncate_chars("你好世界", 4, "..."),
+        parse_gate::truncate_chars("你好世界", 4, "..."),
         ("你好世界".to_string(), false)
     );
     assert_eq!(
-        sdk_ops::parse_gate::truncate_chars("你好世界", 2, "..."),
+        parse_gate::truncate_chars("你好世界", 2, "..."),
         ("你好...".to_string(), true)
     );
     assert_eq!(
-        sdk_ops::parse_gate::truncate_chars("", 0, "..."),
+        parse_gate::truncate_chars("", 0, "..."),
         ("".to_string(), false)
     );
     assert_eq!(
-        sdk_ops::parse_gate::truncate_chars("a", 0, "..."),
+        parse_gate::truncate_chars("a", 0, "..."),
         ("...".to_string(), true)
     );
 
-    assert!(sdk_ops::parse_gate::contains_any("error: connection reset", &["", "timeout", "reset"]));
-    assert!(!sdk_ops::parse_gate::contains_any("healthy", &["", "timeout", "reset"]));
+    assert!(parse_gate::contains_any("error: connection reset", &["", "timeout", "reset"]));
+    assert!(!parse_gate::contains_any("healthy", &["", "timeout", "reset"]));
 
-    // 3. Verify sdk_ops::arith
-    assert_eq!(sdk_ops::arith::safe_ratio_u64(50, 0, 100), 0);
-    assert_eq!(sdk_ops::arith::safe_ratio_u64(1, 4, 10_000), 2_500);
-    assert_eq!(sdk_ops::arith::safe_ratio_u64(u64::MAX, 1, 1_000), u64::MAX);
-    assert_eq!(sdk_ops::arith::safe_percent_u64(75, 100), 75);
-    assert_eq!(sdk_ops::arith::safe_percent_u64(250, 100), 100);
-    assert_eq!(sdk_ops::arith::safe_percent_u64(10, 0), 0);
-    assert_eq!(sdk_ops::arith::safe_bps_u64(1, 2), 5_000);
+    // 3. Verify upstream arith
+    assert_eq!(arith::safe_ratio_u64(50, 0, 100), 0);
+    assert_eq!(arith::safe_ratio_u64(1, 4, 10_000), 2_500);
+    assert_eq!(arith::safe_ratio_u64(u64::MAX, 1, 1_000), u64::MAX);
+    assert_eq!(arith::safe_percent_u64(75, 100), 75);
+    assert_eq!(arith::safe_percent_u64(250, 100), 100);
+    assert_eq!(arith::safe_percent_u64(10, 0), 0);
+    assert_eq!(arith::safe_bps_u64(1, 2), 5_000);
 
-    // 4. Verify sdk_ops::fold
-    let coalesced = sdk_ops::fold::coalesce_by_key(
+    // 4. Verify upstream fold
+    let coalesced = fold::coalesce_by_key(
         vec![("b", 1), ("a", 2), ("b", 5), ("c", 3), ("a", 10)],
         |(k, _)| *k,
         |(k, old_v), (_, new_v)| (*k, old_v + new_v),
     );
     assert_eq!(coalesced, vec![("b", 6), ("a", 12), ("c", 3)]);
 
-    let prioritized = sdk_ops::fold::prioritize_and_take(
+    let prioritized = fold::prioritize_and_take(
         vec![1, 2, 3, 4, 5, 6],
         |x| *x % 2 == 0,
         4,

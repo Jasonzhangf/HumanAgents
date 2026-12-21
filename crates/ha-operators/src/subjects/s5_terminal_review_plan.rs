@@ -45,13 +45,12 @@ use crate::subjects::s5_turn_verification::{
     DEFAULT_S5_REVIEW_ACCEPTANCE_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
-use ha_types::sdk_ops;
 use ha_types::{
     canonical_project_id, ConsoleAgentRole, DeliveryOutcome, ReviewReceipt, SubagentRole,
     TaskKind, TaskSnapshot, TaskStage, TaskStatus, TicketRecord,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use pipeline_runtime::operators::{cmp, logic, lut, mux};
+use pipeline_runtime::operators::{cmp, logic, lut, mux, parse_gate};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
@@ -170,7 +169,7 @@ pub fn build_dispatch_log_event_pure(
         status: status.to_string(),
         review_receipt_id: review_receipt_id.map(ToString::to_string),
         summary: summary.map(|s| {
-            sdk_ops::parse_gate::truncate_chars(s, policy.dispatch_summary_max_chars, "").0
+            parse_gate::truncate_chars(s, policy.dispatch_summary_max_chars, "").0
         }),
     }
 }
@@ -528,7 +527,7 @@ where
     let delegated_steps = fold_delegated_conclusion_steps(&snap.task_id, all_tasks);
     let ck_summary = snap.checkpoint.as_ref().map(|ck| ck.summary.as_str());
     let conclusion_summary =
-        sdk_ops::parse_gate::first_non_empty(&[summary, ck_summary]).map(ToString::to_string);
+        parse_gate::first_non_empty(&[summary, ck_summary]).map(ToString::to_string);
     let delivery_outcome = snap.delivery_outcome.and_then(|d| {
         serde_json::to_value(d)
             .ok()
@@ -850,7 +849,7 @@ fn verify_ticket_authoritative_receipts(
                 (ctx, &r),
                 |(c, rcpt)| verify_remote_ticket_report_fact(c.rec, rcpt),
                 |(c, rcpt)| {
-                    sdk_ops::parse_gate::first_non_empty(&[rcpt.report_path.as_deref()])
+                    parse_gate::first_non_empty(&[rcpt.report_path.as_deref()])
                         .and_then(|p| c.preprobed_report_facts.get(p).cloned())
                         .unwrap_or(ReviewReportFileFact::MissingPath)
                 },
@@ -1238,7 +1237,7 @@ fn simulate_bottom_up_cascade_settlement(
                     lut::lookup_unique(CASCADE_SETTLEMENT_DIRECTIVE_TABLE, |row| {
                         logic::and(
                             cmp::eq(row.action, action),
-                            sdk_ops::lut::cell_eq(row.is_ready_for_review, is_ready_for_review),
+                            lut::cell_eq(row.is_ready_for_review, is_ready_for_review),
                         )
                     })
                     .ok()
