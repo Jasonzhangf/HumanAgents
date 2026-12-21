@@ -57,6 +57,9 @@ description: 热加载覆盖（Skill / Prompt / Tool）、KV-Cache 命中纪律�
 
 一旦提及、要求或由退化遥测触发任何 Skill / Tool / Prompt 改进，潜意识默认进入以下闭环迭代，而不是只跑一轮或发现 `dry_run` 失败就停下汇报：
 
+- **审慎升级准入与优先级**：严格遵循 `工具脚本 > Skill > 系统提示词`（系统提示词为最后手段，严禁将局部脚本/按需 Skill 可解决的问题写入系统提示词）。每次升级必须绑定轨迹中真实复现的具体失败模式，有清晰针对性与预期净收益；`kind="prompt"` 覆盖作用域 **仅限 `tech_master`**，严禁修改其他角色的系统提示词。
+- **内建工具源码升级协同**：当根因在某项目或内核内建工具源码（无法仅靠 Skill 根治）时，先用可回退的热工具覆盖止血，再通过 `session.list` 找到对应 workspace 的 `<projectId>:explicit` 负责人，用 `comm.send` 发送复现步骤、实测对比数据与 `export_graduation` diff 请求正式升级。
+
 1. **诊断抽取与里程碑定义（Diagnose & Define Milestone）**：
    - `tech_master.override_telemetry(action="audit_watched", sinceHours=24)` 查看关注对象（默认含 `web-search`）的成功率、p50/p95 延迟与建议动作。
    - `tech_master.override_telemetry(action="samples", kind="skill", id="web-search", onlyFailures=true, limit=20)` 定位具体失败轨迹。
@@ -66,18 +69,18 @@ description: 热加载覆盖（Skill / Prompt / Tool）、KV-Cache 命中纪律�
 3. **暂存候选与测试（Stage Candidate，不动线上槽位）**：
    - `tech_master.override_manage(action="stage_candidate", kind="skill", id="web-search", content="...", scripts={...}, tests={"verify.sh": "#!/bin/sh\n..."}, reason="...")`
    - 内核自动运行 `tests` 中所有脚本（支持 `.sh` / `.py` / `.js` / `.mjs`，超时 60s），失败直接拒绝。
-4. **影子 Worker Dry-Run（观察行为与轨迹，禁递归）**：
+4. **影子 Worker Dry-Run 与每轮定量对比（观察行为与轨迹，禁递归）**：
    - `tech_master.override_manage(action="dry_run", kind="skill", id="web-search", version="v0001", directive="用候选版本检索并验证 ...", workspaceCwd="...")`
    - 派发与 TechMaster 相同的隔离影子任务 `SubagentRole::TechMaster`，仅加载候选版本 `versions/v0001/`，不污染线上。
    - 影子防递归红线：`[Dry-Run]` 影子 Worker 只执行被分配的评估并经 `turn.end` 返回观测证据，严禁再递归调用 `dry_run` 或修改线上热覆盖/进化状态。
-   - 完成后调用 `tech_master.override_telemetry(action="dry_run_report", taskId="<shadowTaskId>")` 查看行为轨迹与 `source=dry_run:v0001` 遥测。
+   - 完成后调用 `tech_master.override_telemetry(action="dry_run_report", taskId="<shadowTaskId>")` 查看行为轨迹与 `source=dry_run:v0001` 遥测，并按同口径记录对比表（`基线 vs 上一轮 vs 本轮`：成功率、p50/p95 延迟、目标错误是否消除、有无新增副作用）；无净收益不得激活。
    - **迭代循环与有界里程碑门禁（Iteration Loop & Evaluable Milestone Gate）**：
      - `dry_run` 失败、退化或未达到 Milestone **不是终点，而是下一轮迭代的诊断输入**。严禁在第一轮 `dry_run` 失败后直接停下汇报。
      - 回到第 1 步提取本次 `dry_run` 失败样本 → 定位根因 → 调整假设与实现 → 暂存新候选版本（`v0002`、`v0003` ...）并重跑 `dry_run`。
      - 严防无止境空转：默认每轮改进周期最多尝试 **2–3 个不同技术假设/轮次**；若连续无可见指标改善，或已确认撞上外部/架构硬瓶颈，立即停止空转。
      - 若达到有界上限仍未达成 Milestone：保持线上槽位不变或健康回退，整理每轮实测对比数据与确认的根因瓶颈，向用户主动提出 **2–3 个具体技术方向与权衡** 展开讨论（如需用户拍板继续方向则走 `ask.user` 给出明确选项）。
 5. **切换上线与回滚（Activate / Rollback）**：
-   - 候选达到可评估 Milestone 后调用 `tech_master.override_manage(action="activate", kind="skill", id="web-search", version="v0001", reason="dry-run passed")`（重新跑候选测试并原子切换）。
+   - 候选达到可评估 Milestone 后调用 `tech_master.override_manage(action="activate", kind="skill", id="web-search", version="v0001", reason="dry-run passed")`（重新跑候选测试并原子切换），并在后续轮次继续与基线对比。
    - 若线上退化或出现 `auto_rollback_recommended`，立刻调用 `rollback` 恢复上一稳定版或 `builtin`；`disable` 直接禁用覆盖并回到内置基线。
 6. **毕业回流源码（Graduate to Source）**：
    - 当持续运行达到 `ready_to_graduate_to_source`，调用 `tech_master.override_manage(action="export_graduation", kind="skill", id="web-search")` 生成源码路径提示、diff 摘要与遥测证据，合入仓库源码并在下次 build/OTA 固化。

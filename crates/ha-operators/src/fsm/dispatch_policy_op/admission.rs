@@ -58,6 +58,12 @@ pub const DISPATCH_PURPOSE_POLICY_TABLE: &[DispatchPurposePolicyRow] = &[
         skip_error_ceo_report: false,
         is_memory_background: false,
     },
+    DispatchPurposePolicyRow {
+        kind: DispatchPurposeKind::TechMasterRetrospective,
+        requires_review_report: false,
+        skip_error_ceo_report: true,
+        is_memory_background: false,
+    },
 ];
 
 pub fn lookup_dispatch_purpose_policy(kind: DispatchPurposeKind) -> &'static DispatchPurposePolicyRow {

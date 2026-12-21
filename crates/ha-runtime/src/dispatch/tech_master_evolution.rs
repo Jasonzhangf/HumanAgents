@@ -212,6 +212,14 @@ pub(crate) fn op_tech_master_override_manage(
 ) -> Result<String, String> {
     require_tech_master_caller(ctx)?;
     let id = ctx.args.opt_trimmed("id").unwrap_or("global");
+    if let Some(kind) = ctx
+        .args
+        .opt_trimmed("kind")
+        .and_then(ha_operators::fsm::HotOverrideKind::parse)
+    {
+        ha_operators::fsm::evaluate_tech_master_override_target_scope(kind, id)
+            .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e))?;
+    }
     let body = serde_json::to_value(&ctx.args.0).unwrap_or(Value::Null);
     let out = ctx
         .rt

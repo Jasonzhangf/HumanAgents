@@ -267,16 +267,18 @@ pub use task_fsm_op::{
 };
 pub use hot_override_fsm_op::{
     aggregate_telemetry_records, evaluate_hot_override_fallback, evaluate_hot_override_transition,
+    evaluate_tech_master_override_target_scope,
     validate_hot_tool_manifest, validate_override_slug, validate_relative_override_path,
     AssetLayerSource, DryRunBinding, EvolutionRecommendation, HotOverrideEntryState, HotOverrideFallbackDecision,
     HotOverrideFallbackRule, HotOverrideKind, HotOverrideOp, HotOverrideRecommendationRule,
-    HotOverrideRegistryState, HotOverrideStatus, HotToolManifest, OverrideTelemetryRecord,
+    HotOverrideRegistryState, HotOverrideStatus, HotOverrideTechMasterScopeRule,
+    HotOverrideTechMasterScopeVerdict, HotToolManifest, OverrideTelemetryRecord,
     PromptOverrideMode, SourceTelemetryStats, TargetAuditVerdict, TargetTelemetrySummary,
     WatchedEvolutionTarget, WatchedTargetsConfig, DEFAULT_CIRCUIT_BREAKER_THRESHOLD,
     DEFAULT_TOOL_OVERRIDE_TIMEOUT_MS, DEFAULT_WATCH_MIN_SAMPLES,
     DEFAULT_WATCH_TARGET_SUCCESS_RATE_PCT, HOT_OVERRIDE_FALLBACK_TABLE,
-    HOT_OVERRIDE_RECOMMENDATION_TABLE, MAX_HOT_OVERRIDE_CONTENT_BYTES,
-    MAX_HOT_OVERRIDE_TEST_BYTES,
+    HOT_OVERRIDE_RECOMMENDATION_TABLE, HOT_OVERRIDE_TECH_MASTER_TARGET_SCOPE_TABLE,
+    MAX_HOT_OVERRIDE_CONTENT_BYTES, MAX_HOT_OVERRIDE_TEST_BYTES,
 };
 pub use tech_master_evolution_fsm_op::{
     compute_candidate_manifest_digest, evaluate_tech_master_confirm_gate,

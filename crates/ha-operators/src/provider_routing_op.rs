@@ -44,6 +44,10 @@ pub const DISPATCH_PURPOSE_ROUTING_TABLE: &[DispatchPurposeRouteRow] = &[
         purpose_kind: DispatchPurposeKind::DeadUpstreamCleanup,
         role_routing_key: None,
     },
+    DispatchPurposeRouteRow {
+        purpose_kind: DispatchPurposeKind::TechMasterRetrospective,
+        role_routing_key: Some("tech_master"),
+    },
 ];
 
 /// Maps a task snapshot to its canonical role routing key (`task_review`,
