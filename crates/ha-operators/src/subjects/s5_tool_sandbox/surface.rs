@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::{cmp, logic};
 
 pub(crate) fn arg_trimmed<'a>(call: &'a ToolCall, key: &str) -> Option<&'a str> {
     call.arguments
@@ -24,29 +26,31 @@ fn build_code_intel_cli_args(
         .map_err(|code| format!("CODE_INTEL_CLI_SPEC_TABLE conflict: {code}"))?
         .ok_or_else(|| format!("CODE_INTEL_CLI_SPEC_TABLE missing spec for {kind:?}"))?;
     let mut cli_args: Vec<String> = vec![spec.subcmd.into(), "--repo".into(), repo.to_string()];
-    if let Some((flag, keys)) = spec.primary_flag {
+    spec.primary_flag.map(|(flag, keys)| {
         let val = keys.iter().find_map(|k| arg_trimmed(call, k)).unwrap_or("");
         cli_args.extend([flag.into(), val.into()]);
-    }
+    });
     for &(flag, key) in spec.str_flags {
-        if let Some(v) = arg_trimmed(call, key) {
-            cli_args.extend([flag.into(), v.into()]);
-        }
+        arg_trimmed(call, key).map(|v| cli_args.extend([flag.into(), v.into()]));
     }
     for &(flag, key) in spec.num_flags {
-        if let Some(n) = arg_usize(call, key) {
-            cli_args.extend([flag.into(), n.to_string()]);
-        }
+        arg_usize(call, key).map(|n| cli_args.extend([flag.into(), n.to_string()]));
     }
     let inc = call.arguments.get("includeText").and_then(|v| v.as_bool());
-    if matches!(
-        (spec.include_text, inc),
-        (IncludeTextFlag::Always, _)
-            | (IncludeTextFlag::WhenTrue, Some(true))
-            | (IncludeTextFlag::UnlessFalse, None | Some(true))
-    ) {
-        cli_args.push("--include-text".into());
-    }
+    let include_text = logic::or3(
+        cmp::eq(spec.include_text, IncludeTextFlag::Always),
+        logic::and(
+            cmp::eq(spec.include_text, IncludeTextFlag::WhenTrue),
+            inc == Some(true),
+        ),
+        logic::and(
+            cmp::eq(spec.include_text, IncludeTextFlag::UnlessFalse),
+            logic::or(inc.is_none(), inc == Some(true)),
+        ),
+    );
+    include_text
+        .then(|| cli_args.push("--include-text".into()))
+        .unwrap_or(());
     Ok(cli_args)
 }
 
@@ -63,80 +67,86 @@ pub(crate) fn classify_tool_surface(
             format!("unknown tool: {name}"),
         )));
     };
-    match rule.surface {
-        ToolSurfaceKind::ReadFile => match arg_trimmed(&ctx.call, "path") {
-            Some(p) => Ok(ClassifiedToolSurface::ReadFile {
-                raw_path: p.to_string(),
-            }),
-            None => Ok(ClassifiedToolSurface::Rejected(RejectionOutcome::Fail(
-                "path is required for read_file".to_string(),
-            ))),
-        },
-        ToolSurfaceKind::WriteFile => {
-            if ctx.sandbox.mode == SandboxMode::ReadOnly {
-                return Ok(ClassifiedToolSurface::Rejected(RejectionOutcome::Denied(
-                    "sandbox: read-only mode forbids write_file".to_string(),
-                )));
-            }
-            match arg_trimmed(&ctx.call, "path") {
-                Some(p) => Ok(ClassifiedToolSurface::WriteFile {
-                    raw_path: p.to_string(),
-                }),
-                None => Ok(ClassifiedToolSurface::Rejected(RejectionOutcome::Fail(
-                    "path is required for write_file".to_string(),
-                ))),
-            }
-        }
-        ToolSurfaceKind::EditFile => {
-            if ctx.sandbox.mode == SandboxMode::ReadOnly {
+    let ToolSurfaceKind::ReadFile = rule.surface else {
+        let ToolSurfaceKind::WriteFile = rule.surface else {
+            let ToolSurfaceKind::EditFile = rule.surface else {
+                let ToolSurfaceKind::ExecShell = rule.surface else {
+                    let ToolSurfaceKind::CodeIntel(kind) = rule.surface else {
+                        return Ok(ClassifiedToolSurface::Rejected(RejectionOutcome::Fail(
+                            format!("unknown tool surface: {name}"),
+                        )));
+                    };
+                    let cli_args =
+                        build_code_intel_cli_args(kind, &ctx.canonical_workspace_repo, &ctx.call)?;
+                    return Ok(ClassifiedToolSurface::CodeIntel { cli_args });
+                };
+                let Some(cmd) =
+                    arg_trimmed(&ctx.call, "command").or_else(|| arg_trimmed(&ctx.call, "cmd"))
+                else {
+                    return Ok(ClassifiedToolSurface::Rejected(RejectionOutcome::Fail(
+                        "command is required for exec_command".to_string(),
+                    )));
+                };
+                let explicit_timeout_ms = ctx
+                    .call
+                    .arguments
+                    .get("timeoutMs")
+                    .and_then(|v| v.as_u64())
+                    .or_else(|| {
+                        ctx.call
+                            .arguments
+                            .get("timeoutSecs")
+                            .and_then(|v| v.as_u64())
+                            .map(|s| s.saturating_mul(1000))
+                    })
+                    .or(ctx.shell_timeout_ms);
+                let timeout_ms = explicit_timeout_ms
+                    .unwrap_or(DEFAULT_SHELL_TIMEOUT_MS)
+                    .max(100);
+                return Ok(ClassifiedToolSurface::ExecShell {
+                    command: cmd.to_string(),
+                    timeout_ms,
+                });
+            };
+            let Some(()) =
+                logic::not(cmp::eq(ctx.sandbox.mode, SandboxMode::ReadOnly)).then_some(())
+            else {
                 return Ok(ClassifiedToolSurface::Rejected(RejectionOutcome::Denied(
                     "sandbox: read-only mode forbids edit_file".to_string(),
                 )));
-            }
-            match arg_trimmed(&ctx.call, "path") {
-                Some(p) => Ok(ClassifiedToolSurface::EditFile {
-                    raw_path: p.to_string(),
-                }),
-                None => Ok(ClassifiedToolSurface::Rejected(RejectionOutcome::Fail(
-                    "path is required for edit_file".to_string(),
-                ))),
-            }
-        }
-        ToolSurfaceKind::ExecShell => {
-            let Some(cmd) = arg_trimmed(&ctx.call, "command")
-                .or_else(|| arg_trimmed(&ctx.call, "cmd"))
-            else {
+            };
+            let Some(p) = arg_trimmed(&ctx.call, "path") else {
                 return Ok(ClassifiedToolSurface::Rejected(RejectionOutcome::Fail(
-                    "command is required for exec_command".to_string(),
+                    "path is required for edit_file".to_string(),
                 )));
             };
-            let explicit_timeout_ms = ctx
-                .call
-                .arguments
-                .get("timeoutMs")
-                .and_then(|v| v.as_u64())
-                .or_else(|| {
-                    ctx.call
-                        .arguments
-                        .get("timeoutSecs")
-                        .and_then(|v| v.as_u64())
-                        .map(|s| s.saturating_mul(1000))
-                })
-                .or(ctx.shell_timeout_ms);
-            let timeout_ms = explicit_timeout_ms
-                .unwrap_or(DEFAULT_SHELL_TIMEOUT_MS)
-                .max(100);
-            Ok(ClassifiedToolSurface::ExecShell {
-                command: cmd.to_string(),
-                timeout_ms,
-            })
-        }
-        ToolSurfaceKind::CodeIntel(kind) => {
-            let cli_args =
-                build_code_intel_cli_args(kind, &ctx.canonical_workspace_repo, &ctx.call)?;
-            Ok(ClassifiedToolSurface::CodeIntel { cli_args })
-        }
-    }
+            return Ok(ClassifiedToolSurface::EditFile {
+                raw_path: p.to_string(),
+            });
+        };
+        let Some(()) = logic::not(cmp::eq(ctx.sandbox.mode, SandboxMode::ReadOnly)).then_some(())
+        else {
+            return Ok(ClassifiedToolSurface::Rejected(RejectionOutcome::Denied(
+                "sandbox: read-only mode forbids write_file".to_string(),
+            )));
+        };
+        let Some(p) = arg_trimmed(&ctx.call, "path") else {
+            return Ok(ClassifiedToolSurface::Rejected(RejectionOutcome::Fail(
+                "path is required for write_file".to_string(),
+            )));
+        };
+        return Ok(ClassifiedToolSurface::WriteFile {
+            raw_path: p.to_string(),
+        });
+    };
+    let Some(p) = arg_trimmed(&ctx.call, "path") else {
+        return Ok(ClassifiedToolSurface::Rejected(RejectionOutcome::Fail(
+            "path is required for read_file".to_string(),
+        )));
+    };
+    Ok(ClassifiedToolSurface::ReadFile {
+        raw_path: p.to_string(),
+    })
 }
 
 /// Chip 2: attributes ReadOnly literal `argv` plans and human-only `BlockedCapability::BulkDelete`
@@ -145,55 +155,60 @@ pub(crate) fn attribute_readonly_and_capability(
     ctx: &ToolSandboxContext,
     surface: ClassifiedToolSurface,
 ) -> Result<CapabilityAttributedTool, String> {
-    match surface {
-        ClassifiedToolSurface::Rejected(rej) => Ok(CapabilityAttributedTool::Rejected(rej)),
-        ClassifiedToolSurface::ReadFile { raw_path } => {
-            Ok(CapabilityAttributedTool::ReadFile { raw_path })
-        }
-        ClassifiedToolSurface::WriteFile { raw_path } => {
-            Ok(CapabilityAttributedTool::WriteFile { raw_path })
-        }
-        ClassifiedToolSurface::EditFile { raw_path } => {
-            Ok(CapabilityAttributedTool::EditFile { raw_path })
-        }
-        ClassifiedToolSurface::CodeIntel { cli_args } => {
-            Ok(CapabilityAttributedTool::CodeIntel { cli_args })
-        }
-        ClassifiedToolSurface::ExecShell {
-            command,
-            timeout_ms,
-        } => {
-            let is_readonly_mode = ctx.sandbox.mode == SandboxMode::ReadOnly;
-            let readonly_plan = if is_readonly_mode {
-                plan_readonly_exec(&command, &ctx.workspace_root)
-            } else {
-                None
+    let ClassifiedToolSurface::Rejected(rej) = surface else {
+        let ClassifiedToolSurface::ReadFile { raw_path } = surface else {
+            let ClassifiedToolSurface::WriteFile { raw_path } = surface else {
+                let ClassifiedToolSurface::EditFile { raw_path } = surface else {
+                    let ClassifiedToolSurface::CodeIntel { cli_args } = surface else {
+                        let ClassifiedToolSurface::ExecShell {
+                            command,
+                            timeout_ms,
+                        } = surface
+                        else {
+                            return Err("unknown classified tool surface".to_string());
+                        };
+                        let is_readonly_mode = cmp::eq(ctx.sandbox.mode, SandboxMode::ReadOnly);
+                        let readonly_plan = is_readonly_mode
+                            .then(|| plan_readonly_exec(&command, &ctx.workspace_root))
+                            .flatten();
+                        let Some(()) =
+                            logic::not(logic::and(is_readonly_mode, readonly_plan.is_none()))
+                                .then_some(())
+                        else {
+                            return Ok(CapabilityAttributedTool::Rejected(
+                                RejectionOutcome::Denied(READONLY_REFUSAL.to_string()),
+                            ));
+                        };
+                        let boundary = check_shell_command_workspace_paths(
+                            &command,
+                            &ctx.workspace_root,
+                            &ctx.sandbox,
+                        );
+                        let has_capability_rejection = boundary
+                            .as_ref()
+                            .err()
+                            .is_some_and(|r| r.capability.is_some());
+                        let Some(()) = logic::not(has_capability_rejection).then_some(()) else {
+                            let rej = boundary.err().expect("capability rejection checked");
+                            return Ok(CapabilityAttributedTool::Rejected(
+                                RejectionOutcome::Capability(rej),
+                            ));
+                        };
+                        let pending_path_rejection = boundary.err();
+                        return Ok(CapabilityAttributedTool::ExecShell {
+                            command,
+                            timeout_ms,
+                            readonly_plan,
+                            pending_path_rejection,
+                        });
+                    };
+                    return Ok(CapabilityAttributedTool::CodeIntel { cli_args });
+                };
+                return Ok(CapabilityAttributedTool::EditFile { raw_path });
             };
-            if is_readonly_mode && readonly_plan.is_none() {
-                return Ok(CapabilityAttributedTool::Rejected(RejectionOutcome::Denied(
-                    READONLY_REFUSAL.to_string(),
-                )));
-            }
-            let boundary = check_shell_command_workspace_paths(
-                &command,
-                &ctx.workspace_root,
-                &ctx.sandbox,
-            );
-            let pending_path_rejection = match boundary {
-                Ok(()) => None,
-                Err(rej) if rej.capability.is_some() => {
-                    return Ok(CapabilityAttributedTool::Rejected(
-                        RejectionOutcome::Capability(rej),
-                    ));
-                }
-                Err(rej) => Some(rej),
-            };
-            Ok(CapabilityAttributedTool::ExecShell {
-                command,
-                timeout_ms,
-                readonly_plan,
-                pending_path_rejection,
-            })
-        }
-    }
+            return Ok(CapabilityAttributedTool::WriteFile { raw_path });
+        };
+        return Ok(CapabilityAttributedTool::ReadFile { raw_path });
+    };
+    Ok(CapabilityAttributedTool::Rejected(rej))
 }

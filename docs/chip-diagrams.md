@@ -1105,7 +1105,7 @@ flowchart LR
         CIRC_S5ToolExecGate_FilterAuthorizedToolCalls -->|"filtered_tool_calls"| CIRC_S5ToolExecGate_PlanToolBatchExecution
         CIRC_S5ToolExecGate_PlanToolBatchExecution -->|"admitted_tool_batch"| CIRC_S5ToolExecGate_OUT_admitted_tool_batch
     end
-    subgraph CIRC_S6ApprovalResolutionPlan["S6ApprovalResolutionPlan (cold: S6ApprovalResolutionPolicyTable)"]
+    subgraph CIRC_S6ApprovalResolutionPlan["S6ApprovalResolutionPlan (cold: ())"]
         CIRC_S6ApprovalResolutionPlan_IN_approval_resolution_request(["approval_resolution_request"])
         CIRC_S6ApprovalResolutionPlan_L0FsmGuard["L0FsmGuard [Pure]"]
         CIRC_S6ApprovalResolutionPlan_AdjudicateApprovalDisposition["AdjudicateApprovalDisposition [Pure]"]
