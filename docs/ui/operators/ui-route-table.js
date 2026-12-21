@@ -12,6 +12,16 @@
 
 import { isLiveSessionStatus } from './status-selector.js';
 import { deriveScopedTasks } from './ui-state-dag.js';
+import {
+  getAgentRoleDisplayName,
+  getSessionSurfaceKey,
+  isImplicitRole,
+  isInteractiveComposerRole,
+  isMultiInstanceGroupRole,
+  isUserFacingSessionRole,
+  resolveAuthoritativeSelection,
+  roleFromAgentKey,
+} from './agent-identity.js';
 
 const TAB_PANEL_KINDS = [
   'overview',
@@ -76,62 +86,8 @@ export const OVERVIEW_VIEW_MODES = [
   'project',
 ];
 
-function resolveAgentRoleFromKey(agentKey) {
-  const s = String(agentKey || '').trim();
-  const idx = s.lastIndexOf(':');
-  return idx >= 0 ? s.slice(idx + 1).toLowerCase() : '';
-}
-
 function isUserFacingMainSessionRole(role) {
-  const key = String(role || '').trim().toLowerCase();
-  return Boolean(key && UI_AGENT_ROLE_SURFACE_TABLE[key]?.userFacingSession);
-}
-
-function findSelectionFromState(stateObj) {
-  if (!stateObj || typeof stateObj !== 'object') return { ws: null, proj: null, agent: null };
-  const gpList = Array.isArray(stateObj.globalProjects) ? stateObj.globalProjects : [];
-  const wsList = Array.isArray(stateObj.workspaces) ? stateObj.workspaces : [];
-  let ws = null;
-  let proj = null;
-  if (stateObj.projId) {
-    proj = gpList.find((p) => p?.id === stateObj.projId) || null;
-    if (!proj) {
-      for (const w of wsList) {
-        const hit = (w?.projects || []).find((p) => p?.id === stateObj.projId);
-        if (hit) {
-          ws = w;
-          proj = hit;
-          break;
-        }
-      }
-    }
-  }
-  let agent = proj?.agents?.find((a) => a?.key === stateObj.agentKey) || null;
-  if (!agent && stateObj.agentKey) {
-    for (const gp of gpList) {
-      const hit = (gp?.agents || []).find((a) => a?.key === stateObj.agentKey);
-      if (hit) {
-        if (!proj) proj = gp;
-        agent = hit;
-        break;
-      }
-    }
-    if (!agent) {
-      for (const w of wsList) {
-        for (const p of w?.projects || []) {
-          const hit = (p?.agents || []).find((a) => a?.key === stateObj.agentKey);
-          if (hit) {
-            if (!ws) ws = w;
-            if (!proj) proj = p;
-            agent = hit;
-            break;
-          }
-        }
-        if (agent) break;
-      }
-    }
-  }
-  return { ws, proj, agent };
+  return isUserFacingSessionRole(role);
 }
 
 export function deriveNavLabel(stateObj) {
@@ -140,7 +96,7 @@ export function deriveNavLabel(stateObj) {
   if (stateObj.viewMode === 'approval-inbox') return '审批收件箱';
   if (stateObj.viewMode === 'memory-approvals') return '记忆中心';
   if (stateObj.viewMode === 'history') return '任务历史';
-  const { ws, proj, agent } = findSelectionFromState(stateObj);
+  const { ws, proj, agent } = resolveAuthoritativeSelection(stateObj);
   if (stateObj.viewMode === 'agent' && stateObj.activePanel && TAB_PANEL_KIND_SET.has(stateObj.activePanel)) {
     const scopeLabel = stateObj.scopeType === 'global'
       ? (proj?.name || '全局总控')
@@ -155,10 +111,8 @@ export function deriveNavLabel(stateObj) {
     return String(stateObj.selectedTaskId).slice(0, 16);
   }
   if (agent) return `${proj?.name ? `${proj.name} / ` : ''}${agent.name}`;
-  const role = resolveAgentRoleFromKey(stateObj.agentKey);
-  if (role === 'explicit') return `${proj?.name ? `${proj.name} / ` : ''}交互 Agent`;
-  if (role === 'implicit') return `${proj?.name ? `${proj.name} / ` : ''}隐式 Agent`;
-  if (role === 'ceo') return 'CEO';
+  const displayName = getAgentRoleDisplayName(stateObj.agentKey);
+  if (displayName) return `${proj?.name ? `${proj.name} / ` : ''}${displayName}`;
   if (proj) return proj.name;
   return 'CEO';
 }
@@ -507,7 +461,7 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
   if (
     stateObj.viewMode === 'agent'
     && !stateObj.activePanel
-    && isUserFacingMainSessionRole(resolveAgentRoleFromKey(stateObj.agentKey))
+    && isUserFacingMainSessionRole(roleFromAgentKey(stateObj.agentKey))
   ) {
     stateObj.selectedTaskId = null;
   }
@@ -643,28 +597,17 @@ export function isNavGuardCurrent(stateObj, guard, {
   return true;
 }
 
-const UI_AGENT_ROLE_SURFACE_TABLE = {
-  ceo: { interactiveComposer: true, userFacingSession: true, sessionSurfaceKey: 'user_facing_session' },
-  explicit: { interactiveComposer: true, userFacingSession: true, sessionSurfaceKey: 'user_facing_session' },
-  auditor: { interactiveComposer: true, userFacingSession: false },
-  tech_master: { interactiveComposer: true, userFacingSession: true, sessionSurfaceKey: 'isolated_direct_session' },
-  implicit: { interactiveComposer: false, userFacingSession: false },
-  memory: { interactiveComposer: false, userFacingSession: false },
-  patrol: { interactiveComposer: false, userFacingSession: false },
-};
-
 const OVERVIEW_VIEW_MODE_SET = new Set(OVERVIEW_VIEW_MODES);
 const TAB_PANEL_KIND_SET = new Set(TAB_PANEL_KINDS);
 
 function lookupAgentRoleSurface(agentRole) {
   const key = String(agentRole || '').toLowerCase();
   if (!key) return { hasRole: false, interactiveComposer: false, userFacingSession: false, sessionSurfaceKey: '' };
-  const row = UI_AGENT_ROLE_SURFACE_TABLE[key] || UI_AGENT_ROLE_SURFACE_TABLE.implicit;
   return {
     hasRole: true,
-    interactiveComposer: Boolean(row.interactiveComposer),
-    userFacingSession: Boolean(row.userFacingSession),
-    sessionSurfaceKey: String(row.sessionSurfaceKey || ''),
+    interactiveComposer: isInteractiveComposerRole(key),
+    userFacingSession: isUserFacingSessionRole(key),
+    sessionSurfaceKey: getSessionSurfaceKey(key),
   };
 }
 
@@ -808,11 +751,9 @@ export function resolveUiViewShell({
  * Merges `stateTasks` (`chat/history` tasks) with `allTasks` matching the implicit agent or project
  * so entering an Implicit Agent session NEVER renders a blank feed with only top pills.
  */
-const MULTI_INSTANCE_GROUP_ROLES = new Set(['implicit', 'auditor', 'memory', 'patrol']);
-
 export function resolveImplicitSessionFocus(agent, stateTasks = [], allTasks = [], selectedTaskId = null) {
   const roleKey = String(agent?.role || '').trim().toLowerCase();
-  if (!agent || !MULTI_INSTANCE_GROUP_ROLES.has(roleKey)) {
+  if (!agent || !isMultiInstanceGroupRole(roleKey)) {
     const focused = selectedTaskId
       ? (stateTasks.find((t) => t?.taskId === selectedTaskId)
         || allTasks.find((t) => t?.taskId === selectedTaskId)
@@ -843,7 +784,7 @@ export function resolveImplicitSessionFocus(agent, stateTasks = [], allTasks = [
     const matchesProjGroup = Boolean(
       projPrefix
       && t.projectId === projPrefix
-      && (roleKey === 'implicit'
+      && (isImplicitRole(roleKey)
         ? (taskRole === 'implicit' || Boolean(t.subagentRole))
         : (taskRole === roleKey || t.subagentRole === roleKey)),
     );

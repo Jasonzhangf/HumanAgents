@@ -5,6 +5,7 @@
 
 import { apiClient } from '../api/client.js';
 import { state, findCurrentSelection, resolveProjectAgentKey } from '../state/store.js';
+import { isAuditorRole, isCeoRole, isMemoryRole } from '../operators/agent-identity.js';
 import {
   esc,
   formatOwnerLabel,
@@ -62,7 +63,7 @@ function fmtTokens(n) {
 
 function normalizeProjectAgents(p) {
   const base = Array.isArray(p.agents) ? [...p.agents] : [];
-  const hasMem = base.some((a) => a.role === 'memory');
+  const hasMem = base.some((a) => isMemoryRole(a));
   if (!hasMem && p.id) {
     const memKey = resolveProjectAgentKey(p.id, 'memory');
     if (memKey) {
@@ -94,7 +95,7 @@ function tasksForAgent(agent, projId, isGlobal) {
   const pool = Array.isArray(state.allTasks) ? state.allTasks : [];
   const matched = pool.filter((t) => {
     if (t.agentKey === agentKey) return true;
-    if (!t.agentKey && isGlobal && agent.role === 'ceo' && (!t.projectId || t.projectId === projId)) return true;
+    if (!t.agentKey && isGlobal && isCeoRole(agent) && (!t.projectId || t.projectId === projId)) return true;
     return false;
   });
   return matched.sort(
@@ -314,7 +315,7 @@ export async function renderDebugPane(debugPaneEl, _agent, _taskId) {
   const prevChainScroll = debugPaneEl.querySelector('.debug-chain-pane')?.scrollTop || 0;
   const prevDebugFolds = captureFoldState(debugPaneEl);
 
-  const isAuditorAgent = _agent?.role === 'auditor';
+  const isAuditorAgent = isAuditorRole(_agent);
   let paneMode;
   if (isAuditorAgent) {
     if (state.debugPaneModeForAgentKey === _agent.key && (state.debugPaneMode === 'callchain' || state.debugPaneMode === 'context' || state.debugPaneMode === 'audit')) {

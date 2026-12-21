@@ -7,6 +7,7 @@
 
 import { apiClient } from '../api/client.js';
 import { state, findCurrentSelection } from '../state/store.js';
+import { isCeoRole, isProjectHubRole, isTechMasterRole } from '../operators/agent-identity.js';
 import { esc } from '../operators/task-tree.js';
 import { formatTimelineTimestamp } from '../operators/op-table.js';
 import { projectCheckpoint3Layers, renderMarkdown } from '../operators/checkpoint-view.js';
@@ -95,8 +96,8 @@ function collectScopedTasks({ agent, proj, tasks = [], allTasks = [], selectedTa
   }
   const agentKey = String(agent?.key || '').trim();
   const projId = String(proj?.id || '').trim();
-  const isTechMaster = agent?.role === 'tech_master';
-  const isExplicitOrCeo = agent?.role === 'explicit' || agent?.role === 'ceo';
+  const isTechMaster = isTechMasterRole(agent);
+  const isExplicitOrCeo = isProjectHubRole(agent) || isCeoRole(agent);
   return all.filter((t) => {
     if (isTechMaster) {
       return belongsToTechMasterSession(t, agentKey, poolMap);

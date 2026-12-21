@@ -249,13 +249,9 @@ pub const ROLE_USAGE_PROFILE_TABLE: &[RoleUsageProfileRow] = &[
     },
 ];
 
-/// Single authoritative table-driven lookup for whether a role is user-facing
-/// (`Ceo`, `Explicit`, or standalone `TechMaster`).
+/// Single authoritative table-driven lookup delegated to `ha_types::AGENT_ROLE_IDENTITY_TABLE`.
 pub fn is_user_facing_role(role: ConsoleAgentRole) -> bool {
-    appsdk_table_engine::find_rule(ROLE_USAGE_PROFILE_TABLE, |row| row.role == role)
-        .expect("ROLE_USAGE_PROFILE_TABLE must have unique roles")
-        .expect("ROLE_USAGE_PROFILE_TABLE must cover every ConsoleAgentRole")
-        .is_user_facing
+    ha_types::lookup_agent_role_identity(role).is_user_facing
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

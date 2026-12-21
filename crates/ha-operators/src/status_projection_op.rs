@@ -653,10 +653,7 @@ pub fn project_authoritative_status_snapshot_with_active(
         let agent_role = shared_actor_role_identity(&agent_key, None, t.is_design_member());
         let task_role =
             shared_actor_role_identity(&agent_key, t.subagent_role, t.is_design_member());
-        let is_explicit_or_ceo = agent_role.is_explicit
-            || agent_role.is_ceo
-            || ha_types::ConsoleAgentRole::from_agent_key(&agent_key)
-                == ha_types::ConsoleAgentRole::Explicit;
+        let is_explicit_or_ceo = agent_role.is_explicit || agent_role.is_ceo;
         let is_independent_audit = task_role.is_reviewer || task_role.is_auditor;
         let is_actively_reasoning = active_task_ids.contains(&t.task_id);
         let delegated_explicit_not_reasoning = is_explicit_or_ceo
@@ -1350,15 +1347,34 @@ pub fn export_ui_status_schema_json() -> serde_json::Value {
     }
 
     let mut agent_roles = Map::new();
-    for row in AGENT_ROLE_UI_META_TABLE {
+    let mut role_segment_aliases = Map::new();
+    for row in ha_types::AGENT_ROLE_IDENTITY_TABLE {
+        if row.segment != row.canonical_segment {
+            role_segment_aliases.insert(
+                row.segment.to_string(),
+                Value::String(row.canonical_segment.to_string()),
+            );
+            continue;
+        }
         agent_roles.insert(
-            row.key.to_string(),
+            row.canonical_segment.to_string(),
             json!({
+                "canonicalSegment": row.canonical_segment,
                 "shortLabel": row.short_label,
+                "displayName": row.display_name,
                 "isUserFacing": row.is_user_facing,
                 "isUserFacingSession": row.is_user_facing_session,
                 "isSingleSession": row.is_single_session,
+                "isControlPlane": row.is_control_plane,
+                "isProjectHub": row.is_project_hub,
+                "isInternalBg": row.is_internal_bg,
+                "isGlobalBgSingleton": row.is_global_bg_singleton,
+                "isMultiInstanceGroup": row.is_multi_instance_group,
+                "interactiveComposer": row.interactive_composer,
                 "pinnedModel": row.pinned_model,
+                "sessionTaskScope": row.session_task_scope,
+                "sessionSurfaceKey": row.session_surface_key,
+                "virtualPeerEligible": row.virtual_peer_eligible,
             }),
         );
     }
@@ -1382,6 +1398,8 @@ pub fn export_ui_status_schema_json() -> serde_json::Value {
         "designStatuses": design_statuses,
         "memoryStatuses": memory_statuses,
         "agentRoles": agent_roles,
+        "roleSegmentAliases": role_segment_aliases,
+        "globalProjectAliases": ha_types::global_project_aliases(),
         "clusterRoles": cluster_roles,
         "cliActiveTaskStatuses": cli_active_task_status_keys(),
         "sliceContracts": slice_contracts,
@@ -1464,7 +1482,7 @@ pub fn resolve_project_scoped_explicit_hub(
         registered_agents.is_empty() || registered_agents.contains(exp)
     });
     let origin_is_registered_user_facing =
-        is_user_facing_role(ha_types::ConsoleAgentRole::from_agent_key(origin))
+        ha_types::is_user_facing_agent_key(origin)
             && (registered_agents.is_empty() || registered_agents.contains(origin));
     let origin_is_same_project_registered_user_facing = origin_is_registered_user_facing
         && project_id.map(str::trim).is_some_and(|pid| {

@@ -1,4 +1,5 @@
 import { bindTypedChips, chip } from './typed-chip.js';
+import { findGlobalCeoEntry, findProjectHubAgent, isProjectHubRole } from './agent-identity.js';
 
 /**
  * AppSDK Four-Slot Pure Decision Circuit for UI Inspector & Project Center Panels (`inspector-panel-chips.js`).
@@ -990,12 +991,12 @@ function evaluatePatrolPanelPlan({
   browserTz = 'Asia/Shanghai',
 } = {}, coldOverride = null) {
   const pageCfg = coldOverride?.pageConfig || UI_PROJECT_CENTER_PAGE_CONFIG_TABLE;
-  const globalProj = (Array.isArray(globalProjects) ? globalProjects : [])[0] || null;
+  const { proj: globalProj, agent: ceoAgent } = findGlobalCeoEntry(globalProjects);
   const globalProjId = globalProj?.id || '';
-  const ceoAgentKey = globalProj?.agents?.find((a) => a.role === 'ceo')?.key || globalProj?.agents?.[0]?.key || '';
+  const ceoAgentKey = ceoAgent?.key || globalProj?.agents?.[0]?.key || '';
   const projectId = proj?.id || globalProjId;
   const isGlobalProj = !projectId || Boolean(globalProjId && projectId === globalProjId);
-  const projExplicitKey = proj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo')?.key || agent?.key || ceoAgentKey;
+  const projExplicitKey = findProjectHubAgent(proj)?.key || agent?.key || ceoAgentKey;
   const defaultDeliverTarget = isGlobalProj ? ceoAgentKey : projExplicitKey;
 
   const tzChoices = Array.from(new Set([browserTz || 'Asia/Shanghai', ...pageCfg.patrolDefaultTimezones]));
@@ -1011,7 +1012,7 @@ function evaluatePatrolPanelPlan({
   }
   for (const ws of (Array.isArray(workspaces) ? workspaces : [])) {
     for (const wp of (ws.projects || [])) {
-      const expKey = wp.agents?.find((a) => a.role === 'explicit')?.key || '';
+      const expKey = wp.agents?.find((a) => isProjectHubRole(a))?.key || '';
       if (expKey && !deliverOptions.some((o) => o.key === expKey)) {
         deliverOptions.push({ key: expKey, label: `${ws.name} / ${wp.name} 交互 Agent (${expKey})` });
       }
@@ -1112,8 +1113,7 @@ function evaluateProjectScopeSelectionPlan({
   const targetProj = allProjs.find((p) => p.id === pid) || null;
   const scopeType = globals.some((p) => p.id === pid) ? 'global' : 'workspace';
   const explicitAgent = explicitAgentOverride
-    || targetProj?.agents?.find((a) => a.role === 'explicit' || a.role === 'ceo')?.key
-    || targetProj?.agents?.[0]?.key
+    || findProjectHubAgent(targetProj)?.key
     || null;
   const targetTab = panelKind || 'overview';
   return {

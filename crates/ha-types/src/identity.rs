@@ -163,25 +163,327 @@ pub const DEFAULT_GLOBAL_MEMORY_AGENT_KEY: &str = "global:memory";
 pub const LEGACY_GLOBAL_PROJECT_ID: &str = "gp-mvp";
 pub const PENDING_REQUIREMENT_TITLE: &str = "新需求（命名中）";
 
-pub fn is_global_project(project_id: &str) -> bool {
-    project_id == DEFAULT_GLOBAL_PROJECT_ID || project_id == LEGACY_GLOBAL_PROJECT_ID
+pub struct GlobalProjectAliasRow {
+    pub alias: &'static str,
+    pub canonical_id: &'static str,
 }
 
-pub const fn is_global_singleton_role(role: ConsoleAgentRole) -> bool {
-    matches!(role, ConsoleAgentRole::Memory | ConsoleAgentRole::Patrol)
+// @table:protocols object=GlobalProjectAlias module=ha-types
+pub const GLOBAL_PROJECT_ALIAS_TABLE: &[GlobalProjectAliasRow] = &[
+    GlobalProjectAliasRow {
+        alias: DEFAULT_GLOBAL_PROJECT_ID,
+        canonical_id: DEFAULT_GLOBAL_PROJECT_ID,
+    },
+    GlobalProjectAliasRow {
+        alias: LEGACY_GLOBAL_PROJECT_ID,
+        canonical_id: DEFAULT_GLOBAL_PROJECT_ID,
+    },
+];
+
+pub fn global_project_aliases() -> Vec<&'static str> {
+    GLOBAL_PROJECT_ALIAS_TABLE.iter().map(|r| r.alias).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpecialActorIdentityRow {
+    pub actor_key: &'static str,
+    pub display_name: &'static str,
+}
+
+// @table:protocols object=SpecialActorIdentity module=ha-types
+pub const SPECIAL_ACTOR_IDENTITY_TABLE: &[SpecialActorIdentityRow] = &[
+    SpecialActorIdentityRow {
+        actor_key: "",
+        display_name: "默认执行器",
+    },
+    SpecialActorIdentityRow {
+        actor_key: "user",
+        display_name: "用户（待回复）",
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentRoleIdentityRow {
+    pub segment: &'static str,
+    pub canonical_segment: &'static str,
+    pub role: Option<ConsoleAgentRole>,
+    pub display_name: &'static str,
+    pub short_label: &'static str,
+    pub is_user_facing: bool,
+    pub is_user_facing_session: bool,
+    pub is_single_session: bool,
+    pub is_control_plane: bool,
+    pub is_project_hub: bool,
+    pub is_internal_bg: bool,
+    pub is_global_bg_singleton: bool,
+    pub is_multi_instance_group: bool,
+    pub interactive_composer: bool,
+    pub pinned_model: bool,
+    pub session_task_scope: &'static str,
+    pub session_surface_key: &'static str,
+    pub virtual_peer_eligible: bool,
+}
+
+// @table:protocols object=AgentIdentity module=ha-types
+pub const AGENT_ROLE_IDENTITY_TABLE: &[AgentRoleIdentityRow] = &[
+    AgentRoleIdentityRow {
+        segment: "ceo",
+        canonical_segment: "ceo",
+        role: Some(ConsoleAgentRole::Ceo),
+        display_name: "CEO",
+        short_label: "CEO",
+        is_user_facing: true,
+        is_user_facing_session: true,
+        is_single_session: true,
+        is_control_plane: true,
+        is_project_hub: false,
+        is_internal_bg: false,
+        is_global_bg_singleton: false,
+        is_multi_instance_group: false,
+        interactive_composer: true,
+        pinned_model: false,
+        session_task_scope: "ceo_direct_session",
+        session_surface_key: "user_facing_session",
+        virtual_peer_eligible: false,
+    },
+    AgentRoleIdentityRow {
+        segment: "explicit",
+        canonical_segment: "explicit",
+        role: Some(ConsoleAgentRole::Explicit),
+        display_name: "交互 Agent",
+        short_label: "交互",
+        is_user_facing: true,
+        is_user_facing_session: true,
+        is_single_session: true,
+        is_control_plane: true,
+        is_project_hub: true,
+        is_internal_bg: false,
+        is_global_bg_singleton: false,
+        is_multi_instance_group: false,
+        interactive_composer: true,
+        pinned_model: false,
+        session_task_scope: "hub",
+        session_surface_key: "user_facing_session",
+        virtual_peer_eligible: false,
+    },
+    AgentRoleIdentityRow {
+        segment: "interaction",
+        canonical_segment: "explicit",
+        role: Some(ConsoleAgentRole::Explicit),
+        display_name: "交互 Agent",
+        short_label: "交互",
+        is_user_facing: true,
+        is_user_facing_session: true,
+        is_single_session: true,
+        is_control_plane: true,
+        is_project_hub: true,
+        is_internal_bg: false,
+        is_global_bg_singleton: false,
+        is_multi_instance_group: false,
+        interactive_composer: true,
+        pinned_model: false,
+        session_task_scope: "hub",
+        session_surface_key: "user_facing_session",
+        virtual_peer_eligible: false,
+    },
+    AgentRoleIdentityRow {
+        segment: "implicit",
+        canonical_segment: "implicit",
+        role: Some(ConsoleAgentRole::Implicit),
+        display_name: "隐式编排 Agent",
+        short_label: "隐式",
+        is_user_facing: false,
+        is_user_facing_session: false,
+        is_single_session: false,
+        is_control_plane: false,
+        is_project_hub: false,
+        is_internal_bg: false,
+        is_global_bg_singleton: false,
+        is_multi_instance_group: true,
+        interactive_composer: false,
+        pinned_model: false,
+        session_task_scope: "own_only",
+        session_surface_key: "",
+        virtual_peer_eligible: false,
+    },
+    AgentRoleIdentityRow {
+        segment: "memory",
+        canonical_segment: "memory",
+        role: Some(ConsoleAgentRole::Memory),
+        display_name: "记忆 Agent",
+        short_label: "记忆",
+        is_user_facing: false,
+        is_user_facing_session: false,
+        is_single_session: false,
+        is_control_plane: false,
+        is_project_hub: false,
+        is_internal_bg: true,
+        is_global_bg_singleton: true,
+        is_multi_instance_group: true,
+        interactive_composer: false,
+        pinned_model: false,
+        session_task_scope: "own_only",
+        session_surface_key: "",
+        virtual_peer_eligible: false,
+    },
+    AgentRoleIdentityRow {
+        segment: "patrol",
+        canonical_segment: "patrol",
+        role: Some(ConsoleAgentRole::Patrol),
+        display_name: "全局巡检 Agent",
+        short_label: "巡检",
+        is_user_facing: false,
+        is_user_facing_session: false,
+        is_single_session: false,
+        is_control_plane: false,
+        is_project_hub: false,
+        is_internal_bg: true,
+        is_global_bg_singleton: true,
+        is_multi_instance_group: true,
+        interactive_composer: false,
+        pinned_model: false,
+        session_task_scope: "own_only",
+        session_surface_key: "",
+        virtual_peer_eligible: false,
+    },
+    AgentRoleIdentityRow {
+        segment: "auditor",
+        canonical_segment: "auditor",
+        role: Some(ConsoleAgentRole::Auditor),
+        display_name: "深度审计 Auditor",
+        short_label: "审计",
+        is_user_facing: false,
+        is_user_facing_session: true,
+        is_single_session: false,
+        is_control_plane: false,
+        is_project_hub: false,
+        is_internal_bg: true,
+        is_global_bg_singleton: false,
+        is_multi_instance_group: true,
+        interactive_composer: true,
+        pinned_model: true,
+        session_task_scope: "own_only",
+        session_surface_key: "",
+        virtual_peer_eligible: true,
+    },
+    AgentRoleIdentityRow {
+        segment: "tech_master",
+        canonical_segment: "tech_master",
+        role: Some(ConsoleAgentRole::TechMaster),
+        display_name: "技术大师 TechMaster",
+        short_label: "技术大师",
+        is_user_facing: true,
+        is_user_facing_session: true,
+        is_single_session: true,
+        is_control_plane: true,
+        is_project_hub: false,
+        is_internal_bg: false,
+        is_global_bg_singleton: false,
+        is_multi_instance_group: false,
+        interactive_composer: true,
+        pinned_model: false,
+        session_task_scope: "isolated_direct_session",
+        session_surface_key: "isolated_direct_session",
+        virtual_peer_eligible: true,
+    },
+    AgentRoleIdentityRow {
+        segment: "reviewer",
+        canonical_segment: "reviewer",
+        role: None,
+        display_name: "独立 Reviewer",
+        short_label: "审查",
+        is_user_facing: false,
+        is_user_facing_session: false,
+        is_single_session: false,
+        is_control_plane: false,
+        is_project_hub: false,
+        is_internal_bg: false,
+        is_global_bg_singleton: false,
+        is_multi_instance_group: false,
+        interactive_composer: false,
+        pinned_model: false,
+        session_task_scope: "own_only",
+        session_surface_key: "",
+        virtual_peer_eligible: true,
+    },
+];
+
+pub fn lookup_agent_role_identity(role: ConsoleAgentRole) -> &'static AgentRoleIdentityRow {
+    appsdk_table_engine::find_rule(AGENT_ROLE_IDENTITY_TABLE, |row| {
+        row.role == Some(role) && row.segment == row.canonical_segment
+    })
+    .expect("AGENT_ROLE_IDENTITY_TABLE must have unique canonical ConsoleAgentRole rows")
+    .expect("AGENT_ROLE_IDENTITY_TABLE must cover every ConsoleAgentRole variant")
+}
+
+pub fn lookup_agent_role_identity_by_segment(
+    segment: &str,
+) -> Option<&'static AgentRoleIdentityRow> {
+    let trimmed = segment.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    appsdk_table_engine::find_rule(AGENT_ROLE_IDENTITY_TABLE, |row| {
+        row.segment.eq_ignore_ascii_case(trimmed)
+    })
+    .expect("AGENT_ROLE_IDENTITY_TABLE must have unique segments")
+}
+
+pub fn extract_role_segment(agent_key: &str) -> Option<&str> {
+    let trimmed = agent_key.trim();
+    let (_, seg) = trimmed.rsplit_once(':')?;
+    let seg = seg.trim();
+    (!seg.is_empty()).then_some(seg)
+}
+
+pub fn lookup_agent_role_identity_by_key(agent_key: &str) -> Option<&'static AgentRoleIdentityRow> {
+    extract_role_segment(agent_key).and_then(lookup_agent_role_identity_by_segment)
+}
+
+pub fn try_parse_agent_role_from_key(agent_key: &str) -> Option<ConsoleAgentRole> {
+    lookup_agent_role_identity_by_key(agent_key).and_then(|row| row.role)
+}
+
+pub fn is_user_facing_agent_key(agent_key: &str) -> bool {
+    lookup_agent_role_identity_by_key(agent_key).is_some_and(|row| row.is_user_facing)
+}
+
+pub fn is_internal_bg_agent_key(agent_key: &str) -> bool {
+    lookup_agent_role_identity_by_key(agent_key).is_some_and(|row| row.is_internal_bg)
+}
+
+pub fn is_global_bg_singleton_agent_key(agent_key: &str) -> bool {
+    lookup_agent_role_identity_by_key(agent_key).is_some_and(|row| row.is_global_bg_singleton)
+}
+
+pub fn is_tech_master_agent_key(agent_key: &str) -> bool {
+    try_parse_agent_role_from_key(agent_key) == Some(ConsoleAgentRole::TechMaster)
+}
+
+pub fn is_global_project(project_id: &str) -> bool {
+    let trimmed = project_id.trim();
+    appsdk_table_engine::find_rule(GLOBAL_PROJECT_ALIAS_TABLE, |row| row.alias == trimmed)
+        .expect("GLOBAL_PROJECT_ALIAS_TABLE must have unique aliases")
+        .is_some()
+}
+
+pub fn is_global_singleton_role(role: ConsoleAgentRole) -> bool {
+    lookup_agent_role_identity(role).is_global_bg_singleton
 }
 
 pub fn canonical_project_id(project_id: &str) -> &str {
     let trimmed = project_id.trim();
-    if trimmed.is_empty() || is_global_project(trimmed) {
-        DEFAULT_GLOBAL_PROJECT_ID
-    } else {
-        trimmed
+    if trimmed.is_empty() {
+        return DEFAULT_GLOBAL_PROJECT_ID;
     }
+    appsdk_table_engine::find_rule(GLOBAL_PROJECT_ALIAS_TABLE, |row| row.alias == trimmed)
+        .expect("GLOBAL_PROJECT_ALIAS_TABLE must have unique aliases")
+        .map(|row| row.canonical_id)
+        .unwrap_or(trimmed)
 }
 
 pub fn is_ceo_agent(agent_key: &str) -> bool {
-    ConsoleAgentRole::from_agent_key(agent_key) == ConsoleAgentRole::Ceo
+    try_parse_agent_role_from_key(agent_key) == Some(ConsoleAgentRole::Ceo)
 }
 
 pub fn project_id_from_agent_key(agent_key: &str) -> &str {
@@ -190,14 +492,15 @@ pub fn project_id_from_agent_key(agent_key: &str) -> &str {
 
 pub fn agent_key_for_project(project_id: &str, role: ConsoleAgentRole) -> String {
     let pid = canonical_project_id(project_id);
-    match role {
-        ConsoleAgentRole::Ceo => DEFAULT_CEO_AGENT_KEY.to_string(),
-        ConsoleAgentRole::Explicit => default_explicit_agent_for_project(pid),
-        ConsoleAgentRole::Implicit => format!("{pid}:implicit"),
-        ConsoleAgentRole::Memory => DEFAULT_GLOBAL_MEMORY_AGENT_KEY.to_string(),
-        ConsoleAgentRole::Patrol => DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string(),
-        ConsoleAgentRole::Auditor => format!("{pid}:auditor"),
-        ConsoleAgentRole::TechMaster => format!("{pid}:tech_master"),
+    let row = lookup_agent_role_identity(role);
+    if role == ConsoleAgentRole::Ceo {
+        DEFAULT_CEO_AGENT_KEY.to_string()
+    } else if role == ConsoleAgentRole::Explicit {
+        default_explicit_agent_for_project(pid)
+    } else if row.is_global_bg_singleton {
+        format!("{DEFAULT_GLOBAL_PROJECT_ID}:{}", row.canonical_segment)
+    } else {
+        format!("{pid}:{}", row.canonical_segment)
     }
 }
 
@@ -253,32 +556,16 @@ pub fn sanitize_agent_dir_key(agent_key: &str) -> String {
 }
 
 pub fn display_name_for_agent_key(agent_key: &str) -> String {
-    if agent_key.is_empty() {
-        return "默认执行器".to_string();
+    if let Some(special) =
+        appsdk_table_engine::find_rule(SPECIAL_ACTOR_IDENTITY_TABLE, |row| {
+            row.actor_key == agent_key
+        })
+        .expect("SPECIAL_ACTOR_IDENTITY_TABLE must have unique actor keys")
+    {
+        return special.display_name.to_string();
     }
-    if agent_key == "user" {
-        return "用户（待回复）".to_string();
-    }
-    if agent_key.ends_with(":explicit") || agent_key.ends_with(":interaction") {
-        return "交互 Agent".to_string();
-    }
-    if agent_key.ends_with(":implicit") {
-        return "隐式编排 Agent".to_string();
-    }
-    if agent_key.ends_with(":memory") {
-        return "记忆 Agent".to_string();
-    }
-    if agent_key.ends_with(":patrol") {
-        return "全局巡检 Agent".to_string();
-    }
-    if agent_key.ends_with(":auditor") {
-        return "深度审计 Auditor".to_string();
-    }
-    if agent_key.ends_with(":tech_master") {
-        return "技术大师 TechMaster".to_string();
-    }
-    if agent_key.ends_with(":ceo") {
-        return "CEO".to_string();
+    if let Some(row) = lookup_agent_role_identity_by_key(agent_key) {
+        return row.display_name.to_string();
     }
     agent_key.to_string()
 }
@@ -296,34 +583,21 @@ pub enum ConsoleAgentRole {
 }
 
 impl ConsoleAgentRole {
-    pub fn from_agent_key(agent_key: &str) -> Self {
-        if agent_key.ends_with(":ceo") {
-            Self::Ceo
-        } else if agent_key.ends_with(":implicit") {
-            Self::Implicit
-        } else if agent_key.ends_with(":memory") {
-            Self::Memory
-        } else if agent_key.ends_with(":patrol") {
-            Self::Patrol
-        } else if agent_key.ends_with(":auditor") {
-            Self::Auditor
-        } else if agent_key.ends_with(":tech_master") {
-            Self::TechMaster
-        } else {
-            Self::Explicit
-        }
+    /// Strict table-driven role lookup. Returns `None` for empty, special (`user`),
+    /// non-`ConsoleAgentRole` (`reviewer`), or unknown suffixes.
+    pub fn try_from_agent_key(agent_key: &str) -> Option<Self> {
+        try_parse_agent_role_from_key(agent_key)
     }
 
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Ceo => "ceo",
-            Self::Explicit => "explicit",
-            Self::Implicit => "implicit",
-            Self::Memory => "memory",
-            Self::Patrol => "patrol",
-            Self::Auditor => "auditor",
-            Self::TechMaster => "tech_master",
-        }
+    /// Legacy compatibility wrapper delegating to [`Self::try_from_agent_key`].
+    /// New authorization/control-plane/routing checks MUST use [`Self::try_from_agent_key`]
+    /// or [`is_user_facing_agent_key`].
+    pub fn from_agent_key(agent_key: &str) -> Self {
+        Self::try_from_agent_key(agent_key).unwrap_or(Self::Explicit)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        lookup_agent_role_identity(self).canonical_segment
     }
 }
 
@@ -429,16 +703,9 @@ pub struct CanonicalAgentKey {
 }
 
 impl CanonicalAgentKey {
-    /// Whether this key is a user-facing (Explicit / CEO) agent, i.e. one an external
-    /// request boundary may legitimately target.
+    /// Whether this key is a user-facing session agent according to `AGENT_ROLE_IDENTITY_TABLE`.
     pub fn is_user_facing(&self) -> bool {
-        matches!(
-            self.role,
-            ConsoleAgentRole::Ceo
-                | ConsoleAgentRole::Explicit
-                | ConsoleAgentRole::Auditor
-                | ConsoleAgentRole::TechMaster
-        )
+        lookup_agent_role_identity(self.role).is_user_facing_session
     }
 }
 
@@ -482,16 +749,12 @@ pub fn parse_canonical_agent_key(raw: &str) -> Result<CanonicalAgentKey, AgentKe
     if role_raw.is_empty() {
         return Err(reject(AgentKeyParseReason::EmptyRoleSegment));
     }
-    let (role, canonical_role_seg) = match role_raw {
-        "ceo" => (ConsoleAgentRole::Ceo, "ceo"),
-        "explicit" | "interaction" => (ConsoleAgentRole::Explicit, "explicit"),
-        "implicit" => (ConsoleAgentRole::Implicit, "implicit"),
-        "memory" => (ConsoleAgentRole::Memory, "memory"),
-        "patrol" => (ConsoleAgentRole::Patrol, "patrol"),
-        "auditor" => (ConsoleAgentRole::Auditor, "auditor"),
-        "tech_master" => (ConsoleAgentRole::TechMaster, "tech_master"),
+    let row = match lookup_agent_role_identity_by_segment(role_raw) {
+        Some(row) if row.segment == role_raw && row.role.is_some() => row,
         _ => return Err(reject(AgentKeyParseReason::UnknownRoleSegment)),
     };
+    let role = row.role.expect("guarded by row.role.is_some()");
+    let canonical_role_seg = row.canonical_segment;
     let project_id = canonical_project_id(project_raw).to_string();
     let canonical = format!("{project_id}:{canonical_role_seg}");
     Ok(CanonicalAgentKey {

@@ -24,6 +24,7 @@ import { createSingleExitRenderer } from './operators/ui-state-dag.js';
 import { createRuntimeSyncController } from './operators/runtime-sync.js';
 import { createNodePool } from './api/node-pool.js';
 import { state, findCurrentSelection } from './state/store.js';
+import { findGlobalCeoEntry, findProjectHubAgent } from './operators/agent-identity.js';
 import { renderSidebar } from './views/sidebar-view.js';
 import { computeStatusSnapshot, selectAgentStatus } from './operators/status-selector.js';
 import {
@@ -188,7 +189,7 @@ function renderView() {
     if (roBar && !isUserInputAllowed) {
       const roText = document.getElementById('non-explicit-readonly-text');
       const jumpBtn = document.getElementById('jump-back-explicit-btn');
-      const explicitAgent = (proj?.agents || []).find((a) => a.role === 'ceo' || a.role === 'explicit');
+      const explicitAgent = findProjectHubAgent(proj);
       if (roText) roText.textContent = `只读观测视图 · 所有对话入口统一由 ${explicitAgent?.name || '交互 Agent'} 承接`;
       if (jumpBtn && explicitAgent) {
         jumpBtn.onclick = () => {
@@ -305,9 +306,7 @@ document.addEventListener('click', (ev) => {
 });
 
 const focusGlobalCeoSession = () => {
-  const globals = Array.isArray(state.globalProjects) ? state.globalProjects : [];
-  const globalProj = globals.find((p) => p?.id === 'global') || globals[0] || null;
-  const ceoAgent = globalProj?.agents?.find((a) => a?.role === 'ceo') || null;
+  const { proj: globalProj, agent: ceoAgent } = findGlobalCeoEntry(state.globalProjects);
   abortInFlightNavigationReads();
   applyUiNavTransition(state, 'select_agent', {
     agentKey: ceoAgent?.key || 'global:ceo',

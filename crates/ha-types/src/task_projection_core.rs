@@ -6,8 +6,8 @@
 //! semantic dot and action chips.
 
 use crate::{
-    is_global_project, ConsoleAgentRole, SubagentRole, TaskSnapshot, TaskStage, TaskStatus,
-    DEFAULT_CEO_AGENT_KEY,
+    is_global_project, lookup_agent_role_identity_by_key, ConsoleAgentRole, SubagentRole,
+    TaskSnapshot, TaskStage, TaskStatus, DEFAULT_CEO_AGENT_KEY,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -104,26 +104,70 @@ pub struct ActorRoleIdentity {
     pub is_control_plane: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubagentRoleIdentityRow {
+    pub role: SubagentRole,
+    pub is_reviewer: bool,
+    pub is_worker: bool,
+    pub is_auditor: bool,
+    pub is_tech_master: bool,
+}
+
+// @table:protocols object=SubagentRoleIdentity module=ha-types
+pub const SUBAGENT_ROLE_IDENTITY_TABLE: &[SubagentRoleIdentityRow] = &[
+    SubagentRoleIdentityRow {
+        role: SubagentRole::Reviewer,
+        is_reviewer: true,
+        is_worker: false,
+        is_auditor: false,
+        is_tech_master: false,
+    },
+    SubagentRoleIdentityRow {
+        role: SubagentRole::Worker,
+        is_reviewer: false,
+        is_worker: true,
+        is_auditor: false,
+        is_tech_master: false,
+    },
+    SubagentRoleIdentityRow {
+        role: SubagentRole::Auditor,
+        is_reviewer: false,
+        is_worker: false,
+        is_auditor: true,
+        is_tech_master: false,
+    },
+    SubagentRoleIdentityRow {
+        role: SubagentRole::TechMaster,
+        is_reviewer: false,
+        is_worker: false,
+        is_auditor: false,
+        is_tech_master: true,
+    },
+];
+
+pub fn lookup_subagent_role_identity(role: SubagentRole) -> &'static SubagentRoleIdentityRow {
+    appsdk_table_engine::find_rule(SUBAGENT_ROLE_IDENTITY_TABLE, |row| row.role == role)
+        .expect("SUBAGENT_ROLE_IDENTITY_TABLE must have unique roles")
+        .expect("SUBAGENT_ROLE_IDENTITY_TABLE must cover every SubagentRole variant")
+}
+
 pub fn actor_role_identity(
     actor_key: &str,
     subagent_role: Option<SubagentRole>,
     is_design_member: bool,
 ) -> ActorRoleIdentity {
-    let trimmed = actor_key.trim();
-    let slot = trimmed.rsplit(':').next().unwrap_or("").trim();
-    let is_ceo = slot.eq_ignore_ascii_case("ceo");
-    let is_explicit = slot.eq_ignore_ascii_case("explicit");
-    let is_implicit = slot.eq_ignore_ascii_case("implicit") && subagent_role.is_none();
-    let is_reviewer = matches!(subagent_role, Some(SubagentRole::Reviewer));
-    let is_worker = matches!(subagent_role, Some(SubagentRole::Worker));
-    let is_auditor = matches!(subagent_role, Some(SubagentRole::Auditor));
-    let is_tech_master = matches!(subagent_role, Some(SubagentRole::TechMaster));
-    let console_role = ConsoleAgentRole::from_agent_key(trimmed);
-    let is_control_plane = !is_design_member
-        && matches!(
-            console_role,
-            ConsoleAgentRole::Ceo | ConsoleAgentRole::Explicit | ConsoleAgentRole::TechMaster
-        );
+    let role_row = lookup_agent_role_identity_by_key(actor_key);
+    let parsed_role = role_row.and_then(|row| row.role);
+    let sub_row = subagent_role.map(lookup_subagent_role_identity);
+    let is_ceo = parsed_role == Some(ConsoleAgentRole::Ceo);
+    let is_explicit = parsed_role == Some(ConsoleAgentRole::Explicit);
+    let is_implicit = parsed_role == Some(ConsoleAgentRole::Implicit) && subagent_role.is_none();
+    let is_reviewer = sub_row.is_some_and(|r| r.is_reviewer);
+    let is_worker = sub_row.is_some_and(|r| r.is_worker);
+    let is_auditor = sub_row.is_some_and(|r| r.is_auditor);
+    let is_tech_master =
+        sub_row.is_some_and(|r| r.is_tech_master) || parsed_role == Some(ConsoleAgentRole::TechMaster);
+    let is_control_plane = !is_design_member && role_row.is_some_and(|r| r.is_control_plane);
     ActorRoleIdentity {
         is_ceo,
         is_explicit,

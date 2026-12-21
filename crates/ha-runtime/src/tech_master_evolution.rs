@@ -1085,7 +1085,7 @@ impl KernelRuntime {
                 || t.snapshot
                     .agent_key
                     .as_deref()
-                    .is_some_and(|k| k.ends_with(":tech_master"));
+                    .is_some_and(ha_types::is_tech_master_agent_key);
             let is_periodic_retro = t
                 .snapshot
                 .dispatch_purpose
