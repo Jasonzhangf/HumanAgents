@@ -511,64 +511,18 @@ impl KernelRuntime {
         children_by_parent: &HashMap<&str, Vec<&TaskSnapshot>>,
         task: &TaskSnapshot,
     ) -> ha_operators::review_op::ReviewTier {
-        use ha_operators::review_op::{
-            collect_task_changed_paths_pure, path_is_docs_or_minor_config,
-            path_is_high_risk_review_surface, ReviewTier,
-        };
         use ha_operators::subjects::s5_turn_verification::{
-            s5_review_tier_plan, ReviewTierDelegationFacts, ReviewTierPlanMode,
-            ReviewTierPlanRequest,
+            s5_task_path_review_tier_plan, S5ReviewTierPlanPolicyTable, TaskPathReviewTierRequest,
         };
-        let mut descendants: Vec<&TaskSnapshot> = Vec::new();
-        let mut visited: std::collections::HashSet<&str> =
-            std::collections::HashSet::from([task.task_id.as_str()]);
-        let mut queue: std::collections::VecDeque<&str> =
-            std::collections::VecDeque::from([task.task_id.as_str()]);
-        while let Some(cur) = queue.pop_front() {
-            if let Some(kids) = children_by_parent.get(cur) {
-                for &k in kids {
-                    if !k.archived
-                        && k.subagent_role != Some(ha_types::SubagentRole::Reviewer)
-                        && visited.insert(k.task_id.as_str())
-                    {
-                        descendants.push(k);
-                        queue.push_back(k.task_id.as_str());
-                    }
-                }
-            }
-        }
-        let changed_paths = collect_task_changed_paths_pure(task, descendants.iter().copied());
-        let mut has_pass = false;
-        let mut has_fail = false;
-        for snap in std::iter::once(task).chain(descendants) {
-            match snap.latest_verification.as_ref() {
-                Some((true, _)) => has_pass = true,
-                Some((false, _)) => has_fail = true,
-                None => {}
-            }
-        }
-        let request = ReviewTierPlanRequest {
-            mode: ReviewTierPlanMode::TaskPaths,
-            has_recorded_paths: !changed_paths.is_empty(),
-            touches_high_risk_surface: changed_paths
-                .iter()
-                .any(|p| path_is_high_risk_review_surface(p)),
-            is_docs_or_config_only: !changed_paths.is_empty()
-                && changed_paths
-                    .iter()
-                    .all(|p| path_is_docs_or_minor_config(p)),
-            changed_file_count_le_3: changed_paths.len()
-                <= ha_config::prompt_kernel_table::REVIEW_TIER_L0_MAX_FILES,
-            has_mechanical_verification: has_pass && !has_fail,
-            precomputed_tier: ReviewTier::L1ConsolidatedRoot,
-            delegation: ReviewTierDelegationFacts::default(),
-        };
-        s5_review_tier_plan()
+        s5_task_path_review_tier_plan()
             .run(
-                &ha_operators::subjects::s5_turn_verification::S5ReviewTierPlanPolicyTable,
-                request,
+                &S5ReviewTierPlanPolicyTable,
+                TaskPathReviewTierRequest {
+                    task,
+                    children_by_parent,
+                },
             )
-            .expect("s5_review_tier_plan must decide every valid task-path request")
+            .expect("S5TaskPathReviewTierPlan must decide every valid task-path request")
             .tier
     }
 

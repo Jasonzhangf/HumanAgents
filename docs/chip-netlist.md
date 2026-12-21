@@ -84,6 +84,7 @@
 | `S5ReviewAcceptance` | Turn | `S5ReviewAcceptancePolicyTable` | review_acceptance_request -> `ValidateReviewSubject`(validated_review_subject) -> `AdjudicateEngineeringDelivery`(admitted_review_acceptance) | Pure | - | `crates/ha-operators/src/subjects/s5_turn_verification/review_acceptance.rs:169` |
 | `S5ReviewTierPlan` | ReviewDelegationGate, ReviewTierMode, Turn | `S5ReviewTierPlanPolicyTable` | review_tier_plan_request -> `PlanReviewTier`(planned_review_tier) -> `EvaluateReviewDelegationGate`(review_tier_plan_decision) | Pure | - | `crates/ha-operators/src/subjects/s5_turn_verification/review_tier.rs:133` |
 | `S5StreamStepRoute` | StreamStepEntryRoute, StreamStepRoute, Turn | `S5StreamStepRoutePolicyTable` | stream_step_route_request -> `EvaluateTurnStepGuard`(guarded_turn_step) -> `RouteBackendOrModelStep`(admitted_stream_step_route) | Pure | - | `crates/ha-operators/src/subjects/s5_turn_verification/stream_step_route.rs:441` |
+| `S5TaskPathReviewTierPlan` | Task, Turn | `S5ReviewTierPlanPolicyTable` | task_path_review_tier_request -> `CollectTaskPathReviewFacts`(task_path_review_tier_facts) -> `DecideTaskPathReviewTier`(task_path_review_tier_decision) | Pure | - | `crates/ha-operators/src/subjects/s5_turn_verification/task_review_tier.rs:97` |
 | `S5ToolExecGate` | Turn | `S5ToolExecGatePolicyTable` | tool_exec_gate_request -> `AssembleEffectiveSandbox`(assembled_sandbox_context) -> `FilterAuthorizedToolCalls`(filtered_tool_calls) -> `PlanToolBatchExecution`(admitted_tool_batch) | Pure | - | `crates/ha-operators/src/subjects/s5_turn_verification/tool_exec_gate.rs:126` |
 | `S6ApprovalResolutionPlan` | Approval, ApprovalDecisionVerb, ApprovalResolutionDisposition | `S6ApprovalResolutionPolicyTable` | approval_resolution_request -> `L0FsmGuard`(validated_approval_resolution) -> `AdjudicateApprovalDisposition`(adjudicated_approval_resolution) -> `SynthesizeApprovalExecutionPlan`(admitted_approval_resolution_plan) | Pure | - | `crates/ha-operators/src/subjects/s6_escalation_intake/approval_resolution.rs:557` |
 | `S6ChatIntakeRoute` | ChatIntake | `ChatIntakeContext` | chat_intake_route_request -> `ValidateChatIntakeInput`(validated_chat_intake) -> `AdjudicateChatIntakeDispatch`(admitted_chat_intake_route) | Pure | - | `crates/ha-operators/src/subjects/s6_escalation_intake/chat_intake_route.rs:325` |
@@ -150,4 +151,4 @@
 
 ## Registry & Reuse Metrics
 
-- Registered chips: 153 (L0: 8, L1: 24, L2: 121)  |  Reused step fns: 9  |  1-chip shells: 0  |  Empty cold `()`: 0
+- Registered chips: 154 (L0: 8, L1: 24, L2: 122)  |  Reused step fns: 9  |  1-chip shells: 0  |  Empty cold `()`: 0

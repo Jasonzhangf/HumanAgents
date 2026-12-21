@@ -176,6 +176,7 @@ pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
     compiled_chip("s5_review_acceptance", "s5_turn_verification"),
     compiled_chip("s5_checkpoint_rotation_response", "s5_turn_verification"),
     compiled_chip("s5_review_tier_plan", "s5_turn_verification"),
+    compiled_chip("s5_task_path_review_tier_plan", "s5_turn_verification"),
     // s6: escalation & intake (6)
     compiled_chip("s6_escalation_triage", "s6_escalation_intake"),
     compiled_chip("s6_inbox_intake", "s6_escalation_intake"),

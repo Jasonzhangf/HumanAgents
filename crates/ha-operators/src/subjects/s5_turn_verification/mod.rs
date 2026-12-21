@@ -52,6 +52,7 @@ pub mod checkpoint_rotation;
 pub mod review_acceptance;
 pub mod review_tier;
 pub mod stream_step_route;
+pub mod task_review_tier;
 pub mod tool_exec_gate;
 
 pub use agy_attachment::*;
@@ -60,6 +61,7 @@ pub use checkpoint_rotation::*;
 pub use review_acceptance::*;
 pub use review_tier::*;
 pub use stream_step_route::*;
+pub use task_review_tier::*;
 pub use tool_exec_gate::*;
 
 pub use super::s5_turn_settlement::*;
