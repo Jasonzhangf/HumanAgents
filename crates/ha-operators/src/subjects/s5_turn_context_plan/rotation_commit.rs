@@ -1,3 +1,5 @@
+// @chip:circuit-pure
+use pipeline_runtime::operators::{cmp, mux};
 use super::*;
 
 
@@ -51,48 +53,55 @@ fn split_displaced_retained_steps_or_publish(
     ctx: &CheckpointRotationCommitContext<'_>,
     port: PostRotationBudgetPort,
 ) -> Result<AdmittedCheckpointRotationDecision, String> {
-    if !port.rejected_with_retained {
-        return Ok(AdmittedCheckpointRotationDecision::Publish);
-    }
-    let fixed = port
-        .after_tokens
-        .saturating_sub(ctx.budget.tokens(ctx.retained) - ctx.budget.tokens(&[]));
-    let split_plan = match eval_messages_with_cursor(
-        &ctx.budget.policy(0, port.retained_steps - 1),
-        Stage::Folded,
-        TokenCursor::default(),
-        true,
-        0,
-        0,
-        fixed,
-        ctx.retained,
-        None,
-    ) {
-        Ok(p) => p,
-        Err(err) => {
-            return Ok(AdmittedCheckpointRotationDecision::Rejected {
+    mux::mux2_lazy(
+        port.rejected_with_retained,
+        (ctx, port),
+        |(ctx, port)| {
+            let fixed = port
+                .after_tokens
+                .saturating_sub(ctx.budget.tokens(ctx.retained) - ctx.budget.tokens(&[]));
+            let decision = eval_messages_with_cursor(
+                &ctx.budget.policy(0, port.retained_steps - 1),
+                Stage::Folded,
+                TokenCursor::default(),
+                true,
+                0,
+                0,
+                fixed,
+                ctx.retained,
+                None,
+            )
+            .map(|split_plan| {
+                mux::mux2_lazy(
+                    cmp::eq(split_plan.action, PlanAction::RotateCheckpoint),
+                    split_plan,
+                    |split_plan| {
+                        let split_idx = split_plan
+                            .retain_from_idx
+                            .unwrap_or(ctx.retained.len())
+                            .min(ctx.retained.len());
+                        let next_retained_steps = ctx.retained[split_idx..]
+                            .iter()
+                            .filter(|m| m.role == MessageRole::Assistant)
+                            .count();
+                        AdmittedCheckpointRotationDecision::ExpandSummary {
+                            next_retained_steps,
+                        }
+                    },
+                    |_| AdmittedCheckpointRotationDecision::Rejected {
+                        code: "context.budget",
+                        message: "没有可继续压缩的完整步骤".into(),
+                    },
+                )
+            })
+            .unwrap_or_else(|err| AdmittedCheckpointRotationDecision::Rejected {
                 code: "context.budget",
                 message: err.to_string(),
             });
-        }
-    };
-    if split_plan.action != PlanAction::RotateCheckpoint {
-        return Ok(AdmittedCheckpointRotationDecision::Rejected {
-            code: "context.budget",
-            message: "没有可继续压缩的完整步骤".into(),
-        });
-    }
-    let split_idx = split_plan
-        .retain_from_idx
-        .unwrap_or(ctx.retained.len())
-        .min(ctx.retained.len());
-    let next_retained_steps = ctx.retained[split_idx..]
-        .iter()
-        .filter(|m| m.role == MessageRole::Assistant)
-        .count();
-    Ok(AdmittedCheckpointRotationDecision::ExpandSummary {
-        next_retained_steps,
-    })
+            Ok(decision)
+        },
+        |_| Ok(AdmittedCheckpointRotationDecision::Publish),
+    )
 }
 
 /// Compile-time validated pure circuit #5: adjudicates post-rotation `Stage::Final` token budget

@@ -1,3 +1,5 @@
+// @chip:circuit-pure
+use pipeline_runtime::operators::{cmp, mux};
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -114,24 +116,35 @@ fn validate_inbox_target(
     req: InboxIntakeRequest,
 ) -> Result<ValidatedInboxTarget, String> {
     let target_agent_key = req.target_agent_key.trim().to_string();
-    if target_agent_key.is_empty() {
-        return Err("targetAgentKey must not be empty".to_string());
-    }
-    if policy
-        .forbidden_targets
-        .iter()
-        .any(|forbidden| *forbidden == target_agent_key)
-    {
-        return Err("inbox intake targets agent task bars only, not human".to_string());
-    }
+    mux::mux2_lazy(
+        target_agent_key.is_empty(),
+        (),
+        |_| Err("targetAgentKey must not be empty".to_string()),
+        |_| Ok(()),
+    )?;
+    mux::mux2_lazy(
+        policy
+            .forbidden_targets
+            .iter()
+            .any(|forbidden| *forbidden == target_agent_key),
+        (),
+        |_| Err("inbox intake targets agent task bars only, not human".to_string()),
+        |_| Ok(()),
+    )?;
     let title = req.title.trim().to_string();
-    if title.is_empty() {
-        return Err("inbox title must not be empty".to_string());
-    }
+    mux::mux2_lazy(
+        title.is_empty(),
+        (),
+        |_| Err("inbox title must not be empty".to_string()),
+        |_| Ok(()),
+    )?;
     let source = req.source.trim().to_string();
-    if source.is_empty() {
-        return Err("inbox source must not be empty".to_string());
-    }
+    mux::mux2_lazy(
+        source.is_empty(),
+        (),
+        |_| Err("inbox source must not be empty".to_string()),
+        |_| Ok(()),
+    )?;
     let project = ProjectScopeId::parse_optional(req.project_id.as_ref().map(|b| b.as_str()));
     let trim_opt = |v: Option<Box<String>>| {
         v.map(|s| s.trim().to_string())
@@ -177,26 +190,28 @@ fn adjudicate_inbox_intake(
     .map_err(str::to_string)?
     .ok_or_else(|| "INBOX_INTAKE_ADJUDICATION_TABLE missing rule".to_string())?;
 
-    let action = match row.disposition {
-        InboxIntakeDisposition::CreateNew => InboxIntakeAction::CreateNew,
-        InboxIntakeDisposition::UpdateExistingAndUpgradePriority => {
-            let matched = active_match.expect("active_match present when has_active_match");
-            InboxIntakeAction::UpdateExistingActive {
-                existing_id: matched.item_id.clone(),
-                upgrade_priority: true,
-            }
-        }
-        InboxIntakeDisposition::UpdateExistingKeepPriority => {
-            let matched = active_match.expect("active_match present when has_active_match");
-            InboxIntakeAction::UpdateExistingActive {
-                existing_id: matched.item_id.clone(),
-                upgrade_priority: false,
-            }
-        }
-        InboxIntakeDisposition::RejectDedupeMismatch => {
-            return Err("active dedupe match requires a non-empty dedupe_key".to_string());
-        }
-    };
+    let action = mux::mux2_lazy(
+        cmp::eq(row.disposition, InboxIntakeDisposition::RejectDedupeMismatch),
+        (),
+        |_| Err("active dedupe match requires a non-empty dedupe_key".to_string()),
+        |_| {
+            mux::mux2_lazy(
+                cmp::eq(row.disposition, InboxIntakeDisposition::CreateNew),
+                (),
+                |_| Ok(InboxIntakeAction::CreateNew),
+                |_| {
+                    let matched = active_match.expect("active_match present when has_active_match");
+                    Ok(InboxIntakeAction::UpdateExistingActive {
+                        existing_id: matched.item_id.clone(),
+                        upgrade_priority: cmp::eq(
+                            row.disposition,
+                            InboxIntakeDisposition::UpdateExistingAndUpgradePriority,
+                        ),
+                    })
+                },
+            )
+        },
+    )?;
 
     AdmittedInboxIntake::new(
         &validated.target_agent_key,

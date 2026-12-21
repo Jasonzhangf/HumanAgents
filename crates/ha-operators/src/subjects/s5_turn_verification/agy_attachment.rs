@@ -1,3 +1,6 @@
+// @chip:circuit-pure
+use pipeline_runtime::operators::mux;
+
 #[derive(Debug, Clone, Copy)]
 struct AgyImageMimeExtRule {
     mime: &'static str,
@@ -30,14 +33,17 @@ pub fn parse_agy_image_attachment<'a>(
         .split_once(";base64,")
         .ok_or_else(|| "图片附件 dataUrl 缺少 `;base64,` 编码标记".to_string())?;
     let payload = b64_payload.trim();
-    if payload.is_empty() {
-        return Err("图片附件 base64 内容为空".to_string());
-    }
-    let normalized_mime = if mime_type.trim().is_empty() {
-        header_mime.trim().to_ascii_lowercase()
-    } else {
-        mime_type.trim().to_ascii_lowercase()
-    };
+    mux::mux2_lazy(
+        payload.is_empty(),
+        (),
+        |_| Err("图片附件 base64 内容为空".to_string()),
+        |_| Ok(()),
+    )?;
+    let normalized_mime = mux::mux2_owned(
+        mime_type.trim().is_empty(),
+        header_mime.trim().to_ascii_lowercase(),
+        mime_type.trim().to_ascii_lowercase(),
+    );
     let rule = appsdk_table_engine::find_rule(AGY_IMAGE_MIME_EXT_TABLE, |r| {
         r.mime == normalized_mime
     })

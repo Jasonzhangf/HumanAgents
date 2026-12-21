@@ -1,3 +1,5 @@
+// @chip:circuit-pure
+use pipeline_runtime::operators::mux;
 // ---------------------------------------------------------------------------
 // Intake retry timeout streak + backoff base plan
 // ---------------------------------------------------------------------------
@@ -42,11 +44,11 @@ pub fn plan_intake_retry(error_code: &str, current_timeout_streak: usize) -> Int
     .next()
     .expect("INTAKE_RETRY_RULE_TABLE must contain a default row");
     IntakeRetryPlan {
-        timeout_streak: if rule.increments_timeout_streak {
-            current_timeout_streak.saturating_add(1)
-        } else {
-            0
-        },
+        timeout_streak: mux::mux2(
+            rule.increments_timeout_streak,
+            current_timeout_streak.saturating_add(1),
+            0,
+        ),
         base_delay_ms: rule.base_delay_ms,
     }
 }
