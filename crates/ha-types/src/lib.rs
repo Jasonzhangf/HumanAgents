@@ -30,3 +30,11 @@ pub use task::*;
 pub use task_journal_status::*;
 pub use ticket_bug::*;
 
+
+pub use task_projection_core::{
+    actor_project_attribution, eval_task_lifecycle_table, evaluate_task_project_scope,
+    lookup_task_lifecycle_flags, shared_task_in_project_scope,
+    task_ancestry_all_closed_with_depth, task_ancestry_root, task_ancestry_root_ref,
+    task_has_ancestor, SharedProjectScopeOutcome, SharedTaskLifecycleFlags,
+    TaskLifecyclePredicateRow, TASK_LIFECYCLE_PREDICATE_TABLE,
+};

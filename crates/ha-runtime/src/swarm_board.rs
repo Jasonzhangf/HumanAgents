@@ -152,13 +152,16 @@ impl KernelRuntime {
     }
 
     pub fn resolve_swarm_root_task_id(&self, task_id: &str) -> String {
-        let mut cur = task_id.trim().to_string();
-        if cur.is_empty() {
+        let trimmed = task_id.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let st = self.read_state();
+        let mut cur = ha_types::task_ancestry_root(&st.tasks, trimmed, 32);
+        if st.tasks.contains_key(&cur) {
             return cur;
         }
-        let mut seen = HashSet::new();
-        seen.insert(cur.clone());
-        let st = self.read_state();
+        let mut seen = HashSet::from([cur.clone()]);
         for _ in 0..32 {
             let parent = st
                 .tasks
@@ -175,7 +178,7 @@ impl KernelRuntime {
             if !seen.insert(pid.clone()) {
                 break;
             }
-            cur = pid;
+            cur = ha_types::task_ancestry_root(&st.tasks, &pid, 32);
         }
         cur
     }
@@ -205,19 +208,7 @@ impl KernelRuntime {
         task: &TaskSnapshot,
         root_task_id: &str,
     ) -> bool {
-        let mut cur = task.parent_task_id.as_deref();
-        let mut hops = 0;
-        while let Some(pid) = cur {
-            if pid == root_task_id {
-                return true;
-            }
-            hops += 1;
-            if hops >= 32 {
-                break;
-            }
-            cur = tasks.get(pid).and_then(|p| p.parent_task_id.as_deref());
-        }
-        false
+        ha_types::task_has_ancestor(tasks, task, root_task_id, 32)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -710,7 +701,7 @@ impl KernelRuntime {
             .filter(|t| {
                 !t.archived
                     && t.parent_task_id.is_none()
-                    && !Self::is_shared_main_session_task(t)
+                    && !ha_operators::shared_chips::shared_main_session_classifier(t)
                     && ha_types::canonical_project_id(
                         t.project_id
                             .as_deref()
@@ -734,26 +725,8 @@ impl KernelRuntime {
                 .collect();
         }
         roots.sort_by(|a, b| {
-            let a_active = a.stage != Some(TaskStage::Closed)
-                && matches!(
-                    a.status,
-                    TaskStatus::Created
-                        | TaskStatus::Queued
-                        | TaskStatus::Running
-                        | TaskStatus::Waiting
-                        | TaskStatus::Blocked
-                        | TaskStatus::ReadyForReview
-                );
-            let b_active = b.stage != Some(TaskStage::Closed)
-                && matches!(
-                    b.status,
-                    TaskStatus::Created
-                        | TaskStatus::Queued
-                        | TaskStatus::Running
-                        | TaskStatus::Waiting
-                        | TaskStatus::Blocked
-                        | TaskStatus::ReadyForReview
-                );
+            let a_active = a.stage != Some(TaskStage::Closed) && a.status.is_live();
+            let b_active = b.stage != Some(TaskStage::Closed) && b.status.is_live();
             b_active
                 .cmp(&a_active)
                 .then_with(|| b.updated_at.cmp(&a.updated_at))

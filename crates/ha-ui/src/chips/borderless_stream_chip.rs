@@ -6,15 +6,16 @@
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
-    render_dot_label, render_execution_chain_svg, render_live_task_tree_html,
-    render_planar_group_box, render_present_deck_html, render_tool_trace_fold, PlanarGroupRow,
+    render_dot_label, render_endpoint_account_chip, render_execution_chain_svg,
+    render_live_task_tree_html, render_planar_group_box, render_present_deck_html,
+    render_tool_trace_fold, DiscoveredHostNode, PlanarGroupRow,
 };
 use crate::ops::{
     build_task_tree_nodes, classify_task_timeline_bucket, escape_html, is_role_always_visible,
     is_task_currently_active, render_safe_markdown_html, resolve_role_display_label,
-    task_dot_css_class, task_status_short_label, ui_l0_dom_projection, ui_l0_view_guard, FoldSet,
-    PrimaryScene, TaskTimelineBucket, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
-    UI_V2_CHIP_POLICY_TABLE,
+    task_dot_css_class, task_status_short_label, ui_l0_dom_projection, ui_l0_view_guard,
+    ClientConnectionState, FoldSet, PrimaryScene, RemoteAuthIssueKind, TaskTimelineBucket,
+    UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
@@ -49,6 +50,9 @@ pub struct RoleTabView {
 pub struct StreamCanvasViewModel<'a> {
     pub scene: PrimaryScene,
     pub daemon_base_url: &'a str,
+    pub conn: &'a ClientConnectionState,
+    pub hosts: &'a [DiscoveredHostNode],
+    pub auth_issue: Option<RemoteAuthIssueKind>,
     pub active_agent_key: &'a str,
     pub header_title: String,
     pub header_subtitle: String,
@@ -338,6 +342,9 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
     Ok(StreamCanvasViewModel {
         scene: store.scene,
         daemon_base_url: &store.conn.active_url,
+        conn: &store.conn,
+        hosts: &store.hosts,
+        auth_issue: store.auth_issue,
         active_agent_key: &store.active_agent_key,
         header_title,
         header_subtitle,
@@ -943,6 +950,13 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                 escape_html(&vm.header_subtitle),
             ));
         }
+    }
+
+    if vm.auth_issue.is_some() {
+        out.push_str(&format!(
+            r#"<section class="auth-self-heal-inline" style="margin-bottom:14px;">{}</section>"#,
+            render_endpoint_account_chip(vm.conn, vm.hosts, vm.auth_issue)
+        ));
     }
 
     if let Some(gate_reason) = vm.startup_gate_reason {

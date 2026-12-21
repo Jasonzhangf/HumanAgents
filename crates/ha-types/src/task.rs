@@ -124,19 +124,11 @@ pub enum TaskStatus {
 
 impl TaskStatus {
     pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Succeeded | Self::Stopped | Self::Failed)
+        crate::lookup_task_lifecycle_flags(self).is_terminal
     }
 
     pub fn is_live(self) -> bool {
-        matches!(
-            self,
-            Self::Created
-                | Self::Queued
-                | Self::Running
-                | Self::Waiting
-                | Self::Blocked
-                | Self::ReadyForReview
-        )
+        crate::lookup_task_lifecycle_flags(self).is_live
     }
 
     pub fn is_in_flight(self) -> bool {

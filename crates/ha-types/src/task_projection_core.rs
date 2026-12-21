@@ -647,3 +647,167 @@ where
         (TaskSemanticDot::Normal, 0)
     }
 }
+
+
+// ============================================================================
+// Cross-crate project-scope attribution & cycle-safe ancestry kernels
+// ============================================================================
+
+pub type SharedTaskLifecycleFlags = TaskLifecycleFlags;
+pub use task_lifecycle_flags as lookup_task_lifecycle_flags;
+pub use task_lifecycle_flags_with_table as eval_task_lifecycle_table;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SharedProjectScopeOutcome {
+    pub effective_project_id: Option<String>,
+    pub matches_target: bool,
+    pub is_global_only: bool,
+}
+
+/// Evaluates authoritative project-scope attribution and target matching across backend operators,
+/// runtime queries, and frontend WASM stores without duplicating `project_id` vs actor-key rules.
+pub fn evaluate_task_project_scope<'a>(
+    target_project_id: &str,
+    task_project_id: Option<&'a str>,
+    actor_keys: &[Option<&'a str>],
+) -> SharedProjectScopeOutcome {
+    let explicit = task_project_id.map(str::trim).filter(|p| !p.is_empty());
+    let explicit_global = explicit.is_some_and(crate::is_global_project);
+    let attributed = if let Some(project_id) = explicit.filter(|p| !crate::is_global_project(p)) {
+        Some(crate::canonical_project_id(project_id))
+    } else if explicit_global {
+        None
+    } else {
+        actor_project_attribution(actor_keys.iter().copied(), crate::is_global_project)
+            .map(crate::canonical_project_id)
+    };
+    let target_raw = target_project_id.trim();
+    let target = crate::canonical_project_id(target_raw);
+    let actor_has_global = actor_keys.iter().flatten().any(|key| {
+        key.trim().split_once(':').is_some_and(|(project_id, _)| {
+            !project_id.is_empty() && crate::is_global_project(project_id)
+        })
+    });
+    let matches_target = if target_raw.is_empty() {
+        false
+    } else if let Some(project_id) = attributed {
+        project_id.eq_ignore_ascii_case(target)
+    } else {
+        target == crate::DEFAULT_GLOBAL_PROJECT_ID && (explicit_global || actor_has_global)
+    };
+    SharedProjectScopeOutcome {
+        effective_project_id: attributed.map(str::to_string),
+        matches_target,
+        is_global_only: attributed.is_none(),
+    }
+}
+
+/// Returns `true` iff `task` attributes to `target_project_id` via explicit `project_id` or
+/// canonical actor-key attribution (`agent_key`, `current_owner`, `creator_id`).
+pub fn shared_task_in_project_scope(task: &TaskSnapshot, target_project_id: &str) -> bool {
+    let keys = [
+        task.agent_key.as_deref(),
+        task.current_owner.as_deref(),
+        task.creator_id.as_deref(),
+    ];
+    evaluate_task_project_scope(target_project_id, task.project_id.as_deref(), &keys).matches_target
+}
+
+/// Walks `parent_task_id` chain up to `max_hops` with cycle protection and returns root `task_id`.
+pub fn task_ancestry_root(
+    tasks: &std::collections::HashMap<String, TaskSnapshot>,
+    task_id: &str,
+    max_hops: usize,
+) -> String {
+    let mut cur = task_id.trim().to_string();
+    if cur.is_empty() {
+        return cur;
+    }
+    let mut seen = std::collections::HashSet::from([cur.clone()]);
+    for _ in 0..max_hops {
+        let Some(parent) = tasks
+            .get(&cur)
+            .and_then(|t| t.parent_task_id.as_deref())
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && *p != cur.as_str())
+        else {
+            break;
+        };
+        if !seen.insert(parent.to_string()) {
+            break;
+        }
+        cur = parent.to_string();
+    }
+    cur
+}
+
+/// Walks `parent_task_id` chain up to `max_hops` with cycle protection and returns root `&TaskSnapshot`.
+pub fn task_ancestry_root_ref<'a>(
+    tasks: &'a std::collections::HashMap<String, TaskSnapshot>,
+    start: &'a TaskSnapshot,
+    max_hops: usize,
+) -> &'a TaskSnapshot {
+    let mut cur = start;
+    let mut seen = std::collections::HashSet::from([cur.task_id.as_str()]);
+    for _ in 0..max_hops {
+        let Some(pid) = cur.parent_task_id.as_deref().map(str::trim).filter(|p| !p.is_empty()) else {
+            break;
+        };
+        if !seen.insert(pid) {
+            break;
+        }
+        let Some(parent) = tasks.get(pid) else {
+            break;
+        };
+        cur = parent;
+    }
+    cur
+}
+
+/// Returns `true` iff `ancestor_id` appears in `task`'s `parent_task_id` chain within `max_hops`.
+pub fn task_has_ancestor(
+    tasks: &std::collections::HashMap<String, TaskSnapshot>,
+    task: &TaskSnapshot,
+    ancestor_id: &str,
+    max_hops: usize,
+) -> bool {
+    let mut cur = task.parent_task_id.as_deref().map(str::trim).filter(|p| !p.is_empty());
+    let mut seen = std::collections::HashSet::from([task.task_id.as_str()]);
+    for _ in 0..max_hops {
+        let Some(pid) = cur else { break };
+        if pid == ancestor_id {
+            return true;
+        }
+        if !seen.insert(pid) {
+            break;
+        }
+        cur = tasks.get(pid).and_then(|p| p.parent_task_id.as_deref()).map(str::trim).filter(|p| !p.is_empty());
+    }
+    false
+}
+
+/// Returns whether `snap` and all reachable ancestors satisfy `closed`, along with depth walked.
+pub fn task_ancestry_all_closed_with_depth(
+    tasks: &std::collections::HashMap<String, TaskSnapshot>,
+    snap: &TaskSnapshot,
+    closed: impl Fn(&TaskSnapshot) -> bool,
+) -> (bool, usize) {
+    if !closed(snap) {
+        return (false, 0);
+    }
+    let mut depth = 0usize;
+    let mut cursor = snap.parent_task_id.as_deref();
+    let mut seen = std::collections::HashSet::from([snap.task_id.as_str()]);
+    while let Some(pid) = cursor {
+        if !seen.insert(pid) {
+            return (false, depth);
+        }
+        depth += 1;
+        match tasks.get(pid) {
+            Some(parent) if closed(parent) => cursor = parent.parent_task_id.as_deref(),
+            Some(_) => return (false, depth),
+            None => return (true, depth),
+        }
+    }
+    (true, depth)
+}

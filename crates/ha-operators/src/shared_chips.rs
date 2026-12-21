@@ -3,66 +3,16 @@
 //! TaskAncestryWalkerChip, ActorProjectAttributionChip).
 
 use ha_types::TaskSnapshot;
-use std::collections::{HashMap, HashSet};
+pub use ha_types::{
+    actor_project_attribution, evaluate_task_project_scope, lookup_task_lifecycle_flags,
+    shared_task_in_project_scope, task_ancestry_all_closed_with_depth, task_ancestry_root,
+    task_ancestry_root_ref, task_has_ancestor, SharedProjectScopeOutcome,
+};
+use std::collections::HashMap;
 
 /// SharedMainSessionClassifierChip: root control-plane task (no parent, control-plane runtime slot).
 pub fn shared_main_session_classifier(snap: &TaskSnapshot) -> bool {
     ha_types::task_projection_core::is_main_session_task(snap)
-}
-
-/// TaskAncestryWalkerChip: walk `parent_task_id` chain up to `max_hops` (cycle-safe).
-pub fn task_ancestry_root(
-    tasks: &HashMap<String, TaskSnapshot>,
-    task_id: &str,
-    max_hops: usize,
-) -> String {
-    let mut cur = task_id.to_string();
-    for _ in 0..max_hops {
-        let Some(parent) = tasks
-            .get(&cur)
-            .and_then(|t| t.parent_task_id.as_deref())
-            .filter(|p| !p.trim().is_empty() && *p != cur.as_str())
-        else {
-            break;
-        };
-        cur = parent.to_string();
-    }
-    cur
-}
-
-/// TaskAncestryWalkerChip: whether snapshot and all ancestors are Closed, with depth walked.
-pub fn task_ancestry_all_closed_with_depth(
-    tasks: &HashMap<String, TaskSnapshot>,
-    snap: &TaskSnapshot,
-    closed: impl Fn(&TaskSnapshot) -> bool,
-) -> (bool, usize) {
-    if !closed(snap) {
-        return (false, 0);
-    }
-    let mut depth = 0usize;
-    let mut cursor = snap.parent_task_id.as_deref();
-    let mut seen = HashSet::new();
-    seen.insert(snap.task_id.as_str());
-    while let Some(pid) = cursor {
-        if !seen.insert(pid) {
-            return (false, depth);
-        }
-        depth += 1;
-        match tasks.get(pid) {
-            Some(parent) if closed(parent) => cursor = parent.parent_task_id.as_deref(),
-            Some(_) => return (false, depth),
-            None => return (true, depth),
-        }
-    }
-    (true, depth)
-}
-
-/// ActorProjectAttributionChip: first non-global project id from an actor key list.
-pub fn actor_project_attribution<'a>(
-    keys: impl IntoIterator<Item = Option<&'a str>>,
-    is_global: impl Fn(&str) -> bool,
-) -> Option<&'a str> {
-    ha_types::task_projection_core::actor_project_attribution(keys, is_global)
 }
 
 // ---- Formal chip circuits for shared primitives (real pure functions, not passthrough) ----
@@ -264,7 +214,17 @@ pub const S4_WAKE_POLICY_TABLE: S4WakePolicyTable = S4WakePolicyTable { idle_deb
 pub struct S4TimerWakeRequest { pub timer_present: bool, pub target_inactive_or_delivered: bool, pub agent_paused: bool, pub agent_busy: bool, pub idle_debounce_satisfied: bool }
 fn s4_wake_validate(_c: &S4WakePolicyTable, r: S4TimerWakeRequest) -> Result<S4TimerWakeRequest, String> { Ok(r) }
 fn s4_wake_decide(_c: &S4WakePolicyTable, r: S4TimerWakeRequest) -> Result<crate::fsm::TimerFireAdmissionAction, String> {
-    crate::subjects::s4_execution::timer_wake_settlement_action(r.timer_present, r.target_inactive_or_delivered, r.agent_paused, r.agent_busy, r.idle_debounce_satisfied)
+    crate::fsm::evaluate_timer_fire_admission(crate::fsm::TimerFireAdmissionFacts {
+        timer_present: r.timer_present,
+        target_inactive_or_delivered: r.target_inactive_or_delivered,
+        agent_paused: r.agent_paused,
+        agent_busy: r.agent_busy,
+        idle_debounce_satisfied: r.idle_debounce_satisfied,
+    })
+}
+
+pub fn evaluate_timer_fire_admission_via_chip(req: S4TimerWakeRequest) -> Result<crate::fsm::TimerFireAdmissionAction, String> {
+    s4_timer_wake_settlement_chip().run(&S4_WAKE_POLICY_TABLE, req)
 }
 #[compile_chips(typed)]
 pub fn s4_timer_wake_settlement_chip() -> impl CompositeChip<S4WakePolicyTable, S4TimerWakeRequest, crate::fsm::TimerFireAdmissionAction> {
@@ -278,7 +238,16 @@ pub fn s4_timer_wake_settlement_chip() -> impl CompositeChip<S4WakePolicyTable, 
 pub struct S4DependencySelectorRequest { pub archived: bool, pub status: ha_types::TaskStatus, pub paused: bool, pub depends_on_task_id: bool, pub active: bool, pub queued: bool }
 fn s4_dep_validate(_c: &S4WakePolicyTable, r: S4DependencySelectorRequest) -> Result<S4DependencySelectorRequest, String> { Ok(r) }
 fn s4_dep_select(_c: &S4WakePolicyTable, r: S4DependencySelectorRequest) -> Result<bool, String> {
-    Ok(crate::subjects::s4_execution::dependency_dependent_candidate(r.archived, r.status, r.paused, r.depends_on_task_id, r.active, r.queued))
+    Ok(!r.archived
+        && matches!(r.status, ha_types::TaskStatus::Queued | ha_types::TaskStatus::Created)
+        && !r.paused
+        && r.depends_on_task_id
+        && !r.active
+        && !r.queued)
+}
+
+pub fn is_ready_dependency_dependent_candidate(req: S4DependencySelectorRequest) -> bool {
+    s4_dependency_dependents_selector_chip().run(&S4_WAKE_POLICY_TABLE, req).unwrap_or(false)
 }
 #[compile_chips(typed)]
 pub fn s4_dependency_dependents_selector_chip() -> impl CompositeChip<S4WakePolicyTable, S4DependencySelectorRequest, bool> {
@@ -589,31 +558,6 @@ pub struct SharedProjectScopeRequest<'a> {
     pub actor_keys: Vec<Option<&'a str>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SharedProjectScopeOutcome {
-    pub effective_project_id: Option<String>,
-    pub matches_target: bool,
-    pub is_global_only: bool,
-}
-
-pub fn shared_task_in_project_scope(task: &TaskSnapshot, target_project_id: &str) -> bool {
-    shared_project_scope_chip()
-        .run(
-            &SharedChipPolicyTable,
-            SharedProjectScopeRequest {
-                target_project_id,
-                task_project_id: task.project_id.as_deref(),
-                actor_keys: vec![
-                    task.agent_key.as_deref(),
-                    task.current_owner.as_deref(),
-                    task.creator_id.as_deref(),
-                ],
-            },
-        )
-        .map(|out| out.matches_target)
-        .unwrap_or(false)
-}
-
 fn shared_project_scope_validate<'a>(
     _c: &SharedChipPolicyTable,
     r: SharedProjectScopeRequest<'a>,
@@ -625,40 +569,11 @@ fn shared_project_scope_eval(
     _c: &SharedChipPolicyTable,
     r: SharedProjectScopeRequest<'_>,
 ) -> Result<SharedProjectScopeOutcome, String> {
-    let explicit = r
-        .task_project_id
-        .map(str::trim)
-        .filter(|p| !p.is_empty());
-    let explicit_global = explicit.is_some_and(ha_types::is_global_project);
-    let attributed = if let Some(project_id) = explicit.filter(|p| !ha_types::is_global_project(p)) {
-        Some(ha_types::canonical_project_id(project_id))
-    } else if explicit_global {
-        // An explicit `global` task project is authoritative and must never silently fall
-        // back to actor/creator project attribution.
-        None
-    } else {
-        actor_project_attribution(r.actor_keys.iter().copied(), ha_types::is_global_project)
-            .map(ha_types::canonical_project_id)
-    };
-    let target_raw = r.target_project_id.trim();
-    let target = ha_types::canonical_project_id(target_raw);
-    let actor_has_global = r.actor_keys.iter().flatten().any(|key| {
-        key.trim().split_once(':').is_some_and(|(project_id, _)| {
-            !project_id.is_empty() && ha_types::is_global_project(project_id)
-        })
-    });
-    let matches_target = if target_raw.is_empty() {
-        false
-    } else if let Some(project_id) = attributed {
-        project_id.eq_ignore_ascii_case(target)
-    } else {
-        target == ha_types::DEFAULT_GLOBAL_PROJECT_ID && (explicit_global || actor_has_global)
-    };
-    Ok(SharedProjectScopeOutcome {
-        effective_project_id: attributed.map(str::to_string),
-        matches_target,
-        is_global_only: attributed.is_none(),
-    })
+    Ok(ha_types::evaluate_task_project_scope(
+        r.target_project_id,
+        r.task_project_id,
+        &r.actor_keys,
+    ))
 }
 
 #[compile_chips(typed)]

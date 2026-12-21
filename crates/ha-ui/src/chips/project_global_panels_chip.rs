@@ -23,8 +23,8 @@ use crate::micro_chips::{
     render_batch_triage_list, render_bento_grid, render_count_pill, render_dot_label,
     render_hairline_table, render_history_task_tree_item_html, render_live_task_tree_html,
     render_pill_tab_strip, render_planar_group_box, render_task_action_card,
-    render_unified_diff_card, BatchTriageConfig, BentoTileSpec, PlanarGroupRow, TabOption,
-    TriageItemRow,
+    render_tool_trace_fold, render_unified_diff_card, BatchTriageConfig, BentoTileSpec,
+    PlanarGroupRow, TabOption, ToolTraceItem, TriageItemRow,
 };
 use crate::ops::{
     build_raw_media_url, build_task_tree_nodes, classify_task_timeline_bucket, escape_html,
@@ -122,18 +122,14 @@ fn scoped_tasks_for_panel(store: &UiV2AppStore) -> Vec<&TaskSnapshot> {
     let is_global_scope = store.scene == PrimaryScene::CeoOriginHome
         || store.active_agent_key.starts_with("global:")
         || store.active_project_id.is_empty();
-    let prefix = format!("{}:", store.active_project_id);
     store
         .sse_store
         .tasks()
         .values()
         .filter(|t| {
             is_global_scope
-                || t.project_id.as_deref() == Some(store.active_project_id.as_str())
+                || store.task_belongs_to_project(t, &store.active_project_id)
                 || t.agent_key.as_deref() == Some(store.active_agent_key.as_str())
-                || t.agent_key
-                    .as_deref()
-                    .is_some_and(|ak| ak.starts_with(&prefix))
         })
         .collect()
 }
@@ -813,22 +809,44 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                 out.push_str(
                     r#"<div class="settings-sec-label"><span>定时巡检任务与事件池（点击可立即触发巡检）</span><span>Patrol</span></div>"#,
                 );
-                let rows: Vec<PlanarGroupRow> = store
-                    .patrol_items
-                    .iter()
-                    .map(|p| match &p.job_id {
-                        Some(jid) => PlanarGroupRow::interactive(
+                let mut job_rows: Vec<PlanarGroupRow> = Vec::new();
+                let mut event_traces: Vec<ToolTraceItem> = Vec::new();
+                for p in &store.patrol_items {
+                    if let Some(ref jid) = p.job_id {
+                        job_rows.push(PlanarGroupRow::interactive(
                             Some((IconId::PanelPatrol, p.dot)),
                             p.title.clone(),
                             Some(p.subtitle.clone()),
                             "立即触发 ›",
                             "data-bop",
                             format!("patrol:{jid}:trigger"),
-                        ),
-                        None => PlanarGroupRow::static_kv(p.title.clone(), p.subtitle.clone(), p.dot),
-                    })
-                    .collect();
-                out.push_str(&render_planar_group_box(&rows));
+                        ));
+                    } else {
+                        event_traces.push(ToolTraceItem {
+                            tool_name: p.title.clone(),
+                            target_summary: p.subtitle.clone(),
+                            dot: p.dot,
+                            status_text: if p.dot == DotSemantic::Abnormal {
+                                "告警".to_string()
+                            } else {
+                                "正常".to_string()
+                            },
+                        });
+                    }
+                }
+                if !job_rows.is_empty() {
+                    out.push_str(&render_planar_group_box(&job_rows));
+                }
+                if !event_traces.is_empty() {
+                    out.push_str(
+                        r#"<div class="settings-sec-label"><span>近期巡检轨迹折叠详情</span><span>Trace</span></div>"#,
+                    );
+                    out.push_str(&render_tool_trace_fold(
+                        "patrol_trace",
+                        &store.folds,
+                        &event_traces,
+                    ));
+                }
             } else if store.live_sync_enabled {
                 out.push_str(
                     r#"<div class="group-box" style="padding:14px;font-size:12.5px;color:var(--text-2);">守护进程巡检池运行正常 · 当前无异常告警事件</div>"#,

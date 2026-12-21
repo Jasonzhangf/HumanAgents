@@ -281,17 +281,20 @@ impl KernelRuntime {
                                             &rec.holder_agent,
                                             None,
                                         );
-                                    ha_operators::fsm::evaluate_timer_fire_admission(
-                                        ha_operators::fsm::TimerFireAdmissionFacts {
-                                            timer_present: true,
-                                            target_inactive_or_delivered: false,
-                                            agent_paused,
-                                            agent_busy,
-                                            idle_debounce_satisfied: idle_secs
-                                                >= ha_operators::fsm::TIMER_IDLE_DEBOUNCE_SECS,
-                                        },
-                                    )
-                                    .map_err(KernelError::Invalid)
+                                    use pipeline_runtime::ontology::CompositeChip;
+                                    ha_operators::shared_chips::s4_timer_wake_settlement_chip()
+                                        .run(
+                                            &ha_operators::shared_chips::S4_WAKE_POLICY_TABLE,
+                                            ha_operators::shared_chips::S4TimerWakeRequest {
+                                                timer_present: true,
+                                                target_inactive_or_delivered: false,
+                                                agent_paused,
+                                                agent_busy,
+                                                idle_debounce_satisfied: idle_secs
+                                                    >= ha_operators::fsm::TIMER_IDLE_DEBOUNCE_SECS,
+                                            },
+                                        )
+                                        .map_err(KernelError::Invalid)
                                 }
                             };
                             match admission {

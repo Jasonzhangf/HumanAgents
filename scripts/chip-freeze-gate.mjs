@@ -4,7 +4,7 @@
 // enforces the Red -> Bug -> Green receipt lifecycle. No hardcoded regex.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -14,6 +14,34 @@ function gateBin() {
   return process.env.CHIP_CHANGE_GATE_BIN || `${process.env.HOME}/.local/bin/chip-change-gate`;
 }
 
+function discoverCommittedReceipt(root, { range = '', stamped = false } = {}) {
+  const scratch = resolve(root, '.ha-scratch', 'chip-change-receipt.json');
+  if (existsSync(scratch)) return scratch;
+  const appsdkDir = resolve(root, '.appsdk');
+  if (!existsSync(appsdkDir)) return '';
+  if (range || stamped) {
+    const diffArgs = range
+      ? ['diff', '--name-only', range]
+      : ['diff', '--cached', '--name-only'];
+    const diffRes = spawnSync('git', diffArgs, { cwd: root, encoding: 'utf8' });
+    if (diffRes.status === 0 && diffRes.stdout) {
+      const candidates = diffRes.stdout
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => /^\.appsdk\/chip-change-receipt.*\.json$/.test(line))
+        .map((rel) => resolve(root, rel))
+        .filter((abs) => existsSync(abs));
+      if (candidates.length > 0) return candidates[candidates.length - 1];
+    }
+  }
+  const canonical = resolve(appsdkDir, 'chip-change-receipt.json');
+  if (existsSync(canonical)) return canonical;
+  const entries = readdirSync(appsdkDir)
+    .filter((name) => /^chip-change-receipt.*\.json$/.test(name))
+    .sort();
+  return entries.length > 0 ? resolve(appsdkDir, entries[entries.length - 1]) : '';
+}
+
 export function buildCheckArgs({ root = REPO_ROOT, stamped = false, range = '', files = [], message = '', messageFile = '', receipt = '' } = {}) {
   const args = ['check', '--root', root];
   if (range) args.push('--range', range);
@@ -21,8 +49,11 @@ export function buildCheckArgs({ root = REPO_ROOT, stamped = false, range = '', 
   else if (stamped) args.push('--staged');
   if (message) args.push('--commit-msg', message);
   if (messageFile) args.push('--commit-msg-file', messageFile);
-  const resolvedReceipt = receipt || process.env.CHIP_CHANGE_RECEIPT || resolve(root, '.ha-scratch', 'chip-change-receipt.json');
-  if (existsSync(resolvedReceipt)) args.push('--receipt', resolvedReceipt);
+  const resolvedReceipt =
+    receipt ||
+    process.env.CHIP_CHANGE_RECEIPT ||
+    discoverCommittedReceipt(root, { range, stamped });
+  if (resolvedReceipt && existsSync(resolvedReceipt)) args.push('--receipt', resolvedReceipt);
   return args;
 }
 

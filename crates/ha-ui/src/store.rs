@@ -1260,17 +1260,15 @@ impl UiV2AppStore {
                 return pid.to_string();
             }
         }
-        if let Some((prefix, _)) = agent_key
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .and_then(|k| k.split_once(':'))
-        {
+        if let Some(prefix) = ha_types::actor_project_attribution([agent_key], ha_types::is_global_project) {
             if let Some(name) = lookup_by_id(prefix) {
                 return name;
             }
-            if !prefix.is_empty() && !prefix.starts_with("proj-") {
+            if !prefix.starts_with("proj-") {
                 return prefix.to_string();
             }
+        } else if agent_key.is_some_and(|k| k.trim().starts_with("global:")) {
+            return "全局总控".to_string();
         }
         "当前项目".to_string()
     }
@@ -1314,20 +1312,9 @@ impl UiV2AppStore {
         format!("{proj} · {role}")
     }
 
-    /// Checks whether `snap` belongs to `project_id` via `project_id` field or `agent_key` prefix.
+    /// Checks whether `snap` belongs to `project_id` via `ha_types::shared_task_in_project_scope`.
     pub fn task_belongs_to_project(&self, snap: &TaskSnapshot, project_id: &str) -> bool {
-        let target = project_id.trim();
-        if target.is_empty() {
-            return false;
-        }
-        if let Some(pid) = snap.project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            return pid == target;
-        }
-        snap.agent_key
-            .as_deref()
-            .and_then(|k| k.split_once(':'))
-            .map(|(prefix, _)| prefix.trim() == target)
-            .unwrap_or(false)
+        ha_types::shared_task_in_project_scope(snap, project_id)
     }
 
     /// Single source of truth for default expansion of `space_proj:<id>` in the Space Index tree.
