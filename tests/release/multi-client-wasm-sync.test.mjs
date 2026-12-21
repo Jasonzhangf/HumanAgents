@@ -672,9 +672,22 @@ test('UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 
   assert.ok(ceoC3.includes('HumanAgent') && ceoC3.includes('router-network') && ceoC3.includes('项目实时态势'), 'CEO Home must show HumanAgent, router-network, and 项目实时态势');
   assert.ok(ceoC3.indexOf('HumanAgent') < ceoC3.indexOf('router-network'), 'Attention project must appear before live project on CEO Home');
   assert.ok(ceoC3.includes('空闲项目') && ceoC3.includes('data-toggle-fold="ceo_idle_projects"'), 'Idle projects must fold under ceo_idle_projects');
-  for (const cls of ['tree-branch', 'edge-live', 'edge-wait', 'edge-alert']) {
-    assert.ok(ceoC3.includes(cls), `CEO Home must render ${cls}`);
+  assert.ok(ceoC3.includes('ceo-tile-grid') && ceoC3.includes('ceo-proj-tile'), 'CEO Home Level 1 must render compact square project tiles');
+  assert.ok(!ceoC3.includes('tree-branch'), 'CEO Home Level 1 must not flatly expand running task trees');
+  callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'toggle_fold', fold_key: 'ceo_proj_tile:proj-43ed7fd5' },
+  });
+  const ceoExpandedRn = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
+  for (const cls of ['ceo-tile-drawer', 'tree-branch', 'edge-live', 'edge-wait']) {
+    assert.ok(ceoExpandedRn.includes(cls), `CEO Home Level 2 expanded router-network tile must render ${cls}`);
   }
+  callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: { act: 'toggle_fold', fold_key: 'ceo_proj_tile:humanagent' },
+  });
+  const ceoExpandedHa = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
+  assert.ok(ceoExpandedHa.includes('edge-alert'), 'CEO Home Level 2 expanded HumanAgent tile must render edge-alert');
   assert.ok(!stripHtmlTags(ceoC3).includes('proj-43ed7fd5'), 'CEO Home visible text must not leak proj-43ed7fd5');
   assert.ok(!stripHtmlTags(hydrated.payload.shellHtml).includes('proj-43ed7fd5'), 'CEO Home shellHtml visible text must not leak proj-43ed7fd5');
   for (const leaked of ['(global:ceo)', '[Agent]', 'Turn #', '/srv/secret/', '安装 sculta-3d 并落地配套 Skill']) {

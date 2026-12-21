@@ -1,0 +1,76 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/approval-project-owner-and-ceo-tiles-20261220",
+  "phase": "verified_green",
+  "bug_id": "BUG-APPROVAL-PROJECT-SCOPE-CEO-TILES-01",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "appsdk/chip-change-receipt-approval-scope-ceo-tiles.json",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ha_ui.wasm",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/styles.css",
+    "crates/ha-operators/src/escalation_op.rs",
+    "crates/ha-runtime/src/escalation/mod.rs",
+    "crates/ha-runtime/tests/s6_escalation_intake_blackbox.rs",
+    "crates/ha-ui/src/chips/app_shell_chip.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/chips/ceo_pulse_ckpt_chip.rs",
+    "crates/ha-ui/src/live_sync/hydrate.rs",
+    "crates/ha-ui/src/ops/fold_selection_op.rs",
+    "crates/ha-ui/src/store.rs",
+    "crates/ha-ui/tests/hierarchy_ux_whitebox.rs",
+    "docs/ui/v2/ha_ui.wasm",
+    "docs/ui/v2/styles.css",
+    "docs/ui/views/approval-inbox.js",
+    "tests/release/multi-client-wasm-sync.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/approval-ceo-tiles-target cargo test -p ha-ui --test hierarchy_ux_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "apsible_tree_and_readable_roles ... ok\ntest hierarchy_surface3_project_session_separates_live_strip_from_history_and_hides_ids ... ok\n\nfailures:\n\n---- hierarchy_surface1_ceo_home_prioritizes_alert_before_live_folds_idle_and_sanitizes stdout ----\n\nthread 'hierarchy_surface1_ceo_home_prioritizes_alert_before_live_folds_idle_and_sanitizes' (43382321) panicked at crates/ha-ui/tests/hierarchy_ux_whitebox.rs:283:5:\nCEO Home must render compact square project tiles\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- ceo_home_renders_square_project_tiles_with_three_level_drill_and_project_owned_approvals stdout ----\n\nthread 'ceo_home_renders_square_project_tiles_with_three_level_drill_and_project_owned_approvals' (43382319) panicked at crates/ha-ui/tests/hierarchy_ux_whitebox.rs:390:5:\nassertion failed: ceo_c3.contains(\"ceo-tile-grid\") && ceo_c3.contains(\"ceo-proj-tile\")\n\n\nfailures:\n    ceo_home_renders_square_project_tiles_with_three_level_drill_and_project_owned_approvals\n    hierarchy_surface1_ceo_home_prioritizes_alert_before_live_folds_idle_and_sanitizes\n\ntest result: FAILED. 5 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s\n     Running tests/hierarchy_ux_whitebox.rs (/Volumes/extension/tmp/humanagent/approval-ceo-tiles-target/debug/deps/hierarchy_ux_whitebox-58587e05d9285c50)\nerror: test failed, to rerun pass `-p ha-ui --test hierarchy_ux_whitebox`\n",
+    "ran_at": "2026-12-21T05:36:53Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/approval-ceo-tiles-target cargo test -p ha-runtime --test s6_escalation_intake_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 3 tests\ntest ceo_dispatched_project_human_approval_keeps_owning_project_in_inbox_and_stays_in_project ... FAILED\ntest s6_inbox_intake_enforces_target_validation_dedupe_and_terminal_rollover ... ok\ntest s6_escalation_triage_routes_implicit_explicit_and_capability_end_to_end ... ok\n\nfailures:\n\n---- ceo_dispatched_project_human_approval_keeps_owning_project_in_inbox_and_stays_in_project stdout ----\n\nthread 'ceo_dispatched_project_human_approval_keeps_owning_project_in_inbox_and_stays_in_project' (43383024) panicked at crates/ha-runtime/tests/s6_escalation_intake_blackbox.rs:403:5:\nlocal project human approval MUST NOT move into global:ceo queue\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    ceo_dispatched_project_human_approval_keeps_owning_project_in_inbox_and_stays_in_project\n\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s\n\n",
+    "stderr_tail": "   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/approval-project-owner-and-ceo-tiles-20261220/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.96s\n     Running tests/s6_escalation_intake_blackbox.rs (/Volumes/extension/tmp/humanagent/approval-ceo-tiles-target/debug/deps/s6_escalation_intake_blackbox-0f54f9b75f9f03a2)\nerror: test failed, to rerun pass `-p ha-runtime --test s6_escalation_intake_blackbox`\n",
+    "ran_at": "2026-12-21T05:36:56Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/approval-ceo-tiles-target cargo test -p ha-ui --test hierarchy_ux_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 7 tests\ntest hierarchy_styles_css_defines_monochrome_tree_classes_without_blue_tokens ... ok\ntest hierarchy_surface5_task_detail_renders_monochrome_svg_chain_without_raw_ids ... ok\ntest hierarchy_surface4_history_and_board_collapse_completed_and_keep_rows_clean ... ok\ntest hierarchy_surface2_space_index_renders_collapsible_tree_and_readable_roles ... ok\ntest hierarchy_surface1_ceo_home_prioritizes_alert_before_live_folds_idle_and_sanitizes ... ok\ntest hierarchy_surface3_project_session_separates_live_strip_from_history_and_hides_ids ... ok\ntest ceo_home_renders_square_project_tiles_with_three_level_drill_and_project_owned_approvals ... ok\n\ntest result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s\n     Running tests/hierarchy_ux_whitebox.rs (/Volumes/extension/tmp/humanagent/approval-ceo-tiles-target/debug/deps/hierarchy_ux_whitebox-58587e05d9285c50)\n",
+    "ran_at": "2026-12-21T05:44:28Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/approval-ceo-tiles-target cargo test -p ha-runtime --test s6_escalation_intake_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest ceo_dispatched_project_human_approval_keeps_owning_project_in_inbox_and_stays_in_project ... ok\ntest s6_inbox_intake_enforces_target_validation_dedupe_and_terminal_rollover ... ok\ntest s6_escalation_triage_routes_implicit_explicit_and_capability_end_to_end ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.20s\n     Running tests/s6_escalation_intake_blackbox.rs (/Volumes/extension/tmp/humanagent/approval-ceo-tiles-target/debug/deps/s6_escalation_intake_blackbox-0f54f9b75f9f03a2)\n",
+    "ran_at": "2026-12-21T05:44:28Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 616,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 296,
+    "permissions": 214,
+    "sealed_refs": 8,
+    "indexed_files": 229,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-21T05:44:30Z",
+  "bug_bound_at": "2026-12-21T05:36:56Z",
+  "verified_at": "2026-12-21T05:44:30Z"
+}

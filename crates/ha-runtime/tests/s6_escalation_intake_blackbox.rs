@@ -306,6 +306,153 @@ async fn s6_escalation_triage_routes_implicit_explicit_and_capability_end_to_end
 }
 
 #[tokio::test]
+async fn ceo_dispatched_project_human_approval_keeps_owning_project_in_inbox_and_stays_in_project() {
+    let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+    std::fs::create_dir_all(&base).unwrap();
+    let dir = base.join(format!(
+        "ha-s6-approval-proj-owner-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let ws_dir = dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let ws = rt.create_workspace_with_machine(
+        "proj-alpha",
+        ws_dir.to_str().unwrap(),
+        None,
+        None,
+    );
+    let proj_id = ws.projects[0].id.clone();
+    let explicit_key = default_explicit_agent_for_project(&proj_id);
+
+    // Cross-project ticket issued by `global:ceo` into `proj_id`.
+    let (tkt, _) = rt
+        .create_structured_ticket_with_wakeup_status_admitted(
+            &proj_id,
+            "simple",
+            "Cross-project CEO request",
+            "Verify approval stays owned by local project",
+            Some(&explicit_key),
+            DEFAULT_CEO_AGENT_KEY,
+            None,
+            &[],
+            None,
+            true,
+            None,
+        )
+        .expect("create cross-project CEO ticket");
+
+    let task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Local project task from CEO".into(),
+                directive: "Need human confirmation in project".into(),
+                project_id: Some(proj_id.clone()),
+                creator_id: Some(DEFAULT_CEO_AGENT_KEY.into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ticket_id: Some(tkt.ticket_id.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+
+    let res = call_tool(
+        &rt,
+        &task,
+        &explicit_key,
+        "ask.user",
+        json!({
+            "question": "Approve local project release?",
+            "options": ["Approve", "Hold"],
+            "approvalItem": "Local project release gate",
+            "background": "CEO delegated a cross-project release check to proj-alpha.",
+            "doneSoFar": "Completed build and unit verification inside proj-alpha.",
+            "blocker": "Waiting for explicit human confirmation before release cut.",
+            "whyHumanRequired": "Final release cut requires human approval.",
+            "whyAgentCannotDo": "Agents cannot self-approve human release gates."
+        }),
+    )
+    .await;
+    assert!(res.ok, "{}", res.output);
+
+    let inbox = rt.approval_inbox_query_handle().list_approval_inbox();
+    assert_eq!(inbox["totalItems"], 1);
+    let item = &inbox["tickets"][0]["items"][0];
+    assert_eq!(
+        item["projectId"].as_str(),
+        Some(proj_id.as_str()),
+        "global root ticket must NOT clobber owning projectId in approval inbox"
+    );
+
+    let explicit_pending = rt.list_pending_approvals_for_agent(Some(&explicit_key));
+    assert!(
+        explicit_pending.iter().any(|t| t.snapshot.task_id == task.task_id),
+        "owning project explicit agent MUST see its human approval"
+    );
+    let ceo_pending = rt.list_pending_approvals_for_agent(Some(DEFAULT_CEO_AGENT_KEY));
+    assert!(
+        !ceo_pending.iter().any(|t| t.snapshot.task_id == task.task_id),
+        "local project human approval MUST NOT move into global:ceo queue"
+    );
+
+    // Edge case: task.project_id is None while agent_key belongs to `proj_id`.
+    let orphan_proj_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Local task missing project_id".into(),
+                directive: "Verify agent_key prefix prevents CEO leak".into(),
+                project_id: None,
+                creator_id: Some(DEFAULT_CEO_AGENT_KEY.into()),
+                initial_owner: Some(explicit_key.clone()),
+                agent_key: Some(explicit_key.clone()),
+                ticket_id: Some(tkt.ticket_id.clone()),
+                task_kind: Some(TaskKind::Simple),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap()
+        .snapshot;
+    let orphan_res = call_tool(
+        &rt,
+        &orphan_proj_task,
+        &explicit_key,
+        "ask.user",
+        json!({
+            "question": "Approve task missing project_id?",
+            "options": ["Approve", "Hold"],
+            "approvalItem": "Orphan project_id check",
+            "background": "Task has project_id=None with concrete agent_key.",
+            "doneSoFar": "Created task linked to cross-project ticket.",
+            "blocker": "Waiting for human approval.",
+            "whyHumanRequired": "Human approval gate.",
+            "whyAgentCannotDo": "Cannot self-approve."
+        }),
+    )
+    .await;
+    assert!(orphan_res.ok, "{}", orphan_res.output);
+    let ceo_after_orphan = rt.list_pending_approvals_for_agent(Some(DEFAULT_CEO_AGENT_KEY));
+    assert!(
+        !ceo_after_orphan
+            .iter()
+            .any(|t| t.snapshot.task_id == orphan_proj_task.task_id),
+        "task missing project_id with local agent_key MUST NOT leak into global:ceo"
+    );
+    std::fs::remove_dir_all(&dir).expect("cleanup temp dir");
+}
+
+#[tokio::test]
 async fn s6_inbox_intake_enforces_target_validation_dedupe_and_terminal_rollover() {
     let dir = std::env::temp_dir().join(format!(
         "ha-s6-inbox-blackbox-{}",

@@ -295,15 +295,24 @@ export function renderApprovalInboxFromData(containerEl, data, { forceRedraw = f
     : (filterCat === 'task' ? '当前没有待确认的任务审批' : '当前没有待审批项');
 
   const streamHtml = projects.length > 0
-    ? projects.map((proj) => `
+    ? projects.map((proj) => {
+        const pid = String(proj.projectId || '').trim();
+        const jumpProjBtn = pid && pid !== 'global'
+          ? `<button type="button" class="subtle-btn" style="font-size:11px;padding:2px 8px;" data-select-agent="${esc(`${pid}:explicit`)}" data-proj-id="${esc(pid)}" data-scope-type="workspace">前往原项目 ›</button>`
+          : '';
+        return `
         <section class="inbox-proj-section">
           <div class="inbox-proj-head">
             <span>${esc(proj.projectName || proj.projectId)}</span>
-            <span class="task-meta">${proj.ticketCount} 单 · ${proj.itemCount} 项</span>
+            <span style="display:inline-flex;align-items:center;gap:8px;">
+              <span class="task-meta">${proj.ticketCount} 单 · ${proj.itemCount} 项</span>
+              ${jumpProjBtn}
+            </span>
           </div>
           ${(proj.tickets || []).map((tk) => renderInboxTicketCardHtml(tk)).join('')}
         </section>
-      `).join('')
+      `;
+      }).join('')
     : (fallbackTickets.length > 0
       ? fallbackTickets.map((tk) => renderInboxTicketCardHtml(tk)).join('')
       : `<div class="msg system" style="margin:12px;">${emptyMessage}</div>`);

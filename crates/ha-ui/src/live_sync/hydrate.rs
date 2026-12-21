@@ -1146,9 +1146,7 @@ pub(crate) fn hydrate_approvals_inbox(store: &mut UiV2AppStore, val: &Value) {
                         .filter(|s| !s.is_empty())
                         .unwrap_or(tkt_origin)
                         .to_string();
-                    let is_ceo_initiated = ha_types::is_global_project(&proj_id)
-                        || ha_types::is_ceo_agent(&issued_by)
-                        || ha_types::is_ceo_agent(&origin_initiator);
+                    let is_ceo_initiated = ha_types::is_global_project(&proj_id);
                     let kind_lbl = it
                         .get("kindLabel")
                         .and_then(Value::as_str)

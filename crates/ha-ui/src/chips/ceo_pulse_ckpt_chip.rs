@@ -81,8 +81,8 @@ fn project_ceo_pulse_vm(store: &UiV2AppStore) -> Result<CeoPulseViewModel<'_>, S
             other_project_rows.push(PlanarGroupRow::interactive(
                 Some((IconId::ToolAudit, DotSemantic::Abnormal)),
                 pname,
-                Some(format!("{cnt} 项项目自带待审批")),
-                "前往项目 ›",
+                Some(format!("{cnt} 项归属原项目待审批")),
+                "前往原项目处理 ›",
                 "data-select-project",
                 pid,
             ));
@@ -98,8 +98,8 @@ fn project_ceo_pulse_vm(store: &UiV2AppStore) -> Result<CeoPulseViewModel<'_>, S
         )
     } else {
         (
-            "CEO 发起的待审批收件箱".to_string(),
-            "CEO 发起的跨项目审批已清零".to_string(),
+            "全局总控自身待审批".to_string(),
+            "全局总控自身暂无待拍板事项".to_string(),
         )
     };
     let pulse_dot = if !triage_rows.is_empty() {
@@ -151,8 +151,8 @@ fn emit_ceo_pulse_html(vm: CeoPulseViewModel<'_>) -> Result<String, String> {
 
     if vm.scene == PrimaryScene::CeoOriginHome && !vm.other_project_rows.is_empty() {
         out.push_str(&render_sec_label_spaced(
-            "其他项目自带待审批（请进入对应项目处理）",
-            "项目内裁决",
+            "各项目待审批汇总投影（归属原项目）",
+            "只读投影",
             14,
         ));
         out.push_str(&render_planar_group_box(&vm.other_project_rows));
@@ -287,7 +287,17 @@ mod tests {
 
     #[test]
     fn renders_ticket_batch_approvals_three_layer_checkpoint_tree_and_abandoned_lessons() {
-        let store = UiV2AppStore::new(392);
+        let mut store = UiV2AppStore::new(392);
+        let ceo_html = render_ceo_pulse_ckpt_chip(&store).unwrap();
+        assert!(ceo_html.contains("各项目待审批汇总投影"));
+        assert!(ceo_html.contains("HumanAgent"));
+        assert!(!ceo_html.contains("TKT-204"));
+
+        store
+            .apply_action(crate::store::UiV2Action::SelectProject {
+                project_id: "humanagent".into(),
+            })
+            .unwrap();
         let html = render_ceo_pulse_ckpt_chip(&store).unwrap();
         assert!(html.contains("TKT-204"));
         assert!(html.contains("一次性批准选中事项"));
@@ -357,8 +367,8 @@ mod tests {
         let ceo_shell = crate::chips::render_app_shell_chip(&store).unwrap();
         assert!(!ceo_shell.contains("CEO · 1"));
         let ceo_drawer = render_ceo_pulse_ckpt_chip(&store).unwrap();
-        assert!(ceo_drawer.contains("CEO 发起的跨项目审批已清零"));
-        assert!(ceo_drawer.contains("其他项目自带待审批"));
+        assert!(ceo_drawer.contains("全局总控自身暂无待拍板事项"));
+        assert!(ceo_drawer.contains("各项目待审批汇总投影"));
         assert!(ceo_drawer.contains("ZTerm 跨机终端"));
 
         // Inside `zterm` project: top bar shows `待审批 · 1`, inline card renders in stream!

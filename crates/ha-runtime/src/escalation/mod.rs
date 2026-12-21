@@ -91,17 +91,43 @@ impl KernelRuntime {
         };
         let snaps: Vec<TaskSnapshot> = {
             let st = self.read_state();
+            let mut reg = HashSet::new();
+            for p in &st.workspaces.global_projects {
+                reg.insert(p.id.clone());
+            }
+            for w in &st.workspaces.workspaces {
+                for p in &w.projects {
+                    reg.insert(p.id.clone());
+                }
+            }
             st.tasks
                 .values()
                 .filter(|t| !t.archived && t.subagent_role != Some(ha_types::SubagentRole::Reviewer))
                 .filter(|t| matches!(Self::effective_task_status_in_state(&st, t), TaskStatus::Blocked | TaskStatus::Waiting))
                 .filter(|t| {
-                    let task_is_global_project = t
-                        .project_id
+                    let root_tkt_id = t
+                        .ticket_id
                         .as_deref()
                         .map(str::trim)
-                        .filter(|p| !p.is_empty())
-                        .is_none_or(ha_types::is_global_project);
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.split('.').next().unwrap_or(s));
+                    let ticket_project_id = root_tkt_id
+                        .and_then(|id| tickets_by_id.get(id))
+                        .map(|rec| rec.project_id.as_str());
+                    let owning_proj = ha_operators::escalation_op::resolve_approval_owning_project(
+                        ha_operators::escalation_op::ApprovalOwningProjectFacts {
+                            task_project_id: t.project_id.as_deref(),
+                            task_agent_key: t.agent_key.as_deref(),
+                            task_current_owner: t.current_owner.as_deref(),
+                            requested_by: t
+                                .pending_approval
+                                .as_ref()
+                                .map(|ap| ap.requested_by.as_str()),
+                            ticket_project_id,
+                            registered_projects: &reg,
+                        },
+                    );
+                    let task_is_global_project = ha_types::is_global_project(&owning_proj);
                     let root_issuer = resolve_root_ticket_issuer(t);
                     let viewer_matches_approval_chain = t.pending_approval.as_ref().is_some_and(|ap| {
                         ap.origin_initiator == key
@@ -112,7 +138,8 @@ impl KernelRuntime {
                         || t.current_owner.as_deref() == Some(key)
                         || t.creator_id.as_deref() == Some(key);
                     let viewer_matches_task_project = is_explicit
-                        && (t.project_id.as_deref() == Some(proj_prefix)
+                        && (owning_proj == proj_prefix
+                            || t.project_id.as_deref() == Some(proj_prefix)
                             || t.agent_key
                                 .as_deref()
                                 .is_some_and(|k| k.starts_with(&proj_agent_prefix))
@@ -124,6 +151,10 @@ impl KernelRuntime {
                             viewer_is_ceo: is_ceo,
                             viewer_is_project_explicit: is_explicit,
                             task_is_global_project,
+                            requires_human: t
+                                .pending_approval
+                                .as_ref()
+                                .is_some_and(|ap| ap.requires_human),
                             viewer_matches_approval_chain,
                             viewer_matches_direct_actor,
                             viewer_matches_task_project,
@@ -257,22 +288,27 @@ impl KernelRuntime {
             let (ticket_key, ticket_title) = self.resolve_lineage_root_key(s);
             let canonical_tkt = tickets_by_id.get(&ticket_key);
 
-            // Resolve canonical target project (prefer registered project from TicketRecord or task)
-            let raw_proj = canonical_tkt
-                .map(|r| r.project_id.clone())
-                .filter(|p| registered_projs.contains(p))
-                .or_else(|| {
-                    s.project_id
-                        .clone()
-                        .filter(|p| registered_projs.contains(p))
-                })
-                .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string());
+            let ap = s.pending_approval.as_ref();
+            let raw_proj = ha_operators::escalation_op::resolve_approval_owning_project(
+                ha_operators::escalation_op::ApprovalOwningProjectFacts {
+                    task_project_id: s.project_id.as_deref(),
+                    task_agent_key: s.agent_key.as_deref(),
+                    task_current_owner: s.current_owner.as_deref(),
+                    requested_by: ap.map(|a| a.requested_by.as_str()),
+                    ticket_project_id: canonical_tkt.map(|r| r.project_id.as_str()),
+                    registered_projects: &registered_projs,
+                },
+            );
             let proj_name = proj_names
                 .get(&raw_proj)
                 .cloned()
-                .unwrap_or_else(|| ha_types::DEFAULT_GLOBAL_PROJECT_NAME.to_string());
-
-            let ap = s.pending_approval.as_ref();
+                .unwrap_or_else(|| {
+                    if ha_types::is_global_project(&raw_proj) {
+                        ha_types::DEFAULT_GLOBAL_PROJECT_NAME.to_string()
+                    } else {
+                        "项目".to_string()
+                    }
+                });
             let requested_by = ap
                 .map(|a| a.requested_by.clone())
                 .or_else(|| s.agent_key.clone())

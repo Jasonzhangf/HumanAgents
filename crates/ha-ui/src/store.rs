@@ -1064,7 +1064,7 @@ impl UiV2AppStore {
                 project_name: "HumanAgent".to_string(),
                 issued_by: "global:ceo".to_string(),
                 origin_initiator: "global:ceo".to_string(),
-                is_ceo_initiated: true,
+                is_ceo_initiated: false,
                 kind_tag: "[越界写审批]".to_string(),
                 title: "允许 Worker 写入 clients/shared-bridge 离线引导资源".to_string(),
                 reason: "允许 Worker 写入 clients/shared-bridge 离线引导资源".to_string(),
@@ -1078,7 +1078,7 @@ impl UiV2AppStore {
                 project_name: "HumanAgent".to_string(),
                 issued_by: "global:ceo".to_string(),
                 origin_initiator: "global:ceo".to_string(),
-                is_ceo_initiated: true,
+                is_ceo_initiated: false,
                 kind_tag: "[发布门禁]".to_string(),
                 title: "预备 UI V2 单二进制静态包 stage 至待生效队列".to_string(),
                 reason: "预备 UI V2 单二进制静态包 stage 至待生效队列".to_string(),
@@ -1402,15 +1402,19 @@ impl UiV2AppStore {
     pub fn ceo_scoped_approvals(&self) -> Vec<&ApprovalInboxItem> {
         self.approval_items
             .iter()
-            .filter(|it| it.is_ceo_initiated)
+            .filter(|it| ha_types::is_global_project(&it.project_id))
             .collect()
     }
 
     pub fn non_ceo_project_approvals(&self) -> Vec<&ApprovalInboxItem> {
         self.approval_items
             .iter()
-            .filter(|it| !it.is_ceo_initiated)
+            .filter(|it| !ha_types::is_global_project(&it.project_id))
             .collect()
+    }
+
+    pub fn total_projected_approval_count(&self) -> usize {
+        self.approval_items.len()
     }
 
     pub fn active_scene_approvals(&self) -> Vec<&ApprovalInboxItem> {
@@ -1439,25 +1443,33 @@ impl UiV2AppStore {
     }
 
     fn is_task_ceo_or_global_scoped(t: &TaskSnapshot) -> bool {
-        let is_global_proj = t
+        let non_global_actor_proj = [t.agent_key.as_deref(), t.current_owner.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(|k| ha_types::project_id_from_agent_key(k.trim()))
+            .any(|p| !p.is_empty() && !ha_types::is_global_project(p));
+        let explicit_non_global_proj = t
             .project_id
             .as_deref()
             .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .is_none_or(ha_types::is_global_project);
-        if is_global_proj {
-            return true;
+            .is_some_and(|p| !p.is_empty() && !ha_types::is_global_project(p));
+        if explicit_non_global_proj || non_global_actor_proj {
+            // Human approvals belonging to a concrete local project NEVER escalate ownership to CEO.
+            if t.pending_approval.as_ref().is_some_and(|ap| ap.requires_human) {
+                return false;
+            }
+            if t.agent_key.as_deref().is_some_and(ha_types::is_ceo_agent)
+                || t.current_owner.as_deref().is_some_and(ha_types::is_ceo_agent)
+                || t.creator_id.as_deref().is_some_and(ha_types::is_ceo_agent)
+            {
+                return true;
+            }
+            return t.pending_approval.as_ref().is_some_and(|ap| {
+                ha_types::is_ceo_agent(&ap.origin_initiator)
+                    || ha_types::is_ceo_agent(&ap.current_approver)
+            });
         }
-        if t.agent_key.as_deref().is_some_and(ha_types::is_ceo_agent)
-            || t.current_owner.as_deref().is_some_and(ha_types::is_ceo_agent)
-            || t.creator_id.as_deref().is_some_and(ha_types::is_ceo_agent)
-        {
-            return true;
-        }
-        t.pending_approval.as_ref().is_some_and(|ap| {
-            ha_types::is_ceo_agent(&ap.origin_initiator)
-                || ha_types::is_ceo_agent(&ap.current_approver)
-        })
+        true
     }
 
     pub fn ceo_pulse_dot(&self) -> DotSemantic {
@@ -1636,6 +1648,12 @@ impl UiV2AppStore {
                 if let Some(pid) = fold_key.strip_prefix("space_proj:") {
                     let default_open = self.is_space_project_default_open(pid);
                     self.folds.toggle_or(&fold_key, default_open);
+                } else if fold_key.starts_with("ceo_proj_tile:") {
+                    let was_open = self.folds.is_open(&fold_key);
+                    self.folds.close_with_prefix("ceo_proj_tile:");
+                    if !was_open {
+                        self.folds.open(fold_key);
+                    }
                 } else {
                     self.folds.toggle(&fold_key);
                 }

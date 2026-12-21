@@ -279,12 +279,38 @@ fn hierarchy_surface1_ceo_home_prioritizes_alert_before_live_folds_idle_and_sani
         "ZTerm must remain folded under ceo_idle_projects"
     );
 
-    for cls in ["tree-branch", "edge-live", "edge-wait", "edge-alert"] {
+    // Level 1: square tiles are collapsed by default (no flatly expanded task trees).
+    assert!(
+        c3_html.contains("ceo-tile-grid") && c3_html.contains("ceo-proj-tile"),
+        "CEO Home must render compact square project tiles"
+    );
+    assert!(
+        !c3_html.contains("tree-branch"),
+        "CEO Home Level 1 must not flatly expand running task trees before a tile is clicked"
+    );
+
+    // Level 2: expanding active project tiles reveals the monochrome connector task tree.
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_fold", "fold_key": "ceo_proj_tile:proj-43ed7fd5" }
+    }));
+    let expanded_rn = render_surface("c3");
+    for cls in ["ceo-tile-drawer", "tree-branch", "edge-live", "edge-wait"] {
         assert!(
-            c3_html.contains(cls),
-            "CEO Home active tree must render monochrome class {cls}"
+            expanded_rn.contains(cls),
+            "CEO Home Level 2 expanded router-network tile must render {cls}"
         );
     }
+
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_fold", "fold_key": "ceo_proj_tile:humanagent" }
+    }));
+    let expanded_ha = render_surface("c3");
+    assert!(
+        expanded_ha.contains("edge-alert"),
+        "CEO Home Level 2 expanded HumanAgent tile must render edge-alert"
+    );
 
     let c3_text = strip_html_tags(&c3_html);
     let shell_text = strip_html_tags(shell_html);
@@ -313,6 +339,115 @@ fn hierarchy_surface1_ceo_home_prioritizes_alert_before_live_folds_idle_and_sani
             "CEO Home shellHtml must not leak {leaked}"
         );
     }
+}
+
+#[test]
+fn ceo_home_renders_square_project_tiles_with_three_level_drill_and_project_owned_approvals() {
+    hydrate_hierarchy_fixture(1280);
+    // Simulate a CEO-dispatched cross-project task inside `humanagent` requiring human approval.
+    // Ownership MUST stay with `humanagent`, NOT move into CEO's own approval queue.
+    let approvals_body = json!({
+        "totalTickets": 1,
+        "totalItems": 1,
+        "tickets": [
+            {
+                "ticketKey": "TKT-CROSS-77",
+                "ticketTitle": "确认 UI V2 层级重构方案",
+                "projectId": "humanagent",
+                "projectName": "HumanAgent",
+                "issuedBy": "global:ceo",
+                "originInitiator": "global:ceo",
+                "items": [
+                    {
+                        "taskId": "ha-ask-alert",
+                        "projectId": "humanagent",
+                        "projectName": "HumanAgent",
+                        "issuedBy": "global:ceo",
+                        "originInitiator": "global:ceo",
+                        "kindLabel": "方案裁决",
+                        "title": "确认 UI V2 黑白灰层级方案",
+                        "reason": "请确认是否采用三层渐进方形卡片",
+                        "options": ["确认采用", "暂缓"],
+                        "requestedByLabel": "HumanAgent · 交互 Agent"
+                    }
+                ]
+            }
+        ]
+    });
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "approvals",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": approvals_body.to_string()
+        }
+    }));
+
+    // Level 1 (CEO Home): square tiles only, zero inline CEO approve/reject theft.
+    let ceo_c3 = render_surface("c3");
+    assert!(ceo_c3.contains("ceo-tile-grid") && ceo_c3.contains("ceo-proj-tile"));
+    assert!(ceo_c3.contains(r#"data-toggle-fold="ceo_proj_tile:humanagent""#));
+    assert!(ceo_c3.contains(r#"data-toggle-fold="ceo_proj_tile:proj-43ed7fd5""#));
+    assert!(!ceo_c3.contains(r#"id="ha-inline-scene-approvals""#));
+    assert!(!ceo_c3.contains("CEO 发起的待人工审批"));
+    assert!(!ceo_c3.contains("tree-branch"));
+    assert!(ceo_c3.contains("待审"));
+
+    // CEO drawer shows it ONLY as a projection linking back to the owning project.
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "route_to", "route_id": "nav.ceo_pulse" }
+    }));
+    let ceo_drawer = render_surface("c5");
+    assert!(ceo_drawer.contains("全局总控自身待审批"));
+    assert!(ceo_drawer.contains("各项目待审批汇总投影"));
+    assert!(ceo_drawer.contains(r#"data-select-project="humanagent""#));
+    assert!(ceo_drawer.contains("前往原项目处理"));
+
+    // Level 2: expand router-network tile -> drawer shows its running task tree + project jump link.
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_fold", "fold_key": "ceo_proj_tile:proj-43ed7fd5" }
+    }));
+    let rn_expanded = render_surface("c3");
+    assert!(rn_expanded.contains("ceo-tile-drawer"));
+    assert!(rn_expanded.contains("修复 omniai 路由 403 抖动"));
+    assert!(rn_expanded.contains("更新香港节点映射"));
+    assert!(rn_expanded.contains("edge-live") && rn_expanded.contains("edge-wait"));
+    assert!(rn_expanded.contains(r#"data-select-project="proj-43ed7fd5""#));
+
+    // Level 2 accordion: expanding HumanAgent closes router-network drawer and shows projection strip.
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "toggle_fold", "fold_key": "ceo_proj_tile:humanagent" }
+    }));
+    let ha_expanded = render_surface("c3");
+    assert!(ha_expanded.contains("ceo-tile-approval-proj"));
+    assert!(ha_expanded.contains("前往原项目审批"));
+    assert!(!ha_expanded.contains("更新香港节点映射"));
+
+    // Level 3: clicking a task drills into ImplicitReadonlyDrill detail view.
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "drill_task", "task_id": "rn-root-live" }
+    }));
+    let drill = render_surface("c3");
+    assert!(drill.contains(r#"data-drill-view="1""#));
+    assert!(drill.contains("进入项目（") && drill.contains("router-network"));
+
+    // Inside owning project (`humanagent`): approval IS owned here with inline approve/reject controls.
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_project", "project_id": "humanagent" }
+    }));
+    let proj_c3 = render_surface("c3");
+    assert!(proj_c3.contains(r#"id="ha-inline-scene-approvals""#));
+    assert!(proj_c3.contains("当前项目待人工审批"));
+    assert!(proj_c3.contains("确认 UI V2 黑白灰层级方案"));
+    let proj_drawer = render_surface("c5");
+    assert!(proj_drawer.contains("当前项目待审批（") && proj_drawer.contains("HumanAgent"));
 }
 
 #[test]

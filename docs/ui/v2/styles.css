@@ -872,6 +872,159 @@ button.group-item:hover {
   color: #b7ebc7;
 }
 
+/* CEO Home Compact Square Project Tiles & Progressive 3-Level Drawer */
+.ceo-tile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.ceo-proj-tile {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 118px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--bg-1);
+  border: 1px solid var(--line-1);
+  text-align: left;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.ceo-proj-tile:hover {
+  background: var(--bg-2);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.ceo-proj-tile.is-alert {
+  border-color: rgba(239, 68, 68, 0.36);
+}
+
+.ceo-proj-tile.is-live {
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.ceo-proj-tile.is-expanded {
+  background: var(--bg-2);
+  border-color: #ffffff;
+}
+
+.ceo-tile-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ceo-tile-name {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text-0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ceo-tile-summary {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  flex: 1;
+}
+
+.ceo-tile-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ceo-tile-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.ceo-tile-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line-1);
+  color: var(--text-1);
+  white-space: nowrap;
+}
+
+.ceo-tile-pill.is-alert {
+  color: #f4a3a3;
+  border-color: rgba(239, 68, 68, 0.38);
+}
+
+.ceo-tile-pill.is-live {
+  color: #b7ebc7;
+  border-color: rgba(34, 197, 94, 0.32);
+}
+
+.ceo-tile-caret {
+  font-size: 10.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.ceo-tile-drawer {
+  margin-bottom: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-1);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.ceo-tile-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.ceo-tile-drawer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ceo-tile-approval-proj {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: var(--bg-2);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  font-size: 12px;
+  color: var(--text-1);
+}
+
+.ceo-tile-empty {
+  font-size: 12px;
+  color: var(--text-2);
+  padding: 6px 0;
+}
+
 /* Recursive Connector Lines (Vertical Rail + Horizontal Elbow) */
 .tree-children {
   position: relative;

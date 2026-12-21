@@ -678,14 +678,138 @@ pub fn resolve_ticket_issuer_target(
 }
 
 // ---------------------------------------------------------------------------
-// 2b. Declarative Approval Visibility Table (CEO vs Project Explicit vs Role)
+// 2b. Declarative Approval Owning-Project & Visibility Tables (CEO vs Project Explicit vs Role)
 // ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalOwningProjectSource {
+    RegisteredTaskProjectId,
+    RegisteredTaskAgentKeyPrefix,
+    RegisteredTaskCurrentOwnerPrefix,
+    RegisteredRequestedByPrefix,
+    RegisteredTicketProjectId,
+    UnregisteredTaskProjectId,
+    UnregisteredTaskAgentKeyPrefix,
+    GlobalProjectFallback,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApprovalOwningProjectRule {
+    pub source: ApprovalOwningProjectSource,
+    pub rationale: &'static str,
+}
+
+// @table:decisions object=ApprovalOwningProject module=escalation
+// Non-global project ownership ALWAYS wins over a `global` root ticket so CEO-dispatched
+// tasks inside concrete local projects never lose their owning project in the inbox.
+pub const APPROVAL_OWNING_PROJECT_SOURCE_TABLE: &[ApprovalOwningProjectRule] = &[
+    ApprovalOwningProjectRule {
+        source: ApprovalOwningProjectSource::RegisteredTaskProjectId,
+        rationale: "优先使用任务自身已注册的非全局 projectId",
+    },
+    ApprovalOwningProjectRule {
+        source: ApprovalOwningProjectSource::RegisteredTaskAgentKeyPrefix,
+        rationale: "其次使用任务 agentKey 前缀对应的已注册非全局项目",
+    },
+    ApprovalOwningProjectRule {
+        source: ApprovalOwningProjectSource::RegisteredTaskCurrentOwnerPrefix,
+        rationale: "其次使用任务 currentOwner 前缀对应的已注册非全局项目",
+    },
+    ApprovalOwningProjectRule {
+        source: ApprovalOwningProjectSource::RegisteredRequestedByPrefix,
+        rationale: "其次使用发起方 requestedBy 前缀对应的已注册非全局项目",
+    },
+    ApprovalOwningProjectRule {
+        source: ApprovalOwningProjectSource::RegisteredTicketProjectId,
+        rationale: "其次使用工单自身的已注册非全局 projectId",
+    },
+    ApprovalOwningProjectRule {
+        source: ApprovalOwningProjectSource::UnregisteredTaskProjectId,
+        rationale: "回退使用非空非全局的任务 projectId",
+    },
+    ApprovalOwningProjectRule {
+        source: ApprovalOwningProjectSource::UnregisteredTaskAgentKeyPrefix,
+        rationale: "回退使用非空非全局的任务 agentKey 项目前缀",
+    },
+    ApprovalOwningProjectRule {
+        source: ApprovalOwningProjectSource::GlobalProjectFallback,
+        rationale: "最终归入全局项目 global",
+    },
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct ApprovalOwningProjectFacts<'a> {
+    pub task_project_id: Option<&'a str>,
+    pub task_agent_key: Option<&'a str>,
+    pub task_current_owner: Option<&'a str>,
+    pub requested_by: Option<&'a str>,
+    pub ticket_project_id: Option<&'a str>,
+    pub registered_projects: &'a HashSet<String>,
+}
+
+pub fn resolve_approval_owning_project(facts: ApprovalOwningProjectFacts<'_>) -> String {
+    fn non_global<'a>(raw: Option<&'a str>) -> Option<&'a str> {
+        let p = raw?.trim();
+        (!p.is_empty() && !is_global_project(p)).then_some(p)
+    }
+    fn non_global_prefix<'a>(agent: Option<&'a str>) -> Option<&'a str> {
+        let p = project_id_from_agent_key(agent?.trim());
+        (!p.is_empty() && !is_global_project(p)).then_some(p)
+    }
+    let candidate = |src: ApprovalOwningProjectSource| -> Option<&str> {
+        match src {
+            ApprovalOwningProjectSource::RegisteredTaskProjectId => {
+                non_global(facts.task_project_id).filter(|p| facts.registered_projects.contains(*p))
+            }
+            ApprovalOwningProjectSource::RegisteredTaskAgentKeyPrefix => {
+                non_global_prefix(facts.task_agent_key)
+                    .filter(|p| facts.registered_projects.contains(*p))
+            }
+            ApprovalOwningProjectSource::RegisteredTaskCurrentOwnerPrefix => {
+                non_global_prefix(facts.task_current_owner)
+                    .filter(|p| facts.registered_projects.contains(*p))
+            }
+            ApprovalOwningProjectSource::RegisteredRequestedByPrefix => {
+                non_global_prefix(facts.requested_by)
+                    .filter(|p| facts.registered_projects.contains(*p))
+            }
+            ApprovalOwningProjectSource::RegisteredTicketProjectId => {
+                non_global(facts.ticket_project_id)
+                    .filter(|p| facts.registered_projects.contains(*p))
+            }
+            ApprovalOwningProjectSource::UnregisteredTaskProjectId => {
+                non_global(facts.task_project_id)
+            }
+            ApprovalOwningProjectSource::UnregisteredTaskAgentKeyPrefix => {
+                non_global_prefix(facts.task_agent_key)
+            }
+            ApprovalOwningProjectSource::GlobalProjectFallback => {
+                Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+            }
+        }
+    };
+    match appsdk_table_engine::decide(
+        &APPROVAL_OWNING_PROJECT_SOURCE_TABLE.iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| candidate((*__r).source).is_some(),
+        |__r| Ok(*__r),
+    ) {
+        Ok(rows) => rows
+            .into_iter()
+            .next()
+            .and_then(|row| candidate(row.source))
+            .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID)
+            .to_string(),
+        Err(_) => ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string(),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApprovalVisibilityFacts {
     pub viewer_is_ceo: bool,
     pub viewer_is_project_explicit: bool,
     pub task_is_global_project: bool,
+    pub requires_human: bool,
     pub viewer_matches_approval_chain: bool,
     pub viewer_matches_direct_actor: bool,
     pub viewer_matches_task_project: bool,
@@ -696,6 +820,7 @@ pub struct ApprovalVisibilityRule {
     pub viewer_is_ceo: Option<bool>,
     pub viewer_is_project_explicit: Option<bool>,
     pub task_is_global_project: Option<bool>,
+    pub requires_human: Option<bool>,
     pub viewer_matches_approval_chain: Option<bool>,
     pub viewer_matches_direct_actor: Option<bool>,
     pub viewer_matches_task_project: Option<bool>,
@@ -704,14 +829,26 @@ pub struct ApprovalVisibilityRule {
 
 // @table:decisions object=ApprovalAgentVisibility module=escalation
 // Mutually-ordered visibility rules evaluated via appsdk_table_engine::decide.
-// Non-global project approvals initiated inside `<project>:explicit` remain scoped
-// to that project and MUST NOT leak to `global:ceo`.
+// Human approvals of concrete local projects belong strictly to the owning project and
+// MUST NOT move into `global:ceo`, even when CEO dispatched the cross-project task.
 pub const APPROVAL_AGENT_VISIBILITY_TABLE: &[ApprovalVisibilityRule] = &[
+    // 0. Non-global project human approvals stay owned by their project, NEVER leaked to CEO.
+    ApprovalVisibilityRule {
+        viewer_is_ceo: Some(true),
+        viewer_is_project_explicit: None,
+        task_is_global_project: Some(false),
+        requires_human: Some(true),
+        viewer_matches_approval_chain: None,
+        viewer_matches_direct_actor: None,
+        viewer_matches_task_project: None,
+        visible: false,
+    },
     // 1. Explicit approval-chain involvement (origin / current_approver / escalation_chain / root ticket issuer)
     ApprovalVisibilityRule {
         viewer_is_ceo: None,
         viewer_is_project_explicit: None,
         task_is_global_project: None,
+        requires_human: None,
         viewer_matches_approval_chain: Some(true),
         viewer_matches_direct_actor: None,
         viewer_matches_task_project: None,
@@ -722,6 +859,7 @@ pub const APPROVAL_AGENT_VISIBILITY_TABLE: &[ApprovalVisibilityRule] = &[
         viewer_is_ceo: None,
         viewer_is_project_explicit: None,
         task_is_global_project: None,
+        requires_human: None,
         viewer_matches_approval_chain: None,
         viewer_matches_direct_actor: Some(true),
         viewer_matches_task_project: None,
@@ -732,6 +870,7 @@ pub const APPROVAL_AGENT_VISIBILITY_TABLE: &[ApprovalVisibilityRule] = &[
         viewer_is_ceo: Some(true),
         viewer_is_project_explicit: None,
         task_is_global_project: Some(true),
+        requires_human: None,
         viewer_matches_approval_chain: None,
         viewer_matches_direct_actor: None,
         viewer_matches_task_project: None,
@@ -742,6 +881,7 @@ pub const APPROVAL_AGENT_VISIBILITY_TABLE: &[ApprovalVisibilityRule] = &[
         viewer_is_ceo: Some(false),
         viewer_is_project_explicit: Some(true),
         task_is_global_project: None,
+        requires_human: None,
         viewer_matches_approval_chain: None,
         viewer_matches_direct_actor: None,
         viewer_matches_task_project: Some(true),
@@ -752,6 +892,7 @@ pub const APPROVAL_AGENT_VISIBILITY_TABLE: &[ApprovalVisibilityRule] = &[
         viewer_is_ceo: None,
         viewer_is_project_explicit: None,
         task_is_global_project: None,
+        requires_human: None,
         viewer_matches_approval_chain: None,
         viewer_matches_direct_actor: None,
         viewer_matches_task_project: None,
@@ -772,6 +913,7 @@ pub fn is_approval_visible_to_agent(facts: ApprovalVisibilityFacts) -> bool {
                     facts.viewer_is_project_explicit,
                 )
                 && m(r.task_is_global_project, facts.task_is_global_project)
+                && m(r.requires_human, facts.requires_human)
                 && m(
                     r.viewer_matches_approval_chain,
                     facts.viewer_matches_approval_chain,
@@ -1374,6 +1516,7 @@ mod tests {
             viewer_is_ceo: true,
             viewer_is_project_explicit: false,
             task_is_global_project: false,
+            requires_human: true,
             viewer_matches_approval_chain: false,
             viewer_matches_direct_actor: false,
             viewer_matches_task_project: false,
@@ -1382,15 +1525,27 @@ mod tests {
             viewer_is_ceo: false,
             viewer_is_project_explicit: true,
             task_is_global_project: false,
+            requires_human: true,
             viewer_matches_approval_chain: false,
             viewer_matches_direct_actor: false,
             viewer_matches_task_project: true,
         }));
-        // CEO-initiated cross-project approval stays visible to CEO via approval chain / ticket issuer.
+        // Non-global project human approval MUST stay hidden from CEO even if CEO issued the ticket/task.
+        assert!(!is_approval_visible_to_agent(ApprovalVisibilityFacts {
+            viewer_is_ceo: true,
+            viewer_is_project_explicit: false,
+            task_is_global_project: false,
+            requires_human: true,
+            viewer_matches_approval_chain: true,
+            viewer_matches_direct_actor: true,
+            viewer_matches_task_project: false,
+        }));
+        // Internal CEO-initiated cross-project ask.agent (requires_human = false) stays visible to CEO.
         assert!(is_approval_visible_to_agent(ApprovalVisibilityFacts {
             viewer_is_ceo: true,
             viewer_is_project_explicit: false,
             task_is_global_project: false,
+            requires_human: false,
             viewer_matches_approval_chain: true,
             viewer_matches_direct_actor: false,
             viewer_matches_task_project: false,
@@ -1400,6 +1555,7 @@ mod tests {
             viewer_is_ceo: true,
             viewer_is_project_explicit: false,
             task_is_global_project: true,
+            requires_human: true,
             viewer_matches_approval_chain: false,
             viewer_matches_direct_actor: false,
             viewer_matches_task_project: false,
@@ -1409,9 +1565,54 @@ mod tests {
             viewer_is_ceo: false,
             viewer_is_project_explicit: true,
             task_is_global_project: false,
+            requires_human: true,
             viewer_matches_approval_chain: false,
             viewer_matches_direct_actor: false,
             viewer_matches_task_project: false,
         }));
+    }
+
+    #[test]
+    fn approval_owning_project_table_prefers_concrete_project_over_global_ticket() {
+        let registered: HashSet<String> = ["global", "proj-alpha", "proj-beta"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        // Local project task linked to a `global` root ticket keeps `proj-alpha`.
+        assert_eq!(
+            resolve_approval_owning_project(ApprovalOwningProjectFacts {
+                task_project_id: Some("proj-alpha"),
+                task_agent_key: Some("proj-alpha:explicit"),
+                task_current_owner: Some("proj-alpha:explicit"),
+                requested_by: Some("proj-alpha:explicit"),
+                ticket_project_id: Some("global"),
+                registered_projects: &registered,
+            }),
+            "proj-alpha"
+        );
+        // Missing task.project_id falls back to registered agent_key prefix before ticket.
+        assert_eq!(
+            resolve_approval_owning_project(ApprovalOwningProjectFacts {
+                task_project_id: None,
+                task_agent_key: Some("proj-beta:implicit"),
+                task_current_owner: None,
+                requested_by: Some("global:ceo"),
+                ticket_project_id: Some("global"),
+                registered_projects: &registered,
+            }),
+            "proj-beta"
+        );
+        // Pure global task falls back to `global`.
+        assert_eq!(
+            resolve_approval_owning_project(ApprovalOwningProjectFacts {
+                task_project_id: Some("global"),
+                task_agent_key: Some("global:ceo"),
+                task_current_owner: Some("global:ceo"),
+                requested_by: Some("global:ceo"),
+                ticket_project_id: Some("global"),
+                registered_projects: &registered,
+            }),
+            "global"
+        );
     }
 }
