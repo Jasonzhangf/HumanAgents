@@ -1030,10 +1030,14 @@ impl KernelRuntime {
                 if let Err(err) = self.clear_queued_prompts_for_agent(agent_key) {
                     eprintln!("[ha-runtime][intake] clear_queued_prompts_for_agent failed: {err}");
                 }
-                drop(self.clear_project_internal_subrole_pauses(
-                    ha_types::project_id_from_agent_key(agent_key),
-                    false,
-                ));
+                if ha_operators::fsm::resolve_agent_session_task_scope(agent_key)
+                    != ha_operators::fsm::AgentSessionTaskScopeMode::IsolatedDirectSession
+                {
+                    drop(self.clear_project_internal_subrole_pauses(
+                        ha_types::project_id_from_agent_key(agent_key),
+                        false,
+                    ));
+                }
                 for tid in &shared_task_ids_to_archive {
                     self.clear_live_turn_context(tid);
                     if let Err(err) = self.set_task_archived(tid, true) {
@@ -2221,12 +2225,20 @@ impl KernelRuntime {
             (Some(t), Some(a)) => self.task_belongs_to_project(t, &a.project_id),
             _ => false,
         };
-        let active_tasks: Vec<ha_types::TaskSnapshot> = {
+        let (active_tasks, target_isolated_direct_session_owner): (
+            Vec<ha_types::TaskSnapshot>,
+            Option<String>,
+        ) = {
             let st = self.read_state();
-            st.active
+            let active = st
+                .active
                 .iter()
                 .filter_map(|aid| st.tasks.get(aid).cloned())
-                .collect()
+                .collect();
+            let tm_owner = target_task
+                .as_ref()
+                .and_then(|t| Self::resolve_isolated_direct_session_owner_in_state(&st, t));
+            (active, tm_owner)
         };
         let agent_live_tasks = match parsed_agent.as_ref() {
             Some(a) if !is_replay_cutoff && task_id.is_none() => self
@@ -2240,6 +2252,7 @@ impl KernelRuntime {
             target_task,
             target_task_id: task_id.map(ToString::to_string),
             target_task_belongs_to_agent_project,
+            target_isolated_direct_session_owner,
             active_tasks,
             agent_live_tasks,
             is_fake_provider: self.config.provider_mode == "fake",

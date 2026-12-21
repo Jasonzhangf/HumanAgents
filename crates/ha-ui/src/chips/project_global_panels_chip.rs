@@ -138,6 +138,216 @@ fn scoped_tasks_for_panel(store: &UiV2AppStore) -> Vec<&TaskSnapshot> {
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CeoPulseBucket {
+    Alert,
+    Live,
+    Idle,
+}
+
+struct CeoPulseProjectView<'a> {
+    id: &'a str,
+    name: String,
+    bucket: CeoPulseBucket,
+    status_text: String,
+    summary_line: String,
+    running_count: usize,
+    approval_count: usize,
+    active_tasks: Vec<&'a TaskSnapshot>,
+}
+
+fn render_ceo_overview_pulse_tiles(store: &UiV2AppStore) -> String {
+    if store.projects.is_empty() {
+        return String::new();
+    }
+    let all_tasks: Vec<&TaskSnapshot> = store.sse_store.tasks().values().collect();
+    let total_projected_approvals_count = store.total_projected_approval_count();
+    let mut alert_list: Vec<(usize, CeoPulseProjectView<'_>)> = Vec::new();
+    let mut live_list: Vec<(usize, CeoPulseProjectView<'_>)> = Vec::new();
+    let mut idle_list: Vec<CeoPulseProjectView<'_>> = Vec::new();
+
+    for p in &store.projects {
+        let p_active: Vec<&TaskSnapshot> = all_tasks
+            .iter()
+            .copied()
+            .filter(|t| store.task_belongs_to_project(t, &p.id) && is_task_currently_active(t))
+            .collect();
+        let attn_count = p_active
+            .iter()
+            .filter(|t| classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention)
+            .count();
+        let live_count = p_active
+            .iter()
+            .filter(|t| classify_task_timeline_bucket(t) == TaskTimelineBucket::Active)
+            .count();
+        let proj_inbox_ap_count = store.approvals_for_project(&p.id).len();
+        let approval_count = attn_count.max(p.alert_count as usize).max(proj_inbox_ap_count);
+        let running_count = live_count.max(p.running_count as usize);
+
+        let lead_task = p_active
+            .iter()
+            .copied()
+            .find(|t| classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention)
+            .or_else(|| p_active.iter().copied().find(|t| t.parent_task_id.is_none()))
+            .or_else(|| p_active.first().copied());
+        let summary_line = match lead_task {
+            Some(t) if !t.title.trim().is_empty() => t.title.trim().to_string(),
+            _ if approval_count > 0 => format!("原项目有 {approval_count} 项待审批"),
+            _ if running_count > 0 => format!("{running_count} 个任务推进中"),
+            _ => "当前无运行任务".to_string(),
+        };
+
+        if approval_count > 0 {
+            alert_list.push((
+                approval_count,
+                CeoPulseProjectView {
+                    id: &p.id,
+                    name: p.name.clone(),
+                    bucket: CeoPulseBucket::Alert,
+                    status_text: format!("{approval_count} 待审"),
+                    summary_line,
+                    running_count,
+                    approval_count,
+                    active_tasks: p_active,
+                },
+            ));
+        } else if running_count > 0 {
+            live_list.push((
+                running_count,
+                CeoPulseProjectView {
+                    id: &p.id,
+                    name: p.name.clone(),
+                    bucket: CeoPulseBucket::Live,
+                    status_text: format!("{running_count} 运行中"),
+                    summary_line,
+                    running_count,
+                    approval_count: 0,
+                    active_tasks: p_active,
+                },
+            ));
+        } else {
+            idle_list.push(CeoPulseProjectView {
+                id: &p.id,
+                name: p.name.clone(),
+                bucket: CeoPulseBucket::Idle,
+                status_text: "空闲".to_string(),
+                summary_line,
+                running_count: 0,
+                approval_count: 0,
+                active_tasks: Vec::new(),
+            });
+        }
+    }
+
+    alert_list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    live_list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+
+    let mut active_projects: Vec<CeoPulseProjectView<'_>> = Vec::new();
+    active_projects.extend(alert_list.into_iter().map(|(_, v)| v));
+    active_projects.extend(live_list.into_iter().map(|(_, v)| v));
+
+    let pulse_right = if total_projected_approvals_count > 0 {
+        format!(
+            r#"<button type="button" class="text-link" data-route="nav.ceo_pulse">待审投影 {total_projected_approvals_count} 项 ›</button>"#
+        )
+    } else {
+        r#"<button type="button" class="text-link" data-goto-panel="board">看板 ›</button>"#
+            .to_string()
+    };
+    let mut out = format!(
+        r#"<section class="tree-block" aria-label="项目实时态势"><div class="section-head"><span class="section-head-title">项目实时态势</span>{pulse_right}</div>"#
+    );
+
+    if !active_projects.is_empty() {
+        let mut expanded_proj: Option<&CeoPulseProjectView<'_>> = None;
+        out.push_str(r#"<div class="ceo-tile-grid">"#);
+        for p in &active_projects {
+            let is_alert = p.bucket == CeoPulseBucket::Alert;
+            let tile_key = format!("ceo_proj_tile:{}", p.id);
+            let is_open = store.folds.is_open(&tile_key);
+            if is_open {
+                expanded_proj = Some(p);
+            }
+            let state_cls = if is_alert { "is-alert" } else { "is-live" };
+            let expanded_cls = if is_open { " is-expanded" } else { "" };
+            let dot_cls = if is_alert { "alert" } else { "live" };
+            let chevron = if is_open { "收起 ▴" } else { "展开 ▾" };
+            let mut badges = String::new();
+            if p.approval_count > 0 {
+                badges.push_str(&format!(
+                    r#"<span class="ceo-tile-pill is-alert">{} 待审</span>"#,
+                    p.approval_count
+                ));
+            }
+            if p.running_count > 0 {
+                badges.push_str(&format!(
+                    r#"<span class="ceo-tile-pill is-live">{} 运行</span>"#,
+                    p.running_count
+                ));
+            }
+            out.push_str(&format!(
+                r#"<button type="button" class="ceo-proj-tile {state_cls}{expanded_cls}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="ceo-tile-head"><span class="dot {dot_cls}"></span><span class="ceo-tile-name">{}</span></span><span class="ceo-tile-summary">{}</span><span class="ceo-tile-foot"><span class="ceo-tile-pills">{badges}</span><span class="ceo-tile-caret">{chevron}</span></span></button>"#,
+                escape_html(&tile_key),
+                escape_html(&p.name),
+                escape_html(&p.summary_line),
+            ));
+        }
+        out.push_str("</div>");
+
+        if let Some(ep) = expanded_proj {
+            let is_alert = ep.bucket == CeoPulseBucket::Alert;
+            let dot_cls = if is_alert { "alert" } else { "live" };
+            let tile_key = format!("ceo_proj_tile:{}", ep.id);
+            out.push_str(&format!(
+                r#"<div class="ceo-tile-drawer" data-expanded-project="{}"><div class="ceo-tile-drawer-head"><span class="pulse-proj-name"><span class="dot {dot_cls}"></span><span>{}</span><span class="node-state">{}</span></span><span class="ceo-tile-drawer-actions"><button type="button" class="text-link" data-select-project="{}">进入原项目 ›</button><button type="button" class="text-link-mini" data-toggle-fold="{}">收起</button></span></div>"#,
+                escape_html(ep.id),
+                escape_html(&ep.name),
+                escape_html(&ep.status_text),
+                escape_html(ep.id),
+                escape_html(&tile_key),
+            ));
+            if ep.approval_count > 0 {
+                out.push_str(&format!(
+                    r#"<div class="ceo-tile-approval-proj"><span><span class="dot alert"></span> 原项目有 {} 项待审批（归属该项目，CEO 仅做投影）</span><button type="button" class="text-link" data-select-project="{}">前往原项目审批 ›</button></div>"#,
+                    ep.approval_count,
+                    escape_html(ep.id),
+                ));
+            }
+            if !ep.active_tasks.is_empty() {
+                let tree = build_task_tree_nodes(&ep.active_tasks);
+                out.push_str(&render_live_task_tree_html(&tree, false));
+            } else {
+                out.push_str(
+                    r#"<div class="ceo-tile-empty">暂无实时运行任务树，点击右上角进入原项目查看</div>"#,
+                );
+            }
+            out.push_str("</div>");
+        }
+    }
+
+    if !idle_list.is_empty() {
+        let idle_open = store.folds.is_open("ceo_idle_projects");
+        out.push_str(&render_fold_trigger(
+            "ceo_idle_projects",
+            &format!("空闲项目（{} 个）", idle_list.len()),
+            idle_open,
+        ));
+        if idle_open {
+            out.push_str(r#"<div class="tree-children">"#);
+            for p in &idle_list {
+                out.push_str(&format!(
+                    r#"<div class="tree-branch edge-done"><button type="button" class="node-row" data-select-project="{}"><span class="node-main"><span class="dot idle"></span><span class="node-title is-done">{}</span></span><span class="node-state">进入 ›</span></button></div>"#,
+                    escape_html(p.id),
+                    escape_html(&p.name),
+                ));
+            }
+            out.push_str("</div>");
+        }
+    }
+    out.push_str("</section>");
+    out
+}
+
 fn render_bento_hub(store: &UiV2AppStore) -> String {
     let open_bugs = store.bugs.iter().filter(|b| !b.dispatched).count();
     let bug_dot = if open_bugs > 0 {
@@ -150,6 +360,14 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
     if store.scene == PrimaryScene::CeoOriginHome {
         out.push_str(&render_sec_label("CEO 全局统筹百宝箱", "全局总控"));
         let global_tiles = vec![
+            BentoTileSpec {
+                key: "overview".into(),
+                title: "Overview 全局态势".into(),
+                subtitle: "跨项目实时方块卡片与待审投影".into(),
+                icon: IconId::PanelOverview,
+                dot: DotSemantic::Normal,
+                action_hint: Some("查看 ›".into()),
+            },
             BentoTileSpec {
                 key: "history".into(),
                 title: "任务历史".into(),
@@ -514,22 +732,35 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
             }
         }
         "overview" => {
-            let cwd = store
-                .active_project()
-                .map(|p| p.cwd.as_str())
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    (!store.agent_primary_path.is_empty())
-                        .then_some(store.agent_primary_path.as_str())
-                })
-                .unwrap_or("全局总控作用域");
+            let is_ceo_overview = store.scene == PrimaryScene::CeoOriginHome
+                || store.active_agent_key.starts_with("global:");
+            if is_ceo_overview {
+                out.push_str(&render_ceo_overview_pulse_tiles(store));
+            }
+            let scope_path_label = if is_ceo_overview {
+                "全局总控作用域"
+            } else {
+                store
+                    .active_project()
+                    .map(|p| p.cwd.as_str())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        (!store.agent_primary_path.is_empty())
+                            .then_some(store.agent_primary_path.as_str())
+                    })
+                    .unwrap_or("全局总控作用域")
+            };
             let mut rows = vec![
                 PlanarGroupRow::static_kv(
                     "当前活跃会话",
                     store.session_display_label(&store.active_agent_key),
                     DotSemantic::Normal,
                 ),
-                PlanarGroupRow::static_kv("工作区主路径", cwd, DotSemantic::Normal),
+                PlanarGroupRow::static_kv(
+                    if is_ceo_overview { "作用域" } else { "工作区主路径" },
+                    scope_path_label,
+                    DotSemantic::Normal,
+                ),
                 PlanarGroupRow::static_kv(
                     "模型路由",
                     format!(
@@ -547,7 +778,8 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                 ));
             }
             let mut swarm_card = String::new();
-            if let Some(proj) = store.active_project() {
+            if !is_ceo_overview {
+                if let Some(proj) = store.active_project() {
                 let pid_esc = escape_html(&proj.id);
                 let next_pause = if proj.paused { "false" } else { "true" };
                 rows.push(PlanarGroupRow {
@@ -616,21 +848,30 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                         "狂暴模式 (Berserk)：已关闭"
                     }
                 );
+                }
             }
             out.push_str(&render_planar_group_box(&rows));
             out.push_str(&swarm_card);
-            let active_overview_tasks: Vec<&TaskSnapshot> = scoped_tasks
-                .iter()
-                .copied()
-                .filter(|t| is_task_currently_active(t))
-                .collect();
-            let history_overview_count = scoped_tasks.len().saturating_sub(active_overview_tasks.len());
-            if !active_overview_tasks.is_empty() {
-                out.push_str(&render_sec_label("当前进行中任务", "Active"));
-                out.push_str(&render_live_task_tree_html(&build_task_tree_nodes(&active_overview_tasks), false));
-            }
-            if history_overview_count > 0 {
-                out.push_str(&render_history_footer_link(&format!("已完成历史任务（{history_overview_count} 项）")));
+            if !is_ceo_overview {
+                let active_overview_tasks: Vec<&TaskSnapshot> = scoped_tasks
+                    .iter()
+                    .copied()
+                    .filter(|t| is_task_currently_active(t))
+                    .collect();
+                let history_overview_count =
+                    scoped_tasks.len().saturating_sub(active_overview_tasks.len());
+                if !active_overview_tasks.is_empty() {
+                    out.push_str(&render_sec_label("当前进行中任务", "Active"));
+                    out.push_str(&render_live_task_tree_html(
+                        &build_task_tree_nodes(&active_overview_tasks),
+                        false,
+                    ));
+                }
+                if history_overview_count > 0 {
+                    out.push_str(&render_history_footer_link(&format!(
+                        "已完成历史任务（{history_overview_count} 项）"
+                    )));
+                }
             }
         }
         "bugs" => {

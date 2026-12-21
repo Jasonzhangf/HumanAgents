@@ -423,11 +423,16 @@ pub(crate) fn find_primary_live_task_id_for_session(store: &UiV2AppStore) -> Opt
     let ak = store.active_agent_key.as_str();
     let pid = store.active_project_id.as_str();
     let tasks = store.sse_store.tasks();
+    let is_global_session = store.scene == crate::ops::PrimaryScene::CeoOriginHome || ak.starts_with("global:");
     let matches_agent = |t: &TaskSnapshot| {
         t.agent_key.as_deref() == Some(ak) || t.current_owner.as_deref() == Some(ak)
     };
-    let matches_project = |t: &TaskSnapshot| {
-        !pid.is_empty() && store.task_belongs_to_project(t, pid)
+    let matches_lane = |t: &TaskSnapshot| {
+        if is_global_session {
+            store.task_belongs_to_active_session_lane(t)
+        } else {
+            !pid.is_empty() && store.task_belongs_to_active_session_lane(t)
+        }
     };
     tasks
         .values()
@@ -435,7 +440,7 @@ pub(crate) fn find_primary_live_task_id_for_session(store: &UiV2AppStore) -> Opt
         .or_else(|| {
             tasks
                 .values()
-                .find(|t| !t.archived && t.status == TaskStatus::Running && matches_project(t))
+                .find(|t| !t.archived && t.status == TaskStatus::Running && matches_lane(t))
         })
         .or_else(|| {
             tasks.values().find(|t| {
@@ -448,7 +453,7 @@ pub(crate) fn find_primary_live_task_id_for_session(store: &UiV2AppStore) -> Opt
             tasks.values().find(|t| {
                 !t.archived
                     && matches!(t.status, TaskStatus::Queued | TaskStatus::Created)
-                    && matches_project(t)
+                    && matches_lane(t)
             })
         })
         .map(|t| t.task_id.clone())

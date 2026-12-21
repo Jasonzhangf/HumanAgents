@@ -34,47 +34,168 @@ impl KernelRuntime {
         })
     }
 
-    fn resolve_agent_task_scope(key_opt: Option<&str>) -> (bool, Option<String>) {
-        let is_ctrl = key_opt.is_some_and(|key| {
-            ha_operators::fsm::lookup_role_policy_for_key(
-                key,
-                None,
-                ha_types::is_design_agent_key(key),
-            )
-            .is_control_plane_slot
-        });
+    fn resolve_agent_task_scope(
+        key_opt: Option<&str>,
+    ) -> (Option<ha_operators::fsm::AgentSessionTaskScopeMode>, Option<String>) {
+        let mode = key_opt.map(ha_operators::fsm::resolve_agent_session_task_scope);
+        let is_hub = matches!(
+            mode,
+            Some(ha_operators::fsm::AgentSessionTaskScopeMode::ProjectHub)
+        );
         let scoped_pid = key_opt.and_then(|key| {
             let role = ha_types::ConsoleAgentRole::from_agent_key(key);
+            if role == ha_types::ConsoleAgentRole::Ceo {
+                return Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string());
+            }
             let is_global_singleton = ha_types::is_global_singleton_role(role);
             let is_global_memory = role == ha_types::ConsoleAgentRole::Memory
                 && ha_types::is_global_project(ha_types::project_id_from_agent_key(key));
             if is_global_singleton || is_global_memory {
                 None
-            } else if is_ctrl {
+            } else if is_hub {
                 Some(ha_types::project_id_from_agent_key(key).to_string())
             } else {
                 key.split_once(':').map(|(p, _)| p.to_string())
             }
         });
-        (is_ctrl, scoped_pid)
+        (mode, scoped_pid)
     }
 
-    fn task_matches_agent_filter(t: &TaskSnapshot, key_opt: Option<&str>, is_ctrl: bool) -> bool {
-        let Some(key) = key_opt else {
+    /// Walks `parent_task_id` / `task-` `creator_id` (bounded depth 16, cycle-safe) and returns
+    /// the owning `:tech_master` agent key if `t` belongs to an isolated direct TechMaster session.
+    /// Note: `SubagentRole::TechMaster` subworkers under `<project>:implicit` have role `Implicit`
+    /// and return `None` unless an ancestor is a direct `<project>:tech_master` session task.
+    pub(crate) fn resolve_isolated_direct_session_owner_in_state(
+        st: &RuntimeState,
+        t: &TaskSnapshot,
+    ) -> Option<String> {
+        let mut cur = Some(t);
+        let mut visited: HashSet<&str> = HashSet::new();
+        for _ in 0..16 {
+            let Some(node) = cur else {
+                break;
+            };
+            if !visited.insert(node.task_id.as_str()) {
+                break;
+            }
+            for cand in [
+                node.agent_key.as_deref(),
+                node.current_owner.as_deref(),
+                node.creator_id.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let trimmed = cand.trim();
+                if ha_types::ConsoleAgentRole::from_agent_key(trimmed)
+                    == ha_types::ConsoleAgentRole::TechMaster
+                {
+                    return Some(trimmed.to_string());
+                }
+            }
+            let next_id = node
+                .parent_task_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    node.creator_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| s.starts_with("task-"))
+                });
+            cur = next_id.and_then(|id| st.tasks.get(id));
+        }
+        None
+    }
+
+    fn task_has_ancestor_owned_by_in_state(
+        st: &RuntimeState,
+        t: &TaskSnapshot,
+        viewer_key: &str,
+    ) -> bool {
+        if t.creator_id.as_deref().map(str::trim) == Some(viewer_key) {
+            return true;
+        }
+        let mut cur_id = t
+            .parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                t.creator_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| s.starts_with("task-"))
+            });
+        let mut visited: HashSet<&str> = HashSet::new();
+        visited.insert(t.task_id.as_str());
+        for _ in 0..16 {
+            let Some(id) = cur_id else {
+                break;
+            };
+            if !visited.insert(id) {
+                break;
+            }
+            let Some(anc) = st.tasks.get(id) else {
+                break;
+            };
+            if anc.agent_key.as_deref() == Some(viewer_key)
+                || anc.current_owner.as_deref() == Some(viewer_key)
+                || anc.creator_id.as_deref().map(str::trim) == Some(viewer_key)
+            {
+                return true;
+            }
+            cur_id = anc
+                .parent_task_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    anc.creator_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| s.starts_with("task-"))
+                });
+        }
+        false
+    }
+
+    fn task_matches_agent_filter_in_state(
+        st: &RuntimeState,
+        t: &TaskSnapshot,
+        key_opt: Option<&str>,
+        scope_mode: Option<ha_operators::fsm::AgentSessionTaskScopeMode>,
+    ) -> bool {
+        let (Some(key), Some(mode)) = (key_opt, scope_mode) else {
             return true;
         };
-        if is_ctrl {
-            let owned_by_global_patrol = t.agent_key.as_deref().is_some_and(|ak| {
-                ha_types::ConsoleAgentRole::from_agent_key(ak)
-                    == ha_types::ConsoleAgentRole::Patrol
-            });
-            !t.is_design_member()
-                && !t.is_memory_background()
-                && !t.is_system_diagnostic()
-                && !owned_by_global_patrol
-        } else {
-            t.agent_key.as_deref() == Some(key) || t.current_owner.as_deref() == Some(key)
-        }
+        let is_direct_actor_match =
+            t.agent_key.as_deref() == Some(key) || t.current_owner.as_deref() == Some(key);
+        let is_direct_creator_or_descendant_of_viewer =
+            Self::task_has_ancestor_owned_by_in_state(st, t, key);
+        let is_isolated_direct_session_task =
+            Self::resolve_isolated_direct_session_owner_in_state(st, t).is_some();
+        let owned_by_global_patrol = t.agent_key.as_deref().is_some_and(|ak| {
+            ha_types::ConsoleAgentRole::from_agent_key(ak) == ha_types::ConsoleAgentRole::Patrol
+        });
+        let owned_by_auditor = t.agent_key.as_deref().is_some_and(|ak| {
+            ha_types::ConsoleAgentRole::from_agent_key(ak) == ha_types::ConsoleAgentRole::Auditor
+        });
+        let is_excluded_background_or_design = t.is_design_member()
+            || t.is_memory_background()
+            || t.is_system_diagnostic()
+            || owned_by_global_patrol
+            || (owned_by_auditor && !is_direct_creator_or_descendant_of_viewer);
+        ha_operators::fsm::evaluate_session_task_visibility(
+            ha_operators::fsm::SessionTaskVisibilityFacts {
+                scope_mode: mode,
+                is_direct_actor_match,
+                is_direct_creator_or_descendant_of_viewer,
+                is_isolated_direct_session_task,
+                is_excluded_background_or_design,
+            },
+        )
     }
 
     /// Zero-clone ETag fingerprint for `GET /api/tasks`: hashes live task state directly
@@ -248,7 +369,7 @@ impl KernelRuntime {
         task_limit: Option<usize>,
     ) -> (Vec<ProjectedTask>, usize, bool) {
         let key_opt = agent_key.map(str::trim).filter(|k| !k.is_empty());
-        let (is_ctrl, scoped_pid) = Self::resolve_agent_task_scope(key_opt);
+        let (scope_mode, scoped_pid) = Self::resolve_agent_task_scope(key_opt);
         let (snaps, completed_total, has_more_completed): (Vec<TaskSnapshot>, usize, bool) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let proj_cwd = Self::find_project_cwd_in_state(&st, scoped_pid.as_deref());
@@ -264,7 +385,7 @@ impl KernelRuntime {
                     scoped_pid.as_deref(),
                     prefix.as_deref(),
                     proj_cwd,
-                ) || !Self::task_matches_agent_filter(t, key_opt, is_ctrl)
+                ) || !Self::task_matches_agent_filter_in_state(&st, t, key_opt, scope_mode)
                 {
                     continue;
                 }
@@ -340,12 +461,35 @@ impl KernelRuntime {
         agent_key: Option<&str>,
         include_archived: bool,
     ) -> Vec<ProjectedTask> {
-        let key_opt = agent_key.filter(|k| !k.trim().is_empty());
-        let (is_ctrl, scoped_pid) = Self::resolve_agent_task_scope(key_opt);
-        self.list_tasks_raw(scoped_pid.as_deref(), include_archived)
-            .into_iter()
-            .filter(|t| Self::task_matches_agent_filter(&t.snapshot, key_opt, is_ctrl))
-            .collect()
+        let key_opt = agent_key.map(str::trim).filter(|k| !k.is_empty());
+        let (scope_mode, scoped_pid) = Self::resolve_agent_task_scope(key_opt);
+        let snaps: Vec<TaskSnapshot> = {
+            let st = self.read_state();
+            let proj_cwd = Self::find_project_cwd_in_state(&st, scoped_pid.as_deref());
+            let prefix = scoped_pid.as_deref().map(|pid| format!("{pid}:"));
+            let mut refs: Vec<&TaskSnapshot> = st
+                .tasks
+                .values()
+                .filter(|t| include_archived || !t.archived)
+                .filter(|t| {
+                    Self::task_matches_project_in_state(
+                        t,
+                        scoped_pid.as_deref(),
+                        prefix.as_deref(),
+                        proj_cwd,
+                    ) && Self::task_matches_agent_filter_in_state(&st, t, key_opt, scope_mode)
+                })
+                .collect();
+            refs.sort_by(|a, b| {
+                b.updated_at
+                    .cmp(&a.updated_at)
+                    .then_with(|| a.task_id.cmp(&b.task_id))
+            });
+            refs.into_iter().cloned().collect()
+        };
+        let mut out = self.project_tasks_batch(snaps);
+        out.sort_by(|a, b| b.snapshot.updated_at.cmp(&a.snapshot.updated_at));
+        out
     }
 
     pub fn get_task(&self, task_id: &str) -> Option<ProjectedTask> {

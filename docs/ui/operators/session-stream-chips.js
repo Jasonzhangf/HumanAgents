@@ -57,6 +57,11 @@ import {
   resolveLiveZoneDefaultOpen,
   resolveSessionSurface,
 } from './ui-route-table.js';
+import {
+  belongsToDirectSession,
+  belongsToTechMasterSession,
+  isIsolatedTechMasterTask,
+} from './ui-state-dag.js';
 import { formatParsedShellPayload, resolveToolDisplay } from './shell-tool.js';
 import { renderInlineMarkdownPreviewHtml, stripMarkdownToPlainText } from './checkpoint-view.js';
 
@@ -860,11 +865,44 @@ function collectUserFacingScopedTasksPure({
   if (!isUserFacing) {
     return { relayedApprovals: [], delegatedLiveTasks: [], allScopedTasks: [] };
   }
-  const isProjectManagerHub = agent?.role === 'explicit' || agent?.role === 'ceo';
+  const isProjectManagerHub = agent?.role === 'explicit';
+  const isCeoSession = agent?.role === 'ceo';
+  const isTechMaster = agent?.role === 'tech_master';
   const topology = { globalProjects, workspaces };
+  const byId = new Map();
+  for (const t of allTasks || []) {
+    if (t?.taskId) byId.set(t.taskId, t);
+  }
+  const isInternalBgRole = (t) => {
+    const ak = String(t?.agentKey || '');
+    const role = ak.includes(':') ? ak.slice(ak.lastIndexOf(':') + 1).toLowerCase() : '';
+    return role === 'auditor' || role === 'memory' || role === 'patrol' || isMemoryAgentTaskPure(t, topology);
+  };
+  const isNonGlobalTask = (t) => {
+    const pid = String(t?.projectId || '').trim();
+    if (pid && pid !== 'global') return true;
+    for (const raw of [t?.agentKey, t?.currentOwner]) {
+      const s = String(raw || '').trim();
+      const idx = s.indexOf(':');
+      if (idx > 0 && s.slice(0, idx) !== 'global') return true;
+    }
+    return false;
+  };
+  const belongsToCeoOwn = (t) => Boolean(
+    t && !isNonGlobalTask(t) && !isInternalBgRole(t) && belongsToDirectSession(t, agent.key, byId),
+  );
   const snap = computeStatusSnapshot(allTasks, globalProjects, workspaces, authoritativeProjection);
-  const agentActive = snap.agentActiveTasks.get(agent.key) || [];
-  const projectScoped = isProjectManagerHub && proj?.id ? (snap.projectTasks.get(proj.id) || []) : [];
+  const rawAgentActive = snap.agentActiveTasks.get(agent.key) || [];
+  const agentActive = isTechMaster
+    ? rawAgentActive.filter((t) => belongsToTechMasterSession(t, agent.key, byId))
+    : (isCeoSession
+      ? rawAgentActive.filter(belongsToCeoOwn)
+      : (isProjectManagerHub
+        ? rawAgentActive.filter((t) => (!isIsolatedTechMasterTask(t, byId) && !isInternalBgRole(t)) || t.agentKey === agent.key || t.currentOwner === agent.key)
+        : rawAgentActive));
+  const projectScoped = isProjectManagerHub && proj?.id
+    ? (snap.projectTasks.get(proj.id) || []).filter((t) => !isIsolatedTechMasterTask(t, byId) && !isInternalBgRole(t))
+    : [];
 
   const relayedApprovals = [];
   const relayedIds = new Set();
@@ -880,6 +918,8 @@ function collectUserFacingScopedTasksPure({
   const pushDelegated = (t) => {
     if (!t || t.archived) return;
     if (isDesignMemberTask(t) || isMemoryBackgroundTask(t)) return;
+    if (isProjectManagerHub && (isIsolatedTechMasterTask(t, byId) || isInternalBgRole(t))) return;
+    if (isCeoSession && !belongsToCeoOwn(t)) return;
     if (excludeIds.has(t.taskId) || relayedIds.has(t.taskId) || seenDelegated.has(t.taskId)) return;
     if (!isActiveRunningStatus(t.status) && !isTaskRunningBackgroundWork(t)) return;
     seenDelegated.add(t.taskId);
@@ -892,10 +932,15 @@ function collectUserFacingScopedTasksPure({
       .map((t) => t.taskId),
   );
   for (const t of allTasks || []) {
+    const matchesOwn = isTechMaster
+      ? belongsToTechMasterSession(t, agent.key, byId)
+      : (isCeoSession
+        ? belongsToCeoOwn(t)
+        : (t?.agentKey === agent.key || t?.creatorId === agent.key || (t?.parentTaskId && ownTaskIds.has(t.parentTaskId))));
     if (
       t
       && !t.archived
-      && (t.agentKey === agent.key || t.creatorId === agent.key || (t.parentTaskId && ownTaskIds.has(t.parentTaskId)))
+      && matchesOwn
       && (isLiveSessionStatus(t.status) || isTaskRunningBackgroundWork(t))
     ) {
       pushDelegated(t);
@@ -1782,8 +1827,10 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
     ? activeIntakes.filter((it) => {
         if (!it) return false;
         if (it.agentKey && agent?.key) return it.agentKey === agent.key;
-        if (it.projectId && proj?.id) return it.projectId === proj.id;
-        return !it.agentKey && !it.projectId;
+        if (!it.agentKey && it.projectId && proj?.id && agent?.role === 'explicit') {
+          return it.projectId === proj.id;
+        }
+        return !it.agentKey && (!it.projectId || it.projectId === 'global') && agent?.role === 'ceo';
       })
     : [];
 
@@ -1990,10 +2037,23 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
     ),
   );
 
+  const allById = new Map();
+  for (const t of [...(tasks || []), ...(allTasks || [])]) {
+    if (t?.taskId) allById.set(t.taskId, t);
+  }
+  const isTechMasterSession = agent?.role === 'tech_master';
   const isOwnAgentTask = (t) => Boolean(
-    t && (!agent?.key || t.agentKey === agent.key || t.currentOwner === agent.key),
+    t && (
+      isTechMasterSession
+        ? belongsToTechMasterSession(t, agent.key, allById)
+        : (!agent?.key || t.agentKey === agent.key || t.currentOwner === agent.key)
+    ),
   );
-  const ownLiveTasks = useUnifiedLiveZone ? liveTasks.filter(isOwnAgentTask) : [];
+  const ownLiveTasks = useUnifiedLiveZone
+    ? (isTechMasterSession
+      ? nonDesignTasks.filter((t) => isLiveSessionStatus(t.status) && isOwnAgentTask(t))
+      : liveTasks.filter(isOwnAgentTask))
+    : [];
   const scopedDelegatedLiveTasks = useUnifiedLiveZone
     ? liveTasks.filter((t) => !isOwnAgentTask(t) && !isMemoryBackgroundTask(t))
     : [];

@@ -249,44 +249,50 @@ fn hierarchy_surface1_ceo_home_prioritizes_alert_before_live_folds_idle_and_sani
     let shell_html = hydrated["payload"]["shellHtml"].as_str().unwrap_or("");
     let c3_html = render_surface("c3");
 
-    assert!(c3_html.contains("HumanAgent"), "CEO Home must show HumanAgent");
-    assert!(
-        c3_html.contains("router-network"),
-        "CEO Home must show router-network"
-    );
-    assert!(
-        c3_html.contains("项目实时态势"),
-        "CEO Home must render 项目实时态势 heading"
-    );
+    // CEO Session canvas (c3) must stay 100% isolated — zero cross-project tiles or tasks.
+    assert!(c3_html.contains("CEO 全局总控") && c3_html.contains("CEO 独立会话"));
+    assert!(c3_html.contains(r#"data-goto-panel="overview""#));
+    assert!(c3_html.contains(r#"data-goto-panel="board""#));
+    assert!(!c3_html.contains("项目实时态势"), "CEO session must not mix in Overview pulse tiles");
+    assert!(!c3_html.contains("ceo-tile-grid"), "CEO session must not render project tile grid");
+    assert!(!c3_html.contains("HumanAgent"), "CEO session must not show HumanAgent tasks");
+    assert!(!c3_html.contains("router-network"), "CEO session must not show router-network tasks");
+    assert!(!c3_html.contains("ZTerm"), "CEO session must not show ZTerm tasks");
 
-    let pos_alert = c3_html
-        .find("HumanAgent")
-        .expect("HumanAgent position in c3");
-    let pos_live = c3_html
-        .find("router-network")
-        .expect("router-network position in c3");
+    // Opening Overview panel (c6) displays the monochrome square project tiles sorted Alert -> Live -> Idle.
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "open_panel", "panel_tab": "overview" }
+    }));
+    let ov_html = render_surface("c6");
+    assert!(ov_html.contains("HumanAgent"), "CEO Overview must show HumanAgent");
+    assert!(ov_html.contains("router-network"), "CEO Overview must show router-network");
+    assert!(ov_html.contains("项目实时态势"), "CEO Overview must render 项目实时态势 heading");
+
+    let pos_alert = ov_html.find("HumanAgent").expect("HumanAgent position in overview");
+    let pos_live = ov_html.find("router-network").expect("router-network position in overview");
     assert!(
         pos_alert < pos_live,
         "Attention project (HumanAgent) must appear BEFORE live project (router-network)"
     );
 
     assert!(
-        c3_html.contains("空闲项目") && c3_html.contains(r#"data-toggle-fold="ceo_idle_projects""#),
+        ov_html.contains("空闲项目") && ov_html.contains(r#"data-toggle-fold="ceo_idle_projects""#),
         "Idle project (ZTerm) must be folded inside 空闲项目 with data-toggle-fold=\"ceo_idle_projects\""
     );
     assert!(
-        !c3_html.contains("ZTerm") || c3_html.find("ceo_idle_projects").unwrap() < c3_html.find("ZTerm").unwrap(),
+        !ov_html.contains("ZTerm") || ov_html.find("ceo_idle_projects").unwrap() < ov_html.find("ZTerm").unwrap(),
         "ZTerm must remain folded under ceo_idle_projects"
     );
 
     // Level 1: square tiles are collapsed by default (no flatly expanded task trees).
     assert!(
-        c3_html.contains("ceo-tile-grid") && c3_html.contains("ceo-proj-tile"),
-        "CEO Home must render compact square project tiles"
+        ov_html.contains("ceo-tile-grid") && ov_html.contains("ceo-proj-tile"),
+        "CEO Overview must render compact square project tiles"
     );
     assert!(
-        !c3_html.contains("tree-branch"),
-        "CEO Home Level 1 must not flatly expand running task trees before a tile is clicked"
+        !ov_html.contains("tree-branch"),
+        "CEO Overview Level 1 must not flatly expand running task trees before a tile is clicked"
     );
 
     // Level 2: expanding active project tiles reveals the monochrome connector task tree.
@@ -294,11 +300,11 @@ fn hierarchy_surface1_ceo_home_prioritizes_alert_before_live_folds_idle_and_sani
         "cmd": "dispatch_action",
         "action": { "act": "toggle_fold", "fold_key": "ceo_proj_tile:proj-43ed7fd5" }
     }));
-    let expanded_rn = render_surface("c3");
+    let expanded_rn = render_surface("c6");
     for cls in ["ceo-tile-drawer", "tree-branch", "edge-live", "edge-wait"] {
         assert!(
             expanded_rn.contains(cls),
-            "CEO Home Level 2 expanded router-network tile must render {cls}"
+            "CEO Overview Level 2 expanded router-network tile must render {cls}"
         );
     }
 
@@ -306,17 +312,22 @@ fn hierarchy_surface1_ceo_home_prioritizes_alert_before_live_folds_idle_and_sani
         "cmd": "dispatch_action",
         "action": { "act": "toggle_fold", "fold_key": "ceo_proj_tile:humanagent" }
     }));
-    let expanded_ha = render_surface("c3");
+    let expanded_ha = render_surface("c6");
     assert!(
         expanded_ha.contains("edge-alert"),
-        "CEO Home Level 2 expanded HumanAgent tile must render edge-alert"
+        "CEO Overview Level 2 expanded HumanAgent tile must render edge-alert"
     );
 
     let c3_text = strip_html_tags(&c3_html);
+    let ov_text = strip_html_tags(&ov_html);
     let shell_text = strip_html_tags(shell_html);
     assert!(
         !c3_text.contains("proj-43ed7fd5"),
         "CEO Home c3 visible text must not leak proj-43ed7fd5"
+    );
+    assert!(
+        !ov_text.contains("proj-43ed7fd5"),
+        "CEO Overview visible text must not leak proj-43ed7fd5"
     );
     assert!(
         !shell_text.contains("proj-43ed7fd5"),
@@ -333,6 +344,10 @@ fn hierarchy_surface1_ceo_home_prioritizes_alert_before_live_folds_idle_and_sani
         assert!(
             !c3_html.contains(leaked),
             "CEO Home c3 must not leak {leaked}"
+        );
+        assert!(
+            !ov_html.contains(leaked),
+            "CEO Overview must not leak {leaked}"
         );
         assert!(
             !shell_html.contains(leaked),
@@ -385,15 +400,24 @@ fn ceo_home_renders_square_project_tiles_with_three_level_drill_and_project_owne
         }
     }));
 
-    // Level 1 (CEO Home): square tiles only, zero inline CEO approve/reject theft.
+    // Level 1 (CEO Session): clean isolated session, zero inline CEO approve/reject theft or project tiles.
     let ceo_c3 = render_surface("c3");
-    assert!(ceo_c3.contains("ceo-tile-grid") && ceo_c3.contains("ceo-proj-tile"));
-    assert!(ceo_c3.contains(r#"data-toggle-fold="ceo_proj_tile:humanagent""#));
-    assert!(ceo_c3.contains(r#"data-toggle-fold="ceo_proj_tile:proj-43ed7fd5""#));
+    assert!(!ceo_c3.contains("ceo-tile-grid") && !ceo_c3.contains("ceo-proj-tile"));
     assert!(!ceo_c3.contains(r#"id="ha-inline-scene-approvals""#));
     assert!(!ceo_c3.contains("CEO 发起的待人工审批"));
     assert!(!ceo_c3.contains("tree-branch"));
-    assert!(ceo_c3.contains("待审"));
+
+    // Level 1 (CEO Overview panel): square tiles only, zero inline CEO approve/reject theft.
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "open_panel", "panel_tab": "overview" }
+    }));
+    let ceo_ov = render_surface("c6");
+    assert!(ceo_ov.contains("ceo-tile-grid") && ceo_ov.contains("ceo-proj-tile"));
+    assert!(ceo_ov.contains(r#"data-toggle-fold="ceo_proj_tile:humanagent""#));
+    assert!(ceo_ov.contains(r#"data-toggle-fold="ceo_proj_tile:proj-43ed7fd5""#));
+    assert!(!ceo_ov.contains("tree-branch"));
+    assert!(ceo_ov.contains("待审"));
 
     // CEO drawer shows it ONLY as a projection linking back to the owning project.
     call(json!({
@@ -406,12 +430,16 @@ fn ceo_home_renders_square_project_tiles_with_three_level_drill_and_project_owne
     assert!(ceo_drawer.contains(r#"data-select-project="humanagent""#));
     assert!(ceo_drawer.contains("前往原项目处理"));
 
-    // Level 2: expand router-network tile -> drawer shows its running task tree + project jump link.
+    // Level 2: expand router-network tile inside Overview -> drawer shows its running task tree + project jump link.
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "open_panel", "panel_tab": "overview" }
+    }));
     call(json!({
         "cmd": "dispatch_action",
         "action": { "act": "toggle_fold", "fold_key": "ceo_proj_tile:proj-43ed7fd5" }
     }));
-    let rn_expanded = render_surface("c3");
+    let rn_expanded = render_surface("c6");
     assert!(rn_expanded.contains("ceo-tile-drawer"));
     assert!(rn_expanded.contains("修复 omniai 路由 403 抖动"));
     assert!(rn_expanded.contains("更新香港节点映射"));
@@ -423,7 +451,7 @@ fn ceo_home_renders_square_project_tiles_with_three_level_drill_and_project_owne
         "cmd": "dispatch_action",
         "action": { "act": "toggle_fold", "fold_key": "ceo_proj_tile:humanagent" }
     }));
-    let ha_expanded = render_surface("c3");
+    let ha_expanded = render_surface("c6");
     assert!(ha_expanded.contains("ceo-tile-approval-proj"));
     assert!(ha_expanded.contains("前往原项目审批"));
     assert!(!ha_expanded.contains("更新香港节点映射"));
@@ -705,4 +733,170 @@ fn hierarchy_surface5_task_detail_renders_monochrome_svg_chain_without_raw_ids()
         !c3_text.contains("proj-43ed7fd5"),
         "Task Detail visible text must not leak raw project ID proj-43ed7fd5"
     );
+}
+
+#[test]
+fn session_explicit_and_tech_master_are_strictly_isolated_in_ui_v2() {
+    hydrate_hierarchy_fixture(1280);
+
+    // Seed an active TechMaster task and a queued prompt + intake under proj-43ed7fd5:explicit,
+    // plus a TechMaster-owned task under proj-43ed7fd5:tech_master.
+    let runtime_body = json!({
+        "tasksVersion": 99,
+        "activeIntakes": [
+            {
+                "requestId": "intake-exp-1",
+                "agentKey": "proj-43ed7fd5:explicit",
+                "projectId": "proj-43ed7fd5",
+                "stage": "routing",
+                "text": "EXPLICIT_ONLY_INTAKE"
+            },
+            {
+                "requestId": "intake-tm-1",
+                "agentKey": "proj-43ed7fd5:tech_master",
+                "projectId": "proj-43ed7fd5",
+                "stage": "routing",
+                "text": "TECH_MASTER_ONLY_INTAKE"
+            }
+        ],
+        "tasks": [
+            {
+                "taskId": "rn-exp-live",
+                "title": "交互主会话独有任务",
+                "status": "running",
+                "projectId": "proj-43ed7fd5",
+                "agentKey": "proj-43ed7fd5:explicit",
+                "turnCount": 2
+            },
+            {
+                "taskId": "rn-imp-live",
+                "parentTaskId": "rn-exp-live",
+                "title": "隐式编排子任务",
+                "status": "running",
+                "projectId": "proj-43ed7fd5",
+                "agentKey": "proj-43ed7fd5:implicit",
+                "turnCount": 1
+            },
+            {
+                "taskId": "rn-tm-live",
+                "title": "技术大师独有逆向任务",
+                "status": "running",
+                "projectId": "proj-43ed7fd5",
+                "agentKey": "proj-43ed7fd5:tech_master",
+                "turnCount": 5
+            },
+            {
+                "taskId": "rn-tm-child",
+                "parentTaskId": "rn-tm-live",
+                "creatorId": "rn-tm-live",
+                "subagentRole": "tech_master",
+                "title": "技术大师影子子任务",
+                "status": "running",
+                "projectId": "proj-43ed7fd5",
+                "agentKey": "proj-43ed7fd5:implicit",
+                "turnCount": 1
+            },
+            {
+                "taskId": "global-aud-live",
+                "title": "全局审计独有任务",
+                "status": "running",
+                "projectId": "global",
+                "agentKey": "global:auditor",
+                "turnCount": 1
+            },
+            {
+                "taskId": "global-ceo-live",
+                "title": "CEO 独立会话独有任务",
+                "status": "running",
+                "projectId": "global",
+                "agentKey": "global:ceo",
+                "turnCount": 3
+            }
+        ]
+    });
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": runtime_body.to_string()
+        }
+    }));
+
+    // Select proj-43ed7fd5:explicit -> MUST see explicit/implicit tasks & intake, MUST NOT see tech_master.
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_session", "agent_key": "proj-43ed7fd5:explicit" }
+    }));
+    let exp_html = render_surface("c3");
+    assert!(exp_html.contains("交互主会话独有任务"), "explicit must show its own task");
+    assert!(exp_html.contains("隐式编排子任务"), "explicit must show delegated implicit task");
+    assert!(exp_html.contains("EXPLICIT_ONLY_INTAKE"), "explicit must show its own intake");
+    assert!(!exp_html.contains("TECH_MASTER_ONLY_INTAKE"), "explicit must not show tech_master intake");
+    assert!(!exp_html.contains("技术大师独有逆向任务"), "explicit must not show tech_master task");
+    assert!(!exp_html.contains("技术大师影子子任务"), "explicit must not show tech_master child task");
+
+    // Seed explicit chat turn then switch to tech_master -> MUST NOT see explicit turns/tasks/intakes.
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "chat:proj-43ed7fd5:explicit",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "messages": [
+                    { "seq": 1, "data": { "role": "user", "content": "EXPLICIT_SECRET_TURN" } }
+                ]
+            }).to_string()
+        }
+    }));
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_session", "agent_key": "proj-43ed7fd5:tech_master" }
+    }));
+    let tm_html = render_surface("c3");
+    assert!(tm_html.contains("技术大师独有逆向任务"), "tech_master must show its own task");
+    assert!(tm_html.contains("技术大师影子子任务"), "tech_master must show its shadow child task");
+    assert!(tm_html.contains("TECH_MASTER_ONLY_INTAKE"), "tech_master must show its own intake");
+    assert!(!tm_html.contains("EXPLICIT_ONLY_INTAKE"), "tech_master must not show explicit intake");
+    assert!(!tm_html.contains("EXPLICIT_SECRET_TURN"), "tech_master must not show explicit chat turns");
+    assert!(!tm_html.contains("交互主会话独有任务"), "tech_master must not show explicit task");
+    assert!(!tm_html.contains("隐式编排子任务"), "tech_master must not show implicit task");
+
+    // Verify submit_prompt and /new inside tech_master never pollute or wipe explicit's project_turns,
+    // and queued_prompts / target_task_ref clear on session switch.
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "submit_prompt", "text": "TM_TURN_ONLY" }
+    }));
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "execute_slash", "command": "/new" }
+    }));
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_session", "agent_key": "proj-43ed7fd5:explicit" }
+    }));
+    let exp_after = render_surface("c3");
+    assert!(exp_after.contains("EXPLICIT_SECRET_TURN"), "explicit cached turns must survive tech_master /new");
+    assert!(!exp_after.contains("TM_TURN_ONLY"), "tech_master turn must never leak into explicit");
+
+    // Switch to CEO -> MUST see ONLY global:ceo own task, NEVER project or global:auditor tasks/turns.
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_session", "agent_key": "global:ceo" }
+    }));
+    let ceo_after = render_surface("c3");
+    assert!(ceo_after.contains("CEO 独立会话独有任务"), "CEO must show its own task");
+    assert!(!ceo_after.contains("交互主会话独有任务"), "CEO must not show explicit project task");
+    assert!(!ceo_after.contains("隐式编排子任务"), "CEO must not show implicit project task");
+    assert!(!ceo_after.contains("技术大师独有逆向任务"), "CEO must not show tech_master task");
+    assert!(!ceo_after.contains("技术大师影子子任务"), "CEO must not show tech_master child task");
+    assert!(!ceo_after.contains("全局审计独有任务"), "CEO must not show global:auditor task");
+    assert!(!ceo_after.contains("EXPLICIT_SECRET_TURN"), "CEO must not show explicit chat turns");
+    assert!(!ceo_after.contains("EXPLICIT_ONLY_INTAKE"), "CEO must not show explicit intake");
+    assert!(!ceo_after.contains("TECH_MASTER_ONLY_INTAKE"), "CEO must not show tech_master intake");
 }

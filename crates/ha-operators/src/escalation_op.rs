@@ -301,15 +301,17 @@ pub const MANAGER_APPROVER_NORMALIZATION_TABLE: &[ManagerApproverRule] = &[
 ];
 
 /// Normalizes any internal approver/initiator candidate to a real Manager agent
-/// (`<projectId>:explicit`, `global:ceo`, or `"human"`), driven strictly by
+/// (`<projectId>:explicit`, `<projectId>:tech_master`, `global:ceo`, or `"human"`), driven strictly by
 /// `MANAGER_APPROVER_NORMALIZATION_TABLE`.
 pub fn normalize_manager_approver(candidate: &str, project_id: Option<&str>) -> String {
     let c = candidate.trim();
     let is_human_literal = c == "human";
     let is_scoped_non_framework = c.contains(':') && !c.starts_with("framework-");
     let role = ConsoleAgentRole::from_agent_key(c);
-    let candidate_is_explicit_or_ceo =
-        matches!(role, ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo);
+    let candidate_is_explicit_or_ceo = matches!(
+        role,
+        ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo | ConsoleAgentRole::TechMaster
+    );
     let cand_pid = if is_scoped_non_framework {
         project_id_from_agent_key(c)
     } else {
@@ -1349,6 +1351,10 @@ mod tests {
         let exp = default_explicit_agent_for_project("proj-a");
         let imp = default_implicit_agent_for_project("proj-a");
         assert_eq!(normalize_manager_approver("human", Some("proj-a")), "human");
+        assert_eq!(
+            normalize_manager_approver("proj-a:tech_master", Some("proj-a")),
+            "proj-a:tech_master"
+        );
         assert_eq!(normalize_manager_approver(&imp, None), exp);
         assert_eq!(
             normalize_manager_approver("auto-dispatch", Some("proj-a")),

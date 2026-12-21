@@ -541,6 +541,200 @@ use super::*;
     }
 
     #[test]
+    fn chat_intake_route_rejects_cross_session_explicit_and_tech_master_targets() {
+        let proj = "proj-iso";
+        let exp = format!("{proj}:explicit");
+        let imp = format!("{proj}:implicit");
+        let tm = format!("{proj}:tech_master");
+
+        let make_waiting = |task_id: &str, agent_key: &str| {
+            let mut snap = sample_task(proj, agent_key, TaskStatus::Waiting);
+            snap.task_id = task_id.into();
+            snap.pending_approval = Some(PendingApproval {
+                approval_id: format!("apr-{task_id}"),
+                kind: ApprovalKind::Feedback,
+                reason: "Need confirmation".into(),
+                requested_by: agent_key.into(),
+                origin_initiator: agent_key.into(),
+                current_approver: "human".into(),
+                escalation_chain: vec![agent_key.into(), "human".into()],
+                requires_human: true,
+                blocked_capability: None,
+                created_at: "2026-12-20T00:00:00Z".into(),
+            });
+            snap
+        };
+
+        let tm_waiting = make_waiting("task-tm-wait", &tm);
+        let exp_waiting = make_waiting("task-exp-wait", &exp);
+        let imp_waiting = make_waiting("task-imp-wait", &imp);
+        let tm_running = {
+            let mut s = sample_task(proj, &tm, TaskStatus::Running);
+            s.task_id = "task-tm-run".into();
+            s
+        };
+
+        // 1. Explicit MUST NOT resume or steer a TechMaster direct session task in the same project.
+        assert!(
+            s6_chat_intake_route()
+                .run(
+                    &ChatIntakeContext {
+                        target_task: Some(tm_waiting.clone()),
+                        target_task_id: Some(tm_waiting.task_id.clone()),
+                        target_task_belongs_to_agent_project: true,
+                        ..Default::default()
+                    },
+                    ChatIntakeRouteRequest {
+                        text: "reply from explicit",
+                        raw_agent_key: Some(&exp),
+                        provider_id: None,
+                        delivery_event_id: None,
+                    },
+                )
+                .is_err(),
+            "explicit MUST be rejected when targeting tech_master waiting task"
+        );
+        assert!(
+            s6_chat_intake_route()
+                .run(
+                    &ChatIntakeContext {
+                        target_task: Some(tm_running.clone()),
+                        target_task_id: Some(tm_running.task_id.clone()),
+                        target_task_belongs_to_agent_project: true,
+                        mode: Some("steer".into()),
+                        ..Default::default()
+                    },
+                    ChatIntakeRouteRequest {
+                        text: "steer from explicit",
+                        raw_agent_key: Some(&exp),
+                        provider_id: None,
+                        delivery_event_id: None,
+                    },
+                )
+                .is_err(),
+            "explicit MUST be rejected when steering tech_master running task"
+        );
+
+        // 2. TechMaster MUST NOT resume explicit or implicit tasks in the same project.
+        for foreign in [&exp_waiting, &imp_waiting] {
+            assert!(
+                s6_chat_intake_route()
+                    .run(
+                        &ChatIntakeContext {
+                            target_task: Some(foreign.clone()),
+                            target_task_id: Some(foreign.task_id.clone()),
+                            target_task_belongs_to_agent_project: true,
+                            ..Default::default()
+                        },
+                        ChatIntakeRouteRequest {
+                            text: "reply from tech_master",
+                            raw_agent_key: Some(&tm),
+                            provider_id: None,
+                            delivery_event_id: None,
+                        },
+                    )
+                    .is_err(),
+                "tech_master MUST be rejected when targeting foreign task {}",
+                foreign.task_id
+            );
+        }
+
+        // 3. Same-lane targets MUST continue to work.
+        let exp_imp_resumed = s6_chat_intake_route()
+            .run(
+                &ChatIntakeContext {
+                    target_task: Some(imp_waiting.clone()),
+                    target_task_id: Some(imp_waiting.task_id.clone()),
+                    target_task_belongs_to_agent_project: true,
+                    ..Default::default()
+                },
+                ChatIntakeRouteRequest {
+                    text: "continue implicit",
+                    raw_agent_key: Some(&exp),
+                    provider_id: None,
+                    delivery_event_id: None,
+                },
+            )
+            .expect("explicit resuming implicit waiting task must succeed");
+        assert_eq!(
+            exp_imp_resumed.dispatch,
+            ChatIntakeDispatchKind::ResumeWaiting {
+                waiting_task_id: imp_waiting.task_id.clone()
+            }
+        );
+
+        let tm_own_resumed = s6_chat_intake_route()
+            .run(
+                &ChatIntakeContext {
+                    target_task: Some(tm_waiting.clone()),
+                    target_task_id: Some(tm_waiting.task_id.clone()),
+                    target_task_belongs_to_agent_project: true,
+                    ..Default::default()
+                },
+                ChatIntakeRouteRequest {
+                    text: "continue tech_master",
+                    raw_agent_key: Some(&tm),
+                    provider_id: None,
+                    delivery_event_id: None,
+                },
+            )
+            .expect("tech_master resuming its own waiting task must succeed");
+        assert_eq!(
+            tm_own_resumed.dispatch,
+            ChatIntakeDispatchKind::ResumeWaiting {
+                waiting_task_id: tm_waiting.task_id.clone()
+            }
+        );
+
+        // 4. TechMaster shadow child (agent_key = :implicit, ancestor owner = :tech_master):
+        //    explicit MUST be rejected, while tech_master MUST be allowed.
+        let tm_shadow_wait = make_waiting("task-tm-shadow-wait", &imp);
+        assert!(
+            s6_chat_intake_route()
+                .run(
+                    &ChatIntakeContext {
+                        target_task: Some(tm_shadow_wait.clone()),
+                        target_task_id: Some(tm_shadow_wait.task_id.clone()),
+                        target_task_belongs_to_agent_project: true,
+                        target_isolated_direct_session_owner: Some(tm.clone()),
+                        ..Default::default()
+                    },
+                    ChatIntakeRouteRequest {
+                        text: "hijack shadow from explicit",
+                        raw_agent_key: Some(&exp),
+                        provider_id: None,
+                        delivery_event_id: None,
+                    },
+                )
+                .is_err(),
+            "explicit MUST be rejected when targeting tech_master shadow child"
+        );
+        let tm_shadow_resumed = s6_chat_intake_route()
+            .run(
+                &ChatIntakeContext {
+                    target_task: Some(tm_shadow_wait.clone()),
+                    target_task_id: Some(tm_shadow_wait.task_id.clone()),
+                    target_task_belongs_to_agent_project: true,
+                    target_isolated_direct_session_owner: Some(tm.clone()),
+                    ..Default::default()
+                },
+                ChatIntakeRouteRequest {
+                    text: "continue own shadow child",
+                    raw_agent_key: Some(&tm),
+                    provider_id: None,
+                    delivery_event_id: None,
+                },
+            )
+            .expect("tech_master resuming its own shadow child must succeed");
+        assert_eq!(
+            tm_shadow_resumed.dispatch,
+            ChatIntakeDispatchKind::ResumeWaiting {
+                waiting_task_id: tm_shadow_wait.task_id.clone()
+            }
+        );
+    }
+
+    #[test]
     fn s6_intake_concurrency_admission_covers_all_table_rows() {
         for has_active in [false, true] {
             for is_steer in [false, true] {

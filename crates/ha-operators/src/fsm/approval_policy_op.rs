@@ -1152,6 +1152,196 @@ pub fn lookup_approval_kind_event(kind: ha_types::ApprovalKind) -> &'static Appr
         .expect("APPROVAL_KIND_EVENT_TABLE must cover all ApprovalKind variants")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentSessionTaskScopeMode {
+    ProjectHub,
+    IsolatedDirectSession,
+    OwnTasksOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentSessionTaskScopeRule {
+    pub role: ConsoleAgentRole,
+    pub mode: AgentSessionTaskScopeMode,
+}
+
+// @table:decisions object=AgentSessionTaskScope module=approval_authority
+// Strictly separates session task visibility from `is_control_plane_slot` so CEO and TechMaster
+// keep control-plane privileges while remaining strictly isolated to their own session tasks.
+pub const AGENT_SESSION_TASK_SCOPE_TABLE: &[AgentSessionTaskScopeRule] = &[
+    AgentSessionTaskScopeRule {
+        role: ConsoleAgentRole::Ceo,
+        mode: AgentSessionTaskScopeMode::IsolatedDirectSession,
+    },
+    AgentSessionTaskScopeRule {
+        role: ConsoleAgentRole::Explicit,
+        mode: AgentSessionTaskScopeMode::ProjectHub,
+    },
+    AgentSessionTaskScopeRule {
+        role: ConsoleAgentRole::TechMaster,
+        mode: AgentSessionTaskScopeMode::IsolatedDirectSession,
+    },
+    AgentSessionTaskScopeRule {
+        role: ConsoleAgentRole::Implicit,
+        mode: AgentSessionTaskScopeMode::OwnTasksOnly,
+    },
+    AgentSessionTaskScopeRule {
+        role: ConsoleAgentRole::Memory,
+        mode: AgentSessionTaskScopeMode::OwnTasksOnly,
+    },
+    AgentSessionTaskScopeRule {
+        role: ConsoleAgentRole::Patrol,
+        mode: AgentSessionTaskScopeMode::OwnTasksOnly,
+    },
+    AgentSessionTaskScopeRule {
+        role: ConsoleAgentRole::Auditor,
+        mode: AgentSessionTaskScopeMode::OwnTasksOnly,
+    },
+];
+
+pub fn resolve_agent_session_task_scope(agent_key: &str) -> AgentSessionTaskScopeMode {
+    let role = ConsoleAgentRole::from_agent_key(agent_key);
+    appsdk_table_engine::find_rule(AGENT_SESSION_TASK_SCOPE_TABLE, |r| r.role == role)
+        .expect("unique table rule")
+        .expect("AGENT_SESSION_TASK_SCOPE_TABLE covers every ConsoleAgentRole")
+        .mode
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionTaskVisibilityFacts {
+    pub scope_mode: AgentSessionTaskScopeMode,
+    pub is_direct_actor_match: bool,
+    pub is_direct_creator_or_descendant_of_viewer: bool,
+    pub is_isolated_direct_session_task: bool,
+    pub is_excluded_background_or_design: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionTaskVisibilityRule {
+    pub scope_mode: Option<AgentSessionTaskScopeMode>,
+    pub is_direct_actor_match: Option<bool>,
+    pub is_direct_creator_or_descendant_of_viewer: Option<bool>,
+    pub is_isolated_direct_session_task: Option<bool>,
+    pub is_excluded_background_or_design: Option<bool>,
+    pub visible: bool,
+}
+
+// @table:decisions object=SessionTaskVisibility module=approval_authority
+// Mutually-ordered session task visibility matrix evaluated via appsdk_table_engine::decide.
+pub const SESSION_TASK_VISIBILITY_TABLE: &[SessionTaskVisibilityRule] = &[
+    // 1. Isolated direct session (TechMaster): only direct actor matches or its own descendants.
+    SessionTaskVisibilityRule {
+        scope_mode: Some(AgentSessionTaskScopeMode::IsolatedDirectSession),
+        is_direct_actor_match: Some(true),
+        is_direct_creator_or_descendant_of_viewer: None,
+        is_isolated_direct_session_task: None,
+        is_excluded_background_or_design: None,
+        visible: true,
+    },
+    SessionTaskVisibilityRule {
+        scope_mode: Some(AgentSessionTaskScopeMode::IsolatedDirectSession),
+        is_direct_actor_match: Some(false),
+        is_direct_creator_or_descendant_of_viewer: Some(true),
+        is_isolated_direct_session_task: None,
+        is_excluded_background_or_design: None,
+        visible: true,
+    },
+    SessionTaskVisibilityRule {
+        scope_mode: Some(AgentSessionTaskScopeMode::IsolatedDirectSession),
+        is_direct_actor_match: Some(false),
+        is_direct_creator_or_descendant_of_viewer: Some(false),
+        is_isolated_direct_session_task: None,
+        is_excluded_background_or_design: None,
+        visible: false,
+    },
+    // 2. Non-hub internal roles: strictly own tasks only.
+    SessionTaskVisibilityRule {
+        scope_mode: Some(AgentSessionTaskScopeMode::OwnTasksOnly),
+        is_direct_actor_match: Some(true),
+        is_direct_creator_or_descendant_of_viewer: None,
+        is_isolated_direct_session_task: None,
+        is_excluded_background_or_design: None,
+        visible: true,
+    },
+    SessionTaskVisibilityRule {
+        scope_mode: Some(AgentSessionTaskScopeMode::OwnTasksOnly),
+        is_direct_actor_match: Some(false),
+        is_direct_creator_or_descendant_of_viewer: None,
+        is_isolated_direct_session_task: None,
+        is_excluded_background_or_design: None,
+        visible: false,
+    },
+    // 3. Hub sessions (Explicit / CEO): direct own actor always visible.
+    SessionTaskVisibilityRule {
+        scope_mode: None,
+        is_direct_actor_match: Some(true),
+        is_direct_creator_or_descendant_of_viewer: None,
+        is_isolated_direct_session_task: None,
+        is_excluded_background_or_design: None,
+        visible: true,
+    },
+    // 4. Hub sessions exclude background/design/memory/patrol diagnostic tasks.
+    SessionTaskVisibilityRule {
+        scope_mode: None,
+        is_direct_actor_match: Some(false),
+        is_direct_creator_or_descendant_of_viewer: None,
+        is_isolated_direct_session_task: None,
+        is_excluded_background_or_design: Some(true),
+        visible: false,
+    },
+    // 5. Hub sessions exclude isolated direct-session (TechMaster) tasks & their children,
+    //    unless the hub itself directly created / spawned the task lineage.
+    SessionTaskVisibilityRule {
+        scope_mode: None,
+        is_direct_actor_match: Some(false),
+        is_direct_creator_or_descendant_of_viewer: Some(false),
+        is_isolated_direct_session_task: Some(true),
+        is_excluded_background_or_design: Some(false),
+        visible: false,
+    },
+    // 6. All remaining project/global tasks are visible to the hub.
+    SessionTaskVisibilityRule {
+        scope_mode: None,
+        is_direct_actor_match: Some(false),
+        is_direct_creator_or_descendant_of_viewer: None,
+        is_isolated_direct_session_task: None,
+        is_excluded_background_or_design: Some(false),
+        visible: true,
+    },
+];
+
+pub fn evaluate_session_task_visibility(facts: SessionTaskVisibilityFacts) -> bool {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::decide(
+        &SESSION_TASK_VISIBILITY_TABLE.iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| {
+            let r = *__r;
+            r.scope_mode.is_none_or(|s| s == facts.scope_mode)
+                && m(r.is_direct_actor_match, facts.is_direct_actor_match)
+                && m(
+                    r.is_direct_creator_or_descendant_of_viewer,
+                    facts.is_direct_creator_or_descendant_of_viewer,
+                )
+                && m(
+                    r.is_isolated_direct_session_task,
+                    facts.is_isolated_direct_session_task,
+                )
+                && m(
+                    r.is_excluded_background_or_design,
+                    facts.is_excluded_background_or_design,
+                )
+        },
+        |__r| Ok(*__r),
+    )
+    .expect("SESSION_TASK_VISIBILITY_TABLE evaluation must not fail")
+    .into_iter()
+    .next()
+    .expect("SESSION_TASK_VISIBILITY_TABLE must cover all fact combinations")
+    .visible
+}
+
 const ALL_CONSOLE_ROLES: &[ConsoleAgentRole] = &[
     ConsoleAgentRole::Ceo,
     ConsoleAgentRole::Explicit,
@@ -1282,6 +1472,74 @@ mod tests {
         assert_eq!(esc.next_approver, "human");
         assert!(esc.requires_human);
         assert!(!esc.wake_internal_approver);
+    }
+
+    #[test]
+    fn session_task_scope_and_visibility_isolate_tech_master_from_hubs() {
+        assert_eq!(
+            resolve_agent_session_task_scope("proj-a:tech_master"),
+            AgentSessionTaskScopeMode::IsolatedDirectSession
+        );
+        assert_eq!(
+            resolve_agent_session_task_scope("proj-a:explicit"),
+            AgentSessionTaskScopeMode::ProjectHub
+        );
+        assert_eq!(
+            resolve_agent_session_task_scope("global:ceo"),
+            AgentSessionTaskScopeMode::IsolatedDirectSession
+        );
+        assert_eq!(
+            resolve_agent_session_task_scope("proj-a:implicit"),
+            AgentSessionTaskScopeMode::OwnTasksOnly
+        );
+        // TechMaster keeps control-plane preemption privileges unchanged.
+        assert!(lookup_role_policy_for_key("proj-a:tech_master", None, false).is_control_plane_slot);
+
+        // Isolated direct sessions (CEO & TechMaster) see only own actor matches and own descendants.
+        assert!(evaluate_session_task_visibility(SessionTaskVisibilityFacts {
+            scope_mode: AgentSessionTaskScopeMode::IsolatedDirectSession,
+            is_direct_actor_match: true,
+            is_direct_creator_or_descendant_of_viewer: false,
+            is_isolated_direct_session_task: true,
+            is_excluded_background_or_design: false,
+        }));
+        assert!(evaluate_session_task_visibility(SessionTaskVisibilityFacts {
+            scope_mode: AgentSessionTaskScopeMode::IsolatedDirectSession,
+            is_direct_actor_match: false,
+            is_direct_creator_or_descendant_of_viewer: true,
+            is_isolated_direct_session_task: true,
+            is_excluded_background_or_design: false,
+        }));
+        assert!(!evaluate_session_task_visibility(SessionTaskVisibilityFacts {
+            scope_mode: AgentSessionTaskScopeMode::IsolatedDirectSession,
+            is_direct_actor_match: false,
+            is_direct_creator_or_descendant_of_viewer: false,
+            is_isolated_direct_session_task: false,
+            is_excluded_background_or_design: false,
+        }));
+
+        // Explicit project hub excludes TechMaster direct-session tasks unless directly created by hub.
+        assert!(!evaluate_session_task_visibility(SessionTaskVisibilityFacts {
+            scope_mode: AgentSessionTaskScopeMode::ProjectHub,
+            is_direct_actor_match: false,
+            is_direct_creator_or_descendant_of_viewer: false,
+            is_isolated_direct_session_task: true,
+            is_excluded_background_or_design: false,
+        }));
+        assert!(evaluate_session_task_visibility(SessionTaskVisibilityFacts {
+            scope_mode: AgentSessionTaskScopeMode::ProjectHub,
+            is_direct_actor_match: false,
+            is_direct_creator_or_descendant_of_viewer: false,
+            is_isolated_direct_session_task: false,
+            is_excluded_background_or_design: false,
+        }));
+        assert!(!evaluate_session_task_visibility(SessionTaskVisibilityFacts {
+            scope_mode: AgentSessionTaskScopeMode::ProjectHub,
+            is_direct_actor_match: false,
+            is_direct_creator_or_descendant_of_viewer: false,
+            is_isolated_direct_session_task: false,
+            is_excluded_background_or_design: true,
+        }));
     }
 
 }
