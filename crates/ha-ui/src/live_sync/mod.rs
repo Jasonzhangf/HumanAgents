@@ -16,11 +16,12 @@ use crate::ops::{
     CLIENT_BRIDGE_PROTOCOL_VERSION,
 };
 use crate::store::{
-    AgentSessionEntry, ApprovalInboxItem, AskUserCard, BrowserLiveState, BugLedgerItem,
-    CheckpointNodeEntry, ConversationTurnEntry, DaemonPermissionRow, DesignSessionRow,
-    MemoryReviewItem, NodeMetricRow, PatrolStatusRow, ProviderPoolOption, QueuedPromptEntry,
-    RoleRoutingSlot, TargetTaskRef, TaskDetailView, TicketLedgerRow, UiV2AppStore,
-    UsageStatsSummary, VaultEntryRow, WorkspaceEntryRow, WorkspaceProjectEntry,
+    ActiveIntakeEntry, AgentSessionEntry, ApprovalInboxItem, AskUserCard, BrowserLiveState,
+    BugLedgerItem, CheckpointNodeEntry, ConversationTurnEntry, DaemonPermissionRow,
+    DesignSessionRow, LiveJournalStep, MemoryReviewItem, NodeMetricRow, PatrolStatusRow,
+    ProviderPoolOption, QueuedPromptEntry, RoleRoutingSlot, TargetTaskRef, TaskDetailView,
+    TaskLiveTelemetry, TicketLedgerRow, UiV2AppStore, UsageStatsSummary, VaultEntryRow,
+    WorkspaceEntryRow, WorkspaceProjectEntry,
 };
 use ha_types::{ReviewReceipt, SubagentRole, TaskCategory, TaskSnapshot, TaskStatus};
 use serde_json::Value;

@@ -244,6 +244,54 @@ impl Default for BrowserLiveState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveIntakeEntry {
+    pub request_id: String,
+    pub agent_key: String,
+    pub project_id: Option<String>,
+    pub stage: String,
+    pub attempt: u32,
+    pub task_id: Option<String>,
+    pub preview_text: String,
+    pub started_at: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingSubmissionEntry {
+    pub agent_key: String,
+    pub text: String,
+    pub started_at_hint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TaskLiveTelemetry {
+    pub semantic_stage: String,
+    pub progress_note: String,
+    pub started_at: String,
+    pub last_activity_at: String,
+    pub model: String,
+    pub provider_id: String,
+    pub step_count: u64,
+    pub model_calls: u64,
+    pub tool_calls: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_input_tokens: u64,
+    pub total_tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveJournalStep {
+    pub id: String,
+    pub kind: String,
+    pub icon_kind: String,
+    pub title: String,
+    pub detail: String,
+    pub status: String,
+    pub ts: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TaskDetailView {
     pub task_id: String,
@@ -262,6 +310,12 @@ pub struct TaskDetailView {
     pub plan_steps: Vec<(String, String)>,
     pub journal_traces: Vec<ToolTraceItem>,
     pub journal_events: Vec<(String, String)>,
+    pub live_steps: Vec<LiveJournalStep>,
+    pub latest_headline: String,
+    pub live_prose: String,
+    pub started_at: String,
+    pub last_activity_at: String,
+    pub semantic_stage: String,
     pub loading: bool,
 }
 
@@ -658,6 +712,9 @@ pub struct UiV2AppStore {
     pub chat_oldest_seq: BTreeMap<String, u64>,
     pub chat_has_more: BTreeMap<String, bool>,
     pub task_details: BTreeMap<String, TaskDetailView>,
+    pub active_intakes: Vec<ActiveIntakeEntry>,
+    pub task_live_telemetry: BTreeMap<String, TaskLiveTelemetry>,
+    pub pending_submission: Option<PendingSubmissionEntry>,
     pub tickets: Vec<TicketLedgerRow>,
     pub patrol_items: Vec<PatrolStatusRow>,
     pub design_sessions: Vec<DesignSessionRow>,
@@ -748,6 +805,9 @@ impl UiV2AppStore {
             chat_oldest_seq: BTreeMap::new(),
             chat_has_more: BTreeMap::new(),
             task_details: BTreeMap::new(),
+            active_intakes: Vec::new(),
+            task_live_telemetry: BTreeMap::new(),
+            pending_submission: None,
             tickets: Vec::new(),
             patrol_items: Vec::new(),
             design_sessions: Vec::new(),
@@ -1104,6 +1164,9 @@ impl UiV2AppStore {
             chat_oldest_seq: BTreeMap::new(),
             chat_has_more: BTreeMap::new(),
             task_details: BTreeMap::new(),
+            active_intakes: Vec::new(),
+            task_live_telemetry: BTreeMap::new(),
+            pending_submission: None,
             tickets: Vec::new(),
             patrol_items: Vec::new(),
             design_sessions: Vec::new(),
@@ -1827,6 +1890,13 @@ impl UiV2AppStore {
                 } else {
                     format!("[附图 {} 张] {prompt_body}", imgs.len())
                 };
+                if self.live_sync_enabled {
+                    self.pending_submission = Some(PendingSubmissionEntry {
+                        agent_key: ak.clone(),
+                        text: display_prompt.clone(),
+                        started_at_hint: String::new(),
+                    });
+                }
                 let new_turn = ConversationTurnEntry {
                     turn_id: format!("turn-user-{next_idx}"),
                     seq: None,

@@ -283,6 +283,24 @@ pub fn on_generic_backend_op(
                 );
             }
         }
+        ("intake", "stop") => {
+            let rid = target_id.trim();
+            if !rid.is_empty() {
+                store.active_intakes.retain(|i| i.request_id != rid);
+                store.pending_submission = None;
+                store.remote_flags.status_notice = Some("已发送停止接入指令".to_string());
+                if store.live_sync_enabled {
+                    push_op_json(
+                        store,
+                        &format!("op:intake.stop:{rid}"),
+                        "intake",
+                        rid,
+                        "stop",
+                        &format!("\"requestId\":{}", q(rid)),
+                    );
+                }
+            }
+        }
         ("runtime", "stop_agent") => {
             let ak = if target_id.is_empty() {
                 store.active_agent_key.clone()

@@ -197,6 +197,172 @@ pub(crate) struct TaskCountRow {
     has_waiting_question: bool,
 }
 
+pub(crate) fn extract_task_live_telemetry(outer: &Value) -> Option<(String, TaskLiveTelemetry)> {
+    let v = outer.get("snapshot").unwrap_or(outer);
+    let task_id = str_or(v, "taskId", "task_id")?.to_string();
+    let ls = outer.get("liveStats").or_else(|| v.get("liveStats"));
+    let semantic_stage = str_or(outer, "semanticStage", "semantic_stage")
+        .or_else(|| str_or(v, "semanticStage", "semantic_stage"))
+        .unwrap_or("")
+        .to_string();
+    let progress_note = str_or(v, "progressNote", "progress_note")
+        .or_else(|| ls.and_then(|s| str_or(s, "lastStepLabel", "last_step_label")))
+        .unwrap_or("")
+        .to_string();
+    let started_at = str_or(v, "createdAt", "created_at")
+        .or_else(|| str_or(outer, "startedAt", "createdAt"))
+        .unwrap_or("")
+        .to_string();
+    let last_activity_at = str_or(outer, "lastExecutionAt", "lastActivityAt")
+        .or_else(|| str_or(v, "lastExecutionAt", "lastActivityAt"))
+        .or_else(|| ls.and_then(|s| str_or(s, "lastExecutionAt", "lastActivityAt")))
+        .or_else(|| str_or(v, "updatedAt", "updated_at"))
+        .unwrap_or("")
+        .to_string();
+    let model = ls
+        .and_then(|s| str_or(s, "model", "modelId"))
+        .or_else(|| str_or(v, "modelOverride", "model_override"))
+        .unwrap_or("")
+        .to_string();
+    let provider_id = ls
+        .and_then(|s| str_or(s, "providerId", "provider_id"))
+        .or_else(|| str_or(v, "providerId", "provider_id"))
+        .unwrap_or("")
+        .to_string();
+    let model_calls = ls
+        .and_then(|s| s.get("modelCalls").or_else(|| s.get("model_calls")))
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
+    let tool_calls = ls
+        .and_then(|s| s.get("toolCalls").or_else(|| s.get("tool_calls")))
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
+    let turn_count = v
+        .get("turnCount")
+        .or_else(|| v.get("turn_count"))
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
+    let input_tokens = ls
+        .and_then(|s| s.get("inputTokens").or_else(|| s.get("input_tokens")))
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
+    let output_tokens = ls
+        .and_then(|s| s.get("outputTokens").or_else(|| s.get("output_tokens")))
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
+    let cached_input_tokens = ls
+        .and_then(|s| s.get("cachedInputTokens").or_else(|| s.get("cached_input_tokens")))
+        .and_then(value_as_u64_rounded)
+        .unwrap_or(0);
+    let total_tokens = ls
+        .and_then(|s| s.get("totalTokens").or_else(|| s.get("total_tokens")))
+        .and_then(value_as_u64_rounded)
+        .unwrap_or_else(|| input_tokens.saturating_add(output_tokens));
+    let step_count = tool_calls.saturating_add(model_calls).max(turn_count);
+    Some((
+        task_id,
+        TaskLiveTelemetry {
+            semantic_stage,
+            progress_note,
+            started_at,
+            last_activity_at,
+            model,
+            provider_id,
+            step_count,
+            model_calls: model_calls.max(turn_count),
+            tool_calls,
+            input_tokens,
+            output_tokens,
+            cached_input_tokens,
+            total_tokens,
+        },
+    ))
+}
+
+pub(crate) fn merge_task_live_telemetry(
+    store: &mut UiV2AppStore,
+    task_id: String,
+    tele: TaskLiveTelemetry,
+) {
+    let entry = store.task_live_telemetry.entry(task_id).or_default();
+    if !tele.semantic_stage.is_empty() {
+        entry.semantic_stage = tele.semantic_stage;
+    }
+    if !tele.progress_note.is_empty() {
+        entry.progress_note = tele.progress_note;
+    }
+    if !tele.started_at.is_empty() {
+        entry.started_at = tele.started_at;
+    }
+    if !tele.last_activity_at.is_empty() {
+        entry.last_activity_at = tele.last_activity_at;
+    }
+    if !tele.model.is_empty() {
+        entry.model = tele.model;
+    }
+    if !tele.provider_id.is_empty() {
+        entry.provider_id = tele.provider_id;
+    }
+    entry.step_count = entry.step_count.max(tele.step_count);
+    entry.model_calls = entry.model_calls.max(tele.model_calls);
+    entry.tool_calls = entry.tool_calls.max(tele.tool_calls);
+    entry.input_tokens = entry.input_tokens.max(tele.input_tokens);
+    entry.output_tokens = entry.output_tokens.max(tele.output_tokens);
+    entry.cached_input_tokens = entry.cached_input_tokens.max(tele.cached_input_tokens);
+    entry.total_tokens = entry.total_tokens.max(tele.total_tokens);
+}
+
+pub(crate) fn hydrate_active_intakes(store: &mut UiV2AppStore, val: &Value) {
+    let Some(arr) = val.get("activeIntakes").and_then(Value::as_array) else {
+        return;
+    };
+    let mut next = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(request_id) = str_or(item, "requestId", "request_id") else {
+            continue;
+        };
+        let stage = str_or(item, "stage", "status")
+            .unwrap_or("routing")
+            .to_string();
+        if matches!(stage.as_str(), "completed" | "failed" | "stopped") {
+            continue;
+        }
+        let agent_key = str_or(item, "agentKey", "agent_key")
+            .unwrap_or("")
+            .to_string();
+        let project_id = str_or(item, "projectId", "project_id").map(str::to_string);
+        let attempt = item
+            .get("attempt")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(1);
+        let task_id = str_or(item, "taskId", "task_id").map(str::to_string);
+        let preview_text = str_or(item, "previewText", "text")
+            .or_else(|| str_or(item, "input", "directive"))
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect();
+        let started_at = str_or(item, "startedAt", "started_at")
+            .or_else(|| str_or(item, "createdAt", "updatedAt"))
+            .unwrap_or("")
+            .to_string();
+        let error = str_or(item, "error", "errorMessage").map(str::to_string);
+        next.push(ActiveIntakeEntry {
+            request_id: request_id.to_string(),
+            agent_key,
+            project_id,
+            stage,
+            attempt,
+            task_id,
+            preview_text,
+            started_at,
+            error,
+        });
+    }
+    store.active_intakes = next;
+}
+
 pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
     let rows: Vec<TaskCountRow> = store
         .sse_store
@@ -807,6 +973,8 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
         hydrate_patrol_array(store, pjobs);
     }
 
+    hydrate_active_intakes(store, val);
+
     let arr_opt = val
         .get("tasks")
         .or_else(|| val.get("activeTasks"))
@@ -817,6 +985,9 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
     let seq = val.get("tasksVersion").and_then(Value::as_u64);
     let mut parsed = Vec::new();
     for item in arr {
+        if let Some((tid, tele)) = extract_task_live_telemetry(item) {
+            merge_task_live_telemetry(store, tid, tele);
+        }
         if let Some(snap) = project_task_snapshot_value(item) {
             parsed.push(snap);
         }
@@ -824,6 +995,22 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
     store.live_tasks_hydrated = true;
     store.sse_store.replace_all_tasks(seq, parsed);
     recompute_project_task_counts(store);
+    if let Some(ref pend) = store.pending_submission {
+        let has_live_for_ak = store
+            .active_intakes
+            .iter()
+            .any(|i| i.agent_key == pend.agent_key)
+            || store.sse_store.tasks().values().any(|t| {
+                !t.archived
+                    && t.status.is_live()
+                    && (t.agent_key.as_deref() == Some(pend.agent_key.as_str())
+                        || t.current_owner.as_deref() == Some(pend.agent_key.as_str()))
+            });
+        if has_live_for_ak {
+            store.pending_submission = None;
+        }
+    }
+    queue_active_session_live_journal(store);
 }
 
 pub(crate) fn hydrate_patrol_array(store: &mut UiV2AppStore, pjobs: &[Value]) {

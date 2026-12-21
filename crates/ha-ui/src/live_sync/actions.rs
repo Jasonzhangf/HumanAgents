@@ -485,6 +485,9 @@ pub fn ingest_http_response(
         if tag == "put:safety_guard" {
             store.remote_flags.sandbox_fence_on = !store.remote_flags.sandbox_fence_on;
         }
+        if tag == "chat_send" {
+            store.pending_submission = None;
+        }
         let detail = serde_json::from_str::<Value>(body)
             .ok()
             .and_then(|v| str_or(&v, "error", "message").map(str::to_string));
@@ -527,7 +530,7 @@ pub fn ingest_http_response(
         queue_mcp_hydration(store);
     } else if tag == "nodes" || tag == "nodes_metrics" {
         hydrate_nodes_and_metrics(store, &val);
-    } else if tag == "runtime_status" || tag == "snapshot" || tag == "tasks" {
+    } else if tag == "state_snapshot" || tag == "runtime_status" || tag == "snapshot" || tag == "tasks" {
         hydrate_runtime_and_tasks(store, &val);
     } else if tag == "approvals" {
         hydrate_approvals_inbox(store, &val);
@@ -667,6 +670,8 @@ pub fn ingest_http_response(
         hydrate_chat_queue(store, agent_key, &val);
     } else if let Some(task_id) = tag.strip_prefix("task_detail:") {
         hydrate_task_detail(store, task_id, &val);
+    } else if let Some(task_id) = tag.strip_prefix("live_journal:") {
+        hydrate_task_detail(store, task_id, &val);
     } else if let Some(_proj_id) = tag.strip_prefix("design:") {
         hydrate_design_list(store, &val);
     } else if let Some(raw_path) = tag.strip_prefix("fs_read:") {
@@ -685,18 +690,94 @@ pub fn ingest_sse_event(
     }
     if let Ok(val) = serde_json::from_str::<Value>(data_json) {
         let mut inline_task_id: Option<String> = None;
+        let mut inline_task_status: Option<TaskStatus> = None;
         if let Some(task_val) = val
             .get("task")
             .or_else(|| val.get("data").and_then(|d| d.get("task")))
         {
+            if let Some((tid, tele)) = extract_task_live_telemetry(task_val) {
+                merge_task_live_telemetry(store, tid, tele);
+            }
             if let Some(snap) = project_task_snapshot_value(task_val) {
                 inline_task_id = Some(snap.task_id.clone());
+                inline_task_status = Some(snap.status);
                 store.live_tasks_hydrated = true;
                 let _merged = store.sse_store.upsert_task_snapshot(None, snap);
                 recompute_project_task_counts(store);
             }
         }
         let kind = val.get("kind").and_then(Value::as_str).unwrap_or(event_name);
+        if kind.starts_with("intake.") {
+            let d = val.get("data").unwrap_or(&val);
+            if let Some(req_id) = str_or(d, "requestId", "request_id")
+                .or_else(|| str_or(&val, "requestId", "request_id"))
+            {
+                let stage = str_or(d, "stage", "status")
+                    .or_else(|| str_or(&val, "stage", "status"))
+                    .unwrap_or("routing")
+                    .to_string();
+                let ev_ak = str_or(d, "agentKey", "agent_key")
+                    .or_else(|| str_or(&val, "agentKey", "agent_key"))
+                    .unwrap_or("")
+                    .to_string();
+                if matches!(stage.as_str(), "completed" | "failed" | "stopped") {
+                    store.active_intakes.retain(|i| i.request_id != req_id);
+                } else {
+                    let project_id = str_or(d, "projectId", "project_id").map(str::to_string);
+                    let attempt = d
+                        .get("attempt")
+                        .and_then(Value::as_u64)
+                        .and_then(|n| u32::try_from(n).ok())
+                        .unwrap_or(1);
+                    let task_id = str_or(d, "taskId", "task_id").map(str::to_string);
+                    let preview_text = str_or(d, "previewText", "text")
+                        .or_else(|| str_or(d, "input", "directive"))
+                        .unwrap_or("")
+                        .chars()
+                        .take(120)
+                        .collect();
+                    let started_at = str_or(d, "startedAt", "started_at")
+                        .or_else(|| str_or(&val, "ts", "createdAt"))
+                        .unwrap_or("")
+                        .to_string();
+                    let error = str_or(d, "error", "errorMessage").map(str::to_string);
+                    if let Some(existing) = store
+                        .active_intakes
+                        .iter_mut()
+                        .find(|i| i.request_id == req_id)
+                    {
+                        existing.stage = stage.clone();
+                        existing.attempt = attempt;
+                        if task_id.is_some() {
+                            existing.task_id = task_id;
+                        }
+                        if error.is_some() {
+                            existing.error = error;
+                        }
+                        if !ev_ak.is_empty() {
+                            existing.agent_key = ev_ak.clone();
+                        }
+                    } else {
+                        store.active_intakes.push(ActiveIntakeEntry {
+                            request_id: req_id.to_string(),
+                            agent_key: ev_ak.clone(),
+                            project_id,
+                            stage: stage.clone(),
+                            attempt,
+                            task_id,
+                            preview_text,
+                            started_at,
+                            error,
+                        });
+                    }
+                    if let Some(ref pend) = store.pending_submission {
+                        if ev_ak.is_empty() || pend.agent_key == ev_ak {
+                            store.pending_submission = None;
+                        }
+                    }
+                }
+            }
+        }
         if kind == "vault.credential_required" {
             let dk = val
                 .get("data")
@@ -712,6 +793,11 @@ pub fn ingest_sse_event(
         if event_name == "snapshot" {
             push_get_effect(
                 store,
+                "state_snapshot",
+                "api/state/snapshot?activeLimit=150",
+            );
+            push_get_effect(
+                store,
                 "runtime_status",
                 "api/runtime/status?includeTasks=true&limit=150",
             );
@@ -722,6 +808,61 @@ pub fn ingest_sse_event(
                 store,
                 &format!("chat:{ak}"),
                 &format!("api/chat/history?agentKey={enc}&limit=60"),
+            );
+            queue_active_session_live_journal(store);
+        } else if kind.starts_with("intake.") {
+            push_get_effect(
+                store,
+                "state_snapshot",
+                "api/state/snapshot?activeLimit=150",
+            );
+            push_get_effect(
+                store,
+                "runtime_status",
+                "api/runtime/status?includeTasks=true&limit=150",
+            );
+            let d = val.get("data").unwrap_or(&val);
+            let stage = str_or(d, "stage", "status").unwrap_or("");
+            if matches!(stage, "completed" | "failed" | "stopped") {
+                let ak = store.active_agent_key.clone();
+                let enc = urlencode_component(&ak);
+                push_get_effect(
+                    store,
+                    &format!("chat:{ak}"),
+                    &format!("api/chat/history?agentKey={enc}&limit=60"),
+                );
+            }
+            queue_active_session_live_journal(store);
+        } else if kind.starts_with("tool.")
+            || kind.starts_with("model.")
+            || kind.starts_with("turn.")
+            || kind.starts_with("journal.")
+            || kind.starts_with("checkpoint.")
+        {
+            let ev_tid = inline_task_id
+                .as_deref()
+                .or_else(|| str_or(&val, "taskId", "task_id"))
+                .or_else(|| val.get("data").and_then(|d| str_or(d, "taskId", "task_id")));
+            let primary_live = find_primary_live_task_id_for_session(store);
+            let target_tid = ev_tid
+                .filter(|id| {
+                    primary_live.as_deref() == Some(*id)
+                        || store.active_drill_task_id.as_deref() == Some(*id)
+                })
+                .map(str::to_string)
+                .or_else(|| ev_tid.is_none().then_some(primary_live).flatten());
+            if let Some(tid) = target_tid {
+                let enc_tid = urlencode_component(&tid);
+                push_get_effect(
+                    store,
+                    &format!("live_journal:{tid}"),
+                    &format!("api/tasks/{enc_tid}"),
+                );
+            }
+            push_get_effect(
+                store,
+                "runtime_status",
+                "api/runtime/status?includeTasks=true&limit=150",
             );
         } else if kind.starts_with("chat.") {
             let ev_ak = str_or(&val, "agentKey", "agent_key")
@@ -755,14 +896,42 @@ pub fn ingest_sse_event(
                     "api/runtime/status?includeTasks=true&limit=150",
                 );
             }
+            let ev_tid = inline_task_id
+                .as_deref()
+                .or_else(|| str_or(&val, "taskId", "task_id"))
+                .or_else(|| val.get("data").and_then(|d| str_or(d, "taskId", "task_id")));
+            let primary_live = find_primary_live_task_id_for_session(store);
+            if let Some(tid) = ev_tid
+                .filter(|id| {
+                    primary_live.as_deref() == Some(*id)
+                        || store.active_drill_task_id.as_deref() == Some(*id)
+                })
+                .map(str::to_string)
+                .or_else(|| ev_tid.is_none().then_some(primary_live).flatten())
+            {
+                let enc_tid = urlencode_component(&tid);
+                push_get_effect(
+                    store,
+                    &format!("live_journal:{tid}"),
+                    &format!("api/tasks/{enc_tid}"),
+                );
+            }
+            if matches!(
+                inline_task_status,
+                Some(TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped | TaskStatus::Waiting)
+            ) {
+                let ak = store.active_agent_key.clone();
+                let enc = urlencode_component(&ak);
+                push_get_effect(
+                    store,
+                    &format!("chat:{ak}"),
+                    &format!("api/chat/history?agentKey={enc}&limit=60"),
+                );
+            }
             if kind.contains("approval") {
                 push_get_effect(store, "approvals", "api/approvals/inbox");
             }
             if let Some(drilled_tid) = store.active_drill_task_id.clone() {
-                let ev_tid = inline_task_id
-                    .as_deref()
-                    .or_else(|| str_or(&val, "taskId", "task_id"))
-                    .or_else(|| val.get("data").and_then(|d| str_or(d, "taskId", "task_id")));
                 if ev_tid.is_none() || ev_tid == Some(drilled_tid.as_str()) {
                     on_task_drilled(store, &drilled_tid);
                 }

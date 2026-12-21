@@ -19,7 +19,8 @@ use crate::ops::{
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::store::{
-    AskUserCard, ConversationTurnEntry, TaskDetailView, UiV2AppStore,
+    ActiveIntakeEntry, AskUserCard, ConversationTurnEntry, PendingSubmissionEntry,
+    QueuedPromptEntry, TaskDetailView, TaskLiveTelemetry, UiV2AppStore,
 };
 use ha_types::TaskSnapshot;
 
@@ -74,6 +75,12 @@ pub struct StreamCanvasViewModel<'a> {
     pub pending_approvals_count: usize,
     pub show_scroll_jump_pill: bool,
     pub unread_below_count: u32,
+    pub session_active_intakes: Vec<&'a ActiveIntakeEntry>,
+    pub pending_submission: Option<&'a PendingSubmissionEntry>,
+    pub queued_prompts: &'a [QueuedPromptEntry],
+    pub primary_live_task: Option<&'a TaskSnapshot>,
+    pub primary_live_telemetry: Option<&'a TaskLiveTelemetry>,
+    pub primary_live_detail: Option<&'a TaskDetailView>,
 }
 
 fn clean_role_tab_label(raw_name: &str, raw_role: &str) -> String {
@@ -301,6 +308,31 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         .copied()
         .unwrap_or(false);
 
+    let session_active_intakes: Vec<&ActiveIntakeEntry> = store
+        .active_intakes
+        .iter()
+        .filter(|i| {
+            i.agent_key == store.active_agent_key
+                || (!store.active_project_id.is_empty()
+                    && i.project_id.as_deref() == Some(store.active_project_id.as_str()))
+                || (store.scene == PrimaryScene::CeoOriginHome && i.agent_key.is_empty())
+        })
+        .collect();
+    let pending_submission = store
+        .pending_submission
+        .as_ref()
+        .filter(|p| p.agent_key == store.active_agent_key);
+    let primary_live_id = crate::live_sync::find_primary_live_task_id_for_session(store);
+    let primary_live_task = primary_live_id
+        .as_deref()
+        .and_then(|tid| store.sse_store.get_task(tid));
+    let primary_live_telemetry = primary_live_id
+        .as_deref()
+        .and_then(|tid| store.task_live_telemetry.get(tid));
+    let primary_live_detail = primary_live_id
+        .as_deref()
+        .and_then(|tid| store.task_details.get(tid));
+
     Ok(StreamCanvasViewModel {
         scene: store.scene,
         daemon_base_url: &store.conn.active_url,
@@ -330,6 +362,12 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         pending_approvals_count,
         show_scroll_jump_pill: store.scroll_anchor.reading_locked,
         unread_below_count: store.scroll_anchor.unread_below_count,
+        session_active_intakes,
+        pending_submission,
+        queued_prompts: &store.queued_prompt_items,
+        primary_live_task,
+        primary_live_telemetry,
+        primary_live_detail,
     })
 }
 
@@ -354,6 +392,311 @@ fn render_ask_user_card(turn_id: &str, ask: &AskUserCard) -> String {
         render_dot_label(DotSemantic::Abnormal, "需要您拍板确认 (ask.user)", true),
         escape_html(&ask.question)
     )
+}
+
+fn fmt_compact_tokens_int(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        let tenths = tokens / 100_000;
+        format!("{}.{}M tok", tenths / 10, tenths % 10)
+    } else if tokens >= 1_000 {
+        let tenths = tokens / 100;
+        format!("{}.{}K tok", tenths / 10, tenths % 10)
+    } else {
+        format!("{tokens} tok")
+    }
+}
+
+fn fmt_cache_pct_int(cached: u64, input: u64) -> Option<String> {
+    if input == 0 {
+        return None;
+    }
+    let tenths = cached.saturating_mul(1000) / input;
+    let clamped = tenths.min(1000);
+    if clamped % 10 == 0 {
+        Some(format!("{}%", clamped / 10))
+    } else {
+        Some(format!("{}.{}%", clamped / 10, clamped % 10))
+    }
+}
+
+fn intake_stage_label(stage: &str) -> &'static str {
+    match stage.trim() {
+        "retrying" => "正在重试路由",
+        "dispatching" | "executing" => "正在接入执行",
+        "queued" => "正在排队等待槽位",
+        _ => "正在解析并路由",
+    }
+}
+
+fn render_live_step_glyph(icon_kind: &str) -> &'static str {
+    match icon_kind {
+        "terminal" => "›_",
+        "file-read" => "▤",
+        "file-edit" => "✎",
+        "search" => "⌕",
+        "thinking" => "◌",
+        "status" => "·",
+        _ => "◦",
+    }
+}
+
+fn render_live_turn_block_html(
+    task: &TaskSnapshot,
+    tele: Option<&TaskLiveTelemetry>,
+    detail: Option<&TaskDetailView>,
+    folds: &FoldSet,
+) -> String {
+    let tid = escape_html(&task.task_id);
+    let fold_key = format!("live_turn_steps:{}", task.task_id);
+    let is_open = folds.is_open(&fold_key);
+    let is_running = task.status == ha_types::TaskStatus::Running;
+    let is_abnormal = matches!(
+        task.status,
+        ha_types::TaskStatus::Blocked | ha_types::TaskStatus::Failed
+    );
+
+    let started_at = tele
+        .map(|t| t.started_at.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| detail.map(|d| d.started_at.as_str()).filter(|s| !s.is_empty()))
+        .unwrap_or("");
+    let last_activity_at = tele
+        .map(|t| t.last_activity_at.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            detail
+                .map(|d| d.last_activity_at.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("");
+
+    let mut meta_parts: Vec<String> = Vec::new();
+    if !started_at.is_empty() {
+        meta_parts.push(format!(
+            r#"<span class="v2-live-meta-item" data-live-started-at="{}" data-live-timer-fmt="zh">处理中…</span>"#,
+            escape_html(started_at)
+        ));
+    }
+    if !last_activity_at.is_empty() {
+        meta_parts.push(format!(
+            r#"<span class="v2-live-meta-item" data-live-activity-at="{}" data-live-activity-prefix="最近活动 ">最近活动 刚刚</span>"#,
+            escape_html(last_activity_at)
+        ));
+    }
+    if let Some(t) = tele {
+        if t.step_count > 0 {
+            meta_parts.push(format!(r#"<span class="v2-live-meta-item">共 {} 步</span>"#, t.step_count));
+        }
+        if t.model_calls > 0 {
+            meta_parts.push(format!(r#"<span class="v2-live-meta-item">调用 {} 次</span>"#, t.model_calls));
+        }
+        if t.total_tokens > 0 {
+            meta_parts.push(format!(
+                r#"<span class="v2-live-meta-item">{}</span>"#,
+                escape_html(&fmt_compact_tokens_int(t.total_tokens))
+            ));
+        }
+        if let Some(pct) = fmt_cache_pct_int(t.cached_input_tokens, t.input_tokens) {
+            meta_parts.push(format!(
+                r#"<span class="v2-live-meta-item">缓存 {pct}</span>"#
+            ));
+        }
+        if !t.model.is_empty() {
+            meta_parts.push(format!(
+                r#"<span class="v2-live-meta-item v2-live-model">{}</span>"#,
+                escape_html(&t.model)
+            ));
+        }
+    }
+
+    let headline = detail
+        .map(|d| d.latest_headline.as_str())
+        .filter(|s| !s.is_empty() && *s != "继续处理任务中")
+        .or_else(|| {
+            tele.map(|t| t.progress_note.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            tele.map(|t| t.semantic_stage.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| task_status_short_label(task));
+
+    let dot_cls = if is_abnormal {
+        "v2-live-breathe-dot is-alert"
+    } else if is_running {
+        "v2-live-breathe-dot"
+    } else {
+        "v2-live-breathe-dot is-idle"
+    };
+    let headline_cls = if is_running {
+        "v2-live-headline is-active"
+    } else {
+        "v2-live-headline"
+    };
+    let chevron = if is_open { "▾" } else { "▸" };
+
+    let mut out = format!(r#"<div class="v2-live-turn-box" data-live-task-id="{tid}">"#);
+    if !meta_parts.is_empty() {
+        out.push_str(&format!(
+            r#"<div class="v2-live-telemetry-row">{}</div>"#,
+            meta_parts.join(r#"<span class="v2-live-sep">·</span>"#)
+        ));
+    }
+    out.push_str(&format!(
+        r#"<div class="v2-live-head-row"><button type="button" class="v2-live-headline-btn" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="{dot_cls}" aria-hidden="true"></span><span class="{headline_cls}">{}</span><span class="v2-live-chevron" aria-hidden="true">{chevron}</span></button><button type="button" class="v2-live-drill-link" data-drill-task="{tid}">查看轨迹 ›</button></div>"#,
+        escape_html(&fold_key),
+        escape_html(headline)
+    ));
+
+    if let Some(d) = detail {
+        if !d.live_prose.trim().is_empty() {
+            out.push_str(&format!(
+                r#"<div class="v2-live-prose md-prose">{}</div>"#,
+                render_safe_markdown_html(&d.live_prose)
+            ));
+        }
+        if !d.live_steps.is_empty() {
+            let steps_slice: &[crate::store::LiveJournalStep] = if is_open {
+                &d.live_steps
+            } else {
+                let start = d.live_steps.len().saturating_sub(2);
+                &d.live_steps[start..]
+            };
+            out.push_str(r#"<div class="v2-live-step-list">"#);
+            for step in steps_slice {
+                let glyph = render_live_step_glyph(&step.icon_kind);
+                let st_cls = match step.status.as_str() {
+                    "fail" => " is-fail",
+                    "running" => " is-running",
+                    _ => "",
+                };
+                let ts_html = if step.ts.is_empty() {
+                    String::new()
+                } else {
+                    format!(r#"<span class="v2-live-step-ts">{}</span>"#, escape_html(&step.ts))
+                };
+                if step.detail.trim().is_empty() {
+                    out.push_str(&format!(
+                        r#"<div class="v2-live-step-row{st_cls}"><span class="v2-live-step-glyph" aria-hidden="true">{glyph}</span><span class="v2-live-step-title">{}</span>{ts_html}</div>"#,
+                        escape_html(&step.title)
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        r#"<details class="v2-live-step-item{st_cls}"><summary class="v2-live-step-row"><span class="v2-live-step-glyph" aria-hidden="true">{glyph}</span><span class="v2-live-step-title">{}</span>{ts_html}</summary><pre class="v2-live-step-detail">{}</pre></details>"#,
+                        escape_html(&step.title),
+                        escape_html(&step.detail)
+                    ));
+                }
+            }
+            out.push_str("</div>");
+        }
+    }
+    out.push_str("</div>");
+    out
+}
+
+fn render_bottom_live_run_zone(vm: &StreamCanvasViewModel<'_>) -> String {
+    let active_tasks: &[&TaskSnapshot] = if vm.scene == PrimaryScene::CeoOriginHome {
+        &vm.ceo_global_active_tasks
+    } else {
+        &vm.project_active_tasks
+    };
+    let has_content = vm.pending_submission.is_some()
+        || !vm.session_active_intakes.is_empty()
+        || !vm.queued_prompts.is_empty()
+        || !active_tasks.is_empty()
+        || vm.primary_live_task.is_some();
+    if !has_content {
+        return String::new();
+    }
+    let mut out = String::from(r#"<section class="v2-live-zone" aria-label="实时运行状态">"#);
+
+    if !vm.session_active_intakes.is_empty() {
+        for intake in &vm.session_active_intakes {
+            let label = intake_stage_label(&intake.stage);
+            let attempt_html = if intake.attempt > 1 {
+                format!(r#"<span class="v2-live-meta-item">第 {} 次尝试</span>"#, intake.attempt)
+            } else {
+                String::new()
+            };
+            let timer_html = if !intake.started_at.is_empty() {
+                format!(
+                    r#"<span class="v2-live-meta-item" data-live-started-at="{}">0s</span>"#,
+                    escape_html(&intake.started_at)
+                )
+            } else {
+                String::new()
+            };
+            let preview_html = if !intake.preview_text.is_empty() {
+                format!(
+                    r#"<div class="v2-live-intake-preview">{}</div>"#,
+                    escape_html(&intake.preview_text)
+                )
+            } else {
+                String::new()
+            };
+            let err_html = match &intake.error {
+                Some(e) if !e.trim().is_empty() => {
+                    format!(r#"<div class="v2-live-intake-err">{}</div>"#, escape_html(e))
+                }
+                _ => String::new(),
+            };
+            out.push_str(&format!(
+                r#"<div class="v2-live-intake-row" data-intake-id="{}"><div class="v2-live-head-row"><span class="v2-live-head-left"><span class="v2-live-breathe-dot" aria-hidden="true"></span><span class="v2-live-headline is-active">{label}</span>{attempt_html}</span><span class="v2-live-head-right">{timer_html}<button type="button" class="v2-live-stop-link" data-bop="intake:{}:stop">停止</button></span></div>{preview_html}{err_html}</div>"#,
+                escape_html(&intake.request_id),
+                escape_html(&intake.request_id)
+            ));
+        }
+    } else if let Some(pend) = vm.pending_submission {
+        out.push_str(&format!(
+            r#"<div class="v2-live-intake-row"><div class="v2-live-head-row"><span class="v2-live-head-left"><span class="v2-live-breathe-dot" aria-hidden="true"></span><span class="v2-live-headline is-active">正在解析并路由</span></span><span class="v2-live-head-right"><button type="button" class="v2-live-stop-link" data-bop="runtime:{}:stop_agent">停止</button></span></div><div class="v2-live-intake-preview">{}</div></div>"#,
+            escape_html(vm.active_agent_key),
+            escape_html(&pend.text)
+        ));
+    }
+
+    if !vm.queued_prompts.is_empty() {
+        out.push_str(&format!(
+            r#"<div class="v2-live-queue-block"><div class="v2-live-head-row"><span class="v2-live-meta-item">待派发排队（{} 条）</span><button type="button" class="v2-live-drill-link" data-ui-act="merge-steer-queue">立即合并/转向 ›</button></div>"#,
+            vm.queued_prompts.len()
+        ));
+        for qp in vm.queued_prompts.iter().take(4) {
+            out.push_str(&format!(
+                r#"<div class="v2-live-queue-item">{}</div>"#,
+                escape_html(&qp.text)
+            ));
+        }
+        out.push_str("</div>");
+    }
+
+    if let Some(primary) = vm.primary_live_task {
+        out.push_str(&render_live_turn_block_html(
+            primary,
+            vm.primary_live_telemetry,
+            vm.primary_live_detail,
+            vm.folds,
+        ));
+    }
+
+    if vm.scene == PrimaryScene::CeoOriginHome && !vm.ceo_global_active_tasks.is_empty() {
+        out.push_str(&render_live_strip_html(
+            "全局进行中任务树",
+            &vm.ceo_global_active_tasks,
+            vm.folds,
+        ));
+    } else if vm.scene == PrimaryScene::ProjectExplicitSession
+        && !vm.project_active_tasks.is_empty()
+    {
+        out.push_str(&render_live_strip_html(
+            "当前进行中任务树",
+            &vm.project_active_tasks,
+            vm.folds,
+        ));
+    }
+
+    out.push_str("</section>");
+    out
 }
 
 fn render_live_strip_html(title: &str, tasks: &[&TaskSnapshot], folds: &FoldSet) -> String {
@@ -683,22 +1026,6 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
             out.push_str("</section>");
         }
 
-        if vm.scene == PrimaryScene::CeoOriginHome && !vm.ceo_global_active_tasks.is_empty() {
-            out.push_str(&render_live_strip_html(
-                "全局进行中任务树",
-                &vm.ceo_global_active_tasks,
-                vm.folds,
-            ));
-        } else if vm.scene == PrimaryScene::ProjectExplicitSession
-            && !vm.project_active_tasks.is_empty()
-        {
-            out.push_str(&render_live_strip_html(
-                "当前进行中任务树",
-                &vm.project_active_tasks,
-                vm.folds,
-            ));
-        }
-
         if vm.has_older_chat {
             out.push_str(
                 r#"<div style="display:flex;justify-content:center;margin-bottom:14px;"><button type="button" class="chip-btn" data-ui-act="load-older-chat">↑ 加载更早历史对话</button></div>"#,
@@ -759,6 +1086,8 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                 render_icon_svg(IconId::ActCopy, 13, DotSemantic::None),
             ));
         }
+
+        out.push_str(&render_bottom_live_run_zone(&vm));
 
         if vm.scene == PrimaryScene::ProjectExplicitSession && vm.project_history_count > 0 {
             out.push_str(&format!(

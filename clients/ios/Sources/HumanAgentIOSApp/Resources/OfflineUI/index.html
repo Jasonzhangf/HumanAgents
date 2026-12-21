@@ -22,6 +22,7 @@
     let wasmExports = null;
     let activeSse = null;
     let activeSseUrl = '';
+    let forcePinBottomNext = false;
     const sseGetTimers = new Map();
     const inFlightGets = new Set();
     const queuedFollowupGets = new Map();
@@ -110,21 +111,66 @@
       }
     }
 
+    function formatElapsedZh(secs) {
+      const s = Math.max(0, Math.floor(secs));
+      if (s < 60) return `已处理 ${s} 秒`;
+      const m = Math.floor(s / 60);
+      const rem = s % 60;
+      if (m < 60) return rem > 0 ? `已处理 ${m} 分 ${rem} 秒` : `已处理 ${m} 分`;
+      const h = Math.floor(m / 60);
+      const rm = m % 60;
+      return rm > 0 ? `已处理 ${h} 小时 ${rm} 分` : `已处理 ${h} 小时`;
+    }
+
+    function formatElapsedCompact(secs) {
+      const s = Math.max(0, Math.floor(secs));
+      if (s < 60) return `${s}s`;
+      const m = Math.floor(s / 60);
+      const rem = s % 60;
+      if (m < 60) return `${m}m${rem}s`;
+      const h = Math.floor(m / 60);
+      const rm = m % 60;
+      return `${h}h${rm}m`;
+    }
+
+    function tickLiveTimers() {
+      const now = Date.now();
+      for (const el of document.querySelectorAll('[data-live-started-at]')) {
+        const raw = el.getAttribute('data-live-started-at') || '';
+        const ms = Date.parse(raw);
+        if (!Number.isFinite(ms)) continue;
+        const secs = Math.max(0, (now - ms) / 1000);
+        el.textContent = el.getAttribute('data-live-timer-fmt') === 'zh'
+          ? formatElapsedZh(secs)
+          : formatElapsedCompact(secs);
+      }
+      for (const el of document.querySelectorAll('[data-live-activity-at]')) {
+        const raw = el.getAttribute('data-live-activity-at') || '';
+        const ms = Date.parse(raw);
+        if (!Number.isFinite(ms)) continue;
+        const prefix = el.getAttribute('data-live-activity-prefix') || '最近活动 ';
+        const secs = Math.max(0, (now - ms) / 1000);
+        el.textContent = secs < 3 ? `${prefix}刚刚` : `${prefix}${formatElapsedCompact(secs)}前`;
+      }
+    }
+
     function mountShellHtml(shellHtml) {
       if (!shellHtml) return;
       const existingShell = rootEl.querySelector('.ha-ui-v2-shell');
       if (!existingShell) {
         rootEl.innerHTML = shellHtml;
         bindStreamScrollListener();
+        tickLiveTimers();
         return;
       }
       const prevStream = document.getElementById('ha-stream-scroll');
       const prevDrawerBody = document.querySelector('#ha-active-drawer .drawer-scroll-body');
       const prevLeft = document.getElementById('ha-left-space-slot');
       const streamTop = prevStream ? prevStream.scrollTop : 0;
-      const wasAtBottom = prevStream
-        ? (prevStream.scrollHeight - prevStream.scrollTop - prevStream.clientHeight < 48)
-        : true;
+      const wasAtBottom = forcePinBottomNext || (prevStream
+        ? (prevStream.scrollHeight - prevStream.scrollTop - prevStream.clientHeight < 96)
+        : true);
+      forcePinBottomNext = false;
       const drawerTop = prevDrawerBody ? prevDrawerBody.scrollTop : 0;
       const leftTop = prevLeft ? prevLeft.scrollTop : 0;
 
@@ -191,6 +237,7 @@
         if (newDrawerBody) newDrawerBody.scrollTop = drawerTop;
       }
       bindStreamScrollListener();
+      tickLiveTimers();
     }
 
     async function runHttpEffect(effect) {
@@ -347,6 +394,9 @@
     }
 
     function dispatchAction(action, includeShell = true) {
+      if (action && action.act === 'submit_prompt') {
+        forcePinBottomNext = true;
+      }
       const isBackgroundSse = Boolean(action && action.act === 'ingest_sse_event');
       const res = callWasm({ cmd: 'dispatch_action', action, include_shell_html: includeShell });
       return processWasmResponse(res, isBackgroundSse);
@@ -978,6 +1028,7 @@
       } else if (initProj) {
         dispatchAction({ act: 'select_project', project_id: initProj }, true);
       }
+      setInterval(tickLiveTimers, 1000);
     }
 
     bootUiV2().catch((err) => {

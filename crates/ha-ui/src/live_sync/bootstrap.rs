@@ -21,6 +21,9 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.chat_oldest_seq.clear();
     store.chat_has_more.clear();
     store.task_details.clear();
+    store.active_intakes.clear();
+    store.task_live_telemetry.clear();
+    store.pending_submission = None;
     store.tickets.clear();
     store.patrol_items.clear();
     store.design_sessions.clear();
@@ -416,6 +419,55 @@ pub fn enable_live_sync_and_queue_hydration(
     queue_full_hydration(store);
 }
 
+pub(crate) fn find_primary_live_task_id_for_session(store: &UiV2AppStore) -> Option<String> {
+    let ak = store.active_agent_key.as_str();
+    let pid = store.active_project_id.as_str();
+    let tasks = store.sse_store.tasks();
+    let matches_agent = |t: &TaskSnapshot| {
+        t.agent_key.as_deref() == Some(ak) || t.current_owner.as_deref() == Some(ak)
+    };
+    let matches_project = |t: &TaskSnapshot| {
+        !pid.is_empty() && store.task_belongs_to_project(t, pid)
+    };
+    tasks
+        .values()
+        .find(|t| !t.archived && t.status == TaskStatus::Running && matches_agent(t))
+        .or_else(|| {
+            tasks
+                .values()
+                .find(|t| !t.archived && t.status == TaskStatus::Running && matches_project(t))
+        })
+        .or_else(|| {
+            tasks.values().find(|t| {
+                !t.archived
+                    && matches!(t.status, TaskStatus::Queued | TaskStatus::Created | TaskStatus::Waiting)
+                    && matches_agent(t)
+            })
+        })
+        .or_else(|| {
+            tasks.values().find(|t| {
+                !t.archived
+                    && matches!(t.status, TaskStatus::Queued | TaskStatus::Created)
+                    && matches_project(t)
+            })
+        })
+        .map(|t| t.task_id.clone())
+}
+
+pub(crate) fn queue_active_session_live_journal(store: &mut UiV2AppStore) {
+    if !store.live_sync_enabled {
+        return;
+    }
+    if let Some(tid) = find_primary_live_task_id_for_session(store) {
+        let enc_tid = urlencode_component(&tid);
+        push_get_effect(
+            store,
+            &format!("live_journal:{tid}"),
+            &format!("api/tasks/{enc_tid}"),
+        );
+    }
+}
+
 pub fn queue_session_hydration(store: &mut UiV2AppStore, agent_key: &str) {
     if !store.live_sync_enabled || agent_key.trim().is_empty() {
         return;
@@ -441,6 +493,7 @@ pub fn queue_session_hydration(store: &mut UiV2AppStore, agent_key: &str) {
         &format!("chat_queue:{agent_key}"),
         &format!("chat/queue?agentKey={enc}"),
     );
+    queue_active_session_live_journal(store);
 }
 
 pub fn queue_full_hydration(store: &mut UiV2AppStore) {
@@ -452,6 +505,11 @@ pub fn queue_full_hydration(store: &mut UiV2AppStore) {
     push_get_effect(store, "workspaces", "api/workspaces");
     push_get_effect(store, "providers_config", "api/providers");
     push_get_effect(store, "nodes_metrics", "api/nodes/metrics");
+    push_get_effect(
+        store,
+        "state_snapshot",
+        "api/state/snapshot?activeLimit=150",
+    );
     push_get_effect(
         store,
         "runtime_status",

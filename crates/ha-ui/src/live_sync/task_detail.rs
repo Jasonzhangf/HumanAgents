@@ -3,6 +3,9 @@ use super::*;
 pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: &Value) {
     let task_val = val.get("task").unwrap_or(val);
     let snap_val = task_val.get("snapshot").unwrap_or(task_val);
+    if let Some((tid, tele)) = extract_task_live_telemetry(task_val) {
+        merge_task_live_telemetry(store, tid, tele);
+    }
     if let Some(snap) = project_task_snapshot_value(task_val) {
         let _merged = store.sse_store.upsert_task_snapshot(None, snap);
     }
@@ -70,9 +73,11 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
 
     let mut journal_traces = Vec::new();
     let mut journal_events = Vec::new();
+    let mut live_steps: Vec<LiveJournalStep> = Vec::new();
     let mut latest_model_text = String::new();
+    let mut latest_reasoning = String::new();
     if let Some(jarr) = val.get("journal").and_then(Value::as_array) {
-        for entry in jarr {
+        for (idx, entry) in jarr.iter().enumerate() {
             let kind = entry.get("kind").and_then(Value::as_str).unwrap_or("");
             let ts = entry.get("ts").and_then(Value::as_str).unwrap_or("");
             let data = entry.get("data").unwrap_or(entry);
@@ -82,11 +87,36 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                     let target = str_or(data, "summary", "command")
                         .or_else(|| str_or(data, "path", "query"))
                         .unwrap_or("执行工具调用");
+                    let short_target: String = target.chars().take(90).collect();
+                    let detail_str = str_or(data, "command", "path")
+                        .or_else(|| str_or(data, "query", "summary"))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| target.to_string());
+                    let icon_kind = match tool {
+                        t if t.contains("shell") || t.contains("exec") || t.contains("cmd") => "terminal",
+                        t if t.contains("read") => "file-read",
+                        t if t.contains("edit") || t.contains("write") => "file-edit",
+                        t if t.contains("search") || t.contains("grep") || t.contains("glob") => "search",
+                        _ => "tool",
+                    };
                     journal_traces.push(ToolTraceItem {
                         tool_name: tool.to_string(),
-                        target_summary: target.chars().take(90).collect(),
+                        target_summary: short_target.clone(),
                         dot: DotSemantic::Normal,
                         status_text: "调用".to_string(),
+                    });
+                    live_steps.push(LiveJournalStep {
+                        id: format!("step-{idx}"),
+                        kind: "tool".to_string(),
+                        icon_kind: icon_kind.to_string(),
+                        title: if short_target.is_empty() || short_target == "执行工具调用" {
+                            tool.to_string()
+                        } else {
+                            format!("{tool} · {short_target}")
+                        },
+                        detail: detail_str.chars().take(600).collect(),
+                        status: "running".to_string(),
+                        ts: short_ts(ts).to_string(),
                     });
                 }
                 "tool.result" => {
@@ -99,6 +129,21 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                         };
                         last.status_text = if ok { "完成" } else { "异常" }.to_string();
                     }
+                    if let Some(last_step) = live_steps.iter_mut().rev().find(|s| s.kind == "tool") {
+                        last_step.status = if ok { "ok" } else { "fail" }.to_string();
+                        if let Some(out_preview) = str_or(data, "output", "error")
+                            .or_else(|| str_or(data, "summary", "message"))
+                        {
+                            let snippet: String = out_preview.chars().take(420).collect();
+                            if !snippet.is_empty() {
+                                if last_step.detail.is_empty() {
+                                    last_step.detail = snippet;
+                                } else {
+                                    last_step.detail = format!("{}\n→ {snippet}", last_step.detail);
+                                }
+                            }
+                        }
+                    }
                 }
                 "model.text" => {
                     if let Some(txt) = str_or(data, "text", "content") {
@@ -107,10 +152,29 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                 }
                 "model.reasoning" => {
                     if let Some(txt) = str_or(data, "text", "summary") {
+                        let snippet: String = txt.chars().take(160).collect();
+                        latest_reasoning = snippet.clone();
                         journal_events.push((
                             format!("思考 · {}", short_ts(ts)),
-                            txt.chars().take(160).collect(),
+                            snippet.clone(),
                         ));
+                        let first_line: String = txt
+                            .lines()
+                            .find(|l| !l.trim().is_empty())
+                            .unwrap_or("思考中")
+                            .trim()
+                            .chars()
+                            .take(72)
+                            .collect();
+                        live_steps.push(LiveJournalStep {
+                            id: format!("step-{idx}"),
+                            kind: "reasoning".to_string(),
+                            icon_kind: "thinking".to_string(),
+                            title: first_line,
+                            detail: txt.chars().take(600).collect(),
+                            status: "ok".to_string(),
+                            ts: short_ts(ts).to_string(),
+                        });
                     }
                 }
                 "checkpoint" => {
@@ -128,6 +192,34 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
                         inp.chars().take(160).collect(),
                     ));
                 }
+                "task.retry" | "task.waiting" | "task.failed" | "turn.started" => {
+                    let note = str_or(data, "reason", "error")
+                        .or_else(|| str_or(data, "question", "message"))
+                        .unwrap_or(match kind {
+                            "task.retry" => "正在退避重试",
+                            "task.waiting" => "等待外部回复",
+                            "task.failed" => "执行失败",
+                            _ => "开始新一轮推理",
+                        });
+                    let step_status = match kind {
+                        "task.failed" => "fail",
+                        "task.retry" => "running",
+                        _ => "ok",
+                    };
+                    live_steps.push(LiveJournalStep {
+                        id: format!("step-{idx}"),
+                        kind: kind.to_string(),
+                        icon_kind: "status".to_string(),
+                        title: note.chars().take(80).collect(),
+                        detail: note.chars().take(400).collect(),
+                        status: step_status.to_string(),
+                        ts: short_ts(ts).to_string(),
+                    });
+                    journal_events.push((
+                        format!("{kind} · {}", short_ts(ts)),
+                        note.chars().take(160).collect(),
+                    ));
+                }
                 other if other.starts_with("task.") => {
                     let note = str_or(data, "reason", "outcome")
                         .or_else(|| str_or(data, "question", "title"))
@@ -141,9 +233,57 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
             }
         }
     }
+    let live_prose = latest_model_text.clone();
     if output_markdown.trim().is_empty() && !latest_model_text.trim().is_empty() {
         output_markdown = latest_model_text;
     }
+    let tele_ref = store.task_live_telemetry.get(task_id);
+    let semantic_stage = str_or(task_val, "semanticStage", "semantic_stage")
+        .or_else(|| str_or(snap_val, "semanticStage", "semantic_stage"))
+        .or_else(|| tele_ref.map(|t| t.semantic_stage.as_str()).filter(|s| !s.is_empty()))
+        .unwrap_or("")
+        .to_string();
+    let started_at = str_or(snap_val, "createdAt", "created_at")
+        .or_else(|| tele_ref.map(|t| t.started_at.as_str()).filter(|s| !s.is_empty()))
+        .unwrap_or("")
+        .to_string();
+    let last_activity_at = str_or(task_val, "lastExecutionAt", "lastActivityAt")
+        .or_else(|| str_or(snap_val, "lastExecutionAt", "lastActivityAt"))
+        .or_else(|| tele_ref.map(|t| t.last_activity_at.as_str()).filter(|s| !s.is_empty()))
+        .or_else(|| str_or(snap_val, "updatedAt", "updated_at"))
+        .unwrap_or("")
+        .to_string();
+    let active_running_title = live_steps
+        .iter()
+        .rev()
+        .find(|s| s.status == "running")
+        .map(|s| s.title.clone());
+    let progress_note = str_or(snap_val, "progressNote", "progress_note")
+        .or_else(|| tele_ref.map(|t| t.progress_note.as_str()).filter(|s| !s.is_empty()))
+        .unwrap_or("");
+    let latest_headline = active_running_title
+        .or_else(|| (!progress_note.trim().is_empty()).then(|| progress_note.trim().to_string()))
+        .or_else(|| {
+            let first = latest_reasoning
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .map(|l| l.trim().chars().take(72).collect::<String>());
+            first
+        })
+        .or_else(|| {
+            let first = live_prose
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .map(|l| l.trim().chars().take(72).collect::<String>());
+            first
+        })
+        .or_else(|| (!semantic_stage.trim().is_empty()).then(|| semantic_stage.trim().to_string()))
+        .unwrap_or_else(|| "继续处理任务中".to_string());
+    let keep_steps = if live_steps.len() > 30 {
+        live_steps.split_off(live_steps.len() - 30)
+    } else {
+        live_steps
+    };
 
     store.task_details.insert(
         task_id.to_string(),
@@ -164,6 +304,12 @@ pub(crate) fn hydrate_task_detail(store: &mut UiV2AppStore, task_id: &str, val: 
             plan_steps,
             journal_traces,
             journal_events,
+            live_steps: keep_steps,
+            latest_headline,
+            live_prose,
+            started_at,
+            last_activity_at,
+            semantic_stage,
             loading: false,
         },
     );
@@ -246,19 +392,40 @@ pub(crate) fn extract_ask_options_value(outer: &Value) -> Vec<String> {
 }
 
 pub(crate) fn hydrate_chat_send_ack(store: &mut UiV2AppStore, val: &Value) {
+    let mut ack_tid: Option<String> = None;
     if let Some(t) = val.get("task") {
+        if let Some((tid, tele)) = extract_task_live_telemetry(t) {
+            merge_task_live_telemetry(store, tid, tele);
+        }
         if let Some(snap) = project_task_snapshot_value(t) {
+            ack_tid = Some(snap.task_id.clone());
             store.live_tasks_hydrated = true;
             let _merged = store.sse_store.upsert_task_snapshot(None, snap);
             recompute_project_task_counts(store);
         }
     }
+    if ack_tid.is_some() || val.get("queuedItem").is_some() {
+        store.pending_submission = None;
+    }
     if store.live_sync_enabled {
+        push_get_effect(
+            store,
+            "state_snapshot",
+            "api/state/snapshot?activeLimit=150",
+        );
         push_get_effect(
             store,
             "runtime_status",
             "api/runtime/status?includeTasks=true&limit=150",
         );
+        if let Some(tid) = ack_tid {
+            let enc_tid = urlencode_component(&tid);
+            push_get_effect(
+                store,
+                &format!("live_journal:{tid}"),
+                &format!("api/tasks/{enc_tid}"),
+            );
+        }
         let ak = store.active_agent_key.clone();
         queue_session_hydration(store, &ak);
     }
@@ -416,6 +583,16 @@ pub(crate) fn hydrate_chat_history(
             }
         }
         recompute_project_task_counts(store);
+    }
+
+    if let Some(ref pend) = store.pending_submission {
+        if pend.agent_key == agent_key
+            && turns
+                .last()
+                .is_some_and(|t| !t.assistant_markdown.trim().is_empty())
+        {
+            store.pending_submission = None;
+        }
     }
 
     store
