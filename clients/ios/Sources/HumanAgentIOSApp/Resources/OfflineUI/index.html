@@ -23,6 +23,105 @@
     let activeSse = null;
     let activeSseUrl = '';
     let forcePinBottomNext = false;
+    const SCROLL_SETTLE_MS = 700;
+    const scrollState = {
+      touching: { drawer: false, stream: false, left: false },
+      lastScrollAt: { drawer: 0, stream: 0, left: 0 },
+      lastHtml: {
+        leftClass: '',
+        leftHtml: '',
+        topHtml: '',
+        streamHtml: '',
+        drawerClass: '',
+        drawerHidden: true,
+        drawerHeadHtml: '',
+        drawerBodyHtml: '',
+        drawerFullHtml: '',
+      },
+      deferredShellHtml: '',
+      flushTimer: 0,
+    };
+
+    function slotForEventTarget(target) {
+      if (!target || typeof target.closest !== 'function') return '';
+      if (target.closest('#ha-active-drawer')) return 'drawer';
+      if (target.closest('#ha-stream-scroll')) return 'stream';
+      if (target.closest('#ha-left-space-slot')) return 'left';
+      return '';
+    }
+
+    function isContainerActivelyScrolling(slot) {
+      if (!slot) return false;
+      return Boolean(scrollState.touching[slot])
+        || (Date.now() - (scrollState.lastScrollAt[slot] || 0) < SCROLL_SETTLE_MS);
+    }
+
+    function scheduleDeferredShellFlush() {
+      if (scrollState.flushTimer) clearTimeout(scrollState.flushTimer);
+      scrollState.flushTimer = setTimeout(() => {
+        scrollState.flushTimer = 0;
+        if (
+          isContainerActivelyScrolling('drawer')
+          || isContainerActivelyScrolling('stream')
+          || isContainerActivelyScrolling('left')
+        ) {
+          scheduleDeferredShellFlush();
+          return;
+        }
+        const pending = scrollState.deferredShellHtml;
+        if (pending) {
+          scrollState.deferredShellHtml = '';
+          mountShellHtml(pending, false);
+        }
+      }, SCROLL_SETTLE_MS);
+    }
+
+    function restoreScrollTopAfterSwap(el, targetTop, slot, scrollTsBeforeSwap) {
+      if (!el) return;
+      el.scrollTop = targetTop;
+      const raf = typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame
+        : (fn) => setTimeout(fn, 16);
+      raf(() => {
+        if (!el.isConnected) return;
+        if (scrollState.touching[slot]) return;
+        if (scrollState.lastScrollAt[slot] !== scrollTsBeforeSwap) return;
+        el.scrollTop = targetTop;
+      });
+    }
+
+    function bindRootScrollGuards() {
+      if (!rootEl || rootEl.dataset.scrollGuardsBound === '1') return;
+      rootEl.dataset.scrollGuardsBound = '1';
+      rootEl.addEventListener('touchstart', (ev) => {
+        const slot = slotForEventTarget(ev.target);
+        if (slot) scrollState.touching[slot] = true;
+      }, { passive: true, capture: true });
+      rootEl.addEventListener('touchmove', (ev) => {
+        const slot = slotForEventTarget(ev.target);
+        if (slot) {
+          scrollState.touching[slot] = true;
+          scrollState.lastScrollAt[slot] = Date.now();
+        }
+      }, { passive: true, capture: true });
+      const endTouch = () => {
+        scrollState.touching.drawer = false;
+        scrollState.touching.stream = false;
+        scrollState.touching.left = false;
+        if (scrollState.deferredShellHtml) scheduleDeferredShellFlush();
+      };
+      rootEl.addEventListener('touchend', endTouch, { passive: true, capture: true });
+      rootEl.addEventListener('touchcancel', endTouch, { passive: true, capture: true });
+      rootEl.addEventListener('wheel', (ev) => {
+        const slot = slotForEventTarget(ev.target);
+        if (slot) scrollState.lastScrollAt[slot] = Date.now();
+      }, { passive: true, capture: true });
+      rootEl.addEventListener('scroll', (ev) => {
+        const slot = slotForEventTarget(ev.target);
+        if (slot) scrollState.lastScrollAt[slot] = Date.now();
+      }, { passive: true, capture: true });
+    }
+    bindRootScrollGuards();
     const sseGetTimers = new Map();
     const inFlightGets = new Set();
     const queuedFollowupGets = new Map();
@@ -154,11 +253,27 @@
       }
     }
 
-    function mountShellHtml(shellHtml) {
+    function mountShellHtml(shellHtml, isUserAction = true) {
       if (!shellHtml) return;
+      bindRootScrollGuards();
       const existingShell = rootEl.querySelector('.ha-ui-v2-shell');
       if (!existingShell) {
         rootEl.innerHTML = shellHtml;
+        const initLeft = document.getElementById('ha-left-space-slot');
+        const initTop = document.querySelector('#ha-center-stage .ha-four-corner-top');
+        const initStream = document.getElementById('ha-stream-scroll');
+        const initDrawer = document.getElementById('ha-active-drawer');
+        const initHead = initDrawer ? initDrawer.querySelector('.drawer-grabber-head') : null;
+        const initBody = initDrawer ? initDrawer.querySelector('.drawer-scroll-body') : null;
+        scrollState.lastHtml.leftClass = initLeft ? initLeft.className : '';
+        scrollState.lastHtml.leftHtml = initLeft ? initLeft.innerHTML : '';
+        scrollState.lastHtml.topHtml = initTop ? initTop.innerHTML : '';
+        scrollState.lastHtml.streamHtml = initStream ? initStream.innerHTML : '';
+        scrollState.lastHtml.drawerClass = initDrawer ? initDrawer.className : '';
+        scrollState.lastHtml.drawerHidden = initDrawer ? initDrawer.hasAttribute('hidden') : true;
+        scrollState.lastHtml.drawerHeadHtml = initHead ? initHead.innerHTML : '';
+        scrollState.lastHtml.drawerBodyHtml = initBody ? initBody.innerHTML : '';
+        scrollState.lastHtml.drawerFullHtml = initDrawer ? initDrawer.innerHTML : '';
         bindStreamScrollListener();
         tickLiveTimers();
         return;
@@ -167,12 +282,16 @@
       const prevDrawerBody = document.querySelector('#ha-active-drawer .drawer-scroll-body');
       const prevLeft = document.getElementById('ha-left-space-slot');
       const streamTop = prevStream ? prevStream.scrollTop : 0;
-      const wasAtBottom = forcePinBottomNext || (prevStream
-        ? (prevStream.scrollHeight - prevStream.scrollTop - prevStream.clientHeight < 96)
-        : true);
+      const inDrillView = Boolean(prevStream && prevStream.querySelector('[data-drill-view]'));
+      const wasAtBottom = forcePinBottomNext || (!inDrillView && (prevStream
+        ? (prevStream.scrollHeight - prevStream.scrollTop - prevStream.clientHeight < 64)
+        : true));
       forcePinBottomNext = false;
       const drawerTop = prevDrawerBody ? prevDrawerBody.scrollTop : 0;
       const leftTop = prevLeft ? prevLeft.scrollTop : 0;
+      const streamScrollTsBefore = scrollState.lastScrollAt.stream || 0;
+      const drawerScrollTsBefore = scrollState.lastScrollAt.drawer || 0;
+      const leftScrollTsBefore = scrollState.lastScrollAt.left || 0;
 
       const activeEl = document.activeElement;
       const activeId = activeEl && activeEl.id ? activeEl.id : '';
@@ -191,12 +310,27 @@
         else curBackdrop.removeAttribute('hidden');
       }
 
+      let deferredAny = false;
+
       const curLeft = document.getElementById('ha-left-space-slot');
       const nxtLeft = nextShell.querySelector('#ha-left-space-slot');
       if (curLeft && nxtLeft) {
-        curLeft.className = nxtLeft.className;
-        curLeft.innerHTML = nxtLeft.innerHTML;
-        curLeft.scrollTop = leftTop;
+        const nextLeftClass = nxtLeft.className;
+        const nextLeftHtml = nxtLeft.innerHTML;
+        const leftChanged = nextLeftHtml !== scrollState.lastHtml.leftHtml;
+        if (curLeft.className !== nextLeftClass) {
+          curLeft.className = nextLeftClass;
+          scrollState.lastHtml.leftClass = nextLeftClass;
+        }
+        if (leftChanged) {
+          if (!isUserAction && isContainerActivelyScrolling('left')) {
+            deferredAny = true;
+          } else {
+            curLeft.innerHTML = nextLeftHtml;
+            scrollState.lastHtml.leftHtml = nextLeftHtml;
+            restoreScrollTopAfterSwap(curLeft, leftTop, 'left', leftScrollTsBefore);
+          }
+        }
       }
 
       const curStage = document.getElementById('ha-center-stage');
@@ -204,20 +338,41 @@
       if (curStage && nxtStage) {
         const curTop = curStage.querySelector('.ha-four-corner-top');
         const nxtTop = nxtStage.querySelector('.ha-four-corner-top');
-        if (curTop && nxtTop) curTop.innerHTML = nxtTop.innerHTML;
+        if (curTop && nxtTop) {
+          const nextTopHtml = nxtTop.innerHTML;
+          if (nextTopHtml !== scrollState.lastHtml.topHtml) {
+            curTop.innerHTML = nextTopHtml;
+            scrollState.lastHtml.topHtml = nextTopHtml;
+          }
+        }
 
         const curStream = curStage.querySelector('#ha-stream-scroll');
         const nxtStream = nxtStage.querySelector('#ha-stream-scroll');
         if (curStream && nxtStream) {
-          curStream.innerHTML = nxtStream.innerHTML;
-          if (wasAtBottom) curStream.scrollTop = curStream.scrollHeight;
-          else curStream.scrollTop = streamTop;
+          const nextStreamHtml = nxtStream.innerHTML;
+          if (nextStreamHtml !== scrollState.lastHtml.streamHtml) {
+            if (!isUserAction && isContainerActivelyScrolling('stream')) {
+              deferredAny = true;
+            } else {
+              curStream.innerHTML = nextStreamHtml;
+              scrollState.lastHtml.streamHtml = nextStreamHtml;
+              const nextIsDrill = Boolean(curStream.querySelector('[data-drill-view]'));
+              if (wasAtBottom && !nextIsDrill) {
+                curStream.scrollTop = curStream.scrollHeight;
+              } else {
+                restoreScrollTopAfterSwap(curStream, streamTop, 'stream', streamScrollTsBefore);
+              }
+            }
+          }
         }
 
         const curDock = curStage.querySelector('.ha-composer-zone');
         const nxtDock = nxtStage.querySelector('.ha-composer-zone');
         if (curDock && nxtDock && activeId !== 'ha-composer-input') {
-          curDock.innerHTML = nxtDock.innerHTML;
+          const nextDockHtml = nxtDock.innerHTML;
+          if (curDock.innerHTML !== nextDockHtml) {
+            curDock.innerHTML = nextDockHtml;
+          }
         } else if (curDock && nxtDock && activeId === 'ha-composer-input') {
           const curPopup = curDock.querySelector('.slash-popup');
           const nxtPopup = nxtDock.querySelector('.slash-popup');
@@ -229,13 +384,65 @@
       const curDrawer = document.getElementById('ha-active-drawer');
       const nxtDrawer = nextShell.querySelector('#ha-active-drawer');
       if (curDrawer && nxtDrawer && !skipDrawerSwap) {
-        curDrawer.className = nxtDrawer.className;
-        if (nxtDrawer.hasAttribute('hidden')) curDrawer.setAttribute('hidden', '');
-        else curDrawer.removeAttribute('hidden');
-        curDrawer.innerHTML = nxtDrawer.innerHTML;
-        const newDrawerBody = curDrawer.querySelector('.drawer-scroll-body');
-        if (newDrawerBody) newDrawerBody.scrollTop = drawerTop;
+        const nextDrawerClass = nxtDrawer.className;
+        const nextDrawerHidden = nxtDrawer.hasAttribute('hidden');
+        const nextDrawerFullHtml = nxtDrawer.innerHTML;
+        const nextHead = nxtDrawer.querySelector('.drawer-grabber-head');
+        const nextBody = nxtDrawer.querySelector('.drawer-scroll-body');
+        const nextHeadHtml = nextHead ? nextHead.innerHTML : '';
+        const nextBodyHtml = nextBody ? nextBody.innerHTML : '';
+
+        const wasOpen = !scrollState.lastHtml.drawerHidden;
+        const staysOpen = !nextDrawerHidden;
+        const drawerClassChanged = nextDrawerClass !== scrollState.lastHtml.drawerClass;
+        const drawerVisibilityChanged = nextDrawerHidden !== scrollState.lastHtml.drawerHidden;
+        const headChanged = nextHeadHtml !== scrollState.lastHtml.drawerHeadHtml;
+        const bodyChanged = nextBodyHtml !== scrollState.lastHtml.drawerBodyHtml;
+
+        if (!drawerClassChanged && !drawerVisibilityChanged && !headChanged && !bodyChanged) {
+          // Completely unchanged drawer: do NOT touch DOM or disturb ArkWeb scroll momentum.
+        } else if (wasOpen && staysOpen && !headChanged && nextBody && curDrawer.querySelector('.drawer-scroll-body')) {
+          if (drawerClassChanged) {
+            curDrawer.className = nextDrawerClass;
+            scrollState.lastHtml.drawerClass = nextDrawerClass;
+          }
+          if (bodyChanged) {
+            if (!isUserAction && isContainerActivelyScrolling('drawer')) {
+              deferredAny = true;
+            } else {
+              const curBody = curDrawer.querySelector('.drawer-scroll-body');
+              curBody.innerHTML = nextBodyHtml;
+              scrollState.lastHtml.drawerBodyHtml = nextBodyHtml;
+              scrollState.lastHtml.drawerFullHtml = nextDrawerFullHtml;
+              restoreScrollTopAfterSwap(curBody, drawerTop, 'drawer', drawerScrollTsBefore);
+            }
+          }
+        } else if (!isUserAction && wasOpen && staysOpen && isContainerActivelyScrolling('drawer')) {
+          deferredAny = true;
+        } else {
+          curDrawer.className = nextDrawerClass;
+          if (nextDrawerHidden) curDrawer.setAttribute('hidden', '');
+          else curDrawer.removeAttribute('hidden');
+          curDrawer.innerHTML = nextDrawerFullHtml;
+          scrollState.lastHtml.drawerClass = nextDrawerClass;
+          scrollState.lastHtml.drawerHidden = nextDrawerHidden;
+          scrollState.lastHtml.drawerHeadHtml = nextHeadHtml;
+          scrollState.lastHtml.drawerBodyHtml = nextBodyHtml;
+          scrollState.lastHtml.drawerFullHtml = nextDrawerFullHtml;
+          if (wasOpen && staysOpen && !headChanged) {
+            const newDrawerBody = curDrawer.querySelector('.drawer-scroll-body');
+            restoreScrollTopAfterSwap(newDrawerBody, drawerTop, 'drawer', drawerScrollTsBefore);
+          }
+        }
       }
+
+      if (deferredAny) {
+        scrollState.deferredShellHtml = shellHtml;
+        scheduleDeferredShellFlush();
+      } else if (scrollState.deferredShellHtml && !isUserAction) {
+        scrollState.deferredShellHtml = '';
+      }
+
       bindStreamScrollListener();
       tickLiveTimers();
     }
@@ -359,9 +566,9 @@
       } catch {}
     }
 
-    function processWasmResponse(res, debounceGets = false) {
+    function processWasmResponse(res, debounceGets = false, isUserAction = true) {
       if (!res || !res.ok || !res.payload) return res;
-      if (res.payload.shellHtml) mountShellHtml(res.payload.shellHtml);
+      if (res.payload.shellHtml) mountShellHtml(res.payload.shellHtml, isUserAction);
       if (res.payload.patches) applyDomPatches(res.payload.patches);
       if (Array.isArray(res.payload.bridgeCommands)) {
         for (const cmd of res.payload.bridgeCommands) postNativeBridge(cmd);
@@ -398,8 +605,11 @@
         forcePinBottomNext = true;
       }
       const isBackgroundSse = Boolean(action && action.act === 'ingest_sse_event');
+      const isBackgroundAction = Boolean(
+        action && (action.act === 'ingest_sse_event' || action.act === 'ingest_http_response'),
+      );
       const res = callWasm({ cmd: 'dispatch_action', action, include_shell_html: includeShell });
-      return processWasmResponse(res, isBackgroundSse);
+      return processWasmResponse(res, isBackgroundSse, !isBackgroundAction);
     }
 
     function attachImageFile(file) {

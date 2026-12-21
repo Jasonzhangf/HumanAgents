@@ -179,6 +179,21 @@ async fn s6_escalation_triage_routes_implicit_explicit_and_capability_end_to_end
         rt.approval_inbox_query_handle().list_approval_inbox()["totalItems"],
         1
     );
+    let explicit_pending = rt.list_pending_approvals_for_agent(Some(&explicit_key));
+    assert!(
+        explicit_pending.iter().any(|t| t.snapshot.task_id == exp_user_task.task_id),
+        "project-native human approval must be visible to project explicit agent"
+    );
+    let ceo_pending = rt.list_pending_approvals_for_agent(Some(DEFAULT_CEO_AGENT_KEY));
+    assert!(
+        !ceo_pending.iter().any(|t| t.snapshot.task_id == exp_user_task.task_id),
+        "project-native human approval MUST NOT leak into global:ceo"
+    );
+    let inbox_val = rt.approval_inbox_query_handle().list_approval_inbox();
+    let inbox_item = &inbox_val["tickets"][0]["items"][0];
+    assert_eq!(inbox_item["projectId"], proj_id);
+    assert_eq!(inbox_item["originInitiator"], explicit_key);
+    assert_eq!(inbox_item["issuedBy"], explicit_key);
 
     // 3. Explicit `ask.agent` on a CEO-initiated task -> routes internally to global:ceo (`requires_human=false`).
     let ceo_delegated_task = rt
@@ -222,6 +237,19 @@ async fn s6_escalation_triage_routes_implicit_explicit_and_capability_end_to_end
         ceo_inbox[0].ref_task_id.as_deref(),
         Some(ceo_delegated_task.task_id.as_str())
     );
+    let ceo_pending_with_delegated = rt.list_pending_approvals_for_agent(Some(DEFAULT_CEO_AGENT_KEY));
+    assert!(
+        ceo_pending_with_delegated
+            .iter()
+            .any(|t| t.snapshot.task_id == ceo_delegated_task.task_id),
+        "CEO-delegated cross-project task MUST remain visible to global:ceo"
+    );
+    assert!(
+        !ceo_pending_with_delegated
+            .iter()
+            .any(|t| t.snapshot.task_id == exp_user_task.task_id),
+        "project-native task must stay hidden from global:ceo"
+    );
 
     // 4. Implicit agent with BlockedCapability::BulkDelete -> routes directly to "human".
     let cap_task = rt
@@ -260,6 +288,20 @@ async fn s6_escalation_triage_routes_implicit_explicit_and_capability_end_to_end
     assert_eq!(
         rt.approval_inbox_query_handle().list_approval_inbox()["totalItems"],
         2
+    );
+    let explicit_pending_after_cap = rt.list_pending_approvals_for_agent(Some(&explicit_key));
+    assert!(
+        explicit_pending_after_cap
+            .iter()
+            .any(|t| t.snapshot.task_id == cap_task.task_id),
+        "project-native bulk delete approval must be visible to project explicit agent"
+    );
+    let ceo_pending_after_cap = rt.list_pending_approvals_for_agent(Some(DEFAULT_CEO_AGENT_KEY));
+    assert!(
+        !ceo_pending_after_cap
+            .iter()
+            .any(|t| t.snapshot.task_id == cap_task.task_id),
+        "project-native bulk delete approval MUST NOT leak into global:ceo"
     );
 }
 

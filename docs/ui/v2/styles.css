@@ -161,6 +161,9 @@ button {
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
   padding: 8px 20px 28px;
 }
 
@@ -293,6 +296,9 @@ button {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
 }
 
 /* Shared Micro-Chip Primitives (MC01 - MC10) */

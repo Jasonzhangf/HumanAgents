@@ -19,8 +19,8 @@ use crate::ops::{
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::store::{
-    ActiveIntakeEntry, AskUserCard, ConversationTurnEntry, PendingSubmissionEntry,
-    QueuedPromptEntry, TaskDetailView, TaskLiveTelemetry, UiV2AppStore,
+    ActiveIntakeEntry, ApprovalInboxItem, AskUserCard, ConversationTurnEntry,
+    PendingSubmissionEntry, QueuedPromptEntry, TaskDetailView, TaskLiveTelemetry, UiV2AppStore,
 };
 use ha_types::TaskSnapshot;
 
@@ -73,6 +73,7 @@ pub struct StreamCanvasViewModel<'a> {
     pub drill_project_name: String,
     pub live_hydrating: bool,
     pub pending_approvals_count: usize,
+    pub scene_approvals: Vec<&'a ApprovalInboxItem>,
     pub show_scroll_jump_pill: bool,
     pub unread_below_count: u32,
     pub session_active_intakes: Vec<&'a ActiveIntakeEntry>,
@@ -96,7 +97,8 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
     let turns = store.turns_for_active_session();
     let all_tasks: Vec<&TaskSnapshot> = store.sse_store.tasks().values().collect();
     let online_hosts = store.hosts.iter().filter(|h| h.online).count().max(1);
-    let pending_approvals_count = store.pending_approval_count();
+    let pending_approvals_count = store.ceo_pending_approval_count();
+    let scene_approvals = store.active_scene_approvals();
 
     let mut ceo_pulse_projects: Vec<CeoPulseProjectView<'_>> = Vec::new();
     let mut ceo_global_active_tasks: Vec<&TaskSnapshot> = Vec::new();
@@ -360,6 +362,7 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         drill_project_name,
         live_hydrating: store.live_hydrating,
         pending_approvals_count,
+        scene_approvals,
         show_scroll_jump_pill: store.scroll_anchor.reading_locked,
         unread_below_count: store.scroll_anchor.unread_below_count,
         session_active_intakes,
@@ -729,6 +732,7 @@ fn render_live_strip_html(title: &str, tasks: &[&TaskSnapshot], folds: &FoldSet)
 fn render_drill_detail_view(vm: &StreamCanvasViewModel<'_>, out: &mut String) {
     let tid_raw = vm.drill_task_id.unwrap_or("");
     let tid_esc = escape_html(tid_raw);
+    out.push_str(r#"<div data-drill-view="1">"#);
 
     if let Some(task) = vm.drill_task {
         let dot_cls = task_dot_css_class(task);
@@ -869,6 +873,7 @@ fn render_drill_detail_view(vm: &StreamCanvasViewModel<'_>, out: &mut String) {
             r#"<div class="group-box" style="padding:14px;color:#a0a0a0;">未找到任务 `{tid_esc}` 的本地快照，可点击右上角刷新同步最新状态。</div>"#
         ));
     }
+    out.push_str("</div>");
 }
 
 fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
@@ -1085,6 +1090,60 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                 render_icon_svg(IconId::ActRerun, 13, DotSemantic::None),
                 render_icon_svg(IconId::ActCopy, 13, DotSemantic::None),
             ));
+        }
+
+        if !vm.scene_approvals.is_empty() {
+            let heading = if vm.scene == PrimaryScene::ProjectExplicitSession {
+                "当前项目待人工审批"
+            } else {
+                "CEO 发起的待人工审批"
+            };
+            out.push_str(&format!(
+                r#"<section id="ha-inline-scene-approvals" aria-label="{heading}" style="margin:12px 0 14px;display:flex;flex-direction:column;gap:10px;"><div class="settings-sec-label" style="margin:0;"><span>{heading}</span><span>{}</span></div>"#,
+                render_dot_label(
+                    DotSemantic::Abnormal,
+                    &format!("{} 项待裁决", vm.scene_approvals.len()),
+                    true,
+                )
+            ));
+            for ap in &vm.scene_approvals {
+                let tid_esc = escape_html(&ap.id);
+                let ticket_esc = escape_html(&ap.ticket_id);
+                let tag_esc = escape_html(&ap.kind_tag);
+                let hint_esc = escape_html(&ap.reviewer_hint);
+                let title_esc = escape_html(&ap.title);
+                let reason_text = if ap.reason.trim().is_empty() {
+                    &ap.title
+                } else {
+                    &ap.reason
+                };
+                let reason_esc = escape_html(reason_text);
+                let reason_block = if reason_text.trim() != ap.title.trim() {
+                    format!(
+                        r#"<div style="font-size:12.5px;color:#d6d6d6;line-height:1.55;white-space:pre-wrap;margin-top:6px;">{reason_esc}</div>"#
+                    )
+                } else {
+                    String::new()
+                };
+                let mut opts_html = String::new();
+                for opt in &ap.options {
+                    let opt_esc = escape_html(opt);
+                    opts_html.push_str(&format!(
+                        r#"<button type="button" class="mini-pill-action" data-bop="task:{tid_esc}:approve" data-bop-arg1="{opt_esc}" style="background:#222222;color:#ffffff;border:1px solid rgba(255,255,255,0.16);">{opt_esc}</button>"#
+                    ));
+                }
+                let opts_row = if opts_html.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        r#"<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">{opts_html}</div>"#
+                    )
+                };
+                out.push_str(&format!(
+                    r#"<article class="group-box" data-inline-approval-task="{tid_esc}" style="padding:12px 14px;border:1px solid rgba(255,255,255,0.14);background:#121212;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:#a0a0a0;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="status-micro-dot is-abnormal"></span><span style="color:#ffffff;font-weight:600;">{tag_esc}</span><span>{hint_esc}</span></span><span>{ticket_esc}</span></div><div style="font-size:13.5px;color:#ffffff;font-weight:600;margin-top:6px;">{title_esc}</div>{reason_block}{opts_row}<div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;"><button type="button" class="chip-btn" style="background:#ffffff;color:#000000;font-weight:650;" data-task-act="approve" data-tid="{tid_esc}">批准放行</button><button type="button" class="chip-btn" data-task-act="reject" data-tid="{tid_esc}">驳回</button><button type="button" class="text-link-mini" data-drill-task="{tid_esc}">查看任务详情 ›</button></div></article>"#
+                ));
+            }
+            out.push_str("</section>");
         }
 
         out.push_str(&render_bottom_live_run_zone(&vm));

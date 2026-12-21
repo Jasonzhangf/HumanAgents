@@ -109,7 +109,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
     let is_ceo_active = store.scene == PrimaryScene::CeoOriginHome
         && store.active_agent_key == store.ceo_agent_key;
     let ceo_dot = store.ceo_pulse_dot();
-    let pending_cnt = store.pending_approval_count();
+    let pending_cnt = store.ceo_pending_approval_count();
     let ceo_dot_cls = match ceo_dot {
         DotSemantic::Abnormal => "alert",
         DotSemantic::Normal => "live",

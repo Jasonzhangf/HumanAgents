@@ -12,17 +12,21 @@ use crate::micro_chips::{
     BatchTriageConfig, PlanarGroupRow, TriageItemRow,
 };
 use crate::ops::{
-    escape_html, ui_l0_dom_projection, ui_l0_view_guard, BatchSelection, UiL0DomProjection,
-    UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+    escape_html, ui_l0_dom_projection, ui_l0_view_guard, BatchSelection, PrimaryScene,
+    UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::store::{CheckpointNodeEntry, UiV2AppStore};
 
 pub struct CeoPulseViewModel<'a> {
+    pub scene: PrimaryScene,
+    pub section_heading: String,
+    pub empty_ok_message: String,
     pub pulse_dot: DotSemantic,
     pub triage_rows: Vec<TriageItemRow>,
     pub jump_rows: Vec<PlanarGroupRow>,
+    pub other_project_rows: Vec<PlanarGroupRow>,
     pub selection: &'a BatchSelection,
     pub checkpoints: &'a [CheckpointNodeEntry],
     pub context_layers: &'a [(String, String)],
@@ -32,10 +36,15 @@ pub struct CeoPulseViewModel<'a> {
 }
 
 fn project_ceo_pulse_vm(store: &UiV2AppStore) -> Result<CeoPulseViewModel<'_>, String> {
-    let mut triage_rows = Vec::with_capacity(store.approval_items.len());
-    let mut jump_rows = Vec::with_capacity(store.approval_items.len());
-    for it in &store.approval_items {
-        let proj_name = store.project_display_name(Some(&it.project_id), None);
+    let scoped = store.active_scene_approvals();
+    let mut triage_rows = Vec::with_capacity(scoped.len());
+    let mut jump_rows = Vec::with_capacity(scoped.len());
+    for it in &scoped {
+        let proj_name = if !it.project_name.trim().is_empty() {
+            it.project_name.clone()
+        } else {
+            store.project_display_name(Some(&it.project_id), None)
+        };
         triage_rows.push(TriageItemRow {
             id: it.id.clone(),
             tag_prefix: it.kind_tag.clone(),
@@ -54,10 +63,60 @@ fn project_ceo_pulse_vm(store: &UiV2AppStore) -> Result<CeoPulseViewModel<'_>, S
         ));
     }
 
+    let mut other_project_rows = Vec::new();
+    if store.scene == PrimaryScene::CeoOriginHome {
+        let mut by_proj: std::collections::BTreeMap<String, (String, usize)> =
+            std::collections::BTreeMap::new();
+        for it in store.non_ceo_project_approvals() {
+            let pname = if !it.project_name.trim().is_empty() {
+                it.project_name.clone()
+            } else {
+                store.project_display_name(Some(&it.project_id), None)
+            };
+            let entry = by_proj.entry(it.project_id.clone()).or_insert((pname, 0));
+            entry.1 = entry.1.saturating_add(1);
+        }
+        for (pid, (pname, cnt)) in by_proj {
+            other_project_rows.push(PlanarGroupRow::interactive(
+                Some((IconId::ToolAudit, DotSemantic::Abnormal)),
+                pname,
+                Some(format!("{cnt} 项项目自带待审批")),
+                "前往项目 ›",
+                "data-select-project",
+                pid,
+            ));
+        }
+    }
+
+    let (section_heading, empty_ok_message) = if store.scene == PrimaryScene::ProjectExplicitSession
+    {
+        let pname = store.project_display_name(Some(&store.active_project_id), None);
+        (
+            format!("当前项目待审批（{pname}）"),
+            "当前项目暂无待人工拍板事项".to_string(),
+        )
+    } else {
+        (
+            "CEO 发起的待审批收件箱".to_string(),
+            "CEO 发起的跨项目审批已清零".to_string(),
+        )
+    };
+    let pulse_dot = if !triage_rows.is_empty() {
+        DotSemantic::Abnormal
+    } else if store.scene == PrimaryScene::ProjectExplicitSession {
+        DotSemantic::Normal
+    } else {
+        store.ceo_pulse_dot()
+    };
+
     Ok(CeoPulseViewModel {
-        pulse_dot: store.ceo_pulse_dot(),
+        scene: store.scene,
+        section_heading,
+        empty_ok_message,
+        pulse_dot,
         triage_rows,
         jump_rows,
+        other_project_rows,
         selection: &store.approval_selection,
         checkpoints: &store.checkpoints,
         context_layers: &store.context_layers,
@@ -75,12 +134,13 @@ fn emit_ceo_pulse_html(vm: CeoPulseViewModel<'_>) -> Result<String, String> {
         render_count_pill(&format!("{} 待拍板", vm.triage_rows.len()), vm.pulse_dot)
     };
     out.push_str(&format!(
-        r#"<div class="settings-sec-label"><span>全项目 Ticket 批量审批收件箱</span><span>{badge}</span></div>"#
+        r#"<div class="settings-sec-label"><span>{}</span><span>{badge}</span></div>"#,
+        escape_html(&vm.section_heading)
     ));
 
     let cfg = BatchTriageConfig {
         domain_key: "approvals",
-        empty_ok_message: "所有跨项目权限与门禁审批已清零，Agent 持续自治推进中",
+        empty_ok_message: &vm.empty_ok_message,
         primary_submit_label: "一次性批准选中事项",
         secondary_reject_label: Some("批量驳回"),
         top_n_shortcut_label: None,
@@ -89,6 +149,13 @@ fn emit_ceo_pulse_html(vm: CeoPulseViewModel<'_>) -> Result<String, String> {
 
     if !vm.jump_rows.is_empty() {
         out.push_str(&render_planar_group_box(&vm.jump_rows));
+    }
+
+    if vm.scene == PrimaryScene::CeoOriginHome && !vm.other_project_rows.is_empty() {
+        out.push_str(
+            r#"<div class="settings-sec-label" style="margin-top:14px;"><span>其他项目自带待审批（请进入对应项目处理）</span><span>项目内裁决</span></div>"#,
+        );
+        out.push_str(&render_planar_group_box(&vm.other_project_rows));
     }
 
     out.push_str(
@@ -230,5 +297,89 @@ mod tests {
         assert!(html.contains("废弃教训"));
         assert!(html.contains("Prompt 上下文透视"));
         assert!(!html.contains("3b82f6"));
+    }
+
+    #[test]
+    fn non_ceo_project_approval_stays_in_project_and_never_turns_ceo_badge_red() {
+        let mut store = UiV2AppStore::new(392);
+        // Grab a seed TaskSnapshot template before clearing sse_store, then simulate a real
+        // project-native `ask.user` task whose dormant `escalation_chain` includes `global:ceo`.
+        let mut zterm_task = store
+            .sse_store
+            .tasks()
+            .values()
+            .next()
+            .expect("seed task template")
+            .clone();
+        zterm_task.task_id = "t-zterm-ap-1".to_string();
+        zterm_task.title = "ZTerm 申请访问本机目录".to_string();
+        zterm_task.project_id = Some("zterm".to_string());
+        zterm_task.agent_key = Some("zterm:explicit".to_string());
+        zterm_task.creator_id = Some("user".to_string());
+        zterm_task.current_owner = Some("zterm:explicit".to_string());
+        zterm_task.status = ha_types::TaskStatus::Waiting;
+        zterm_task.pending_approval = Some(ha_types::PendingApproval {
+            approval_id: "ap-zterm-1".to_string(),
+            kind: ha_types::ApprovalKind::Permission,
+            reason: "需要读取构建产物".to_string(),
+            requested_by: "zterm:explicit".to_string(),
+            origin_initiator: "zterm:explicit".to_string(),
+            current_approver: "human".to_string(),
+            escalation_chain: vec![
+                "zterm:explicit".to_string(),
+                "global:ceo".to_string(),
+                "human".to_string(),
+            ],
+            requires_human: true,
+            blocked_capability: None,
+            created_at: "2026-12-20T00:00:00Z".to_string(),
+        });
+        store.sse_store = crate::ops::SseDeltaStore::new();
+        store.sse_store.upsert_task_snapshot(Some(10), zterm_task);
+        store.approval_items = vec![crate::store::ApprovalInboxItem {
+            id: "t-zterm-ap-1".to_string(),
+            ticket_id: "TKT-901".to_string(),
+            project_id: "zterm".to_string(),
+            project_name: "ZTerm 跨机终端".to_string(),
+            issued_by: "zterm:explicit".to_string(),
+            origin_initiator: "zterm:explicit".to_string(),
+            is_ceo_initiated: false,
+            kind_tag: "[权限审批]".to_string(),
+            title: "ZTerm 申请访问本机目录".to_string(),
+            reason: "需要读取构建产物".to_string(),
+            options: vec!["允许一次".to_string(), "拒绝".to_string()],
+            reviewer_hint: "ZTerm · 交互 Agent".to_string(),
+        }];
+        store.approval_selection.clear();
+        store.approval_selection.toggle("t-zterm-ap-1");
+
+        // On CEO home: CEO is NOT abnormal, badge has no `CEO · 1`, drawer shows project navigation.
+        assert_eq!(store.ceo_pending_approval_count(), 0);
+        assert_eq!(store.ceo_pulse_dot(), DotSemantic::Normal);
+        let ceo_shell = crate::chips::render_app_shell_chip(&store).unwrap();
+        assert!(!ceo_shell.contains("CEO · 1"));
+        let ceo_drawer = render_ceo_pulse_ckpt_chip(&store).unwrap();
+        assert!(ceo_drawer.contains("CEO 发起的跨项目审批已清零"));
+        assert!(ceo_drawer.contains("其他项目自带待审批"));
+        assert!(ceo_drawer.contains("ZTerm 跨机终端"));
+
+        // Inside `zterm` project: top bar shows `待审批 · 1`, inline card renders in stream!
+        store
+            .apply_action(crate::store::UiV2Action::SelectProject {
+                project_id: "zterm".to_string(),
+            })
+            .unwrap();
+        let proj_shell = crate::chips::render_app_shell_chip(&store).unwrap();
+        assert!(proj_shell.contains("待审批 · 1"));
+        assert!(proj_shell.contains("ha-inline-scene-approvals"));
+        assert!(proj_shell.contains("ZTerm 申请访问本机目录"));
+        assert!(proj_shell.contains("需要读取构建产物"));
+        assert!(proj_shell.contains("允许一次"));
+        assert!(!proj_shell.contains("CEO · 1"));
+
+        // Drawer inside `zterm` shows current project's approval directly.
+        let proj_drawer = render_ceo_pulse_ckpt_chip(&store).unwrap();
+        assert!(proj_drawer.contains("当前项目待审批（ZTerm 跨机终端）"));
+        assert!(proj_drawer.contains("TKT-901"));
     }
 }

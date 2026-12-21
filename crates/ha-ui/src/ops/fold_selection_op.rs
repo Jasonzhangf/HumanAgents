@@ -99,6 +99,10 @@ impl BatchSelection {
         self.selected.clear();
     }
 
+    pub fn remove(&mut self, id: &str) -> bool {
+        self.selected.remove(id)
+    }
+
     pub fn toggle(&mut self, id: &str) -> bool {
         if self.selected.remove(id) {
             false

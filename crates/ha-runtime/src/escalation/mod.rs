@@ -47,6 +47,8 @@ impl KernelRuntime {
     }
     /// List all blocked/waiting tasks awaiting approval or feedback visible to `agent_key`
     /// (including tasks initiated by `agent_key` even if delegated to a child agent/project).
+    /// Non-global project approvals initiated inside `<project>:explicit` remain scoped to that
+    /// project and are NOT leaked to `global:ceo`.
     pub fn list_pending_approvals_for_agent(&self, agent_key: Option<&str>) -> Vec<ProjectedTask> {
         let key = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
         let is_ceo = ha_types::is_ceo_agent(key);
@@ -54,6 +56,39 @@ impl KernelRuntime {
         let is_explicit = ha_types::ConsoleAgentRole::from_agent_key(key)
             == ha_types::ConsoleAgentRole::Explicit
             && !proj_prefix.is_empty();
+        let proj_agent_prefix = if proj_prefix.is_empty() {
+            String::new()
+        } else {
+            format!("{proj_prefix}:")
+        };
+        let tickets_by_id: std::collections::HashMap<String, ha_types::TicketRecord> = self
+            .list_structured_tickets(None)
+            .into_iter()
+            .map(|t| (t.ticket_id.clone(), t))
+            .collect();
+        let resolve_root_ticket_issuer = |t: &TaskSnapshot| -> Option<String> {
+            let mut cur_id = t
+                .ticket_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.split('.').next().unwrap_or(s))?;
+            let mut seen = HashSet::new();
+            let mut issuer = None;
+            while seen.insert(cur_id.to_string()) {
+                if let Some(rec) = tickets_by_id.get(cur_id) {
+                    if !rec.from_agent_key.trim().is_empty() {
+                        issuer = Some(rec.from_agent_key.trim().to_string());
+                    }
+                    if let Some(parent_tkt) = rec.parent_ticket_id.as_deref() {
+                        cur_id = parent_tkt;
+                        continue;
+                    }
+                }
+                break;
+            }
+            issuer
+        };
         let snaps: Vec<TaskSnapshot> = {
             let st = self.read_state();
             st.tasks
@@ -61,25 +96,39 @@ impl KernelRuntime {
                 .filter(|t| !t.archived && t.subagent_role != Some(ha_types::SubagentRole::Reviewer))
                 .filter(|t| matches!(Self::effective_task_status_in_state(&st, t), TaskStatus::Blocked | TaskStatus::Waiting))
                 .filter(|t| {
-                    if is_ceo {
-                        return true;
-                    }
-                    if let Some(ap) = t.pending_approval.as_ref() {
-                        if ap.origin_initiator == key
+                    let task_is_global_project = t
+                        .project_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty())
+                        .is_none_or(ha_types::is_global_project);
+                    let root_issuer = resolve_root_ticket_issuer(t);
+                    let viewer_matches_approval_chain = t.pending_approval.as_ref().is_some_and(|ap| {
+                        ap.origin_initiator == key
                             || ap.current_approver == key
-                            || ap.escalation_chain.iter().any(|layer| layer == key)
-                        {
-                            return true;
-                        }
-                    }
-                    if is_explicit {
-                        return t.project_id.as_deref() == Some(proj_prefix)
-                            || t.agent_key.as_deref().is_some_and(|k| k.starts_with(proj_prefix))
-                            || t.current_owner.as_deref().is_some_and(|k| k.starts_with(proj_prefix));
-                    }
-                    t.agent_key.as_deref() == Some(key)
+                            || (!is_ceo && ap.escalation_chain.iter().any(|layer| layer == key))
+                    }) || root_issuer.as_deref() == Some(key);
+                    let viewer_matches_direct_actor = t.agent_key.as_deref() == Some(key)
                         || t.current_owner.as_deref() == Some(key)
-                        || t.creator_id.as_deref() == Some(key)
+                        || t.creator_id.as_deref() == Some(key);
+                    let viewer_matches_task_project = is_explicit
+                        && (t.project_id.as_deref() == Some(proj_prefix)
+                            || t.agent_key
+                                .as_deref()
+                                .is_some_and(|k| k.starts_with(&proj_agent_prefix))
+                            || t.current_owner
+                                .as_deref()
+                                .is_some_and(|k| k.starts_with(&proj_agent_prefix)));
+                    ha_operators::escalation_op::is_approval_visible_to_agent(
+                        ha_operators::escalation_op::ApprovalVisibilityFacts {
+                            viewer_is_ceo: is_ceo,
+                            viewer_is_project_explicit: is_explicit,
+                            task_is_global_project,
+                            viewer_matches_approval_chain,
+                            viewer_matches_direct_actor,
+                            viewer_matches_task_project,
+                        },
+                    )
                 })
                 .cloned()
                 .collect()
@@ -293,6 +342,11 @@ impl KernelRuntime {
             let item_val = json!({
                 "taskId": s.task_id,
                 "approvalId": ap.map(|a| a.approval_id.clone()).unwrap_or_else(|| format!("ask-{}", s.task_id)),
+                "projectId": raw_proj,
+                "projectName": proj_name,
+                "issuedBy": issued_by,
+                "issuedByLabel": issued_by_label,
+                "originInitiator": origin_initiator,
                 "kind": ap.map(|a| json!(a.kind)).unwrap_or_else(|| json!("feedback")),
                 "kindLabel": kind_label,
                 "subagentRoleLabel": role_label,

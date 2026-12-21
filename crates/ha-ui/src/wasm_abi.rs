@@ -456,7 +456,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                     payload: WasmUiPayload {
                         projection: Some(proj),
                         ceo_pulse_dot: Some(rt.store.ceo_pulse_dot()),
-                        pending_approvals: Some(rt.store.pending_approval_count()),
+                        pending_approvals: Some(rt.store.ceo_pending_approval_count()),
                         active_agent_key: Some(rt.store.active_agent_key.clone()),
                         active_project_id: Some(rt.store.active_project_id.clone()),
                         http_effects,
@@ -529,7 +529,7 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                             payload: WasmUiPayload {
                                 projection: Some(proj),
                                 ceo_pulse_dot: Some(rt.store.ceo_pulse_dot()),
-                                pending_approvals: Some(rt.store.pending_approval_count()),
+                                pending_approvals: Some(rt.store.ceo_pending_approval_count()),
                                 active_agent_key: Some(rt.store.active_agent_key.clone()),
                                 active_project_id: Some(rt.store.active_project_id.clone()),
                                 patches,

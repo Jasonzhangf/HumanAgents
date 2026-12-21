@@ -92,6 +92,50 @@ pub fn on_generic_backend_op(
                 store.remote_flags.status_notice = Some(msg.to_string());
             }
         }
+        ("task", "approve") => {
+            let tid = target_id.trim();
+            if !tid.is_empty() {
+                let decision = if arg2.trim() == "reject" {
+                    "reject"
+                } else {
+                    "approve"
+                };
+                let note = arg1.trim();
+                let extra = if note.is_empty() {
+                    format!("\"decision\":{},\"actor\":\"human\"", q(decision))
+                } else {
+                    format!(
+                        "\"decision\":{},\"actor\":\"human\",\"note\":{}",
+                        q(decision),
+                        q(note)
+                    )
+                };
+                if store.live_sync_enabled {
+                    push_op_json(
+                        store,
+                        &format!("op:task.approve:{tid}"),
+                        "task",
+                        tid,
+                        "approve",
+                        &extra,
+                    );
+                }
+                store.approval_items.retain(|it| it.id != tid);
+                store.approval_selection.remove(tid);
+                let action_lbl = if decision == "reject" {
+                    "驳回"
+                } else {
+                    "批准"
+                };
+                let note_suffix = if note.is_empty() {
+                    String::new()
+                } else {
+                    format!("（{note}）")
+                };
+                store.remote_flags.status_notice =
+                    Some(format!("已{action_lbl}任务 `{tid}`{note_suffix}"));
+            }
+        }
         ("mcp", "toggle_select") => {
             let name = target_id.trim();
             if !name.is_empty() {

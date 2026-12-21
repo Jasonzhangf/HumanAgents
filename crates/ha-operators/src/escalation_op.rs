@@ -678,6 +678,122 @@ pub fn resolve_ticket_issuer_target(
 }
 
 // ---------------------------------------------------------------------------
+// 2b. Declarative Approval Visibility Table (CEO vs Project Explicit vs Role)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApprovalVisibilityFacts {
+    pub viewer_is_ceo: bool,
+    pub viewer_is_project_explicit: bool,
+    pub task_is_global_project: bool,
+    pub viewer_matches_approval_chain: bool,
+    pub viewer_matches_direct_actor: bool,
+    pub viewer_matches_task_project: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApprovalVisibilityRule {
+    pub viewer_is_ceo: Option<bool>,
+    pub viewer_is_project_explicit: Option<bool>,
+    pub task_is_global_project: Option<bool>,
+    pub viewer_matches_approval_chain: Option<bool>,
+    pub viewer_matches_direct_actor: Option<bool>,
+    pub viewer_matches_task_project: Option<bool>,
+    pub visible: bool,
+}
+
+// @table:decisions object=ApprovalAgentVisibility module=escalation
+// Mutually-ordered visibility rules evaluated via appsdk_table_engine::decide.
+// Non-global project approvals initiated inside `<project>:explicit` remain scoped
+// to that project and MUST NOT leak to `global:ceo`.
+pub const APPROVAL_AGENT_VISIBILITY_TABLE: &[ApprovalVisibilityRule] = &[
+    // 1. Explicit approval-chain involvement (origin / current_approver / escalation_chain / root ticket issuer)
+    ApprovalVisibilityRule {
+        viewer_is_ceo: None,
+        viewer_is_project_explicit: None,
+        task_is_global_project: None,
+        viewer_matches_approval_chain: Some(true),
+        viewer_matches_direct_actor: None,
+        viewer_matches_task_project: None,
+        visible: true,
+    },
+    // 2. Direct task actor (agent_key / current_owner / creator_id)
+    ApprovalVisibilityRule {
+        viewer_is_ceo: None,
+        viewer_is_project_explicit: None,
+        task_is_global_project: None,
+        viewer_matches_approval_chain: None,
+        viewer_matches_direct_actor: Some(true),
+        viewer_matches_task_project: None,
+        visible: true,
+    },
+    // 3. CEO sees global-project approvals (not arbitrary non-global project approvals)
+    ApprovalVisibilityRule {
+        viewer_is_ceo: Some(true),
+        viewer_is_project_explicit: None,
+        task_is_global_project: Some(true),
+        viewer_matches_approval_chain: None,
+        viewer_matches_direct_actor: None,
+        viewer_matches_task_project: None,
+        visible: true,
+    },
+    // 4. Project explicit agent sees all approvals belonging to its own project
+    ApprovalVisibilityRule {
+        viewer_is_ceo: Some(false),
+        viewer_is_project_explicit: Some(true),
+        task_is_global_project: None,
+        viewer_matches_approval_chain: None,
+        viewer_matches_direct_actor: None,
+        viewer_matches_task_project: Some(true),
+        visible: true,
+    },
+    // 5. Default deny (non-global project approvals are hidden from CEO and unrelated agents)
+    ApprovalVisibilityRule {
+        viewer_is_ceo: None,
+        viewer_is_project_explicit: None,
+        task_is_global_project: None,
+        viewer_matches_approval_chain: None,
+        viewer_matches_direct_actor: None,
+        viewer_matches_task_project: None,
+        visible: false,
+    },
+];
+
+pub fn is_approval_visible_to_agent(facts: ApprovalVisibilityFacts) -> bool {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::decide(
+        &APPROVAL_AGENT_VISIBILITY_TABLE.iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| {
+            let r = *__r;
+            m(r.viewer_is_ceo, facts.viewer_is_ceo)
+                && m(
+                    r.viewer_is_project_explicit,
+                    facts.viewer_is_project_explicit,
+                )
+                && m(r.task_is_global_project, facts.task_is_global_project)
+                && m(
+                    r.viewer_matches_approval_chain,
+                    facts.viewer_matches_approval_chain,
+                )
+                && m(
+                    r.viewer_matches_direct_actor,
+                    facts.viewer_matches_direct_actor,
+                )
+                && m(
+                    r.viewer_matches_task_project,
+                    facts.viewer_matches_task_project,
+                )
+        },
+        |__r| Ok(*__r),
+    )
+    .ok()
+    .and_then(|v| v.into_iter().next())
+    .map(|r| r.visible)
+    .expect("APPROVAL_AGENT_VISIBILITY_TABLE must include a terminal rule")
+}
+
+// ---------------------------------------------------------------------------
 // 3. Declarative Escalation Approver Routing & Triage Hint Tables
 // ---------------------------------------------------------------------------
 
@@ -1252,5 +1368,53 @@ mod tests {
         .unwrap();
         assert_eq!(src_imp, OriginInitiatorSource::RootTaskAgentKey);
         assert_eq!(agent_imp, "p1:explicit");
+    }
+
+    #[test]
+    fn approval_visibility_table_scopes_project_approvals_away_from_ceo() {
+        // Non-global project approval initiated by project explicit agent: visible to project, hidden from CEO.
+        assert!(!is_approval_visible_to_agent(ApprovalVisibilityFacts {
+            viewer_is_ceo: true,
+            viewer_is_project_explicit: false,
+            task_is_global_project: false,
+            viewer_matches_approval_chain: false,
+            viewer_matches_direct_actor: false,
+            viewer_matches_task_project: false,
+        }));
+        assert!(is_approval_visible_to_agent(ApprovalVisibilityFacts {
+            viewer_is_ceo: false,
+            viewer_is_project_explicit: true,
+            task_is_global_project: false,
+            viewer_matches_approval_chain: false,
+            viewer_matches_direct_actor: false,
+            viewer_matches_task_project: true,
+        }));
+        // CEO-initiated cross-project approval stays visible to CEO via approval chain / ticket issuer.
+        assert!(is_approval_visible_to_agent(ApprovalVisibilityFacts {
+            viewer_is_ceo: true,
+            viewer_is_project_explicit: false,
+            task_is_global_project: false,
+            viewer_matches_approval_chain: true,
+            viewer_matches_direct_actor: false,
+            viewer_matches_task_project: false,
+        }));
+        // Global project approval stays visible to CEO.
+        assert!(is_approval_visible_to_agent(ApprovalVisibilityFacts {
+            viewer_is_ceo: true,
+            viewer_is_project_explicit: false,
+            task_is_global_project: true,
+            viewer_matches_approval_chain: false,
+            viewer_matches_direct_actor: false,
+            viewer_matches_task_project: false,
+        }));
+        // Unrelated explicit agent cannot see another project's approval.
+        assert!(!is_approval_visible_to_agent(ApprovalVisibilityFacts {
+            viewer_is_ceo: false,
+            viewer_is_project_explicit: true,
+            task_is_global_project: false,
+            viewer_matches_approval_chain: false,
+            viewer_matches_direct_actor: false,
+            viewer_matches_task_project: false,
+        }));
     }
 }

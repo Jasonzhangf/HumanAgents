@@ -94,8 +94,14 @@ pub struct ApprovalInboxItem {
     pub id: String,
     pub ticket_id: String,
     pub project_id: String,
+    pub project_name: String,
+    pub issued_by: String,
+    pub origin_initiator: String,
+    pub is_ceo_initiated: bool,
     pub kind_tag: String,
     pub title: String,
+    pub reason: String,
+    pub options: Vec<String>,
     pub reviewer_hint: String,
 }
 
@@ -1055,16 +1061,28 @@ impl UiV2AppStore {
                 id: "ap-204-1".to_string(),
                 ticket_id: "TKT-204".to_string(),
                 project_id: "humanagent".to_string(),
+                project_name: "HumanAgent".to_string(),
+                issued_by: "global:ceo".to_string(),
+                origin_initiator: "global:ceo".to_string(),
+                is_ceo_initiated: true,
                 kind_tag: "[越界写审批]".to_string(),
                 title: "允许 Worker 写入 clients/shared-bridge 离线引导资源".to_string(),
+                reason: "允许 Worker 写入 clients/shared-bridge 离线引导资源".to_string(),
+                options: Vec::new(),
                 reviewer_hint: "Reviewer 独立核验无宿主污染".to_string(),
             },
             ApprovalInboxItem {
                 id: "ap-204-2".to_string(),
                 ticket_id: "TKT-204".to_string(),
                 project_id: "humanagent".to_string(),
+                project_name: "HumanAgent".to_string(),
+                issued_by: "global:ceo".to_string(),
+                origin_initiator: "global:ceo".to_string(),
+                is_ceo_initiated: true,
                 kind_tag: "[发布门禁]".to_string(),
                 title: "预备 UI V2 单二进制静态包 stage 至待生效队列".to_string(),
+                reason: "预备 UI V2 单二进制静态包 stage 至待生效队列".to_string(),
+                options: Vec::new(),
                 reviewer_hint: "无暴力重启 · 空闲自动切换".to_string(),
             },
         ];
@@ -1369,26 +1387,110 @@ impl UiV2AppStore {
             .unwrap_or(&[])
     }
 
+    pub fn is_approval_for_project(&self, item: &ApprovalInboxItem, project_id: &str) -> bool {
+        let target = project_id.trim();
+        if target.is_empty() {
+            return false;
+        }
+        if item.project_id == target {
+            return true;
+        }
+        if let Some(proj) = self.projects.iter().find(|p| p.id == target) {
+            if !proj.name.is_empty()
+                && (item.project_name == proj.name || item.project_id == proj.name)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn approvals_for_project(&self, project_id: &str) -> Vec<&ApprovalInboxItem> {
+        self.approval_items
+            .iter()
+            .filter(|it| self.is_approval_for_project(it, project_id))
+            .collect()
+    }
+
+    pub fn ceo_scoped_approvals(&self) -> Vec<&ApprovalInboxItem> {
+        self.approval_items
+            .iter()
+            .filter(|it| it.is_ceo_initiated)
+            .collect()
+    }
+
+    pub fn non_ceo_project_approvals(&self) -> Vec<&ApprovalInboxItem> {
+        self.approval_items
+            .iter()
+            .filter(|it| !it.is_ceo_initiated)
+            .collect()
+    }
+
+    pub fn active_scene_approvals(&self) -> Vec<&ApprovalInboxItem> {
+        match self.scene {
+            PrimaryScene::ProjectExplicitSession => {
+                self.approvals_for_project(&self.active_project_id)
+            }
+            PrimaryScene::CeoOriginHome => self.ceo_scoped_approvals(),
+            PrimaryScene::ImplicitReadonlyDrill => {
+                let pid = self.active_project_id.trim();
+                if !pid.is_empty() && !ha_types::is_global_project(pid) {
+                    self.approvals_for_project(pid)
+                } else {
+                    self.ceo_scoped_approvals()
+                }
+            }
+        }
+    }
+
+    pub fn ceo_pending_approval_count(&self) -> usize {
+        self.ceo_scoped_approvals().len()
+    }
+
+    pub fn active_project_pending_approval_count(&self) -> usize {
+        self.approvals_for_project(&self.active_project_id).len()
+    }
+
+    fn is_task_ceo_or_global_scoped(t: &TaskSnapshot) -> bool {
+        let is_global_proj = t
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .is_none_or(ha_types::is_global_project);
+        if is_global_proj {
+            return true;
+        }
+        if t.agent_key.as_deref().is_some_and(ha_types::is_ceo_agent)
+            || t.current_owner.as_deref().is_some_and(ha_types::is_ceo_agent)
+            || t.creator_id.as_deref().is_some_and(ha_types::is_ceo_agent)
+        {
+            return true;
+        }
+        t.pending_approval.as_ref().is_some_and(|ap| {
+            ha_types::is_ceo_agent(&ap.origin_initiator)
+                || ha_types::is_ceo_agent(&ap.current_approver)
+        })
+    }
+
     pub fn ceo_pulse_dot(&self) -> DotSemantic {
         if self.remote_flags.global_paused
-            || !self.approval_items.is_empty()
+            || self.ceo_pending_approval_count() > 0
             || self.startup_gate_reason.is_some()
         {
             return DotSemantic::Abnormal;
         }
-        let (task_dot, _) = aggregate_ceo_pulse(
-            self.sse_store.tasks().values(),
-            self.remote_flags.global_paused,
-        );
+        let ceo_tasks = self
+            .sse_store
+            .tasks()
+            .values()
+            .filter(|t| Self::is_task_ceo_or_global_scoped(t));
+        let (task_dot, _) = aggregate_ceo_pulse(ceo_tasks, self.remote_flags.global_paused);
         if task_dot == DotSemantic::Abnormal {
             DotSemantic::Abnormal
         } else {
             DotSemantic::Normal
         }
-    }
-
-    pub fn pending_approval_count(&self) -> usize {
-        self.approval_items.len()
     }
 
     pub fn apply_action(&mut self, action: UiV2Action) -> Result<Vec<DomPatch>, String> {
@@ -1577,10 +1679,22 @@ impl UiV2AppStore {
             }
             UiV2Action::SubmitTriage { domain, approve } => match domain.as_str() {
                 "approvals" => {
-                    let picked = self.approval_selection.selected_ids();
+                    let allowed_ids: std::collections::BTreeSet<String> = self
+                        .active_scene_approvals()
+                        .into_iter()
+                        .map(|it| it.id.clone())
+                        .collect();
+                    let picked: Vec<String> = self
+                        .approval_selection
+                        .selected_ids()
+                        .into_iter()
+                        .filter(|id| allowed_ids.contains(id))
+                        .collect();
                     live_sync::on_triage_submitted(self, "approvals", &picked, approve);
                     self.approval_items.retain(|it| !picked.contains(&it.id));
-                    self.approval_selection.clear();
+                    for id in &picked {
+                        self.approval_selection.remove(id);
+                    }
                     self.remote_flags.status_notice = Some(format!(
                         "已一次性{} {} 项审批",
                         if approve { "放行" } else { "驳回" },
@@ -2195,7 +2309,7 @@ fn build_seed_snapshot(
         requires_manager_acceptance: false,
         accounted_delivery_sources: Vec::new(),
         consumed_delivery_ids: Vec::new(),
-        creator_id: None,
+        creator_id: Some("global:ceo".to_string()),
         manager_id: None,
         leader_agent_key: None,
         current_owner: None,

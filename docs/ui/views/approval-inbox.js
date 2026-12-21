@@ -13,6 +13,32 @@ import { withPreservedScroll } from '../operators/scroll-preserve.js';
 import { deferIfEditing } from '../operators/render-guard.js';
 
 let inboxRenderSeq = 0;
+let inboxTouchActive = false;
+let inboxLastScrollAt = 0;
+let inboxDeferredTimer = 0;
+const INBOX_SCROLL_SETTLE_MS = 650;
+
+function ensureInboxScrollGuards(containerEl) {
+  const target = containerEl?.closest?.('.center-shell') || containerEl;
+  if (!target || typeof target.addEventListener !== 'function' || target.dataset?.inboxScrollGuards === '1') {
+    return;
+  }
+  if (target.dataset) target.dataset.inboxScrollGuards = '1';
+  target.addEventListener('touchstart', () => { inboxTouchActive = true; }, { passive: true });
+  target.addEventListener('touchmove', () => {
+    inboxTouchActive = true;
+    inboxLastScrollAt = Date.now();
+  }, { passive: true });
+  const onTouchEnd = () => { inboxTouchActive = false; };
+  target.addEventListener('touchend', onTouchEnd, { passive: true });
+  target.addEventListener('touchcancel', onTouchEnd, { passive: true });
+  target.addEventListener('scroll', () => { inboxLastScrollAt = Date.now(); }, { passive: true });
+  target.addEventListener('wheel', () => { inboxLastScrollAt = Date.now(); }, { passive: true });
+}
+
+function isInboxActivelyScrolling() {
+  return inboxTouchActive || (Date.now() - inboxLastScrollAt < INBOX_SCROLL_SETTLE_MS);
+}
 
 function classifyApprovalItem(item) {
   return classifyApprovalItemKind(item);
@@ -242,9 +268,20 @@ export function renderApprovalInboxFromData(containerEl, data, { forceRedraw = f
       .filter(Boolean)
     : [];
 
+  ensureInboxScrollGuards(containerEl);
   const alreadyRendered = Boolean(containerEl.querySelector('.approval-inbox-root'));
   const nextSig = computeInboxSignature(data, filterCat, state.inboxDrafts);
   if (!forceRedraw && alreadyRendered && containerEl.dataset.inboxSig === nextSig) {
+    return;
+  }
+  if (!forceRedraw && alreadyRendered && isInboxActivelyScrolling()) {
+    state.lastApprovalInboxData = data;
+    if (inboxDeferredTimer) clearTimeout(inboxDeferredTimer);
+    inboxDeferredTimer = setTimeout(() => {
+      inboxDeferredTimer = 0;
+      if (state.viewMode !== 'approval-inbox') return;
+      renderApprovalInboxFromData(containerEl, state.lastApprovalInboxData || data, { forceRedraw: false });
+    }, INBOX_SCROLL_SETTLE_MS);
     return;
   }
   if (!forceRedraw && alreadyRendered && deferIfEditing(containerEl, () => {

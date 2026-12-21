@@ -190,6 +190,7 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
 }
 
 pub(crate) struct TaskCountRow {
+    task_id: String,
     project_id: Option<String>,
     agent_key: Option<String>,
     status: TaskStatus,
@@ -369,6 +370,7 @@ pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
         .tasks()
         .values()
         .map(|t| TaskCountRow {
+            task_id: t.task_id.clone(),
             project_id: t.project_id.clone(),
             agent_key: t.agent_key.clone(),
             status: t.status,
@@ -378,7 +380,7 @@ pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
         .collect();
     for proj in &mut store.projects {
         let mut running = 0u32;
-        let mut alerts = 0u32;
+        let mut alert_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         let prefix = format!("{}:", proj.id);
         for row in &rows {
             if row.archived {
@@ -403,16 +405,19 @@ pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
                 TaskStatus::ReadyForReview | TaskStatus::Blocked | TaskStatus::Failed
             ) || row.has_waiting_question
             {
-                alerts = alerts.saturating_add(1);
+                alert_ids.insert(row.task_id.clone());
             }
         }
         for ap in &store.approval_items {
-            if ap.project_id == proj.id || ap.project_id == proj.name {
-                alerts = alerts.saturating_add(1);
+            if ap.project_id == proj.id
+                || (!proj.name.is_empty()
+                    && (ap.project_name == proj.name || ap.project_id == proj.name))
+            {
+                alert_ids.insert(ap.id.clone());
             }
         }
         proj.running_count = running;
-        proj.alert_count = alerts;
+        proj.alert_count = alert_ids.len() as u32;
     }
 }
 
@@ -1058,28 +1063,97 @@ pub(crate) fn hydrate_approvals_inbox(store: &mut UiV2AppStore, val: &Value) {
                 .and_then(Value::as_str)
                 .unwrap_or("TKT")
                 .to_string();
-            let proj_name = tkt
-                .get("projectName")
-                .or_else(|| tkt.get("projectId"))
+            let tkt_proj_id = tkt
+                .get("projectId")
                 .and_then(Value::as_str)
-                .unwrap_or("global")
-                .to_string();
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("global");
+            let tkt_proj_name = tkt
+                .get("projectName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(tkt_proj_id);
+            let tkt_issued_by = tkt
+                .get("issuedBy")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let tkt_origin = tkt
+                .get("originInitiator")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
             if let Some(sub_items) = tkt.get("items").and_then(Value::as_array) {
                 for it in sub_items {
                     let task_id = it.get("taskId").and_then(Value::as_str).unwrap_or("").trim();
                     if task_id.is_empty() {
                         continue;
                     }
+                    let proj_id = it
+                        .get("projectId")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(tkt_proj_id)
+                        .to_string();
+                    let proj_name = it
+                        .get("projectName")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(tkt_proj_name)
+                        .to_string();
+                    let issued_by = it
+                        .get("issuedBy")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(tkt_issued_by)
+                        .to_string();
+                    let origin_initiator = it
+                        .get("originInitiator")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(tkt_origin)
+                        .to_string();
+                    let is_ceo_initiated = ha_types::is_global_project(&proj_id)
+                        || ha_types::is_ceo_agent(&issued_by)
+                        || ha_types::is_ceo_agent(&origin_initiator);
                     let kind_lbl = it
                         .get("kindLabel")
                         .and_then(Value::as_str)
                         .unwrap_or("待审批");
-                    let title = it
+                    let reason = it
                         .get("reason")
                         .or_else(|| it.get("title"))
                         .and_then(Value::as_str)
                         .unwrap_or(task_id)
                         .to_string();
+                    let title = it
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| reason.clone());
+                    let options: Vec<String> = it
+                        .get("options")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| {
+                                    v.as_str()
+                                        .or_else(|| v.get("label").and_then(Value::as_str))
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_string)
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     let hint = it
                         .get("requestedByLabel")
                         .and_then(Value::as_str)
@@ -1088,18 +1162,35 @@ pub(crate) fn hydrate_approvals_inbox(store: &mut UiV2AppStore, val: &Value) {
                     items.push(ApprovalInboxItem {
                         id: task_id.to_string(),
                         ticket_id: ticket_id.clone(),
-                        project_id: proj_name.clone(),
+                        project_id: proj_id,
+                        project_name: proj_name,
+                        issued_by,
+                        origin_initiator,
+                        is_ceo_initiated,
                         kind_tag: format!("[{kind_lbl}]"),
                         title,
+                        reason,
+                        options,
                         reviewer_hint: hint,
                     });
                 }
             }
         }
     }
+    let prev_ids: std::collections::HashSet<String> =
+        store.approval_items.iter().map(|it| it.id.clone()).collect();
+    let prev_selected: std::collections::HashSet<String> =
+        store.approval_selection.selected_ids().into_iter().collect();
     store.approval_selection.clear();
     for it in &items {
-        store.approval_selection.toggle(&it.id);
+        let should_select = if prev_ids.contains(&it.id) {
+            prev_selected.contains(&it.id)
+        } else {
+            true
+        };
+        if should_select {
+            store.approval_selection.toggle(&it.id);
+        }
     }
     store.approval_items = items;
     recompute_project_task_counts(store);

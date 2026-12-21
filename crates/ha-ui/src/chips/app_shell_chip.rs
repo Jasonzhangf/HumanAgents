@@ -16,8 +16,9 @@ use crate::chips::{
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::render_status_dot;
 use crate::ops::{
-    escape_html, ui_l0_dom_projection, ui_l0_view_guard, DrawerKind, ShellFormFactor,
-    ShellProjection, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+    escape_html, ui_l0_dom_projection, ui_l0_view_guard, DrawerKind, PrimaryScene,
+    ShellFormFactor, ShellProjection, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
+    UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
@@ -39,11 +40,17 @@ pub struct AssembledShellSlots {
     pub active_drawer_body_html: String,
 }
 
-fn drawer_kind_title(kind: DrawerKind) -> &'static str {
+fn drawer_kind_title(kind: DrawerKind, scene: PrimaryScene) -> &'static str {
     match kind {
         DrawerKind::BentoHub => "工作台百宝箱",
         DrawerKind::ComposerInject => "多模态注入与模型预算",
-        DrawerKind::CeoPulseApprovals | DrawerKind::ContextLayers => "CEO 批量审批与三层存档树",
+        DrawerKind::CeoPulseApprovals | DrawerKind::ContextLayers => {
+            if scene == PrimaryScene::ProjectExplicitSession {
+                "当前项目审批与存档树"
+            } else {
+                "CEO 待审批与三层存档树"
+            }
+        }
         DrawerKind::MediaPreview => "图像原片预览",
         DrawerKind::HtmlPreview => "HTML 沙箱预览",
         DrawerKind::MarkdownPreview => "Markdown 文档在线预览",
@@ -57,7 +64,7 @@ fn step_plan_shell(store: &UiV2AppStore) -> Result<ShellLayoutPlan<'_>, String> 
     Ok(ShellLayoutPlan {
         store,
         projection: store.drawer.project(),
-        drawer_title: drawer_kind_title(store.drawer.drawer_kind),
+        drawer_title: drawer_kind_title(store.drawer.drawer_kind, store.scene),
     })
 }
 
@@ -83,12 +90,16 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         )
     };
 
-    let ceo_dot = store.ceo_pulse_dot();
-    let pending_cnt = store.pending_approval_count();
-    let ceo_label = if pending_cnt > 0 {
-        format!("CEO · {pending_cnt}")
+    let ceo_pending_cnt = store.ceo_pending_approval_count();
+    let proj_pending_cnt = store.active_project_pending_approval_count();
+    let (ceo_dot, ceo_label) = if store.scene == PrimaryScene::ProjectExplicitSession
+        && proj_pending_cnt > 0
+    {
+        (DotSemantic::Abnormal, format!("待审批 · {proj_pending_cnt}"))
+    } else if ceo_pending_cnt > 0 {
+        (DotSemantic::Abnormal, format!("CEO · {ceo_pending_cnt}"))
     } else {
-        "CEO".to_string()
+        (store.ceo_pulse_dot(), "CEO".to_string())
     };
     let voice_dot = if store.voice_listening {
         DotSemantic::Normal
