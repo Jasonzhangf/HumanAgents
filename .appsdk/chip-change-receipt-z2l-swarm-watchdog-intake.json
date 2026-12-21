@@ -1,0 +1,69 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/chip-z2l-swarm-watchdog-intake-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-Z2L-SWARM-WATCHDOG-INTAKE-ZERO-BRANCH",
+  "root_cause_layer": "circuit_wiring",
+  "covered_files": [
+    "appsdk/chip-change-receipt-z2l-swarm-watchdog-intake.json",
+    "crates/ha-operators/src/subjects/s4_swarm_spawn/admitted_plan.rs",
+    "crates/ha-operators/src/subjects/s6_escalation_intake/chat_intake_route.rs",
+    "crates/ha-operators/src/subjects/s7_watchdog_repair_plan/orphan_alerts.rs",
+    "crates/ha-operators/src/subjects/s7_watchdog_repair_plan/ticket_holders.rs",
+    "crates/ha-operators/tests/z2l_swarm_watchdog_intake_zero_branch_whitebox.rs",
+    "docs/chip-netlist.md",
+    "tests/release/z2l-zero-branch-swarm-watchdog-intake.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target CARGO_NET_OFFLINE=true cargo test --offline -p ha-operators --test z2l_swarm_watchdog_intake_zero_branch_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 3 tests\ntest z2l_target_files_declare_circuit_pure_headers ... FAILED\ntest z2l_chat_preemption_and_topology_preserved ... ok\ntest z2l_watchdog_orphan_alert_and_ticket_holder_paths_preserved ... ok\n\nfailures:\n\n---- z2l_target_files_declare_circuit_pure_headers stdout ----\n\nthread 'z2l_target_files_declare_circuit_pure_headers' (50759988) panicked at crates/ha-operators/tests/z2l_swarm_watchdog_intake_zero_branch_whitebox.rs:29:9:\nsrc/subjects/s4_swarm_spawn/admitted_plan.rs must declare // @chip:circuit-pure\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    z2l_target_files_declare_circuit_pure_headers\n\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.41s\n     Running tests/z2l_swarm_watchdog_intake_zero_branch_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/z2l_swarm_watchdog_intake_zero_branch_whitebox-a64d29638e7b22aa)\nerror: test failed, to rerun pass `-p ha-operators --test z2l_swarm_watchdog_intake_zero_branch_whitebox`\n",
+    "ran_at": "2026-12-21T15:26:47Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/z2l-zero-branch-swarm-watchdog-intake.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "est: Z2L: swarm spawn, watchdog repair and chat intake routes pass @chip:circuit-pure --enforce-zero-branch\nnot ok 1 - Z2L: swarm spawn, watchdog repair and chat intake routes pass @chip:circuit-pure --enforce-zero-branch\n  ---\n  duration_ms: 3365.789458\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/chip-z2l-swarm-watchdog-intake-20261221/tests/release/z2l-zero-branch-swarm-watchdog-intake.test.mjs:16:1'\n  failureType: 'testCodeFailure'\n  error: 'crates/ha-operators/src/subjects/s4_swarm_spawn/admitted_plan.rs must be circuit-pure'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/chip-z2l-swarm-watchdog-intake-20261221/tests/release/z2l-zero-branch-swarm-watchdog-intake.test.mjs:34:12)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3445.310375\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-21T15:26:50Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target CARGO_NET_OFFLINE=true cargo test --offline -p ha-operators --test z2l_swarm_watchdog_intake_zero_branch_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest z2l_target_files_declare_circuit_pure_headers ... ok\ntest z2l_chat_preemption_and_topology_preserved ... ok\ntest z2l_watchdog_orphan_alert_and_ticket_holder_paths_preserved ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/chip-z2l-swarm-watchdog-intake-20261221/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.81s\n     Running tests/z2l_swarm_watchdog_intake_zero_branch_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/z2l_swarm_watchdog_intake_zero_branch_whitebox-a64d29638e7b22aa)\n",
+    "ran_at": "2026-12-21T15:34:11Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/z2l-zero-branch-swarm-watchdog-intake.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: Z2L: swarm spawn, watchdog repair and chat intake routes pass @chip:circuit-pure --enforce-zero-branch\nok 1 - Z2L: swarm spawn, watchdog repair and chat intake routes pass @chip:circuit-pure --enforce-zero-branch\n  ---\n  duration_ms: 3385.962625\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3461.323458\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-21T15:34:14Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 618,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "circuit_pure_files": 36,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 296,
+    "permissions": 214,
+    "sealed_refs": 8,
+    "indexed_files": 236,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 5,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-21T15:34:17Z",
+  "bug_bound_at": "2026-12-21T15:26:50Z",
+  "verified_at": "2026-12-21T15:34:17Z"
+}

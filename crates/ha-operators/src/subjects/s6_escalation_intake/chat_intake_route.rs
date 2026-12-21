@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::{cmp, logic, mux};
 
 // ---------------------------------------------------------------------------
 // 3. S6ChatIntakeRouteChip: ValidateChatIntakeInput -> AdjudicateChatIntakeDispatch
@@ -6,6 +8,9 @@ use super::*;
 
 /// Evaluates whether `agent_key` is genuinely busy or preemptible for human-origin chat input
 /// using `CONTROL_PLANE_PREEMPTION_TABLE` and `effective_runtime_slot`.
+const PREEMPTIBLE_ACTIVE_STATUSES: &[TaskStatus] =
+    &[TaskStatus::Running, TaskStatus::Queued, TaskStatus::Created];
+
 pub fn evaluate_chat_preemption_for_agent_iter<'a>(
     agent_key: &str,
     active_tasks: impl IntoIterator<Item = &'a TaskSnapshot>,
@@ -16,32 +21,33 @@ pub fn evaluate_chat_preemption_for_agent_iter<'a>(
     let mut has_active_human = false;
     let mut has_active_bg = false;
     for t in active_tasks {
-        let genuinely_running = !t.archived
-            && t.stage != Some(TaskStage::Closed)
-            && matches!(
-                t.status,
-                TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
-            );
-        if genuinely_running && effective_runtime_slot(t) == agent_key {
-            if t.last_input_is_human_origin {
-                has_active_human = true;
-            } else {
-                has_active_bg = true;
-            }
-        }
+        let genuinely_running = logic::and3(
+            logic::not(t.archived),
+            cmp::ne(t.stage, Some(TaskStage::Closed)),
+            PREEMPTIBLE_ACTIVE_STATUSES.contains(&t.status),
+        );
+        let matched = logic::and(genuinely_running, cmp::eq(effective_runtime_slot(t), agent_key));
+        has_active_human = has_active_human || logic::and(matched, t.last_input_is_human_origin);
+        has_active_bg = has_active_bg || logic::and(matched, logic::not(t.last_input_is_human_origin));
     }
-    match evaluate_control_plane_preemption(ControlPlanePreemptionFacts {
+    let action = evaluate_control_plane_preemption(ControlPlanePreemptionFacts {
         is_control_plane,
         incoming_is_human_origin: true,
         has_active_human_turn: has_active_human,
         has_active_background_turn: has_active_bg,
-    }) {
-        ControlPlanePreemptionAction::AdmitImmediately => ChatPreemptionDisposition::Idle,
-        ControlPlanePreemptionAction::PreemptActiveBackground => {
-            ChatPreemptionDisposition::PreemptActiveBackground
-        }
-        ControlPlanePreemptionAction::SerializeWait => ChatPreemptionDisposition::SerializeWait,
-    }
+    });
+    mux::mux2(
+        cmp::eq(action, ControlPlanePreemptionAction::AdmitImmediately),
+        ChatPreemptionDisposition::Idle,
+        mux::mux2(
+            cmp::eq(
+                action,
+                ControlPlanePreemptionAction::PreemptActiveBackground,
+            ),
+            ChatPreemptionDisposition::PreemptActiveBackground,
+            ChatPreemptionDisposition::SerializeWait,
+        ),
+    )
 }
 
 pub fn evaluate_chat_preemption_for_agent(
@@ -52,11 +58,15 @@ pub fn evaluate_chat_preemption_for_agent(
 }
 
 fn map_slash_kind(kind: SessionSlashCommandKind) -> ChatSlashCommandKind {
-    match kind {
-        SessionSlashCommandKind::Compact => ChatSlashCommandKind::Compact,
-        SessionSlashCommandKind::Clear => ChatSlashCommandKind::Clear,
-        SessionSlashCommandKind::New => ChatSlashCommandKind::New,
-    }
+    mux::mux2(
+        cmp::eq(kind, SessionSlashCommandKind::Compact),
+        ChatSlashCommandKind::Compact,
+        mux::mux2(
+            cmp::eq(kind, SessionSlashCommandKind::Clear),
+            ChatSlashCommandKind::Clear,
+            ChatSlashCommandKind::New,
+        ),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,48 +178,62 @@ fn validate_chat_intake_input<'a>(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
-    let slash_command = if !ctx.is_replay_cutoff && !ctx.disable_slash_commands {
-        parse_session_slash_command(req.text)
-            .map(|cmd| (map_slash_kind(cmd.kind), cmd.command, cmd.args))
-    } else {
-        None
-    };
+    let allow_slash = logic::and(
+        logic::not(ctx.is_replay_cutoff),
+        logic::not(ctx.disable_slash_commands),
+    );
+    let slash_command = allow_slash
+        .then(|| {
+            parse_session_slash_command(req.text)
+                .map(|cmd| (map_slash_kind(cmd.kind), cmd.command, cmd.args))
+        })
+        .flatten();
 
-    if slash_command.is_none() && ctx.target_task_id.is_some() {
-        let Some(ref target) = ctx.target_task else {
-            return Err(KernelError::from(IntakeFailure::Forbidden).to_string());
-        };
-        let agent_is_tech_master = agent.role == ConsoleAgentRole::TechMaster;
-        let resolved_tm_owner = ctx
-            .target_isolated_direct_session_owner
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                [
-                    target.agent_key.as_deref(),
-                    target.current_owner.as_deref(),
-                    target.creator_id.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .map(str::trim)
-                .find(|ak| ConsoleAgentRole::from_agent_key(ak) == ConsoleAgentRole::TechMaster)
-            });
-        let target_is_tech_master_direct_session = resolved_tm_owner.is_some();
-        let agent_matches_target_actor = target.agent_key.as_deref()
-            == Some(agent.canonical.as_str())
-            || target.current_owner.as_deref() == Some(agent.canonical.as_str())
-            || (agent_is_tech_master && resolved_tm_owner == Some(agent.canonical.as_str()));
-        if !evaluate_chat_intake_target_task_access(ChatIntakeTargetTaskAccessFacts {
-            agent_is_tech_master,
-            target_is_tech_master_direct_session,
-            agent_matches_target_actor,
-            target_belongs_to_agent_project: ctx.target_task_belongs_to_agent_project,
-        }) {
-            return Err(KernelError::from(IntakeFailure::Forbidden).to_string());
-        }
-    }
+    let needs_target_access = logic::and(slash_command.is_none(), ctx.target_task_id.is_some());
+    let access_forbidden = mux::mux2_lazy(
+        needs_target_access,
+        ctx.target_task.as_ref(),
+        |target| {
+            target.is_none_or(|snap| {
+                let resolved_tm_owner = ctx
+                    .target_isolated_direct_session_owner
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        [
+                            snap.agent_key.as_deref(),
+                            snap.current_owner.as_deref(),
+                            snap.creator_id.as_deref(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .map(str::trim)
+                        .find(|ak| {
+                            ConsoleAgentRole::from_agent_key(ak) == ConsoleAgentRole::TechMaster
+                        })
+                        .map(str::to_string)
+                    });
+                let agent_is_tech_master = agent.role == ConsoleAgentRole::TechMaster;
+                let agent_matches_target_actor = snap.agent_key.as_deref()
+                    == Some(agent.canonical.as_str())
+                    || snap.current_owner.as_deref() == Some(agent.canonical.as_str())
+                    || (agent_is_tech_master
+                        && resolved_tm_owner.as_deref() == Some(agent.canonical.as_str()));
+                !evaluate_chat_intake_target_task_access(ChatIntakeTargetTaskAccessFacts {
+                    agent_is_tech_master,
+                    target_is_tech_master_direct_session: resolved_tm_owner.is_some(),
+                    agent_matches_target_actor,
+                    target_belongs_to_agent_project: ctx.target_task_belongs_to_agent_project,
+                })
+            })
+        },
+        |_| false,
+    );
+    let Some(()) = logic::not(access_forbidden).then_some(()) else {
+        return Err(KernelError::from(IntakeFailure::Forbidden).to_string());
+    };
 
     Ok(ValidatedChatIntake {
         agent,
@@ -225,90 +249,82 @@ fn validate_chat_intake_input<'a>(
 
 /// Step 2 (`s6_chat_intake_route`): adjudicates slash commands vs control-plane preemption,
 /// waiting-approval resumption, FIFO queue admission, active-task steer, or fresh classification.
-fn adjudicate_chat_intake_dispatch(
+fn adjudicate_non_slash_dispatch(
     ctx: &ChatIntakeContext,
     validated: ValidatedChatIntake,
+    preemption: ChatPreemptionDisposition,
 ) -> Result<AdmittedChatIntakeRoute, String> {
-    let preemption =
-        evaluate_chat_preemption_for_agent(validated.agent.canonical.as_str(), &ctx.active_tasks);
+    let route = mux::mux2_lazy(
+        validated.is_replay_cutoff,
+        (),
+        |_| Ok(ChatRoute::Classify),
+        |_| {
+            chat_route(
+                validated.mode.as_deref(),
+                cmp::eq(preemption, ChatPreemptionDisposition::SerializeWait),
+            )
+            .map_err(|e| KernelError::from(e).to_string())
+        },
+    )?;
 
-    if let Some((kind, command, args)) = validated.slash_command {
-        if kind == ChatSlashCommandKind::Compact && preemption == ChatPreemptionDisposition::SerializeWait {
-            return Err(
-                "当前会话仍有运行中任务，请等待完成或先停止后再执行 /compact。".to_string(),
-            );
-        }
+    let waiting_branch = logic::and3(
+        logic::not(validated.is_replay_cutoff),
+        validated.target_task_id.is_some(),
+        ctx.target_task.is_some(),
+    );
+    let waiting_on_human = ctx.target_task.as_ref().is_some_and(|snap| {
+        is_task_op_enabled(
+            &enabled_task_operations(snap, &TaskOpContext::default()),
+            TaskOp::AcceptHumanReply,
+        )
+    });
+    let is_waiting_response = logic::and(waiting_branch, waiting_on_human);
+    let Some(()) = logic::not(is_waiting_response).then_some(()) else {
+        let wtid = validated
+            .target_task_id
+            .clone()
+            .expect("waiting branch checked");
+        let snap = ctx.target_task.as_ref().expect("waiting branch checked");
+        let is_permission = snap
+            .pending_approval
+            .as_ref()
+            .is_some_and(|approval| approval.kind == ApprovalKind::Permission);
+        let Some(()) = logic::not(is_permission).then_some(()) else {
+            return Err("权限申请须通过明确的授权操作处理".to_string());
+        };
         return Ok(AdmittedChatIntakeRoute {
             agent: validated.agent,
             chosen_provider: validated.chosen_provider,
             delivery_event_id: validated.delivery_event_id,
             preemption,
-            dispatch: ChatIntakeDispatchKind::SlashCommand {
-                kind,
-                command: command.to_string(),
-                args,
+            dispatch: ChatIntakeDispatchKind::ResumeWaiting {
+                waiting_task_id: wtid,
             },
         });
-    }
-
-    let route = if validated.is_replay_cutoff {
-        ChatRoute::Classify
-    } else {
-        chat_route(
-            validated.mode.as_deref(),
-            preemption == ChatPreemptionDisposition::SerializeWait,
-        )
-        .map_err(|e| KernelError::from(e).to_string())?
     };
 
-    if !validated.is_replay_cutoff {
-        if let (Some(wtid), Some(ref snap)) = (
-            validated.target_task_id.as_deref(),
-            ctx.target_task.as_ref(),
-        ) {
-            let waiting_on_human = is_task_op_enabled(
-                &enabled_task_operations(snap, &TaskOpContext::default()),
-                TaskOp::AcceptHumanReply,
-            );
-            if waiting_on_human {
-                if snap
-                    .pending_approval
-                    .as_ref()
-                    .is_some_and(|approval| approval.kind == ApprovalKind::Permission)
-                {
-                    return Err("权限申请须通过明确的授权操作处理".to_string());
-                }
-                return Ok(AdmittedChatIntakeRoute {
-                    agent: validated.agent,
-                    chosen_provider: validated.chosen_provider,
-                    delivery_event_id: validated.delivery_event_id,
-                    preemption,
-                    dispatch: ChatIntakeDispatchKind::ResumeWaiting {
-                        waiting_task_id: wtid.to_string(),
-                    },
-                });
-            }
-        }
-
-        if route == ChatRoute::Queue {
-            if ctx
-                .target_task
-                .as_ref()
-                .is_some_and(|t| !can_steer(&validated.agent, t))
-            {
-                return Err(KernelError::from(IntakeFailure::Forbidden).to_string());
-            }
-            return Ok(AdmittedChatIntakeRoute {
-                agent: validated.agent,
-                chosen_provider: validated.chosen_provider,
-                delivery_event_id: validated.delivery_event_id,
-                preemption,
-                dispatch: ChatIntakeDispatchKind::Enqueue {
-                    task_id: validated.target_task_id,
-                },
-            });
-        }
-    }
+    let queue_branch = logic::and(
+        logic::not(validated.is_replay_cutoff),
+        cmp::eq(route, ChatRoute::Queue),
+    );
+    let Some(()) = logic::not(queue_branch).then_some(()) else {
+        let forbidden = ctx
+            .target_task
+            .as_ref()
+            .is_some_and(|t| !can_steer(&validated.agent, t));
+        let Some(()) = logic::not(forbidden).then_some(()) else {
+            return Err(KernelError::from(IntakeFailure::Forbidden).to_string());
+        };
+        return Ok(AdmittedChatIntakeRoute {
+            agent: validated.agent,
+            chosen_provider: validated.chosen_provider,
+            delivery_event_id: validated.delivery_event_id,
+            preemption,
+            dispatch: ChatIntakeDispatchKind::Enqueue {
+                task_id: validated.target_task_id,
+            },
+        });
+    };
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum ChatIntakeBusyDispatchAction {
@@ -385,11 +401,14 @@ fn adjudicate_chat_intake_dispatch(
     .map_err(|code| code.to_string())?
     .ok_or_else(|| "CHAT_INTAKE_BUSY_DISPATCH_TABLE_NO_MATCH".to_string())?;
 
-    let steer_tid = match busy_dispatch_rule.action {
-        ChatIntakeBusyDispatchAction::RouteUnsteered => None,
-        ChatIntakeBusyDispatchAction::SteerExplicitTarget => {
+    let busy_action = busy_dispatch_rule.action;
+    let steer_tid = mux::mux2_lazy(
+        cmp::eq(busy_action, ChatIntakeBusyDispatchAction::SteerExplicitTarget),
+        (),
+        |_| {
             let tid = validated
                 .target_task_id
+                .clone()
                 .expect("has_target_task_id validated by table");
             authorize_intake(
                 &validated.agent,
@@ -403,10 +422,16 @@ fn adjudicate_chat_intake_dispatch(
                 false,
             )
             .map_err(|e| KernelError::from(e).to_string())?;
-            Some(tid)
-        }
-        ChatIntakeBusyDispatchAction::SteerLiveOwnSlot => live_own_slot_tid,
-    };
+            Ok::<Option<String>, String>(Some(tid))
+        },
+        |_| {
+            Ok(mux::mux2_owned(
+                cmp::eq(busy_action, ChatIntakeBusyDispatchAction::SteerLiveOwnSlot),
+                live_own_slot_tid.clone(),
+                None,
+            ))
+        },
+    )?;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum UnsteeredIntakeMode {
@@ -460,9 +485,15 @@ fn adjudicate_chat_intake_dispatch(
         },
     ];
 
-    let dispatch = match steer_tid {
-        Some(task_id) => ChatIntakeDispatchKind::SteerTask { task_id },
-        None => {
+    let dispatch = mux::mux2_lazy(
+        steer_tid.is_some(),
+        (),
+        |_| -> Result<ChatIntakeDispatchKind, String> {
+            Ok(ChatIntakeDispatchKind::SteerTask {
+                task_id: steer_tid.clone().expect("steer tid checked"),
+            })
+        },
+        |_| {
             let can_route_cross_project = crate::fsm::lookup_scope_visibility(
                 ha_types::ConsoleAgentRole::from_agent_key(validated.agent.canonical.as_str()),
             )
@@ -487,16 +518,15 @@ fn adjudicate_chat_intake_dispatch(
             .map_err(|code| code.to_string())?
             .ok_or_else(|| "CHAT_INTAKE_UNSTEERED_ROUTE_TABLE_NO_MATCH".to_string())?;
 
-            match matched.mode {
-                UnsteeredIntakeMode::DirectLocalDispatch => ChatIntakeDispatchKind::DirectLocalDispatch {
+            Ok(mux::mux2_owned(
+                cmp::eq(matched.mode, UnsteeredIntakeMode::DirectLocalDispatch),
+                ChatIntakeDispatchKind::DirectLocalDispatch {
                     title: ha_types::PENDING_REQUIREMENT_TITLE.to_string(),
                 },
-                UnsteeredIntakeMode::ClassifyViaAuxiliaryModel => {
-                    ChatIntakeDispatchKind::ClassifyNewOrSteer
-                }
-            }
-        }
-    };
+                ChatIntakeDispatchKind::ClassifyNewOrSteer,
+            ))
+        },
+    )?;
 
     Ok(AdmittedChatIntakeRoute {
         agent: validated.agent,
@@ -505,6 +535,48 @@ fn adjudicate_chat_intake_dispatch(
         preemption,
         dispatch,
     })
+}
+
+fn adjudicate_chat_intake_dispatch(
+    ctx: &ChatIntakeContext,
+    validated: ValidatedChatIntake,
+) -> Result<AdmittedChatIntakeRoute, String> {
+    let preemption =
+        evaluate_chat_preemption_for_agent(validated.agent.canonical.as_str(), &ctx.active_tasks);
+    let has_slash = validated.slash_command.is_some();
+    mux::mux2_lazy(
+        has_slash,
+        (validated, preemption),
+        |(mut validated, preemption)| {
+            let (kind, command, args) = validated
+                .slash_command
+                .take()
+                .expect("slash command checked");
+            let blocked = logic::and(
+                cmp::eq(kind, ChatSlashCommandKind::Compact),
+                cmp::eq(preemption, ChatPreemptionDisposition::SerializeWait),
+            );
+            let Some(()) = logic::not(blocked).then_some(()) else {
+                return Err(
+                    "当前会话仍有运行中任务，请等待完成或先停止后再执行 /compact。".to_string(),
+                );
+            };
+            Ok(AdmittedChatIntakeRoute {
+                agent: validated.agent,
+                chosen_provider: validated.chosen_provider,
+                delivery_event_id: validated.delivery_event_id,
+                preemption,
+                dispatch: ChatIntakeDispatchKind::SlashCommand {
+                    kind,
+                    command: command.to_string(),
+                    args,
+                },
+            })
+        },
+        |(validated, preemption)| {
+            adjudicate_non_slash_dispatch(ctx, validated, preemption)
+        },
+    )
 }
 
 /// Compile-time wired S6 chat intake routing chip (`S6ChatIntakeRoute`).
