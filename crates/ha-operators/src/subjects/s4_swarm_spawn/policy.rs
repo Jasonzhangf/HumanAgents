@@ -1,9 +1,12 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::{cmp, logic, mux};
 
 pub(super) fn is_active_ticket_status(status: TicketStatus) -> bool {
-    matches!(
-        status,
-        TicketStatus::Open | TicketStatus::Triaged | TicketStatus::InProgress
+    logic::or3(
+        cmp::eq(status, TicketStatus::Open),
+        cmp::eq(status, TicketStatus::Triaged),
+        cmp::eq(status, TicketStatus::InProgress),
     )
 }
 
@@ -151,10 +154,10 @@ pub fn expand_swarm_spawn_shards_with_policy(
     let Some(shards) = call.arguments.get("shards").and_then(Value::as_array) else {
         return Ok(None);
     };
-    if shards.is_empty() {
+    let Some(()) = logic::not(shards.is_empty()).then_some(()) else {
         return Ok(None);
-    }
-    if shards.len() > 16 {
+    };
+    let Some(()) = (shards.len() <= 16).then_some(()) else {
         return Err(format_agent_error(
             AgentErrorCode::InvalidInput,
             &format!(
@@ -162,7 +165,7 @@ pub fn expand_swarm_spawn_shards_with_policy(
                 shards.len()
             ),
         ));
-    }
+    };
     let args_helper = JsonOpArgs(&call.arguments);
     let base_title = args_helper.trimmed_or("title", "子任务");
     let base_role = args_helper.alias_trimmed(&["role", "subagentRole", "subagent_role"]);
@@ -180,56 +183,61 @@ pub fn expand_swarm_spawn_shards_with_policy(
         for (k, v) in shard_obj {
             shard_args.insert(k.clone(), v.clone());
         }
-        if !shard_obj.contains_key("title") {
+        (!shard_obj.contains_key("title")).then(|| {
             shard_args.insert(
                 "title".into(),
                 Value::String(format!("{base_title} #{}", idx + 1)),
             );
-        }
+        });
         let shard_helper = JsonOpArgs(&shard_args);
         let shard_role_raw = shard_helper
             .alias_trimmed(&["role", "subagentRole", "subagent_role"])
             .or(base_role);
-        let is_worker_shard = match shard_role_raw
-            .and_then(|raw| parse_swarm_spawn_role_strict(Some(raw)).ok().flatten())
-        {
-            Some(RequestedSwarmRole::Subagent(role)) => {
-                crate::shared_chips::shared_actor_role_identity("", Some(role), false).is_worker
-            }
-            Some(_) => false,
-            None => shard_helper.trimmed("toAgentKey").is_none(),
+        let parsed_role =
+            shard_role_raw.and_then(|raw| parse_swarm_spawn_role_strict(Some(raw)).ok().flatten());
+        let is_worker_shard = 'role: {
+            let Some(RequestedSwarmRole::Subagent(role)) = parsed_role else {
+                break 'role logic::and(
+                    parsed_role.is_none(),
+                    shard_helper.trimmed("toAgentKey").is_none(),
+                );
+            };
+            break 'role crate::shared_chips::shared_actor_role_identity("", Some(role), false)
+                .is_worker;
         };
         let shard_has_deps = !shard_helper.str_vec("dependsOn").is_empty();
-        if is_worker_shard && !shard_has_deps {
-            unblocked_worker_shards += 1;
-        }
+        logic::and(is_worker_shard, !shard_has_deps).then(|| unblocked_worker_shards += 1);
         let mut shard_call = call.clone();
         shard_call.call_id = format!("{}:shard:{idx}", call.call_id);
         shard_call.arguments = shard_args;
         expanded.push(shard_call);
     }
-    if evaluate_swarm_fanout_admission(
+    let admission = evaluate_swarm_fanout_admission(
         unblocked_worker_shards > 0,
         false,
         unblocked_worker_shards > policy.max_parallel_fanout,
-    ) == SwarmFanoutAdmissionDecision::RejectExceedsProjectSwarmCap
-    {
+    );
+    let Some(()) = cmp::ne(
+        admission,
+        SwarmFanoutAdmissionDecision::RejectExceedsProjectSwarmCap,
+    )
+    .then_some(()) else {
         return Err(format_agent_error(
             AgentErrorCode::InvalidInput,
             &format!(
                 "项目 Swarm 并发受限：当前项目总并发上限为 {}（Swarm 并行{}，同时最多扇出 {} 路 Worker），本次 shards 请求 {} 路并行 Worker 超出上限。请将并行分片缩减至 {} 路以内，或在当前轮次完成后分批串行派发。",
                 policy.max_concurrency,
-                if policy.allow_multi_worker_fanout {
-                    "已开启"
-                } else {
-                    "已关闭/仅显式+隐式"
-                },
+                mux::mux2(
+                    policy.allow_multi_worker_fanout,
+                    "已开启",
+                    "已关闭/仅显式+隐式",
+                ),
                 policy.max_parallel_fanout,
                 unblocked_worker_shards,
                 policy.max_parallel_fanout,
             ),
         ));
-    }
+    };
     Ok(Some(expanded))
 }
 
@@ -242,26 +250,37 @@ pub fn format_reviewer_worker_evidence_from_tasks<'a>(
 ) -> String {
     let mut references = Vec::new();
     for task in snapshots {
-        if task.archived
-            || task.parent_task_id.as_deref() != Some(parent_task_id)
-            || !crate::shared_chips::shared_actor_role_identity("", task.subagent_role, false)
-                .is_worker
-            || (!depends_on.is_empty() && !depends_on.contains(&task.task_id))
-            || !matches!(task.status, TaskStatus::Succeeded | TaskStatus::ReadyForReview)
-        {
+        let eligible = logic::and3(
+            !task.archived,
+            cmp::eq(task.parent_task_id.as_deref(), Some(parent_task_id)),
+            crate::shared_chips::shared_actor_role_identity("", task.subagent_role, false)
+                .is_worker,
+        ) && logic::and(
+            logic::or(depends_on.is_empty(), depends_on.contains(&task.task_id)),
+            logic::or(
+                cmp::eq(task.status, TaskStatus::Succeeded),
+                cmp::eq(task.status, TaskStatus::ReadyForReview),
+            ),
+        );
+        let Some(()) = eligible.then_some(()) else {
             continue;
-        }
-        if let Some(checkpoint) = task.checkpoints.last().or(task.checkpoint.as_ref()) {
-            references.push(format!(
-                "Worker deliveryVersion={}: swarm.read(taskId=\"{}\", checkpointId=\"{}\", includeTranscript=false)",
-                task.delivery_version, task.task_id, checkpoint.checkpoint_id
-            ));
-        }
+        };
+        task.checkpoints
+            .last()
+            .or(task.checkpoint.as_ref())
+            .map(|checkpoint| {
+                references.push(format!(
+                    "Worker deliveryVersion={}: swarm.read(taskId=\"{}\", checkpointId=\"{}\", includeTranscript=false)",
+                    task.delivery_version, task.task_id, checkpoint.checkpoint_id
+                ));
+            });
     }
     references.sort();
     references.insert(
         0,
-        format!("Reviewed task `{parent_task_id}` is at deliveryVersion={reviewed_delivery_version}."),
+        format!(
+            "Reviewed task `{parent_task_id}` is at deliveryVersion={reviewed_delivery_version}."
+        ),
     );
     references.join("\n")
 }
@@ -273,16 +292,16 @@ pub fn format_swarm_spawn_board_brief(
     effective_directive: &str,
 ) -> String {
     let brief_excerpt: String = effective_directive.chars().take(420).collect();
-    let scope_note = if created_snap.write_scope.is_empty() {
-        String::new()
-    } else {
-        format!(" | scope=[{}]", created_snap.write_scope.join(", "))
-    };
-    let dep_note = if created_snap.depends_on.is_empty() {
-        String::new()
-    } else {
-        format!(" | dependsOn=[{}]", created_snap.depends_on.join(", "))
-    };
+    let scope_note = mux::mux2_owned(
+        created_snap.write_scope.is_empty(),
+        String::new(),
+        format!(" | scope=[{}]", created_snap.write_scope.join(", ")),
+    );
+    let dep_note = mux::mux2_owned(
+        created_snap.depends_on.is_empty(),
+        String::new(),
+        format!(" | dependsOn=[{}]", created_snap.depends_on.join(", ")),
+    );
     format!(
         "[brief] 派发 {swarm_role_label} target={} ({}{scope_note}{dep_note})\n{}",
         created_snap.task_id, created_snap.title, brief_excerpt

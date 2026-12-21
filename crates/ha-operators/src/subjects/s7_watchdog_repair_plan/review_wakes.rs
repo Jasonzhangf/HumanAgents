@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::{cmp, logic, mux};
 
 /// Step 3 (`s7_watchdog_anomaly_repair_plan`): folds Phase 3 (`REVIEW_WAKEUP_CANDIDATE_TABLE`
 /// + `REVIEW_WAKEUP_ROUTING_TABLE`) over post-Stage-1 tasks.
@@ -25,29 +27,27 @@ pub(crate) fn fold_ready_for_review_wake_plans(
         .map(String::as_str)
         .collect();
 
-    for t in tasks.values() {
-        if pruned_set.contains(t.task_id.as_str()) {
+    'tasks: for t in tasks.values() {
+        let Some(()) = logic::not(pruned_set.contains(t.task_id.as_str())).then_some(()) else {
             continue;
-        }
-        let parent_cannot_wake = match t.parent_task_id.as_deref() {
-            None => true,
-            Some(pid) => tasks
-                .get(pid)
-                .map(|p| {
-                    p.archived
-                        || p.stage == Some(TaskStage::Closed)
-                        || classify_task_status(p.status).is_parent_terminal_for_review
-                })
-                .unwrap_or(true),
         };
+        let parent_cannot_wake = t
+            .parent_task_id
+            .as_deref()
+            .and_then(|pid| tasks.get(pid))
+            .map(|p| {
+                logic::or3(
+                    p.archived,
+                    cmp::eq(p.stage, Some(TaskStage::Closed)),
+                    classify_task_status(p.status).is_parent_terminal_for_review,
+                )
+            })
+            .unwrap_or(true);
         let raw_owner = t.current_owner.as_deref().unwrap_or("");
         let owner_is_user_facing = ha_types::is_user_facing_agent_key(raw_owner);
         let fallback_target = (ctx.resolve_fallback_explicit_hub)(t);
-        let prospective_target_owner = if owner_is_user_facing {
-            raw_owner
-        } else {
-            fallback_target.as_str()
-        };
+        let prospective_target_owner =
+            mux::mux2(owner_is_user_facing, raw_owner, fallback_target.as_str());
         let delivery_already_consumed_by_closed_owner = t
             .checkpoint
             .as_ref()
@@ -76,7 +76,8 @@ pub(crate) fn fold_ready_for_review_wake_plans(
             && !body.planned_closed_outcomes.contains_key(&t.task_id))
             || queue_set.contains(t.task_id.as_str());
         let now_ms = now_utc.timestamp_millis().max(0) as u64;
-        let freshness_window_ms = ((ANOMALY_WAVE_FRESHNESS_SECS.max(0) as u64) + 1).saturating_mul(1000);
+        let freshness_window_ms =
+            ((ANOMALY_WAVE_FRESHNESS_SECS.max(0) as u64) + 1).saturating_mul(1000);
         let within_freshness_window = DateTime::parse_from_rfc3339(&t.updated_at)
             .map(|parsed_ts| {
                 let anchor_ms = parsed_ts.with_timezone(&Utc).timestamp_millis().max(0) as u64;
@@ -90,9 +91,9 @@ pub(crate) fn fold_ready_for_review_wake_plans(
             .map(String::as_str)
             .chain(queue_set.iter().copied())
             .any(|id| {
-                tasks
-                    .get(id)
-                    .is_some_and(|live| effective_execution_holder(live) == prospective_target_owner)
+                tasks.get(id).is_some_and(|live| {
+                    effective_execution_holder(live) == prospective_target_owner
+                })
             });
         let ckpt_id = t.checkpoint.as_ref().map(|c| c.checkpoint_id.as_str());
         let wake_prefix = format!("review:{}:{}:", t.task_id, t.owner_epoch);
@@ -100,18 +101,28 @@ pub(crate) fn fold_ready_for_review_wake_plans(
             .map(|dt| dt.with_timezone(&Utc))
             .ok();
         let target_owner_waits_for_human = tasks.values().any(|live| {
-            if live.archived
-                || live.stage == Some(TaskStage::Closed)
-                || (live.agent_key.as_deref() != Some(prospective_target_owner)
-                    && live.current_owner.as_deref() != Some(prospective_target_owner))
-                || !task_waits_for_approval(live)
-                || !live
-                    .pending_approval
+            let is_target_actor = logic::or(
+                cmp::eq(live.agent_key.as_deref(), Some(prospective_target_owner)),
+                cmp::eq(
+                    live.current_owner.as_deref(),
+                    Some(prospective_target_owner),
+                ),
+            );
+            let human_pending = logic::and(
+                task_waits_for_approval(live),
+                live.pending_approval
                     .as_ref()
-                    .is_some_and(|p| p.requires_human)
-            {
+                    .is_some_and(|p| p.requires_human),
+            );
+            let eligible = logic::and4(
+                logic::not(live.archived),
+                cmp::ne(live.stage, Some(TaskStage::Closed)),
+                is_target_actor,
+                human_pending,
+            );
+            let Some(()) = eligible.then_some(()) else {
                 return false;
-            }
+            };
             let approval_created_at = live
                 .pending_approval
                 .as_ref()
@@ -120,16 +131,22 @@ pub(crate) fn fold_ready_for_review_wake_plans(
             let approval_ts = DateTime::parse_from_rfc3339(approval_created_at)
                 .map(|dt| dt.with_timezone(&Utc))
                 .ok();
-            let consumed_review_delivery = live.consumed_delivery_ids.iter().any(|cid| {
-                ckpt_id.is_some_and(|id| cid == id) || cid.starts_with(&wake_prefix)
-            });
+            let consumed_review_delivery = live
+                .consumed_delivery_ids
+                .iter()
+                .any(|cid| ckpt_id.is_some_and(|id| cid == id) || cid.starts_with(&wake_prefix));
             let human_wait_created_at_or_after_review = consumed_review_delivery
-                || match (approval_ts, review_ts) {
-                    (Some(a), Some(r)) => a >= r,
-                    _ => approval_created_at >= t.updated_at.as_str(),
+                || 'ts: {
+                    let Some(a) = approval_ts else {
+                        break 'ts approval_created_at >= t.updated_at.as_str();
+                    };
+                    let Some(r) = review_ts else {
+                        break 'ts approval_created_at >= t.updated_at.as_str();
+                    };
+                    break 'ts a >= r;
                 };
-            let is_same_task_or_lineage =
-                live.task_id == t.task_id || ha_types::task_has_ancestor(tasks, t, &live.task_id, 16);
+            let is_same_task_or_lineage = live.task_id == t.task_id
+                || ha_types::task_has_ancestor(tasks, t, &live.task_id, 16);
             let is_same_ticket = t
                 .ticket_id
                 .as_deref()
@@ -178,70 +195,76 @@ pub(crate) fn fold_ready_for_review_wake_plans(
             .as_ref()
             .map(|c| c.summary.as_str())
             .unwrap_or("子执行已交回结果");
-        let consumed_context_note = if delivery_already_consumed_by_closed_owner {
-            "\n注：检测到原负责人的已关闭任务曾消费该检查点，但未正式结算本子任务，请立即核查并收口。"
-        } else {
-            ""
-        };
-        let (is_orphan_fallback, is_ceo_escalation) = match action {
-            ReviewWakeupCandidateAction::Skip => continue,
-            ReviewWakeupCandidateAction::ConvergeFailed => {
-                let notify_owner = if !prospective_target_owner.is_empty() {
-                    prospective_target_owner.to_string()
-                } else {
-                    DEFAULT_CEO_AGENT_KEY.to_string()
+        let consumed_context_note = mux::mux2(
+            delivery_already_consumed_by_closed_owner,
+            "\n注：检测到原负责人的已关闭任务曾消费该检查点，但未正式结算本子任务，请立即核查并收口。",
+            "",
+        );
+        let (is_orphan_fallback, is_ceo_escalation) = 'action: {
+            let ReviewWakeupCandidateAction::Skip = action else {
+                let ReviewWakeupCandidateAction::ConvergeFailed = action else {
+                    let ReviewWakeupCandidateAction::HandoffAndWakeFallbackExplicitHub = action
+                    else {
+                        let ReviewWakeupCandidateAction::EscalateToCeo = action else {
+                            break 'action (false, false);
+                        };
+                        break 'action (false, true);
+                    };
+                    break 'action (true, false);
                 };
-                let reason_text = if !within_freshness_window {
-                    "超过 24 小时未验收收口"
-                } else {
-                    "多次唤醒验收方仍未收口"
-                };
-                let summary = format!(
-                    "待验收超时自动失败收口（{reason_text}；未自动标为成功）"
+                let notify_owner = mux::mux2_owned(
+                    !prospective_target_owner.is_empty(),
+                    prospective_target_owner.to_string(),
+                    DEFAULT_CEO_AGENT_KEY.to_string(),
+                );
+                let reason_text = mux::mux2(
+                    !within_freshness_window,
+                    "超过 24 小时未验收收口",
+                    "多次唤醒验收方仍未收口",
+                );
+                let summary = format!("待验收超时自动失败收口（{reason_text}；未自动标为成功）");
+                let raw_owner_note = mux::mux2_owned(
+                    raw_owner.is_empty(),
+                    String::new(),
+                    format!("\n原责任方：{raw_owner}"),
                 );
                 let notice = format!(
                     "[待验收超时 · 自动失败收口]\n任务「{}」（{}）在待验收状态{}，框架已显式收敛为 failed（rejected），未伪造审批或成功结案。{}{}\n最新交回摘要：{}",
                     t.title,
                     t.task_id,
                     reason_text,
-                    if raw_owner.is_empty() {
-                        String::new()
-                    } else {
-                        format!("\n原责任方：{raw_owner}")
-                    },
+                    raw_owner_note,
                     consumed_context_note,
                     last_summary
                 );
                 let delivery_event_id = format!("{sig}:timeout");
                 body.planned_closed_outcomes
                     .insert(t.task_id.clone(), TaskStatus::Failed);
-                body.ready_for_review_timeouts.push(ReadyForReviewTimeoutPlan {
-                    task_id: t.task_id.clone(),
-                    project_id: t.project_id.clone(),
-                    title: t.title.clone(),
-                    turn_count: t.turn_count,
-                    signature: sig,
-                    raw_owner: raw_owner.to_string(),
-                    notify_owner,
-                    owner_epoch: t.owner_epoch,
-                    summary,
-                    notice,
-                    delivery_event_id,
-                });
-                continue;
-            }
-            ReviewWakeupCandidateAction::WakeDirectExplicitOwner => (false, false),
-            ReviewWakeupCandidateAction::HandoffAndWakeFallbackExplicitHub => (true, false),
-            ReviewWakeupCandidateAction::EscalateToCeo => (false, true),
+                body.ready_for_review_timeouts
+                    .push(ReadyForReviewTimeoutPlan {
+                        task_id: t.task_id.clone(),
+                        project_id: t.project_id.clone(),
+                        title: t.title.clone(),
+                        turn_count: t.turn_count,
+                        signature: sig,
+                        raw_owner: raw_owner.to_string(),
+                        notify_owner,
+                        owner_epoch: t.owner_epoch,
+                        summary,
+                        notice,
+                        delivery_event_id,
+                    });
+                continue 'tasks;
+            };
+            continue 'tasks;
         };
-        let target_owner = if is_ceo_escalation {
-            DEFAULT_CEO_AGENT_KEY.to_string()
-        } else if is_orphan_fallback {
-            fallback_target
-        } else {
-            raw_owner.to_string()
-        };
-        let review_directive = if is_ceo_escalation {
+        let target_owner = mux::mux2_owned(
+            is_ceo_escalation,
+            DEFAULT_CEO_AGENT_KEY.to_string(),
+            mux::mux2_owned(is_orphan_fallback, fallback_target, raw_owner.to_string()),
+        );
+        let review_directive = mux::mux2_owned(
+            is_ceo_escalation,
             format!(
                 "[待验收升级 CEO · 逾期未收口]\n任务「{}」（{}）的原责任方（{}）经 {} 次唤醒仍未结算，框架已升级至 {} 裁决收口（未变更 ownerEpoch）。{}\n最新交回摘要：{}\n\n请立即处理：\n1. 核查交付证据后调用 task.close(taskId=\"{}\", outcome=\"succeeded\", summary=\"...\") 或 outcome=\"failed\" 正式关闭；\n2. 若需继续返工，重新派发执行任务；\n3. 若确需人类决策，调用 ask.user(question=\"...\", options=[...])。",
                 t.title,
@@ -252,24 +275,25 @@ pub(crate) fn fold_ready_for_review_wake_plans(
                 consumed_context_note,
                 last_summary,
                 t.task_id
-            )
-        } else if is_orphan_fallback {
-            format!(
-                "[孤儿任务兜底 · 回流显式 Agent]\n子任务「{}」（{}）的父任务已关闭或不存在，原接收方（{}）未承接，框架已自动兜底回流给你（{}）。{}\n最新交回摘要：{}\n\n请立即核查并处理：\n1. 若该孤儿任务仍有未完成工作，请立即重新派发给本项目隐式 Agent（ticket.create / task.create）继续执行；\n2. 若目标已全部达成或已作废，直接调用 task.close(taskId=\"{}\", outcome=\"succeeded\", summary=\"...\") 正式关闭；\n3. 若确实需要用户拍板，调用 ask.user(question=\"...\", options=[...])。",
-                t.title, t.task_id, raw_owner, target_owner, consumed_context_note, last_summary, t.task_id
-            )
-        } else {
-            format!(
-                "[待验收回执 · 自动唤醒发起人汇报与收口]\n任务「{}」（{}）执行已完成并将责任交回给你（{}），当前处于待验收状态。{}\n最新交回摘要：{}\n\n请立即完成收口：\n1. 向用户清晰汇报已完成的结果、关键产物与状态变化；\n2. 若目标已完全达成且无需用户额外确认，直接调用 task.close(taskId=\"{}\", outcome=\"succeeded\", summary=\"...\") 正式关闭；\n3. 若需要用户验收、确认或选择下一步，必须调用 ask.user(question=\"...\", options=[\"确认验收并关闭\", \"需要补充修改\", ...]) 向用户呈现清晰可点击的选项，严禁静默停在待验收状态。",
-                t.title, t.task_id, target_owner, consumed_context_note, last_summary, t.task_id
-            )
-        };
+            ),
+            mux::mux2_owned(
+                is_orphan_fallback,
+                format!(
+                    "[孤儿任务兜底 · 回流显式 Agent]\n子任务「{}」（{}）的父任务已关闭或不存在，原接收方（{}）未承接，框架已自动兜底回流给你（{}）。{}\n最新交回摘要：{}\n\n请立即核查并处理：\n1. 若该孤儿任务仍有未完成工作，请立即重新派发给本项目隐式 Agent（ticket.create / task.create）继续执行；\n2. 若目标已全部达成或已作废，直接调用 task.close(taskId=\"{}\", outcome=\"succeeded\", summary=\"...\") 正式关闭；\n3. 若确实需要用户拍板，调用 ask.user(question=\"...\", options=[...])。",
+                    t.title, t.task_id, raw_owner, target_owner, consumed_context_note, last_summary, t.task_id
+                ),
+                format!(
+                    "[待验收回执 · 自动唤醒发起人汇报与收口]\n任务「{}」（{}）执行已完成并将责任交回给你（{}），当前处于待验收状态。{}\n最新交回摘要：{}\n\n请立即完成收口：\n1. 向用户清晰汇报已完成的结果、关键产物与状态变化；\n2. 若目标已完全达成且无需用户额外确认，直接调用 task.close(taskId=\"{}\", outcome=\"succeeded\", summary=\"...\") 正式关闭；\n3. 若需要用户验收、确认或选择下一步，必须调用 ask.user(question=\"...\", options=[\"确认验收并关闭\", \"需要补充修改\", ...]) 向用户呈现清晰可点击的选项，严禁静默停在待验收状态。",
+                    t.title, t.task_id, target_owner, consumed_context_note, last_summary, t.task_id
+                ),
+            ),
+        );
         let runtime_holder = effective_execution_holder(t);
-        let route_action = if is_ceo_escalation {
-            ReviewWakeupRouteAction::WakeTargetOwnerRuntime
-        } else {
-            evaluate_review_wakeup_route(runtime_holder, &target_owner)
-        };
+        let route_action = mux::mux2(
+            is_ceo_escalation,
+            ReviewWakeupRouteAction::WakeTargetOwnerRuntime,
+            evaluate_review_wakeup_route(runtime_holder, &target_owner),
+        );
         let next_attempt = attempt_count.saturating_add(1);
         let delivery_event_id = format!("{sig}:{next_attempt}");
 

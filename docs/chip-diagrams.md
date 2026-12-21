@@ -832,7 +832,7 @@ flowchart LR
         CIRC_S4TaskCreateAdmission_NormalizeTaskIdentityAndLineage -->|"normalized_task_create"| CIRC_S4TaskCreateAdmission_AdjudicateWaitGraphAdmission
         CIRC_S4TaskCreateAdmission_AdjudicateWaitGraphAdmission -->|"admitted_task_create"| CIRC_S4TaskCreateAdmission_OUT_admitted_task_create
     end
-    subgraph CIRC_S4DeadUpstreamAuditDispatch["S4DeadUpstreamAuditDispatch (cold: DeadUpstreamAuditDispatchContext<'a>)"]
+    subgraph CIRC_S4DeadUpstreamAuditDispatch["S4DeadUpstreamAuditDispatch (cold: ())"]
         CIRC_S4DeadUpstreamAuditDispatch_IN_dead_upstream_audit_dispatch(["dead_upstream_audit_dispatch_request"])
         CIRC_S4DeadUpstreamAuditDispatch_ResolveDeadUpstreamAuditScope["ResolveDeadUpstreamAuditScope [Pure]"]
         CIRC_S4DeadUpstreamAuditDispatch_PlanDeadUpstreamAuditDispatch["PlanDeadUpstreamAuditDispatch [Pure]"]
