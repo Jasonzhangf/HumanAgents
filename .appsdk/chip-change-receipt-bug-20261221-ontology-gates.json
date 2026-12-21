@@ -1,0 +1,67 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/fix-ontology-gates-table-operators-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1221-ONTOLOGY-GATES-MANAGER-AND-EVIDENCE-TABLES",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "appsdk/chip-change-receipt-bug-20261221-ontology-gates.json",
+    "crates/ha-operators/src/fsm/bug_fsm_op.rs",
+    "crates/ha-operators/src/fsm/mod.rs",
+    "crates/ha-operators/src/task_ops.rs",
+    "crates/ha-runtime/src/bugs.rs",
+    "crates/ha-runtime/tests/ontology_gates.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ontology-gates-fix cargo test -p ha-operators task_create_without_agent_key_never_sets_bare_user_as_manager_id",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest task_ops::tests::task_create_without_agent_key_never_sets_bare_user_as_manager_id ... FAILED\n\nfailures:\n\n---- task_ops::tests::task_create_without_agent_key_never_sets_bare_user_as_manager_id stdout ----\n\nthread 'task_ops::tests::task_create_without_agent_key_never_sets_bare_user_as_manager_id' (47109339) panicked at crates/ha-operators/src/task_ops.rs:1119:9:\nassertion `left == right` failed\n  left: Some(\"user\")\n right: Some(\"global:ceo\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    task_ops::tests::task_create_without_agent_key_never_sets_bare_user_as_manager_id\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 525 filtered out; finished in 0.02s\n\n",
+    "stderr_tail": "\n   Compiling appsdk-chip-compiler v0.1.0 (https://github.com/Jasonzhangf/appsdk.git?rev=c553ed2b2489c0f9f5ae3fde929b6b48402f2f5c#c553ed2b)\n   Compiling zerovec v0.11.9\n   Compiling zerotrie v0.2.5\n   Compiling tokio-rustls v0.26.6\n   Compiling hyper-rustls v0.27.10\n   Compiling ha-store v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-ontology-gates-table-operators-20261221/crates/ha-store)\n   Compiling tinystr v0.8.5\n   Compiling potential_utf v0.1.6\n   Compiling icu_collections v2.4.0\n   Compiling icu_locale_core v2.4.0\n   Compiling wasmprinter v0.258.3\n   Compiling icu_provider v2.4.0\n   Compiling icu_normalizer v2.4.0\n   Compiling icu_properties v2.4.0\n   Compiling wasmtime-environ v49.0.7\n   Compiling idna_adapter v1.2.2\n   Compiling idna v1.1.0\n   Compiling url v2.5.9\n   Compiling tower-http v0.6.11\n   Compiling reqwest v0.12.28\n   Compiling cranelift-frontend v0.136.7\n   Compiling cranelift-native v0.136.7\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 59.59s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/ha_operators-27591e3c68dda0a0)\nerror: test failed, to rerun pass `-p ha-operators --lib`\n",
+    "ran_at": "2026-12-21T10:53:17Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ontology-gates-fix cargo test -p ha-runtime --test ontology_gates gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option ... FAILED\n\nfailures:\n\n---- gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option stdout ----\n\nthread 'gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option' (47113762) panicked at crates/ha-runtime/tests/ontology_gates.rs:1470:79:\ncalled `Option::unwrap()` on a `None` value\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 66 filtered out; finished in 0.08s\n\n",
+    "stderr_tail": "   Compiling tokio v1.54.1\n   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-ontology-gates-table-operators-20261221/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-ontology-gates-table-operators-20261221/crates/ha-runtime)\n   Compiling hyper v1.13.0\n   Compiling tokio-rustls v0.26.6\n   Compiling tower v0.5.3\n   Compiling tokio-util v0.7.20\n   Compiling tower-http v0.6.11\n   Compiling hyper-util v0.1.21\n   Compiling hyper-rustls v0.27.10\n   Compiling reqwest v0.12.28\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 32.91s\n     Running tests/ontology_gates.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/ontology_gates-1e3a2f9c3e1d40e3)\nerror: test failed, to rerun pass `-p ha-runtime --test ontology_gates`\n",
+    "ran_at": "2026-12-21T10:53:51Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ontology-gates-fix cargo test -p ha-operators task_create_without_agent_key_never_sets_bare_user_as_manager_id",
+    "exit_code": 0,
+    "stdout_tail": " 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "versal_dispatch_return_whitebox-78eadb23d7e4aa27)\n     Running tests/usage_telemetry_whitebox.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/usage_telemetry_whitebox-1ad4eec1f6d03dbf)\n     Running tests/wasm_chips_blackbox.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/wasm_chips_blackbox-8cf81b1940adf26a)\n     Running tests/wave456_chip_tests.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/wave456_chip_tests-992d630f380d05bb)\n     Running tests/wave7b_shared_chip_ablation_whitebox.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/wave7b_shared_chip_ablation_whitebox-2a486db3e2a2cddf)\n     Running tests/wave7b_shared_projection_blackbox.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/wave7b_shared_projection_blackbox-f5a31dac8fc00d48)\n     Running tests/wave7b_shared_projection_whitebox.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/wave7b_shared_projection_whitebox-debabf285614aea1)\n     Running tests/wire_protocol.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/wire_protocol-4e2c67560a52d962)\n",
+    "ran_at": "2026-12-21T11:08:44Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-ontology-gates-fix cargo test -p ha-runtime --test ontology_gates gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 66 filtered out; finished in 0.09s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-ontology-gates-table-operators-20261221/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-ontology-gates-table-operators-20261221/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 27.75s\n     Running tests/ontology_gates.rs (/Volumes/extension/tmp/humanagent/target-ontology-gates-fix/debug/deps/ontology_gates-1e3a2f9c3e1d40e3)\n",
+    "ran_at": "2026-12-21T11:09:13Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 616,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "circuit_pure_files": 0,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 296,
+    "permissions": 214,
+    "sealed_refs": 8,
+    "indexed_files": 229,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-21T11:09:15Z",
+  "bug_bound_at": "2026-12-21T10:53:51Z",
+  "verified_at": "2026-12-21T11:09:15Z"
+}

@@ -71,9 +71,11 @@ pub use boot_fsm_op::{
     BootWakeHolder, HolderWakeupItem, BOOT_HOLDER_RECOVERY_TABLE,
 };
 pub use bug_fsm_op::{
-    enabled_bug_operations, evaluate_bug_dispatch_gate, evaluate_bug_transition, is_bug_op_enabled,
-    project_bug_with_ops, BugDispatchGateFacts,
-    BugDispatchGatePhase, BugDispatchGateRule, BugOp, BugTransitionPlan, BUG_DISPATCH_GATE_TABLE,
+    classify_bug_task_delivery_evidence, enabled_bug_operations, evaluate_bug_dispatch_gate,
+    evaluate_bug_transition, is_bug_op_enabled, is_non_resolving_bug_delivery_outcome,
+    project_bug_with_ops, BugDispatchGateFacts, BugDispatchGatePhase, BugDispatchGateRule, BugOp,
+    BugTaskDeliveryEvidenceFacts, BugTaskDeliveryEvidenceKind, BugTaskDeliveryEvidenceRule,
+    BugTransitionPlan, BUG_DISPATCH_GATE_TABLE, BUG_TASK_DELIVERY_EVIDENCE_TABLE,
 };
 pub use circuit_fsm_op::{CircuitOp};
 pub use cluster_lease_fsm_op::{

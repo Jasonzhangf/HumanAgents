@@ -1134,7 +1134,9 @@ mod s2_archive_bridge {
     use super::*;
     use crate::CreateTrustLevel;
     use ha_operators::fsm::bug_fsm_op::{
-        is_bug_op_enabled, is_task_eligible_for_bug_delivery_evidence, BugDispatchReuseAction, BugOp,
+        classify_bug_task_delivery_evidence, is_bug_op_enabled,
+        is_non_resolving_bug_delivery_outcome, is_task_eligible_for_bug_delivery_evidence,
+        BugDispatchReuseAction, BugOp, BugTaskDeliveryEvidenceFacts, BugTaskDeliveryEvidenceKind,
     };
     use ha_operators::fsm::{format_agent_error, AgentErrorCode};
     use ha_operators::review_op::AcceptanceConsumer;
@@ -1144,9 +1146,7 @@ mod s2_archive_bridge {
         BugTransitionRequest, DEFAULT_S2_BUG_CREATE_POLICY_TABLE, DEFAULT_S2_BUG_POLICY_TABLE,
     };
     use ha_operators::task_ops::TaskCreateInput;
-    use ha_types::{
-        default_explicit_agent_for_project, DeliveryOutcome, TaskExecutionRef, TaskStage, TaskStatus,
-    };
+    use ha_types::{default_explicit_agent_for_project, TaskExecutionRef, TaskStage, TaskStatus};
     use std::collections::HashSet;
     use std::sync::Arc;
 
@@ -1348,43 +1348,41 @@ fn update_bug_with_existing_and_ref(
         let mut verified = false;
         let mut unverified_code = false;
         for s in proj_tasks.iter().map(|t| &t.snapshot) {
-            if s.archived
-                || !s
-                    .bug_ids
+            let task_matches_bug_and_active_archive = !s.archived
+                && s.bug_ids
                     .iter()
-                    .any(|b| b.eq_ignore_ascii_case(bug_ref.bug_id()))
-            {
-                continue;
-            }
-            let eligible_for_evidence = is_task_eligible_for_bug_delivery_evidence(
-                s,
-                bug_ref.bug_id(),
-                existing.reopened_at.as_deref(),
-            );
-            let is_verified = eligible_for_evidence
+                    .any(|b| b.eq_ignore_ascii_case(bug_ref.bug_id()));
+            let eligible_for_reopen_evidence = task_matches_bug_and_active_archive
+                && is_task_eligible_for_bug_delivery_evidence(
+                    s,
+                    bug_ref.bug_id(),
+                    existing.reopened_at.as_deref(),
+                );
+            let outcome_resolves_archive = eligible_for_reopen_evidence
+                && s.delivery_outcome
+                    .is_some_and(|outcome| outcome.resolves_business_archive());
+            let acceptance_allowed = outcome_resolves_archive
                 && s.delivery_outcome.is_some_and(|outcome| {
-                    outcome.resolves_business_archive()
-                        && rt
-                            .evaluate_task_delivery_acceptance(
-                                &s.task_id,
-                                AcceptanceConsumer::TaskCloseSucceeded,
-                                Some(outcome),
-                            )
-                            .is_allowed()
-                });
-            if is_verified {
-                verified = true;
-            } else if snapshot_has_file_changes_pure(s)
-                || matches!(
-                    s.delivery_outcome,
-                    Some(
-                        DeliveryOutcome::PlanProposed
-                            | DeliveryOutcome::ExecutedPendingReview
-                            | DeliveryOutcome::Rejected
+                    rt.evaluate_task_delivery_acceptance(
+                        &s.task_id,
+                        AcceptanceConsumer::TaskCloseSucceeded,
+                        Some(outcome),
                     )
-                )
-            {
-                unverified_code = true;
+                    .is_allowed()
+                });
+            let has_file_changes_or_non_resolving_outcome = task_matches_bug_and_active_archive
+                && (snapshot_has_file_changes_pure(s)
+                    || is_non_resolving_bug_delivery_outcome(s.delivery_outcome));
+            match classify_bug_task_delivery_evidence(BugTaskDeliveryEvidenceFacts {
+                task_matches_bug_and_active_archive,
+                eligible_for_reopen_evidence,
+                outcome_resolves_archive,
+                acceptance_allowed,
+                has_file_changes_or_non_resolving_outcome,
+            }) {
+                BugTaskDeliveryEvidenceKind::VerifiedDelivery => verified = true,
+                BugTaskDeliveryEvidenceKind::UnverifiedNonResolving => unverified_code = true,
+                BugTaskDeliveryEvidenceKind::Ignore => {}
             }
         }
         (verified, unverified_code)

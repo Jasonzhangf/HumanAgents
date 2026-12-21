@@ -417,6 +417,137 @@ pub fn is_task_eligible_for_bug_delivery_evidence(
         })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BugTaskDeliveryEvidenceKind {
+    Ignore,
+    VerifiedDelivery,
+    UnverifiedNonResolving,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BugTaskDeliveryEvidenceFacts {
+    pub task_matches_bug_and_active_archive: bool,
+    pub eligible_for_reopen_evidence: bool,
+    pub outcome_resolves_archive: bool,
+    pub acceptance_allowed: bool,
+    pub has_file_changes_or_non_resolving_outcome: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BugTaskDeliveryEvidenceRule {
+    pub task_matches_bug_and_active_archive: Option<bool>,
+    pub eligible_for_reopen_evidence: Option<bool>,
+    pub outcome_resolves_archive: Option<bool>,
+    pub acceptance_allowed: Option<bool>,
+    pub has_file_changes_or_non_resolving_outcome: Option<bool>,
+    pub kind: BugTaskDeliveryEvidenceKind,
+}
+
+// @table:decisions object=BugTaskDeliveryEvidence module=bug-lifecycle
+pub const BUG_TASK_DELIVERY_EVIDENCE_TABLE: &[BugTaskDeliveryEvidenceRule] = &[
+    BugTaskDeliveryEvidenceRule {
+        task_matches_bug_and_active_archive: Some(false),
+        eligible_for_reopen_evidence: None,
+        outcome_resolves_archive: None,
+        acceptance_allowed: None,
+        has_file_changes_or_non_resolving_outcome: None,
+        kind: BugTaskDeliveryEvidenceKind::Ignore,
+    },
+    BugTaskDeliveryEvidenceRule {
+        task_matches_bug_and_active_archive: Some(true),
+        eligible_for_reopen_evidence: Some(true),
+        outcome_resolves_archive: Some(true),
+        acceptance_allowed: Some(true),
+        has_file_changes_or_non_resolving_outcome: None,
+        kind: BugTaskDeliveryEvidenceKind::VerifiedDelivery,
+    },
+    BugTaskDeliveryEvidenceRule {
+        task_matches_bug_and_active_archive: Some(true),
+        eligible_for_reopen_evidence: Some(false),
+        outcome_resolves_archive: None,
+        acceptance_allowed: None,
+        has_file_changes_or_non_resolving_outcome: Some(true),
+        kind: BugTaskDeliveryEvidenceKind::UnverifiedNonResolving,
+    },
+    BugTaskDeliveryEvidenceRule {
+        task_matches_bug_and_active_archive: Some(true),
+        eligible_for_reopen_evidence: Some(true),
+        outcome_resolves_archive: Some(false),
+        acceptance_allowed: None,
+        has_file_changes_or_non_resolving_outcome: Some(true),
+        kind: BugTaskDeliveryEvidenceKind::UnverifiedNonResolving,
+    },
+    BugTaskDeliveryEvidenceRule {
+        task_matches_bug_and_active_archive: Some(true),
+        eligible_for_reopen_evidence: Some(true),
+        outcome_resolves_archive: Some(true),
+        acceptance_allowed: Some(false),
+        has_file_changes_or_non_resolving_outcome: Some(true),
+        kind: BugTaskDeliveryEvidenceKind::UnverifiedNonResolving,
+    },
+    BugTaskDeliveryEvidenceRule {
+        task_matches_bug_and_active_archive: Some(true),
+        eligible_for_reopen_evidence: Some(false),
+        outcome_resolves_archive: None,
+        acceptance_allowed: None,
+        has_file_changes_or_non_resolving_outcome: Some(false),
+        kind: BugTaskDeliveryEvidenceKind::Ignore,
+    },
+    BugTaskDeliveryEvidenceRule {
+        task_matches_bug_and_active_archive: Some(true),
+        eligible_for_reopen_evidence: Some(true),
+        outcome_resolves_archive: Some(false),
+        acceptance_allowed: None,
+        has_file_changes_or_non_resolving_outcome: Some(false),
+        kind: BugTaskDeliveryEvidenceKind::Ignore,
+    },
+    BugTaskDeliveryEvidenceRule {
+        task_matches_bug_and_active_archive: Some(true),
+        eligible_for_reopen_evidence: Some(true),
+        outcome_resolves_archive: Some(true),
+        acceptance_allowed: Some(false),
+        has_file_changes_or_non_resolving_outcome: Some(false),
+        kind: BugTaskDeliveryEvidenceKind::Ignore,
+    },
+];
+
+pub fn classify_bug_task_delivery_evidence(
+    facts: BugTaskDeliveryEvidenceFacts,
+) -> BugTaskDeliveryEvidenceKind {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::find_rule(BUG_TASK_DELIVERY_EVIDENCE_TABLE, |r| {
+        m(
+            r.task_matches_bug_and_active_archive,
+            facts.task_matches_bug_and_active_archive,
+        ) && m(
+            r.eligible_for_reopen_evidence,
+            facts.eligible_for_reopen_evidence,
+        ) && m(r.outcome_resolves_archive, facts.outcome_resolves_archive)
+            && m(r.acceptance_allowed, facts.acceptance_allowed)
+            && m(
+                r.has_file_changes_or_non_resolving_outcome,
+                facts.has_file_changes_or_non_resolving_outcome,
+            )
+    })
+    .expect("unique table rule")
+    .expect("BUG_TASK_DELIVERY_EVIDENCE_TABLE must be complete")
+    .kind
+}
+
+pub fn is_non_resolving_bug_delivery_outcome(
+    outcome: Option<ha_types::DeliveryOutcome>,
+) -> bool {
+    matches!(
+        outcome,
+        Some(
+            ha_types::DeliveryOutcome::PlanProposed
+                | ha_types::DeliveryOutcome::ExecutedPendingReview
+                | ha_types::DeliveryOutcome::Rejected
+        )
+    )
+}
+
 /// Evaluates `BUG_CLOSE_ADJUDICATION_TABLE` via `appsdk_table_engine::find_rule` (`Mode::Unique`).
 pub fn adjudicate_bug_close(
     facts: BugCloseAdjudicationFacts,
@@ -1064,5 +1195,54 @@ mod tests {
             bug_transitions().transition(BugState::Closed, BugOp::DispatchTicket, &()),
             Err("ONTOLOGY_TRANSITION_MISSING")
         );
+    }
+
+    #[test]
+    fn bug_task_delivery_evidence_table_covers_all_32_combinations_uniquely() {
+        for task_matches_bug_and_active_archive in [false, true] {
+            for eligible_for_reopen_evidence in [false, true] {
+                for outcome_resolves_archive in [false, true] {
+                    for acceptance_allowed in [false, true] {
+                        for has_file_changes_or_non_resolving_outcome in [false, true] {
+                            let actual = classify_bug_task_delivery_evidence(
+                                BugTaskDeliveryEvidenceFacts {
+                                    task_matches_bug_and_active_archive,
+                                    eligible_for_reopen_evidence,
+                                    outcome_resolves_archive,
+                                    acceptance_allowed,
+                                    has_file_changes_or_non_resolving_outcome,
+                                },
+                            );
+                            let expected = if !task_matches_bug_and_active_archive {
+                                BugTaskDeliveryEvidenceKind::Ignore
+                            } else if eligible_for_reopen_evidence
+                                && outcome_resolves_archive
+                                && acceptance_allowed
+                            {
+                                BugTaskDeliveryEvidenceKind::VerifiedDelivery
+                            } else if has_file_changes_or_non_resolving_outcome {
+                                BugTaskDeliveryEvidenceKind::UnverifiedNonResolving
+                            } else {
+                                BugTaskDeliveryEvidenceKind::Ignore
+                            };
+                            assert_eq!(actual, expected);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(is_non_resolving_bug_delivery_outcome(Some(
+            ha_types::DeliveryOutcome::PlanProposed
+        )));
+        assert!(is_non_resolving_bug_delivery_outcome(Some(
+            ha_types::DeliveryOutcome::ExecutedPendingReview
+        )));
+        assert!(is_non_resolving_bug_delivery_outcome(Some(
+            ha_types::DeliveryOutcome::Rejected
+        )));
+        assert!(!is_non_resolving_bug_delivery_outcome(Some(
+            ha_types::DeliveryOutcome::VerifiedDelivered
+        )));
+        assert!(!is_non_resolving_bug_delivery_outcome(None));
     }
 }
