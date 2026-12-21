@@ -1,0 +1,68 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/chip-z2k-intake-close-settlement-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-Z2K-INTAKE-CLOSE-SETTLEMENT-ZERO-BRANCH",
+  "root_cause_layer": "circuit_wiring",
+  "covered_files": [
+    "appsdk/chip-change-receipt-z2k-intake-close-settlement.json",
+    "crates/ha-operators/src/subjects/s5_close_turn_execution_plan.rs",
+    "crates/ha-operators/src/subjects/s5_turn_settlement.rs",
+    "crates/ha-operators/src/subjects/s6_intake_settlement.rs",
+    "crates/ha-operators/tests/z2k_intake_close_settlement_zero_branch_whitebox.rs",
+    "docs/chip-netlist.md",
+    "tests/release/z2k-zero-branch-intake-close-settlement.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target CARGO_NET_OFFLINE=true cargo test --offline -p ha-operators --test z2k_intake_close_settlement_zero_branch_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 4 tests\ntest z2k_close_turn_catchup_and_topology_preserved ... ok\ntest z2k_turn_settlement_warm_context_and_topology_preserved ... ok\ntest z2k_intake_slash_and_repair_behaviour_preserved ... ok\ntest z2k_target_files_declare_circuit_pure_headers ... FAILED\n\nfailures:\n\n---- z2k_target_files_declare_circuit_pure_headers stdout ----\n\nthread 'z2k_target_files_declare_circuit_pure_headers' (50405843) panicked at crates/ha-operators/tests/z2k_intake_close_settlement_zero_branch_whitebox.rs:31:9:\nsrc/subjects/s6_intake_settlement.rs must declare // @chip:circuit-pure\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    z2k_target_files_declare_circuit_pure_headers\n\ntest result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s\n     Running tests/z2k_intake_close_settlement_zero_branch_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/z2k_intake_close_settlement_zero_branch_whitebox-f19198f7e3821f16)\nerror: test failed, to rerun pass `-p ha-operators --test z2k_intake_close_settlement_zero_branch_whitebox`\n",
+    "ran_at": "2026-12-21T15:03:08Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/z2k-zero-branch-intake-close-settlement.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "-turn execution and turn settlement circuits pass @chip:circuit-pure --enforce-zero-branch\nnot ok 1 - Z2K: intake settlement, close-turn execution and turn settlement circuits pass @chip:circuit-pure --enforce-zero-branch\n  ---\n  duration_ms: 3309.066541\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/chip-z2k-intake-close-settlement-20261221/tests/release/z2k-zero-branch-intake-close-settlement.test.mjs:15:1'\n  failureType: 'testCodeFailure'\n  error: 'crates/ha-operators/src/subjects/s6_intake_settlement.rs must be circuit-pure'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/chip-z2k-intake-close-settlement-20261221/tests/release/z2k-zero-branch-intake-close-settlement.test.mjs:33:12)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3387.094125\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-21T15:03:11Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target CARGO_NET_OFFLINE=true cargo test --offline -p ha-operators --test z2k_intake_close_settlement_zero_branch_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 4 tests\ntest z2k_close_turn_catchup_and_topology_preserved ... ok\ntest z2k_turn_settlement_warm_context_and_topology_preserved ... ok\ntest z2k_intake_slash_and_repair_behaviour_preserved ... ok\ntest z2k_target_files_declare_circuit_pure_headers ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.23s\n     Running tests/z2k_intake_close_settlement_zero_branch_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/z2k_intake_close_settlement_zero_branch_whitebox-f19198f7e3821f16)\n",
+    "ran_at": "2026-12-21T15:18:12Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/z2k-zero-branch-intake-close-settlement.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: Z2K: intake settlement, close-turn execution and turn settlement circuits pass @chip:circuit-pure --enforce-zero-branch\nok 1 - Z2K: intake settlement, close-turn execution and turn settlement circuits pass @chip:circuit-pure --enforce-zero-branch\n  ---\n  duration_ms: 40330.284958\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 40420.360792\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-21T15:18:53Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 618,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "circuit_pure_files": 32,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 296,
+    "permissions": 214,
+    "sealed_refs": 8,
+    "indexed_files": 233,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 5,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-21T15:18:57Z",
+  "bug_bound_at": "2026-12-21T15:03:11Z",
+  "verified_at": "2026-12-21T15:18:57Z"
+}
