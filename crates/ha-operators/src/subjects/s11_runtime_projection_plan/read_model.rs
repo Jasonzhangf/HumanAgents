@@ -1,19 +1,24 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::{cmp, logic, mux};
 
 pub fn normalize_non_waiting_task_owner(effective: &mut TaskSnapshot) {
-    if effective.status != TaskStatus::Waiting
-        && effective
+    logic::and(
+        cmp::ne(effective.status, TaskStatus::Waiting),
+        effective
             .current_owner
             .as_deref()
             .map(|o| o.trim().is_empty() || o == "user")
-            .unwrap_or(true)
-    {
+            .unwrap_or(true),
+    )
+    .then(|| {
         effective.current_owner = effective
             .agent_key
             .clone()
             .or_else(|| effective.creator_id.clone())
             .or_else(|| Some(DEFAULT_CEO_AGENT_KEY.to_string()));
-    }
+    })
+    .unwrap_or(());
 }
 
 pub fn resolve_projected_task_semantic_stage(
@@ -23,16 +28,20 @@ pub fn resolve_projected_task_semantic_stage(
     has_live_subtasks: bool,
     has_live_reviewer: bool,
 ) -> String {
-    if pending_managed_exec_count > 0 && effective.status != TaskStatus::Running {
-        return if pending_managed_exec_count > 1 {
-            format!("等待 {pending_managed_exec_count} 个后台命令完成")
-        } else {
-            "等待后台命令完成".to_string()
-        };
-    }
-    if waiting_on_timer {
+    let pending_managed = logic::and(
+        pending_managed_exec_count > 0,
+        cmp::ne(effective.status, TaskStatus::Running),
+    );
+    let Some(()) = logic::not(pending_managed).then_some(()) else {
+        return mux::mux2_owned(
+            pending_managed_exec_count > 1,
+            format!("等待 {pending_managed_exec_count} 个后台命令完成"),
+            "等待后台命令完成".to_string(),
+        );
+    };
+    let Some(()) = logic::not(waiting_on_timer).then_some(()) else {
         return "等待定时唤醒".to_string();
-    }
+    };
     let waiting_semantic_facts = WaitingSemanticFacts {
         status: Some(effective.status),
         has_live_reviewer,
@@ -47,25 +56,28 @@ pub fn resolve_projected_task_semantic_stage(
         awaits_review: effective.delivery_outcome == Some(DeliveryOutcome::ExecutedPendingReview)
             || effective.stage == Some(TaskStage::ReadyForReview),
     };
-    if let Some(stage) = resolve_waiting_semantic_stage(waiting_semantic_facts) {
-        stage.to_string()
-    } else {
-        resolve_task_semantic_stage(effective.status, effective.stage).to_string()
-    }
+    resolve_waiting_semantic_stage(waiting_semantic_facts)
+        .map(|stage| stage.to_string())
+        .unwrap_or_else(|| {
+            resolve_task_semantic_stage(effective.status, effective.stage).to_string()
+        })
 }
 
 fn advance_rfc3339_slot(slot: &mut Option<String>, event_ts: &str) {
     let parsed_new = parse_utc_rfc3339(event_ts);
     let parsed_old = slot.as_deref().and_then(parse_utc_rfc3339);
-    let should_advance = match (parsed_new, parsed_old) {
-        (Some(new_dt), Some(old_dt)) => new_dt > old_dt,
-        (Some(_), None) => true,
-        (None, None) => !event_ts.trim().is_empty(),
-        (None, Some(_)) => false,
+    let should_advance = 'advance: {
+        let Some(new_dt) = parsed_new else {
+            break 'advance parsed_old.is_none() && !event_ts.trim().is_empty();
+        };
+        let Some(old_dt) = parsed_old else {
+            break 'advance true;
+        };
+        break 'advance new_dt > old_dt;
     };
-    if should_advance {
-        *slot = Some(event_ts.to_string());
-    }
+    should_advance
+        .then(|| *slot = Some(event_ts.to_string()))
+        .unwrap_or(());
 }
 
 pub fn advance_task_real_progress_stats(
@@ -76,15 +88,18 @@ pub fn advance_task_real_progress_stats(
     step_label: Option<&str>,
     max_step_chars: usize,
 ) {
-    if let Some(lbl) = step_label.map(str::trim).filter(|s| !s.is_empty()) {
-        entry.last_step_label = Some(lbl.chars().take(max_step_chars).collect());
-    }
-    if is_progress {
-        advance_rfc3339_slot(&mut entry.last_activity_at, event_ts);
-    }
-    if is_progress || is_execution_activity {
-        advance_rfc3339_slot(&mut entry.last_execution_at, event_ts);
-    }
+    step_label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|lbl| {
+            entry.last_step_label = Some(lbl.chars().take(max_step_chars).collect());
+        });
+    is_progress
+        .then(|| advance_rfc3339_slot(&mut entry.last_activity_at, event_ts))
+        .unwrap_or(());
+    logic::or(is_progress, is_execution_activity)
+        .then(|| advance_rfc3339_slot(&mut entry.last_execution_at, event_ts))
+        .unwrap_or(());
 }
 
 pub fn project_enabled_provider_pool_json(
@@ -97,28 +112,33 @@ pub fn project_enabled_provider_pool_json(
     let def_id = default_provider_id
         .map(|id| canonical_provider_id(id).to_string())
         .filter(|id| provider_pool.get(id).map(|e| e.enabled).unwrap_or(false))
-        .unwrap_or_else(|| match default_protocol {
-            ProviderProtocol::Anthropic => "rcc-anthropic".to_string(),
-            ProviderProtocol::OpenAiChat => "rcc-openai-chat".to_string(),
-            ProviderProtocol::Responses | ProviderProtocol::CodexResponses => {
-                "rcc-responses".to_string()
-            }
+        .unwrap_or_else(|| {
+            mux::mux2_owned(
+                cmp::eq(default_protocol, ProviderProtocol::Anthropic),
+                "rcc-anthropic".to_string(),
+                mux::mux2_owned(
+                    cmp::eq(default_protocol, ProviderProtocol::OpenAiChat),
+                    "rcc-openai-chat".to_string(),
+                    "rcc-responses".to_string(),
+                ),
+            )
         });
     let mut list: Vec<Value> = provider_pool
         .values()
         .filter(|e| e.enabled)
         .map(|e| {
-            let oauth_authorized = if e.kind == "codex-oauth" {
-                Some(codex_oauth_authorized.get(&e.id).copied().unwrap_or(false))
-            } else {
-                None
-            };
+            let oauth_authorized = cmp::eq(e.kind.as_str(), "codex-oauth")
+                .then(|| codex_oauth_authorized.get(&e.id).copied().unwrap_or(false));
             json!({
                 "id": e.id,
                 "kind": e.kind,
                 "label": e.label,
                 "model": e.model.clone().unwrap_or_else(|| {
-                    if e.kind == "http" { default_model.to_string() } else { String::new() }
+                    mux::mux2_owned(
+                        cmp::eq(e.kind.as_str(), "http"),
+                        default_model.to_string(),
+                        String::new(),
+                    )
                 }),
                 "protocol": e.protocol,
                 "oauthAuthorized": oauth_authorized,
@@ -198,16 +218,17 @@ pub fn synthesize_scope_status_json(
             .get(t.snapshot.task_id.as_str())
             .map(|f| f.effective_status)
             .unwrap_or(t.snapshot.status);
-        match eff_status {
-            TaskStatus::Running => running_count += 1,
-            TaskStatus::Queued => queued_count += 1,
-            TaskStatus::Created => created_count += 1,
-            TaskStatus::Blocked | TaskStatus::Waiting => blocked_count += 1,
-            TaskStatus::Succeeded => succeeded_count += 1,
-            TaskStatus::Stopped => stopped_count += 1,
-            TaskStatus::Failed => failed_count += 1,
-            TaskStatus::ReadyForReview => {}
-        }
+        cmp::eq(eff_status, TaskStatus::Running).then(|| running_count += 1);
+        cmp::eq(eff_status, TaskStatus::Queued).then(|| queued_count += 1);
+        cmp::eq(eff_status, TaskStatus::Created).then(|| created_count += 1);
+        logic::or(
+            cmp::eq(eff_status, TaskStatus::Blocked),
+            cmp::eq(eff_status, TaskStatus::Waiting),
+        )
+        .then(|| blocked_count += 1);
+        cmp::eq(eff_status, TaskStatus::Succeeded).then(|| succeeded_count += 1);
+        cmp::eq(eff_status, TaskStatus::Stopped).then(|| stopped_count += 1);
+        cmp::eq(eff_status, TaskStatus::Failed).then(|| failed_count += 1);
     }
     let active_count = running_count + queued_count + created_count;
 
@@ -257,37 +278,45 @@ pub fn synthesize_scope_status_json(
                 .projects
                 .iter()
                 .filter(|p| {
-                    admitted.can_see_foreign_projects
-                        || (!caller_proj_id.is_empty() && caller_proj_id == p.id)
+                    logic::or(
+                        admitted.can_see_foreign_projects,
+                        logic::and(
+                            !caller_proj_id.is_empty(),
+                            cmp::eq(caller_proj_id, p.id.as_str()),
+                        ),
+                    )
                 })
                 .map(|p| {
-                    if !caller_proj_id.is_empty() && caller_proj_id == p.id {
-                        json!({
-                            "projectId": p.id,
-                            "name": p.name,
-                            "cwd": p.cwd,
-                            "explicitAgentKey": agent_key_for_project(&p.id, ConsoleAgentRole::Explicit),
-                            "implicitAgentKey": agent_key_for_project(&p.id, ConsoleAgentRole::Implicit),
+                    let is_caller_project =
+                        logic::and(!caller_proj_id.is_empty(), cmp::eq(caller_proj_id, p.id.as_str()));
+                    is_caller_project
+                        .then(|| {
+                            json!({
+                                "projectId": p.id,
+                                "name": p.name,
+                                "cwd": p.cwd,
+                                "explicitAgentKey": agent_key_for_project(&p.id, ConsoleAgentRole::Explicit),
+                                "implicitAgentKey": agent_key_for_project(&p.id, ConsoleAgentRole::Implicit),
+                            })
                         })
-                    } else {
-                        json!({
-                            "projectId": p.id,
-                            "name": p.name,
-                            "cwd": p.cwd,
-                            "explicitAgentKey": agent_key_for_project(&p.id, ConsoleAgentRole::Explicit),
+                        .unwrap_or_else(|| {
+                            json!({
+                                "projectId": p.id,
+                                "name": p.name,
+                                "cwd": p.cwd,
+                                "explicitAgentKey": agent_key_for_project(&p.id, ConsoleAgentRole::Explicit),
+                            })
                         })
-                    }
                 })
                 .collect();
-            if !admitted.can_see_foreign_projects && projs.is_empty() {
-                return None;
-            }
-            Some(json!({
-                "workspaceId": w.id,
-                "name": w.name,
-                "cwd": w.cwd,
-                "projects": projs,
-            }))
+            logic::or(admitted.can_see_foreign_projects, !projs.is_empty()).then(|| {
+                json!({
+                    "workspaceId": w.id,
+                    "name": w.name,
+                    "cwd": w.cwd,
+                    "projects": projs,
+                })
+            })
         })
         .collect();
 
@@ -407,8 +436,14 @@ pub fn synthesize_unified_board_lanes_json(
             .collect()
     };
     let mut lanes = Map::new();
-    lanes.insert("running".into(), json!(lane(ProjectedBoardLaneKind::Running)));
-    lanes.insert("waiting".into(), json!(lane(ProjectedBoardLaneKind::Waiting)));
+    lanes.insert(
+        "running".into(),
+        json!(lane(ProjectedBoardLaneKind::Running)),
+    );
+    lanes.insert(
+        "waiting".into(),
+        json!(lane(ProjectedBoardLaneKind::Waiting)),
+    );
     lanes.insert(
         "readyForReview".into(),
         json!(lane(ProjectedBoardLaneKind::ReadyForReview)),
@@ -471,4 +506,3 @@ pub fn synthesize_agent_sessions_summary_json(
         "tasks": agent_tasks_json,
     })
 }
-

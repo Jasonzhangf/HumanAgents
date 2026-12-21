@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S3 / S9 Cross-Machine Cluster Ticket Sync & Provider Error Intake Planner
 //! (`S3_CLUSTER_TICKET_SYNC_PLAN`):
 //! pure, zero-IO `#[appsdk_chip_compiler::compile_chips(typed)]` `CompositeChip` circuits and
@@ -13,13 +14,13 @@
 //! 3. `S9ProviderErrorIntakePlan`:
 //!    `DeduplicateOpenCeoMonitorTask -> SynthesizeCeoProviderRepairDirective`
 
-use crate::l0_shared::{L0IdempotencyGate, l0_idempotency_gate};
 use crate::cluster_op::{
     apply_ticket_report, ClusterEnvelope, ClusterNodeRole, ClusterState, ClusterTicketDispatch,
     ClusterTicketReport, CrossMachineTicketRecord, CrossMachineTicketStatus,
     PendingClusterOutboxItem, CLUSTER_TICKET_DISPATCH_PROTOCOL, CLUSTER_TICKET_REPORT_PROTOCOL,
 };
 use crate::fsm::classify_ticket_dispatch_kind;
+use crate::l0_shared::{l0_idempotency_gate, L0IdempotencyGate};
 use crate::review_op::{adjudicate_remote_engineering_delivery, ReviewReportFileFact};
 use appsdk_chip_compiler::compile_chips;
 use appsdk_table_engine::find_rule;
@@ -29,6 +30,7 @@ use ha_types::{
     DEFAULT_GLOBAL_PROJECT_ID,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic, mux};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -82,8 +84,12 @@ pub struct RemoteTicketReportRecoveryStateRow {
 
 // @table:decisions object=RemoteTicketRecoveryStates module=s3_cluster_ticket_sync
 pub const REMOTE_TICKET_REPORT_RECOVERY_STATES: &[RemoteTicketReportRecoveryStateRow] = &[
-    RemoteTicketReportRecoveryStateRow { status: CrossMachineTicketStatus::Dispatched },
-    RemoteTicketReportRecoveryStateRow { status: CrossMachineTicketStatus::Accepted },
+    RemoteTicketReportRecoveryStateRow {
+        status: CrossMachineTicketStatus::Dispatched,
+    },
+    RemoteTicketReportRecoveryStateRow {
+        status: CrossMachineTicketStatus::Accepted,
+    },
 ];
 
 // @table:decisions object=RemoteTicketDirection module=s3_cluster_ticket_sync
@@ -121,9 +127,10 @@ pub fn evaluate_cluster_ticket_delivery_facts_pure(
     String,
 > {
     let admission = classify_ticket_dispatch_kind(&remote.kind)?;
-    if status != "completed" || !admission.requires_review {
+    let needs_review_return = logic::and(cmp::eq(status, "completed"), admission.requires_review);
+    let Some(()) = needs_review_return.then_some(()) else {
         return Ok((None, None, None));
-    }
+    };
     let local_ticket =
         local_ticket.ok_or_else(|| "engineering return has no local ticket record".to_string())?;
     let task_id = local_ticket
@@ -150,11 +157,11 @@ pub fn evaluate_cluster_ticket_delivery_facts_pure(
         .ok_or_else(|| {
             "engineering return requires a current independent ReviewReceipt".to_string()
         })?;
-    let (report_path, report_bytes) =
-        match preprobed_report_fact.unwrap_or(ReviewReportFileFact::MissingPath) {
-            ReviewReportFileFact::Valid { path, bytes } => (path, bytes),
-            fact => return Err(fact.describe_failure()),
-        };
+    let fact = preprobed_report_fact.unwrap_or(ReviewReportFileFact::MissingPath);
+    let ReviewReportFileFact::Valid { path, bytes } = &fact else {
+        return Err(fact.describe_failure());
+    };
+    let (report_path, report_bytes) = (path.clone(), *bytes);
     let proof = RemoteDeliveryProof {
         task_id: task_id.to_string(),
         delivery_version: task.delivery_version,
@@ -184,19 +191,29 @@ pub fn validate_existing_origin_ticket_for_dispatch(
     bug_ids: &[String],
 ) -> Result<(), String> {
     let expected_assignee = format!("remote:{target_node_id}");
-    if existing.project_id != project_id
-        || existing.kind != kind
-        || existing.title != clean_title
-        || existing.description != clean_directive
-        || existing.from_task_id.as_deref() != Some(origin_task_id.trim())
-        || existing.assignee_agent_key != expected_assignee
-        || existing.bug_ids != bug_ids
-        || existing.status.is_terminal()
-    {
+    let mismatched = logic::or3(
+        cmp::ne(existing.project_id.as_str(), project_id),
+        cmp::ne(existing.kind.as_str(), kind),
+        cmp::ne(existing.title.as_str(), clean_title),
+    ) || logic::or3(
+        cmp::ne(existing.description.as_str(), clean_directive),
+        cmp::ne(
+            existing.from_task_id.as_deref(),
+            Some(origin_task_id.trim()),
+        ),
+        cmp::ne(
+            existing.assignee_agent_key.as_str(),
+            expected_assignee.as_str(),
+        ),
+    ) || logic::or(
+        cmp::ne(existing.bug_ids.as_slice(), bug_ids),
+        existing.status.is_terminal(),
+    );
+    let Some(()) = logic::not(mismatched).then_some(()) else {
         return Err(
             "existing origin Ticket does not match the requested cross-machine dispatch".into(),
         );
-    }
+    };
     Ok(())
 }
 
@@ -223,9 +240,9 @@ pub fn build_cluster_ticket_dispatch_and_record(
     ),
     String,
 > {
-    if cluster.role != ClusterNodeRole::ActiveCeo {
+    let Some(()) = cmp::eq(cluster.role, ClusterNodeRole::ActiveCeo).then_some(()) else {
         return Err("only active_ceo can originate cross-machine ticket dispatch".into());
-    }
+    };
     let project_name = cluster
         .peers
         .get(target_node_id)
@@ -242,11 +259,11 @@ pub fn build_cluster_ticket_dispatch_and_record(
         project_id: project_id.to_string(),
         project_name: project_name.clone(),
         title: clean_title.to_string(),
-        directive: if clean_directive.is_empty() {
-            clean_title.to_string()
-        } else {
-            clean_directive.to_string()
-        },
+        directive: mux::mux2_owned(
+            clean_directive.is_empty(),
+            clean_title.to_string(),
+            clean_directive.to_string(),
+        ),
         lease_epoch: cluster.lease_epoch,
         sent_at_ms: now_ms,
         kind: kind.to_string(),
@@ -305,12 +322,14 @@ pub fn build_cluster_ticket_report_and_outbox(
         .remote_tickets
         .get(&captured_rec.ticket_id)
         .ok_or_else(|| format!("remote ticket not found: {requested_ticket_id}"))?;
-    if current.issuer_node_id != captured_rec.issuer_node_id
-        || current.local_task_id != captured_rec.local_task_id
-        || current.project_id != captured_rec.project_id
-    {
+    let binding_changed = logic::or3(
+        cmp::ne(&current.issuer_node_id, &captured_rec.issuer_node_id),
+        cmp::ne(&current.local_task_id, &captured_rec.local_task_id),
+        cmp::ne(&current.project_id, &captured_rec.project_id),
+    );
+    let Some(()) = logic::not(binding_changed).then_some(()) else {
         return Err("remote Ticket binding changed while delivery facts were captured".into());
-    }
+    };
     let canonical_tid = captured_rec.ticket_id.clone();
     let idempotency_key = format!("report:{canonical_tid}:{status}:{}", cluster.lease_epoch);
     let msg_id = format!("ctr-{}", idempotency_key.replace(':', "-"));
@@ -358,7 +377,7 @@ pub fn adjudicate_post_evidence_ticket_resolution(
     is_exempt_simple_kind: bool,
     has_persisted_report_id: bool,
 ) -> Result<PostEvidenceTicketResolutionPlan, String> {
-    if !is_exempt_simple_kind {
+    let Some(()) = is_exempt_simple_kind.then_some(()) else {
         let outcome = report
             .delivery_outcome
             .ok_or_else(|| "engineering report is missing delivery outcome".to_string())?;
@@ -366,37 +385,43 @@ pub fn adjudicate_post_evidence_ticket_resolution(
             .review_receipt
             .as_ref()
             .ok_or_else(|| "engineering report is missing ReviewReceipt".to_string())?;
-        let settled = settled_after_evidence.ok_or_else(|| {
-            "origin ticket disappeared while attaching ReviewReceipt".to_string()
-        })?;
-        if settled.status.is_terminal() {
-            if settled.resolution.as_deref() != Some(report.summary.as_str())
-                || !settled
-                    .review_receipts
-                    .iter()
-                    .any(|saved| saved.receipt_id == receipt.receipt_id)
-                || !has_persisted_report_id
-            {
-                return Err("origin ticket has a conflicting prior settlement".into());
-            }
-            Ok(PostEvidenceTicketResolutionPlan::AlreadySettledIdempotent)
-        } else {
-            Ok(PostEvidenceTicketResolutionPlan::Resolve {
+        let settled = settled_after_evidence
+            .ok_or_else(|| "origin ticket disappeared while attaching ReviewReceipt".to_string())?;
+        let Some(()) = settled.status.is_terminal().then_some(()) else {
+            return Ok(PostEvidenceTicketResolutionPlan::Resolve {
                 outcome: Some(outcome),
-            })
-        }
-    } else if ticket_before.status.is_terminal() {
-        if ticket_before.resolution.as_deref() != Some(report.summary.as_str())
-            || !has_persisted_report_id
-        {
+            });
+        };
+        let saved_matches = settled
+            .review_receipts
+            .iter()
+            .any(|saved| saved.receipt_id == receipt.receipt_id);
+        let conflicting = logic::or3(
+            cmp::ne(settled.resolution.as_deref(), Some(report.summary.as_str())),
+            !saved_matches,
+            !has_persisted_report_id,
+        );
+        let Some(()) = logic::not(conflicting).then_some(()) else {
             return Err("origin ticket has a conflicting prior settlement".into());
-        }
-        Ok(PostEvidenceTicketResolutionPlan::AlreadySettledIdempotent)
-    } else {
-        Ok(PostEvidenceTicketResolutionPlan::Resolve {
+        };
+        return Ok(PostEvidenceTicketResolutionPlan::AlreadySettledIdempotent);
+    };
+    let Some(()) = ticket_before.status.is_terminal().then_some(()) else {
+        return Ok(PostEvidenceTicketResolutionPlan::Resolve {
             outcome: report.delivery_outcome,
-        })
-    }
+        });
+    };
+    let conflicting = logic::or(
+        cmp::ne(
+            ticket_before.resolution.as_deref(),
+            Some(report.summary.as_str()),
+        ),
+        !has_persisted_report_id,
+    );
+    let Some(()) = logic::not(conflicting).then_some(()) else {
+        return Err("origin ticket has a conflicting prior settlement".into());
+    };
+    Ok(PostEvidenceTicketResolutionPlan::AlreadySettledIdempotent)
 }
 
 /// Resolves `(is_active_ceo, local_node_id, active_ceo_node_id, ceo_http_base_url)` from cluster state.
@@ -432,21 +457,21 @@ pub fn resolve_cluster_active_ceo_route(
 
 /// Guard preventing recursive CEO provider-error self-escalation loops on the Active CEO node.
 pub fn should_skip_recursive_ceo_provider_error(report: &ProviderErrorReport) -> bool {
-    report.agent_key == DEFAULT_CEO_AGENT_KEY || report.task_title.starts_with("Provider 异常处置：")
+    report.agent_key == DEFAULT_CEO_AGENT_KEY
+        || report.task_title.starts_with("Provider 异常处置：")
 }
 
 /// Resolves target peer node IDs for `relay_cluster_envelope_to_peers`.
 pub fn resolve_peer_relay_targets(cluster: &ClusterState, env: &ClusterEnvelope) -> Vec<String> {
-    if let Some(ref to) = env.to_node_id {
-        vec![to.clone()]
-    } else {
-        cluster
+    let Some(to) = env.to_node_id.as_ref() else {
+        return cluster
             .peers
             .values()
-            .filter(|p| p.online && p.node_id != cluster.local_node_id)
+            .filter(|p| logic::and(p.online, cmp::ne(&p.node_id, &cluster.local_node_id)))
             .map(|p| p.node_id.clone())
-            .collect()
-    }
+            .collect();
+    };
+    vec![to.clone()]
 }
 
 /// Pure formatting plan for multi-level remote `ask.agent` escalation to Active CEO.
@@ -465,11 +490,11 @@ pub fn plan_remote_ask_to_ceo_forward(
     question: &str,
     options: &[String],
 ) -> RemoteAskForwardPlan {
-    let opts_block = if options.is_empty() {
-        String::new()
-    } else {
-        format!("\n可选方案：{}", options.join(" / "))
-    };
+    let opts_block = mux::mux2_owned(
+        options.is_empty(),
+        String::new(),
+        format!("\n可选方案：{}", options.join(" / ")),
+    );
     let subject = format!("[远程节点请示 · {source_node_id}] {task_title}");
     let body = format!(
         "来源节点：{source_node_id}\n来源 Agent：{agent_key}\n远端任务：{task_id}\n\n请示内容：\n{question}{opts_block}\n\n请全局 CEO 按紧急程度自主裁决并回复/处置；做出决策后向用户简短汇报，仅在确实紧急或无法自决时再通知询问用户。"
@@ -492,12 +517,10 @@ pub fn build_remote_agent_comm_op_request_pure(
 ) -> (String, Value) {
     let mut encoded_from = String::with_capacity(from_agent_key.len() + 8);
     for b in from_agent_key.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                encoded_from.push(b as char);
-            }
-            _ => encoded_from.push_str(&format!("%{b:02X}")),
-        }
+        let unreserved =
+            b.is_ascii_alphanumeric() || logic::or3(b == b'-', b == b'_', b == b'.') || b == b'~';
+        unreserved.then(|| encoded_from.push(b as char));
+        logic::not(unreserved).then(|| encoded_from.push_str(&format!("%{b:02X}")));
     }
     let base = base_url.trim().trim_end_matches('/');
     let url = format!("{base}/api/op/agent/{encoded_from}");
@@ -552,9 +575,9 @@ fn classify_recoverable_inbound_direction(
         state.status == ctx.remote.status
     })
     .map_err(|error| error.to_string())?;
-    if recoverable.is_none() {
+    let Some(()) = recoverable.is_some().then_some(()) else {
         return Ok(ClassifiedRecoveryDirection::Skip);
-    }
+    };
     let issuer_is_local = ctx.remote.issuer_node_id == ctx.local_node_id;
     let target_is_local = ctx.remote.target_node_id == ctx.local_node_id;
     let direction = find_rule(
@@ -571,19 +594,25 @@ fn classify_recoverable_inbound_direction(
         )
     })?
     .2;
-    match direction {
-        RemoteTicketReportDirection::Outbound | RemoteTicketReportDirection::Unrelated => {
-            if req.enforce_inbound_only || direction == RemoteTicketReportDirection::Unrelated {
-                Ok(ClassifiedRecoveryDirection::Skip)
-            } else {
-                Ok(ClassifiedRecoveryDirection::InboundRecoverable)
-            }
-        }
-        RemoteTicketReportDirection::Invalid => Err(format!(
+    'direction: {
+        let RemoteTicketReportDirection::Invalid = direction else {
+            let RemoteTicketReportDirection::Inbound = direction else {
+                let skip = logic::or(
+                    req.enforce_inbound_only,
+                    cmp::eq(direction, RemoteTicketReportDirection::Unrelated),
+                );
+                break 'direction Ok(mux::mux2_owned(
+                    skip,
+                    ClassifiedRecoveryDirection::Skip,
+                    ClassifiedRecoveryDirection::InboundRecoverable,
+                ));
+            };
+            break 'direction Ok(ClassifiedRecoveryDirection::InboundRecoverable);
+        };
+        break 'direction Err(format!(
             "invalid self-directed Ticket: issuer={}, target={}, local={}",
             ctx.remote.issuer_node_id, ctx.remote.target_node_id, ctx.local_node_id
-        )),
-        RemoteTicketReportDirection::Inbound => Ok(ClassifiedRecoveryDirection::InboundRecoverable),
+        ));
     }
 }
 
@@ -591,19 +620,20 @@ fn resolve_local_ticket_return_payload(
     ctx: &RemoteTicketRecoveryContext<'_>,
     dir: ClassifiedRecoveryDirection,
 ) -> Result<RemoteTicketRecoveryPlan, String> {
-    if dir == ClassifiedRecoveryDirection::Skip {
+    let Some(()) = cmp::ne(dir, ClassifiedRecoveryDirection::Skip).then_some(()) else {
         return Ok(RemoteTicketRecoveryPlan::Skip);
-    }
-    let local_ticket_id = ctx.remote.local_task_id.as_deref().ok_or_else(|| {
-        "incoming Ticket is missing its local Ticket identity".to_string()
-    })?;
+    };
+    let local_ticket_id = ctx
+        .remote
+        .local_task_id
+        .as_deref()
+        .ok_or_else(|| "incoming Ticket is missing its local Ticket identity".to_string())?;
     let ticket = ctx.local_ticket.ok_or_else(|| {
         format!("incoming Ticket references missing local Ticket {local_ticket_id}")
     })?;
-    let status = find_rule(
-        REMOTE_TICKET_REPORT_STATUS_TABLE,
-        |(ticket_status, _)| *ticket_status == ticket.status,
-    )
+    let status = find_rule(REMOTE_TICKET_REPORT_STATUS_TABLE, |(ticket_status, _)| {
+        *ticket_status == ticket.status
+    })
     .map_err(|error| error.to_string())?;
     let Some((_, status)) = status else {
         return Ok(RemoteTicketRecoveryPlan::Skip);
@@ -627,7 +657,11 @@ fn resolve_local_ticket_return_payload(
 
 /// Compile-time wired S3 cross-machine terminal ticket recovery circuit (`S3RemoteTicketRecoveryPlan`).
 #[compile_chips(typed)]
-pub fn s3_remote_ticket_recovery_plan<'a>() -> impl CompositeChip<RemoteTicketRecoveryContext<'a>, RemoteTicketRecoveryRequest, RemoteTicketRecoveryPlan, > {
+pub fn s3_remote_ticket_recovery_plan<'a>() -> impl CompositeChip<
+    RemoteTicketRecoveryContext<'a>,
+    RemoteTicketRecoveryRequest,
+    RemoteTicketRecoveryPlan,
+> {
     StaticChain::bind_chips(
         "S3RemoteTicketRecoveryPlan",
         "remote_ticket_recovery_request",
@@ -743,9 +777,13 @@ fn validate_origin_and_preview_report_fsm(
     ctx: &IncomingTicketReportContext<'_>,
     req: IncomingTicketReportRequest,
 ) -> Result<PreviewedReportFsm, String> {
-    if ctx.report.origin_node_id != ctx.cluster.local_node_id {
+    let Some(()) = cmp::eq(
+        ctx.report.origin_node_id.as_str(),
+        ctx.cluster.local_node_id.as_str(),
+    )
+    .then_some(()) else {
         return Err("ticket report is addressed to a different origin node".into());
-    }
+    };
     let already_applied = ctx
         .cluster
         .remote_tickets
@@ -756,48 +794,72 @@ fn validate_origin_and_preview_report_fsm(
         });
     let mut preview = ctx.cluster.clone();
     let next_status = apply_ticket_report(&mut preview, ctx.report, req.now_epoch_ms)?;
-    if already_applied {
+    let Some(()) = logic::not(already_applied).then_some(()) else {
         return Ok(PreviewedReportFsm::Duplicate {
             ticket_id: ctx.report.ticket_id.clone(),
             next_status,
             local_ticket_settled: next_status == CrossMachineTicketStatus::Completed,
         });
-    }
+    };
     Ok(PreviewedReportFsm::Admitted { next_status })
+}
+
+fn previewed_duplicate_parts(
+    previewed: &PreviewedReportFsm,
+) -> Option<(String, CrossMachineTicketStatus, bool)> {
+    let PreviewedReportFsm::Duplicate {
+        ticket_id,
+        next_status,
+        local_ticket_settled,
+    } = previewed
+    else {
+        return None;
+    };
+    Some((ticket_id.clone(), *next_status, *local_ticket_settled))
 }
 
 fn adjudicate_pre_evidence_ticket_and_origin_task(
     ctx: &IncomingTicketReportContext<'_>,
     previewed: PreviewedReportFsm,
 ) -> Result<PreEvidenceAdjudicatedReport, String> {
-    match previewed {
-        PreviewedReportFsm::Duplicate {
+    let duplicate = previewed_duplicate_parts(&previewed);
+    let Some(()) = logic::not(duplicate.is_some()).then_some(()) else {
+        let (ticket_id, next_status, local_ticket_settled) =
+            duplicate.expect("duplicate preview checked");
+        return Ok(PreEvidenceAdjudicatedReport::Duplicate {
             ticket_id,
             next_status,
             local_ticket_settled,
-        } => Ok(PreEvidenceAdjudicatedReport::Duplicate {
-            ticket_id,
-            next_status,
-            local_ticket_settled,
-        }),
-        PreviewedReportFsm::Admitted { next_status } => {
-            let completed = if next_status == CrossMachineTicketStatus::Completed {
+        });
+    };
+    let PreviewedReportFsm::Admitted { next_status } = previewed else {
+        return Err("previewed report variant missing after duplicate check".to_string());
+    };
+    let completed = cmp::eq(next_status, CrossMachineTicketStatus::Completed)
+        .then(
+            || -> Result<Option<CompletedReportPreEvidencePlan>, String> {
                 let ticket = ctx
                     .origin_ticket
                     .ok_or_else(|| "origin ticket not found for report".to_string())?;
                 let origin_task_id = ticket.from_task_id.clone();
                 let delivery_event_id =
                     format!("remote-ticket-report:{}", ctx.report.idempotency_key);
-                if origin_task_id.is_some() {
-                    let origin_task = ctx
-                        .origin_task
-                        .ok_or_else(|| "origin task for remote report is missing".to_string())?;
-                    if (origin_task.archived || origin_task.stage == Some(TaskStage::Closed))
-                        && !ctx.origin_task_already_delivered
-                    {
-                        return Err("origin task is closed before remote report delivery".into());
-                    }
-                }
+                let origin_task = origin_task_id
+                    .is_some()
+                    .then(|| {
+                        ctx.origin_task
+                            .ok_or_else(|| "origin task for remote report is missing".to_string())
+                    })
+                    .transpose()?;
+                let closed_before_delivery = origin_task.is_some_and(|task| {
+                    logic::and(
+                        logic::or(task.archived, cmp::eq(task.stage, Some(TaskStage::Closed))),
+                        !ctx.origin_task_already_delivered,
+                    )
+                });
+                let Some(()) = logic::not(closed_before_delivery).then_some(()) else {
+                    return Err("origin task is closed before remote report delivery".into());
+                };
                 let is_exempt_simple_kind = ctx
                     .policy
                     .exempt_simple_kinds
@@ -807,101 +869,136 @@ fn adjudicate_pre_evidence_ticket_and_origin_task(
                     ctx.report.executor_node_id, ctx.report.ticket_id, ctx.report.summary,
                 );
                 let callback_summary = format!("ticket.callback: {}", ctx.report.ticket_id);
-                Some(CompletedReportPreEvidencePlan {
+                Ok(Some(CompletedReportPreEvidencePlan {
                     is_exempt_simple_kind,
                     origin_task_id,
                     delivery_event_id,
                     callback_message,
                     callback_summary,
-                })
-            } else {
-                None
-            };
-            Ok(PreEvidenceAdjudicatedReport::Validated {
-                next_status,
-                completed,
-            })
-        }
-    }
+                }))
+            },
+        )
+        .transpose()?
+        .flatten();
+    Ok(PreEvidenceAdjudicatedReport::Validated {
+        next_status,
+        completed,
+    })
+}
+
+fn adjudicated_duplicate_parts(
+    adjudicated: &PreEvidenceAdjudicatedReport,
+) -> Option<(String, CrossMachineTicketStatus, bool)> {
+    let PreEvidenceAdjudicatedReport::Duplicate {
+        ticket_id,
+        next_status,
+        local_ticket_settled,
+    } = adjudicated
+    else {
+        return None;
+    };
+    Some((ticket_id.clone(), *next_status, *local_ticket_settled))
+}
+
+fn adjudicated_validated_parts(
+    adjudicated: &PreEvidenceAdjudicatedReport,
+) -> Option<(
+    CrossMachineTicketStatus,
+    Option<CompletedReportPreEvidencePlan>,
+)> {
+    let PreEvidenceAdjudicatedReport::Validated {
+        next_status,
+        completed,
+    } = adjudicated
+    else {
+        return None;
+    };
+    Some((*next_status, completed.clone()))
 }
 
 fn synthesize_ceo_report_notification_plan(
     ctx: &IncomingTicketReportContext<'_>,
     adjudicated: PreEvidenceAdjudicatedReport,
 ) -> Result<IncomingTicketReportPlan, String> {
-    match adjudicated {
-        PreEvidenceAdjudicatedReport::Duplicate {
+    let duplicate = adjudicated_duplicate_parts(&adjudicated);
+    let Some(()) = logic::not(duplicate.is_some()).then_some(()) else {
+        let (ticket_id, next_status, local_ticket_settled) =
+            duplicate.expect("duplicate adjudication checked");
+        return Ok(IncomingTicketReportPlan::Duplicate {
             ticket_id,
             next_status,
             local_ticket_settled,
-        } => Ok(IncomingTicketReportPlan::Duplicate {
-            ticket_id,
-            next_status,
-            local_ticket_settled,
-        }),
-        PreEvidenceAdjudicatedReport::Validated {
-            next_status,
-            completed,
-        } => {
-            let status_label = match next_status {
-                CrossMachineTicketStatus::Completed => "已完成",
-                CrossMachineTicketStatus::Blocked => "受阻待决策",
-                _ => "已更新",
-            };
-            let reason_line = ctx
-                .report
-                .block_reason
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .map(|r| format!("\n阻塞原因：{r}"))
-                .unwrap_or_default();
-            let report_msg = format!(
-                "[跨机器回报 · 节点 {} · {}] {}\n{}{}",
-                ctx.report.executor_node_id,
-                status_label,
-                ctx.report.ticket_id,
-                ctx.report.summary,
-                reason_line
-            );
-            let remote_actor = format!("remote:{}", ctx.report.executor_node_id);
-            let origin_task_id = completed.as_ref().and_then(|c| c.origin_task_id.as_ref());
-            let blocked_inbox = (next_status == CrossMachineTicketStatus::Blocked).then(|| {
-                BlockedReportInboxPlan {
-                    target_agent_key: DEFAULT_CEO_AGENT_KEY.to_string(),
-                    project_id: DEFAULT_GLOBAL_PROJECT_ID.to_string(),
-                    title: format!("跨机器 Ticket {} 受阻待裁决", ctx.report.ticket_id),
-                    summary: report_msg
-                        .chars()
-                        .take(ctx.policy.inbox_summary_max_chars)
-                        .collect(),
-                    source: remote_actor.clone(),
-                    dedupe_key: format!("remote_ticket_blocked:{}", ctx.report.ticket_id),
-                    ref_ticket_id: ctx.report.ticket_id.clone(),
-                }
-            });
-            let wake_idle_ceo_on_blocked = next_status == CrossMachineTicketStatus::Blocked;
-            let notify_ceo_chat_and_comm =
-                next_status != CrossMachineTicketStatus::Completed || origin_task_id.is_none();
-            let ceo_comm_subject = format!("跨机器 Ticket {} {}", ctx.report.ticket_id, status_label);
+        });
+    };
+    let Some((next_status, completed)) = adjudicated_validated_parts(&adjudicated) else {
+        return Err("validated report variant missing after duplicate check".to_string());
+    };
+    let status_label = mux::mux2(
+        cmp::eq(next_status, CrossMachineTicketStatus::Completed),
+        "已完成",
+        mux::mux2(
+            cmp::eq(next_status, CrossMachineTicketStatus::Blocked),
+            "受阻待决策",
+            "已更新",
+        ),
+    );
+    let reason_line = ctx
+        .report
+        .block_reason
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|r| format!("\n阻塞原因：{r}"))
+        .unwrap_or_default();
+    let report_msg = format!(
+        "[跨机器回报 · 节点 {} · {}] {}\n{}{}",
+        ctx.report.executor_node_id,
+        status_label,
+        ctx.report.ticket_id,
+        ctx.report.summary,
+        reason_line
+    );
+    let remote_actor = format!("remote:{}", ctx.report.executor_node_id);
+    let origin_task_id = completed.as_ref().and_then(|c| c.origin_task_id.as_ref());
+    let blocked_inbox =
+        cmp::eq(next_status, CrossMachineTicketStatus::Blocked).then(|| BlockedReportInboxPlan {
+            target_agent_key: DEFAULT_CEO_AGENT_KEY.to_string(),
+            project_id: DEFAULT_GLOBAL_PROJECT_ID.to_string(),
+            title: format!("跨机器 Ticket {} 受阻待裁决", ctx.report.ticket_id),
+            summary: report_msg
+                .chars()
+                .take(ctx.policy.inbox_summary_max_chars)
+                .collect(),
+            source: remote_actor.clone(),
+            dedupe_key: format!("remote_ticket_blocked:{}", ctx.report.ticket_id),
+            ref_ticket_id: ctx.report.ticket_id.clone(),
+        });
+    let wake_idle_ceo_on_blocked = cmp::eq(next_status, CrossMachineTicketStatus::Blocked);
+    let notify_ceo_chat_and_comm = logic::or(
+        cmp::ne(next_status, CrossMachineTicketStatus::Completed),
+        origin_task_id.is_none(),
+    );
+    let ceo_comm_subject = format!("跨机器 Ticket {} {}", ctx.report.ticket_id, status_label);
 
-            Ok(IncomingTicketReportPlan::Settle {
-                next_status,
-                remote_actor,
-                status_label,
-                report_msg,
-                completed,
-                blocked_inbox,
-                wake_idle_ceo_on_blocked,
-                notify_ceo_chat_and_comm,
-                ceo_comm_subject,
-            })
-        }
-    }
+    Ok(IncomingTicketReportPlan::Settle {
+        next_status,
+        remote_actor,
+        status_label,
+        report_msg,
+        completed,
+        blocked_inbox,
+        wake_idle_ceo_on_blocked,
+        notify_ceo_chat_and_comm,
+        ceo_comm_subject,
+    })
 }
 
 /// Compile-time wired S3 incoming cross-machine ticket report settlement circuit.
 #[compile_chips(typed)]
-pub fn s3_incoming_ticket_report_settlement_plan<'a>() -> impl CompositeChip<IncomingTicketReportContext<'a>, IncomingTicketReportRequest, IncomingTicketReportPlan, > {
+pub fn s3_incoming_ticket_report_settlement_plan<'a>() -> impl CompositeChip<
+    IncomingTicketReportContext<'a>,
+    IncomingTicketReportRequest,
+    IncomingTicketReportPlan,
+> {
     StaticChain::bind_chips(
         "S3IncomingTicketReportSettlementPlan",
         "incoming_ticket_report_request",
@@ -981,57 +1078,65 @@ pub enum ProviderErrorIntakePlan {
 impl L0IdempotencyGate<ProviderErrorIntakeContext<'_>> for ProviderErrorIntakeRequest {
     type Output = DedupedProviderError;
     fn decide(ctx: &ProviderErrorIntakeContext<'_>, req: Self) -> Result<Self::Output, String> {
-    let dedup_tag = format!(
-        "[provider-error:{}:{}:{}]",
-        ctx.report.source_node_id.trim(),
-        ctx.report.provider_id.trim(),
-        ctx.report.code.trim()
-    );
-    if req.allow_dedup {
-        let existing_open_tid = ctx.tasks.iter().find_map(|t| {
-            let is_open = !t.archived && t.stage != Some(TaskStage::Closed);
-            let is_ceo = t.agent_key.as_deref() == Some(DEFAULT_CEO_AGENT_KEY)
-                || t.current_owner.as_deref() == Some(DEFAULT_CEO_AGENT_KEY);
-            let is_monitor = t
-                .dispatch_purpose
-                .as_ref()
-                .is_some_and(|dp| dp.kind == DispatchPurposeKind::ProviderMonitor);
-            if is_open && is_ceo && is_monitor && t.directive.contains(&dedup_tag) {
-                Some(t.task_id.clone())
-            } else {
-                None
-            }
-        });
-        if let Some(existing_ceo_task_id) = existing_open_tid {
-            return Ok(DedupedProviderError::Hit {
-                existing_ceo_task_id,
-                dedup_tag,
-            });
-        }
+        let dedup_tag = format!(
+            "[provider-error:{}:{}:{}]",
+            ctx.report.source_node_id.trim(),
+            ctx.report.provider_id.trim(),
+            ctx.report.code.trim()
+        );
+        let existing_open_tid = req
+            .allow_dedup
+            .then(|| {
+                ctx.tasks.iter().find_map(|t| {
+                    let is_open =
+                        logic::and(!t.archived, cmp::ne(t.stage, Some(TaskStage::Closed)));
+                    let is_ceo = logic::or(
+                        cmp::eq(t.agent_key.as_deref(), Some(DEFAULT_CEO_AGENT_KEY)),
+                        cmp::eq(t.current_owner.as_deref(), Some(DEFAULT_CEO_AGENT_KEY)),
+                    );
+                    let is_monitor = t
+                        .dispatch_purpose
+                        .as_ref()
+                        .is_some_and(|dp| dp.kind == DispatchPurposeKind::ProviderMonitor);
+                    logic::and4(
+                        is_open,
+                        is_ceo,
+                        is_monitor,
+                        t.directive.contains(&dedup_tag),
+                    )
+                    .then(|| t.task_id.clone())
+                })
+            })
+            .flatten();
+        let Some(existing_ceo_task_id) = existing_open_tid else {
+            return Ok(DedupedProviderError::Miss { dedup_tag });
+        };
+        Ok(DedupedProviderError::Hit {
+            existing_ceo_task_id,
+            dedup_tag,
+        })
     }
-    Ok(DedupedProviderError::Miss { dedup_tag })
-}
 }
 
 fn synthesize_ceo_provider_repair_directive(
     ctx: &ProviderErrorIntakeContext<'_>,
     deduped: DedupedProviderError,
 ) -> Result<ProviderErrorIntakePlan, String> {
-    match deduped {
-        DedupedProviderError::Hit {
+    'dedup: {
+        let DedupedProviderError::Hit {
             existing_ceo_task_id,
             dedup_tag,
-        } => Ok(ProviderErrorIntakePlan::Deduplicated {
-            existing_ceo_task_id,
-            dedup_tag,
-        }),
-        DedupedProviderError::Miss { dedup_tag } => {
-            let r = ctx.report;
-            let tried = if r.tried_providers.is_empty() {
-                "无".to_string()
-            } else {
-                r.tried_providers.join(", ")
+        } = deduped
+        else {
+            let DedupedProviderError::Miss { dedup_tag } = deduped else {
+                break 'dedup Err("deduped provider error variant missing".to_string());
             };
+            let r = ctx.report;
+            let tried = mux::mux2_owned(
+                r.tried_providers.is_empty(),
+                "无".to_string(),
+                r.tried_providers.join(", "),
+            );
             let proj_str = r.project_id.as_deref().unwrap_or("global");
             let tkt_str = r.ticket_id.as_deref().unwrap_or("无");
             let sample_str = r.error_sample_path.as_deref().unwrap_or("无");
@@ -1068,7 +1173,7 @@ fn synthesize_ceo_provider_repair_directive(
                 msg = r.message,
             );
             let from_sender = format!("remote:{}:{}", r.source_node_id, r.agent_key);
-            Ok(ProviderErrorIntakePlan::CreateCeoMonitorTask {
+            break 'dedup Ok(ProviderErrorIntakePlan::CreateCeoMonitorTask {
                 dedup_tag,
                 from_sender,
                 title,
@@ -1082,20 +1187,29 @@ fn synthesize_ceo_provider_repair_directive(
                     scope_ids: Vec::new(),
                 },
                 agent_key: DEFAULT_CEO_AGENT_KEY.to_string(),
-            })
-        }
+            });
+        };
+        break 'dedup Ok(ProviderErrorIntakePlan::Deduplicated {
+            existing_ceo_task_id,
+            dedup_tag,
+        });
     }
 }
 
 /// Compile-time wired S9 provider error Active CEO intake & deduplication circuit.
 #[compile_chips(typed)]
-pub fn s9_provider_error_intake_plan<'a>() -> impl CompositeChip<ProviderErrorIntakeContext<'a>, ProviderErrorIntakeRequest, ProviderErrorIntakePlan, > {
+pub fn s9_provider_error_intake_plan<'a>() -> impl CompositeChip<
+    ProviderErrorIntakeContext<'a>,
+    ProviderErrorIntakeRequest,
+    ProviderErrorIntakePlan,
+> {
     StaticChain::bind_chips(
         "S9ProviderErrorIntakePlan",
         "provider_error_intake_request",
         "provider_error_intake_plan",
         [
-            Chip::new("L0IdempotencyGate",
+            Chip::new(
+                "L0IdempotencyGate",
                 "provider_error_intake_request",
                 "deduped_provider_error",
                 Effect::Pure,
@@ -1316,10 +1430,7 @@ mod tests {
             origin_task_already_delivered: false,
         };
         let plan_blk = s3_incoming_ticket_report_settlement_plan()
-            .run(
-                &ctx_blk,
-                IncomingTicketReportRequest { now_epoch_ms: 2000 },
-            )
+            .run(&ctx_blk, IncomingTicketReportRequest { now_epoch_ms: 2000 })
             .expect("blocked plan");
         let IncomingTicketReportPlan::Settle { blocked_inbox, .. } = plan_blk else {
             panic!("expected Settle");
