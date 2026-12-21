@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::{cmp, logic, mux};
 
 
 // ---------------------------------------------------------------------------
@@ -33,30 +35,32 @@ fn build_urgent_action_guidance_json(
 ) -> Result<(String, Value), String> {
     let row = evaluate_urgent_action_guidance(item_kind)?;
     let handler_kind = row.handler_kind.as_str().to_string();
-    let handler_label = match row.handler_kind {
-        UrgentHandlerKind::Human => "由你处理".to_string(),
-        UrgentHandlerKind::Agent => {
-            if is_global_project(source_project_id) {
-                "由 CEO / 隐式编排内部自动裁决".to_string()
-            } else {
-                format!("由 {source_project_name} · 交互 Agent / 隐式 Agent 内部自动裁决")
-            }
-        }
-    };
-    let route_target_label = match item_kind {
-        UrgentItemKind::Approval => "审批收件箱".to_string(),
-        UrgentItemKind::DesignPausedForHuman => format!("{source_project_name} · Design 会审"),
-        UrgentItemKind::AskUser
-        | UrgentItemKind::DeadUpstream
-        | UrgentItemKind::PendingReview
-        | UrgentItemKind::Failed => {
-            if is_global_project(source_project_id) {
-                "全局总控 · CEO".to_string()
-            } else {
-                format!("{source_project_name} · 交互 Agent")
-            }
-        }
-    };
+    let handler_label = mux::mux2_lazy(
+        cmp::eq(row.handler_kind, UrgentHandlerKind::Human),
+        (),
+        |_| "由你处理".to_string(),
+        |_| {
+            mux::mux2_owned(
+                is_global_project(source_project_id),
+                "由 CEO / 隐式编排内部自动裁决".to_string(),
+                format!("由 {source_project_name} · 交互 Agent / 隐式 Agent 内部自动裁决"),
+            )
+        },
+    );
+    let generic_route_label = mux::mux2_owned(
+        is_global_project(source_project_id),
+        "全局总控 · CEO".to_string(),
+        format!("{source_project_name} · 交互 Agent"),
+    );
+    let route_target_label = mux::mux2_owned(
+        cmp::eq(item_kind, UrgentItemKind::Approval),
+        "审批收件箱".to_string(),
+        mux::mux2_owned(
+            cmp::eq(item_kind, UrgentItemKind::DesignPausedForHuman),
+            format!("{source_project_name} · Design 会审"),
+            generic_route_label,
+        ),
+    );
     let guidance = json!({
         "handlerKind": handler_kind,
         "handlerLabel": handler_label,
@@ -146,35 +150,36 @@ pub(super) fn resolve_fallback_waiting_reason(
 ) -> Option<String> {
     let is_waiting = s.status == TaskStatus::Waiting;
     let is_blocked = s.status == TaskStatus::Blocked;
-    if !is_waiting && !is_blocked {
-        return None;
-    }
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let kind = appsdk_table_engine::find_rule(TASK_FALLBACK_WAITING_REASON_TABLE, |r| {
-        m(r.is_waiting, is_waiting)
-            && m(r.is_blocked, is_blocked)
-            && m(r.has_live_reviewer_child, has_live_reviewer_child)
-            && m(r.has_live_non_reviewer_child, has_live_non_reviewer_child)
-            && m(r.has_pending_approval, s.pending_approval.is_some())
-            && m(r.has_error, s.error.is_some())
-    })
-    .expect("TASK_FALLBACK_WAITING_REASON_TABLE rules must be disjoint")
-    .map(|r| r.kind)
-    .unwrap_or(FallbackWaitingReasonKind::None);
-
-    match kind {
-        FallbackWaitingReasonKind::None => None,
-        FallbackWaitingReasonKind::WaitingForReviewerChild => {
-            Some("等待独立审查结果".to_string())
-        }
-        FallbackWaitingReasonKind::WaitingForSubtaskChild => {
-            Some("等待子任务交付结果".to_string())
-        }
-        FallbackWaitingReasonKind::PendingApprovalReason => {
-            s.pending_approval.as_ref().map(|a| a.reason.clone())
-        }
-        FallbackWaitingReasonKind::ErrorMessage => s.error.as_ref().map(|e| e.message.clone()),
-    }
+    mux::mux2_lazy(
+        logic::not(logic::or(is_waiting, is_blocked)),
+        (),
+        |_| None,
+        |_| {
+            let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+            let kind = appsdk_table_engine::find_rule(TASK_FALLBACK_WAITING_REASON_TABLE, |r| {
+                m(r.is_waiting, is_waiting)
+                    && m(r.is_blocked, is_blocked)
+                    && m(r.has_live_reviewer_child, has_live_reviewer_child)
+                    && m(r.has_live_non_reviewer_child, has_live_non_reviewer_child)
+                    && m(r.has_pending_approval, s.pending_approval.is_some())
+                    && m(r.has_error, s.error.is_some())
+            })
+            .expect("TASK_FALLBACK_WAITING_REASON_TABLE rules must be disjoint")
+            .map(|r| r.kind)
+            .unwrap_or(FallbackWaitingReasonKind::None);
+            let reviewer_msg = cmp::eq(kind, FallbackWaitingReasonKind::WaitingForReviewerChild)
+                .then(|| "等待独立审查结果".to_string());
+            let subtask_msg = cmp::eq(kind, FallbackWaitingReasonKind::WaitingForSubtaskChild)
+                .then(|| "等待子任务交付结果".to_string());
+            let approval_msg = cmp::eq(kind, FallbackWaitingReasonKind::PendingApprovalReason)
+                .then(|| s.pending_approval.as_ref().map(|a| a.reason.clone()))
+                .flatten();
+            let error_msg = cmp::eq(kind, FallbackWaitingReasonKind::ErrorMessage)
+                .then(|| s.error.as_ref().map(|e| e.message.clone()))
+                .flatten();
+            reviewer_msg.or(subtask_msg).or(approval_msg).or(error_msg)
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,104 +323,109 @@ fn index_project_task_topology(
 fn collect_overview_needs_attention(
     ctx: &ProjectCenterReadContext,
 ) -> Result<(Vec<Value>, HashSet<String>), String> {
-        let mut needs_attention: Vec<Value> = Vec::new();
-        let mut needs_attention_task_ids: HashSet<String> = HashSet::new();
-        for pt in &ctx.tasks {
-            let s = &pt.snapshot;
-            let is_eligible_wait_state =
-                shared_task_lifecycle_flags(s.status).is_waiting_or_paused
-                    && s.stage != Some(TaskStage::Closed);
-            let is_mem = s
-                .agent_key
-                .as_deref()
-                .map(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Memory)
-                .unwrap_or(false)
-                || s.dispatch_purpose
-                    .as_ref()
-                    .is_some_and(|dp| lookup_dispatch_purpose_policy(dp.kind).is_memory_background);
-            let actor_role = shared_actor_role_identity(
-                s.agent_key.as_deref().unwrap_or(""),
-                s.subagent_role,
-                s.is_design_member(),
-            );
-            let is_internal_non_human_role =
-                is_mem || actor_role.is_reviewer || actor_role.is_auditor;
-            let has_explicit_human_approval = s
-                .pending_approval
+    let mut needs_attention: Vec<Value> = Vec::new();
+    let mut needs_attention_task_ids: HashSet<String> = HashSet::new();
+    for pt in &ctx.tasks {
+        let s = &pt.snapshot;
+        let is_eligible_wait_state =
+            shared_task_lifecycle_flags(s.status).is_waiting_or_paused
+                && s.stage != Some(TaskStage::Closed);
+        let is_mem = s
+            .agent_key
+            .as_deref()
+            .map(|k| ConsoleAgentRole::from_agent_key(k) == ConsoleAgentRole::Memory)
+            .unwrap_or(false)
+            || s.dispatch_purpose
                 .as_ref()
-                .is_some_and(|ap| ap.requires_human);
-            let is_feedback_ask_user = s.pending_ask.is_some()
-                || s.pending_approval
+                .is_some_and(|dp| lookup_dispatch_purpose_policy(dp.kind).is_memory_background);
+        let actor_role = shared_actor_role_identity(
+            s.agent_key.as_deref().unwrap_or(""),
+            s.subagent_role,
+            s.is_design_member(),
+        );
+        let is_internal_non_human_role =
+            is_mem || actor_role.is_reviewer || actor_role.is_auditor;
+        let has_explicit_human_approval = s
+            .pending_approval
+            .as_ref()
+            .is_some_and(|ap| ap.requires_human);
+        let is_feedback_ask_user = s.pending_ask.is_some()
+            || s.pending_approval
+                .as_ref()
+                .is_some_and(|ap| ap.kind == ApprovalKind::Feedback);
+
+        let kind = evaluate_task_needs_attention(TaskNeedsAttentionFacts {
+            is_eligible_wait_state,
+            is_internal_non_human_role,
+            has_explicit_human_approval,
+            is_feedback_ask_user,
+        })?;
+
+        cmp::eq(kind, TaskNeedsAttentionKind::AskUser)
+            .then(|| -> Result<(), String> {
+                needs_attention_task_ids.insert(s.task_id.clone());
+                let initiator = s
+                    .pending_approval
                     .as_ref()
-                    .is_some_and(|ap| ap.kind == ApprovalKind::Feedback);
+                    .map(|a| a.origin_initiator.clone())
+                    .or_else(|| s.agent_key.clone())
+                    .unwrap_or_else(|| ctx.default_explicit.clone());
+                let question = s
+                    .pending_ask
+                    .as_ref()
+                    .map(|a| a.question.clone())
+                    .or_else(|| s.pending_approval.as_ref().map(|a| a.reason.clone()))
+                    .unwrap_or_default();
+                let attr = resolve_task_source_attribution(ctx, s, Some(&initiator));
+                let display_title = clean_display_title(&s.title);
+                let (root_tid, root_title, parent_tid, parent_title) =
+                    resolve_task_hierarchy_titles(ctx, s);
+                let (handler_kind, action_guidance) = build_urgent_action_guidance_json(
+                    UrgentItemKind::AskUser,
+                    &attr.source_project_id,
+                    &attr.source_project_name,
+                    &initiator,
+                    Some(&s.task_id),
+                )?;
+                needs_attention.push(json!({
+                    "kind": "ask_user",
+                    "id": s.task_id,
+                    "title": s.title,
+                    "displayTitle": display_title,
+                    "question": question,
+                    "sourceTaskId": s.task_id,
+                    "rootTaskId": root_tid,
+                    "rootTaskTitle": root_title,
+                    "parentTaskId": parent_tid,
+                    "parentTaskTitle": parent_title,
+                    "initiator": initiator,
+                    "sourceMachine": attr.source_machine,
+                    "sourceProjectId": attr.source_project_id,
+                    "sourceProjectName": attr.source_project_name,
+                    "sourceRole": attr.source_role,
+                    "sourceActorLabel": attr.source_actor_label,
+                    "handlerKind": handler_kind,
+                    "actionGuidance": action_guidance,
+                    "priorityTier": OverviewPriorityTier::Urgent.as_str(),
+                    "updatedAt": s.updated_at,
+                    "targetRoute": {
+                        "view": "session",
+                        "panel": Value::Null,
+                        "projectId": attr.source_project_id,
+                        "agentKey": initiator,
+                        "taskId": s.task_id,
+                        "designId": Value::Null,
+                    }
+                }));
+                Ok(())
+            })
+            .transpose()?;
 
-            let kind = evaluate_task_needs_attention(TaskNeedsAttentionFacts {
-                is_eligible_wait_state,
-                is_internal_non_human_role,
-                has_explicit_human_approval,
-                is_feedback_ask_user,
-            })?;
-
-            match kind {
-                TaskNeedsAttentionKind::None => {}
-                TaskNeedsAttentionKind::AskUser => {
-                    needs_attention_task_ids.insert(s.task_id.clone());
-                    let initiator = s
-                        .pending_approval
-                        .as_ref()
-                        .map(|a| a.origin_initiator.clone())
-                        .or_else(|| s.agent_key.clone())
-                        .unwrap_or_else(|| ctx.default_explicit.clone());
-                    let question = s
-                        .pending_ask
-                        .as_ref()
-                        .map(|a| a.question.clone())
-                        .or_else(|| s.pending_approval.as_ref().map(|a| a.reason.clone()))
-                        .unwrap_or_default();
-                    let attr = resolve_task_source_attribution(ctx, s, Some(&initiator));
-                    let display_title = clean_display_title(&s.title);
-                    let (root_tid, root_title, parent_tid, parent_title) =
-                        resolve_task_hierarchy_titles(ctx, s);
-                    let (handler_kind, action_guidance) = build_urgent_action_guidance_json(
-                        UrgentItemKind::AskUser,
-                        &attr.source_project_id,
-                        &attr.source_project_name,
-                        &initiator,
-                        Some(&s.task_id),
-                    )?;
-                    needs_attention.push(json!({
-                        "kind": "ask_user",
-                        "id": s.task_id,
-                        "title": s.title,
-                        "displayTitle": display_title,
-                        "question": question,
-                        "sourceTaskId": s.task_id,
-                        "rootTaskId": root_tid,
-                        "rootTaskTitle": root_title,
-                        "parentTaskId": parent_tid,
-                        "parentTaskTitle": parent_title,
-                        "initiator": initiator,
-                        "sourceMachine": attr.source_machine,
-                        "sourceProjectId": attr.source_project_id,
-                        "sourceProjectName": attr.source_project_name,
-                        "sourceRole": attr.source_role,
-                        "sourceActorLabel": attr.source_actor_label,
-                        "handlerKind": handler_kind,
-                        "actionGuidance": action_guidance,
-                        "priorityTier": OverviewPriorityTier::Urgent.as_str(),
-                        "updatedAt": s.updated_at,
-                        "targetRoute": {
-                            "view": "session",
-                            "panel": Value::Null,
-                            "projectId": attr.source_project_id,
-                            "agentKey": initiator,
-                            "taskId": s.task_id,
-                            "designId": Value::Null,
-                        }
-                    }));
-                }
-                TaskNeedsAttentionKind::Approval => {
-                    if let Some(ap) = s.pending_approval.as_ref() {
+        cmp::eq(kind, TaskNeedsAttentionKind::Approval)
+            .then(|| -> Result<(), String> {
+                s.pending_approval
+                    .as_ref()
+                    .map(|ap| -> Result<(), String> {
                         needs_attention_task_ids.insert(s.task_id.clone());
                         let attr =
                             resolve_task_source_attribution(ctx, s, Some(&ap.origin_initiator));
@@ -459,39 +469,39 @@ fn collect_overview_needs_attention(
                                 "designId": Value::Null,
                             }
                         }));
-                    }
-                }
-            }
-        }
+                        Ok(())
+                    })
+                    .transpose()?;
+                Ok(())
+            })
+            .transpose()?;
+    }
 
-        for d in &ctx.design_sessions {
-            if d.status == DesignSessionStatus::PausedForHuman {
-                if let Some(ref tid) = d.active_task_id {
+    for d in &ctx.design_sessions {
+        cmp::eq(d.status, DesignSessionStatus::PausedForHuman)
+            .then(|| -> Result<(), String> {
+                d.active_task_id.as_ref().map(|tid| {
                     needs_attention_task_ids.insert(tid.clone());
-                }
-                let pid = if d.project_id.trim().is_empty() {
-                    &ctx.project_id
-                } else {
-                    &d.project_id
-                };
-                let initiator = if is_global_project(pid) {
-                    ctx.default_explicit.clone()
-                } else {
-                    ha_types::default_explicit_agent_for_project(pid)
-                };
+                });
+                let pid = mux::mux2_owned(
+                    d.project_id.trim().is_empty(),
+                    &ctx.project_id,
+                    &d.project_id,
+                );
+                let initiator = mux::mux2_owned(
+                    is_global_project(pid),
+                    ctx.default_explicit.clone(),
+                    ha_types::default_explicit_agent_for_project(pid),
+                );
                 let source_project_name = resolve_project_display_name(ctx, pid);
-                let role_code = if is_global_project(pid) {
-                    "ceo"
-                } else {
-                    "explicit"
-                };
+                let role_code = mux::mux2_owned(is_global_project(pid), "ceo", "explicit");
                 let source_actor_label =
                     format_source_actor_label(pid, &source_project_name, role_code);
-                let source_machine = if ctx.local_node_id.trim().is_empty() {
-                    "本机".to_string()
-                } else {
-                    ctx.local_node_id.clone()
-                };
+                let source_machine = mux::mux2_owned(
+                    ctx.local_node_id.trim().is_empty(),
+                    "本机".to_string(),
+                    ctx.local_node_id.clone(),
+                );
                 let (handler_kind, action_guidance) = build_urgent_action_guidance_json(
                     UrgentItemKind::DesignPausedForHuman,
                     pid,
@@ -530,10 +540,12 @@ fn collect_overview_needs_attention(
                         "designId": d.design_id,
                     }
                 }));
-            }
-        }
+                Ok(())
+            })
+            .transpose()?;
+    }
 
-        Ok((needs_attention, needs_attention_task_ids))
+    Ok((needs_attention, needs_attention_task_ids))
 }
 
 fn build_project_overview_json(
@@ -546,12 +558,11 @@ fn build_project_overview_json(
         let mut kpi_waiting = 0usize;
         let mut kpi_done = 0usize;
         for pt in &ctx.tasks {
-            match topo.computed[&pt.snapshot.task_id].board_col {
-                ProjectCenterBoardColumn::InProgress => kpi_in_progress += 1,
-                ProjectCenterBoardColumn::PendingReview => kpi_pending_review += 1,
-                ProjectCenterBoardColumn::Pending => kpi_waiting += 1,
-                ProjectCenterBoardColumn::Done => kpi_done += 1,
-            }
+            let col = topo.computed[&pt.snapshot.task_id].board_col;
+            kpi_in_progress += usize::from(cmp::eq(col, ProjectCenterBoardColumn::InProgress));
+            kpi_pending_review += usize::from(cmp::eq(col, ProjectCenterBoardColumn::PendingReview));
+            kpi_waiting += usize::from(cmp::eq(col, ProjectCenterBoardColumn::Pending));
+            kpi_done += usize::from(cmp::eq(col, ProjectCenterBoardColumn::Done));
         }
         let kpi_needs_attention = needs_attention.len();
 
@@ -571,26 +582,32 @@ fn build_project_overview_json(
         })
         .expect("OVERVIEW_GOAL_SOURCE_DECISION_TABLE rules must be disjoint")
         .expect("OVERVIEW_GOAL_SOURCE_DECISION_TABLE must be exhaustive");
-        let (goal_title, goal_source, requirements_path) = match goal_rule.source_kind {
-            OverviewGoalSourceKind::RequirementsFile => {
+        let (goal_title, goal_source, requirements_path) = mux::mux2_lazy(
+            cmp::eq(goal_rule.source_kind, OverviewGoalSourceKind::RequirementsFile),
+            (),
+            |_| {
                 let (req_title, req_path) = ctx
                     .requirements_goal_probe
                     .as_ref()
                     .expect("checked requirements_goal_probe");
                 (req_title.clone(), goal_rule.source_code, Some(req_path.clone()))
-            }
-            OverviewGoalSourceKind::ActiveRootTask => {
-                let first_act_idx = topo.active_root_indices[0];
-                (
-                    ctx.tasks[first_act_idx].snapshot.title.clone(),
-                    goal_rule.source_code,
-                    None,
+            },
+            |_| {
+                mux::mux2_lazy(
+                    cmp::eq(goal_rule.source_kind, OverviewGoalSourceKind::ActiveRootTask),
+                    (),
+                    |_| {
+                        let first_act_idx = topo.active_root_indices[0];
+                        (
+                            ctx.tasks[first_act_idx].snapshot.title.clone(),
+                            goal_rule.source_code,
+                            None,
+                        )
+                    },
+                    |_| (ctx.project_name.clone(), goal_rule.source_code, None),
                 )
-            }
-            OverviewGoalSourceKind::ProjectWorkspace => {
-                (ctx.project_name.clone(), goal_rule.source_code, None)
-            }
-        };
+            },
+        );
 
         let mut executing_now: Vec<Value> = ctx
             .tasks
@@ -655,33 +672,35 @@ fn build_project_overview_json(
             let mut has_busy_node = false;
             let mut latest_activity_at = root.effective_last_activity_at().to_string();
             for nid in &subtree_ids {
-                if let (Some(&nidx), Some(cf)) =
-                    (topo.index_by_id.get(nid), topo.computed.get(nid))
-                {
-                    let node = &ctx.tasks[nidx];
-                    if node.runtime_status == AgentRuntimeStatus::Busy {
-                        has_busy_node = true;
-                    }
-                    let node_act = node.effective_last_activity_at();
-                    if node_act > latest_activity_at.as_str() {
-                        latest_activity_at = node_act.to_string();
-                    }
-                    match cf.board_col {
-                        ProjectCenterBoardColumn::InProgress => {
-                            in_prog += 1;
-                            if live_summary.is_none() {
-                                live_summary = Some(node.current_progress());
-                            }
-                        }
-                        ProjectCenterBoardColumn::PendingReview => pend_rev += 1,
-                        ProjectCenterBoardColumn::Pending => wait_cnt += 1,
-                        ProjectCenterBoardColumn::Done => {
-                            if node.snapshot.status == TaskStatus::Succeeded {
-                                done_nodes += 1;
-                            }
-                        }
-                    }
-                }
+                let Some(&nidx) = topo.index_by_id.get(nid) else {
+                    continue;
+                };
+                let Some(cf) = topo.computed.get(nid) else {
+                    continue;
+                };
+                let node = &ctx.tasks[nidx];
+                has_busy_node |= cmp::eq(node.runtime_status, AgentRuntimeStatus::Busy);
+                let node_act = node.effective_last_activity_at();
+                latest_activity_at = mux::mux2_owned(
+                    node_act > latest_activity_at.as_str(),
+                    node_act.to_string(),
+                    latest_activity_at,
+                );
+                let col = cf.board_col;
+                let is_in_progress = cmp::eq(col, ProjectCenterBoardColumn::InProgress);
+                in_prog += usize::from(is_in_progress);
+                pend_rev += usize::from(cmp::eq(col, ProjectCenterBoardColumn::PendingReview));
+                wait_cnt += usize::from(cmp::eq(col, ProjectCenterBoardColumn::Pending));
+                done_nodes += usize::from(logic::and(
+                    cmp::eq(col, ProjectCenterBoardColumn::Done),
+                    cmp::eq(node.snapshot.status, TaskStatus::Succeeded),
+                ));
+                let has_summary = live_summary.is_some();
+                live_summary = mux::mux2_owned(
+                    logic::and(is_in_progress, logic::not(has_summary)),
+                    Some(node.current_progress()),
+                    live_summary,
+                );
             }
             let current_summary = live_summary.unwrap_or_else(|| root.current_progress());
             let leader = topo
@@ -690,15 +709,15 @@ fn build_project_overview_json(
                 .map(|(l, _)| l.clone())
                 .unwrap_or_else(|| ctx.default_explicit.clone());
             let attr = resolve_task_source_attribution(ctx, &root.snapshot, Some(&leader));
-            let tier = if is_active {
-                if pend_rev > 0 {
-                    OverviewPriorityTier::Urgent
-                } else {
-                    OverviewPriorityTier::Running
-                }
-            } else {
-                OverviewPriorityTier::Completed
-            };
+            let tier = mux::mux2_owned(
+                is_active,
+                mux::mux2_owned(
+                    pend_rev > 0,
+                    OverviewPriorityTier::Urgent,
+                    OverviewPriorityTier::Running,
+                ),
+                OverviewPriorityTier::Completed,
+            );
             json!({
                 "rootTaskId": root.snapshot.task_id,
                 "title": root.snapshot.title,
@@ -825,12 +844,12 @@ fn build_project_overview_json(
         let mut urgent_candidates: Vec<(u8, String, String, Value)> = Vec::new();
         for item in &needs_attention {
             let mut val = item.clone();
-            if let Some(obj) = val.as_object_mut() {
+            val.as_object_mut().map(|obj| {
                 obj.insert(
                     "urgentKind".to_string(),
                     item.get("kind").cloned().unwrap_or(Value::Null),
                 );
-            }
+            });
             let ts = item["updatedAt"].as_str().unwrap_or("").to_string();
             let id = item["id"].as_str().unwrap_or("").to_string();
             urgent_candidates.push((0, ts, id, val));
@@ -897,13 +916,18 @@ fn build_project_overview_json(
                 .and_then(|pid| topo.index_by_id.get(pid).map(|&pidx| &ctx.tasks[pidx]))
                 .filter(|pe| !pe.snapshot.archived && pe.snapshot.stage != Some(TaskStage::Closed));
             let parent_is_running = parent_entry.is_some_and(|pe| {
-                matches!(pe.snapshot.status, TaskStatus::Running | TaskStatus::Queued)
-                    || pe.runtime_status == AgentRuntimeStatus::Busy
+                logic::or(
+                    logic::or(
+                        cmp::eq(pe.snapshot.status, TaskStatus::Running),
+                        cmp::eq(pe.snapshot.status, TaskStatus::Queued),
+                    ),
+                    cmp::eq(pe.runtime_status, AgentRuntimeStatus::Busy),
+                )
             });
             let parent_is_waiting = parent_entry.is_some_and(|pe| {
-                matches!(
-                    pe.snapshot.status,
-                    TaskStatus::Waiting | TaskStatus::ReadyForReview
+                logic::or(
+                    cmp::eq(pe.snapshot.status, TaskStatus::Waiting),
+                    cmp::eq(pe.snapshot.status, TaskStatus::ReadyForReview),
                 )
             });
             let failed_visibility = evaluate_failed_task_overview_visibility(
@@ -914,10 +938,15 @@ fn build_project_overview_json(
                     parent_is_actively_handling: parent_is_running,
                 },
             )?;
-            let is_failed_unclosed = matches!(
-                failed_visibility,
-                FailedTaskOverviewVisibility::ShowWithLiveHandling
-                    | FailedTaskOverviewVisibility::ShowNeedsInternalRecovery
+            let is_failed_unclosed = logic::or(
+                cmp::eq(
+                    failed_visibility,
+                    FailedTaskOverviewVisibility::ShowWithLiveHandling,
+                ),
+                cmp::eq(
+                    failed_visibility,
+                    FailedTaskOverviewVisibility::ShowNeedsInternalRecovery,
+                ),
             );
             let is_completed = cf.board_col == ProjectCenterBoardColumn::Done
                 && !shared_task_lifecycle_flags(s.status).is_failed_or_cancelled;
@@ -941,44 +970,61 @@ fn build_project_overview_json(
                 .unwrap_or(owner);
             let attr = resolve_task_source_attribution(ctx, s, Some(owner));
             let display_title = clean_display_title(&s.title);
-            let target_agent = if is_global_project(&attr.source_project_id) {
-                DEFAULT_CEO_AGENT_KEY.to_string()
-            } else {
-                ha_types::default_explicit_agent_for_project(&attr.source_project_id)
-            };
+            let target_agent = mux::mux2_owned(
+                is_global_project(&attr.source_project_id),
+                DEFAULT_CEO_AGENT_KEY.to_string(),
+                ha_types::default_explicit_agent_for_project(&attr.source_project_id),
+            );
 
-            if tier == OverviewPriorityTier::Urgent && !needs_att {
-                let (urgent_kind_enum, urgent_kind, sort_rank, question) = if cf.dead_producer {
-                    (
-                        UrgentItemKind::DeadUpstream,
-                        "dead_upstream",
-                        1u8,
-                        cf.waiting_reason
-                            .clone()
-                            .unwrap_or_else(|| "前置依赖已终止或无生产者，需核查或清理".to_string()),
-                    )
-                } else if is_pending_review {
-                    let rank = if s.parent_task_id.is_none() || s.ticket_id.is_some() {
-                        2u8
-                    } else {
-                        3u8
-                    };
-                    let summary = s
-                        .checkpoint
-                        .as_ref()
-                        .map(|c| c.summary.trim().to_string())
-                        .filter(|v| !v.is_empty())
-                        .unwrap_or_else(|| pt.current_progress());
-                    (UrgentItemKind::PendingReview, "pending_review", rank, summary)
-                } else {
-                    let summary = s
-                        .error
-                        .as_ref()
-                        .map(|e| e.message.clone())
-                        .filter(|v| !v.is_empty())
-                        .unwrap_or_else(|| pt.current_progress());
-                    (UrgentItemKind::Failed, "failed", 4u8, summary)
-                };
+            let is_urgent_unhandled = logic::and(
+                cmp::eq(tier, OverviewPriorityTier::Urgent),
+                logic::not(needs_att),
+            );
+            is_urgent_unhandled
+                .then(|| -> Result<(), String> {
+                let (urgent_kind_enum, urgent_kind, sort_rank, question) = mux::mux2_lazy(
+                    cf.dead_producer,
+                    (),
+                    |_| {
+                        (
+                            UrgentItemKind::DeadUpstream,
+                            "dead_upstream",
+                            1u8,
+                            cf.waiting_reason
+                                .clone()
+                                .unwrap_or_else(|| "前置依赖已终止或无生产者，需核查或清理".to_string()),
+                        )
+                    },
+                    |_| {
+                        mux::mux2_lazy(
+                            is_pending_review,
+                            (),
+                            |_| {
+                                let rank = mux::mux2_owned(
+                                    logic::or(s.parent_task_id.is_none(), s.ticket_id.is_some()),
+                                    2u8,
+                                    3u8,
+                                );
+                                let summary = s
+                                    .checkpoint
+                                    .as_ref()
+                                    .map(|c| c.summary.trim().to_string())
+                                    .filter(|v| !v.is_empty())
+                                    .unwrap_or_else(|| pt.current_progress());
+                                (UrgentItemKind::PendingReview, "pending_review", rank, summary)
+                            },
+                            |_| {
+                                let summary = s
+                                    .error
+                                    .as_ref()
+                                    .map(|e| e.message.clone())
+                                    .filter(|v| !v.is_empty())
+                                    .unwrap_or_else(|| pt.current_progress());
+                                (UrgentItemKind::Failed, "failed", 4u8, summary)
+                            },
+                        )
+                    },
+                );
                 let (handler_kind, action_guidance) = build_urgent_action_guidance_json(
                     urgent_kind_enum,
                     &attr.source_project_id,
@@ -994,15 +1040,20 @@ fn build_project_overview_json(
                                 && cs.stage != Some(TaskStage::Closed)
                                 && (cs.current_owner.as_deref() == Some(owner)
                                     || cs.agent_key.as_deref() == Some(owner))
-                                && (matches!(cs.status, TaskStatus::Running | TaskStatus::Queued)
-                                    || cand.runtime_status == AgentRuntimeStatus::Busy)
+                                && logic::or(
+                                    logic::or(
+                                        cmp::eq(cs.status, TaskStatus::Running),
+                                        cmp::eq(cs.status, TaskStatus::Queued),
+                                    ),
+                                    cmp::eq(cand.runtime_status, AgentRuntimeStatus::Busy),
+                                )
                         })
                     })
                     .flatten();
                 let is_pr_kind = urgent_kind_enum == UrgentItemKind::PendingReview;
-                let is_fail_or_dead = matches!(
-                    urgent_kind_enum,
-                    UrgentItemKind::Failed | UrgentItemKind::DeadUpstream
+                let is_fail_or_dead = logic::or(
+                    cmp::eq(urgent_kind_enum, UrgentItemKind::Failed),
+                    cmp::eq(urgent_kind_enum, UrgentItemKind::DeadUpstream),
                 );
                 let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
                 let internal_progress = appsdk_table_engine::find_rule(
@@ -1018,43 +1069,50 @@ fn build_project_overview_json(
                 )
                 .expect("URGENT_INTERNAL_PROGRESS_STATE_TABLE rules must be disjoint")
                 .map(|rule| {
-                    let actor_label = if is_pr_kind {
-                        format_actor_key_display(ctx, owner, &attr)
-                    } else if rule.use_parent_actor {
-                        parent_entry
-                            .map(|pe| clean_display_title(&pe.snapshot.title))
-                            .filter(|t| !t.is_empty())
-                            .unwrap_or_else(|| format_actor_key_display(ctx, &target_agent, &attr))
-                    } else {
-                        format_actor_key_display(ctx, &target_agent, &attr)
-                    };
-                    let last_act = if is_pr_kind {
+                    let parent_actor_label = parent_entry
+                        .map(|pe| clean_display_title(&pe.snapshot.title))
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| format_actor_key_display(ctx, &target_agent, &attr));
+                    let actor_label = mux::mux2_owned(
+                        is_pr_kind,
+                        format_actor_key_display(ctx, owner, &attr),
+                        mux::mux2_owned(
+                            rule.use_parent_actor,
+                            parent_actor_label,
+                            format_actor_key_display(ctx, &target_agent, &attr),
+                        ),
+                    );
+                    let own_last_act = pt.effective_last_activity_at();
+                    let last_act = mux::mux2_owned(
+                        is_pr_kind,
                         live_owner_task
                             .map(|lt| lt.effective_last_activity_at())
-                            .unwrap_or_else(|| pt.effective_last_activity_at())
-                    } else if rule.use_parent_actor {
-                        parent_entry
-                            .map(|pe| pe.effective_last_activity_at())
-                            .unwrap_or_else(|| pt.effective_last_activity_at())
-                    } else {
-                        pt.effective_last_activity_at()
-                    };
+                            .unwrap_or_else(|| own_last_act),
+                        mux::mux2_owned(
+                            rule.use_parent_actor,
+                            parent_entry
+                                .map(|pe| pe.effective_last_activity_at())
+                                .unwrap_or(own_last_act),
+                            pt.effective_last_activity_at(),
+                        ),
+                    );
                     let mut obj = json!({
                         "state": rule.state_code,
                         "label": rule.label,
                         "actorLabel": actor_label,
                         "lastActivityAt": last_act,
                     });
-                    if rule.include_handler_task_id {
-                        let handler_tid = if is_pr_kind {
-                            live_owner_task.map(|lt| lt.snapshot.task_id.as_str())
-                        } else {
-                            parent_entry.map(|pe| pe.snapshot.task_id.as_str())
-                        };
-                        if let (Some(map), Some(htid)) = (obj.as_object_mut(), handler_tid) {
-                            map.insert("handlerTaskId".into(), Value::String(htid.to_string()));
-                        }
-                    }
+                    let handler_tid = mux::mux2_owned(
+                        is_pr_kind,
+                        live_owner_task.map(|lt| lt.snapshot.task_id.as_str()),
+                        parent_entry.map(|pe| pe.snapshot.task_id.as_str()),
+                    );
+                    logic::and(rule.include_handler_task_id, handler_tid.is_some())
+                        .then(|| handler_tid.expect("handler tid is some"))
+                        .and_then(|htid| {
+                            obj.as_object_mut()
+                                .map(|map| map.insert("handlerTaskId".into(), Value::String(htid.to_string())))
+                        });
                     obj
                 })
                 .unwrap_or(Value::Null);
@@ -1102,47 +1160,49 @@ fn build_project_overview_json(
                         }
                     }),
                 ));
-            }
+                Ok(())
+            })
+            .transpose()?;
 
-            if matches!(
-                cf.board_col,
-                ProjectCenterBoardColumn::InProgress
-                    | ProjectCenterBoardColumn::PendingReview
-                    | ProjectCenterBoardColumn::Pending
-            ) && !(cf.board_col == ProjectCenterBoardColumn::Pending && cf.dead_producer)
-            {
+            let lane_is_active = logic::or3(
+                cmp::eq(cf.board_col, ProjectCenterBoardColumn::InProgress),
+                cmp::eq(cf.board_col, ProjectCenterBoardColumn::PendingReview),
+                logic::and(
+                    cmp::eq(cf.board_col, ProjectCenterBoardColumn::Pending),
+                    logic::not(cf.dead_producer),
+                ),
+            );
+            lane_is_active.then(|| {
                 let entry = project_groups
                     .entry(attr.source_project_id.clone())
                     .or_insert_with(|| ProjectRunAccum {
                         project_name: attr.source_project_name.clone(),
                         ..Default::default()
                     });
-                if s.updated_at > entry.latest_updated_at {
-                    entry.latest_updated_at = s.updated_at.clone();
-                }
+                entry.latest_updated_at = mux::mux2_owned(
+                    s.updated_at > entry.latest_updated_at,
+                    s.updated_at.clone(),
+                    entry.latest_updated_at.clone(),
+                );
                 let eff_act = pt.effective_last_activity_at();
-                if eff_act > entry.latest_activity_at.as_str() {
-                    entry.latest_activity_at = eff_act.to_string();
-                }
-                let is_task_busy = pt.runtime_status == AgentRuntimeStatus::Busy;
-                if is_task_busy {
-                    entry.has_busy_node = true;
-                }
-                let lane_rank = match cf.board_col {
-                    ProjectCenterBoardColumn::InProgress => {
-                        entry.in_progress += 1;
-                        0u8
-                    }
-                    ProjectCenterBoardColumn::PendingReview => {
-                        entry.pending_review += 1;
-                        1u8
-                    }
-                    ProjectCenterBoardColumn::Pending => {
-                        entry.waiting += 1;
-                        2u8
-                    }
-                    ProjectCenterBoardColumn::Done => 3u8,
-                };
+                entry.latest_activity_at = mux::mux2_owned(
+                    eff_act > entry.latest_activity_at.as_str(),
+                    eff_act.to_string(),
+                    entry.latest_activity_at.clone(),
+                );
+                let is_task_busy = cmp::eq(pt.runtime_status, AgentRuntimeStatus::Busy);
+                entry.has_busy_node |= is_task_busy;
+                let is_in_progress = cmp::eq(cf.board_col, ProjectCenterBoardColumn::InProgress);
+                let is_pending_review = cmp::eq(cf.board_col, ProjectCenterBoardColumn::PendingReview);
+                let is_pending = cmp::eq(cf.board_col, ProjectCenterBoardColumn::Pending);
+                entry.in_progress += usize::from(is_in_progress);
+                entry.pending_review += usize::from(is_pending_review);
+                entry.waiting += usize::from(is_pending);
+                let lane_rank = mux::mux2_owned(
+                    is_in_progress,
+                    0u8,
+                    mux::mux2_owned(is_pending_review, 1u8, mux::mux2_owned(is_pending, 2u8, 3u8)),
+                );
                 entry.tasks.push((
                     lane_rank,
                     s.updated_at.clone(),
@@ -1182,7 +1242,7 @@ fn build_project_overview_json(
                         }
                     }),
                 ));
-            }
+            });
         }
 
         urgent_candidates.sort_by(|a, b| {
@@ -1240,11 +1300,11 @@ fn build_project_overview_json(
             .collect();
 
         let is_global_ceo_scope = is_global_project(&ctx.project_id) && !ctx.boot_check;
-        let machine_name = if ctx.local_node_id.trim().is_empty() {
-            "本机".to_string()
-        } else {
-            ctx.local_node_id.clone()
-        };
+        let machine_name = mux::mux2_owned(
+            ctx.local_node_id.trim().is_empty(),
+            "本机".to_string(),
+            ctx.local_node_id.clone(),
+        );
         let online_nodes_count = ctx
             .cluster_nodes
             .iter()
@@ -1304,11 +1364,10 @@ fn adjudicate_overview_and_deliverables(
     scope: IndexedOverviewScope,
 ) -> Result<AdmittedProjectOverview, String> {
     let topo = ctx.indexed_topology();
-    let overview = if scope.include_overview {
-        Some(build_project_overview_json(ctx, topo)?)
-    } else {
-        None
-    };
+    let overview = scope
+        .include_overview
+        .then(|| build_project_overview_json(ctx, topo))
+        .transpose()?;
     Ok(AdmittedProjectOverview {
         overview,
         leaders: topo.leaders_json.clone(),

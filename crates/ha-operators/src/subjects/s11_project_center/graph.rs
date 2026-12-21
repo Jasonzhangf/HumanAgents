@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::{cmp, logic, mux};
 
 
 // ---------------------------------------------------------------------------
@@ -24,22 +26,44 @@ pub struct RawExecutionGraphEdge {
 }
 
 #[derive(Debug, Clone)]
-pub enum SynthesizedExecutionTopology {
-    BootCheck(Option<Value>),
-    Skipped,
-    FullGraph {
-        raw_edges: Vec<RawExecutionGraphEdge>,
-        downstream_count_by_id: HashMap<String, usize>,
-        incoming_dep_dead_by_id: HashMap<String, bool>,
-        semantic_title_by_id: HashMap<String, String>,
-        record_badges_by_id: HashMap<String, Vec<String>>,
-        semantic_summary_by_id: HashMap<String, String>,
-        semantic_role_by_id: HashMap<String, &'static str>,
-        tree_root_by_id: HashMap<String, String>,
-        tree_depth_by_id: HashMap<String, usize>,
-        tree_indices_by_root: HashMap<String, Vec<usize>>,
-        ordered_tree_ids: Vec<String>,
-    },
+pub struct SynthesizedExecutionTopology {
+    boot_graph: Option<Value>,
+    graph_ready: bool,
+    raw_edges: Vec<RawExecutionGraphEdge>,
+    downstream_count_by_id: HashMap<String, usize>,
+    incoming_dep_dead_by_id: HashMap<String, bool>,
+    semantic_title_by_id: HashMap<String, String>,
+    record_badges_by_id: HashMap<String, Vec<String>>,
+    semantic_summary_by_id: HashMap<String, String>,
+    semantic_role_by_id: HashMap<String, &'static str>,
+    tree_root_by_id: HashMap<String, String>,
+    tree_depth_by_id: HashMap<String, usize>,
+    tree_indices_by_root: HashMap<String, Vec<usize>>,
+    ordered_tree_ids: Vec<String>,
+}
+
+impl SynthesizedExecutionTopology {
+    fn boot(boot_graph: Option<Value>) -> Self {
+        Self {
+            boot_graph,
+            graph_ready: false,
+            raw_edges: Vec::new(),
+            downstream_count_by_id: HashMap::new(),
+            incoming_dep_dead_by_id: HashMap::new(),
+            semantic_title_by_id: HashMap::new(),
+            record_badges_by_id: HashMap::new(),
+            semantic_summary_by_id: HashMap::new(),
+            semantic_role_by_id: HashMap::new(),
+            tree_root_by_id: HashMap::new(),
+            tree_depth_by_id: HashMap::new(),
+            tree_indices_by_root: HashMap::new(),
+            ordered_tree_ids: Vec::new(),
+        }
+    }
+
+    fn skipped() -> Self {
+        Self::boot(None)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -48,123 +72,124 @@ pub struct AdmittedProjectExecutionGraph {
     pub graph: Option<Value>,
 }
 
-fn synthesize_decomposition_and_dep_edges(
+fn synthesize_boot_check(
     ctx: &ProjectCenterReadContext,
-    req: ProjectExecutionGraphRequest,
+    topo: &IndexedProjectTopology,
 ) -> Result<SynthesizedExecutionTopology, String> {
-    let topo = ctx.indexed_topology();
-
-    if req.boot_check {
-        if topo.active_root_indices.is_empty() {
-            return Ok(SynthesizedExecutionTopology::BootCheck(None));
-        }
-        let graphs: Vec<Value> = topo
-            .active_root_indices
-            .iter()
-            .map(|&ridx| {
-                let root = &ctx.tasks[ridx];
-                let nodes: Vec<Value> = collect_subtree_ids_from_map(
-                    &root.snapshot.task_id,
-                    &topo.index_by_id,
-                    &topo.children_by_parent,
-                )
-                .into_iter()
-                .filter(|id| {
-                    topo.index_by_id
-                        .get(id)
-                        .is_some_and(|&nidx| is_unfinished_task(&ctx.tasks[nidx].snapshot))
-                })
-                .map(|id| {
-                    let nidx = topo.index_by_id[&id];
-                    let pt = &ctx.tasks[nidx];
-                    let s = &pt.snapshot;
-                    let cf = &topo.computed[&id];
-                    let mut waits: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-                    for dep in &s.depends_on {
-                        if let Some((satisfied, reason)) =
-                            topo.dep_edges_meta.get(&(dep.clone(), id.clone()))
-                        {
-                            if !*satisfied {
-                                waits
-                                    .entry(reason.as_deref().unwrap_or_default())
-                                    .or_default()
-                                    .push(dep.as_str());
-                            }
-                        }
-                    }
-                    let dependencies: Vec<Value> = waits
-                        .into_iter()
-                        .map(|(reason, ids)| {
-                            json!({
-                                "reason": reason,
-                                "count": ids.len(),
-                                "examples": ids.iter().take(4).collect::<Vec<_>>(),
+    mux::mux2_lazy(
+        topo.active_root_indices.is_empty(),
+        (),
+        |_| Ok(SynthesizedExecutionTopology::boot(None)),
+        |_| {
+            let graphs: Vec<Value> = topo
+                .active_root_indices
+                .iter()
+                .map(|&ridx| {
+                    let root = &ctx.tasks[ridx];
+                    let nodes: Vec<Value> = collect_subtree_ids_from_map(
+                        &root.snapshot.task_id,
+                        &topo.index_by_id,
+                        &topo.children_by_parent,
+                    )
+                    .into_iter()
+                    .filter(|id| {
+                        topo.index_by_id
+                            .get(id)
+                            .is_some_and(|&nidx| is_unfinished_task(&ctx.tasks[nidx].snapshot))
+                    })
+                    .map(|id| {
+                        let nidx = topo.index_by_id[&id];
+                        let pt = &ctx.tasks[nidx];
+                        let s = &pt.snapshot;
+                        let cf = &topo.computed[&id];
+                        let waits: BTreeMap<&str, Vec<&str>> = s
+                            .depends_on
+                            .iter()
+                            .filter_map(|dep| {
+                                let (satisfied, reason) =
+                                    topo.dep_edges_meta.get(&(dep.clone(), id.clone()))?;
+                                logic::not(*satisfied)
+                                    .then(|| (reason.as_deref().unwrap_or_default(), dep.as_str()))
                             })
-                        })
-                        .collect();
-                    let approval = s.pending_approval.as_ref().map(|a| {
+                            .fold(BTreeMap::new(), |mut acc, (reason, dep)| {
+                                acc.entry(reason).or_default().push(dep);
+                                acc
+                            });
+                        let dependencies: Vec<Value> = waits
+                            .into_iter()
+                            .map(|(reason, ids)| {
+                                json!({
+                                    "reason": reason,
+                                    "count": ids.len(),
+                                    "examples": ids.iter().take(4).collect::<Vec<_>>(),
+                                })
+                            })
+                            .collect();
+                        let approval = s.pending_approval.as_ref().map(|a| {
+                            json!({
+                                "approver": a.current_approver,
+                                "requiresHuman": a.requires_human,
+                                "live": pt.approver_live,
+                                "paused": pt.approver_paused,
+                            })
+                        });
+                        let parent_status = s
+                            .parent_task_id
+                            .as_deref()
+                            .and_then(|p| topo.index_by_id.get(p))
+                            .map(|&pidx| ctx.tasks[pidx].snapshot.status);
                         json!({
-                            "approver": a.current_approver,
-                            "requiresHuman": a.requires_human,
-                            "live": pt.approver_live,
-                            "paused": pt.approver_paused,
+                            "taskId": id,
+                            "title": s.title.chars().take(72).collect::<String>(),
+                            "parentTaskId": s.parent_task_id,
+                            "parentStatus": parent_status,
+                            "owner": s.current_owner,
+                            "role": shared_task_card_summary(s).role_label,
+                            "status": s.status,
+                            "stage": s.stage,
+                            "active": pt.runtime_status == AgentRuntimeStatus::Busy,
+                            "paused": pt.inference_paused,
+                            "businessStatus": cf.business_status,
+                            "runtimeStatus": cf.runtime_status,
+                            "dependencyCount": s.depends_on.len(),
+                            "unmetDependencies": dependencies,
+                            "waitingOnTimer": pt.waiting_on_timer,
+                            "waitingOnManagedExec": pt.waiting_on_managed_exec,
+                            "runningManagedExecCount": pt.running_managed_exec_count,
+                            "pendingAsk": s.pending_ask.is_some(),
+                            "approval": approval,
+                            "deadProducer": cf.dead_producer,
+                            "recoveryOwner": cf.recovery_owner,
+                            "resumeCheckpointId": s.resume_checkpoint_id,
                         })
-                    });
-                    let parent_status = s
-                        .parent_task_id
-                        .as_deref()
-                        .and_then(|p| topo.index_by_id.get(p))
-                        .map(|&pidx| ctx.tasks[pidx].snapshot.status);
+                    })
+                    .collect();
+                    let leader = topo
+                        .leader_by_root
+                        .get(&root.snapshot.task_id)
+                        .map(|(l, _)| l.clone())
+                        .unwrap_or_else(|| ctx.default_explicit.clone());
                     json!({
-                        "taskId": id,
-                        "title": s.title.chars().take(72).collect::<String>(),
-                        "parentTaskId": s.parent_task_id,
-                        "parentStatus": parent_status,
-                        "owner": s.current_owner,
-                        "role": shared_task_card_summary(s).role_label,
-                        "status": s.status,
-                        "stage": s.stage,
-                        "active": pt.runtime_status == AgentRuntimeStatus::Busy,
-                        "paused": pt.inference_paused,
-                        "businessStatus": cf.business_status,
-                        "runtimeStatus": cf.runtime_status,
-                        "dependencyCount": s.depends_on.len(),
-                        "unmetDependencies": dependencies,
-                        "waitingOnTimer": pt.waiting_on_timer,
-                        "waitingOnManagedExec": pt.waiting_on_managed_exec,
-                        "runningManagedExecCount": pt.running_managed_exec_count,
-                        "pendingAsk": s.pending_ask.is_some(),
-                        "approval": approval,
-                        "deadProducer": cf.dead_producer,
-                        "recoveryOwner": cf.recovery_owner,
-                        "resumeCheckpointId": s.resume_checkpoint_id,
+                        "rootTaskId": root.snapshot.task_id,
+                        "rootStatus": root.snapshot.status,
+                        "leader": leader,
+                        "nodes": nodes,
                     })
                 })
                 .collect();
-                let leader = topo
-                    .leader_by_root
-                    .get(&root.snapshot.task_id)
-                    .map(|(l, _)| l.clone())
-                    .unwrap_or_else(|| ctx.default_explicit.clone());
-                json!({
-                    "rootTaskId": root.snapshot.task_id,
-                    "rootStatus": root.snapshot.status,
-                    "leader": leader,
-                    "nodes": nodes,
-                })
-            })
-            .collect();
-        return Ok(SynthesizedExecutionTopology::BootCheck(Some(json!({
-            "projectId": ctx.project_id,
-            "projectName": ctx.project_name,
-            "graphs": graphs,
-        }))));
-    }
+            Ok(SynthesizedExecutionTopology::boot(Some(json!({
+                "projectId": ctx.project_id,
+                "projectName": ctx.project_name,
+                "graphs": graphs,
+            }))))
+        },
+    )
+}
 
-    if !req.include_full_graph {
-        return Ok(SynthesizedExecutionTopology::Skipped);
-    }
-
+fn synthesize_full_graph(
+    ctx: &ProjectCenterReadContext,
+    topo: &IndexedProjectTopology,
+) -> Result<SynthesizedExecutionTopology, String> {
     let resolve_tree_root_and_depth = |task_id: &str| -> (String, usize) {
         let mut cur = task_id;
         let mut depth = 0usize;
@@ -173,7 +198,7 @@ fn synthesize_decomposition_and_dep_edges(
             let Some(&idx) = topo.index_by_id.get(cur) else {
                 break;
             };
-            if let Some(parent_id) = ctx.tasks[idx]
+            let Some(parent_id) = ctx.tasks[idx]
                 .snapshot
                 .parent_task_id
                 .as_deref()
@@ -181,12 +206,11 @@ fn synthesize_decomposition_and_dep_edges(
                 .filter(|p| {
                     !p.is_empty() && topo.index_by_id.contains_key(*p) && !seen.contains(*p)
                 })
-            {
-                cur = parent_id;
-                depth += 1;
-            } else {
+            else {
                 break;
-            }
+            };
+            cur = parent_id;
+            depth += 1;
         }
         (cur.to_string(), depth)
     };
@@ -199,12 +223,12 @@ fn synthesize_decomposition_and_dep_edges(
         let pt = &ctx.tasks[idx];
         let s = &pt.snapshot;
         let target_dead = topo.computed[&s.task_id].dead_producer;
-        if let Some(parent_id) = s
+        let parent_in_scope = s
             .parent_task_id
             .as_deref()
             .map(str::trim)
-            .filter(|p| !p.is_empty() && topo.scoped_ids.contains(*p))
-        {
+            .filter(|p| !p.is_empty() && topo.scoped_ids.contains(*p));
+        parent_in_scope.into_iter().for_each(|parent_id| {
             raw_edges.push(RawExecutionGraphEdge {
                 from: parent_id.to_string(),
                 to: s.task_id.clone(),
@@ -213,7 +237,7 @@ fn synthesize_decomposition_and_dep_edges(
                 waiting_reason: None,
                 dead_target: false,
             });
-        }
+        });
         for dep_id in &s.depends_on {
             let (sat, reason) = topo
                 .dep_edges_meta
@@ -235,9 +259,7 @@ fn synthesize_decomposition_and_dep_edges(
                 )
                 .map(|p| p.requires_explicit_failure_recovery)
                 .unwrap_or(true);
-            if dep_is_dead {
-                incoming_dep_dead_by_id.insert(s.task_id.clone(), true);
-            }
+            *incoming_dep_dead_by_id.entry(s.task_id.clone()).or_insert(false) |= dep_is_dead;
             raw_edges.push(RawExecutionGraphEdge {
                 from: dep_id.clone(),
                 to: s.task_id.clone(),
@@ -291,27 +313,33 @@ fn synthesize_decomposition_and_dep_edges(
         tree_indices_by_root.entry(tree_root).or_default().push(idx);
     }
 
-    let mut ordered_tree_ids: Vec<String> = Vec::new();
     let mut seen_trees: HashSet<String> = HashSet::new();
-    for &ridx in &topo.root_indices {
-        let rid = &ctx.tasks[ridx].snapshot.task_id;
-        if tree_indices_by_root.contains_key(rid) && seen_trees.insert(rid.clone()) {
-            ordered_tree_ids.push(rid.clone());
-        }
-    }
+    let mut ordered_tree_ids: Vec<String> = topo
+        .root_indices
+        .iter()
+        .filter_map(|&ridx| {
+            let rid = &ctx.tasks[ridx].snapshot.task_id;
+            logic::and(
+                tree_indices_by_root.contains_key(rid),
+                seen_trees.insert(rid.clone()),
+            )
+            .then(|| rid.clone())
+        })
+        .collect();
     let mut extra_tree_keys: Vec<String> = tree_indices_by_root
         .keys()
         .filter(|k| !seen_trees.contains(*k))
         .cloned()
         .collect();
     extra_tree_keys.sort();
-    for tid in extra_tree_keys {
-        if seen_trees.insert(tid.clone()) {
-            ordered_tree_ids.push(tid);
-        }
-    }
+    extra_tree_keys
+        .into_iter()
+        .filter(|tid| seen_trees.insert(tid.clone()))
+        .for_each(|tid| ordered_tree_ids.push(tid));
 
-    Ok(SynthesizedExecutionTopology::FullGraph {
+    Ok(SynthesizedExecutionTopology {
+        boot_graph: None,
+        graph_ready: true,
         raw_edges,
         downstream_count_by_id,
         incoming_dep_dead_by_id,
@@ -326,11 +354,33 @@ fn synthesize_decomposition_and_dep_edges(
     })
 }
 
+fn synthesize_decomposition_and_dep_edges(
+    ctx: &ProjectCenterReadContext,
+    req: ProjectExecutionGraphRequest,
+) -> Result<SynthesizedExecutionTopology, String> {
+    let topo = ctx.indexed_topology();
+    mux::mux2_lazy(
+        req.boot_check,
+        (),
+        |_| synthesize_boot_check(ctx, topo),
+        |_| {
+            mux::mux2_lazy(
+                req.include_full_graph,
+                (),
+                |_| synthesize_full_graph(ctx, topo),
+                |_| Ok(SynthesizedExecutionTopology::skipped()),
+            )
+        },
+    )
+}
+
 fn compute_critical_path_and_audit_overlay(
     ctx: &ProjectCenterReadContext,
     synth: SynthesizedExecutionTopology,
 ) -> Result<AdmittedProjectExecutionGraph, String> {
-    let (
+    let SynthesizedExecutionTopology {
+        boot_graph,
+        graph_ready,
         raw_edges,
         downstream_count_by_id,
         incoming_dep_dead_by_id,
@@ -342,32 +392,13 @@ fn compute_critical_path_and_audit_overlay(
         tree_depth_by_id,
         tree_indices_by_root,
         ordered_tree_ids,
-    ) = match synth {
-        SynthesizedExecutionTopology::BootCheck(boot) => {
-            return Ok(AdmittedProjectExecutionGraph {
-                boot_graph: boot,
-                graph: None,
-            });
-        }
-        SynthesizedExecutionTopology::Skipped => {
-            return Ok(AdmittedProjectExecutionGraph {
-                boot_graph: None,
-                graph: None,
-            });
-        }
-        SynthesizedExecutionTopology::FullGraph {
-            raw_edges,
-            downstream_count_by_id,
-            incoming_dep_dead_by_id,
-            semantic_title_by_id,
-            record_badges_by_id,
-            semantic_summary_by_id,
-            semantic_role_by_id,
-            tree_root_by_id,
-            tree_depth_by_id,
-            tree_indices_by_root,
-            ordered_tree_ids,
-        } => (
+    } = synth;
+
+    mux::mux2_lazy(
+        graph_ready,
+        (),
+        |_| compute_ready_graph(
+            ctx,
             raw_edges,
             downstream_count_by_id,
             incoming_dep_dead_by_id,
@@ -380,9 +411,29 @@ fn compute_critical_path_and_audit_overlay(
             tree_indices_by_root,
             ordered_tree_ids,
         ),
-    };
+        |_| Ok(AdmittedProjectExecutionGraph {
+            boot_graph,
+            graph: None,
+        }),
+    )
+}
 
+fn compute_ready_graph(
+    ctx: &ProjectCenterReadContext,
+    raw_edges: Vec<RawExecutionGraphEdge>,
+    downstream_count_by_id: HashMap<String, usize>,
+    incoming_dep_dead_by_id: HashMap<String, bool>,
+    semantic_title_by_id: HashMap<String, String>,
+    record_badges_by_id: HashMap<String, Vec<String>>,
+    semantic_summary_by_id: HashMap<String, String>,
+    semantic_role_by_id: HashMap<String, &'static str>,
+    tree_root_by_id: HashMap<String, String>,
+    tree_depth_by_id: HashMap<String, usize>,
+    tree_indices_by_root: HashMap<String, Vec<usize>>,
+    ordered_tree_ids: Vec<String>,
+) -> Result<AdmittedProjectExecutionGraph, String> {
     let topo = ctx.indexed_topology();
+
     let mut critical_nodes_set: HashSet<String> = HashSet::new();
     let mut critical_edges_set: HashSet<String> = HashSet::new();
     let mut bottleneck_nodes_set: HashSet<String> = HashSet::new();
@@ -425,24 +476,21 @@ fn compute_critical_path_and_audit_overlay(
                 weight,
                 finished,
             });
-            if cf.dead_producer {
-                dead_nodes += 1;
-            }
-            if matches!(cf.business_status, MemberBusinessStatus::WaitingDependency) {
-                waiting_nodes += 1;
-            }
-            if matches!(cf.business_status, MemberBusinessStatus::PendingReview) {
-                review_nodes += 1;
-            }
-            if is_unfinished_task(s) {
-                active_nodes += 1;
-            }
-            if cf.business_status == MemberBusinessStatus::Completed {
-                done_nodes += 1;
-            }
-            if s.status != TaskStatus::Succeeded {
-                tree_all_succeeded = false;
-            }
+            dead_nodes += usize::from(cf.dead_producer);
+            waiting_nodes += usize::from(cmp::eq(
+                cf.business_status,
+                MemberBusinessStatus::WaitingDependency,
+            ));
+            review_nodes += usize::from(cmp::eq(
+                cf.business_status,
+                MemberBusinessStatus::PendingReview,
+            ));
+            active_nodes += usize::from(is_unfinished_task(s));
+            done_nodes += usize::from(cmp::eq(
+                cf.business_status,
+                MemberBusinessStatus::Completed,
+            ));
+            tree_all_succeeded &= cmp::eq(s.status, TaskStatus::Succeeded);
         }
 
         let crit_edges: Vec<GraphCriticalEdgeInput> = raw_edges
@@ -465,7 +513,7 @@ fn compute_critical_path_and_audit_overlay(
         for ek in &cp.edge_keys {
             critical_edges_set.insert(ek.clone());
         }
-        if let Some(ref bn_id) = cp.bottleneck_task_id {
+        let bottleneck_update = cp.bottleneck_task_id.as_ref().map(|bn_id| {
             bottleneck_nodes_set.insert(bn_id.clone());
             let bn_weight = topo
                 .computed
@@ -478,14 +526,18 @@ fn compute_critical_path_and_audit_overlay(
                 .get(bn_id)
                 .cloned()
                 .unwrap_or_else(|| bn_id.clone());
-            if primary_bottleneck
-                .as_ref()
-                .is_none_or(|(best_w, _, _, _)| bn_weight > *best_w)
-            {
-                primary_bottleneck =
-                    Some((bn_weight, bn_id.clone(), bn_title, tree_id.clone()));
-            }
-        }
+            (bn_weight, bn_id.clone(), bn_title)
+        });
+        let bn_should_replace = bottleneck_update
+            .as_ref()
+            .is_some_and(|(bn_weight, _, _)| {
+                primary_bottleneck
+                    .as_ref()
+                    .is_none_or(|(best_w, _, _, _)| *bn_weight > *best_w)
+            });
+        let bn_candidate = bottleneck_update.map(|(w, id, title)| (w, id, title, tree_id.clone()));
+        let prev_bottleneck = primary_bottleneck.take();
+        primary_bottleneck = mux::mux2_owned(bn_should_replace, bn_candidate, prev_bottleneck);
 
         let global_dec = evaluate_graph_tree_global_status(GraphTreeGlobalStatusFacts {
             has_dead_nodes: dead_nodes > 0,
@@ -500,18 +552,14 @@ fn compute_critical_path_and_audit_overlay(
         total_dead_nodes += dead_nodes;
         total_review_nodes += review_nodes;
         total_active_nodes += active_nodes;
-        if !tree_all_succeeded {
-            all_trees_succeeded = false;
-        }
+        all_trees_succeeded &= tree_all_succeeded;
 
         let (tree_leader, tree_is_active) = topo
             .leader_by_root
             .get(tree_id)
             .cloned()
             .unwrap_or_else(|| (ctx.default_implicit.clone(), active_nodes > 0));
-        if tree_is_active {
-            active_trees_count += 1;
-        }
+        active_trees_count += usize::from(tree_is_active);
         let raw_root_title = topo
             .index_by_id
             .get(tree_id)
@@ -564,15 +612,13 @@ fn compute_critical_path_and_audit_overlay(
                 dead_producer: e.dead_target,
                 satisfied: e.satisfied,
             })
-            .unwrap_or(if e.is_dependency {
-                "dependency_waiting"
-            } else {
-                "decomposition"
+            .unwrap_or_else(|_| {
+                mux::mux2_owned(e.is_dependency, "dependency_waiting", "decomposition")
             });
             json!({
                 "from": e.from,
                 "to": e.to,
-                "kind": if e.is_dependency { "dependency" } else { "decomposition" },
+                "kind": mux::mux2_owned(e.is_dependency, "dependency", "decomposition"),
                 "satisfied": e.satisfied,
                 "waitingReason": e.waiting_reason,
                 "onCriticalPath": on_cp,
@@ -632,13 +678,11 @@ fn compute_critical_path_and_audit_overlay(
         let in_edges = in_edges_by_id.get(tid).map(Vec::as_slice).unwrap_or(&[]);
         let out_edges = out_edges_by_id.get(tid).map(Vec::as_slice).unwrap_or(&[]);
         let on_cp = critical_nodes_set.contains(tid);
-        let critical_role = if bottleneck_nodes_set.contains(tid) {
-            "bottleneck"
-        } else if on_cp {
-            "path"
-        } else {
-            "none"
-        };
+        let critical_role = mux::mux2_owned(
+            bottleneck_nodes_set.contains(tid),
+            "bottleneck",
+            mux::mux2_owned(on_cp, "path", "none"),
+        );
 
         let in_socket = evaluate_graph_socket_state(GraphSocketStateFacts {
             has_links: !in_edges.is_empty(),
@@ -678,16 +722,14 @@ fn compute_critical_path_and_audit_overlay(
                 .dep_edges_meta
                 .get(&(dep_id.clone(), s.task_id.clone()))
                 .is_some_and(|(ok, _)| *ok);
-            if sat {
-                upstream_satisfied += 1;
-            } else {
-                let label = semantic_title_by_id
+            upstream_satisfied += usize::from(sat);
+            waiting_on_titles.extend(logic::not(sat).then(|| {
+                semantic_title_by_id
                     .get(dep_id)
                     .cloned()
                     .or_else(|| ctx.snaps_by_id.get(dep_id).map(|ds| ds.title.clone()))
-                    .unwrap_or_else(|| dep_id.clone());
-                waiting_on_titles.push(label);
-            }
+                    .unwrap_or_else(|| dep_id.clone())
+            }));
         }
         let has_dead_upstream =
             cf.dead_producer || incoming_dep_dead_by_id.get(tid).copied().unwrap_or(false);
