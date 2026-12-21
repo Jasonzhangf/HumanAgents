@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::{cmp, logic, mux};
 
 /// Step 4 (`s7_watchdog_anomaly_repair_plan`): single-pass Phase 4 (`TicketHolderWatchdog`)
 /// folding unattended ticket holders, busy/paused/provider-error/circuit-open checks,
@@ -8,9 +10,9 @@ pub(crate) fn fold_ticket_holder_watchdog_plans(
     stage3: WatchdogStage3Port,
 ) -> Result<AdmittedWatchdogRepairPlan, String> {
     let mut body = *stage3.0;
-    if !body.include_ticket_holders {
+    let Some(()) = body.include_ticket_holders.then_some(()) else {
         return Ok(AdmittedWatchdogRepairPlan(Box::new(body)));
-    }
+    };
     let mut scratch = None;
     let tasks = build_effective_tasks(ctx.tasks, &body.planned_closed_outcomes, &mut scratch);
     let now_secs = body.now_epoch_secs;
@@ -27,36 +29,51 @@ pub(crate) fn fold_ticket_holder_watchdog_plans(
         .collect();
 
     let mut busy_agents: HashSet<&str> = HashSet::new();
-    for tid in ctx.active.iter().chain(ctx.queue.iter()) {
-        if body.planned_closed_outcomes.contains_key(tid) {
-            continue;
-        }
-        if let Some(t) = tasks.get(tid) {
-            if let Some(ak) = t.agent_key.as_deref() {
-                busy_agents.insert(ak);
-            }
-            if let Some(co) = t.current_owner.as_deref() {
-                busy_agents.insert(co);
-            }
-        }
+    for tid in ctx
+        .active
+        .iter()
+        .chain(ctx.queue.iter())
+        .filter(|tid| !body.planned_closed_outcomes.contains_key(*tid))
+    {
+        tasks
+            .get(tid)
+            .map(|t| {
+                t.agent_key
+                    .as_deref()
+                    .map(|ak| {
+                        busy_agents.insert(ak);
+                    })
+                    .unwrap_or(());
+                t.current_owner
+                    .as_deref()
+                    .map(|co| {
+                        busy_agents.insert(co);
+                    })
+                    .unwrap_or(());
+            })
+            .unwrap_or(());
     }
     let mut main_waiting_agents: HashSet<&str> = HashSet::new();
     let mut provider_err_candidates: Vec<&TaskSnapshot> = Vec::new();
-    for t in tasks.values() {
-        if t.archived {
-            continue;
-        }
-        if t.stage != Some(TaskStage::Closed)
-            && shared_task_lifecycle_flags(t.status).is_waiting_or_paused
-            && (ctx.is_shared_main_session)(t)
-        {
-            if let Some(ak) = t.agent_key.as_deref() {
-                main_waiting_agents.insert(ak);
-            }
-        }
-        if classify_task_status(t.status).is_provider_error_candidate {
-            provider_err_candidates.push(t);
-        }
+    for t in tasks.values().filter(|t| !t.archived) {
+        logic::and3(
+            cmp::ne(t.stage, Some(TaskStage::Closed)),
+            shared_task_lifecycle_flags(t.status).is_waiting_or_paused,
+            (ctx.is_shared_main_session)(t),
+        )
+        .then(|| {
+            t.agent_key
+                .as_deref()
+                .map(|ak| {
+                    main_waiting_agents.insert(ak);
+                })
+                .unwrap_or(());
+        })
+        .unwrap_or(());
+        classify_task_status(t.status)
+            .is_provider_error_candidate
+            .then(|| provider_err_candidates.push(t))
+            .unwrap_or(());
     }
 
     let mut wake_grouped: BTreeMap<String, (String, Vec<(&TicketRecord, u8)>)> = BTreeMap::new();
@@ -67,10 +84,12 @@ pub(crate) fn fold_ticket_holder_watchdog_plans(
         let is_bug_bound = !tkt.bug_ids.is_empty();
         let has_live_linked_task = tkt.linked_task_id.as_deref().is_some_and(|ltid| {
             tasks.get(ltid).is_some_and(|snap| {
-                !snap.archived
-                    && snap.stage != Some(TaskStage::Closed)
-                    && !(ctx.is_shared_main_session)(snap)
-                    && shared_task_lifecycle_flags(snap.status).is_live
+                logic::and4(
+                    !snap.archived,
+                    cmp::ne(snap.stage, Some(TaskStage::Closed)),
+                    logic::not((ctx.is_shared_main_session)(snap)),
+                    shared_task_lifecycle_flags(snap.status).is_live,
+                )
             })
         });
         let eligibility = appsdk_table_engine::find_rule(
@@ -86,48 +105,58 @@ pub(crate) fn fold_ticket_holder_watchdog_plans(
         )
         .map_err(|code| format!("TICKET_HOLDER_CANDIDATE_ELIGIBILITY_TABLE conflict: {code}"))?
         .ok_or_else(|| "TICKET_HOLDER_CANDIDATE_ELIGIBILITY_TABLE missing rule".to_string())?;
-        if !eligibility.eligible {
+        let Some(()) = eligibility.eligible.then_some(()) else {
             continue;
-        }
+        };
 
         let raw_assignee = tkt.assignee_agent_key.trim();
-        let holder = if !raw_assignee.is_empty()
-            && (ctx.registered_agents.is_empty() || ctx.registered_agents.contains(raw_assignee))
-        {
-            raw_assignee.to_string()
-        } else {
-            let target_exp = default_explicit_agent_for_project(&tkt.project_id);
-            if ctx.registered_agents.is_empty() || ctx.registered_agents.contains(&target_exp) {
-                target_exp
-            } else {
-                DEFAULT_CEO_AGENT_KEY.to_string()
-            }
+        let registered_ok = |key: &str| {
+            logic::or(
+                ctx.registered_agents.is_empty(),
+                ctx.registered_agents.contains(key),
+            )
         };
+        let default_exp = default_explicit_agent_for_project(&tkt.project_id);
+        let fallback_holder = mux::mux2_owned(
+            registered_ok(&default_exp),
+            default_exp,
+            DEFAULT_CEO_AGENT_KEY.to_string(),
+        );
+        let holder = mux::mux2_owned(
+            logic::and(logic::not(raw_assignee.is_empty()), registered_ok(raw_assignee)),
+            raw_assignee.to_string(),
+            fallback_holder,
+        );
 
-        let ref_ts_str = if !tkt.updated_at.trim().is_empty() {
-            tkt.updated_at.as_str()
-        } else {
-            tkt.created_at.as_str()
-        };
+        let ref_ts_owned = mux::mux2_owned(
+            logic::not(tkt.updated_at.trim().is_empty()),
+            tkt.updated_at.clone(),
+            tkt.created_at.clone(),
+        );
         let now_ms = now_utc.timestamp_millis().max(0) as u64;
-        let age_secs = DateTime::parse_from_rfc3339(ref_ts_str)
+        let age_secs = DateTime::parse_from_rfc3339(&ref_ts_owned)
             .map(|dt| {
                 let anchor_ms = dt.with_timezone(&Utc).timestamp_millis().max(0) as u64;
                 (eval_shared_time_window(now_ms, anchor_ms, 0).elapsed_ms / 1000) as i64
             })
             .unwrap_or(HOLDER_WATCHDOG_GRACE_SECS);
 
-        let effective_wake_holder = if ConsoleAgentRole::from_agent_key(&holder)
-            == ConsoleAgentRole::Implicit
-        {
-            if !tkt.project_id.is_empty() && !is_global_project(&tkt.project_id) {
-                agent_key_for_project(&tkt.project_id, ConsoleAgentRole::Explicit)
-            } else {
-                DEFAULT_CEO_AGENT_KEY.to_string()
-            }
-        } else {
-            holder.clone()
-        };
+        let implicit_wake = mux::mux2_owned(
+            logic::and(
+                logic::not(tkt.project_id.is_empty()),
+                logic::not(is_global_project(&tkt.project_id)),
+            ),
+            agent_key_for_project(&tkt.project_id, ConsoleAgentRole::Explicit),
+            DEFAULT_CEO_AGENT_KEY.to_string(),
+        );
+        let effective_wake_holder = mux::mux2_owned(
+            cmp::eq(
+                ConsoleAgentRole::from_agent_key(&holder),
+                ConsoleAgentRole::Implicit,
+            ),
+            implicit_wake,
+            holder.clone(),
+        );
 
         let holder_is_busy = busy_agents.contains(holder.as_str())
             || busy_agents.contains(effective_wake_holder.as_str())
@@ -150,8 +179,8 @@ pub(crate) fn fold_ticket_holder_watchdog_plans(
             .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
             .and_then(|t| {
                 let err = t.error.as_ref()?;
-                if is_provider_error(&err.code, &err.message) {
-                    Some((
+                is_provider_error(&err.code, &err.message).then(|| {
+                    (
                         t.task_id.clone(),
                         err.code.clone(),
                         err.message.clone(),
@@ -160,16 +189,14 @@ pub(crate) fn fold_ticket_holder_watchdog_plans(
                             .or_else(|| ctx.default_provider_id.map(ToString::to_string))
                             .unwrap_or_else(|| "default".into()),
                         t.model_override.clone().unwrap_or_default(),
-                    ))
-                } else {
-                    None
-                }
+                    )
+                })
             });
 
         let provider_err_hit = failed_task_hit.or_else(|| {
             let pid = ctx.default_provider_id?;
-            if ctx.default_provider_circuit_open {
-                Some((
+            ctx.default_provider_circuit_open.then(|| {
+                (
                     tkt.linked_task_id
                         .clone()
                         .unwrap_or_else(|| tkt.ticket_id.clone()),
@@ -180,10 +207,8 @@ pub(crate) fn fold_ticket_holder_watchdog_plans(
                     ),
                     pid.to_string(),
                     String::new(),
-                ))
-            } else {
-                None
-            }
+                )
+            })
         });
 
         let wake_key = format!("orphan_ticket:{}", tkt.ticket_id);
@@ -206,38 +231,50 @@ pub(crate) fn fold_ticket_holder_watchdog_plans(
             secs_since_last_wake: last_wake_ts.map(|ts| now_secs.saturating_sub(ts)),
         };
 
-        match evaluate_ticket_holder_watchdog(&facts) {
-            Some(TicketHolderWatchdogOp::WakeHolder) => {
+        let op = evaluate_ticket_holder_watchdog(&facts);
+        mux::mux2_lazy(
+            cmp::eq(op, Some(TicketHolderWatchdogOp::WakeHolder)),
+            (holder, tkt, wake_count),
+            |(holder, tkt, wake_count)| {
                 wake_grouped
                     .entry(holder)
                     .or_insert_with(|| (tkt.project_id.clone(), Vec::new()))
                     .1
                     .push((tkt, wake_count));
-            }
-            Some(TicketHolderWatchdogOp::ReportProviderErrorToCeo) => {
-                let (hit_task_id, code, message, provider_id, model) =
-                    provider_err_hit.expect("guaranteed by watchdog facts");
-                let err_signature = err_sig.expect("err_sig present");
-                body.provider_error_escalations
-                    .push(ProviderErrorEscalationPlan {
-                        ticket_id: tkt.ticket_id.clone(),
-                        project_id: tkt.project_id.clone(),
-                        err_signature,
-                        holder,
-                        hit_task_id,
-                        task_title: format!("持票阻塞 [{}] {}", tkt.ticket_id, tkt.title),
-                        provider_id,
-                        model,
-                        code,
-                        message,
-                    });
-            }
-            Some(TicketHolderWatchdogOp::ReportUnknownState) => {
-                body.unknown_watchdog_anomalies
-                    .push(format!("unknown_watchdog_state:{}", tkt.ticket_id));
-            }
-            None => {}
-        }
+            },
+            |(holder, tkt, _wake_count)| {
+                mux::mux2_lazy(
+                    cmp::eq(op, Some(TicketHolderWatchdogOp::ReportProviderErrorToCeo)),
+                    (holder, tkt, provider_err_hit, err_sig),
+                    |(holder, tkt, hit, sig)| {
+                        let (hit_task_id, code, message, provider_id, model) =
+                            hit.expect("guaranteed by watchdog facts");
+                        let err_signature = sig.expect("err_sig present");
+                        body.provider_error_escalations
+                            .push(ProviderErrorEscalationPlan {
+                                ticket_id: tkt.ticket_id.clone(),
+                                project_id: tkt.project_id.clone(),
+                                err_signature,
+                                holder,
+                                hit_task_id,
+                                task_title: format!("持票阻塞 [{}] {}", tkt.ticket_id, tkt.title),
+                                provider_id,
+                                model,
+                                code,
+                                message,
+                            });
+                    },
+                    |_| {
+                        cmp::eq(op, Some(TicketHolderWatchdogOp::ReportUnknownState))
+                            .then(|| {
+                                body.unknown_watchdog_anomalies
+                                    .push(format!("unknown_watchdog_state:{}", tkt.ticket_id));
+                            })
+                            .unwrap_or(());
+                    },
+                );
+            },
+        );
     }
 
     for (holder, (proj_id, tkts)) in wake_grouped {
@@ -256,16 +293,22 @@ pub(crate) fn fold_ticket_holder_watchdog_plans(
             tkts.len(),
             list_block
         );
-        let inbox_target = if ConsoleAgentRole::from_agent_key(&holder) == ConsoleAgentRole::Implicit
-        {
-            if !proj_id.is_empty() && !is_global_project(&proj_id) {
-                agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit)
-            } else {
-                DEFAULT_CEO_AGENT_KEY.to_string()
-            }
-        } else {
-            holder.clone()
-        };
+        let implicit_target = mux::mux2_owned(
+            logic::and(
+                logic::not(proj_id.is_empty()),
+                logic::not(is_global_project(&proj_id)),
+            ),
+            agent_key_for_project(&proj_id, ConsoleAgentRole::Explicit),
+            DEFAULT_CEO_AGENT_KEY.to_string(),
+        );
+        let inbox_target = mux::mux2_owned(
+            cmp::eq(
+                ConsoleAgentRole::from_agent_key(&holder),
+                ConsoleAgentRole::Implicit,
+            ),
+            implicit_target,
+            holder.clone(),
+        );
         let first_ticket_id = tkts.first().map(|(t, _)| t.ticket_id.clone());
         let inbox_title = format!("持票未转交自动唤醒（{} 单）", tkts.len());
         let dedupe_key = format!("orphan_tickets:{holder}");
@@ -290,4 +333,3 @@ pub(crate) fn fold_ticket_holder_watchdog_plans(
 
     Ok(AdmittedWatchdogRepairPlan(Box::new(body)))
 }
-
