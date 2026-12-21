@@ -1380,6 +1380,15 @@ flowchart LR
         CIRC_UiV2SpaceIndexCircuit_ui_l0_view_guard -->|"space_index_vm"| CIRC_UiV2SpaceIndexCircuit_ui_l0_dom_projection
         CIRC_UiV2SpaceIndexCircuit_ui_l0_dom_projection -->|"space_index_html"| CIRC_UiV2SpaceIndexCircuit_OUT_space_index_html
     end
+    subgraph CIRC_UiV2ActionBarCardChip["UiV2ActionBarCardChip (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2ActionBarCardChip_IN_action_bar_card_req(["action_bar_card_req"])
+        CIRC_UiV2ActionBarCardChip_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2ActionBarCardChip_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2ActionBarCardChip_OUT_action_bar_card_html(["action_bar_card_html"])
+        CIRC_UiV2ActionBarCardChip_IN_action_bar_card_req -->|"action_bar_card_req"| CIRC_UiV2ActionBarCardChip_ui_l0_view_guard
+        CIRC_UiV2ActionBarCardChip_ui_l0_view_guard -->|"validated_action_bar_card"| CIRC_UiV2ActionBarCardChip_ui_l0_dom_projection
+        CIRC_UiV2ActionBarCardChip_ui_l0_dom_projection -->|"action_bar_card_html"| CIRC_UiV2ActionBarCardChip_OUT_action_bar_card_html
+    end
     subgraph CIRC_UiV2BatchTriageListChip["UiV2BatchTriageListChip (cold: UiV2ChipPolicyTable)"]
         CIRC_UiV2BatchTriageListChip_IN_batch_triage_req(["batch_triage_req"])
         CIRC_UiV2BatchTriageListChip_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
@@ -1451,6 +1460,15 @@ flowchart LR
         CIRC_UiV2ProviderModelPickerChip_IN_provider_picker_req -->|"provider_picker_req"| CIRC_UiV2ProviderModelPickerChip_ui_l0_view_guard
         CIRC_UiV2ProviderModelPickerChip_ui_l0_view_guard -->|"validated_provider_picker"| CIRC_UiV2ProviderModelPickerChip_ui_l0_dom_projection
         CIRC_UiV2ProviderModelPickerChip_ui_l0_dom_projection -->|"provider_picker_html"| CIRC_UiV2ProviderModelPickerChip_OUT_provider_picker_html
+    end
+    subgraph CIRC_UiV2SectionFoldChip["UiV2SectionFoldChip (cold: UiV2ChipPolicyTable)"]
+        CIRC_UiV2SectionFoldChip_IN_section_fold_req(["section_fold_req"])
+        CIRC_UiV2SectionFoldChip_ui_l0_view_guard["ui_l0_view_guard [Pure]"]
+        CIRC_UiV2SectionFoldChip_ui_l0_dom_projection["ui_l0_dom_projection [Pure]"]
+        CIRC_UiV2SectionFoldChip_OUT_section_fold_html(["section_fold_html"])
+        CIRC_UiV2SectionFoldChip_IN_section_fold_req -->|"section_fold_req"| CIRC_UiV2SectionFoldChip_ui_l0_view_guard
+        CIRC_UiV2SectionFoldChip_ui_l0_view_guard -->|"validated_section_fold"| CIRC_UiV2SectionFoldChip_ui_l0_dom_projection
+        CIRC_UiV2SectionFoldChip_ui_l0_dom_projection -->|"section_fold_html"| CIRC_UiV2SectionFoldChip_OUT_section_fold_html
     end
     subgraph CIRC_UiV2StatusSemanticChip["UiV2StatusSemanticChip (cold: UiV2ChipPolicyTable)"]
         CIRC_UiV2StatusSemanticChip_IN_status_semantic_req(["status_semantic_req"])
@@ -1901,6 +1919,7 @@ flowchart TD
     FLOW_C_UiV2DualLayerSettingsCircuit["Circuit: UiV2DualLayerSettingsCircuit"]
     FLOW_C_UiV2ProjectGlobalPanelsCircuit["Circuit: UiV2ProjectGlobalPanelsCircuit"]
     FLOW_C_UiV2SpaceIndexCircuit["Circuit: UiV2SpaceIndexCircuit"]
+    FLOW_C_UiV2ActionBarCardChip["Circuit: UiV2ActionBarCardChip"]
     FLOW_C_UiV2BatchTriageListChip["Circuit: UiV2BatchTriageListChip"]
     FLOW_C_UiV2BentoGridPickerChip["Circuit: UiV2BentoGridPickerChip"]
     FLOW_C_UiV2EndpointAccountChip["Circuit: UiV2EndpointAccountChip"]
@@ -1909,6 +1928,7 @@ flowchart TD
     FLOW_C_UiV2PlanarGroupListChip["Circuit: UiV2PlanarGroupListChip"]
     FLOW_C_UiV2PresentDeliverableChip["Circuit: UiV2PresentDeliverableChip"]
     FLOW_C_UiV2ProviderModelPickerChip["Circuit: UiV2ProviderModelPickerChip"]
+    FLOW_C_UiV2SectionFoldChip["Circuit: UiV2SectionFoldChip"]
     FLOW_C_UiV2StatusSemanticChip["Circuit: UiV2StatusSemanticChip"]
     FLOW_C_UiV2TaskActionStripChip["Circuit: UiV2TaskActionStripChip"]
     FLOW_C_UiV2TaskActionStripChip --> OBJ_Task

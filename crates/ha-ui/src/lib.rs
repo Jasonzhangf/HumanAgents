@@ -1,22 +1,4 @@
 //! `crates/ha-ui` — Pure Rust → WebAssembly UI V2 Core for HumanAgent (`/v2/`).
-//!
-//! Strictly implements the 3-tier registered chip architecture (`@table:chips`) mounted
-//! side-by-side at `/v2/` (`docs/ui/v2/`) without touching V1 production UI (`docs/ui/`):
-//! - **Tier 0 (`icons` + `ops`)**: 42 bespoke flat planar `20x20` white/gray SVG icons with
-//!   strict two-color status micro-dots (`#22c55e` green = normal, `#ef4444` red = abnormal, zero blue),
-//!   1:1 bound to `ha_config::TOOL_DISPLAY_TABLE`, shared base operators (`O01`..`O12`), and
-//!   registered `L0` UI atomic chips (`ui_l0_view_guard`, `ui_l0_dom_projection`).
-//! - **Tier 1 (`micro_chips`)**: 10 registered `L1` shared micro-chips (`UiV2StatusSemanticChip` ..
-//!   `UiV2EndpointAccountChip`), each compiled with `#[compile_chips(typed)]` + `StaticChain::bind_chips`
-//!   and actively reused across `C1`..`C7` (zero unregistered or dead micro-chips).
-//! - **Tier 2 (`store` + `live_sync` + `chips`)**: Unified `UiV2AppStore`, real `ha-server` HTTP/SSE
-//!   synchronization (`live_sync`), and 7 registered `L2` composite surface circuits (`UiV2AppShellCircuit` ..
-//!   `UiV2DualLayerSettingsCircuit`).
-//! - **Host ABI (`wasm_abi`)**: Zero-NPM `wasm32-unknown-unknown` C-ABI boundary shared across Web,
-//!   macOS/iOS (`WKWebView`), Android (`WebView`), and HarmonyOS NEXT (`ArkWeb`).
-//!
-//! All internal chip and operator modules are `pub(crate)` so Rust's `dead_code` lint (`-D warnings`,
-//! zero dead-code lint suppressions) statically rejects any unused micro-chip, operator, or helper function.
 
 pub(crate) mod chips;
 pub(crate) mod icons;
@@ -26,6 +8,10 @@ pub(crate) mod ops;
 pub(crate) mod store;
 pub mod wasm_abi;
 
+pub use micro_chips::{
+    ui_v2_action_bar_card_chip, ui_v2_section_fold_chip, ActionBarCardReq, ChipBtn,
+    EntityCardSpec, InlineSubmitRowSpec, SectionFoldReq,
+};
 pub use ops::typed_chip_pipe_op::{
     resolve_ui_v2_route, PrimaryScene, RouteTarget, UiRouteRow, UiV2ChipPolicyTable,
     UI_V2_CHIP_POLICY_TABLE, UI_V2_ROUTE_TABLE,
@@ -53,6 +39,8 @@ mod registry_governance_tests {
         ("UiV2ProviderModelPickerChip", "L1"),
         ("UiV2EndpointAccountChip", "L1"),
         ("UiV2McpPickerChip", "L1"),
+        ("UiV2SectionFoldChip", "L1"),
+        ("UiV2ActionBarCardChip", "L1"),
         ("UiV2AppShellCircuit", "L2"),
         ("UiV2SpaceIndexCircuit", "L2"),
         ("UiV2BorderlessStreamCircuit", "L2"),

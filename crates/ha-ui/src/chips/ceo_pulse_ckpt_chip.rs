@@ -8,8 +8,9 @@
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
-    render_batch_triage_list, render_count_pill, render_dot_label, render_planar_group_box,
-    BatchTriageConfig, PlanarGroupRow, TriageItemRow,
+    render_batch_triage_list, render_count_pill, render_dot_label, render_empty_group_notice,
+    render_planar_group_box, render_sec_label_raw, render_sec_label_spaced, BatchTriageConfig,
+    PlanarGroupRow, TriageItemRow,
 };
 use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, BatchSelection, PrimaryScene,
@@ -133,10 +134,7 @@ fn emit_ceo_pulse_html(vm: CeoPulseViewModel<'_>) -> Result<String, String> {
     } else {
         render_count_pill(&format!("{} 待拍板", vm.triage_rows.len()), vm.pulse_dot)
     };
-    out.push_str(&format!(
-        r#"<div class="settings-sec-label"><span>{}</span><span>{badge}</span></div>"#,
-        escape_html(&vm.section_heading)
-    ));
+    out.push_str(&render_sec_label_raw(&vm.section_heading, &badge));
 
     let cfg = BatchTriageConfig {
         domain_key: "approvals",
@@ -152,19 +150,21 @@ fn emit_ceo_pulse_html(vm: CeoPulseViewModel<'_>) -> Result<String, String> {
     }
 
     if vm.scene == PrimaryScene::CeoOriginHome && !vm.other_project_rows.is_empty() {
-        out.push_str(
-            r#"<div class="settings-sec-label" style="margin-top:14px;"><span>其他项目自带待审批（请进入对应项目处理）</span><span>项目内裁决</span></div>"#,
-        );
+        out.push_str(&render_sec_label_spaced(
+            "其他项目自带待审批（请进入对应项目处理）",
+            "项目内裁决",
+            14,
+        ));
         out.push_str(&render_planar_group_box(&vm.other_project_rows));
     }
 
-    out.push_str(
-        r#"<div class="settings-sec-label" style="margin-top:14px;"><span>纵向三层 Checkpoint 回溯树（含废弃分支教训）</span><span>L3 → L1</span></div>"#,
-    );
+    out.push_str(&render_sec_label_spaced(
+        "纵向三层 Checkpoint 回溯树（含废弃分支教训）",
+        "L3 → L1",
+        14,
+    ));
     if vm.checkpoints.is_empty() {
-        out.push_str(
-            r#"<div class="group-box" style="padding:12px 14px;font-size:12.5px;color:var(--text-2);">当前活跃会话暂无已提交的 Checkpoint 存档</div>"#,
-        );
+        out.push_str(&render_empty_group_notice("当前活跃会话暂无已提交的 Checkpoint 存档"));
     } else {
         out.push_str(r#"<div class="group-box">"#);
         for ck in vm.checkpoints {
@@ -198,9 +198,7 @@ fn emit_ceo_pulse_html(vm: CeoPulseViewModel<'_>) -> Result<String, String> {
 
     let used_tenths = u64::from(vm.context_used_tokens) / 100;
     let limit_k = vm.context_limit_tokens / 1000;
-    out.push_str(&format!(
-        r#"<div class="settings-sec-label" style="margin-top:14px;"><span>四层 / 九层 Prompt 上下文透视</span><span>{limit_k}K 预算</span></div>"#
-    ));
+    out.push_str(&render_sec_label_spaced("四层 / 九层 Prompt 上下文透视", &format!("{limit_k}K 预算"), 14));
     let mut ctx_rows = vec![
         PlanarGroupRow::static_kv(
             "总窗口占用",

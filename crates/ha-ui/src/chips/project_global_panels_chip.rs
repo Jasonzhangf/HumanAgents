@@ -20,11 +20,15 @@
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
-    render_batch_triage_list, render_bento_grid, render_count_pill, render_dot_label,
-    render_hairline_table, render_history_task_tree_item_html, render_live_task_tree_html,
-    render_pill_tab_strip, render_planar_group_box, render_task_action_card,
-    render_tool_trace_fold, render_unified_diff_card, BatchTriageConfig, BentoTileSpec,
-    PlanarGroupRow, TabOption, ToolTraceItem, TriageItemRow,
+    render_batch_triage_list, render_bento_grid, render_chip_btn, render_count_pill,
+    render_dot_label, render_empty_group_notice, render_empty_lane_notice,
+    render_entity_action_card, render_fold_trigger, render_hairline_table,
+    render_history_footer_link, render_history_task_tree_item_html,
+    render_inline_input_submit_row, render_live_task_tree_html, render_pill_tab_strip,
+    render_planar_group_box, render_sec_label, render_sec_label_raw, render_sec_label_spaced,
+    render_task_action_card, render_tool_trace_fold, render_unified_diff_card, BatchTriageConfig,
+    BentoTileSpec, ChipBtn, EntityCardSpec, InlineSubmitRowSpec, PlanarGroupRow, TabOption,
+    ToolTraceItem, TriageItemRow,
 };
 use crate::ops::{
     build_raw_media_url, build_task_tree_nodes, classify_task_timeline_bucket, escape_html,
@@ -144,9 +148,7 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
 
     let mut out = String::with_capacity(4400);
     if store.scene == PrimaryScene::CeoOriginHome {
-        out.push_str(
-            r#"<div class="settings-sec-label"><span>CEO 全局统筹百宝箱</span><span>全局总控</span></div>"#,
-        );
+        out.push_str(&render_sec_label("CEO 全局统筹百宝箱", "全局总控"));
         let global_tiles = vec![
             BentoTileSpec {
                 key: "history".into(),
@@ -197,10 +199,7 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
     } else {
         store.project_display_name(Some(&store.active_project_id), None)
     };
-    out.push_str(&format!(
-        r#"<div class="settings-sec-label" style="margin-top:12px;"><span>项目工作台面板（{}）</span><span>不中断对话</span></div>"#,
-        escape_html(&proj_name)
-    ));
+    out.push_str(&render_sec_label_spaced(&format!("项目工作台面板（{proj_name}）"), "不中断对话", 12));
 
     let project_tiles = vec![
         BentoTileSpec {
@@ -352,17 +351,11 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                 ),
                 (BoardLaneId::Waiting.label(), &wait_tasks, DotSemantic::None),
             ] {
-                out.push_str(&format!(
-                    r#"<div class="settings-sec-label"><span>{label}</span><span>{}</span></div>"#,
-                    render_count_pill(&format!("{}", list.len()), dot)
-                ));
+                out.push_str(&render_sec_label_raw(label, &render_count_pill(&list.len().to_string(), dot)));
                 if list.is_empty() {
-                    out.push_str(
-                        r#"<div class="group-box" style="padding:10px 14px;font-size:12px;color:var(--text-2);">当前泳道无任务</div>"#,
-                    );
+                    out.push_str(&render_empty_lane_notice("当前泳道无任务"));
                 } else {
-                    let tree = build_task_tree_nodes(list);
-                    out.push_str(&render_live_task_tree_html(&tree, false));
+                    out.push_str(&render_live_task_tree_html(&build_task_tree_nodes(list), false));
                 }
             }
 
@@ -371,17 +364,10 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                 (BoardLaneId::Archived.label(), "board_lane:archived", &arch_tasks),
             ] {
                 let is_open = store.folds.is_open(fold_key);
-                let glyph = if is_open { "▾" } else { "▸" };
-                let hint = if is_open { "收起" } else { "展开" };
-                out.push_str(&format!(
-                    r#"<button type="button" class="fold-trigger" data-toggle-fold="{fold_key}" aria-expanded="{is_open}"><span>{glyph} {label}（{}）</span><span>{hint}</span></button>"#,
-                    list.len()
-                ));
+                out.push_str(&render_fold_trigger(fold_key, &format!("{label}（{}）", list.len()), is_open));
                 if is_open {
                     if list.is_empty() {
-                        out.push_str(
-                            r#"<div class="group-box" style="padding:10px 14px;font-size:12px;color:var(--text-2);">当前泳道无任务</div>"#,
-                        );
+                        out.push_str(&render_empty_lane_notice("当前泳道无任务"));
                     } else {
                         let tree = build_task_tree_nodes(list);
                         for node in &tree {
@@ -403,9 +389,7 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                 })
                 .collect();
             if hist_tasks.is_empty() {
-                out.push_str(
-                    r#"<div class="group-box" style="padding:14px;font-size:12.5px;color:var(--text-2);">当前作用域暂无已完成任务历史</div>"#,
-                );
+                out.push_str(&render_empty_group_notice("当前作用域暂无已完成任务历史"));
             } else if store.scene == PrimaryScene::CeoOriginHome
                 || store.active_agent_key.starts_with("global:")
                 || store.active_project_id.is_empty()
@@ -465,9 +449,7 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                 scoped_tasks.len()
             ));
             if scoped_tasks.is_empty() {
-                out.push_str(
-                    r#"<div class="group-box" style="padding:12px 14px;font-size:12.5px;color:var(--text-2);">当前作用域暂无委派任务节点</div>"#,
-                );
+                out.push_str(&render_empty_group_notice("当前作用域暂无委派任务节点"));
             } else {
                 for snap in scoped_tasks {
                     out.push_str(&render_task_action_card(snap));
@@ -475,34 +457,56 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
             }
         }
         "design" => {
-            out.push_str(
-                r#"<div class="settings-sec-label"><span>新建多模型协同设计群聊 (Design Room)</span><span>POST /api/op/design/new</span></div><div class="group-box"><div class="mono-field-row"><input type="text" id="input-design-title" class="mono-input" placeholder="设计主题（可选，例如：高并发调度器重构）" autocomplete="off" /><div style="display:flex;gap:8px;margin-top:6px;"><input type="text" id="input-design-goal" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入设计目标与核心约束（自动分配 ≥3 模型会审）" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="design-create" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 创建并启动</button></div></div></div>"#,
-            );
+            out.push_str(&render_sec_label("新建多模型协同设计群聊 (Design Room)", "POST /api/op/design/new"));
             out.push_str(&format!(
-                r#"<div class="settings-sec-label"><span>活跃与历史设计会话 ({})</span><span>Sessions</span></div>"#,
-                store.design_sessions.len()
+                r#"<div class="group-box"><div class="mono-field-row"><input type="text" id="input-design-title" class="mono-input" placeholder="设计主题（可选，例如：高并发调度器重构）" autocomplete="off" />{}</div></div>"#,
+                render_inline_input_submit_row(&InlineSubmitRowSpec {
+                    input_id: "input-design-goal",
+                    value: "",
+                    placeholder: "输入设计目标与核心约束（自动分配 ≥3 模型会审）",
+                    submit_label: "+ 创建并启动",
+                    submit_attr: "data-bop-form",
+                    submit_val: "design-create",
+                    chip_submit: false,
+                })
             ));
+            out.push_str(&render_sec_label(&format!("活跃与历史设计会话 ({})", store.design_sessions.len()), "Sessions"));
             if !store.design_sessions.is_empty() {
                 for d in &store.design_sessions {
-                    let did = escape_html(&d.design_id);
-                    let doc_btn = match &d.doc_path {
-                        Some(p) => format!(
-                            r#"<button type="button" class="chip-btn" data-open-md="{}">预览 design.md</button>"#,
-                            escape_html(p)
-                        ),
-                        None => String::new(),
-                    };
-                    out.push_str(&format!(
-                        r#"<div class="group-box" style="padding:12px 14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><strong style="color:#ffffff;font-size:13px;">{}</strong><span style="font-size:11px;color:var(--text-2);">{}</span></div><div style="font-size:12px;color:#d6d6d6;margin-top:4px;">{}</div><div style="display:flex;gap:6px;margin-top:8px;"><input type="text" id="input-design-msg-{did}" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入人类指导并推进下一轮..." autocomplete="off" /><button type="button" class="chip-btn" data-bop-form="design-continue:{did}" style="background:#ffffff;color:#000000;font-weight:650;">推进 ›</button></div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">{doc_btn}<button type="button" class="chip-btn" data-bop="design:{did}:finalize">定稿方案</button><button type="button" class="chip-btn" data-bop="design:{did}:deliver_bug" data-bop-arg1="feature">一键转 Feature 单</button><button type="button" class="chip-btn" data-bop="design:{did}:stop">停止</button></div></div>"#,
-                        escape_html(&d.title),
-                        escape_html(&d.status),
-                        escape_html(&d.summary),
-                    ));
+                    let (msg_id, cont_form) = (format!("input-design-msg-{}", d.design_id), format!("design-continue:{}", d.design_id));
+                    let (op_fin, op_bug, op_stop) = (
+                        format!("design:{}:finalize", d.design_id),
+                        format!("design:{}:deliver_bug", d.design_id),
+                        format!("design:{}:stop", d.design_id),
+                    );
+                    let inline_row = render_inline_input_submit_row(&InlineSubmitRowSpec {
+                        input_id: &msg_id,
+                        value: "",
+                        placeholder: "输入人类指导并推进下一轮...",
+                        submit_label: "推进 ›",
+                        submit_attr: "data-bop-form",
+                        submit_val: &cont_form,
+                        chip_submit: true,
+                    });
+                    let mut btns = Vec::with_capacity(4);
+                    if let Some(ref p) = d.doc_path {
+                        btns.push(ChipBtn::attr("预览 design.md", "data-open-md", p, false));
+                    }
+                    btns.push(ChipBtn::bop("定稿方案", &op_fin, None, false));
+                    btns.push(ChipBtn::bop("一键转 Feature 单", &op_bug, Some("feature"), false));
+                    btns.push(ChipBtn::bop("停止", &op_stop, None, false));
+                    let right_st = format!(r#"<span style="font-size:11px;color:var(--text-2);">{}</span>"#, escape_html(&d.status));
+                    out.push_str(&render_entity_action_card(&EntityCardSpec {
+                        title: &d.title,
+                        right_html: &right_st,
+                        subtitle: Some(&d.summary),
+                        mono_subtitle: false,
+                        extra_html: &inline_row,
+                        btns: &btns,
+                    }));
                 }
             } else if store.live_sync_enabled {
-                out.push_str(
-                    r#"<div class="group-box" style="padding:14px;font-size:12.5px;color:var(--text-2);">当前项目暂无多模型协同设计会话 · 在上方输入设计目标即可一键拉起会审</div>"#,
-                );
+                out.push_str(&render_empty_group_notice("当前项目暂无多模型协同设计会话 · 在上方输入设计目标即可一键拉起会审"));
             } else {
                 out.push_str(
                     r#"<div class="group-box"><div class="group-item is-static" style="flex-direction:column;align-items:flex-start;gap:4px;"><strong style="color:#ffffff;">[Opus 架构师]</strong><span style="font-size:12.5px;color:#d6d6d6;">先冻结 O01~O12 共享基础算子，再抽 MC01~MC10 共享小芯片，禁止大芯片直接拼原生 HTML 或越过 O03 调接口。</span></div></div>"#,
@@ -622,16 +626,11 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                 .collect();
             let history_overview_count = scoped_tasks.len().saturating_sub(active_overview_tasks.len());
             if !active_overview_tasks.is_empty() {
-                out.push_str(
-                    r#"<div class="settings-sec-label"><span>当前进行中任务</span><span>Active</span></div>"#,
-                );
-                let tree = build_task_tree_nodes(&active_overview_tasks);
-                out.push_str(&render_live_task_tree_html(&tree, false));
+                out.push_str(&render_sec_label("当前进行中任务", "Active"));
+                out.push_str(&render_live_task_tree_html(&build_task_tree_nodes(&active_overview_tasks), false));
             }
             if history_overview_count > 0 {
-                out.push_str(&format!(
-                    r#"<button type="button" class="history-footer-link" data-goto-panel="history" style="width:100%;"><span>已完成历史任务（{history_overview_count} 项）</span><span>查看任务历史 ›</span></button>"#
-                ));
+                out.push_str(&render_history_footer_link(&format!("已完成历史任务（{history_overview_count} 项）")));
             }
         }
         "bugs" => {
@@ -665,9 +664,7 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
 
             let dispatched_bugs: Vec<_> = store.bugs.iter().filter(|b| b.dispatched).take(8).collect();
             if !dispatched_bugs.is_empty() {
-                out.push_str(
-                    r#"<div class="settings-sec-label"><span>已派发 / 已关闭项（点击可重开）</span><span>Reopen</span></div>"#,
-                );
+                out.push_str(&render_sec_label("已派发 / 已关闭项（点击可重开）", "Reopen"));
                 let reopen_rows: Vec<PlanarGroupRow> = dispatched_bugs
                     .into_iter()
                     .map(|b| {
@@ -685,96 +682,76 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
             }
         }
         "tickets" => {
+            out.push_str(&render_sec_label("新建结构化工单 (Ticket)", "Create"));
             out.push_str(
-                r#"<div class="settings-sec-label"><span>新建结构化工单 (Ticket)</span><span>Create</span></div><div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-ticket-kind" class="mono-input" style="margin-top:0;width:108px;"><option value="feature" selected>Feature</option><option value="bug">Bug</option><option value="dev">Dev</option><option value="work">Work</option><option value="debug">Debug</option><option value="discussion">Discussion</option><option value="search">Search</option></select><input type="text" id="input-ticket-title" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入工单目标与验收条件..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="ticket-create" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 新建工单</button></div></div></div>"#,
+                r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-ticket-kind" class="mono-input" style="margin-top:0;width:108px;"><option value="feature" selected>Feature</option><option value="bug">Bug</option><option value="dev">Dev</option><option value="work">Work</option><option value="debug">Debug</option><option value="discussion">Discussion</option><option value="search">Search</option></select><input type="text" id="input-ticket-title" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入工单目标与验收条件..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="ticket-create" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 新建工单</button></div></div></div>"#,
             );
             if !store.tickets.is_empty() {
-                out.push_str(
-                    r#"<div class="settings-sec-label"><span>结构化工单留痕（查看关联任务 / 完结 / 审计）</span><span>Tickets</span></div>"#,
-                );
+                out.push_str(&render_sec_label("结构化工单留痕（查看关联任务 / 完结 / 审计）", "Tickets"));
                 for t in &store.tickets {
                     let is_done = t.status == "resolved" || t.status == "closed";
-                    let dot = if is_done {
-                        DotSemantic::Normal
-                    } else {
-                        DotSemantic::Abnormal
-                    };
-                    let tkt_id = escape_html(&t.ticket_id);
-                    let mut btns = String::new();
+                    let dot = if is_done { DotSemantic::Normal } else { DotSemantic::Abnormal };
+                    let (op_res, op_aud) = (format!("ticket:{}:resolve", t.ticket_id), format!("ticket:{}:audit", t.ticket_id));
+                    let mut btns = Vec::with_capacity(4);
                     if let Some(ref tid) = t.task_id {
-                        btns.push_str(&format!(
-                            r#"<button type="button" class="chip-btn" data-drill-task="{}">任务详情 ›</button>"#,
-                            escape_html(tid)
-                        ));
+                        btns.push(ChipBtn::attr("任务详情 ›", "data-drill-task", tid, false));
                     }
                     if let Some(ref ak) = t.owner_agent_key {
-                        btns.push_str(&format!(
-                            r#"<button type="button" class="chip-btn" data-select-session="{}">进入会话 ›</button>"#,
-                            escape_html(ak)
-                        ));
+                        btns.push(ChipBtn::attr("进入会话 ›", "data-select-session", ak, false));
                     }
                     if !is_done {
-                        btns.push_str(&format!(
-                            r#"<button type="button" class="chip-btn" data-bop="ticket:{tkt_id}:resolve" style="background:#ffffff;color:#000000;font-weight:600;">完结工单</button><button type="button" class="chip-btn" data-bop="ticket:{tkt_id}:audit">独立审计</button>"#
-                        ));
+                        btns.push(ChipBtn::bop("完结工单", &op_res, None, true));
+                        btns.push(ChipBtn::bop("独立审计", &op_aud, None, false));
                     }
-                    out.push_str(&format!(
-                        r#"<div class="group-box" style="padding:11px 14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><span style="font-weight:600;color:#ffffff;font-size:13px;">{} · {}</span>{}</div><div style="font-size:12px;color:var(--text-2);margin-top:4px;">{}</div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">{btns}</div></div>"#,
-                        tkt_id,
-                        escape_html(&t.title),
-                        render_dot_label(dot, &t.status, false),
-                        escape_html(&t.summary)
-                    ));
+                    let title = format!("{} · {}", t.ticket_id, t.title);
+                    let right = render_dot_label(dot, &t.status, false);
+                    out.push_str(&render_entity_action_card(&EntityCardSpec {
+                        title: &title,
+                        right_html: &right,
+                        subtitle: Some(&t.summary),
+                        mono_subtitle: false,
+                        extra_html: "",
+                        btns: &btns,
+                    }));
                 }
             }
 
-            let receipt_tasks: Vec<_> = scoped_tasks
-                .iter()
-                .copied()
-                .filter(|t| !t.review_receipts.is_empty() || t.ticket_id.is_some())
-                .collect();
+            let receipt_tasks: Vec<_> = scoped_tasks.iter().copied().filter(|t| !t.review_receipts.is_empty() || t.ticket_id.is_some()).collect();
             if !receipt_tasks.is_empty() {
-                out.push_str(
-                    r#"<div class="settings-sec-label"><span>关联验收凭证任务 (ReviewReceipts)</span><span>Receipts</span></div>"#,
-                );
+                out.push_str(&render_sec_label("关联验收凭证任务 (ReviewReceipts)", "Receipts"));
                 for snap in receipt_tasks {
                     out.push_str(&render_task_action_card(snap));
                 }
             } else if store.tickets.is_empty() {
-                out.push_str(
-                    r#"<div class="group-box" style="padding:14px;font-size:12.5px;color:var(--text-2);">当前作用域暂无关联工单或 ReviewReceipt 凭证</div>"#,
-                );
+                out.push_str(&render_empty_group_notice("当前作用域暂无关联工单或 ReviewReceipt 凭证"));
             }
         }
         "members" => {
             if let Some(proj) = store.active_project() {
                 let pname = store.project_display_name(Some(&proj.id), None);
-                out.push_str(&format!(
-                    r#"<div class="settings-sec-label"><span>项目角色会话（{} · 点击进入会话或停止推理）</span><span>Project</span></div>"#,
-                    escape_html(&pname)
-                ));
+                out.push_str(&render_sec_label(&format!("项目角色会话（{pname} · 点击进入会话或停止推理）"), "Project"));
                 for ag in &proj.agents {
                     let is_cur = ag.key == store.active_agent_key;
-                    let ak_esc = escape_html(&ag.key);
                     let role_label = store.role_display_for_agent(&ag.key);
-                    out.push_str(&format!(
-                        r#"<div class="group-box" style="padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><div><div style="font-weight:600;color:#ffffff;font-size:13px;">{}</div><div style="font-size:11.5px;color:var(--text-2);">{}</div></div><div style="display:flex;gap:6px;"><button type="button" class="chip-btn" data-bop="runtime:{ak_esc}:stop_agent">停止执行</button><button type="button" class="chip-btn" data-select-session="{ak_esc}" style="{}">{}</button></div></div>"#,
-                        escape_html(&role_label),
-                        escape_html(&pname),
-                        if is_cur {
-                            "background:#ffffff;color:#000000;font-weight:650;"
-                        } else {
-                            ""
-                        },
-                        if is_cur { "当前会话" } else { "进入会话 ›" }
-                    ));
+                    let stop_op = format!("runtime:{}:stop_agent", ag.key);
+                    let right_btns = format!(
+                        r#"<div style="display:flex;gap:6px;">{}{}</div>"#,
+                        render_chip_btn(&ChipBtn::bop("停止执行", &stop_op, None, false)),
+                        render_chip_btn(&ChipBtn::attr(if is_cur { "当前会话" } else { "进入会话 ›" }, "data-select-session", &ag.key, is_cur)),
+                    );
+                    out.push_str(&render_entity_action_card(&EntityCardSpec {
+                        title: &role_label,
+                        right_html: &right_btns,
+                        subtitle: Some(&pname),
+                        mono_subtitle: false,
+                        extra_html: "",
+                        btns: &[],
+                    }));
                 }
             }
 
             if !store.global_agents.is_empty() {
-                out.push_str(
-                    r#"<div class="settings-sec-label"><span>全局常驻角色会话（点击直接进入会话）</span><span>Global</span></div>"#,
-                );
+                out.push_str(&render_sec_label("全局常驻角色会话（点击直接进入会话）", "Global"));
                 let global_rows: Vec<PlanarGroupRow> = store
                     .global_agents
                     .iter()
@@ -806,9 +783,7 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
         }
         "patrol" => {
             if !store.patrol_items.is_empty() {
-                out.push_str(
-                    r#"<div class="settings-sec-label"><span>定时巡检任务与事件池（点击可立即触发巡检）</span><span>Patrol</span></div>"#,
-                );
+                out.push_str(&render_sec_label("定时巡检任务与事件池（点击可立即触发巡检）", "Patrol"));
                 let mut job_rows: Vec<PlanarGroupRow> = Vec::new();
                 let mut event_traces: Vec<ToolTraceItem> = Vec::new();
                 for p in &store.patrol_items {
@@ -838,19 +813,11 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                     out.push_str(&render_planar_group_box(&job_rows));
                 }
                 if !event_traces.is_empty() {
-                    out.push_str(
-                        r#"<div class="settings-sec-label"><span>近期巡检轨迹折叠详情</span><span>Trace</span></div>"#,
-                    );
-                    out.push_str(&render_tool_trace_fold(
-                        "patrol_trace",
-                        &store.folds,
-                        &event_traces,
-                    ));
+                    out.push_str(&render_sec_label("近期巡检轨迹折叠详情", "Trace"));
+                    out.push_str(&render_tool_trace_fold("patrol_trace", &store.folds, &event_traces));
                 }
             } else if store.live_sync_enabled {
-                out.push_str(
-                    r#"<div class="group-box" style="padding:14px;font-size:12.5px;color:var(--text-2);">守护进程巡检池运行正常 · 当前无异常告警事件</div>"#,
-                );
+                out.push_str(&render_empty_group_notice("守护进程巡检池运行正常 · 当前无异常告警事件"));
             } else {
                 let rows = vec![
                     PlanarGroupRow::static_kv(
@@ -938,9 +905,7 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                     proj_exp.clone(),
                 ));
             }
-            out.push_str(
-                r#"<div class="settings-sec-label"><span>跨 Agent 寻址直达与消息投递 (agent.comm)</span><span>Addressing</span></div>"#,
-            );
+            out.push_str(&render_sec_label("跨 Agent 寻址直达与消息投递 (agent.comm)", "Addressing"));
             out.push_str(&render_planar_group_box(&addr_rows));
             out.push_str(&format!(
                 r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">跨 Agent 定向协同投递（从 `{}` 发送至目标会话键）</div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-comm-to" class="mono-input" style="margin-top:0;width:150px;" value="{}" placeholder="目标如 global:auditor" autocomplete="off" /><input type="text" id="input-comm-body" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入协同消息内容..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="agent-comm" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">投递 ›</button></div></div></div>"#,
@@ -969,27 +934,58 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                     ));
                 }
             }
-            out.push_str(
-                r#"<div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">新增免审批目录绝对路径</div><div style="display:flex;gap:8px;margin-top:6px;"><input type="text" id="input-allowed-path" class="mono-input" style="margin-top:0;flex:1;" placeholder="/Volumes/extension/code/..." autocomplete="off" /><button type="button" class="mini-pill-action" data-ui-act="add-allowed-path" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">授权目录</button></div></div></div>"#,
-            );
+            out.push_str(&format!(
+                r#"<div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">新增免审批目录绝对路径</div>{}</div></div>"#,
+                render_inline_input_submit_row(&InlineSubmitRowSpec {
+                    input_id: "input-allowed-path",
+                    value: "",
+                    placeholder: "/Volumes/extension/code/...",
+                    submit_label: "授权目录",
+                    submit_attr: "data-ui-act",
+                    submit_val: "add-allowed-path",
+                    chip_submit: false,
+                })
+            ));
 
             if !store.workspaces.is_empty() {
-                out.push_str(
-                    r#"<div class="settings-sec-label"><span>已注册工作空间管理（新建子项目 / 移除列表）</span><span>Workspaces</span></div>"#,
-                );
+                out.push_str(&render_sec_label("已注册工作空间管理（新建子项目 / 移除列表）", "Workspaces"));
                 for ws in &store.workspaces {
                     let wid = escape_html(&ws.id);
-                    out.push_str(&format!(
-                        r#"<div class="group-box" style="padding:10px 14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><strong style="color:#ffffff;font-size:13px;">{}</strong><button type="button" class="text-link-mini" data-bop="workspace:{wid}:delete">移除工作区 ×</button></div><div style="font-size:11.5px;color:var(--text-2);font-family:var(--font-mono);margin-top:2px;">{}</div><div style="display:flex;gap:6px;margin-top:8px;"><input type="text" id="input-proj-name-{wid}" class="mono-input" style="margin-top:0;flex:1;" placeholder="在此工作区下新建项目（可留空自动命名）" autocomplete="off" /><button type="button" class="chip-btn" data-bop-form="project-create:{wid}">+ 新建项目</button></div></div>"#,
-                        escape_html(&ws.name),
-                        escape_html(&ws.cwd)
-                    ));
+                    let (in_id, form_op) = (format!("input-proj-name-{}", ws.id), format!("project-create:{}", ws.id));
+                    let del_btn = format!(r#"<button type="button" class="text-link-mini" data-bop="workspace:{wid}:delete">移除工作区 ×</button>"#);
+                    let proj_row = render_inline_input_submit_row(&InlineSubmitRowSpec {
+                        input_id: &in_id,
+                        value: "",
+                        placeholder: "在此工作区下新建项目（可留空自动命名）",
+                        submit_label: "+ 新建项目",
+                        submit_attr: "data-bop-form",
+                        submit_val: &form_op,
+                        chip_submit: true,
+                    });
+                    out.push_str(&render_entity_action_card(&EntityCardSpec {
+                        title: &ws.name,
+                        right_html: &del_btn,
+                        subtitle: Some(&ws.cwd),
+                        mono_subtitle: true,
+                        extra_html: &proj_row,
+                        btns: &[],
+                    }));
                 }
             }
 
-            out.push_str(
-                r#"<div class="settings-sec-label"><span>注册新工作空间 (Workspace)</span><span>POST /api/op/workspace/new</span></div><div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">工作区名称（可选，留空自动取目录名）</div><input type="text" id="input-ws-name" class="mono-input" placeholder="例如：my-service" autocomplete="off" /></div><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">本地代码目录绝对路径 (cwd)</div><div style="display:flex;gap:8px;margin-top:6px;"><input type="text" id="input-ws-cwd" class="mono-input" style="margin-top:0;flex:1;" placeholder="/Volumes/extension/code/my-service" autocomplete="off" /><button type="button" class="mini-pill-action" data-ui-act="create-workspace" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 注册工作区</button></div></div></div>"#,
-            );
+            out.push_str(&render_sec_label("注册新工作空间 (Workspace)", "POST /api/op/workspace/new"));
+            out.push_str(&format!(
+                r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">工作区名称（可选，留空自动取目录名）</div><input type="text" id="input-ws-name" class="mono-input" placeholder="例如：my-service" autocomplete="off" /></div><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">本地代码目录绝对路径 (cwd)</div>{}</div></div>"#,
+                render_inline_input_submit_row(&InlineSubmitRowSpec {
+                    input_id: "input-ws-cwd",
+                    value: "",
+                    placeholder: "/Volumes/extension/code/my-service",
+                    submit_label: "+ 注册工作区",
+                    submit_attr: "data-ui-act",
+                    submit_val: "create-workspace",
+                    chip_submit: false,
+                })
+            ));
         }
         "memory" => {
             let rows: Vec<TriageItemRow> = store
@@ -1028,10 +1024,7 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
             out.push_str(&render_planar_group_box(&rec_rows));
 
             if !store.stored_memories.is_empty() {
-                out.push_str(&format!(
-                    r#"<div class="settings-sec-label"><span>已生效长期记忆库 ({})</span><span>Stored</span></div>"#,
-                    store.stored_memories.len()
-                ));
+                out.push_str(&render_sec_label(&format!("已生效长期记忆库 ({})", store.stored_memories.len()), "Stored"));
                 let stored_rows: Vec<PlanarGroupRow> = store
                     .stored_memories
                     .iter()
@@ -1074,9 +1067,7 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                         },
                     ),
                 ];
-                out.push_str(
-                    r#"<div class="settings-sec-label"><span>今日 Token 用量与缓存统计 (/api/stats/usage)</span><span>Today</span></div>"#,
-                );
+                out.push_str(&render_sec_label("今日 Token 用量与缓存统计 (/api/stats/usage)", "Today"));
                 out.push_str(&render_planar_group_box(&kpi_rows));
                 if !kpi.by_model_rows.is_empty() {
                     out.push_str(&render_hairline_table(
@@ -1223,25 +1214,16 @@ fn render_markdown_preview(store: &UiV2AppStore) -> String {
 }
 
 fn render_changes_diff_drawer(store: &UiV2AppStore) -> String {
-    let mut out = String::new();
-    out.push_str(
-        r#"<div class="settings-sec-label"><span>变更文件集概览</span><span>Workspace Diff</span></div>"#,
-    );
+    let mut out = render_sec_label("变更文件集概览", "Workspace Diff");
     let mut any = false;
     for detail in store.task_details.values() {
         for f in &detail.changed_files {
             any = true;
-            out.push_str(&render_unified_diff_card(
-                f,
-                &detail.status_label,
-                &format!("+modified in task {}", detail.task_id),
-            ));
+            out.push_str(&render_unified_diff_card(f, &detail.status_label, &format!("+modified in task {}", detail.task_id)));
         }
     }
     if !any {
-        out.push_str(
-            r#"<div class="group-box" style="padding:14px;font-size:12.5px;color:var(--text-2);">当前任务或会话暂无已记录的文件变更</div>"#,
-        );
+        out.push_str(&render_empty_group_notice("当前任务或会话暂无已记录的文件变更"));
     }
     out
 }

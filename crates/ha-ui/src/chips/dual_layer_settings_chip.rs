@@ -12,9 +12,10 @@
 
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::{
-    render_dot_label, render_endpoint_account_chip, render_mcp_picker_chip, render_pill_tab_strip,
-    render_planar_group_box, render_provider_model_picker, render_two_tier_switcher,
-    PlanarGroupRow, TabOption,
+    render_chip_btn, render_dot_label, render_endpoint_account_chip, render_entity_action_card,
+    render_mcp_picker_chip, render_pill_tab_strip, render_planar_group_box,
+    render_provider_model_picker, render_sec_label, render_two_tier_switcher, ChipBtn,
+    EntityCardSpec, PlanarGroupRow, TabOption,
 };
 use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, SettingsLayer, UiL0DomProjection,
@@ -92,69 +93,56 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
     }
 
     if !store.provider_pool.is_empty() {
-        out.push_str(
-            r#"<div class="settings-sec-label"><span>已配置 Provider 池（默认切换 / 拉取模型 / OAuth / 删除）</span><span>Pool</span></div>"#,
-        );
+        out.push_str(&render_sec_label("已配置 Provider 池（默认切换 / 拉取模型 / OAuth / 删除）", "Pool"));
         for p in &store.provider_pool {
-            let pid_esc = escape_html(&p.id);
-            let kind_esc = escape_html(&p.kind);
-            let is_cur = p.id == store.default_provider_id
-                || p.label == store.provider_model.active_provider
-                || p.id == store.provider_model.active_provider;
-            let dot = if p.healthy {
-                DotSemantic::Normal
-            } else {
-                DotSemantic::Abnormal
-            };
+            let is_cur = p.id == store.default_provider_id || p.label == store.provider_model.active_provider || p.id == store.provider_model.active_provider;
+            let dot = if p.healthy { DotSemantic::Normal } else { DotSemantic::Abnormal };
+            let (op_def, op_disc, op_probe, op_del) = (
+                format!("provider:{}:set_defaults", p.id),
+                format!("provider:{}:discover_models", p.id),
+                format!("provider:{}:probe", p.id),
+                format!("provider:{}:delete", p.id),
+            );
+            let (op_oa_imp, op_oa_start, op_oa_disc) = (
+                format!("provider:{}:oauth_import_local", p.id),
+                format!("provider:{}:oauth_start", p.id),
+                format!("provider:{}:oauth_disconnect", p.id),
+            );
             let mut model_pills = String::new();
             for m in p.models.iter().take(10) {
-                let m_esc = escape_html(m);
-                let is_cur_m = is_cur && *m == store.provider_model.active_model;
-                let m_style = if is_cur_m {
-                    "background:#ffffff;color:#000000;font-weight:650;"
-                } else {
-                    ""
-                };
-                model_pills.push_str(&format!(
-                    r#"<button type="button" class="chip-btn" data-bop="provider:{pid_esc}:set_defaults" data-bop-arg1="{m_esc}" style="font-size:11px;padding:2px 8px;{m_style}">{m_esc}</button>"#
-                ));
+                model_pills.push_str(&render_chip_btn(&ChipBtn::bop(m, &op_def, Some(m), is_cur && *m == store.provider_model.active_model)));
             }
-            let oauth_btns = if p.kind.contains("oauth") {
-                format!(
-                    r#"<button type="button" class="chip-btn" data-bop="provider:{pid_esc}:oauth_import_local">导入本机凭证</button><button type="button" class="chip-btn" data-bop="provider:{pid_esc}:oauth_start">浏览器 OAuth</button><button type="button" class="chip-btn" data-bop="provider:{pid_esc}:oauth_disconnect">断开授权</button>"#
-                )
-            } else {
+            let extra_models = if model_pills.is_empty() {
                 String::new()
-            };
-            let def_style = if is_cur {
-                "background:#ffffff;color:#000000;font-weight:650;"
             } else {
-                ""
+                format!(r#"<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;">{model_pills}</div>"#)
             };
-            let def_lbl = if is_cur { "当前默认 ✓" } else { "设为默认" };
+            let mut btns = vec![
+                ChipBtn::bop(if is_cur { "当前默认 ✓" } else { "设为默认" }, &op_def, None, is_cur),
+                ChipBtn::bop("拉取模型", &op_disc, Some(&p.kind), false),
+                ChipBtn::bop("探针测试", &op_probe, Some(&p.kind), false),
+            ];
+            if p.kind.contains("oauth") {
+                btns.push(ChipBtn::bop("导入本机凭证", &op_oa_imp, None, false));
+                btns.push(ChipBtn::bop("浏览器 OAuth", &op_oa_start, None, false));
+                btns.push(ChipBtn::bop("断开授权", &op_oa_disc, None, false));
+            }
+            btns.push(ChipBtn::bop("删除 ×", &op_del, None, false));
             let base_note = if p.base_url.is_empty() {
                 format!("{} · max {}K", p.protocol, p.max_tokens / 1024)
             } else {
-                format!(
-                    "{} · {} · max {}K",
-                    p.protocol,
-                    p.base_url,
-                    p.max_tokens / 1024
-                )
+                format!("{} · {} · max {}K", p.protocol, p.base_url, p.max_tokens / 1024)
             };
-            out.push_str(&format!(
-                r#"<div class="group-box" style="padding:11px 14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><strong style="color:#ffffff;font-size:13px;">{} ({pid_esc})</strong>{}</div><div style="font-size:11.5px;color:var(--text-2);font-family:var(--font-mono);margin-top:3px;">{}</div>{}<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"><button type="button" class="chip-btn" data-bop="provider:{pid_esc}:set_defaults" style="{def_style}">{def_lbl}</button><button type="button" class="chip-btn" data-bop="provider:{pid_esc}:discover_models" data-bop-arg1="{kind_esc}">拉取模型</button><button type="button" class="chip-btn" data-bop="provider:{pid_esc}:probe" data-bop-arg1="{kind_esc}">探针测试</button>{oauth_btns}<button type="button" class="chip-btn" data-bop="provider:{pid_esc}:delete">删除 ×</button></div></div>"#,
-                escape_html(&p.label),
-                render_dot_label(dot, &p.quota_note, false),
-                escape_html(&base_note),
-                if model_pills.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        r#"<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;">{model_pills}</div>"#
-                    )
-                },
-            ));
+            let title = format!("{} ({})", p.label, p.id);
+            let right = render_dot_label(dot, &p.quota_note, false);
+            out.push_str(&render_entity_action_card(&EntityCardSpec {
+                title: &title,
+                right_html: &right,
+                subtitle: Some(&base_note),
+                mono_subtitle: true,
+                extra_html: &extra_models,
+                btns: &btns,
+            }));
         }
     }
 
@@ -180,9 +168,7 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
         &store.role_routing
     };
 
-    out.push_str(
-        r#"<div class="settings-sec-label"><span>分角色模型路由与禁止回退策略 (subagentDefaults)</span><span>Routing</span></div>"#,
-    );
+    out.push_str(&render_sec_label("分角色模型路由与禁止回退策略 (subagentDefaults)", "Routing"));
     if !active_role_map.is_empty() {
         let role_rows: Vec<PlanarGroupRow> = ROLE_SLOT_KEYS
             .iter()
@@ -227,8 +213,9 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
         r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-role-slot" class="mono-input" style="margin-top:0;width:136px;"><option value="worker" selected>Worker 执行</option><option value="reviewer">Reviewer 门禁</option><option value="auditor">Auditor 审计</option><option value="explicit">Explicit 主控</option><option value="implicit">Implicit 编排</option><option value="ceo">CEO 总控</option></select><input type="text" id="input-role-prov" class="mono-input" style="margin-top:0;flex:1;" value="{default_prov_prefill}" placeholder="Provider ID (如 codex-main)" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-role-model" class="mono-input" style="margin-top:0;flex:1;" value="{default_model_prefill}" placeholder="指定模型 ID（留空用该 Provider 默认模型）" autocomplete="off" /><select id="input-role-failover" class="mono-input" style="margin-top:0;width:146px;"><option value="on_failure" selected>故障回退 (on_failure)</option><option value="disabled">禁止回退 (disabled)</option></select><button type="button" class="mini-pill-action" data-bop-form="provider-role-route" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">保存路由</button></div></div></div>"#
     ));
 
+    out.push_str(&render_sec_label("新增 / 更新 Provider（支持 32k maxTokens）", "Upsert"));
     out.push_str(
-        r#"<div class="settings-sec-label"><span>新增 / 更新 Provider（支持 32k maxTokens）</span><span>Upsert</span></div><div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><input type="text" id="input-prov-id" class="mono-input" style="margin-top:0;flex:1;" placeholder="Provider ID (如 omlx-local)" autocomplete="off" /><input type="text" id="input-prov-label" class="mono-input" style="margin-top:0;flex:1;" placeholder="显示名称 (如 Local oMLX)" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><select id="input-prov-kind" class="mono-input" style="margin-top:0;flex:1;"><option value="http" selected>HTTP / OpenAI 兼容</option><option value="codex-oauth">Codex OAuth</option><option value="agy">AGY Antigravity</option><option value="pi">Pi Local</option></select><select id="input-prov-proto" class="mono-input" style="margin-top:0;flex:1;"><option value="responses" selected>responses 协议</option><option value="chat-completions">chat-completions</option><option value="anthropic-messages">anthropic-messages</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-base" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Base (如 127.0.0.1:8000/v1)" autocomplete="off" /><input type="password" id="input-prov-key" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Key（本机或 OAuth 可留空）" autocomplete="new-password" /></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-model" class="mono-input" style="margin-top:0;flex:1;" placeholder="默认模型 ID (如 qwen3-coder-next)" autocomplete="off" /><input type="number" id="input-prov-maxtok" class="mono-input" style="margin-top:0;width:108px;" value="32768" min="1024" max="262144" title="单次输出 maxTokens 上限（默认 32768）" /><button type="button" class="mini-pill-action" data-bop-form="provider-upsert" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 保存 Provider</button></div></div></div>"#,
+        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><input type="text" id="input-prov-id" class="mono-input" style="margin-top:0;flex:1;" placeholder="Provider ID (如 omlx-local)" autocomplete="off" /><input type="text" id="input-prov-label" class="mono-input" style="margin-top:0;flex:1;" placeholder="显示名称 (如 Local oMLX)" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><select id="input-prov-kind" class="mono-input" style="margin-top:0;flex:1;"><option value="http" selected>HTTP / OpenAI 兼容</option><option value="codex-oauth">Codex OAuth</option><option value="agy">AGY Antigravity</option><option value="pi">Pi Local</option></select><select id="input-prov-proto" class="mono-input" style="margin-top:0;flex:1;"><option value="responses" selected>responses 协议</option><option value="chat-completions">chat-completions</option><option value="anthropic-messages">anthropic-messages</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-base" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Base (如 127.0.0.1:8000/v1)" autocomplete="off" /><input type="password" id="input-prov-key" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Key（本机或 OAuth 可留空）" autocomplete="new-password" /></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-model" class="mono-input" style="margin-top:0;flex:1;" placeholder="默认模型 ID (如 qwen3-coder-next)" autocomplete="off" /><input type="number" id="input-prov-maxtok" class="mono-input" style="margin-top:0;width:108px;" value="32768" min="1024" max="262144" title="单次输出 maxTokens 上限（默认 32768）" /><button type="button" class="mini-pill-action" data-bop-form="provider-upsert" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 保存 Provider</button></div></div></div>"#,
     );
 }
 
@@ -281,11 +268,7 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
                 .find(|h| h.host_id == store.conn.connected_host_id)
                 .map(|h| h.display_name.as_str())
                 .unwrap_or(&store.conn.connected_host_id);
-            out.push_str(&format!(
-                r#"<div class="settings-sec-label"><span>当前所连远端服务器：{}</span><span>{}</span></div>"#,
-                escape_html(host_name),
-                escape_html(&store.remote_flags.active_daemon_version)
-            ));
+            out.push_str(&render_sec_label(&format!("当前所连远端服务器：{host_name}"), &store.remote_flags.active_daemon_version));
 
             match sub {
                 "providers" => {
@@ -450,10 +433,7 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
                     });
                     out.push_str(&render_planar_group_box(&safety_rows));
 
-                    out.push_str(&format!(
-                        r#"<div class="settings-sec-label"><span>本地机器密码保险箱（0600 隔离 · 已存 {} 台）</span><span>Vault</span></div>"#,
-                        store.vault_entries.len()
-                    ));
+                    out.push_str(&render_sec_label(&format!("本地机器密码保险箱（0600 隔离 · 已存 {} 台）", store.vault_entries.len()), "Vault"));
                     if !store.vault_entries.is_empty() {
                         let v_rows: Vec<PlanarGroupRow> = store
                             .vault_entries

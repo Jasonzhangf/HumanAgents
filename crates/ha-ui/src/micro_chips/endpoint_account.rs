@@ -1,15 +1,8 @@
-//! Tier-1 Shared Micro-Chip `MC10 EndpointAccountChip` (`O01 + O02 + O03 + O05 + O06`).
-//!
-//! Renders Layer 1 (`1. App 端 · 连接与账号`) across both the in-app Global System Settings
-//! drawer (`C7`) and the mobile/desktop Cold-Start Offline Connection Bootstrap:
-//! - 4 connection line presets (`Tailscale 组网 IP`, `局域网本地 IP`, `ZTerm 跨机中继`, `本机回环`)
-//!   with bespoke `net_*` planar icons & green/red status dots;
-//! - Custom IP/port & masked/unmasked `Bearer Token` input fields + 1-tap connectivity probe;
-//! - 401/403/SSO HTML redirect self-healing banner (`O03 REMOTE_AUTH_ISSUE_TABLE`);
-//! - ZTerm unified account switcher & discovered remote host switcher (`Mac Studio` / `Acer Windows`).
+//! Tier-1 Shared Micro-Chip `MC10 EndpointAccountChip` (`O01 + O02 + O03 + O05 + O06 + MC12`).
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::planar_group_list::{render_planar_group_box, PlanarGroupRow};
+use crate::micro_chips::section_fold::{render_sec_label, render_sec_label_raw};
 use crate::micro_chips::status_semantic::render_dot_label;
 use crate::ops::{
     escape_html, lookup_remote_auth_issue_meta, ui_l0_dom_projection, ui_l0_view_guard,
@@ -18,6 +11,7 @@ use crate::ops::{
 };
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy)]
 pub struct EndpointAccountReq<'a> {
@@ -26,20 +20,12 @@ pub struct EndpointAccountReq<'a> {
     pub active_auth_issue: Option<RemoteAuthIssueKind>,
 }
 #[derive(Clone, Copy)]
-pub struct ValidatedEndpointAccountReq<'a> {
-    conn: &'a ClientConnectionState,
-    hosts: &'a [DiscoveredHostNode],
-    active_auth_issue: Option<RemoteAuthIssueKind>,
-}
+pub struct ValidatedEndpointAccountReq<'a>(EndpointAccountReq<'a>);
 
 impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for EndpointAccountReq<'a> {
     type Output = ValidatedEndpointAccountReq<'a>;
     fn guard(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<Self::Output, String> {
-        Ok(ValidatedEndpointAccountReq {
-            conn: req.conn,
-            hosts: req.hosts,
-            active_auth_issue: req.active_auth_issue,
-        })
+        Ok(ValidatedEndpointAccountReq(req))
     }
 }
 
@@ -47,9 +33,9 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedEndpointAccountReq<
     type Output = String;
     fn project(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<String, String> {
         Ok(emit_endpoint_account_chip(
-            req.conn,
-            req.hosts,
-            req.active_auth_issue,
+            req.0.conn,
+            req.0.hosts,
+            req.0.active_auth_issue,
         ))
     }
 }
@@ -79,7 +65,6 @@ pub fn ui_v2_endpoint_account_chip<'a>(
         ],
     )
 }
-use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveredHostNode {
@@ -120,16 +105,8 @@ fn emit_endpoint_account_chip(
 
     let mut presets: Vec<(ConnProfileKind, String, &str)> = Vec::new();
     if let Some(host) = active_host {
-        presets.push((
-            ConnProfileKind::Tailscale,
-            format!("{}:10086", host.tailscale_host),
-            "未探活",
-        ));
-        presets.push((
-            ConnProfileKind::Lan,
-            format!("{}:10086", host.lan_host),
-            "未探活",
-        ));
+        presets.push((ConnProfileKind::Tailscale, format!("{}:10086", host.tailscale_host), "未探活"));
+        presets.push((ConnProfileKind::Lan, format!("{}:10086", host.lan_host), "未探活"));
     }
     if !conn.connected_host_id.trim().is_empty() {
         presets.push((
@@ -138,11 +115,7 @@ fn emit_endpoint_account_chip(
             "未探活",
         ));
     }
-    presets.push((
-        ConnProfileKind::Localhost,
-        "127.0.0.1:10086".to_string(),
-        "未探活",
-    ));
+    presets.push((ConnProfileKind::Localhost, "127.0.0.1:10086".to_string(), "未探活"));
 
     let latency_text = conn
         .last_probe_latency_ms
@@ -159,22 +132,20 @@ fn emit_endpoint_account_chip(
         ));
     }
 
-    out.push_str(&format!(
-        r#"<div class="settings-sec-label"><span>连接线路与守护进程地址（ha.daemonBaseUrl）</span><span>{}</span></div>"#,
-        render_dot_label(conn.status_dot(), &latency_text, false)
+    out.push_str(&render_sec_label_raw(
+        "连接线路与守护进程地址（ha.daemonBaseUrl）",
+        &render_dot_label(conn.status_dot(), &latency_text, false),
     ));
 
     out.push_str(r#"<div class="group-box">"#);
     for (kind, host_spec, est_lat) in presets {
         let is_active = conn.profile == kind;
-        let dot = if is_active {
-            if conn.last_probe_ok == Some(false) {
-                DotSemantic::Abnormal
-            } else {
-                DotSemantic::Normal
-            }
-        } else {
+        let dot = if !is_active {
             DotSemantic::None
+        } else if conn.last_probe_ok == Some(false) {
+            DotSemantic::Abnormal
+        } else {
+            DotSemantic::Normal
         };
         let right_txt = if is_active { "正常连接" } else { est_lat };
         out.push_str(&format!(
@@ -205,22 +176,19 @@ fn emit_endpoint_account_chip(
     ));
 
     let online_cnt = hosts.iter().filter(|h| h.online).count();
-    out.push_str(&format!(
-        r#"<div class="settings-sec-label"><span>App 登录账号与远端主机切换（ZTerm 身份）</span><span>在线 {}/{}</span></div>"#,
-        online_cnt,
-        hosts.len()
+    out.push_str(&render_sec_label(
+        "App 登录账号与远端主机切换（ZTerm 身份）",
+        &format!("在线 {}/{}", online_cnt, hosts.len()),
     ));
 
+    let handle = if conn.account_handle.is_empty() {
+        "未登录"
+    } else {
+        &conn.account_handle
+    };
     let mut account_rows = vec![PlanarGroupRow::interactive(
         Some((IconId::SysAccount, DotSemantic::Normal)),
-        format!(
-            "登录账号：{}",
-            if conn.account_handle.is_empty() {
-                "未登录"
-            } else {
-                &conn.account_handle
-            }
-        ),
+        format!("登录账号：{handle}"),
         Some("ZTerm 统一认证正常 · 点击切换账号".to_string()),
         "切换 ›",
         "data-ui-act",

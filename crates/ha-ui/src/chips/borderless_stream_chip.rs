@@ -6,9 +6,11 @@
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
-    render_dot_label, render_endpoint_account_chip, render_execution_chain_svg,
-    render_live_task_tree_html, render_planar_group_box, render_present_deck_html,
-    render_tool_trace_fold, DiscoveredHostNode, PlanarGroupRow,
+    render_chip_btn, render_chip_btn_strip, render_dot_label, render_empty_group_notice,
+    render_endpoint_account_chip, render_execution_chain_svg, render_fold_trigger,
+    render_history_footer_link, render_live_task_tree_html, render_planar_group_box,
+    render_present_deck_html, render_sec_label, render_sec_label_raw, render_tool_trace_fold,
+    ChipBtn, DiscoveredHostNode, PlanarGroupRow,
 };
 use crate::ops::{
     build_task_tree_nodes, classify_task_timeline_bucket, escape_html, is_role_always_visible,
@@ -761,40 +763,30 @@ fn render_drill_detail_view(vm: &StreamCanvasViewModel<'_>, out: &mut String) {
     }
 
     if !tid_raw.is_empty() {
-        let is_arch = vm
-            .drill_detail
-            .map(|d| d.archived)
-            .or_else(|| vm.drill_task.map(|t| t.archived))
-            .unwrap_or(false);
-        let arch_act = if is_arch { "unarchive" } else { "archive" };
-        let arch_lbl = if is_arch { "取消归档" } else { "归档任务" };
-        let needs_ap = vm
-            .drill_detail
-            .is_some_and(|d| d.pending_approval || d.waiting_question.is_some())
+        let is_arch = vm.drill_detail.map(|d| d.archived).or_else(|| vm.drill_task.map(|t| t.archived)).unwrap_or(false);
+        let (arch_act, arch_lbl) = if is_arch { ("unarchive", "取消归档") } else { ("archive", "归档任务") };
+        let needs_ap = vm.drill_detail.is_some_and(|d| d.pending_approval || d.waiting_question.is_some())
             || vm.drill_task.is_some_and(|t| t.waiting_question.is_some());
-        let ap_btns = if needs_ap {
-            format!(
-                r#"<button type="button" class="chip-btn" style="background:#ffffff;color:#000000;font-weight:650;" data-task-act="approve" data-tid="{tid_esc}">批准放行</button><button type="button" class="chip-btn" data-task-act="reject" data-tid="{tid_esc}">驳回请求</button>"#
-            )
-        } else {
-            String::new()
-        };
-        out.push_str(&format!(
-            r#"<div style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 12px;">{ap_btns}<button type="button" class="chip-btn" data-task-act="audit" data-tid="{tid_esc}">发起深度审计 (Auditor)</button><button type="button" class="chip-btn" data-task-act="inspect_stall" data-tid="{tid_esc}">停滞诊断</button><button type="button" class="chip-btn" data-task-act="{arch_act}" data-tid="{tid_esc}">{arch_lbl}</button></div>"#
-        ));
+        let mut drill_btns = Vec::with_capacity(5);
+        if needs_ap {
+            drill_btns.push(ChipBtn::task_act("批准放行", "approve", tid_raw, true));
+            drill_btns.push(ChipBtn::task_act("驳回请求", "reject", tid_raw, false));
+        }
+        drill_btns.push(ChipBtn::task_act("发起深度审计 (Auditor)", "audit", tid_raw, false));
+        drill_btns.push(ChipBtn::task_act("停滞诊断", "inspect_stall", tid_raw, false));
+        drill_btns.push(ChipBtn::task_act(arch_lbl, arch_act, tid_raw, false));
+        out.push_str(&render_chip_btn_strip(&drill_btns));
     }
 
     if let Some(detail) = vm.drill_detail {
         if detail.loading {
-            out.push_str(
-                r#"<div class="group-box" style="padding:14px;font-size:13px;color:#d6d6d6;">正在向守护进程拉取完整任务指令、执行产出与工具轨迹...</div>"#,
-            );
+            out.push_str(&render_empty_group_notice("正在向守护进程拉取完整任务指令、执行产出与工具轨迹..."));
             return;
         }
         if !detail.directive.trim().is_empty() {
+            out.push_str(&render_sec_label("任务原始指令 (Directive)", &detail.status_label));
             out.push_str(&format!(
-                r#"<div class="settings-sec-label"><span>任务原始指令 (Directive)</span><span>{}</span></div><div class="group-box" style="padding:12px 14px;font-size:13.5px;color:#eaeaea;line-height:1.6;">{}</div>"#,
-                escape_html(&detail.status_label),
+                r#"<div class="group-box" style="padding:12px 14px;font-size:13.5px;color:#eaeaea;line-height:1.6;">{}</div>"#,
                 render_safe_markdown_html(&detail.directive)
             ));
         }
@@ -815,9 +807,7 @@ fn render_drill_detail_view(vm: &StreamCanvasViewModel<'_>, out: &mut String) {
             out.push_str(&render_ask_user_card(&tid_turn, &card));
         }
         if !detail.plan_steps.is_empty() {
-            out.push_str(
-                r#"<div class="settings-sec-label"><span>计划步骤 (Plan)</span><span>Steps</span></div>"#,
-            );
+            out.push_str(&render_sec_label("计划步骤 (Plan)", "Steps"));
             let rows: Vec<PlanarGroupRow> = detail
                 .plan_steps
                 .iter()
@@ -835,37 +825,23 @@ fn render_drill_detail_view(vm: &StreamCanvasViewModel<'_>, out: &mut String) {
             out.push_str(&render_planar_group_box(&rows));
         }
         if !detail.journal_traces.is_empty() {
-            out.push_str(
-                r#"<div class="settings-sec-label"><span>工具调用轨迹 (Tool Calls)</span><span>Trace</span></div>"#,
-            );
-            let fold_key = format!("drill_trace:{}", detail.task_id);
-            out.push_str(&render_tool_trace_fold(
-                &fold_key,
-                vm.folds,
-                &detail.journal_traces,
-            ));
+            out.push_str(&render_sec_label("工具调用轨迹 (Tool Calls)", "Trace"));
+            out.push_str(&render_tool_trace_fold(&format!("drill_trace:{}", detail.task_id), vm.folds, &detail.journal_traces));
         }
         if !detail.output_markdown.trim().is_empty() {
+            out.push_str(&render_sec_label("完整执行产出 / 结论 (Output)", "Markdown"));
             out.push_str(&format!(
-                r#"<div class="settings-sec-label"><span>完整执行产出 / 结论 (Output)</span><span>Markdown</span></div><div class="group-box md-prose" style="padding:14px 16px;color:#eaeaea;font-size:14px;line-height:1.68;">{}</div>"#,
+                r#"<div class="group-box md-prose" style="padding:14px 16px;color:#eaeaea;font-size:14px;line-height:1.68;">{}</div>"#,
                 render_safe_markdown_html(&detail.output_markdown)
             ));
         }
         if !detail.changed_files.is_empty() {
-            out.push_str(
-                r#"<div class="settings-sec-label"><span>变更文件清单</span><span>Files</span></div>"#,
-            );
-            let rows: Vec<PlanarGroupRow> = detail
-                .changed_files
-                .iter()
-                .map(|p| PlanarGroupRow::static_kv(p.clone(), "已修改", DotSemantic::Normal))
-                .collect();
+            out.push_str(&render_sec_label("变更文件清单", "Files"));
+            let rows: Vec<PlanarGroupRow> = detail.changed_files.iter().map(|p| PlanarGroupRow::static_kv(p.clone(), "已修改", DotSemantic::Normal)).collect();
             out.push_str(&render_planar_group_box(&rows));
         }
         if !detail.journal_events.is_empty() {
-            out.push_str(
-                r#"<div class="settings-sec-label"><span>运行事件时间线 (Journal)</span><span>Timeline</span></div>"#,
-            );
+            out.push_str(&render_sec_label("运行事件时间线 (Journal)", "Timeline"));
             let rows: Vec<PlanarGroupRow> = detail
                 .journal_events
                 .iter()
@@ -927,27 +903,20 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
             ));
         }
         PrimaryScene::ImplicitReadonlyDrill => {
-            let mut nav_btns = String::from(
-                r#"<button type="button" class="chip-btn" data-ui-act="exit-drill" style="background:#ffffff;color:#000000;font-weight:650;">← 返回上一会话</button>"#,
-            );
+            let owner_lbl = format!("进入所属会话（{}） ↗", vm.drill_owner_label);
+            let proj_lbl = format!("进入项目（{}） ↗", vm.drill_project_name);
+            let mut nav = vec![ChipBtn::attr("← 返回上一会话", "data-ui-act", "exit-drill", true)];
             if let Some(ref ak) = vm.drill_owner_agent_key {
-                nav_btns.push_str(&format!(
-                    r#"<button type="button" class="chip-btn" data-select-session="{}">进入所属会话（{}） ↗</button>"#,
-                    escape_html(ak),
-                    escape_html(&vm.drill_owner_label),
-                ));
+                nav.push(ChipBtn::attr(&owner_lbl, "data-select-session", ak, false));
             }
             if let Some(ref pid) = vm.drill_project_id {
-                nav_btns.push_str(&format!(
-                    r#"<button type="button" class="chip-btn" data-select-project="{}">进入项目（{}） ↗</button>"#,
-                    escape_html(pid),
-                    escape_html(&vm.drill_project_name),
-                ));
+                nav.push(ChipBtn::attr(&proj_lbl, "data-select-project", pid, false));
             }
             out.push_str(&format!(
-                r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div></div><div class="scene-sub">{}</div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;">{nav_btns}</div></header>"#,
+                r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div></div><div class="scene-sub">{}</div>{}</header>"#,
                 escape_html(&vm.header_title),
                 escape_html(&vm.header_subtitle),
+                render_chip_btn_strip(&nav),
             ));
         }
     }
@@ -1024,12 +993,7 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
             }
             if !idle_projects.is_empty() {
                 let idle_open = vm.folds.is_open("ceo_idle_projects");
-                let glyph = if idle_open { "▾" } else { "▸" };
-                let hint = if idle_open { "收起" } else { "展开" };
-                out.push_str(&format!(
-                    r#"<button type="button" class="fold-trigger" data-toggle-fold="ceo_idle_projects" aria-expanded="{idle_open}"><span>{glyph} 空闲项目（{} 个）</span><span>{hint}</span></button>"#,
-                    idle_projects.len()
-                ));
+                out.push_str(&render_fold_trigger("ceo_idle_projects", &format!("空闲项目（{} 个）", idle_projects.len()), idle_open));
                 if idle_open {
                     out.push_str(r#"<div class="tree-children">"#);
                     for p in idle_projects {
@@ -1046,21 +1010,18 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
         }
 
         if vm.has_older_chat {
-            out.push_str(
-                r#"<div style="display:flex;justify-content:center;margin-bottom:14px;"><button type="button" class="chip-btn" data-ui-act="load-older-chat">↑ 加载更早历史对话</button></div>"#,
-            );
+            out.push_str(&format!(
+                r#"<div style="display:flex;justify-content:center;margin-bottom:14px;">{}</div>"#,
+                render_chip_btn(&ChipBtn::attr("↑ 加载更早历史对话", "data-ui-act", "load-older-chat", false))
+            ));
         }
 
         if vm.turns.is_empty() {
-            let empty_msg = if vm.live_hydrating {
+            out.push_str(&render_empty_group_notice(if vm.live_hydrating {
                 "正在从守护进程加载真实会话历史..."
             } else {
                 "当前会话暂无对话消息 · 在下方输入框发送指令即可直接与守护进程交互"
-            };
-            out.push_str(&format!(
-                r#"<div class="group-box" style="padding:16px;font-size:13px;color:var(--text-2);margin-bottom:14px;">{}</div>"#,
-                escape_html(empty_msg)
-            ));
+            }));
         }
 
         for turn in vm.turns {
@@ -1112,13 +1073,14 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
             } else {
                 "CEO 发起的待人工审批"
             };
+            let right_lbl = render_dot_label(
+                DotSemantic::Abnormal,
+                &format!("{} 项待裁决", vm.scene_approvals.len()),
+                true,
+            );
             out.push_str(&format!(
-                r#"<section id="ha-inline-scene-approvals" aria-label="{heading}" style="margin:12px 0 14px;display:flex;flex-direction:column;gap:10px;"><div class="settings-sec-label" style="margin:0;"><span>{heading}</span><span>{}</span></div>"#,
-                render_dot_label(
-                    DotSemantic::Abnormal,
-                    &format!("{} 项待裁决", vm.scene_approvals.len()),
-                    true,
-                )
+                r#"<section id="ha-inline-scene-approvals" aria-label="{heading}" style="margin:12px 0 14px;display:flex;flex-direction:column;gap:10px;">{}"#,
+                render_sec_label_raw(heading, &right_lbl)
             ));
             for ap in &vm.scene_approvals {
                 let tid_esc = escape_html(&ap.id);
@@ -1153,8 +1115,10 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                         r#"<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">{opts_html}</div>"#
                     )
                 };
+                let approve_btn = render_chip_btn(&ChipBtn::task_act("批准放行", "approve", &ap.id, true));
+                let reject_btn = render_chip_btn(&ChipBtn::task_act("驳回", "reject", &ap.id, false));
                 out.push_str(&format!(
-                    r#"<article class="group-box" data-inline-approval-task="{tid_esc}" style="padding:12px 14px;border:1px solid rgba(255,255,255,0.14);background:#121212;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:#a0a0a0;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="status-micro-dot is-abnormal"></span><span style="color:#ffffff;font-weight:600;">{tag_esc}</span><span>{hint_esc}</span></span><span>{ticket_esc}</span></div><div style="font-size:13.5px;color:#ffffff;font-weight:600;margin-top:6px;">{title_esc}</div>{reason_block}{opts_row}<div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;"><button type="button" class="chip-btn" style="background:#ffffff;color:#000000;font-weight:650;" data-task-act="approve" data-tid="{tid_esc}">批准放行</button><button type="button" class="chip-btn" data-task-act="reject" data-tid="{tid_esc}">驳回</button><button type="button" class="text-link-mini" data-drill-task="{tid_esc}">查看任务详情 ›</button></div></article>"#
+                    r#"<article class="group-box" data-inline-approval-task="{tid_esc}" style="padding:12px 14px;border:1px solid rgba(255,255,255,0.14);background:#121212;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:#a0a0a0;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="status-micro-dot is-abnormal"></span><span style="color:#ffffff;font-weight:600;">{tag_esc}</span><span>{hint_esc}</span></span><span>{ticket_esc}</span></div><div style="font-size:13.5px;color:#ffffff;font-weight:600;margin-top:6px;">{title_esc}</div>{reason_block}{opts_row}<div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;">{approve_btn}{reject_btn}<button type="button" class="text-link-mini" data-drill-task="{tid_esc}">查看任务详情 ›</button></div></article>"#
                 ));
             }
             out.push_str("</section>");
@@ -1163,10 +1127,7 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
         out.push_str(&render_bottom_live_run_zone(&vm));
 
         if vm.scene == PrimaryScene::ProjectExplicitSession && vm.project_history_count > 0 {
-            out.push_str(&format!(
-                r#"<button type="button" class="history-footer-link" data-goto-panel="history" style="width:100%;"><span>已完成任务已收拢（{} 项）</span><span>查看任务历史 ›</span></button>"#,
-                vm.project_history_count
-            ));
+            out.push_str(&render_history_footer_link(&format!("已完成任务已收拢（{} 项）", vm.project_history_count)));
         }
     }
 

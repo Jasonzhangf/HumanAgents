@@ -11,7 +11,7 @@
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
-    render_count_pill, render_icon_whisper_pill, render_live_task_tree_html,
+    render_count_pill, render_empty_group_notice, render_icon_whisper_pill, render_live_task_tree_html,
 };
 use crate::ops::{
     build_task_tree_nodes, classify_task_timeline_bucket, escape_html, is_role_always_visible,
@@ -350,14 +350,11 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         r#"<div class="rail-section-label"><span>项目空间</span><span>按状态排序</span></div>"#,
     );
     if vm.projects.is_empty() {
-        let msg = if vm.live_hydrating {
+        out.push_str(&render_empty_group_notice(if vm.live_hydrating {
             "正在同步守护进程真实工作区与项目..."
         } else {
             "当前暂无已注册项目 · 点击下方「工作区」添加"
-        };
-        out.push_str(&format!(
-            r#"<div class="group-box" style="padding:12px 14px;font-size:12.5px;color:var(--text-2);">{msg}</div>"#
-        ));
+        }));
     } else {
         for proj in &vm.projects {
             let head_cls = if proj.is_selected { " is-active" } else { "" };
