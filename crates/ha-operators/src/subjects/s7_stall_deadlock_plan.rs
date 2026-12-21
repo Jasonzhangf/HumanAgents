@@ -1,19 +1,17 @@
+// @chip:circuit-pure
 //! S7 Stall, Zombie Lifecycle & Swarm Deadlock Planner (`S7_STALL_AND_DEADLOCK_PLAN`):
 //! pure `#[appsdk_chip_compiler::compile_chips(typed)]` `CompositeChip` circuits and
-//! zero-IO helpers separating stall progress folding, active running-task stall adjudication,
-//! callchain stall inspection report synthesis, explicit-hub lifecycle wake coalescing,
-//! and zombie/swarm-leader deadlock recovery planning from `watchdog/stall_detect.rs`.
+//! zero-IO, zero-branch helpers separating stall progress folding, active running-task stall
+//! adjudication, callchain stall inspection report synthesis, explicit-hub lifecycle wake
+//! coalescing, and zombie/swarm-leader deadlock recovery planning from `watchdog/stall_detect.rs`.
 //!
-//! Compiled `Effect::Pure` circuits:
+//! Compiled `Effect::Pure` circuits (`@chip:circuit-pure`):
 //! 1. `S7ActiveStallSweepPlan`:
-//!    `FilterDelegatedStandbySamples -> AdjudicateStallRestartCandidates`
+//!    `L0ThresholdFold -> AdjudicateStallRestartCandidates`
 //! 2. `S7ZombieAndSwarmDeadlockPlan`:
 //!    `FoldBlockedZombieCoordPlans -> FoldNonBlockedZombieRecoveryPlans -> FoldSwarmRootDeadlockPlans`
 
-use crate::shared_chips::{eval_shared_time_window, shared_task_lifecycle_flags};
-use crate::l0_shared::{L0ThresholdFold, l0_threshold_fold};
 use crate::escalation_op::normalize_manager_approver;
-use crate::status_projection_op::classify_task_status;
 use crate::fsm::task_fsm_op::task_waits_for_approval;
 use crate::fsm::{
     effective_runtime_slot, evaluate_stall_candidate_eligibility, evaluate_stall_watchdog_step,
@@ -21,6 +19,9 @@ use crate::fsm::{
     StallCandidateDisposition, StallCandidateFacts, StallWatchdogOp, ZombieCoordFacts,
     ZombieCoordOp, ZombieNonBlockedAction, ZombieNonBlockedFacts,
 };
+use crate::l0_shared::{l0_threshold_fold, L0ThresholdFold};
+use crate::shared_chips::{eval_shared_time_window, shared_task_lifecycle_flags};
+use crate::status_projection_op::classify_task_status;
 use appsdk_chip_compiler::compile_chips;
 use chrono::{DateTime, TimeZone, Utc};
 use ha_types::{
@@ -28,6 +29,7 @@ use ha_types::{
     DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic, lut, mux, parse_gate};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -76,7 +78,8 @@ pub fn fold_stall_progress_entry(
     now: DateTime<Utc>,
 ) {
     let now_ms = now.timestamp_millis().max(0) as u64;
-    st.retry_backoff_pending = if entry.kind == "task.retry" {
+    st.retry_backoff_pending = logic::and(
+        cmp::eq(entry.kind.as_str(), "task.retry"),
         entry
             .data
             .get("delayMs")
@@ -86,24 +89,38 @@ pub fn fold_stall_progress_entry(
                     .ok()
                     .is_some_and(|at| {
                         let anchor_ms = at.with_timezone(&Utc).timestamp_millis().max(0) as u64;
-                        !eval_shared_time_window(now_ms, anchor_ms, delay_ms).expired
+                        logic::not(eval_shared_time_window(now_ms, anchor_ms, delay_ms).expired)
                     })
-            })
-    } else {
-        false
-    };
-    if is_stall_progress_event(&entry.kind, entry.data.get("ok").and_then(Value::as_bool)) {
-        st.progress = DateTime::parse_from_rfc3339(&entry.ts)
-            .ok()
-            .map(|dt| (dt.with_timezone(&Utc), format!("{}:{}", entry.seq, entry.ts)));
-    }
-    if entry.kind == "task.stalled"
-        && entry.data.get("restartRequested").and_then(Value::as_bool) == Some(true)
-    {
-        if let Some(key) = entry.data.get("progressEvidence").and_then(Value::as_str) {
+            }),
+    );
+
+    let is_progress =
+        is_stall_progress_event(&entry.kind, entry.data.get("ok").and_then(Value::as_bool));
+    mux::mux2_lazy(
+        is_progress,
+        (&mut st.progress, entry),
+        |(prog, e)| {
+            *prog = DateTime::parse_from_rfc3339(&e.ts)
+                .ok()
+                .map(|dt| (dt.with_timezone(&Utc), format!("{}:{}", e.seq, e.ts)));
+        },
+        |_| {},
+    );
+
+    let is_restarted_stall = logic::and(
+        cmp::eq(entry.kind.as_str(), "task.stalled"),
+        cmp::eq(
+            entry.data.get("restartRequested").and_then(Value::as_bool),
+            Some(true),
+        ),
+    );
+    is_restarted_stall
+        .then(|| entry.data.get("progressEvidence").and_then(Value::as_str))
+        .flatten()
+        .into_iter()
+        .for_each(|key| {
             st.restarted_evidence_keys.insert(key.to_string());
-        }
-    }
+        });
 }
 
 pub fn finalize_stall_progress_fold(
@@ -159,16 +176,10 @@ pub fn plan_stall_inspection_report(
     input: &StallInspectionReportInput<'_>,
     policy: &ZombieDeadlockPolicyTable,
 ) -> StallInspectionReportPlan {
-    let mode = if input.target_mode.eq_ignore_ascii_case("explicit") {
-        "explicit"
-    } else {
-        "superior"
-    };
-    let target_agent = if mode == "explicit" {
-        input.explicit_target.to_string()
-    } else {
-        input.superior_target.to_string()
-    };
+    let is_explicit = input.target_mode.eq_ignore_ascii_case("explicit");
+    let mode = mux::mux2(is_explicit, "explicit", "superior");
+    let target_agent =
+        mux::mux2(is_explicit, input.explicit_target, input.superior_target).to_string();
 
     let recent_trace: Vec<String> = input
         .tail_entries
@@ -184,32 +195,32 @@ pub fn plan_stall_inspection_report(
                 .or_else(|| e.data.get("error"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let clipped: String = detail.chars().take(policy.trace_detail_max_chars).collect();
-            if clipped.is_empty() {
-                format!("- [{}] {}", e.ts, e.kind)
-            } else {
-                format!("- [{}] {} · {}", e.ts, e.kind, clipped)
-            }
+            let clipped = parse_gate::truncate_chars(detail, policy.trace_detail_max_chars, "").0;
+            mux::mux2_lazy(
+                clipped.is_empty(),
+                (e, clipped),
+                |(entry, _)| format!("- [{}] {}", entry.ts, entry.kind),
+                |(entry, clip)| format!("- [{}] {} · {}", entry.ts, entry.kind, clip),
+            )
         })
         .collect();
-    let trace_block = if recent_trace.is_empty() {
-        "（无近期日志记录）".to_string()
-    } else {
-        recent_trace.join("\n")
-    };
+    let trace_block = mux::mux2_lazy(
+        recent_trace.is_empty(),
+        &recent_trace,
+        |_| "（无近期日志记录）".to_string(),
+        |lines| lines.join("\n"),
+    );
     let idle_mins = input.stalled_idle_secs / 60;
     let idle_rem_secs = input.stalled_idle_secs % 60;
-    let idle_human = if idle_mins > 0 {
-        format!("{idle_mins}m{idle_rem_secs:02}s")
-    } else {
-        format!("{idle_rem_secs}s")
-    };
+    let idle_human = mux::mux2_lazy(
+        cmp::gt(idle_mins, 0),
+        (idle_mins, idle_rem_secs),
+        |(m, s)| format!("{m}m{s:02}s"),
+        |(_, s)| format!("{s}s"),
+    );
     let chain_str = input.call_chain_path.join(" -> ");
-    let clipped_title: String = input
-        .stalled_title
-        .chars()
-        .take(policy.subject_title_max_chars)
-        .collect();
+    let clipped_title =
+        parse_gate::truncate_chars(input.stalled_title, policy.subject_title_max_chars, "").0;
     let subject = format!("[疑似卡滞检查] {clipped_title}（静默 {idle_human}）");
     let body = format!(
         "[调用链疑似卡滞检查派发 · 目标：{mode}]\n\
@@ -278,18 +289,19 @@ pub fn select_running_stall_pre_candidates<'a>(
     tasks
         .values()
         .filter_map(|t| {
-            if t.archived
-                || t.stage == Some(TaskStage::Closed)
-                || t.status != TaskStatus::Running
-                || task_waits_for_approval(t)
-            {
-                return None;
-            }
             let in_active = active.contains(&t.task_id);
-            if !in_active && timer_task_ids.contains(t.task_id.as_str()) {
-                return None;
-            }
-            Some(RunningStallPreCandidate {
+            let waiting_on_timer = logic::and(
+                logic::not(in_active),
+                timer_task_ids.contains(t.task_id.as_str()),
+            );
+            let eligible = logic::all(&[
+                logic::not(t.archived),
+                cmp::ne(t.stage, Some(TaskStage::Closed)),
+                cmp::eq(t.status, TaskStatus::Running),
+                logic::not(task_waits_for_approval(t)),
+                logic::not(waiting_on_timer),
+            ]);
+            eligible.then(|| RunningStallPreCandidate {
                 task_id: t.task_id.clone(),
                 in_active,
                 created_at: t.created_at.clone(),
@@ -334,22 +346,25 @@ pub struct ActiveStallEligibleCarry {
 impl L0ThresholdFold<ActiveStallSweepContext<'_>> for ActiveStallSweepRequest {
     type Output = ActiveStallEligibleCarry;
     fn fold(ctx: &ActiveStallSweepContext<'_>, req: Self) -> Result<Self::Output, String> {
-    let mut eligible_indices = Vec::with_capacity(ctx.samples.len());
-    for (idx, sample) in ctx.samples.iter().enumerate() {
-        if evaluate_stall_candidate_eligibility(StallCandidateFacts {
-            has_inflight_delegations: sample.has_inflight_delegations,
-            is_active_turn_in_memory: sample.in_active,
-            callchain_stalled_leaf_is_self: sample.callchain_stalled_leaf_is_self,
-        }) != StallCandidateDisposition::SkipDelegatedStandby
-        {
-            eligible_indices.push(idx);
-        }
+        let eligible_indices: Vec<usize> = ctx
+            .samples
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, sample)| {
+                let disposition = evaluate_stall_candidate_eligibility(StallCandidateFacts {
+                    has_inflight_delegations: sample.has_inflight_delegations,
+                    is_active_turn_in_memory: sample.in_active,
+                    callchain_stalled_leaf_is_self: sample.callchain_stalled_leaf_is_self,
+                });
+                cmp::ne(disposition, StallCandidateDisposition::SkipDelegatedStandby)
+                    .then_some(idx)
+            })
+            .collect();
+        Ok(ActiveStallEligibleCarry {
+            req,
+            eligible_indices,
+        })
     }
-    Ok(ActiveStallEligibleCarry {
-        req,
-        eligible_indices,
-    })
-}
 }
 
 fn adjudicate_stall_restart_candidates(
@@ -360,41 +375,45 @@ fn adjudicate_stall_restart_candidates(
         .timestamp_opt(carry.req.now_epoch_secs, 0)
         .single()
         .unwrap_or_else(Utc::now);
-    let mut out = Vec::new();
-    for idx in carry.eligible_indices {
-        let sample = &ctx.samples[idx];
-        let Some(ref ev) = sample.progress else {
-            continue;
-        };
-        let idle_secs = now.signed_duration_since(ev.timestamp).num_seconds();
-        let (_, stall_op, _) = evaluate_stall_watchdog_step(
-            idle_secs,
-            carry.req.stall_threshold_secs,
-            ev.retry_backoff_pending,
-            ev.restart_already_recorded,
-        );
-        if stall_op == StallWatchdogOp::RestartOnce {
-            let inflight_key =
-                format!("stall-restart-inflight:{}:{}", sample.task_id, ev.evidence_key);
-            out.push(StallRestartCandidatePlan {
-                task_id: sample.task_id.clone(),
-                idle_secs,
-                evidence_key: ev.evidence_key.clone(),
-                inflight_key,
-            });
-        }
-    }
+    let out: Vec<StallRestartCandidatePlan> = carry
+        .eligible_indices
+        .into_iter()
+        .filter_map(|idx| {
+            let sample = &ctx.samples[idx];
+            sample.progress.as_ref().and_then(|ev| {
+                let idle_secs = now.signed_duration_since(ev.timestamp).num_seconds();
+                let (_, stall_op, _) = evaluate_stall_watchdog_step(
+                    idle_secs,
+                    carry.req.stall_threshold_secs,
+                    ev.retry_backoff_pending,
+                    ev.restart_already_recorded,
+                );
+                cmp::eq(stall_op, StallWatchdogOp::RestartOnce).then(|| StallRestartCandidatePlan {
+                    task_id: sample.task_id.clone(),
+                    idle_secs,
+                    evidence_key: ev.evidence_key.clone(),
+                    inflight_key: format!(
+                        "stall-restart-inflight:{}:{}",
+                        sample.task_id, ev.evidence_key
+                    ),
+                })
+            })
+        })
+        .collect();
     Ok(out)
 }
 
 #[compile_chips(typed)]
-pub fn s7_active_stall_sweep_plan<'a>() -> impl CompositeChip<ActiveStallSweepContext<'a>, ActiveStallSweepRequest, Vec<StallRestartCandidatePlan>, > {
+pub fn s7_active_stall_sweep_plan<'a>(
+) -> impl CompositeChip<ActiveStallSweepContext<'a>, ActiveStallSweepRequest, Vec<StallRestartCandidatePlan>>
+{
     StaticChain::bind_chips(
         "S7ActiveStallSweepPlan",
         "stall_sweep_req",
         "stall_restart_plans",
         [
-            Chip::new("L0ThresholdFold",
+            Chip::new(
+                "L0ThresholdFold",
                 "stall_sweep_req",
                 "eligible_samples",
                 Effect::Pure,
@@ -508,53 +527,66 @@ pub fn plan_explicit_hub_lifecycle_wake(
     is_shared_main_session: &dyn Fn(&TaskSnapshot) -> bool,
     policy: &ZombieDeadlockPolicyTable,
 ) -> ExplicitHubLifecycleWakePlan {
-    let canonical_hub = if hub_agent.starts_with("remote:") {
-        project_id
-            .filter(|p| !p.trim().is_empty() && *p != DEFAULT_GLOBAL_PROJECT_ID)
-            .map(default_explicit_agent_for_project)
-            .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.to_string())
-    } else {
-        hub_agent.to_string()
-    };
-    let inbox_summary: String = notice.chars().take(policy.hub_summary_max_chars).collect();
+    let canonical_hub = mux::mux2_lazy(
+        hub_agent.starts_with("remote:"),
+        (hub_agent, project_id),
+        |(_, pid_opt)| {
+            parse_gate::first_non_empty(&[pid_opt])
+                .filter(|p| cmp::ne(*p, DEFAULT_GLOBAL_PROJECT_ID))
+                .map(default_explicit_agent_for_project)
+                .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.to_string())
+        },
+        |(hub, _)| hub.to_string(),
+    );
+    let inbox_summary = parse_gate::truncate_chars(notice, policy.hub_summary_max_chars, "").0;
     let inbox_dedupe_key = format!("lifecycle:{canonical_hub}");
 
     let hub_busy = active.iter().chain(queue.iter()).any(|aid| {
         tasks
             .get(aid)
-            .is_some_and(|t| effective_runtime_slot(t) == canonical_hub.as_str())
+            .is_some_and(|t| cmp::eq(effective_runtime_slot(t), canonical_hub.as_str()))
     });
 
     let live_idle_candidate = tasks
         .values()
         .filter(|t| {
-            !t.archived
-                && t.agent_key.as_deref() == Some(canonical_hub.as_str())
-                && is_shared_main_session(t)
-                && t.stage != Some(TaskStage::Closed)
-                && !shared_task_lifecycle_flags(t.status).is_terminal
-                && !shared_task_lifecycle_flags(t.status).is_waiting_or_paused
+            let flags = shared_task_lifecycle_flags(t.status);
+            logic::all(&[
+                logic::not(t.archived),
+                cmp::eq(t.agent_key.as_deref(), Some(canonical_hub.as_str())),
+                is_shared_main_session(t),
+                cmp::ne(t.stage, Some(TaskStage::Closed)),
+                logic::not(flags.is_terminal),
+                logic::not(flags.is_waiting_or_paused),
+            ])
         })
         .max_by(|a, b| a.updated_at.cmp(&b.updated_at));
 
     let rule = appsdk_table_engine::find_rule(EXPLICIT_HUB_LIFECYCLE_WAKE_TABLE, |r| {
-        r.hub_busy == hub_busy
-            && r.hub_paused == hub_paused
-            && r.has_live_non_terminal_main == live_idle_candidate.is_some()
+        logic::and3(
+            cmp::eq(r.hub_busy, hub_busy),
+            cmp::eq(r.hub_paused, hub_paused),
+            cmp::eq(
+                r.has_live_non_terminal_main,
+                cmp::is_some(&live_idle_candidate),
+            ),
+        )
     })
     .expect("EXPLICIT_HUB_LIFECYCLE_WAKE_TABLE rules must be disjoint")
     .expect("EXPLICIT_HUB_LIFECYCLE_WAKE_TABLE must be exhaustive");
 
-    let idle_main_wake = match rule.disposition {
-        ExplicitHubLifecycleWakeDisposition::WakeLiveIdleMain => live_idle_candidate.map(|t| {
-            ExplicitHubIdleMainWake {
-                task_id: t.task_id.clone(),
-                needs_reopen: false,
-                input_text: format!("[生命周期守护唤醒]\n{notice}"),
-            }
-        }),
-        ExplicitHubLifecycleWakeDisposition::InboxOnly => None,
-    };
+    let should_wake_main = cmp::eq(
+        rule.disposition,
+        ExplicitHubLifecycleWakeDisposition::WakeLiveIdleMain,
+    );
+    let idle_main_wake = should_wake_main
+        .then_some(live_idle_candidate)
+        .flatten()
+        .map(|t| ExplicitHubIdleMainWake {
+            task_id: t.task_id.clone(),
+            needs_reopen: false,
+            input_text: format!("[生命周期守护唤醒]\n{notice}"),
+        });
 
     ExplicitHubLifecycleWakePlan {
         canonical_hub,
@@ -566,18 +598,26 @@ pub fn plan_explicit_hub_lifecycle_wake(
 }
 
 pub fn format_coalesced_hub_notices(notices: Vec<String>) -> Option<String> {
-    if notices.is_empty() {
-        return None;
-    }
-    if notices.len() == 1 {
-        notices.into_iter().next()
-    } else {
-        Some(format!(
-            "本轮守护巡检共合并 {} 项待收口/裁决事项：\n{}",
-            notices.len(),
-            notices.join("\n")
-        ))
-    }
+    let count = notices.len();
+    mux::mux2_lazy(
+        cmp::eq(count, 0),
+        (count, notices),
+        |_| None,
+        |(n, list)| {
+            mux::mux2_lazy(
+                cmp::eq(n, 1),
+                (n, list),
+                |(_, mut single)| single.pop(),
+                |(total, multi)| {
+                    Some(format!(
+                        "本轮守护巡检共合并 {} 项待收口/裁决事项：\n{}",
+                        total,
+                        multi.join("\n")
+                    ))
+                },
+            )
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -598,37 +638,40 @@ pub struct ZombieDeadlockContext<'a> {
 }
 
 fn is_task_or_parent_paused(snap: &TaskSnapshot, ctx: &ZombieDeadlockContext<'_>) -> bool {
-    if ctx.paused_task_ids.contains(&snap.task_id) {
-        return true;
-    }
-    if snap
+    let self_paused = ctx.paused_task_ids.contains(&snap.task_id);
+    let parent_paused = snap
         .parent_task_id
         .as_deref()
-        .is_some_and(|pid| ctx.paused_task_ids.contains(pid))
-    {
-        return true;
-    }
-    if let Some(ref pid) = snap.project_id {
+        .is_some_and(|pid| ctx.paused_task_ids.contains(pid));
+    let proj_paused = snap.project_id.as_deref().is_some_and(|pid| {
         let canon = ha_types::canonical_project_id(pid);
-        if ctx.paused_projects.contains(pid.as_str()) || ctx.paused_projects.contains(canon) {
-            return true;
-        }
-    }
-    if let Some(ref ak) = snap.agent_key {
-        if ctx.paused_agents.contains(ak.as_str()) {
-            return true;
-        }
+        logic::or(
+            ctx.paused_projects.contains(pid),
+            ctx.paused_projects.contains(canon),
+        )
+    });
+    let agent_paused = snap.agent_key.as_deref().is_some_and(|ak| {
         let canon = ha_types::project_id_from_agent_key(ak);
-        if !canon.is_empty() && ctx.paused_projects.contains(canon) {
-            return true;
-        }
-    }
-    if let Some(ref owner) = snap.current_owner {
-        if ctx.paused_agents.contains(owner.as_str()) {
-            return true;
-        }
-    }
-    false
+        logic::or(
+            ctx.paused_agents.contains(ak),
+            logic::and(
+                logic::not(canon.is_empty()),
+                ctx.paused_projects.contains(canon),
+            ),
+        )
+    });
+    let owner_paused = snap
+        .current_owner
+        .as_deref()
+        .is_some_and(|owner| ctx.paused_agents.contains(owner));
+
+    logic::any(&[
+        self_paused,
+        parent_paused,
+        proj_paused,
+        agent_paused,
+        owner_paused,
+    ])
 }
 
 /// Compact hot-port input (`24B <= 64B`) for `S7ZombieAndSwarmDeadlockPlan`.
@@ -701,6 +744,40 @@ struct ZombieDeadlockCarry {
     out: ZombieDeadlockPlanOutput,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ZombieCoordRoute {
+    Skip,
+    ConvergeFailed,
+    WakeBaseOwner,
+    WakeCeo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ZombieCoordRouteRow {
+    op: ZombieCoordOp,
+    route: ZombieCoordRoute,
+}
+
+// @table:decisions object=ZombieCoordOpRoute module=s7_stall_deadlock_plan
+const ZOMBIE_COORD_OP_ROUTE_TABLE: &[ZombieCoordRouteRow] = &[
+    ZombieCoordRouteRow {
+        op: ZombieCoordOp::Noop,
+        route: ZombieCoordRoute::Skip,
+    },
+    ZombieCoordRouteRow {
+        op: ZombieCoordOp::ConvergeFailed,
+        route: ZombieCoordRoute::ConvergeFailed,
+    },
+    ZombieCoordRouteRow {
+        op: ZombieCoordOp::WakeOwner,
+        route: ZombieCoordRoute::WakeBaseOwner,
+    },
+    ZombieCoordRouteRow {
+        op: ZombieCoordOp::EscalateCeo,
+        route: ZombieCoordRoute::WakeCeo,
+    },
+];
+
 fn task_idle_window_at(
     snap: &TaskSnapshot,
     now: DateTime<Utc>,
@@ -709,280 +786,414 @@ fn task_idle_window_at(
     let dt = DateTime::parse_from_rfc3339(&snap.updated_at).ok()?;
     let now_ms = now.timestamp_millis().max(0) as u64;
     let anchor_ms = dt.with_timezone(&Utc).timestamp_millis().max(0) as u64;
-    let outcome = eval_shared_time_window(
-        now_ms,
-        anchor_ms,
-        threshold_secs.saturating_mul(1000),
-    );
+    let outcome = eval_shared_time_window(now_ms, anchor_ms, threshold_secs.saturating_mul(1000));
     Some(((outcome.elapsed_ms / 1000) as i64, outcome.expired))
+}
+
+fn is_adjudication_task_status(status: TaskStatus) -> bool {
+    logic::or3(
+        cmp::eq(status, TaskStatus::Created),
+        cmp::eq(status, TaskStatus::Queued),
+        cmp::eq(status, TaskStatus::Running),
+    )
+}
+
+fn record_blocked_zombie_candidate(
+    ctx: &ZombieDeadlockContext<'_>,
+    snap: &TaskSnapshot,
+    idle_secs: i64,
+    now_unix: i64,
+    retry_cooldown_secs: u64,
+    out: &mut ZombieDeadlockPlanOutput,
+) {
+    let tid = &snap.task_id;
+    let requires_human = snap
+        .pending_approval
+        .as_ref()
+        .is_some_and(|a| a.requires_human);
+    let target_tag = format!("[{tid}]");
+    let has_live_adjudication = ctx.tasks.values().any(|t| {
+        logic::all(&[
+            logic::not(t.archived),
+            cmp::ne(&t.task_id, tid),
+            cmp::ne(t.stage, Some(TaskStage::Closed)),
+            is_adjudication_task_status(t.status),
+            t.title.contains(&target_tag),
+        ])
+    });
+    let retry_key = format!("zombie-blocked-v2:{tid}:{}", snap.updated_at);
+    let (prev_attempts, last_wake_unix) = ctx
+        .patrol_woken_parents
+        .get(&retry_key)
+        .and_then(|v| {
+            let (a, ts) = v.split_once(':')?;
+            Some((a.parse::<u32>().ok()?, ts.parse::<i64>().ok()?))
+        })
+        .unwrap_or((0, 0));
+    let (_, coord_op, _) = evaluate_zombie_coord_step(&ZombieCoordFacts {
+        requires_human,
+        has_live_adjudication,
+        prev_attempts,
+        cooldown_elapsed: eval_shared_time_window(
+            (now_unix.max(0) as u64).saturating_mul(1000),
+            (last_wake_unix.max(0) as u64).saturating_mul(1000),
+            retry_cooldown_secs.saturating_mul(1000),
+        )
+        .expired,
+    });
+    let base_owner = normalize_manager_approver(
+        snap.pending_approval
+            .as_ref()
+            .map(|a| a.current_approver.as_str())
+            .or(snap.current_owner.as_deref())
+            .unwrap_or(""),
+        snap.project_id.as_deref(),
+    );
+    let route = lut::lookup_unique(ZOMBIE_COORD_OP_ROUTE_TABLE, |r| cmp::eq(r.op, coord_op))
+        .expect("ZOMBIE_COORD_OP_ROUTE_TABLE covers every ZombieCoordOp")
+        .route;
+
+    let is_converge = cmp::eq(route, ZombieCoordRoute::ConvergeFailed);
+    mux::mux2_lazy(
+        is_converge,
+        (&mut out.converge_failed, &retry_key, &base_owner),
+        |(vec_conv, rk, bo)| {
+            let reason = format!(
+                "[协调超时熔断] 内部协调任务「{}」（{tid}）已滞留 {idle_secs} 秒且 2 轮裁决唤醒后仍未收口，框架已自动将其收敛为终态 Failed，请按需在原业务 Ticket/Bug 入口重派。",
+                snap.title
+            );
+            vec_conv.push(ZombieConvergeFailedPlan {
+                task_id: tid.clone(),
+                retry_key: rk.clone(),
+                base_owner: bo.clone(),
+                reason,
+            });
+        },
+        |_| {},
+    );
+
+    let is_wake = logic::or(
+        cmp::eq(route, ZombieCoordRoute::WakeBaseOwner),
+        cmp::eq(route, ZombieCoordRoute::WakeCeo),
+    );
+    mux::mux2_lazy(
+        is_wake,
+        (&mut out.blocked_wakes, route, retry_key, base_owner),
+        |(vec_wakes, rt, rk, bo)| {
+            let wake_target = mux::mux2_owned(
+                cmp::eq(rt, ZombieCoordRoute::WakeCeo),
+                DEFAULT_CEO_AGENT_KEY.to_string(),
+                bo,
+            );
+            let next_attempt = prev_attempts + 1;
+            let orig_reason = parse_gate::first_non_empty_or(
+                &[snap.pending_approval.as_ref().map(|a| a.reason.as_str())],
+                "内部协调超时待裁决",
+            );
+            let notice = format!(
+                "[生命周期守护 · 第 {next_attempt} 轮待裁决唤醒] 任务「{}」（{tid}）已在 Blocked 状态滞留 {idle_secs} 秒等待裁决。原请示：{orig_reason}",
+                snap.title
+            );
+            vec_wakes.push(ZombieBlockedWakePlan {
+                task_id: tid.clone(),
+                retry_key: rk,
+                retry_value: format!("{next_attempt}:{now_unix}"),
+                wake_target,
+                notice,
+            });
+        },
+        |_| {},
+    );
 }
 
 fn fold_blocked_zombie_coord_plans(
     ctx: &ZombieDeadlockContext<'_>,
     req: ZombieDeadlockPlanRequest,
 ) -> Result<ZombieDeadlockCarry, String> {
-    let mut out = ZombieDeadlockPlanOutput::default();
-    if ctx.startup_gate_paused {
-        return Ok(ZombieDeadlockCarry { req, out });
-    }
-    let now = Utc
-        .timestamp_opt(req.now_epoch_secs, 0)
-        .single()
-        .unwrap_or_else(Utc::now);
-    let now_unix = req.now_epoch_secs;
-    let retry_cooldown_secs = req
-        .zombie_threshold_secs
-        .max(ctx.policy.min_retry_cooldown_secs);
+    let out = mux::mux2_lazy(
+        ctx.startup_gate_paused,
+        (ctx, req),
+        |_| ZombieDeadlockPlanOutput::default(),
+        |(c, r)| {
+            let mut acc = ZombieDeadlockPlanOutput::default();
+            let now = Utc
+                .timestamp_opt(r.now_epoch_secs, 0)
+                .single()
+                .unwrap_or_else(Utc::now);
+            let retry_cooldown_secs = r
+                .zombie_threshold_secs
+                .max(c.policy.min_retry_cooldown_secs);
 
-    let mut blocked_candidates: Vec<&TaskSnapshot> = ctx
-        .tasks
-        .values()
-        .filter(|t| {
-            !t.archived
-                && t.stage != Some(TaskStage::Closed)
-                && t.status == TaskStatus::Blocked
-                && !ctx.active.contains(&t.task_id)
-                && !is_task_or_parent_paused(t, ctx)
-        })
-        .collect();
-    blocked_candidates.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+            let mut blocked_candidates: Vec<&TaskSnapshot> = c
+                .tasks
+                .values()
+                .filter(|t| {
+                    logic::all(&[
+                        logic::not(t.archived),
+                        cmp::ne(t.stage, Some(TaskStage::Closed)),
+                        cmp::eq(t.status, TaskStatus::Blocked),
+                        logic::not(c.active.contains(&t.task_id)),
+                        logic::not(is_task_or_parent_paused(t, c)),
+                    ])
+                })
+                .collect();
+            blocked_candidates.sort_by(|a, b| a.task_id.cmp(&b.task_id));
 
-    for snap in blocked_candidates {
-        let Some((idle_secs, expired)) =
-            task_idle_window_at(snap, now, req.zombie_threshold_secs)
-        else {
-            continue;
-        };
-        if !expired {
-            continue;
-        }
-        let tid = &snap.task_id;
-        let requires_human = snap
-            .pending_approval
-            .as_ref()
-            .is_some_and(|a| a.requires_human);
-        let target_tag = format!("[{tid}]");
-        let has_live_adjudication = ctx.tasks.values().any(|t| {
-            !t.archived
-                && &t.task_id != tid
-                && t.stage != Some(TaskStage::Closed)
-                && matches!(
-                    t.status,
-                    TaskStatus::Created | TaskStatus::Queued | TaskStatus::Running
-                )
-                && t.title.contains(&target_tag)
-        });
-        let retry_key = format!("zombie-blocked-v2:{tid}:{}", snap.updated_at);
-        let (prev_attempts, last_wake_unix) = ctx
-            .patrol_woken_parents
-            .get(&retry_key)
-            .and_then(|v| {
-                let (a, ts) = v.split_once(':')?;
-                Some((a.parse::<u32>().ok()?, ts.parse::<i64>().ok()?))
-            })
-            .unwrap_or((0, 0));
-        let (_, coord_op, _) = evaluate_zombie_coord_step(&ZombieCoordFacts {
-            requires_human,
-            has_live_adjudication,
-            prev_attempts,
-            cooldown_elapsed: eval_shared_time_window(
-                (now_unix.max(0) as u64).saturating_mul(1000),
-                (last_wake_unix.max(0) as u64).saturating_mul(1000),
-                retry_cooldown_secs.saturating_mul(1000),
-            )
-            .expired,
-        });
-        let base_owner = normalize_manager_approver(
-            snap.pending_approval
-                .as_ref()
-                .map(|a| a.current_approver.as_str())
-                .or(snap.current_owner.as_deref())
-                .unwrap_or(""),
-            snap.project_id.as_deref(),
-        );
-        let wake_target = match coord_op {
-            ZombieCoordOp::Noop => continue,
-            ZombieCoordOp::ConvergeFailed => {
-                let reason = format!(
-                    "[协调超时熔断] 内部协调任务「{}」（{tid}）已滞留 {idle_secs} 秒且 2 轮裁决唤醒后仍未收口，框架已自动将其收敛为终态 Failed，请按需在原业务 Ticket/Bug 入口重派。",
-                    snap.title
-                );
-                out.converge_failed.push(ZombieConvergeFailedPlan {
-                    task_id: tid.clone(),
-                    retry_key,
-                    base_owner,
-                    reason,
-                });
-                continue;
+            for snap in blocked_candidates {
+                task_idle_window_at(snap, now, r.zombie_threshold_secs)
+                    .filter(|(_, expired)| *expired)
+                    .into_iter()
+                    .for_each(|(idle_secs, _)| {
+                        record_blocked_zombie_candidate(
+                            c,
+                            snap,
+                            idle_secs,
+                            r.now_epoch_secs,
+                            retry_cooldown_secs,
+                            &mut acc,
+                        );
+                    });
             }
-            ZombieCoordOp::WakeOwner => base_owner,
-            ZombieCoordOp::EscalateCeo => DEFAULT_CEO_AGENT_KEY.to_string(),
-        };
-        let next_attempt = prev_attempts + 1;
-        let orig_reason = snap
-            .pending_approval
-            .as_ref()
-            .map(|a| a.reason.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("内部协调超时待裁决");
-        let notice = format!(
-            "[生命周期守护 · 第 {next_attempt} 轮待裁决唤醒] 任务「{}」（{tid}）已在 Blocked 状态滞留 {idle_secs} 秒等待裁决。原请示：{orig_reason}",
-            snap.title
-        );
-        out.blocked_wakes.push(ZombieBlockedWakePlan {
-            task_id: tid.clone(),
-            retry_key,
-            retry_value: format!("{next_attempt}:{now_unix}"),
-            wake_target,
-            notice,
-        });
-    }
-
+            acc
+        },
+    );
     Ok(ZombieDeadlockCarry { req, out })
 }
+
+struct NonBlockedCandidateContext<'a> {
+    ctx: &'a ZombieDeadlockContext<'a>,
+    snap: &'a TaskSnapshot,
+    idle_secs: i64,
+    dedup_key: String,
+    parent_alive: Option<String>,
+    failed_deps: Vec<String>,
+}
+
+struct NonBlockedActionHandlerRow {
+    action: ZombieNonBlockedAction,
+    apply: fn(NonBlockedCandidateContext<'_>, &mut ZombieDeadlockPlanOutput),
+}
+
+fn apply_non_blocked_skip(_c: NonBlockedCandidateContext<'_>, _out: &mut ZombieDeadlockPlanOutput) {
+}
+
+fn apply_wake_alive_parent(
+    c: NonBlockedCandidateContext<'_>,
+    out: &mut ZombieDeadlockPlanOutput,
+) {
+    let tid = &c.snap.task_id;
+    let pid = c
+        .parent_alive
+        .expect("guaranteed by ZOMBIE_NON_BLOCKED_RECOVERY_TABLE");
+    let notice = format!(
+        "[生命周期守护 · 待验收未收口] 子任务「{}」（{tid}）已处于 ReadyForReview 达 {} 秒尚未收口。请立即验收结果并调用 task.close 收口。",
+        c.snap.title, c.idle_secs
+    );
+    let progress = format!("子任务 {tid} 待验收未收口，框架已唤醒父任务验收");
+    out.alive_parent_review_wakes
+        .push(ZombieAliveParentReviewWakePlan {
+            child_task_id: tid.clone(),
+            parent_task_id: pid,
+            dedup_key: c.dedup_key,
+            fallback_hub: (c.ctx.resolve_explicit_hub)(c.snap),
+            project_id: c.snap.project_id.clone(),
+            notice,
+            progress,
+        });
+}
+
+fn apply_coalesce_hub_review_notice(
+    c: NonBlockedCandidateContext<'_>,
+    out: &mut ZombieDeadlockPlanOutput,
+) {
+    let tid = &c.snap.task_id;
+    let notice = format!(
+        "[生命周期守护 · 待验收未收口] 子任务「{}」（{tid}）已处于 ReadyForReview 达 {} 秒尚未收口。请立即验收结果并调用 task.close 收口。",
+        c.snap.title, c.idle_secs
+    );
+    out.hub_notices.push(ZombieHubNoticePlan {
+        task_id: tid.clone(),
+        dedup_key: c.dedup_key,
+        hub_agent: (c.ctx.resolve_explicit_hub)(c.snap),
+        project_id: c.snap.project_id.clone(),
+        comm_subject: "孤儿待验收子任务收口提醒",
+        notice,
+    });
+}
+
+fn apply_coalesce_hub_failed_dep_notice(
+    mut c: NonBlockedCandidateContext<'_>,
+    out: &mut ZombieDeadlockPlanOutput,
+) {
+    c.failed_deps.sort();
+    let tid = &c.snap.task_id;
+    let notice = format!(
+        "[生命周期守护 · 依赖失败阻塞] 排队任务「{}」（{tid}）前置依赖 {:?} 已失败/取消，滞留 {} 秒。请裁决重试上游、改派或关闭。",
+        c.snap.title, c.failed_deps, c.idle_secs
+    );
+    out.hub_notices.push(ZombieHubNoticePlan {
+        task_id: tid.clone(),
+        dedup_key: c.dedup_key,
+        hub_agent: (c.ctx.resolve_explicit_hub)(c.snap),
+        project_id: c.snap.project_id.clone(),
+        comm_subject: "排队任务依赖失败提醒",
+        notice,
+    });
+}
+
+fn apply_re_enqueue_dropped_queued(
+    c: NonBlockedCandidateContext<'_>,
+    out: &mut ZombieDeadlockPlanOutput,
+) {
+    out.re_enqueue_task_ids.push(c.snap.task_id.clone());
+}
+
+// @table:decisions object=ZombieNonBlockedActionHandler module=s7_stall_deadlock_plan
+static ZOMBIE_NON_BLOCKED_ACTION_HANDLER_TABLE: &[NonBlockedActionHandlerRow] = &[
+    NonBlockedActionHandlerRow {
+        action: ZombieNonBlockedAction::Skip,
+        apply: apply_non_blocked_skip,
+    },
+    NonBlockedActionHandlerRow {
+        action: ZombieNonBlockedAction::WakeAliveParentForReview,
+        apply: apply_wake_alive_parent,
+    },
+    NonBlockedActionHandlerRow {
+        action: ZombieNonBlockedAction::CoalesceExplicitHubReviewNotice,
+        apply: apply_coalesce_hub_review_notice,
+    },
+    NonBlockedActionHandlerRow {
+        action: ZombieNonBlockedAction::CoalesceExplicitHubFailedDepNotice,
+        apply: apply_coalesce_hub_failed_dep_notice,
+    },
+    NonBlockedActionHandlerRow {
+        action: ZombieNonBlockedAction::ReEnqueueDroppedQueuedTask,
+        apply: apply_re_enqueue_dropped_queued,
+    },
+];
 
 fn fold_non_blocked_zombie_recovery_plans(
     ctx: &ZombieDeadlockContext<'_>,
     mut carry: ZombieDeadlockCarry,
 ) -> Result<ZombieDeadlockCarry, String> {
-    if ctx.startup_gate_paused {
-        return Ok(carry);
-    }
-    let now = Utc
-        .timestamp_opt(carry.req.now_epoch_secs, 0)
-        .single()
-        .unwrap_or_else(Utc::now);
-    let queue_set: HashSet<&str> = ctx.queue.iter().map(String::as_str).collect();
+    let req = carry.req;
+    mux::mux2_lazy(
+        ctx.startup_gate_paused,
+        (ctx, req, &mut carry.out),
+        |_| {},
+        |(c, r, out)| {
+            let now = Utc
+                .timestamp_opt(r.now_epoch_secs, 0)
+                .single()
+                .unwrap_or_else(Utc::now);
+            let queue_set: HashSet<&str> = c.queue.iter().map(String::as_str).collect();
 
-    let mut candidates: Vec<&TaskSnapshot> = ctx
-        .tasks
-        .values()
-        .filter(|t| {
-            !t.archived
-                && t.stage != Some(TaskStage::Closed)
-                && matches!(t.status, TaskStatus::ReadyForReview | TaskStatus::Queued)
-                && !ctx.active.contains(&t.task_id)
-                && !is_task_or_parent_paused(t, ctx)
-        })
-        .collect();
-    candidates.sort_by(|a, b| a.task_id.cmp(&b.task_id));
-
-    for snap in candidates {
-        let Some((idle_secs, expired)) =
-            task_idle_window_at(snap, now, carry.req.zombie_threshold_secs)
-        else {
-            continue;
-        };
-        if !expired {
-            continue;
-        }
-        let tid = &snap.task_id;
-        let is_rfr = snap.status == TaskStatus::ReadyForReview;
-        let dedup_key = if is_rfr {
-            format!("zombie-rfr:{tid}:{}", snap.updated_at)
-        } else {
-            format!("zombie-queued-dep:{tid}:{}", snap.updated_at)
-        };
-        let has_live_children = is_rfr
-            && ctx.tasks.values().any(|child| {
-                child.parent_task_id.as_deref() == Some(tid.as_str())
-                    && !child.archived
-                    && child.stage != Some(TaskStage::Closed)
-                    && shared_task_lifecycle_flags(child.status).is_live
-            });
-        let parent_alive = if is_rfr {
-            snap.parent_task_id.as_deref().and_then(|pid| {
-                ctx.tasks.get(pid).and_then(|p| {
-                    (!p.archived
-                        && p.stage != Some(TaskStage::Closed)
-                        && !shared_task_lifecycle_flags(p.status).is_waiting_or_paused)
-                        .then(|| pid.to_string())
+            let mut candidates: Vec<&TaskSnapshot> = c
+                .tasks
+                .values()
+                .filter(|t| {
+                    let status_match = logic::or(
+                        cmp::eq(t.status, TaskStatus::ReadyForReview),
+                        cmp::eq(t.status, TaskStatus::Queued),
+                    );
+                    logic::all(&[
+                        logic::not(t.archived),
+                        cmp::ne(t.stage, Some(TaskStage::Closed)),
+                        status_match,
+                        logic::not(c.active.contains(&t.task_id)),
+                        logic::not(is_task_or_parent_paused(t, c)),
+                    ])
                 })
-            })
-        } else {
-            None
-        };
-        let mut failed_deps: Vec<String> = if !is_rfr {
-            snap.depends_on
-                .iter()
-                .filter(|dep| {
-                    ctx.tasks.get(*dep).is_some_and(|d| {
-                        shared_task_lifecycle_flags(d.status).is_failed_or_cancelled
-                    })
-                })
-                .cloned()
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let already_deduped = ctx.patrol_woken_parents.contains_key(&dedup_key);
-        let in_queue = queue_set.contains(tid.as_str());
+                .collect();
+            candidates.sort_by(|a, b| a.task_id.cmp(&b.task_id));
 
-        let action = evaluate_zombie_non_blocked_recovery(ZombieNonBlockedFacts {
-            is_ready_for_review: is_rfr,
-            is_queued: !is_rfr,
-            has_live_children,
-            already_deduped,
-            has_alive_parent: parent_alive.is_some(),
-            has_failed_deps: !failed_deps.is_empty(),
-            in_queue,
-        });
+            for snap in candidates {
+                task_idle_window_at(snap, now, r.zombie_threshold_secs)
+                    .filter(|(_, expired)| *expired)
+                    .into_iter()
+                    .for_each(|(idle_secs, _)| {
+                        let tid = &snap.task_id;
+                        let is_rfr = cmp::eq(snap.status, TaskStatus::ReadyForReview);
+                        let prefix = mux::mux2(is_rfr, "zombie-rfr", "zombie-queued-dep");
+                        let dedup_key = format!("{prefix}:{tid}:{}", snap.updated_at);
+                        let has_live_children = logic::and(
+                            is_rfr,
+                            c.tasks.values().any(|child| {
+                                logic::all(&[
+                                    cmp::eq(child.parent_task_id.as_deref(), Some(tid.as_str())),
+                                    logic::not(child.archived),
+                                    cmp::ne(child.stage, Some(TaskStage::Closed)),
+                                    shared_task_lifecycle_flags(child.status).is_live,
+                                ])
+                            }),
+                        );
+                        let parent_alive = is_rfr
+                            .then(|| {
+                                snap.parent_task_id.as_deref().and_then(|pid| {
+                                    c.tasks.get(pid).and_then(|p| {
+                                        let alive = logic::and3(
+                                            logic::not(p.archived),
+                                            cmp::ne(p.stage, Some(TaskStage::Closed)),
+                                            logic::not(
+                                                shared_task_lifecycle_flags(p.status)
+                                                    .is_waiting_or_paused,
+                                            ),
+                                        );
+                                        alive.then(|| pid.to_string())
+                                    })
+                                })
+                            })
+                            .flatten();
+                        let failed_deps: Vec<String> = mux::mux2_lazy(
+                            logic::not(is_rfr),
+                            (c, &snap.depends_on),
+                            |(ctx_inner, deps)| {
+                                deps.iter()
+                                    .filter(|dep| {
+                                        ctx_inner.tasks.get(*dep).is_some_and(|d| {
+                                            shared_task_lifecycle_flags(d.status)
+                                                .is_failed_or_cancelled
+                                        })
+                                    })
+                                    .cloned()
+                                    .collect()
+                            },
+                            |_| Vec::new(),
+                        );
+                        let already_deduped = c.patrol_woken_parents.contains_key(&dedup_key);
+                        let in_queue = queue_set.contains(tid.as_str());
 
-        match action {
-            ZombieNonBlockedAction::Skip => {}
-            ZombieNonBlockedAction::WakeAliveParentForReview => {
-                let pid = parent_alive.expect("guaranteed by ZOMBIE_NON_BLOCKED_RECOVERY_TABLE");
-                let notice = format!(
-                    "[生命周期守护 · 待验收未收口] 子任务「{}」（{tid}）已处于 ReadyForReview 达 {idle_secs} 秒尚未收口。请立即验收结果并调用 task.close 收口。",
-                    snap.title
-                );
-                let progress = format!("子任务 {tid} 待验收未收口，框架已唤醒父任务验收");
-                carry.out.alive_parent_review_wakes.push(
-                    ZombieAliveParentReviewWakePlan {
-                        child_task_id: tid.clone(),
-                        parent_task_id: pid,
-                        dedup_key,
-                        fallback_hub: (ctx.resolve_explicit_hub)(snap),
-                        project_id: snap.project_id.clone(),
-                        notice,
-                        progress,
-                    },
-                );
+                        let action = evaluate_zombie_non_blocked_recovery(ZombieNonBlockedFacts {
+                            is_ready_for_review: is_rfr,
+                            is_queued: logic::not(is_rfr),
+                            has_live_children,
+                            already_deduped,
+                            has_alive_parent: cmp::is_some(&parent_alive),
+                            has_failed_deps: logic::not(failed_deps.is_empty()),
+                            in_queue,
+                        });
+                        let handler =
+                            lut::lookup_unique(ZOMBIE_NON_BLOCKED_ACTION_HANDLER_TABLE, |row| {
+                                cmp::eq(row.action, action)
+                            })
+                            .expect(
+                                "ZOMBIE_NON_BLOCKED_ACTION_HANDLER_TABLE covers every ZombieNonBlockedAction",
+                            );
+                        (handler.apply)(
+                            NonBlockedCandidateContext {
+                                ctx: c,
+                                snap,
+                                idle_secs,
+                                dedup_key,
+                                parent_alive,
+                                failed_deps,
+                            },
+                            out,
+                        );
+                    });
             }
-            ZombieNonBlockedAction::CoalesceExplicitHubReviewNotice => {
-                let notice = format!(
-                    "[生命周期守护 · 待验收未收口] 子任务「{}」（{tid}）已处于 ReadyForReview 达 {idle_secs} 秒尚未收口。请立即验收结果并调用 task.close 收口。",
-                    snap.title
-                );
-                carry.out.hub_notices.push(ZombieHubNoticePlan {
-                    task_id: tid.clone(),
-                    dedup_key,
-                    hub_agent: (ctx.resolve_explicit_hub)(snap),
-                    project_id: snap.project_id.clone(),
-                    comm_subject: "孤儿待验收子任务收口提醒",
-                    notice,
-                });
-            }
-            ZombieNonBlockedAction::CoalesceExplicitHubFailedDepNotice => {
-                failed_deps.sort();
-                let notice = format!(
-                    "[生命周期守护 · 依赖失败阻塞] 排队任务「{}」（{tid}）前置依赖 {:?} 已失败/取消，滞留 {idle_secs} 秒。请裁决重试上游、改派或关闭。",
-                    snap.title, failed_deps
-                );
-                carry.out.hub_notices.push(ZombieHubNoticePlan {
-                    task_id: tid.clone(),
-                    dedup_key,
-                    hub_agent: (ctx.resolve_explicit_hub)(snap),
-                    project_id: snap.project_id.clone(),
-                    comm_subject: "排队任务依赖失败提醒",
-                    notice,
-                });
-            }
-            ZombieNonBlockedAction::ReEnqueueDroppedQueuedTask => {
-                carry.out.re_enqueue_task_ids.push(tid.clone());
-            }
-        }
-    }
+        },
+    );
 
     Ok(carry)
 }
@@ -1002,107 +1213,126 @@ pub fn evaluate_swarm_root_leader_deadlock<'a, I>(
 where
     I: IntoIterator<Item = &'a TaskSnapshot>,
 {
-    if snap.task_id != root_id
-        || snap.parent_task_id.is_some()
-        || snap.status != TaskStatus::Waiting
-    {
-        return None;
-    }
-    let children: Vec<&TaskSnapshot> = open_candidates
-        .into_iter()
-        .filter(|c| c.task_id != root_id && c.parent_task_id.as_deref() == Some(root_id))
-        .collect();
-    if children.is_empty() {
-        return None;
-    }
-    let any_live_child = children.iter().any(|c| {
-        active.contains(&c.task_id)
-            || queue_set.contains(c.task_id.as_str())
-            || classify_task_status(c.status).is_non_terminal_live_child
-    });
-    if any_live_child {
-        return None;
-    }
-    let latest_child_ts = children
-        .iter()
-        .map(|c| c.updated_at.as_str())
-        .max()
-        .unwrap_or("");
-    let dedup_key = format!("swarm-monitor-root:{root_id}:{latest_child_ts}");
-    if patrol_woken_parents.contains_key(&dedup_key) {
-        return None;
-    }
-    let child_count = children.len();
-    let board_note = format!(
-        "[Swarm Monitor] @leader 下属 {child_count} 个成员任务均已停止/终态且超过 {min_idle_secs}s 无推进，请验收交付或调用 task.close 收口。"
+    let is_waiting_root = logic::and3(
+        cmp::eq(snap.task_id.as_str(), root_id),
+        cmp::is_none(&snap.parent_task_id),
+        cmp::eq(snap.status, TaskStatus::Waiting),
     );
-    Some(SwarmRootLeaderDeadlockPlan {
-        root_task_id: root_id.to_string(),
-        dedup_key,
-        child_count,
-        board_note,
-        fallback_input: "[Swarm Monitor] 下属成员均已结束且根任务滞留 Waiting，请验收结果并收口。",
-    })
+    is_waiting_root
+        .then(|| {
+            let children: Vec<&TaskSnapshot> = open_candidates
+                .into_iter()
+                .filter(|c| {
+                    logic::and(
+                        cmp::ne(c.task_id.as_str(), root_id),
+                        cmp::eq(c.parent_task_id.as_deref(), Some(root_id)),
+                    )
+                })
+                .collect();
+            let any_live_child = children.iter().any(|c| {
+                logic::or3(
+                    active.contains(&c.task_id),
+                    queue_set.contains(c.task_id.as_str()),
+                    classify_task_status(c.status).is_non_terminal_live_child,
+                )
+            });
+            let settled_non_empty =
+                logic::and(logic::not(children.is_empty()), logic::not(any_live_child));
+            settled_non_empty
+                .then(|| {
+                    let latest_child_ts = children
+                        .iter()
+                        .map(|c| c.updated_at.as_str())
+                        .max()
+                        .unwrap_or("");
+                    let dedup_key = format!("swarm-monitor-root:{root_id}:{latest_child_ts}");
+                    let not_deduped = logic::not(patrol_woken_parents.contains_key(&dedup_key));
+                    not_deduped.then(|| {
+                        let child_count = children.len();
+                        let board_note = format!(
+                            "[Swarm Monitor] @leader 下属 {child_count} 个成员任务均已停止/终态且超过 {min_idle_secs}s 无推进，请验收交付或调用 task.close 收口。"
+                        );
+                        SwarmRootLeaderDeadlockPlan {
+                            root_task_id: root_id.to_string(),
+                            dedup_key,
+                            child_count,
+                            board_note,
+                            fallback_input: "[Swarm Monitor] 下属成员均已结束且根任务滞留 Waiting，请验收结果并收口。",
+                        }
+                    })
+                })
+                .flatten()
+        })
+        .flatten()
 }
 
 fn fold_swarm_root_deadlock_plans(
     ctx: &ZombieDeadlockContext<'_>,
     mut carry: ZombieDeadlockCarry,
 ) -> Result<ZombieDeadlockPlanOutput, String> {
-    if ctx.startup_gate_paused || carry.req.swarm_leader_min_idle_secs == 0 {
-        return Ok(carry.out);
-    }
-    let now = Utc
-        .timestamp_opt(carry.req.now_epoch_secs, 0)
-        .single()
-        .unwrap_or_else(Utc::now);
-    let queue_set: HashSet<&str> = ctx.queue.iter().map(String::as_str).collect();
-    let open_tasks: Vec<&TaskSnapshot> = ctx
-        .tasks
-        .values()
-        .filter(|t| !t.archived && t.stage != Some(TaskStage::Closed))
-        .collect();
+    let skip = logic::or(
+        ctx.startup_gate_paused,
+        cmp::eq(carry.req.swarm_leader_min_idle_secs, 0),
+    );
+    let req = carry.req;
+    mux::mux2_lazy(
+        skip,
+        (ctx, req, &mut carry.out),
+        |_| {},
+        |(c, r, out)| {
+            let now = Utc
+                .timestamp_opt(r.now_epoch_secs, 0)
+                .single()
+                .unwrap_or_else(Utc::now);
+            let queue_set: HashSet<&str> = c.queue.iter().map(String::as_str).collect();
+            let open_tasks: Vec<&TaskSnapshot> = c
+                .tasks
+                .values()
+                .filter(|t| logic::and(logic::not(t.archived), cmp::ne(t.stage, Some(TaskStage::Closed))))
+                .collect();
 
-    let mut root_leaders: Vec<&TaskSnapshot> = open_tasks
-        .iter()
-        .copied()
-        .filter(|t| {
-            t.parent_task_id.is_none()
-                && t.status == TaskStatus::Waiting
-                && !ctx.active.contains(&t.task_id)
-                && !queue_set.contains(t.task_id.as_str())
-                && !is_task_or_parent_paused(t, ctx)
-        })
-        .collect();
-    root_leaders.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+            let mut root_leaders: Vec<&TaskSnapshot> = open_tasks
+                .iter()
+                .copied()
+                .filter(|t| {
+                    logic::all(&[
+                        cmp::is_none(&t.parent_task_id),
+                        cmp::eq(t.status, TaskStatus::Waiting),
+                        logic::not(c.active.contains(&t.task_id)),
+                        logic::not(queue_set.contains(t.task_id.as_str())),
+                        logic::not(is_task_or_parent_paused(t, c)),
+                    ])
+                })
+                .collect();
+            root_leaders.sort_by(|a, b| a.task_id.cmp(&b.task_id));
 
-    for snap in root_leaders {
-        let Some((_, expired)) =
-            task_idle_window_at(snap, now, carry.req.swarm_leader_min_idle_secs)
-        else {
-            continue;
-        };
-        if !expired {
-            continue;
-        }
-        if let Some(plan) = evaluate_swarm_root_leader_deadlock(
-            snap,
-            &snap.task_id,
-            open_tasks.iter().copied(),
-            ctx.active,
-            &queue_set,
-            ctx.patrol_woken_parents,
-            carry.req.swarm_leader_min_idle_secs,
-        ) {
-            carry.out.swarm_root_leader_wakes.push(plan);
-        }
-    }
+            for snap in root_leaders {
+                task_idle_window_at(snap, now, r.swarm_leader_min_idle_secs)
+                    .filter(|(_, expired)| *expired)
+                    .and_then(|_| {
+                        evaluate_swarm_root_leader_deadlock(
+                            snap,
+                            &snap.task_id,
+                            open_tasks.iter().copied(),
+                            c.active,
+                            &queue_set,
+                            c.patrol_woken_parents,
+                            r.swarm_leader_min_idle_secs,
+                        )
+                    })
+                    .into_iter()
+                    .for_each(|plan| out.swarm_root_leader_wakes.push(plan));
+            }
+        },
+    );
 
     Ok(carry.out)
 }
 
 #[compile_chips(typed)]
-pub fn s7_zombie_and_swarm_deadlock_plan<'a>() -> impl CompositeChip<ZombieDeadlockContext<'a>, ZombieDeadlockPlanRequest, ZombieDeadlockPlanOutput, > {
+pub fn s7_zombie_and_swarm_deadlock_plan<'a>(
+) -> impl CompositeChip<ZombieDeadlockContext<'a>, ZombieDeadlockPlanRequest, ZombieDeadlockPlanOutput>
+{
     StaticChain::bind_chips(
         "S7ZombieAndSwarmDeadlockPlan",
         "zombie_deadlock_req",
@@ -1137,7 +1367,13 @@ pub fn s7_zombie_and_swarm_deadlock_plan<'a>() -> impl CompositeChip<ZombieDeadl
 mod tests {
     use super::*;
 
-    fn mk_task(id: &str, proj: &str, agent: &str, status: TaskStatus, updated_at: &str) -> TaskSnapshot {
+    fn mk_task(
+        id: &str,
+        proj: &str,
+        agent: &str,
+        status: TaskStatus,
+        updated_at: &str,
+    ) -> TaskSnapshot {
         serde_json::from_value(json!({
             "taskId": id,
             "title": format!("Task {id}"),
@@ -1160,7 +1396,11 @@ mod tests {
         let insp_a = s7_active_stall_sweep_plan().inspect();
         assert_eq!(insp_a.graph.id, "S7ActiveStallSweepPlan");
         assert_eq!(
-            insp_a.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
+            insp_a
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
             ["L0ThresholdFold", "AdjudicateStallRestartCandidates"]
         );
         pipeline_runtime::graph_topology(&insp_a.graph).unwrap();
@@ -1168,7 +1408,11 @@ mod tests {
         let insp_b = s7_zombie_and_swarm_deadlock_plan().inspect();
         assert_eq!(insp_b.graph.id, "S7ZombieAndSwarmDeadlockPlan");
         assert_eq!(
-            insp_b.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
+            insp_b
+                .execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
             [
                 "FoldBlockedZombieCoordPlans",
                 "FoldNonBlockedZombieRecoveryPlans",
@@ -1181,7 +1425,9 @@ mod tests {
     #[test]
     fn s7_active_stall_sweep_skips_delegated_standby_and_restarts_stalled_once() {
         let now = DateTime::parse_from_rfc3339("2026-12-15T18:10:00Z").unwrap();
-        let old_ts = DateTime::parse_from_rfc3339("2026-12-15T18:00:00Z").unwrap().with_timezone(&Utc);
+        let old_ts = DateTime::parse_from_rfc3339("2026-12-15T18:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
         let samples = vec![
             StallProbeSample {
                 task_id: "t-standby-parent".into(),
@@ -1229,7 +1475,13 @@ mod tests {
         let now_dt = DateTime::parse_from_rfc3339("2026-12-15T18:10:00Z").unwrap();
         let now_ts = now_dt.timestamp();
 
-        let mut blocked = mk_task("t-blocked", "proj-a", &exp, TaskStatus::Blocked, "2026-12-15T18:00:00Z");
+        let mut blocked = mk_task(
+            "t-blocked",
+            "proj-a",
+            &exp,
+            TaskStatus::Blocked,
+            "2026-12-15T18:00:00Z",
+        );
         blocked.pending_approval = Some(
             serde_json::from_value(json!({
                 "approvalId": "ap-1",
@@ -1244,8 +1496,20 @@ mod tests {
             .unwrap(),
         );
 
-        let root_waiting = mk_task("t-swarm-root", "proj-a", &exp, TaskStatus::Waiting, "2026-12-15T18:05:00Z");
-        let mut child_done = mk_task("t-swarm-child", "proj-a", &exp, TaskStatus::Succeeded, "2026-12-15T18:06:00Z");
+        let root_waiting = mk_task(
+            "t-swarm-root",
+            "proj-a",
+            &exp,
+            TaskStatus::Waiting,
+            "2026-12-15T18:05:00Z",
+        );
+        let mut child_done = mk_task(
+            "t-swarm-child",
+            "proj-a",
+            &exp,
+            TaskStatus::Succeeded,
+            "2026-12-15T18:06:00Z",
+        );
         child_done.parent_task_id = Some("t-swarm-root".into());
 
         let tasks: HashMap<String, TaskSnapshot> = [blocked, root_waiting, child_done]
@@ -1254,7 +1518,6 @@ mod tests {
             .collect();
         let active = HashSet::new();
         let queue = Vec::new();
-        // Last wake was 200s ago (at 18:06:40Z)
         let mut woken = HashMap::new();
         woken.insert(
             "zombie-blocked-v2:t-blocked:2026-12-15T18:00:00Z".into(),
@@ -1263,8 +1526,6 @@ mod tests {
 
         let resolve_hub = |_: &TaskSnapshot| exp.clone();
 
-        // 1. Default policy (min_retry_cooldown_secs = 600): 200s < 600s -> Noop on blocked task,
-        //    while swarm root leader wakes!
         let empty_set = HashSet::new();
         let ctx_default = ZombieDeadlockContext {
             tasks: &tasks,
@@ -1290,9 +1551,11 @@ mod tests {
             .unwrap();
         assert!(out_default.blocked_wakes.is_empty());
         assert_eq!(out_default.swarm_root_leader_wakes.len(), 1);
-        assert_eq!(out_default.swarm_root_leader_wakes[0].root_task_id, "t-swarm-root");
+        assert_eq!(
+            out_default.swarm_root_leader_wakes[0].root_task_id,
+            "t-swarm-root"
+        );
 
-        // 2. Cold-table replacement (min_retry_cooldown_secs = 120): 200s >= 120s -> Escalates to CEO!
         let custom_policy = ZombieDeadlockPolicyTable {
             min_retry_cooldown_secs: 120,
             ..DEFAULT_ZOMBIE_DEADLOCK_POLICY_TABLE
@@ -1439,11 +1702,41 @@ mod tests {
         let queue = Vec::new();
 
         for (label, status, stage, hub_paused, expect_wake) in [
-            ("closed_succeeded", TaskStatus::Succeeded, Some(TaskStage::Closed), false, false),
-            ("closed_stopped", TaskStatus::Stopped, Some(TaskStage::Closed), false, false),
-            ("stopped_open", TaskStatus::Stopped, Some(TaskStage::Executing), false, false),
-            ("paused_hub", TaskStatus::Running, Some(TaskStage::Executing), true, false),
-            ("live_idle_unpaused", TaskStatus::Running, Some(TaskStage::Executing), false, true),
+            (
+                "closed_succeeded",
+                TaskStatus::Succeeded,
+                Some(TaskStage::Closed),
+                false,
+                false,
+            ),
+            (
+                "closed_stopped",
+                TaskStatus::Stopped,
+                Some(TaskStage::Closed),
+                false,
+                false,
+            ),
+            (
+                "stopped_open",
+                TaskStatus::Stopped,
+                Some(TaskStage::Executing),
+                false,
+                false,
+            ),
+            (
+                "paused_hub",
+                TaskStatus::Running,
+                Some(TaskStage::Executing),
+                true,
+                false,
+            ),
+            (
+                "live_idle_unpaused",
+                TaskStatus::Running,
+                Some(TaskStage::Executing),
+                false,
+                true,
+            ),
         ] {
             let mut main = mk_task("t-main", "proj-x", &exp, status, "2026-12-20T09:00:00Z");
             main.stage = stage;
@@ -1466,7 +1759,10 @@ mod tests {
                 plan.idle_main_wake
             );
             if let Some(wake) = plan.idle_main_wake {
-                assert!(!wake.needs_reopen, "case={label} must never set needs_reopen=true");
+                assert!(
+                    !wake.needs_reopen,
+                    "case={label} must never set needs_reopen=true"
+                );
             }
         }
     }
@@ -1494,9 +1790,24 @@ mod tests {
         let empty = HashSet::new();
 
         for (label, pp, pa, pt) in [
-            ("paused_project", HashSet::from(["proj-p".to_string()]), empty.clone(), empty.clone()),
-            ("paused_agent", empty.clone(), HashSet::from(["global:ceo".to_string()]), empty.clone()),
-            ("paused_parent", empty.clone(), empty.clone(), HashSet::from(["t-paused-parent".to_string()])),
+            (
+                "paused_project",
+                HashSet::from(["proj-p".to_string()]),
+                empty.clone(),
+                empty.clone(),
+            ),
+            (
+                "paused_agent",
+                empty.clone(),
+                HashSet::from(["global:ceo".to_string()]),
+                empty.clone(),
+            ),
+            (
+                "paused_parent",
+                empty.clone(),
+                empty.clone(),
+                HashSet::from(["t-paused-parent".to_string()]),
+            ),
         ] {
             let ctx = ZombieDeadlockContext {
                 tasks: &tasks,
