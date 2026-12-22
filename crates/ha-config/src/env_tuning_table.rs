@@ -45,7 +45,13 @@ pub const ENV_TUNING_POLICY_TABLE: &[EnvTuningPolicyRule] = &[
     },
     EnvTuningPolicyRule {
         key: "HA_HUMAN_WAIT_CEO_TIMEOUT_SECS",
-        default_value: 900,
+        default_value: 300,
+        min: 60,
+        max: 86_400,
+    },
+    EnvTuningPolicyRule {
+        key: "HA_HUMAN_WAIT_CEO_SECOND_TIMEOUT_SECS",
+        default_value: 300,
         min: 60,
         max: 86_400,
     },

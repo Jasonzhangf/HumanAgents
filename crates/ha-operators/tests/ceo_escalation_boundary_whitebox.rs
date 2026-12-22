@@ -185,6 +185,7 @@ fn zombie_coord_internal_blocked_never_escalates_to_ceo() {
     let human_timeout = ha_operators::fsm::ZombieCoordFacts {
         requires_human: true,
         human_wait_ceo_timeout_eligible: true,
+        human_wait_ceo_second_timeout_eligible: false,
         has_live_adjudication: false,
         prev_attempts: 0,
         cooldown_elapsed: true,
@@ -193,6 +194,186 @@ fn zombie_coord_internal_blocked_never_escalates_to_ceo() {
         evaluate_zombie_coord_step(&human_timeout).1,
         ZombieCoordOp::EscalateHumanTimeoutToCeo
     );
+
+    let human_second_timeout = ha_operators::fsm::ZombieCoordFacts {
+        requires_human: true,
+        human_wait_ceo_timeout_eligible: false,
+        human_wait_ceo_second_timeout_eligible: true,
+        has_live_adjudication: false,
+        prev_attempts: 0,
+        cooldown_elapsed: true,
+    };
+    assert_eq!(
+        evaluate_zombie_coord_step(&human_second_timeout).1,
+        ZombieCoordOp::EscalateHumanSecondTimeoutToCeo
+    );
+
+    let human_idle = ha_operators::fsm::ZombieCoordFacts {
+        requires_human: true,
+        human_wait_ceo_timeout_eligible: false,
+        human_wait_ceo_second_timeout_eligible: false,
+        has_live_adjudication: false,
+        prev_attempts: 0,
+        cooldown_elapsed: true,
+    };
+    assert_eq!(
+        evaluate_zombie_coord_step(&human_idle).1,
+        ZombieCoordOp::Noop
+    );
+}
+
+#[test]
+fn human_wait_ceo_timeouts_default_to_five_minutes_and_s7_emits_two_stages() {
+    use chrono::DateTime;
+    use ha_config::env_tuning_table::env_tuning_u64_or_default;
+    use ha_operators::subjects::s7_stall_deadlock_plan::{
+        s7_zombie_and_swarm_deadlock_plan, HumanTimeoutEscalationStage, ZombieDeadlockContext,
+        ZombieDeadlockPlanRequest, DEFAULT_ZOMBIE_DEADLOCK_POLICY_TABLE,
+    };
+    use ha_types::{ApprovalKind, PendingApproval, TaskSnapshot, TaskStage, TaskStatus};
+    use pipeline_runtime::ontology::CompositeChip;
+    use std::collections::{HashMap, HashSet};
+
+    assert_eq!(
+        env_tuning_u64_or_default("HA_HUMAN_WAIT_CEO_TIMEOUT_SECS"),
+        300,
+        "first human-wait CEO timeout must default to 5 minutes (300s)"
+    );
+    assert_eq!(
+        env_tuning_u64_or_default("HA_HUMAN_WAIT_CEO_SECOND_TIMEOUT_SECS"),
+        300,
+        "second human-wait CEO timeout must default to 5 minutes (300s)"
+    );
+
+    let exp = default_explicit_agent_for_project("proj-a");
+    let created_at = "2026-12-22T10:00:00Z";
+    let t0 = DateTime::parse_from_rfc3339(created_at).unwrap().timestamp();
+    let mut snap: TaskSnapshot = serde_json::from_value(serde_json::json!({
+        "taskId": "task-hw-1",
+        "title": "Wait user choice",
+        "directive": "wait",
+        "projectId": "proj-a",
+        "creatorId": "user",
+        "agentKey": exp,
+        "currentOwner": "user",
+        "ownerEpoch": 1,
+        "status": TaskStatus::Waiting,
+        "stage": TaskStage::Executing,
+        "createdAt": created_at,
+        "updatedAt": created_at,
+    }))
+    .unwrap();
+    snap.pending_approval = Some(PendingApproval {
+        approval_id: "apr-hw-1".into(),
+        kind: ApprovalKind::Feedback,
+        reason: "Pick option".into(),
+        requested_by: exp.clone(),
+        origin_initiator: exp.clone(),
+        current_approver: "human".into(),
+        escalation_chain: vec![exp.clone(), "human".into()],
+        requires_human: true,
+        blocked_capability: None,
+        created_at: created_at.into(),
+    });
+    let tasks = HashMap::from([(snap.task_id.clone(), snap.clone())]);
+    let empty_set = HashSet::new();
+    let resolve_hub = |_: &TaskSnapshot| exp.clone();
+
+    // Stage 1 at +305s
+    let woken0 = HashMap::new();
+    let ctx1 = ZombieDeadlockContext {
+        tasks: &tasks,
+        active: &empty_set,
+        queue: &[],
+        patrol_woken_parents: &woken0,
+        startup_gate_paused: false,
+        paused_projects: &empty_set,
+        paused_agents: &empty_set,
+        paused_task_ids: &empty_set,
+        resolve_explicit_hub: &resolve_hub,
+        policy: &DEFAULT_ZOMBIE_DEADLOCK_POLICY_TABLE,
+    };
+    let out1 = s7_zombie_and_swarm_deadlock_plan()
+        .run(
+            &ctx1,
+            ZombieDeadlockPlanRequest {
+                now_epoch_secs: t0 + 305,
+                zombie_threshold_secs: 60,
+                swarm_leader_min_idle_secs: 60,
+                human_wait_ceo_timeout_secs: 300,
+                human_wait_ceo_second_timeout_secs: 300,
+            },
+        )
+        .unwrap();
+    assert_eq!(out1.human_timeout_ceo_escalations.len(), 1);
+    let esc1 = &out1.human_timeout_ceo_escalations[0];
+    assert_eq!(esc1.stage, HumanTimeoutEscalationStage::PrincipleCheckOrNotifyUser);
+    assert_eq!(esc1.retry_key, "human-wait-ceo:task-hw-1:apr-hw-1");
+    assert!(esc1.notice.contains("USER.md"));
+    assert!(esc1.notice.contains("qqbot.send"));
+
+    // After Stage 1 marker at t0+305, at t0+500 (< 300s later) -> Noop
+    let t1 = t0 + 305;
+    let woken1 = HashMap::from([(esc1.retry_key.clone(), format!("escalated:{t1}"))]);
+    let ctx_mid = ZombieDeadlockContext {
+        patrol_woken_parents: &woken1,
+        ..ctx1
+    };
+    let out_mid = s7_zombie_and_swarm_deadlock_plan()
+        .run(
+            &ctx_mid,
+            ZombieDeadlockPlanRequest {
+                now_epoch_secs: t1 + 200,
+                zombie_threshold_secs: 60,
+                swarm_leader_min_idle_secs: 60,
+                human_wait_ceo_timeout_secs: 300,
+                human_wait_ceo_second_timeout_secs: 300,
+            },
+        )
+        .unwrap();
+    assert!(out_mid.human_timeout_ceo_escalations.is_empty());
+
+    // After Stage 1 + 305s -> Stage 2 autonomous decision
+    let out2 = s7_zombie_and_swarm_deadlock_plan()
+        .run(
+            &ctx_mid,
+            ZombieDeadlockPlanRequest {
+                now_epoch_secs: t1 + 305,
+                zombie_threshold_secs: 60,
+                swarm_leader_min_idle_secs: 60,
+                human_wait_ceo_timeout_secs: 300,
+                human_wait_ceo_second_timeout_secs: 300,
+            },
+        )
+        .unwrap();
+    assert_eq!(out2.human_timeout_ceo_escalations.len(), 1);
+    let esc2 = &out2.human_timeout_ceo_escalations[0];
+    assert_eq!(esc2.stage, HumanTimeoutEscalationStage::SecondTimeoutAutonomousDecision);
+    assert_eq!(esc2.retry_key, "human-wait-ceo-second:task-hw-1:apr-hw-1");
+    assert!(esc2.notice.contains("qqbot.send"));
+
+    // After Stage 2 marker -> deduplicated
+    let woken2 = HashMap::from([
+        (esc1.retry_key.clone(), format!("escalated:{t1}")),
+        (esc2.retry_key.clone(), format!("escalated:{}", t1 + 305)),
+    ]);
+    let ctx_done = ZombieDeadlockContext {
+        patrol_woken_parents: &woken2,
+        ..ctx1
+    };
+    let out_done = s7_zombie_and_swarm_deadlock_plan()
+        .run(
+            &ctx_done,
+            ZombieDeadlockPlanRequest {
+                now_epoch_secs: t1 + 600,
+                zombie_threshold_secs: 60,
+                swarm_leader_min_idle_secs: 60,
+                human_wait_ceo_timeout_secs: 300,
+                human_wait_ceo_second_timeout_secs: 300,
+            },
+        )
+        .unwrap();
+    assert!(out_done.human_timeout_ceo_escalations.is_empty());
 }
 
 #[test]

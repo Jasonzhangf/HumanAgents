@@ -1,0 +1,78 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/fix-human-wait-ceo-habits-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1222-HUMAN-WAIT-CEO-TWO-STAGE-HABITS",
+  "root_cause_layer": "fsm_transition",
+  "covered_files": [
+    "appsdk/chip-change-receipt-human-wait-ceo-two-stage-habits.json",
+    "crates/ha-config/prompts/items/problem_explicit_ceo.md",
+    "crates/ha-config/prompts/items/role_ceo.md",
+    "crates/ha-config/src/env_tuning_table.rs",
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-config/src/tool_display_table.rs",
+    "crates/ha-operators/src/fsm/stall_watchdog_op.rs",
+    "crates/ha-operators/src/subjects/s7_stall_deadlock_plan.rs",
+    "crates/ha-operators/tests/ceo_escalation_boundary_whitebox.rs",
+    "crates/ha-operators/tests/z2b_automation_archive_stall_zero_branch_whitebox.rs",
+    "crates/ha-runtime/src/dispatch/context_memory.rs",
+    "crates/ha-runtime/src/dispatch/mod.rs",
+    "crates/ha-runtime/src/memory/approval.rs",
+    "crates/ha-runtime/src/patrol_timer_runtime/watchdog/mod.rs",
+    "crates/ha-runtime/src/patrol_timer_runtime/watchdog/stall_detect.rs",
+    "crates/ha-runtime/src/storage.rs",
+    "crates/ha-runtime/tests/ceo_escalation_boundary_blackbox.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --test ceo_escalation_boundary_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "^^^^^^^^^^^^^^^^^^^ `ZombieDeadlockPlanRequest` does not have this field\n    |\n    = note: all struct fields are already assigned\n\nerror[E0609]: no field `stage` on type `&HumanTimeoutCeoEscalationPlan`\n   --> crates/ha-operators/tests/ceo_escalation_boundary_whitebox.rs:346:21\n    |\n346 |     assert_eq!(esc2.stage, HumanTimeoutEscalationStage::SecondTimeoutAu...\n    |                     ^^^^^ unknown field\n    |\n    = note: available fields are: `task_id`, `project_id`, `explicit_agent`, `approval_id`, `retry_key` ... and 5 others\n\nerror[E0560]: struct `ZombieDeadlockPlanRequest` has no field named `human_wait_ceo_second_timeout_secs`\n   --> crates/ha-operators/tests/ceo_escalation_boundary_whitebox.rs:367:17\n    |\n367 |                 human_wait_ceo_second_timeout_secs: 300,\n    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `ZombieDeadlockPlanRequest` does not have this field\n    |\n    = note: all struct fields are already assigned\n\nSome errors have detailed explanations: E0432, E0560, E0599, E0609.\nFor more information about an error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"ceo_escalation_boundary_whitebox\") due to 12 previous errors\n",
+    "ran_at": "2026-12-22T11:41:56Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test ceo_escalation_boundary_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": ")\n   Compiling hyper v1.13.0\n   Compiling tokio-rustls v0.26.6\n   Compiling tower v0.5.3\n   Compiling tokio-util v0.7.20\n   Compiling tower-http v0.6.11\n   Compiling hyper-util v0.1.21\n   Compiling hyper-rustls v0.27.10\n   Compiling reqwest v0.12.28\nerror[E0599]: no method named `update_user_habits_md` found for struct `Arc<ha_runtime::KernelRuntime>` in the current scope\n   --> crates/ha-runtime/tests/ceo_escalation_boundary_blackbox.rs:510:10\n    |\n509 |       let path = rt\n    |  ________________-\n510 | |         .update_user_habits_md(\n    | |         -^^^^^^^^^^^^^^^^^^^^^ method not found in `Arc<ha_runtime::KernelRuntime>`\n    | |_________|\n    |\n\nerror[E0599]: no method named `read_user_habits_md` found for struct `Arc<ha_runtime::KernelRuntime>` in the current scope\n   --> crates/ha-runtime/tests/ceo_escalation_boundary_blackbox.rs:517:27\n    |\n517 |     let (_, content) = rt.read_user_habits_md();\n    |                           ^^^^^^^^^^^^^^^^^^^ method not found in `Arc<ha_runtime::KernelRuntime>`\n\nFor more information about this error, try `rustc --explain E0599`.\nerror: could not compile `ha-runtime` (test \"ceo_escalation_boundary_blackbox\") due to 2 previous errors\n",
+    "ran_at": "2026-12-22T11:42:39Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test ceo_escalation_boundary_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 8 tests\ntest zombie_coord_internal_blocked_never_escalates_to_ceo ... ok\ntest review_wakeup_retry_policy_never_escalates_non_ceo_to_ceo ... ok\ntest authorize_approval_allows_ceo_only_on_timed_out_non_capability_approval ... ok\ntest resolve_ticket_issuer_target_prefers_creator_and_parent_over_ceo_ticket ... ok\ntest non_explicit_approver_normalization_never_falls_back_to_ceo ... ok\ntest non_global_escalation_chain_excludes_global_ceo ... ok\ntest non_global_lineage_return_never_bypasses_explicit_to_ceo ... ok\ntest human_wait_ceo_timeouts_default_to_five_minutes_and_s7_emits_two_stages ... ok\n\ntest result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.39s\n     Running tests/ceo_escalation_boundary_whitebox.rs (target/debug/deps/ceo_escalation_boundary_whitebox-147575dfa34b360b)\n",
+    "ran_at": "2026-12-22T11:48:44Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test ceo_escalation_boundary_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 5 tests\ntest user_habits_md_persists_locally_and_injects_into_ceo_prompt ... ok\ntest non_global_rfr_attempt_two_does_not_escalate_to_ceo ... ok\ntest implicit_task_with_ceo_ticket_returns_to_project_explicit_not_ceo ... ok\ntest implicit_and_subagents_cannot_send_handoff_or_ticket_directly_to_ceo ... ok\ntest explicit_ask_user_timeout_submits_to_ceo_for_adjudication ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s\n     Running tests/ceo_escalation_boundary_blackbox.rs (target/debug/deps/ceo_escalation_boundary_blackbox-62ee339c027cf51f)\n",
+    "ran_at": "2026-12-22T11:48:44Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 641,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 221,
+    "sealed_refs": 8,
+    "indexed_files": 274,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T11:48:48Z",
+  "bug_bound_at": "2026-12-22T11:43:43Z",
+  "verified_at": "2026-12-22T11:48:48Z"
+}

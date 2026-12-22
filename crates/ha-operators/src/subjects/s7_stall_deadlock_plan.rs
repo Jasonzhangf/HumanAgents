@@ -673,13 +673,20 @@ fn is_task_or_parent_paused(snap: &TaskSnapshot, ctx: &ZombieDeadlockContext<'_>
     ])
 }
 
-/// Compact hot-port input (`32B <= 64B`) for `S7ZombieAndSwarmDeadlockPlan`.
+/// Compact hot-port input (`40B <= 64B`) for `S7ZombieAndSwarmDeadlockPlan`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ZombieDeadlockPlanRequest {
     pub now_epoch_secs: i64,
     pub zombie_threshold_secs: u64,
     pub swarm_leader_min_idle_secs: u64,
     pub human_wait_ceo_timeout_secs: u64,
+    pub human_wait_ceo_second_timeout_secs: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HumanTimeoutEscalationStage {
+    PrincipleCheckOrNotifyUser,
+    SecondTimeoutAutonomousDecision,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -689,6 +696,7 @@ pub struct HumanTimeoutCeoEscalationPlan {
     pub explicit_agent: String,
     pub approval_id: String,
     pub retry_key: String,
+    pub stage: HumanTimeoutEscalationStage,
     pub has_blocked_capability: bool,
     pub idle_secs: i64,
     pub question: String,
@@ -765,6 +773,7 @@ enum ZombieCoordRoute {
     ConvergeFailed,
     WakeBaseOwner,
     EscalateHumanTimeoutToCeo,
+    EscalateHumanSecondTimeoutToCeo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -790,6 +799,10 @@ const ZOMBIE_COORD_OP_ROUTE_TABLE: &[ZombieCoordRouteRow] = &[
     ZombieCoordRouteRow {
         op: ZombieCoordOp::EscalateHumanTimeoutToCeo,
         route: ZombieCoordRoute::EscalateHumanTimeoutToCeo,
+    },
+    ZombieCoordRouteRow {
+        op: ZombieCoordOp::EscalateHumanSecondTimeoutToCeo,
+        route: ZombieCoordRoute::EscalateHumanSecondTimeoutToCeo,
     },
 ];
 
@@ -838,6 +851,7 @@ fn record_blocked_zombie_candidate(
     now_unix: i64,
     retry_cooldown_secs: u64,
     human_wait_ceo_timeout_expired: bool,
+    human_wait_ceo_second_timeout_secs: u64,
     out: &mut ZombieDeadlockPlanOutput,
 ) {
     let tid = &snap.task_id;
@@ -858,18 +872,46 @@ fn record_blocked_zombie_candidate(
     );
     let current_approver_is_human =
         approval_opt.is_some_and(|a| cmp::eq(a.current_approver.as_str(), "human"));
+    let current_approver_is_human_or_ceo = logic::or(
+        current_approver_is_human,
+        approval_opt.is_some_and(|a| cmp::eq(a.current_approver.as_str(), DEFAULT_CEO_AGENT_KEY)),
+    );
     let approval_id = approval_opt
         .map(|a| a.approval_id.as_str())
         .unwrap_or("");
-    let human_retry_key = format!("human-wait-ceo:{tid}:{approval_id}");
-    let already_escalated_to_ceo = ctx.patrol_woken_parents.contains_key(&human_retry_key);
+    let stage1_key = format!("human-wait-ceo:{tid}:{approval_id}");
+    let stage2_key = format!("human-wait-ceo-second:{tid}:{approval_id}");
+    let stage1_escalated = ctx.patrol_woken_parents.contains_key(&stage1_key);
+    let stage2_escalated = ctx.patrol_woken_parents.contains_key(&stage2_key);
+    let stage1_ts_opt = ctx
+        .patrol_woken_parents
+        .get(&stage1_key)
+        .and_then(|v| v.strip_prefix("escalated:"))
+        .and_then(|s| s.parse::<i64>().ok());
+    let second_timeout_expired = stage1_ts_opt.is_some_and(|t1| {
+        eval_shared_time_window(
+            (now_unix.max(0) as u64).saturating_mul(1000),
+            (t1.max(0) as u64).saturating_mul(1000),
+            human_wait_ceo_second_timeout_secs.saturating_mul(1000),
+        )
+        .expired
+    });
     let human_wait_ceo_timeout_eligible = logic::all(&[
         requires_human,
         proj_opt.is_some(),
         requester_is_non_global_explicit,
         current_approver_is_human,
         human_wait_ceo_timeout_expired,
-        logic::not(already_escalated_to_ceo),
+        logic::not(stage1_escalated),
+    ]);
+    let human_wait_ceo_second_timeout_eligible = logic::all(&[
+        requires_human,
+        proj_opt.is_some(),
+        requester_is_non_global_explicit,
+        current_approver_is_human_or_ceo,
+        stage1_escalated,
+        logic::not(stage2_escalated),
+        second_timeout_expired,
     ]);
 
     let target_tag = format!("[{tid}]");
@@ -894,6 +936,7 @@ fn record_blocked_zombie_candidate(
     let (_, coord_op, _) = evaluate_zombie_coord_step(&ZombieCoordFacts {
         requires_human,
         human_wait_ceo_timeout_eligible,
+        human_wait_ceo_second_timeout_eligible,
         has_live_adjudication,
         prev_attempts,
         cooldown_elapsed: eval_shared_time_window(
@@ -958,11 +1001,19 @@ fn record_blocked_zombie_candidate(
         |_| {},
     );
 
-    let is_human_timeout_ceo = cmp::eq(route, ZombieCoordRoute::EscalateHumanTimeoutToCeo);
+    let is_human_timeout_stage1 = cmp::eq(route, ZombieCoordRoute::EscalateHumanTimeoutToCeo);
+    let is_human_timeout_stage2 =
+        cmp::eq(route, ZombieCoordRoute::EscalateHumanSecondTimeoutToCeo);
+    let is_any_human_timeout_ceo = logic::or(is_human_timeout_stage1, is_human_timeout_stage2);
     mux::mux2_lazy(
-        is_human_timeout_ceo,
-        (&mut out.human_timeout_ceo_escalations, human_retry_key),
-        |(vec_esc, hrk)| {
+        is_any_human_timeout_ceo,
+        (
+            &mut out.human_timeout_ceo_escalations,
+            is_human_timeout_stage2,
+            stage1_key,
+            stage2_key,
+        ),
+        |(vec_esc, is_stage2, sk1, sk2)| {
             let proj_id = proj_opt.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID).to_string();
             let explicit_agent = default_explicit_agent_for_project(&proj_id);
             let has_blocked_capability =
@@ -987,19 +1038,36 @@ fn record_blocked_zombie_candidate(
             );
             let cap_note = mux::mux2(
                 has_blocked_capability,
-                "是（涉及高危/受限能力，CEO 不得直接代批，请通过 qqbot.send 或其他通道主动联系用户确认）",
-                "否（常规可逆决策可由 CEO 直接调用 approval.approve / approval.reject 判别；涉及重大方向或不可逆风险仍需 qqbot.send 联系用户）",
+                "是（涉及高危/受限能力，CEO 不得直接代批，请通过 qqbot.send 联系用户确认）",
+                "否（非高危/可逆事项）",
             );
-            let notice = format!(
-                "[交互超时提交 CEO 判别]\n- 所属项目：{proj_id}\n- 发起显式 Agent：{explicit_agent}\n- 任务：「{}」（`{tid}`）\n- 等待用户耗时：{idle_secs} 秒\n- 是否含受限高危能力：{cap_note}\n- 原问题：{question}\n- 原选项：{opts_line}\n\n请 CEO 判别：\n1. 可逆工程/路由决策：直接调用 `approval.approve(taskId=\"{tid}\", note=\"...\")` 或 `approval.reject(taskId=\"{tid}\", note=\"...\")` 解除阻塞；\n2. 涉及高危能力、外部凭据/费用或重大方向分歧：立即通过 `qqbot.send`（首行 `[CEO]`）联系用户说明项目、风险、选项与推荐方案。",
+            let stage = mux::mux2(
+                is_stage2,
+                HumanTimeoutEscalationStage::SecondTimeoutAutonomousDecision,
+                HumanTimeoutEscalationStage::PrincipleCheckOrNotifyUser,
+            );
+            let retry_key = mux::mux2_owned(is_stage2, sk2, sk1);
+            let stage1_notice = format!(
+                "[交互超时提交 CEO 判别（第 1 阶段：核对用户习惯原则）]\n- 所属项目：{proj_id}\n- 发起显式 Agent：{explicit_agent}\n- 任务：「{}」（`{tid}`）\n- 等待用户耗时：{idle_secs} 秒\n- 是否含受限高危能力：{cap_note}\n- 原问题：{question}\n- 原选项：{opts_line}\n\n请 CEO 按顺序执行：\n1. 先调用 `user.habits_read` 检查本地 `~/.humanagent/memory/USER.md` 及用户已交代的原则（含该项目专属审批授权规则）；\n2. 若属于用户已交代过的原则且不含受限高危能力：直接按用户交代调用 `approval.approve(taskId=\"{tid}\", note=\"按用户规则...\")` 或 `approval.reject(taskId=\"{tid}\", note=\"按用户规则...\")`，并在 note 中引用对应规则；\n3. 若用户没有交代过（或含受限高危能力）：严禁自行代批，立即通过 `qqbot.send`（首行 `[CEO]`）联系用户审批，说明项目、问题、选项与推荐方案，然后 `turn.end` 等待回复。",
                 snap.title
             );
+            let stage2_body = mux::mux2(
+                has_blocked_capability,
+                "本项涉及受限高危能力，严禁自行代批；请再次通过 `qqbot.send`（首行 `[CEO]`）提醒用户确认，并保持等待。",
+                "用户二次超时仍未回复且本项非高危行为：CEO 可基于已核实事实与项目上下文自行抉择，调用 `approval.approve` 或 `approval.reject` 解除阻塞，并必须立即通过 `qqbot.send`（首行 `[CEO]`）与 `user.reply` 向用户汇报所做的选择及理由。",
+            );
+            let stage2_notice = format!(
+                "[交互二次超时提交 CEO 判别（第 2 阶段：自行抉择并汇报）]\n- 所属项目：{proj_id}\n- 发起显式 Agent：{explicit_agent}\n- 任务：「{}」（`{tid}`）\n- 等待用户总耗时：{idle_secs} 秒\n- 是否含受限高危能力：{cap_note}\n- 原问题：{question}\n- 原选项：{opts_line}\n\n请 CEO 处置：{stage2_body}",
+                snap.title
+            );
+            let notice = mux::mux2_owned(is_stage2, stage2_notice, stage1_notice);
             vec_esc.push(HumanTimeoutCeoEscalationPlan {
                 task_id: tid.clone(),
                 project_id: proj_id,
                 explicit_agent,
                 approval_id: approval_id.to_string(),
-                retry_key: hrk,
+                retry_key,
+                stage,
                 has_blocked_capability,
                 idle_secs,
                 question,
@@ -1073,6 +1141,7 @@ fn fold_blocked_zombie_coord_plans(
                             r.now_epoch_secs,
                             retry_cooldown_secs,
                             logic::and(requires_human, expired),
+                            r.human_wait_ceo_second_timeout_secs,
                             &mut acc,
                         );
                     });
@@ -1669,7 +1738,8 @@ mod tests {
                     now_epoch_secs: now_ts,
                     zombie_threshold_secs: 60,
                     swarm_leader_min_idle_secs: 60,
-                    human_wait_ceo_timeout_secs: 900,
+                    human_wait_ceo_timeout_secs: 300,
+                    human_wait_ceo_second_timeout_secs: 300,
                 },
             )
             .unwrap();
@@ -1695,7 +1765,8 @@ mod tests {
                     now_epoch_secs: now_ts,
                     zombie_threshold_secs: 60,
                     swarm_leader_min_idle_secs: 60,
-                    human_wait_ceo_timeout_secs: 900,
+                    human_wait_ceo_timeout_secs: 300,
+                    human_wait_ceo_second_timeout_secs: 300,
                 },
             )
             .unwrap();
@@ -1769,7 +1840,8 @@ mod tests {
                         now_epoch_secs: now_ts,
                         zombie_threshold_secs: 60,
                         swarm_leader_min_idle_secs: 60,
-                        human_wait_ceo_timeout_secs: 900,
+                        human_wait_ceo_timeout_secs: 300,
+                        human_wait_ceo_second_timeout_secs: 300,
                     },
                 )
                 .unwrap();
@@ -1954,7 +2026,8 @@ mod tests {
                         now_epoch_secs: now_ts,
                         zombie_threshold_secs: 60,
                         swarm_leader_min_idle_secs: 60,
-                        human_wait_ceo_timeout_secs: 900,
+                        human_wait_ceo_timeout_secs: 300,
+                        human_wait_ceo_second_timeout_secs: 300,
                     },
                 )
                 .unwrap();

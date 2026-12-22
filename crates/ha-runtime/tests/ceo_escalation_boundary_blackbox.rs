@@ -380,30 +380,60 @@ async fn explicit_ask_user_timeout_submits_to_ceo_for_adjudication() {
             .as_ref()
             .map(|a| a.current_approver.as_str()),
         Some("human"),
-        "before timeout, approval must stay on human"
+        "before 5m timeout, approval must stay on human"
     );
 
-    let after_now = Utc::now() + chrono::Duration::seconds(1_200);
-    rt.detect_zombie_lifecycle_tasks_at(60, after_now);
+    // Stage 1 fires after 5 minutes (300s default, NOT 15 minutes).
+    let stage1_now = Utc::now() + chrono::Duration::seconds(310);
+    rt.detect_zombie_lifecycle_tasks_at(60, stage1_now);
     let snap_after = rt.get_task(&exp_task.task_id).unwrap().snapshot;
+    let apr_id = snap_after
+        .pending_approval
+        .as_ref()
+        .map(|a| a.approval_id.clone())
+        .expect("pending approval exists");
     assert_eq!(
         snap_after
             .pending_approval
             .as_ref()
             .map(|a| a.current_approver.as_str()),
         Some(DEFAULT_CEO_AGENT_KEY),
-        "after human-wait timeout, approval must be submitted to global:ceo for adjudication"
+        "after 5m human-wait timeout, approval must be submitted to global:ceo for Stage 1 check"
     );
 
-    // Repeated sweep must be deduplicated (no duplicate escalation event in journal).
+    // Repeated sweep before second 5m timeout must be deduplicated (no duplicate journal event).
     let store = JsonlStore::new(&dir);
     let events_after_first = store.replay(&store.journal_path(&exp_task.task_id)).len();
-    rt.detect_zombie_lifecycle_tasks_at(60, after_now + chrono::Duration::seconds(60));
+    rt.detect_zombie_lifecycle_tasks_at(60, stage1_now + chrono::Duration::seconds(60));
     let events_after_second = store.replay(&store.journal_path(&exp_task.task_id)).len();
     assert_eq!(
         events_after_second, events_after_first,
-        "repeated watchdog sweep must deduplicate human-wait CEO escalation"
+        "repeated watchdog sweep must deduplicate Stage 1 human-wait CEO escalation"
     );
+
+    // Stage 2 fires 5 minutes after Stage 1 and enqueues the Stage 2 CEO inbox item.
+    let stage2_now = stage1_now + chrono::Duration::seconds(310);
+    rt.detect_zombie_lifecycle_tasks_at(60, stage2_now);
+    let stage2_inbox_key = format!("human-wait-ceo-second:{}:{apr_id}", exp_task.task_id);
+    let ceo_inbox = rt.list_inbox_items(Some(DEFAULT_CEO_AGENT_KEY), None, true);
+    assert!(
+        ceo_inbox
+            .iter()
+            .any(|it| it.dedupe_key.as_deref() == Some(stage2_inbox_key.as_str())),
+        "after second 5m timeout, watchdog must enqueue Stage 2 CEO inbox item, got: {ceo_inbox:?}"
+    );
+    // Repeated sweep after Stage 2 must not add duplicate Stage 2 inbox items.
+    let stage2_count_before = ceo_inbox
+        .iter()
+        .filter(|it| it.dedupe_key.as_deref() == Some(stage2_inbox_key.as_str()))
+        .count();
+    rt.detect_zombie_lifecycle_tasks_at(60, stage2_now + chrono::Duration::seconds(60));
+    let ceo_inbox_after = rt.list_inbox_items(Some(DEFAULT_CEO_AGENT_KEY), None, true);
+    let stage2_count_after = ceo_inbox_after
+        .iter()
+        .filter(|it| it.dedupe_key.as_deref() == Some(stage2_inbox_key.as_str()))
+        .count();
+    assert_eq!(stage2_count_after, stage2_count_before);
 
     // CEO approving the timed-out non-capability approval must succeed and leave Waiting.
     let res = rt
@@ -419,7 +449,7 @@ async fn explicit_ask_user_timeout_submits_to_ceo_for_adjudication() {
     assert_eq!(res.outcome, ha_types::ApprovalOutcome::Approved);
     assert_ne!(res.task.snapshot.status, ha_types::TaskStatus::Waiting);
 
-    // Timed-out BlockedCapability::BulkDelete must stay on human and refuse CEO approval.
+    // Timed-out BlockedCapability::BulkDelete must stay on human through Stage 1 & 2 and refuse CEO approval.
     let cap_task = rt
         .create_task(
             TaskCreateInput {
@@ -446,7 +476,8 @@ async fn explicit_ask_user_timeout_submits_to_ceo_for_adjudication() {
         Some(ha_types::BlockedCapability::BulkDelete),
     )
     .expect("escalate bulk delete");
-    rt.detect_zombie_lifecycle_tasks_at(60, after_now);
+    rt.detect_zombie_lifecycle_tasks_at(60, stage1_now);
+    rt.detect_zombie_lifecycle_tasks_at(60, stage2_now);
     let cap_after = rt.get_task(&cap_task.task_id).unwrap().snapshot;
     assert_eq!(
         cap_after
@@ -454,7 +485,7 @@ async fn explicit_ask_user_timeout_submits_to_ceo_for_adjudication() {
             .as_ref()
             .map(|a| a.current_approver.as_str()),
         Some("human"),
-        "blocked capability approval must remain on human even after timeout"
+        "blocked capability approval must remain on human even after Stage 1 and Stage 2 timeouts"
     );
     let cap_res = rt
         .resolve_task_approval_decision(
@@ -470,4 +501,25 @@ async fn explicit_ask_user_timeout_submits_to_ceo_for_adjudication() {
         cap_res.outcome,
         ha_types::ApprovalOutcome::ApproveRefusedCapability(ha_types::BlockedCapability::BulkDelete)
     );
+}
+
+#[test]
+fn user_habits_md_persists_locally_and_injects_into_ceo_prompt() {
+    let (rt, _dir, _guard) = make_rt("user-habits-md");
+    let path = rt
+        .update_user_habits_md(
+            "append",
+            Some("项目专属审批授权规则"),
+            "- proj-demo: 文档类修改可直接放行",
+        )
+        .expect("persist user habit rule to USER.md");
+    assert!(path.exists(), "USER.md must exist at {}", path.display());
+    let (_, content) = rt.read_user_habits_md();
+    assert!(content.contains("proj-demo: 文档类修改可直接放行"));
+    assert!(content.contains("交互超时与 CEO 审批原则"));
+
+    let prompt = rt
+        .build_explicit_persona_and_user_prompt(ha_types::ConsoleAgentRole::Ceo)
+        .expect("CEO prompt must include USER.md");
+    assert!(prompt.contains("proj-demo: 文档类修改可直接放行"));
 }

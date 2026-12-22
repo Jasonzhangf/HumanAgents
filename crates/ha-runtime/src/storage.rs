@@ -112,6 +112,9 @@ impl KernelRuntime {
                 eprintln!("[ha-runtime][storage] create_dir_all sessions failed: {err}");
             }
         }
+        if let Err(err) = self.ensure_user_habits_md_exists() {
+            eprintln!("[ha-runtime][storage] ensure USER.md failed: {err}");
+        }
     }
 
     /// Ensure the three parallel top-level directories (`memory/`, `ontology/`, `sessions/`)

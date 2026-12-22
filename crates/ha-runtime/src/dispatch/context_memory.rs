@@ -1488,6 +1488,32 @@ pub(super) fn op_memory_propose_approval(ctx: &KernelToolCtx<'_>) -> Result<Stri
     ok_payload(json!({ "proposed": true, "entry": entry }))
 }
 
+pub(super) fn op_user_habits_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let (path, content) = ctx.rt.read_user_habits_md();
+    ok_payload(json!({
+        "ok": true,
+        "path": path.display().to_string(),
+        "content": content,
+    }))
+}
+
+pub(super) fn op_user_habits_save(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let mode = ctx.args.trimmed_or("mode", "append");
+    let section = ctx.args.trimmed("section");
+    let content = ctx
+        .args
+        .trimmed("content")
+        .ok_or_else(|| "user.habits_save 缺少必填参数 content".to_string())?;
+    let path = ctx.rt.update_user_habits_md(mode, section, content)?;
+    ok_payload(json!({
+        "ok": true,
+        "saved": true,
+        "mode": mode,
+        "section": section,
+        "path": path.display().to_string(),
+    }))
+}
+
 pub(super) fn op_swarm_post(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let text = ctx
         .args

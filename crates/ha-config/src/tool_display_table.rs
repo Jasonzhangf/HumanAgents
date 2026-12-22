@@ -107,6 +107,8 @@ pub static TOOL_DISPLAY_TABLE: &[ToolDisplayRow] = &[
     ToolDisplayRow { name: "ticket.resolve", label: "确认交付", file_io_kind: "", summary_kind: "task_generic" },
     ToolDisplayRow { name: "comm.send", label: "同步消息", file_io_kind: "", summary_kind: "message_send" },
     ToolDisplayRow { name: "memory.propose_approval", label: "记忆提案", file_io_kind: "", summary_kind: "memory_title" },
+    ToolDisplayRow { name: "user.habits_read", label: "读取用户习惯", file_io_kind: "", summary_kind: "" },
+    ToolDisplayRow { name: "user.habits_save", label: "保存用户习惯", file_io_kind: "", summary_kind: "" },
     ToolDisplayRow { name: "tool.help", label: "查询工具说明", file_io_kind: "", summary_kind: "" },
     ToolDisplayRow { name: "tool.call", label: "按需调用工具", file_io_kind: "", summary_kind: "" },
     ToolDisplayRow { name: "turn.end", label: "结束本轮", file_io_kind: "", summary_kind: "turn_outcome" },

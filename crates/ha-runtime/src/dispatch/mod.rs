@@ -209,6 +209,8 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("workspace.create", "Workspace", None, "explicit_project_registration", async_tool!(context_memory::op_workspace_create)),
     kt_op("memory.commit_default", "MemoryEntry", None, "memory_root_only", sync_tool!(context_memory::op_memory_commit_default)),
     kt_op("memory.propose_approval", "MemoryEntry", None, "human_approve_required", sync_tool!(context_memory::op_memory_propose_approval)),
+    kt_op("user.habits_read", "MemoryEntry", None, "readonly_query", sync_tool!(context_memory::op_user_habits_read)),
+    kt_op("user.habits_save", "MemoryEntry", None, "user_habits_local_md", sync_tool!(context_memory::op_user_habits_save)),
     // Edge capabilities (7)
     kt_op("remote.machines", "ClusterNodeState", None, "readonly_cluster_query", async_tool!(edge_tools::op_remote_machines)),
     kt_op("remote.exec", "ClusterNodeState", None, "zterm_credential_and_safety", async_tool!(edge_tools::op_remote_exec)),

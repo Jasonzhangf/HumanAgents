@@ -360,18 +360,42 @@ impl KernelRuntime {
         let human_wait_ceo_timeout_secs = ha_config::env_tuning_table::env_tuning_u64_or_default(
             "HA_HUMAN_WAIT_CEO_TIMEOUT_SECS",
         );
-        self.detect_zombie_lifecycle_tasks_at_with_human_timeout(
+        let human_wait_ceo_second_timeout_secs =
+            ha_config::env_tuning_table::env_tuning_u64_or_default(
+                "HA_HUMAN_WAIT_CEO_SECOND_TIMEOUT_SECS",
+            );
+        self.detect_zombie_lifecycle_tasks_at_with_human_timeouts(
             threshold_secs,
             human_wait_ceo_timeout_secs,
+            human_wait_ceo_second_timeout_secs,
+            now,
+        )
+    }
+
+    pub fn detect_zombie_lifecycle_tasks_at_with_human_timeout(
+        self: &Arc<Self>,
+        threshold_secs: u64,
+        human_wait_ceo_timeout_secs: u64,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Vec<String> {
+        let human_wait_ceo_second_timeout_secs =
+            ha_config::env_tuning_table::env_tuning_u64_or_default(
+                "HA_HUMAN_WAIT_CEO_SECOND_TIMEOUT_SECS",
+            );
+        self.detect_zombie_lifecycle_tasks_at_with_human_timeouts(
+            threshold_secs,
+            human_wait_ceo_timeout_secs,
+            human_wait_ceo_second_timeout_secs,
             now,
         )
     }
 
     /// Full-lifecycle zombie watchdog powered by single-pass `S7ZombieAndSwarmDeadlockPlan`.
-    pub fn detect_zombie_lifecycle_tasks_at_with_human_timeout(
+    pub fn detect_zombie_lifecycle_tasks_at_with_human_timeouts(
         self: &Arc<Self>,
         threshold_secs: u64,
         human_wait_ceo_timeout_secs: u64,
+        human_wait_ceo_second_timeout_secs: u64,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Vec<String> {
         let gate_paused = self.get_startup_inference_gate().paused;
@@ -433,6 +457,7 @@ impl KernelRuntime {
                         zombie_threshold_secs: threshold_secs,
                         swarm_leader_min_idle_secs: 0,
                         human_wait_ceo_timeout_secs,
+                        human_wait_ceo_second_timeout_secs,
                     },
                 )
                 .unwrap_or_default();
@@ -532,46 +557,60 @@ impl KernelRuntime {
             let Some(mut snap) = snap_opt else {
                 continue;
             };
+            let (stage_label, inbox_prefix, wake_source) = match esc.stage {
+                ha_operators::subjects::s7_stall_deadlock_plan::HumanTimeoutEscalationStage::PrincipleCheckOrNotifyUser => (
+                    "first_principle_check",
+                    "交互超时核对用户原则",
+                    "human_wait_timeout_ceo",
+                ),
+                ha_operators::subjects::s7_stall_deadlock_plan::HumanTimeoutEscalationStage::SecondTimeoutAutonomousDecision => (
+                    "second_autonomous_decision",
+                    "交互二次超时自行抉择",
+                    "human_wait_second_timeout_ceo",
+                ),
+            };
             if !esc.has_blocked_capability {
                 if let Some(mut ap) = snap.pending_approval.clone() {
-                    ap.current_approver = ha_types::DEFAULT_CEO_AGENT_KEY.to_string();
-                    let ev_kind = if snap.status == TaskStatus::Waiting {
-                        "task.waiting"
-                    } else {
-                        "task.blocked"
-                    };
-                    let mut m = BTreeMap::new();
-                    m.insert("reason".into(), Value::String(ap.reason.clone()));
-                    m.insert("question".into(), Value::String(ap.reason.clone()));
-                    m.insert(
-                        "proxyAgent".into(),
-                        Value::String(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()),
-                    );
-                    if !esc.options.is_empty() {
-                        let opt_vals: Vec<Value> =
-                            esc.options.iter().map(|s| json!({ "label": s })).collect();
-                        m.insert("options".into(), Value::Array(opt_vals));
-                    }
-                    if let Ok(v) = serde_json::to_value(&ap) {
-                        m.insert("approval".into(), v);
-                    }
-                    if let Err(err) = self
-                        .store
-                        .append(&self.store.journal_path(&esc.task_id), ev_kind, m)
-                    {
-                        eprintln!(
-                            "[ha-runtime][watchdog] failed to persist human-wait CEO escalation for {}: {err}",
-                            esc.task_id
+                    if ap.current_approver != ha_types::DEFAULT_CEO_AGENT_KEY {
+                        ap.current_approver = ha_types::DEFAULT_CEO_AGENT_KEY.to_string();
+                        let ev_kind = if snap.status == TaskStatus::Waiting {
+                            "task.waiting"
+                        } else {
+                            "task.blocked"
+                        };
+                        let mut m = BTreeMap::new();
+                        m.insert("reason".into(), Value::String(ap.reason.clone()));
+                        m.insert("question".into(), Value::String(ap.reason.clone()));
+                        m.insert(
+                            "proxyAgent".into(),
+                            Value::String(ha_types::DEFAULT_CEO_AGENT_KEY.to_string()),
                         );
-                        continue;
-                    }
-                    if let Some(rebuilt) = self.store.rebuild_task_snapshot(&esc.task_id) {
-                        snap = rebuilt.clone();
-                        self.state
-                            .write()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .tasks
-                            .insert(esc.task_id.clone(), rebuilt);
+                        if !esc.options.is_empty() {
+                            let opt_vals: Vec<Value> =
+                                esc.options.iter().map(|s| json!({ "label": s })).collect();
+                            m.insert("options".into(), Value::Array(opt_vals));
+                        }
+                        if let Ok(v) = serde_json::to_value(&ap) {
+                            m.insert("approval".into(), v);
+                        }
+                        if let Err(err) = self
+                            .store
+                            .append(&self.store.journal_path(&esc.task_id), ev_kind, m)
+                        {
+                            eprintln!(
+                                "[ha-runtime][watchdog] failed to persist human-wait CEO escalation for {}: {err}",
+                                esc.task_id
+                            );
+                            continue;
+                        }
+                        if let Some(rebuilt) = self.store.rebuild_task_snapshot(&esc.task_id) {
+                            snap = rebuilt.clone();
+                            self.state
+                                .write()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .tasks
+                                .insert(esc.task_id.clone(), rebuilt);
+                        }
                     }
                 }
             }
@@ -580,7 +619,7 @@ impl KernelRuntime {
                 project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()),
                 category: ha_types::InboxCategory::Approval,
                 priority: ha_types::InboxPriority::P0,
-                title: format!("交互超时提交 CEO 判别 [{}]：{}", esc.project_id, snap.title),
+                title: format!("{inbox_prefix} [{}]：{}", esc.project_id, snap.title),
                 summary: esc.question.chars().take(240).collect(),
                 source: esc.explicit_agent.clone(),
                 dedupe_key: Some(esc.retry_key.clone()),
@@ -595,7 +634,7 @@ impl KernelRuntime {
             if self.wake_idle_ticket_holder_for_delivery(
                 ha_types::DEFAULT_CEO_AGENT_KEY,
                 Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
-                "human_wait_timeout_ceo",
+                wake_source,
                 &esc.notice,
                 Some(&esc.retry_key),
             ) {
@@ -605,8 +644,9 @@ impl KernelRuntime {
                 "task.escalation",
                 json!({
                     "taskId": esc.task_id,
-                    "currentApprover": ha_types::DEFAULT_CEO_AGENT_KEY,
+                    "currentApprover": if esc.has_blocked_capability { "human" } else { ha_types::DEFAULT_CEO_AGENT_KEY },
                     "humanWaitTimeoutEscalated": true,
+                    "humanWaitTimeoutStage": stage_label,
                 }),
             );
             recovered.push(esc.task_id);

@@ -984,6 +984,14 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[req("scope", StrEnum(&["user_preference", "global_memory", "project_memory", "erp_skill"]), ""), opt("projectId", Str, ""), opt("targetSkill", Str, "Required when scope='erp_skill'."), req("title", Str, ""), req("content", Str, ""), opt("conflict", Str, "")])
         .with_group(G::Memory).with_hot(R::MEMORY)
         .with_l2("Scopes: user_preference, global_memory, project_memory, erp_skill (requires targetSkill)."),
+    kr_ro("user.habits_read", R::MGR, perm("explicit", "readonly_query", SRC),
+        "Read local user habits and approval principles markdown (~/.humanagent/memory/USER.md).",
+        &[])
+        .with_group(G::Memory).with_hot(R::NONE),
+    kr_mut("user.habits_save", R::MGR, perm("explicit", "user_habits_local_md", SRC),
+        "Persist standing user habits, approval principles, or project-specific authorization rules into local USER.md.",
+        &[req("content", Str, "Rule or habit entry to save."), opt("section", Str, "Optional section heading (without ##)."), opt("mode", StrEnum(&["append", "replace"]), "append (default) or replace.")])
+        .with_group(G::Memory).with_hot(R::NONE),
 
     // 7. Post-Hoc Bug & Ticket Ledger (8)
     kr_ro("bug.search", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),

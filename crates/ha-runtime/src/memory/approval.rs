@@ -629,6 +629,119 @@ impl KernelRuntime {
         self.config.data_root.join("memory").join("USER.md")
     }
 
+    pub const DEFAULT_USER_HABITS_MD_TEMPLATE: &'static str = "\
+# 用户习惯与审批授权原则 (USER.md)
+
+本文件由 HumanAgent 本地维护，供全局 CEO 与项目显式 Agent 在交互超时审批、日常决策与沟通中读取和遵循。
+
+## 交互超时与 CEO 审批原则
+
+1. 交互超时：项目显式 Agent 向用户发起 `ask.user` 等待回复超时时间为 5 分钟（300 秒）。
+2. 审批检查：超时后提交 CEO，CEO 必须先检查本文件及用户已交代过的原则（含特定项目的审批交代）。
+3. 有交代则直接审批：若属于用户已交代过的原则且不含受限高危能力（如批量删除），CEO 直接按用户交代调用 `approval.approve` / `approval.reject`，并注明依据的规则。
+4. 无交代则找用户：若用户没有交代过（或涉及受限高危能力），CEO 不得擅自代批，必须通过 QQ Bot（`qqbot.send`，首行 `[CEO]`）联系用户审批并等待回复。
+5. 再超时自行抉择：若经再次 5 分钟（300 秒）超时用户仍未回复，且该行为不是特别危险或不可逆操作，CEO 可自行抉择并解除阻塞，同时必须通过 QQ Bot 和对话向用户汇报所做的选择及理由。
+6. 规则本地保存：用户后续新增或修订的任何审批规则、项目交代与长期习惯，必须通过 `user.habits_save` 持久化保存到本文件。
+
+## 项目专属审批授权规则
+
+（待补充：格式为 `- <项目名或 projectId>：<什么场景可直接批准/拒绝，什么场景必须找用户>`）
+
+## 通用工程与沟通习惯
+
+（待补充）
+";
+
+    /// Ensures `<data_root>/memory/USER.md` exists locally without overwriting user edits.
+    pub fn ensure_user_habits_md_exists(&self) -> Result<PathBuf, String> {
+        let path = self.user_md_path();
+        if path.exists() {
+            return Ok(path);
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create memory dir {} failed: {e}", parent.display()))?;
+        }
+        self.write_user_habits_md_atomic(&path, Self::DEFAULT_USER_HABITS_MD_TEMPLATE)?;
+        Ok(path)
+    }
+
+    fn write_user_habits_md_atomic(&self, path: &std::path::Path, content: &str) -> Result<(), String> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| format!("USER.md path has no parent: {}", path.display()))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("create memory dir {} failed: {e}", parent.display()))?;
+        let tmp_name = format!(
+            ".USER.md.tmp.{}.{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let tmp_path = parent.join(tmp_name);
+        std::fs::write(&tmp_path, content)
+            .map_err(|e| format!("write temp USER.md {} failed: {e}", tmp_path.display()))?;
+        std::fs::rename(&tmp_path, path)
+            .map_err(|e| format!("rename temp USER.md {} -> {} failed: {e}", tmp_path.display(), path.display()))?;
+        Ok(())
+    }
+
+    /// Reads local `<data_root>/memory/USER.md` (creating it from the default template if absent).
+    pub fn read_user_habits_md(&self) -> (PathBuf, String) {
+        let path = match self.ensure_user_habits_md_exists() {
+            Ok(p) => p,
+            Err(err) => {
+                eprintln!("[ha-runtime][memory] failed to initialize USER.md: {err}");
+                self.user_md_path()
+            }
+        };
+        let content = std::fs::read_to_string(&path).unwrap_or_default();
+        (path, content)
+    }
+
+    /// Updates local `<data_root>/memory/USER.md`.
+    /// `mode`: `"append"` (default) appends under optional `section` (`## <section>`);
+    /// `"replace"` replaces the entire file atomically.
+    pub fn update_user_habits_md(
+        &self,
+        mode: &str,
+        section: Option<&str>,
+        content: &str,
+    ) -> Result<PathBuf, String> {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            return Err("user.habits_save content 不能为空".to_string());
+        }
+        let path = self.ensure_user_habits_md_exists()?;
+        let next = match mode.trim() {
+            "replace" => format!("{trimmed}\n"),
+            "append" | "" => {
+                let existing = std::fs::read_to_string(&path).unwrap_or_default();
+                let clean_section = section
+                    .map(str::trim)
+                    .map(|s| s.trim_start_matches('#').trim())
+                    .filter(|s| !s.is_empty());
+                match clean_section {
+                    Some(sec) => insert_markdown_into_section(&existing, sec, trimmed),
+                    None => {
+                        let base = existing.trim_end();
+                        if base.is_empty() {
+                            format!("{trimmed}\n")
+                        } else {
+                            format!("{base}\n{trimmed}\n")
+                        }
+                    }
+                }
+            }
+            other => {
+                return Err(format!(
+                    "user.habits_save 不支持的 mode={other:?}（仅支持 append 或 replace）"
+                ));
+            }
+        };
+        self.write_user_habits_md_atomic(&path, &next)?;
+        Ok(path)
+    }
+
     /// Cache-friendly scoped core memory loader driven by `MEMORY_PERSONA_ROLE_POLICY_TABLE`.
     pub fn build_scoped_core_memory_prompt(
         &self,
@@ -694,6 +807,9 @@ impl KernelRuntime {
     ) -> Option<String> {
         if !lookup_memory_persona_role_policy(role).inject_soul_and_user_persona {
             return None;
+        }
+        if let Err(err) = self.ensure_user_habits_md_exists() {
+            eprintln!("[ha-runtime][memory] failed to ensure USER.md exists: {err}");
         }
         let raw_soul = std::fs::read_to_string(self.soul_md_path()).ok();
         let raw_user = std::fs::read_to_string(self.user_md_path()).ok();
@@ -1106,4 +1222,41 @@ impl KernelRuntime {
         }
         Ok(admitted)
     }
+}
+
+fn insert_markdown_into_section(existing: &str, section: &str, entry: &str) -> String {
+    let target_heading = format!("## {section}");
+    let lines: Vec<&str> = existing.lines().collect();
+    let Some(start_idx) = lines.iter().position(|line| line.trim() == target_heading) else {
+        let base = existing.trim_end();
+        if base.is_empty() {
+            return format!("{target_heading}\n\n{entry}\n");
+        }
+        return format!("{base}\n\n{target_heading}\n\n{entry}\n");
+    };
+    let end_idx = lines
+        .iter()
+        .enumerate()
+        .skip(start_idx + 1)
+        .find(|(_, line)| line.trim_start().starts_with("## "))
+        .map(|(idx, _)| idx)
+        .unwrap_or(lines.len());
+    let mut insert_at = end_idx;
+    while insert_at > start_idx + 1 && lines[insert_at - 1].trim().is_empty() {
+        insert_at -= 1;
+    }
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len() + 2);
+    out.extend_from_slice(&lines[..insert_at]);
+    out.push(entry);
+    if insert_at < end_idx {
+        out.extend_from_slice(&lines[insert_at..end_idx]);
+    } else if end_idx < lines.len() {
+        out.push("");
+    }
+    out.extend_from_slice(&lines[end_idx..]);
+    let mut rendered = out.join("\n");
+    if !rendered.ends_with('\n') {
+        rendered.push('\n');
+    }
+    rendered
 }

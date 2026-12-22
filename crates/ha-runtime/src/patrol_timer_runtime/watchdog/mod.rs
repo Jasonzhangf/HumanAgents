@@ -108,6 +108,10 @@ impl KernelRuntime {
         let human_wait_ceo_timeout_secs = ha_config::env_tuning_table::env_tuning_u64_or_default(
             "HA_HUMAN_WAIT_CEO_TIMEOUT_SECS",
         );
+        let human_wait_ceo_second_timeout_secs =
+            ha_config::env_tuning_table::env_tuning_u64_or_default(
+                "HA_HUMAN_WAIT_CEO_SECOND_TIMEOUT_SECS",
+            );
         let rt = Arc::clone(self);
         tokio::spawn(async move {
             // Fast initial post-boot pass (3s settle): reconcile dead-process ghost states only.
@@ -123,9 +127,10 @@ impl KernelRuntime {
                 let wait_secs = if low_power && !has_active { 120 } else { 30 };
                 tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
                 drop(rt.detect_stalled_active_tasks(threshold_secs));
-                drop(rt.detect_zombie_lifecycle_tasks_at_with_human_timeout(
+                drop(rt.detect_zombie_lifecycle_tasks_at_with_human_timeouts(
                     threshold_secs,
                     human_wait_ceo_timeout_secs,
+                    human_wait_ceo_second_timeout_secs,
                     chrono::Utc::now(),
                 ));
                 drop(rt.inspect_task_anomalies());
