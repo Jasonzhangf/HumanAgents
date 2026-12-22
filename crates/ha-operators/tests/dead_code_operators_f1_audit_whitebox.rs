@@ -15,7 +15,10 @@ fn f1_dead_code_wrappers_and_legacy_table_removed() {
         ),
         (
             "src/shared_chips.rs",
-            &["evaluate_timer_fire_admission_via_chip"],
+            &[
+                "evaluate_timer_fire_admission_via_chip",
+                "is_ready_dependency_dependent_candidate",
+            ],
         ),
         (
             "src/status_projection_op.rs",

@@ -1,25 +1,26 @@
 use ha_operators::shared_chips::{
     actor_project_attribution_chip, eval_shared_time_window, s4_timer_wake_settlement_chip,
-    is_ready_dependency_dependent_candidate, s5_tool_batch_budget_and_file_change_chip,
+    s5_tool_batch_budget_and_file_change_chip,
     shared_actor_role_chip, shared_bound_file_changes_for_persistence,
     shared_evaluate_review_receipt_with_policy, shared_fsm_transition_chip,
     shared_main_session_classifier_chip, shared_project_scope_chip, shared_review_receipt_chip,
     shared_task_card_projection_chip, shared_task_lifecycle_chip, shared_time_window_chip,
     task_ancestry_walker_chip, ActorProjectAttributionRequest, AncestryCloseMode,
-    S4_WAKE_POLICY_TABLE, S4DependencySelectorRequest, S4TimerWakeRequest, S5ToolBatchBudgetRequest,
+    S4_WAKE_POLICY_TABLE, S4TimerWakeRequest, S5ToolBatchBudgetRequest,
     S5ToolBatchPolicyTable, SharedActorRoleRequest, SharedChipPolicyTable,
     SharedFsmTransitionPolicy, SharedFsmTransitionRequest, SharedProjectScopeRequest,
     SharedReviewReceiptPolicyTable, SharedReviewReceiptRequest, SharedReviewVersionPolicy,
     SharedTaskCardProjectionRequest, SharedTaskLifecycleRequest, SharedTimeWindowPolicyTable,
     SharedTimeWindowRequest, TaskAncestryWalkerRequest, TASK_LIFECYCLE_PREDICATE_POLICY,
 };
+use ha_operators::dag_sched_op::dependency_readiness::is_ready_dependency_dependent_candidate;
 use ha_types::{
-    ByteChangeEvidence, FileChangeRecord, ReviewReceipt, SubagentRole, TaskSnapshot, TaskStage,
-    TaskStatus,
+    ByteChangeEvidence, DependencyRequirement, FileChangeRecord, ReviewReceipt, SubagentRole,
+    TaskSnapshot, TaskStage, TaskStatus,
 };
 use pipeline_runtime::ontology::{CompositeChip, TransitionRule, Transitions};
 use pipeline_runtime::operators::{arith, cmp, fold, logic, lut, mux, parse_gate, BASE_OPERATORS};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 fn sample_task(task_id: &str, status: TaskStatus, subagent_role: Option<SubagentRole>) -> TaskSnapshot {
@@ -325,22 +326,40 @@ fn whitebox_z1_all_13_shared_chips_circuits_preserve_exact_semantics() {
             },
         )
         .is_ok());
-    assert!(is_ready_dependency_dependent_candidate(S4DependencySelectorRequest {
-        archived: false,
-        status: TaskStatus::Created,
-        paused: false,
-        depends_on_task_id: true,
-        active: false,
-        queued: false,
-    }));
-    assert!(!is_ready_dependency_dependent_candidate(S4DependencySelectorRequest {
-        archived: false,
-        status: TaskStatus::Running,
-        paused: false,
-        depends_on_task_id: true,
-        active: false,
-        queued: false,
-    }));
+    let upstream = sample_task("task-up", TaskStatus::Succeeded, None);
+    let mut ready_downstream = sample_task("task-dw-ready", TaskStatus::Created, None);
+    ready_downstream.depends_on = vec!["task-up".into()];
+    ready_downstream.dependency_requirements = BTreeMap::from([(
+        "task-up".into(),
+        DependencyRequirement::LegacySuccess,
+    )]);
+    let mut waiting_downstream = sample_task("task-dw-running", TaskStatus::Running, None);
+    waiting_downstream.depends_on = vec!["task-up".into()];
+    waiting_downstream.dependency_requirements = BTreeMap::from([(
+        "task-up".into(),
+        DependencyRequirement::LegacySuccess,
+    )]);
+    let tasks: HashMap<String, TaskSnapshot> = HashMap::from([
+        ("task-up".into(), upstream),
+        ("task-dw-ready".into(), ready_downstream),
+        ("task-dw-running".into(), waiting_downstream),
+    ]);
+    assert!(is_ready_dependency_dependent_candidate(
+        &tasks,
+        "task-up",
+        &tasks["task-dw-ready"],
+        false,
+        false,
+        false,
+    ));
+    assert!(!is_ready_dependency_dependent_candidate(
+        &tasks,
+        "task-up",
+        &tasks["task-dw-running"],
+        false,
+        false,
+        false,
+    ));
 
     // Circuit 7: SharedFsmTransitionChip
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

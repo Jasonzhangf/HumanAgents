@@ -22,6 +22,7 @@ const DEAD_SYMBOLS = {
   'crates/ha-config/src/skills.rs': ['role_system_prompt'],
   'crates/ha-operators/src/shared_chips.rs': [
     'evaluate_timer_fire_admission_via_chip',
+    'is_ready_dependency_dependent_candidate',
   ],
   'crates/ha-operators/src/status_projection_op.rs': [
     'AGENT_ROLE_UI_META_TABLE',
