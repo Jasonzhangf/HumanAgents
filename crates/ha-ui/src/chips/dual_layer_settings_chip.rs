@@ -10,6 +10,8 @@
 //!    - `safety`: macOS TCC + Workspace write fence + Local Machine Password Security Vault (`0600`)
 //!    - `ota`: Non-violent Staged OTA status + LKG dual-backup rollback
 
+// @chip:circuit-pure
+
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::{
     render_chip_btn, render_endpoint_account_chip, render_mcp_picker_chip, render_pill_tab_strip,
@@ -23,29 +25,15 @@ use crate::ops::{
 use crate::store::{ProjectProviderOverrideState, RoleRoutingSlot, UiV2AppStore};
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::mux;
 use std::collections::BTreeMap;
 
 const SERVER_SUB_TABS: &[TabOption<'static>] = &[
-    TabOption {
-        key: "providers",
-        label: "Provider 与角色路由",
-    },
-    TabOption {
-        key: "mcp",
-        label: "MCP 插件池",
-    },
-    TabOption {
-        key: "channels",
-        label: "QQ Bot 网关",
-    },
-    TabOption {
-        key: "safety",
-        label: "权限与密码保险箱",
-    },
-    TabOption {
-        key: "ota",
-        label: "无感 OTA 与回滚",
-    },
+    TabOption { key: "providers", label: "Provider 与角色路由" },
+    TabOption { key: "mcp", label: "MCP 插件池" },
+    TabOption { key: "channels", label: "QQ Bot 网关" },
+    TabOption { key: "safety", label: "权限与密码保险箱" },
+    TabOption { key: "ota", label: "无感 OTA 与回滚" },
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -60,14 +48,8 @@ pub struct V2ProviderRoleRule {
 
 // @table:decisions object=UiV2ProviderSubTab kind=provider_sub_tab module=dual_layer_settings_chip
 pub const V2_PROVIDER_SUB_TAB_TABLE: &[TabOption<'static>] = &[
-    TabOption {
-        key: "routing",
-        label: "路由表",
-    },
-    TabOption {
-        key: "pool",
-        label: "连接池",
-    },
+    TabOption { key: "routing", label: "路由表" },
+    TabOption { key: "pool", label: "连接池" },
 ];
 
 // @table:decisions object=UiV2ProviderRole kind=provider_role_slot module=dual_layer_settings_chip
@@ -268,36 +250,38 @@ struct ResolvedRouteView {
 fn format_prov_model(provider: &str, model: &str) -> String {
     let p = provider.trim();
     let m = model.trim();
-    if p.is_empty() {
-        String::new()
-    } else if m.is_empty() {
-        p.to_string()
-    } else {
-        format!("{p} / {m}")
-    }
+    mux::mux2_owned(
+        p.is_empty(),
+        String::new(),
+        mux::mux2_owned(m.is_empty(), p.to_string(), format!("{p} / {m}")),
+    )
 }
 
 fn canonical_provider_key(raw: &str) -> String {
     let s = raw.trim().to_ascii_lowercase();
-    if s == "codex" || s == "codex-oauth" {
-        "codex-oauth".to_string()
-    } else {
-        s
-    }
+    mux::mux2_owned(
+        s == "codex" || s == "codex-oauth",
+        "codex-oauth".to_string(),
+        s,
+    )
 }
 
 fn pool_default_model(store: &UiV2AppStore, provider_id: &str) -> String {
     let pid = provider_id.trim();
-    if pid.is_empty() {
-        return String::new();
-    }
-    store
-        .provider_pool
-        .iter()
-        .find(|p| p.id == pid)
-        .and_then(|p| p.models.first())
-        .cloned()
-        .unwrap_or_default()
+    mux::mux2_lazy(
+        pid.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            store
+                .provider_pool
+                .iter()
+                .find(|p| p.id == pid)
+                .and_then(|p| p.models.first())
+                .cloned()
+                .unwrap_or_default()
+        },
+    )
 }
 
 fn proj_def_overrides_role(
@@ -308,15 +292,23 @@ fn proj_def_overrides_role(
 ) -> bool {
     let pdp = proj_def_prov.trim();
     let pdm = proj_def_model.trim();
-    if !pdp.is_empty() {
-        return true;
-    }
-    if pdm.is_empty() {
-        return false;
-    }
-    let grp = canonical_provider_key(global_role_prov);
-    let gdp = canonical_provider_key(global_def_prov);
-    grp.is_empty() || grp == gdp
+    mux::mux2_lazy(
+        !pdp.is_empty(),
+        (),
+        |_| true,
+        |_| {
+            mux::mux2_lazy(
+                pdm.is_empty(),
+                (),
+                |_| false,
+                |_| {
+                    let grp = canonical_provider_key(global_role_prov);
+                    let gdp = canonical_provider_key(global_def_prov);
+                    grp.is_empty() || grp == gdp
+                },
+            )
+        },
+    )
 }
 
 fn resolve_v2_project_override<'a>(
@@ -324,53 +316,73 @@ fn resolve_v2_project_override<'a>(
     scope: &str,
 ) -> Option<(&'a str, &'a ProjectProviderOverrideState)> {
     let s = scope.trim();
-    if s.is_empty() || s == "global" || s == "ceo" {
-        return None;
-    }
-    if let Some((k, v)) = store.project_provider_overrides.get_key_value(s) {
-        return Some((k.as_str(), v));
-    }
-    let p_name = store
-        .projects
-        .iter()
-        .find(|p| p.id == s || p.name.eq_ignore_ascii_case(s))
-        .map(|p| p.name.as_str());
-    if let Some(name) = p_name {
-        if let Some((k, v)) = store.project_provider_overrides.get_key_value(name) {
-            return Some((k.as_str(), v));
-        }
-    }
-    store.project_provider_overrides.iter().find_map(|(k, v)| {
-        let hit = k.eq_ignore_ascii_case(s)
-            || p_name.is_some_and(|n| k.eq_ignore_ascii_case(n.trim()));
-        if hit {
-            Some((k.as_str(), v))
-        } else {
-            None
-        }
-    })
+    let blocked = s.is_empty() || s == "global" || s == "ceo";
+    mux::mux2_lazy(
+        blocked,
+        (),
+        |_| None,
+        |_| {
+            let exact = store
+                .project_provider_overrides
+                .get_key_value(s)
+                .map(|(k, v)| (k.as_str(), v));
+            mux::mux_opt_lazy(
+                exact,
+                |pair| Some(pair),
+                || {
+                    let p_name = store
+                        .projects
+                        .iter()
+                        .find(|p| p.id == s || p.name.eq_ignore_ascii_case(s))
+                        .map(|p| p.name.as_str());
+                    let by_name = p_name
+                        .and_then(|name| store.project_provider_overrides.get_key_value(name))
+                        .map(|(k, v)| (k.as_str(), v));
+                    mux::mux_opt_lazy(
+                        by_name,
+                        |pair| Some(pair),
+                        || {
+                            store.project_provider_overrides.iter().find_map(|(k, v)| {
+                                let hit = k.eq_ignore_ascii_case(s)
+                                    || p_name.is_some_and(|n| k.eq_ignore_ascii_case(n.trim()));
+                                mux::mux2_lazy(
+                                    hit,
+                                    (),
+                                    |_| Some((k.as_str(), v)),
+                                    |_| None,
+                                )
+                            })
+                        },
+                    )
+                },
+            )
+        },
+    )
 }
 
 fn lookup_v2_role_slot<'a>(
     map: &'a BTreeMap<String, RoleRoutingSlot>,
     role_key: &str,
 ) -> Option<&'a RoleRoutingSlot> {
-    if let Some(slot) = map.get(role_key) {
-        let has_any = !slot.provider.trim().is_empty()
+    let slot = map.get(role_key).filter(|slot| {
+        !slot.provider.trim().is_empty()
             || !slot.model.trim().is_empty()
             || !slot.effort.trim().is_empty()
             || !slot.fallback_provider.trim().is_empty()
             || slot.failover_strategy == "disabled"
-            || slot.failover_strategy == "none";
-        if has_any {
-            return Some(slot);
-        }
-    }
-    let legacy = appsdk_table_engine::find_rule(V2_PROVIDER_ROLE_TABLE, |r| r.key == role_key)
-        .ok()
-        .flatten()
-        .and_then(|r| r.legacy_fallback_key)?;
-    map.get(legacy)
+            || slot.failover_strategy == "none"
+    });
+    mux::mux_opt_lazy(
+        slot,
+        |slot| Some(slot),
+        || {
+            appsdk_table_engine::find_rule(V2_PROVIDER_ROLE_TABLE, |r| r.key == role_key)
+                .ok()
+                .flatten()
+                .and_then(|r| r.legacy_fallback_key)
+                .and_then(|legacy| map.get(legacy))
+        },
+    )
 }
 
 fn resolve_v2_effective_route(
@@ -413,82 +425,118 @@ fn resolve_v2_effective_route(
     .unwrap_or(&V2_PROVIDER_EFFECTIVE_ROUTE_TABLE[1]);
 
     let pick_model = |prov: &str, explicit: &str| -> String {
-        if !explicit.is_empty() {
-            explicit.to_string()
-        } else {
-            pool_default_model(store, prov)
-        }
+        mux::mux2_owned(
+            !explicit.is_empty(),
+            explicit.to_string(),
+            pool_default_model(store, prov),
+        )
     };
 
-    let (eff_prov, eff_model) = match rule.origin {
-        V2EffectiveRouteOrigin::GlobalDefault | V2EffectiveRouteOrigin::InheritedGlobalDefault => {
-            (gdp.to_string(), pick_model(gdp, gdm))
-        }
-        V2EffectiveRouteOrigin::GlobalRoleExplicit | V2EffectiveRouteOrigin::CeoExplicit => {
-            let p = if !rp.is_empty() { rp } else { gdp };
-            let m = if !rm.is_empty() {
-                rm.to_string()
-            } else if p == gdp && !gdm.is_empty() {
-                gdm.to_string()
-            } else {
-                pool_default_model(store, p)
-            };
-            (p.to_string(), m)
-        }
-        V2EffectiveRouteOrigin::ProjectDefault => {
-            let p = if !pdp.is_empty() { pdp } else { gdp };
-            let m = if !pdm.is_empty() {
-                pdm.to_string()
-            } else if !pdp.is_empty() {
-                pool_default_model(store, pdp)
-            } else {
-                pick_model(gdp, gdm)
-            };
-            (p.to_string(), m)
-        }
-        V2EffectiveRouteOrigin::ProjectRoleExplicit => {
-            let base_p = if pdef_ov {
-                if !pdp.is_empty() { pdp } else { gdp }
-            } else if !grp.is_empty() {
-                grp
-            } else {
-                gdp
-            };
-            let p = if !rp.is_empty() { rp } else { base_p };
-            let m = if !rm.is_empty() {
-                rm.to_string()
-            } else if !rp.is_empty() {
-                pool_default_model(store, rp)
-            } else if pdef_ov {
-                pick_model(p, pdm)
-            } else {
-                pick_model(p, grm)
-            };
-            (p.to_string(), m)
-        }
-        V2EffectiveRouteOrigin::InheritedProjectDefault => {
-            let p = if !pdp.is_empty() {
-                pdp
-            } else if !grp.is_empty() {
-                grp
-            } else {
-                gdp
-            };
-            (p.to_string(), pick_model(p, pdm))
-        }
-        V2EffectiveRouteOrigin::InheritedGlobalRole => {
-            let p = if !grp.is_empty() { grp } else { gdp };
-            (p.to_string(), pick_model(p, grm))
-        }
-        V2EffectiveRouteOrigin::Unconfigured => (String::new(), String::new()),
-    };
+    let (eff_prov, eff_model) = mux::mux2_lazy(
+        rule.origin == V2EffectiveRouteOrigin::GlobalDefault
+            || rule.origin == V2EffectiveRouteOrigin::InheritedGlobalDefault,
+        (),
+        |_| (gdp.to_string(), pick_model(gdp, gdm)),
+        |_| {
+            mux::mux2_lazy(
+                rule.origin == V2EffectiveRouteOrigin::GlobalRoleExplicit
+                    || rule.origin == V2EffectiveRouteOrigin::CeoExplicit,
+                (),
+                |_| {
+                    let p = mux::mux2(!rp.is_empty(), rp, gdp);
+                    let m = mux::mux2_owned(
+                        !rm.is_empty(),
+                        rm.to_string(),
+                        mux::mux2_owned(
+                            p == gdp && !gdm.is_empty(),
+                            gdm.to_string(),
+                            pool_default_model(store, p),
+                        ),
+                    );
+                    (p.to_string(), m)
+                },
+                |_| {
+                    mux::mux2_lazy(
+                        rule.origin == V2EffectiveRouteOrigin::ProjectDefault,
+                        (),
+                        |_| {
+                            let p = mux::mux2(!pdp.is_empty(), pdp, gdp);
+                            let m = mux::mux2_owned(
+                                !pdm.is_empty(),
+                                pdm.to_string(),
+                                mux::mux2_owned(
+                                    !pdp.is_empty(),
+                                    pool_default_model(store, pdp),
+                                    pick_model(gdp, gdm),
+                                ),
+                            );
+                            (p.to_string(), m)
+                        },
+                        |_| {
+                            mux::mux2_lazy(
+                                rule.origin == V2EffectiveRouteOrigin::ProjectRoleExplicit,
+                                (),
+                                |_| {
+                                    let base_p = mux::mux2(
+                                        pdef_ov,
+                                        mux::mux2(!pdp.is_empty(), pdp, gdp),
+                                        mux::mux2(!grp.is_empty(), grp, gdp),
+                                    );
+                                    let p = mux::mux2(!rp.is_empty(), rp, base_p);
+                                    let m = mux::mux2_owned(
+                                        !rm.is_empty(),
+                                        rm.to_string(),
+                                        mux::mux2_owned(
+                                            !rp.is_empty(),
+                                            pool_default_model(store, rp),
+                                            mux::mux2_owned(
+                                                pdef_ov,
+                                                pick_model(p, pdm),
+                                                pick_model(p, grm),
+                                            ),
+                                        ),
+                                    );
+                                    (p.to_string(), m)
+                                },
+                                |_| {
+                                    mux::mux2_lazy(
+                                        rule.origin == V2EffectiveRouteOrigin::InheritedProjectDefault,
+                                        (),
+                                        |_| {
+                                            let p = mux::mux2(
+                                                !pdp.is_empty(),
+                                                pdp,
+                                                mux::mux2(!grp.is_empty(), grp, gdp),
+                                            );
+                                            (p.to_string(), pick_model(p, pdm))
+                                        },
+                                        |_| {
+                                            mux::mux2_lazy(
+                                                rule.origin == V2EffectiveRouteOrigin::InheritedGlobalRole,
+                                                (),
+                                                |_| {
+                                                    let p = mux::mux2(!grp.is_empty(), grp, gdp);
+                                                    (p.to_string(), pick_model(p, grm))
+                                                },
+                                                |_| (String::new(), String::new()),
+                                            )
+                                        },
+                                    )
+                                },
+                            )
+                        },
+                    )
+                },
+            )
+        },
+    );
 
     let has_effective = !eff_prov.is_empty();
-    let display_value = if has_effective {
-        format_prov_model(&eff_prov, &eff_model)
-    } else {
-        "未配置".to_string()
-    };
+    let display_value = mux::mux2_owned(
+        has_effective,
+        format_prov_model(&eff_prov, &eff_model),
+        "未配置".to_string(),
+    );
     ResolvedRouteView {
         effective_provider: eff_prov,
         display_value,
@@ -516,12 +564,19 @@ fn resolve_v2_effective_effort(
     .ok()
     .flatten()
     .unwrap_or(&V2_PROVIDER_EFFECTIVE_EFFORT_TABLE[5]);
-    let val = match rule.origin {
-        V2EffectiveEffortOrigin::RowExplicit => re.to_string(),
-        V2EffectiveEffortOrigin::InheritedGlobalRole => gre.to_string(),
-        V2EffectiveEffortOrigin::BuiltInDefault => bi.to_string(),
-        V2EffectiveEffortOrigin::Default => "默认".to_string(),
-    };
+    let val = mux::mux2_owned(
+        rule.origin == V2EffectiveEffortOrigin::RowExplicit,
+        re.to_string(),
+        mux::mux2_owned(
+            rule.origin == V2EffectiveEffortOrigin::InheritedGlobalRole,
+            gre.to_string(),
+            mux::mux2_owned(
+                rule.origin == V2EffectiveEffortOrigin::BuiltInDefault,
+                bi.to_string(),
+                "默认".to_string(),
+            ),
+        ),
+    );
     (val, rule.origin_label, rule.is_muted)
 }
 
@@ -557,16 +612,19 @@ fn resolve_v2_effective_fallback(
     .flatten()
     .unwrap_or(&V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE[2]);
 
-    let text = match rule.kind {
-        V2EffectiveFallbackKind::Disabled
-        | V2EffectiveFallbackKind::AutoDisabled
-        | V2EffectiveFallbackKind::InheritedDisabled => "禁用".to_string(),
-        V2EffectiveFallbackKind::Configured => format!("→ {}", format_prov_model(rfp, row_fb_model)),
-        V2EffectiveFallbackKind::InheritedConfigured => {
-            format!("→ {}", format_prov_model(gfp, global_role_fb_model))
-        }
-        V2EffectiveFallbackKind::None => "—".to_string(),
-    };
+    let text = mux::mux2_owned(
+        rule.kind == V2EffectiveFallbackKind::Configured,
+        format!("→ {}", format_prov_model(rfp, row_fb_model)),
+        mux::mux2_owned(
+            rule.kind == V2EffectiveFallbackKind::InheritedConfigured,
+            format!("→ {}", format_prov_model(gfp, global_role_fb_model)),
+            mux::mux2_owned(
+                rule.kind == V2EffectiveFallbackKind::None,
+                "—".to_string(),
+                "禁用".to_string(),
+            ),
+        ),
+    );
     (text, rule.css_cls, rule.origin_label)
 }
 
@@ -593,29 +651,51 @@ fn render_inline_two_col_picker(
     inherit_label: &str,
 ) -> String {
     let enabled: Vec<_> = store.provider_pool.iter().filter(|p| p.enabled).collect();
-    let left_pid = if !store.provider_ui_picker_provider.is_empty()
-        && enabled.iter().any(|p| p.id == store.provider_ui_picker_provider)
-    {
-        store.provider_ui_picker_provider.as_str()
-    } else if !cur_provider.is_empty() && enabled.iter().any(|p| p.id == cur_provider) {
-        cur_provider
-    } else {
-        enabled.first().map(|p| p.id.as_str()).unwrap_or("")
-    };
+    let picker_valid = !store.provider_ui_picker_provider.is_empty()
+        && enabled
+            .iter()
+            .any(|p| p.id == store.provider_ui_picker_provider);
+    let cur_valid = !cur_provider.is_empty() && enabled.iter().any(|p| p.id == cur_provider);
+    let left_pid = mux::mux2_lazy(
+        picker_valid,
+        (),
+        |_| store.provider_ui_picker_provider.as_str(),
+        |_| {
+            mux::mux2_lazy(
+                cur_valid,
+                (),
+                |_| cur_provider,
+                |_| enabled.first().map(|p| p.id.as_str()).unwrap_or(""),
+            )
+        },
+    );
     let scope_esc = escape_html(scope);
     let role_esc = escape_html(role_key);
     let field_esc = escape_html(field_kind);
 
-    let mut left_html = String::new();
-    if allow_inherit {
-        let sel = if cur_provider.is_empty() && cur_model.is_empty() { " is-selected" } else { "" };
-        let inh_esc = escape_html(if inherit_label.is_empty() { "继承默认" } else { inherit_label });
-        left_html.push_str(&format!(
-            r#"<button type="button" class="v2-pick-row{sel}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="{field_esc}" data-bop-arg3=""><span>{inh_esc}</span></button>"#
-        ));
-    }
+    let inherit_html = mux::mux2_lazy(
+        allow_inherit,
+        (),
+        |_| {
+            let sel = mux::mux2(
+                cur_provider.is_empty() && cur_model.is_empty(),
+                " is-selected",
+                "",
+            );
+            let inh_esc = escape_html(mux::mux2(
+                inherit_label.is_empty(),
+                "继承默认",
+                inherit_label,
+            ));
+            format!(
+                r#"<button type="button" class="v2-pick-row{sel}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="{field_esc}" data-bop-arg3=""><span>{inh_esc}</span></button>"#
+            )
+        },
+        |_| String::new(),
+    );
+    let mut left_html = inherit_html;
     for p in &enabled {
-        let act = if p.id == left_pid { " is-active" } else { "" };
+        let act = mux::mux2(p.id == left_pid, " is-active", "");
         let pid_esc = escape_html(&p.id);
         left_html.push_str(&format!(
             r#"<button type="button" class="v2-pick-row{act}" data-bop="provider_ui:{pid_esc}:select_picker_provider"><span>{pid_esc}</span><span class="v2-pick-meta">{}</span></button>"#,
@@ -623,29 +703,88 @@ fn render_inline_two_col_picker(
         ));
     }
 
-    let mut right_html = String::new();
-    if let Some(p) = enabled.iter().find(|p| p.id == left_pid) {
-        let pid_esc = escape_html(&p.id);
-        for m in &p.models {
-            let is_sel = cur_provider == p.id && cur_model == *m;
-            let cls = if is_sel { "v2-pick-row is-selected" } else { "v2-pick-row" };
-            let mark = if is_sel { "<span>✓</span>" } else { "" };
-            let m_esc = escape_html(m);
-            right_html.push_str(&format!(
-                r#"<button type="button" class="{cls}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="{field_esc}" data-bop-arg3="{pid_esc}|{m_esc}"><span>{m_esc}</span>{mark}</button>"#
+    let right_html = mux::mux_opt_lazy(
+        enabled.iter().find(|p| p.id == left_pid),
+        |p| {
+            let pid_esc = escape_html(&p.id);
+            let mut right_html = String::new();
+            for m in &p.models {
+                let is_sel = cur_provider == p.id && cur_model == *m;
+                let cls = mux::mux2(is_sel, "v2-pick-row is-selected", "v2-pick-row");
+                let mark = mux::mux2(is_sel, "<span>✓</span>", "");
+                let m_esc = escape_html(m);
+                right_html.push_str(&format!(
+                    r#"<button type="button" class="{cls}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="{field_esc}" data-bop-arg3="{pid_esc}|{m_esc}"><span>{m_esc}</span>{mark}</button>"#
+                ));
+            }
+            right_html.push_str(&mux::mux2_lazy(
+                p.models.is_empty(),
+                (),
+                |_| {
+                    format!(
+                        r#"<button type="button" class="v2-pick-row" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="{field_esc}" data-bop-arg3="{pid_esc}|"><span>使用默认模型</span></button>"#
+                    )
+                },
+                |_| String::new(),
             ));
-        }
-        if p.models.is_empty() {
-            right_html.push_str(&format!(
-                r#"<button type="button" class="v2-pick-row" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="{field_esc}" data-bop-arg3="{pid_esc}|"><span>使用默认模型</span></button>"#
-            ));
-        }
-    } else {
-        right_html.push_str(r#"<div class="v2-pick-empty">暂无启用 Provider</div>"#);
-    }
+            right_html
+        },
+        || r#"<div class="v2-pick-empty">暂无启用 Provider</div>"#.to_string(),
+    );
 
     format!(
         r#"<div class="v2-prov-picker-grid"><div class="v2-prov-picker-col" role="listbox">{left_html}</div><div class="v2-prov-picker-col" role="listbox">{right_html}</div></div><div class="v2-prov-picker-foot"><button type="button" class="text-link-mini" data-bop="provider_ui::close_cell">收起</button></div>"#
+    )
+}
+
+fn render_effort_picker_html(
+    scope_esc: &str,
+    role_esc: &str,
+    cur_effort: &str,
+) -> String {
+    let mut pills = String::new();
+    for er in V2_PROVIDER_EFFORT_TABLE {
+        let act = mux::mux2(cur_effort == er.value, " is-active", "");
+        pills.push_str(&format!(
+            r#"<button type="button" class="v2-scope-pill{act}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="effort" data-bop-arg3="{}">{}</button>"#,
+            escape_html(er.value),
+            escape_html(er.label),
+        ));
+    }
+    format!(
+        r#"<div class="v2-prov-effort-row">{pills}<button type="button" class="text-link-mini" data-bop="provider_ui::close_cell">收起</button></div>"#
+    )
+}
+
+fn render_fallback_picker_html(
+    store: &UiV2AppStore,
+    scope: &str,
+    role_key: &str,
+    scope_esc: &str,
+    role_esc: &str,
+    cur_fb_strategy: &str,
+    cur_fb_prov: &str,
+    cur_fb_model: &str,
+) -> String {
+    let row_dis = cur_fb_strategy == "disabled" || cur_fb_strategy == "none";
+    let row_has_fb = !cur_fb_prov.trim().is_empty();
+    let none_act = mux::mux2(!row_dis && !row_has_fb, " is-active", "");
+    let dis_act = mux::mux2(row_dis, " is-active", "");
+    let head = format!(
+        r#"<div class="v2-prov-effort-row"><button type="button" class="v2-scope-pill{none_act}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="fallback" data-bop-arg3="none">无备用</button><button type="button" class="v2-scope-pill{dis_act}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="fallback" data-bop-arg3="disabled">禁用回退</button></div>"#
+    );
+    format!(
+        "{head}{}",
+        render_inline_two_col_picker(
+            store,
+            scope,
+            role_key,
+            "fallback",
+            cur_fb_prov,
+            cur_fb_model,
+            false,
+            "",
+        )
     )
 }
 
@@ -669,11 +808,12 @@ fn render_routing_row_html(
     let role_meta = appsdk_table_engine::find_rule(V2_PROVIDER_ROLE_TABLE, |r| r.key == role_key)
         .ok()
         .flatten();
-    let global_slot = if is_default_row {
-        None
-    } else {
-        lookup_v2_role_slot(&store.role_routing, role_key)
-    };
+    let global_slot = mux::mux2_lazy(
+        is_default_row,
+        (),
+        |_| None,
+        |_| lookup_v2_role_slot(&store.role_routing, role_key),
+    );
     let g_prov = global_slot.map(|s| s.provider.as_str()).unwrap_or("");
     let g_model = global_slot.map(|s| s.model.as_str()).unwrap_or("");
     let g_effort = global_slot.map(|s| s.effort.as_str()).unwrap_or("");
@@ -699,315 +839,301 @@ fn render_routing_row_html(
         is_default_row,
         "",
         "",
-        if is_default_row { "" } else { proj_def_prov },
-        if is_default_row { "" } else { proj_def_model },
+        mux::mux2(is_default_row, "", proj_def_prov),
+        mux::mux2(is_default_row, "", proj_def_model),
         g_prov,
         g_model,
     );
-    let inherit_label = if inherit_preview.has_effective {
-        format!("{} · {}", inherit_preview.origin_label, inherit_preview.display_value)
-    } else {
-        "继承默认（未配置）".to_string()
-    };
+    let inherit_label = mux::mux2_owned(
+        inherit_preview.has_effective,
+        format!("{} · {}", inherit_preview.origin_label, inherit_preview.display_value),
+        "继承默认（未配置）".to_string(),
+    );
 
-    let model_btn_cls = if !route.has_effective {
-        " is-muted"
-    } else if route.is_inherited {
-        " is-inherited"
-    } else {
-        ""
-    };
-    let model_origin_html = if route.has_effective && !route.origin_label.is_empty() {
-        let tag_cls = if route.is_inherited {
-            "v2-prov-origin-tag is-inherited"
-        } else {
-            "v2-prov-origin-tag is-explicit"
-        };
-        format!(r#"<span class="{tag_cls}">{}</span>"#, escape_html(route.origin_label))
-    } else {
-        String::new()
-    };
+    let model_btn_cls = mux::mux2(
+        !route.has_effective,
+        " is-muted",
+        mux::mux2(route.is_inherited, " is-inherited", ""),
+    );
+    let model_origin_html = mux::mux2_owned(
+        route.has_effective && !route.origin_label.is_empty(),
+        {
+            let tag_cls = mux::mux2(
+                route.is_inherited,
+                "v2-prov-origin-tag is-inherited",
+                "v2-prov-origin-tag is-explicit",
+            );
+            format!(
+                r#"<span class="{tag_cls}">{}</span>"#,
+                escape_html(route.origin_label)
+            )
+        },
+        String::new(),
+    );
 
-    let (eff_text, eff_origin_label, eff_is_muted) = if is_default_row {
-        ("—".to_string(), "", true)
-    } else {
-        resolve_v2_effective_effort(is_proj, cur_effort, g_effort, built_in_eff)
-    };
-    let eff_muted_cls = if eff_is_muted { " is-muted" } else { "" };
-    let eff_origin_html = if !eff_origin_label.is_empty() {
-        format!(r#"<span class="v2-prov-origin-tag is-inherited">{}</span>"#, escape_html(eff_origin_label))
-    } else {
-        String::new()
-    };
+    let (eff_text, eff_origin_label, eff_is_muted) = mux::mux2_lazy(
+        is_default_row,
+        (),
+        |_| ("—".to_string(), "", true),
+        |_| resolve_v2_effective_effort(is_proj, cur_effort, g_effort, built_in_eff),
+    );
+    let eff_muted_cls = mux::mux2(eff_is_muted, " is-muted", "");
+    let eff_origin_html = mux::mux2_owned(
+        !eff_origin_label.is_empty(),
+        format!(
+            r#"<span class="v2-prov-origin-tag is-inherited">{}</span>"#,
+            escape_html(eff_origin_label)
+        ),
+        String::new(),
+    );
 
     let row_dis = cur_fb_strategy == "disabled" || cur_fb_strategy == "none";
     let row_has_fb = !cur_fb_prov.trim().is_empty();
-    let row_has_primary = is_proj && !is_default_row && (!cur_prov.trim().is_empty() || !cur_model.trim().is_empty());
+    let row_has_primary = is_proj
+        && !is_default_row
+        && (!cur_prov.trim().is_empty() || !cur_model.trim().is_empty());
     let pdef_ov = is_proj
         && !is_default_row
         && proj_def_overrides_role(proj_def_prov, proj_def_model, g_prov, &store.default_provider_id);
-    let (fb_text, fb_cls, fb_origin_label) = if is_default_row {
-        ("—".to_string(), "is-muted", "")
-    } else {
-        resolve_v2_effective_fallback(
-            cur_fb_strategy,
-            cur_fb_prov,
-            cur_fb_model,
-            is_proj,
-            pdef_ov || (row_has_primary && !row_has_fb && !row_dis),
-            g_fb_strat,
-            g_fb_prov,
-            g_fb_model,
-        )
-    };
-    let fb_origin_html = if !fb_origin_label.is_empty() {
-        format!(r#"<span class="v2-prov-origin-tag is-inherited">{}</span>"#, escape_html(fb_origin_label))
-    } else {
-        String::new()
-    };
+    let (fb_text, fb_cls, fb_origin_label) = mux::mux2_lazy(
+        is_default_row,
+        (),
+        |_| ("—".to_string(), "is-muted", ""),
+        |_| {
+            resolve_v2_effective_fallback(
+                cur_fb_strategy,
+                cur_fb_prov,
+                cur_fb_model,
+                is_proj,
+                pdef_ov || (row_has_primary && !row_has_fb && !row_dis),
+                g_fb_strat,
+                g_fb_prov,
+                g_fb_model,
+            )
+        },
+    );
+    let fb_origin_html = mux::mux2_owned(
+        !fb_origin_label.is_empty(),
+        format!(
+            r#"<span class="v2-prov-origin-tag is-inherited">{}</span>"#,
+            escape_html(fb_origin_label)
+        ),
+        String::new(),
+    );
 
     let role_esc = escape_html(role_key);
     let eff_prov_esc = escape_html(&route.effective_provider);
     let fb_prov_esc = escape_html(cur_fb_prov);
-    let effort_cell = if is_default_row {
-        r#"<span class="v2-prov-cell-static is-muted">—</span>"#.to_string()
-    } else {
-        format!(
-            r#"<button type="button" class="v2-prov-cell-btn{eff_muted_cls}" data-bop="provider_ui:effort:open_cell" data-bop-arg1="{role_esc}"><span class="v2-prov-cell-val">{}</span>{eff_origin_html}</button>"#,
-            escape_html(&eff_text)
-        )
-    };
-    let fb_cell = if is_default_row {
-        r#"<span class="v2-prov-cell-static is-muted">—</span>"#.to_string()
-    } else {
-        format!(
-            r#"<button type="button" class="v2-prov-cell-btn {fb_cls}" data-bop="provider_ui:fallback:open_cell" data-bop-arg1="{role_esc}" data-bop-arg2="{fb_prov_esc}"><span class="v2-prov-cell-val">{}</span>{fb_origin_html}</button>"#,
-            escape_html(&fb_text)
-        )
-    };
+    let effort_cell = mux::mux2_lazy(
+        is_default_row,
+        (),
+        |_| r#"<span class="v2-prov-cell-static is-muted">—</span>"#.to_string(),
+        |_| {
+            format!(
+                r#"<button type="button" class="v2-prov-cell-btn{eff_muted_cls}" data-bop="provider_ui:effort:open_cell" data-bop-arg1="{role_esc}"><span class="v2-prov-cell-val">{}</span>{eff_origin_html}</button>"#,
+                escape_html(&eff_text)
+            )
+        },
+    );
+    let fb_cell = mux::mux2_lazy(
+        is_default_row,
+        (),
+        |_| r#"<span class="v2-prov-cell-static is-muted">—</span>"#.to_string(),
+        |_| {
+            format!(
+                r#"<button type="button" class="v2-prov-cell-btn {fb_cls}" data-bop="provider_ui:fallback:open_cell" data-bop-arg1="{role_esc}" data-bop-arg2="{fb_prov_esc}"><span class="v2-prov-cell-val">{}</span>{fb_origin_html}</button>"#,
+                escape_html(&fb_text)
+            )
+        },
+    );
     let mut html = format!(
         r#"<tr><td class="v2-prov-col-role">{}</td><td><button type="button" class="v2-prov-cell-btn{model_btn_cls}" data-bop="provider_ui:model:open_cell" data-bop-arg1="{role_esc}" data-bop-arg2="{eff_prov_esc}"><span class="v2-prov-cell-val">{}</span>{model_origin_html}</button></td><td>{effort_cell}</td><td>{fb_cell}</td></tr>"#,
         escape_html(label),
         escape_html(&route.display_value),
     );
 
-    if let Some((open_kind, open_key)) = &store.provider_ui_open_cell {
-        if open_key == role_key {
+    let open_cell = store
+        .provider_ui_open_cell
+        .as_ref()
+        .filter(|(_, open_key)| open_key == role_key);
+    let inner = mux::mux_opt_lazy(
+        open_cell,
+        |(open_kind, _)| {
             let scope_esc = escape_html(scope);
-            let inner = match open_kind.as_str() {
-                "model" => render_inline_two_col_picker(
-                    store,
-                    scope,
-                    role_key,
-                    "model",
-                    cur_prov,
-                    cur_model,
-                    !is_default_row || is_proj,
-                    &inherit_label,
-                ),
-                "effort" => {
-                    let mut pills = String::new();
-                    for er in V2_PROVIDER_EFFORT_TABLE {
-                        let act = if cur_effort == er.value { " is-active" } else { "" };
-                        pills.push_str(&format!(
-                            r#"<button type="button" class="v2-scope-pill{act}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="effort" data-bop-arg3="{}">{}</button>"#,
-                            escape_html(er.value),
-                            escape_html(er.label),
-                        ));
-                    }
-                    format!(
-                        r#"<div class="v2-prov-effort-row">{pills}<button type="button" class="text-link-mini" data-bop="provider_ui::close_cell">收起</button></div>"#
+            mux::mux2_lazy(
+                open_kind == "model",
+                (),
+                |_| {
+                    render_inline_two_col_picker(
+                        store,
+                        scope,
+                        role_key,
+                        "model",
+                        cur_prov,
+                        cur_model,
+                        !is_default_row || is_proj,
+                        &inherit_label,
                     )
-                }
-                "fallback" => {
-                    let none_act = if !row_dis && !row_has_fb {
-                        " is-active"
-                    } else {
-                        ""
-                    };
-                    let dis_act = if row_dis {
-                        " is-active"
-                    } else {
-                        ""
-                    };
-                    let head = format!(
-                        r#"<div class="v2-prov-effort-row"><button type="button" class="v2-scope-pill{none_act}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="fallback" data-bop-arg3="none">无备用</button><button type="button" class="v2-scope-pill{dis_act}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="fallback" data-bop-arg3="disabled">禁用回退</button></div>"#
-                    );
-                    format!(
-                        "{head}{}",
-                        render_inline_two_col_picker(
-                            store,
-                            scope,
-                            role_key,
-                            "fallback",
-                            cur_fb_prov,
-                            cur_fb_model,
-                            false,
-                            "",
-                        )
+                },
+                |_| {
+                    mux::mux2_lazy(
+                        open_kind == "effort",
+                        (),
+                        |_| render_effort_picker_html(&scope_esc, &role_esc, cur_effort),
+                        |_| {
+                            mux::mux2_lazy(
+                                open_kind == "fallback",
+                                (),
+                                |_| {
+                                    render_fallback_picker_html(
+                                        store,
+                                        scope,
+                                        role_key,
+                                        &scope_esc,
+                                        &role_esc,
+                                        cur_fb_strategy,
+                                        cur_fb_prov,
+                                        cur_fb_model,
+                                    )
+                                },
+                                |_| String::new(),
+                            )
+                        },
                     )
-                }
-                _ => String::new(),
-            };
-            if !inner.is_empty() {
-                html.push_str(&format!(
-                    r#"<tr class="v2-prov-popover-row"><td colspan="4">{inner}</td></tr>"#
-                ));
-            }
-        }
-    }
+                },
+            )
+        },
+        String::new,
+    );
+    html.push_str(&mux::mux2_lazy(
+        inner.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            format!(
+                r#"<tr class="v2-prov-popover-row"><td colspan="4">{inner}</td></tr>"#
+            )
+        },
+    ));
     html
 }
 
-fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
-    let tab = if store.provider_ui_tab == "pool" {
-        "pool"
-    } else {
-        "routing"
-    };
-    let mut tabs_html = String::from(r#"<div class="v2-prov-subtabs" role="tablist">"#);
-    for t in V2_PROVIDER_SUB_TAB_TABLE {
-        let act = if t.key == tab { " is-active" } else { "" };
-        tabs_html.push_str(&format!(
-            r#"<button type="button" role="tab" class="v2-scope-pill{act}" data-bop="provider_ui:{}:set_tab">{}</button>"#,
-            t.key, t.label
-        ));
-    }
-    tabs_html.push_str("</div>");
-    out.push_str(&tabs_html);
+fn render_routing_rows_ceo(store: &UiV2AppStore) -> String {
+    let slot = store.role_routing.get("ceo");
+    render_routing_row_html(
+        store,
+        "ceo",
+        V2RouteScopeKind::Ceo,
+        "ceo",
+        "CEO 交互总控",
+        false,
+        slot.map(|s| s.provider.as_str()).unwrap_or(""),
+        slot.map(|s| s.model.as_str()).unwrap_or(""),
+        slot.map(|s| s.effort.as_str()).unwrap_or(""),
+        slot.map(|s| s.failover_strategy.as_str()).unwrap_or(""),
+        slot.map(|s| s.fallback_provider.as_str()).unwrap_or(""),
+        slot.map(|s| s.fallback_model.as_str()).unwrap_or(""),
+        "",
+        "",
+    )
+}
 
-    if tab == "routing" {
-        let scope = if store.provider_ui_scope.is_empty() {
-            "global"
-        } else {
-            store.provider_ui_scope.as_str()
-        };
-        let is_ceo = scope == "ceo";
-        let is_proj = scope != "global" && !is_ceo;
-        let scope_kind = if is_ceo {
-            V2RouteScopeKind::Ceo
-        } else if is_proj {
-            V2RouteScopeKind::Project
-        } else {
-            V2RouteScopeKind::Global
-        };
-        let active_ov_pair = if is_proj {
-            resolve_v2_project_override(store, scope)
-        } else {
-            None
-        };
-
-        let mut covered_override_keys: Vec<&str> = Vec::new();
-        let mut scope_ids: Vec<(&str, String, bool)> = vec![
-            ("global", "全局".to_string(), false),
-            (
-                "ceo",
-                "CEO 独立路由".to_string(),
-                store
-                    .role_routing
-                    .get("ceo")
-                    .is_some_and(|s| !s.provider.is_empty() || !s.model.is_empty()),
-            ),
-        ];
-        for p in &store.projects {
-            let matched_ov = resolve_v2_project_override(store, &p.id);
-            if let Some((ov_key, _)) = matched_ov {
-                covered_override_keys.push(ov_key);
-            }
-            scope_ids.push((p.id.as_str(), p.name.clone(), matched_ov.is_some()));
-        }
-        for pid in store.project_provider_overrides.keys() {
-            let already_covered = covered_override_keys.iter().any(|k| *k == pid.as_str())
-                || scope_ids
-                    .iter()
-                    .any(|(id, name, _)| id.eq_ignore_ascii_case(pid) || name.eq_ignore_ascii_case(pid));
-            if !already_covered {
-                scope_ids.push((pid.as_str(), format!("项目 {pid}"), true));
-            }
-        }
-
-        let mut scope_html = String::from(r#"<div class="v2-prov-scope-bar"><div class="v2-prov-scope-pills">"#);
-        for (sid, slabel, has_ov) in &scope_ids {
-            let act = if *sid == scope { " is-active" } else { "" };
-            let dot = if *has_ov {
-                r#"<span class="v2-scope-dot"></span>"#
-            } else {
-                ""
-            };
-            scope_html.push_str(&format!(
-                r#"<button type="button" class="v2-scope-pill{act}" data-bop="provider_ui:{}:set_scope">{}{dot}</button>"#,
-                escape_html(sid),
-                escape_html(slabel),
-            ));
-        }
-        scope_html.push_str("</div>");
-        if let Some((ov_key, _)) = active_ov_pair {
-            scope_html.push_str(&format!(
-                r#"<button type="button" class="text-link-mini" data-bop="provider:{}:clear_project_override">恢复继承</button>"#,
-                escape_html(ov_key)
-            ));
-        }
-        scope_html.push_str("</div>");
-        out.push_str(&scope_html);
-
-        let mut rows_html = String::new();
-        if is_ceo {
-            let slot = store.role_routing.get("ceo");
-            rows_html.push_str(&render_routing_row_html(
-                store,
-                "ceo",
-                scope_kind,
-                "ceo",
-                "CEO 交互总控",
-                false,
-                slot.map(|s| s.provider.as_str()).unwrap_or(""),
-                slot.map(|s| s.model.as_str()).unwrap_or(""),
-                slot.map(|s| s.effort.as_str()).unwrap_or(""),
-                slot.map(|s| s.failover_strategy.as_str()).unwrap_or(""),
-                slot.map(|s| s.fallback_provider.as_str()).unwrap_or(""),
-                slot.map(|s| s.fallback_model.as_str()).unwrap_or(""),
-                "",
-                "",
-            ));
-        } else {
-            let (def_p, def_m, role_map) = if is_proj {
-                if let Some((_, ov)) = active_ov_pair {
+fn render_routing_rows_scope(
+    store: &UiV2AppStore,
+    scope: &str,
+    scope_kind: V2RouteScopeKind,
+    active_ov_pair: Option<(&str, &ProjectProviderOverrideState)>,
+) -> String {
+    let is_proj = scope_kind == V2RouteScopeKind::Project;
+    let (def_p, def_m, role_map) = mux::mux2_lazy(
+        is_proj,
+        (),
+        |_| {
+            mux::mux_opt_lazy(
+                active_ov_pair,
+                |(_, ov)| {
                     (
                         ov.default_provider.as_str(),
                         ov.default_model.as_str(),
                         Some(&ov.subagent_defaults),
                     )
-                } else {
-                    ("", "", None)
-                }
-            } else {
-                (
-                    store.default_provider_id.as_str(),
-                    store.default_model_id.as_str(),
-                    Some(&store.role_routing),
-                )
-            };
-            let proj_def_p = if is_proj { def_p } else { "" };
-            let proj_def_m = if is_proj { def_m } else { "" };
-            rows_html.push_str(&render_routing_row_html(
-                store,
-                scope,
-                scope_kind,
-                "default",
-                if is_proj { "项目默认" } else { "默认" },
-                true,
-                def_p,
-                def_m,
-                "",
-                "",
-                "",
-                "",
-                proj_def_p,
-                proj_def_m,
-            ));
-            for role in V2_PROVIDER_ROLE_TABLE.iter().filter(|r| r.is_primary) {
-                let slot = role_map.and_then(|m| lookup_v2_role_slot(m, role.key));
-                rows_html.push_str(&render_routing_row_html(
+                },
+                || ("", "", None),
+            )
+        },
+        |_| {
+            (
+                store.default_provider_id.as_str(),
+                store.default_model_id.as_str(),
+                Some(&store.role_routing),
+            )
+        },
+    );
+    let proj_def_p = mux::mux2(is_proj, def_p, "");
+    let proj_def_m = mux::mux2(is_proj, def_m, "");
+    let mut rows_html = String::new();
+    rows_html.push_str(&render_routing_row_html(
+        store,
+        scope,
+        scope_kind,
+        "default",
+        mux::mux2(is_proj, "项目默认", "默认"),
+        true,
+        def_p,
+        def_m,
+        "",
+        "",
+        "",
+        "",
+        proj_def_p,
+        proj_def_m,
+    ));
+    for role in V2_PROVIDER_ROLE_TABLE.iter().filter(|r| r.is_primary) {
+        let slot = role_map.and_then(|m| lookup_v2_role_slot(m, role.key));
+        rows_html.push_str(&render_routing_row_html(
+            store,
+            scope,
+            scope_kind,
+            role.key,
+            role.label,
+            false,
+            slot.map(|s| s.provider.as_str()).unwrap_or(""),
+            slot.map(|s| s.model.as_str()).unwrap_or(""),
+            slot.map(|s| s.effort.as_str()).unwrap_or(""),
+            slot.map(|s| s.failover_strategy.as_str()).unwrap_or(""),
+            slot.map(|s| s.fallback_provider.as_str()).unwrap_or(""),
+            slot.map(|s| s.fallback_model.as_str()).unwrap_or(""),
+            proj_def_p,
+            proj_def_m,
+        ));
+    }
+    let more_lbl = mux::mux2(
+        store.provider_ui_show_more_roles,
+        "▾ 收起更多角色",
+        "▸ 更多角色（记忆审查 · 巡检 · 生图）",
+    );
+    rows_html.push_str(&format!(
+        r#"<tr class="v2-prov-more-row"><td colspan="4"><button type="button" class="text-link-mini" data-bop="provider_ui::toggle_more_roles">{more_lbl}</button></td></tr>"#
+    ));
+    for role in V2_PROVIDER_ROLE_TABLE.iter().filter(|r| !r.is_primary) {
+        let slot = role_map.and_then(|m| lookup_v2_role_slot(m, role.key));
+        let customized = slot.is_some_and(|s| {
+            !s.provider.is_empty()
+                || !s.model.is_empty()
+                || !s.effort.is_empty()
+                || !s.fallback_provider.is_empty()
+                || s.failover_strategy == "disabled"
+        });
+        let opened = store
+            .provider_ui_open_cell
+            .as_ref()
+            .is_some_and(|(_, k)| k == role.key);
+        let keep = store.provider_ui_show_more_roles || customized || opened;
+        rows_html.push_str(&mux::mux2_lazy(
+            keep,
+            (),
+            |_| {
+                render_routing_row_html(
                     store,
                     scope,
                     scope_kind,
@@ -1022,88 +1148,129 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
                     slot.map(|s| s.fallback_model.as_str()).unwrap_or(""),
                     proj_def_p,
                     proj_def_m,
-                ));
-            }
-            let more_lbl = if store.provider_ui_show_more_roles {
-                "▾ 收起更多角色"
-            } else {
-                "▸ 更多角色（记忆审查 · 巡检 · 生图）"
-            };
-            rows_html.push_str(&format!(
-                r#"<tr class="v2-prov-more-row"><td colspan="4"><button type="button" class="text-link-mini" data-bop="provider_ui::toggle_more_roles">{more_lbl}</button></td></tr>"#
-            ));
-            for role in V2_PROVIDER_ROLE_TABLE.iter().filter(|r| !r.is_primary) {
-                let slot = role_map.and_then(|m| lookup_v2_role_slot(m, role.key));
-                let customized = slot.is_some_and(|s| {
-                    !s.provider.is_empty()
-                        || !s.model.is_empty()
-                        || !s.effort.is_empty()
-                        || !s.fallback_provider.is_empty()
-                        || s.failover_strategy == "disabled"
-                });
-                let opened = store
-                    .provider_ui_open_cell
-                    .as_ref()
-                    .is_some_and(|(_, k)| k == role.key);
-                if store.provider_ui_show_more_roles || customized || opened {
-                    rows_html.push_str(&render_routing_row_html(
-                        store,
-                        scope,
-                        scope_kind,
-                        role.key,
-                        role.label,
-                        false,
-                        slot.map(|s| s.provider.as_str()).unwrap_or(""),
-                        slot.map(|s| s.model.as_str()).unwrap_or(""),
-                        slot.map(|s| s.effort.as_str()).unwrap_or(""),
-                        slot.map(|s| s.failover_strategy.as_str()).unwrap_or(""),
-                        slot.map(|s| s.fallback_provider.as_str()).unwrap_or(""),
-                        slot.map(|s| s.fallback_model.as_str()).unwrap_or(""),
-                        proj_def_p,
-                        proj_def_m,
-                    ));
-                }
-            }
-        }
-        out.push_str(&format!(
-            r#"<div class="v2-prov-table-wrap"><table class="v2-prov-table"><thead><tr><th scope="col">角色</th><th scope="col">模型 (Provider / Model)</th><th scope="col">思考档位</th><th scope="col">回退</th></tr></thead><tbody>{rows_html}</tbody></table></div>"#
+                )
+            },
+            |_| String::new(),
         ));
-        return;
     }
+    rows_html
+}
 
-    // Pool tab: compact 5-column table + inline ··· menu + single-page Add/Edit form.
-    out.push_str(
+fn render_routing_tab(store: &UiV2AppStore) -> String {
+    let scope = mux::mux2(
+        store.provider_ui_scope.is_empty(),
+        "global",
+        store.provider_ui_scope.as_str(),
+    );
+    let is_ceo = scope == "ceo";
+    let is_proj = scope != "global" && !is_ceo;
+    let scope_kind = mux::mux2(
+        is_ceo,
+        V2RouteScopeKind::Ceo,
+        mux::mux2(is_proj, V2RouteScopeKind::Project, V2RouteScopeKind::Global),
+    );
+    let active_ov_pair = mux::mux2_lazy(
+        is_proj,
+        (),
+        |_| resolve_v2_project_override(store, scope),
+        |_| None,
+    );
+
+    let mut covered_override_keys: Vec<&str> = Vec::new();
+    let mut scope_ids: Vec<(&str, String, bool)> = vec![
+        ("global", "全局".to_string(), false),
+        (
+            "ceo",
+            "CEO 独立路由".to_string(),
+            store
+                .role_routing
+                .get("ceo")
+                .is_some_and(|s| !s.provider.is_empty() || !s.model.is_empty()),
+        ),
+    ];
+    for p in &store.projects {
+        let matched_ov = resolve_v2_project_override(store, &p.id);
+        covered_override_keys.extend(matched_ov.map(|(ov_key, _)| ov_key));
+        scope_ids.push((p.id.as_str(), p.name.clone(), matched_ov.is_some()));
+    }
+    let missing_scopes: Vec<(&str, String, bool)> = store
+        .project_provider_overrides
+        .keys()
+        .filter(|pid| {
+            let covered = covered_override_keys.iter().any(|k| *k == pid.as_str());
+            let known = scope_ids
+                .iter()
+                .any(|(id, name, _)| id.eq_ignore_ascii_case(pid) || name.eq_ignore_ascii_case(pid));
+            !(covered || known)
+        })
+        .map(|pid| (pid.as_str(), format!("项目 {pid}"), true))
+        .collect();
+    scope_ids.extend(missing_scopes);
+
+    let mut scope_html =
+        String::from(r#"<div class="v2-prov-scope-bar"><div class="v2-prov-scope-pills">"#);
+    for (sid, slabel, has_ov) in &scope_ids {
+        let act = mux::mux2(*sid == scope, " is-active", "");
+        let dot = mux::mux2(*has_ov, r#"<span class="v2-scope-dot"></span>"#, "");
+        scope_html.push_str(&format!(
+            r#"<button type="button" class="v2-scope-pill{act}" data-bop="provider_ui:{}:set_scope">{}{dot}</button>"#,
+            escape_html(sid),
+            escape_html(slabel),
+        ));
+    }
+    scope_html.push_str("</div>");
+    scope_html.push_str(&mux::mux_opt_lazy(
+        active_ov_pair,
+        |(ov_key, _)| {
+            format!(
+                r#"<button type="button" class="text-link-mini" data-bop="provider:{}:clear_project_override">恢复继承</button>"#,
+                escape_html(ov_key)
+            )
+        },
+        String::new,
+    ));
+    scope_html.push_str("</div>");
+
+    let rows_html = mux::mux2_lazy(
+        is_ceo,
+        (),
+        |_| render_routing_rows_ceo(store),
+        |_| render_routing_rows_scope(store, scope, scope_kind, active_ov_pair),
+    );
+    format!(
+        r#"{scope_html}<div class="v2-prov-table-wrap"><table class="v2-prov-table"><thead><tr><th scope="col">角色</th><th scope="col">模型 (Provider / Model)</th><th scope="col">思考档位</th><th scope="col">回退</th></tr></thead><tbody>{rows_html}</tbody></table></div>"#
+    )
+}
+
+fn render_pool_tab(store: &UiV2AppStore) -> String {
+    let mut out = String::from(
         r#"<div class="v2-prov-pool-head"><span class="v2-prov-pool-title">连接池</span><div style="display:inline-flex;gap:6px;"><button type="button" class="chip-btn" data-bop="provider:all:health_probe">全部探活</button><button type="button" class="chip-btn is-active" data-bop="provider_ui:pool_add:open_cell">+ 添加</button></div></div>"#,
     );
 
     let mut pool_rows = String::new();
     for p in &store.provider_pool {
         let is_cur = p.id == store.default_provider_id;
-        let dot_cls = if !p.enabled {
-            "off"
-        } else if p.healthy {
-            "ok"
-        } else {
-            "prob"
-        };
+        let dot_cls = mux::mux2(
+            !p.enabled,
+            "off",
+            mux::mux2(p.healthy, "ok", "prob"),
+        );
         let pid_esc = escape_html(&p.id);
-        let def_tag = if is_cur {
-            r#"<span class="v2-prov-def-tag">默认</span>"#
-        } else {
-            ""
-        };
-        let type_lbl = if p.kind == "http" && !p.protocol.is_empty() {
-            format!("HTTP · {}", p.protocol)
-        } else {
-            p.kind.clone()
-        };
-        let status_txt = if !p.quota_note.is_empty() {
-            p.quota_note.clone()
-        } else if p.enabled {
-            "可用".to_string()
-        } else {
-            "已停用".to_string()
-        };
+        let def_tag = mux::mux2(
+            is_cur,
+            r#"<span class="v2-prov-def-tag">默认</span>"#,
+            "",
+        );
+        let type_lbl = mux::mux2_owned(
+            p.kind == "http" && !p.protocol.is_empty(),
+            format!("HTTP · {}", p.protocol),
+            p.kind.clone(),
+        );
+        let status_txt = mux::mux2_owned(
+            !p.quota_note.is_empty(),
+            p.quota_note.clone(),
+            mux::mux2_owned(p.enabled, "可用".to_string(), "已停用".to_string()),
+        );
         pool_rows.push_str(&format!(
             r#"<tr><td><span class="dot {dot_cls}"></span></td><td><strong>{}</strong>{def_tag}<span class="v2-pick-meta"> {pid_esc}</span></td><td class="v2-pick-meta">{}</td><td class="is-num">{}</td><td class="v2-pick-meta">{}</td><td class="is-ops"><button type="button" class="chip-btn" data-bop="provider_ui:pool_edit:open_cell" data-bop-arg1="{pid_esc}">编辑</button><button type="button" class="chip-btn" data-bop="provider_ui:pool_menu:open_cell" data-bop-arg1="{pid_esc}">···</button></td></tr>"#,
             escape_html(&p.label),
@@ -1111,31 +1278,75 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
             p.models.len(),
             escape_html(&status_txt),
         ));
-        if store
+        let menu_open = store
             .provider_ui_open_cell
             .as_ref()
-            .is_some_and(|(k, id)| k == "pool_menu" && id == &p.id)
-        {
-            let mut btns = Vec::new();
-            if !is_cur && p.enabled {
-                btns.push(render_chip_btn(&ChipBtn::bop("设为默认", &format!("provider:{pid_esc}:set_defaults"), None, false)));
-            }
-            btns.push(render_chip_btn(&ChipBtn::bop("探针验证", &format!("provider:{pid_esc}:probe"), Some(&p.kind), false)));
-            btns.push(render_chip_btn(&ChipBtn::bop("拉取模型", &format!("provider:{pid_esc}:discover_models"), Some(&p.kind), false)));
-            if p.kind.contains("oauth") {
-                btns.push(render_chip_btn(&ChipBtn::bop("导入本机凭证", &format!("provider:{pid_esc}:oauth_import_local"), None, false)));
-                btns.push(render_chip_btn(&ChipBtn::bop("浏览器 OAuth", &format!("provider:{pid_esc}:oauth_start"), None, false)));
-            }
-            btns.push(render_chip_btn(&ChipBtn::bop("移除", &format!("provider:{pid_esc}:delete"), None, false)));
-            pool_rows.push_str(&format!(
-                r#"<tr class="v2-prov-popover-row"><td colspan="6"><div class="v2-prov-menu-strip">{}</div></td></tr>"#,
-                btns.join("")
-            ));
-        }
+            .is_some_and(|(k, id)| k == "pool_menu" && id == &p.id);
+        pool_rows.push_str(&mux::mux2_lazy(
+            menu_open,
+            (),
+            |_| {
+                let mut btns = Vec::new();
+                btns.extend(mux::mux2_owned(
+                    !is_cur && p.enabled,
+                    vec![render_chip_btn(&ChipBtn::bop(
+                        "设为默认",
+                        &format!("provider:{pid_esc}:set_defaults"),
+                        None,
+                        false,
+                    ))],
+                    Vec::new(),
+                ));
+                btns.push(render_chip_btn(&ChipBtn::bop(
+                    "探针验证",
+                    &format!("provider:{pid_esc}:probe"),
+                    Some(&p.kind),
+                    false,
+                )));
+                btns.push(render_chip_btn(&ChipBtn::bop(
+                    "拉取模型",
+                    &format!("provider:{pid_esc}:discover_models"),
+                    Some(&p.kind),
+                    false,
+                )));
+                btns.extend(mux::mux2_owned(
+                    p.kind.contains("oauth"),
+                    vec![
+                        render_chip_btn(&ChipBtn::bop(
+                            "导入本机凭证",
+                            &format!("provider:{pid_esc}:oauth_import_local"),
+                            None,
+                            false,
+                        )),
+                        render_chip_btn(&ChipBtn::bop(
+                            "浏览器 OAuth",
+                            &format!("provider:{pid_esc}:oauth_start"),
+                            None,
+                            false,
+                        )),
+                    ],
+                    Vec::new(),
+                ));
+                btns.push(render_chip_btn(&ChipBtn::bop(
+                    "移除",
+                    &format!("provider:{pid_esc}:delete"),
+                    None,
+                    false,
+                )));
+                format!(
+                    r#"<tr class="v2-prov-popover-row"><td colspan="6"><div class="v2-prov-menu-strip">{}</div></td></tr>"#,
+                    btns.join("")
+                )
+            },
+            |_| String::new(),
+        ));
     }
-    if store.provider_pool.is_empty() {
-        pool_rows.push_str(r#"<tr><td colspan="6" class="v2-pick-empty">连接池为空</td></tr>"#);
-    }
+    pool_rows.push_str(&mux::mux2_lazy(
+        store.provider_pool.is_empty(),
+        (),
+        |_| r#"<tr><td colspan="6" class="v2-pick-empty">连接池为空</td></tr>"#.to_string(),
+        |_| String::new(),
+    ));
     out.push_str(&format!(
         r#"<div class="v2-prov-table-wrap"><table class="v2-prov-pool-table"><thead><tr><th scope="col">状态</th><th scope="col">名称</th><th scope="col">类型</th><th scope="col" class="is-num">模型</th><th scope="col">额度 / 状态</th><th scope="col" class="is-ops">操作</th></tr></thead><tbody>{pool_rows}</tbody></table></div>"#
     ));
@@ -1144,49 +1355,400 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
         .provider_ui_open_cell
         .as_ref()
         .filter(|(k, _)| k == "pool_add" || k == "pool_edit");
-    if let Some((kind_key, edit_id)) = editor_open {
-        let existing = if kind_key == "pool_edit" {
-            store.provider_pool.iter().find(|p| p.id == *edit_id)
-        } else {
-            None
-        };
-        let (id_val, lbl_val, base_val, model_val, maxtok_val) = match existing {
-            Some(p) => (
-                escape_html(&p.id),
-                escape_html(&p.label),
-                escape_html(&p.base_url),
-                escape_html(p.models.first().map(String::as_str).unwrap_or("")),
-                p.max_tokens.max(1024),
-            ),
-            None => (String::new(), String::new(), String::new(), String::new(), 32768),
-        };
-        let adv_lbl = if store.provider_ui_show_advanced {
-            "▾ 收起高级选项"
-        } else {
-            "▸ 高级选项"
-        };
-        let adv_html = if store.provider_ui_show_advanced {
+    out.push_str(&mux::mux_opt_lazy(
+        editor_open,
+        |(kind_key, edit_id)| {
+            let existing = mux::mux2_lazy(
+                kind_key == "pool_edit",
+                (),
+                |_| store.provider_pool.iter().find(|p| p.id == *edit_id),
+                |_| None,
+            );
+            let (id_val, lbl_val, base_val, model_val, maxtok_val) = mux::mux_opt_lazy(
+                existing,
+                |p| {
+                    (
+                        escape_html(&p.id),
+                        escape_html(&p.label),
+                        escape_html(&p.base_url),
+                        escape_html(p.models.first().map(String::as_str).unwrap_or("")),
+                        p.max_tokens.max(1024),
+                    )
+                },
+                || {
+                    (
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        32768,
+                    )
+                },
+            );
+            let adv_lbl = mux::mux2(
+                store.provider_ui_show_advanced,
+                "▾ 收起高级选项",
+                "▸ 高级选项",
+            );
+            let adv_html = mux::mux2_owned(
+                store.provider_ui_show_advanced,
+                format!(
+                    r#"<div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-model" class="mono-input" style="margin-top:0;flex:1;" value="{model_val}" placeholder="默认模型 ID" autocomplete="off" /><input type="number" id="input-prov-maxtok" class="mono-input" style="margin-top:0;width:108px;" value="{maxtok_val}" min="1024" max="262144" title="maxTokens" /></div>"#
+                ),
+                format!(
+                    r#"<input type="hidden" id="input-prov-model" value="{model_val}" /><input type="hidden" id="input-prov-maxtok" value="{maxtok_val}" />"#
+                ),
+            );
             format!(
-                r#"<div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-model" class="mono-input" style="margin-top:0;flex:1;" value="{model_val}" placeholder="默认模型 ID" autocomplete="off" /><input type="number" id="input-prov-maxtok" class="mono-input" style="margin-top:0;width:108px;" value="{maxtok_val}" min="1024" max="262144" title="maxTokens" /></div>"#
+                r#"<div class="group-box" style="margin-top:10px;"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><strong style="font-size:12px;">{}</strong><button type="button" class="text-link-mini" data-bop="provider_ui::close_cell">取消</button></div><div style="display:flex;gap:6px;"><input type="text" id="input-prov-id" class="mono-input" style="margin-top:0;flex:1;" value="{id_val}" placeholder="Provider ID" autocomplete="off" /><input type="text" id="input-prov-label" class="mono-input" style="margin-top:0;flex:1;" value="{lbl_val}" placeholder="显示名称" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><select id="input-prov-kind" class="mono-input" style="margin-top:0;flex:1;"><option value="http" selected>HTTP</option><option value="codex-oauth">Codex OAuth</option><option value="agy">AGY</option><option value="pi">Pi</option></select><select id="input-prov-proto" class="mono-input" style="margin-top:0;flex:1;"><option value="responses" selected>responses</option><option value="chat-completions">chat-completions</option><option value="anthropic-messages">anthropic-messages</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-base" class="mono-input" style="margin-top:0;flex:1;" value="{base_val}" placeholder="Base URL" autocomplete="off" /><input type="password" id="input-prov-key" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Key（可选）" autocomplete="new-password" /></div><div style="margin-top:6px;"><button type="button" class="text-link-mini" data-bop="provider_ui::toggle_advanced">{adv_lbl}</button></div>{adv_html}<div style="display:flex;justify-content:flex-end;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop-form="provider-upsert" style="background:#ffffff;color:#000000;font-weight:650;">保存</button></div></div></div>"#,
+                mux::mux2_owned(
+                    existing.is_some(),
+                    format!("编辑 {id_val}"),
+                    "添加 Provider".to_string()
+                )
             )
-        } else {
-            format!(
-                r#"<input type="hidden" id="input-prov-model" value="{model_val}" /><input type="hidden" id="input-prov-maxtok" value="{maxtok_val}" />"#
-            )
-        };
-        out.push_str(&format!(
-            r#"<div class="group-box" style="margin-top:10px;"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><strong style="font-size:12px;">{}</strong><button type="button" class="text-link-mini" data-bop="provider_ui::close_cell">取消</button></div><div style="display:flex;gap:6px;"><input type="text" id="input-prov-id" class="mono-input" style="margin-top:0;flex:1;" value="{id_val}" placeholder="Provider ID" autocomplete="off" /><input type="text" id="input-prov-label" class="mono-input" style="margin-top:0;flex:1;" value="{lbl_val}" placeholder="显示名称" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><select id="input-prov-kind" class="mono-input" style="margin-top:0;flex:1;"><option value="http" selected>HTTP</option><option value="codex-oauth">Codex OAuth</option><option value="agy">AGY</option><option value="pi">Pi</option></select><select id="input-prov-proto" class="mono-input" style="margin-top:0;flex:1;"><option value="responses" selected>responses</option><option value="chat-completions">chat-completions</option><option value="anthropic-messages">anthropic-messages</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-base" class="mono-input" style="margin-top:0;flex:1;" value="{base_val}" placeholder="Base URL" autocomplete="off" /><input type="password" id="input-prov-key" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Key（可选）" autocomplete="new-password" /></div><div style="margin-top:6px;"><button type="button" class="text-link-mini" data-bop="provider_ui::toggle_advanced">{adv_lbl}</button></div>{adv_html}<div style="display:flex;justify-content:flex-end;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop-form="provider-upsert" style="background:#ffffff;color:#000000;font-weight:650;">保存</button></div></div></div>"#,
-            if existing.is_some() { format!("编辑 {id_val}") } else { "添加 Provider".to_string() }
+        },
+        String::new,
+    ));
+    out
+}
+
+fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
+    let tab = mux::mux2(store.provider_ui_tab == "pool", "pool", "routing");
+    let mut tabs_html = String::from(r#"<div class="v2-prov-subtabs" role="tablist">"#);
+    for t in V2_PROVIDER_SUB_TAB_TABLE {
+        let act = mux::mux2(t.key == tab, " is-active", "");
+        tabs_html.push_str(&format!(
+            r#"<button type="button" role="tab" class="v2-scope-pill{act}" data-bop="provider_ui:{}:set_tab">{}</button>"#,
+            t.key, t.label
         ));
     }
+    tabs_html.push_str("</div>");
+    out.push_str(&tabs_html);
+    out.push_str(&mux::mux2_lazy(
+        tab == "routing",
+        (),
+        |_| render_routing_tab(store),
+        |_| render_pool_tab(store),
+    ));
+}
+
+fn render_channels_sub_tab(store: &UiV2AppStore) -> String {
+    let qq_rows = vec![
+        PlanarGroupRow {
+            leading_icon: Some((
+                IconId::SysQqbot,
+                mux::mux2(
+                    store.remote_flags.qq_gateway_on,
+                    DotSemantic::Normal,
+                    DotSemantic::Abnormal,
+                ),
+            )),
+            title: "QQ Bot 双向指令网关".into(),
+            subtitle: Some("凭据权限 0600 落盘隔离 · 零明文回显".into()),
+            trailing_text: Some(
+                mux::mux2(
+                    store.remote_flags.qq_gateway_on,
+                    "在线正常 · 停用",
+                    "已停用 · 启动",
+                )
+                .into(),
+            ),
+            trailing_dot: mux::mux2(
+                store.remote_flags.qq_gateway_on,
+                DotSemantic::Normal,
+                DotSemantic::Abnormal,
+            ),
+            action_attr: Some(("data-remote-flag".into(), "qq_gateway".into())),
+            highlighted: false,
+        },
+        PlanarGroupRow::interactive(
+            Some((IconId::SysQqbot, DotSemantic::Normal)),
+            "生成 QQ Bot 一次性绑定配对码",
+            Some("用于在 QQ 机器人私聊中绑定当前总控身份".into()),
+            "生成 ›",
+            "data-bop",
+            "qqbot:global:pair_code",
+        ),
+        PlanarGroupRow::static_kv(
+            "跨机 ZTerm 隧道代理 (/acp)",
+            "协议 v1 已就绪",
+            DotSemantic::Normal,
+        ),
+    ];
+    render_planar_group_box(&qq_rows)
+}
+
+fn render_safety_sub_tab(store: &UiV2AppStore) -> String {
+    let pending_rows = mux::mux2_lazy(
+        store.daemon_permissions.is_empty(),
+        (),
+        |_| {
+            let pending_text = mux::mux2(
+                store.live_sync_enabled,
+                "正在读取实时权限...",
+                "未连接守护进程",
+            );
+            vec![PlanarGroupRow::static_kv(
+                "宿主机系统权限探测 (daemon.permissions)",
+                pending_text,
+                DotSemantic::None,
+            )]
+        },
+        |_| {
+            let mut rows = Vec::new();
+            for perm in &store.daemon_permissions {
+                let granted = perm.status == "granted" || perm.status == "not_applicable";
+                let dot = mux::mux2(
+                    perm.needs_restart || (!granted && perm.required),
+                    DotSemantic::Abnormal,
+                    mux::mux2(granted, DotSemantic::Normal, DotSemantic::None),
+                );
+                let subtitle = mux::mux2_owned(
+                    !perm.reason.is_empty(),
+                    Some(perm.reason.clone()),
+                    None,
+                );
+                let restart_row = PlanarGroupRow::interactive(
+                    Some((IconId::ToolGuard, DotSemantic::Abnormal)),
+                    perm.name.clone(),
+                    subtitle.clone(),
+                    "需重启生效 ›",
+                    "data-bop",
+                    "daemon:local:restart",
+                );
+                let activate_row = PlanarGroupRow::interactive(
+                    Some((IconId::ToolGuard, dot)),
+                    perm.name.clone(),
+                    subtitle.clone(),
+                    "请求授权 ›",
+                    "data-bop",
+                    format!("daemon:{}:permission_activate", perm.id),
+                );
+                let label = mux::mux2(
+                    perm.status == "granted",
+                    "已授权",
+                    mux::mux2(perm.status == "not_applicable", "免授权", "未授权"),
+                );
+                let static_row = PlanarGroupRow {
+                    leading_icon: Some((IconId::ToolGuard, dot)),
+                    title: perm.name.clone(),
+                    subtitle,
+                    trailing_text: Some(label.into()),
+                    trailing_dot: dot,
+                    action_attr: None,
+                    highlighted: false,
+                };
+                rows.push(mux::mux2_owned(
+                    perm.needs_restart,
+                    restart_row,
+                    mux::mux2_owned(!granted && perm.can_activate, activate_row, static_row),
+                ));
+            }
+            rows.extend(mux::mux2_owned(
+                store.daemon_permissions_any_needs_restart,
+                vec![PlanarGroupRow::interactive(
+                    Some((IconId::ActRerun, DotSemantic::Abnormal)),
+                    "重启守护进程以应用最新系统权限",
+                    Some("触发无损冻结并自重启 (daemon.restart)".into()),
+                    "立即重启 ›",
+                    "data-bop",
+                    "daemon:local:restart",
+                )],
+                Vec::new(),
+            ));
+            rows
+        },
+    );
+    let mut safety_rows = pending_rows;
+    safety_rows.push(PlanarGroupRow {
+        leading_icon: Some((
+            IconId::ToolGuard,
+            mux::mux2(
+                store.remote_flags.sandbox_fence_on,
+                DotSemantic::Normal,
+                DotSemantic::Abnormal,
+            ),
+        )),
+        title: "破坏性命令与系统目录写守卫 (/api/safety-guard)".into(),
+        subtitle: Some("拦截高危删除与受保护系统/凭据目录改写".into()),
+        trailing_text: Some(
+            mux::mux2(
+                store.remote_flags.sandbox_fence_on,
+                "强制保护中",
+                "已放宽",
+            )
+            .into(),
+        ),
+        trailing_dot: mux::mux2(
+            store.remote_flags.sandbox_fence_on,
+            DotSemantic::Normal,
+            DotSemantic::Abnormal,
+        ),
+        action_attr: Some(("data-remote-flag".into(), "sandbox_fence".into())),
+        highlighted: false,
+    });
+    let mut out = render_planar_group_box(&safety_rows);
+    out.push_str(&render_sec_label(
+        &format!(
+            "本地机器密码保险箱（0600 隔离 · 已存 {} 台）",
+            store.vault_entries.len()
+        ),
+        "Vault",
+    ));
+    out.push_str(&mux::mux2_lazy(
+        store.vault_entries.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            let v_rows: Vec<PlanarGroupRow> = store
+                .vault_entries
+                .iter()
+                .map(|v| {
+                    PlanarGroupRow::interactive(
+                        Some((IconId::ToolGuard, DotSemantic::Normal)),
+                        format!("{} ({})", v.label, v.device_key),
+                        Some(v.badges.clone()),
+                        "删除 ×",
+                        "data-bop",
+                        format!("vault:{}:delete", v.device_key),
+                    )
+                })
+                .collect();
+            render_planar_group_box(&v_rows)
+        },
+    ));
+    out.push_str(
+        r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">新增/更新机器 sudo & SSH 凭证（仅存本机 ~/.humanagent/security/machine-vault.json）</div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-vault-dev" class="mono-input" style="margin-top:0;flex:1;" placeholder="机器标识 (如 hk-vps)" autocomplete="off" /><input type="text" id="input-vault-user" class="mono-input" style="margin-top:0;flex:1;" placeholder="账号 (如 root)" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="password" id="input-vault-pw" class="mono-input" style="margin-top:0;flex:1;" placeholder="sudo / SSH 密码（绝不回传明文）" autocomplete="new-password" /><button type="button" class="mini-pill-action" data-bop-form="vault-save" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">保存保险箱</button></div></div></div>"#,
+    );
+    out
+}
+
+fn render_ota_sub_tab(store: &UiV2AppStore) -> String {
+    let staged_label = store
+        .remote_flags
+        .ota_staged_version
+        .as_deref()
+        .unwrap_or("无待切换版本");
+    let has_staged = store.remote_flags.ota_staged_version.is_some();
+    let ota_rows = vec![
+        PlanarGroupRow::static_kv(
+            "当前运行守护进程版本",
+            store.remote_flags.active_daemon_version.clone(),
+            DotSemantic::Normal,
+        ),
+        PlanarGroupRow {
+            leading_icon: Some((
+                IconId::SysOta,
+                mux::mux2(has_staged, DotSemantic::Normal, DotSemantic::None),
+            )),
+            title: format!("待生效热更新包：{staged_label}"),
+            subtitle: Some("无暴力重启 · 确认后原子切换并重启守护进程".into()),
+            trailing_text: Some(
+                mux::mux2(has_staged, "确认更新重启 ›", "已是最新").into(),
+            ),
+            trailing_dot: DotSemantic::None,
+            action_attr: mux::mux2_owned(
+                has_staged,
+                Some(("data-remote-flag".into(), "apply_ota".into())),
+                None,
+            ),
+            highlighted: has_staged,
+        },
+        PlanarGroupRow::static_kv(
+            format!("LKG 双备份灾备 ({})", store.remote_flags.lkg_backup_version),
+            "CLI: humanagent-rs daemon rollback",
+            DotSemantic::Normal,
+        ),
+    ];
+    render_planar_group_box(&ota_rows)
+}
+
+fn render_server_sub_tab(store: &UiV2AppStore, sub: &str) -> String {
+    mux::mux2_lazy(
+        sub == "providers",
+        (),
+        |_| {
+            let mut out = String::new();
+            render_providers_sub_tab(store, &mut out);
+            out
+        },
+        |_| {
+            mux::mux2_lazy(
+                sub == "mcp",
+                (),
+                |_| {
+                    render_mcp_picker_chip(
+                        &store.mcp_servers,
+                        &store.mcp_candidates,
+                        &store.selected_mcp_servers,
+                        true,
+                    )
+                },
+                |_| {
+                    mux::mux2_lazy(
+                        sub == "channels",
+                        (),
+                        |_| render_channels_sub_tab(store),
+                        |_| {
+                            mux::mux2_lazy(
+                                sub == "safety",
+                                (),
+                                |_| render_safety_sub_tab(store),
+                                |_| {
+                                    mux::mux2_lazy(
+                                        sub == "ota",
+                                        (),
+                                        |_| render_ota_sub_tab(store),
+                                        |_| String::new(),
+                                    )
+                                },
+                            )
+                        },
+                    )
+                },
+            )
+        },
+    )
+}
+
+fn render_settings_client(store: &UiV2AppStore) -> String {
+    render_endpoint_account_chip(&store.conn, &store.hosts, store.auth_issue)
+}
+
+fn render_settings_server(store: &UiV2AppStore) -> String {
+    let sub = mux::mux2(
+        SERVER_SUB_TABS
+            .iter()
+            .any(|t| t.key == store.drawer.settings_server_tab),
+        store.drawer.settings_server_tab.as_str(),
+        "providers",
+    );
+    let mut out = format!(
+        r#"<div style="margin:10px 0;">{}</div>"#,
+        render_pill_tab_strip("data-server-tab", SERVER_SUB_TABS, sub)
+    );
+    let host_name = store
+        .hosts
+        .iter()
+        .find(|h| h.host_id == store.conn.connected_host_id)
+        .map(|h| h.display_name.as_str())
+        .unwrap_or(&store.conn.connected_host_id);
+    out.push_str(&render_sec_label(
+        &format!("当前所连远端服务器：{host_name}"),
+        &store.remote_flags.active_daemon_version,
+    ));
+    out.push_str(&render_server_sub_tab(store, sub));
+    out
 }
 
 fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
     let store = vm.store;
-    let active_tier_key = match vm.layer {
-        SettingsLayer::ClientConnectionAndAccount => "client",
-        SettingsLayer::RemoteServerAndProviders => "server",
-    };
+    let active_tier_key = mux::mux2(
+        vm.layer == SettingsLayer::ClientConnectionAndAccount,
+        "client",
+        "server",
+    );
 
     let mut out = String::with_capacity(7600);
     out.push_str(&render_two_tier_switcher(
@@ -1202,274 +1764,12 @@ fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
         active_tier_key,
     ));
 
-    match vm.layer {
-        SettingsLayer::ClientConnectionAndAccount => {
-            out.push_str(&render_endpoint_account_chip(
-                &store.conn,
-                &store.hosts,
-                store.auth_issue,
-            ));
-        }
-        SettingsLayer::RemoteServerAndProviders => {
-            let sub = if SERVER_SUB_TABS
-                .iter()
-                .any(|t| t.key == store.drawer.settings_server_tab)
-            {
-                store.drawer.settings_server_tab.as_str()
-            } else {
-                "providers"
-            };
-            out.push_str(&format!(
-                r#"<div style="margin:10px 0;">{}</div>"#,
-                render_pill_tab_strip("data-server-tab", SERVER_SUB_TABS, sub)
-            ));
-
-            let host_name = store
-                .hosts
-                .iter()
-                .find(|h| h.host_id == store.conn.connected_host_id)
-                .map(|h| h.display_name.as_str())
-                .unwrap_or(&store.conn.connected_host_id);
-            out.push_str(&render_sec_label(&format!("当前所连远端服务器：{host_name}"), &store.remote_flags.active_daemon_version));
-
-            match sub {
-                "providers" => {
-                    render_providers_sub_tab(store, &mut out);
-                }
-                "mcp" => {
-                    out.push_str(&render_mcp_picker_chip(
-                        &store.mcp_servers,
-                        &store.mcp_candidates,
-                        &store.selected_mcp_servers,
-                        true,
-                    ));
-                }
-                "channels" => {
-                    let qq_rows = vec![
-                        PlanarGroupRow {
-                            leading_icon: Some((
-                                IconId::SysQqbot,
-                                if store.remote_flags.qq_gateway_on {
-                                    DotSemantic::Normal
-                                } else {
-                                    DotSemantic::Abnormal
-                                },
-                            )),
-                            title: "QQ Bot 双向指令网关".into(),
-                            subtitle: Some("凭据权限 0600 落盘隔离 · 零明文回显".into()),
-                            trailing_text: Some(
-                                if store.remote_flags.qq_gateway_on {
-                                    "在线正常 · 停用"
-                                } else {
-                                    "已停用 · 启动"
-                                }
-                                .into(),
-                            ),
-                            trailing_dot: if store.remote_flags.qq_gateway_on {
-                                DotSemantic::Normal
-                            } else {
-                                DotSemantic::Abnormal
-                            },
-                            action_attr: Some(("data-remote-flag".into(), "qq_gateway".into())),
-                            highlighted: false,
-                        },
-                        PlanarGroupRow::interactive(
-                            Some((IconId::SysQqbot, DotSemantic::Normal)),
-                            "生成 QQ Bot 一次性绑定配对码",
-                            Some("用于在 QQ 机器人私聊中绑定当前总控身份".into()),
-                            "生成 ›",
-                            "data-bop",
-                            "qqbot:global:pair_code",
-                        ),
-                        PlanarGroupRow::static_kv(
-                            "跨机 ZTerm 隧道代理 (/acp)",
-                            "协议 v1 已就绪",
-                            DotSemantic::Normal,
-                        ),
-                    ];
-                    out.push_str(&render_planar_group_box(&qq_rows));
-                }
-                "safety" => {
-                    let mut safety_rows = Vec::new();
-                    if store.daemon_permissions.is_empty() {
-                        let pending_text = if store.live_sync_enabled {
-                            "正在读取实时权限..."
-                        } else {
-                            "未连接守护进程"
-                        };
-                        safety_rows.push(PlanarGroupRow::static_kv(
-                            "宿主机系统权限探测 (daemon.permissions)",
-                            pending_text,
-                            DotSemantic::None,
-                        ));
-                    } else {
-                        for perm in &store.daemon_permissions {
-                            let granted =
-                                perm.status == "granted" || perm.status == "not_applicable";
-                            let dot = if perm.needs_restart || (!granted && perm.required) {
-                                DotSemantic::Abnormal
-                            } else if granted {
-                                DotSemantic::Normal
-                            } else {
-                                DotSemantic::None
-                            };
-                            let subtitle = if !perm.reason.is_empty() {
-                                Some(perm.reason.clone())
-                            } else {
-                                None
-                            };
-                            if perm.needs_restart {
-                                safety_rows.push(PlanarGroupRow::interactive(
-                                    Some((IconId::ToolGuard, DotSemantic::Abnormal)),
-                                    perm.name.clone(),
-                                    subtitle,
-                                    "需重启生效 ›",
-                                    "data-bop",
-                                    "daemon:local:restart",
-                                ));
-                            } else if !granted && perm.can_activate {
-                                safety_rows.push(PlanarGroupRow::interactive(
-                                    Some((IconId::ToolGuard, dot)),
-                                    perm.name.clone(),
-                                    subtitle,
-                                    "请求授权 ›",
-                                    "data-bop",
-                                    format!("daemon:{}:permission_activate", perm.id),
-                                ));
-                            } else {
-                                let label = if perm.status == "granted" {
-                                    "已授权"
-                                } else if perm.status == "not_applicable" {
-                                    "免授权"
-                                } else {
-                                    "未授权"
-                                };
-                                safety_rows.push(PlanarGroupRow {
-                                    leading_icon: Some((IconId::ToolGuard, dot)),
-                                    title: perm.name.clone(),
-                                    subtitle,
-                                    trailing_text: Some(label.into()),
-                                    trailing_dot: dot,
-                                    action_attr: None,
-                                    highlighted: false,
-                                });
-                            }
-                        }
-                        if store.daemon_permissions_any_needs_restart {
-                            safety_rows.push(PlanarGroupRow::interactive(
-                                Some((IconId::ActRerun, DotSemantic::Abnormal)),
-                                "重启守护进程以应用最新系统权限",
-                                Some("触发无损冻结并自重启 (daemon.restart)".into()),
-                                "立即重启 ›",
-                                "data-bop",
-                                "daemon:local:restart",
-                            ));
-                        }
-                    }
-                    safety_rows.push(PlanarGroupRow {
-                        leading_icon: Some((
-                            IconId::ToolGuard,
-                            if store.remote_flags.sandbox_fence_on {
-                                DotSemantic::Normal
-                            } else {
-                                DotSemantic::Abnormal
-                            },
-                        )),
-                        title: "破坏性命令与系统目录写守卫 (/api/safety-guard)".into(),
-                        subtitle: Some("拦截高危删除与受保护系统/凭据目录改写".into()),
-                        trailing_text: Some(
-                            if store.remote_flags.sandbox_fence_on {
-                                "强制保护中"
-                            } else {
-                                "已放宽"
-                            }
-                            .into(),
-                        ),
-                        trailing_dot: if store.remote_flags.sandbox_fence_on {
-                            DotSemantic::Normal
-                        } else {
-                            DotSemantic::Abnormal
-                        },
-                        action_attr: Some(("data-remote-flag".into(), "sandbox_fence".into())),
-                        highlighted: false,
-                    });
-                    out.push_str(&render_planar_group_box(&safety_rows));
-
-                    out.push_str(&render_sec_label(&format!("本地机器密码保险箱（0600 隔离 · 已存 {} 台）", store.vault_entries.len()), "Vault"));
-                    if !store.vault_entries.is_empty() {
-                        let v_rows: Vec<PlanarGroupRow> = store
-                            .vault_entries
-                            .iter()
-                            .map(|v| {
-                                PlanarGroupRow::interactive(
-                                    Some((IconId::ToolGuard, DotSemantic::Normal)),
-                                    format!("{} ({})", v.label, v.device_key),
-                                    Some(v.badges.clone()),
-                                    "删除 ×",
-                                    "data-bop",
-                                    format!("vault:{}:delete", v.device_key),
-                                )
-                            })
-                            .collect();
-                        out.push_str(&render_planar_group_box(&v_rows));
-                    }
-                    out.push_str(
-                        r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">新增/更新机器 sudo & SSH 凭证（仅存本机 ~/.humanagent/security/machine-vault.json）</div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-vault-dev" class="mono-input" style="margin-top:0;flex:1;" placeholder="机器标识 (如 hk-vps)" autocomplete="off" /><input type="text" id="input-vault-user" class="mono-input" style="margin-top:0;flex:1;" placeholder="账号 (如 root)" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="password" id="input-vault-pw" class="mono-input" style="margin-top:0;flex:1;" placeholder="sudo / SSH 密码（绝不回传明文）" autocomplete="new-password" /><button type="button" class="mini-pill-action" data-bop-form="vault-save" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">保存保险箱</button></div></div></div>"#,
-                    );
-                }
-                "ota" => {
-                    let staged_label = store
-                        .remote_flags
-                        .ota_staged_version
-                        .as_deref()
-                        .unwrap_or("无待切换版本");
-                    let has_staged = store.remote_flags.ota_staged_version.is_some();
-                    let ota_rows = vec![
-                        PlanarGroupRow::static_kv(
-                            "当前运行守护进程版本",
-                            store.remote_flags.active_daemon_version.clone(),
-                            DotSemantic::Normal,
-                        ),
-                        PlanarGroupRow {
-                            leading_icon: Some((
-                                IconId::SysOta,
-                                if has_staged {
-                                    DotSemantic::Normal
-                                } else {
-                                    DotSemantic::None
-                                },
-                            )),
-                            title: format!("待生效热更新包：{staged_label}"),
-                            subtitle: Some("无暴力重启 · 确认后原子切换并重启守护进程".into()),
-                            trailing_text: Some(
-                                if has_staged {
-                                    "确认更新重启 ›"
-                                } else {
-                                    "已是最新"
-                                }
-                                .into(),
-                            ),
-                            trailing_dot: DotSemantic::None,
-                            action_attr: if has_staged {
-                                Some(("data-remote-flag".into(), "apply_ota".into()))
-                            } else {
-                                None
-                            },
-                            highlighted: has_staged,
-                        },
-                        PlanarGroupRow::static_kv(
-                            format!("LKG 双备份灾备 ({})", store.remote_flags.lkg_backup_version),
-                            "CLI: humanagent-rs daemon rollback",
-                            DotSemantic::Normal,
-                        ),
-                    ];
-                    out.push_str(&render_planar_group_box(&ota_rows));
-                }
-                _ => {}
-            }
-        }
-    }
-
+    out.push_str(&mux::mux2_lazy(
+        vm.layer == SettingsLayer::ClientConnectionAndAccount,
+        (),
+        |_| render_settings_client(store),
+        |_| render_settings_server(store),
+    ));
     Ok(out)
 }
 
