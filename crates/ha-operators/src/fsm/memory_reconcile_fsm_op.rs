@@ -1,12 +1,13 @@
+// @chip:circuit-pure
 //! Pure Table-Driven FSM Operator for Memory Reconcile Runs and Conflict Adjudication.
 //!
 //! Replaces raw string status checks (`"running"`, `"open"`, `"resolved_bug"`, `"resolved_memory"`,
 //! `"dismissed"`) in `ha-runtime/src/memory/reconcile.rs` with fail-closed `table_engine` tables.
 
 use super::table_engine::{
-    declare_ontology_transitions, ontology_evaluate_transition,
-    TransitionRule,
+    declare_ontology_transitions, ontology_evaluate_transition, TransitionRule,
 };
+use pipeline_runtime::operators::{cmp, logic, mux};
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -34,7 +35,6 @@ const RUN_STATE_STR_TABLE: &[(MemoryReconcileRunState, &str)] = &[
     (MemoryReconcileRunState::Completed, "completed"),
     (MemoryReconcileRunState::Failed, "failed"),
 ];
-
 
 // @table:transitions object=MemoryReconcile module=memory-reconcile initial=Running terminal=Completed,Failed
 const MEMORY_RECONCILE_RUN_TRANSITIONS: &[TransitionRule<
@@ -80,21 +80,32 @@ impl MemoryReconcileRunState {
 }
 
 fn run_deny_reason(state: MemoryReconcileRunState, _op: MemoryReconcileRunOp) -> &'static str {
-    match state {
-        MemoryReconcileRunState::Completed | MemoryReconcileRunState::Failed => {
-            "记忆核对运行已终结，禁止重复收敛"
-        }
-        MemoryReconcileRunState::Unknown => "未知记忆核对运行状态（fail-closed 拒绝迁移）",
-        MemoryReconcileRunState::Running => "当前运行状态不允许该操作",
-    }
+    let terminal = logic::or(
+        cmp::eq(state, MemoryReconcileRunState::Completed),
+        cmp::eq(state, MemoryReconcileRunState::Failed),
+    );
+    mux::mux2(
+        terminal,
+        "记忆核对运行已终结，禁止重复收敛",
+        mux::mux2(
+            cmp::eq(state, MemoryReconcileRunState::Unknown),
+            "未知记忆核对运行状态（fail-closed 拒绝迁移）",
+            "当前运行状态不允许该操作",
+        ),
+    )
 }
-
 
 pub fn evaluate_memory_reconcile_run_transition(
     state: MemoryReconcileRunState,
     op: MemoryReconcileRunOp,
 ) -> Result<MemoryReconcileRunState, String> {
-    ontology_evaluate_transition(memory_reconcile_run_transitions(), state, op, &(), run_deny_reason)
+    ontology_evaluate_transition(
+        memory_reconcile_run_transitions(),
+        state,
+        op,
+        &(),
+        run_deny_reason,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -131,7 +142,6 @@ const CONFLICT_ACTION_OP_TABLE: &[(&str, MemoryConflictOp)] = &[
     ("update_memory", MemoryConflictOp::UpdateMemory),
     ("dismiss", MemoryConflictOp::Dismiss),
 ];
-
 
 const MEMORY_CONFLICT_TRANSITIONS: &[TransitionRule<MemoryConflictState, MemoryConflictOp>] = &[
     TransitionRule::new(
@@ -190,21 +200,28 @@ pub fn parse_memory_conflict_op(action: &str) -> Result<MemoryConflictOp, String
 }
 
 fn conflict_deny_reason(state: MemoryConflictState, _op: MemoryConflictOp) -> &'static str {
-    match state {
-        MemoryConflictState::Open => "当前冲突状态不允许该裁决操作",
-        MemoryConflictState::ResolvedBug
-        | MemoryConflictState::ResolvedMemory
-        | MemoryConflictState::Dismissed => "该冲突已裁决收口，不可重复裁决",
-        MemoryConflictState::Unknown => "未知冲突状态（fail-closed 拒绝裁决）",
-    }
+    mux::mux2(
+        cmp::eq(state, MemoryConflictState::Open),
+        "当前冲突状态不允许该裁决操作",
+        mux::mux2(
+            cmp::eq(state, MemoryConflictState::Unknown),
+            "未知冲突状态（fail-closed 拒绝裁决）",
+            "该冲突已裁决收口，不可重复裁决",
+        ),
+    )
 }
-
 
 pub fn evaluate_memory_conflict_transition(
     state: MemoryConflictState,
     op: MemoryConflictOp,
 ) -> Result<MemoryConflictState, String> {
-    ontology_evaluate_transition(memory_conflict_transitions(), state, op, &(), conflict_deny_reason)
+    ontology_evaluate_transition(
+        memory_conflict_transitions(),
+        state,
+        op,
+        &(),
+        conflict_deny_reason,
+    )
 }
 
 #[cfg(test)]

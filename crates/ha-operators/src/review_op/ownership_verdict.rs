@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -100,12 +101,24 @@ pub fn evaluate_ownership_return_disposition(
     let is_leaf_subagent = subagent_role.is_some();
     let is_reviewer_subagent = subagent_role == Some(SubagentRole::Reviewer);
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::decide(&OWNERSHIP_RETURN_DISPOSITION_TABLE.iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
-        m(r.outcome_is_failed, outcome_is_failed)
-            && m(r.outcome_is_stopped, outcome_is_stopped)
-            && m(r.is_leaf_subagent, is_leaf_subagent)
-            && m(r.is_reviewer_subagent, is_reviewer_subagent)
-    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
+    appsdk_table_engine::decide(
+        &OWNERSHIP_RETURN_DISPOSITION_TABLE
+            .iter()
+            .collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| {
+            let r = *__r;
+            {
+                m(r.outcome_is_failed, outcome_is_failed)
+                    && m(r.outcome_is_stopped, outcome_is_stopped)
+                    && m(r.is_leaf_subagent, is_leaf_subagent)
+                    && m(r.is_reviewer_subagent, is_reviewer_subagent)
+            }
+        },
+        |__r| Ok(*__r),
+    )
+    .ok()
+    .and_then(|__v| __v.into_iter().next())
     .map(|r| r.disposition)
     .ok_or_else(|| {
         "OWNERSHIP_RETURN_DISPOSITION_TABLE decision rejected: no matching row".to_string()
@@ -136,9 +149,10 @@ pub fn resolve_review_verdict(
     explicit_verdict: Option<&str>,
     outcome: &str,
 ) -> Result<Option<&'static str>, String> {
-    if !review_receipt_outcome_is_issuable(outcome)?.unwrap_or(false) {
+    let issuable = review_receipt_outcome_is_issuable(outcome)?.unwrap_or(false);
+    let Some(()) = issuable.then_some(()) else {
         return Ok(None);
-    }
+    };
     let Some(raw) = explicit_verdict.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
