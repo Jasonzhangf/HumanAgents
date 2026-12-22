@@ -5,10 +5,13 @@
 //! board lanes, timeline buckets, role display table, task tree construction,
 //! semantic dot and action chips.
 
+// @chip:circuit-pure
+
 use crate::{
     is_global_project, lookup_agent_role_identity_by_key, ConsoleAgentRole, SubagentRole,
     TaskSnapshot, TaskStage, TaskStatus, DEFAULT_CEO_AGENT_KEY,
 };
+use pipeline_runtime::operators::mux;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -242,35 +245,41 @@ pub enum BoardLane {
 
 impl BoardLane {
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::Running => "执行中",
-            Self::ReadyForReview => "待验收",
-            Self::Waiting => "等待 / 阻塞",
-            Self::Completed => "已完成",
-            Self::Archived => "已归档",
-        }
+        const LABELS: [&str; 5] = ["执行中", "待验收", "等待 / 阻塞", "已完成", "已归档"];
+        LABELS[self as usize]
     }
 }
 
 pub fn classify_board_lane_snapshot(snap: &TaskSnapshot) -> BoardLane {
-    if snap.archived {
-        return BoardLane::Archived;
-    }
-    if snap.stage == Some(TaskStage::Closed) {
-        return BoardLane::Completed;
-    }
     let flags = task_lifecycle_flags(snap.status);
-    if flags.is_closed_success || flags.is_failed_or_cancelled || snap.status == TaskStatus::Succeeded {
-        BoardLane::Completed
-    } else if snap.status == TaskStatus::ReadyForReview {
-        BoardLane::ReadyForReview
-    } else if snap.status == TaskStatus::Running {
-        BoardLane::Running
-    } else if flags.is_live {
-        BoardLane::Waiting
-    } else {
-        BoardLane::Completed
-    }
+    let open_lane = mux::mux2_lazy(
+        flags.is_closed_success || flags.is_failed_or_cancelled || snap.status == TaskStatus::Succeeded,
+        (),
+        |_| BoardLane::Completed,
+        |_| {
+            mux::mux2_lazy(
+                snap.status == TaskStatus::ReadyForReview,
+                (),
+                |_| BoardLane::ReadyForReview,
+                |_| {
+                    mux::mux2_lazy(
+                        snap.status == TaskStatus::Running,
+                        (),
+                        |_| BoardLane::Running,
+                        |_| mux::mux2(flags.is_live, BoardLane::Waiting, BoardLane::Completed),
+                    )
+                },
+            )
+        },
+    );
+    mux::mux2_lazy(
+        snap.archived,
+        (),
+        |_| BoardLane::Archived,
+        |_| {
+            mux::mux2(snap.stage == Some(TaskStage::Closed), BoardLane::Completed, open_lane)
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -284,12 +293,7 @@ pub enum TaskTimelineBucket {
 
 impl TaskTimelineBucket {
     pub const fn sort_rank(self) -> u8 {
-        match self {
-            Self::Attention => 0,
-            Self::Active => 1,
-            Self::History => 2,
-            Self::Archived => 3,
-        }
+        self as u8
     }
 }
 
@@ -304,17 +308,20 @@ pub fn task_has_attention_flag(snap: &TaskSnapshot) -> bool {
 }
 
 pub fn classify_task_timeline_bucket(snap: &TaskSnapshot) -> TaskTimelineBucket {
-    if snap.archived {
-        return TaskTimelineBucket::Archived;
-    }
-    if task_has_attention_flag(snap) {
-        return TaskTimelineBucket::Attention;
-    }
-    if task_lifecycle_flags(snap.status).is_live {
-        TaskTimelineBucket::Active
-    } else {
-        TaskTimelineBucket::History
-    }
+    let active = mux::mux2(
+        snap.archived,
+        TaskTimelineBucket::Archived,
+        mux::mux2(
+            task_has_attention_flag(snap),
+            TaskTimelineBucket::Attention,
+            mux::mux2(
+                task_lifecycle_flags(snap.status).is_live,
+                TaskTimelineBucket::Active,
+                TaskTimelineBucket::History,
+            ),
+        ),
+    );
+    active
 }
 
 pub fn is_task_currently_active(snap: &TaskSnapshot) -> bool {
@@ -407,17 +414,21 @@ pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
 
 pub fn resolve_role_display_row(raw_role_or_key: &str) -> Option<&'static AgentRoleDisplayRow> {
     let trimmed = raw_role_or_key.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let suffix = match trimmed.rsplit_once(':') {
-        Some((_, role_part)) => role_part.trim(),
-        None => trimmed,
-    };
+    let suffix = trimmed
+        .rsplit_once(':')
+        .map_or(trimmed, |(_, role_part)| role_part.trim());
+    let non_empty = !trimmed.is_empty();
     let normalized = suffix.to_ascii_lowercase();
-    appsdk_table_engine::find_rule(AGENT_ROLE_DISPLAY_TABLE, |r| r.role_key == normalized)
-        .ok()
-        .flatten()
+    mux::mux2_lazy(
+        non_empty,
+        (),
+        |_| {
+            appsdk_table_engine::find_rule(AGENT_ROLE_DISPLAY_TABLE, |r| r.role_key == normalized)
+                .ok()
+                .flatten()
+        },
+        |_| None,
+    )
 }
 
 pub fn resolve_role_display_label(raw_role_or_key: &str) -> &'static str {
@@ -430,26 +441,34 @@ pub fn is_role_always_visible(role: &str) -> bool {
     resolve_role_display_row(role).is_some_and(|r| r.always_visible_in_tree)
 }
 
+const SUBAGENT_ROLE_KEYS: &[(SubagentRole, &str)] = &[
+    (SubagentRole::Reviewer, "reviewer"),
+    (SubagentRole::Auditor, "auditor"),
+    (SubagentRole::Worker, "worker"),
+    (SubagentRole::TechMaster, "tech_master"),
+];
+
 pub fn resolve_task_role_badge(snap: &TaskSnapshot) -> (&'static str, &'static str) {
-    let role_key = match snap.subagent_role {
-        Some(SubagentRole::Reviewer) => Some("reviewer"),
-        Some(SubagentRole::Auditor) => Some("auditor"),
-        Some(SubagentRole::Worker) => Some("worker"),
-        Some(SubagentRole::TechMaster) => Some("tech_master"),
-        None if snap.is_design_member() => Some("design"),
-        None => None,
-    };
-    if let Some(rk) = role_key {
-        if let Some(row) = resolve_role_display_row(rk) {
-            return (row.icon_key, row.short_badge);
-        }
-    }
-    if let Some(ak) = snap.agent_key.as_deref() {
-        if let Some(row) = resolve_role_display_row(ak) {
-            return (row.icon_key, row.short_badge);
-        }
-    }
-    ("tool_subagent", "任务")
+    let role_key = snap
+        .subagent_role
+        .and_then(|role| {
+            SUBAGENT_ROLE_KEYS
+                .iter()
+                .find(|(candidate, _)| *candidate == role)
+                .map(|(_, key)| *key)
+        })
+        .or_else(|| snap.is_design_member().then_some("design"));
+    let from_role = role_key
+        .and_then(resolve_role_display_row)
+        .map(|row| (row.icon_key, row.short_badge));
+    let from_agent = snap
+        .agent_key
+        .as_deref()
+        .and_then(resolve_role_display_row)
+        .map(|row| (row.icon_key, row.short_badge));
+    from_role
+        .or(from_agent)
+        .unwrap_or(("tool_subagent", "任务"))
 }
 
 // ============================================================================
@@ -464,25 +483,17 @@ pub struct TaskTreeNode<'a> {
 
 fn task_sort_timestamp(snap: &TaskSnapshot) -> &str {
     let upd = snap.updated_at.trim();
-    if !upd.is_empty() {
-        upd
-    } else {
-        snap.created_at.trim()
-    }
+    mux::mux2(!upd.is_empty(), upd, snap.created_at.trim())
 }
 
 fn cmp_task_priority(a: &TaskSnapshot, b: &TaskSnapshot) -> std::cmp::Ordering {
     let rank_cmp = classify_task_timeline_bucket(a)
         .sort_rank()
         .cmp(&classify_task_timeline_bucket(b).sort_rank());
-    if rank_cmp != std::cmp::Ordering::Equal {
-        return rank_cmp;
-    }
     let ts_cmp = task_sort_timestamp(b).cmp(task_sort_timestamp(a));
-    if ts_cmp != std::cmp::Ordering::Equal {
-        return ts_cmp;
-    }
-    a.task_id.cmp(&b.task_id)
+    rank_cmp
+        .then_with(|| ts_cmp)
+        .then_with(|| a.task_id.cmp(&b.task_id))
 }
 
 fn build_tree_node<'a>(
@@ -492,12 +503,15 @@ fn build_tree_node<'a>(
 ) -> TaskTreeNode<'a> {
     visited.insert(task.task_id.as_str());
     let mut children = Vec::new();
-    if let Some(child_list) = children_map.get(task.task_id.as_str()) {
-        for &child in child_list {
-            if !visited.contains(child.task_id.as_str()) {
-                children.push(build_tree_node(child, children_map, visited));
-            }
-        }
+    let next_children: Vec<_> = children_map
+        .get(task.task_id.as_str())
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|child| !visited.contains(child.task_id.as_str()))
+        .collect();
+    for child in next_children {
+        children.push(build_tree_node(child, children_map, visited));
     }
     TaskTreeNode { task, children }
 }
@@ -506,9 +520,9 @@ pub fn build_task_tree_nodes<'a>(tasks: &[&'a TaskSnapshot]) -> Vec<TaskTreeNode
     let mut present: BTreeMap<&'a str, &'a TaskSnapshot> = BTreeMap::new();
     for &t in tasks {
         let tid = t.task_id.as_str();
-        if !tid.trim().is_empty() {
+        mux::mux2_lazy(!tid.trim().is_empty(), (), |_| {
             present.insert(tid, t);
-        }
+        }, |_| ());
     }
 
     let mut children_map: BTreeMap<&'a str, Vec<&'a TaskSnapshot>> = BTreeMap::new();
@@ -520,11 +534,10 @@ pub fn build_task_tree_nodes<'a>(tasks: &[&'a TaskSnapshot]) -> Vec<TaskTreeNode
             .map(str::trim)
             .filter(|pid| !pid.is_empty() && *pid != tid)
             .and_then(|pid| present.get_key_value(pid).map(|(&k, _)| k));
-        if let Some(pid_key) = parent_in_set {
-            children_map.entry(pid_key).or_default().push(t);
-        } else {
-            roots.push(t);
-        }
+        parent_in_set.map_or_else(
+            || roots.push(t),
+            |pid_key| children_map.entry(pid_key).or_default().push(t),
+        );
     }
 
     roots.sort_by(|a, b| cmp_task_priority(a, b));
@@ -535,12 +548,12 @@ pub fn build_task_tree_nodes<'a>(tasks: &[&'a TaskSnapshot]) -> Vec<TaskTreeNode
     let mut visited: BTreeSet<&'a str> = BTreeSet::new();
     let mut forest = Vec::with_capacity(roots.len());
     for root in roots {
-        if !visited.contains(root.task_id.as_str()) {
+        mux::mux2_lazy(!visited.contains(root.task_id.as_str()), (), |_| {
             forest.push(build_tree_node(root, &children_map, &mut visited));
-        }
+        }, |_| ());
     }
 
-    if visited.len() < present.len() {
+    mux::mux2_lazy(visited.len() < present.len(), (), |_| {
         let mut remaining: Vec<&'a TaskSnapshot> = present
             .iter()
             .filter(|(&tid, _)| !visited.contains(tid))
@@ -548,12 +561,12 @@ pub fn build_task_tree_nodes<'a>(tasks: &[&'a TaskSnapshot]) -> Vec<TaskTreeNode
             .collect();
         remaining.sort_by(|a, b| cmp_task_priority(a, b));
         for task in remaining {
-            if !visited.contains(task.task_id.as_str()) {
+            mux::mux2_lazy(!visited.contains(task.task_id.as_str()), (), |_| {
                 forest.push(build_tree_node(task, &children_map, &mut visited));
-            }
+            }, |_| ());
         }
         forest.sort_by(|a, b| cmp_task_priority(a.task, b.task));
-    }
+    }, |_| ());
 
     forest
 }
@@ -573,25 +586,28 @@ pub enum TaskSemanticDot {
 
 pub fn derive_task_semantic_dot(snap: &TaskSnapshot) -> TaskSemanticDot {
     let flags = task_lifecycle_flags(snap.status);
-    if snap.pending_approval.is_some()
+    let abnormal_immediately = snap.pending_approval.is_some()
         || snap.pending_ask.is_some()
         || matches!(
             snap.status,
             TaskStatus::Failed | TaskStatus::Blocked | TaskStatus::ReadyForReview
-        )
-    {
-        return TaskSemanticDot::Abnormal;
-    }
-    if snap.archived {
-        return TaskSemanticDot::None;
-    }
-    if snap.status == TaskStatus::Running || flags.is_closed_success {
-        return TaskSemanticDot::Normal;
-    }
-    if snap.status == TaskStatus::Waiting && snap.waiting_question.is_some() {
-        return TaskSemanticDot::Abnormal;
-    }
-    TaskSemanticDot::None
+        );
+    let waiting_abnormal = snap.status == TaskStatus::Waiting && snap.waiting_question.is_some();
+    let normal = !snap.archived
+        && (snap.status == TaskStatus::Running || flags.is_closed_success);
+    mux::mux2(
+        abnormal_immediately,
+        TaskSemanticDot::Abnormal,
+        mux::mux2(
+            snap.archived,
+            TaskSemanticDot::None,
+            mux::mux2(
+                normal,
+                TaskSemanticDot::Normal,
+                mux::mux2(waiting_abnormal, TaskSemanticDot::Abnormal, TaskSemanticDot::None),
+            ),
+        ),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -612,59 +628,50 @@ pub enum UiTaskAction {
 
 impl UiTaskAction {
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::AskInteract => "询问交互",
-            Self::InstructSteer => "指示处理",
-            Self::InspectSession => "任务详情",
-            Self::JumpOwnerSession => "进入会话",
-            Self::OpenGraph => "拓扑图",
-            Self::StopTask => "停止",
-            Self::ResumeTask => "恢复执行",
-            Self::AcceptClose => "验收关闭",
-            Self::ResolveApproval => "审批裁决",
-            Self::AnswerPendingAsk => "回答提问",
-            Self::ViewReviewReceipt => "查看 Review 留痕",
-        }
+        const LABELS: [&str; 11] = [
+            "询问交互",
+            "指示处理",
+            "任务详情",
+            "进入会话",
+            "拓扑图",
+            "停止",
+            "恢复执行",
+            "验收关闭",
+            "审批裁决",
+            "回答提问",
+            "查看 Review 留痕",
+        ];
+        LABELS[self as usize]
     }
 }
 
 pub fn derive_task_actions(snap: &TaskSnapshot) -> Vec<UiTaskAction> {
     let flags = task_lifecycle_flags(snap.status);
     let mut actions = Vec::with_capacity(8);
-    if snap.pending_approval.is_some() {
-        actions.push(UiTaskAction::ResolveApproval);
-    }
-    if snap.pending_ask.is_some() {
-        actions.push(UiTaskAction::AnswerPendingAsk);
-    }
-    if flags.is_live {
-        actions.push(UiTaskAction::AskInteract);
-        actions.push(UiTaskAction::InstructSteer);
-    }
+    actions.extend(snap.pending_approval.is_some().then_some(UiTaskAction::ResolveApproval));
+    actions.extend(snap.pending_ask.is_some().then_some(UiTaskAction::AnswerPendingAsk));
+    actions.extend(flags.is_live.then_some(UiTaskAction::AskInteract));
+    actions.extend(flags.is_live.then_some(UiTaskAction::InstructSteer));
     actions.push(UiTaskAction::InspectSession);
-    if snap
-        .agent_key
-        .as_deref()
-        .is_some_and(|k| !k.trim().is_empty())
-    {
-        actions.push(UiTaskAction::JumpOwnerSession);
-    }
+    actions.extend(
+        snap.agent_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty())
+            .then_some(UiTaskAction::JumpOwnerSession),
+    );
     actions.push(UiTaskAction::OpenGraph);
-    if !snap.review_receipts.is_empty() {
-        actions.push(UiTaskAction::ViewReviewReceipt);
-    }
-    if snap.status == TaskStatus::ReadyForReview
+    actions.extend((!snap.review_receipts.is_empty()).then_some(UiTaskAction::ViewReviewReceipt));
+    let accept_ready = snap.status == TaskStatus::ReadyForReview
         || (snap.requires_manager_acceptance
             && snap.status == TaskStatus::Succeeded
-            && snap.closed_at.is_none())
-    {
-        actions.push(UiTaskAction::AcceptClose);
-    }
-    if flags.is_live && snap.status != TaskStatus::ReadyForReview {
-        actions.push(UiTaskAction::StopTask);
-    } else if !snap.archived && matches!(snap.status, TaskStatus::Stopped | TaskStatus::Failed) {
-        actions.push(UiTaskAction::ResumeTask);
-    }
+            && snap.closed_at.is_none());
+    actions.extend(accept_ready.then_some(UiTaskAction::AcceptClose));
+    let can_stop = flags.is_live && snap.status != TaskStatus::ReadyForReview;
+    actions.extend(can_stop.then_some(UiTaskAction::StopTask));
+    let can_resume = !can_stop
+        && !snap.archived
+        && matches!(snap.status, TaskStatus::Stopped | TaskStatus::Failed);
+    actions.extend(can_resume.then_some(UiTaskAction::ResumeTask));
     actions
 }
 
@@ -672,28 +679,27 @@ pub fn aggregate_ceo_pulse<'a, I>(tasks: I, global_paused: bool) -> (TaskSemanti
 where
     I: IntoIterator<Item = &'a TaskSnapshot>,
 {
-    let mut attention_count: u32 = 0;
-    for t in tasks {
-        if t.archived {
-            continue;
-        }
-        if t.pending_approval.is_some()
-            || t.pending_ask.is_some()
-            || matches!(
-                t.status,
-                TaskStatus::Blocked | TaskStatus::ReadyForReview | TaskStatus::Failed
-            )
-        {
-            attention_count = attention_count.saturating_add(1);
-        }
-    }
-    if attention_count > 0 {
-        (TaskSemanticDot::Abnormal, attention_count)
-    } else if global_paused {
-        (TaskSemanticDot::None, 0)
-    } else {
-        (TaskSemanticDot::Normal, 0)
-    }
+    let attention_count = tasks
+        .into_iter()
+        .filter(|t| {
+            !t.archived
+                && (t.pending_approval.is_some()
+                    || t.pending_ask.is_some()
+                    || matches!(
+                        t.status,
+                        TaskStatus::Blocked | TaskStatus::ReadyForReview | TaskStatus::Failed
+                    ))
+        })
+        .count() as u32;
+    mux::mux2(
+        attention_count > 0,
+        (TaskSemanticDot::Abnormal, attention_count),
+        mux::mux2(
+            global_paused,
+            (TaskSemanticDot::None, 0),
+            (TaskSemanticDot::Normal, 0),
+        ),
+    )
 }
 
 
@@ -721,14 +727,18 @@ pub fn evaluate_task_project_scope<'a>(
 ) -> SharedProjectScopeOutcome {
     let explicit = task_project_id.map(str::trim).filter(|p| !p.is_empty());
     let explicit_global = explicit.is_some_and(crate::is_global_project);
-    let attributed = if let Some(project_id) = explicit.filter(|p| !crate::is_global_project(p)) {
-        Some(crate::canonical_project_id(project_id))
-    } else if explicit_global {
-        None
-    } else {
-        actor_project_attribution(actor_keys.iter().copied(), crate::is_global_project)
-            .map(crate::canonical_project_id)
-    };
+    let explicit_non_global = explicit.filter(|p| !crate::is_global_project(p));
+    let attributed = explicit_non_global.map(crate::canonical_project_id).or_else(|| {
+        mux::mux2_lazy(
+            explicit_global,
+            (),
+            |_| None,
+            |_| {
+                actor_project_attribution(actor_keys.iter().copied(), crate::is_global_project)
+                    .map(crate::canonical_project_id)
+            },
+        )
+    });
     let target_raw = target_project_id.trim();
     let target = crate::canonical_project_id(target_raw);
     let actor_has_global = actor_keys.iter().flatten().any(|key| {
@@ -736,13 +746,17 @@ pub fn evaluate_task_project_scope<'a>(
             !project_id.is_empty() && crate::is_global_project(project_id)
         })
     });
-    let matches_target = if target_raw.is_empty() {
-        false
-    } else if let Some(project_id) = attributed {
-        project_id.eq_ignore_ascii_case(target)
-    } else {
-        target == crate::DEFAULT_GLOBAL_PROJECT_ID && (explicit_global || actor_has_global)
-    };
+    let matches_target = mux::mux2_lazy(
+        target_raw.is_empty(),
+        (),
+        |_| false,
+        |_| {
+            attributed.as_deref().map_or_else(
+                || target == crate::DEFAULT_GLOBAL_PROJECT_ID && (explicit_global || actor_has_global),
+                |project_id| project_id.eq_ignore_ascii_case(&target),
+            )
+        },
+    );
     SharedProjectScopeOutcome {
         effective_project_id: attributed.map(str::to_string),
         matches_target,
@@ -767,26 +781,30 @@ pub fn task_ancestry_root(
     task_id: &str,
     max_hops: usize,
 ) -> String {
-    let mut cur = task_id.trim().to_string();
-    if cur.is_empty() {
-        return cur;
-    }
-    let mut seen = std::collections::HashSet::from([cur.clone()]);
-    for _ in 0..max_hops {
-        let Some(parent) = tasks
-            .get(&cur)
-            .and_then(|t| t.parent_task_id.as_deref())
-            .map(str::trim)
-            .filter(|p| !p.is_empty() && *p != cur.as_str())
-        else {
-            break;
-        };
-        if !seen.insert(parent.to_string()) {
-            break;
-        }
-        cur = parent.to_string();
-    }
-    cur
+    let cur = task_id.trim().to_string();
+    mux::mux2_lazy(
+        cur.is_empty(),
+        cur,
+        |cur| cur,
+        |mut cur| {
+            let mut seen = std::collections::HashSet::from([cur.clone()]);
+            for _ in 0..max_hops {
+                let Some(parent) = tasks
+                    .get(&cur)
+                    .and_then(|t| t.parent_task_id.as_deref())
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty() && *p != cur.as_str())
+                else {
+                    break;
+                };
+                let Some(_) = seen.insert(parent.to_string()).then_some(()) else {
+                    break;
+                };
+                cur = parent.to_string();
+            }
+            cur
+        },
+    )
 }
 
 /// Walks `parent_task_id` chain up to `max_hops` with cycle protection and returns root `&TaskSnapshot`.
@@ -801,9 +819,9 @@ pub fn task_ancestry_root_ref<'a>(
         let Some(pid) = cur.parent_task_id.as_deref().map(str::trim).filter(|p| !p.is_empty()) else {
             break;
         };
-        if !seen.insert(pid) {
+        let Some(_) = seen.insert(pid).then_some(()) else {
             break;
-        }
+        };
         let Some(parent) = tasks.get(pid) else {
             break;
         };
@@ -821,17 +839,20 @@ pub fn task_has_ancestor(
 ) -> bool {
     let mut cur = task.parent_task_id.as_deref().map(str::trim).filter(|p| !p.is_empty());
     let mut seen = std::collections::HashSet::from([task.task_id.as_str()]);
+    let mut found = false;
     for _ in 0..max_hops {
         let Some(pid) = cur else { break };
-        if pid == ancestor_id {
-            return true;
-        }
-        if !seen.insert(pid) {
-            break;
-        }
-        cur = tasks.get(pid).and_then(|p| p.parent_task_id.as_deref()).map(str::trim).filter(|p| !p.is_empty());
+        let is_target = pid == ancestor_id;
+        found |= is_target;
+        let fresh = seen.insert(pid);
+        let Some(_) = (!is_target && fresh).then_some(()) else { break };
+        cur = tasks
+            .get(pid)
+            .and_then(|p| p.parent_task_id.as_deref())
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
     }
-    false
+    found
 }
 
 /// Returns whether `snap` and all reachable ancestors satisfy `closed`, along with depth walked.
@@ -840,22 +861,24 @@ pub fn task_ancestry_all_closed_with_depth(
     snap: &TaskSnapshot,
     closed: impl Fn(&TaskSnapshot) -> bool,
 ) -> (bool, usize) {
-    if !closed(snap) {
+    let Some(_) = closed(snap).then_some(()) else {
         return (false, 0);
-    }
+    };
     let mut depth = 0usize;
     let mut cursor = snap.parent_task_id.as_deref();
     let mut seen = std::collections::HashSet::from([snap.task_id.as_str()]);
     while let Some(pid) = cursor {
-        if !seen.insert(pid) {
+        let Some(_) = seen.insert(pid).then_some(()) else {
             return (false, depth);
-        }
+        };
         depth += 1;
-        match tasks.get(pid) {
-            Some(parent) if closed(parent) => cursor = parent.parent_task_id.as_deref(),
-            Some(_) => return (false, depth),
-            None => return (true, depth),
-        }
+        let Some(parent) = tasks.get(pid) else {
+            return (true, depth);
+        };
+        let Some(_) = closed(parent).then_some(()) else {
+            return (false, depth);
+        };
+        cursor = parent.parent_task_id.as_deref();
     }
     (true, depth)
 }

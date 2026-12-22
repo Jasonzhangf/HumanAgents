@@ -5,6 +5,8 @@ mod checkpoint;
 mod document;
 mod journal;
 mod snapshot;
+#[cfg(test)]
+mod snapshot_z3i_whitebox;
 pub mod state_table;
 
 pub use checkpoint::CheckpointTail;
