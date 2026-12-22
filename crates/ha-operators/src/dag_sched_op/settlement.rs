@@ -184,6 +184,58 @@ pub fn evaluate_parent_close_child_settlement(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParentDeathCascadeFacts {
+    pub parent_is_terminal_dead: bool,
+    pub has_live_descendants: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParentDeathCascadeAction {
+    CascadeStopLiveDescendants,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ParentDeathCascadeRule {
+    parent_is_terminal_dead: Option<bool>,
+    has_live_descendants: Option<bool>,
+    action: ParentDeathCascadeAction,
+}
+
+// @table:decisions object=ParentDeathDescendantCascade module=dag_sched_op
+const PARENT_DEATH_DESCENDANT_CASCADE_TABLE: &[ParentDeathCascadeRule] = &[
+    ParentDeathCascadeRule {
+        parent_is_terminal_dead: Some(true),
+        has_live_descendants: Some(true),
+        action: ParentDeathCascadeAction::CascadeStopLiveDescendants,
+    },
+    ParentDeathCascadeRule {
+        parent_is_terminal_dead: Some(true),
+        has_live_descendants: Some(false),
+        action: ParentDeathCascadeAction::None,
+    },
+    ParentDeathCascadeRule {
+        parent_is_terminal_dead: Some(false),
+        has_live_descendants: None,
+        action: ParentDeathCascadeAction::None,
+    },
+];
+
+pub fn evaluate_parent_death_descendant_cascade(
+    facts: ParentDeathCascadeFacts,
+) -> Result<ParentDeathCascadeAction, String> {
+    let row = appsdk_table_engine::find_rule(PARENT_DEATH_DESCENDANT_CASCADE_TABLE, |r| {
+        opt_eq(r.parent_is_terminal_dead, facts.parent_is_terminal_dead)
+            && opt_eq(r.has_live_descendants, facts.has_live_descendants)
+    })
+    .map_err(|code| format!("PARENT_DEATH_DESCENDANT_CASCADE_TABLE conflict: {code}"))?
+    .ok_or_else(|| {
+        format!("PARENT_DEATH_DESCENDANT_CASCADE_TABLE missing rule for {facts:?}")
+    })?;
+    Ok(row.action)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchDependencyAdmissionAction {
     Allow,
     RejectDead,

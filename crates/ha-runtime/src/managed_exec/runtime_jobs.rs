@@ -106,6 +106,7 @@ impl KernelRuntime {
             if let Some(tx) = st.managed_exec_abort_txs.remove(&jid) {
                 txs.push(tx);
             }
+            st.managed_exec_timeout_txs.remove(&jid);
             if let Some(job) = st.managed_exec_jobs.get_mut(&jid) {
                 if job.status == ManagedExecStatus::Running {
                     if let Err(err) =
@@ -152,6 +153,7 @@ impl KernelRuntime {
         seed: ManagedJobSeed<'_>,
         output_preview: Option<String>,
         abort_tx: watch::Sender<bool>,
+        timeout_tx: Option<watch::Sender<u64>>,
     ) -> ManagedExecJobRecord {
         let rec = ManagedExecJobRecord {
             job_id: job_id.to_string(),
@@ -176,7 +178,7 @@ impl KernelRuntime {
             delivery_event_id: None,
             file_changes_recorded: 0,
         };
-        self.register_running_managed_job(&rec, abort_tx);
+        self.register_running_managed_job(&rec, abort_tx, timeout_tx);
         rec
     }
 
@@ -184,6 +186,7 @@ impl KernelRuntime {
         &self,
         rec: &ManagedExecJobRecord,
         abort_tx: watch::Sender<bool>,
+        timeout_tx: Option<watch::Sender<u64>>,
     ) {
         {
             let mut st = self.write_state();
@@ -192,6 +195,9 @@ impl KernelRuntime {
                 .insert(rec.job_id.clone(), rec.clone());
             st.managed_exec_abort_txs
                 .insert(rec.job_id.clone(), abort_tx);
+            if let Some(tx) = timeout_tx {
+                st.managed_exec_timeout_txs.insert(rec.job_id.clone(), tx);
+            }
         }
         self.save_managed_exec_jobs();
         self.bump_tasks_version();
@@ -204,26 +210,40 @@ impl KernelRuntime {
     pub(crate) fn build_managed_detach_payload(
         rec: &ManagedExecJobRecord,
         coalesce_ms: u64,
+        sync_grace_ms: u64,
         auto_detached: bool,
         detached_after_ms: u64,
         initial_preview: Option<String>,
         used_vault_sudo: Option<bool>,
     ) -> Value {
+        let hint = format!(
+            "命令仍在运行，已无损转入后台托管（当前超时上限 {}s，默认 {}s，最大 {}s）。如需延长或缩短超时可调用 exec.set_timeout(jobId=\"{}\", timeoutSecs=...)；命令完成或超时终止后内核将自动投递结果并唤醒，收到超时反馈后可调用 exec.status(jobId=\"{}\") 查询完整状态与日志尾部。若本轮无其他独立工作，请立即调用 turn.end(outcome=\"succeeded\") 休眠释放运行槽位；严禁使用 sleep 或在同轮循环轮询 exec.status。",
+            rec.timeout_secs,
+            DEFAULT_MANAGED_EXEC_TIMEOUT_SECS,
+            MAX_MANAGED_EXEC_TIMEOUT_SECS,
+            rec.job_id,
+            rec.job_id,
+        );
         let mut payload = json!({
             "ok": true,
             "managed": true,
             "autoDetached": auto_detached,
             "autoDetachedAfterMs": detached_after_ms,
+            "syncGraceMs": sync_grace_ms,
             "jobId": rec.job_id,
             "kind": rec.kind,
             "device": rec.device,
             "status": rec.status,
             "timeoutSecs": rec.timeout_secs,
+            "defaultTimeoutSecs": DEFAULT_MANAGED_EXEC_TIMEOUT_SECS,
+            "minTimeoutSecs": MIN_MANAGED_EXEC_TIMEOUT_SECS,
+            "maxTimeoutSecs": MAX_MANAGED_EXEC_TIMEOUT_SECS,
+            "canModifyTimeout": true,
             "wakePolicy": rec.wake_policy,
             "coalesceWindowSecs": coalesce_ms / 1000,
             "logPath": rec.log_path,
             "initialPreview": initial_preview,
-            "hint": "命令仍在运行，已无损转入后台托管并绑定终结中断投递。若本轮无其他独立工作，请立即调用 turn.end(outcome=\"succeeded\") 休眠释放运行槽位，命令终结后内核将自动投递结果并唤醒；严禁使用 sleep 或循环调用 exec.status 空转轮询。",
+            "hint": hint,
         });
         if let Some(sudo) = used_vault_sudo {
             payload["usedVaultSudo"] = Value::Bool(sudo);

@@ -503,6 +503,12 @@ impl KernelRuntime {
                 "task.updated",
                 json!({ "taskId": cf.task_id, "status": "failed", "reason": "coordination_timeout" }),
             );
+            self.cascade_stop_live_descendants_on_parent_death(
+                &cf.task_id,
+                TaskStatus::Failed,
+                false,
+                "coordination_timeout",
+            );
             recovered.push(cf.task_id);
         }
 

@@ -66,6 +66,7 @@ pub static TOOL_DISPLAY_TABLE: &[ToolDisplayRow] = &[
     ToolDisplayRow { name: "session.list", label: "查看会话列表", file_io_kind: "", summary_kind: "scope_list" },
     ToolDisplayRow { name: "exec.status", label: "查看命令状态", file_io_kind: "", summary_kind: "" },
     ToolDisplayRow { name: "exec.cancel", label: "取消后台命令", file_io_kind: "", summary_kind: "" },
+    ToolDisplayRow { name: "exec.set_timeout", label: "调整命令超时", file_io_kind: "", summary_kind: "" },
     ToolDisplayRow { name: "timer.schedule", label: "设置定时唤醒", file_io_kind: "", summary_kind: "" },
     ToolDisplayRow { name: "patrol.status", label: "查看巡检状态", file_io_kind: "", summary_kind: "" },
     ToolDisplayRow { name: "patrol.list", label: "查看巡检列表", file_io_kind: "", summary_kind: "" },

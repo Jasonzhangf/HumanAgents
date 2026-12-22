@@ -192,6 +192,19 @@ impl KernelRuntime {
             {
                 self.record_completed_memory_audit_watermarks(&snap);
             }
+            let ended_dead = snap.stage == Some(ha_types::TaskStage::Closed)
+                || snap.status.is_terminal();
+            if ended_dead {
+                self.cascade_stop_live_descendants_on_parent_death(
+                    &snap.task_id,
+                    snap.status,
+                    snap.stage == Some(ha_types::TaskStage::Closed),
+                    snap.error
+                        .as_ref()
+                        .map(|e| e.message.as_str())
+                        .unwrap_or("parent_terminal"),
+                );
+            }
             self.dispatch_table_driven_outcome_notification(&snap);
         }
         self.broadcast_update("task.updated", json!({ "taskId": task_id }));

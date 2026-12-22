@@ -7,32 +7,115 @@ pub(crate) fn read_tail_lines(path: &str, tail_lines: usize) -> Option<String> {
     Some(lines[start..].join("\n"))
 }
 
+fn job_remaining_secs(job: &ManagedExecJobRecord, now: chrono::DateTime<chrono::Utc>) -> u64 {
+    if job.status != ManagedExecStatus::Running {
+        return 0;
+    }
+    let elapsed = chrono::DateTime::parse_from_rfc3339(&job.started_at)
+        .ok()
+        .map(|dt| {
+            now.signed_duration_since(dt.with_timezone(&chrono::Utc))
+                .num_seconds()
+                .max(0) as u64
+        })
+        .unwrap_or(0);
+    job.timeout_secs.saturating_sub(elapsed)
+}
+
+fn job_access_facts_in_state(
+    st: &RuntimeState,
+    ctx: &KernelToolCtx<'_>,
+    job: &ManagedExecJobRecord,
+    is_read_op: bool,
+) -> ExecJobAccessFacts {
+    let is_owner_task = job.task_id == ctx.task_id;
+    let caller_proj = ctx.snap.project_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let job_proj = st
+        .tasks
+        .get(&job.task_id)
+        .and_then(|t| t.project_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let derived = ha_types::project_id_from_agent_key(&job.holder_agent);
+            (!derived.is_empty()).then_some(derived)
+        });
+    let same_project = matches!((caller_proj, job_proj), (Some(a), Some(b)) if a == b);
+    let role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
+    let caller_is_orchestrator_or_explicit = matches!(
+        role,
+        ha_types::ConsoleAgentRole::Ceo
+            | ha_types::ConsoleAgentRole::Explicit
+            | ha_types::ConsoleAgentRole::Implicit
+            | ha_types::ConsoleAgentRole::Patrol
+    ) && ctx.snap.subagent_role.is_none();
+    ExecJobAccessFacts {
+        is_owner_task,
+        same_project,
+        is_read_op,
+        caller_is_orchestrator_or_explicit,
+    }
+}
+
 pub(crate) fn op_exec_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let job_id_opt = ctx.args.trimmed("jobId");
+    let scope = ctx.args.trimmed_or("scope", "task");
     let tail_lines = ctx.args.u64_or("tailLines", 40).clamp(1, 200) as usize;
-    let jobs = ctx.rt.list_managed_exec_jobs(Some(ctx.task_id));
-
-    let targeted: Vec<&ManagedExecJobRecord> = match job_id_opt {
-        Some(jid) => {
-            let Some(job) = jobs.iter().find(|j| j.job_id == jid) else {
+    let visible_jobs: Vec<ManagedExecJobRecord> = {
+        let st = ctx.rt.read_state();
+        let mut jobs: Vec<ManagedExecJobRecord> = if let Some(jid) = job_id_opt {
+            let Some(job) = st.managed_exec_jobs.get(jid) else {
                 return Err(ha_operators::fsm::format_agent_error(
                     AgentErrorCode::InvalidInput,
-                    &format!("当前任务 {} 下未找到托管作业 `{jid}`", ctx.task_id),
+                    &format!("未找到托管作业 `{jid}`"),
                 ));
             };
-            vec![job]
-        }
-        None => jobs.iter().collect(),
+            let facts = job_access_facts_in_state(&st, ctx, job, true);
+            match evaluate_exec_job_access(facts) {
+                Ok(ExecJobAccessAction::Allow) => vec![job.clone()],
+                Ok(ExecJobAccessAction::Deny) => {
+                    return Err(ha_operators::fsm::format_agent_error(
+                        AgentErrorCode::InvalidInput,
+                        &format!("无权查看托管作业 `{jid}`（仅同项目任务可读）"),
+                    ));
+                }
+                Err(err) => {
+                    return Err(ha_operators::fsm::format_agent_error(
+                        AgentErrorCode::OperationFailed,
+                        &err,
+                    ));
+                }
+            }
+        } else if scope.eq_ignore_ascii_case("project") {
+            st.managed_exec_jobs
+                .values()
+                .filter(|j| {
+                    matches!(
+                        evaluate_exec_job_access(job_access_facts_in_state(&st, ctx, j, true)),
+                        Ok(ExecJobAccessAction::Allow)
+                    )
+                })
+                .cloned()
+                .collect()
+        } else {
+            st.managed_exec_jobs
+                .values()
+                .filter(|j| j.task_id == ctx.task_id)
+                .cloned()
+                .collect()
+        };
+        jobs.sort_by(|a, b| a.started_at.cmp(&b.started_at));
+        jobs
     };
 
-    let has_running_target = targeted
+    let has_running_target = visible_jobs
         .iter()
         .any(|j| j.status == ManagedExecStatus::Running);
     let sig = format!(
         "turn={}:target={}:jobs={}",
         ctx.snap.turn_count,
-        job_id_opt.unwrap_or("*"),
-        targeted
+        job_id_opt.unwrap_or(scope),
+        visible_jobs
             .iter()
             .map(|j| format!("{}:{:?}", j.job_id, j.status))
             .collect::<Vec<_>>()
@@ -61,18 +144,25 @@ pub(crate) fn op_exec_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         .managed_exec_last_poll_sig
         .insert(ctx.task_id.to_string(), sig);
 
-    if let Some(jid) = job_id_opt {
-        let job = jobs.into_iter().find(|j| j.job_id == jid).unwrap();
+    let now = chrono::Utc::now();
+    if job_id_opt.is_some() {
+        let job = visible_jobs.into_iter().next().expect("checked non-empty");
+        let remaining_secs = job_remaining_secs(&job, now);
         let tail = read_tail_lines(&job.log_path, tail_lines);
         return ok_json(json!({
             "ok": true,
             "job": job,
             "statusZh": managed_exec_status_zh(job.status),
+            "timeoutSecs": job.timeout_secs,
+            "remainingSecs": remaining_secs,
+            "defaultTimeoutSecs": DEFAULT_MANAGED_EXEC_TIMEOUT_SECS,
+            "minTimeoutSecs": MIN_MANAGED_EXEC_TIMEOUT_SECS,
+            "maxTimeoutSecs": MAX_MANAGED_EXEC_TIMEOUT_SECS,
+            "canModifyTimeout": job.status == ManagedExecStatus::Running,
             "logTail": tail,
         }));
     }
-    let now = chrono::Utc::now();
-    let items: Vec<Value> = jobs
+    let items: Vec<Value> = visible_jobs
         .into_iter()
         .map(|job| {
             let elapsed_secs = if job.status == ManagedExecStatus::Running {
@@ -86,9 +176,11 @@ pub(crate) fn op_exec_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
             } else {
                 job.duration_ms.map(|ms| (ms / 1000) as i64)
             };
+            let remaining_secs = job_remaining_secs(&job, now);
             let tail = read_tail_lines(&job.log_path, tail_lines);
             json!({
                 "jobId": job.job_id,
+                "taskId": job.task_id,
                 "kind": job.kind,
                 "device": job.device,
                 "command": job.command,
@@ -96,6 +188,8 @@ pub(crate) fn op_exec_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
                 "statusZh": managed_exec_status_zh(job.status),
                 "wakePolicy": job.wake_policy,
                 "elapsedSecs": elapsed_secs,
+                "timeoutSecs": job.timeout_secs,
+                "remainingSecs": remaining_secs,
                 "exitCode": job.exit_code,
                 "delivered": job.delivered,
                 "logPath": job.log_path,
@@ -107,7 +201,11 @@ pub(crate) fn op_exec_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
     ok_json(json!({
         "ok": true,
         "taskId": ctx.task_id,
+        "scope": scope,
         "jobs": items,
+        "defaultTimeoutSecs": DEFAULT_MANAGED_EXEC_TIMEOUT_SECS,
+        "minTimeoutSecs": MIN_MANAGED_EXEC_TIMEOUT_SECS,
+        "maxTimeoutSecs": MAX_MANAGED_EXEC_TIMEOUT_SECS,
         "coalesceWindowSecs": DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS / 1000,
     }))
 }
@@ -129,11 +227,21 @@ pub(crate) fn op_exec_cancel(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
                 &format!("未找到托管作业 `{jid}`"),
             ));
         };
-        if job.task_id != ctx.task_id {
-            return Err(ha_operators::fsm::format_agent_error(
-                AgentErrorCode::InvalidInput,
-                &format!("托管作业 `{jid}` 不属于当前任务 {}", ctx.task_id),
-            ));
+        let facts = job_access_facts_in_state(&st, ctx, job, false);
+        match evaluate_exec_job_access(facts) {
+            Ok(ExecJobAccessAction::Allow) => {}
+            Ok(ExecJobAccessAction::Deny) => {
+                return Err(ha_operators::fsm::format_agent_error(
+                    AgentErrorCode::InvalidInput,
+                    &format!("无权取消托管作业 `{jid}`（仅所属任务或同项目编排者可操作）"),
+                ));
+            }
+            Err(err) => {
+                return Err(ha_operators::fsm::format_agent_error(
+                    AgentErrorCode::OperationFailed,
+                    &err,
+                ));
+            }
         }
         if job.status.is_terminal() {
             return ok_json(json!({
@@ -165,5 +273,87 @@ pub(crate) fn op_exec_cancel(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         "jobId": jid,
         "cancelling": true,
         "reason": reason,
+    }))
+}
+
+pub(crate) fn op_exec_set_timeout(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
+    let jid = ctx.args.trimmed("jobId").ok_or_else(|| {
+        ha_operators::fsm::format_agent_error(
+            AgentErrorCode::InvalidInput,
+            "exec.set_timeout requires `jobId`",
+        )
+    })?;
+    let requested_secs = ctx.args.u64("timeoutSecs").ok_or_else(|| {
+        ha_operators::fsm::format_agent_error(
+            AgentErrorCode::InvalidInput,
+            "exec.set_timeout requires integer `timeoutSecs` (5..3600)",
+        )
+    })?;
+    let (task_id, previous_timeout_secs, validated_secs, remaining_secs, timeout_tx) = {
+        let mut st = ctx.rt.write_state();
+        let Some(job_ro) = st.managed_exec_jobs.get(jid) else {
+            return Err(ha_operators::fsm::format_agent_error(
+                AgentErrorCode::InvalidInput,
+                &format!("未找到托管作业 `{jid}`"),
+            ));
+        };
+        let facts = job_access_facts_in_state(&st, ctx, job_ro, false);
+        match evaluate_exec_job_access(facts) {
+            Ok(ExecJobAccessAction::Allow) => {}
+            Ok(ExecJobAccessAction::Deny) => {
+                return Err(ha_operators::fsm::format_agent_error(
+                    AgentErrorCode::InvalidInput,
+                    &format!("无权修改托管作业 `{jid}` 的超时时间（仅所属任务或同项目编排者可操作）"),
+                ));
+            }
+            Err(err) => {
+                return Err(ha_operators::fsm::format_agent_error(
+                    AgentErrorCode::OperationFailed,
+                    &err,
+                ));
+            }
+        }
+        let validated_secs =
+            validate_managed_exec_timeout_update(job_ro.status, requested_secs).map_err(|msg| {
+                ha_operators::fsm::format_agent_error(AgentErrorCode::InvalidInput, &msg)
+            })?;
+        let tx = st.managed_exec_timeout_txs.get(jid).cloned();
+        let job = st
+            .managed_exec_jobs
+            .get_mut(jid)
+            .expect("checked exists above");
+        let prev = job.timeout_secs;
+        job.timeout_secs = validated_secs;
+        let rem = job_remaining_secs(job, chrono::Utc::now());
+        (job.task_id.clone(), prev, validated_secs, rem, tx)
+    };
+    if let Some(tx) = timeout_tx {
+        if let Err(err) = tx.send(validated_secs) {
+            return Err(ha_operators::fsm::format_agent_error(
+                AgentErrorCode::OperationFailed,
+                &format!("托管作业 `{jid}` 的监控协程已退出，无法更新超时：{err}"),
+            ));
+        }
+    }
+    ctx.rt.save_managed_exec_jobs();
+    ctx.rt.bump_tasks_version();
+    ctx.rt.broadcast_update(
+        "task.updated",
+        json!({
+            "taskId": task_id,
+            "managedExecTimeoutUpdated": jid,
+            "timeoutSecs": validated_secs,
+        }),
+    );
+    ok_json(json!({
+        "ok": true,
+        "jobId": jid,
+        "taskId": task_id,
+        "previousTimeoutSecs": previous_timeout_secs,
+        "timeoutSecs": validated_secs,
+        "remainingSecs": remaining_secs,
+        "defaultTimeoutSecs": DEFAULT_MANAGED_EXEC_TIMEOUT_SECS,
+        "minTimeoutSecs": MIN_MANAGED_EXEC_TIMEOUT_SECS,
+        "maxTimeoutSecs": MAX_MANAGED_EXEC_TIMEOUT_SECS,
     }))
 }

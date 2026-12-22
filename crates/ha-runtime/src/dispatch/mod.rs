@@ -170,6 +170,7 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("timer.schedule", "PendingTimer", None, "bounded_timer", sync_tool!(patrol_timer::op_timer_schedule)),
     kt_op("exec.status", "ManagedExecJob", None, "scoped_read", sync_tool!(crate::managed_exec::op_exec_status)),
     kt_op("exec.cancel", "ManagedExecJob", None, "live_task_only", sync_tool!(crate::managed_exec::op_exec_cancel)),
+    kt_op("exec.set_timeout", "ManagedExecJob", None, "live_task_only", sync_tool!(crate::managed_exec::op_exec_set_timeout)),
     kt_op("patrol.status", "PatrolEvent", None, "readonly_query", sync_tool!(patrol_timer::op_patrol_status)),
     kt_op("patrol.silence", "PatrolEvent", None, "extend_only_min_300s", sync_tool!(patrol_timer::op_patrol_silence)),
     kt_op("patrol.subscribe", "PatrolJob", None, "project_scoped", sync_tool!(patrol_timer::op_patrol_subscribe)),

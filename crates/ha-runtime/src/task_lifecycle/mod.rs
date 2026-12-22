@@ -1474,9 +1474,9 @@ pub fn admit_task_close_via_chip(
     let is_shared_main_session = KernelRuntime::is_shared_main_session_task(target_snap);
     let unsettled_inbound_ticket_id =
         collect_unsettled_inbound_ticket_id(rt, target_snap, closing_self, is_shared_main_session);
-    let (live_child_ids, live_outgoing_ticket_ids, delivery_facts, delivery_facts_error) =
+    let (live_child_ids, live_outgoing_ticket_ids, delivery_facts, delivery_facts_error) = {
+        let kids = rt.live_child_ids(tid);
         if outcome == "succeeded" {
-            let kids = rt.live_child_ids(tid);
             let tkts = rt.live_outgoing_ticket_ids(tid);
             let (facts, ferr) = if kids.is_empty() && tkts.is_empty() {
                 match collect_close_turn_delivery_facts(rt, target_snap, pending_edits) {
@@ -1488,8 +1488,9 @@ pub fn admit_task_close_via_chip(
             };
             (kids, tkts, facts, ferr)
         } else {
-            (Vec::new(), Vec::new(), None, None)
-        };
+            (kids, Vec::new(), None, None)
+        }
+    };
 
     let ctx = CloseTurnContext {
         target_task: Some(target_snap.clone()),
@@ -1559,20 +1560,22 @@ pub fn admit_task_close_tool_via_chip(
     ) = if let Some(ref snap) = target_snap {
         let shared = KernelRuntime::is_shared_main_session_task(snap);
         let unsettled = collect_unsettled_inbound_ticket_id(rt, snap, closing_self, shared);
-        let (kids, tkts, facts, ferr) = if outcome == "succeeded" {
+        let (kids, tkts, facts, ferr) = {
             let kids = rt.live_child_ids(target_task_id);
-            let tkts = rt.live_outgoing_ticket_ids(target_task_id);
-            let (facts, ferr) = if kids.is_empty() && tkts.is_empty() {
-                match collect_close_turn_delivery_facts(rt, snap, pending_edits) {
-                    Ok(f) => (Some(f), None),
-                    Err(e) => (None, Some(e)),
-                }
+            if outcome == "succeeded" {
+                let tkts = rt.live_outgoing_ticket_ids(target_task_id);
+                let (facts, ferr) = if kids.is_empty() && tkts.is_empty() {
+                    match collect_close_turn_delivery_facts(rt, snap, pending_edits) {
+                        Ok(f) => (Some(f), None),
+                        Err(e) => (None, Some(e)),
+                    }
+                } else {
+                    (None, None)
+                };
+                (kids, tkts, facts, ferr)
             } else {
-                (None, None)
-            };
-            (kids, tkts, facts, ferr)
-        } else {
-            (Vec::new(), Vec::new(), None, None)
+                (kids, Vec::new(), None, None)
+            }
         };
         (shared, unsettled, kids, tkts, facts, ferr)
     } else {
@@ -1687,15 +1690,39 @@ pub fn admit_turn_end_via_chip(
         (None, None)
     };
 
+    let tid_journal_entries = rt.store.replay(&rt.store.journal_path(tid));
+    let unread_managed_exec =
+        ha_operators::fsm::has_unread_managed_exec_input(&tid_journal_entries);
+    let has_pending_exec = rt.has_pending_managed_exec(tid);
+    let exec_turn_end_gate = ha_operators::fsm::evaluate_turn_end_managed_exec_gate(
+        ha_operators::fsm::TurnEndManagedExecGateFacts {
+            outcome_is_succeeded: outcome == "succeeded",
+            has_pending_managed_exec: has_pending_exec,
+            has_unread_managed_exec_input: unread_managed_exec,
+        },
+    )
+    .map_err(KernelError::Invalid)?;
+    if exec_turn_end_gate == ha_operators::fsm::TurnEndManagedExecGateAction::RejectUnreadResult {
+        return Err(KernelError::Invalid(
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                "后台托管命令刚投递了结果或超时反馈，模型尚未读取；禁止在本步直接 turn.end，请继续下一步读取刚到达的托管命令结果后再决定收口。",
+            ),
+        ));
+    }
+
     let explicit_non_handoff_delivery = raw_delivery_outcome
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .is_some_and(|d| !d.eq_ignore_ascii_case("handed_off"));
-    let has_inflight_delegations = if explicit_non_handoff_delivery || outcome != "succeeded" {
-        rt.has_live_delegation_work(tid)
-    } else {
-        rt.has_inflight_delegations(tid)
-    };
+    let has_inflight_delegations =
+        if exec_turn_end_gate == ha_operators::fsm::TurnEndManagedExecGateAction::ForceWaitForRunningJob {
+            true
+        } else if explicit_non_handoff_delivery || outcome != "succeeded" {
+            rt.has_live_delegation_work(tid)
+        } else {
+            rt.has_inflight_delegations(tid)
+        };
     let subject_to_breaker = !should_rollback && outcome == "succeeded" && !has_inflight_delegations;
     let requires_engineering_review = if subject_to_breaker {
         rt.task_requires_plan_and_review(tid)
@@ -1730,6 +1757,7 @@ pub fn admit_turn_end_via_chip(
     let will_self_close =
         !should_rollback && !has_inflight_delegations && holder_turn_policy.self_closes_on_turn_end;
 
+    let all_live_child_ids = rt.live_child_ids(tid);
     let (unsettled_inbound_ticket_id, live_child_ids, live_outgoing_ticket_ids, delivery_facts, delivery_facts_error) =
         if will_self_close {
             let unsettled = collect_unsettled_inbound_ticket_id(
@@ -1738,7 +1766,7 @@ pub fn admit_turn_end_via_chip(
                 true,
                 is_shared_main_session,
             );
-            let kids = rt.live_child_ids(tid);
+            let kids = all_live_child_ids;
             let tkts = rt.live_outgoing_ticket_ids(tid);
             let (facts, ferr) = if kids.is_empty() && tkts.is_empty() {
                 match collect_close_turn_delivery_facts(rt, expected_snap, false) {
@@ -1750,7 +1778,7 @@ pub fn admit_turn_end_via_chip(
             };
             (unsettled, kids, tkts, facts, ferr)
         } else {
-            (None, Vec::new(), Vec::new(), None, None)
+            (None, all_live_child_ids, Vec::new(), None, None)
         };
 
     let parent_prior_valid_rejection_count =

@@ -754,10 +754,10 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Workspace).with_hot(R::WORKSPACE_WRITERS)
         .with_l2("Alias: file.edit. `oldText` must match exact existing text including whitespace."),
     ws_mut("exec_command", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "sandbox_and_safety_guard", SRC),
-        "Run shell (>5s detaches).",
-        &[req("command", Str, ""), opt("purpose", Str, ""), opt("timeoutMs", Int, ""), opt("timeoutSecs", Int, ""), opt("managed", Bool, ""), opt("wakePolicy", StrEnum(&["each", "all"]), "")])
+        "Run shell (>5s detaches; default timeout 600s, max 3600s).",
+        &[req("command", Str, ""), opt("purpose", Str, ""), opt("timeoutMs", Int, "Optional timeout in ms (never truncates a larger timeoutSecs)."), opt("timeoutSecs", Int, "Total timeout seconds (5..3600, default 600)."), opt("managed", Bool, ""), opt("wakePolicy", StrEnum(&["each", "all"]), "")])
         .with_group(G::Workspace).with_hot(R::ALL_NON_DESIGN.without(R::MEMORY))
-        .with_l2("Alias: shell. Commands >5s (or managed=true) losslessly auto-detach into ManagedExecJob and return jobId—immediately call turn.end(outcome=\"succeeded\") to sleep until interrupt delivery wakes you (never spin-poll exec.status in the same turn). Example: exec_command(command=\"cargo test -p ha-config\", managed=true, wakePolicy=\"each\")."),
+        .with_l2("Alias: shell. Commands >5s (or managed=true) losslessly auto-detach into ManagedExecJob and return jobId plus effective/default/max timeoutSecs. Adjust a running job live via exec.set_timeout(jobId, timeoutSecs). On timeout notification, call exec.status(jobId) to inspect status/logTail. Immediately call turn.end(outcome=\"succeeded\") to sleep until interrupt delivery wakes you (never spin-poll exec.status in the same turn)."),
     ws_ro("code.search", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
         "Search text and files.",
         &[req("query", Str, ""), opt("scope", Str, ""), opt("limit", Num, "")])
@@ -1042,14 +1042,19 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Patrol).with_hot(R::NONE)
         .with_l2("MANDATORY for waits >120s instead of shell sleep. Single-project periodic tasks MUST use timer.schedule (not Patrol). Example: timer.schedule(scheduleKind=\"once\", delaySecs=180, reason=\"Check deploy\")."),
     kr_ro("exec.status", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "scoped_read", SRC),
-        "Snapshot detached async shell/remote exec jobs (next turn only).",
-        &[opt("jobId", Str, "Optional jobId; omit to list all."), opt("tailLines", Int, "Trailing log lines (default 40, max 200).")])
+        "Snapshot detached async shell/remote exec jobs (same-project read visibility).",
+        &[opt("jobId", Str, "Optional jobId (readable by any task in the same project); omit to list."), opt("scope", StrEnum(&["task", "project"]), "Optional scope when jobId is omitted: 'task' (default) or 'project'."), opt("tailLines", Int, "Trailing log lines (default 40, max 200).")])
         .with_group(G::Workspace).with_hot(R::NONE)
-        .with_l2("Same-turn spin-polling on a Running job is rejected; call turn.end to wait for interrupt wakeup."),
+        .with_l2("Same-turn spin-polling on a Running job is rejected; terminal/timeout queries always succeed. Includes timeoutSecs, remainingSecs, defaultTimeoutSecs, maxTimeoutSecs, and logTail."),
     kr_mut("exec.cancel", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "live_task_only", SRC),
         "Cancel a running async shell/remote exec job.",
         &[req("jobId", Str, "Managed exec jobId."), opt("reason", Str, "Cancellation reason.")])
         .with_group(G::Workspace).with_hot(R::NONE),
+    kr_mut("exec.set_timeout", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "live_task_only", SRC),
+        "Adjust timeout (5..3600s) on a running managed exec job without restarting it.",
+        &[req("jobId", Str, "Running managed exec jobId."), req("timeoutSecs", Int, "New total timeout seconds from job start (5..3600).")])
+        .with_group(G::Workspace).with_hot(R::NONE)
+        .with_l2("Modifies the active deadline of a Running local or remote ManagedExecJob in place. If the job already timed out, call exec.status(jobId) to inspect status/logTail."),
     kr_ro("patrol.status", R::MGR_PATROL, perm("explicit", "readonly_query", SRC),
         "Inspect active patrol subscriptions and framework anomalies.", &[])
         .with_group(G::Patrol).with_hot(R::PATROL),
@@ -1125,10 +1130,10 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[opt("purpose", Str, "")])
         .with_group(G::Edge).with_hot(R::NONE),
     kr_mut("remote.exec", R::EDGE_EXEC.or(R::CEO), perm("explicit", "zterm_credential_and_safety", SRC),
-        "Run remote shell command via ZTerm (auto-detaches >5s).",
-        &[req("device", Str, "Target device ID or name"), req("command", Str, "Remote shell command"), opt("session", Str, "Remote session name (default 'main')"), opt("cwd", Str, "Persistent remote working directory"), opt("ttl", Str, "Session idle TTL (e.g. '30m', '2h', '0')"), opt("useSudo", Bool, "Inject stored sudo password via stdin"), opt("timeoutSec", Int, "Default 60 (managed 600, max 3600)"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' (default) or 'all'."), opt("purpose", Str, "Concise purpose")])
+        "Run remote shell command via ZTerm (auto-detaches >5s; default timeout 600s, max 3600s).",
+        &[req("device", Str, "Target device ID or name"), req("command", Str, "Remote shell command"), opt("session", Str, "Remote session name (default 'main')"), opt("cwd", Str, "Persistent remote working directory"), opt("ttl", Str, "Session idle TTL (e.g. '30m', '2h', '0')"), opt("useSudo", Bool, "Inject stored sudo password via stdin"), opt("timeoutSec", Int, "Total timeout seconds (5..3600, default 600)"), opt("managed", Bool, "Detach immediately returning jobId."), opt("wakePolicy", StrEnum(&["each", "all"]), "'each' (default) or 'all'."), opt("purpose", Str, "Concise purpose")])
         .with_group(G::Edge).with_hot(R::NONE)
-        .with_l2("Fast commands (<=5s) return inline; >5s (or managed=true) auto-detach into ManagedExecJob and return jobId—call turn.end to wait."),
+        .with_l2("Fast commands (<=5s) return inline with timeoutSecs/defaultTimeoutSecs; >5s (or managed=true) auto-detach into ManagedExecJob and return jobId—call turn.end to wait, exec.set_timeout to adjust live, or exec.status on timeout."),
     kr_mut("node.upgrade", R::MGR, perm("ceo", "cluster_ota_only", SRC),
         "Trigger remote OTA upgrade on one or all silent cluster nodes.",
         &[req("nodeId", Str, "Peer nodeId or 'all'"), opt("onlySilentPlatforms", Bool, "Skip macOS/Android (default true)"), opt("force", Bool, "Default true"), opt("downloadUrl", Str, "Optional binary URL"), opt("version", Str, "Optional target version"), opt("restart", Bool, "Default true")])

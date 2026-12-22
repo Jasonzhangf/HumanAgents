@@ -327,26 +327,345 @@ pub fn evaluate_managed_exec_delivery(
     .ok_or_else(|| format!("MANAGED_EXEC_DELIVERY_TABLE missing rule for {facts:?}"))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecTimeoutSource {
+    Default,
+    ExplicitMs,
+    ExplicitSecs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecTimeoutSourceFacts {
+    pub has_explicit_ms: bool,
+    pub has_explicit_secs: bool,
+    pub secs_ms_ge_explicit_ms: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExecTimeoutSourceRule {
+    has_explicit_ms: Option<bool>,
+    has_explicit_secs: Option<bool>,
+    secs_ms_ge_explicit_ms: Option<bool>,
+    source: ExecTimeoutSource,
+}
+
+// @table:decisions object=ManagedExecTimeout module=managed-exec-timeout
+const EXEC_TIMEOUT_SOURCE_TABLE: &[ExecTimeoutSourceRule] = &[
+    ExecTimeoutSourceRule {
+        has_explicit_ms: Some(false),
+        has_explicit_secs: Some(false),
+        secs_ms_ge_explicit_ms: None,
+        source: ExecTimeoutSource::Default,
+    },
+    ExecTimeoutSourceRule {
+        has_explicit_ms: Some(true),
+        has_explicit_secs: Some(false),
+        secs_ms_ge_explicit_ms: None,
+        source: ExecTimeoutSource::ExplicitMs,
+    },
+    ExecTimeoutSourceRule {
+        has_explicit_ms: Some(false),
+        has_explicit_secs: Some(true),
+        secs_ms_ge_explicit_ms: None,
+        source: ExecTimeoutSource::ExplicitSecs,
+    },
+    ExecTimeoutSourceRule {
+        has_explicit_ms: Some(true),
+        has_explicit_secs: Some(true),
+        secs_ms_ge_explicit_ms: Some(true),
+        source: ExecTimeoutSource::ExplicitSecs,
+    },
+    ExecTimeoutSourceRule {
+        has_explicit_ms: Some(true),
+        has_explicit_secs: Some(true),
+        secs_ms_ge_explicit_ms: Some(false),
+        source: ExecTimeoutSource::ExplicitMs,
+    },
+];
+
+pub fn evaluate_exec_timeout_source(
+    facts: ExecTimeoutSourceFacts,
+) -> Result<ExecTimeoutSource, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|expected| expected == actual);
+    appsdk_table_engine::find_rule(EXEC_TIMEOUT_SOURCE_TABLE, |r| {
+        m(r.has_explicit_ms, facts.has_explicit_ms)
+            && m(r.has_explicit_secs, facts.has_explicit_secs)
+            && m(r.secs_ms_ge_explicit_ms, facts.secs_ms_ge_explicit_ms)
+    })
+    .map_err(|e| e.to_string())?
+    .map(|r| r.source)
+    .ok_or_else(|| format!("EXEC_TIMEOUT_SOURCE_TABLE missing rule for {facts:?}"))
+}
+
 pub fn resolve_exec_total_timeout_ms(
     explicit_ms: Option<u64>,
     explicit_secs: Option<u64>,
     default_ms: u64,
 ) -> u64 {
-    let raw_ms = explicit_ms
-        .or_else(|| explicit_secs.map(|s| s.saturating_mul(1_000)))
-        .unwrap_or(default_ms);
-    raw_ms.clamp(100, MAX_MANAGED_EXEC_TIMEOUT_SECS.saturating_mul(1_000))
+    let max_ms = MAX_MANAGED_EXEC_TIMEOUT_SECS.saturating_mul(1_000);
+    let ms_clamped = explicit_ms
+        .filter(|&m| m > 0)
+        .map(|m| m.clamp(1_000, max_ms));
+    let secs_ms = explicit_secs.filter(|&s| s > 0).map(|s| {
+        s.clamp(MIN_MANAGED_EXEC_TIMEOUT_SECS, MAX_MANAGED_EXEC_TIMEOUT_SECS)
+            .saturating_mul(1_000)
+    });
+    let secs_ms_ge_explicit_ms = match (secs_ms, ms_clamped) {
+        (Some(sm), Some(em)) => sm >= em,
+        _ => false,
+    };
+    let source = evaluate_exec_timeout_source(ExecTimeoutSourceFacts {
+        has_explicit_ms: ms_clamped.is_some(),
+        has_explicit_secs: secs_ms.is_some(),
+        secs_ms_ge_explicit_ms,
+    })
+    .unwrap_or(ExecTimeoutSource::Default);
+    match source {
+        ExecTimeoutSource::ExplicitSecs => secs_ms.unwrap_or(default_ms),
+        ExecTimeoutSource::ExplicitMs => ms_clamped.unwrap_or(default_ms),
+        ExecTimeoutSource::Default => default_ms,
+    }
+    .clamp(1_000, max_ms)
 }
 
 pub fn resolve_managed_exec_timeout_secs(
     explicit_ms: Option<u64>,
     explicit_secs: Option<u64>,
 ) -> u64 {
-    let raw = explicit_ms
-        .map(|ms| ms.div_ceil(1000))
-        .or(explicit_secs)
-        .unwrap_or(DEFAULT_MANAGED_EXEC_TIMEOUT_SECS);
-    raw.clamp(MIN_MANAGED_EXEC_TIMEOUT_SECS, MAX_MANAGED_EXEC_TIMEOUT_SECS)
+    let total_ms = resolve_exec_total_timeout_ms(
+        explicit_ms,
+        explicit_secs,
+        DEFAULT_MANAGED_EXEC_TIMEOUT_SECS.saturating_mul(1_000),
+    );
+    total_ms
+        .div_ceil(1_000)
+        .clamp(1, MAX_MANAGED_EXEC_TIMEOUT_SECS)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecTimeoutUpdateFacts {
+    pub is_running: bool,
+    pub in_range: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecTimeoutUpdateAction {
+    Allow,
+    RejectNotRunning,
+    RejectOutOfRange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExecTimeoutUpdateRule {
+    is_running: Option<bool>,
+    in_range: Option<bool>,
+    action: ExecTimeoutUpdateAction,
+}
+
+// @table:decisions object=ManagedExecTimeoutUpdate module=managed-exec-timeout-update
+const EXEC_TIMEOUT_UPDATE_TABLE: &[ExecTimeoutUpdateRule] = &[
+    ExecTimeoutUpdateRule {
+        is_running: Some(false),
+        in_range: None,
+        action: ExecTimeoutUpdateAction::RejectNotRunning,
+    },
+    ExecTimeoutUpdateRule {
+        is_running: Some(true),
+        in_range: Some(false),
+        action: ExecTimeoutUpdateAction::RejectOutOfRange,
+    },
+    ExecTimeoutUpdateRule {
+        is_running: Some(true),
+        in_range: Some(true),
+        action: ExecTimeoutUpdateAction::Allow,
+    },
+];
+
+pub fn evaluate_exec_timeout_update(
+    facts: ExecTimeoutUpdateFacts,
+) -> Result<ExecTimeoutUpdateAction, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|expected| expected == actual);
+    appsdk_table_engine::find_rule(EXEC_TIMEOUT_UPDATE_TABLE, |r| {
+        m(r.is_running, facts.is_running) && m(r.in_range, facts.in_range)
+    })
+    .map_err(|e| e.to_string())?
+    .map(|r| r.action)
+    .ok_or_else(|| format!("EXEC_TIMEOUT_UPDATE_TABLE missing rule for {facts:?}"))
+}
+
+pub fn validate_managed_exec_timeout_update(
+    status: ManagedExecStatus,
+    requested_secs: u64,
+) -> Result<u64, String> {
+    let in_range = (MIN_MANAGED_EXEC_TIMEOUT_SECS..=MAX_MANAGED_EXEC_TIMEOUT_SECS)
+        .contains(&requested_secs);
+    match evaluate_exec_timeout_update(ExecTimeoutUpdateFacts {
+        is_running: status == ManagedExecStatus::Running,
+        in_range,
+    })? {
+        ExecTimeoutUpdateAction::Allow => Ok(requested_secs),
+        ExecTimeoutUpdateAction::RejectNotRunning => Err(format!(
+            "托管作业当前状态为「{}」，仅运行中（Running）作业支持动态修改超时上限；请改用 exec.status 查看状态与日志尾部。",
+            managed_exec_status_zh(status)
+        )),
+        ExecTimeoutUpdateAction::RejectOutOfRange => Err(format!(
+            "timeoutSecs={requested_secs} 超出允许范围 [{MIN_MANAGED_EXEC_TIMEOUT_SECS}, {MAX_MANAGED_EXEC_TIMEOUT_SECS}]"
+        )),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecJobAccessFacts {
+    pub is_owner_task: bool,
+    pub same_project: bool,
+    pub is_read_op: bool,
+    pub caller_is_orchestrator_or_explicit: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecJobAccessAction {
+    Allow,
+    Deny,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExecJobAccessRule {
+    is_owner_task: Option<bool>,
+    same_project: Option<bool>,
+    is_read_op: Option<bool>,
+    caller_is_orchestrator_or_explicit: Option<bool>,
+    action: ExecJobAccessAction,
+}
+
+// @table:decisions object=ManagedExecAccess module=managed-exec-access
+const EXEC_JOB_ACCESS_TABLE: &[ExecJobAccessRule] = &[
+    ExecJobAccessRule {
+        is_owner_task: Some(true),
+        same_project: None,
+        is_read_op: None,
+        caller_is_orchestrator_or_explicit: None,
+        action: ExecJobAccessAction::Allow,
+    },
+    ExecJobAccessRule {
+        is_owner_task: Some(false),
+        same_project: Some(true),
+        is_read_op: Some(true),
+        caller_is_orchestrator_or_explicit: None,
+        action: ExecJobAccessAction::Allow,
+    },
+    ExecJobAccessRule {
+        is_owner_task: Some(false),
+        same_project: Some(true),
+        is_read_op: Some(false),
+        caller_is_orchestrator_or_explicit: Some(true),
+        action: ExecJobAccessAction::Allow,
+    },
+    ExecJobAccessRule {
+        is_owner_task: Some(false),
+        same_project: Some(true),
+        is_read_op: Some(false),
+        caller_is_orchestrator_or_explicit: Some(false),
+        action: ExecJobAccessAction::Deny,
+    },
+    ExecJobAccessRule {
+        is_owner_task: Some(false),
+        same_project: Some(false),
+        is_read_op: None,
+        caller_is_orchestrator_or_explicit: None,
+        action: ExecJobAccessAction::Deny,
+    },
+];
+
+pub fn evaluate_exec_job_access(facts: ExecJobAccessFacts) -> Result<ExecJobAccessAction, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|expected| expected == actual);
+    appsdk_table_engine::find_rule(EXEC_JOB_ACCESS_TABLE, |r| {
+        m(r.is_owner_task, facts.is_owner_task)
+            && m(r.same_project, facts.same_project)
+            && m(r.is_read_op, facts.is_read_op)
+            && m(
+                r.caller_is_orchestrator_or_explicit,
+                facts.caller_is_orchestrator_or_explicit,
+            )
+    })
+    .map_err(|e| e.to_string())?
+    .map(|r| r.action)
+    .ok_or_else(|| format!("EXEC_JOB_ACCESS_TABLE missing rule for {facts:?}"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnEndManagedExecGateFacts {
+    pub outcome_is_succeeded: bool,
+    pub has_pending_managed_exec: bool,
+    pub has_unread_managed_exec_input: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnEndManagedExecGateAction {
+    AllowNormal,
+    ForceWaitForRunningJob,
+    RejectUnreadResult,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TurnEndManagedExecGateRule {
+    outcome_is_succeeded: Option<bool>,
+    has_pending_managed_exec: Option<bool>,
+    has_unread_managed_exec_input: Option<bool>,
+    action: TurnEndManagedExecGateAction,
+}
+
+// @table:decisions object=TurnEndManagedExecGate module=managed-exec-turn-end
+const TURN_END_MANAGED_EXEC_GATE_TABLE: &[TurnEndManagedExecGateRule] = &[
+    TurnEndManagedExecGateRule {
+        outcome_is_succeeded: Some(false),
+        has_pending_managed_exec: None,
+        has_unread_managed_exec_input: None,
+        action: TurnEndManagedExecGateAction::AllowNormal,
+    },
+    TurnEndManagedExecGateRule {
+        outcome_is_succeeded: Some(true),
+        has_pending_managed_exec: None,
+        has_unread_managed_exec_input: Some(true),
+        action: TurnEndManagedExecGateAction::RejectUnreadResult,
+    },
+    TurnEndManagedExecGateRule {
+        outcome_is_succeeded: Some(true),
+        has_pending_managed_exec: Some(true),
+        has_unread_managed_exec_input: Some(false),
+        action: TurnEndManagedExecGateAction::ForceWaitForRunningJob,
+    },
+    TurnEndManagedExecGateRule {
+        outcome_is_succeeded: Some(true),
+        has_pending_managed_exec: Some(false),
+        has_unread_managed_exec_input: Some(false),
+        action: TurnEndManagedExecGateAction::AllowNormal,
+    },
+];
+
+pub fn evaluate_turn_end_managed_exec_gate(
+    facts: TurnEndManagedExecGateFacts,
+) -> Result<TurnEndManagedExecGateAction, String> {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|expected| expected == actual);
+    appsdk_table_engine::find_rule(TURN_END_MANAGED_EXEC_GATE_TABLE, |r| {
+        m(r.outcome_is_succeeded, facts.outcome_is_succeeded)
+            && m(r.has_pending_managed_exec, facts.has_pending_managed_exec)
+            && m(
+                r.has_unread_managed_exec_input,
+                facts.has_unread_managed_exec_input,
+            )
+    })
+    .map_err(|e| e.to_string())?
+    .map(|r| r.action)
+    .ok_or_else(|| format!("TURN_END_MANAGED_EXEC_GATE_TABLE missing rule for {facts:?}"))
+}
+
+pub fn has_unread_managed_exec_input(entries: &[ha_types::JournalEntry]) -> bool {
+    let presented_seq = ha_types::committed_input_seq(entries);
+    entries.iter().any(|e| {
+        e.seq > presented_seq
+            && e.kind == "task.input"
+            && e.data.get("source").and_then(serde_json::Value::as_str) == Some("managed_exec")
+    })
 }
 
 pub fn parse_managed_exec_wake_policy(
@@ -421,12 +740,13 @@ pub fn format_managed_exec_batch_notice(
             .unwrap_or_else(|| "-".to_string());
         let cmd_short: String = job.command.chars().take(160).collect();
         let mut section = format!(
-            "- {} [{}] 状态={} | exitCode={} | 耗时={} | 命令=`{}` | 日志={}",
+            "- {} [{}] 状态={} | exitCode={} | 耗时={} | 超时上限={}s | 命令=`{}` | 日志={}",
             job.job_id,
             kind_label,
             managed_exec_status_zh(job.status),
             exit,
             duration,
+            job.timeout_secs,
             cmd_short,
             job.log_path,
         );
@@ -434,6 +754,12 @@ pub fn format_managed_exec_batch_notice(
             section.push_str(&format!(
                 " | 已登记工作区文件变更 {} 项",
                 job.file_changes_recorded
+            ));
+        }
+        if job.status == ManagedExecStatus::TimedOut {
+            section.push_str(&format!(
+                "\n  超时闭环提示：命令已超过超时上限 {}s 终止；请调用 exec.status(jobId=\"{}\") 查看完整状态与日志尾部，必要时调大 timeoutSecs 重新执行或在运行中用 exec.set_timeout 延长超时。",
+                job.timeout_secs, job.job_id
             ));
         }
         if let Some(err) = job.error.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -451,10 +777,16 @@ pub fn format_managed_exec_batch_notice(
         }
         lines.push(section);
     }
+    let any_timed_out = jobs.iter().any(|j| j.status == ManagedExecStatus::TimedOut);
     if remaining_running > 0 {
         lines.push(format!(
             "说明：当前任务仍有 {remaining_running} 个后台托管命令正在运行（无需循环轮询，全部完成或窗口合并后会自动中断唤醒）；无需重复执行以上已完成命令。"
         ));
+    } else if any_timed_out {
+        lines.push(
+            "说明：本批存在超时终止命令，请先调用 exec.status(jobId=...) 查询状态与日志尾部，确认原因后再决定调大 timeoutSecs 重跑或收敛。"
+                .to_string(),
+        );
     } else {
         lines.push("说明：当前批次后台托管命令已全部完成，请结合结果继续推进或收口。".to_string());
     }
@@ -597,5 +929,100 @@ mod tests {
         assert_eq!(id_a, "exec-batch:job-a,job-b");
         assert!(body.contains("共 2 项"));
         assert!(body.contains("仍有 1 个后台托管命令正在运行"));
+    }
+
+    #[test]
+    fn timeout_source_update_access_and_turn_end_gate_tables_are_exhaustive() {
+        for has_ms in [false, true] {
+            for has_secs in [false, true] {
+                for secs_ge in [false, true] {
+                    let src = evaluate_exec_timeout_source(ExecTimeoutSourceFacts {
+                        has_explicit_ms: has_ms,
+                        has_explicit_secs: has_secs,
+                        secs_ms_ge_explicit_ms: secs_ge,
+                    })
+                    .expect("timeout source table exhaustive");
+                    if !has_ms && !has_secs {
+                        assert_eq!(src, ExecTimeoutSource::Default);
+                    } else if has_ms && !has_secs {
+                        assert_eq!(src, ExecTimeoutSource::ExplicitMs);
+                    } else if !has_ms && has_secs {
+                        assert_eq!(src, ExecTimeoutSource::ExplicitSecs);
+                    } else if secs_ge {
+                        assert_eq!(src, ExecTimeoutSource::ExplicitSecs);
+                    } else {
+                        assert_eq!(src, ExecTimeoutSource::ExplicitMs);
+                    }
+                }
+            }
+        }
+        assert_eq!(resolve_exec_total_timeout_ms(Some(1_000), Some(1_800), 600_000), 1_800_000);
+        assert_eq!(resolve_exec_total_timeout_ms(Some(90_000), Some(30), 600_000), 90_000);
+        assert_eq!(resolve_exec_total_timeout_ms(Some(0), Some(0), 600_000), 600_000);
+
+        for is_running in [false, true] {
+            for in_range in [false, true] {
+                let act = evaluate_exec_timeout_update(ExecTimeoutUpdateFacts {
+                    is_running,
+                    in_range,
+                })
+                .expect("timeout update table exhaustive");
+                if !is_running {
+                    assert_eq!(act, ExecTimeoutUpdateAction::RejectNotRunning);
+                } else if !in_range {
+                    assert_eq!(act, ExecTimeoutUpdateAction::RejectOutOfRange);
+                } else {
+                    assert_eq!(act, ExecTimeoutUpdateAction::Allow);
+                }
+            }
+        }
+
+        for owner in [false, true] {
+            for same_proj in [false, true] {
+                for is_read in [false, true] {
+                    for orch in [false, true] {
+                        let act = evaluate_exec_job_access(ExecJobAccessFacts {
+                            is_owner_task: owner,
+                            same_project: same_proj,
+                            is_read_op: is_read,
+                            caller_is_orchestrator_or_explicit: orch,
+                        })
+                        .expect("access table exhaustive");
+                        let expected = if owner
+                            || (same_proj && is_read)
+                            || (same_proj && !is_read && orch)
+                        {
+                            ExecJobAccessAction::Allow
+                        } else {
+                            ExecJobAccessAction::Deny
+                        };
+                        assert_eq!(act, expected);
+                    }
+                }
+            }
+        }
+
+        for succ in [false, true] {
+            for pending in [false, true] {
+                for unread in [false, true] {
+                    let act = evaluate_turn_end_managed_exec_gate(TurnEndManagedExecGateFacts {
+                        outcome_is_succeeded: succ,
+                        has_pending_managed_exec: pending,
+                        has_unread_managed_exec_input: unread,
+                    })
+                    .expect("turn end gate table exhaustive");
+                    let expected = if !succ {
+                        TurnEndManagedExecGateAction::AllowNormal
+                    } else if unread {
+                        TurnEndManagedExecGateAction::RejectUnreadResult
+                    } else if pending {
+                        TurnEndManagedExecGateAction::ForceWaitForRunningJob
+                    } else {
+                        TurnEndManagedExecGateAction::AllowNormal
+                    };
+                    assert_eq!(act, expected);
+                }
+            }
+        }
     }
 }

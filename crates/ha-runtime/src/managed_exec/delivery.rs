@@ -15,6 +15,7 @@ impl KernelRuntime {
         let task_id_opt = {
             let mut st = self.write_state();
             st.managed_exec_abort_txs.remove(job_id);
+            st.managed_exec_timeout_txs.remove(job_id);
             let Some(job) = st.managed_exec_jobs.get_mut(job_id) else {
                 return;
             };

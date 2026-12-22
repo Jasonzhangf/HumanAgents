@@ -14,10 +14,14 @@
 use crate::dispatch::{ok_json, KernelToolCtx};
 use crate::{KernelRuntime, RuntimeState};
 use ha_operators::fsm::{
-    evaluate_exec_status_poll, evaluate_exec_wait_mode, evaluate_managed_exec_delivery,
-    evaluate_managed_exec_transition, format_managed_exec_batch_notice, managed_exec_status_zh,
-    AgentErrorCode, ExecStatusPollAction, ExecStatusPollFacts, ExecWaitMode, ExecWaitModeFacts,
-    ManagedExecDeliveryAction, ManagedExecDeliveryFacts, DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS,
+    evaluate_exec_job_access, evaluate_exec_status_poll, evaluate_exec_wait_mode,
+    evaluate_managed_exec_delivery, evaluate_managed_exec_transition,
+    format_managed_exec_batch_notice, managed_exec_status_zh, validate_managed_exec_timeout_update,
+    AgentErrorCode, ExecJobAccessAction, ExecJobAccessFacts, ExecStatusPollAction,
+    ExecStatusPollFacts, ExecWaitMode, ExecWaitModeFacts, ManagedExecDeliveryAction,
+    ManagedExecDeliveryFacts, DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS,
+    DEFAULT_MANAGED_EXEC_TIMEOUT_SECS, MAX_MANAGED_EXEC_TIMEOUT_SECS,
+    MIN_MANAGED_EXEC_TIMEOUT_SECS,
 };
 use ha_operators::subjects::s5_tool_sandbox::{AdmittedToolAction, AdmittedToolSemanticMeta};
 use ha_operators::tool_ops::{
@@ -44,7 +48,7 @@ mod local_exec;
 pub(crate) mod remote_exec;
 mod delivery;
 mod ops;
-pub(crate) use ops::{op_exec_cancel, op_exec_status};
+pub(crate) use ops::{op_exec_cancel, op_exec_set_timeout, op_exec_status};
 
 #[cfg(test)]
 mod tests;

@@ -89,6 +89,7 @@ impl KernelRuntime {
                         ManagedJobSeed::local(task_id, holder, raw_cmd, ws_root, purpose, timeout_secs_for_record, wake_policy),
                         None,
                         job_abort_tx,
+                        None,
                     );
                     let rt = Arc::clone(self);
                     tokio::spawn(async move {
@@ -155,6 +156,7 @@ impl KernelRuntime {
                     let payload = Self::build_managed_detach_payload(
                         &rec,
                         self.managed_exec_coalesce_window_ms(),
+                        grace_ms,
                         !explicit_managed,
                         0,
                         None,
@@ -248,6 +250,7 @@ impl KernelRuntime {
                             ManagedJobSeed::local(task_id, holder, raw_cmd, ws_root, purpose, timeout_secs_for_record, wake_policy),
                             None,
                             job_abort_tx,
+                            None,
                         );
                         let rt = Arc::clone(self);
                         tokio::spawn(async move {
@@ -313,6 +316,7 @@ impl KernelRuntime {
                         let payload = Self::build_managed_detach_payload(
                             &rec,
                             self.managed_exec_coalesce_window_ms(),
+                            grace_ms,
                             true,
                             elapsed_ms,
                             None,
@@ -441,7 +445,7 @@ impl KernelRuntime {
                     Phase1WaitOutcome::TimedOut | Phase1WaitOutcome::WaitError(_) => {
                         let reason = match phase1 {
                             Phase1WaitOutcome::TimedOut => format!(
-                                "shell timed out after {total_timeout_ms}ms (pass timeoutMs or timeoutSecs if a longer command is genuinely needed)"
+                                "shell timed out after {total_timeout_ms}ms (effective timeoutSecs={timeout_secs_for_record}, defaultTimeoutSecs={DEFAULT_MANAGED_EXEC_TIMEOUT_SECS}, maxTimeoutSecs={MAX_MANAGED_EXEC_TIMEOUT_SECS}; pass timeoutSecs to extend)"
                             ),
                             Phase1WaitOutcome::WaitError(e) => e,
                             _ => unreachable!(),
@@ -473,33 +477,60 @@ impl KernelRuntime {
                         }
                         let initial_preview = sink.current_preview().await;
                         let (job_abort_tx, mut job_abort_rx) = watch::channel(false);
+                        let (job_timeout_tx, mut job_timeout_rx) =
+                            watch::channel(timeout_secs_for_record);
                         let rec = self.build_and_register_managed_job(
                             &job_id,
                             &log_path,
                             ManagedJobSeed::local(task_id, holder, raw_cmd, ws_root, purpose, timeout_secs_for_record, wake_policy),
                             initial_preview.clone(),
                             job_abort_tx,
+                            Some(job_timeout_tx),
                         );
 
-                        let remaining_ms = total_timeout_ms.saturating_sub(elapsed_ms).max(1);
                         let rt = Arc::clone(self);
                         let job_id_owned = job_id.clone();
 
                         tokio::spawn(async move {
-                            let wait_res = tokio::select! {
-                                biased;
-                                _ = wait_for_abort_watch(&mut job_abort_rx) => Err((
-                                    ManagedExecStatus::Cancelled,
-                                    "托管命令已被取消或随任务停止终止".to_string(),
-                                )),
-                                _ = tokio::time::sleep(Duration::from_millis(remaining_ms)) => Err((
-                                    ManagedExecStatus::TimedOut,
-                                    format!("托管命令执行超时（已超过 {timeout_secs_for_record}s，可通过 timeoutSecs 参数调整上限，最大 3600s）"),
-                                )),
-                                status = child.wait() => match status {
-                                    Ok(st) => Ok(st),
-                                    Err(e) => Err((ManagedExecStatus::Failed, format!("shell wait failed: {e}"))),
-                                },
+                            let mut current_timeout_secs = timeout_secs_for_record;
+                            let mut deadline = tokio::time::Instant::from_std(t0)
+                                + Duration::from_millis(total_timeout_ms);
+                            let mut timeout_rx_open = true;
+                            let wait_res = loop {
+                                tokio::select! {
+                                    biased;
+                                    _ = wait_for_abort_watch(&mut job_abort_rx) => break Err((
+                                        ManagedExecStatus::Cancelled,
+                                        "托管命令已被取消或随任务停止终止".to_string(),
+                                    )),
+                                    changed = job_timeout_rx.changed(), if timeout_rx_open => {
+                                        if changed.is_err() {
+                                            timeout_rx_open = false;
+                                            continue;
+                                        }
+                                        current_timeout_secs = *job_timeout_rx.borrow();
+                                        deadline = tokio::time::Instant::from_std(t0)
+                                            + Duration::from_secs(current_timeout_secs);
+                                        if deadline <= tokio::time::Instant::now() {
+                                            break Err((
+                                                ManagedExecStatus::TimedOut,
+                                                format!(
+                                                    "托管命令执行超时（已超过 {current_timeout_secs}s，默认 {DEFAULT_MANAGED_EXEC_TIMEOUT_SECS}s，上限 {MAX_MANAGED_EXEC_TIMEOUT_SECS}s；请调用 exec.status(jobId=\"{job_id_owned}\") 查询日志尾部，或调大 timeoutSecs 重新执行）"
+                                                ),
+                                            ));
+                                        }
+                                    }
+                                    _ = tokio::time::sleep_until(deadline) => break Err((
+                                        ManagedExecStatus::TimedOut,
+                                        format!(
+                                            "托管命令执行超时（已超过 {current_timeout_secs}s，默认 {DEFAULT_MANAGED_EXEC_TIMEOUT_SECS}s，上限 {MAX_MANAGED_EXEC_TIMEOUT_SECS}s；请调用 exec.status(jobId=\"{job_id_owned}\") 查询日志尾部，或调大 timeoutSecs 重新执行）"
+                                        ),
+                                    )),
+                                    status = child.wait() => break match status {
+                                        Ok(st) => Ok(st),
+                                        Err(e) => Err((ManagedExecStatus::Failed, format!("shell wait failed: {e}"))),
+                                    },
+                                }
                             };
                             match wait_res {
                                 Ok(status) => {
@@ -556,6 +587,7 @@ impl KernelRuntime {
                         let payload = Self::build_managed_detach_payload(
                             &rec,
                             self.managed_exec_coalesce_window_ms(),
+                            grace_ms,
                             !explicit_managed,
                             elapsed_ms,
                             initial_preview,

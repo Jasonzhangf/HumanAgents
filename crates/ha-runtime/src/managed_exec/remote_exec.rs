@@ -98,6 +98,7 @@ impl KernelRuntime {
                         ManagedJobSeed::remote(task_id, holder, raw_cmd, device, purpose, timeout_secs_for_record, wake_policy),
                         None,
                         job_abort_tx,
+                        None,
                     );
                     let err_msg = format!("failed to invoke zterm exec on `{device}`: {e}");
                     let rt = Arc::clone(self);
@@ -132,6 +133,7 @@ impl KernelRuntime {
                     let payload = Self::build_managed_detach_payload(
                         &rec,
                         self.managed_exec_coalesce_window_ms(),
+                        grace_ms,
                         false,
                         0,
                         None,
@@ -200,6 +202,9 @@ impl KernelRuntime {
                     "exitCode": parsed.exit_code,
                     "timedOut": parsed.timed_out,
                     "durationMs": t0.elapsed().as_millis() as u64,
+                    "timeoutSecs": timeout_secs_for_record,
+                    "defaultTimeoutSecs": default_secs,
+                    "maxTimeoutSecs": MAX_MANAGED_EXEC_TIMEOUT_SECS,
                     "stdout": stdout,
                     "stderr": stderr,
                     "message": message,
@@ -218,7 +223,10 @@ impl KernelRuntime {
                 }
                 let msg = match phase1 {
                     Phase1WaitOutcome::TimedOut => {
-                        format!("remote.exec on `{device}` timed out after {}s", total_timeout_ms / 1000)
+                        format!(
+                            "remote.exec on `{device}` timed out after {}s (defaultTimeoutSecs={default_secs}, maxTimeoutSecs={MAX_MANAGED_EXEC_TIMEOUT_SECS}; pass timeoutSec to extend)",
+                            total_timeout_ms / 1000
+                        )
                     }
                     Phase1WaitOutcome::WaitError(e) => e,
                     _ => format!("remote.exec on `{device}` aborted"),
@@ -244,34 +252,60 @@ impl KernelRuntime {
                 }
                 let initial_preview = sink.current_preview().await;
                 let (job_abort_tx, mut job_abort_rx) = watch::channel(false);
+                let (job_timeout_tx, mut job_timeout_rx) = watch::channel(timeout_secs_for_record);
                 let rec = self.build_and_register_managed_job(
                     &job_id,
                     &log_path,
                     ManagedJobSeed::remote(task_id, holder, raw_cmd, device, purpose, timeout_secs_for_record, wake_policy),
                     initial_preview.clone(),
                     job_abort_tx,
+                    Some(job_timeout_tx),
                 );
 
-                let remaining_ms = total_timeout_ms.saturating_sub(elapsed_ms).max(1);
                 let rt = Arc::clone(self);
                 let device_owned = device.to_string();
                 let job_id_owned = job_id.clone();
 
                 tokio::spawn(async move {
-                    let wait_res = tokio::select! {
-                        biased;
-                        _ = wait_for_abort_watch(&mut job_abort_rx) => Err((
-                            ManagedExecStatus::Cancelled,
-                            format!("远端托管命令（{device_owned}）已被取消或终止"),
-                        )),
-                        _ = tokio::time::sleep(Duration::from_millis(remaining_ms)) => Err((
-                            ManagedExecStatus::TimedOut,
-                            format!("remote.exec on `{device_owned}` timed out after {timeout_secs_for_record}s"),
-                        )),
-                        status = child.wait() => match status {
-                            Ok(st) => Ok(st),
-                            Err(e) => Err((ManagedExecStatus::Failed, format!("zterm wait failed on `{device_owned}`: {e}"))),
-                        },
+                    let mut current_timeout_secs = timeout_secs_for_record;
+                    let mut deadline = tokio::time::Instant::from_std(t0)
+                        + Duration::from_millis(total_timeout_ms);
+                    let mut timeout_rx_open = true;
+                    let wait_res = loop {
+                        tokio::select! {
+                            biased;
+                            _ = wait_for_abort_watch(&mut job_abort_rx) => break Err((
+                                ManagedExecStatus::Cancelled,
+                                format!("远端托管命令（{device_owned}）已被取消或终止"),
+                            )),
+                            changed = job_timeout_rx.changed(), if timeout_rx_open => {
+                                if changed.is_err() {
+                                    timeout_rx_open = false;
+                                    continue;
+                                }
+                                current_timeout_secs = *job_timeout_rx.borrow();
+                                deadline = tokio::time::Instant::from_std(t0)
+                                    + Duration::from_secs(current_timeout_secs);
+                                if deadline <= tokio::time::Instant::now() {
+                                    break Err((
+                                        ManagedExecStatus::TimedOut,
+                                        format!(
+                                            "remote.exec on `{device_owned}` timed out after {current_timeout_secs}s (default {DEFAULT_MANAGED_EXEC_TIMEOUT_SECS}s, max {MAX_MANAGED_EXEC_TIMEOUT_SECS}s; call exec.status(jobId=\"{job_id_owned}\") for logTail)"
+                                        ),
+                                    ));
+                                }
+                            }
+                            _ = tokio::time::sleep_until(deadline) => break Err((
+                                ManagedExecStatus::TimedOut,
+                                format!(
+                                    "remote.exec on `{device_owned}` timed out after {current_timeout_secs}s (default {DEFAULT_MANAGED_EXEC_TIMEOUT_SECS}s, max {MAX_MANAGED_EXEC_TIMEOUT_SECS}s; call exec.status(jobId=\"{job_id_owned}\") for logTail)"
+                                ),
+                            )),
+                            status = child.wait() => break match status {
+                                Ok(st) => Ok(st),
+                                Err(e) => Err((ManagedExecStatus::Failed, format!("zterm wait failed on `{device_owned}`: {e}"))),
+                            },
+                        }
                     };
                     let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
                     match wait_res {
@@ -381,6 +415,7 @@ impl KernelRuntime {
                 let payload = Self::build_managed_detach_payload(
                     &rec,
                     self.managed_exec_coalesce_window_ms(),
+                    grace_ms,
                     !explicit_managed,
                     elapsed_ms,
                     initial_preview,

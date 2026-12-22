@@ -11,7 +11,8 @@ description: HumanAgent 内置工具速查（代码检索、单轨异步 Shell�
 - `read_file` / `write_file` / `edit_file` & `code.search` / `code.symbols` / `code.calls` / `code.value_flow` / `code.query`
 - `read_image({ path })`（单次看图，不污染后续历史）& `image.generate({ prompt, referenceImages?, size?, aspectRatio?, quality?, transparentBackground?, outputPath?, deliverToMobile? })`（详情见独立 `image-generation` Skill）
 - `exec_command({ command, managed?, timeoutSecs?, wakePolicy? })`（`shell`）与 `remote.exec({ device, command, session?, cwd?, ttl?, useSudo?, timeoutSec?, managed?, wakePolicy?, purpose? })`：
-  - 统一单轨引擎：`<= 5s` 内联同步返回；`> 5s`（或 `managed: true`）无损晋升后台 `ManagedExecJob` 返回 `jobId`。
+  - 统一单轨引擎：`<= 5s` 内联同步返回；`> 5s`（或 `managed: true`）无损晋升后台 `ManagedExecJob` 返回 `jobId` 与生效/默认/最大超时（默认 `600s`，最大 `3600s`）。
+  - 运行中可通过 `exec.set_timeout({ jobId, timeoutSecs })` 动态调整超时；超时中断回投后可通过 `exec.status({ jobId })`（同项目可见）查询状态与 `logTail` 闭环排查。
   - 返回 `autoDetached: true` / `managed: true` 且无其他独立动作时，立刻 `turn.end(outcome="succeeded", ...)` 释放槽位等待中断唤醒；禁止同轮重复轮询 `exec.status` 或 `sleep`。
   - `wakePolicy="each"`（默认）有同任务兄弟命令在跑时启用 30s 合并窗，全部结束立刻唤醒；传 `wakePolicy="all"` 等整批完成。
 - 联网检索与浏览器：按需读取 `web-search` Skill（含本机探测策略与 `nn-browser` / `ego-browser` 用法）。

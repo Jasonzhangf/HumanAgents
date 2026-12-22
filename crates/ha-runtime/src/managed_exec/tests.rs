@@ -926,3 +926,216 @@ use super::capture::*;
         let _ = crate::managed_exec::ops::op_exec_status;
         let _ = std::any::type_name::<crate::managed_exec::exec_types::ManagedJobSeed<'_>>();
     }
+
+    #[tokio::test]
+    async fn managed_exec_timeout_ms_does_not_truncate_timeout_secs_and_surfaces_timeout_metadata() {
+        let (_data_tmp, ws_tmp, rt, tid, _explicit_key, agent_key) =
+            setup_runtime_and_task("timeout-precedence", None);
+        let snap = rt.get_task(&tid).unwrap().snapshot;
+        let (_abort_tx, mut abort_rx) = watch::channel(false);
+
+        let out = rt
+            .execute_turn_tools(
+                &tid,
+                &snap,
+                &agent_key,
+                ConsoleAgentRole::Implicit,
+                &ws_tmp.path,
+                &worker_policy(),
+                vec![mk_call(
+                    "c-timeout-prec",
+                    "exec_command",
+                    BTreeMap::from([
+                        ("command".into(), json!("sleep 1.4 && echo survived")),
+                        ("managed".into(), json!(true)),
+                        ("timeoutMs".into(), json!(1000)),
+                        ("timeoutSecs".into(), json!(30)),
+                    ]),
+                )],
+                &json!({}),
+                &mut abort_rx,
+                mk_turn_state(),
+            )
+            .await;
+        let msg = out
+            .state
+            .messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("c-timeout-prec"))
+            .expect("detach result");
+        let json_body = msg
+            .content
+            .find('{')
+            .map(|idx| &msg.content[idx..])
+            .unwrap_or(&msg.content);
+        let parsed: Value = serde_json::from_str(json_body)
+            .unwrap_or_else(|e| panic!("detach payload not json ({e}): {}", msg.content));
+        assert_eq!(parsed["timeoutSecs"], json!(30));
+        assert_eq!(parsed["defaultTimeoutSecs"], json!(600));
+        assert_eq!(parsed["maxTimeoutSecs"], json!(3600));
+        assert_eq!(parsed["canModifyTimeout"], json!(true));
+        let job_id = parsed["jobId"].as_str().unwrap().to_string();
+
+        let finished = wait_until(|| {
+            rt.list_managed_exec_jobs(Some(&tid))
+                .into_iter()
+                .any(|j| j.job_id == job_id && j.status.is_terminal())
+        })
+        .await;
+        assert!(finished, "managed job should finish");
+        let done = rt
+            .list_managed_exec_jobs(Some(&tid))
+            .into_iter()
+            .find(|j| j.job_id == job_id)
+            .expect("job exists");
+        assert_eq!(
+            done.status,
+            ManagedExecStatus::Succeeded,
+            "timeoutMs=1000 must not kill timeoutSecs=30 job: {done:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn managed_exec_set_timeout_updates_running_job_live() {
+        let (_data_tmp, ws_tmp, rt, tid, _explicit_key, agent_key) =
+            setup_runtime_and_task("set-timeout-live", None);
+        let snap = rt.get_task(&tid).unwrap().snapshot;
+        let (_abort_tx, mut abort_rx) = watch::channel(false);
+
+        let out = rt
+            .execute_turn_tools(
+                &tid,
+                &snap,
+                &agent_key,
+                ConsoleAgentRole::Implicit,
+                &ws_tmp.path,
+                &worker_policy(),
+                vec![mk_call(
+                    "c-start-long",
+                    "exec_command",
+                    BTreeMap::from([
+                        ("command".into(), json!("sleep 20")),
+                        ("managed".into(), json!(true)),
+                        ("timeoutSecs".into(), json!(60)),
+                    ]),
+                )],
+                &json!({}),
+                &mut abort_rx,
+                mk_turn_state(),
+            )
+            .await;
+        let msg = out
+            .state
+            .messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("c-start-long"))
+            .expect("detach result");
+        let json_body = msg
+            .content
+            .find('{')
+            .map(|idx| &msg.content[idx..])
+            .unwrap_or(&msg.content);
+        let parsed: Value = serde_json::from_str(json_body)
+            .unwrap_or_else(|e| panic!("detach payload not json ({e}): {}", msg.content));
+        let job_id = parsed["jobId"].as_str().unwrap().to_string();
+
+        let cur_snap = rt.get_task(&tid).unwrap().snapshot;
+        let upd = rt
+            .handle_kernel_tool(
+                &tid,
+                &cur_snap,
+                &agent_key,
+                &mk_call(
+                    "c-set-timeout",
+                    "exec.set_timeout",
+                    BTreeMap::from([
+                        ("jobId".into(), json!(job_id)),
+                        ("timeoutSecs".into(), json!(120)),
+                    ]),
+                ),
+                &[],
+            )
+            .await
+            .expect("dispatch exec.set_timeout");
+        assert!(upd.ok, "exec.set_timeout failed: {}", upd.output);
+        let upd_json: Value = serde_json::from_str(&upd.output).expect("set_timeout json");
+        assert_eq!(upd_json["previousTimeoutSecs"], json!(60));
+        assert_eq!(upd_json["timeoutSecs"], json!(120));
+
+        let cancel_res = rt
+            .handle_kernel_tool(
+                &tid,
+                &cur_snap,
+                &agent_key,
+                &mk_call(
+                    "c-cancel",
+                    "exec.cancel",
+                    BTreeMap::from([("jobId".into(), json!(job_id))]),
+                ),
+                &[],
+            )
+            .await
+            .expect("cancel job");
+        assert!(cancel_res.ok, "cancel failed: {}", cancel_res.output);
+        let _ = wait_until(|| {
+            rt.list_managed_exec_jobs(Some(&tid))
+                .into_iter()
+                .any(|j| j.job_id == job_id && j.status.is_terminal())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn dead_leader_finalize_turn_cascade_stops_live_child_worker() {
+        let (_data_tmp, ws_tmp, rt, lead_id, explicit_key, agent_key) =
+            setup_runtime_and_task("leader-cascade", None);
+        let lead_proj = rt.get_task(&lead_id).unwrap().snapshot.project_id.clone();
+        let child_id = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Child worker".into(),
+                    directive: "work".into(),
+                    project_id: lead_proj,
+                    creator_id: Some(explicit_key),
+                    initial_owner: Some(agent_key.clone()),
+                    agent_key: Some(agent_key),
+                    workspace_cwd: Some(ws_tmp.path.display().to_string()),
+                    parent_task_id: Some(lead_id.clone()),
+                    subagent_role: Some(SubagentRole::Worker),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .expect("create child")
+            .snapshot
+            .task_id;
+        assert!(!rt.live_child_ids(&lead_id).is_empty());
+
+        let jpath = rt.store.journal_path(&lead_id);
+        rt.store
+            .append(
+                &jpath,
+                "task.failed",
+                BTreeMap::from([
+                    ("code".into(), json!("fatal_test")),
+                    ("message".into(), json!("leader crashed")),
+                ]),
+            )
+            .expect("append leader failure");
+        rt.finalize_turn(&lead_id, None);
+
+        let closed_ok = wait_until(|| {
+            rt.get_task(&child_id)
+                .map(|t| t.snapshot)
+                .is_some_and(|s| s.stage == Some(TaskStage::Closed) || s.status.is_terminal())
+        })
+        .await;
+        assert!(
+            closed_ok,
+            "child worker must be cascade-stopped after dead leader finalize_turn"
+        );
+        let child_closed = rt.get_task(&child_id).expect("child exists").snapshot;
+        assert_eq!(child_closed.status, TaskStatus::Stopped);
+        assert!(rt.live_child_ids(&lead_id).is_empty());
+    }

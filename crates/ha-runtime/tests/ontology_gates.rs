@@ -1985,7 +1985,24 @@ async fn gate_task_close_blocks_while_children_live_and_phase3_wakes_orphan_revi
         )
         .await
         .unwrap();
-    assert!(stopped_res.ok);
+    // 3. Zero-orphan Leader invariant blocks task.close(stopped) while child is live;
+    //    simulate a legacy/crashed closed parent directly in store so Phase 3 orphan-review
+    //    recovery coverage stays intact.
+    assert!(
+        !stopped_res.ok && stopped_res.output.contains("HA-ERR-FSM-001"),
+        "task.close(stopped) must be blocked while child is live: {}",
+        stopped_res.output
+    );
+    let closed_parent = ha_operators::task_ops::task_close_op(
+        &rt.store,
+        &parent.snapshot.task_id,
+        "admin",
+        &[],
+        "stopped",
+        Some("Legacy crashed parent closed"),
+    )
+    .unwrap();
+    rt.cache_task_snapshot(&parent.snapshot.task_id, closed_parent);
 
     let mut handoff_args = std::collections::BTreeMap::new();
     handoff_args.insert("taskId".into(), serde_json::Value::String(child.snapshot.task_id.clone()));

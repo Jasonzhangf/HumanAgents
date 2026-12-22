@@ -709,6 +709,24 @@ fn evaluate_close_conservation(
     delivery_facts_error: Option<&str>,
 ) -> Result<Option<String>, KernelError> {
     let is_succeeded = cmp::eq(outcome, "succeeded");
+    let has_live_children = logic::not(live_child_ids.is_empty());
+    mux::mux2_lazy(
+        has_live_children,
+        (target, outcome, live_child_ids),
+        |(tgt, out, c_ids)| {
+            Err(KernelError::Invalid(format_agent_error(
+                AgentErrorCode::LiveChildrenBlockClose,
+                &format!(
+                    "拒绝关闭任务 {}（outcome={}）：仍有 {} 个在途子任务（{}）。Leader 可以等待/休眠，但绝不允许在子任务存活时关闭或消失；请等待子任务收口，或使用 task.stop 级联停止整棵子树。",
+                    tgt.task_id,
+                    out,
+                    c_ids.len(),
+                    c_ids.join(", ")
+                ),
+            )))
+        },
+        |_| Ok(()),
+    )?;
     evaluate_task_close_ticket_conservation_table(TaskCloseTicketConservationFacts {
         outcome_is_succeeded: is_succeeded,
         is_self_shared_main_session,
@@ -722,46 +740,23 @@ fn evaluate_close_conservation(
         (
             target,
             effective_delivery_outcome,
-            live_child_ids,
             live_outgoing_ticket_ids,
             delivery_facts,
             delivery_facts_error,
         ),
-        |(tgt, eff_outcome, child_ids, ticket_ids, facts_opt, facts_err)| {
-            let has_live_children = logic::not(child_ids.is_empty());
+        |(tgt, eff_outcome, ticket_ids, facts_opt, facts_err)| {
             let has_live_tickets = logic::not(ticket_ids.is_empty());
-            let blocked_by_inflight = logic::or(has_live_children, has_live_tickets);
             mux::mux2_lazy(
-                blocked_by_inflight,
-                (tgt, child_ids, ticket_ids, has_live_children, has_live_tickets),
-                |(t, c_ids, t_ids, has_c, has_t)| {
-                    let mut parts = Vec::new();
-                    mux::mux2_lazy(
-                        has_c,
-                        (&mut parts, c_ids),
-                        |(p, ids)| {
-                            p.push(format!("{} 个在途子任务（{}）", ids.len(), ids.join(", ")))
-                        },
-                        |_| {},
-                    );
-                    mux::mux2_lazy(
-                        has_t,
-                        (&mut parts, t_ids),
-                        |(p, ids)| {
-                            p.push(format!(
-                                "{} 个未结案跨项目 Ticket（{}）",
-                                ids.len(),
-                                ids.join(", ")
-                            ))
-                        },
-                        |_| {},
-                    );
+                has_live_tickets,
+                (tgt, ticket_ids),
+                |(t, t_ids)| {
                     Err(KernelError::Invalid(format_agent_error(
                         AgentErrorCode::LiveChildrenBlockClose,
                         &format!(
-                            "拒绝过早关闭任务 {}：仍有 {} 尚未完成或收口。严禁在子任务（含独立 review）或跨项目 Ticket 尚在途时将父任务标为 succeeded 关闭；请等待所有回执返回后再验收关闭，或先显式停止/退回不再需要的在途项。",
+                            "拒绝过早关闭任务 {}：仍有 {} 个未结案跨项目 Ticket（{}） 尚未完成或收口。严禁在跨项目 Ticket 尚在途时将父任务标为 succeeded 关闭；请等待所有回执返回后再验收关闭，或先显式停止/退回不再需要的在途项。",
                             t.task_id,
-                            parts.join("、")
+                            t_ids.len(),
+                            t_ids.join(", ")
                         ),
                     )))
                 },
@@ -1027,6 +1022,27 @@ fn adjudicate_turn_end_mode(
     target: &TaskSnapshot,
     v: ValidatedCloseTurnOwnership,
 ) -> Result<AdjudicatedCloseTurnConservation, KernelError> {
+    let non_succeeded_with_live_children = logic::and(
+        logic::not(cmp::eq(v.outcome.as_str(), "succeeded")),
+        logic::not(ctx.live_child_ids.is_empty()),
+    );
+    mux::mux2_lazy(
+        non_succeeded_with_live_children,
+        (target, &ctx.live_child_ids, v.outcome.as_str()),
+        |(tgt, c_ids, out)| {
+            Err(KernelError::Invalid(format_agent_error(
+                AgentErrorCode::LiveChildrenBlockClose,
+                &format!(
+                    "拒绝结束任务 {}（outcome={}）：仍有 {} 个在途子任务（{}）存活，不可通过 turn.end(outcome=failed/stopped) 使 Leader 消失；若需休眠等待子任务请使用 outcome=\"succeeded\"，若需终止整棵任务树请使用 task.stop。",
+                    tgt.task_id,
+                    out,
+                    c_ids.len(),
+                    c_ids.join(", ")
+                ),
+            )))
+        },
+        |_| Ok(()),
+    )?;
     let is_design_agent = target.is_design_member();
     let holder_turn_policy =
         lookup_role_policy_for_key(&v.holder, target.subagent_role, is_design_agent);

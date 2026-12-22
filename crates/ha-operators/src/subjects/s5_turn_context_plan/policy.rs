@@ -260,7 +260,9 @@ pub struct TurnLayout {
 
 impl TurnLayout {
     pub fn steps_since_checkpoint(&self, messages: &[ModelMessage]) -> usize {
-        messages[self.frozen_len..]
+        messages
+            .get(self.frozen_len..)
+            .unwrap_or(&[])
             .iter()
             .filter(|m| m.role == MessageRole::Assistant)
             .count()

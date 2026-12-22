@@ -668,6 +668,22 @@ use super::*;
             }
         }
 
+        for parent_dead in [false, true] {
+            for has_live_desc in [false, true] {
+                let act = evaluate_parent_death_descendant_cascade(ParentDeathCascadeFacts {
+                    parent_is_terminal_dead: parent_dead,
+                    has_live_descendants: has_live_desc,
+                })
+                .expect("PARENT_DEATH_DESCENDANT_CASCADE_TABLE must be total and unique");
+                let expected = if parent_dead && has_live_desc {
+                    ParentDeathCascadeAction::CascadeStopLiveDescendants
+                } else {
+                    ParentDeathCascadeAction::None
+                };
+                assert_eq!(act, expected);
+            }
+        }
+
         for is_dead_node in [false, true] {
             for has_live_parent in [false, true] {
                 for dispatcher_already_notified in [false, true] {
