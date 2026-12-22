@@ -419,7 +419,7 @@ impl KernelRuntime {
         raw_participants: Vec<DesignParticipant>,
     ) -> Result<DesignSession, KernelError> {
         let mut session = self.get_design_session(design_id)?;
-        if session.status == DesignSessionStatus::Running {
+        if !ha_operators::fsm::design_session_allows_participant_update(session.status) {
             return Err(KernelError::Invalid(
                 "会话正在运行中，请先点击「停止会话」再切换模型。".to_string(),
             ));
@@ -486,7 +486,8 @@ impl KernelRuntime {
         guidance: Option<&str>,
     ) -> Result<DesignSession, KernelError> {
         let mut session = self.get_design_session(design_id)?;
-        if session.status == DesignSessionStatus::Running {
+        let cont = plan_design_continue(&session, extra_rounds);
+        if !cont.should_apply_transition {
             return Ok(session);
         }
         let now = chrono::Utc::now().to_rfc3339();
@@ -498,7 +499,6 @@ impl KernelRuntime {
                 created_at: now.clone(),
             });
         }
-        let cont = plan_design_continue(&session, extra_rounds);
         session.current_round = cont.next_current_round;
         session.round_budget = cont.next_round_budget;
         self.apply_design_transition(
@@ -773,7 +773,8 @@ impl KernelRuntime {
             .list_design_sessions(None)
             .into_iter()
             .filter(|s| {
-                s.status == DesignSessionStatus::Running && !self.is_project_paused(&s.project_id)
+                ha_operators::fsm::is_design_session_running(s.status)
+                    && !self.is_project_paused(&s.project_id)
             })
             .map(|s| s.design_id)
             .collect();
@@ -792,7 +793,7 @@ impl KernelRuntime {
         let running_ids: Vec<String> = self
             .list_design_sessions(Some(project_id))
             .into_iter()
-            .filter(|s| s.status == DesignSessionStatus::Running)
+            .filter(|s| ha_operators::fsm::is_design_session_running(s.status))
             .map(|s| s.design_id)
             .collect();
         let mut resumed = Vec::new();
@@ -1007,7 +1008,7 @@ impl KernelRuntime {
                 Ok(s) => s,
                 Err(_) => return,
             };
-            if session.status != DesignSessionStatus::Running
+            if !ha_operators::fsm::is_design_session_running(session.status)
                 || self.is_project_paused(&session.project_id)
             {
                 return;
@@ -1269,7 +1270,7 @@ impl KernelRuntime {
                     Ok(s) => s,
                     Err(_) => return,
                 };
-                if sess_before.status != DesignSessionStatus::Running {
+                if !ha_operators::fsm::is_design_session_running(sess_before.status) {
                     return;
                 }
                 sess_before.active_ticket_holder_id = Some(rev.id.clone());

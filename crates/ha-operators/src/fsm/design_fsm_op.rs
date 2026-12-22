@@ -8,7 +8,7 @@ use super::table_engine::{
 use super::EnabledOp;
 use ha_types::{DesignRoundStatus, DesignSessionStatus};
 use pipeline_runtime::ontology::{TransitionRule as OntologyTransitionRule, Transitions};
-use pipeline_runtime::operators::cmp;
+use pipeline_runtime::operators::{cmp, lut};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
@@ -35,31 +35,50 @@ enum DesignState {
     Stopped,
 }
 
-const DESIGN_STATUS_TO_STATE: [DesignState; 6] = [
-    DesignState::Ready,
-    DesignState::Running,
-    DesignState::PausedForHuman,
-    DesignState::Approved,
-    DesignState::Failed,
-    DesignState::Stopped,
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DesignStatusStateRow {
+    status: DesignSessionStatus,
+    state: DesignState,
+}
 
-const DESIGN_STATE_TO_STATUS: [DesignSessionStatus; 6] = [
-    DesignSessionStatus::Ready,
-    DesignSessionStatus::Running,
-    DesignSessionStatus::PausedForHuman,
-    DesignSessionStatus::Approved,
-    DesignSessionStatus::Failed,
-    DesignSessionStatus::Stopped,
+const DESIGN_STATUS_STATE_ROWS: &[DesignStatusStateRow] = &[
+    DesignStatusStateRow {
+        status: DesignSessionStatus::Ready,
+        state: DesignState::Ready,
+    },
+    DesignStatusStateRow {
+        status: DesignSessionStatus::Running,
+        state: DesignState::Running,
+    },
+    DesignStatusStateRow {
+        status: DesignSessionStatus::PausedForHuman,
+        state: DesignState::PausedForHuman,
+    },
+    DesignStatusStateRow {
+        status: DesignSessionStatus::Approved,
+        state: DesignState::Approved,
+    },
+    DesignStatusStateRow {
+        status: DesignSessionStatus::Failed,
+        state: DesignState::Failed,
+    },
+    DesignStatusStateRow {
+        status: DesignSessionStatus::Stopped,
+        state: DesignState::Stopped,
+    },
 ];
 
 impl DesignState {
-    const fn from_status(status: DesignSessionStatus) -> Self {
-        DESIGN_STATUS_TO_STATE[status as usize]
+    fn from_status(status: DesignSessionStatus) -> Self {
+        lut::lookup_unique(DESIGN_STATUS_STATE_ROWS, |row| cmp::eq(row.status, status))
+            .map(|row| row.state)
+            .expect("DESIGN_STATUS_STATE_ROWS covers every DesignSessionStatus")
     }
 
-    const fn into_status(self) -> DesignSessionStatus {
-        DESIGN_STATE_TO_STATUS[self as usize]
+    fn into_status(self) -> DesignSessionStatus {
+        lut::lookup_unique(DESIGN_STATUS_STATE_ROWS, |row| cmp::eq(row.state, self))
+            .map(|row| row.status)
+            .expect("DESIGN_STATUS_STATE_ROWS covers every DesignState")
     }
 }
 
@@ -90,17 +109,6 @@ fn design_guard_approve(has_draft: &bool) -> Result<(), &'static str> {
     (*has_draft).then_some(()).ok_or("尚未产出可批准的设计草稿")
 }
 
-const DESIGN_EDGE_GUARDS: [fn(&bool) -> Result<(), &'static str>; 8] = [
-    design_guard_allow,
-    design_guard_allow,
-    design_guard_allow,
-    design_guard_allow,
-    design_guard_approve,
-    design_guard_allow,
-    design_guard_allow,
-    design_guard_allow,
-];
-
 const fn design_edge(
     from: DesignState,
     op: DesignOp,
@@ -110,7 +118,19 @@ const fn design_edge(
         from,
         op,
         to,
-        guard: DESIGN_EDGE_GUARDS[op as usize],
+        guard: design_guard_allow,
+    }
+}
+
+const fn design_approve_edge(
+    from: DesignState,
+    to: DesignState,
+) -> OntologyTransitionRule<DesignState, DesignOp, bool> {
+    OntologyTransitionRule {
+        from,
+        op: DesignOp::Approve,
+        to,
+        guard: design_guard_approve,
     }
 }
 
@@ -140,27 +160,11 @@ const DESIGN_SESSION_TRANSITIONS: &[OntologyTransitionRule<DesignState, DesignOp
         DesignOp::Revise,
         DesignState::Running,
     ),
-    design_edge(DesignState::Ready, DesignOp::Approve, DesignState::Approved),
-    design_edge(
-        DesignState::Running,
-        DesignOp::Approve,
-        DesignState::Approved,
-    ),
-    design_edge(
-        DesignState::PausedForHuman,
-        DesignOp::Approve,
-        DesignState::Approved,
-    ),
-    design_edge(
-        DesignState::Stopped,
-        DesignOp::Approve,
-        DesignState::Approved,
-    ),
-    design_edge(
-        DesignState::Failed,
-        DesignOp::Approve,
-        DesignState::Approved,
-    ),
+    design_approve_edge(DesignState::Ready, DesignState::Approved),
+    design_approve_edge(DesignState::Running, DesignState::Approved),
+    design_approve_edge(DesignState::PausedForHuman, DesignState::Approved),
+    design_approve_edge(DesignState::Stopped, DesignState::Approved),
+    design_approve_edge(DesignState::Failed, DesignState::Approved),
     design_edge(DesignState::Running, DesignOp::Fail, DesignState::Failed),
     design_edge(DesignState::Running, DesignOp::Stop, DesignState::Stopped),
     design_edge(
@@ -193,19 +197,61 @@ fn design_transitions() -> &'static Transitions<'static, DesignState, DesignOp, 
     })
 }
 
-const DESIGN_SESSION_DENY_REASONS: [&str; 8] = [
-    "仅就绪（ready）态可启动设计会审",
-    "仅运行中（running）态可暂停等待人工",
-    "当前状态无需或不可恢复运行",
-    "运行中或尚未开始的会话不可直接发起修订",
-    "该设计方案已批准",
-    "仅运行中会话可转入失败态",
-    "仅运行中或待人工暂停会话可停止",
-    "请先停止运行中的设计会审再删除",
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DesignDenyReasonRow<Op> {
+    op: Op,
+    reason: &'static str,
+}
+
+const DESIGN_SESSION_DENY_REASON_ROWS: &[DesignDenyReasonRow<DesignOp>] = &[
+    DesignDenyReasonRow {
+        op: DesignOp::Start,
+        reason: "仅就绪（ready）态可启动设计会审",
+    },
+    DesignDenyReasonRow {
+        op: DesignOp::Pause,
+        reason: "仅运行中（running）态可暂停等待人工",
+    },
+    DesignDenyReasonRow {
+        op: DesignOp::Resume,
+        reason: "当前状态无需或不可恢复运行",
+    },
+    DesignDenyReasonRow {
+        op: DesignOp::Revise,
+        reason: "运行中或尚未开始的会话不可直接发起修订",
+    },
+    DesignDenyReasonRow {
+        op: DesignOp::Approve,
+        reason: "该设计方案已批准",
+    },
+    DesignDenyReasonRow {
+        op: DesignOp::Fail,
+        reason: "仅运行中会话可转入失败态",
+    },
+    DesignDenyReasonRow {
+        op: DesignOp::Stop,
+        reason: "仅运行中或待人工暂停会话可停止",
+    },
+    DesignDenyReasonRow {
+        op: DesignOp::Delete,
+        reason: "请先停止运行中的设计会审再删除",
+    },
 ];
 
 fn design_session_deny_reason(_status: DesignSessionStatus, op: DesignOp) -> &'static str {
-    DESIGN_SESSION_DENY_REASONS[op as usize]
+    lut::lookup_unique(DESIGN_SESSION_DENY_REASON_ROWS, |row| cmp::eq(row.op, op))
+        .map(|row| row.reason)
+        .expect("DESIGN_SESSION_DENY_REASON_ROWS covers every DesignOp")
+}
+
+/// Canonical running predicate owned by the DesignSession FSM table.
+pub fn is_design_session_running(status: DesignSessionStatus) -> bool {
+    cmp::eq(DesignState::from_status(status), DesignState::Running)
+}
+
+/// Participant/model switching is allowed only outside the running state.
+pub fn design_session_allows_participant_update(status: DesignSessionStatus) -> bool {
+    cmp::ne(DesignState::from_status(status), DesignState::Running)
 }
 
 /// Pure ontology-bound operation-enablement query for `DesignSession`.
@@ -274,14 +320,25 @@ declare_ontology_transitions!(
     )
 );
 
-const DESIGN_ROUND_DENY_REASONS: [&str; 3] = [
-    "仅主笔撰写态可进入评审阶段",
-    "仅评审态可完成本轮",
-    "本轮已处于终态",
+const DESIGN_ROUND_DENY_REASON_ROWS: &[DesignDenyReasonRow<DesignRoundOp>] = &[
+    DesignDenyReasonRow {
+        op: DesignRoundOp::BeginReview,
+        reason: "仅主笔撰写态可进入评审阶段",
+    },
+    DesignDenyReasonRow {
+        op: DesignRoundOp::Complete,
+        reason: "仅评审态可完成本轮",
+    },
+    DesignDenyReasonRow {
+        op: DesignRoundOp::Fail,
+        reason: "本轮已处于终态",
+    },
 ];
 
 fn design_round_deny_reason(_status: DesignRoundStatus, op: DesignRoundOp) -> &'static str {
-    DESIGN_ROUND_DENY_REASONS[op as usize]
+    lut::lookup_unique(DESIGN_ROUND_DENY_REASON_ROWS, |row| cmp::eq(row.op, op))
+        .map(|row| row.reason)
+        .expect("DESIGN_ROUND_DENY_REASON_ROWS covers every DesignRoundOp")
 }
 
 /// Pure table-driven state-transition evaluator for `DesignRoundStatus`.
