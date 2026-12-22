@@ -261,9 +261,8 @@ function renderMemoryStreamCardHtml(item, flatIdx, totalCount, activeTab, checke
     raMeta ? `<span class="mem-list-tag ${raMeta.listCls}">${raMeta.listTag}</span>` : '',
   ].filter(Boolean).join('');
 
-  const hasAvailOps = Array.isArray(item?.availableOperations);
-  const canApproveMem = hasAvailOps ? isOpEnabled(item, 'human_approve') : true;
-  const canRejectMem = hasAvailOps ? isOpEnabled(item, 'human_reject') : true;
+  const canApproveMem = isOpEnabled(item, 'human_approve');
+  const canRejectMem = isOpEnabled(item, 'human_reject');
   const reviewAdviceHtml = renderReviewAdviceHtml(ra, {
     isRunning: isReviewRunning,
     bodyHtml: ra?.reason ? renderMarkdown(String(ra.reason)) : '',
