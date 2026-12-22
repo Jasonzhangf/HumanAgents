@@ -10,6 +10,12 @@ import { isCeoRole } from '../../operators/agent-identity.js';
 import { commitUiStateDelta } from '../../operators/ui-state-dag.js';
 import { isHumanApprovalRequired } from '../../operators/status-selector.js';
 import { esc, renderRoleChipHtml } from '../../operators/task-tree.js';
+import {
+  MESSAGE_ACTION_ICON_TABLE,
+  renderInlineEditCardHtml,
+  renderMessageActionBarHtml,
+  resolveMessageInteractionState,
+} from '../../operators/message-interaction-table.js';
 import { formatElapsed, formatElapsedChinese, renderMarkdown } from '../../operators/checkpoint-view.js';
 import { rehydrateInlineMarkdownDeliverables } from '../../components/deliverable-renderer.js';
 import { renderPresentationsHtml } from '../../components/present-renderer.js';
@@ -278,7 +284,7 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
       ? ` data-select-agent="${esc(inc.targetKey)}" data-proj-id="${esc(inc.meta.projId)}" data-scope-type="${esc(inc.meta.scopeType || 'workspace')}" data-nav-push="1"`
       : '';
     const copyBtnHtml = typeof plan.seq === 'number'
-      ? `<div class="msg-actions"><button type="button" class="subtle-btn" data-copy-seq="${plan.seq}">复制</button></div>`
+      ? `<div class="msg-action-bar is-user"><button type="button" class="msg-icon-btn" data-copy-seq="${plan.seq}" data-tooltip="复制" aria-label="复制"><span class="msg-icon-default">${MESSAGE_ACTION_ICON_TABLE.copy.svg}</span><span class="msg-icon-copied">${MESSAGE_ACTION_ICON_TABLE.check.svg}</span></button></div>`
       : '';
     const sourceDotHtml = inc.isRunning ? '<span class="pulse-dot"></span>' : '';
     const sourceTitle = `点击跳转到 ${esc(inc.cleanWs || inc.meta.agentName)} 交互 Agent${inc.isRunning ? `（推进中 · ${inc.liveCount}）` : ''}`;
@@ -289,17 +295,29 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
     const subjectHtml = inc.subject
       ? `<div class="msg-user-subject-line">${esc(inc.subject)}</div>`
       : '';
-    return `<div class="msg user is-user-clean from-agent-msg msg-side-right${inc.isRunning ? ' is-source-running' : ''}${focusClass}"${commonAttrs}><div class="msg-user-top">${copyBtnHtml}${sourceBtnHtml}${incTimeHtml}</div><div class="msg-user-bubble">${subjectHtml}<div class="md-body">${renderMarkdown(inc.body)}</div></div></div>`;
+    return `<div class="msg user is-user-clean from-agent-msg msg-side-right${inc.isRunning ? ' is-source-running' : ''}${focusClass}"${commonAttrs}><div class="msg-user-top">${sourceBtnHtml}${incTimeHtml}</div><div class="msg-user-bubble">${subjectHtml}<div class="md-body">${renderMarkdown(inc.body)}</div></div>${copyBtnHtml}</div>`;
   }
 
-  const actionsHtml = plan.canAct
-    ? `<div class="msg-actions">
-        <button type="button" class="subtle-btn" data-copy-seq="${plan.seq}">复制</button>
-        <button type="button" class="subtle-btn" data-fork-seq="${plan.seq}">分叉</button>
-        ${canRerunSessionMessage(plan) ? `<button type="button" class="subtle-btn" data-rerun-seq="${plan.seq}">重跑</button>` : ''}
-        <button type="button" class="subtle-btn" data-remove-seq="${plan.seq}">移除</button>
-      </div>`
-    : '';
+  const isUserMsg = plan.role === 'user';
+  const msgUi = resolveMessageInteractionState({
+    isEditing: typeof plan.seq === 'number' && state.editingMsgSeq !== null && Number(state.editingMsgSeq) === Number(plan.seq),
+    isSelected: typeof plan.seq === 'number' && state.selectedMsgSeq !== null && Number(state.selectedMsgSeq) === Number(plan.seq),
+    isUserMessage: isUserMsg,
+    canAct: Boolean(plan.canAct),
+    moreMenuOpen: typeof plan.seq === 'number' && state.moreMenuMsgSeq !== null && Number(state.moreMenuMsgSeq) === Number(plan.seq),
+  });
+  const canEditMsg = isUserMsg && canRerunSessionMessage(plan);
+  const actionBarHtml = renderMessageActionBarHtml({
+    seq: plan.seq,
+    role: isUserMsg ? 'user' : 'assistant',
+    formattedTime: plan.formattedTs || '',
+    rawTs: plan.rawTs || '',
+    canAct: Boolean(plan.canAct),
+    canEdit: canEditMsg,
+    isVisible: msgUi.showActionBar,
+    showMoreMenu: msgUi.showMoreMenu,
+    esc,
+  });
   const conclusionAttr = plan.isTaskConclusion && m.data?.taskId ? ` data-conclusion-task="${esc(m.data.taskId)}"` : '';
   const imagesHtml = renderMessageImagesHtml(m.data?.images);
   const presentationsHtml = renderPresentationsHtml(m.data?.presentations);
@@ -318,11 +336,6 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
         ${tsHtml}
       </div>`
     : '';
-  const footerHtml = plan.showQuietFooter
-    ? ((plan.canAct || plan.formattedTs)
-      ? `<div class="msg-footer-bar">${actionsHtml}${plan.formattedTs ? `<span class="msg-quiet-time" title="${esc(plan.rawTs)}">${esc(plan.formattedTs)}</span>` : ''}</div>`
-      : '')
-    : actionsHtml;
   const bodyHtml = plan.isCollapsedHistory
     ? `<div class="msg-history-preview md-body">${renderMarkdown(plan.historyPreview)}</div>
        <details class="msg-history-fold" data-fold-key="${esc(plan.histFoldKey)}">
@@ -334,20 +347,21 @@ export function renderMessageHtml(m, { isLatestAssistant = true } = {}) {
   const contentBlockHtml = conclusionCard ? conclusionCard.innerHtml : bodyHtml;
   const conclusionClass = conclusionCard ? conclusionCard.extraClass : '';
   const effectiveBodyHtml = hideFallback ? '' : contentBlockHtml;
-  if (plan.role === 'user') {
+  if (isUserMsg) {
+    const showExternalTop = Boolean(plan.isExternalDispatch || chMeta.isBugCenter);
     const sourceLabel = plan.userSourceLabel || chMeta.channel;
-    const sourceQuietHtml = sourceLabel
+    const sourceQuietHtml = (showExternalTop && sourceLabel)
       ? `<span class="msg-user-source-quiet${chMeta.isBugCenter ? ' is-bug-center' : ''}${plan.isExternalDispatch ? ' is-external' : ''}">${esc(sourceLabel)}</span>`
       : '';
-    const topTimeHtml = plan.formattedTs
-      ? `<span class="msg-quiet-time" title="${esc(plan.rawTs)}">${esc(plan.formattedTs)}</span>`
+    const userTopHtml = (showExternalTop && sourceQuietHtml)
+      ? `<div class="msg-user-top">${sourceQuietHtml}</div>`
       : '';
-    const userTopHtml = (actionsHtml || sourceQuietHtml || topTimeHtml)
-      ? `<div class="msg-user-top">${actionsHtml}${sourceQuietHtml}${topTimeHtml}</div>`
-      : '';
-    return `<div class="msg ${esc(plan.role)} is-user-clean${formalClass}${plainClass}${conclusionClass}${sideClass}${focusClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${userTopHtml}<div class="msg-user-bubble">${imagesHtml}${effectiveBodyHtml}${presentationsHtml}</div></div>`;
+    if (msgUi.showEditCard) {
+      return `<div class="msg ${esc(plan.role)} is-user-clean${formalClass}${plainClass}${conclusionClass}${sideClass}${focusClass}${msgUi.containerClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${renderInlineEditCardHtml({ seq: plan.seq, draftText: state.editingMsgDraft, esc })}</div>`;
+    }
+    return `<div class="msg ${esc(plan.role)} is-user-clean${formalClass}${plainClass}${conclusionClass}${sideClass}${focusClass}${msgUi.containerClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${userTopHtml}<div class="msg-user-bubble">${imagesHtml}${effectiveBodyHtml}${presentationsHtml}</div>${actionBarHtml}</div>`;
   }
-  return `<div class="msg ${esc(plan.role)}${formalClass}${plainClass}${conclusionClass}${sideClass}${focusClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${channelHeaderHtml}${imagesHtml}${effectiveBodyHtml}${presentationsHtml}${footerHtml}</div>`;
+  return `<div class="msg ${esc(plan.role)}${formalClass}${plainClass}${conclusionClass}${sideClass}${focusClass}${msgUi.containerClass}"${taskAttr}${conclusionAttr}${seqAttr}${userSeqAttr}${reqIdAttr}>${channelHeaderHtml}${imagesHtml}${effectiveBodyHtml}${presentationsHtml}${actionBarHtml}</div>`;
 }
 
 const fullDirectiveCache = new Map();
@@ -793,7 +807,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const navBarHtml = renderNavBreadcrumbBar();
   const implicitRtBarHtml = plan.isImplicitView
     ? `<div class="implicit-rt-bar">
-        <span class="muted">隐式会话任务：</span>
+        <span class="muted">后台编排任务：</span>
         ${plan.implicitSwitchTasks.map((rt) => `
           <button type="button" class="subtle-btn ${state.selectedTaskId === rt.taskId ? 'active-rt' : ''}" data-switch-sibling-task="${esc(rt.taskId)}" data-agent-key="${esc(agent.key)}" data-proj-id="${esc(state.projId || '')}" data-scope-type="${esc(state.scopeType || 'workspace')}">
             ${renderRoleChipHtml(rt, { fallbackRole: 'lead' })}

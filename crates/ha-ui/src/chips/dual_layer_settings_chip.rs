@@ -55,7 +55,7 @@ pub const V2_PROVIDER_SUB_TAB_TABLE: &[TabOption<'static>] = &[
 // @table:decisions object=UiV2ProviderRole kind=provider_role_slot module=dual_layer_settings_chip
 pub const V2_PROVIDER_ROLE_TABLE: &[V2ProviderRoleRule] = &[
     V2ProviderRoleRule { key: "explicit", label: "交互 Agent", is_primary: true, default_effort: "默认", built_in_effort: "", legacy_fallback_key: None },
-    V2ProviderRoleRule { key: "implicit", label: "隐式编排", is_primary: true, default_effort: "默认", built_in_effort: "", legacy_fallback_key: None },
+    V2ProviderRoleRule { key: "implicit", label: "后台编排", is_primary: true, default_effort: "默认", built_in_effort: "", legacy_fallback_key: None },
     V2ProviderRoleRule { key: "worker", label: "Worker", is_primary: true, default_effort: "high", built_in_effort: "high", legacy_fallback_key: None },
     V2ProviderRoleRule { key: "task_review", label: "任务审查", is_primary: true, default_effort: "medium", built_in_effort: "medium", legacy_fallback_key: Some("reviewer") },
     V2ProviderRoleRule { key: "auditor", label: "深度审计", is_primary: true, default_effort: "medium", built_in_effort: "medium", legacy_fallback_key: None },

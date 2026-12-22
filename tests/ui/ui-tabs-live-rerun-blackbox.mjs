@@ -447,6 +447,7 @@ try {
   const firstUserMsg = page.locator('.msg.user', { hasText: 'first?' });
   const firstSeq = await firstUserMsg.getAttribute('data-msg-seq');
   assert.ok(firstSeq, 'user message #1 must have data-msg-seq');
+  await firstUserMsg.locator('button[data-msg-more-seq]').click();
   await firstUserMsg.locator('button[data-rerun-seq]').click();
   await page.locator('#rerun-banner:not(.hidden)').waitFor();
 
@@ -470,7 +471,9 @@ try {
     '#rerun-banner must stay cleared when switching back',
   );
 
-  await page.locator('.msg.user', { hasText: 'first?' }).locator('button[data-rerun-seq]').click();
+  const rerunTargetMsg = page.locator('.msg.user', { hasText: 'first?' });
+  await rerunTargetMsg.locator('button[data-msg-more-seq]').click();
+  await rerunTargetMsg.locator('button[data-rerun-seq]').click();
   await page.locator('#rerun-banner:not(.hidden)').waitFor();
   await page.route('**/api/op/agent/**', async (route) => {
     const bodyText = route.request().postData() || '';

@@ -98,6 +98,9 @@ pub enum IconId {
     ActPin,
     ActRerun,
     ActCopy,
+    ActEdit,
+    ActFork,
+    ActMore,
     ActShare,
     DelivMd,
 
@@ -373,6 +376,24 @@ pub static HA_ICON_TABLE: &[IconGlyphRow] = &[
         key: "act_copy",
         label: "复制内容",
         svg_inner: r##"<rect x="6.6" y="6.6" width="10.2" height="10.2" rx="2.2" fill="#242424" stroke="#ffffff" stroke-width="1.5"/><path d="M13.2 6.4V4.6a1.8 1.8 0 0 0-1.8-1.8H4.6a1.8 1.8 0 0 0-1.8 1.8v6.8a1.8 1.8 0 0 0 1.8 1.8h1.8" stroke="#8e8e8e" stroke-width="1.45" stroke-linecap="round"/>"##,
+    },
+    IconGlyphRow {
+        id: IconId::ActEdit,
+        key: "act_edit",
+        label: "修改消息",
+        svg_inner: r##"<path d="M13.4 3.6l3 3-9.1 9.1-3.6.7.7-3.6 9-9.2z" fill="#242424" stroke="#ffffff" stroke-width="1.45" stroke-linejoin="round"/><path d="M11.8 5.2l3 3" stroke="#d4d4d4" stroke-width="1.35" stroke-linecap="round"/>"##,
+    },
+    IconGlyphRow {
+        id: IconId::ActFork,
+        key: "act_fork",
+        label: "从此轮分叉",
+        svg_inner: r##"<path d="M11.6 5.2L16.4 9.5l-4.8 4.3" stroke="#ffffff" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/><path d="M16.1 9.5H8.6a4.8 4.8 0 0 0-4.8 4.8v1" stroke="#d4d4d4" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>"##,
+    },
+    IconGlyphRow {
+        id: IconId::ActMore,
+        key: "act_more",
+        label: "更多操作",
+        svg_inner: r##"<circle cx="4.8" cy="10" r="1.45" fill="#d4d4d4"/><circle cx="10" cy="10" r="1.45" fill="#ffffff"/><circle cx="15.2" cy="10" r="1.45" fill="#d4d4d4"/>"##,
     },
     IconGlyphRow {
         id: IconId::ActShare,

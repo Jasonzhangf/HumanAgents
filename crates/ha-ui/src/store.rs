@@ -83,6 +83,7 @@ pub struct ConversationTurnEntry {
     pub turn_id: String,
     pub seq: Option<u64>,
     pub user_prompt: String,
+    pub timestamp_label: String,
     pub tool_traces: Vec<ToolTraceItem>,
     pub assistant_markdown: String,
     pub deliverables: Vec<PresentItem>,
@@ -518,6 +519,11 @@ pub enum UiV2Action {
     RerunTurn {
         turn_id: String,
     },
+    MessageInteract {
+        event: String,
+        turn_id: String,
+        text: String,
+    },
     ResolveAskUser {
         turn_id: String,
         chosen_option: String,
@@ -716,6 +722,11 @@ impl UiV2Action {
             "rerun_turn" => Ok(Self::RerunTurn {
                 turn_id: str_field("turn_id"),
             }),
+            "message_interact" => Ok(Self::MessageInteract {
+                event: str_field("event"),
+                turn_id: str_field("turn_id"),
+                text: str_field("text"),
+            }),
             "resolve_ask_user" => Ok(Self::ResolveAskUser {
                 turn_id: str_field("turn_id"),
                 chosen_option: str_field("chosen_option"),
@@ -820,6 +831,10 @@ pub struct UiV2AppStore {
     pub ceo_turns: Vec<ConversationTurnEntry>,
     pub project_turns: BTreeMap<String, Vec<ConversationTurnEntry>>,
     pub session_turns: BTreeMap<String, Vec<ConversationTurnEntry>>,
+    pub selected_turn_id: Option<String>,
+    pub editing_turn_id: Option<String>,
+    pub editing_turn_draft: String,
+    pub more_menu_turn_id: Option<String>,
     pub chat_oldest_seq: BTreeMap<String, u64>,
     pub chat_has_more: BTreeMap<String, bool>,
     pub task_details: BTreeMap<String, TaskDetailView>,
@@ -946,6 +961,10 @@ impl UiV2AppStore {
             ceo_turns: Vec::new(),
             project_turns: BTreeMap::new(),
             session_turns: BTreeMap::new(),
+            selected_turn_id: None,
+            editing_turn_id: None,
+            editing_turn_draft: String::new(),
+            more_menu_turn_id: None,
             chat_oldest_seq: BTreeMap::new(),
             chat_has_more: BTreeMap::new(),
             task_details: BTreeMap::new(),
@@ -1033,7 +1052,7 @@ impl UiV2AppStore {
             AgentSessionEntry {
                 key: "global:implicit".to_string(),
                 role: "implicit".to_string(),
-                name: "全局隐式编排 Agent".to_string(),
+                name: "全局后台编排".to_string(),
                 project_id: "global".to_string(),
             },
             AgentSessionEntry {
@@ -1075,7 +1094,7 @@ impl UiV2AppStore {
                     AgentSessionEntry {
                         key: "humanagent:implicit".to_string(),
                         role: "implicit".to_string(),
-                        name: "隐式编排 Agent".to_string(),
+                        name: "后台编排".to_string(),
                         project_id: "humanagent".to_string(),
                     },
                     AgentSessionEntry {
@@ -1140,6 +1159,7 @@ impl UiV2AppStore {
             turn_id: "ceo-turn-1".to_string(),
             seq: Some(1),
             user_prompt: "汇报跨机所有项目进度，并把待我拍板的事项整理出来".to_string(),
+            timestamp_label: "03:22".to_string(),
             tool_traces: vec![
                 ToolTraceItem {
                     tool_name: "board.list".to_string(),
@@ -1172,6 +1192,7 @@ impl UiV2AppStore {
             turn_id: "ha-turn-18".to_string(),
             seq: Some(18),
             user_prompt: "把 UI V2 共享小芯片组装成 7 个业务大芯片，并把交付结果发出来".to_string(),
+            timestamp_label: "03:25".to_string(),
             tool_traces: vec![ToolTraceItem {
                 tool_name: "exec_command".to_string(),
                 target_summary: "cargo test & clippy -D warnings".to_string(),
@@ -1329,6 +1350,10 @@ impl UiV2AppStore {
             ceo_turns,
             project_turns,
             session_turns,
+            selected_turn_id: None,
+            editing_turn_id: None,
+            editing_turn_draft: String::new(),
+            more_menu_turn_id: None,
             chat_oldest_seq: BTreeMap::new(),
             chat_has_more: BTreeMap::new(),
             task_details: BTreeMap::new(),
@@ -2136,6 +2161,10 @@ impl UiV2AppStore {
                 self.active_session_id = self.default_session_id_for_agent(&explicit_ak);
                 self.scene = PrimaryScene::ProjectExplicitSession;
                 self.active_drill_task_id = None;
+                self.selected_turn_id = None;
+                self.editing_turn_id = None;
+                self.editing_turn_draft.clear();
+                self.more_menu_turn_id = None;
                 self.sync_active_provider_model_from_scope();
                 live_sync::on_project_selected(self, clean_id, &explicit_ak);
                 let _decision = self.scroll_anchor.jump_to_bottom();
@@ -2157,6 +2186,10 @@ impl UiV2AppStore {
                 self.active_agent_key = clean_ak.to_string();
                 self.active_session_id = self.default_session_id_for_agent(clean_ak);
                 self.active_drill_task_id = None;
+                self.selected_turn_id = None;
+                self.editing_turn_id = None;
+                self.editing_turn_draft.clear();
+                self.more_menu_turn_id = None;
                 if clean_ak == self.ceo_agent_key {
                     self.active_project_id = "global".to_string();
                     self.scene = PrimaryScene::CeoOriginHome;
@@ -2195,6 +2228,10 @@ impl UiV2AppStore {
                         .insert(clean_ak.clone(), sid.clone());
                 }
                 self.active_drill_task_id = None;
+                self.selected_turn_id = None;
+                self.editing_turn_id = None;
+                self.editing_turn_draft.clear();
+                self.more_menu_turn_id = None;
                 if self.is_ceo_agent_key(&clean_ak) {
                     self.active_project_id = "global".to_string();
                     self.scene = PrimaryScene::CeoOriginHome;
@@ -2739,6 +2776,7 @@ impl UiV2AppStore {
                     turn_id: format!("turn-user-{next_idx}"),
                     seq: None,
                     user_prompt: display_prompt,
+                    timestamp_label: "刚刚".to_string(),
                     tool_traces: vec![ToolTraceItem {
                         tool_name: "session.send".to_string(),
                         target_summary: ak.clone(),
@@ -2825,6 +2863,118 @@ impl UiV2AppStore {
                             selector: "#ha-composer-input".to_string(),
                             value: prompt,
                         });
+                    }
+                }
+            }
+            UiV2Action::MessageInteract {
+                event,
+                turn_id,
+                text,
+            } => {
+                use crate::chips::borderless_stream_chip::{
+                    resolve_v2_message_transition, V2MessageInteractionState,
+                    V2MessageTransitionEvent,
+                };
+                let cur_state = if self.editing_turn_id.is_some() {
+                    V2MessageInteractionState::Editing
+                } else if self.selected_turn_id.is_some() || self.more_menu_turn_id.is_some() {
+                    V2MessageInteractionState::Selected
+                } else {
+                    V2MessageInteractionState::Idle
+                };
+                let active_tid = self
+                    .editing_turn_id
+                    .as_deref()
+                    .or(self.selected_turn_id.as_deref())
+                    .or(self.more_menu_turn_id.as_deref());
+                let same_turn = active_tid.is_some_and(|a| a == turn_id.trim());
+                let ev = match event.trim() {
+                    "select_toggle" => V2MessageTransitionEvent::SelectToggle,
+                    "enter_edit" => V2MessageTransitionEvent::EnterEdit,
+                    "cancel_edit" => V2MessageTransitionEvent::CancelEdit,
+                    "submit_edit" => V2MessageTransitionEvent::SubmitEdit,
+                    "toggle_more" => V2MessageTransitionEvent::ToggleMore,
+                    _ => V2MessageTransitionEvent::Clear,
+                };
+                if ev == V2MessageTransitionEvent::SubmitEdit {
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        let found = self
+                            .turns_for_active_session()
+                            .iter()
+                            .find(|t| t.turn_id == turn_id)
+                            .map(|t| t.seq);
+                        if let Some(Some(seq)) = found {
+                            let slot_key = self.active_session_slot_key();
+                            if let Some(turns) = self.session_turns.get_mut(&slot_key) {
+                                if let Some(idx) = turns.iter().position(|t| t.turn_id == turn_id) {
+                                    turns[idx].user_prompt = trimmed.to_string();
+                                    turns[idx].assistant_markdown.clear();
+                                    turns[idx].deliverables.clear();
+                                    turns[idx].pending_ask = None;
+                                    turns.truncate(idx + 1);
+                                }
+                            }
+                            if ha_types::is_main_session_id(&self.active_session_id) {
+                                let main_turns = if self.is_ceo_agent_key(&self.active_agent_key) {
+                                    Some(&mut self.ceo_turns)
+                                } else {
+                                    self.project_turns.get_mut(&self.active_project_id)
+                                };
+                                if let Some(turns) = main_turns {
+                                    if let Some(idx) = turns.iter().position(|t| t.turn_id == turn_id) {
+                                        turns[idx].user_prompt = trimmed.to_string();
+                                        turns[idx].assistant_markdown.clear();
+                                        turns[idx].deliverables.clear();
+                                        turns[idx].pending_ask = None;
+                                        turns.truncate(idx + 1);
+                                    }
+                                }
+                            }
+                            if self.live_sync_enabled {
+                                live_sync::on_turn_rerun(self, seq, trimmed);
+                            }
+                            self.remote_flags.status_notice =
+                                Some(format!("已修改并从序号 #{seq} 重跑"));
+                        }
+                    }
+                }
+                let rule = resolve_v2_message_transition(cur_state, ev, same_turn);
+                match rule.next_state {
+                    V2MessageInteractionState::Idle => {
+                        self.selected_turn_id = None;
+                        self.editing_turn_id = None;
+                        self.editing_turn_draft.clear();
+                        self.more_menu_turn_id = None;
+                    }
+                    V2MessageInteractionState::Editing => {
+                        let draft = self
+                            .turns_for_active_session()
+                            .iter()
+                            .find(|t| t.turn_id == turn_id)
+                            .map(|t| t.user_prompt.clone())
+                            .unwrap_or_default();
+                        self.selected_turn_id = None;
+                        self.editing_turn_id = Some(turn_id);
+                        self.editing_turn_draft = draft;
+                        self.more_menu_turn_id = None;
+                    }
+                    V2MessageInteractionState::Selected => {
+                        let next_more = if rule.toggle_more {
+                            if self.more_menu_turn_id.as_deref() == Some(turn_id.as_str()) {
+                                None
+                            } else {
+                                Some(turn_id.clone())
+                            }
+                        } else if rule.open_more {
+                            Some(turn_id.clone())
+                        } else {
+                            None
+                        };
+                        self.selected_turn_id = Some(turn_id);
+                        self.editing_turn_id = None;
+                        self.editing_turn_draft.clear();
+                        self.more_menu_turn_id = next_more;
                     }
                 }
             }

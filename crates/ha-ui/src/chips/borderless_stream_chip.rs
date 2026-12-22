@@ -61,6 +61,10 @@ pub struct StreamCanvasViewModel<'a> {
     pub project_active_tasks: Vec<&'a TaskSnapshot>,
     pub project_history_count: usize,
     pub turns: &'a [ConversationTurnEntry],
+    pub selected_turn_id: Option<&'a str>,
+    pub editing_turn_id: Option<&'a str>,
+    pub editing_turn_draft: &'a str,
+    pub more_menu_turn_id: Option<&'a str>,
     pub folds: &'a FoldSet,
     pub drill_task_id: Option<&'a str>,
     pub drill_task: Option<&'a TaskSnapshot>,
@@ -377,6 +381,10 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         project_active_tasks,
         project_history_count,
         turns,
+        selected_turn_id: store.selected_turn_id.as_deref(),
+        editing_turn_id: store.editing_turn_id.as_deref(),
+        editing_turn_draft: &store.editing_turn_draft,
+        more_menu_turn_id: store.more_menu_turn_id.as_deref(),
         folds: &store.folds,
         drill_task_id: store.active_drill_task_id.as_deref(),
         drill_task,
@@ -418,8 +426,14 @@ fn render_ask_user_card(turn_id: &str, ask: &AskUserCard) -> String {
                     r#"<button type="button" class="mini-pill-action" data-ask-turn="{tid}" data-ask-choice="{clean}" style="background:#222222;color:#ffffff;">{clean}</button>"#
                 ));
             }
+            let opts_row = mux::mux2_lazy(
+                opts.is_empty(),
+                (),
+                |_| String::new(),
+                |_| format!(r#"<div style="display:flex;flex-wrap:wrap;gap:8px;">{opts}</div>"#),
+            );
             format!(
-                r#"<div class="ask-user-box" style="margin-top:10px;padding:12px 14px;border-radius:14px;background:#161616;border:1px solid rgba(255,255,255,0.16);"><div style="margin-bottom:6px;">{}</div><div style="font-size:13.5px;color:#ffffff;font-weight:600;margin-bottom:10px;">{}</div><div style="display:flex;flex-wrap:wrap;gap:8px;">{opts}</div></div>"#,
+                r#"<div class="ask-user-box" style="margin-top:10px;padding:12px 14px;border-radius:14px;background:#161616;border:1px solid rgba(255,255,255,0.16);"><div style="margin-bottom:6px;">{}</div><div style="font-size:13.5px;color:#ffffff;font-weight:600;margin-bottom:10px;">{}</div>{opts_row}<div class="v2-ask-custom-row"><input type="text" class="v2-ask-custom-input" data-ask-custom-input="{tid}" placeholder="或输入自定义回复…" autocomplete="off" /><button type="button" class="v2-ask-custom-send" data-ask-custom-submit="{tid}">发送</button></div></div>"#,
                 render_dot_label(DotSemantic::Abnormal, "需要您拍板确认 (ask.user)", true),
                 escape_html(&ask.question)
             )
@@ -1872,14 +1886,190 @@ fn render_scene_head(vm: &StreamCanvasViewModel<'_>) -> String {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V2MessageInteractionState {
+    Idle,
+    Selected,
+    Editing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct V2MessageInteractionRule {
+    pub is_editing: Option<bool>,
+    pub is_selected: Option<bool>,
+    pub has_seq: Option<bool>,
+    pub more_open: Option<bool>,
+    pub state: V2MessageInteractionState,
+    pub show_action_bar: bool,
+    pub show_edit_card: bool,
+    pub show_edit_btn: bool,
+    pub show_fork_btn: bool,
+    pub show_more_menu: bool,
+    pub block_cls: &'static str,
+}
+
+// @table:decisions object=UiV2MessageInteraction kind=message_interaction module=borderless_stream_chip
+pub const V2_MESSAGE_INTERACTION_TABLE: &[V2MessageInteractionRule] = &[
+    V2MessageInteractionRule { is_editing: Some(true), is_selected: None, has_seq: Some(true), more_open: None, state: V2MessageInteractionState::Editing, show_action_bar: false, show_edit_card: true, show_edit_btn: false, show_fork_btn: false, show_more_menu: false, block_cls: " is-msg-editing" },
+    V2MessageInteractionRule { is_editing: Some(true), is_selected: None, has_seq: Some(false), more_open: None, state: V2MessageInteractionState::Editing, show_action_bar: false, show_edit_card: true, show_edit_btn: false, show_fork_btn: false, show_more_menu: false, block_cls: " is-msg-editing" },
+    V2MessageInteractionRule { is_editing: Some(false), is_selected: None, has_seq: Some(true), more_open: Some(true), state: V2MessageInteractionState::Selected, show_action_bar: true, show_edit_card: false, show_edit_btn: true, show_fork_btn: true, show_more_menu: true, block_cls: " is-msg-selected" },
+    V2MessageInteractionRule { is_editing: Some(false), is_selected: Some(true), has_seq: Some(true), more_open: Some(false), state: V2MessageInteractionState::Selected, show_action_bar: true, show_edit_card: false, show_edit_btn: true, show_fork_btn: true, show_more_menu: false, block_cls: " is-msg-selected" },
+    V2MessageInteractionRule { is_editing: Some(false), is_selected: Some(false), has_seq: Some(true), more_open: Some(false), state: V2MessageInteractionState::Idle, show_action_bar: false, show_edit_card: false, show_edit_btn: true, show_fork_btn: true, show_more_menu: false, block_cls: "" },
+    V2MessageInteractionRule { is_editing: Some(false), is_selected: None, has_seq: Some(false), more_open: Some(true), state: V2MessageInteractionState::Selected, show_action_bar: true, show_edit_card: false, show_edit_btn: false, show_fork_btn: false, show_more_menu: true, block_cls: " is-msg-selected" },
+    V2MessageInteractionRule { is_editing: Some(false), is_selected: Some(true), has_seq: Some(false), more_open: Some(false), state: V2MessageInteractionState::Selected, show_action_bar: true, show_edit_card: false, show_edit_btn: false, show_fork_btn: false, show_more_menu: false, block_cls: " is-msg-selected" },
+    V2MessageInteractionRule { is_editing: Some(false), is_selected: Some(false), has_seq: Some(false), more_open: Some(false), state: V2MessageInteractionState::Idle, show_action_bar: false, show_edit_card: false, show_edit_btn: false, show_fork_btn: false, show_more_menu: false, block_cls: "" },
+];
+
+pub fn resolve_v2_message_interaction(
+    is_editing: bool,
+    is_selected: bool,
+    has_seq: bool,
+    more_open: bool,
+) -> &'static V2MessageInteractionRule {
+    appsdk_table_engine::find_rule(V2_MESSAGE_INTERACTION_TABLE, |r| {
+        r.is_editing.is_none_or(|v| v == is_editing)
+            && r.is_selected.is_none_or(|v| v == is_selected)
+            && r.has_seq.is_none_or(|v| v == has_seq)
+            && r.more_open.is_none_or(|v| v == more_open)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(&V2_MESSAGE_INTERACTION_TABLE[7])
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V2MessageTransitionEvent {
+    SelectToggle,
+    EnterEdit,
+    CancelEdit,
+    SubmitEdit,
+    ToggleMore,
+    Clear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct V2MessageTransitionRule {
+    pub current_state: Option<V2MessageInteractionState>,
+    pub event: V2MessageTransitionEvent,
+    pub same_turn: Option<bool>,
+    pub next_state: V2MessageInteractionState,
+    pub open_more: bool,
+    pub toggle_more: bool,
+}
+
+// @table:decisions object=UiV2MessageTransition kind=message_transition module=borderless_stream_chip
+pub const V2_MESSAGE_TRANSITION_TABLE: &[V2MessageTransitionRule] = &[
+    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Idle), event: V2MessageTransitionEvent::SelectToggle, same_turn: None, next_state: V2MessageInteractionState::Selected, open_more: false, toggle_more: false },
+    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Selected), event: V2MessageTransitionEvent::SelectToggle, same_turn: Some(true), next_state: V2MessageInteractionState::Idle, open_more: false, toggle_more: false },
+    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Selected), event: V2MessageTransitionEvent::SelectToggle, same_turn: Some(false), next_state: V2MessageInteractionState::Selected, open_more: false, toggle_more: false },
+    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Editing), event: V2MessageTransitionEvent::SelectToggle, same_turn: Some(true), next_state: V2MessageInteractionState::Editing, open_more: false, toggle_more: false },
+    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Editing), event: V2MessageTransitionEvent::SelectToggle, same_turn: Some(false), next_state: V2MessageInteractionState::Selected, open_more: false, toggle_more: false },
+    V2MessageTransitionRule { current_state: None, event: V2MessageTransitionEvent::EnterEdit, same_turn: None, next_state: V2MessageInteractionState::Editing, open_more: false, toggle_more: false },
+    V2MessageTransitionRule { current_state: None, event: V2MessageTransitionEvent::CancelEdit, same_turn: None, next_state: V2MessageInteractionState::Idle, open_more: false, toggle_more: false },
+    V2MessageTransitionRule { current_state: None, event: V2MessageTransitionEvent::SubmitEdit, same_turn: None, next_state: V2MessageInteractionState::Idle, open_more: false, toggle_more: false },
+    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Selected), event: V2MessageTransitionEvent::ToggleMore, same_turn: Some(true), next_state: V2MessageInteractionState::Selected, open_more: false, toggle_more: true },
+    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Selected), event: V2MessageTransitionEvent::ToggleMore, same_turn: Some(false), next_state: V2MessageInteractionState::Selected, open_more: true, toggle_more: false },
+    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Idle), event: V2MessageTransitionEvent::ToggleMore, same_turn: None, next_state: V2MessageInteractionState::Selected, open_more: true, toggle_more: false },
+    V2MessageTransitionRule { current_state: Some(V2MessageInteractionState::Editing), event: V2MessageTransitionEvent::ToggleMore, same_turn: None, next_state: V2MessageInteractionState::Selected, open_more: true, toggle_more: false },
+    V2MessageTransitionRule { current_state: None, event: V2MessageTransitionEvent::Clear, same_turn: None, next_state: V2MessageInteractionState::Idle, open_more: false, toggle_more: false },
+];
+
+pub fn resolve_v2_message_transition(
+    current_state: V2MessageInteractionState,
+    event: V2MessageTransitionEvent,
+    same_turn: bool,
+) -> &'static V2MessageTransitionRule {
+    appsdk_table_engine::find_rule(V2_MESSAGE_TRANSITION_TABLE, |r| {
+        r.current_state.is_none_or(|v| v == current_state)
+            && r.event == event
+            && r.same_turn.is_none_or(|v| v == same_turn)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(&V2_MESSAGE_TRANSITION_TABLE[12])
+}
+
 fn render_turn_block(
     vm: &StreamCanvasViewModel<'_>,
     turn: &ConversationTurnEntry,
 ) -> String {
     let tid = escape_html(&turn.turn_id);
+    let ak_esc = escape_html(vm.active_agent_key);
+    let is_editing = vm.editing_turn_id == Some(turn.turn_id.as_str());
+    let is_selected = vm.selected_turn_id == Some(turn.turn_id.as_str());
+    let more_open = vm.more_menu_turn_id == Some(turn.turn_id.as_str());
+    let ui_rule = resolve_v2_message_interaction(is_editing, is_selected, turn.seq.is_some(), more_open);
+    let vis_cls = mux::mux2(ui_rule.show_action_bar, " is-visible", "");
+    let time_html = mux::mux2_lazy(
+        turn.timestamp_label.trim().is_empty(),
+        (),
+        |_| String::new(),
+        |_| format!(r#"<span class="v2-msg-action-time">{}</span>"#, escape_html(&turn.timestamp_label)),
+    );
+    let fork_icon_btn = mux::mux_opt_lazy(
+        turn.seq,
+        |seq| {
+            format!(
+                r#"<button type="button" class="v2-msg-icon-btn" data-bop="agent:{ak_esc}:session_fork" data-bop-arg1="{seq}" data-tooltip="分叉" aria-label="分叉">{}</button>"#,
+                render_icon_svg(IconId::ActFork, 15, DotSemantic::None),
+            )
+        },
+        String::new,
+    );
+    let edit_icon_btn = mux::mux2_lazy(
+        ui_rule.show_edit_btn,
+        (),
+        |_| {
+            format!(
+                r#"<button type="button" class="v2-msg-icon-btn" data-edit-turn="{tid}" data-tooltip="修改" aria-label="修改">{}</button>"#,
+                render_icon_svg(IconId::ActEdit, 15, DotSemantic::None),
+            )
+        },
+        |_| String::new(),
+    );
+    let remove_menu_item = mux::mux_opt_lazy(
+        turn.seq,
+        |seq| {
+            format!(
+                r#"<button type="button" class="v2-msg-more-item is-danger" role="menuitem" data-bop="agent:{ak_esc}:session_remove" data-bop-arg1="{seq}"><span>移除</span></button>"#
+            )
+        },
+        String::new,
+    );
+    let more_menu_html = mux::mux2_lazy(
+        ui_rule.show_more_menu,
+        (),
+        |_| {
+            format!(
+                r#"<div class="v2-msg-more-menu" role="menu"><button type="button" class="v2-msg-more-item" role="menuitem" data-rerun-turn="{tid}">{}<span>回填重跑</span></button>{remove_menu_item}</div>"#,
+                render_icon_svg(IconId::ActRerun, 13, DotSemantic::None),
+            )
+        },
+        |_| String::new(),
+    );
+    let more_active_cls = mux::mux2(ui_rule.show_more_menu, " is-active", "");
+    let user_zone = mux::mux2_lazy(
+        ui_rule.show_edit_card,
+        (),
+        |_| {
+            let draft_esc = escape_html(vm.editing_turn_draft);
+            let disabled_attr = mux::mux2(vm.editing_turn_draft.trim().is_empty(), " disabled", "");
+            format!(
+                r#"<div class="user-bubble-row is-editing"><div class="v2-msg-edit-card"><textarea class="v2-msg-edit-input" data-edit-input-turn="{tid}" rows="2" aria-label="修改消息">{draft_esc}</textarea><div class="v2-msg-edit-actions"><button type="button" class="v2-msg-edit-cancel" data-cancel-edit-turn="{tid}">取消</button><button type="button" class="v2-msg-edit-send" data-submit-edit-turn="{tid}"{disabled_attr}>发送</button></div></div></div>"#
+            )
+        },
+        |_| {
+            let copy_user_svg = render_icon_svg(IconId::ActCopy, 15, DotSemantic::None);
+            let more_svg = render_icon_svg(IconId::ActMore, 15, DotSemantic::None);
+            format!(
+                r#"<div class="user-bubble-row"><div class="user-bubble" data-select-turn="{tid}">{}</div><div class="v2-msg-action-bar is-user{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn" data-copy-user-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_user_svg}</button>{fork_icon_btn}{edit_icon_btn}<div class="v2-msg-more-wrap"><button type="button" class="v2-msg-icon-btn{more_active_cls}" data-more-turn="{tid}" data-tooltip="更多" aria-label="更多">{more_svg}</button>{more_menu_html}</div></div></div>"#,
+                escape_html(&turn.user_prompt),
+            )
+        },
+    );
     let mut out = format!(
-        r#"<article class="stream-turn-block" data-turn-id="{tid}" style="margin-bottom:20px;"><div class="user-bubble-row" style="display:flex;justify-content:flex-end;margin-bottom:10px;"><div class="user-bubble" style="background:#1c1c1c;color:#ffffff;padding:10px 14px;border-radius:18px;max-width:86%;font-size:14px;line-height:1.5;">{}</div></div>"#,
-        escape_html(&turn.user_prompt)
+        r#"<article class="stream-turn-block{}" data-turn-id="{tid}">{user_zone}"#,
+        ui_rule.block_cls,
     );
     let fold_key = format!("trace:{}", turn.turn_id);
     out.push_str(&render_tool_trace_fold(&fold_key, vm.folds, &turn.tool_traces));
@@ -1889,8 +2079,9 @@ fn render_turn_block(
         |_| String::new(),
         |_| {
             format!(
-                r#"<div class="ai-borderless-prose md-prose" style="margin-top:10px;color:#eaeaea;font-size:14px;line-height:1.65;">{}</div>"#,
-                render_safe_markdown_html(&turn.assistant_markdown)
+                r#"<div class="ai-borderless-prose md-prose" style="margin-top:10px;color:#eaeaea;font-size:14px;line-height:1.65;">{}</div><div class="v2-msg-action-bar is-assistant{vis_cls}"><button type="button" class="v2-msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{}</button>{fork_icon_btn}</div>"#,
+                render_safe_markdown_html(&turn.assistant_markdown),
+                render_icon_svg(IconId::ActCopy, 15, DotSemantic::None),
             )
         },
     ));
@@ -1910,21 +2101,7 @@ fn render_turn_block(
         |ask| render_ask_user_card(&turn.turn_id, ask),
         String::new,
     ));
-    let fork_btn = mux::mux_opt_lazy(
-        turn.seq,
-        |seq| {
-            format!(
-                r#"<button type="button" class="text-link-mini" data-bop="agent:{}:session_fork" data-bop-arg1="{seq}"><span>从此轮分叉</span></button>"#,
-                escape_html(vm.active_agent_key)
-            )
-        },
-        String::new,
-    );
-    out.push_str(&format!(
-        r#"<div class="turn-micro-actions" style="display:flex;gap:12px;margin-top:8px;"><button type="button" class="text-link-mini" data-rerun-turn="{tid}">{}<span>从此轮重跑</span></button>{fork_btn}<button type="button" class="text-link-mini" data-copy-turn="{tid}">{}<span>复制结论</span></button></div></article>"#,
-        render_icon_svg(IconId::ActRerun, 13, DotSemantic::None),
-        render_icon_svg(IconId::ActCopy, 13, DotSemantic::None),
-    ));
+    out.push_str("</article>");
     out
 }
 
@@ -1992,7 +2169,7 @@ fn render_scene_approvals(vm: &StreamCanvasViewModel<'_>) -> String {
                 let reject_btn =
                     render_chip_btn(&ChipBtn::task_act("驳回", "reject", &ap.id, false));
                 out.push_str(&format!(
-                    r#"<article class="group-box" data-inline-approval-task="{tid_esc}" style="padding:12px 14px;border:1px solid rgba(255,255,255,0.14);background:#121212;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:#a0a0a0;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="status-micro-dot is-abnormal"></span><span style="color:#ffffff;font-weight:600;">{tag_esc}</span><span>{hint_esc}</span></span><span>{ticket_esc}</span></div><div style="font-size:13.5px;color:#ffffff;font-weight:600;margin-top:6px;">{title_esc}</div>{reason_block}{opts_row}<div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;">{approve_btn}{reject_btn}<button type="button" class="text-link-mini" data-drill-task="{tid_esc}">查看任务详情 ›</button></div></article>"#
+                    r#"<article class="group-box" data-inline-approval-task="{tid_esc}" style="padding:12px 14px;border:1px solid rgba(255,255,255,0.14);background:#121212;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:#a0a0a0;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="status-micro-dot is-abnormal"></span><span style="color:#ffffff;font-weight:600;">{tag_esc}</span><span>{hint_esc}</span></span><span>{ticket_esc}</span></div><div style="font-size:13.5px;color:#ffffff;font-weight:600;margin-top:6px;">{title_esc}</div>{reason_block}{opts_row}<div class="v2-ask-custom-row"><input type="text" class="v2-ask-custom-input" data-approval-custom-input="{tid_esc}" placeholder="或输入自定义回复 / 指示…" autocomplete="off" /><button type="button" class="v2-ask-custom-send" data-approval-custom-submit="{tid_esc}">发送</button></div><div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;">{approve_btn}{reject_btn}<button type="button" class="text-link-mini" data-drill-task="{tid_esc}">查看任务详情 ›</button></div></article>"#
                 ));
             }
             out.push_str("</section>");

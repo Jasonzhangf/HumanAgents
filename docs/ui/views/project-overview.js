@@ -51,7 +51,7 @@ export const ATTENTION_KIND_META_TABLE = {
   design_paused_for_human: { label: '设计方案待裁决', actionLabel: '查看设计 →', badgeCls: 'pc-biz-review', expectedInput: '请确认当前设计方案或补充修改意见' },
   dead_upstream: { label: '依赖阻塞', actionLabel: '只读观测 →', badgeCls: 'pc-biz-failed', expectedInput: '系统内部自动处理（深度审计与交互 Agent 协调清理），仅提供只读观测' },
   pending_review: { label: '内部待审', actionLabel: '只读观测 →', badgeCls: 'pc-biz-review', expectedInput: '系统内部由父任务或独立 Reviewer 自动裁决，无需人工验收，仅提供只读观测' },
-  failed: { label: '异常未闭环', actionLabel: '只读观测 →', badgeCls: 'pc-biz-failed', expectedInput: '系统内部由交互 Agent / 隐式 Leader 自动处理或止损，仅提供只读观测' },
+  failed: { label: '异常未闭环', actionLabel: '只读观测 →', badgeCls: 'pc-biz-failed', expectedInput: '系统内部由交互 Agent / 后台编排自动处理或止损，仅提供只读观测' },
 };
 
 // @table:ui object=OverviewInternalProgressMeta kind=overview_internal_progress module=project_overview
@@ -94,7 +94,7 @@ export const DELIVERY_OUTCOME_LABEL_TABLE = {
 
 // @table:ui object=SwarmConcurrencyPreset kind=swarm_concurrency_presets module=project_overview
 export const SWARM_CONCURRENCY_PRESET_TABLE = [
-  { value: 2, label: '2', hint: '仅交互+隐式（禁扇出）' },
+  { value: 2, label: '2', hint: '仅交互+后台编排（禁扇出）' },
   { value: 4, label: '4', hint: '最多 3 路 Worker' },
   { value: 6, label: '6', hint: '最多 5 路 Worker' },
   { value: 8, label: '8', hint: '最多 7 路 Worker' },
@@ -608,7 +608,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     <section class="pc-swarm-bar" data-pc-section="swarm-concurrency" data-swarm-mode="${esc(swarmState.mode)}" data-berserk-mode="${swarmState.berserkMode ? '1' : '0'}">
       <div class="pc-swarm-main">
         <button type="button" class="pc-swarm-toggle ${swarmState.highConcurrency ? 'is-on' : 'is-off'}" data-pc-swarm-toggle="1" title="切换 Swarm 多路并行扇出开关">
-          ${swarmState.highConcurrency ? 'Swarm 并发：开' : 'Swarm 并发：关（仅交互+隐式）'}
+          ${swarmState.highConcurrency ? 'Swarm 并发：开' : 'Swarm 并发：关（仅交互+后台编排）'}
         </button>
         <button type="button" class="pc-swarm-toggle pc-swarm-berserk ${swarmState.berserkMode ? 'is-berserk' : 'is-off'}" data-pc-swarm-berserk="1" title="狂暴模式：开启后允许显式 Agent 将单条需求拆成多个并行 Lead 极致爆发（默认关）">
           ${swarmState.berserkMode ? '狂暴模式：开' : '狂暴模式：关'}
@@ -627,7 +627,7 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
         </div>
       </div>
       <div class="pc-swarm-hint" data-pc-swarm-hint="1">${!swarmState.highConcurrency
-        ? `总并发 ${esc(swarmState.maxConcurrency)} · 仅交互 Agent + 隐式 Agent 串行推进，禁止多路 Worker 扇出`
+        ? `总并发 ${esc(swarmState.maxConcurrency)} · 仅交互 Agent + 后台编排串行推进，禁止多路 Worker 扇出`
         : swarmState.berserkMode
           ? `总并发 ${esc(swarmState.maxConcurrency)} · 狂暴模式已开：允许显式多路拆 Lead 极致爆发（Worker 上限 ${esc(swarmState.maxParallelFanout)}）`
           : `总并发 ${esc(swarmState.maxConcurrency)} · 交互 Agent + 最多 ${esc(swarmState.maxParallelFanout)} 路并行 Worker · 狂暴模式：关（默认单需求交 1 个 Lead）`}</div>

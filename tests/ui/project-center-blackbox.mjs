@@ -479,7 +479,7 @@ assert.ok(scopedBoardHtml.includes('data-board-scope="task"'), 'Scoped board set
 assert.ok(scopedBoardHtml.includes('data-board-scope-clear="1"'), 'Scoped board provides breadcrumb back to Project Board');
 assert.ok(scopedBoardHtml.includes('返回项目看板'), 'Scoped board breadcrumb uses readable Chinese label');
 assert.ok(scopedBoardHtml.includes('实现 Project Center 视图与投影'), 'Scoped board displays goal title');
-assert.ok(scopedBoardHtml.includes('隐式编排 Agent'), 'Scoped board displays human-readable Leader label');
+assert.ok(scopedBoardHtml.includes('后台编排'), 'Scoped board displays human-readable Leader label');
 
 // Terminal breakdown (succeeded / failed / stopped) and failed/stopped card badges
 const mixedTerminalBoard = normalizeBoardProjection({
@@ -544,7 +544,7 @@ assert.ok(!drawerHtml.includes('data-drawer-op="stop"'), 'Drawer omits disabled/
 const deadDrawerHtml = renderTaskDetailDrawerHtml(resolvedDeadTask, { center: SAMPLE_CENTER, focusTab: 'dependencies' });
 assert.ok(deadDrawerHtml.includes('data-drawer-blocker-banner="1"'), 'Drawer highlights dead producer blocker banner');
 assert.ok(deadDrawerHtml.includes('上游生产者已终止'), 'Drawer flags dead producer clearly');
-assert.ok(deadDrawerHtml.includes('隐式编排 Agent'), 'Drawer shows recovery owner');
+assert.ok(deadDrawerHtml.includes('后台编排'), 'Drawer shows recovery owner');
 
 const inlineDeliverableDrawerHtml = renderTaskDetailDrawerHtml({
   taskId: 'task-inline-deliv',
@@ -607,7 +607,7 @@ assert.ok(graphHtml.includes('data-edge-kind="dependency"') && graphHtml.include
 assert.ok(graphHtml.includes('data-edge-kind="dependency"') && graphHtml.includes('data-edge-satisfied="false"'), 'Waiting dependency edge renders');
 assert.ok(graphHtml.includes('data-dead-producer="true"'), 'Graph flags deadProducer node');
 assert.ok(graphHtml.includes('data-graph-dead-producer-alert="1"'), 'Graph displays top deadProducer alert banner');
-assert.ok(graphHtml.includes('恢复人：隐式编排 Agent') || graphHtml.includes('恢复负责人：<strong>隐式编排 Agent</strong>'), 'Graph displays recoveryOwner');
+assert.ok(graphHtml.includes('恢复人：后台编排') || graphHtml.includes('恢复负责人：<strong>后台编排</strong>'), 'Graph displays recoveryOwner');
 assert.ok(graphHtml.includes('等待上游「构建后端投影接口」提交结果'), 'Graph displays exact waitingReason');
 assert.equal(graphHtml.includes('pc-filter-pills'), false, 'Graph must NOT render .pc-filter-pills multi-button wall');
 assert.equal(graphHtml.includes('data-graph-leader-pill'), false, 'Graph must NOT render leader pill buttons');

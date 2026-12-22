@@ -734,7 +734,7 @@ test('UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 
   const projC3 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
   const projC4 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c4' }).payload.html;
   assert.ok(projC3.includes('router-network'), 'Project Session must show router-network');
-  for (const role of ['交互 Agent', '技术大师', '隐式编排']) {
+  for (const role of ['交互 Agent', '技术大师', '后台编排']) {
     assert.ok(projC3.includes(role) || projSel.payload.shellHtml.includes(role), `Project Session must show role ${role}`);
   }
   assert.ok(!stripHtmlTags(projC3).includes('proj-43ed7fd5:explicit') && !stripHtmlTags(projSel.payload.shellHtml).includes('proj-43ed7fd5:explicit'), 'Project Session visible text must not leak proj-43ed7fd5:explicit');

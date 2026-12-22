@@ -202,7 +202,7 @@ test('renderProjectCenterOverview renders Swarm concurrency quick bar and handle
     assert.equal(state.workspaces[0].projects[0].highConcurrency, false);
     assert.equal(state.workspaces[0].projects[0].maxConcurrency, 2);
     assert.equal(state.workspaces[0].projects[0].berserkMode, false);
-    assert.match(containerEl.innerHTML, /Swarm 并发：关（仅交互\+隐式）/);
+    assert.match(containerEl.innerHTML, /Swarm 并发：关（仅交互\+后台编排）/);
     assert.match(containerEl.innerHTML, /禁止多路 Worker 扇出/);
     assert.ok(refreshed >= 2);
   } finally {
@@ -330,7 +330,7 @@ test('sidebar-view renderProjectCard keeps self-paused implicit agent visible an
     idleSnap,
     state.workspaces[0],
   );
-  assert.match(pausedIdleHtml, /隐式 Agent/);
+  assert.match(pausedIdleHtml, /后台编排/);
   assert.match(pausedIdleHtml, /已暂停/);
   assert.match(pausedIdleHtml, /data-toggle-agent-pause="proj-imp:implicit" data-next-paused="0"/);
 
@@ -364,7 +364,7 @@ test('sidebar-view renderProjectCard keeps self-paused implicit agent visible an
     busySnap,
     state.workspaces[0],
   );
-  assert.match(activeHtml, /隐式 Agent/);
+  assert.match(activeHtml, /后台编排/);
   assert.match(activeHtml, /data-stop-agent="proj-imp:implicit"/);
   // Zero per-Agent pause buttons on ANY agent (explicit, implicit, CEO)
   assert.doesNotMatch(activeHtml, /data-toggle-agent-pause="[^"]+" data-next-paused="1"/);

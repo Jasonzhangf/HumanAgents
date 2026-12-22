@@ -400,7 +400,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
             AgentNode {
                 key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Implicit),
                 role: "implicit".into(),
-                name: "隐式编排 Agent".into(),
+                name: "后台编排".into(),
                 live: true,
                 runtime_status: Some(AgentRuntimeStatus::Idle),
                 live_task_count: 0,
@@ -457,7 +457,7 @@ pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> 
             AgentNode {
                 key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Implicit),
                 role: "implicit".into(),
-                name: "隐式 Agent".into(),
+                name: "后台编排".into(),
                 live: true,
                 runtime_status: Some(AgentRuntimeStatus::Idle),
                 live_task_count: 0,
@@ -559,11 +559,19 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
                         migrated = true;
                     }
                     let imp_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Implicit);
-                    if !p.agents.iter().any(|a| a.key == imp_key || a.role == "implicit") {
+                    if let Some(existing_imp) = p.agents.iter_mut().find(|a| a.key == imp_key || a.role == "implicit") {
+                        if matches!(
+                            existing_imp.name.as_str(),
+                            "隐式 Agent" | "隐式编排 Agent" | "隐式编排" | "隐式 Leader"
+                        ) {
+                            existing_imp.name = "后台编排".into();
+                            migrated = true;
+                        }
+                    } else {
                         p.agents.push(AgentNode {
                             key: imp_key,
                             role: "implicit".into(),
-                            name: "隐式编排 Agent".into(),
+                            name: "后台编排".into(),
                             live: true,
                             runtime_status: Some(AgentRuntimeStatus::Idle),
                             live_task_count: 0,
@@ -642,6 +650,16 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
                         if let Some(existing_exp) = p.agents.iter_mut().find(|a| a.key == exp_key || a.role == "explicit") {
                             if existing_exp.name == "显式 Agent" {
                                 existing_exp.name = "交互 Agent".into();
+                                migrated = true;
+                            }
+                        }
+                        let imp_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Implicit);
+                        if let Some(existing_imp) = p.agents.iter_mut().find(|a| a.key == imp_key || a.role == "implicit") {
+                            if matches!(
+                                existing_imp.name.as_str(),
+                                "隐式 Agent" | "隐式编排 Agent" | "隐式编排" | "隐式 Leader"
+                            ) {
+                                existing_imp.name = "后台编排".into();
                                 migrated = true;
                             }
                         }

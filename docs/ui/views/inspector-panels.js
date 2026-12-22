@@ -905,7 +905,7 @@ async function renderBugsPanel({ proj, taskId, isPanelCurrent, targetTitleEl, ta
             </div>
             <div class="bug-card-actions" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
               ${renderOpButtons(b, [
-                { op: 'dispatch_ticket', label: isInProgress ? '再次派发' : '派发处理', cls: isInProgress ? 'subtle-btn' : 'send-btn', attrs: `data-bug-dispatch="${esc(b.bugId)}"`, title: '派发给本项目交互 Agent，并分配独立隐式 Agent 执行修复' },
+                { op: 'dispatch_ticket', label: isInProgress ? '再次派发' : '派发处理', cls: isInProgress ? 'subtle-btn' : 'send-btn', attrs: `data-bug-dispatch="${esc(b.bugId)}"`, title: '派发给本项目交互 Agent，并分配独立后台编排执行修复' },
                 { op: 'close', label: '关闭', cls: 'subtle-btn', attrs: `data-bug-close="${esc(b.bugId)}"` },
                 { op: 'audit', label: auditRunning ? '深度审计中...' : (auditDone ? '重新深度审计' : '深度审计'), cls: 'subtle-btn', attrs: `data-bug-audit="${esc(b.bugId)}"`, disabled: auditRunning, title: '使用深度审计模型（Auditor）核查该已解决 Bug 的真实修复效果' },
                 { op: 'reopen', label: '重新打开', cls: 'subtle-btn', attrs: `data-bug-reopen="${esc(b.bugId)}"` },

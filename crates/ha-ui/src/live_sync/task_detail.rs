@@ -575,6 +575,26 @@ pub(crate) fn hydrate_chat_history(
             .unwrap_or("")
             .trim();
         let Some(()) = (!is_internal_noise_message(content)).then_some(()) else { continue; };
+        let raw_ts = entry
+            .get("ts")
+            .or_else(|| entry.get("timestamp"))
+            .or_else(|| data.get("ts"))
+            .or_else(|| data.get("createdAt"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let ts_label = mux_opt_lazy(
+            raw_ts.trim().split_once('T'),
+            |(date_part, time_part)| {
+                let hm = time_part.get(0..5).unwrap_or("");
+                let md = date_part.get(5..10).unwrap_or("");
+                mux2_lazy(
+                    !md.is_empty() && !hm.is_empty(),
+                    || format!("{md} {hm}"),
+                    || hm.to_string(),
+                )
+            },
+            String::new,
+        );
         let is_user_msg = role == "user" && !content.is_empty();
         let is_assistant_msg = role == "assistant" || (role == "system" && audience == "human");
         when(is_user_msg, || {
@@ -582,6 +602,7 @@ pub(crate) fn hydrate_chat_history(
                 turn_id: format!("live-seq-{seq}"),
                 seq: (seq > 0).then_some(seq),
                 user_prompt: content.to_string(),
+                timestamp_label: ts_label.clone(),
                 tool_traces: Vec::new(),
                 assistant_markdown: String::new(),
                 deliverables: Vec::new(),
@@ -612,6 +633,7 @@ pub(crate) fn hydrate_chat_history(
                     turn_id: format!("live-seq-{seq}"),
                     seq: (seq > 0).then_some(seq),
                     user_prompt: mux2_lazy(role == "system", || "系统事件通知".to_string(), || format!("Agent 主动汇报 ({agent_key})")),
+                    timestamp_label: ts_label.clone(),
                     tool_traces: vec![ToolTraceItem {
                         tool_name: "user.reply".to_string(),
                         target_summary: agent_key.to_string(),
@@ -696,6 +718,7 @@ pub(crate) fn hydrate_chat_history(
                         turn_id: format!("task-{tid}"),
                         seq: None,
                         user_prompt: title,
+                        timestamp_label: String::new(),
                         tool_traces: Vec::new(),
                         assistant_markdown: String::new(),
                         deliverables: Vec::new(),
@@ -736,6 +759,7 @@ pub(crate) fn hydrate_chat_history(
                         turn_id: format!("turn-user-{}", turns.len() + 1),
                         seq: None,
                         user_prompt: pend.text.clone(),
+                        timestamp_label: "刚刚".to_string(),
                         tool_traces: vec![ToolTraceItem {
                             tool_name: "session.send".to_string(),
                             target_summary: agent_key.to_string(),
