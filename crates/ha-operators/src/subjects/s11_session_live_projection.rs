@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S11 Session 3-Zone Settlement, Subagent Milestone Visibility & Structured Live Tool Step Chips
 //! (`S11_SESSION_LIVE_PROJECTION`):
 //! pure `#[appsdk_chip_compiler::compile_chips(typed)]` `CompositeChip` circuits and declarative
@@ -24,6 +25,7 @@ use ha_types::{
     TaskSnapshot, TaskStage, TaskStatus, ToolCall, ToolSemantic,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, mux};
 use serde_json::Value;
 
 // ---------------------------------------------------------------------------
@@ -141,13 +143,9 @@ pub struct LiveToolStepPlanOutput {
 fn match_tool_step_row(raw_name: &str) -> &'static ToolLiveStepProjectionRow {
     let lower = raw_name.trim().to_ascii_lowercase();
     appsdk_table_engine::find_rule(TOOL_LIVE_STEP_PROJECTION_TABLE, |r| {
-        if let Some(ex) = r.exact_tool {
-            ex == lower
-        } else if let Some(pref) = r.tool_prefix {
-            lower.starts_with(pref)
-        } else {
-            false
-        }
+        r.exact_tool.is_some_and(|ex| ex == lower)
+            || (r.exact_tool.is_none()
+                && r.tool_prefix.is_some_and(|pref| lower.starts_with(pref)))
     })
     .ok()
     .flatten()
@@ -163,50 +161,48 @@ fn match_tool_step_row(raw_name: &str) -> &'static ToolLiveStepProjectionRow {
 fn clip_clean_line(raw: &str, max_chars: usize) -> String {
     let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     let trimmed = normalized.trim();
-    if trimmed.chars().count() <= max_chars {
-        return trimmed.to_string();
-    }
-    let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
-    out.push('…');
-    out
+    let count = trimmed.chars().count();
+    let sealed: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+    mux::mux2_owned(
+        cmp::le(count, max_chars),
+        trimmed.to_string(),
+        format!("{sealed}…"),
+    )
 }
 
 fn shorten_path_tail(raw: &str) -> String {
     let clean = raw.trim().trim_matches('"').trim_matches('\'');
-    if clean.is_empty() {
-        return String::new();
-    }
     let parts: Vec<&str> = clean.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
-    if parts.len() <= 2 {
-        clean.to_string()
-    } else {
-        format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1])
-    }
+    let tail = parts
+        .iter()
+        .skip(parts.len().saturating_sub(2))
+        .copied()
+        .collect::<Vec<_>>()
+        .join("/");
+    mux::mux2_owned(cmp::le(parts.len(), 2), clean.to_string(), tail)
 }
 
 fn arg_str(args: &std::collections::BTreeMap<String, Value>, keys: &[&str]) -> Option<String> {
-    for key in keys {
-        if let Some(val) = args.get(*key) {
-            if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                return Some(s.to_string());
-            }
-            if let Some(arr) = val.as_array() {
-                let joined: Vec<&str> = arr
+    keys.iter().find_map(|key| {
+        let val = args.get(*key)?;
+        val.as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                let joined: Vec<&str> = val
+                    .as_array()?
                     .iter()
                     .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
                     .take(3)
                     .collect();
-                if !joined.is_empty() {
-                    return Some(joined.join(", "));
-                }
-            }
-        }
-    }
-    None
+                (!joined.is_empty()).then(|| joined.join(", "))
+            })
+    })
 }
 
 fn pick_primary_shell_tool(sh: &ParsedShellTool) -> String {
-    for tok in &sh.chain {
+    let chain_hit = sh.chain.iter().find_map(|tok| {
         let base = tok
             .trim()
             .split_whitespace()
@@ -214,21 +210,26 @@ fn pick_primary_shell_tool(sh: &ParsedShellTool) -> String {
             .unwrap_or("")
             .trim_matches('"')
             .to_ascii_lowercase();
-        if !base.is_empty() && !SHELL_NOISE_COMMANDS.contains(&base.as_str()) {
-            return tok.trim().to_string();
-        }
-    }
+        (!base.is_empty() && !SHELL_NOISE_COMMANDS.contains(&base.as_str()))
+            .then(|| tok.trim().to_string())
+    });
     let tool_lower = sh.tool.trim().to_ascii_lowercase();
-    if !tool_lower.is_empty() && !SHELL_NOISE_COMMANDS.contains(&tool_lower.as_str()) {
-        return match sh.subcommand.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(sub) => format!("{} {}", sh.tool.trim(), sub),
-            None => sh.tool.trim().to_string(),
-        };
-    }
-    if !sh.display_name.trim().is_empty() && !sh.display_name.contains("->") {
-        return sh.display_name.trim().to_string();
-    }
-    "终端命令".to_string()
+    let tool_hit = (!tool_lower.is_empty() && !SHELL_NOISE_COMMANDS.contains(&tool_lower.as_str()))
+        .then(|| {
+            let sub = sh
+                .subcommand
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            sub.map(|sub| format!("{} {}", sh.tool.trim(), sub))
+                .unwrap_or_else(|| sh.tool.trim().to_string())
+        });
+    let display_hit = (!sh.display_name.trim().is_empty() && !sh.display_name.contains("->"))
+        .then(|| sh.display_name.trim().to_string());
+    chain_hit
+        .or(tool_hit)
+        .or(display_hit)
+        .unwrap_or_else(|| "终端命令".to_string())
 }
 
 fn classify_live_tool_family(
@@ -246,128 +247,225 @@ fn classify_live_tool_family(
     })
 }
 
+fn file_read_fields(
+    ctx: &LiveToolStepPlanContext<'_>,
+    spec: &ClassifiedToolStepSpec,
+    args: &std::collections::BTreeMap<String, Value>,
+    explicit_intent: Option<&str>,
+) -> (String, Option<String>, Option<String>) {
+    let path = arg_str(args, &["path", "filePath", "targetFile"]).map(|p| shorten_path_tail(&p));
+    let lines = ctx
+        .output
+        .filter(|o| !o.is_empty() && spec.phase == LiveToolPhase::Ok)
+        .map(|o| format!("{} 行", o.lines().count()));
+    let intent = explicit_intent
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
+            path.as_deref()
+                .map(|p| format!("读取 {p}"))
+                .unwrap_or_else(|| spec.default_intent.clone())
+        });
+    (intent, path, lines)
+}
+
+fn file_write_fields(
+    ctx: &LiveToolStepPlanContext<'_>,
+    spec: &ClassifiedToolStepSpec,
+    args: &std::collections::BTreeMap<String, Value>,
+    explicit_intent: Option<&str>,
+) -> (String, Option<String>, Option<String>) {
+    let fc = ctx.semantic.and_then(|s| s.file_changes.first());
+    let path = fc
+        .map(|f| shorten_path_tail(&f.path))
+        .or_else(|| {
+            arg_str(args, &["path", "filePath", "targetFile"]).map(|p| shorten_path_tail(&p))
+        });
+    let delta = fc.map(|f| format!("+{}/-{}", f.added, f.removed));
+    let intent = explicit_intent
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
+            path.as_deref()
+                .map(|p| format!("{} {p}", spec.action_label))
+                .unwrap_or_else(|| spec.default_intent.clone())
+        });
+    (intent, path, delta)
+}
+
+fn code_search_fields(
+    spec: &ClassifiedToolStepSpec,
+    args: &std::collections::BTreeMap<String, Value>,
+    explicit_intent: Option<&str>,
+) -> (String, Option<String>, Option<String>) {
+    let query = arg_str(args, &["query", "symbol", "symbols", "pattern", "Query", "Pattern"]);
+    let scope =
+        arg_str(args, &["scope", "path", "dir", "SearchPath"]).map(|p| shorten_path_tail(&p));
+    let combined = query
+        .clone()
+        .zip(scope.clone())
+        .filter(|(q, s)| q != s)
+        .map(|(q, s)| format!("{q} ({s})"));
+    let target = combined.or_else(|| query.clone()).or(scope);
+    let intent = explicit_intent
+        .map(ToString::to_string)
+        .unwrap_or_else(|| spec.default_intent.clone());
+    (intent, target, None)
+}
+
+fn shell_fields(
+    ctx: &LiveToolStepPlanContext<'_>,
+    spec: &ClassifiedToolStepSpec,
+    args: &std::collections::BTreeMap<String, Value>,
+    explicit_intent: Option<&str>,
+) -> (String, Option<String>, Option<String>) {
+    let badge = ctx
+        .parsed_shell
+        .map(pick_primary_shell_tool)
+        .unwrap_or_else(|| spec.action_label.clone());
+    let target = ctx
+        .parsed_shell
+        .and_then(|sh| {
+            sh.args_preview
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    let dc = sh.display_command.trim();
+                    (!dc.is_empty() && dc != badge).then(|| dc.to_string())
+                })
+        })
+        .or_else(|| arg_str(args, &["command", "cmd", "CommandLine"]));
+    let intent = explicit_intent
+        .map(ToString::to_string)
+        .or_else(|| {
+            ctx.semantic
+                .map(|s| s.title.trim())
+                .filter(|s| !s.is_empty() && *s != ctx.call.name)
+                .map(ToString::to_string)
+        })
+        .unwrap_or_else(|| spec.default_intent.clone());
+    (intent, target, None)
+}
+
+fn swarm_dispatch_fields(
+    ctx: &LiveToolStepPlanContext<'_>,
+    spec: &ClassifiedToolStepSpec,
+    args: &std::collections::BTreeMap<String, Value>,
+    explicit_intent: Option<&str>,
+) -> (String, Option<String>, Option<String>) {
+    let target = arg_str(
+        args,
+        &["title", "taskId", "ticketId", "bugId", "to", "agentKey", "question"],
+    );
+    let intent = explicit_intent
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
+            ctx.call
+                .name
+                .strip_prefix("swarm.")
+                .or_else(|| ctx.call.name.strip_prefix("task."))
+                .map(|sub| format!("{} {sub}", spec.action_label))
+                .unwrap_or_else(|| spec.default_intent.clone())
+        });
+    (intent, target, None)
+}
+
+fn review_action_fields(
+    spec: &ClassifiedToolStepSpec,
+    args: &std::collections::BTreeMap<String, Value>,
+    explicit_intent: Option<&str>,
+) -> (String, Option<String>, Option<String>) {
+    let verdict = arg_str(args, &["verdict"]);
+    let report = arg_str(args, &["reportPath", "path"]).map(|p| shorten_path_tail(&p));
+    let combined = verdict
+        .clone()
+        .zip(report.clone())
+        .map(|(v, r)| format!("{v} · {r}"));
+    let target = combined.or_else(|| verdict.clone()).or(report);
+    let intent = explicit_intent
+        .map(ToString::to_string)
+        .unwrap_or_else(|| spec.default_intent.clone());
+    (intent, target, None)
+}
+
+fn browser_or_remote_fields(
+    spec: &ClassifiedToolStepSpec,
+    args: &std::collections::BTreeMap<String, Value>,
+    explicit_intent: Option<&str>,
+) -> (String, Option<String>, Option<String>) {
+    let target = arg_str(args, &["url", "device", "selector", "goal", "command"]);
+    let intent = explicit_intent
+        .map(ToString::to_string)
+        .unwrap_or_else(|| spec.default_intent.clone());
+    (intent, target, None)
+}
+
+fn generic_tool_fields(
+    spec: &ClassifiedToolStepSpec,
+    args: &std::collections::BTreeMap<String, Value>,
+    explicit_intent: Option<&str>,
+) -> (String, Option<String>, Option<String>) {
+    let target = arg_str(args, &["path", "filePath", "query", "url", "taskId", "name"]);
+    let intent = explicit_intent
+        .map(ToString::to_string)
+        .unwrap_or_else(|| spec.default_intent.clone());
+    (intent, target, None)
+}
+
 fn build_structured_live_tool_step(
     ctx: &LiveToolStepPlanContext<'_>,
     spec: ClassifiedToolStepSpec,
 ) -> Result<LiveToolStepPlanOutput, String> {
     let args = &ctx.call.arguments;
     let explicit_intent = arg_str(args, &["purpose", "toolSummary", "title", "summary", "reason"]);
+    let explicit_ref = explicit_intent.as_deref();
 
-    let (tool_badge, intent, target, file_delta) = match spec.family {
-        ToolLiveFamily::FileRead => {
-            let path = arg_str(args, &["path", "filePath", "targetFile"])
-                .map(|p| shorten_path_tail(&p));
-            let lines = ctx
-                .output
-                .filter(|o| !o.is_empty() && spec.phase == LiveToolPhase::Ok)
-                .map(|o| format!("{} 行", o.lines().count()));
-            let intent = explicit_intent.unwrap_or_else(|| {
-                path.as_deref()
-                    .map(|p| format!("读取 {p}"))
-                    .unwrap_or_else(|| spec.default_intent.clone())
-            });
-            (spec.action_label, intent, path, lines)
-        }
-        ToolLiveFamily::FileWrite => {
-            let fc = ctx.semantic.and_then(|s| s.file_changes.first());
-            let path = fc
-                .map(|f| shorten_path_tail(&f.path))
-                .or_else(|| {
-                    arg_str(args, &["path", "filePath", "targetFile"])
-                        .map(|p| shorten_path_tail(&p))
-                });
-            let delta = fc.map(|f| format!("+{}/-{}", f.added, f.removed));
-            let intent = explicit_intent.unwrap_or_else(|| {
-                path.as_deref()
-                    .map(|p| format!("{} {p}", spec.action_label))
-                    .unwrap_or_else(|| spec.default_intent.clone())
-            });
-            (spec.action_label, intent, path, delta)
-        }
-        ToolLiveFamily::CodeSearch => {
-            let query = arg_str(args, &["query", "symbol", "symbols", "pattern", "Query", "Pattern"]);
-            let scope = arg_str(args, &["scope", "path", "dir", "SearchPath"])
-                .map(|p| shorten_path_tail(&p));
-            let target = match (query, scope) {
-                (Some(q), Some(s)) if q != s => Some(format!("{q} ({s})")),
-                (Some(q), _) => Some(q),
-                (None, Some(s)) => Some(s),
-                (None, None) => None,
-            };
-            let intent = explicit_intent.unwrap_or_else(|| spec.default_intent.clone());
-            (spec.action_label, intent, target, None)
-        }
-        ToolLiveFamily::ShellCommand => {
-            let badge = ctx
-                .parsed_shell
-                .map(pick_primary_shell_tool)
-                .unwrap_or_else(|| spec.action_label.clone());
-            let target = ctx
-                .parsed_shell
-                .and_then(|sh| {
-                    sh.args_preview
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string())
-                        .or_else(|| {
-                            let dc = sh.display_command.trim();
-                            if !dc.is_empty() && dc != badge {
-                                Some(dc.to_string())
-                            } else {
-                                None
-                            }
-                        })
-                })
-                .or_else(|| arg_str(args, &["command", "cmd", "CommandLine"]));
-            let intent = explicit_intent
-                .or_else(|| {
-                    ctx.semantic
-                        .map(|s| s.title.trim())
-                        .filter(|s| !s.is_empty() && *s != ctx.call.name)
-                        .map(ToString::to_string)
-                })
-                .unwrap_or_else(|| spec.default_intent.clone());
-            (badge, intent, target, None)
-        }
-        ToolLiveFamily::SwarmDispatch => {
-            let target = arg_str(
-                args,
-                &["title", "taskId", "ticketId", "bugId", "to", "agentKey", "question"],
-            );
-            let intent = explicit_intent.unwrap_or_else(|| {
-                ctx.call
-                    .name
-                    .strip_prefix("swarm.")
-                    .or_else(|| ctx.call.name.strip_prefix("task."))
-                    .map(|sub| format!("{} {sub}", spec.action_label))
-                    .unwrap_or_else(|| spec.default_intent.clone())
-            });
-            (spec.action_label, intent, target, None)
-        }
-        ToolLiveFamily::ReviewAction => {
-            let verdict = arg_str(args, &["verdict"]);
-            let report = arg_str(args, &["reportPath", "path"]).map(|p| shorten_path_tail(&p));
-            let target = match (verdict, report) {
-                (Some(v), Some(r)) => Some(format!("{v} · {r}")),
-                (Some(v), None) => Some(v),
-                (None, Some(r)) => Some(r),
-                (None, None) => None,
-            };
-            let intent = explicit_intent.unwrap_or_else(|| spec.default_intent.clone());
-            (spec.action_label, intent, target, None)
-        }
-        ToolLiveFamily::BrowserOrRemote => {
-            let target = arg_str(args, &["url", "device", "selector", "goal", "command"]);
-            let intent = explicit_intent.unwrap_or_else(|| spec.default_intent.clone());
-            (spec.action_label, intent, target, None)
-        }
-        ToolLiveFamily::Generic => {
-            let target = arg_str(args, &["path", "filePath", "query", "url", "taskId", "name"]);
-            let intent = explicit_intent.unwrap_or_else(|| spec.default_intent.clone());
-            (spec.action_label, intent, target, None)
-        }
-    };
+    let read = file_read_fields(ctx, &spec, args, explicit_ref);
+    let write = file_write_fields(ctx, &spec, args, explicit_ref);
+    let search = code_search_fields(&spec, args, explicit_ref);
+    let shell = shell_fields(ctx, &spec, args, explicit_ref);
+    let swarm = swarm_dispatch_fields(ctx, &spec, args, explicit_ref);
+    let review = review_action_fields(&spec, args, explicit_ref);
+    let browser = browser_or_remote_fields(&spec, args, explicit_ref);
+    let generic = generic_tool_fields(&spec, args, explicit_ref);
+    let (intent, target, file_delta) = mux::mux2_owned(
+        spec.family == ToolLiveFamily::FileRead,
+        read,
+        mux::mux2_owned(
+            spec.family == ToolLiveFamily::FileWrite,
+            write,
+            mux::mux2_owned(
+                spec.family == ToolLiveFamily::CodeSearch,
+                search,
+                mux::mux2_owned(
+                    spec.family == ToolLiveFamily::ShellCommand,
+                    shell,
+                    mux::mux2_owned(
+                        spec.family == ToolLiveFamily::SwarmDispatch,
+                        swarm,
+                        mux::mux2_owned(
+                            spec.family == ToolLiveFamily::ReviewAction,
+                            review,
+                            mux::mux2_owned(
+                                spec.family == ToolLiveFamily::BrowserOrRemote,
+                                browser,
+                                generic,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    );
+    let shell_badge = ctx
+        .parsed_shell
+        .map(pick_primary_shell_tool)
+        .unwrap_or_else(|| spec.action_label.clone());
+    let tool_badge = mux::mux2_owned(
+        spec.family == ToolLiveFamily::ShellCommand,
+        shell_badge,
+        spec.action_label.clone(),
+    );
 
     let clean_tool = clip_clean_line(&tool_badge, 24);
     let clean_intent = clip_clean_line(&intent, 64);
@@ -376,17 +474,10 @@ fn build_structured_live_tool_step(
         .filter(|t| !t.is_empty() && *t != clean_intent && *t != clean_tool);
     let clean_delta = file_delta.map(|d| clip_clean_line(&d, 20));
 
-    let prefix = match spec.phase {
-        LiveToolPhase::Failed => "失败：",
-        LiveToolPhase::Running | LiveToolPhase::Ok => "",
-    };
+    let prefix = mux::mux2(spec.phase == LiveToolPhase::Failed, "失败：", "");
     let mut parts = vec![clean_tool.clone()];
-    if !clean_intent.is_empty() && clean_intent != clean_tool {
-        parts.push(clean_intent.clone());
-    }
-    if let Some(ref t) = clean_target {
-        parts.push(t.clone());
-    }
+    parts.extend((!clean_intent.is_empty() && clean_intent != clean_tool).then(|| clean_intent.clone()));
+    parts.extend(clean_target.iter().cloned());
     let formatted_label = clip_clean_line(&format!("{prefix}{}", parts.join(" · ")), spec.step_label_max_chars);
 
     let step = LiveToolStep {
@@ -442,36 +533,32 @@ pub fn advance_task_live_tool_step(
     max_label_chars: usize,
     formatted_label: &str,
 ) {
-    if !formatted_label.trim().is_empty() {
-        entry.last_step_label = Some(clip_clean_line(formatted_label, max_label_chars));
-    }
-    match step.phase {
-        LiveToolPhase::Running => {
-            entry.current_tool = Some(step);
-        }
-        LiveToolPhase::Ok | LiveToolPhase::Failed => {
-            let matches_current = entry.current_tool.as_ref().is_some_and(|cur| {
-                match (&cur.call_id, &step.call_id) {
-                    (Some(a), Some(b)) => a == b,
-                    _ => cur.raw_tool == step.raw_tool,
-                }
-            });
-            if matches_current {
-                entry.current_tool = None;
-            }
-            if let Some(ref cid) = step.call_id {
-                entry
-                    .recent_tools
-                    .retain(|prev| prev.call_id.as_deref() != Some(cid.as_str()));
-            }
-            entry.recent_tools.push(step);
-            let cap = max_recent.max(1);
-            if entry.recent_tools.len() > cap {
-                let overflow = entry.recent_tools.len() - cap;
-                entry.recent_tools.drain(0..overflow);
-            }
-        }
-    }
+    entry.last_step_label = mux::mux2_owned(
+        !formatted_label.trim().is_empty(),
+        Some(clip_clean_line(formatted_label, max_label_chars)),
+        entry.last_step_label.take(),
+    );
+    let is_running = step.phase == LiveToolPhase::Running;
+    let matches_current = entry.current_tool.as_ref().is_some_and(|cur| {
+        let id_match = cur
+            .call_id
+            .as_ref()
+            .zip(step.call_id.as_ref())
+            .map(|(a, b)| a == b);
+        id_match.unwrap_or(cur.raw_tool == step.raw_tool)
+    });
+    let terminal_current = mux::mux2_owned(matches_current, None, entry.current_tool.clone());
+    entry.current_tool = mux::mux2_owned(is_running, Some(step.clone()), terminal_current);
+    (!is_running).then(|| {
+        let cid = step.call_id.as_deref();
+        entry
+            .recent_tools
+            .retain(|prev| cid.map_or(true, |cid| prev.call_id.as_deref() != Some(cid)));
+        entry.recent_tools.push(step);
+        let cap = max_recent.max(1);
+        let overflow = entry.recent_tools.len().saturating_sub(cap);
+        entry.recent_tools.drain(0..overflow);
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -798,73 +885,73 @@ fn resolve_subagent_milestone_state(
         || ctx.snap.pending_approval.is_some()
         || ctx.snap.error.is_some();
 
-    let row = if is_problem {
+    let problem_row = appsdk_table_engine::find_rule(SUBAGENT_MILESTONE_VISIBILITY_TABLE, |r| {
+        r.problem_bucket == Some(true)
+            && r.delivery_outcome
+                .is_none_or(|d| Some(d) == ctx.snap.delivery_outcome)
+            && r.status.is_none_or(|s| s == ctx.snap.status)
+            && !(r.delivery_outcome.is_none() && r.status.is_none())
+    })
+    .unwrap_or(None)
+    .or_else(|| {
         appsdk_table_engine::find_rule(SUBAGENT_MILESTONE_VISIBILITY_TABLE, |r| {
-            r.problem_bucket == Some(true)
-                && r.delivery_outcome.is_none_or(|d| Some(d) == ctx.snap.delivery_outcome)
-                && r.status.is_none_or(|s| s == ctx.snap.status)
-                && !(r.delivery_outcome.is_none() && r.status.is_none())
+            r.problem_bucket == Some(true) && r.delivery_outcome.is_none() && r.status.is_none()
         })
-        .unwrap_or(None)
-        .or_else(|| {
-            appsdk_table_engine::find_rule(SUBAGENT_MILESTONE_VISIBILITY_TABLE, |r| {
-                r.problem_bucket == Some(true)
-                    && r.delivery_outcome.is_none()
-                    && r.status.is_none()
-            })
-            .expect("problem fallback rule must be unique")
-        })
-    } else {
-        // Priority order of non-problem matches: delivery_outcome / explicit stage > status > wildcard
+        .expect("problem fallback rule must be unique")
+    });
+    let non_problem_row = appsdk_table_engine::find_rule(SUBAGENT_MILESTONE_VISIBILITY_TABLE, |r| {
+        r.problem_bucket == Some(false)
+            && (r.delivery_outcome.is_some() || r.stage.is_some())
+            && r.delivery_outcome
+                .is_none_or(|d| Some(d) == ctx.snap.delivery_outcome)
+            && r.stage.is_none_or(|st| Some(st) == ctx.snap.stage)
+            && r.has_live_reviewer.is_none_or(|rev| rev == req.has_live_reviewer)
+    })
+    .unwrap_or(None)
+    .or_else(|| {
         appsdk_table_engine::find_rule(SUBAGENT_MILESTONE_VISIBILITY_TABLE, |r| {
             r.problem_bucket == Some(false)
-                && (r.delivery_outcome.is_some() || r.stage.is_some())
-                && r.delivery_outcome.is_none_or(|d| Some(d) == ctx.snap.delivery_outcome)
-                && r.stage.is_none_or(|st| Some(st) == ctx.snap.stage)
+                && r.delivery_outcome.is_none()
+                && r.stage.is_none()
+                && r.status.is_some()
+                && r.status == Some(ctx.snap.status)
                 && r.has_live_reviewer.is_none_or(|rev| rev == req.has_live_reviewer)
         })
         .unwrap_or(None)
-        .or_else(|| {
-            appsdk_table_engine::find_rule(SUBAGENT_MILESTONE_VISIBILITY_TABLE, |r| {
-                r.problem_bucket == Some(false)
-                    && r.delivery_outcome.is_none()
-                    && r.stage.is_none()
-                    && r.status.is_some()
-                    && r.status == Some(ctx.snap.status)
-                    && r.has_live_reviewer.is_none_or(|rev| rev == req.has_live_reviewer)
-            })
-            .unwrap_or(None)
+    })
+    .or_else(|| {
+        appsdk_table_engine::find_rule(SUBAGENT_MILESTONE_VISIBILITY_TABLE, |r| {
+            r.problem_bucket == Some(false)
+                && r.delivery_outcome.is_none()
+                && r.status.is_none()
+                && r.stage.is_none()
+                && r.has_live_reviewer.is_none()
         })
-        .or_else(|| {
-            appsdk_table_engine::find_rule(SUBAGENT_MILESTONE_VISIBILITY_TABLE, |r| {
-                r.problem_bucket == Some(false)
-                    && r.delivery_outcome.is_none()
-                    && r.status.is_none()
-                    && r.stage.is_none()
-                    && r.has_live_reviewer.is_none()
-            })
-            .expect("completed fallback rule must be unique")
-        })
-    }
-    .expect("SUBAGENT_MILESTONE_VISIBILITY_TABLE must resolve every task state");
+        .expect("completed fallback rule must be unique")
+    });
+    let row = mux::mux2_owned(is_problem, problem_row, non_problem_row)
+        .expect("SUBAGENT_MILESTONE_VISIBILITY_TABLE must resolve every task state");
 
-    let mut handoff_to = row.handoff_to.map(ToString::to_string);
     let snap_role = shared_actor_role_identity(
         ctx.snap.agent_key.as_deref().unwrap_or(""),
         ctx.snap.subagent_role,
         ctx.snap.is_design_member(),
     );
-    if snap_role.is_reviewer && row.kind == MilestoneKind::Completed {
-        handoff_to = Some("独立审查结论已交回 Lead".to_string());
-    } else if req.waiting_on_timer && row.kind == MilestoneKind::Active {
-        handoff_to = Some("等待后台命令或定时器恢复".to_string());
-    }
+    let review_override = (snap_role.is_reviewer && row.kind == MilestoneKind::Completed)
+        .then(|| "独立审查结论已交回 Lead".to_string());
+    let timer_override = (req.waiting_on_timer && row.kind == MilestoneKind::Active)
+        .then(|| "等待后台命令或定时器恢复".to_string());
+    let handoff_to = review_override
+        .or(timer_override)
+        .or_else(|| row.handoff_to.map(ToString::to_string));
 
-    let headline = if row.headline == "正在执行" && !ctx.semantic_stage.trim().is_empty() {
-        ctx.semantic_stage.trim().to_string()
-    } else {
-        row.headline.to_string()
-    };
+    let semantic_stage = ctx.semantic_stage.trim();
+    let use_semantic_stage = row.headline == "正在执行" && !semantic_stage.is_empty();
+    let headline = mux::mux2_owned(
+        use_semantic_stage,
+        semantic_stage.to_string(),
+        row.headline.to_string(),
+    );
 
     Ok(ResolvedMilestoneState {
         kind: row.kind,
@@ -880,24 +967,40 @@ fn assemble_milestone_summary_and_handoff(
     state: ResolvedMilestoneState,
 ) -> Result<TaskMilestoneProjection, String> {
     let snap = ctx.snap;
-    let problem_reason = if state.kind == MilestoneKind::Problem {
-        snap.pending_approval
-            .as_ref()
-            .map(|p| p.reason.trim())
-            .filter(|s| !s.is_empty())
-            .or_else(|| snap.manager_rejection_reason.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-            .or_else(|| snap.error.as_ref().map(|e| e.message.trim()).filter(|s| !s.is_empty()))
-            .or_else(|| snap.waiting_question.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-            .or_else(|| {
-                ctx.stall_diagnosis
-                    .filter(|d| d.suspected)
-                    .map(|d| d.stuck_step.trim())
-                    .filter(|s| !s.is_empty())
-            })
-            .map(|s| clip_clean_line(s, state.summary_max_chars))
-    } else {
-        None
-    };
+    let problem_text = snap
+        .pending_approval
+        .as_ref()
+        .map(|p| p.reason.trim())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            snap.manager_rejection_reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            snap.error
+                .as_ref()
+                .map(|e| e.message.trim())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            snap.waiting_question
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            ctx.stall_diagnosis
+                .filter(|d| d.suspected)
+                .map(|d| d.stuck_step.trim())
+                .filter(|s| !s.is_empty())
+        });
+    let problem_reason = mux::mux2_owned(
+        state.kind == MilestoneKind::Problem,
+        problem_text.map(|s| clip_clean_line(s, state.summary_max_chars)),
+        None,
+    );
 
     let ckpt_result = snap
         .checkpoint
@@ -1040,16 +1143,20 @@ pub fn build_parent_child_outcome_progress_note(
 ) -> String {
     let clean_title = clip_clean_line(child_title, 36);
     let clean_detail = clip_clean_line(detail, 96);
-    let mut base = if clean_title.is_empty() {
-        format!("{status_label}：{clean_detail}")
-    } else if clean_detail.is_empty() || clean_detail == "无附加摘要" {
-        format!("{status_label}「{clean_title}」")
-    } else {
-        format!("{status_label}「{clean_title}」：{clean_detail}")
-    };
-    if let Some(hl) = handoff_label.map(str::trim).filter(|s| !s.is_empty()) {
-        base = format!("{base}（{hl}）");
-    }
+    let base = mux::mux2_owned(
+        clean_title.is_empty(),
+        format!("{status_label}：{clean_detail}"),
+        mux::mux2_owned(
+            clean_detail.is_empty() || clean_detail == "无附加摘要",
+            format!("{status_label}「{clean_title}」"),
+            format!("{status_label}「{clean_title}」：{clean_detail}"),
+        ),
+    );
+    let base = handoff_label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|hl| format!("{base}（{hl}）"))
+        .unwrap_or(base);
     clip_clean_line(&base, 140)
 }
 
@@ -1069,11 +1176,8 @@ pub fn select_settled_prose_updates(
         })
         .cloned()
         .collect();
-    if filtered.len() <= max_items {
-        filtered
-    } else {
-        filtered[filtered.len() - max_items..].to_vec()
-    }
+    let start = filtered.len().saturating_sub(max_items);
+    filtered.into_iter().skip(start).collect()
 }
 
 pub fn derive_milestone_waiting_facts(snap: &TaskSnapshot) -> WaitingSemanticFacts {

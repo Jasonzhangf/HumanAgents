@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S8 Memory Proposal, Curation Activation & Pending Projection Planner
 //! (`S8_MEMORY_APPROVAL_PLAN`):
 //! pure, zero-IO `#[appsdk_chip_compiler::compile_chips(typed)]` `CompositeChip` circuits and
@@ -30,6 +31,7 @@ use ha_types::{
     TaskStage, DEFAULT_GLOBAL_PROJECT_ID,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, mux};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -194,21 +196,21 @@ pub fn build_daily_project_memory_audit_plan_pure(
     let marker = format!("[每日记忆审计:{day_key}]");
     let task_title = format!("{marker} {project_name} 全项目记忆与流程审计");
     let memory_agent_key = canonical_memory_audit_agent_key();
-    let closed_block = if recent_closed_summaries.is_empty() {
-        "（暂无待审计的新结案顶层标准任务。）".to_string()
-    } else {
-        recent_closed_summaries.join("\n")
-    };
+    let closed_block = mux::mux2_owned(
+        recent_closed_summaries.is_empty(),
+        "（暂无待审计的新结案顶层标准任务。）".to_string(),
+        recent_closed_summaries.join("\n"),
+    );
     let git_diff_block = git_diff_summary
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| format!("\n\n代码仓库自上次记忆审计以来的 git diff 摘要：\n{s}"))
         .unwrap_or_default();
-    let scope_note = if is_global_project(project_id) {
-        "全局记忆（`global_memory`）、用户偏好（`user_preference`）与全局总控协作 Skill"
-    } else {
-        "本项目记忆（`project_memory`）、关联的跨项目协作规律与本项目/全局 ERP Skill"
-    };
+    let scope_note = mux::mux2(
+        is_global_project(project_id),
+        "全局记忆（`global_memory`）、用户偏好（`user_preference`）与全局总控协作 Skill",
+        "本项目记忆（`project_memory`）、关联的跨项目协作规律与本项目/全局 ERP Skill",
+    );
     let directive = format!(
         "[每日定时触发 · 全项目记忆与 ERP 流程审计（{day_key}）]\n目标项目：{project_name}（{project_id}）\n审计周期内待扫描的已结案任务摘要：\n{closed_block}{git_diff_block}\n\n请作为独立只读的记忆审计 Agent（{memory_agent_key}），严格遵循 `memory-curation` Skill 在后台完成每日全项目审计：\n1. 先结合上述 `git diff` 变化与近期已结案任务，核查{scope_note}是否存在新增、冲突或过时规则（可按需运行只读 `git diff` 核对具体改动），仅当发现长期可复用的缺失规律或 Skill 摩擦改进时，调用 `memory.propose_approval` 提交人工审批；\n2. 严禁提交单次任务流水账、状态核对、宿主机资源遥测或探测本机 daemon HTTP 接口；无真实增量则直接结束；\n3. 审计完成后调用 `turn.end` 输出简洁结论（说明是否发现漂移或提交了高价值审批项）。"
     );
@@ -277,30 +279,25 @@ where
     let mut seen: HashSet<String> = HashSet::new();
     for (tid, entries) in task_journals {
         for e in entries {
-            if signals.len() >= policy.max_erp_friction_signals {
-                return signals;
-            }
-            if let Some((dedupe_key, line)) = extract_erp_friction_signal_from_entry(tid, e) {
-                if seen.insert(dedupe_key) {
-                    signals.push(line);
-                }
-            }
+            extract_erp_friction_signal_from_entry(tid, e).map(|(dedupe_key, line)| {
+                seen.insert(dedupe_key).then(|| signals.push(line));
+            });
         }
     }
+    signals.truncate(policy.max_erp_friction_signals);
     signals
 }
 
 /// Pure character-capped Markdown clipper appending `\n...(truncated)` when truncated.
 pub fn clip_markdown_chars_pure(raw: &str, max_chars: usize) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let clipped: String = trimmed.chars().take(max_chars).collect();
-    Some(if trimmed.chars().count() > max_chars {
-        format!("{clipped}\n...(truncated)")
-    } else {
-        clipped
+    (!trimmed.is_empty()).then(|| {
+        let clipped: String = trimmed.chars().take(max_chars).collect();
+        mux::mux2_owned(
+            cmp::gt(trimmed.chars().count(), max_chars),
+            format!("{clipped}\n...(truncated)"),
+            clipped,
+        )
     })
 }
 
@@ -313,44 +310,40 @@ pub fn format_two_tier_memory_doc_pure(
     toc_max_items: usize,
 ) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.len() <= head_byte_limit {
-        return Some(format!("# {label}\n来源：`{path_str}`\n\n{trimmed}"));
-    }
+    let short_doc = format!("# {label}\n来源：`{path_str}`\n\n{trimmed}");
     let mut split_at = head_byte_limit.min(trimmed.len());
-    while split_at > 0 && !trimmed.is_char_boundary(split_at) {
-        split_at -= 1;
-    }
+    split_at = (0..=split_at)
+        .rev()
+        .find(|&i| trimmed.is_char_boundary(i))
+        .unwrap_or(0);
     let head = trimmed[..split_at].trim_end();
     let rest = &trimmed[split_at..];
     let head_lines = head.lines().count();
-
-    let mut toc = Vec::<String>::new();
-    for (idx, line) in rest.lines().enumerate() {
-        let ltrim = line.trim();
-        let line_no = head_lines + idx + 1;
-        if ltrim.starts_with('#')
-            || (ltrim.contains("](") && (ltrim.starts_with('-') || ltrim.starts_with('*')))
-        {
-            toc.push(format!("- L{line_no}: {ltrim}"));
-        }
-        if toc.len() >= toc_max_items {
-            toc.push("- ... (更多目录项请通过 read_file 展开)".to_string());
-            break;
-        }
-    }
-
-    let mut out = format!(
-        "# {label}\n来源：`{path_str}`（首 {split_at} 字节核心摘要 + 目录索引，全文 {} 字节）\n\n{head}",
+    let all_toc: Vec<String> = rest
+        .lines()
+        .enumerate()
+        .filter_map(|(idx, line)| {
+            let ltrim = line.trim();
+            let is_entry = ltrim.starts_with('#')
+                || (ltrim.contains("](")
+                    && (ltrim.starts_with('-') || ltrim.starts_with('*')));
+            is_entry.then(|| format!("- L{}: {ltrim}", head_lines + idx + 1))
+        })
+        .collect();
+    let keep = toc_max_items.max(1);
+    let mut toc: Vec<String> = all_toc.iter().take(keep).cloned().collect();
+    (!all_toc.is_empty() && all_toc.len() >= keep)
+        .then(|| toc.push("- ... (更多目录项请通过 read_file 展开)".to_string()));
+    let toc_block = (!toc.is_empty())
+        .then(|| format!("\n\n## 目录索引（按需使用 read_file 逐级展开）\n{}", toc.join("\n")))
+        .unwrap_or_default();
+    let long_doc = format!(
+        "# {label}\n来源：`{path_str}`（首 {split_at} 字节核心摘要 + 目录索引，全文 {} 字节）\n\n{head}{toc_block}",
         trimmed.len()
     );
-    if !toc.is_empty() {
-        out.push_str("\n\n## 目录索引（按需使用 read_file 逐级展开）\n");
-        out.push_str(&toc.join("\n"));
-    }
-    Some(out)
+    (!trimmed.is_empty()).then(|| {
+        mux::mux2_owned(cmp::le(trimmed.len(), head_byte_limit), short_doc, long_doc)
+    })
 }
 
 /// Pure persona + user reference prompt composer driven by `MEMORY_PERSONA_ROLE_POLICY_TABLE`.
@@ -361,22 +354,26 @@ pub fn compose_explicit_persona_and_user_prompt_pure(
     raw_user: Option<&str>,
     raw_proactive: Option<&str>,
 ) -> Option<String> {
-    if !lookup_memory_persona_role_policy(role).inject_soul_and_user_persona {
-        return None;
-    }
-    let soul = raw_soul.and_then(|s| clip_markdown_chars_pure(s, policy.soul_max_chars));
-    let mut user = raw_user.and_then(|s| clip_markdown_chars_pure(s, policy.user_max_chars));
-    if let Some(proactive) =
-        raw_proactive.and_then(|s| clip_markdown_chars_pure(s, policy.proactive_max_chars))
-    {
-        user = Some(match user {
-            Some(existing) => {
-                format!("{existing}\n\n## Proactive & Notification Preferences\n{proactive}")
-            }
-            None => format!("## Proactive & Notification Preferences\n{proactive}"),
-        });
-    }
-    build_persona_and_user_reference_message(soul.as_deref(), user.as_deref())
+    lookup_memory_persona_role_policy(role)
+        .inject_soul_and_user_persona
+        .then(|| {
+            let soul = raw_soul.and_then(|s| clip_markdown_chars_pure(s, policy.soul_max_chars));
+            let user =
+                raw_user.and_then(|s| clip_markdown_chars_pure(s, policy.user_max_chars));
+            let proactive = raw_proactive
+                .and_then(|s| clip_markdown_chars_pure(s, policy.proactive_max_chars));
+            let user = proactive
+                .map(|p| {
+                    let section = format!("## Proactive & Notification Preferences\n{p}");
+                    user
+                        .as_ref()
+                        .map(|existing| format!("{existing}\n\n{section}"))
+                        .unwrap_or(section)
+                })
+                .or(user);
+            build_persona_and_user_reference_message(soul.as_deref(), user.as_deref())
+        })
+        .flatten()
 }
 
 
@@ -397,46 +394,47 @@ pub fn plan_revise_pending_memory_pure(
     pending_entries: &[Value],
 ) -> Result<Option<RevisePendingMemoryPlan>, String> {
     let trimmed = comment.trim();
-    if trimmed.is_empty() {
-        return Err("修改意见不能为空".into());
-    }
-    let Some(entry) = pending_entries
-        .iter()
-        .find(|e| e.get("id").and_then(Value::as_str) == Some(id))
-    else {
-        return Ok(None);
-    };
-    let pid = entry
-        .get("projectId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
-        .to_string();
-    let mem_agent = canonical_memory_audit_agent_key();
-    let scope_str = entry
-        .get("scope")
-        .and_then(Value::as_str)
-        .unwrap_or("project_memory");
-    let target_skill_hint = entry
-        .get("targetSkill")
-        .and_then(Value::as_str)
-        .map(|s| format!(", targetSkill=\"{s}\""))
-        .unwrap_or_default();
-    let orig_title = entry
-        .get("title")
-        .and_then(Value::as_str)
-        .unwrap_or("未命名记忆提案");
-    let orig_content = entry.get("content").and_then(Value::as_str).unwrap_or("");
-    let directive = format!(
-        "[记忆修订 · 按用户意见重新整理]\n用户对原待审批记忆提案给出了修改意见，请你按意见重新提炼并再次调用 `memory.propose_approval(scope=\"{scope_str}\", projectId=\"{pid}\"{target_skill_hint}, title=\"...\", content=\"...\")` 提交新版提案，完成后立即 `turn.end`。\n\n【原标题】{orig_title}\n【原内容】\n{orig_content}\n\n【用户修改意见】\n{trimmed}\n\n要求：\n1. 严格遵循用户修改意见；\n2. 只保留项目级抽象、有价值的方法或高价值规则，去除日常流水账；\n3. 使用清晰易读的 Markdown 结构（如 `### 适用场景`、`### 核心方法或抽象规则`、`### 价值与边界`）。"
-    );
-    Ok(Some(RevisePendingMemoryPlan {
-        memory_id: id.to_string(),
-        project_id: pid,
-        memory_agent_key: mem_agent,
-        task_title: format!("[记忆修订] {orig_title}"),
-        directive,
-    }))
+    (!trimmed.is_empty())
+        .then(|| {
+            let Some(entry) = pending_entries
+                .iter()
+                .find(|e| e.get("id").and_then(Value::as_str) == Some(id))
+            else {
+                return Ok(None);
+            };
+            let pid = entry
+                .get("projectId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(DEFAULT_GLOBAL_PROJECT_ID)
+                .to_string();
+            let mem_agent = canonical_memory_audit_agent_key();
+            let scope_str = entry
+                .get("scope")
+                .and_then(Value::as_str)
+                .unwrap_or("project_memory");
+            let target_skill_hint = entry
+                .get("targetSkill")
+                .and_then(Value::as_str)
+                .map(|s| format!(", targetSkill=\"{s}\""))
+                .unwrap_or_default();
+            let orig_title = entry
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("未命名记忆提案");
+            let orig_content = entry.get("content").and_then(Value::as_str).unwrap_or("");
+            let directive = format!(
+                "[记忆修订 · 按用户意见重新整理]\n用户对原待审批记忆提案给出了修改意见，请你按意见重新提炼并再次调用 `memory.propose_approval(scope=\"{scope_str}\", projectId=\"{pid}\"{target_skill_hint}, title=\"...\", content=\"...\")` 提交新版提案，完成后立即 `turn.end`。\n\n【原标题】{orig_title}\n【原内容】\n{orig_content}\n\n【用户修改意见】\n{trimmed}\n\n要求：\n1. 严格遵循用户修改意见；\n2. 只保留项目级抽象、有价值的方法或高价值规则，去除日常流水账；\n3. 使用清晰易读的 Markdown 结构（如 `### 适用场景`、`### 核心方法或抽象规则`、`### 价值与边界`）。"
+            );
+            Ok(Some(RevisePendingMemoryPlan {
+                memory_id: id.to_string(),
+                project_id: pid,
+                memory_agent_key: mem_agent,
+                task_title: format!("[记忆修订] {orig_title}"),
+                directive,
+            }))
+        })
+        .unwrap_or_else(|| Err("修改意见不能为空".into()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -469,15 +467,13 @@ pub fn plan_memory_independent_review_pure(
         .to_string();
     let reviewer_key = reviewer_agent_for_project(&pid);
     let scope_label = lookup_memory_scope_spec(entry.scope.clone()).audit_label;
-    let auto_flag = if auto_reject { "auto" } else { "manual" };
+    let auto_flag = mux::mux2(auto_reject, "auto", "manual");
     let directive = format!(
         "[记忆提案独立审计 · 只读 Reviewer]\n            你是独立的只读 Reviewer，请核查下面这条待审批记忆提案（与项目显式 Agent / 隐式编排无关，严禁改代码或操作任何工单）：\n            - 提案 ID：{id}\n            - 目标项目：{pid}\n            - 归属：{scope_label}\n            - 标题：{}\n            - 内容：\n{}\n\n            请严格按四项标准执行只读核查：\n            1. 价值与高级抽象判定：必须属于可长期复用的高级抽象、架构不变量、边界规则、方法论或高价值防复发原则；凡是单次任务流水账、执行过程播报、票号/PR/commit/状态计数流水、或与现有记忆重复的冗余条目，一律判 REJECT；\n            2. 事实正确性核验：对照当前代码库与既有记忆，核对文件路径、符号、架构约束或规则是否真实存在且未过时，严禁虚构或过期结论入库；\n            3. 归属边界核验：特定项目实现细节不得混入全局记忆（global_memory），用户习惯偏好须归入 user_preference；\n            4. 严禁修改任何文件，严禁调用 ask.user / permission.request；核查完成后立即调用 `turn.end(outcome=\"succeeded\", summary=\"...\")`。\n            5. `summary` 第一行必须严格以以下三者之一开头：\n               - `VERDICT: APPROVE`（高价值、高级抽象、事实正确、归属准确，建议直接批准入库）\n               - `VERDICT: REVISE`（核心有价值但抽象度不够、表述夹杂流水或归属需修正，建议打回记忆 Agent 重整，并给出明确改写方向）\n               - `VERDICT: REJECT`（纯过程流水账、过时/虚构/重复、完全无长期价值，建议直接拒绝）\n               随后换行给出 2–4 句简洁、带真实代码/记忆证据的审计理由与修改建议。",
         entry.title, entry.content
     );
-    let initial_reason = format!(
-        "已并发派发独立 Reviewer 核查{}...",
-        if auto_reject { "（开启自动拒绝）" } else { "" }
-    );
+    let auto_suffix = mux::mux2(auto_reject, "（开启自动拒绝）", "");
+    let initial_reason = format!("已并发派发独立 Reviewer 核查{auto_suffix}...");
     Some(IndependentMemoryReviewPlan {
         memory_id: id.to_string(),
         project_id: pid,
@@ -519,27 +515,26 @@ pub fn plan_complete_memory_independent_review_pure(
     let mut parts = rest.splitn(2, ':');
     let mem_id = parts.next().unwrap_or("").trim();
     let auto_reject = parts.next().unwrap_or("manual").trim() == "auto";
-    if mem_id.is_empty() {
-        return None;
-    }
-    let (rule, reason) = evaluate_memory_review_verdict(outcome, summary_note, auto_reject);
-    let mut close_journal_data = BTreeMap::new();
-    close_journal_data.insert("outcome".into(), Value::String(outcome.to_string()));
-    close_journal_data.insert(
-        "summary".into(),
-        Value::String(summary_note.trim().to_string()),
-    );
-    close_journal_data.insert(
-        "closedBy".into(),
-        Value::String("framework-memory-reviewer".into()),
-    );
-    Some(CompletedMemoryReviewPlan {
+    (!mem_id.is_empty()).then(|| {
+        let (rule, reason) = evaluate_memory_review_verdict(outcome, summary_note, auto_reject);
+        let mut close_journal_data = BTreeMap::new();
+        close_journal_data.insert("outcome".into(), Value::String(outcome.to_string()));
+        close_journal_data.insert(
+            "summary".into(),
+            Value::String(summary_note.trim().to_string()),
+        );
+        close_journal_data.insert(
+            "closedBy".into(),
+            Value::String("framework-memory-reviewer".into()),
+        );
+        CompletedMemoryReviewPlan {
         memory_id: mem_id.to_string(),
         should_auto_reject: rule.should_auto_reject,
         advice_status: rule.advice_status,
-        verdict_code: rule.verdict_code,
-        reason,
-        close_journal_data,
+            verdict_code: rule.verdict_code,
+            reason,
+            close_journal_data,
+        }
     })
 }
 
@@ -640,29 +635,28 @@ fn evaluate_closed_task_curation_trigger(
         skips_memory_curation: closed.skips_memory_curation(),
         has_substantive_delivery,
     });
-    if verdict != MemoryCurationVerdict::AllowBackgroundSilent {
-        return Ok(EvaluatedCurationTrigger::Skip);
-    }
     let marker = format!("[记忆审计:{}]", closed.task_id);
-    if ctx
+    let deduped = ctx
         .existing_tasks
         .values()
-        .any(|t| !t.archived && t.title.starts_with(&marker))
-    {
-        return Ok(EvaluatedCurationTrigger::Skip);
-    }
+        .any(|t| !t.archived && t.title.starts_with(&marker));
     let project_id = closed
         .project_id
         .clone()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_GLOBAL_PROJECT_ID.to_string());
     let memory_agent_key = canonical_memory_audit_agent_key();
-    Ok(EvaluatedCurationTrigger::Triggered {
-        memory_agent_busy: req.memory_agent_busy,
-        marker,
-        project_id,
-        memory_agent_key,
-    })
+    let should_trigger = verdict == MemoryCurationVerdict::AllowBackgroundSilent && !deduped;
+    Ok(mux::mux2_owned(
+        should_trigger,
+        EvaluatedCurationTrigger::Triggered {
+            memory_agent_busy: req.memory_agent_busy,
+            marker,
+            project_id,
+            memory_agent_key,
+        },
+        EvaluatedCurationTrigger::Skip,
+    ))
 }
 
 fn synthesize_memory_audit_inbox_and_task_plan(
@@ -705,38 +699,34 @@ fn synthesize_memory_audit_inbox_and_task_plan(
         ref_task_id: closed.task_id.clone(),
         ref_ticket_id: closed.ticket_id.clone(),
     };
+    let enqueue_only = MemoryCurationActivationPlan::EnqueueOnly { inbox: inbox.clone() };
 
-    if memory_agent_busy {
-        return Ok(MemoryCurationActivationPlan::EnqueueOnly { inbox });
-    }
-
-    let user_signal_block = if ctx.user_signals.is_empty() {
-        String::new()
-    } else {
+    let user_signal_block = mux::mux2_owned(
+        ctx.user_signals.is_empty(),
+        String::new(),
         format!(
             "\n\n[本任务期用户会话信号（观察用户关注点、不关注点与高频纠偏）]\n{}",
             ctx.user_signals.join("\n")
-        )
-    };
-    let erp_friction_block = if ctx.erp_friction_signals.is_empty() {
-        String::new()
-    } else {
+        ),
+    );
+    let erp_friction_block = mux::mux2_owned(
+        ctx.erp_friction_signals.is_empty(),
+        String::new(),
         format!(
             "\n\n[本任务期 ERP 流程摩擦与执行错误信号（门禁拒收 / 工具失败 / Review 打回）]\n{}",
             ctx.erp_friction_signals.join("\n")
-        )
-    };
-    let readonly_scope_block = if closed.delivery_outcome == Some(DeliveryOutcome::InvestigatedOnly)
-    {
-        "\n\n[本次闭环范围] 原任务交付类型为只读调研（investigated_only），未修改源码或运行态服务；请跳过代码库漂移扫描与本地 daemon HTTP 探测，仅评估是否存在高价值长期记忆或工作流摩擦。"
-    } else {
-        ""
-    };
-    let freshness_check_clause = if is_global_project(&project_id) {
-        "2. 全局总控处理中心记忆更新核查：对照现有 `global_memory` 与 `user_preference`，逐项检查「全局总控处理中心节点」的定位与职责、跨项目协作规范、工作区/多机环境拓扑及用户长期偏好是否有新增、变更或过时条目需要更新；仅当确有真实增量或纠偏时调用 `memory.propose_approval`（并写明更新/替代点），无变化则不重复提交；"
-    } else {
-        "2. 项目记忆与全局总控记忆更新核查：对照现有 `project_memory`（本项目定位、唯一 owner、架构边界与核心流程）以及 `global_memory` / `user_preference`（跨项目通用原则、用户长期偏好与全局协作/拓扑变化），检查是否有需要新增、更新或替代过时条目的内容；仅当确有真实增量或纠偏时调用 `memory.propose_approval`，无变化则不重复提交；"
-    };
+        ),
+    );
+    let readonly_scope_block = mux::mux2(
+        closed.delivery_outcome == Some(DeliveryOutcome::InvestigatedOnly),
+        "\n\n[本次闭环范围] 原任务交付类型为只读调研（investigated_only），未修改源码或运行态服务；请跳过代码库漂移扫描与本地 daemon HTTP 探测，仅评估是否存在高价值长期记忆或工作流摩擦。",
+        "",
+    );
+    let freshness_check_clause = mux::mux2(
+        is_global_project(&project_id),
+        "2. 全局总控处理中心记忆更新核查：对照现有 `global_memory` 与 `user_preference`，逐项检查「全局总控处理中心节点」的定位与职责、跨项目协作规范、工作区/多机环境拓扑及用户长期偏好是否有新增、变更或过时条目需要更新；仅当确有真实增量或纠偏时调用 `memory.propose_approval`（并写明更新/替代点），无变化则不重复提交；",
+        "2. 项目记忆与全局总控记忆更新核查：对照现有 `project_memory`（本项目定位、唯一 owner、架构边界与核心流程）以及 `global_memory` / `user_preference`（跨项目通用原则、用户长期偏好与全局协作/拓扑变化），检查是否有需要新增、更新或替代过时条目的内容；仅当确有真实增量或纠偏时调用 `memory.propose_approval`，无变化则不重复提交；",
+    );
     let directive = format!(
         "[任务结案触发 · 独立记忆与 ERP 流程演进审计]\n已关闭任务：「{}」（{}，结果：{}）\n结案摘要：{}{}{}{}\n\n请作为独立只读的记忆审计 Agent（{}），严格遵循 `memory-curation` Skill 与已审批用户偏好执行以下 6 项扫描：\n1. 语义与架构审计：若本次任务修改了源码或交付契约，核对改动是否符合项目架构、唯一 owner 与语义不变量；若仅做只读调研则跳过代码漂移全量重扫；\n{freshness_check_clause}\n3. ERP 流程与 Skill 进化优化（让 Agent 执行不用猜、流程更顺）：结合上方「ERP 流程摩擦与执行错误信号」、任务执行轨迹与现有 Skill（`internal-collaboration-ticket`、`ceo-explicit-routing`、`concurrent-dag-scheduling`、`internal-tools` 及项目 `.agents/skills/`），检查各角色（CEO / 显式 / 隐式 / Worker / Reviewer）在本次执行中哪些环节做错了、猜错了、反复试错或因流程文档不清导致卡顿；若发现可消除猜测、理顺状态流转或补齐明确选项的具体流程改进，调用 `memory.propose_approval(scope=\"erp_skill\", targetSkill=\"<目标 Skill 名>\", title=\"...\", content=\"...\")` 提交至记忆审批中心（用户批准后，内核将自动更新该 Skill 文档并归档至 `memory/erp-improvements.md`，下次执行立即生效）；\n4. 第一宝贵资产优先筛选（Ontology + 用户记忆习惯画像 + 重点防复发规则）：对照现有记忆与上方本任务期用户会话信号，仅当发现**现有记忆中缺失且高价值**的内容时，才将其**抽象为“在什么情况下做什么/禁做什么”的共有行为规则**并调用 `memory.propose_approval` 提交用户审批：\n   (a) 项目 Ontology、架构边界与流程真实规律（第一优先，经代码核实）；\n   (b) 用户在该项目中的关注点/不关注点、高频纠偏规律与筛选习惯（第一优先，结合会话对话）；\n   (c) 重点错误/痛苦记忆的抽象防复发规则。\n   (d) 项目记忆与全局记忆归属红线：即使任务由 CEO 发起，只要该记忆对应某个具体项目（或由 CEO 派发给具体项目执行的工单/子任务），必须使用 `scope=\"project_memory\"` 并填具体项目的 `projectId`，严禁归入 `global_memory`；只有跨所有项目通用的原则、全局总控协作规范与多机/工作区拓扑才归入 `global_memory`。\n5. 零过程流水账与无关探测禁令：严禁提交单次任务、票号、PR、分支或 commit 的具体执行过程描述，严禁提交启动诊断/自检、状态核对、常规交付摘要、宿主机 CPU/GPU/内存/磁盘遥测或探测本机 daemon HTTP 接口。若无法抽象为长期可复用的共有行为规则、ERP Skill 改进或真实记忆更新，不要调用 `memory.propose_approval`；\n6. 审计收口：完成后调用 turn.end 输出简洁审计结论（说明是否发现架构漂移、ERP 执行摩擦与 Skill 优化提案以及是否提交了高价值审批项）。记忆 Agent 独立运行，不阻塞交付，也不替主任务宣称完成。",
         closed.title,
@@ -748,8 +738,7 @@ fn synthesize_memory_audit_inbox_and_task_plan(
         readonly_scope_block,
         memory_agent_key
     );
-
-    Ok(MemoryCurationActivationPlan::EnqueueAndCreateTask {
+    let full_plan = MemoryCurationActivationPlan::EnqueueAndCreateTask {
         inbox,
         task_title,
         directive,
@@ -762,7 +751,8 @@ fn synthesize_memory_audit_inbox_and_task_plan(
             scope_ids: Vec::new(),
         },
         workspace_cwd: ctx.resolved_cwd.map(ToString::to_string),
-    })
+    };
+    Ok(mux::mux2_owned(memory_agent_busy, enqueue_only, full_plan))
 }
 
 /// Compile-time wired S8 closed-task memory curation activation planner.
@@ -844,64 +834,73 @@ fn project_pending_memory_views(
     ctx: &PendingMemoryProjectionContext<'_>,
     filtered: FilteredPendingMemories,
 ) -> Result<PendingMemoryProjectionOutput, String> {
-    match filtered.mode {
-        PendingMemoryProjectionMode::FlatList => {
-            let flat = filtered
-                .indices
-                .into_iter()
-                .filter_map(|i| serde_json::to_value(&ctx.active_memories[i]).ok())
-                .collect();
-            Ok(PendingMemoryProjectionOutput::Flat(flat))
-        }
-        PendingMemoryProjectionMode::GroupedWithOperations => {
-            let mut by_scope: BTreeMap<&'static str, Vec<Value>> = BTreeMap::new();
-            let mut items_json: Vec<Value> = Vec::with_capacity(filtered.indices.len());
-            for i in filtered.indices {
-                let item = &ctx.active_memories[i];
-                let key = lookup_memory_scope_spec(item.scope.clone()).grouped_label;
-                if let Ok(mut v) = serde_json::to_value(item) {
-                    if let Some(obj) = v.as_object_mut() {
-                        obj.insert(
-                            "availableOperations".into(),
-                            json!(enabled_memory_approval_operations(item)),
-                        );
-                    }
-                    items_json.push(v.clone());
-                    by_scope.entry(key).or_default().push(v);
-                }
-            }
-            let grouped: Vec<Value> = by_scope
-                .into_iter()
-                .map(|(group, entries)| json!({ "group": group, "items": entries }))
-                .collect();
-            Ok(PendingMemoryProjectionOutput::Grouped(
-                json!({ "items": items_json, "grouped": grouped }),
-            ))
-        }
-        PendingMemoryProjectionMode::SummaryBadgeCounts => {
-            let mut by_project: BTreeMap<String, usize> = BTreeMap::new();
-            let mut global_count = 0usize;
-            let total = filtered.indices.len();
-            for i in filtered.indices {
-                let m = &ctx.active_memories[i];
-                if m.scope == MemoryTargetScope::ProjectMemory {
-                    if let Some(pid) = m.project_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                    {
-                        *by_project.entry(pid.to_string()).or_insert(0) += 1;
-                        continue;
-                    }
-                }
-                global_count += 1;
-            }
-            Ok(PendingMemoryProjectionOutput::Summary(json!({
-                "ok": true,
-                "summaryOnly": true,
-                "total": total,
-                "globalTotal": global_count,
-                "byProject": by_project,
-            })))
-        }
+    let mode = filtered.mode;
+    let flat: Vec<Value> = filtered
+        .indices
+        .iter()
+        .filter_map(|&i| serde_json::to_value(&ctx.active_memories[i]).ok())
+        .collect();
+    let mut by_scope: BTreeMap<&'static str, Vec<Value>> = BTreeMap::new();
+    let mut items_json: Vec<Value> = Vec::with_capacity(filtered.indices.len());
+    for &i in &filtered.indices {
+        let item = &ctx.active_memories[i];
+        let key = lookup_memory_scope_spec(item.scope.clone()).grouped_label;
+        serde_json::to_value(item).ok().map(|mut v| {
+            v.as_object_mut().map(|obj| {
+                obj.insert(
+                    "availableOperations".into(),
+                    json!(enabled_memory_approval_operations(item)),
+                );
+            });
+            items_json.push(v.clone());
+            by_scope.entry(key).or_default().push(v);
+        });
     }
+    let grouped: Vec<Value> = by_scope
+        .into_iter()
+        .map(|(group, entries)| json!({ "group": group, "items": entries }))
+        .collect();
+    let mut by_project: BTreeMap<String, usize> = BTreeMap::new();
+    let mut global_count = 0usize;
+    let total = filtered.indices.len();
+    for &i in &filtered.indices {
+        let m = &ctx.active_memories[i];
+        let project_id = (m.scope == MemoryTargetScope::ProjectMemory)
+            .then(|| {
+                m.project_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .flatten();
+        let counted = project_id
+            .map(|pid| {
+                *by_project.entry(pid.to_string()).or_insert(0) += 1;
+                true
+            })
+            .unwrap_or(false);
+        (!counted).then(|| global_count += 1);
+    }
+    let flat_out = PendingMemoryProjectionOutput::Flat(flat);
+    let grouped_out = PendingMemoryProjectionOutput::Grouped(
+        json!({ "items": items_json, "grouped": grouped }),
+    );
+    let summary_out = PendingMemoryProjectionOutput::Summary(json!({
+        "ok": true,
+        "summaryOnly": true,
+        "total": total,
+        "globalTotal": global_count,
+        "byProject": by_project,
+    }));
+    Ok(mux::mux2_owned(
+        mode == PendingMemoryProjectionMode::FlatList,
+        flat_out,
+        mux::mux2_owned(
+            mode == PendingMemoryProjectionMode::GroupedWithOperations,
+            grouped_out,
+            summary_out,
+        ),
+    ))
 }
 
 /// Compile-time wired S8 pending memory projection circuit (`S8PendingMemoryProjectionAndReviewPlan`).
