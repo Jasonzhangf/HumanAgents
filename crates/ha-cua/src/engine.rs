@@ -61,7 +61,7 @@ impl<B: PlatformBackend> CuaEngine<B> {
             app_level_accessibility: self.backend.platform_name() == "macos",
             system_input: self.backend.platform_name() == "macos",
             coordinate_space: "window-points".to_string(),
-            ops: CUA_OP_SPEC_TABLE.iter().map(|s| s.op.to_string()).collect(),
+            ops: CUA_OP_SPEC_TABLE.iter().map(|s| s.wire.to_string()).collect(),
         }
     }
 
@@ -99,7 +99,7 @@ impl<B: PlatformBackend> CuaEngine<B> {
             self.verify_binding_alive(handle)?;
         }
 
-        match spec.op {
+        match spec.wire {
             "help" => Ok(OpOutput::json(render_help_reference())),
             "capabilities" => Ok(OpOutput::json(serde_json::to_value(self.capabilities()).map_err(ser_err)?)),
             "list_apps" => {
@@ -699,7 +699,7 @@ impl<B: PlatformBackend> CuaEngine<B> {
             .key_event(pid, key_spec.keycode, mask | key_spec.modifier_flag, true, use_system_input)?;
         self.backend
             .key_event(pid, key_spec.keycode, mask, false, use_system_input)?;
-        Ok(OpOutput::json(json!({ "ok": true, "key": key_spec.name })))
+        Ok(OpOutput::json(json!({ "ok": true, "key": key_spec.wire })))
     }
 
     fn op_send_key_event(&mut self, handle: &str, params: &Value) -> Result<OpOutput, CuaError> {
@@ -714,7 +714,7 @@ impl<B: PlatformBackend> CuaEngine<B> {
 
         if down {
             self.held_inputs.push(HeldInputKind::Key {
-                key: key_spec.name.to_string(),
+                key: key_spec.wire.to_string(),
                 keycode: key_spec.keycode,
                 app_handle: handle.to_string(),
                 pid,

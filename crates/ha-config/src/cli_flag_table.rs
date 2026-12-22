@@ -28,43 +28,43 @@ pub enum CliConfigField {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CliFlagSpec {
-    pub flag: &'static str,
+    pub wire: &'static str,
     pub takes_value: bool,
     pub config_field: CliConfigField,
 }
 
-// @table:protocols object=CliFlag module=cli_flag_table
+// @table:protocols object=CliFlag module=cli_flag_table protocol=cli_flag dir=cli
 pub const CLI_FLAG_TABLE: &[CliFlagSpec] = &[
-    CliFlagSpec { flag: "--url", takes_value: true, config_field: CliConfigField::None },
-    CliFlagSpec { flag: "--port", takes_value: true, config_field: CliConfigField::Port },
-    CliFlagSpec { flag: "--project", takes_value: true, config_field: CliConfigField::None },
-    CliFlagSpec { flag: "-p", takes_value: true, config_field: CliConfigField::None },
-    CliFlagSpec { flag: "--message", takes_value: true, config_field: CliConfigField::None },
-    CliFlagSpec { flag: "-m", takes_value: true, config_field: CliConfigField::None },
-    CliFlagSpec { flag: "--file", takes_value: true, config_field: CliConfigField::None },
-    CliFlagSpec { flag: "-f", takes_value: true, config_field: CliConfigField::None },
-    CliFlagSpec { flag: "--timeout", takes_value: true, config_field: CliConfigField::None },
-    CliFlagSpec { flag: "--provider", takes_value: true, config_field: CliConfigField::Provider },
-    CliFlagSpec { flag: "--limit", takes_value: true, config_field: CliConfigField::None },
-    CliFlagSpec { flag: "--data-root", takes_value: true, config_field: CliConfigField::DataRoot },
-    CliFlagSpec { flag: "--rcc-url", takes_value: true, config_field: CliConfigField::RccUrl },
-    CliFlagSpec { flag: "--model", takes_value: true, config_field: CliConfigField::Model },
-    CliFlagSpec { flag: "--host", takes_value: true, config_field: CliConfigField::Host },
-    CliFlagSpec { flag: "--headless", takes_value: false, config_field: CliConfigField::Headless },
-    CliFlagSpec { flag: "--low-power", takes_value: false, config_field: CliConfigField::LowPower },
-    CliFlagSpec { flag: "--no-low-power", takes_value: false, config_field: CliConfigField::LowPowerOff },
-    CliFlagSpec { flag: "--low-power-max-concurrency", takes_value: true, config_field: CliConfigField::LowPowerMaxConcurrency },
-    CliFlagSpec { flag: "--low-power-memory-mb", takes_value: true, config_field: CliConfigField::LowPowerMemoryMb },
-    CliFlagSpec { flag: "--ceo-url", takes_value: true, config_field: CliConfigField::CeoUrl },
-    CliFlagSpec { flag: "--advertise-url", takes_value: true, config_field: CliConfigField::AdvertiseUrl },
-    CliFlagSpec { flag: "--max-sessions-mb", takes_value: true, config_field: CliConfigField::MaxSessionsMb },
-    CliFlagSpec { flag: "--auto-archive-days", takes_value: true, config_field: CliConfigField::AutoArchiveDays },
-    CliFlagSpec { flag: "--sessions-backup-dir", takes_value: true, config_field: CliConfigField::SessionsBackupDir },
-    CliFlagSpec { flag: "--playground-dir", takes_value: true, config_field: CliConfigField::PlaygroundDir },
+    CliFlagSpec { wire: "--url", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { wire: "--port", takes_value: true, config_field: CliConfigField::Port },
+    CliFlagSpec { wire: "--project", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { wire: "-p", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { wire: "--message", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { wire: "-m", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { wire: "--file", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { wire: "-f", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { wire: "--timeout", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { wire: "--provider", takes_value: true, config_field: CliConfigField::Provider },
+    CliFlagSpec { wire: "--limit", takes_value: true, config_field: CliConfigField::None },
+    CliFlagSpec { wire: "--data-root", takes_value: true, config_field: CliConfigField::DataRoot },
+    CliFlagSpec { wire: "--rcc-url", takes_value: true, config_field: CliConfigField::RccUrl },
+    CliFlagSpec { wire: "--model", takes_value: true, config_field: CliConfigField::Model },
+    CliFlagSpec { wire: "--host", takes_value: true, config_field: CliConfigField::Host },
+    CliFlagSpec { wire: "--headless", takes_value: false, config_field: CliConfigField::Headless },
+    CliFlagSpec { wire: "--low-power", takes_value: false, config_field: CliConfigField::LowPower },
+    CliFlagSpec { wire: "--no-low-power", takes_value: false, config_field: CliConfigField::LowPowerOff },
+    CliFlagSpec { wire: "--low-power-max-concurrency", takes_value: true, config_field: CliConfigField::LowPowerMaxConcurrency },
+    CliFlagSpec { wire: "--low-power-memory-mb", takes_value: true, config_field: CliConfigField::LowPowerMemoryMb },
+    CliFlagSpec { wire: "--ceo-url", takes_value: true, config_field: CliConfigField::CeoUrl },
+    CliFlagSpec { wire: "--advertise-url", takes_value: true, config_field: CliConfigField::AdvertiseUrl },
+    CliFlagSpec { wire: "--max-sessions-mb", takes_value: true, config_field: CliConfigField::MaxSessionsMb },
+    CliFlagSpec { wire: "--auto-archive-days", takes_value: true, config_field: CliConfigField::AutoArchiveDays },
+    CliFlagSpec { wire: "--sessions-backup-dir", takes_value: true, config_field: CliConfigField::SessionsBackupDir },
+    CliFlagSpec { wire: "--playground-dir", takes_value: true, config_field: CliConfigField::PlaygroundDir },
 ];
 
 pub fn cli_flag_spec(flag: &str) -> Option<&'static CliFlagSpec> {
-    appsdk_table_engine::find_rule(CLI_FLAG_TABLE, |spec| spec.flag == flag)
+    appsdk_table_engine::find_rule(CLI_FLAG_TABLE, |spec| spec.wire == flag)
         .expect("CLI_FLAG_TABLE must be conflict free")
 }
 
@@ -125,10 +125,10 @@ pub fn parse_cli_config_overrides(args: &[String]) -> ConfigOverrides {
             continue;
         }
         if spec.takes_value {
-            if let Some(val) = read_flag(args, spec.flag) {
+            if let Some(val) = read_flag(args, spec.wire) {
                 apply_cli_config_field(&mut ov, spec.config_field, Some(val.as_str()));
             }
-        } else if has_flag(args, spec.flag) {
+        } else if has_flag(args, spec.wire) {
             apply_cli_config_field(&mut ov, spec.config_field, None);
         }
     }

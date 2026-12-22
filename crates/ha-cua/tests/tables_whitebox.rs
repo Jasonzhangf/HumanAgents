@@ -265,8 +265,8 @@ impl PlatformBackend for MockBackend {
 fn op_table_keys_are_unique_and_help_covers_all_ops() {
     let mut seen = BTreeSet::new();
     for spec in CUA_OP_SPEC_TABLE {
-        assert!(seen.insert(spec.op), "duplicate op {}", spec.op);
-        assert!(lookup_op_spec(spec.op).is_ok());
+        assert!(seen.insert(spec.wire), "duplicate op {}", spec.wire);
+        assert!(lookup_op_spec(spec.wire).is_ok());
     }
     let help = render_help_reference();
     let help_ops = help["ops"].as_array().expect("help ops array");
@@ -329,14 +329,14 @@ fn admission_table_exhaustive_cartesian_product() {
 fn key_modifier_and_held_fsm_tables_are_consistent() {
     let mut mods = BTreeSet::new();
     for m in CUA_MODIFIER_TABLE {
-        assert!(mods.insert(m.alias), "dup modifier {}", m.alias);
+        assert!(mods.insert(m.wire), "dup modifier {}", m.wire);
     }
     assert_eq!(lookup_modifier("cmd").expect("cmd").keycode, lookup_modifier("command").expect("command").keycode);
     assert_eq!(lookup_modifier("alt").expect("alt").flag_mask, lookup_modifier("option").expect("option").flag_mask);
 
     let mut keys = BTreeSet::new();
     for k in CUA_KEY_CODE_TABLE {
-        assert!(keys.insert(k.name), "dup key {}", k.name);
+        assert!(keys.insert(k.wire), "dup key {}", k.wire);
     }
     assert!(lookup_key("+").expect("plus").implicit_shift);
     assert!(lookup_key("plus").expect("plus").implicit_shift);

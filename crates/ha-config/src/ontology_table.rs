@@ -95,13 +95,13 @@ const fn obj(
 }
 
 const fn rel(
-    id: &'static str,
     from: &'static str,
     relation: &'static str,
     to: &'static str,
     cardinality: &'static str,
     direction: &'static str,
     cascade: &'static str,
+    id: &'static str,
 ) -> OntologyRelationRow {
     OntologyRelationRow {
         id,
@@ -205,27 +205,27 @@ pub static ONTOLOGY_OBJECTS_TABLE: &[OntologyObjectRow] = &[
 
 // @table:relations module=relations object=OntologyRelation
 pub static ONTOLOGY_RELATIONS_TABLE: &[OntologyRelationRow] = &[
-    rel("workspace_scopes_bug", "Workspace", "scopes", "Bug", "0..*", "downward", "project_scoped_isolation"),
-    rel("workspace_scopes_ticket", "Workspace", "scopes", "Ticket", "0..*", "downward", "project_scoped_isolation"),
-    rel("autodispatch_throttles_bug", "AutoDispatchState", "throttles", "Bug", "0..*", "downward", "persisted_cooldown_and_backpressure"),
-    rel("bug_dispatches_ticket", "Bug", "dispatches", "Ticket", "0..*", "downward", "block_close_while_active_ticket"),
-    rel("ticket_binds_task", "Ticket", "binds", "Task", "0..*", "downward", "reconcile_on_task_terminal"),
-    rel("task_tracks_bug", "Task", "tracks", "Bug", "0..*", "downward", "durable_task_created_bug_ids"),
-    rel("task_evidences_review_receipt", "Task", "evidences", "ReviewReceipt", "0..*", "downward", "immutable_standalone_md_review_receipt"),
-    rel("task_spawns_task", "Task", "spawns", "Task", "0..*", "downward", "parent_close_requires_no_live_children"),
-    rel("task_executes_turn", "Task", "executes", "Turn", "1..*", "downward", "finalize_turn_releases_active_lock"),
-    rel("task_requests_approval", "Task", "requests", "Approval", "0..1", "upward", "approval_resolve_requeues_task"),
-    rel("pending_timer_wakes_task", "PendingTimer", "wakes", "Task", "0..1", "downward", "fire_once_and_reopen_if_needed"),
-    rel("managed_exec_wakes_task", "ManagedExecJob", "wakes", "Task", "0..1", "downward", "deliver_coalesced_and_wake"),
-    rel("watchdog_dedupes_task", "WatchdogWokenState", "dedupes", "Task", "0..*", "downward", "suppress_duplicate_anomaly_wakeup"),
-    rel("pause_gates_task", "PauseAndGateState", "gates", "Task", "0..*", "downward", "freeze_queue_admission_while_paused"),
-    rel("queued_prompt_flushes_to_task", "QueuedPrompt", "flushes_to", "Task", "0..1", "downward", "drain_when_explicit_agent_idle"),
-    rel("patrol_job_produces_event", "PatrolJob", "produces", "PatrolEvent", "0..*", "downward", "scheduled_probe_ingestion"),
-    rel("patrol_event_enqueues_inbox", "PatrolEvent", "enqueues", "InboxItem", "0..*", "downward", "silence_window_and_diff_gate"),
-    rel("inbox_item_wakes_task", "InboxItem", "wakes", "Task", "0..1", "downward", "claim_and_complete_with_task"),
-    rel("design_session_produces_bug", "DesignSession", "produces", "Bug", "0..*", "downward", "explicit_convert_to_bug_only"),
-    rel("memory_entry_reconciles_bug", "MemoryEntry", "reconciles", "Bug", "0..*", "downward", "human_adjudication_only"),
-    rel("cluster_node_routes_ticket", "ClusterNodeState", "routes", "Ticket", "0..*", "bidirectional", "durable_outbox_cross_machine_relay"),
+    rel("Workspace", "scopes", "Bug", "0..*", "downward", "project_scoped_isolation", "workspace_scopes_bug"),
+    rel("Workspace", "scopes", "Ticket", "0..*", "downward", "project_scoped_isolation", "workspace_scopes_ticket"),
+    rel("AutoDispatchState", "throttles", "Bug", "0..*", "downward", "persisted_cooldown_and_backpressure", "autodispatch_throttles_bug"),
+    rel("Bug", "dispatches", "Ticket", "0..*", "downward", "block_close_while_active_ticket", "bug_dispatches_ticket"),
+    rel("Ticket", "binds", "Task", "0..*", "downward", "reconcile_on_task_terminal", "ticket_binds_task"),
+    rel("Task", "tracks", "Bug", "0..*", "downward", "durable_task_created_bug_ids", "task_tracks_bug"),
+    rel("Task", "evidences", "ReviewReceipt", "0..*", "downward", "immutable_standalone_md_review_receipt", "task_evidences_review_receipt"),
+    rel("Task", "spawns", "Task", "0..*", "downward", "parent_close_requires_no_live_children", "task_spawns_task"),
+    rel("Task", "executes", "Turn", "1..*", "downward", "finalize_turn_releases_active_lock", "task_executes_turn"),
+    rel("Task", "requests", "Approval", "0..1", "upward", "approval_resolve_requeues_task", "task_requests_approval"),
+    rel("PendingTimer", "wakes", "Task", "0..1", "downward", "fire_once_and_reopen_if_needed", "pending_timer_wakes_task"),
+    rel("ManagedExecJob", "wakes", "Task", "0..1", "downward", "deliver_coalesced_and_wake", "managed_exec_wakes_task"),
+    rel("WatchdogWokenState", "dedupes", "Task", "0..*", "downward", "suppress_duplicate_anomaly_wakeup", "watchdog_dedupes_task"),
+    rel("PauseAndGateState", "gates", "Task", "0..*", "downward", "freeze_queue_admission_while_paused", "pause_gates_task"),
+    rel("QueuedPrompt", "flushes_to", "Task", "0..1", "downward", "drain_when_explicit_agent_idle", "queued_prompt_flushes_to_task"),
+    rel("PatrolJob", "produces", "PatrolEvent", "0..*", "downward", "scheduled_probe_ingestion", "patrol_job_produces_event"),
+    rel("PatrolEvent", "enqueues", "InboxItem", "0..*", "downward", "silence_window_and_diff_gate", "patrol_event_enqueues_inbox"),
+    rel("InboxItem", "wakes", "Task", "0..1", "downward", "claim_and_complete_with_task", "inbox_item_wakes_task"),
+    rel("DesignSession", "produces", "Bug", "0..*", "downward", "explicit_convert_to_bug_only", "design_session_produces_bug"),
+    rel("MemoryEntry", "reconciles", "Bug", "0..*", "downward", "human_adjudication_only", "memory_entry_reconciles_bug"),
+    rel("ClusterNodeState", "routes", "Ticket", "0..*", "bidirectional", "durable_outbox_cross_machine_relay", "cluster_node_routes_ticket"),
 ];
 
 const fn rel_rule(

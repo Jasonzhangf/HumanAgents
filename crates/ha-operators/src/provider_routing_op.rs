@@ -205,6 +205,68 @@ pub const DISPATCH_PURPOSE_ROUTING_TABLE: &[DispatchPurposeRouteRow] = &[
     },
 ];
 
+#[derive(Debug, Clone, Copy)]
+pub struct SubagentRoleRoutingKeyRule {
+    pub subagent_role: SubagentRole,
+    pub role_key: &'static str,
+}
+
+// @table:decisions object=SubagentRoleRoutingKey module=provider_routing
+pub const SUBAGENT_ROLE_ROUTING_KEY_TABLE: &[SubagentRoleRoutingKeyRule] = &[
+    SubagentRoleRoutingKeyRule { subagent_role: SubagentRole::Reviewer, role_key: "task_review" },
+    SubagentRoleRoutingKeyRule { subagent_role: SubagentRole::Worker, role_key: "worker" },
+    SubagentRoleRoutingKeyRule { subagent_role: SubagentRole::Auditor, role_key: "auditor" },
+    SubagentRoleRoutingKeyRule { subagent_role: SubagentRole::TechMaster, role_key: "tech_master" },
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct LegacyRoleDefaultAliasRule {
+    pub role_key: &'static str,
+    pub legacy_key: &'static str,
+}
+
+// @table:decisions object=RoleDefaultLegacyAlias module=provider_routing
+pub const LEGACY_ROLE_DEFAULT_ALIAS_TABLE: &[LegacyRoleDefaultAliasRule] = &[
+    LegacyRoleDefaultAliasRule { role_key: "task_review", legacy_key: "reviewer" },
+    LegacyRoleDefaultAliasRule { role_key: "memory_review", legacy_key: "reviewer" },
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct ThinkingEffortAliasRule {
+    pub alias: &'static str,
+    pub canonical: &'static str,
+}
+
+// @table:decisions object=ThinkingEffortAlias module=provider_routing
+pub const THINKING_EFFORT_ALIAS_TABLE: &[ThinkingEffortAliasRule] = &[
+    ThinkingEffortAliasRule { alias: "off", canonical: "off" },
+    ThinkingEffortAliasRule { alias: "none", canonical: "off" },
+    ThinkingEffortAliasRule { alias: "low", canonical: "low" },
+    ThinkingEffortAliasRule { alias: "medium", canonical: "medium" },
+    ThinkingEffortAliasRule { alias: "med", canonical: "medium" },
+    ThinkingEffortAliasRule { alias: "high", canonical: "high" },
+    ThinkingEffortAliasRule { alias: "xhigh", canonical: "xhigh" },
+    ThinkingEffortAliasRule { alias: "extra_high", canonical: "xhigh" },
+    ThinkingEffortAliasRule { alias: "extra-high", canonical: "xhigh" },
+    ThinkingEffortAliasRule { alias: "max", canonical: "max" },
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct RoleDefaultThinkingEffortRule {
+    pub role_key: &'static str,
+    pub effort: &'static str,
+}
+
+// @table:decisions object=RoleDefaultThinkingEffort module=provider_routing
+pub const ROLE_DEFAULT_THINKING_EFFORT_TABLE: &[RoleDefaultThinkingEffortRule] = &[
+    RoleDefaultThinkingEffortRule { role_key: "reviewer", effort: "medium" },
+    RoleDefaultThinkingEffortRule { role_key: "task_review", effort: "medium" },
+    RoleDefaultThinkingEffortRule { role_key: "memory_review", effort: "medium" },
+    RoleDefaultThinkingEffortRule { role_key: "auditor", effort: "medium" },
+    RoleDefaultThinkingEffortRule { role_key: "worker", effort: "high" },
+    RoleDefaultThinkingEffortRule { role_key: "tech_master", effort: "high" },
+];
+
 /// Maps a task snapshot to its canonical role routing key (`task_review`,
 /// `memory_review`, `worker`, `auditor`, `ceo`, `explicit`, `implicit`, `memory`, or `patrol`).
 pub fn role_routing_key_for_task(snap: &TaskSnapshot) -> &'static str {
@@ -226,24 +288,23 @@ pub fn role_routing_key_for_task_with_subagent(
     }
     if include_subagent {
         if let Some(sub) = snap.subagent_role {
-            return match sub {
-                SubagentRole::Reviewer => "task_review",
-                SubagentRole::Worker => "worker",
-                SubagentRole::Auditor => "auditor",
-                SubagentRole::TechMaster => "tech_master",
-            };
+            return appsdk_table_engine::find_rule(SUBAGENT_ROLE_ROUTING_KEY_TABLE, |r| {
+                r.subagent_role == sub
+            })
+            .expect("SUBAGENT_ROLE_ROUTING_KEY_TABLE must be conflict free")
+            .expect("SUBAGENT_ROLE_ROUTING_KEY_TABLE must cover every SubagentRole")
+            .role_key;
         }
     }
     let owner = crate::fsm::effective_execution_holder(snap);
-    match ConsoleAgentRole::from_agent_key(owner) {
-        ConsoleAgentRole::Ceo => "ceo",
-        ConsoleAgentRole::Explicit => "explicit",
-        ConsoleAgentRole::Implicit => "implicit",
-        ConsoleAgentRole::Memory => "memory",
-        ConsoleAgentRole::Patrol => "patrol",
-        ConsoleAgentRole::Auditor => "auditor",
-        ConsoleAgentRole::TechMaster => "tech_master",
-    }
+    let owner_role = ConsoleAgentRole::from_agent_key(owner);
+    appsdk_table_engine::find_rule(
+        crate::subjects::s10_provider_routing::policy::INTAKE_AGENT_ROLE_ROUTING_TABLE,
+        |r| r.agent_role == owner_role,
+    )
+    .expect("INTAKE_AGENT_ROLE_ROUTING_TABLE must be conflict free")
+    .expect("INTAKE_AGENT_ROLE_ROUTING_TABLE must cover every ConsoleAgentRole")
+    .role_key
 }
 
 /// Resolves the effective `SubagentDefaultConfig` for `role_key`, preserving backward
@@ -253,15 +314,14 @@ pub fn resolve_role_default_config<'a>(
     role_key: &str,
     subagent_defaults: &'a BTreeMap<String, SubagentDefaultConfig>,
 ) -> Option<&'a SubagentDefaultConfig> {
-    match role_key {
-        "task_review" => subagent_defaults
-            .get("task_review")
-            .or_else(|| subagent_defaults.get("reviewer")),
-        "memory_review" => subagent_defaults
-            .get("memory_review")
-            .or_else(|| subagent_defaults.get("reviewer")),
-        other => subagent_defaults.get(other),
-    }
+    let legacy_key = appsdk_table_engine::find_rule(LEGACY_ROLE_DEFAULT_ALIAS_TABLE, |r| {
+        r.role_key == role_key
+    })
+    .expect("LEGACY_ROLE_DEFAULT_ALIAS_TABLE must be conflict free")
+    .map(|r| r.legacy_key);
+    subagent_defaults
+        .get(role_key)
+        .or_else(|| legacy_key.and_then(|key| subagent_defaults.get(key)))
 }
 
 /// Effective routing snapshot after applying 4-tier cascading overrides
@@ -697,26 +757,20 @@ pub fn resolve_model_for_provider_entry(
 /// `"off" | "low" | "medium" | "high" | "xhigh" | "max"`.
 pub fn normalize_thinking_effort(raw: Option<&str>) -> Option<&'static str> {
     let s = raw?.trim().to_ascii_lowercase();
-    match s.as_str() {
-        "off" | "none" => Some("off"),
-        "low" => Some("low"),
-        "medium" | "med" => Some("medium"),
-        "high" => Some("high"),
-        "xhigh" | "extra_high" | "extra-high" => Some("xhigh"),
-        "max" => Some("max"),
-        _ => None,
-    }
+    appsdk_table_engine::find_rule(THINKING_EFFORT_ALIAS_TABLE, |r| r.alias == s)
+        .expect("THINKING_EFFORT_ALIAS_TABLE must be conflict free")
+        .map(|r| r.canonical)
 }
 
 /// Built-in default thinking effort per role when neither role config nor provider config specifies one:
 /// - All review/audit roles (`reviewer`, `task_review`, `memory_review`, `auditor`) default to `"medium"`.
 /// - Coding (`worker`) defaults to `"high"` (capped at high by default; user can override in config).
 pub fn default_thinking_effort_for_role(role_key: &str) -> Option<&'static str> {
-    match role_key {
-        "reviewer" | "task_review" | "memory_review" | "auditor" => Some("medium"),
-        "worker" | "tech_master" => Some("high"),
-        _ => None,
-    }
+    appsdk_table_engine::find_rule(ROLE_DEFAULT_THINKING_EFFORT_TABLE, |r| {
+        r.role_key == role_key
+    })
+    .expect("ROLE_DEFAULT_THINKING_EFFORT_TABLE must be conflict free")
+    .map(|r| r.effort)
 }
 
 /// Resolves the effective canonical thinking effort for a task turn:

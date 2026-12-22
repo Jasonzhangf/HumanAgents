@@ -1481,7 +1481,7 @@ def scan_code_bypasses(root: Path, tables: Dict[str, List[Dict[str, str]]]) -> L
     """
     Reverse-audit source code against declared Transitions tables to detect:
       - WILD_STATE_WRITE: direct mutation of `.status = ...` / `.state = ...` to known FSM states outside the FSM owner file.
-      - WILD_STATE_BRANCH: hardcoded multi-state array checks like `['running', 'stopped'].includes(x.status)` bypassing enabled_operations.
+      - WILD_STATE_BRANCH: hardcoded multi-state list membership checks bypassing enabled_operations.
     """
     warnings: List[Dict[str, str]] = []
     transitions = tables.get("transitions", [])

@@ -533,7 +533,7 @@
     fn fallback_probe_policy_table_rejects_conflicts_and_no_match() {
         let mut conflicting = FALLBACK_PROBE_POLICY_TABLE.to_vec();
         conflicting.push(FallbackProbePolicyRule {
-            is_ceo: true,
+            role_key: "ceo",
             max_probes: 2,
             on_resolve_error: FallbackResolutionErrorAction::ReturnError,
         });
