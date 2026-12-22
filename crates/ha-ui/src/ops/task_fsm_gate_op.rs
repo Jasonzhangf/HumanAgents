@@ -269,11 +269,6 @@ pub fn task_effective_edge_css_class(
     }
 }
 
-/// Maps `TaskSnapshot` to monochrome tree connector edge class.
-pub fn task_edge_css_class(snap: &TaskSnapshot) -> &'static str {
-    task_effective_edge_css_class(snap, None)
-}
-
 /// Maps `TaskSnapshot` + optional backend `AgentRuntimeStatus` to monochrome/semantic dot class.
 pub fn task_effective_dot_css_class(
     snap: &TaskSnapshot,
@@ -497,23 +492,23 @@ mod tests {
 
         assert_eq!(classify_task_timeline_bucket(&ask), TaskTimelineBucket::Attention);
         assert!(is_task_currently_active(&ask));
-        assert_eq!(task_edge_css_class(&ask), "edge-alert");
+        assert_eq!(task_effective_edge_css_class(&ask, None), "edge-alert");
         assert_eq!(task_dot_css_class(&ask), "alert");
         assert_eq!(task_status_short_label(&ask), "待你确认");
 
-        assert_eq!(task_edge_css_class(&run_new), "edge-live");
+        assert_eq!(task_effective_edge_css_class(&run_new, None), "edge-live");
         assert_eq!(task_dot_css_class(&run_new), "live");
         assert_eq!(task_status_short_label(&run_new), "运行中");
         assert_eq!(resolve_task_role_badge(&run_new).1, "Worker");
 
-        assert_eq!(task_edge_css_class(&queued), "edge-wait");
+        assert_eq!(task_effective_edge_css_class(&queued, None), "edge-wait");
         assert_eq!(task_dot_css_class(&queued), "wait");
         assert_eq!(task_status_short_label(&queued), "排队中");
         assert_eq!(resolve_task_role_badge(&queued).1, "审阅");
 
         assert_eq!(classify_task_timeline_bucket(&orphan), TaskTimelineBucket::History);
         assert!(!is_task_currently_active(&orphan));
-        assert_eq!(task_edge_css_class(&orphan), "edge-done");
+        assert_eq!(task_effective_edge_css_class(&orphan, None), "edge-done");
         assert_eq!(task_dot_css_class(&orphan), "done");
         assert_eq!(resolve_task_role_badge(&orphan).1, "任务");
 

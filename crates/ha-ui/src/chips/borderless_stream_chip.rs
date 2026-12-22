@@ -1029,7 +1029,6 @@ enum CompactCompanionKind {
 
 #[derive(Clone, Copy)]
 struct CompactCardCompanionRule {
-    id: &'static str,
     kind: CompactCompanionKind,
     matches: fn(&TaskSnapshot, &TaskSnapshot, &std::collections::BTreeMap<&str, Option<&str>>) -> bool,
 }
@@ -1090,27 +1089,22 @@ fn match_next_ranked(
 // @table:decisions object=UiV2CompactCardCompanion kind=compact_card_companion module=borderless_stream_chip
 const COMPACT_CARD_COMPANION_RULE_TABLE: &[CompactCardCompanionRule] = &[
     CompactCardCompanionRule {
-        id: "direct_child_of_first",
         kind: CompactCompanionKind::DirectChildOfFirst,
         matches: match_direct_child_of_first,
     },
     CompactCardCompanionRule {
-        id: "descendant_of_first",
         kind: CompactCompanionKind::DescendantOfFirst,
         matches: match_descendant_of_first,
     },
     CompactCardCompanionRule {
-        id: "parent_of_first",
         kind: CompactCompanionKind::ParentOfFirst,
         matches: match_parent_of_first,
     },
     CompactCardCompanionRule {
-        id: "distinct_worker_slot",
         kind: CompactCompanionKind::DistinctWorkerSlot,
         matches: match_distinct_worker_slot,
     },
     CompactCardCompanionRule {
-        id: "next_ranked",
         kind: CompactCompanionKind::NextRanked,
         matches: match_next_ranked,
     },

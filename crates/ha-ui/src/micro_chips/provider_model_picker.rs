@@ -140,20 +140,6 @@ pub fn render_provider_model_picker_with_pool(
         .unwrap_or_default()
 }
 
-pub fn render_provider_model_picker(
-    st: &ProviderModelViewState,
-    include_auditor_lock_row: bool,
-    include_context_budget_card: bool,
-) -> String {
-    render_provider_model_picker_with_pool(
-        st,
-        &[],
-        "",
-        include_auditor_lock_row,
-        include_context_budget_card,
-    )
-}
-
 fn emit_provider_model_picker(
     st: &ProviderModelViewState,
     pool: &[ProviderPoolOption],
@@ -325,7 +311,7 @@ mod tests {
     #[test]
     fn renders_two_column_picker_auditor_lock_and_262k_context_budget() {
         let st = ProviderModelViewState::default();
-        let html = render_provider_model_picker(&st, true, true);
+        let html = render_provider_model_picker_with_pool(&st, &[], "", true, true);
         assert!(html.contains("v2-prov-picker-grid"));
         assert!(html.contains("Codex OAuth"));
         assert!(html.contains("gpt-5.3-codex"));

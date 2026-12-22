@@ -513,12 +513,6 @@ pub fn resolve_task_cartoon_role_rule(snap: &ha_types::TaskSnapshot) -> &'static
     .unwrap_or(&TASK_CARTOON_ROLE_TABLE[5])
 }
 
-/// Resolves a `TaskSnapshot` to its built-in monochrome cartoon avatar icon, short badge label, and CSS modifier.
-pub fn resolve_task_cartoon_role(snap: &ha_types::TaskSnapshot) -> (IconId, &'static str, &'static str) {
-    let row = resolve_task_cartoon_role_rule(snap);
-    (row.icon, row.badge_label, row.css_mod)
-}
-
 #[derive(Debug, Clone, Copy)]
 struct ToolPrefixIconRule {
     prefix: &'static str,

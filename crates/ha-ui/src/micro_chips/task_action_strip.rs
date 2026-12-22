@@ -293,12 +293,6 @@ pub fn render_live_task_tree_html_with_runtime(
     out
 }
 
-/// Renders a recursive monochrome connector tree for active/attention tasks.
-pub fn render_live_task_tree_html(nodes: &[TaskTreeNode<'_>], compact: bool) -> String {
-    let empty = BTreeMap::new();
-    render_live_task_tree_html_with_runtime(nodes, compact, &empty)
-}
-
 fn append_history_children(out: &mut String, nodes: &[TaskTreeNode<'_>]) {
     out.push_str(&mux::mux2_lazy(
         nodes.is_empty(),
@@ -593,7 +587,7 @@ mod tests {
         }))
         .unwrap();
         let tree = build_task_tree_nodes(&[&root, &worker, &rev]);
-        let live_html = render_live_task_tree_html(&tree, false);
+        let live_html = render_live_task_tree_html_with_runtime(&tree, false, &BTreeMap::new());
         assert!(live_html.contains("tree-children"));
         assert!(live_html.contains("tree-branch edge-live"));
         assert!(live_html.contains("tree-branch edge-wait"));
