@@ -35,9 +35,10 @@ pub enum AdmittedCheckpointRotationDecision {
     Rejected { code: &'static str, message: String },
 }
 
-impl L0ThresholdFold<CheckpointRotationCommitContext<'_>> for CheckpointRotationCommitRequest {
-    type Output = PostRotationBudgetPort;
-    fn fold(ctx: &CheckpointRotationCommitContext<'_>, req: Self) -> Result<Self::Output, String> {
+fn fold_post_rotation_budget_port(
+    ctx: &CheckpointRotationCommitContext<'_>,
+    req: CheckpointRotationCommitRequest,
+) -> Result<PostRotationBudgetPort, String> {
     let rejected_with_retained = req.retained_steps > 0
         && ctx.budget.decide(Stage::Final, req.after_tokens) == Action::Reject;
     Ok(PostRotationBudgetPort {
@@ -46,7 +47,6 @@ impl L0ThresholdFold<CheckpointRotationCommitContext<'_>> for CheckpointRotation
         retained_steps: req.retained_steps,
         rejected_with_retained,
     })
-}
 }
 
 fn split_displaced_retained_steps_or_publish(
@@ -117,7 +117,7 @@ pub fn s5_checkpoint_rotation_commit_plan<'a>() -> impl CompositeChip<Checkpoint
                 "rotation_commit_req",
                 "post_rotation_budget",
                 Effect::Pure,
-                l0_threshold_fold,
+                fold_post_rotation_budget_port,
             ),
             Chip::new(
                 "SplitDisplacedRetainedStepsOrPublish",

@@ -1,0 +1,82 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/tmp/humanagent/l0-repro-base",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1222-L0-SHELL-EMPTY-COLD",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-config/src/chip_registry.rs",
+    "crates/ha-operators/src/lib.rs",
+    "crates/ha-operators/src/shared_chips.rs",
+    "crates/ha-operators/src/subjects/s11_graph_semantic_plan.rs",
+    "crates/ha-operators/src/subjects/s11_projection.rs",
+    "crates/ha-operators/src/subjects/s2_archive.rs",
+    "crates/ha-operators/src/subjects/s3_cluster_ticket_sync.rs",
+    "crates/ha-operators/src/subjects/s4_execution/close_turn.rs",
+    "crates/ha-operators/src/subjects/s4_execution/dead_upstream_audit.rs",
+    "crates/ha-operators/src/subjects/s4_execution/mod.rs",
+    "crates/ha-operators/src/subjects/s4_execution/wakeup.rs",
+    "crates/ha-operators/src/subjects/s5_terminal_review_plan.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/mod.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/rotation_commit.rs",
+    "crates/ha-operators/src/subjects/s5_turn_verification/checkpoint_rotation.rs",
+    "crates/ha-operators/src/subjects/s6_escalation_intake/approval_resolution.rs",
+    "crates/ha-operators/src/subjects/s6_escalation_intake/mod.rs",
+    "crates/ha-operators/src/subjects/s7_stall_deadlock_plan.rs",
+    "crates/ha-operators/src/subjects/s8_memory_approval_plan.rs",
+    "crates/ha-operators/tests/appsdk_v0_1_0032_operator_delegation_whitebox.rs",
+    "crates/ha-operators/tests/l0_shell_ablation_whitebox.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/l0-repro-base/target cargo test -p ha-operators --test l0_shell_ablation_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest l0_shell_ablation_registry_and_wakeup_behavior_preserved ... FAILED\n\nfailures:\n\n---- l0_shell_ablation_registry_and_wakeup_behavior_preserved stdout ----\n\nthread 'l0_shell_ablation_registry_and_wakeup_behavior_preserved' (61684167) panicked at crates/ha-operators/tests/l0_shell_ablation_whitebox.rs:40:5:\ndangling l0_shared registry rows: [\"l0_scope_guard\", \"l0_fsm_guard\", \"l0_idempotency_gate\", \"l0_dag_cascade\", \"l0_threshold_fold\", \"l0_filter_projection\"]\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    l0_shell_ablation_registry_and_wakeup_behavior_preserved\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.70s\n     Running tests/l0_shell_ablation_whitebox.rs (target/debug/deps/l0_shell_ablation_whitebox-9370ee740b6fe2cd)\nerror: test failed, to rerun pass `-p ha-operators --test l0_shell_ablation_whitebox`\n",
+    "ran_at": "2026-12-22T08:09:01Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/l0-repro-base/target cargo test -p ha-runtime --test phase4_zero_empty_cold_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_phase4_chip_netlist_has_zero_empty_cold_circuits ... FAILED\n\nfailures:\n\n---- blackbox_phase4_chip_netlist_has_zero_empty_cold_circuits stdout ----\n\nthread 'blackbox_phase4_chip_netlist_has_zero_empty_cold_circuits' (61684469) panicked at crates/ha-runtime/tests/phase4_zero_empty_cold_blackbox.rs:26:5:\nassertion `left == right` failed: Phase 4 requires empty_cold_circuits == 0, found 13\n  left: 13\n right: 0\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    blackbox_phase4_chip_netlist_has_zero_empty_cold_circuits\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.67s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.98s\n     Running tests/phase4_zero_empty_cold_blackbox.rs (target/debug/deps/phase4_zero_empty_cold_blackbox-a4b7a0e7b6cae45e)\nerror: test failed, to rerun pass `-p ha-runtime --test phase4_zero_empty_cold_blackbox`\n",
+    "ran_at": "2026-12-22T08:09:08Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test l0_shell_ablation_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest l0_shell_ablation_registry_and_wakeup_behavior_preserved ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.97s\n     Running tests/l0_shell_ablation_whitebox.rs (target/debug/deps/l0_shell_ablation_whitebox-9370ee740b6fe2cd)\n",
+    "ran_at": "2026-12-22T08:09:26Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test phase4_zero_empty_cold_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest blackbox_phase4_chip_netlist_has_zero_empty_cold_circuits ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.69s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.00s\n     Running tests/phase4_zero_empty_cold_blackbox.rs (target/debug/deps/phase4_zero_empty_cold_blackbox-a4b7a0e7b6cae45e)\n",
+    "ran_at": "2026-12-22T08:09:40Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 641,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 221,
+    "sealed_refs": 8,
+    "indexed_files": 275,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T08:09:43Z",
+  "bug_bound_at": "2026-12-22T08:09:13Z",
+  "verified_at": "2026-12-22T08:09:43Z"
+}

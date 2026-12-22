@@ -12,7 +12,6 @@
 //! 2. `S8PendingMemoryProjectionAndReviewPlan`:
 //!    `FilterPendingHumanApprovableMemories -> ProjectPendingMemoryViews`
 
-use crate::l0_shared::{L0FilterProjection, l0_filter_projection};
 use crate::context_op::build_persona_and_user_reference_message;
 use crate::fsm::{
     enabled_memory_approval_operations, evaluate_memory_curation_trigger,
@@ -31,7 +30,7 @@ use ha_types::{
     TaskStage, DEFAULT_GLOBAL_PROJECT_ID,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use pipeline_runtime::operators::{cmp, mux};
+use pipeline_runtime::operators::{cmp, fold, mux};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -817,17 +816,17 @@ pub enum PendingMemoryProjectionOutput {
     Summary(Value),
 }
 
-impl L0FilterProjection<PendingMemoryProjectionContext<'_>> for PendingMemoryProjectionRequest {
-    type Output = FilteredPendingMemories;
-    fn project(ctx: &PendingMemoryProjectionContext<'_>, req: Self) -> Result<Self::Output, String> {
-    let indices = crate::l0_shared::l0_filter_indices(&ctx.active_memories, |m| {
+fn project_pending_memory_filter(
+    ctx: &PendingMemoryProjectionContext<'_>,
+    req: PendingMemoryProjectionRequest,
+) -> Result<FilteredPendingMemories, String> {
+    let indices = fold::filter_rank_indices(&ctx.active_memories, |m| {
         !m.approved && is_memory_approval_op_enabled(m.status, MemoryApprovalOp::HumanApprove)
-    });
+    }, |_| ());
     Ok(FilteredPendingMemories {
         mode: req.mode,
         indices,
     })
-}
 }
 
 fn project_pending_memory_views(
@@ -915,7 +914,7 @@ pub fn s8_pending_memory_projection_plan<'a>() -> impl CompositeChip<PendingMemo
                 "pending_memory_projection_request",
                 "filtered_pending_memories",
                 Effect::Pure,
-                l0_filter_projection,
+                project_pending_memory_filter,
             ),
             Chip::new(
                 "ProjectPendingMemoryViews",

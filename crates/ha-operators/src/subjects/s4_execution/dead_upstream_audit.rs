@@ -292,11 +292,8 @@ fn plan_fresh_dead_upstream_audit_dispatch(
 
 /// Authoritative S4 compile-time-typed dead-upstream read-only audit dispatch chip.
 #[compile_chips(typed)]
-pub fn s4_dead_upstream_audit_dispatch<'a>() -> impl CompositeChip<
-    DeadUpstreamAuditDispatchContext<'a>,
-    DeadUpstreamAuditDispatchRequest,
-    AdmittedDeadUpstreamAuditDispatch,
-> {
+pub fn s4_dead_upstream_audit_dispatch<'a>(
+) -> impl CompositeChip<DeadUpstreamAuditDispatchContext<'a>, DeadUpstreamAuditDispatchRequest, AdmittedDeadUpstreamAuditDispatch> {
     StaticChain::bind_chips(
         "S4DeadUpstreamAuditDispatch",
         "dead_upstream_audit_dispatch_request",

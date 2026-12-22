@@ -21,7 +21,6 @@ use crate::fsm::{
     evaluate_dispatch_kind_admission, format_agent_error, validate_dispatch_archive_facts,
     AgentErrorCode, DispatchBugFact,
 };
-use crate::l0_shared::{l0_fsm_guard, L0FsmGuard};
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     default_explicit_agent_for_project, default_implicit_agent_for_project, is_global_project,
@@ -214,9 +213,10 @@ pub struct BugTransitionExecutionPlan {
     pub increment_reopen_count: bool,
 }
 
-impl<'a> L0FsmGuard<S2BugPolicyTable> for BugTransitionRequest<'a> {
-    type Output = BugCloseChecked<'a>;
-    fn guard(policy: &S2BugPolicyTable, request: Self) -> Result<Self::Output, String> {
+fn validate_bug_transition_guard<'a>(
+    policy: &S2BugPolicyTable,
+    request: BugTransitionRequest<'a>,
+) -> Result<BugCloseChecked<'a>, String> {
         let existing = request.existing;
         let project = ProjectScopeId::parse(&existing.project_id)?;
         let bug_ref = BugArchiveRef::new(&existing.bug_id, project)?;
@@ -291,7 +291,6 @@ impl<'a> L0FsmGuard<S2BugPolicyTable> for BugTransitionRequest<'a> {
             discard: request.discard,
             from_zombie_ticket_reject: request.from_zombie_ticket_reject,
         })
-    }
 }
 
 fn evaluate_bug_fsm_transition_with_plan(
@@ -325,11 +324,8 @@ fn evaluate_bug_fsm_transition_with_plan(
 }
 
 #[compile_chips(typed)]
-pub fn s2_bug_transition<'a>() -> impl CompositeChip<
-    S2BugPolicyTable,
-    BugTransitionRequest<'a>,
-    (AdmittedBugTransition, BugTransitionExecutionPlan),
-> {
+pub fn s2_bug_transition<'a>(
+) -> impl CompositeChip<S2BugPolicyTable, BugTransitionRequest<'a>, (AdmittedBugTransition, BugTransitionExecutionPlan)> {
     StaticChain::bind_chips(
         "S2BugTransition",
         "bug_transition_request",
@@ -340,7 +336,7 @@ pub fn s2_bug_transition<'a>() -> impl CompositeChip<
                 "bug_transition_request",
                 "bug_close_checked",
                 Effect::Pure,
-                l0_fsm_guard,
+                validate_bug_transition_guard,
             ),
             Chip::new(
                 "EvaluateBugFsmTransition",
@@ -471,11 +467,8 @@ fn adjudicate_bug_dispatch_reuse_with_plan(
 }
 
 #[compile_chips(typed)]
-pub fn s2_bug_dispatch<'a>() -> impl CompositeChip<
-    S2BugPolicyTable,
-    BugDispatchRequest<'a>,
-    (AdmittedBugDispatch, BugDispatchExecutionPlan),
-> {
+pub fn s2_bug_dispatch<'a>(
+) -> impl CompositeChip<S2BugPolicyTable, BugDispatchRequest<'a>, (AdmittedBugDispatch, BugDispatchExecutionPlan)> {
     StaticChain::bind_chips(
         "S2BugDispatch",
         "bug_dispatch_request",

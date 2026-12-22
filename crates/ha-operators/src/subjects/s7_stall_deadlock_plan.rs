@@ -19,7 +19,6 @@ use crate::fsm::{
     StallCandidateDisposition, StallCandidateFacts, StallWatchdogOp, ZombieCoordFacts,
     ZombieCoordOp, ZombieNonBlockedAction, ZombieNonBlockedFacts,
 };
-use crate::l0_shared::{l0_threshold_fold, L0ThresholdFold};
 use crate::shared_chips::{eval_shared_time_window, shared_task_lifecycle_flags};
 use crate::status_projection_op::classify_task_status;
 use appsdk_chip_compiler::compile_chips;
@@ -343,9 +342,10 @@ pub struct ActiveStallEligibleCarry {
     eligible_indices: Vec<usize>,
 }
 
-impl L0ThresholdFold<ActiveStallSweepContext<'_>> for ActiveStallSweepRequest {
-    type Output = ActiveStallEligibleCarry;
-    fn fold(ctx: &ActiveStallSweepContext<'_>, req: Self) -> Result<Self::Output, String> {
+fn fold_stall_sweep_eligible_candidates(
+    ctx: &ActiveStallSweepContext<'_>,
+    req: ActiveStallSweepRequest,
+) -> Result<ActiveStallEligibleCarry, String> {
         let eligible_indices: Vec<usize> = ctx
             .samples
             .iter()
@@ -364,7 +364,6 @@ impl L0ThresholdFold<ActiveStallSweepContext<'_>> for ActiveStallSweepRequest {
             req,
             eligible_indices,
         })
-    }
 }
 
 fn adjudicate_stall_restart_candidates(
@@ -417,7 +416,7 @@ pub fn s7_active_stall_sweep_plan<'a>(
                 "stall_sweep_req",
                 "eligible_samples",
                 Effect::Pure,
-                l0_threshold_fold,
+                fold_stall_sweep_eligible_candidates,
             ),
             Chip::new(
                 "AdjudicateStallRestartCandidates",

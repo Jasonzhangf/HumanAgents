@@ -14,7 +14,6 @@
 //! 5. `S5CheckpointRotationCommitPlan`:
 //!    `EvaluatePostRotationFinalBudget -> SplitDisplacedRetainedStepsOrPublish`
 
-use crate::l0_shared::{L0ThresholdFold, l0_threshold_fold};
 use crate::checkpoint_op::CommitCheckpointInput;
 use crate::context_op::budget::{
     estimate, eval_messages_with_cursor, excerpt_work, Action, Budget, BudgetStepPlan, PlanAction,

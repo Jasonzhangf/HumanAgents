@@ -23,7 +23,6 @@ use crate::fsm::{
     classify_task_conclusion_chat_source, effective_runtime_slot, evaluate_session_chat_visibility,
     CrossObjectVerdict, DispatchReviewPolicy,
 };
-use crate::l0_shared::{l0_dag_cascade, L0DagCascade};
 use crate::review_op::{
     classify_non_exempt_engineering_child, evaluate_review_gate_requirement,
     evaluate_review_receipt_gate_scope, resolve_dispatch_review_policy,
@@ -1049,9 +1048,10 @@ pub struct CascadeClosePlan {
     pub directives: Vec<CascadeChildCloseDirective>,
 }
 
-impl L0DagCascade<CascadeCloseContext<'_>> for CascadeCloseRequest {
-    type Output = DeepestFirstDescendants;
-    fn order(ctx: &CascadeCloseContext<'_>, req: Self) -> Result<Self::Output, String> {
+fn order_cascade_close_descendants(
+    ctx: &CascadeCloseContext<'_>,
+    req: CascadeCloseRequest,
+) -> Result<DeepestFirstDescendants, String> {
         let mut visited: HashSet<String> = HashSet::from([ctx.parent_task_id.to_string()]);
         let mut bfs: VecDeque<(usize, String)> =
             VecDeque::from([(0usize, ctx.parent_task_id.to_string())]);
@@ -1145,7 +1145,6 @@ impl L0DagCascade<CascadeCloseContext<'_>> for CascadeCloseRequest {
             parent_outcome_succeeded: req.parent_outcome_succeeded,
             ordered_ids: found.into_iter().map(|(_, id)| id).collect(),
         })
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1282,7 +1281,7 @@ pub fn s5_cascade_close_children_plan<'a>(
                 "cascade_close_request",
                 "deepest_first_descendants",
                 Effect::Pure,
-                l0_dag_cascade,
+                order_cascade_close_descendants,
             ),
             Chip::new(
                 "SimulateBottomUpCascadeSettlement",

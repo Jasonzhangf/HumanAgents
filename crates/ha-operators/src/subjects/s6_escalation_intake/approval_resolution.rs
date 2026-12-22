@@ -239,9 +239,10 @@ pub enum AdmittedApprovalResolutionPlan {
     },
 }
 
-impl L0FsmGuard<S6ApprovalResolutionPolicyTable> for ApprovalResolutionRequest {
-    type Output = ValidatedApprovalResolution;
-    fn guard(policy: &S6ApprovalResolutionPolicyTable, req: Self) -> Result<Self::Output, String> {
+fn validate_approval_resolution_guard(
+    policy: &S6ApprovalResolutionPolicyTable,
+    req: ApprovalResolutionRequest,
+) -> Result<ValidatedApprovalResolution, String> {
         let body = req.0;
         let norm = body.raw_decision.trim().to_ascii_lowercase();
         let actor_label = mux::mux2_owned(
@@ -273,7 +274,6 @@ impl L0FsmGuard<S6ApprovalResolutionPolicyTable> for ApprovalResolutionRequest {
             verb: rule.verb,
             actor_label,
         })
-    }
 }
 
 fn adjudicate_approval_disposition(
@@ -569,11 +569,8 @@ fn synthesize_approval_execution_plan(
 
 /// Single authoritative S6 approval resolution planning chip (`S6ApprovalResolutionPlan`).
 #[compile_chips(typed)]
-pub fn s6_approval_resolution_plan() -> impl CompositeChip<
-    S6ApprovalResolutionPolicyTable,
-    ApprovalResolutionRequest,
-    AdmittedApprovalResolutionPlan,
-> {
+pub fn s6_approval_resolution_plan(
+) -> impl CompositeChip<S6ApprovalResolutionPolicyTable, ApprovalResolutionRequest, AdmittedApprovalResolutionPlan> {
     StaticChain::bind_chips(
         "S6ApprovalResolutionPlan",
         "approval_resolution_request",
@@ -584,7 +581,7 @@ pub fn s6_approval_resolution_plan() -> impl CompositeChip<
                 "approval_resolution_request",
                 "validated_approval_resolution",
                 Effect::Pure,
-                l0_fsm_guard,
+                validate_approval_resolution_guard,
             ),
             Chip::new(
                 "AdjudicateApprovalDisposition",
