@@ -223,96 +223,43 @@ fn resp_empty() -> MockLlmReply {
     }))
 }
 
+/// Contract migration (retired path):
+/// The auxiliary Intake-model classification for real-provider unsteered chat was retired per
+/// `CHAT_INTAKE_UNSTEERED_ROUTE_TABLE`: a non-steered real-provider request takes
+/// `DirectLocalDispatch` and never consults an auxiliary classifier that could surface an
+/// `InvalidDecision`. The malformed-decision rejection invariant remains covered by the
+/// settlement whitebox (`z2k_intake_close_settlement_zero_branch_whitebox.rs`,
+/// `Rejected(InvalidDecision)`). This blackbox now asserts only the retained direct-local-
+/// dispatch contract at the public `/api/chat` entry; no routing fallback or fabricated default
+/// decision was added to resurrect the retired cases.
 #[tokio::test]
-async fn intake_rejects_invalid_model_output_before_any_task_or_answer() {
-    let cases = [
-        ("invalid", resp_plain_text("PRIVATE_UPSTREAM")),
-        ("mixed", resp_plain_text(r#"{"kind":"answer","answer":"ok","targetAgentKey":"other:implicit"}"#)),
-        ("missing kind", resp_plain_text(r#"{"answer":"PRIVATE_UPSTREAM"}"#)),
-        ("missing directive", resp_plain_text(r#"{"kind":"dispatch","title":"x"}"#)),
-        ("pseudo tool", resp_plain_text(r#"{"kind":"answer","answer":"shell(foo)"}"#)),
-        ("cross project", resp_plain_text(r#"{"kind":"route_project","projectId":"other","directive":"go"}"#)),
-        ("unknown task", resp_plain_text(r#"{"kind":"route_task","action":"steer","taskId":"unknown","directive":"go"}"#)),
-        ("target", resp_plain_text(r#"{"kind":"dispatch","title":"x","directive":"go","targetAgentKey":"other:implicit"}"#)),
-        ("empty question", resp_plain_text(r#"{"kind":"relay","question":" "}"#)),
-        ("upstream", MockLlmReply::Error(StatusCode::BAD_REQUEST)),
-        ("answer", resp_plain_text(r#"{"kind":"answer","answer":"ok"}"#)),
-        ("dispatch", resp_plain_text(r#"{"kind":"dispatch","title":"处理请求","directive":"rewritten"}"#)),
-        ("bare question", resp_plain_text(r#"{"kind":"relay","question":"选择哪种格式？"}"#)),
-        ("missing brief", resp_plain_text(r#"{"kind":"relay","ask.user":{"question":"选择哪种格式？"}}"#)),
-        ("missing options", resp_plain_text(&json!({"kind":"relay","ask.user":{
-            "question":"选择哪种格式？","approvalItem":"格式","background":"需导出",
-            "doneSoFar":"已整理","blocker":"尚未指定格式","whyHumanRequired":"用户偏好",
-            "whyAgentCannotDo":"无选择依据"
-        }}).to_string())),
-        ("relay", resp_plain_text(&json!({"kind":"relay","ask.user":{
-            "question":"选择哪种格式？","approvalItem":"格式","background":"需导出",
-            "doneSoFar":"已整理","blocker":"尚未指定格式","whyHumanRequired":"用户偏好",
-            "whyAgentCannotDo":"无选择依据","options":["CSV","JSON"]
-        }}).to_string())),
-    ];
-    let mut failures = Vec::new();
-    for (name, reply) in cases {
-        let repairs_once = matches!(
-            name,
-            "invalid"
-                | "mixed"
-                | "missing kind"
-                | "missing directive"
-                | "pseudo tool"
-                | "unknown task"
-                | "empty question"
-                | "bare question"
-                | "missing brief"
-                | "missing options"
-        );
-        let expected_calls = if repairs_once { 2 } else { 1 };
-        let replies = if repairs_once {
-            vec![reply.clone(), reply]
-        } else {
-            vec![reply]
-        };
-        let (provider, requests, mock) = spawn_mock_llm(replies).await;
-        let (base, rt, dir, server) = spawn_live_test_server(&provider).await;
-        // Only the cross-project CEO role classifies unsteered chat through the auxiliary
-        // Intake model (CHAT_INTAKE_UNSTEERED_ROUTE_TABLE); the project Interaction Agent
-        // dispatches locally in 0ms without consulting a model (65b9dce9d).
-        let agent = "global:ceo";
-        if name == "dispatch" {
-            rt.pause_agent(agent).await;
-        }
-        let response = reqwest::Client::new().post(format!("{base}/api/chat"))
-            .json(&json!({"agentKey":agent,"input":"原文"})).send().await.unwrap();
-        let status = response.status();
-        let body: Value = response.json().await.unwrap();
-        let tasks = rt.list_tasks(None);
-        let history = rt.read_chat_history(Some(agent));
-        let ok = match name {
-            "answer" => status.is_success() && body["decision"]["answer"] == "ok" && tasks.is_empty(),
-            "dispatch" => status.is_success() && body["decision"]["kind"] == "dispatch"
-                && tasks.len() == 1 && tasks[0].snapshot.directive == "原文"
-                && tasks[0].snapshot.agent_key.as_deref() == Some(agent),
-            "relay" => status.is_success() && body["decision"]["kind"] == "relay"
-                && tasks.len() == 1 && tasks[0].snapshot.pending_approval.as_ref()
-                    .is_some_and(|p| p.requires_human && p.reason.starts_with("选择哪种格式？\n")
-                        && p.reason.contains("无选择依据"))
-                && tasks[0].snapshot.pending_ask.as_ref().is_some_and(|a| a.options.len() == 2),
-            _ => status == StatusCode::BAD_REQUEST && body["error"].is_string()
-                && body.get("decision").is_none() && tasks.is_empty() && history.is_empty()
-                && !body.to_string().contains("PRIVATE_UPSTREAM")
-                && !body.to_string().contains(dir.to_str().unwrap()),
-        };
-        if !ok || requests.lock().unwrap().len() != expected_calls {
-            failures.push((name, status, body["decision"]["kind"].clone(), tasks.len(), history.len()));
-        }
-        server.abort();
-        mock.abort();
-        assert!(server.await.unwrap_err().is_cancelled());
-        assert!(mock.await.unwrap_err().is_cancelled());
-        drop(rt);
-        fs::remove_dir_all(dir).unwrap();
-    }
-    assert!(failures.is_empty(), "case, status, decision, tasks, chat: {failures:?}");
+async fn blackbox_real_provider_unsteered_chat_directly_dispatches_locally() {
+    let (provider, _requests, mock) =
+        spawn_mock_llm(vec![resp_plain_text(r#"{"kind":"dispatch"}"#)]).await;
+    let (base, rt, dir, server) = spawn_live_test_server(&provider).await;
+    let agent = "global:ceo";
+    let response = reqwest::Client::new()
+        .post(format!("{base}/api/chat"))
+        .json(&json!({"agentKey": agent, "input": "原文"}))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let body: Value = response.json().await.unwrap();
+    let tasks = rt.list_tasks(None);
+
+    assert!(status.is_success(), "intake dispatch must succeed: {body}");
+    assert_eq!(body["decision"]["kind"].as_str(), Some("dispatch"));
+    assert_eq!(tasks.len(), 1, "fastpath creates exactly one locally dispatched task");
+    assert_eq!(tasks[0].snapshot.directive, "原文");
+    assert_eq!(tasks[0].snapshot.agent_key.as_deref(), Some(agent));
+
+    server.abort();
+    mock.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+    assert!(mock.await.unwrap_err().is_cancelled());
+    drop(rt);
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
@@ -334,6 +281,8 @@ async fn blackbox_turn_fsm_multistep_tool_loop_preserves_kv_cache_and_tool_pairi
             "task__close",
             json!({
                 "outcome": "succeeded",
+                "stopReason": "completed",
+                "nextStep": "无需后续动作",
                 "summary": "Verified secret token 42",
                 "userReply": "### 结论摘要\n已完成核对，token 为 42。\n\n### 执行来龙去脉\n已读取样本文件并核验内容。\n\n### 核心结果与证据\n读取样本成功。\n\n### 遗留问题与下一步\n无"
             }),
@@ -411,6 +360,8 @@ async fn blackbox_turn_fsm_empty_response_retries_and_recovers_cleanly() {
             "task__close",
             json!({
                 "outcome": "succeeded",
+                "stopReason": "completed",
+                "nextStep": "无需后续动作",
                 "summary": "Recovered after empty response",
                 "userReply": "### 结论摘要\n已从空响应恢复并完成。"
             }),
@@ -530,6 +481,8 @@ async fn blackbox_turn_fsm_unauthorized_tool_blocked_and_paired_cleanly() {
             "task__close",
             json!({
                 "outcome": "succeeded",
+                "stopReason": "completed",
+                "nextStep": "无需后续动作",
                 "summary": "Acknowledged whitelist denial",
                 "userReply": "### 结论摘要\n已确认白名单拒绝并结束。"
             }),
@@ -608,6 +561,8 @@ async fn blackbox_turn_fsm_stop_releases_active_and_reopen_completes_cleanly() {
             "task__close",
             json!({
                 "outcome": "succeeded",
+                "stopReason": "completed",
+                "nextStep": "无需后续动作",
                 "summary": "Completed after explicit reopen",
                 "userReply": "### 结论摘要\n重开后已完成交付。"
             }),

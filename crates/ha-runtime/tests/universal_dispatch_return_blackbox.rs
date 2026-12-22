@@ -1,11 +1,16 @@
-//! Blackbox tests proving the universal dispatch-return invariant (BUG-proj-787818a8-0146):
-//! Every delegated task returns to its exact dispatcher regardless of role identity,
-//! and `spawn_dry_run_shadow_worker` inherits parent lineage/project slot without racing bindings.
+//! Blackbox tests for the dispatch-return invariant (BUG-proj-787818a8-0146), scoped by the
+//! strict CEO/global escalation boundary (BUG-2026-1221-CEO-ESCALATION-BOUNDARY):
+//! Within one project, a delegated child returns to its exact dispatcher. A non-global project
+//! child NEVER bypasses `<project>:explicit` to wake a global/background dispatcher; that lineage
+//! stays inside the owning project. `spawn_dry_run_shadow_worker` inherits parent lineage/project
+//! slot without racing bindings.
 
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::task_ops::TaskCreateInput;
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
-use ha_types::{SubagentRole, TaskStatus, ToolCall, ToolResult};
+use ha_types::{
+    default_explicit_agent_for_project, SubagentRole, TaskStatus, ToolCall, ToolResult,
+};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
@@ -152,8 +157,11 @@ async fn blackbox_non_explicit_dispatchers_receive_outcome_wakeup_via_turn_end()
 
     let imp_key = format!("{proj_id}:implicit");
     let patrol_key = ha_types::agent_key_for_project(&proj_id, ha_types::ConsoleAgentRole::Patrol);
+    let proj_explicit = default_explicit_agent_for_project(&proj_id);
 
-    // A) Patrol parent -> worker child
+    // A) Global background singleton (patrol) parent -> non-global worker child. Under the
+    // strict escalation boundary, this child's outcome MUST stay inside the owning project and
+    // never wake the global dispatcher; the resolved return target is the project explicit hub.
     let patrol_parent = rt
         .create_task(
             TaskCreateInput {
@@ -203,7 +211,11 @@ async fn blackbox_non_explicit_dispatchers_receive_outcome_wakeup_via_turn_end()
     .await;
     assert!(child_end.ok, "patrol child turn.end failed: {}", child_end.output);
     let child_end_json: Value = serde_json::from_str(&child_end.output).unwrap();
-    assert_eq!(child_end_json["returnedToCreator"].as_str(), Some(patrol_key.as_str()));
+    assert_eq!(
+        child_end_json["returnedToCreator"].as_str(),
+        Some(proj_explicit.as_str()),
+        "non-global child must NOT return to the global patrol dispatcher; lineage stays in project"
+    );
     assert!(child_end_json["deliveryEventId"].as_str().is_some());
 
     // B) TechMaster parent -> TechMaster child (user-facing role as child still returns to dispatcher!)

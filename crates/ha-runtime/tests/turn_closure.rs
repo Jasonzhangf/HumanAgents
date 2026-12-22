@@ -271,7 +271,9 @@ async fn unrelated_inbound_ticket_cannot_change_the_turn_receiver() {
         .unwrap();
     assert!(returned.ok, "{}", returned.output);
     let after = rt.store.rebuild_task_snapshot(&delegated.task_id).unwrap();
-    assert_eq!(after.current_owner.as_deref(), Some(DEFAULT_CEO_AGENT_KEY));
+    // Non-global project tasks strictly stay inside the owning project: lineage return
+    // never bypasses `<project>:explicit` to land on `global:ceo` (LINEAGE_RETURN_TARGET_TABLE).
+    assert_eq!(after.current_owner.as_deref(), Some(holder));
     assert_eq!(after.checkpoints.len(), 1);
     assert_eq!(bug_status(), before);
     assert_eq!(

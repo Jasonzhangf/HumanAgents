@@ -594,7 +594,7 @@ async fn mcp_lazy_connect_and_dynamic_tool_changes_preserve_anthropic_and_respon
             let (name, args) = match s {
                 0 => (
                     "turn.end",
-                    json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "turn1-no-mcp" }),
+                    json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "turn1-no-mcp", "userSummary": "本轮未调用 MCP，已阶段性待命。" }),
                 ),
                 1 => (
                     "tool.call",
@@ -610,7 +610,7 @@ async fn mcp_lazy_connect_and_dynamic_tool_changes_preserve_anthropic_and_respon
                 ),
                 _ => (
                     "turn.end",
-                    json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "turn2-done" }),
+                    json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "turn2-done", "userSummary": "MCP 工具已按需调用，本轮收口。" }),
                 ),
             };
             if is_anthropic {

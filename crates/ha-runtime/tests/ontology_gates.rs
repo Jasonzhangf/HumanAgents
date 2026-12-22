@@ -4213,23 +4213,27 @@ async fn gate_orphan_implicit_completion_delivers_final_summary_to_ceo() {
             None,
             "PR #721 test job 已通过并具备合并条件。",
         )
-        .expect("must fall back to registered CEO rather than dropping into black hole");
-    assert_eq!(returned_to, ha_types::DEFAULT_CEO_AGENT_KEY);
+        .expect("must fall back to a registered project hub rather than dropping into black hole");
+    // BUG-2026-1221-CEO-ESCALATION-BOUNDARY: a non-global orphan implicit MUST return its
+    // ownership and final summary to `<project>:explicit` and NEVER bypass straight to
+    // `global:ceo`.
+    let orphan_explicit = ha_types::default_explicit_agent_for_project("proj-orphan");
+    assert_eq!(returned_to, orphan_explicit);
 
-    let ceo_inbox = rt.list_agent_inbox(ha_types::DEFAULT_CEO_AGENT_KEY);
-    let ceo_chat = rt.read_chat_history(Some(ha_types::DEFAULT_CEO_AGENT_KEY));
-    let delivered = ceo_chat.iter().any(|m| {
+    let exp_inbox = rt.list_agent_inbox(&orphan_explicit);
+    let exp_chat = rt.read_chat_history(Some(&orphan_explicit));
+    let delivered = exp_chat.iter().any(|m| {
         m.data
             .get("content")
             .and_then(|v| v.as_str())
             .map(|s| s.contains("PR #721 test job 已通过并具备合并条件"))
             .unwrap_or(false)
-    }) || ceo_inbox
+    }) || exp_inbox
         .iter()
         .any(|m| m.to_string().contains("PR #721 test job 已通过并具备合并条件"));
     assert!(
         delivered,
-        "final summary must be delivered to CEO chat or inbox when last runtime finishes"
+        "final summary must be delivered to the project explicit hub chat or inbox when last runtime finishes"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
