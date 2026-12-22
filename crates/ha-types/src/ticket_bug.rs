@@ -1,5 +1,5 @@
-use serde::{Deserialize, Serialize};
 use crate::RemoteTicketOrigin;
+use serde::{Deserialize, Serialize};
 
 /// Sender-attested facts that bind a cross-machine engineering return to the
 /// sender's current execution and the report file it actually validated.
@@ -31,7 +31,7 @@ impl TicketStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BugKind {
     Bug,
@@ -171,4 +171,3 @@ pub fn normalize_bug_severity(raw: Option<&str>) -> String {
 pub fn is_blocking_bug_severity(severity: Option<&str>) -> bool {
     matches!(normalize_bug_severity(severity).as_str(), "P0" | "P1")
 }
-

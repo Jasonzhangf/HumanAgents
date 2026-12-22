@@ -1,6 +1,8 @@
+// @chip:circuit-pure
 //! HumanAgent transition rows and projections for the shared table engine.
 
 use super::EnabledOp;
+use pipeline_runtime::operators::cmp;
 /// Single authoritative transition rule row `(from, op, to)` for static FSM declarations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransitionRule<S: Copy + Eq, Op: Copy + Eq> {
@@ -36,10 +38,16 @@ where
 {
     all_ops
         .iter()
-        .map(|&op| match table.transition(state, op, ctx) {
-            Ok(_) => EnabledOp::allow(op),
-            Err("ONTOLOGY_TRANSITION_MISSING") => EnabledOp::deny(op, deny_reason(state, op)),
-            Err(code) => EnabledOp::deny(op, code),
+        .map(|&op| {
+            table
+                .transition(state, op, ctx)
+                .map(|_| EnabledOp::allow(op))
+                .unwrap_or_else(|code| {
+                    let reason = cmp::eq(code, "ONTOLOGY_TRANSITION_MISSING")
+                        .then(|| deny_reason(state, op))
+                        .unwrap_or(code);
+                    EnabledOp::deny(op, reason)
+                })
         })
         .collect()
 }
@@ -63,14 +71,16 @@ where
         table,
         deny_reason: |_, _| "ONTOLOGY_TRANSITION_MISSING",
     };
-    match crate::shared_chips::shared_fsm_transition_chip::<S, Op, Ctx>().run(
-        &policy,
-        crate::shared_chips::SharedFsmTransitionRequest { state, op, ctx },
-    ) {
-        Ok(next) => Ok(next),
-        Err(code) if code == "ONTOLOGY_TRANSITION_MISSING" => Err(deny_reason(state, op).to_string()),
-        Err(code) => Err(code),
-    }
+    crate::shared_chips::shared_fsm_transition_chip::<S, Op, Ctx>()
+        .run(
+            &policy,
+            crate::shared_chips::SharedFsmTransitionRequest { state, op, ctx },
+        )
+        .map_err(|code| {
+            cmp::eq(code.as_str(), "ONTOLOGY_TRANSITION_MISSING")
+                .then(|| deny_reason(state, op).to_string())
+                .unwrap_or(code)
+        })
 }
 
 /// Reports enabled only when the Ontology-bound `Transitions` table admits `(state, op)`.
@@ -149,12 +159,9 @@ fn transition<S: Copy + Eq, Op: Copy + Eq>(
     op: Op,
     rules: &[TransitionRule<S, Op>],
 ) -> Result<Option<S>, &'static str> {
-    appsdk_table_engine::find_rule(rules, |r| r.from == state && r.op == op).map(|row| row.map(|r| r.to))
+    appsdk_table_engine::find_rule(rules, |r| r.from == state && r.op == op)
+        .map(|row| row.map(|r| r.to))
 }
-
-
-
-
 
 #[cfg(test)]
 mod tests {
@@ -171,8 +178,6 @@ mod tests {
         Go,
         Reset,
     }
-
-
 
     #[test]
     fn table_evaluate_transition_rejects_ambiguous_duplicate_keys() {
@@ -194,11 +199,21 @@ mod tests {
     #[test]
     fn all_runtime_fsm_tables_bind_cleanly_against_ha_ontology() {
         let _ = crate::fsm::pause_fsm_op::pause_transitions();
-        assert!(std::mem::size_of_val(crate::fsm::tech_master_evolution_fsm_op::tech_master_evolution_transitions()) > 0);
-        assert!(std::mem::size_of_val(crate::fsm::hot_override_fsm_op::hot_override_transitions()) > 0);
+        assert!(
+            std::mem::size_of_val(
+                crate::fsm::tech_master_evolution_fsm_op::tech_master_evolution_transitions()
+            ) > 0
+        );
+        assert!(
+            std::mem::size_of_val(crate::fsm::hot_override_fsm_op::hot_override_transitions()) > 0
+        );
         let _ = crate::fsm::plan_step_fsm_op::plan_step_transitions();
         let _ = crate::fsm::cluster_lease_fsm_op::cross_machine_ticket_transitions();
-        assert!(std::mem::size_of_val(crate::fsm::connection_route_fsm_op::connection_route_transitions()) > 0);
+        assert!(
+            std::mem::size_of_val(
+                crate::fsm::connection_route_fsm_op::connection_route_transitions()
+            ) > 0
+        );
         let _ = crate::fsm::memory_reconcile_fsm_op::memory_reconcile_run_transitions();
         let _ = crate::fsm::memory_reconcile_fsm_op::memory_conflict_transitions();
         let _ = crate::fsm::edge_state_fsm_op::patrol_event_transitions();
