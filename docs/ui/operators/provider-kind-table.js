@@ -22,16 +22,16 @@ export function renderEffortOptionsHtml(esc, selected = '', emptyLabel = '（默
 }
 
 export const PROVIDER_ROLE_SLOT_TABLE = [
-  { key: 'ceo', title: 'CEO 交互总控', builtInEffort: '默认' },
-  { key: 'explicit', title: '项目交互 Agent', builtInEffort: '默认' },
-  { key: 'implicit', title: '隐式编排 Agent', builtInEffort: '默认' },
-  { key: 'worker', title: 'Worker（框架强制）', builtInEffort: '默认: high' },
-  { key: 'task_review', title: 'Task Review（任务审查）', fallbackKey: 'reviewer', builtInEffort: '默认: medium' },
-  { key: 'memory_review', title: 'Memory Review（记忆审查）', builtInEffort: '默认: medium' },
-  { key: 'auditor', title: '深度审计 Auditor（独立模型）', builtInEffort: '默认: medium' },
-  { key: 'tech_master', title: '技术大师 TechMaster（独立模型）', builtInEffort: '默认: high' },
-  { key: 'patrol', title: '巡检 Patrol（专用模型）', builtInEffort: '默认' },
-  { key: 'image_gen', title: '生图模型 ImageGen（统一生图）', builtInEffort: '默认' },
+  { key: 'ceo', title: 'CEO 交互总控', builtInEffort: '默认', builtInEffortValue: '' },
+  { key: 'explicit', title: '项目交互 Agent', builtInEffort: '默认', builtInEffortValue: '' },
+  { key: 'implicit', title: '隐式编排 Agent', builtInEffort: '默认', builtInEffortValue: '' },
+  { key: 'worker', title: 'Worker（框架强制）', builtInEffort: '默认: high', builtInEffortValue: 'high' },
+  { key: 'task_review', title: 'Task Review（任务审查）', fallbackKey: 'reviewer', builtInEffort: '默认: medium', builtInEffortValue: 'medium' },
+  { key: 'memory_review', title: 'Memory Review（记忆审查）', fallbackKey: 'reviewer', builtInEffort: '默认: medium', builtInEffortValue: 'medium' },
+  { key: 'auditor', title: '深度审计 Auditor（独立模型）', builtInEffort: '默认: medium', builtInEffortValue: 'medium' },
+  { key: 'tech_master', title: '技术大师 TechMaster（独立模型）', builtInEffort: '默认: high', builtInEffortValue: 'high' },
+  { key: 'patrol', title: '巡检 Patrol（专用模型）', builtInEffort: '默认', builtInEffortValue: '' },
+  { key: 'image_gen', title: '生图模型 ImageGen（统一生图）', builtInEffort: '默认', builtInEffortValue: '' },
 ];
 
 export const IMAGE_PROTOCOL_OPTIONS = [
@@ -112,6 +112,272 @@ export function resolveProviderFallbackDisplay({
     id: row.id,
     cls: row.cls,
     text: row.format({ fallbackProvider, fallbackModel }),
+  };
+}
+
+function normStr(val) {
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+function matchBoolOpt(ruleVal, actual) {
+  return ruleVal === null || ruleVal === undefined || ruleVal === actual;
+}
+
+function formatProvModel(provider, model) {
+  const p = normStr(provider);
+  const m = normStr(model);
+  if (!p) return '';
+  return m ? `${p} / ${m}` : p;
+}
+
+function canonicalProviderKey(raw) {
+  const s = normStr(raw).toLowerCase();
+  if (s === 'codex' || s === 'codex-oauth') return 'codex-oauth';
+  return s;
+}
+
+export function doesProjectDefaultOverrideRole({
+  projDefProvider = '',
+  projDefModel = '',
+  globalRoleProvider = '',
+  globalDefProvider = '',
+} = {}) {
+  const pdp = normStr(projDefProvider);
+  const pdm = normStr(projDefModel);
+  if (pdp) return true;
+  if (!pdm) return false;
+  const grp = canonicalProviderKey(globalRoleProvider);
+  const gdp = canonicalProviderKey(globalDefProvider);
+  if (!grp) return true;
+  return grp === gdp;
+}
+
+// @table:ui object=ProviderEffectiveRoute kind=provider_effective_route module=provider_kind_table
+export const PROVIDER_EFFECTIVE_ROUTE_TABLE = [
+  // Global scope (32 states)
+  { scopeKind: 'global', isDefaultRow: true, hasRowOverride: null, projDefOverridesRole: null, hasGlobalRole: null, hasGlobalDef: true, origin: 'global_default', originLabel: '全局默认', isInherited: false },
+  { scopeKind: 'global', isDefaultRow: true, hasRowOverride: null, projDefOverridesRole: null, hasGlobalRole: null, hasGlobalDef: false, origin: 'unconfigured', originLabel: '未配置', isInherited: false },
+  { scopeKind: 'global', isDefaultRow: false, hasRowOverride: true, projDefOverridesRole: null, hasGlobalRole: null, hasGlobalDef: null, origin: 'global_role_explicit', originLabel: '角色指定', isInherited: false },
+  { scopeKind: 'global', isDefaultRow: false, hasRowOverride: false, projDefOverridesRole: null, hasGlobalRole: null, hasGlobalDef: true, origin: 'inherited_global_default', originLabel: '继承全局默认', isInherited: true },
+  { scopeKind: 'global', isDefaultRow: false, hasRowOverride: false, projDefOverridesRole: null, hasGlobalRole: null, hasGlobalDef: false, origin: 'unconfigured', originLabel: '未配置', isInherited: false },
+  // CEO scope (32 states)
+  { scopeKind: 'ceo', isDefaultRow: null, hasRowOverride: true, projDefOverridesRole: null, hasGlobalRole: null, hasGlobalDef: null, origin: 'ceo_explicit', originLabel: 'CEO 指定', isInherited: false },
+  { scopeKind: 'ceo', isDefaultRow: null, hasRowOverride: false, projDefOverridesRole: null, hasGlobalRole: null, hasGlobalDef: true, origin: 'inherited_global_default', originLabel: '继承全局默认', isInherited: true },
+  { scopeKind: 'ceo', isDefaultRow: null, hasRowOverride: false, projDefOverridesRole: null, hasGlobalRole: null, hasGlobalDef: false, origin: 'unconfigured', originLabel: '未配置', isInherited: false },
+  // Project scope (32 states)
+  { scopeKind: 'project', isDefaultRow: true, hasRowOverride: true, projDefOverridesRole: null, hasGlobalRole: null, hasGlobalDef: null, origin: 'project_default', originLabel: '项目默认', isInherited: false },
+  { scopeKind: 'project', isDefaultRow: true, hasRowOverride: false, projDefOverridesRole: null, hasGlobalRole: null, hasGlobalDef: true, origin: 'inherited_global_default', originLabel: '继承全局默认', isInherited: true },
+  { scopeKind: 'project', isDefaultRow: true, hasRowOverride: false, projDefOverridesRole: null, hasGlobalRole: null, hasGlobalDef: false, origin: 'unconfigured', originLabel: '未配置', isInherited: false },
+  { scopeKind: 'project', isDefaultRow: false, hasRowOverride: true, projDefOverridesRole: null, hasGlobalRole: null, hasGlobalDef: null, origin: 'project_role_explicit', originLabel: '项目角色指定', isInherited: false },
+  { scopeKind: 'project', isDefaultRow: false, hasRowOverride: false, projDefOverridesRole: true, hasGlobalRole: null, hasGlobalDef: null, origin: 'inherited_project_default', originLabel: '继承项目默认', isInherited: true },
+  { scopeKind: 'project', isDefaultRow: false, hasRowOverride: false, projDefOverridesRole: false, hasGlobalRole: true, hasGlobalDef: null, origin: 'inherited_global_role', originLabel: '继承全局角色', isInherited: true },
+  { scopeKind: 'project', isDefaultRow: false, hasRowOverride: false, projDefOverridesRole: false, hasGlobalRole: false, hasGlobalDef: true, origin: 'inherited_global_default', originLabel: '继承全局默认', isInherited: true },
+  { scopeKind: 'project', isDefaultRow: false, hasRowOverride: false, projDefOverridesRole: false, hasGlobalRole: false, hasGlobalDef: false, origin: 'unconfigured', originLabel: '未配置', isInherited: false },
+];
+
+export function resolveEffectiveProviderRoute({
+  scopeKind = 'global',
+  isDefaultRow = false,
+  rowProvider = '',
+  rowModel = '',
+  projDefProvider = '',
+  projDefModel = '',
+  globalRoleProvider = '',
+  globalRoleModel = '',
+  globalDefProvider = '',
+  globalDefModel = '',
+  poolDefaultModelFn = () => '',
+} = {}) {
+  const normScope = scopeKind === 'ceo' ? 'ceo' : (scopeKind === 'project' ? 'project' : 'global');
+  const rp = normStr(rowProvider);
+  const rm = normStr(rowModel);
+  const pdp = normStr(projDefProvider);
+  const pdm = normStr(projDefModel);
+  const grp = normStr(globalRoleProvider);
+  const grm = normStr(globalRoleModel);
+  const gdp = normStr(globalDefProvider);
+  const gdm = normStr(globalDefModel);
+
+  const hasRowOverride = Boolean(rp || rm);
+  const hasGlobalRole = Boolean(grp || grm);
+  const hasGlobalDef = Boolean(gdp);
+  const projDefOverridesRole = normScope === 'project' && !isDefaultRow
+    && doesProjectDefaultOverrideRole({
+      projDefProvider: pdp,
+      projDefModel: pdm,
+      globalRoleProvider: grp,
+      globalDefProvider: gdp,
+    });
+
+  const matched = PROVIDER_EFFECTIVE_ROUTE_TABLE.filter((r) => (
+    matchBoolOpt(r.scopeKind, normScope)
+    && matchBoolOpt(r.isDefaultRow, Boolean(isDefaultRow))
+    && matchBoolOpt(r.hasRowOverride, hasRowOverride)
+    && matchBoolOpt(r.projDefOverridesRole, projDefOverridesRole)
+    && matchBoolOpt(r.hasGlobalRole, hasGlobalRole)
+    && matchBoolOpt(r.hasGlobalDef, hasGlobalDef)
+  ));
+  if (matched.length !== 1) {
+    throw new Error(`PROVIDER_EFFECTIVE_ROUTE_TABLE partition violation (${matched.length})`);
+  }
+  const rule = matched[0];
+
+  let effectiveProvider = '';
+  let effectiveModel = '';
+  if (rule.origin === 'global_default') {
+    effectiveProvider = gdp;
+    effectiveModel = gdm || normStr(poolDefaultModelFn(gdp));
+  } else if (rule.origin === 'global_role_explicit' || rule.origin === 'ceo_explicit') {
+    effectiveProvider = rp || gdp;
+    effectiveModel = rm || (effectiveProvider === gdp ? gdm : '') || normStr(poolDefaultModelFn(effectiveProvider));
+  } else if (rule.origin === 'project_default') {
+    effectiveProvider = pdp || gdp;
+    effectiveModel = pdm || (pdp ? normStr(poolDefaultModelFn(pdp)) : (gdm || normStr(poolDefaultModelFn(gdp))));
+  } else if (rule.origin === 'project_role_explicit') {
+    const baseProv = projDefOverridesRole ? (pdp || gdp) : (grp || gdp);
+    effectiveProvider = rp || baseProv;
+    effectiveModel = rm || (rp ? normStr(poolDefaultModelFn(rp)) : (
+      projDefOverridesRole
+        ? (pdm || (pdp ? normStr(poolDefaultModelFn(pdp)) : normStr(poolDefaultModelFn(effectiveProvider))))
+        : (grm || normStr(poolDefaultModelFn(effectiveProvider)))
+    ));
+  } else if (rule.origin === 'inherited_project_default') {
+    effectiveProvider = pdp || grp || gdp;
+    effectiveModel = pdm || normStr(poolDefaultModelFn(effectiveProvider));
+  } else if (rule.origin === 'inherited_global_role') {
+    effectiveProvider = grp || gdp;
+    effectiveModel = grm || normStr(poolDefaultModelFn(effectiveProvider));
+  } else if (rule.origin === 'inherited_global_default') {
+    effectiveProvider = gdp;
+    effectiveModel = gdm || normStr(poolDefaultModelFn(gdp));
+  }
+
+  const hasEffective = Boolean(effectiveProvider);
+  const displayValue = hasEffective ? formatProvModel(effectiveProvider, effectiveModel) : '未配置';
+  return {
+    origin: rule.origin,
+    originLabel: rule.originLabel,
+    isInherited: rule.isInherited,
+    effectiveProvider,
+    effectiveModel,
+    displayValue,
+    hasEffective,
+  };
+}
+
+export function resolveInheritPreviewRoute(input = {}) {
+  const preview = resolveEffectiveProviderRoute({
+    ...input,
+    rowProvider: '',
+    rowModel: '',
+  });
+  if (!preview.hasEffective) {
+    return `${preview.originLabel === '未配置' ? '继承默认（未配置）' : preview.originLabel}`;
+  }
+  return `${preview.originLabel} · ${preview.displayValue}`;
+}
+
+// @table:ui object=ProviderEffectiveEffort kind=provider_effective_effort module=provider_kind_table
+export const PROVIDER_EFFECTIVE_EFFORT_TABLE = [
+  { isProject: null, hasRowEffort: true, hasGlobalRoleEffort: null, hasBuiltInEffort: null, origin: 'row_explicit', isMuted: false, originLabel: '' },
+  { isProject: true, hasRowEffort: false, hasGlobalRoleEffort: true, hasBuiltInEffort: null, origin: 'inherited_global_role', isMuted: true, originLabel: '继承全局角色' },
+  { isProject: true, hasRowEffort: false, hasGlobalRoleEffort: false, hasBuiltInEffort: true, origin: 'built_in_default', isMuted: true, originLabel: '内置默认' },
+  { isProject: true, hasRowEffort: false, hasGlobalRoleEffort: false, hasBuiltInEffort: false, origin: 'default', isMuted: true, originLabel: '' },
+  { isProject: false, hasRowEffort: false, hasGlobalRoleEffort: null, hasBuiltInEffort: true, origin: 'built_in_default', isMuted: true, originLabel: '内置默认' },
+  { isProject: false, hasRowEffort: false, hasGlobalRoleEffort: null, hasBuiltInEffort: false, origin: 'default', isMuted: true, originLabel: '' },
+];
+
+export function resolveEffectiveProviderEffort({
+  isProject = false,
+  rowEffort = '',
+  globalRoleEffort = '',
+  builtInEffort = '',
+} = {}) {
+  const re = normStr(rowEffort);
+  const gre = normStr(globalRoleEffort);
+  const bi = normStr(builtInEffort);
+  const matched = PROVIDER_EFFECTIVE_EFFORT_TABLE.filter((r) => (
+    matchBoolOpt(r.isProject, Boolean(isProject))
+    && matchBoolOpt(r.hasRowEffort, Boolean(re))
+    && matchBoolOpt(r.hasGlobalRoleEffort, Boolean(gre))
+    && matchBoolOpt(r.hasBuiltInEffort, Boolean(bi))
+  ));
+  if (matched.length !== 1) {
+    throw new Error(`PROVIDER_EFFECTIVE_EFFORT_TABLE partition violation (${matched.length})`);
+  }
+  const rule = matched[0];
+  let value = '默认';
+  if (rule.origin === 'row_explicit') value = re;
+  else if (rule.origin === 'inherited_global_role') value = gre;
+  else if (rule.origin === 'built_in_default') value = bi;
+  return {
+    origin: rule.origin,
+    value,
+    originLabel: rule.originLabel,
+    isMuted: rule.isMuted,
+  };
+}
+
+// @table:ui object=ProviderEffectiveFallback kind=provider_effective_fallback module=provider_kind_table
+export const PROVIDER_EFFECTIVE_FALLBACK_TABLE = [
+  { rowDisabled: true, rowHasFallback: null, isProject: null, projAutoDisablesFallback: null, globalRoleDisabled: null, globalRoleHasFallback: null, kind: 'disabled', cls: 'is-disabled', originLabel: '', isInherited: false },
+  { rowDisabled: false, rowHasFallback: true, isProject: null, projAutoDisablesFallback: null, globalRoleDisabled: null, globalRoleHasFallback: null, kind: 'configured', cls: 'is-configured', originLabel: '', isInherited: false },
+  { rowDisabled: false, rowHasFallback: false, isProject: false, projAutoDisablesFallback: null, globalRoleDisabled: null, globalRoleHasFallback: null, kind: 'none', cls: 'is-muted', originLabel: '', isInherited: false },
+  { rowDisabled: false, rowHasFallback: false, isProject: true, projAutoDisablesFallback: true, globalRoleDisabled: null, globalRoleHasFallback: true, kind: 'auto_disabled', cls: 'is-disabled', originLabel: '随项目覆盖禁用', isInherited: true },
+  { rowDisabled: false, rowHasFallback: false, isProject: true, projAutoDisablesFallback: true, globalRoleDisabled: null, globalRoleHasFallback: false, kind: 'none', cls: 'is-muted', originLabel: '', isInherited: false },
+  { rowDisabled: false, rowHasFallback: false, isProject: true, projAutoDisablesFallback: false, globalRoleDisabled: true, globalRoleHasFallback: null, kind: 'inherited_disabled', cls: 'is-disabled', originLabel: '继承全局角色', isInherited: true },
+  { rowDisabled: false, rowHasFallback: false, isProject: true, projAutoDisablesFallback: false, globalRoleDisabled: false, globalRoleHasFallback: true, kind: 'inherited_configured', cls: 'is-configured is-inherited', originLabel: '继承全局角色', isInherited: true },
+  { rowDisabled: false, rowHasFallback: false, isProject: true, projAutoDisablesFallback: false, globalRoleDisabled: false, globalRoleHasFallback: false, kind: 'none', cls: 'is-muted', originLabel: '', isInherited: false },
+];
+
+export function resolveEffectiveProviderFallback({
+  rowFailoverStrategy = '',
+  rowFallbackProvider = '',
+  rowFallbackModel = '',
+  isProject = false,
+  projAutoDisablesFallback = false,
+  globalRoleFailoverStrategy = '',
+  globalRoleFallbackProvider = '',
+  globalRoleFallbackModel = '',
+} = {}) {
+  const rs = normStr(rowFailoverStrategy).toLowerCase();
+  const rfp = normStr(rowFallbackProvider);
+  const rfm = normStr(rowFallbackModel);
+  const gs = normStr(globalRoleFailoverStrategy).toLowerCase();
+  const gfp = normStr(globalRoleFallbackProvider);
+  const gfm = normStr(globalRoleFallbackModel);
+
+  const rowDisabled = rs === 'disabled' || rs === 'none';
+  const rowHasFallback = Boolean(rfp);
+  const globalRoleDisabled = gs === 'disabled' || gs === 'none';
+  const globalRoleHasFallback = Boolean(gfp);
+
+  const matched = PROVIDER_EFFECTIVE_FALLBACK_TABLE.filter((r) => (
+    matchBoolOpt(r.rowDisabled, rowDisabled)
+    && matchBoolOpt(r.rowHasFallback, rowHasFallback)
+    && matchBoolOpt(r.isProject, Boolean(isProject))
+    && matchBoolOpt(r.projAutoDisablesFallback, Boolean(projAutoDisablesFallback))
+    && matchBoolOpt(r.globalRoleDisabled, globalRoleDisabled)
+    && matchBoolOpt(r.globalRoleHasFallback, globalRoleHasFallback)
+  ));
+  if (matched.length !== 1) {
+    throw new Error(`PROVIDER_EFFECTIVE_FALLBACK_TABLE partition violation (${matched.length})`);
+  }
+  const rule = matched[0];
+  let text = '—';
+  if (rule.kind === 'disabled' || rule.kind === 'auto_disabled' || rule.kind === 'inherited_disabled') {
+    text = '禁用';
+  } else if (rule.kind === 'configured') {
+    text = `→ ${formatProvModel(rfp, rfm)}`;
+  } else if (rule.kind === 'inherited_configured') {
+    text = `→ ${formatProvModel(gfp, gfm)}`;
+  }
+  return {
+    kind: rule.kind,
+    text,
+    originLabel: rule.originLabel,
+    cls: rule.cls,
+    isInherited: rule.isInherited,
   };
 }
 
