@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! Pure Table-Driven FSM Operator for Runtime Ticket-Holder Watchdog.
 //!
 //! Prevents silent stalls when an agent holds an unclosed Ticket (`Open` | `Triaged` | `InProgress`)
@@ -5,6 +6,8 @@
 //! - No provider error & holder idle -> `WakeHolder` (bounded by cooldown & max wakes)
 //! - Provider error present (failed linked/holder task or open circuit) -> `ReportProviderErrorToCeo`
 
+#[allow(unused_imports)]
+use crate::z3k_ops::*;
 use super::table_engine::{
     declare_ontology_transitions, ontology_is_op_enabled,
     TransitionRule,
@@ -88,37 +91,43 @@ declare_ontology_transitions!(
 pub fn classify_ticket_holder_watchdog_state(
     facts: &TicketHolderWatchdogFacts,
 ) -> TicketHolderWatchdogState {
-    if facts.age_secs < 0 || (facts.holder_is_busy && facts.holder_is_paused) {
-        return TicketHolderWatchdogState::Unknown;
-    }
-    if facts.holder_is_paused {
-        return TicketHolderWatchdogState::HolderPaused;
-    }
-    if facts.holder_is_busy {
-        return TicketHolderWatchdogState::HolderBusy;
-    }
-    if facts.has_provider_error {
-        return if facts.provider_error_already_reported {
-            TicketHolderWatchdogState::ProviderErrorReported
-        } else {
-            TicketHolderWatchdogState::ProviderErrorBlocked
-        };
-    }
-    if facts.age_secs < HOLDER_WATCHDOG_GRACE_SECS {
-        return TicketHolderWatchdogState::WithinGraceWindow;
-    }
-    if facts.age_secs > HOLDER_WATCHDOG_MAX_AGE_SECS {
-        return TicketHolderWatchdogState::StaleExpired;
-    }
-    if facts.wake_count >= HOLDER_WATCHDOG_MAX_WAKES {
-        return TicketHolderWatchdogState::WakeBudgetExhausted;
-    }
-    if let Some(since) = facts.secs_since_last_wake {
-        if since < HOLDER_WATCHDOG_WAKE_COOLDOWN_SECS {
-            return TicketHolderWatchdogState::WakeCooldownActive;
-        }
-    }
-    TicketHolderWatchdogState::IdleUnattended
+    let mut state = TicketHolderWatchdogState::IdleUnattended;
+    when(
+        facts.secs_since_last_wake.is_some_and(|since| since < HOLDER_WATCHDOG_WAKE_COOLDOWN_SECS),
+        || state = TicketHolderWatchdogState::WakeCooldownActive,
+    );
+    when(
+        facts.wake_count >= HOLDER_WATCHDOG_MAX_WAKES,
+        || state = TicketHolderWatchdogState::WakeBudgetExhausted,
+    );
+    when(
+        facts.age_secs > HOLDER_WATCHDOG_MAX_AGE_SECS,
+        || state = TicketHolderWatchdogState::StaleExpired,
+    );
+    when(
+        facts.age_secs < HOLDER_WATCHDOG_GRACE_SECS,
+        || state = TicketHolderWatchdogState::WithinGraceWindow,
+    );
+    when(facts.has_provider_error, || {
+        state = mux2_lazy(
+            facts.provider_error_already_reported,
+            || TicketHolderWatchdogState::ProviderErrorReported,
+            || TicketHolderWatchdogState::ProviderErrorBlocked,
+        );
+    });
+    when(
+        facts.holder_is_busy,
+        || state = TicketHolderWatchdogState::HolderBusy,
+    );
+    when(
+        facts.holder_is_paused,
+        || state = TicketHolderWatchdogState::HolderPaused,
+    );
+    when(
+        facts.age_secs < 0 || (facts.holder_is_busy && facts.holder_is_paused),
+        || state = TicketHolderWatchdogState::Unknown,
+    );
+    state
 }
 
 

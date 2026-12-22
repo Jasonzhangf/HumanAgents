@@ -1,5 +1,8 @@
+// @chip:circuit-pure
 //! Pure FSM Operator for Multi-Machine Cluster CEO Lease & Role Transitions (`ActiveCeo <-> LocalPresident`).
 
+#[allow(unused_imports)]
+use crate::z3k_ops::*;
 use super::table_engine::{
     declare_ontology_transitions, ontology_evaluate_transition,
     TransitionRule,
@@ -34,10 +37,13 @@ declare_ontology_transitions!(
 );
 
 fn cross_machine_ticket_deny_reason(_status: CrossMachineTicketStatus, op: CrossMachineTicketOp) -> &'static str {
-    match op {
-        CrossMachineTicketOp::Accept => "仅已派发状态可签收",
-        CrossMachineTicketOp::Complete | CrossMachineTicketOp::Block => "跨机工单已完成",
-    }
+    let mut reason = "";
+    when(matches!(op, CrossMachineTicketOp::Accept), || reason = "仅已派发状态可签收");
+    when(
+        matches!(op, CrossMachineTicketOp::Complete | CrossMachineTicketOp::Block),
+        || reason = "跨机工单已完成",
+    );
+    reason
 }
 
 
@@ -90,54 +96,77 @@ pub fn evaluate_cluster_lease_transition(
     current_epoch: u64,
     event: ClusterLeaseEvent,
 ) -> ClusterLeaseDecision {
-    match event {
-        ClusterLeaseEvent::RemoteCeoHeartbeat { remote_epoch } => {
-            if remote_epoch > current_epoch {
-                ClusterLeaseDecision {
+    let is_heartbeat = matches!(event, ClusterLeaseEvent::RemoteCeoHeartbeat { .. });
+    let is_timeout = matches!(event, ClusterLeaseEvent::LeaseTimeoutCheck { .. });
+    let is_promote = matches!(event, ClusterLeaseEvent::ManualPromote);
+    let heartbeat_outcome = mux2_lazy(
+        is_heartbeat,
+        || {
+            let ClusterLeaseEvent::RemoteCeoHeartbeat { remote_epoch } = event else {
+                unreachable!("heartbeat checked");
+            };
+            mux2_lazy(
+                remote_epoch > current_epoch,
+                || ClusterLeaseDecision {
                     next_role: ClusterRoleState::LocalPresident,
                     next_epoch: remote_epoch,
                     changed: current_role != ClusterRoleState::LocalPresident
                         || remote_epoch != current_epoch,
-                }
-            } else {
-                ClusterLeaseDecision {
+                },
+                || ClusterLeaseDecision {
                     next_role: current_role,
                     next_epoch: current_epoch,
                     changed: false,
-                }
-            }
-        }
-        ClusterLeaseEvent::LeaseTimeoutCheck {
-            now_ms,
-            last_heartbeat_ms,
-            lease_ttl_ms,
-        } => {
-            let expired = now_ms.saturating_sub(last_heartbeat_ms) >= lease_ttl_ms;
-            if current_role == ClusterRoleState::LocalPresident && expired {
-                ClusterLeaseDecision {
-                    next_role: ClusterRoleState::ActiveCeo,
-                    next_epoch: current_epoch.saturating_add(1).max(1),
-                    changed: true,
-                }
-            } else {
-                ClusterLeaseDecision {
-                    next_role: current_role,
-                    next_epoch: current_epoch,
-                    changed: false,
-                }
-            }
-        }
-        ClusterLeaseEvent::ManualPromote => ClusterLeaseDecision {
-            next_role: ClusterRoleState::ActiveCeo,
-            next_epoch: current_epoch.saturating_add(1).max(1),
-            changed: current_role != ClusterRoleState::ActiveCeo,
+                },
+            )
         },
-        ClusterLeaseEvent::ManualDemote => ClusterLeaseDecision {
-            next_role: ClusterRoleState::LocalPresident,
-            next_epoch: current_epoch,
-            changed: current_role != ClusterRoleState::LocalPresident,
+        || {
+            mux2_lazy(
+                is_timeout,
+                || {
+                    let ClusterLeaseEvent::LeaseTimeoutCheck {
+                        now_ms,
+                        last_heartbeat_ms,
+                        lease_ttl_ms,
+                    } = event
+                    else {
+                        unreachable!("timeout checked");
+                    };
+                    let expired = now_ms.saturating_sub(last_heartbeat_ms) >= lease_ttl_ms;
+                    let promote_now = current_role == ClusterRoleState::LocalPresident && expired;
+                    mux2_lazy(
+                        promote_now,
+                        || ClusterLeaseDecision {
+                            next_role: ClusterRoleState::ActiveCeo,
+                            next_epoch: current_epoch.saturating_add(1).max(1),
+                            changed: true,
+                        },
+                        || ClusterLeaseDecision {
+                            next_role: current_role,
+                            next_epoch: current_epoch,
+                            changed: false,
+                        },
+                    )
+                },
+                || {
+                    mux2_lazy(
+                        is_promote,
+                        || ClusterLeaseDecision {
+                            next_role: ClusterRoleState::ActiveCeo,
+                            next_epoch: current_epoch.saturating_add(1).max(1),
+                            changed: current_role != ClusterRoleState::ActiveCeo,
+                        },
+                        || ClusterLeaseDecision {
+                            next_role: ClusterRoleState::LocalPresident,
+                            next_epoch: current_epoch,
+                            changed: current_role != ClusterRoleState::LocalPresident,
+                        },
+                    )
+                },
+            )
         },
-    }
+    );
+    heartbeat_outcome
 }
 
 #[cfg(test)]

@@ -1,5 +1,8 @@
+// @chip:circuit-pure
 //! Static queue admission rules shared by task lifecycle scheduling.
 
+#[allow(unused_imports)]
+use crate::z3k_ops::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueAdmissionDecision {
     Wait,
@@ -110,21 +113,37 @@ pub const QUEUE_ADMISSION_TABLE: &[QueueAdmissionRule] = &[
 ];
 
 fn fact_is_true(fact: QueueAdmissionFact, facts: QueueAdmissionFacts) -> bool {
-    match fact {
-        QueueAdmissionFact::Paused => facts.paused,
-        QueueAdmissionFact::DependencyFailed => facts.dependency_failed,
-        QueueAdmissionFact::DependencyWaiting => facts.dependency_waiting,
-        QueueAdmissionFact::WorkerCapReached => facts.worker_cap_reached,
-        QueueAdmissionFact::BackgroundMaintenanceCapReached => {
-            facts.background_maintenance_cap_reached
-        }
-        QueueAdmissionFact::ProjectCapReached => facts.project_cap_reached,
-        QueueAdmissionFact::ImplicitSessionCapReached => facts.implicit_session_cap_reached,
-        QueueAdmissionFact::MemoryAuditCapReached => facts.memory_audit_cap_reached,
-        QueueAdmissionFact::SerializedSlotWait => facts.serialized_slot_wait,
-        QueueAdmissionFact::PreemptActiveBackground => facts.preempt_active_background,
-        QueueAdmissionFact::Always => true,
-    }
+    let mut value = false;
+    when(matches!(fact, QueueAdmissionFact::Always), || value = true);
+    when(matches!(fact, QueueAdmissionFact::PreemptActiveBackground), || {
+        value = facts.preempt_active_background;
+    });
+    when(matches!(fact, QueueAdmissionFact::SerializedSlotWait), || {
+        value = facts.serialized_slot_wait;
+    });
+    when(matches!(fact, QueueAdmissionFact::MemoryAuditCapReached), || {
+        value = facts.memory_audit_cap_reached;
+    });
+    when(matches!(fact, QueueAdmissionFact::ImplicitSessionCapReached), || {
+        value = facts.implicit_session_cap_reached;
+    });
+    when(matches!(fact, QueueAdmissionFact::ProjectCapReached), || {
+        value = facts.project_cap_reached;
+    });
+    when(matches!(fact, QueueAdmissionFact::BackgroundMaintenanceCapReached), || {
+        value = facts.background_maintenance_cap_reached;
+    });
+    when(matches!(fact, QueueAdmissionFact::WorkerCapReached), || {
+        value = facts.worker_cap_reached;
+    });
+    when(matches!(fact, QueueAdmissionFact::DependencyWaiting), || {
+        value = facts.dependency_waiting;
+    });
+    when(matches!(fact, QueueAdmissionFact::DependencyFailed), || {
+        value = facts.dependency_failed;
+    });
+    when(matches!(fact, QueueAdmissionFact::Paused), || value = facts.paused);
+    value
 }
 
 /// Hard ceiling shared across `global:patrol` and `global:memory` background tasks.
@@ -183,13 +202,17 @@ pub fn classify_foreground_load_tier(
     effective_max_concurrency: usize,
 ) -> ForegroundLoadTier {
     let eff = effective_max_concurrency.max(2);
-    if fg_worker_active_count == 0 {
-        ForegroundLoadTier::Idle
-    } else if fg_worker_active_count < eff.saturating_sub(1) {
-        ForegroundLoadTier::ActiveWithHeadroom
-    } else {
-        ForegroundLoadTier::NearSaturated
-    }
+    mux2_lazy(
+        fg_worker_active_count == 0,
+        || ForegroundLoadTier::Idle,
+        || {
+            mux2_lazy(
+                fg_worker_active_count < eff.saturating_sub(1),
+                || ForegroundLoadTier::ActiveWithHeadroom,
+                || ForegroundLoadTier::NearSaturated,
+            )
+        },
+    )
 }
 
 /// Evaluates the maximum concurrent background slots shared by `global:patrol` + `global:memory`.
@@ -251,10 +274,11 @@ pub fn choose_queue_candidate<T>(earlier: (T, usize), candidate: (T, usize)) -> 
     )
     .expect("queue candidate comparison table must have unique rows")
     .expect("queue candidate comparison table must cover every ordering");
-    match rule.choice {
-        QueueCandidateChoice::TakeCandidate => candidate,
-        QueueCandidateChoice::KeepEarlier => earlier,
-    }
+    mux2_lazy(
+        matches!(rule.choice, QueueCandidateChoice::TakeCandidate),
+        || candidate,
+        || earlier,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -383,10 +407,8 @@ pub enum ProjectSwarmMode {
 
 impl ProjectSwarmMode {
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Serial => "serial",
-            Self::Parallel => "parallel",
-        }
+        const NAMES: &[&str] = &["serial", "parallel"];
+        NAMES[self as usize]
     }
 }
 
@@ -487,11 +509,11 @@ pub fn evaluate_project_swarm_concurrency_policy(
     cfg: &ha_types::ProjectConcurrencyConfig,
 ) -> ProjectSwarmConcurrencyPolicy {
     let max_c = cfg.max_concurrency.max(1);
-    let tier = if max_c <= 2 {
-        ProjectConcurrencyTier::SerialOnly
-    } else {
-        ProjectConcurrencyTier::BoundedSwarm
-    };
+    let tier = mux2_lazy(
+        max_c <= 2,
+        || ProjectConcurrencyTier::SerialOnly,
+        || ProjectConcurrencyTier::BoundedSwarm,
+    );
     let rule = appsdk_table_engine::find_rule(PROJECT_SWARM_CONCURRENCY_POLICY_TABLE, |r| {
         r.swarm_enabled == cfg.high_concurrency
             && r.tier == tier
@@ -499,12 +521,14 @@ pub fn evaluate_project_swarm_concurrency_policy(
     })
     .expect("PROJECT_SWARM_CONCURRENCY_POLICY_TABLE rules must be disjoint")
     .expect("PROJECT_SWARM_CONCURRENCY_POLICY_TABLE must cover all combinations");
-    let (effective_worker_queue_cap, max_parallel_fanout) = if rule.allow_multi_worker_fanout {
-        let cap = max_c.saturating_sub(1).max(1);
-        (cap, cap.min(16))
-    } else {
-        (1, 1)
-    };
+    let (effective_worker_queue_cap, max_parallel_fanout) = mux2_lazy(
+        rule.allow_multi_worker_fanout,
+        || {
+            let cap = max_c.saturating_sub(1).max(1);
+            (cap, cap.min(16))
+        },
+        || (1, 1),
+    );
     ProjectSwarmConcurrencyPolicy {
         high_concurrency: cfg.high_concurrency && max_c >= 3,
         max_concurrency: max_c,
