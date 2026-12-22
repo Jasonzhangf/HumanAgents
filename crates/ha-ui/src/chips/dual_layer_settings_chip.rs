@@ -207,9 +207,11 @@ pub const V2_PROVIDER_EFFECTIVE_EFFORT_TABLE: &[V2ProviderEffectiveEffortRule] =
 pub enum V2EffectiveFallbackKind {
     Disabled,
     Configured,
-    AutoDisabled,
+    InheritedProjectDisabled,
+    InheritedProjectDefault,
     InheritedDisabled,
     InheritedConfigured,
+    InheritedGlobalDefault,
     None,
 }
 
@@ -217,10 +219,13 @@ pub enum V2EffectiveFallbackKind {
 pub struct V2ProviderEffectiveFallbackRule {
     pub row_disabled: Option<bool>,
     pub row_has_fb: Option<bool>,
+    pub is_default_row: Option<bool>,
     pub is_project: Option<bool>,
-    pub proj_auto_disables: Option<bool>,
+    pub proj_def_disabled: Option<bool>,
+    pub proj_def_has_fb: Option<bool>,
     pub global_role_disabled: Option<bool>,
     pub global_role_has_fb: Option<bool>,
+    pub global_def_has_fb: Option<bool>,
     pub kind: V2EffectiveFallbackKind,
     pub css_cls: &'static str,
     pub origin_label: &'static str,
@@ -228,15 +233,30 @@ pub struct V2ProviderEffectiveFallbackRule {
 }
 
 // @table:decisions object=UiV2ProviderEffectiveFallback kind=provider_effective_fallback module=dual_layer_settings_chip
+// 4-tier cascading override (strict replacement):
+//   Project Role > Project Default > Global Role > Global Default
 pub const V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE: &[V2ProviderEffectiveFallbackRule] = &[
-    V2ProviderEffectiveFallbackRule { row_disabled: Some(true), row_has_fb: None, is_project: None, proj_auto_disables: None, global_role_disabled: None, global_role_has_fb: None, kind: V2EffectiveFallbackKind::Disabled, css_cls: "is-disabled", origin_label: "", is_inherited: false },
-    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(true), is_project: None, proj_auto_disables: None, global_role_disabled: None, global_role_has_fb: None, kind: V2EffectiveFallbackKind::Configured, css_cls: "is-configured", origin_label: "", is_inherited: false },
-    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_project: Some(false), proj_auto_disables: None, global_role_disabled: None, global_role_has_fb: None, kind: V2EffectiveFallbackKind::None, css_cls: "is-muted", origin_label: "", is_inherited: false },
-    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_project: Some(true), proj_auto_disables: Some(true), global_role_disabled: None, global_role_has_fb: Some(true), kind: V2EffectiveFallbackKind::AutoDisabled, css_cls: "is-disabled", origin_label: "随项目覆盖禁用", is_inherited: true },
-    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_project: Some(true), proj_auto_disables: Some(true), global_role_disabled: None, global_role_has_fb: Some(false), kind: V2EffectiveFallbackKind::None, css_cls: "is-muted", origin_label: "", is_inherited: false },
-    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_project: Some(true), proj_auto_disables: Some(false), global_role_disabled: Some(true), global_role_has_fb: None, kind: V2EffectiveFallbackKind::InheritedDisabled, css_cls: "is-disabled", origin_label: "继承全局角色", is_inherited: true },
-    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_project: Some(true), proj_auto_disables: Some(false), global_role_disabled: Some(false), global_role_has_fb: Some(true), kind: V2EffectiveFallbackKind::InheritedConfigured, css_cls: "is-configured is-inherited", origin_label: "继承全局角色", is_inherited: true },
-    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_project: Some(true), proj_auto_disables: Some(false), global_role_disabled: Some(false), global_role_has_fb: Some(false), kind: V2EffectiveFallbackKind::None, css_cls: "is-muted", origin_label: "", is_inherited: false },
+    // 1. Explicit row disable always wins
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(true), row_has_fb: None, is_default_row: None, is_project: None, proj_def_disabled: None, proj_def_has_fb: None, global_role_disabled: None, global_role_has_fb: None, global_def_has_fb: None, kind: V2EffectiveFallbackKind::Disabled, css_cls: "is-disabled", origin_label: "", is_inherited: false },
+    // 2. Explicit row fallback (default row vs role row)
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(true), is_default_row: Some(true), is_project: Some(false), proj_def_disabled: None, proj_def_has_fb: None, global_role_disabled: None, global_role_has_fb: None, global_def_has_fb: None, kind: V2EffectiveFallbackKind::Configured, css_cls: "is-configured", origin_label: "全局默认回退", is_inherited: false },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(true), is_default_row: Some(true), is_project: Some(true), proj_def_disabled: None, proj_def_has_fb: None, global_role_disabled: None, global_role_has_fb: None, global_def_has_fb: None, kind: V2EffectiveFallbackKind::Configured, css_cls: "is-configured", origin_label: "项目默认回退", is_inherited: false },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(true), is_default_row: Some(false), is_project: Some(false), proj_def_disabled: None, proj_def_has_fb: None, global_role_disabled: None, global_role_has_fb: None, global_def_has_fb: None, kind: V2EffectiveFallbackKind::Configured, css_cls: "is-configured", origin_label: "角色指定", is_inherited: false },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(true), is_default_row: Some(false), is_project: Some(true), proj_def_disabled: None, proj_def_has_fb: None, global_role_disabled: None, global_role_has_fb: None, global_def_has_fb: None, kind: V2EffectiveFallbackKind::Configured, css_cls: "is-configured", origin_label: "项目角色指定", is_inherited: false },
+    // 3. Default row without override
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_default_row: Some(true), is_project: Some(false), proj_def_disabled: None, proj_def_has_fb: None, global_role_disabled: None, global_role_has_fb: None, global_def_has_fb: None, kind: V2EffectiveFallbackKind::None, css_cls: "is-muted", origin_label: "", is_inherited: false },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_default_row: Some(true), is_project: Some(true), proj_def_disabled: None, proj_def_has_fb: None, global_role_disabled: None, global_role_has_fb: None, global_def_has_fb: Some(true), kind: V2EffectiveFallbackKind::InheritedGlobalDefault, css_cls: "is-configured is-inherited", origin_label: "继承全局默认", is_inherited: true },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_default_row: Some(true), is_project: Some(true), proj_def_disabled: None, proj_def_has_fb: None, global_role_disabled: None, global_role_has_fb: None, global_def_has_fb: Some(false), kind: V2EffectiveFallbackKind::None, css_cls: "is-muted", origin_label: "", is_inherited: false },
+    // 4. Global / CEO role row without override -> falls back to global default fallback
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_default_row: Some(false), is_project: Some(false), proj_def_disabled: None, proj_def_has_fb: None, global_role_disabled: None, global_role_has_fb: None, global_def_has_fb: Some(true), kind: V2EffectiveFallbackKind::InheritedGlobalDefault, css_cls: "is-configured is-inherited", origin_label: "继承全局默认", is_inherited: true },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_default_row: Some(false), is_project: Some(false), proj_def_disabled: None, proj_def_has_fb: None, global_role_disabled: None, global_role_has_fb: None, global_def_has_fb: Some(false), kind: V2EffectiveFallbackKind::None, css_cls: "is-muted", origin_label: "", is_inherited: false },
+    // 5. Project role row without override -> Project Default > Global Role > Global Default
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_default_row: Some(false), is_project: Some(true), proj_def_disabled: Some(true), proj_def_has_fb: None, global_role_disabled: None, global_role_has_fb: None, global_def_has_fb: None, kind: V2EffectiveFallbackKind::InheritedProjectDisabled, css_cls: "is-disabled", origin_label: "继承项目默认", is_inherited: true },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_default_row: Some(false), is_project: Some(true), proj_def_disabled: Some(false), proj_def_has_fb: Some(true), global_role_disabled: None, global_role_has_fb: None, global_def_has_fb: None, kind: V2EffectiveFallbackKind::InheritedProjectDefault, css_cls: "is-configured is-inherited", origin_label: "继承项目默认", is_inherited: true },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_default_row: Some(false), is_project: Some(true), proj_def_disabled: Some(false), proj_def_has_fb: Some(false), global_role_disabled: Some(true), global_role_has_fb: None, global_def_has_fb: None, kind: V2EffectiveFallbackKind::InheritedDisabled, css_cls: "is-disabled", origin_label: "继承全局角色", is_inherited: true },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_default_row: Some(false), is_project: Some(true), proj_def_disabled: Some(false), proj_def_has_fb: Some(false), global_role_disabled: Some(false), global_role_has_fb: Some(true), global_def_has_fb: None, kind: V2EffectiveFallbackKind::InheritedConfigured, css_cls: "is-configured is-inherited", origin_label: "继承全局角色", is_inherited: true },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_default_row: Some(false), is_project: Some(true), proj_def_disabled: Some(false), proj_def_has_fb: Some(false), global_role_disabled: Some(false), global_role_has_fb: Some(false), global_def_has_fb: Some(true), kind: V2EffectiveFallbackKind::InheritedGlobalDefault, css_cls: "is-configured is-inherited", origin_label: "继承全局默认", is_inherited: true },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_default_row: Some(false), is_project: Some(true), proj_def_disabled: Some(false), proj_def_has_fb: Some(false), global_role_disabled: Some(false), global_role_has_fb: Some(false), global_def_has_fb: Some(false), kind: V2EffectiveFallbackKind::None, css_cls: "is-muted", origin_label: "", is_inherited: false },
 ];
 
 struct ResolvedRouteView {
@@ -584,48 +604,70 @@ fn resolve_v2_effective_fallback(
     row_strategy: &str,
     row_fb_prov: &str,
     row_fb_model: &str,
+    is_default_row: bool,
     is_project: bool,
-    proj_auto_disables: bool,
+    proj_def_fb_strategy: &str,
+    proj_def_fb_prov: &str,
+    proj_def_fb_model: &str,
     global_role_strategy: &str,
     global_role_fb_prov: &str,
     global_role_fb_model: &str,
-) -> (String, &'static str, &'static str) {
+    global_def_fb_prov: &str,
+    global_def_fb_model: &str,
+) -> (String, &'static str, &'static str, bool) {
     let rs = row_strategy.trim().to_ascii_lowercase();
     let rfp = row_fb_prov.trim();
+    let pds = proj_def_fb_strategy.trim().to_ascii_lowercase();
+    let pdfp = proj_def_fb_prov.trim();
     let gs = global_role_strategy.trim().to_ascii_lowercase();
     let gfp = global_role_fb_prov.trim();
+    let gdfp = global_def_fb_prov.trim();
 
     let row_disabled = rs == "disabled" || rs == "none";
     let row_has_fb = !rfp.is_empty();
+    let proj_def_disabled = pds == "disabled" || pds == "none";
+    let proj_def_has_fb = !pdfp.is_empty();
     let g_disabled = gs == "disabled" || gs == "none";
     let g_has_fb = !gfp.is_empty();
+    let gd_has_fb = !gdfp.is_empty();
 
     let rule = appsdk_table_engine::find_rule(V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE, |r| {
         r.row_disabled.is_none_or(|v| v == row_disabled)
             && r.row_has_fb.is_none_or(|v| v == row_has_fb)
+            && r.is_default_row.is_none_or(|v| v == is_default_row)
             && r.is_project.is_none_or(|v| v == is_project)
-            && r.proj_auto_disables.is_none_or(|v| v == proj_auto_disables)
+            && r.proj_def_disabled.is_none_or(|v| v == proj_def_disabled)
+            && r.proj_def_has_fb.is_none_or(|v| v == proj_def_has_fb)
             && r.global_role_disabled.is_none_or(|v| v == g_disabled)
             && r.global_role_has_fb.is_none_or(|v| v == g_has_fb)
+            && r.global_def_has_fb.is_none_or(|v| v == gd_has_fb)
     })
     .ok()
     .flatten()
-    .unwrap_or(&V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE[2]);
+    .unwrap_or(&V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE[5]);
 
     let text = mux::mux2_owned(
         rule.kind == V2EffectiveFallbackKind::Configured,
         format!("→ {}", format_prov_model(rfp, row_fb_model)),
         mux::mux2_owned(
-            rule.kind == V2EffectiveFallbackKind::InheritedConfigured,
-            format!("→ {}", format_prov_model(gfp, global_role_fb_model)),
+            rule.kind == V2EffectiveFallbackKind::InheritedProjectDefault,
+            format!("→ {}", format_prov_model(pdfp, proj_def_fb_model)),
             mux::mux2_owned(
-                rule.kind == V2EffectiveFallbackKind::None,
-                "—".to_string(),
-                "禁用".to_string(),
+                rule.kind == V2EffectiveFallbackKind::InheritedConfigured,
+                format!("→ {}", format_prov_model(gfp, global_role_fb_model)),
+                mux::mux2_owned(
+                    rule.kind == V2EffectiveFallbackKind::InheritedGlobalDefault,
+                    format!("→ {}", format_prov_model(gdfp, global_def_fb_model)),
+                    mux::mux2_owned(
+                        rule.kind == V2EffectiveFallbackKind::None,
+                        "—".to_string(),
+                        "禁用".to_string(),
+                    ),
+                ),
             ),
         ),
     );
-    (text, rule.css_cls, rule.origin_label)
+    (text, rule.css_cls, rule.origin_label, rule.is_inherited)
 }
 
 pub struct SettingsViewModel<'a> {
@@ -770,8 +812,10 @@ fn render_fallback_picker_html(
     let row_has_fb = !cur_fb_prov.trim().is_empty();
     let none_act = mux::mux2(!row_dis && !row_has_fb, " is-active", "");
     let dis_act = mux::mux2(row_dis, " is-active", "");
+    let is_global_default = scope == "global" && role_key == "default";
+    let inherit_lbl = mux::mux2(is_global_default, "无默认回退", "继承上级");
     let head = format!(
-        r#"<div class="v2-prov-effort-row"><button type="button" class="v2-scope-pill{none_act}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="fallback" data-bop-arg3="none">无备用</button><button type="button" class="v2-scope-pill{dis_act}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="fallback" data-bop-arg3="disabled">禁用回退</button></div>"#
+        r#"<div class="v2-prov-effort-row"><button type="button" class="v2-scope-pill{none_act}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="fallback" data-bop-arg3="none">{inherit_lbl}</button><button type="button" class="v2-scope-pill{dis_act}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="fallback" data-bop-arg3="disabled">禁用回退</button></div>"#
     );
     format!(
         "{head}{}",
@@ -803,6 +847,9 @@ fn render_routing_row_html(
     cur_fb_model: &str,
     proj_def_prov: &str,
     proj_def_model: &str,
+    proj_def_fb_strategy: &str,
+    proj_def_fb_prov: &str,
+    proj_def_fb_model: &str,
 ) -> String {
     let is_proj = scope_kind == V2RouteScopeKind::Project;
     let role_meta = appsdk_table_engine::find_rule(V2_PROVIDER_ROLE_TABLE, |r| r.key == role_key)
@@ -887,43 +934,41 @@ fn render_routing_row_html(
         String::new(),
     );
 
-    let row_dis = cur_fb_strategy == "disabled" || cur_fb_strategy == "none";
-    let row_has_fb = !cur_fb_prov.trim().is_empty();
-    let row_has_primary = is_proj
-        && !is_default_row
-        && (!cur_prov.trim().is_empty() || !cur_model.trim().is_empty());
-    let pdef_ov = is_proj
-        && !is_default_row
-        && proj_def_overrides_role(proj_def_prov, proj_def_model, g_prov, &store.default_provider_id);
-    let (fb_text, fb_cls, fb_origin_label) = mux::mux2_lazy(
+    let (fb_text, fb_cls, fb_origin_label, fb_is_inherited) = resolve_v2_effective_fallback(
+        cur_fb_strategy,
+        cur_fb_prov,
+        cur_fb_model,
         is_default_row,
-        (),
-        |_| ("—".to_string(), "is-muted", ""),
-        |_| {
-            resolve_v2_effective_fallback(
-                cur_fb_strategy,
-                cur_fb_prov,
-                cur_fb_model,
-                is_proj,
-                pdef_ov || (row_has_primary && !row_has_fb && !row_dis),
-                g_fb_strat,
-                g_fb_prov,
-                g_fb_model,
-            )
-        },
+        is_proj,
+        proj_def_fb_strategy,
+        proj_def_fb_prov,
+        proj_def_fb_model,
+        g_fb_strat,
+        g_fb_prov,
+        g_fb_model,
+        &store.default_fallback_provider,
+        &store.default_fallback_model,
     );
     let fb_origin_html = mux::mux2_owned(
         !fb_origin_label.is_empty(),
-        format!(
-            r#"<span class="v2-prov-origin-tag is-inherited">{}</span>"#,
-            escape_html(fb_origin_label)
-        ),
+        {
+            let tag_cls = mux::mux2(
+                fb_is_inherited,
+                "v2-prov-origin-tag is-inherited",
+                "v2-prov-origin-tag is-explicit",
+            );
+            format!(
+                r#"<span class="{tag_cls}">{}</span>"#,
+                escape_html(fb_origin_label)
+            )
+        },
         String::new(),
     );
 
     let role_esc = escape_html(role_key);
     let eff_prov_esc = escape_html(&route.effective_provider);
     let fb_prov_esc = escape_html(cur_fb_prov);
+    let effort_td_cls = mux::mux2(is_default_row, r#" class="is-empty-mobile""#, "");
     let effort_cell = mux::mux2_lazy(
         is_default_row,
         (),
@@ -935,19 +980,12 @@ fn render_routing_row_html(
             )
         },
     );
-    let fb_cell = mux::mux2_lazy(
-        is_default_row,
-        (),
-        |_| r#"<span class="v2-prov-cell-static is-muted">—</span>"#.to_string(),
-        |_| {
-            format!(
-                r#"<button type="button" class="v2-prov-cell-btn {fb_cls}" data-bop="provider_ui:fallback:open_cell" data-bop-arg1="{role_esc}" data-bop-arg2="{fb_prov_esc}"><span class="v2-prov-cell-val">{}</span>{fb_origin_html}</button>"#,
-                escape_html(&fb_text)
-            )
-        },
+    let fb_cell = format!(
+        r#"<button type="button" class="v2-prov-cell-btn {fb_cls}" data-bop="provider_ui:fallback:open_cell" data-bop-arg1="{role_esc}" data-bop-arg2="{fb_prov_esc}"><span class="v2-prov-cell-val">{}</span>{fb_origin_html}</button>"#,
+        escape_html(&fb_text)
     );
     let mut html = format!(
-        r#"<tr><td class="v2-prov-col-role">{}</td><td><button type="button" class="v2-prov-cell-btn{model_btn_cls}" data-bop="provider_ui:model:open_cell" data-bop-arg1="{role_esc}" data-bop-arg2="{eff_prov_esc}"><span class="v2-prov-cell-val">{}</span>{model_origin_html}</button></td><td>{effort_cell}</td><td>{fb_cell}</td></tr>"#,
+        r#"<tr class="v2-prov-row"><td class="v2-prov-col-role"><span class="v2-prov-role-inner">{}</span></td><td class="v2-prov-col-model" data-label="模型"><button type="button" class="v2-prov-cell-btn{model_btn_cls}" data-bop="provider_ui:model:open_cell" data-bop-arg1="{role_esc}" data-bop-arg2="{eff_prov_esc}"><span class="v2-prov-cell-val">{}</span>{model_origin_html}</button></td><td{effort_td_cls} data-label="思考档位">{effort_cell}</td><td class="v2-prov-col-fb" data-label="回退">{fb_cell}</td></tr>"#,
         escape_html(label),
         escape_html(&route.display_value),
     );
@@ -1035,6 +1073,9 @@ fn render_routing_rows_ceo(store: &UiV2AppStore) -> String {
         slot.map(|s| s.fallback_model.as_str()).unwrap_or(""),
         "",
         "",
+        "",
+        "",
+        "",
     )
 }
 
@@ -1045,7 +1086,7 @@ fn render_routing_rows_scope(
     active_ov_pair: Option<(&str, &ProjectProviderOverrideState)>,
 ) -> String {
     let is_proj = scope_kind == V2RouteScopeKind::Project;
-    let (def_p, def_m, role_map) = mux::mux2_lazy(
+    let (def_p, def_m, def_fb_s, def_fb_p, def_fb_m, role_map) = mux::mux2_lazy(
         is_proj,
         (),
         |_| {
@@ -1055,22 +1096,31 @@ fn render_routing_rows_scope(
                     (
                         ov.default_provider.as_str(),
                         ov.default_model.as_str(),
+                        ov.default_failover_strategy.as_str(),
+                        ov.default_fallback_provider.as_str(),
+                        ov.default_fallback_model.as_str(),
                         Some(&ov.subagent_defaults),
                     )
                 },
-                || ("", "", None),
+                || ("", "", "", "", "", None),
             )
         },
         |_| {
             (
                 store.default_provider_id.as_str(),
                 store.default_model_id.as_str(),
+                mux::mux2(store.default_fallback_provider.trim().is_empty(), "", "on_failure"),
+                store.default_fallback_provider.as_str(),
+                store.default_fallback_model.as_str(),
                 Some(&store.role_routing),
             )
         },
     );
     let proj_def_p = mux::mux2(is_proj, def_p, "");
     let proj_def_m = mux::mux2(is_proj, def_m, "");
+    let proj_def_fb_s = mux::mux2(is_proj, def_fb_s, "");
+    let proj_def_fb_p = mux::mux2(is_proj, def_fb_p, "");
+    let proj_def_fb_m = mux::mux2(is_proj, def_fb_m, "");
     let mut rows_html = String::new();
     rows_html.push_str(&render_routing_row_html(
         store,
@@ -1082,11 +1132,14 @@ fn render_routing_rows_scope(
         def_p,
         def_m,
         "",
-        "",
-        "",
-        "",
+        def_fb_s,
+        def_fb_p,
+        def_fb_m,
         proj_def_p,
         proj_def_m,
+        proj_def_fb_s,
+        proj_def_fb_p,
+        proj_def_fb_m,
     ));
     for role in V2_PROVIDER_ROLE_TABLE.iter().filter(|r| r.is_primary) {
         let slot = role_map.and_then(|m| lookup_v2_role_slot(m, role.key));
@@ -1105,6 +1158,9 @@ fn render_routing_rows_scope(
             slot.map(|s| s.fallback_model.as_str()).unwrap_or(""),
             proj_def_p,
             proj_def_m,
+            proj_def_fb_s,
+            proj_def_fb_p,
+            proj_def_fb_m,
         ));
     }
     let more_lbl = mux::mux2(
@@ -1148,6 +1204,9 @@ fn render_routing_rows_scope(
                     slot.map(|s| s.fallback_model.as_str()).unwrap_or(""),
                     proj_def_p,
                     proj_def_m,
+                    proj_def_fb_s,
+                    proj_def_fb_p,
+                    proj_def_fb_m,
                 )
             },
             |_| String::new(),

@@ -133,6 +133,12 @@ pub struct ProjectProviderOverrideConfig {
     pub default_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_fallback_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_fallback_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_failover_strategy: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub subagent_defaults: BTreeMap<String, SubagentDefaultConfig>,
 }
@@ -142,6 +148,9 @@ impl ProjectProviderOverrideConfig {
         let blank = |s: &Option<String>| s.as_deref().map(str::trim).unwrap_or("").is_empty();
         blank(&self.default_provider)
             && blank(&self.default_model)
+            && blank(&self.default_fallback_provider)
+            && blank(&self.default_fallback_model)
+            && blank(&self.default_failover_strategy)
             && self.subagent_defaults.values().all(SubagentDefaultConfig::is_empty)
     }
 }
@@ -260,6 +269,10 @@ pub struct KernelRuntimeConfig {
     pub default_provider_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_fallback_provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_fallback_model_id: Option<String>,
     pub default_endpoint: ModelEndpointConfig,
     pub endpoints: BTreeMap<String, ModelEndpointConfig>,
     pub providers: BTreeMap<String, ModelEndpointConfig>,

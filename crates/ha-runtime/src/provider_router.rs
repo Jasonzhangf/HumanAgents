@@ -78,6 +78,8 @@ impl KernelRuntime {
             "configPath": self.config.data_root.join("config.toml").display().to_string(),
             "defaultProvider": default_provider,
             "defaultModel": default_model,
+            "defaultFallbackProvider": st.default_fallback_provider_id,
+            "defaultFallbackModel": st.default_fallback_model_id,
             "defaultFirstResponseTimeoutMs": ha_config::DEFAULT_FIRST_RESPONSE_TIMEOUT_MS,
             "hasLocalCodexAuth": codex_oauth::has_local_codex_auth_file(),
             "pool": pool,
@@ -140,15 +142,13 @@ impl KernelRuntime {
         &self,
         st: &RuntimeState,
         project_id: Option<&str>,
-    ) -> (
-        Option<String>,
-        Option<String>,
-        BTreeMap<String, ha_config::SubagentDefaultConfig>,
-    ) {
+    ) -> ha_operators::provider_routing_op::EffectiveProjectProviderRouting {
         let project_override = self.resolve_project_provider_override_in_state(st, project_id);
         ha_operators::provider_routing_op::merge_project_provider_routing(
             st.default_provider_id.as_deref(),
             st.default_model_id.as_deref(),
+            st.default_fallback_provider_id.as_deref(),
+            st.default_fallback_model_id.as_deref(),
             &st.subagent_defaults,
             project_override,
         )
@@ -179,6 +179,10 @@ impl KernelRuntime {
             if st.default_provider_id.as_deref() == Some(provider_id.trim()) {
                 st.default_provider_id = None;
             }
+            if st.default_fallback_provider_id.as_deref() == Some(provider_id.trim()) {
+                st.default_fallback_provider_id = None;
+                st.default_fallback_model_id = None;
+            }
         }
         let view = self.get_provider_pool_config();
         self.broadcast_update("providers.updated", view.clone());
@@ -189,12 +193,16 @@ impl KernelRuntime {
         &self,
         default_provider: Option<String>,
         default_model: Option<String>,
+        default_fallback_provider: Option<String>,
+        default_fallback_model: Option<String>,
         subagent_defaults: BTreeMap<String, ha_config::SubagentDefaultConfig>,
     ) -> Result<Value, KernelError> {
         ha_config::update_provider_defaults_in_config_toml(
             &self.config.data_root,
             default_provider.as_deref(),
             default_model.as_deref(),
+            default_fallback_provider.as_deref(),
+            default_fallback_model.as_deref(),
             &subagent_defaults,
         )
         .map_err(KernelError::Invalid)?;
@@ -207,6 +215,19 @@ impl KernelRuntime {
             if let Some(dm) = default_model {
                 let t = dm.trim();
                 st.default_model_id = if t.is_empty() { None } else { Some(t.to_string()) };
+            }
+            if let Some(dfp) = default_fallback_provider {
+                let t = dfp.trim();
+                if t.is_empty() {
+                    st.default_fallback_provider_id = None;
+                    st.default_fallback_model_id = None;
+                } else {
+                    st.default_fallback_provider_id = Some(t.to_string());
+                }
+            }
+            if let Some(dfm) = default_fallback_model {
+                let t = dfm.trim();
+                st.default_fallback_model_id = if t.is_empty() { None } else { Some(t.to_string()) };
             }
             for (role, cfg) in subagent_defaults {
                 if cfg.provider.as_deref().map(str::trim).unwrap_or("").is_empty()
@@ -250,6 +271,8 @@ impl KernelRuntime {
         ceo_only.insert("ceo".to_string(), next_ceo.clone());
         ha_config::update_provider_defaults_in_config_toml(
             &self.config.data_root,
+            None,
+            None,
             None,
             None,
             &ceo_only,
@@ -323,6 +346,9 @@ impl KernelRuntime {
         project_id: &str,
         default_provider: Option<String>,
         default_model: Option<String>,
+        default_fallback_provider: Option<String>,
+        default_fallback_model: Option<String>,
+        default_failover_strategy: Option<String>,
         subagent_defaults: BTreeMap<String, ha_config::SubagentDefaultConfig>,
         clear: bool,
     ) -> Result<Value, KernelError> {
@@ -368,7 +394,7 @@ impl KernelRuntime {
                 })
                 .collect()
         };
-        let (global_def_prov, global_def_model, global_roles) = {
+        let (global_def_prov, global_def_model, global_def_fb_prov, global_def_fb_model, global_roles) = {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let def_prov = st
                 .default_provider_id
@@ -386,11 +412,20 @@ impl KernelRuntime {
                 .default_model_id
                 .clone()
                 .or_else(|| Some(self.config.default_endpoint.model.clone()));
-            (def_prov, def_model, st.subagent_defaults.clone())
+            (
+                def_prov,
+                def_model,
+                st.default_fallback_provider_id.clone(),
+                st.default_fallback_model_id.clone(),
+                st.subagent_defaults.clone(),
+            )
         };
         let raw_override = ha_config::ProjectProviderOverrideConfig {
             default_provider: if clear { None } else { norm_opt(default_provider) },
             default_model: if clear { None } else { norm_opt(default_model) },
+            default_fallback_provider: if clear { None } else { norm_opt(default_fallback_provider) },
+            default_fallback_model: if clear { None } else { norm_opt(default_fallback_model) },
+            default_failover_strategy: if clear { None } else { norm_opt(default_failover_strategy) },
             subagent_defaults: normalized_roles,
         };
         let next_override = if clear {
@@ -399,6 +434,8 @@ impl KernelRuntime {
             ha_operators::provider_routing_op::prune_redundant_project_provider_override(
                 global_def_prov.as_deref(),
                 global_def_model.as_deref(),
+                global_def_fb_prov.as_deref(),
+                global_def_fb_model.as_deref(),
                 &global_roles,
                 raw_override,
             )
@@ -808,11 +845,26 @@ fn build_routing_context(
     task_role_key: Option<String>,
 ) -> ProviderRoutingContext {
     let now = now_epoch_ms();
-    let (default_provider_id, default_model_id, role_defaults, mut pool) = {
+    let (default_provider_id, default_model_id, effective_global_fallbacks, role_defaults, mut pool) = {
         let st = rt.read_state();
-        let (eff_def_prov, eff_def_model, eff_sub_defaults) =
-            rt.effective_provider_routing_for_project_in_state(&st, project_id);
-        let role_defaults: Vec<RoleRoutingSpec> = eff_sub_defaults
+        let eff = rt.effective_provider_routing_for_project_in_state(&st, project_id);
+        let eff_global_fb_disabled = eff
+            .default_failover_strategy
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("disabled") || s.eq_ignore_ascii_case("none"));
+        let effective_global_fallbacks: Vec<String> = if eff_global_fb_disabled {
+            Vec::new()
+        } else if let Some(ref p) = eff.default_fallback_provider {
+            let entry = match eff.default_fallback_model.as_deref() {
+                Some(m) if !m.trim().is_empty() => format!("{p}/{}", m.trim()),
+                _ => p.clone(),
+            };
+            vec![entry]
+        } else {
+            rt.config.global_fallback_providers.clone()
+        };
+        let role_defaults: Vec<RoleRoutingSpec> = eff
+            .subagent_defaults
             .iter()
             .map(|(role_key, cfg)| RoleRoutingSpec {
                 role_key: role_key.clone(),
@@ -867,8 +919,9 @@ fn build_routing_context(
             })
             .collect();
         (
-            eff_def_prov,
-            eff_def_model,
+            eff.default_provider,
+            eff.default_model,
+            effective_global_fallbacks,
             role_defaults,
             pool,
         )
@@ -882,7 +935,7 @@ fn build_routing_context(
 
     ProviderRoutingContext {
         static_provider_ids: rt.config.providers.keys().cloned().collect(),
-        global_fallback_providers: rt.config.global_fallback_providers.clone(),
+        global_fallback_providers: effective_global_fallbacks,
         role_defaults,
         pool,
         task_role_key,
@@ -1344,6 +1397,7 @@ pub async fn resolve_next_healthy_intake_fallback_via_chip(
 pub fn validate_provider_routing_via_chip(
     rt: &KernelRuntime,
     default_provider: Option<&str>,
+    default_fallback_provider: Option<&str>,
     subagent_defaults: &BTreeMap<String, SubagentDefaultConfig>,
 ) -> Result<Vec<String>, KernelError> {
     let mut target_pids: Vec<String> = Vec::new();
@@ -1356,6 +1410,7 @@ pub fn validate_provider_routing_via_chip(
         }
     };
     push_pid(default_provider);
+    push_pid(default_fallback_provider);
     for cfg in subagent_defaults.values() {
         push_pid(cfg.provider.as_deref());
         push_pid(cfg.fallback_provider.as_deref());

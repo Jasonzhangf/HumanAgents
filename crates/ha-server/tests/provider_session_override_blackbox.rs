@@ -75,7 +75,7 @@ async fn spawn_test_server() -> (String, Arc<KernelRuntime>, PathBuf, tokio::tas
             ..Default::default()
         },
     );
-    rt.update_provider_defaults(Some("p1".into()), Some("m1".into()), roles)
+    rt.update_provider_defaults(Some("p1".into()), Some("m1".into()), None, None, roles)
         .unwrap();
 
     let app = ha_server::build_router_with_options(

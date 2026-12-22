@@ -88,8 +88,7 @@ fn adjudicate_provider_failover_plan(
                             &tried,
                             &defaults_map,
                             &pool_map,
-                            ctx.clean_default_provider_id(),
-                            ctx.clean_default_model_id(),
+                            &ctx.global_fallback_providers,
                         ) else {
                             break;
                         };

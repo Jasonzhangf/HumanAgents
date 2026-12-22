@@ -178,6 +178,8 @@ pub(crate) struct RuntimeState {
     pub(crate) image_generation: ha_config::ImageGenerationConfig,
     pub(crate) default_provider_id: Option<String>,
     pub(crate) default_model_id: Option<String>,
+    pub(crate) default_fallback_provider_id: Option<String>,
+    pub(crate) default_fallback_model_id: Option<String>,
     pub(crate) quota_cache: HashMap<String, (Instant, Value)>,
     pub(crate) cluster: ha_operators::cluster_op::ClusterState,
     pub(crate) power_mode: ha_operators::system_metrics_op::PowerModeConfig,
@@ -331,6 +333,8 @@ impl KernelRuntime {
         let initial_image_generation = config.image_generation.clone();
         let initial_default_provider_id = config.default_provider_id.clone();
         let initial_default_model_id = config.default_model_id.clone();
+        let initial_default_fallback_provider_id = config.default_fallback_provider_id.clone();
+        let initial_default_fallback_model_id = config.default_fallback_model_id.clone();
         let initial_safety_guard =
             std::fs::read_to_string(config.data_root.join("safety-guard.json"))
                 .ok()
@@ -396,6 +400,8 @@ impl KernelRuntime {
                 image_generation: initial_image_generation,
                 default_provider_id: initial_default_provider_id,
                 default_model_id: initial_default_model_id,
+                default_fallback_provider_id: initial_default_fallback_provider_id,
+                default_fallback_model_id: initial_default_fallback_model_id,
                 quota_cache: HashMap::new(),
                 cluster: initial_cluster,
                 power_mode: initial_power_mode,

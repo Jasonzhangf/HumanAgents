@@ -269,6 +269,9 @@ model = "qwen3-coder"
             &pid_b,
             Some("proj-anth".into()),
             Some("claude-opus-4-6".into()),
+            None,
+            None,
+            None,
             role_ov,
             false,
         )
@@ -292,7 +295,7 @@ model = "qwen3-coder"
 
     // Clear Project A override -> reverts to global AND keeps [projects.alpha-ws] concurrency
     let cleared_view = rt
-        .update_project_provider_overrides(&pid_a, None, None, BTreeMap::new(), true)
+        .update_project_provider_overrides(&pid_a, None, None, None, None, None, BTreeMap::new(), true)
         .unwrap();
     assert!(cleared_view["projectOverrides"].get(&pid_a).is_none());
     let sel_a_reverted = admit_provider_select(

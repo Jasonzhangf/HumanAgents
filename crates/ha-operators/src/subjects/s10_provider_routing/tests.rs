@@ -438,6 +438,73 @@
         assert_eq!(ordered.candidates[1].provider_id, "p2");
         assert!(!ordered.candidates[1].auth_and_probe_routable);
 
+        // Global default fallback is used by TaskRoleFallback when role has no explicit fallback,
+        // and is OVERRIDDEN (not appended) when a role sets its own fallback.
+        let default_fb_only_ctx = ProviderRoutingContext {
+            global_fallback_providers: vec!["p3/m3".into()],
+            role_defaults: vec![RoleRoutingSpec {
+                role_key: "explicit".into(),
+                provider: Some("p1".into()),
+                ..Default::default()
+            }],
+            pool: vec![p1.clone(), p2.clone(), p3.clone()],
+            task_role_key: Some("explicit".into()),
+            default_provider_id: Some("p1".into()),
+            provider_mode: "rcc".into(),
+            ..Default::default()
+        };
+        let default_fb_out = s10_provider_failover()
+            .run(
+                &default_fb_only_ctx,
+                ProviderFailoverRequest {
+                    mode: ProviderFailoverMode::TaskRoleFallback,
+                    design_member_blocked: false,
+                    agent_key: None,
+                    exclude_providers: &excluded_p1,
+                },
+            )
+            .unwrap();
+        assert_eq!(default_fb_out.candidates.len(), 1);
+        assert_eq!(default_fb_out.candidates[0].provider_id, "p3");
+        assert_eq!(default_fb_out.candidates[0].model.as_deref(), Some("m3"));
+
+        let role_overrides_default_ctx = ProviderRoutingContext {
+            global_fallback_providers: vec!["p3/m3".into()],
+            role_defaults: vec![RoleRoutingSpec {
+                role_key: "worker".into(),
+                provider: Some("p1".into()),
+                fallback_provider: Some("p2".into()),
+                fallback_model: Some("m2".into()),
+                failover_strategy: Some("on_failure".into()),
+                ..Default::default()
+            }],
+            pool: vec![p1.clone(), p2.clone(), p3.clone()],
+            task_role_key: Some("worker".into()),
+            default_provider_id: Some("p1".into()),
+            provider_mode: "rcc".into(),
+            ..Default::default()
+        };
+        let role_override_out = s10_provider_failover()
+            .run(
+                &role_overrides_default_ctx,
+                ProviderFailoverRequest {
+                    mode: ProviderFailoverMode::OrderedHealthyTaskChain,
+                    design_member_blocked: false,
+                    agent_key: None,
+                    exclude_providers: &excluded_p1,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            role_override_out
+                .candidates
+                .iter()
+                .map(|c| c.provider_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["p2"],
+            "role fallback must override global default fallback instead of appending it"
+        );
+
         // Design member tasks are strictly isolated from failover.
         let mut design_snap = mk_task(None, Some("p1"));
         design_snap.agent_key = Some("design:sess-1:m1".into());

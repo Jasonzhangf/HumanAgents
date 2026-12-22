@@ -661,17 +661,47 @@ store.provider_ui_picker_provider = target_id.trim().to_string();
                 .entry(scope.to_string())
                 .or_default();
             let is_default_role = role == "default";
-            when(is_default_role, || {
+            when(is_default_role && field_kind == "model", || {
                 let mut parts = val.splitn(2, '|');
                 ov.default_provider = parts.next().unwrap_or("").trim().to_string();
                 ov.default_model = parts.next().unwrap_or("").trim().to_string();
+            });
+            when(is_default_role && field_kind == "fallback", || {
+                when(val == "disabled", || {
+                    ov.default_failover_strategy = "disabled".to_string();
+                    ov.default_fallback_provider.clear();
+                    ov.default_fallback_model.clear();
+                });
+                when(val == "none" || val.is_empty(), || {
+                    ov.default_failover_strategy.clear();
+                    ov.default_fallback_provider.clear();
+                    ov.default_fallback_model.clear();
+                });
+                when(val != "disabled" && val != "none" && !val.is_empty(), || {
+                    let mut parts = val.splitn(2, '|');
+                    let fb_p = parts.next().unwrap_or("").trim();
+                    let fb_m = parts.next().unwrap_or("").trim();
+                    ov.default_failover_strategy = mux2_lazy(
+                        fb_p.is_empty(),
+                        || String::new(),
+                        || "on_failure".to_string(),
+                    );
+                    ov.default_fallback_provider = fb_p.to_string();
+                    ov.default_fallback_model = fb_m.to_string();
+                });
             });
             when(!is_default_role && !role.is_empty(), || {
                 let slot = ov.subagent_defaults.entry(role.to_string()).or_default();
                 apply_field(slot);
             });
             let sub_json = serialize_role_routing_map(&ov.subagent_defaults);
-            let mut s = format!("\"projectId\":{},\"subagentDefaults\":{sub_json}", q(scope));
+            let mut s = format!(
+                "\"projectId\":{},\"defaultFallbackProvider\":{},\"defaultFallbackModel\":{},\"defaultFailoverStrategy\":{},\"subagentDefaults\":{sub_json}",
+                q(scope),
+                q(&ov.default_fallback_provider),
+                q(&ov.default_fallback_model),
+                q(&ov.default_failover_strategy),
+            );
             when(!ov.default_provider.is_empty(), || { s.push_str(&format!(",\"defaultProvider\":{}", q(&ov.default_provider))); });
             when(!ov.default_model.is_empty(), || { s.push_str(&format!(",\"defaultModel\":{}", q(&ov.default_model))); });
             extra = s;
@@ -680,24 +710,43 @@ store.provider_ui_picker_provider = target_id.trim().to_string();
             let slot = store.role_routing.entry("ceo".to_string()).or_default();
             apply_field(slot);
             let sub_json = serialize_role_routing_map(&store.role_routing);
-            let mut s = format!("\"routingScope\":\"ceo\",\"subagentDefaults\":{sub_json}");
+            let mut s = format!(
+                "\"routingScope\":\"ceo\",\"defaultFallbackProvider\":{},\"defaultFallbackModel\":{},\"subagentDefaults\":{sub_json}",
+                q(&store.default_fallback_provider),
+                q(&store.default_fallback_model),
+            );
             when(!store.default_provider_id.is_empty(), || { s.push_str(&format!(",\"defaultProvider\":{}", q(&store.default_provider_id))); });
             when(!store.default_model_id.is_empty(), || { s.push_str(&format!(",\"defaultModel\":{}", q(&store.default_model_id))); });
             extra = s;
         });
         when(!is_project_scope && !is_ceo_scope, || {
             let is_default_role = role == "default";
-            when(is_default_role, || {
+            when(is_default_role && field_kind == "model", || {
                 let mut parts = val.splitn(2, '|');
                 store.default_provider_id = parts.next().unwrap_or("").trim().to_string();
                 store.default_model_id = parts.next().unwrap_or("").trim().to_string();
+            });
+            when(is_default_role && field_kind == "fallback", || {
+                when(val == "disabled" || val == "none" || val.is_empty(), || {
+                    store.default_fallback_provider.clear();
+                    store.default_fallback_model.clear();
+                });
+                when(val != "disabled" && val != "none" && !val.is_empty(), || {
+                    let mut parts = val.splitn(2, '|');
+                    store.default_fallback_provider = parts.next().unwrap_or("").trim().to_string();
+                    store.default_fallback_model = parts.next().unwrap_or("").trim().to_string();
+                });
             });
             when(!is_default_role && !role.is_empty(), || {
                 let slot = store.role_routing.entry(role.to_string()).or_default();
                 apply_field(slot);
             });
             let sub_json = serialize_role_routing_map(&store.role_routing);
-            let mut s = format!("\"subagentDefaults\":{sub_json}");
+            let mut s = format!(
+                "\"defaultFallbackProvider\":{},\"defaultFallbackModel\":{},\"subagentDefaults\":{sub_json}",
+                q(&store.default_fallback_provider),
+                q(&store.default_fallback_model),
+            );
             when(!store.default_provider_id.is_empty(), || { s.push_str(&format!(",\"defaultProvider\":{}", q(&store.default_provider_id))); });
             when(!store.default_model_id.is_empty(), || { s.push_str(&format!(",\"defaultModel\":{}", q(&store.default_model_id))); });
             extra = s;

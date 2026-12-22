@@ -761,7 +761,10 @@ pub fn resolve_ordered_fallback_chain(
         .collect();
 
     let mut raw_candidates: Vec<(String, Option<String>)> = Vec::new();
-    let mut push_if_valid = |pid: String, model: Option<String>, seen: &mut HashSet<String>| {
+    let push_if_valid = |out: &mut Vec<(String, Option<String>)>,
+                         pid: String,
+                         model: Option<String>,
+                         seen: &mut HashSet<String>| {
         let canon = canonical_provider_id(&pid).to_string();
         if canon.is_empty() || seen.contains(&canon) {
             return;
@@ -770,14 +773,14 @@ pub fn resolve_ordered_fallback_chain(
             return;
         }
         seen.insert(canon.clone());
-        raw_candidates.push((canon, model));
+        out.push((canon, model));
     };
 
     // 1. Role explicit multi-level fallback_providers list
     if let Some(rc) = role_cfg {
         for item in &rc.fallback_providers {
             if let Some((pid, model)) = parse_fallback_entry(item) {
-                push_if_valid(pid, model, &mut excluded);
+                push_if_valid(&mut raw_candidates, pid, model, &mut excluded);
             }
         }
         // 2. Role legacy single fallback_provider
@@ -788,15 +791,17 @@ pub fn resolve_ordered_fallback_chain(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
-            push_if_valid(fp.to_string(), fm, &mut excluded);
+            push_if_valid(&mut raw_candidates, fp.to_string(), fm, &mut excluded);
         }
     }
 
-    // 3. Global fallback_providers chain (explicitly configured only — NEVER auto-append
-    //    unconfigured default or unrelated pool providers such as `rcc-anthropic`).
-    for item in global_fallback_providers {
-        if let Some((pid, model)) = parse_fallback_entry(item) {
-            push_if_valid(pid, model, &mut excluded);
+    // 3. Global/project default fallback chain — ONLY used when role has no explicit fallback
+    //    (strict override semantics: Role > Project Default > Global Role > Global Default).
+    if raw_candidates.is_empty() {
+        for item in global_fallback_providers {
+            if let Some((pid, model)) = parse_fallback_entry(item) {
+                push_if_valid(&mut raw_candidates, pid, model, &mut excluded);
+            }
         }
     }
     let _ = (default_provider_id, default_model_id);

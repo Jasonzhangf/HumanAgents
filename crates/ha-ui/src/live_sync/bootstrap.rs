@@ -12,6 +12,8 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.provider_pool.clear();
     store.default_provider_id.clear();
     store.default_model_id.clear();
+    store.default_fallback_provider.clear();
+    store.default_fallback_model.clear();
     store.role_routing.clear();
     store.project_provider_overrides.clear();
     store.mcp_servers.clear();

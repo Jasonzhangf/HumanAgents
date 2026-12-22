@@ -229,23 +229,35 @@ pub fn sanitize_project_config_key(raw: &str) -> Result<String, String> {
     Ok(key.to_string())
 }
 
-/// Updates `[provider] defaultProvider` / `defaultModel` and `[subagents.<role>]` in `<data_root>/config.toml`.
+/// Updates `[provider] defaultProvider` / `defaultModel` / `defaultFallbackProvider` /
+/// `defaultFallbackModel` and `[subagents.<role>]` in `<data_root>/config.toml`.
 pub fn update_provider_defaults_in_config_toml(
     data_root: &Path,
     default_provider: Option<&str>,
     default_model: Option<&str>,
+    default_fallback_provider: Option<&str>,
+    default_fallback_model: Option<&str>,
     subagent_defaults: &BTreeMap<String, SubagentDefaultConfig>,
 ) -> Result<(), String> {
     let mut root = fs::read_to_string(data_root.join("config.toml"))
         .map(|raw| parse_simple_toml(&raw))
         .unwrap_or_default();
 
-    if default_provider.is_some() || default_model.is_some() {
+    if default_provider.is_some()
+        || default_model.is_some()
+        || default_fallback_provider.is_some()
+        || default_fallback_model.is_some()
+    {
         let entry = root
             .entry("provider".to_string())
             .or_insert_with(|| Value::Object(serde_json::Map::new()));
         if let Value::Object(map) = entry {
-            for (key, opt_val) in [("defaultProvider", default_provider), ("defaultModel", default_model)] {
+            for (key, opt_val) in [
+                ("defaultProvider", default_provider),
+                ("defaultModel", default_model),
+                ("defaultFallbackProvider", default_fallback_provider),
+                ("defaultFallbackModel", default_fallback_model),
+            ] {
                 if let Some(raw) = opt_val {
                     let trimmed = raw.trim();
                     if trimmed.is_empty() {
@@ -352,12 +364,33 @@ pub fn update_project_provider_overrides_in_config_toml(
         "defaultModel",
         "default_model",
         "model",
+        "defaultFallbackProvider",
+        "default_fallback_provider",
+        "defaultFallbackModel",
+        "default_fallback_model",
+        "defaultFailoverStrategy",
+        "default_failover_strategy",
     ] {
         proj_map.remove(legacy_key);
     }
     if let Some(cfg) = override_cfg {
         insert_non_empty_str(&mut proj_map, "defaultProvider", cfg.default_provider.as_deref());
         insert_non_empty_str(&mut proj_map, "defaultModel", cfg.default_model.as_deref());
+        insert_non_empty_str(
+            &mut proj_map,
+            "defaultFallbackProvider",
+            cfg.default_fallback_provider.as_deref(),
+        );
+        insert_non_empty_str(
+            &mut proj_map,
+            "defaultFallbackModel",
+            cfg.default_fallback_model.as_deref(),
+        );
+        insert_non_empty_str(
+            &mut proj_map,
+            "defaultFailoverStrategy",
+            cfg.default_failover_strategy.as_deref(),
+        );
     }
     if proj_map.is_empty() {
         root.remove(&proj_sec_key);

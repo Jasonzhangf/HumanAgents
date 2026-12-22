@@ -149,6 +149,8 @@ async fn spawn_live_test_server(
     rt.update_provider_defaults(
         Some("mock-responses".into()),
         Some("mock-gpt-fsm".into()),
+        None,
+        None,
         std::collections::BTreeMap::new(),
     )
     .unwrap();

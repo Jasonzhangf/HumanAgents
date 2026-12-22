@@ -241,7 +241,7 @@ async fn stage2b_scripted_model_stream_executes_real_turn_and_persists_recovery_
         first_response_timeout_ms: 45_000,
         max_tokens: ha_types::DEFAULT_MAX_OUTPUT_TOKENS,
     }).unwrap();
-    rt.update_provider_defaults(None, None, BTreeMap::from([(
+    rt.update_provider_defaults(None, None, None, None, BTreeMap::from([(
         "implicit".into(),
         SubagentDefaultConfig {
             fallback_provider: Some("retry-fallback".into()),

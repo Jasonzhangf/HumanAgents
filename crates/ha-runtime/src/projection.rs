@@ -439,7 +439,7 @@ impl KernelRuntime {
                         is_hold_state,
                     )
                     .expect("TASK_RUNTIME_STATUS_PROJECTION_TABLE covers all combinations");
-                let (eff_def_prov, eff_def_model, eff_sub_defaults) =
+                let eff_routing =
                     self.effective_provider_routing_for_project_in_state(
                         &st,
                         effective.project_id.as_deref(),
@@ -452,10 +452,10 @@ impl KernelRuntime {
                     timer_task_ids: &timer_task_ids,
                     children_by_parent: &children_by_parent,
                     snap: &effective,
-                    subagent_defaults: &eff_sub_defaults,
+                    subagent_defaults: &eff_routing.subagent_defaults,
                     provider_pool: &st.provider_pool,
-                    default_provider_id: eff_def_prov.as_deref(),
-                    default_model_id: eff_def_model.as_deref(),
+                    default_provider_id: eff_routing.default_provider.as_deref(),
+                    default_model_id: eff_routing.default_model.as_deref(),
                     fallback_endpoint_model: &self.config.default_endpoint.model,
                 };
                 let stall_out = s11_callchain_stall_and_live_stats_plan()
@@ -805,7 +805,7 @@ impl KernelRuntime {
                 children_by_parent.entry(pid).or_default().push(child);
             }
         }
-        let (eff_def_prov, eff_def_model, eff_sub_defaults) = self
+        let eff_routing = self
             .effective_provider_routing_for_project_in_state(&st, snap.project_id.as_deref());
         let ctx = CallChainStallPlanContext {
             tasks: &st.tasks,
@@ -815,10 +815,10 @@ impl KernelRuntime {
             timer_task_ids: &timer_task_ids,
             children_by_parent: &children_by_parent,
             snap,
-            subagent_defaults: &eff_sub_defaults,
+            subagent_defaults: &eff_routing.subagent_defaults,
             provider_pool: &st.provider_pool,
-            default_provider_id: eff_def_prov.as_deref(),
-            default_model_id: eff_def_model.as_deref(),
+            default_provider_id: eff_routing.default_provider.as_deref(),
+            default_model_id: eff_routing.default_model.as_deref(),
             fallback_endpoint_model: &self.config.default_endpoint.model,
         };
         let out = s11_callchain_stall_and_live_stats_plan()

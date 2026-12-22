@@ -2288,6 +2288,18 @@ button.group-item:hover {
   font-weight: 500;
   white-space: nowrap;
 }
+.v2-prov-role-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.v2-prov-col-model,
+.v2-prov-col-fb {
+  min-width: 140px;
+}
+.v2-prov-pool-table {
+  min-width: 520px;
+}
 .v2-prov-cell-btn {
   display: inline-flex;
   flex-wrap: wrap;
@@ -2311,7 +2323,8 @@ button.group-item:hover {
   color: #b8b8b8;
 }
 .v2-prov-cell-val {
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 .v2-prov-origin-tag {
   display: inline-flex;
@@ -2416,6 +2429,83 @@ button.group-item:hover {
   margin-top: 6px;
   margin-bottom: 0;
   justify-content: flex-end;
+}
+@media (max-width: 759px) {
+  .v2-prov-table-wrap {
+    border: none;
+    background: transparent;
+    overflow-x: visible;
+  }
+  .v2-prov-table,
+  .v2-prov-table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+  }
+  .v2-prov-table thead {
+    display: none;
+  }
+  .v2-prov-table tr.v2-prov-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    background: #141414;
+  }
+  .v2-prov-table tr.v2-prov-row td {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0;
+    border-bottom: none;
+    min-width: 0;
+    width: 100%;
+  }
+  .v2-prov-table tr.v2-prov-row td.v2-prov-col-role {
+    padding-bottom: 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .v2-prov-table tr.v2-prov-row td.is-empty-mobile {
+    display: none;
+  }
+  .v2-prov-table tr.v2-prov-row td[data-label]::before {
+    content: attr(data-label);
+    flex: 0 0 58px;
+    color: #8c8c8c;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  .v2-prov-table tr.v2-prov-row .v2-prov-cell-btn {
+    flex: 1;
+    min-width: 0;
+    width: 100%;
+    justify-content: flex-start;
+    padding: 5px 8px;
+    background: rgba(255, 255, 255, 0.03);
+    border-color: rgba(255, 255, 255, 0.08);
+  }
+  .v2-prov-table tr.v2-prov-popover-row,
+  .v2-prov-table tr.v2-prov-more-row {
+    display: block;
+    width: 100%;
+  }
+  .v2-prov-table tr.v2-prov-popover-row td,
+  .v2-prov-table tr.v2-prov-more-row td {
+    display: block;
+    width: 100%;
+    border-bottom: none;
+  }
+  .v2-prov-table-wrap:has(.v2-prov-pool-table) {
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    background: #101010;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
 }
 
 /* Three-state message bubbles (Idle / Selected / Inline Edit) */

@@ -87,6 +87,15 @@ export function createRoleDefaultsBinder(state) {
           ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
           defaultProvider: isCeoScope ? (result.data?.defaultProvider || '') : (state.routingDraft.defaultProvider || ''),
           defaultModel: isCeoScope ? (result.data?.defaultModel || '') : (state.routingDraft.defaultModel || ''),
+          defaultFallbackProvider: isCeoScope
+            ? (result.data?.defaultFallbackProvider || '')
+            : (state.routingDraft.defaultFallbackProvider || ''),
+          defaultFallbackModel: isCeoScope
+            ? (result.data?.defaultFallbackModel || '')
+            : (state.routingDraft.defaultFallbackModel || ''),
+          ...(scopedProjectId ? {
+            defaultFailoverStrategy: state.routingDraft.defaultFailoverStrategy || '',
+          } : {}),
           subagentDefaults,
           ...(extraImageGen ? { imageGeneration: extraImageGen } : {}),
         });
@@ -210,6 +219,12 @@ export function createRoleDefaultsBinder(state) {
         const slotKey = btn.getAttribute('data-slot-key') || '';
         const mode = btn.getAttribute('data-pick-route-fb-mode') || 'none';
         await commitRoutingPatch(slotKey, (draft) => {
+          if (slotKey === 'global') {
+            draft.defaultFailoverStrategy = mode === 'disabled' ? 'disabled' : '';
+            draft.defaultFallbackProvider = '';
+            draft.defaultFallbackModel = '';
+            return;
+          }
           if (!draft[slotKey]) return;
           draft[slotKey].failoverStrategy = mode === 'disabled' ? 'disabled' : '';
           draft[slotKey].fallbackProvider = '';
@@ -224,6 +239,12 @@ export function createRoleDefaultsBinder(state) {
         const fbProv = btn.getAttribute('data-pick-prov') || '';
         const fbModel = btn.getAttribute('data-pick-fallback-model') || '';
         await commitRoutingPatch(slotKey, (draft) => {
+          if (slotKey === 'global') {
+            draft.defaultFailoverStrategy = fbProv ? 'on_failure' : '';
+            draft.defaultFallbackProvider = fbProv;
+            draft.defaultFallbackModel = fbModel;
+            return;
+          }
           if (!draft[slotKey]) return;
           draft[slotKey].failoverStrategy = fbProv ? 'on_failure' : '';
           draft[slotKey].fallbackProvider = fbProv;

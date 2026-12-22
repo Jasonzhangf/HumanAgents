@@ -923,6 +923,12 @@ pub(crate) fn hydrate_providers_config(store: &mut UiV2AppStore, val: &Value) {
     let def_model = str_or(val, "defaultModel", "defaultModelId").unwrap_or("");
     when(!def_prov.is_empty(), || { store.default_provider_id = def_prov.to_string(); });
     when(!def_model.is_empty(), || { store.default_model_id = def_model.to_string(); });
+    on_some(str_or(val, "defaultFallbackProvider", "default_fallback_provider"), |fbp| {
+        store.default_fallback_provider = fbp.trim().to_string();
+    });
+    on_some(str_or(val, "defaultFallbackModel", "default_fallback_model"), |fbm| {
+        store.default_fallback_model = fbm.trim().to_string();
+    });
     on_some(val
         .get("pool")
         .or_else(|| val.get("providers"))
@@ -942,12 +948,27 @@ pub(crate) fn hydrate_providers_config(store: &mut UiV2AppStore, val: &Value) {
                 .unwrap_or("")
                 .trim()
                 .to_string();
+            let dfp = str_or(pval, "defaultFallbackProvider", "default_fallback_provider")
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let dfm = str_or(pval, "defaultFallbackModel", "default_fallback_model")
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let dfs = str_or(pval, "defaultFailoverStrategy", "default_failover_strategy")
+                .unwrap_or("")
+                .trim()
+                .to_string();
             let sub = parse_role_routing_map(pval.get("subagentDefaults"));
             overrides.insert(
                 pid.clone(),
                 crate::store::ProjectProviderOverrideState {
                     default_provider: dp,
                     default_model: dm,
+                    default_fallback_provider: dfp,
+                    default_fallback_model: dfm,
+                    default_failover_strategy: dfs,
                     subagent_defaults: sub,
                 },
             );

@@ -436,11 +436,13 @@ impl KernelRuntime {
     pub async fn validate_provider_routing_with_probe(
         self: &Arc<Self>,
         default_provider: Option<&str>,
+        default_fallback_provider: Option<&str>,
         subagent_defaults: &BTreeMap<String, ha_config::SubagentDefaultConfig>,
     ) -> Result<Vec<String>, crate::KernelError> {
         crate::provider_router::validate_provider_routing_via_chip(
             self,
             default_provider,
+            default_fallback_provider,
             subagent_defaults,
         )
     }
@@ -565,6 +567,16 @@ impl KernelRuntime {
             }));
         }
 
+        let effective_global_fallbacks: Vec<String> =
+            if let Some(ref p) = st.default_fallback_provider_id {
+                let entry = match st.default_fallback_model_id.as_deref() {
+                    Some(m) if !m.trim().is_empty() => format!("{p}/{}", m.trim()),
+                    _ => p.clone(),
+                };
+                vec![entry]
+            } else {
+                self.config.global_fallback_providers.clone()
+            };
         let mut role_chains: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut role_tiers: BTreeMap<String, ProviderPoolHealthTier> = BTreeMap::new();
         for role in ["ceo", "explicit", "implicit", "worker", "reviewer", "auditor", "memory"] {
@@ -573,7 +585,7 @@ impl KernelRuntime {
                 &[],
                 &st.subagent_defaults,
                 &st.provider_pool,
-                &self.config.global_fallback_providers,
+                &effective_global_fallbacks,
                 st.default_provider_id.as_deref(),
                 st.default_model_id.as_deref(),
                 &st.provider_health,
@@ -595,7 +607,7 @@ impl KernelRuntime {
                     role,
                     &st.subagent_defaults,
                     &st.provider_pool,
-                    &self.config.global_fallback_providers,
+                    &effective_global_fallbacks,
                     st.default_provider_id.as_deref(),
                     st.default_model_id.as_deref(),
                     &st.provider_health,

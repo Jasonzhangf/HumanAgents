@@ -319,58 +319,93 @@ export function resolveEffectiveProviderEffort({
 }
 
 // @table:ui object=ProviderEffectiveFallback kind=provider_effective_fallback module=provider_kind_table
+// 4-tier cascading override (strict replacement):
+//   Project Role > Project Default > Global Role > Global Default
 export const PROVIDER_EFFECTIVE_FALLBACK_TABLE = [
-  { rowDisabled: true, rowHasFallback: null, isProject: null, projAutoDisablesFallback: null, globalRoleDisabled: null, globalRoleHasFallback: null, kind: 'disabled', cls: 'is-disabled', originLabel: '', isInherited: false },
-  { rowDisabled: false, rowHasFallback: true, isProject: null, projAutoDisablesFallback: null, globalRoleDisabled: null, globalRoleHasFallback: null, kind: 'configured', cls: 'is-configured', originLabel: '', isInherited: false },
-  { rowDisabled: false, rowHasFallback: false, isProject: false, projAutoDisablesFallback: null, globalRoleDisabled: null, globalRoleHasFallback: null, kind: 'none', cls: 'is-muted', originLabel: '', isInherited: false },
-  { rowDisabled: false, rowHasFallback: false, isProject: true, projAutoDisablesFallback: true, globalRoleDisabled: null, globalRoleHasFallback: true, kind: 'auto_disabled', cls: 'is-disabled', originLabel: '随项目覆盖禁用', isInherited: true },
-  { rowDisabled: false, rowHasFallback: false, isProject: true, projAutoDisablesFallback: true, globalRoleDisabled: null, globalRoleHasFallback: false, kind: 'none', cls: 'is-muted', originLabel: '', isInherited: false },
-  { rowDisabled: false, rowHasFallback: false, isProject: true, projAutoDisablesFallback: false, globalRoleDisabled: true, globalRoleHasFallback: null, kind: 'inherited_disabled', cls: 'is-disabled', originLabel: '继承全局角色', isInherited: true },
-  { rowDisabled: false, rowHasFallback: false, isProject: true, projAutoDisablesFallback: false, globalRoleDisabled: false, globalRoleHasFallback: true, kind: 'inherited_configured', cls: 'is-configured is-inherited', originLabel: '继承全局角色', isInherited: true },
-  { rowDisabled: false, rowHasFallback: false, isProject: true, projAutoDisablesFallback: false, globalRoleDisabled: false, globalRoleHasFallback: false, kind: 'none', cls: 'is-muted', originLabel: '', isInherited: false },
+  // 1. Explicit row disable always wins
+  { rowDisabled: true, rowHasFallback: null, isDefaultRow: null, isProject: null, projDefDisabled: null, projDefHasFallback: null, globalRoleDisabled: null, globalRoleHasFallback: null, globalDefHasFallback: null, kind: 'disabled', cls: 'is-disabled', originLabel: '', isInherited: false },
+  // 2. Explicit row fallback (default row vs role row)
+  { rowDisabled: false, rowHasFallback: true, isDefaultRow: true, isProject: false, projDefDisabled: null, projDefHasFallback: null, globalRoleDisabled: null, globalRoleHasFallback: null, globalDefHasFallback: null, kind: 'configured', cls: 'is-configured', originLabel: '全局默认回退', isInherited: false },
+  { rowDisabled: false, rowHasFallback: true, isDefaultRow: true, isProject: true, projDefDisabled: null, projDefHasFallback: null, globalRoleDisabled: null, globalRoleHasFallback: null, globalDefHasFallback: null, kind: 'configured', cls: 'is-configured', originLabel: '项目默认回退', isInherited: false },
+  { rowDisabled: false, rowHasFallback: true, isDefaultRow: false, isProject: false, projDefDisabled: null, projDefHasFallback: null, globalRoleDisabled: null, globalRoleHasFallback: null, globalDefHasFallback: null, kind: 'configured', cls: 'is-configured', originLabel: '角色指定', isInherited: false },
+  { rowDisabled: false, rowHasFallback: true, isDefaultRow: false, isProject: true, projDefDisabled: null, projDefHasFallback: null, globalRoleDisabled: null, globalRoleHasFallback: null, globalDefHasFallback: null, kind: 'configured', cls: 'is-configured', originLabel: '项目角色指定', isInherited: false },
+  // 3. Default row without override
+  { rowDisabled: false, rowHasFallback: false, isDefaultRow: true, isProject: false, projDefDisabled: null, projDefHasFallback: null, globalRoleDisabled: null, globalRoleHasFallback: null, globalDefHasFallback: null, kind: 'none', cls: 'is-muted', originLabel: '', isInherited: false },
+  { rowDisabled: false, rowHasFallback: false, isDefaultRow: true, isProject: true, projDefDisabled: null, projDefHasFallback: null, globalRoleDisabled: null, globalRoleHasFallback: null, globalDefHasFallback: true, kind: 'inherited_global_default', cls: 'is-configured is-inherited', originLabel: '继承全局默认', isInherited: true },
+  { rowDisabled: false, rowHasFallback: false, isDefaultRow: true, isProject: true, projDefDisabled: null, projDefHasFallback: null, globalRoleDisabled: null, globalRoleHasFallback: null, globalDefHasFallback: false, kind: 'none', cls: 'is-muted', originLabel: '', isInherited: false },
+  // 4. Global role row without override -> falls back to global default fallback
+  { rowDisabled: false, rowHasFallback: false, isDefaultRow: false, isProject: false, projDefDisabled: null, projDefHasFallback: null, globalRoleDisabled: null, globalRoleHasFallback: null, globalDefHasFallback: true, kind: 'inherited_global_default', cls: 'is-configured is-inherited', originLabel: '继承全局默认', isInherited: true },
+  { rowDisabled: false, rowHasFallback: false, isDefaultRow: false, isProject: false, projDefDisabled: null, projDefHasFallback: null, globalRoleDisabled: null, globalRoleHasFallback: null, globalDefHasFallback: false, kind: 'none', cls: 'is-muted', originLabel: '', isInherited: false },
+  // 5. Project role row without override -> Project Default > Global Role > Global Default
+  { rowDisabled: false, rowHasFallback: false, isDefaultRow: false, isProject: true, projDefDisabled: true, projDefHasFallback: null, globalRoleDisabled: null, globalRoleHasFallback: null, globalDefHasFallback: null, kind: 'inherited_project_disabled', cls: 'is-disabled', originLabel: '继承项目默认', isInherited: true },
+  { rowDisabled: false, rowHasFallback: false, isDefaultRow: false, isProject: true, projDefDisabled: false, projDefHasFallback: true, globalRoleDisabled: null, globalRoleHasFallback: null, globalDefHasFallback: null, kind: 'inherited_project_default', cls: 'is-configured is-inherited', originLabel: '继承项目默认', isInherited: true },
+  { rowDisabled: false, rowHasFallback: false, isDefaultRow: false, isProject: true, projDefDisabled: false, projDefHasFallback: false, globalRoleDisabled: true, globalRoleHasFallback: null, globalDefHasFallback: null, kind: 'inherited_disabled', cls: 'is-disabled', originLabel: '继承全局角色', isInherited: true },
+  { rowDisabled: false, rowHasFallback: false, isDefaultRow: false, isProject: true, projDefDisabled: false, projDefHasFallback: false, globalRoleDisabled: false, globalRoleHasFallback: true, globalDefHasFallback: null, kind: 'inherited_configured', cls: 'is-configured is-inherited', originLabel: '继承全局角色', isInherited: true },
+  { rowDisabled: false, rowHasFallback: false, isDefaultRow: false, isProject: true, projDefDisabled: false, projDefHasFallback: false, globalRoleDisabled: false, globalRoleHasFallback: false, globalDefHasFallback: true, kind: 'inherited_global_default', cls: 'is-configured is-inherited', originLabel: '继承全局默认', isInherited: true },
+  { rowDisabled: false, rowHasFallback: false, isDefaultRow: false, isProject: true, projDefDisabled: false, projDefHasFallback: false, globalRoleDisabled: false, globalRoleHasFallback: false, globalDefHasFallback: false, kind: 'none', cls: 'is-muted', originLabel: '', isInherited: false },
 ];
 
 export function resolveEffectiveProviderFallback({
   rowFailoverStrategy = '',
   rowFallbackProvider = '',
   rowFallbackModel = '',
+  isDefaultRow = false,
   isProject = false,
-  projAutoDisablesFallback = false,
+  projDefFailoverStrategy = '',
+  projDefFallbackProvider = '',
+  projDefFallbackModel = '',
   globalRoleFailoverStrategy = '',
   globalRoleFallbackProvider = '',
   globalRoleFallbackModel = '',
+  globalDefFallbackProvider = '',
+  globalDefFallbackModel = '',
 } = {}) {
   const rs = normStr(rowFailoverStrategy).toLowerCase();
   const rfp = normStr(rowFallbackProvider);
   const rfm = normStr(rowFallbackModel);
+  const pds = normStr(projDefFailoverStrategy).toLowerCase();
+  const pdfp = normStr(projDefFallbackProvider);
+  const pdfm = normStr(projDefFallbackModel);
   const gs = normStr(globalRoleFailoverStrategy).toLowerCase();
   const gfp = normStr(globalRoleFallbackProvider);
   const gfm = normStr(globalRoleFallbackModel);
+  const gdfp = normStr(globalDefFallbackProvider);
+  const gdfm = normStr(globalDefFallbackModel);
 
   const rowDisabled = rs === 'disabled' || rs === 'none';
   const rowHasFallback = Boolean(rfp);
+  const projDefDisabled = pds === 'disabled' || pds === 'none';
+  const projDefHasFallback = Boolean(pdfp);
   const globalRoleDisabled = gs === 'disabled' || gs === 'none';
   const globalRoleHasFallback = Boolean(gfp);
+  const globalDefHasFallback = Boolean(gdfp);
 
   const matched = PROVIDER_EFFECTIVE_FALLBACK_TABLE.filter((r) => (
     matchBoolOpt(r.rowDisabled, rowDisabled)
     && matchBoolOpt(r.rowHasFallback, rowHasFallback)
+    && matchBoolOpt(r.isDefaultRow, Boolean(isDefaultRow))
     && matchBoolOpt(r.isProject, Boolean(isProject))
-    && matchBoolOpt(r.projAutoDisablesFallback, Boolean(projAutoDisablesFallback))
+    && matchBoolOpt(r.projDefDisabled, projDefDisabled)
+    && matchBoolOpt(r.projDefHasFallback, projDefHasFallback)
     && matchBoolOpt(r.globalRoleDisabled, globalRoleDisabled)
     && matchBoolOpt(r.globalRoleHasFallback, globalRoleHasFallback)
+    && matchBoolOpt(r.globalDefHasFallback, globalDefHasFallback)
   ));
   if (matched.length !== 1) {
     throw new Error(`PROVIDER_EFFECTIVE_FALLBACK_TABLE partition violation (${matched.length})`);
   }
   const rule = matched[0];
   let text = '—';
-  if (rule.kind === 'disabled' || rule.kind === 'auto_disabled' || rule.kind === 'inherited_disabled') {
+  if (rule.kind === 'disabled' || rule.kind === 'inherited_project_disabled' || rule.kind === 'inherited_disabled') {
     text = '禁用';
   } else if (rule.kind === 'configured') {
     text = `→ ${formatProvModel(rfp, rfm)}`;
+  } else if (rule.kind === 'inherited_project_default') {
+    text = `→ ${formatProvModel(pdfp, pdfm)}`;
   } else if (rule.kind === 'inherited_configured') {
     text = `→ ${formatProvModel(gfp, gfm)}`;
+  } else if (rule.kind === 'inherited_global_default') {
+    text = `→ ${formatProvModel(gdfp, gdfm)}`;
   }
   return {
     kind: rule.kind,

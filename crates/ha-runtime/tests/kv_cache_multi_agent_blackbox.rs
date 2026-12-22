@@ -641,6 +641,8 @@ async fn blackbox_anthropic_cross_project_bp1_and_dynamic_wrapper_breakpoints() 
     rt.update_provider_defaults(
         Some("ant-http".into()),
         Some("claude-sonnet-4".into()),
+        None,
+        None,
         BTreeMap::new(),
     )
     .unwrap();

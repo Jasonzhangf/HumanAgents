@@ -11326,12 +11326,21 @@ details.live-zone[open] .live-zone-fold-hint {
   opacity: 0.55;
 }
 .prov-col-role {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   white-space: nowrap;
   color: #f4f4f5;
   font-weight: 500;
+}
+.prov-role-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.prov-col-model,
+.prov-col-fb {
+  min-width: 140px;
+}
+.prov-pool-table {
+  min-width: 520px;
 }
 .prov-cell-btn {
   display: inline-flex;
@@ -11358,7 +11367,8 @@ details.live-zone[open] .live-zone-fold-hint {
   color: rgba(244, 244, 245, 0.72);
 }
 .prov-cell-val {
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 .prov-origin-tag {
   display: inline-flex;
@@ -11542,6 +11552,83 @@ details.live-zone[open] .live-zone-fold-hint {
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 10px;
   padding: 4px;
+}
+@media (max-width: 759px) {
+  .prov-table-wrap {
+    border: none;
+    background: transparent;
+    overflow-x: visible;
+  }
+  .prov-matrix-table,
+  .prov-matrix-table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+  }
+  .prov-matrix-table thead {
+    display: none;
+  }
+  .prov-matrix-table tr.prov-matrix-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    background: rgba(255, 255, 255, 0.025);
+  }
+  .prov-matrix-table tr.prov-matrix-row td {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0;
+    border-bottom: none;
+    min-width: 0;
+    width: 100%;
+  }
+  .prov-matrix-table tr.prov-matrix-row td.prov-col-role {
+    padding-bottom: 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .prov-matrix-table tr.prov-matrix-row td.is-empty-mobile {
+    display: none;
+  }
+  .prov-matrix-table tr.prov-matrix-row td[data-label]::before {
+    content: attr(data-label);
+    flex: 0 0 58px;
+    color: rgba(244, 244, 245, 0.52);
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  .prov-matrix-table tr.prov-matrix-row .prov-cell-btn {
+    flex: 1;
+    min-width: 0;
+    width: 100%;
+    justify-content: flex-start;
+    padding: 5px 8px;
+    background: rgba(255, 255, 255, 0.03);
+    border-color: rgba(255, 255, 255, 0.08);
+  }
+  .prov-matrix-table tr.prov-popover-row,
+  .prov-matrix-table tr.prov-more-roles-row {
+    display: block;
+    width: 100%;
+  }
+  .prov-matrix-table tr.prov-popover-row td,
+  .prov-matrix-table tr.prov-more-roles-row td {
+    display: block;
+    width: 100%;
+    border-bottom: none;
+  }
+  .prov-table-wrap:has(.prov-pool-table) {
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    background: rgba(255, 255, 255, 0.02);
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
 }
 @media (max-width: 639px) {
   .prov-two-col-body,

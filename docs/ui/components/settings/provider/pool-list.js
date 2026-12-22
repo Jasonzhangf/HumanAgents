@@ -44,6 +44,8 @@ export function createPoolListRenderer(state) {
     const pool = Array.isArray(data?.pool) ? data.pool : [];
     const defaultProvider = data?.defaultProvider || '';
     const defaultModel = data?.defaultModel || '';
+    const defaultFallbackProvider = data?.defaultFallbackProvider || '';
+    const defaultFallbackModel = data?.defaultFallbackModel || '';
     const subDefaults = data?.subagentDefaults || {};
     const projectOverrides = data?.projectOverrides || {};
     const imageGenCfg = data?.imageGeneration || { autoDeliverToMobile: true, providerProtocols: {} };
@@ -83,10 +85,18 @@ export function createPoolListRenderer(state) {
     if (!state.routingDraft) {
       const srcDefaultProv = isProjectScope ? (activeOverride?.defaultProvider || '') : defaultProvider;
       const srcDefaultModel = isProjectScope ? (activeOverride?.defaultModel || '') : defaultModel;
+      const srcDefaultFbProv = isProjectScope ? (activeOverride?.defaultFallbackProvider || '') : defaultFallbackProvider;
+      const srcDefaultFbModel = isProjectScope ? (activeOverride?.defaultFallbackModel || '') : defaultFallbackModel;
+      const rawDefFbStrat = isProjectScope
+        ? String(activeOverride?.defaultFailoverStrategy || '').trim().toLowerCase()
+        : (defaultFallbackProvider ? 'on_failure' : '');
       const srcSubMap = isProjectScope ? (activeOverride?.subagentDefaults || {}) : subDefaults;
       const draftSlots = {
         defaultProvider: srcDefaultProv,
         defaultModel: srcDefaultModel,
+        defaultFallbackProvider: srcDefaultFbProv,
+        defaultFallbackModel: srcDefaultFbModel,
+        defaultFailoverStrategy: rawDefFbStrat === 'none' ? 'disabled' : rawDefFbStrat,
         imageGeneration: {
           outputDir: imageGenCfg.outputDir || '',
           autoDeliverToMobile: imageGenCfg.autoDeliverToMobile !== false,
@@ -223,9 +233,9 @@ export function createPoolListRenderer(state) {
             provider: state.routingDraft.defaultProvider || '',
             model: state.routingDraft.defaultModel || '',
             effort: '',
-            fallbackProvider: '',
-            fallbackModel: '',
-            failoverStrategy: '',
+            fallbackProvider: state.routingDraft.defaultFallbackProvider || '',
+            fallbackModel: state.routingDraft.defaultFallbackModel || '',
+            failoverStrategy: state.routingDraft.defaultFailoverStrategy || '',
           }
         : (state.routingDraft[slotKey] || {
             provider: '',
@@ -240,6 +250,9 @@ export function createPoolListRenderer(state) {
       const globalSlot = getGlobalSlot(slotKey);
       const projDefProv = isProjectScope ? (state.routingDraft.defaultProvider || '') : '';
       const projDefModel = isProjectScope ? (state.routingDraft.defaultModel || '') : '';
+      const projDefFbProv = isProjectScope ? (state.routingDraft.defaultFallbackProvider || '') : '';
+      const projDefFbModel = isProjectScope ? (state.routingDraft.defaultFallbackModel || '') : '';
+      const projDefFbStrat = isProjectScope ? (state.routingDraft.defaultFailoverStrategy || '') : '';
 
       const routeInput = {
         scopeKind,
@@ -265,22 +278,20 @@ export function createPoolListRenderer(state) {
       });
       const isDisabled = slotObj.failoverStrategy === 'disabled';
       const hasFallback = Boolean(slotObj.fallbackProvider);
-      const projDefOverridesThisRole = isProjectScope && !isDefaultRow && doesProjectDefaultOverrideRole({
-        projDefProvider: projDefProv,
-        projDefModel: projDefModel,
-        globalRoleProvider: globalSlot?.provider || '',
-        globalDefProvider: defaultProvider,
-      });
-      const rowOverridesPrimary = isProjectScope && !isDefaultRow && Boolean(slotObj.provider || slotObj.model);
       const fbMeta = resolveEffectiveProviderFallback({
         rowFailoverStrategy: slotObj.failoverStrategy,
         rowFallbackProvider: slotObj.fallbackProvider,
         rowFallbackModel: slotObj.fallbackModel,
+        isDefaultRow,
         isProject: isProjectScope,
-        projAutoDisablesFallback: projDefOverridesThisRole || (rowOverridesPrimary && !hasFallback && !isDisabled),
+        projDefFailoverStrategy: projDefFbStrat,
+        projDefFallbackProvider: projDefFbProv,
+        projDefFallbackModel: projDefFbModel,
         globalRoleFailoverStrategy: globalSlot?.failoverStrategy || '',
         globalRoleFallbackProvider: globalSlot?.fallbackProvider || '',
         globalRoleFallbackModel: globalSlot?.fallbackModel || '',
+        globalDefFallbackProvider: defaultFallbackProvider,
+        globalDefFallbackModel: defaultFallbackModel,
       });
 
       const modelOriginHtml = routeMeta.hasEffective && routeMeta.originLabel
@@ -290,7 +301,7 @@ export function createPoolListRenderer(state) {
         ? `<span class="prov-origin-tag is-inherited">${esc(effMeta.originLabel)}</span>`
         : '';
       const fbOriginHtml = fbMeta.originLabel
-        ? `<span class="prov-origin-tag is-inherited">${esc(fbMeta.originLabel)}</span>`
+        ? `<span class="prov-origin-tag${fbMeta.isInherited ? ' is-inherited' : ' is-explicit'}">${esc(fbMeta.originLabel)}</span>`
         : '';
 
       const modelBtnCls = !routeMeta.hasEffective
@@ -307,19 +318,17 @@ export function createPoolListRenderer(state) {
         : (slotErr ? `<span class="prov-cell-err" title="${esc(slotErr)}">● 失败</span>` : '');
 
       const mainRow = `<tr class="prov-matrix-row${slotErr ? ' has-err' : ''}" data-route-row="${esc(slotKey)}">
-        <td class="prov-col-role"><span>${esc(label)}</span>${imgGearBtn}${statusBadge}</td>
-        <td class="prov-col-model">
+        <td class="prov-col-role"><div class="prov-role-inner"><span>${esc(label)}</span>${imgGearBtn}${statusBadge}</div></td>
+        <td class="prov-col-model" data-label="模型">
           <button type="button" class="prov-cell-btn${modelBtnCls}" data-open-route-popover="model" data-slot-key="${esc(slotKey)}" data-cur-prov="${esc(routeMeta.effectiveProvider)}"><span class="prov-cell-val">${esc(routeMeta.displayValue)}</span>${modelOriginHtml}</button>
         </td>
-        <td class="prov-col-effort">
+        <td class="prov-col-effort${isDefaultRow ? ' is-empty-mobile' : ''}" data-label="思考档位">
           ${isDefaultRow
             ? '<span class="prov-cell-static is-muted">—</span>'
             : `<button type="button" class="prov-cell-btn${effMeta.isMuted ? ' is-muted' : ''}" data-open-route-popover="effort" data-slot-key="${esc(slotKey)}"><span class="prov-cell-val">${esc(effMeta.value)}</span>${effOriginHtml}</button>`}
         </td>
-        <td class="prov-col-fb">
-          ${isDefaultRow
-            ? '<span class="prov-cell-static is-muted">—</span>'
-            : `<button type="button" class="prov-cell-btn ${esc(fbMeta.cls)}" data-open-route-popover="fallback" data-slot-key="${esc(slotKey)}" data-cur-prov="${esc(slotObj.fallbackProvider || '')}"><span class="prov-cell-val">${esc(fbMeta.text)}</span>${fbOriginHtml}</button>`}
+        <td class="prov-col-fb" data-label="回退">
+          <button type="button" class="prov-cell-btn ${esc(fbMeta.cls)}" data-open-route-popover="fallback" data-slot-key="${esc(slotKey)}" data-cur-prov="${esc(slotObj.fallbackProvider || '')}"><span class="prov-cell-val">${esc(fbMeta.text)}</span>${fbOriginHtml}</button>
         </td>
       </tr>`;
 
@@ -344,9 +353,10 @@ export function createPoolListRenderer(state) {
           <button type="button" class="subtle-btn" data-close-route-popover="1">关闭</button>
         </div>`;
       } else if (pop.kind === 'fallback') {
+        const inheritFbLabel = (isDefaultRow && !isProjectScope) ? '无默认回退' : '继承上级';
         popInner = `<div class="prov-fb-popover">
           <div class="prov-effort-pills">
-            <button type="button" class="prov-scope-pill${!isDisabled && !hasFallback ? ' is-active' : ''}" data-pick-route-fb-mode="none" data-slot-key="${esc(slotKey)}">无备用</button>
+            <button type="button" class="prov-scope-pill${!isDisabled && !hasFallback ? ' is-active' : ''}" data-pick-route-fb-mode="none" data-slot-key="${esc(slotKey)}">${inheritFbLabel}</button>
             <button type="button" class="prov-scope-pill${isDisabled ? ' is-active' : ''}" data-pick-route-fb-mode="disabled" data-slot-key="${esc(slotKey)}">禁用回退</button>
             <span class="muted" style="font-size:11px;">或点选备用模型：</span>
           </div>

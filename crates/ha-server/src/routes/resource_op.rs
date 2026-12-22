@@ -1326,6 +1326,12 @@ struct ProviderDefaultsReq {
     default_provider: Option<String>,
     default_model: Option<String>,
     #[serde(default)]
+    default_fallback_provider: Option<String>,
+    #[serde(default)]
+    default_fallback_model: Option<String>,
+    #[serde(default)]
+    default_failover_strategy: Option<String>,
+    #[serde(default)]
     subagent_defaults: std::collections::BTreeMap<String, ha_config::SubagentDefaultConfig>,
     #[serde(default)]
     image_generation: Option<ha_config::ImageGenerationConfig>,
@@ -1386,6 +1392,7 @@ fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
                         .runtime
                         .validate_provider_routing_with_probe(
                             req.default_provider.as_deref(),
+                            req.default_fallback_provider.as_deref(),
                             &req.subagent_defaults,
                         )
                         .await
@@ -1398,6 +1405,9 @@ fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
                     &pid,
                     req.default_provider,
                     req.default_model,
+                    req.default_fallback_provider,
+                    req.default_fallback_model,
+                    req.default_failover_strategy,
                     req.subagent_defaults,
                     req.clear_project_override,
                 ) {
@@ -1431,6 +1441,7 @@ fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
                         .runtime
                         .validate_provider_routing_with_probe(
                             req.default_provider.as_deref(),
+                            None,
                             &empty_roles,
                         )
                         .await
@@ -1468,6 +1479,7 @@ fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
                     .runtime
                     .validate_provider_routing_with_probe(
                         req.default_provider.as_deref(),
+                        req.default_fallback_provider.as_deref(),
                         &req.subagent_defaults,
                     )
                     .await
@@ -1483,6 +1495,8 @@ fn op_provider_set_defaults((st, _id, body): ResourceOpCall) -> ResourceOpOutcom
                 match st.runtime.update_provider_defaults(
                     req.default_provider,
                     req.default_model,
+                    req.default_fallback_provider,
+                    req.default_fallback_model,
                     req.subagent_defaults,
                 ) {
                     Ok(mut view) => {

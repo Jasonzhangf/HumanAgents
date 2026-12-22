@@ -237,30 +237,37 @@ fn v2_provider_effective_inheritance_tables_are_mece_disjoint_partitions() {
         }
     }
 
-    // 2^6 = 64 states for effective fallback table
+    // 2^9 = 512 states for 4-tier effective fallback table
     for row_disabled in [false, true] {
         for row_has_fb in [false, true] {
-            for is_project in [false, true] {
-                for proj_auto_disables in [false, true] {
-                    for g_role_disabled in [false, true] {
-                        for g_role_has_fb in [false, true] {
-                            let hits = V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE
-                                .iter()
-                                .filter(|r| {
-                                    r.row_disabled.is_none_or(|v| v == row_disabled)
-                                        && r.row_has_fb.is_none_or(|v| v == row_has_fb)
-                                        && r.is_project.is_none_or(|v| v == is_project)
-                                        && r.proj_auto_disables
-                                            .is_none_or(|v| v == proj_auto_disables)
-                                        && r.global_role_disabled
-                                            .is_none_or(|v| v == g_role_disabled)
-                                        && r.global_role_has_fb.is_none_or(|v| v == g_role_has_fb)
-                                })
-                                .count();
-                            assert_eq!(
-                                hits, 1,
-                                "V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE must match 1 rule for r_dis={row_disabled} r_fb={row_has_fb} proj={is_project} p_auto={proj_auto_disables} g_dis={g_role_disabled} g_fb={g_role_has_fb}"
-                            );
+            for is_default_row in [false, true] {
+                for is_project in [false, true] {
+                    for proj_def_disabled in [false, true] {
+                        for proj_def_has_fb in [false, true] {
+                            for g_role_disabled in [false, true] {
+                                for g_role_has_fb in [false, true] {
+                                    for g_def_has_fb in [false, true] {
+                                        let hits = V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE
+                                            .iter()
+                                            .filter(|r| {
+                                                r.row_disabled.is_none_or(|v| v == row_disabled)
+                                                    && r.row_has_fb.is_none_or(|v| v == row_has_fb)
+                                                    && r.is_default_row.is_none_or(|v| v == is_default_row)
+                                                    && r.is_project.is_none_or(|v| v == is_project)
+                                                    && r.proj_def_disabled.is_none_or(|v| v == proj_def_disabled)
+                                                    && r.proj_def_has_fb.is_none_or(|v| v == proj_def_has_fb)
+                                                    && r.global_role_disabled.is_none_or(|v| v == g_role_disabled)
+                                                    && r.global_role_has_fb.is_none_or(|v| v == g_role_has_fb)
+                                                    && r.global_def_has_fb.is_none_or(|v| v == g_def_has_fb)
+                                            })
+                                            .count();
+                                        assert_eq!(
+                                            hits, 1,
+                                            "V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE must match 1 rule for r_dis={row_disabled} r_fb={row_has_fb} def={is_default_row} proj={is_project} pd_dis={proj_def_disabled} pd_fb={proj_def_has_fb} g_dis={g_role_disabled} g_fb={g_role_has_fb} gd_fb={g_def_has_fb}"
+                                        );
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -350,7 +357,9 @@ fn v2_provider_routing_displays_effective_model_and_accurate_inheritance_origin(
     assert!(c7_fi.contains("继承项目默认"), "FIClash non-overridden roles must show 继承项目默认");
     assert!(!c7_fi.contains(">继承全局<"), "Must not render vague bare 继承全局 label");
     assert!(c7_fi.contains("继承全局角色"), "FIClash worker effort must indicate 继承全局角色");
-    assert!(c7_fi.contains("随项目覆盖禁用"), "FIClash worker fallback must show 随项目覆盖禁用");
+    assert!(c7_fi.contains("→ codex-main / gpt-5.3-codex"), "FIClash worker fallback must inherit global role fallback instead of auto-disabling");
+    assert!(c7_fi.contains(r#"data-bop="provider_ui:fallback:open_cell" data-bop-arg1="default""#), "default row fallback must be clickable in V2");
+    assert!(c7_fi.contains(r#"data-label="回退""#), "V2 table cells must include mobile data-label attributes");
 
     // Opening worker model picker shows accurate inherit preview target.
     bop("provider_ui", "model", "open_cell", "worker", "omlx-local", "");

@@ -277,7 +277,21 @@ pub(super) fn load_provider_sections(
                 .or_else(|| get_str(sec, "default_model"))
                 .or_else(|| get_str(sec, "model"))
                 .map(ToString::to_string);
-            if p_def_prov.is_some() || p_def_model.is_some() {
+            let p_def_fb_prov = get_str(sec, "defaultFallbackProvider")
+                .or_else(|| get_str(sec, "default_fallback_provider"))
+                .map(ToString::to_string);
+            let p_def_fb_model = get_str(sec, "defaultFallbackModel")
+                .or_else(|| get_str(sec, "default_fallback_model"))
+                .map(ToString::to_string);
+            let p_def_fb_strat = get_str(sec, "defaultFailoverStrategy")
+                .or_else(|| get_str(sec, "default_failover_strategy"))
+                .map(ToString::to_string);
+            if p_def_prov.is_some()
+                || p_def_model.is_some()
+                || p_def_fb_prov.is_some()
+                || p_def_fb_model.is_some()
+                || p_def_fb_strat.is_some()
+            {
                 let entry = project_provider_overrides
                     .entry(p_rest.to_string())
                     .or_default();
@@ -286,6 +300,15 @@ pub(super) fn load_provider_sections(
                 }
                 if p_def_model.is_some() {
                     entry.default_model = p_def_model;
+                }
+                if p_def_fb_prov.is_some() {
+                    entry.default_fallback_provider = p_def_fb_prov;
+                }
+                if p_def_fb_model.is_some() {
+                    entry.default_fallback_model = p_def_fb_model;
+                }
+                if p_def_fb_strat.is_some() {
+                    entry.default_failover_strategy = p_def_fb_strat;
                 }
             }
         }

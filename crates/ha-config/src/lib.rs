@@ -553,6 +553,8 @@ model = "claude-sonnet-4-6"
             &dir,
             Some("codex-oauth-main"),
             Some("gpt-5.4"),
+            Some("agy-native"),
+            Some("gemini-4-hydrogen"),
             &subs,
         )
         .unwrap();
@@ -568,6 +570,14 @@ model = "claude-sonnet-4-6"
             Some("codex-oauth-main")
         );
         assert_eq!(reloaded.default_model_id.as_deref(), Some("gpt-5.4"));
+        assert_eq!(
+            reloaded.default_fallback_provider_id.as_deref(),
+            Some("agy-native")
+        );
+        assert_eq!(
+            reloaded.default_fallback_model_id.as_deref(),
+            Some("gemini-4-hydrogen")
+        );
         let codex = reloaded.provider_pool.get("codex-oauth-main").unwrap();
         assert_eq!(codex.kind, "codex-oauth");
         assert_eq!(codex.protocol.as_deref(), Some("codex-responses"));
@@ -1099,6 +1109,9 @@ max_concurrency = 6
         let ov = ProjectProviderOverrideConfig {
             default_provider: Some("rcc-anthropic".into()),
             default_model: Some("claude-opus-4-6".into()),
+            default_fallback_provider: Some("omlx-local".into()),
+            default_fallback_model: Some("qwen3-32b".into()),
+            default_failover_strategy: Some("on_failure".into()),
             subagent_defaults: role_map,
         };
         update_project_provider_overrides_in_config_toml(&dir, "alpha", Some(&ov)).unwrap();
@@ -1121,6 +1134,9 @@ max_concurrency = 6
             .expect("alpha project provider override must load from TOML");
         assert_eq!(loaded.default_provider.as_deref(), Some("rcc-anthropic"));
         assert_eq!(loaded.default_model.as_deref(), Some("claude-opus-4-6"));
+        assert_eq!(loaded.default_fallback_provider.as_deref(), Some("omlx-local"));
+        assert_eq!(loaded.default_fallback_model.as_deref(), Some("qwen3-32b"));
+        assert_eq!(loaded.default_failover_strategy.as_deref(), Some("on_failure"));
         assert_eq!(
             loaded.subagent_defaults.get("worker").and_then(|c| c.provider.as_deref()),
             Some("pi-humanagent")
@@ -1173,7 +1189,7 @@ max_concurrency = 6
                 ..Default::default()
             },
         );
-        update_provider_defaults_in_config_toml(&dir, None, None, &defaults).unwrap();
+        update_provider_defaults_in_config_toml(&dir, None, None, None, None, &defaults).unwrap();
 
         let loaded = resolve_kernel_config(Some(ConfigOverrides {
             data_root: Some(dir.clone()),

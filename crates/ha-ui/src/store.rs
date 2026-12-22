@@ -202,6 +202,9 @@ pub struct ProviderPoolOption {
 pub struct ProjectProviderOverrideState {
     pub default_provider: String,
     pub default_model: String,
+    pub default_fallback_provider: String,
+    pub default_fallback_model: String,
+    pub default_failover_strategy: String,
     pub subagent_defaults: BTreeMap<String, RoleRoutingSlot>,
 }
 
@@ -816,6 +819,8 @@ pub struct UiV2AppStore {
     pub provider_pool: Vec<ProviderPoolOption>,
     pub default_provider_id: String,
     pub default_model_id: String,
+    pub default_fallback_provider: String,
+    pub default_fallback_model: String,
     pub role_routing: BTreeMap<String, RoleRoutingSlot>,
     pub project_provider_overrides: BTreeMap<String, ProjectProviderOverrideState>,
     pub provider_model: ProviderModelViewState,
@@ -946,6 +951,8 @@ impl UiV2AppStore {
             provider_pool: Vec::new(),
             default_provider_id: String::new(),
             default_model_id: String::new(),
+            default_fallback_provider: String::new(),
+            default_fallback_model: String::new(),
             role_routing: BTreeMap::new(),
             project_provider_overrides: BTreeMap::new(),
             provider_model: ProviderModelViewState::default(),
@@ -1335,6 +1342,8 @@ impl UiV2AppStore {
             provider_pool: Vec::new(),
             default_provider_id: String::new(),
             default_model_id: String::new(),
+            default_fallback_provider: String::new(),
+            default_fallback_model: String::new(),
             role_routing: BTreeMap::new(),
             project_provider_overrides: BTreeMap::new(),
             provider_model: ProviderModelViewState::default(),
