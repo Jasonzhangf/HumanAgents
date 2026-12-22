@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::{cmp, mux};
 
 // ---------------------------------------------------------------------------
 // 2. Project Center Board Column Classification Table
@@ -15,12 +17,15 @@ pub enum ProjectCenterBoardColumn {
 
 impl ProjectCenterBoardColumn {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::InProgress => "in_progress",
-            Self::PendingReview => "pending_review",
-            Self::Done => "done",
-        }
+        mux::mux2(
+            cmp::eq(self, Self::Pending),
+            "pending",
+            mux::mux2(
+                cmp::eq(self, Self::InProgress),
+                "in_progress",
+                mux::mux2(cmp::eq(self, Self::PendingReview), "pending_review", "done"),
+            ),
+        )
     }
 }
 
@@ -134,4 +139,3 @@ pub fn evaluate_project_center_board_column(
 ) -> Result<ProjectCenterBoardColumn, String> {
     evaluate_project_center_board_column_with_table(facts, PROJECT_CENTER_BOARD_COLUMN_TABLE)
 }
-

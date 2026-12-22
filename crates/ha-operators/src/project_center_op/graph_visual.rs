@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::cmp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GraphSemanticRoleKind {
@@ -15,17 +17,18 @@ pub enum GraphSemanticRoleKind {
 
 impl GraphSemanticRoleKind {
     pub fn from_role_str(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "explicit" => Self::Explicit,
-            "ceo" => Self::Ceo,
-            "implicit" => Self::Implicit,
-            "worker" => Self::Worker,
-            "reviewer" => Self::Reviewer,
-            "auditor" => Self::Auditor,
-            "patrol" => Self::Patrol,
-            "memory" => Self::Memory,
-            _ => Self::Task,
-        }
+        let normalized = raw.trim().to_ascii_lowercase();
+        let role = normalized.as_str();
+        cmp::eq(role, "explicit")
+            .then_some(Self::Explicit)
+            .or_else(|| cmp::eq(role, "ceo").then_some(Self::Ceo))
+            .or_else(|| cmp::eq(role, "implicit").then_some(Self::Implicit))
+            .or_else(|| cmp::eq(role, "worker").then_some(Self::Worker))
+            .or_else(|| cmp::eq(role, "reviewer").then_some(Self::Reviewer))
+            .or_else(|| cmp::eq(role, "auditor").then_some(Self::Auditor))
+            .or_else(|| cmp::eq(role, "patrol").then_some(Self::Patrol))
+            .or_else(|| cmp::eq(role, "memory").then_some(Self::Memory))
+            .unwrap_or(Self::Task)
     }
 }
 
@@ -37,15 +40,42 @@ pub struct GraphSemanticRoleRule {
 
 // @table:decisions object=GraphSemanticRole module=project_center_op
 pub const GRAPH_NODE_SEMANTIC_ROLE_TABLE: &[GraphSemanticRoleRule] = &[
-    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Explicit, label: "目标负责" },
-    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Ceo, label: "全局总控" },
-    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Implicit, label: "拆解编排" },
-    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Worker, label: "工程实施" },
-    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Reviewer, label: "独立审查" },
-    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Auditor, label: "深度审计" },
-    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Patrol, label: "定时巡检" },
-    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Memory, label: "记忆整理" },
-    GraphSemanticRoleRule { role: GraphSemanticRoleKind::Task, label: "任务执行" },
+    GraphSemanticRoleRule {
+        role: GraphSemanticRoleKind::Explicit,
+        label: "目标负责",
+    },
+    GraphSemanticRoleRule {
+        role: GraphSemanticRoleKind::Ceo,
+        label: "全局总控",
+    },
+    GraphSemanticRoleRule {
+        role: GraphSemanticRoleKind::Implicit,
+        label: "拆解编排",
+    },
+    GraphSemanticRoleRule {
+        role: GraphSemanticRoleKind::Worker,
+        label: "工程实施",
+    },
+    GraphSemanticRoleRule {
+        role: GraphSemanticRoleKind::Reviewer,
+        label: "独立审查",
+    },
+    GraphSemanticRoleRule {
+        role: GraphSemanticRoleKind::Auditor,
+        label: "深度审计",
+    },
+    GraphSemanticRoleRule {
+        role: GraphSemanticRoleKind::Patrol,
+        label: "定时巡检",
+    },
+    GraphSemanticRoleRule {
+        role: GraphSemanticRoleKind::Memory,
+        label: "记忆整理",
+    },
+    GraphSemanticRoleRule {
+        role: GraphSemanticRoleKind::Task,
+        label: "任务执行",
+    },
 ];
 
 pub fn resolve_graph_semantic_role(raw_role: &str) -> Result<&'static str, String> {
@@ -225,7 +255,11 @@ pub fn compute_graph_critical_path(
     use pipeline_runtime::ontology::CompositeChip;
     let ctx = GraphCriticalPathContext { nodes, edges };
     s11_graph_critical_path_plan()
-        .run(&ctx, GraphCriticalPathRequest { include_bottleneck: true })
+        .run(
+            &ctx,
+            GraphCriticalPathRequest {
+                include_bottleneck: true,
+            },
+        )
         .expect("S11GraphCriticalPathPlan is infallible")
 }
-

@@ -1,10 +1,12 @@
+// @chip:circuit-pure
 //! Pure Ontology-Bound FSM Operator for Agent Priority Inbox items (`InboxItemStatus`).
 
 use super::table_engine::{
-    declare_ontology_transitions, ontology_evaluate_transition,
-    ontology_is_op_enabled, TransitionRule,
+    declare_ontology_transitions, ontology_evaluate_transition, ontology_is_op_enabled,
+    TransitionRule,
 };
 use ha_types::InboxItemStatus;
+use pipeline_runtime::operators::{cmp, mux};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -16,14 +18,37 @@ pub enum InboxOp {
     Dismiss,
 }
 
-
 pub(crate) const INBOX_TRANSITIONS: &[TransitionRule<InboxItemStatus, InboxOp>] = &[
-    TransitionRule::new(InboxItemStatus::Queued, InboxOp::Claim, InboxItemStatus::Claimed),
-    TransitionRule::new(InboxItemStatus::Queued, InboxOp::Complete, InboxItemStatus::Done),
-    TransitionRule::new(InboxItemStatus::Queued, InboxOp::Dismiss, InboxItemStatus::Dismissed),
-    TransitionRule::new(InboxItemStatus::Claimed, InboxOp::Release, InboxItemStatus::Queued),
-    TransitionRule::new(InboxItemStatus::Claimed, InboxOp::Complete, InboxItemStatus::Done),
-    TransitionRule::new(InboxItemStatus::Claimed, InboxOp::Dismiss, InboxItemStatus::Dismissed),
+    TransitionRule::new(
+        InboxItemStatus::Queued,
+        InboxOp::Claim,
+        InboxItemStatus::Claimed,
+    ),
+    TransitionRule::new(
+        InboxItemStatus::Queued,
+        InboxOp::Complete,
+        InboxItemStatus::Done,
+    ),
+    TransitionRule::new(
+        InboxItemStatus::Queued,
+        InboxOp::Dismiss,
+        InboxItemStatus::Dismissed,
+    ),
+    TransitionRule::new(
+        InboxItemStatus::Claimed,
+        InboxOp::Release,
+        InboxItemStatus::Queued,
+    ),
+    TransitionRule::new(
+        InboxItemStatus::Claimed,
+        InboxOp::Complete,
+        InboxItemStatus::Done,
+    ),
+    TransitionRule::new(
+        InboxItemStatus::Claimed,
+        InboxOp::Dismiss,
+        InboxItemStatus::Dismissed,
+    ),
 ];
 
 declare_ontology_transitions!(
@@ -31,13 +56,16 @@ declare_ontology_transitions!(
 );
 
 fn inbox_deny_reason(_status: InboxItemStatus, op: InboxOp) -> &'static str {
-    match op {
-        InboxOp::Claim => "仅排队中（queued）条目可认领",
-        InboxOp::Release => "仅已认领（claimed）条目可释放回队列",
-        InboxOp::Complete | InboxOp::Dismiss => "条目已结束",
-    }
+    mux::mux2(
+        cmp::eq(op, InboxOp::Claim),
+        "仅排队中（queued）条目可认领",
+        mux::mux2(
+            cmp::eq(op, InboxOp::Release),
+            "仅已认领（claimed）条目可释放回队列",
+            "条目已结束",
+        ),
+    )
 }
-
 
 pub fn evaluate_inbox_transition(
     status: InboxItemStatus,
@@ -80,8 +108,17 @@ mod tests {
             InboxItemStatus::Done
         );
         assert!(evaluate_inbox_transition(InboxItemStatus::Done, InboxOp::Complete).is_err());
-        assert!(should_reclaim_stale_claimed(InboxItemStatus::Claimed, false));
-        assert!(!should_reclaim_stale_claimed(InboxItemStatus::Claimed, true));
-        assert!(!should_reclaim_stale_claimed(InboxItemStatus::Queued, false));
+        assert!(should_reclaim_stale_claimed(
+            InboxItemStatus::Claimed,
+            false
+        ));
+        assert!(!should_reclaim_stale_claimed(
+            InboxItemStatus::Claimed,
+            true
+        ));
+        assert!(!should_reclaim_stale_claimed(
+            InboxItemStatus::Queued,
+            false
+        ));
     }
 }
