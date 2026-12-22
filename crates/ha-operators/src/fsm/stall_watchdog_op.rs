@@ -271,9 +271,9 @@ pub fn is_execution_activity_event(event_kind: &str) -> bool {
 #[serde(rename_all = "snake_case")]
 pub enum ZombieCoordState {
     FreshOrHumanWait,
+    ReadyEscalateHumanTimeoutCeo,
     CooldownActive,
     ReadyWakeOwner,
-    ReadyEscalateCeo,
     ExhaustedTimeout,
 }
 
@@ -282,18 +282,34 @@ pub enum ZombieCoordState {
 pub enum ZombieCoordOp {
     Noop,
     WakeOwner,
-    EscalateCeo,
+    EscalateHumanTimeoutToCeo,
     ConvergeFailed,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct ZombieCoordFacts {
     pub requires_human: bool,
+    pub human_wait_ceo_timeout_eligible: bool,
     pub has_live_adjudication: bool,
     pub prev_attempts: u32,
     pub cooldown_elapsed: bool,
 }
 
+impl ZombieCoordFacts {
+    pub const fn internal_blocked(
+        has_live_adjudication: bool,
+        prev_attempts: u32,
+        cooldown_elapsed: bool,
+    ) -> Self {
+        Self {
+            requires_human: false,
+            human_wait_ceo_timeout_eligible: false,
+            has_live_adjudication,
+            prev_attempts,
+            cooldown_elapsed,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ZombieCoordAttemptCount {
@@ -307,6 +323,7 @@ enum ZombieCoordAttemptCount {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ZombieCoordRule {
     requires_human: Option<bool>,
+    human_wait_ceo_timeout_eligible: Option<bool>,
     has_live_adjudication: Option<bool>,
     attempt_count: ZombieCoordAttemptCount,
     cooldown_elapsed: Option<bool>,
@@ -316,9 +333,22 @@ struct ZombieCoordRule {
 }
 
 // @table:decisions object=ZombieCoord module=stall-watchdog
+// Internal non-human blocked tasks NEVER escalate to CEO (wake owner up to limit, then ConvergeFailed).
+// Human-wait interactions on non-global Explicit agents escalate to CEO ONCE after timeout.
 const ZOMBIE_COORD_TABLE: &[ZombieCoordRule] = &[
     ZombieCoordRule {
         requires_human: Some(true),
+        human_wait_ceo_timeout_eligible: Some(true),
+        has_live_adjudication: None,
+        attempt_count: ZombieCoordAttemptCount::Any,
+        cooldown_elapsed: None,
+        state: ZombieCoordState::ReadyEscalateHumanTimeoutCeo,
+        op: ZombieCoordOp::EscalateHumanTimeoutToCeo,
+        next: ZombieCoordState::FreshOrHumanWait,
+    },
+    ZombieCoordRule {
+        requires_human: Some(true),
+        human_wait_ceo_timeout_eligible: Some(false),
         has_live_adjudication: None,
         attempt_count: ZombieCoordAttemptCount::Any,
         cooldown_elapsed: None,
@@ -328,6 +358,7 @@ const ZOMBIE_COORD_TABLE: &[ZombieCoordRule] = &[
     },
     ZombieCoordRule {
         requires_human: Some(false),
+        human_wait_ceo_timeout_eligible: None,
         has_live_adjudication: Some(true),
         attempt_count: ZombieCoordAttemptCount::Any,
         cooldown_elapsed: None,
@@ -337,6 +368,7 @@ const ZOMBIE_COORD_TABLE: &[ZombieCoordRule] = &[
     },
     ZombieCoordRule {
         requires_human: Some(false),
+        human_wait_ceo_timeout_eligible: None,
         has_live_adjudication: Some(false),
         attempt_count: ZombieCoordAttemptCount::Positive,
         cooldown_elapsed: Some(false),
@@ -346,6 +378,7 @@ const ZOMBIE_COORD_TABLE: &[ZombieCoordRule] = &[
     },
     ZombieCoordRule {
         requires_human: Some(false),
+        human_wait_ceo_timeout_eligible: None,
         has_live_adjudication: Some(false),
         attempt_count: ZombieCoordAttemptCount::AtOrAboveLimit,
         cooldown_elapsed: Some(true),
@@ -355,6 +388,7 @@ const ZOMBIE_COORD_TABLE: &[ZombieCoordRule] = &[
     },
     ZombieCoordRule {
         requires_human: Some(false),
+        human_wait_ceo_timeout_eligible: None,
         has_live_adjudication: Some(false),
         attempt_count: ZombieCoordAttemptCount::Zero,
         cooldown_elapsed: None,
@@ -364,11 +398,12 @@ const ZOMBIE_COORD_TABLE: &[ZombieCoordRule] = &[
     },
     ZombieCoordRule {
         requires_human: Some(false),
+        human_wait_ceo_timeout_eligible: None,
         has_live_adjudication: Some(false),
         attempt_count: ZombieCoordAttemptCount::PositiveBelowLimit,
         cooldown_elapsed: Some(true),
-        state: ZombieCoordState::ReadyEscalateCeo,
-        op: ZombieCoordOp::EscalateCeo,
+        state: ZombieCoordState::ReadyWakeOwner,
+        op: ZombieCoordOp::WakeOwner,
         next: ZombieCoordState::CooldownActive,
     },
 ];
@@ -376,6 +411,9 @@ const ZOMBIE_COORD_TABLE: &[ZombieCoordRule] = &[
 fn zombie_coord_rule_matches(rule: &ZombieCoordRule, facts: &ZombieCoordFacts) -> bool {
     rule.requires_human
         .is_none_or(|value| value == facts.requires_human)
+        && rule
+            .human_wait_ceo_timeout_eligible
+            .is_none_or(|value| value == facts.human_wait_ceo_timeout_eligible)
         && rule
             .has_live_adjudication
             .is_none_or(|value| value == facts.has_live_adjudication)
@@ -1169,8 +1207,8 @@ pub struct ReviewWakeupRetryRule {
 /// @table:decisions object=ReviewWakeupRetryPolicy module=stall-watchdog
 /// Disjoint 10-row (64-cell exhaustive) policy for unsettled `ReadyForReview` wakeups:
 ///   busy/human-waiting -> Skip (never consume retry attempts);
-///   Zero / MidRetry -> DeliverToOwner (cooldown-gated after attempt 0);
-///   FinalRetry -> EscalateToCeo for non-CEO owners, DeliverToOwner for CEO;
+///   Zero / MidRetry / FinalRetry -> DeliverToOwner (cooldown-gated after attempt 0;
+///     single-project RFR NEVER bypasses the owning Explicit Agent to escalate to global:ceo);
 ///   Exhausted -> ConvergeFailed after cooldown (never Skip forever).
 pub const REVIEW_WAKEUP_RETRY_POLICY_TABLE: &[ReviewWakeupRetryRule] = &[
     ReviewWakeupRetryRule {
@@ -1219,7 +1257,7 @@ pub const REVIEW_WAKEUP_RETRY_POLICY_TABLE: &[ReviewWakeupRetryRule] = &[
         target_owner_is_ceo: Some(false),
         attempt_bucket: Some(ReviewWakeupAttemptBucket::FinalRetry),
         cooldown_elapsed: Some(true),
-        action: ReviewWakeupRetryAction::EscalateToCeo,
+        action: ReviewWakeupRetryAction::DeliverToOwner,
     },
     ReviewWakeupRetryRule {
         target_owner_is_busy: Some(false),
@@ -1488,45 +1526,38 @@ mod tests {
 
 
     #[test]
-    fn zombie_coord_table_drives_owner_wake_ceo_escalation_and_timeout_convergence() {
+    fn zombie_coord_table_drives_owner_wake_human_timeout_ceo_and_timeout_convergence() {
         let human = ZombieCoordFacts {
             requires_human: true,
+            human_wait_ceo_timeout_eligible: false,
             has_live_adjudication: false,
             prev_attempts: 0,
             cooldown_elapsed: true,
         };
         assert_eq!(evaluate_zombie_coord_step(&human).1, ZombieCoordOp::Noop);
 
-        let first = ZombieCoordFacts {
-            requires_human: false,
+        let human_timeout = ZombieCoordFacts {
+            requires_human: true,
+            human_wait_ceo_timeout_eligible: true,
             has_live_adjudication: false,
             prev_attempts: 0,
             cooldown_elapsed: true,
         };
+        assert_eq!(
+            evaluate_zombie_coord_step(&human_timeout).1,
+            ZombieCoordOp::EscalateHumanTimeoutToCeo
+        );
+
+        let first = ZombieCoordFacts::internal_blocked(false, 0, true);
         assert_eq!(evaluate_zombie_coord_step(&first).1, ZombieCoordOp::WakeOwner);
 
-        let cooling = ZombieCoordFacts {
-            requires_human: false,
-            has_live_adjudication: false,
-            prev_attempts: 1,
-            cooldown_elapsed: false,
-        };
+        let cooling = ZombieCoordFacts::internal_blocked(false, 1, false);
         assert_eq!(evaluate_zombie_coord_step(&cooling).1, ZombieCoordOp::Noop);
 
-        let second = ZombieCoordFacts {
-            requires_human: false,
-            has_live_adjudication: false,
-            prev_attempts: 1,
-            cooldown_elapsed: true,
-        };
-        assert_eq!(evaluate_zombie_coord_step(&second).1, ZombieCoordOp::EscalateCeo);
+        let second = ZombieCoordFacts::internal_blocked(false, 1, true);
+        assert_eq!(evaluate_zombie_coord_step(&second).1, ZombieCoordOp::WakeOwner);
 
-        let exhausted = ZombieCoordFacts {
-            requires_human: false,
-            has_live_adjudication: false,
-            prev_attempts: 2,
-            cooldown_elapsed: true,
-        };
+        let exhausted = ZombieCoordFacts::internal_blocked(false, 2, true);
         assert_eq!(
             evaluate_zombie_coord_step(&exhausted).1,
             ZombieCoordOp::ConvergeFailed

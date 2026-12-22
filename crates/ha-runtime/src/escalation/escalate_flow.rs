@@ -94,6 +94,27 @@ impl KernelRuntime {
             snap.creator_id.as_deref(),
             "",
         );
+        let caller_proj = snap
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && !ha_types::is_global_project(p))
+            .or_else(|| {
+                snap.agent_key
+                    .as_deref()
+                    .map(ha_types::project_id_from_agent_key)
+                    .filter(|p| !p.is_empty() && !ha_types::is_global_project(p))
+            });
+        if let Some(proj) = caller_proj {
+            if !fast.is_empty()
+                && !ha_types::is_ceo_agent(&fast)
+                && ha_types::canonical_project_id(ha_types::project_id_from_agent_key(&fast))
+                    == ha_types::canonical_project_id(proj)
+            {
+                return Ok(fast);
+            }
+            return Ok(ha_types::default_explicit_agent_for_project(proj));
+        }
         if !fast.is_empty() {
             Ok(fast)
         } else {

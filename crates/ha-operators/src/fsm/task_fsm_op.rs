@@ -862,8 +862,8 @@ fn task_guard(snap: &TaskSnapshot, op: TaskOp, ctx: &TaskOpContext) -> Result<()
         )),
         Some(GuardAction::Resolve(decision)) => {
             let ap = snap.pending_approval.as_ref().expect("pending approval");
-            approval_policy_op::authorize_approval_resolution(
-                ctx.approval_channel.expect("approval channel"), decision, ap.requires_human,
+            approval_policy_op::authorize_approval_resolution_with_role(
+                ctx.approval_channel.expect("approval channel"), ctx.caller_role, decision, ap.requires_human,
                 &ap.current_approver, &ap.requested_by, ap.blocked_capability,
             ).map(|_| ())
         }

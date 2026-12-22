@@ -1,7 +1,7 @@
 use super::{err_outcome, err_text, ok_payload, BoxToolFuture, DispatchArgsExt, KernelToolCtx};
 use ha_operators::fsm::AgentErrorCode;
 use ha_operators::task_ops::task_handoff_op;
-use ha_types::{JournalSink, TaskStage, DEFAULT_CEO_AGENT_KEY};
+use ha_types::{JournalSink, TaskStage};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -379,7 +379,38 @@ pub(super) fn op_task_handoff(ctx: &KernelToolCtx<'_>) -> Result<String, String>
     let existing = ctx.rt.get_task(tid).ok_or_else(|| {
         err_text(AgentErrorCode::ResourceNotFound, &format!("unknown task: {tid}"))
     })?;
-    let to = ctx.args.trimmed_or("toOwner", DEFAULT_CEO_AGENT_KEY);
+    let to = ctx.args.trimmed("toOwner").ok_or_else(|| {
+        err_text(
+            AgentErrorCode::InvalidInput,
+            "task.handoff 缺少必填参数 toOwner（禁止缺省默认移交给 global:ceo）。",
+        )
+    })?;
+    let caller_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
+    let target_role = ha_types::ConsoleAgentRole::from_agent_key(to);
+    let caller_proj_raw = ha_types::project_id_from_agent_key(ctx.holder);
+    let caller_proj = if !caller_proj_raw.is_empty() {
+        caller_proj_raw
+    } else {
+        ctx.snap.project_id.as_deref().unwrap_or("")
+    };
+    if target_role == ha_types::ConsoleAgentRole::Ceo
+        && !ha_types::is_global_project(caller_proj)
+        && (ctx.snap.subagent_role.is_some()
+            || !ha_operators::fsm::lookup_scope_visibility(caller_role).can_submit_to_ceo)
+    {
+        let explicit_key = if !caller_proj.is_empty() {
+            ha_types::default_explicit_agent_for_project(caller_proj)
+        } else {
+            "本项目显式 Agent".to_string()
+        };
+        return Err(err_text(
+            AgentErrorCode::CrossProjectAccessDenied,
+            &format!(
+                "CEO 升级边界红线：内部子 Agent / 隐式 Agent（{}）禁止跨过本项目显式 Agent（{explicit_key}）直接向 global:ceo 移交任务。",
+                ctx.holder
+            ),
+        ));
+    }
     let stage: TaskStage = ctx.args.parse("stage").unwrap_or(TaskStage::ReadyForReview);
     let reason = ctx.args.str("reason");
     let manager_advisory = ctx

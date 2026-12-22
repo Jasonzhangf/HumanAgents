@@ -674,12 +674,27 @@ fn is_task_or_parent_paused(snap: &TaskSnapshot, ctx: &ZombieDeadlockContext<'_>
     ])
 }
 
-/// Compact hot-port input (`24B <= 64B`) for `S7ZombieAndSwarmDeadlockPlan`.
+/// Compact hot-port input (`32B <= 64B`) for `S7ZombieAndSwarmDeadlockPlan`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ZombieDeadlockPlanRequest {
     pub now_epoch_secs: i64,
     pub zombie_threshold_secs: u64,
     pub swarm_leader_min_idle_secs: u64,
+    pub human_wait_ceo_timeout_secs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HumanTimeoutCeoEscalationPlan {
+    pub task_id: String,
+    pub project_id: String,
+    pub explicit_agent: String,
+    pub approval_id: String,
+    pub retry_key: String,
+    pub has_blocked_capability: bool,
+    pub idle_secs: i64,
+    pub question: String,
+    pub options: Vec<String>,
+    pub notice: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -733,6 +748,7 @@ pub struct SwarmRootLeaderDeadlockPlan {
 pub struct ZombieDeadlockPlanOutput {
     pub converge_failed: Vec<ZombieConvergeFailedPlan>,
     pub blocked_wakes: Vec<ZombieBlockedWakePlan>,
+    pub human_timeout_ceo_escalations: Vec<HumanTimeoutCeoEscalationPlan>,
     pub alive_parent_review_wakes: Vec<ZombieAliveParentReviewWakePlan>,
     pub hub_notices: Vec<ZombieHubNoticePlan>,
     pub re_enqueue_task_ids: Vec<String>,
@@ -749,7 +765,7 @@ enum ZombieCoordRoute {
     Skip,
     ConvergeFailed,
     WakeBaseOwner,
-    WakeCeo,
+    EscalateHumanTimeoutToCeo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -773,8 +789,8 @@ const ZOMBIE_COORD_OP_ROUTE_TABLE: &[ZombieCoordRouteRow] = &[
         route: ZombieCoordRoute::WakeBaseOwner,
     },
     ZombieCoordRouteRow {
-        op: ZombieCoordOp::EscalateCeo,
-        route: ZombieCoordRoute::WakeCeo,
+        op: ZombieCoordOp::EscalateHumanTimeoutToCeo,
+        route: ZombieCoordRoute::EscalateHumanTimeoutToCeo,
     },
 ];
 
@@ -798,19 +814,65 @@ fn is_adjudication_task_status(status: TaskStatus) -> bool {
     )
 }
 
+fn human_wait_idle_window_at(
+    snap: &TaskSnapshot,
+    now: DateTime<Utc>,
+    threshold_secs: u64,
+) -> Option<(i64, bool)> {
+    let anchor_str = snap
+        .pending_approval
+        .as_ref()
+        .map(|a| a.created_at.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(snap.updated_at.as_str());
+    let dt = DateTime::parse_from_rfc3339(anchor_str).ok()?;
+    let now_ms = now.timestamp_millis().max(0) as u64;
+    let anchor_ms = dt.with_timezone(&Utc).timestamp_millis().max(0) as u64;
+    let outcome = eval_shared_time_window(now_ms, anchor_ms, threshold_secs.saturating_mul(1000));
+    Some(((outcome.elapsed_ms / 1000) as i64, outcome.expired))
+}
+
 fn record_blocked_zombie_candidate(
     ctx: &ZombieDeadlockContext<'_>,
     snap: &TaskSnapshot,
     idle_secs: i64,
     now_unix: i64,
     retry_cooldown_secs: u64,
+    human_wait_ceo_timeout_expired: bool,
     out: &mut ZombieDeadlockPlanOutput,
 ) {
     let tid = &snap.task_id;
-    let requires_human = snap
-        .pending_approval
-        .as_ref()
-        .is_some_and(|a| a.requires_human);
+    let approval_opt = snap.pending_approval.as_ref();
+    let requires_human = approval_opt.is_some_and(|a| a.requires_human);
+    let proj_opt = snap
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !ha_types::is_global_project(p));
+    let requester_key = approval_opt
+        .map(|a| a.requested_by.as_str())
+        .or(snap.agent_key.as_deref())
+        .unwrap_or("");
+    let requester_is_non_global_explicit = cmp::eq(
+        ha_types::ConsoleAgentRole::from_agent_key(requester_key),
+        ha_types::ConsoleAgentRole::Explicit,
+    );
+    let current_approver_is_human =
+        approval_opt.is_some_and(|a| cmp::eq(a.current_approver.as_str(), "human"));
+    let approval_id = approval_opt
+        .map(|a| a.approval_id.as_str())
+        .unwrap_or("");
+    let human_retry_key = format!("human-wait-ceo:{tid}:{approval_id}");
+    let already_escalated_to_ceo = ctx.patrol_woken_parents.contains_key(&human_retry_key);
+    let human_wait_ceo_timeout_eligible = logic::all(&[
+        requires_human,
+        proj_opt.is_some(),
+        requester_is_non_global_explicit,
+        current_approver_is_human,
+        human_wait_ceo_timeout_expired,
+        logic::not(already_escalated_to_ceo),
+    ]);
+
     let target_tag = format!("[{tid}]");
     let has_live_adjudication = ctx.tasks.values().any(|t| {
         logic::all(&[
@@ -832,6 +894,7 @@ fn record_blocked_zombie_candidate(
         .unwrap_or((0, 0));
     let (_, coord_op, _) = evaluate_zombie_coord_step(&ZombieCoordFacts {
         requires_human,
+        human_wait_ceo_timeout_eligible,
         has_live_adjudication,
         prev_attempts,
         cooldown_elapsed: eval_shared_time_window(
@@ -842,8 +905,7 @@ fn record_blocked_zombie_candidate(
         .expired,
     });
     let base_owner = normalize_manager_approver(
-        snap.pending_approval
-            .as_ref()
+        approval_opt
             .map(|a| a.current_approver.as_str())
             .or(snap.current_owner.as_deref())
             .unwrap_or(""),
@@ -872,22 +934,14 @@ fn record_blocked_zombie_candidate(
         |_| {},
     );
 
-    let is_wake = logic::or(
-        cmp::eq(route, ZombieCoordRoute::WakeBaseOwner),
-        cmp::eq(route, ZombieCoordRoute::WakeCeo),
-    );
+    let is_wake = cmp::eq(route, ZombieCoordRoute::WakeBaseOwner);
     mux::mux2_lazy(
         is_wake,
-        (&mut out.blocked_wakes, route, retry_key, base_owner),
-        |(vec_wakes, rt, rk, bo)| {
-            let wake_target = mux::mux2_owned(
-                cmp::eq(rt, ZombieCoordRoute::WakeCeo),
-                DEFAULT_CEO_AGENT_KEY.to_string(),
-                bo,
-            );
+        (&mut out.blocked_wakes, retry_key, base_owner),
+        |(vec_wakes, rk, bo)| {
             let next_attempt = prev_attempts + 1;
             let orig_reason = parse_gate::first_non_empty_or(
-                &[snap.pending_approval.as_ref().map(|a| a.reason.as_str())],
+                &[approval_opt.map(|a| a.reason.as_str())],
                 "内部协调超时待裁决",
             );
             let notice = format!(
@@ -898,7 +952,59 @@ fn record_blocked_zombie_candidate(
                 task_id: tid.clone(),
                 retry_key: rk,
                 retry_value: format!("{next_attempt}:{now_unix}"),
-                wake_target,
+                wake_target: bo,
+                notice,
+            });
+        },
+        |_| {},
+    );
+
+    let is_human_timeout_ceo = cmp::eq(route, ZombieCoordRoute::EscalateHumanTimeoutToCeo);
+    mux::mux2_lazy(
+        is_human_timeout_ceo,
+        (&mut out.human_timeout_ceo_escalations, human_retry_key),
+        |(vec_esc, hrk)| {
+            let proj_id = proj_opt.unwrap_or(DEFAULT_GLOBAL_PROJECT_ID).to_string();
+            let explicit_agent = default_explicit_agent_for_project(&proj_id);
+            let has_blocked_capability =
+                approval_opt.is_some_and(|a| a.blocked_capability.is_some());
+            let question = parse_gate::first_non_empty_or(
+                &[
+                    approval_opt.map(|a| a.reason.as_str()),
+                    snap.waiting_question.as_deref(),
+                ],
+                "项目交互等待人类回复已超时",
+            )
+            .to_string();
+            let options: Vec<String> = snap
+                .pending_ask
+                .as_ref()
+                .map(|pa| pa.options.iter().map(|o| o.label.clone()).collect())
+                .unwrap_or_default();
+            let opts_line = mux::mux2_owned(
+                options.is_empty(),
+                "无预设选项".to_string(),
+                options.join(" / "),
+            );
+            let cap_note = mux::mux2(
+                has_blocked_capability,
+                "是（涉及高危/受限能力，CEO 不得直接代批，请通过 qqbot.send 或其他通道主动联系用户确认）",
+                "否（常规可逆决策可由 CEO 直接调用 approval.approve / approval.reject 判别；涉及重大方向或不可逆风险仍需 qqbot.send 联系用户）",
+            );
+            let notice = format!(
+                "[交互超时提交 CEO 判别]\n- 所属项目：{proj_id}\n- 发起显式 Agent：{explicit_agent}\n- 任务：「{}」（`{tid}`）\n- 等待用户耗时：{idle_secs} 秒\n- 是否含受限高危能力：{cap_note}\n- 原问题：{question}\n- 原选项：{opts_line}\n\n请 CEO 判别：\n1. 可逆工程/路由决策：直接调用 `approval.approve(taskId=\"{tid}\", note=\"...\")` 或 `approval.reject(taskId=\"{tid}\", note=\"...\")` 解除阻塞；\n2. 涉及高危能力、外部凭据/费用或重大方向分歧：立即通过 `qqbot.send`（首行 `[CEO]`）联系用户说明项目、风险、选项与推荐方案。",
+                snap.title
+            );
+            vec_esc.push(HumanTimeoutCeoEscalationPlan {
+                task_id: tid.clone(),
+                project_id: proj_id,
+                explicit_agent,
+                approval_id: approval_id.to_string(),
+                retry_key: hrk,
+                has_blocked_capability,
+                idle_secs,
+                question,
+                options,
                 notice,
             });
         },
@@ -928,10 +1034,17 @@ fn fold_blocked_zombie_coord_plans(
                 .tasks
                 .values()
                 .filter(|t| {
+                    let is_blocked_or_human_wait = logic::or(
+                        cmp::eq(t.status, TaskStatus::Blocked),
+                        logic::and(
+                            cmp::eq(t.status, TaskStatus::Waiting),
+                            t.pending_approval.as_ref().is_some_and(|a| a.requires_human),
+                        ),
+                    );
                     logic::all(&[
                         logic::not(t.archived),
                         cmp::ne(t.stage, Some(TaskStage::Closed)),
-                        cmp::eq(t.status, TaskStatus::Blocked),
+                        is_blocked_or_human_wait,
                         logic::not(c.active.contains(&t.task_id)),
                         logic::not(is_task_or_parent_paused(t, c)),
                     ])
@@ -940,16 +1053,27 @@ fn fold_blocked_zombie_coord_plans(
             blocked_candidates.sort_by(|a, b| a.task_id.cmp(&b.task_id));
 
             for snap in blocked_candidates {
-                task_idle_window_at(snap, now, r.zombie_threshold_secs)
+                let requires_human = snap
+                    .pending_approval
+                    .as_ref()
+                    .is_some_and(|a| a.requires_human);
+                let window_opt = mux::mux2_lazy(
+                    requires_human,
+                    (snap, now, r.human_wait_ceo_timeout_secs, r.zombie_threshold_secs),
+                    |(s, n, ht, _)| human_wait_idle_window_at(s, n, ht),
+                    |(s, n, _, zt)| task_idle_window_at(s, n, zt),
+                );
+                window_opt
                     .filter(|(_, expired)| *expired)
                     .into_iter()
-                    .for_each(|(idle_secs, _)| {
+                    .for_each(|(idle_secs, expired)| {
                         record_blocked_zombie_candidate(
                             c,
                             snap,
                             idle_secs,
                             r.now_epoch_secs,
                             retry_cooldown_secs,
+                            logic::and(requires_human, expired),
                             &mut acc,
                         );
                     });
@@ -1546,6 +1670,7 @@ mod tests {
                     now_epoch_secs: now_ts,
                     zombie_threshold_secs: 60,
                     swarm_leader_min_idle_secs: 60,
+                    human_wait_ceo_timeout_secs: 900,
                 },
             )
             .unwrap();
@@ -1571,11 +1696,12 @@ mod tests {
                     now_epoch_secs: now_ts,
                     zombie_threshold_secs: 60,
                     swarm_leader_min_idle_secs: 60,
+                    human_wait_ceo_timeout_secs: 900,
                 },
             )
             .unwrap();
         assert_eq!(out_custom.blocked_wakes.len(), 1);
-        assert_eq!(out_custom.blocked_wakes[0].wake_target, DEFAULT_CEO_AGENT_KEY);
+        assert_eq!(out_custom.blocked_wakes[0].wake_target, exp);
     }
 
     #[test]
@@ -1644,6 +1770,7 @@ mod tests {
                         now_epoch_secs: now_ts,
                         zombie_threshold_secs: 60,
                         swarm_leader_min_idle_secs: 60,
+                        human_wait_ceo_timeout_secs: 900,
                     },
                 )
                 .unwrap();
@@ -1828,6 +1955,7 @@ mod tests {
                         now_epoch_secs: now_ts,
                         zombie_threshold_secs: 60,
                         swarm_leader_min_idle_secs: 60,
+                        human_wait_ceo_timeout_secs: 900,
                     },
                 )
                 .unwrap();

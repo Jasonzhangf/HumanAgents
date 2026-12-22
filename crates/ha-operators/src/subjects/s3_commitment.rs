@@ -22,9 +22,9 @@ use crate::fsm::ticket_fsm_op::{
 use crate::fsm::{
     evaluate_bug_ticket_conservation, evaluate_dispatch_kind_admission,
     evaluate_ticket_parent_inheritance, evaluate_ticket_resolve_guard, evaluate_ticket_transition,
-    format_agent_error, lookup_role_policy_for_key, lookup_ticket_kind_spec,
-    should_upgrade_ticket_kind_on_reuse, validate_dispatch_archive_facts, AgentErrorCode,
-    BugTicketConservationFacts, DispatchBugFact, SwarmDispatchAdmissionRow,
+    format_agent_error, lookup_role_policy_for_key, lookup_scope_visibility,
+    lookup_ticket_kind_spec, should_upgrade_ticket_kind_on_reuse, validate_dispatch_archive_facts,
+    AgentErrorCode, BugTicketConservationFacts, DispatchBugFact, SwarmDispatchAdmissionRow,
     TicketParentInheritAction, TicketParentInheritFacts, TicketResolveGuardContext,
 };
 use crate::review_op::EngineeringDeliveryAcceptanceVerdict;
@@ -174,6 +174,23 @@ fn validate_cross_project_scope(
     );
     let Some(()) = logic::not(internal_ticket_forbidden).then_some(()) else {
         return Err("同项目执行须使用 task.create，不能创建内部 Ticket".to_string());
+    };
+
+    let caller_role = ha_types::ConsoleAgentRole::from_agent_key(&from_agent_key);
+    let non_explicit_to_ceo_forbidden = logic::all(&[
+        logic::not(from_agent_key.starts_with("remote:")),
+        logic::not(ha_types::is_global_project(caller_proj)),
+        ha_types::is_global_project(project.as_str()),
+        logic::not(lookup_scope_visibility(caller_role).can_submit_to_ceo),
+    ]);
+    let Some(()) = logic::not(non_explicit_to_ceo_forbidden).then_some(()) else {
+        return Err(format_agent_error(
+            AgentErrorCode::CrossProjectAccessDenied,
+            &format!(
+                "CEO 升级边界红线：内部子 Agent / 隐式 Agent 禁止跨过本项目显式 Agent（{}）直接向 global:ceo 创建工单。",
+                default_explicit_agent_for_project(caller_proj)
+            ),
+        ));
     };
 
     let expected_explicit = default_explicit_agent_for_project(project.as_str());

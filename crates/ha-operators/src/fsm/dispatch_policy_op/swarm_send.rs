@@ -98,7 +98,23 @@ pub fn validate_swarm_send_task_scope(
             .project_id
             .as_deref()
             .is_some_and(|p| canonical_project_id(p) != caller.project_id);
-    let route = crate::fsm::evaluate_comm_send_route(cross_project, receiver.role, false);
+    let route = crate::fsm::evaluate_comm_send_route_with_caller(
+        cross_project,
+        caller.role,
+        receiver.role,
+        false,
+    );
+    let ceo_denied = route.disposition
+        == crate::fsm::CommSendTargetDisposition::DenyNonExplicitToCeo;
+    let Some(()) = (!ceo_denied).then_some(()) else {
+        return Err(format_agent_error(
+            AgentErrorCode::CrossProjectAccessDenied,
+            &format!(
+                "CEO 升级边界红线：内部子 Agent / 隐式 Agent 禁止跨过本项目显式 Agent（{}:explicit）直接访问 global:ceo（任务 {}）。",
+                caller.project_id, target.task_id
+            ),
+        ));
+    };
     let denied = route.disposition
         == crate::fsm::CommSendTargetDisposition::DenyCrossProjectImplicit;
     let Some(()) = (!denied).then_some(()) else {

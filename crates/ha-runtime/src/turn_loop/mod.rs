@@ -190,8 +190,15 @@ impl KernelRuntime {
             Err((failure, err)) => {
                 self.report_admission_error(task_id, failure, &err);
                 if failure == StartFailure::Spin {
+                    let spin_target = self
+                        .get_task(task_id)
+                        .and_then(|t| t.snapshot.project_id)
+                        .map(|p| p.trim().to_string())
+                        .filter(|p| !p.is_empty() && !ha_types::is_global_project(p))
+                        .map(|p| ha_types::default_explicit_agent_for_project(&p))
+                        .unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.to_string());
                     if let Err(send) = self.send_agent_comm(
-                        "framework-monitor", DEFAULT_CEO_AGENT_KEY,
+                        "framework-monitor", &spin_target,
                         "防空转熔断终止通知", &err.to_string(),
                     ) {
                         self.report_admission_error(task_id, failure, &send);

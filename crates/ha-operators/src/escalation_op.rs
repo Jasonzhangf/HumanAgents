@@ -577,29 +577,29 @@ pub const LINEAGE_RETURN_TARGET_TABLE: &[LineageReturnTierRule] = &[
         rationale: "优先交回直属父任务执行侧 agent_key",
     },
     LineageReturnTierRule {
-        tier: LineageReturnTierKind::TicketIssuerAgent,
-        allow_unregistered_explicit_or_ceo: false,
-        rationale: "其次交回关联 Ticket 的签发方 from_agent_key",
-    },
-    LineageReturnTierRule {
         tier: LineageReturnTierKind::TaskCreatorAgent,
         allow_unregistered_explicit_or_ceo: true,
-        rationale: "再次交回已注册或合法显式/CEO 角色的 creator_id",
+        rationale: "其次交回同作用域的 creator_id（严禁被跨项目 CEO Ticket 签发方劫持）",
+    },
+    LineageReturnTierRule {
+        tier: LineageReturnTierKind::SameProjectExplicitAgent,
+        allow_unregistered_explicit_or_ceo: true,
+        rationale: "非全局项目兜底交回本项目显式入口 Agent，绝不绕过显式 Agent 直通 CEO",
+    },
+    LineageReturnTierRule {
+        tier: LineageReturnTierKind::TicketIssuerAgent,
+        allow_unregistered_explicit_or_ceo: false,
+        rationale: "仅全局作用域允许回流关联 Ticket 的签发方 from_agent_key",
     },
     LineageReturnTierRule {
         tier: LineageReturnTierKind::OriginInitiatorAgent,
         allow_unregistered_explicit_or_ceo: false,
-        rationale: "再次回溯至血缘根发起显式/CEO Agent",
-    },
-    LineageReturnTierRule {
-        tier: LineageReturnTierKind::SameProjectExplicitAgent,
-        allow_unregistered_explicit_or_ceo: false,
-        rationale: "同项目兜底交回已注册显式入口 Agent",
+        rationale: "仅全局作用域允许回溯至血缘根发起显式/CEO Agent",
     },
     LineageReturnTierRule {
         tier: LineageReturnTierKind::GlobalCeoFallback,
         allow_unregistered_explicit_or_ceo: true,
-        rationale: "最终兜底交回全局 CEO，严禁落入黑洞",
+        rationale: "仅全局作用域最终兜底交回全局 CEO",
     },
 ];
 
@@ -613,17 +613,22 @@ pub struct LineageReturnCandidates<'a> {
 }
 
 /// Evaluates `LINEAGE_RETURN_TARGET_TABLE` top-to-bottom to resolve the registered upward
-/// receiver for a completed non-explicit task.
+/// receiver for a completed non-explicit task. Non-global project tasks strictly stay inside
+/// their owning project and NEVER bypass `<project>:explicit` to return directly to `global:ceo`.
 pub fn resolve_lineage_return_target(
     candidates: &LineageReturnCandidates<'_>,
     holder: &str,
     registered_agents: &HashSet<String>,
 ) -> String {
-    let proj_explicit = candidates
+    let non_global_proj = candidates
         .project_id
         .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map(default_explicit_agent_for_project);
+        .filter(|p| !p.is_empty() && !is_global_project(p))
+        .or_else(|| {
+            let hp = project_id_from_agent_key(holder.trim());
+            (!hp.is_empty() && !is_global_project(hp)).then_some(hp)
+        });
+    let proj_explicit = non_global_proj.map(default_explicit_agent_for_project);
 
     let candidate_for_tier = |tier: LineageReturnTierKind| match tier {
         LineageReturnTierKind::LiveParentAgent => candidates.parent_agent_key,
@@ -632,6 +637,28 @@ pub fn resolve_lineage_return_target(
         LineageReturnTierKind::OriginInitiatorAgent => candidates.origin_initiator_key,
         LineageReturnTierKind::SameProjectExplicitAgent => proj_explicit.as_deref(),
         LineageReturnTierKind::GlobalCeoFallback => None,
+    };
+    let candidate_allowed_in_scope = |tier: LineageReturnTierKind, candidate: &str| -> bool {
+        if let Some(proj) = non_global_proj {
+            if matches!(
+                tier,
+                LineageReturnTierKind::TicketIssuerAgent
+                    | LineageReturnTierKind::OriginInitiatorAgent
+                    | LineageReturnTierKind::GlobalCeoFallback
+            ) {
+                return false;
+            }
+            if is_ceo_agent(candidate) {
+                return false;
+            }
+            let cand_proj = project_id_from_agent_key(candidate);
+            if !cand_proj.is_empty()
+                && ha_types::canonical_project_id(cand_proj) != ha_types::canonical_project_id(proj)
+            {
+                return false;
+            }
+        }
+        true
     };
     let row = appsdk_table_engine::decide(&LINEAGE_RETURN_TARGET_TABLE.iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let row = *__r; {
         if row.tier == LineageReturnTierKind::GlobalCeoFallback {
@@ -644,6 +671,7 @@ pub fn resolve_lineage_return_target(
         !candidate.is_empty()
             && candidate != "user"
             && candidate != holder
+            && candidate_allowed_in_scope(row.tier, candidate)
             && (registered_agents.contains(candidate)
                 || (row.allow_unregistered_explicit_or_ceo
                     && ha_types::is_user_facing_agent_key(candidate)))
@@ -652,27 +680,51 @@ pub fn resolve_lineage_return_target(
     match candidate_for_tier(row.tier) {
         Some(candidate) => candidate.trim().to_string(),
         None if row.tier == LineageReturnTierKind::GlobalCeoFallback => {
-            DEFAULT_CEO_AGENT_KEY.to_string()
+            proj_explicit.unwrap_or_else(|| DEFAULT_CEO_AGENT_KEY.to_string())
         }
         None => unreachable!("non-terminal lineage tier must have a candidate"),
     }
 }
 
-/// Resolves the sole legal immediate upstream agent for `ask.agent` (`ticket_issuer` -> `parent_agent` -> `creator` -> `origin`).
+/// Resolves the sole legal immediate upstream agent for `ask.agent`
+/// (`parent_agent` -> `creator` -> `ticket_issuer` -> `origin`).
+/// Non-global internal tasks never bypass `<project>:explicit` to return `global:ceo`.
 pub fn resolve_ticket_issuer_target(
     ticket_from_agent: Option<&str>,
     parent_agent: Option<&str>,
     creator_id: Option<&str>,
     origin_initiator: &str,
 ) -> String {
-    for cand in [ticket_from_agent, parent_agent, creator_id]
+    let scoped_proj = [parent_agent, creator_id]
+        .into_iter()
+        .flatten()
+        .find_map(|cand| {
+            let p = project_id_from_agent_key(cand.trim());
+            (!p.is_empty() && !is_global_project(p)).then_some(p)
+        });
+    for cand in [parent_agent, creator_id, ticket_from_agent]
         .into_iter()
         .flatten()
     {
         let c = cand.trim();
-        if !c.is_empty() && c != "user" {
-            return c.to_string();
+        if c.is_empty() || c == "user" {
+            continue;
         }
+        if let Some(proj) = scoped_proj {
+            if is_ceo_agent(c) {
+                continue;
+            }
+            let cp = project_id_from_agent_key(c);
+            if !cp.is_empty()
+                && ha_types::canonical_project_id(cp) != ha_types::canonical_project_id(proj)
+            {
+                continue;
+            }
+        }
+        return c.to_string();
+    }
+    if let Some(proj) = scoped_proj {
+        return default_explicit_agent_for_project(proj);
     }
     origin_initiator.to_string()
 }
@@ -1093,6 +1145,29 @@ pub fn resolve_escalation_approver_decision(
     }).expect("unique table rule")
         .expect("ESCALATION_APPROVER_DECISION_TABLE must cover all boolean combinations");
 
+    let non_global_proj = project_id
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !is_global_project(p))
+        .or_else(|| {
+            let rp = project_id_from_agent_key(requested_by);
+            (!rp.is_empty() && !is_global_project(rp)).then_some(rp)
+        });
+    let clamp_non_explicit = |mgr: String| -> String {
+        if let Some(proj) = non_global_proj {
+            if requester_role != ConsoleAgentRole::Explicit && is_ceo_agent(&mgr) {
+                return default_explicit_agent_for_project(proj);
+            }
+        }
+        if mgr == requested_by {
+            if let Some(proj) = non_global_proj {
+                if requester_role != ConsoleAgentRole::Explicit {
+                    return default_explicit_agent_for_project(proj);
+                }
+            }
+            return DEFAULT_CEO_AGENT_KEY.to_string();
+        }
+        mgr
+    };
     let resolved = match rule.source {
         EscalationApproverSource::HumanDirect => "human".to_string(),
         EscalationApproverSource::GlobalCeoDirect => {
@@ -1104,18 +1179,12 @@ pub fn resolve_escalation_approver_decision(
         }
         EscalationApproverSource::SiblingExplicitNormalized => {
             let cand = sibling_agent_key(requested_by, ConsoleAgentRole::Explicit);
-            let mut mgr = normalize_manager_approver(&cand, project_id);
-            if mgr == requested_by {
-                mgr = DEFAULT_CEO_AGENT_KEY.to_string();
-            }
-            mgr
+            let mgr = normalize_manager_approver(&cand, project_id);
+            clamp_non_explicit(mgr)
         }
         EscalationApproverSource::RawApproverNormalized => {
-            let mut mgr = normalize_manager_approver(raw_approver, project_id);
-            if mgr == requested_by {
-                mgr = DEFAULT_CEO_AGENT_KEY.to_string();
-            }
-            mgr
+            let mgr = normalize_manager_approver(raw_approver, project_id);
+            clamp_non_explicit(mgr)
         }
     };
     (resolved, rule.requires_human)
@@ -1217,16 +1286,29 @@ pub fn build_escalation_chain_for_origin(
         }
     };
 
+    let non_global_proj = project_id
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !is_global_project(p))
+        .or_else(|| {
+            let rp = project_id_from_agent_key(requested_by);
+            (!rp.is_empty() && !is_global_project(rp)).then_some(rp)
+        });
     push_uniq(requested_by.to_string());
     if ConsoleAgentRole::from_agent_key(requested_by) == ConsoleAgentRole::Implicit {
         push_uniq(sibling_agent_key(requested_by, ConsoleAgentRole::Explicit));
-    } else if let Some(proj) = project_id {
-        if !is_global_project(proj) {
-            push_uniq(default_explicit_agent_for_project(proj));
-        }
+    } else if let Some(proj) = non_global_proj {
+        push_uniq(default_explicit_agent_for_project(proj));
     }
-    push_uniq(origin.to_string());
-    if origin != DEFAULT_CEO_AGENT_KEY {
+    if let Some(proj) = non_global_proj {
+        let origin_proj = project_id_from_agent_key(origin);
+        if !is_ceo_agent(origin)
+            && !origin_proj.is_empty()
+            && ha_types::canonical_project_id(origin_proj) == ha_types::canonical_project_id(proj)
+        {
+            push_uniq(origin.to_string());
+        }
+    } else {
+        push_uniq(origin.to_string());
         push_uniq(DEFAULT_CEO_AGENT_KEY.to_string());
     }
     push_uniq("human".to_string());
@@ -1376,8 +1458,9 @@ mod tests {
         };
         assert_eq!(resolve_lineage_return_target(&cands, &imp, &reg), exp);
 
-        // Unregistered project falls back all the way to Global CEO
+        // Unregistered non-global project stays on `<project>:explicit` (NEVER bypasses to Global CEO)
         let orphan_imp = default_implicit_agent_for_project("proj-orphan");
+        let orphan_exp = default_explicit_agent_for_project("proj-orphan");
         let orphan_cands = LineageReturnCandidates {
             parent_agent_key: None,
             ticket_issuer_key: None,
@@ -1387,29 +1470,31 @@ mod tests {
         };
         assert_eq!(
             resolve_lineage_return_target(&orphan_cands, &orphan_imp, &reg),
-            DEFAULT_CEO_AGENT_KEY
+            orphan_exp
         );
 
         let exp_b = default_explicit_agent_for_project("proj-b");
+        let tm_a = "proj-a:tech_master".to_string();
         let unregistered_explicit = default_explicit_agent_for_project("proj-unregistered");
         let all_registered: HashSet<String> = [
             exp.clone(),
+            tm_a.clone(),
             exp_b.clone(),
             DEFAULT_CEO_AGENT_KEY.to_string(),
         ]
         .into_iter()
         .collect();
         let competing_candidates = LineageReturnCandidates {
-            parent_agent_key: Some(&exp),
-            ticket_issuer_key: Some(&exp_b),
-            creator_id: Some(DEFAULT_CEO_AGENT_KEY),
-            origin_initiator_key: Some(&exp_b),
-            project_id: Some("proj-b"),
+            parent_agent_key: Some(&tm_a),
+            ticket_issuer_key: Some(DEFAULT_CEO_AGENT_KEY),
+            creator_id: Some(&exp),
+            origin_initiator_key: Some(DEFAULT_CEO_AGENT_KEY),
+            project_id: Some("proj-a"),
         };
         assert_eq!(
             resolve_lineage_return_target(&competing_candidates, &imp, &all_registered),
-            exp,
-            "a registered live parent must keep priority over ticket issuer and creator"
+            tm_a,
+            "a registered same-project live parent must keep priority over creator and ticket issuer"
         );
 
         let skipped_parent_candidates = LineageReturnCandidates {
@@ -1422,9 +1507,10 @@ mod tests {
         assert_eq!(
             resolve_lineage_return_target(&skipped_parent_candidates, &imp, &all_registered),
             exp_b,
-            "an ineligible parent must not displace the registered ticket issuer"
+            "an ineligible parent must not displace the owning project explicit hub"
         );
 
+        let unregistered_implicit = default_implicit_agent_for_project("proj-unregistered");
         let unregistered_creator_candidates = LineageReturnCandidates {
             parent_agent_key: None,
             ticket_issuer_key: None,
@@ -1435,11 +1521,11 @@ mod tests {
         assert_eq!(
             resolve_lineage_return_target(
                 &unregistered_creator_candidates,
-                &imp,
+                &unregistered_implicit,
                 &all_registered
             ),
             unregistered_explicit,
-            "the creator tier retains its explicit unregistered-agent exception"
+            "the creator tier retains its explicit unregistered-agent exception within the same project"
         );
     }
 

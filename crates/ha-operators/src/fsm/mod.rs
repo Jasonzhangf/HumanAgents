@@ -45,7 +45,8 @@ pub mod turn_fsm_op;
 pub mod turn_tool_policy_op;
 
 pub use approval_policy_op::{
-    authorize_approval_resolution, evaluate_session_task_visibility,
+    authorize_approval_resolution, authorize_approval_resolution_with_role,
+    evaluate_session_task_visibility,
     export_approval_authority_matrix_json, is_external_inbound_role_allowed,
     is_role_workspace_sandbox_unrestricted, lookup_approval_kind_event, lookup_approval_policy,
     lookup_role_policy, lookup_role_policy_for_key, lookup_role_scope_and_tool,
@@ -151,6 +152,7 @@ pub use object_coupling_table::{
     classify_task_conclusion_chat_source, classify_task_input_source,
     evaluate_backend_auto_close_table, evaluate_bug_ticket_conservation,
     evaluate_comm_send_parent_policy, evaluate_comm_send_route,
+    evaluate_comm_send_route_with_caller,
     evaluate_control_plane_preemption, evaluate_memory_curation_trigger,
     evaluate_notification_wakeup_coalesce, evaluate_review_wakeup_commit_policy,
     evaluate_review_wakeup_route, evaluate_session_chat_visibility,

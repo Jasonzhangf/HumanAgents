@@ -257,6 +257,7 @@ impl L0FsmGuard<S6ApprovalResolutionPolicyTable> for ApprovalResolutionRequest {
             &body.snap,
             fsm_op,
             &TaskOpContext {
+                caller_role: Some(ConsoleAgentRole::from_agent_key(&actor_label)),
                 approval_channel: Some(body.channel),
                 ..Default::default()
             },

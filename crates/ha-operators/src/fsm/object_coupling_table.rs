@@ -20,6 +20,7 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CommSendTargetDisposition {
+    DenyNonExplicitToCeo,
     DenyCrossProjectImplicit,
     RouteToTargetExplicit,
     RouteToTargetImplicit,
@@ -30,6 +31,8 @@ pub enum CommSendTargetDisposition {
 #[serde(rename_all = "camelCase")]
 pub struct CommSendRouteRule {
     pub is_cross_project: Option<bool>,
+    pub target_is_ceo: Option<bool>,
+    pub caller_can_submit_to_ceo: Option<bool>,
     pub target_external_inbound_allowed: Option<bool>,
     pub target_is_control_plane: Option<bool>,
     pub auto_fix: Option<bool>,
@@ -42,6 +45,19 @@ pub struct CommSendRouteRule {
 pub const COMM_SEND_ROUTE_TABLE: &[CommSendRouteRule] = &[
     CommSendRouteRule {
         is_cross_project: Some(true),
+        target_is_ceo: Some(true),
+        caller_can_submit_to_ceo: Some(false),
+        target_external_inbound_allowed: None,
+        target_is_control_plane: None,
+        auto_fix: None,
+        disposition: CommSendTargetDisposition::DenyNonExplicitToCeo,
+        coalesce_single_runtime: false,
+        error_code: Some(super::error_catalog::AgentErrorCode::CrossProjectAccessDenied),
+    },
+    CommSendRouteRule {
+        is_cross_project: Some(true),
+        target_is_ceo: None,
+        caller_can_submit_to_ceo: None,
         target_external_inbound_allowed: Some(false),
         target_is_control_plane: None,
         auto_fix: None,
@@ -51,6 +67,8 @@ pub const COMM_SEND_ROUTE_TABLE: &[CommSendRouteRule] = &[
     },
     CommSendRouteRule {
         is_cross_project: Some(true),
+        target_is_ceo: None,
+        caller_can_submit_to_ceo: None,
         target_external_inbound_allowed: Some(true),
         target_is_control_plane: None,
         auto_fix: None,
@@ -63,6 +81,8 @@ pub const COMM_SEND_ROUTE_TABLE: &[CommSendRouteRule] = &[
     // preventing unanchored background `:implicit` task storms bypassing `Bug -> Ticket -> Task`.
     CommSendRouteRule {
         is_cross_project: Some(false),
+        target_is_ceo: None,
+        caller_can_submit_to_ceo: None,
         target_external_inbound_allowed: None,
         target_is_control_plane: Some(true),
         auto_fix: None,
@@ -72,6 +92,8 @@ pub const COMM_SEND_ROUTE_TABLE: &[CommSendRouteRule] = &[
     },
     CommSendRouteRule {
         is_cross_project: None,
+        target_is_ceo: None,
+        caller_can_submit_to_ceo: None,
         target_external_inbound_allowed: None,
         target_is_control_plane: None,
         auto_fix: None,
@@ -86,10 +108,30 @@ pub fn evaluate_comm_send_route(
     target_role: ConsoleAgentRole,
     auto_fix: bool,
 ) -> &'static CommSendRouteRule {
+    evaluate_comm_send_route_with_caller(
+        is_cross_project,
+        ConsoleAgentRole::Explicit,
+        target_role,
+        auto_fix,
+    )
+}
+
+pub fn evaluate_comm_send_route_with_caller(
+    is_cross_project: bool,
+    caller_role: ConsoleAgentRole,
+    target_role: ConsoleAgentRole,
+    auto_fix: bool,
+) -> &'static CommSendRouteRule {
     let target_policy = lookup_role_policy(target_role, None, false);
+    let target_is_ceo = target_role == ConsoleAgentRole::Ceo;
+    let caller_can_submit_to_ceo =
+        super::approval_policy_op::lookup_scope_visibility(caller_role).can_submit_to_ceo;
     appsdk_table_engine::decide(&(COMM_SEND_ROUTE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
             r.is_cross_project
                 .is_none_or(|v| v == is_cross_project)
+                && r.target_is_ceo.is_none_or(|v| v == target_is_ceo)
+                && r.caller_can_submit_to_ceo
+                    .is_none_or(|v| v == caller_can_submit_to_ceo)
                 && r.target_external_inbound_allowed
                     .is_none_or(|v| v == target_policy.external_inbound_allowed)
                 && r.target_is_control_plane

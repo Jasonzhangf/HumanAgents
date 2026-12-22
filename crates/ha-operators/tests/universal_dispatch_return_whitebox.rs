@@ -86,7 +86,7 @@ fn whitebox_lineage_return_target_preserves_tech_master_and_every_dispatcher_rol
         "proj-srv:tech_master"
     );
 
-    // Every registered dispatcher role returns to itself verbatim.
+    // Every registered dispatcher role returns to itself verbatim within its own project scope.
     for role_key in [
         "proj-srv:tech_master",
         "proj-srv:auditor",
@@ -97,15 +97,20 @@ fn whitebox_lineage_return_target_preserves_tech_master_and_every_dispatcher_rol
     ] {
         let mut reg = HashSet::new();
         reg.insert(role_key.to_string());
+        let (proj, holder) = if role_key == "global:ceo" {
+            ("global", "global:other_holder")
+        } else {
+            ("proj-srv", "proj-srv:other_holder")
+        };
         let cands = LineageReturnCandidates {
             parent_agent_key: Some(role_key),
             ticket_issuer_key: None,
             creator_id: Some(role_key),
             origin_initiator_key: None,
-            project_id: Some("proj-srv"),
+            project_id: Some(proj),
         };
         assert_eq!(
-            resolve_lineage_return_target(&cands, "proj-srv:other_holder", &reg),
+            resolve_lineage_return_target(&cands, holder, &reg),
             role_key
         );
     }

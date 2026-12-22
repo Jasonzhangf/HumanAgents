@@ -152,7 +152,7 @@ fn retry_policy_table_covers_all_64_cells_disjointly_and_exhaustively() {
                                     ReviewWakeupRetryAction::Skip
                                 }
                                 (ReviewWakeupAttemptBucket::FinalRetry, true, false) => {
-                                    ReviewWakeupRetryAction::EscalateToCeo
+                                    ReviewWakeupRetryAction::DeliverToOwner
                                 }
                                 (ReviewWakeupAttemptBucket::FinalRetry, true, true) => {
                                     ReviewWakeupRetryAction::DeliverToOwner
@@ -214,14 +214,14 @@ fn watchdog_plan_converges_consumed_owner_ceo_exhausted_stale_ownerless_and_skip
     );
     assert_eq!(out_consumed.ready_for_review_wakes[0].task_id, "t-consumed");
 
-    // 2. Non-CEO owner at attempt 2 + cooldown escalates to CEO
+    // 2. Non-CEO owner at attempt 2 + cooldown stays on project explicit (never escalates to CEO)
     let mut rfr_esc = mk_task("t-esc", "proj-a", &imp, TaskStatus::ReadyForReview, fresh_ts);
     rfr_esc.current_owner = Some(exp.clone());
     let tasks_esc = HashMap::from([(rfr_esc.task_id.clone(), rfr_esc)]);
     let woken_esc = HashMap::from([("review:t-esc:2".into(), format_review_wakeup_marker(2, old_wake_ts))]);
     let out_esc = run_plan(&tasks_esc, &woken_esc, now_ts, &exp);
     assert_eq!(out_esc.ready_for_review_wakes.len(), 1);
-    assert_eq!(out_esc.ready_for_review_wakes[0].target_owner, DEFAULT_CEO_AGENT_KEY);
+    assert_eq!(out_esc.ready_for_review_wakes[0].target_owner, exp);
     assert_eq!(out_esc.ready_for_review_wakes[0].next_attempt, 3);
 
     // 3. CEO owner exhausted attempts (task-bb3f9f5c repro) -> converges to Failed

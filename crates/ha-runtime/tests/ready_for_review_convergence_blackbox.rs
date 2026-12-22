@@ -207,8 +207,8 @@ async fn exhausted_ceo_rfr_converges_to_failed_with_notice_and_clears_marker() {
 }
 
 #[tokio::test]
-async fn non_ceo_rfr_at_attempt_two_escalates_to_ceo_without_bumping_owner_epoch() {
-    let dir = make_temp_root("ceo-escalate");
+async fn non_ceo_rfr_at_attempt_two_stays_on_project_explicit_without_bumping_owner_epoch() {
+    let dir = make_temp_root("stay-explicit");
     let store = JsonlStore::new(&dir);
     let child = task_create_op(
         &store,
@@ -264,8 +264,8 @@ async fn non_ceo_rfr_at_attempt_two_escalates_to_ceo_without_bumping_owner_epoch
         .expect("task.review_wakeup appended");
     assert_eq!(
         wakeup.data.get("owner").and_then(|v| v.as_str()),
-        Some(DEFAULT_CEO_AGENT_KEY),
-        "attempt 3 on non-CEO owner must escalate to global:ceo"
+        Some("proj-c:explicit"),
+        "attempt 3 on non-CEO owner must stay on project explicit, never escalate to global:ceo"
     );
     assert_eq!(
         wakeup.data.get("attempt").and_then(|v| v.as_u64()),
@@ -350,8 +350,8 @@ async fn review_wakeup_attempts_survive_boot_hydration_without_resetting_to_zero
     );
     assert_eq!(
         last_wakeup.data.get("owner").and_then(|v| v.as_str()),
-        Some(DEFAULT_CEO_AGENT_KEY),
-        "attempt 3 must escalate to global:ceo"
+        Some("proj-d:explicit"),
+        "attempt 3 must stay on project explicit, never escalate to global:ceo"
     );
     cleanup_dir(&dir);
 }

@@ -402,6 +402,7 @@ fn z2b_s7_stall_deadlock_plan_preserves_fold_report_and_both_watchdog_circuits()
                 now_epoch_secs: now.timestamp(),
                 zombie_threshold_secs: 60,
                 swarm_leader_min_idle_secs: 60,
+                human_wait_ceo_timeout_secs: 900,
             },
         )
         .unwrap();

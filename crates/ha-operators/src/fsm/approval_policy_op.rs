@@ -226,6 +226,7 @@ pub struct ScopeVisibilityRule {
     pub can_see_foreign_projects: bool,
     pub can_route_cross_project: bool,
     pub can_query_foreign_project_scope: bool,
+    pub can_submit_to_ceo: bool,
     pub cross_project_coord_policy: CrossProjectCoordPolicy,
 }
 
@@ -245,6 +246,7 @@ const VIS_CEO: ScopeVisibilityRule = ScopeVisibilityRule {
     can_see_foreign_projects: true,
     can_route_cross_project: true,
     can_query_foreign_project_scope: true,
+    can_submit_to_ceo: true,
     cross_project_coord_policy: CrossProjectCoordPolicy::Unrestricted,
 };
 const VIS_EXPLICIT: ScopeVisibilityRule = ScopeVisibilityRule {
@@ -252,6 +254,7 @@ const VIS_EXPLICIT: ScopeVisibilityRule = ScopeVisibilityRule {
     can_see_foreign_projects: false,
     can_route_cross_project: false,
     can_query_foreign_project_scope: false,
+    can_submit_to_ceo: true,
     cross_project_coord_policy: CrossProjectCoordPolicy::ResourceConflictOrExplicitUserRequestOnly,
 };
 const fn vis_isolated(role: ConsoleAgentRole) -> ScopeVisibilityRule {
@@ -260,6 +263,7 @@ const fn vis_isolated(role: ConsoleAgentRole) -> ScopeVisibilityRule {
         can_see_foreign_projects: false,
         can_route_cross_project: false,
         can_query_foreign_project_scope: false,
+        can_submit_to_ceo: false,
         cross_project_coord_policy: CrossProjectCoordPolicy::Forbidden,
     }
 }
@@ -272,6 +276,7 @@ const fn vis_global_singleton(
         can_see_foreign_projects: true,
         can_route_cross_project,
         can_query_foreign_project_scope: true,
+        can_submit_to_ceo: can_route_cross_project,
         cross_project_coord_policy: if can_route_cross_project {
             CrossProjectCoordPolicy::Unrestricted
         } else {
@@ -965,9 +970,31 @@ pub enum ApprovalResolutionDirective {
 /// Pure guard driven directly by `APPROVAL_RESOLUTION_TABLE`:
 /// - `ApprovalChannel::Human` can directly approve or reject ANY pending approval in 1 hop.
 /// - Non-human channels attempting to approve a human-only `BlockedCapability` are redirected to `human`.
-/// - Non-human channels cannot approve an item already routed to `requires_human = true` / `current_approver == "human"`.
+/// - `global:ceo` may adjudicate a timed-out `requires_human = true` approval ONLY once the
+///   timeout escalation has set `current_approver == "global:ceo"` and `blocked_capability.is_none()`.
+/// - All other non-human channels cannot approve an item routed to `requires_human = true` / `current_approver == "human"`.
 pub fn authorize_approval_resolution(
     channel: ApprovalChannel,
+    decision: &str,
+    requires_human: bool,
+    current_approver: &str,
+    requested_by: &str,
+    blocked_capability: Option<BlockedCapability>,
+) -> Result<ApprovalResolutionDirective, String> {
+    authorize_approval_resolution_with_role(
+        channel,
+        None,
+        decision,
+        requires_human,
+        current_approver,
+        requested_by,
+        blocked_capability,
+    )
+}
+
+pub fn authorize_approval_resolution_with_role(
+    channel: ApprovalChannel,
+    caller_role: Option<ConsoleAgentRole>,
     decision: &str,
     requires_human: bool,
     current_approver: &str,
@@ -985,7 +1012,10 @@ pub fn authorize_approval_resolution(
         if blocked_capability.is_some() {
             return Ok(ApprovalResolutionDirective::RefuseAndEscalateToHuman);
         }
-        if requires_human || current_approver == "human" {
+        let ceo_timed_out_adjudication = caller_role == Some(ConsoleAgentRole::Ceo)
+            && current_approver == ha_types::DEFAULT_CEO_AGENT_KEY
+            && blocked_capability.is_none();
+        if (requires_human || current_approver == "human") && !ceo_timed_out_adjudication {
             return Err("该审批需由人类直接确认（requires_human=true），Agent 通道无权代批".to_string());
         }
     }

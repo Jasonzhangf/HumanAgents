@@ -60,7 +60,22 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .to_string();
         let assignee = ctx.args.trimmed("assigneeAgentKey").map(String::from);
         let caller_proj_early = ha_types::project_id_from_agent_key(ctx.holder).to_string();
+        let caller_role_early = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
         let effective_desc = ctx.args.str_or("description", "").to_string();
+        if !ha_types::is_global_project(&caller_proj_early)
+            && ha_types::is_global_project(&target_proj)
+            && (ctx.snap.subagent_role.is_some()
+                || !ha_operators::fsm::lookup_scope_visibility(caller_role_early)
+                    .can_submit_to_ceo)
+        {
+            let explicit_key = ha_types::default_explicit_agent_for_project(&caller_proj_early);
+            return err_outcome(
+                AgentErrorCode::CrossProjectAccessDenied,
+                &format!(
+                    "CEO 升级边界红线：内部子 Agent / 隐式 Agent 禁止跨过本项目显式 Agent（{explicit_key}）直接向 global:ceo 创建工单。"
+                ),
+            );
+        }
 
         if let Some(ref req_assignee) = assignee {
             let target_proj_early = ha_types::project_id_from_agent_key(req_assignee);

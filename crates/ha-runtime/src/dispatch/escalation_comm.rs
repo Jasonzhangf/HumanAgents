@@ -349,7 +349,14 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let to = ctx
             .args
             .alias_str(&["toAgentKey", "toAddress", "to"])
-            .unwrap_or(DEFAULT_CEO_AGENT_KEY);
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                err_text(
+                    AgentErrorCode::InvalidInput,
+                    "comm.send 缺少必填参数 toAgentKey（禁止缺省默认发往 global:ceo）。",
+                )
+            })?;
         let msg_body = ctx
             .args
             .alias_str(&["body", "message", "directive"])
@@ -378,13 +385,54 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             }));
         }
         let caller_proj = ha_types::project_id_from_agent_key(ctx.holder);
+        let caller_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
         let target_proj_str = ha_types::project_id_from_agent_key(to);
         let is_cross_proj = !target_proj_str.is_empty() && target_proj_str != caller_proj;
         let auto_fix = ctx.args.bool_or("autoFix", false);
         let wake = ctx.args.bool_or("wake", ctx.call.name == "swarm.send");
         let target_role = ha_types::ConsoleAgentRole::from_agent_key(to);
-        let route_rule =
-            ha_operators::fsm::evaluate_comm_send_route(is_cross_proj, target_role, auto_fix);
+        if target_role == ha_types::ConsoleAgentRole::Ceo
+            && !ha_types::is_global_project(caller_proj)
+            && (ctx.snap.subagent_role.is_some()
+                || !ha_operators::fsm::lookup_scope_visibility(caller_role).can_submit_to_ceo)
+        {
+            let explicit_key = if !caller_proj.is_empty() {
+                ha_types::default_explicit_agent_for_project(caller_proj)
+            } else {
+                "本项目显式 Agent".to_string()
+            };
+            return err_outcome(
+                AgentErrorCode::CrossProjectAccessDenied,
+                &format!(
+                    "CEO 升级边界红线：内部子 Agent / 隐式 Agent（{}）禁止跨过本项目显式 Agent（{explicit_key}）直接向 global:ceo 发消息。",
+                    ctx.holder
+                ),
+            );
+        }
+        let route_rule = ha_operators::fsm::evaluate_comm_send_route_with_caller(
+            is_cross_proj,
+            caller_role,
+            target_role,
+            auto_fix,
+        );
+        if route_rule.disposition
+            == ha_operators::fsm::CommSendTargetDisposition::DenyNonExplicitToCeo
+        {
+            let explicit_key = if !caller_proj.is_empty() {
+                ha_types::default_explicit_agent_for_project(caller_proj)
+            } else {
+                "本项目显式 Agent".to_string()
+            };
+            return err_outcome(
+                route_rule
+                    .error_code
+                    .unwrap_or(AgentErrorCode::CrossProjectAccessDenied),
+                &format!(
+                    "CEO 升级边界红线：内部子 Agent / 隐式 Agent（{}）禁止跨过本项目显式 Agent（{explicit_key}）直接向 global:ceo 发消息。",
+                    ctx.holder
+                ),
+            );
+        }
         if is_cross_proj && !ctx.rt.project_exists(target_proj_str) {
             return err_outcome(
                 AgentErrorCode::ResourceNotFound,
@@ -455,7 +503,8 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     ha_types::sibling_agent_key(to, ha_types::ConsoleAgentRole::Implicit)
                 }
                 ha_operators::fsm::CommSendTargetDisposition::DeliverDirect => to.to_string(),
-                ha_operators::fsm::CommSendTargetDisposition::DenyCrossProjectImplicit => {
+                ha_operators::fsm::CommSendTargetDisposition::DenyCrossProjectImplicit
+                | ha_operators::fsm::CommSendTargetDisposition::DenyNonExplicitToCeo => {
                     unreachable!("denied before delivery")
                 }
             };
