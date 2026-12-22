@@ -651,6 +651,9 @@ model = "claude-sonnet-4-6"
         // Role tool parity checks
         let ceo_tools = allowed_tools_for_role(ha_types::ConsoleAgentRole::Ceo);
         assert!(ceo_tools.contains(&"remote.exec") && ceo_tools.contains(&"node.upgrade"));
+        assert!(!ceo_tools.contains(&"mcp.list_servers") && !ceo_tools.contains(&"mcp.call"));
+        let exp_tools = allowed_tools_for_role(ha_types::ConsoleAgentRole::Explicit);
+        assert!(!exp_tools.contains(&"mcp.list_servers") && !exp_tools.contains(&"mcp.call"));
         let ceo_prompt = prompt_profile(ha_types::ConsoleAgentRole::Ceo, None).prompt;
         assert!(ceo_prompt.contains("global:implicit"));
         assert!(ceo_prompt.contains("ask.user(mode=\"spec_confirm\""));
@@ -658,10 +661,12 @@ model = "claude-sonnet-4-6"
         assert!(ceo_prompt.contains("code.search"));
         let imp_tools = allowed_tools_for_role(ha_types::ConsoleAgentRole::Implicit);
         assert!(imp_tools.contains(&"permission.request") && !imp_tools.contains(&"task.close"));
+        assert!(!imp_tools.contains(&"mcp.list_servers") && !imp_tools.contains(&"mcp.call"));
         let worker_tools = authorized_tools_for_mask(RoleSurfaceMask::SUB_WORKER);
         assert!(worker_tools.contains(&"permission.request"));
         assert!(worker_tools.contains(&"image.generate"));
         assert!(worker_tools.contains(&"file.deliver"));
+        assert!(worker_tools.contains(&"mcp.list_servers") && worker_tools.contains(&"mcp.call"));
         assert!(!worker_tools.contains(&"bug.create") && !worker_tools.contains(&"bug.update"));
         let worker_hot = model_exposed_tools(RoleSurfaceMask::SUB_WORKER);
         assert!(worker_hot.contains(&"image.generate"));
@@ -772,6 +777,7 @@ model = "claude-sonnet-4-6"
             "ghidra-cli",
             "binary-reverse-engineering",
             "web-search",
+            "mcp",
         ] {
             assert!(routed.contains(&skill), "tech_master must route `{skill}`");
         }
@@ -783,7 +789,7 @@ model = "claude-sonnet-4-6"
 
         let standalone_tools = allowed_tools_for_role(ConsoleAgentRole::TechMaster);
         let sub_tools = authorized_tools_for_mask(RoleSurfaceMask::SUB_TECH_MASTER);
-        for required in ["read_file", "write_file", "edit_file", "exec_command", "code.query", "remote.exec", "browser.op", "checkpoint.save", "turn.end"] {
+        for required in ["read_file", "write_file", "edit_file", "exec_command", "code.query", "remote.exec", "browser.op", "checkpoint.save", "turn.end", "mcp.list_servers", "mcp.call"] {
             assert!(standalone_tools.contains(&required), "TECH_MASTER missing `{required}`");
             assert!(sub_tools.contains(&required), "SUB_TECH_MASTER missing `{required}`");
         }

@@ -4,7 +4,11 @@
 //! Zero network or subprocess I/O lives in this module. All runtime execution lives in
 //! `ha-runtime/src/mcp/`.
 
-use ha_types::{McpResourceInfo, McpServerCatalogEntry, McpToolInfo, McpTransportKind};
+use crate::fsm::{resolve_role_profile_id, RoleProfileId};
+use ha_types::{
+    ConsoleAgentRole, McpResourceInfo, McpServerCatalogEntry, McpToolInfo, McpTransportKind,
+    SubagentRole,
+};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use pipeline_runtime::operators::parse_gate;
@@ -220,15 +224,61 @@ pub fn evaluate_mcp_tool_call_admission(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpRoleAccessPolicy {
+    Denied,
+    DefaultOnConfigured,
+    OptInOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct McpRoleAccessPolicyRow {
+    pub role_profile: RoleProfileId,
+    pub policy: McpRoleAccessPolicy,
+}
+
+// @table:decisions object=McpRoleAccessPolicy module=mcp_op
+pub const MCP_ROLE_ACCESS_POLICY_TABLE: &[McpRoleAccessPolicyRow] = &[
+    McpRoleAccessPolicyRow { role_profile: RoleProfileId::Ceo, policy: McpRoleAccessPolicy::Denied },
+    McpRoleAccessPolicyRow { role_profile: RoleProfileId::Explicit, policy: McpRoleAccessPolicy::Denied },
+    McpRoleAccessPolicyRow { role_profile: RoleProfileId::Implicit, policy: McpRoleAccessPolicy::Denied },
+    McpRoleAccessPolicyRow { role_profile: RoleProfileId::Memory, policy: McpRoleAccessPolicy::Denied },
+    McpRoleAccessPolicyRow { role_profile: RoleProfileId::Worker, policy: McpRoleAccessPolicy::DefaultOnConfigured },
+    McpRoleAccessPolicyRow { role_profile: RoleProfileId::TechMasterRole, policy: McpRoleAccessPolicy::DefaultOnConfigured },
+    McpRoleAccessPolicyRow { role_profile: RoleProfileId::TechMasterSubagent, policy: McpRoleAccessPolicy::DefaultOnConfigured },
+    McpRoleAccessPolicyRow { role_profile: RoleProfileId::Patrol, policy: McpRoleAccessPolicy::OptInOnly },
+    McpRoleAccessPolicyRow { role_profile: RoleProfileId::AuditorRole, policy: McpRoleAccessPolicy::OptInOnly },
+    McpRoleAccessPolicyRow { role_profile: RoleProfileId::Reviewer, policy: McpRoleAccessPolicy::OptInOnly },
+    McpRoleAccessPolicyRow { role_profile: RoleProfileId::AuditorSubagent, policy: McpRoleAccessPolicy::OptInOnly },
+    McpRoleAccessPolicyRow { role_profile: RoleProfileId::DesignAuthor, policy: McpRoleAccessPolicy::OptInOnly },
+    McpRoleAccessPolicyRow { role_profile: RoleProfileId::DesignReadOnly, policy: McpRoleAccessPolicy::OptInOnly },
+];
+
+pub fn resolve_mcp_role_access_policy(
+    role: ConsoleAgentRole,
+    subagent_role: Option<SubagentRole>,
+    is_design_agent: bool,
+    has_write_scope: bool,
+) -> McpRoleAccessPolicy {
+    let profile = resolve_role_profile_id(role, subagent_role, is_design_agent, has_write_scope);
+    appsdk_table_engine::find_rule(MCP_ROLE_ACCESS_POLICY_TABLE, |r| r.role_profile == profile)
+        .expect("MCP_ROLE_ACCESS_POLICY_TABLE must be disjoint")
+        .expect("MCP_ROLE_ACCESS_POLICY_TABLE must cover every RoleProfileId")
+        .policy
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpTaskScopeAdmissionDecision {
     Allow,
+    RejectRoleDisallowed,
+    RejectServerNotConfigured,
     RejectNoneEnabledOnTask,
     RejectServerNotSelectedForTask,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct McpTaskScopeAdmissionRow {
-    pub has_any_enabled_on_task: bool,
+    pub role_policy: McpRoleAccessPolicy,
+    pub has_any_enabled_on_task: Option<bool>,
     pub server_in_allowlist: Option<bool>,
     pub decision: McpTaskScopeAdmissionDecision,
 }
@@ -236,17 +286,38 @@ pub struct McpTaskScopeAdmissionRow {
 // @table:decisions object=McpTaskScopeAdmission module=mcp_op
 pub const MCP_TASK_SCOPE_ADMISSION_TABLE: &[McpTaskScopeAdmissionRow] = &[
     McpTaskScopeAdmissionRow {
-        has_any_enabled_on_task: false,
+        role_policy: McpRoleAccessPolicy::Denied,
+        has_any_enabled_on_task: None,
+        server_in_allowlist: None,
+        decision: McpTaskScopeAdmissionDecision::RejectRoleDisallowed,
+    },
+    McpTaskScopeAdmissionRow {
+        role_policy: McpRoleAccessPolicy::DefaultOnConfigured,
+        has_any_enabled_on_task: None,
+        server_in_allowlist: Some(false),
+        decision: McpTaskScopeAdmissionDecision::RejectServerNotConfigured,
+    },
+    McpTaskScopeAdmissionRow {
+        role_policy: McpRoleAccessPolicy::DefaultOnConfigured,
+        has_any_enabled_on_task: None,
+        server_in_allowlist: Some(true),
+        decision: McpTaskScopeAdmissionDecision::Allow,
+    },
+    McpTaskScopeAdmissionRow {
+        role_policy: McpRoleAccessPolicy::OptInOnly,
+        has_any_enabled_on_task: Some(false),
         server_in_allowlist: None,
         decision: McpTaskScopeAdmissionDecision::RejectNoneEnabledOnTask,
     },
     McpTaskScopeAdmissionRow {
-        has_any_enabled_on_task: true,
+        role_policy: McpRoleAccessPolicy::OptInOnly,
+        has_any_enabled_on_task: Some(true),
         server_in_allowlist: Some(false),
         decision: McpTaskScopeAdmissionDecision::RejectServerNotSelectedForTask,
     },
     McpTaskScopeAdmissionRow {
-        has_any_enabled_on_task: true,
+        role_policy: McpRoleAccessPolicy::OptInOnly,
+        has_any_enabled_on_task: Some(true),
         server_in_allowlist: Some(true),
         decision: McpTaskScopeAdmissionDecision::Allow,
     },
@@ -261,34 +332,65 @@ pub fn normalize_mcp_server_selection(raw: &[String]) -> Vec<String> {
     uniq.into_iter().collect()
 }
 
-pub fn evaluate_mcp_task_scope_admission(
-    enabled_mcp_servers: &[String],
+pub fn resolve_effective_mcp_servers_for_role(
+    policy: McpRoleAccessPolicy,
+    task_enabled: &[String],
+    configured_enabled: &[String],
+) -> Vec<String> {
+    match policy {
+        McpRoleAccessPolicy::Denied => Vec::new(),
+        McpRoleAccessPolicy::DefaultOnConfigured => {
+            let mut merged = Vec::with_capacity(configured_enabled.len() + task_enabled.len());
+            merged.extend_from_slice(configured_enabled);
+            merged.extend_from_slice(task_enabled);
+            normalize_mcp_server_selection(&merged)
+        }
+        McpRoleAccessPolicy::OptInOnly => normalize_mcp_server_selection(task_enabled),
+    }
+}
+
+pub fn evaluate_mcp_role_task_scope_admission(
+    policy: McpRoleAccessPolicy,
+    task_enabled: &[String],
+    configured_enabled: &[String],
     server_name: &str,
 ) -> Result<(), String> {
-    let normalized = normalize_mcp_server_selection(enabled_mcp_servers);
+    let effective = resolve_effective_mcp_servers_for_role(policy, task_enabled, configured_enabled);
     let target = server_name.trim();
-    let has_any = !normalized.is_empty();
-    let in_allowlist = has_any && normalized.iter().any(|s| s == target);
+    let has_any = !effective.is_empty();
+    let in_allowlist = has_any && effective.iter().any(|s| s == target);
     let row = appsdk_table_engine::find_rule(MCP_TASK_SCOPE_ADMISSION_TABLE, |r| {
-        r.has_any_enabled_on_task == has_any
+        r.role_policy == policy
+            && r.has_any_enabled_on_task.is_none_or(|exp| exp == has_any)
             && r.server_in_allowlist.is_none_or(|exp| exp == in_allowlist)
     })
     .map_err(|code| format!("MCP_TASK_SCOPE_ADMISSION_TABLE error: {code}"))?
     .ok_or_else(|| "MCP_TASK_SCOPE_ADMISSION_TABLE no matching rule".to_string())?;
     match row.decision {
         McpTaskScopeAdmissionDecision::Allow => Ok(()),
+        McpTaskScopeAdmissionDecision::RejectRoleDisallowed => Err(
+            "当前角色不开放 MCP 插件（仅执行 Worker 等执行角色可用）。".to_string(),
+        ),
+        McpTaskScopeAdmissionDecision::RejectServerNotConfigured => Err(format!(
+            "MCP 插件 `{target}` 未在当前配置中启用（可用：{}）。",
+            if effective.is_empty() {
+                "无".to_string()
+            } else {
+                effective.join(", ")
+            }
+        )),
         McpTaskScopeAdmissionDecision::RejectNoneEnabledOnTask => Err(
             "当前命令未启用任何 MCP 插件（默认不加载）。请提示用户在输入框下方点击「MCP」勾选要启用的插件后重试。"
                 .to_string(),
         ),
         McpTaskScopeAdmissionDecision::RejectServerNotSelectedForTask => Err(format!(
             "MCP 插件 `{target}` 未加入当前命令的启用列表（已启用：{}）。请提示用户在输入框下方「MCP」中勾选后再调用。",
-            normalized.join(", ")
+            effective.join(", ")
         )),
     }
 }
 
-/// Pure append-only turn header for opt-in MCP servers (never injected into static system_prompt).
+/// Pure append-only turn header for enabled MCP servers (never injected into static system_prompt).
 pub fn format_turn_enabled_mcp_servers_header(entries: &[McpServerCatalogEntry]) -> Option<String> {
     if entries.is_empty() {
         return None;
@@ -303,7 +405,7 @@ pub fn format_turn_enabled_mcp_servers_header(entries: &[McpServerCatalogEntry])
         })
         .collect();
     Some(format!(
-        "<enabled-mcp-servers>\n以下 MCP 插件已由用户在本次命令中显式启用（按需用 tool.call(\"mcp.list_tools\", {{\"server\":\"...\"}}) 拉取工具，再用 tool.call(\"mcp.call\", ...) 调用）：\n{}\n</enabled-mcp-servers>",
+        "<enabled-mcp-servers>\n以下 MCP 插件已在本次执行中启用（按需用 tool.call(\"mcp.list_tools\", {{\"server\":\"...\"}}) 拉取工具，再用 tool.call(\"mcp.call\", ...) 调用）：\n{}\n</enabled-mcp-servers>",
         lines.join("\n")
     ))
 }
@@ -706,20 +808,66 @@ mod tests {
     }
 
     #[test]
-    fn task_scope_admission_table_and_turn_header_enforce_default_off_optin() {
-        for has_any in [false, true] {
-            for in_list in [false, true] {
-                let matched = appsdk_table_engine::find_rule(MCP_TASK_SCOPE_ADMISSION_TABLE, |r| {
-                    r.has_any_enabled_on_task == has_any
-                        && r.server_in_allowlist.is_none_or(|exp| exp == in_list)
-                })
-                .expect("MCP_TASK_SCOPE_ADMISSION_TABLE must be disjoint");
-                assert!(matched.is_some());
+    fn task_scope_admission_table_and_turn_header_enforce_role_scoped_policy() {
+        for policy in [
+            McpRoleAccessPolicy::Denied,
+            McpRoleAccessPolicy::DefaultOnConfigured,
+            McpRoleAccessPolicy::OptInOnly,
+        ] {
+            for has_any in [false, true] {
+                for in_list in [false, true] {
+                    let matched = appsdk_table_engine::find_rule(MCP_TASK_SCOPE_ADMISSION_TABLE, |r| {
+                        r.role_policy == policy
+                            && r.has_any_enabled_on_task.is_none_or(|exp| exp == has_any)
+                            && r.server_in_allowlist.is_none_or(|exp| exp == in_list)
+                    })
+                    .expect("MCP_TASK_SCOPE_ADMISSION_TABLE must be disjoint");
+                    assert!(matched.is_some());
+                }
             }
         }
-        assert!(evaluate_mcp_task_scope_admission(&[], "demo").is_err());
-        assert!(evaluate_mcp_task_scope_admission(&["other".into()], "demo").is_err());
-        assert!(evaluate_mcp_task_scope_admission(&["demo".into()], "demo").is_ok());
+        assert!(evaluate_mcp_role_task_scope_admission(
+            McpRoleAccessPolicy::Denied,
+            &["demo".into()],
+            &["demo".into()],
+            "demo",
+        )
+        .is_err());
+        assert!(evaluate_mcp_role_task_scope_admission(
+            McpRoleAccessPolicy::DefaultOnConfigured,
+            &[],
+            &["demo".into()],
+            "demo",
+        )
+        .is_ok());
+        assert!(evaluate_mcp_role_task_scope_admission(
+            McpRoleAccessPolicy::DefaultOnConfigured,
+            &[],
+            &["demo".into()],
+            "missing",
+        )
+        .is_err());
+        assert!(evaluate_mcp_role_task_scope_admission(
+            McpRoleAccessPolicy::OptInOnly,
+            &[],
+            &["demo".into()],
+            "demo",
+        )
+        .is_err());
+        assert!(evaluate_mcp_role_task_scope_admission(
+            McpRoleAccessPolicy::OptInOnly,
+            &["other".into()],
+            &["demo".into(), "other".into()],
+            "demo",
+        )
+        .is_err());
+        assert!(evaluate_mcp_role_task_scope_admission(
+            McpRoleAccessPolicy::OptInOnly,
+            &["demo".into()],
+            &["demo".into()],
+            "demo",
+        )
+        .is_ok());
         assert_eq!(
             normalize_mcp_server_selection(&[" b ".into(), "".into(), "a".into(), "b".into()]),
             vec!["a", "b"]

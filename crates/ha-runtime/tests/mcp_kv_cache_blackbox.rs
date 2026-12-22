@@ -6,12 +6,16 @@
 //!    connecting to a stdio MCP server whose `tools/list` output mutates between calls.
 
 use ha_config::{resolve_kernel_config, upsert_humanagent_mcp_server, ConfigOverrides, ProviderPoolEntry};
-use ha_operators::fsm::turn_tool_policy_op::unwrap_meta_tool_call;
+use ha_operators::fsm::turn_tool_policy_op::{
+    authorize_turn_tool_calls, resolve_turn_tool_policy, unwrap_meta_tool_call,
+    TurnToolAuthDecision, TurnToolPolicyInput,
+};
 use ha_operators::task_ops::TaskCreateInput;
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
 use ha_types::{
-    default_explicit_agent_for_project, default_implicit_agent_for_project, McpServerConfig,
-    McpTransportKind, ProviderProtocol, SubagentRole, TaskStage, TaskStatus, ToolCall,
+    DEFAULT_CEO_AGENT_KEY, default_explicit_agent_for_project, default_implicit_agent_for_project,
+    ConsoleAgentRole, McpServerConfig, McpTransportKind, ProviderProtocol, SubagentRole,
+    TaskStage, TaskStatus, ToolCall,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -307,11 +311,11 @@ async fn mcp_stdio_and_http_e2e_via_tool_call_and_readonly_gate() {
             CreateTrustLevel::Internal,
         )
         .unwrap();
-    let default_off_task = rt
+    let default_on_worker_task = rt
         .create_task(
             TaskCreateInput {
-                title: "Default OFF MCP".into(),
-                directive: "No MCP enabled".into(),
+                title: "Default ON Worker MCP".into(),
+                directive: "Use MCP without opt-in".into(),
                 project_id: Some(proj_id.clone()),
                 agent_key: Some(implicit_key.clone()),
                 initial_owner: Some(implicit_key.clone()),
@@ -323,11 +327,86 @@ async fn mcp_stdio_and_http_e2e_via_tool_call_and_readonly_gate() {
             CreateTrustLevel::Internal,
         )
         .unwrap();
+    let default_off_reviewer_task = rt
+        .create_task(
+            TaskCreateInput {
+                title: "Default OFF Reviewer MCP".into(),
+                directive: "No MCP enabled for reviewer".into(),
+                project_id: Some(proj_id.clone()),
+                agent_key: Some(implicit_key.clone()),
+                initial_owner: Some(implicit_key.clone()),
+                subagent_role: Some(SubagentRole::Reviewer),
+                workspace_cwd: Some(ws_dir.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let explicit_key = default_explicit_agent_for_project(&proj_id);
+    let ceo_key = DEFAULT_CEO_AGENT_KEY.to_string();
+    let denied_tasks = [
+        (
+            ConsoleAgentRole::Ceo,
+            ceo_key.clone(),
+            rt.create_task(
+                TaskCreateInput {
+                    title: "CEO Denied MCP".into(),
+                    directive: "No MCP for CEO".into(),
+                    agent_key: Some(ceo_key.clone()),
+                    initial_owner: Some(ceo_key.clone()),
+                    enabled_mcp_servers: vec!["demo".into(), "remote".into()],
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap(),
+        ),
+        (
+            ConsoleAgentRole::Explicit,
+            explicit_key.clone(),
+            rt.create_task(
+                TaskCreateInput {
+                    title: "Explicit Denied MCP".into(),
+                    directive: "No MCP for Explicit".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(explicit_key.clone()),
+                    initial_owner: Some(explicit_key.clone()),
+                    workspace_cwd: Some(ws_dir.to_string_lossy().into_owned()),
+                    enabled_mcp_servers: vec!["demo".into(), "remote".into()],
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap(),
+        ),
+        (
+            ConsoleAgentRole::Implicit,
+            implicit_key.clone(),
+            rt.create_task(
+                TaskCreateInput {
+                    title: "Implicit Leader Denied MCP".into(),
+                    directive: "No MCP for Implicit leader".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    workspace_cwd: Some(ws_dir.to_string_lossy().into_owned()),
+                    enabled_mcp_servers: vec!["demo".into(), "remote".into()],
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap(),
+        ),
+    ];
 
-    let invoke = |snap: &ha_types::TaskSnapshot, name: &str, arguments: Value| {
+    let invoke_as = |snap: &ha_types::TaskSnapshot, holder: &str, name: &str, arguments: Value| {
         let rt = Arc::clone(&rt);
         let snap = snap.clone();
-        let holder = implicit_key.clone();
+        let holder = holder.to_string();
         let call = unwrap_meta_tool_call(&ToolCall {
             call_id: format!("c-{name}"),
             name: "tool.call".into(),
@@ -340,32 +419,104 @@ async fn mcp_stdio_and_http_e2e_via_tool_call_and_readonly_gate() {
                 .expect("mcp tool registered")
         }
     };
+    let invoke = |snap: &ha_types::TaskSnapshot, name: &str, arguments: Value| {
+        invoke_as(snap, &implicit_key, name, arguments)
+    };
 
-    // 0. Default-OFF task sees empty server list and fails closed on list_tools/call.
-    let off_list = invoke(&default_off_task.snapshot, "mcp.list_servers", json!({})).await;
-    assert!(off_list.ok, "{}", off_list.output);
-    let off_list_json: Value = serde_json::from_str(&off_list.output).unwrap();
-    assert_eq!(off_list_json["servers"], json!([]));
-    assert!(
-        off_list_json["note"].as_str().is_some_and(|s| s.contains("默认不加载")),
-        "expected opt-in note when task has no enabled MCP servers: {}",
-        off_list.output
-    );
-    let off_tools = invoke(
-        &default_off_task.snapshot,
+    // 0a. Worker task with EMPTY enabled_mcp_servers is DEFAULT-ON for configured servers.
+    let on_list = invoke(&default_on_worker_task.snapshot, "mcp.list_servers", json!({})).await;
+    assert!(on_list.ok, "{}", on_list.output);
+    let on_list_json: Value = serde_json::from_str(&on_list.output).unwrap();
+    let on_names: Vec<&str> = on_list_json["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(on_names, vec!["demo", "remote"]);
+    let on_tools = invoke(
+        &default_on_worker_task.snapshot,
         "mcp.list_tools",
         json!({ "server": "demo" }),
     )
     .await;
-    assert!(!off_tools.ok, "default-OFF task must be denied mcp.list_tools");
-    assert!(off_tools.output.contains("MCP"));
+    assert!(on_tools.ok, "default-ON worker must list demo tools: {}", on_tools.output);
+    let on_call = invoke(
+        &default_on_worker_task.snapshot,
+        "mcp.call",
+        json!({ "server": "demo", "tool": "alpha_read", "arguments": { "text": "auto" } }),
+    )
+    .await;
+    assert!(on_call.ok && on_call.output.contains("echo:auto"), "{}", on_call.output);
+
+    // 0b. CEO, Explicit, and Implicit leader are denied MCP both at tool-policy surface and runtime guard.
+    for (role, holder, task) in &denied_tasks {
+        let policy = resolve_turn_tool_policy(&TurnToolPolicyInput {
+            role: *role,
+            subagent_role: None,
+            is_design_agent: false,
+            write_scope: &[],
+            is_active_ceo_node: true,
+            project_has_inflight_execution: false,
+        });
+        let auth = authorize_turn_tool_calls(
+            &[
+                ToolCall {
+                    call_id: "auth-list".into(),
+                    name: "mcp.list_servers".into(),
+                    arguments: Default::default(),
+                },
+                ToolCall {
+                    call_id: "auth-call".into(),
+                    name: "mcp.call".into(),
+                    arguments: mk_args(json!({ "server": "demo", "tool": "alpha_read" })),
+                },
+            ],
+            &policy,
+            &[],
+        );
+        for (_, decision) in auth {
+            assert!(
+                matches!(decision, TurnToolAuthDecision::Denied(_)),
+                "{role:?} must be denied MCP at authorize_turn_tool_calls"
+            );
+        }
+        let d_list = invoke_as(&task.snapshot, holder, "mcp.list_servers", json!({})).await;
+        assert!(!d_list.ok, "{role:?} must be denied mcp.list_servers even with enabled_mcp_servers populated");
+        let d_call = invoke_as(
+            &task.snapshot,
+            holder,
+            "mcp.call",
+            json!({ "server": "demo", "tool": "alpha_read", "arguments": { "text": "no" } }),
+        )
+        .await;
+        assert!(!d_call.ok, "{role:?} must be denied mcp.call even with enabled_mcp_servers populated");
+    }
+
+    // 0c. Reviewer task with EMPTY enabled_mcp_servers remains default-OFF (opt-in only).
+    let off_list = invoke(&default_off_reviewer_task.snapshot, "mcp.list_servers", json!({})).await;
+    assert!(off_list.ok, "{}", off_list.output);
+    let off_list_json: Value = serde_json::from_str(&off_list.output).unwrap();
+    assert_eq!(off_list_json["servers"], json!([]));
+    assert!(
+        off_list_json["note"].as_str().is_some_and(|s| s.contains("勾选")),
+        "expected opt-in note when reviewer has no enabled MCP servers: {}",
+        off_list.output
+    );
+    let off_tools = invoke(
+        &default_off_reviewer_task.snapshot,
+        "mcp.list_tools",
+        json!({ "server": "demo" }),
+    )
+    .await;
+    assert!(!off_tools.ok, "default-OFF reviewer must be denied mcp.list_tools");
     let off_call = invoke(
-        &default_off_task.snapshot,
+        &default_off_reviewer_task.snapshot,
         "mcp.call",
         json!({ "server": "demo", "tool": "alpha_read", "arguments": { "text": "no" } }),
     )
     .await;
-    assert!(!off_call.ok, "default-OFF task must be denied mcp.call");
+    assert!(!off_call.ok, "default-OFF reviewer must be denied mcp.call");
 
     // 1. list_servers redacts secrets and shows both opted-in servers disconnected before lazy use.
     let list_res = invoke(&worker_task.snapshot, "mcp.list_servers", json!({})).await;
@@ -593,24 +744,20 @@ async fn mcp_lazy_connect_and_dynamic_tool_changes_preserve_anthropic_and_respon
             let s = step.fetch_add(1, Ordering::SeqCst);
             let (name, args) = match s {
                 0 => (
-                    "turn.end",
-                    json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "turn1-no-mcp", "userSummary": "本轮未调用 MCP，已阶段性待命。" }),
-                ),
-                1 => (
                     "tool.call",
                     json!({ "name": "mcp.list_tools", "arguments": { "server": "demo" } }),
                 ),
-                2 => (
+                1 => (
                     "tool.call",
                     json!({ "name": "mcp.call", "arguments": { "server": "demo", "tool": "alpha_read", "arguments": { "text": "hello" } } }),
                 ),
-                3 => (
+                2 => (
                     "tool.call",
                     json!({ "name": "mcp.list_tools", "arguments": { "server": "demo", "refresh": true } }),
                 ),
                 _ => (
                     "turn.end",
-                    json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "turn2-done", "userSummary": "MCP 工具已按需调用，本轮收口。" }),
+                    json!({ "outcome": "succeeded", "deliveryOutcome": "investigated_only", "summary": "worker-mcp-done", "userSummary": "Worker MCP 工具已按需调用并完成。" }),
                 ),
             };
             if is_anthropic {
@@ -665,47 +812,34 @@ async fn mcp_lazy_connect_and_dynamic_tool_changes_preserve_anthropic_and_respon
         let rt = KernelRuntime::new(cfg, true);
         let ws = rt.create_workspace_with_machine("ProjKv", &ws_dir.to_string_lossy(), None, None);
         let proj_id = ws.projects[0].id.clone();
-        let explicit_key = default_explicit_agent_for_project(&proj_id);
+        let implicit_key = default_implicit_agent_for_project(&proj_id);
 
-        // Turn 1: default-OFF (no MCP selected) through real chat intake.
-        let turn1_res = rt
-            .receive_chat_with_mcp_and_delivery_id(
-                "Hello without MCP",
-                Some(&explicit_key),
-                None,
-                vec![],
-                None,
-                None,
-                Some(&format!("deliv-t1-{tag}")),
-                vec![],
+        // Start a SubagentRole::Worker task with EMPTY `enabled_mcp_servers`.
+        // Default-ON configured MCP must appear only in Layer::Directive, never in static system prompt or tools[].
+        let worker = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Worker Default-ON MCP KV".into(),
+                    directive: "Call demo MCP lazily and refresh tools".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(implicit_key.clone()),
+                    initial_owner: Some(implicit_key.clone()),
+                    subagent_role: Some(SubagentRole::Worker),
+                    workspace_cwd: Some(ws_dir.to_string_lossy().into_owned()),
+                    enabled_mcp_servers: vec![],
+                    ..Default::default()
+                },
+                true,
+                CreateTrustLevel::Internal,
             )
-            .await
-            .expect("turn1 intake");
-        let t1_id = turn1_res["task"]["taskId"].as_str().expect("turn1 taskId").to_string();
-        wait_for_settled(&rt, &t1_id).await;
-
-        // Turn 2: same explicit session, user explicitly opts in to `demo`.
-        let turn2_res = rt
-            .receive_chat_with_mcp_and_delivery_id(
-                "Now call demo MCP lazily and refresh tools",
-                Some(&explicit_key),
-                None,
-                vec![],
-                None,
-                None,
-                Some(&format!("deliv-t2-{tag}")),
-                vec!["demo".into()],
-            )
-            .await
-            .expect("turn2 intake");
-        let t2_id = turn2_res["task"]["taskId"].as_str().expect("turn2 taskId").to_string();
-        wait_for_settled(&rt, &t2_id).await;
+            .expect("create worker task");
+        wait_for_settled(&rt, &worker.snapshot.task_id).await;
         srv.abort();
 
         let reqs = captured.lock().unwrap().clone();
-        assert!(reqs.len() >= 5, "{tag}: expected >=5 model requests across 2 turns, got {}", reqs.len());
+        assert!(reqs.len() >= 4, "{tag}: expected >=4 model requests in worker turn, got {}", reqs.len());
 
-        // Zero dynamic MCP schemas in L1 tools[] and zero static MCP catalog leakage in Turn 1 system_prompt.
+        // Zero dynamic MCP schemas in L1 tools[] and zero static MCP catalog leakage in Layer::System.
         let tools_0 = &reqs[0].body["tools"];
         let tools_str = tools_0.to_string();
         assert!(!tools_str.contains("alpha_read"), "{tag}: dynamic MCP tool leaked into req.tools");
@@ -715,16 +849,16 @@ async fn mcp_lazy_connect_and_dynamic_tool_changes_preserve_anthropic_and_respon
         if is_anthropic {
             let s0 = reqs[0].body["system"].as_array().expect("anthropic system blocks");
             let s0_joined = s0.iter().map(|b| b["text"].as_str().unwrap_or("")).collect::<Vec<_>>().join("\n");
-            assert!(!s0_joined.contains("## Available MCP Servers"), "{tag}: default-OFF system prompt must NOT contain static MCP catalog");
-            assert!(!s0_joined.contains("Static demo MCP server"), "{tag}: default-OFF system prompt must NOT contain demo server description");
+            assert!(!s0_joined.contains("<enabled-mcp-servers>"), "{tag}: Layer::System must NOT contain <enabled-mcp-servers>");
+            assert!(!s0_joined.contains("Static demo MCP server"), "{tag}: Layer::System must NOT contain demo server description");
         } else {
             let s0_str = reqs[0].body["input"][0].to_string();
-            assert!(!s0_str.contains("## Available MCP Servers"), "{tag}: Responses input[0] must NOT contain static MCP catalog");
+            assert!(!s0_str.contains("<enabled-mcp-servers>"), "{tag}: Responses input[0] must NOT contain <enabled-mcp-servers>");
             assert!(!s0_str.contains("Static demo MCP server"), "{tag}: Responses input[0] must NOT contain demo server description");
         }
 
-        // Turn 1 -> Turn 2 (default-OFF -> MCP opted-in) MUST keep tools[] and static system blocks 100% byte-identical!
-        for i in 1..5 {
+        // tools[] and static system blocks MUST stay 100% byte-identical across lazy list -> call -> refresh -> end.
+        for i in 1..4 {
             assert_eq!(reqs[i].body["tools"], *tools_0, "{tag}: req.tools drifted at step {i}");
             if is_anthropic {
                 let s0 = reqs[0].body["system"].as_array().expect("anthropic system blocks");
@@ -740,32 +874,31 @@ async fn mcp_lazy_connect_and_dynamic_tool_changes_preserve_anthropic_and_respon
             }
         }
 
-        // `<enabled-mcp-servers>` must NOT appear in Turn 1, and MUST appear only in Turn 2's append-only input.
+        // `<enabled-mcp-servers>` MUST appear in the Worker's directive message (append-only Layer::Directive).
         assert!(
-            !reqs[0].body.to_string().contains("<enabled-mcp-servers>"),
-            "{tag}: Turn 1 (default-OFF) must not contain <enabled-mcp-servers>"
+            reqs[0].body.to_string().contains("<enabled-mcp-servers>"),
+            "{tag}: Worker initial request must include <enabled-mcp-servers> in Layer::Directive"
         );
         assert!(
-            reqs[1].body.to_string().contains("<enabled-mcp-servers>"),
-            "{tag}: Turn 2 (opted-in) must include <enabled-mcp-servers> in append-only tail"
+            reqs[0].body.to_string().contains("Static demo MCP server"),
+            "{tag}: Worker directive must include configured server description"
         );
 
-        // Verify refresh returned dynamic_v2_tool in the append-only tail of request 4.
-        let last_body = reqs[4].body.to_string();
+        // Verify refresh returned dynamic_v2_tool in the append-only tail of request 3.
+        let last_body = reqs[3].body.to_string();
         assert!(
             last_body.contains("dynamic_v2_tool"),
             "{tag}: refreshed MCP tool list must appear in append-only conversation tail"
         );
         // Verify historical messages prefix stays strictly append-only (excluding the single ephemeral telemetry tail).
         let msg_key = if is_anthropic { "messages" } else { "input" };
+        let m2 = reqs[2].body[msg_key].as_array().unwrap();
         let m3 = reqs[3].body[msg_key].as_array().unwrap();
-        let m4 = reqs[4].body[msg_key].as_array().unwrap();
-        let stable_prefix_len = m3.len().saturating_sub(1);
-        assert!(m4.len() > m3.len(), "{tag}: history must grow append-only");
+        let stable_prefix_len = m2.len().saturating_sub(1);
+        assert!(m3.len() > m2.len(), "{tag}: history must grow append-only");
         for idx in 0..stable_prefix_len {
-            let mut a = m3[idx].clone();
-            let mut b = m4[idx].clone();
-            // cache_control marker may move forward on Anthropic as tail appends.
+            let mut a = m2[idx].clone();
+            let mut b = m3[idx].clone();
             if let Some(arr) = a.get_mut("content").and_then(Value::as_array_mut) {
                 for item in arr {
                     if let Some(o) = item.as_object_mut() { o.remove("cache_control"); }
