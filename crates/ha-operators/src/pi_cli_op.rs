@@ -3,11 +3,11 @@
 
 use crate::provider_routing_op::normalize_thinking_effort;
 use crate::cli_backend_op::{
-    classify_cli_error_message, parse_cli_endpoint_marker, should_use_agent_cli_session_scope,
+    classify_cli_error_message, parse_cli_endpoint_marker,
     CliErrorMarkerRow,
 };
 use crate::retry_op::RetryError;
-use ha_types::{ConsoleAgentRole, SubagentRole};
+use ha_types::SubagentRole;
 use serde_json::Value;
 use pipeline_runtime::operators::parse_gate;
 
@@ -126,15 +126,6 @@ pub fn encode_pi_kernel_tool_name(kernel_name: &str) -> String {
         }
     }
     out
-}
-
-pub fn should_use_agent_pi_session_scope(
-    is_design_agent: bool,
-    has_parent_task: bool,
-    has_subagent_role: bool,
-    role: ConsoleAgentRole,
-) -> bool {
-    should_use_agent_cli_session_scope(is_design_agent, has_parent_task, has_subagent_role, role)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

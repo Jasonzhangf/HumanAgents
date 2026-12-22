@@ -68,12 +68,20 @@ pub fn cli_flag_spec(flag: &str) -> Option<&'static CliFlagSpec> {
         .expect("CLI_FLAG_TABLE must be conflict free")
 }
 
-fn read_flag(args: &[String], flag: &str) -> Option<String> {
+pub fn read_flag(args: &[String], flag: &str) -> Option<String> {
     args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
 }
 
-fn has_flag(args: &[String], flag: &str) -> bool {
+pub fn read_multi_flag(args: &[String], flag: &str) -> Vec<String> {
+    args.windows(2).filter(|w| w[0] == flag).map(|w| w[1].clone()).collect()
+}
+
+pub fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
+}
+
+pub fn read_project_flag(args: &[String]) -> Option<String> {
+    read_flag(args, "--project").or_else(|| read_flag(args, "-p"))
 }
 
 fn apply_cli_config_field(ov: &mut ConfigOverrides, field: CliConfigField, value: Option<&str>) {
