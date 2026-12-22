@@ -1,0 +1,73 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/chip-z3k-operators-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-Z3K-REVIEW-OP-ZERO-BRANCH",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "appsdk/chip-change-receipt-z3k-review-op.json",
+    "crates/ha-operators/src/lib.rs",
+    "crates/ha-operators/src/review_op/acceptance_adjudicator.rs",
+    "crates/ha-operators/src/review_op/acceptance_denial.rs",
+    "crates/ha-operators/src/review_op/acceptance_facts.rs",
+    "crates/ha-operators/src/review_op/acceptance_rules.rs",
+    "crates/ha-operators/src/review_op/acceptance_types.rs",
+    "crates/ha-operators/src/review_op/mod.rs",
+    "crates/ha-operators/src/review_op/review_tier.rs",
+    "crates/ha-operators/src/review_op/z3k_zero_branch_whitebox.rs",
+    "crates/ha-operators/src/z3k_ops.rs",
+    "tests/release/z3k-review-op-zero-branch.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test --offline --locked -p ha-operators --lib z3k_zero_branch_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 3 tests\ntest review_op::z3k_zero_branch_whitebox::z3k_acceptance_kind_and_report_fact_mappings_preserve_semantics ... ok\ntest review_op::z3k_zero_branch_whitebox::z3k_review_op_targets_declare_circuit_pure_and_zero_branch ... FAILED\ntest review_op::z3k_zero_branch_whitebox::z3k_acceptance_projection_helpers_keep_outcomes ... ok\n\nfailures:\n\n---- review_op::z3k_zero_branch_whitebox::z3k_review_op_targets_declare_circuit_pure_and_zero_branch stdout ----\n\nthread 'review_op::z3k_zero_branch_whitebox::z3k_review_op_targets_declare_circuit_pure_and_zero_branch' (59861934) panicked at crates/ha-operators/src/review_op/z3k_zero_branch_whitebox.rs:43:9:\nacceptance_adjudicator.rs must declare the circuit-pure header\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    review_op::z3k_zero_branch_whitebox::z3k_review_op_targets_declare_circuit_pure_and_zero_branch\n\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 533 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/chip-z3k-operators-20261222/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.64s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/ha_operators-296078a99133f1f8)\nerror: test failed, to rerun pass `-p ha-operators --lib`\n",
+    "ran_at": "2026-12-22T06:02:48Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/z3k-review-op-zero-branch.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "TAP version 13\n# Subtest: Z3K: review_op acceptance circuits are @chip:circuit-pure zero-branch\nnot ok 1 - Z3K: review_op acceptance circuits are @chip:circuit-pure zero-branch\n  ---\n  duration_ms: 4257.777\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/chip-z3k-operators-20261222/tests/release/z3k-review-op-zero-branch.test.mjs:19:1'\n  failureType: 'testCodeFailure'\n  error: 'crates/ha-operators/src/review_op/acceptance_adjudicator.rs must be registered as @chip:circuit-pure'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/chip-z3k-operators-20261222/tests/release/z3k-review-op-zero-branch.test.mjs:45:12)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4337.839167\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T06:02:52Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test --offline --locked -p ha-operators --lib z3k_zero_branch_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest review_op::z3k_zero_branch_whitebox::z3k_acceptance_kind_and_report_fact_mappings_preserve_semantics ... ok\ntest review_op::z3k_zero_branch_whitebox::z3k_acceptance_projection_helpers_keep_outcomes ... ok\ntest review_op::z3k_zero_branch_whitebox::z3k_review_op_targets_declare_circuit_pure_and_zero_branch ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 533 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "s/src/z3k_ops.rs:13:15\n   |\n13 | pub(crate) fn on_ok<T, E>(value: Result<T, E>, f: impl FnOnce(T)) {\n   |               ^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `mux_result_lazy` is never used\n  --> crates/ha-operators/src/z3k_ops.rs:17:15\n   |\n17 | pub(crate) fn mux_result_lazy<T, E, O>(\n   |               ^^^^^^^^^^^^^^^\n\nwarning: function `mux_opt_lazy` is never used\n  --> crates/ha-operators/src/z3k_ops.rs:29:15\n   |\n29 | pub(crate) fn mux_opt_lazy<T, O>(\n   |               ^^^^^^^^^^^^\n\nwarning: function `json_escape_char` is never used\n  --> crates/ha-operators/src/z3k_ops.rs:37:15\n   |\n37 | pub(crate) fn json_escape_char(ch: char) -> Option<&'static str> {\n   |               ^^^^^^^^^^^^^^^^\n\nwarning: function `value_into_object` is never used\n  --> crates/ha-operators/src/z3k_ops.rs:48:15\n   |\n48 | pub(crate) fn value_into_object(\n   |               ^^^^^^^^^^^^^^^^^\n\nwarning: `ha-operators` (lib test) generated 5 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.86s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/ha_operators-296078a99133f1f8)\n",
+    "ran_at": "2026-12-22T06:03:12Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/z3k-review-op-zero-branch.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: Z3K: review_op acceptance circuits are @chip:circuit-pure zero-branch\nok 1 - Z3K: review_op acceptance circuits are @chip:circuit-pure zero-branch\n  ---\n  duration_ms: 4232.313542\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4315.7825\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T06:03:16Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 638,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "circuit_pure_files": 148,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 221,
+    "sealed_refs": 8,
+    "indexed_files": 271,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 13,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T06:03:19Z",
+  "bug_bound_at": "2026-12-22T06:02:57Z",
+  "verified_at": "2026-12-22T06:03:19Z"
+}

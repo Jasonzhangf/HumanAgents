@@ -53,6 +53,7 @@ pub mod task_ops;
 pub mod tool_ops;
 pub mod user_reply_op;
 pub mod vault_op;
+mod z3k_ops;
 pub mod wasm_chips;
 pub mod zterm_bridge_op;
 

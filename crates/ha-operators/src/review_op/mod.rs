@@ -33,3 +33,5 @@ pub use ownership_verdict::*;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod z3k_zero_branch_whitebox;

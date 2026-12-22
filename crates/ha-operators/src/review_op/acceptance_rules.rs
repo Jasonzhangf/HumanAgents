@@ -1,3 +1,7 @@
+// @chip:circuit-pure
+
+#[allow(unused_imports)]
+use crate::z3k_ops::*;
 use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,10 +21,13 @@ impl EngineeringDeliveryAcceptanceVerdict {
     }
 
     pub fn into_result(self) -> Result<Option<ReviewReceipt>, String> {
-        match self {
-            Self::Allow { verified_receipt } => Ok(verified_receipt),
-            Self::Deny { reason, .. } => Err(reason),
-        }
+        let Self::Allow { verified_receipt } = self else {
+            let Self::Deny { reason, .. } = self else {
+                return Ok(None);
+            };
+            return Err(reason);
+        };
+        Ok(verified_receipt)
     }
 }
 

@@ -1,3 +1,7 @@
+// @chip:circuit-pure
+
+#[allow(unused_imports)]
+use crate::z3k_ops::*;
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -24,26 +28,47 @@ impl ReviewReportFileFact {
     }
 
     pub fn describe_failure(&self) -> String {
-        match self {
-            Self::Valid { .. } => String::new(),
-            Self::MissingPath => {
-                "独立 Review 必须提供独立 .md 审查报告路径（reportPath），严禁仅用内联文本代替审查报告。"
-                    .to_string()
-            }
-            Self::NotMarkdown { path } => format!(
+        let mut description = "独立 Review 必须提供独立 .md 审查报告路径（reportPath），严禁仅用内联文本代替审查报告。"
+            .to_string();
+        when(matches!(self, Self::NotMarkdown { .. }), || {
+            let Self::NotMarkdown { path } = self else {
+                return;
+            };
+            description = format!(
                 "审查报告必须是独立 .md 文件（收到 `{path}`），严禁内联正文或非 Markdown 路径。"
-            ),
-            Self::PathMismatch { path, receipt_path } => format!(
+            );
+        });
+        when(matches!(self, Self::PathMismatch { .. }), || {
+            let Self::PathMismatch { path, receipt_path } = self else {
+                return;
+            };
+            description = format!(
                 "发送端验证的审查报告路径与 ReviewReceipt 不一致：proof=`{path}`，receipt=`{receipt_path}`。"
-            ),
-            Self::FileMissing { path } => format!(
+            );
+        });
+        when(matches!(self, Self::FileMissing { .. }), || {
+            let Self::FileMissing { path } = self else {
+                return;
+            };
+            description = format!(
                 "审查报告文件不存在：`{path}`。请先调用 review.write_report 落盘独立 .md 审查报告。"
-            ),
-            Self::TooShort { path, bytes } => format!(
+            );
+        });
+        when(matches!(self, Self::TooShort { .. }), || {
+            let Self::TooShort { path, bytes } = self else {
+                return;
+            };
+            description = format!(
                 "审查报告内容过短（{bytes} < {MIN_REVIEW_REPORT_BYTES} 字节）：`{path}`，请写入包含核查文件、实测证据与结论的完整 .md 报告。"
-            ),
-            Self::ReadError { path, error } => format!("无法读取审查报告 `{path}`：{error}"),
-        }
+            );
+        });
+        when(matches!(self, Self::ReadError { .. }), || {
+            let Self::ReadError { path, error } = self else {
+                return;
+            };
+            description = format!("无法读取审查报告 `{path}`：{error}");
+        });
+        description
     }
 }
 
@@ -78,11 +103,17 @@ pub(crate) enum DelegatedChildrenState {
 
 impl DelegatedChildrenAcceptanceFact {
     pub(crate) fn state(&self) -> DelegatedChildrenState {
-        match self {
-            Self::NotApplicable => DelegatedChildrenState::NotApplicable,
-            Self::AllPassed { .. } => DelegatedChildrenState::AllPassed,
-            Self::Failed { .. } => DelegatedChildrenState::Failed,
-        }
+        mux2_lazy(
+            matches!(self, Self::AllPassed { .. }),
+            || DelegatedChildrenState::AllPassed,
+            || {
+                mux2_lazy(
+                    matches!(self, Self::Failed { .. }),
+                    || DelegatedChildrenState::Failed,
+                    || DelegatedChildrenState::NotApplicable,
+                )
+            },
+        )
     }
 }
 
