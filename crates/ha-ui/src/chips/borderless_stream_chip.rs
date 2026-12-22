@@ -8,7 +8,7 @@ use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
     render_chip_btn, render_chip_btn_strip, render_dot_label, render_empty_group_notice,
     render_endpoint_account_chip, render_execution_chain_svg,
-    render_history_footer_link, render_live_task_tree_html, render_planar_group_box,
+    render_history_footer_link, render_live_task_tree_html_with_runtime, render_planar_group_box,
     render_present_deck_html, render_sec_label, render_sec_label_raw, render_tool_trace_fold,
     ChipBtn, DiscoveredHostNode, PlanarGroupRow,
 };
@@ -71,6 +71,7 @@ pub struct StreamCanvasViewModel<'a> {
     pub primary_live_task: Option<&'a TaskSnapshot>,
     pub primary_live_telemetry: Option<&'a TaskLiveTelemetry>,
     pub primary_live_detail: Option<&'a TaskDetailView>,
+    pub task_runtime_status: &'a std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
 }
 
 fn clean_role_tab_label(raw_name: &str, raw_role: &str) -> String {
@@ -152,14 +153,18 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
                     t.agent_key.as_deref() == Some(ag.key.as_str())
                         && classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention
                 });
-                let has_live = proj_all_active
+                let has_any_active = proj_all_active
                     .iter()
                     .any(|t| t.agent_key.as_deref() == Some(ag.key.as_str()));
+                let has_working = proj_all_active.iter().any(|t| {
+                    t.agent_key.as_deref() == Some(ag.key.as_str())
+                        && store.is_task_actually_working(t)
+                });
                 let is_active = ag.key == store.active_agent_key;
-                if is_role_always_visible(&ag.role) || is_active || has_live {
+                if is_role_always_visible(&ag.role) || is_active || has_any_active {
                     let dot_cls = if has_attn {
                         Some("alert")
-                    } else if has_live {
+                    } else if has_working {
                         Some("live")
                     } else {
                         None
@@ -299,6 +304,7 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         primary_live_task,
         primary_live_telemetry,
         primary_live_detail,
+        task_runtime_status: &store.task_runtime_status,
     })
 }
 
@@ -615,6 +621,7 @@ fn render_bottom_live_run_zone(vm: &StreamCanvasViewModel<'_>) -> String {
             "CEO 进行中任务树",
             &vm.ceo_global_active_tasks,
             vm.folds,
+            vm.task_runtime_status,
         ));
     } else if vm.scene == PrimaryScene::ProjectExplicitSession
         && !vm.project_active_tasks.is_empty()
@@ -623,6 +630,7 @@ fn render_bottom_live_run_zone(vm: &StreamCanvasViewModel<'_>) -> String {
             "当前进行中任务树",
             &vm.project_active_tasks,
             vm.folds,
+            vm.task_runtime_status,
         ));
     }
 
@@ -630,7 +638,12 @@ fn render_bottom_live_run_zone(vm: &StreamCanvasViewModel<'_>) -> String {
     out
 }
 
-fn render_live_strip_html(title: &str, tasks: &[&TaskSnapshot], folds: &FoldSet) -> String {
+fn render_live_strip_html(
+    title: &str,
+    tasks: &[&TaskSnapshot],
+    folds: &FoldSet,
+    runtime_map: &std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
+) -> String {
     if tasks.is_empty() {
         return String::new();
     }
@@ -650,7 +663,7 @@ fn render_live_strip_html(title: &str, tasks: &[&TaskSnapshot], folds: &FoldSet)
         let tree = build_task_tree_nodes(tasks);
         html.push_str(&format!(
             r#"<div class="live-strip-body">{}</div>"#,
-            render_live_task_tree_html(&tree, false)
+            render_live_task_tree_html_with_runtime(&tree, false, runtime_map)
         ));
     }
     html.push_str("</section>");

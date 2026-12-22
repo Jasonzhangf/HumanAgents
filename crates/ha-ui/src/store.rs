@@ -765,6 +765,8 @@ pub struct UiV2AppStore {
     pub task_details: BTreeMap<String, TaskDetailView>,
     pub active_intakes: Vec<ActiveIntakeEntry>,
     pub task_live_telemetry: BTreeMap<String, TaskLiveTelemetry>,
+    pub task_runtime_status: BTreeMap<String, ha_types::AgentRuntimeStatus>,
+    pub agent_runtime_status: BTreeMap<String, ha_types::AgentRuntimeStatus>,
     pub pending_submission: Option<PendingSubmissionEntry>,
     pub tickets: Vec<TicketLedgerRow>,
     pub patrol_items: Vec<PatrolStatusRow>,
@@ -810,6 +812,27 @@ impl Default for UiV2AppStore {
 }
 
 impl UiV2AppStore {
+    pub fn task_runtime_status_for(&self, task_id: &str) -> Option<ha_types::AgentRuntimeStatus> {
+        self.task_runtime_status.get(task_id).copied()
+    }
+
+    pub fn is_task_actually_working(&self, snap: &TaskSnapshot) -> bool {
+        crate::ops::is_task_runtime_actively_working(snap, self.task_runtime_status_for(&snap.task_id))
+    }
+
+    pub fn is_agent_slot_busy(&self, agent_key: &str) -> bool {
+        if self.active_intakes.iter().any(|i| i.agent_key == agent_key) {
+            return true;
+        }
+        if let Some(rt) = self.agent_runtime_status.get(agent_key).copied() {
+            return rt == ha_types::AgentRuntimeStatus::Busy;
+        }
+        self.sse_store
+            .tasks()
+            .values()
+            .any(|t| t.agent_key.as_deref() == Some(agent_key) && self.is_task_actually_working(t))
+    }
+
     #[cfg(test)]
     pub fn new(viewport_width_px: u32) -> Self {
         Self::demo(viewport_width_px)
@@ -858,6 +881,8 @@ impl UiV2AppStore {
             task_details: BTreeMap::new(),
             active_intakes: Vec::new(),
             task_live_telemetry: BTreeMap::new(),
+            task_runtime_status: BTreeMap::new(),
+            agent_runtime_status: BTreeMap::new(),
             pending_submission: None,
             tickets: Vec::new(),
             patrol_items: Vec::new(),
@@ -1229,6 +1254,8 @@ impl UiV2AppStore {
             task_details: BTreeMap::new(),
             active_intakes: Vec::new(),
             task_live_telemetry: BTreeMap::new(),
+            task_runtime_status: BTreeMap::new(),
+            agent_runtime_status: BTreeMap::new(),
             pending_submission: None,
             tickets: Vec::new(),
             patrol_items: Vec::new(),

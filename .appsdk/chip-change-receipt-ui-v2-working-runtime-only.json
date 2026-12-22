@@ -1,0 +1,77 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/ui-v2-working-runtime-only-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1221-UI-V2-WORKING-RUNTIME-ONLY",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "appsdk/chip-change-receipt-ui-v2-working-runtime-only.json",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ha_ui.wasm",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ui-version.json",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/chips/project_global_panels_chip.rs",
+    "crates/ha-ui/src/chips/space_index_chip.rs",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/bootstrap.rs",
+    "crates/ha-ui/src/live_sync/hydrate.rs",
+    "crates/ha-ui/src/micro_chips/task_action_strip.rs",
+    "crates/ha-ui/src/ops/task_fsm_gate_op.rs",
+    "crates/ha-ui/src/store.rs",
+    "crates/ha-ui/tests/working_runtime_only_whitebox.rs",
+    "docs/ui/v2/ha_ui.wasm",
+    "docs/ui/v2/ui-version.json",
+    "tests/release/multi-client-wasm-sync.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/ha-ui-rt-target cargo test --offline -p ha-ui --test working_runtime_only_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "1.8 1.9h5.7a1.8 1.8 0 0 1 1.8 1.8v7.5a1.8 1.8 0 0 1-1.8 1.8H4.4a1.8 1.8 0 0 1-1.8-1.8V5.4z\" fill=\"#262626\" stroke=\"#ffffff\" stroke-width=\"1.5\" stroke-linejoin=\"round\"/></svg></span><span>+ Workspace</span></button><a href=\"/?project=global&amp;agent=global%3Aceo\" class=\"mini-pill-action\" data-switch-ui-v1=\"1\" style=\"text-decoration:none;\" title=\"切回 V1 生产界面\">V1 ↗</a><button type=\"button\" class=\"mini-pill-action\" data-route=\"nav.settings.client\" aria-label=\"系统配置\"><span class=\"ha-ic\" data-icon=\"sys_gear\"><svg width=\"15\" height=\"15\" viewBox=\"0 0 20 20\" fill=\"none\" aria-hidden=\"true\"><circle cx=\"10\" cy=\"10\" r=\"6.4\" fill=\"#242424\" stroke=\"#ffffff\" stroke-width=\"1.5\"/><circle cx=\"10\" cy=\"10\" r=\"2.3\" fill=\"#ffffff\"/><path d=\"M10 2v1.8M10 16.2V18M2 10h1.8M16.2 10H18M4.3 4.3l1.3 1.3M14.4 14.4l1.3 1.3M15.7 4.3l-1.3 1.3M5.6 14.4l-1.3 1.3\" stroke=\"#ffffff\" stroke-width=\"1.5\" stroke-linecap=\"round\"/></svg></span></button></div></aside>\n  left: 10\n right: 3\n\n\nfailures:\n    ceo_overview_counts_only_genuinely_working_runtimes\n    expanded_space_index_shows_running_only_on_genuinely_working_task_rows\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": ".10\n   Compiling syn v2.0.119\n   Compiling serde_derive v1.0.229\n   Compiling thiserror-impl v2.0.21\n   Compiling appsdk-table-engine v0.1.0 (https://github.com/Jasonzhangf/routecodex.git?rev=ae45194cbfd7a55b6878e9078e9730a4e0630902#ae45194c)\n   Compiling pipeline_runtime v0.4.0 (https://github.com/Jasonzhangf/appsdk.git?rev=c98f2c95aa3808e587730805b96400ae37f43179#c98f2c95)\n   Compiling ha-config v0.1.0 (/Volumes/extension/worktrees/humanagent/ui-v2-working-runtime-only-20261221/crates/ha-config)\n   Compiling ha-types v0.1.0 (/Volumes/extension/worktrees/humanagent/ui-v2-working-runtime-only-20261221/crates/ha-types)\n   Compiling appsdk-chip-compiler v0.1.0 (https://github.com/Jasonzhangf/appsdk.git?rev=c98f2c95aa3808e587730805b96400ae37f43179#c98f2c95)\n   Compiling ha-ui v0.1.0 (/Volumes/extension/worktrees/humanagent/ui-v2-working-runtime-only-20261221/crates/ha-ui)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 13.57s\n     Running tests/working_runtime_only_whitebox.rs (/Volumes/extension/tmp/humanagent/ha-ui-rt-target/debug/deps/working_runtime_only_whitebox-a822e7e03d84ef82)\nerror: test failed, to rerun pass `-p ha-ui --test working_runtime_only_whitebox`\n",
+    "ran_at": "2026-12-22T00:49:41Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/multi-client-wasm-sync.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "urfaces (BUG-UI-V2-HIERARCHY-01)\n  ---\n  duration_ms: 7.518792\n  type: 'test'\n  ...\n# Subtest: shipped docs/ui/v2/ha_ui.wasm renders 运行中 strictly on genuinely working runtimes (not category headers or waiting/idle tasks)\nnot ok 9 - shipped docs/ui/v2/ha_ui.wasm renders 运行中 strictly on genuinely working runtimes (not category headers or waiting/idle tasks)\n  ---\n  duration_ms: 3.923834\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/ui-v2-working-runtime-only-20261221/tests/release/multi-client-wasm-sync.test.mjs:767:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected only the 1 working Worker row to show 运行中, got 4\n    \n    4 !== 1\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 1\n  actual: 4\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/ui-v2-working-runtime-only-20261221/tests/release/multi-client-wasm-sync.test.mjs:851:10)\n    async Test.run (node:internal/test_runner/test:1054:7)\n    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)\n  ...\n1..9\n# tests 9\n# suites 0\n# pass 8\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3987.347583\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T00:49:45Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/ha-ui-rt-target cargo test --offline -p ha-ui --test working_runtime_only_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest ceo_overview_counts_only_genuinely_working_runtimes ... ok\ntest expanded_space_index_shows_running_only_on_genuinely_working_task_rows ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "warning: function `render_live_task_tree_html` is never used\n   --> crates/ha-ui/src/micro_chips/task_action_strip.rs:204:8\n    |\n204 | pub fn render_live_task_tree_html(nodes: &[TaskTreeNode<'_>], compact: ...\n    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `task_edge_css_class` is never used\n   --> crates/ha-ui/src/ops/task_fsm_gate_op.rs:273:8\n    |\n273 | pub fn task_edge_css_class(snap: &TaskSnapshot) -> &'static str {\n    |        ^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib) generated 2 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.08s\n     Running tests/working_runtime_only_whitebox.rs (/Volumes/extension/tmp/humanagent/ha-ui-rt-target/debug/deps/working_runtime_only_whitebox-a822e7e03d84ef82)\n",
+    "ran_at": "2026-12-22T00:53:58Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/multi-client-wasm-sync.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "real permissions/safety-guard/diff\n  ---\n  duration_ms: 3.88725\n  type: 'test'\n  ...\n# Subtest: Wave 6A parity & mutual V1<->V2 context switch: MCP opt-in picker, Provider 32k/role routing, Swarm concurrency/berserk, chat_queue ops, session_remove, and Web Speech\nok 7 - Wave 6A parity & mutual V1<->V2 context switch: MCP opt-in picker, Provider 32k/role routing, Swarm concurrency/berserk, chat_queue ops, session_remove, and Web Speech\n  ---\n  duration_ms: 4.334708\n  type: 'test'\n  ...\n# Subtest: UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 surfaces (BUG-UI-V2-HIERARCHY-01)\nok 8 - UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 surfaces (BUG-UI-V2-HIERARCHY-01)\n  ---\n  duration_ms: 6.675833\n  type: 'test'\n  ...\n# Subtest: shipped docs/ui/v2/ha_ui.wasm renders 运行中 strictly on genuinely working runtimes (not category headers or waiting/idle tasks)\nok 9 - shipped docs/ui/v2/ha_ui.wasm renders 运行中 strictly on genuinely working runtimes (not category headers or waiting/idle tasks)\n  ---\n  duration_ms: 2.806708\n  type: 'test'\n  ...\n1..9\n# tests 9\n# suites 0\n# pass 9\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3781.50075\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T00:54:02Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 629,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "circuit_pure_files": 56,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 220,
+    "sealed_refs": 8,
+    "indexed_files": 246,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 13,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T00:54:05Z",
+  "bug_bound_at": "2026-12-22T00:49:45Z",
+  "verified_at": "2026-12-22T00:54:05Z"
+}

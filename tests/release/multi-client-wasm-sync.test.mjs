@@ -763,3 +763,90 @@ test('UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 
   assert.ok(detailC3.includes('<svg') && detailC3.includes('aria-label="任务执行链路图"'), 'Task Detail must render inline monochrome SVG execution chain diagram');
   assert.ok(detailC3.includes('router-network') && !stripHtmlTags(detailC3).includes('proj-43ed7fd5'), 'Task Detail must show router-network and hide proj-43ed7fd5 in visible text');
 });
+
+test('shipped docs/ui/v2/ha_ui.wasm renders 运行中 strictly on genuinely working runtimes (not category headers or waiting/idle tasks)', async () => {
+  const wasmBytes = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'ha_ui.wasm'));
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const ex = instance.exports;
+
+  callWasmJson(ex, { cmd: 'boot', viewport_width_px: 1280, live_sync: true });
+  callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'workspaces',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        globalProjects: [{ id: 'global', name: '全局总控', agents: [{ key: 'global:ceo', role: 'ceo', name: 'CEO' }] }],
+        workspaces: [{
+          id: 'ws-fi',
+          name: 'FIClash',
+          machineId: 'local',
+          cwd: '/srv/FIClash',
+          projects: [{
+            id: 'proj-48522357',
+            name: 'FIClash',
+            cwd: '/srv/FIClash',
+            agents: [
+              { key: 'proj-48522357:explicit', role: 'explicit', name: '交互 Agent' },
+              { key: 'proj-48522357:tech_master', role: 'tech_master', name: '技术大师' },
+              { key: 'proj-48522357:implicit', role: 'implicit', name: '隐式编排' },
+            ],
+          }],
+        }],
+      }),
+    },
+  });
+  callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'state_snapshot',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        tasksVersion: 100,
+        projection: {
+          agents: {
+            'proj-48522357:explicit': { runtimeStatus: 'idle', liveCount: 0, reasoningCount: 0, waitingCount: 0 },
+            'proj-48522357:tech_master': { runtimeStatus: 'idle', liveCount: 0, reasoningCount: 0, waitingCount: 0 },
+            'proj-48522357:implicit': { runtimeStatus: 'busy', liveCount: 1, reasoningCount: 1, waitingCount: 0 },
+          },
+        },
+        activeTasks: [
+          {
+            taskId: 'fi-exp-wait',
+            title: '鸿蒙双机安装验证后提交',
+            status: 'waiting',
+            runtimeStatus: 'idle',
+            projectId: 'proj-48522357',
+            agentKey: 'proj-48522357:explicit',
+          },
+          {
+            taskId: 'fi-lead-wait',
+            title: '定位并修复 86 真机新版启动闪退',
+            status: 'waiting',
+            runtimeStatus: 'idle',
+            projectId: 'proj-48522357',
+            agentKey: 'proj-48522357:implicit',
+          },
+          {
+            taskId: 'fi-worker-run',
+            parentTaskId: 'fi-lead-wait',
+            subagentRole: 'worker',
+            title: '重建 debug HAP',
+            status: 'running',
+            runtimeStatus: 'busy',
+            projectId: 'proj-48522357',
+            agentKey: 'proj-48522357:implicit',
+          },
+        ],
+      }),
+    },
+  });
+
+  const c2 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
+  const runningCount = (c2.match(/运行中/g) || []).length;
+  assert.equal(runningCount, 1, `Expected only the 1 working Worker row to show 运行中, got ${runningCount}`);
+});

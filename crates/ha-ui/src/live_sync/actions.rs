@@ -773,6 +773,9 @@ pub fn ingest_sse_event(
             if let Some((tid, tele)) = extract_task_live_telemetry(task_val) {
                 merge_task_live_telemetry(store, tid, tele);
             }
+            if let Some((tid, rt)) = extract_task_runtime_status(task_val) {
+                store.task_runtime_status.insert(tid, rt);
+            }
             if let Some(snap) = project_task_snapshot_value(task_val) {
                 inline_task_id = Some(snap.task_id.clone());
                 inline_task_status = Some(snap.status);
