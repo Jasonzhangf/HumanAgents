@@ -3,7 +3,7 @@
 //! Strictly separates:
 //! 1. `enabled_turn_operations(state)` — which runtime step operations are legal in each turn phase
 //! 2. `evaluate_turn_model_output(counters, ctx)` — pure deterministic step transition after a model response
-//! 3. `TurnStepCounters::error_decision` — submission retry budget and per-step provider selection
+//! 3. `TurnStepCounters::error_plan` — submission retry budget and per-step provider selection
 //! 4. Pure safety circuit breakers (`check_anti_spin_breaker`, `detect_runaway_tool_spin`)
 //!
 //! Zero IO, zero async, zero KV-cache mutations. Preserves append-only messages and fixed per-turn tool prefix.
@@ -565,11 +565,7 @@ impl TurnStepCounters {
         self.step_index + usize::from(matches!(self.phase, TurnLoopState::Preparing | TurnLoopState::NudgingExitContract))
     }
 
-    pub fn error_decision(&self, kind: ErrorKind, retryable: bool, design: bool, backup: bool) -> TurnErrorDecision {
-        self.error_plan(kind, retryable, design, false).resolve(backup, false)
-    }
-
-    pub fn error_plan(&self, kind: ErrorKind, retryable: bool, design: bool, cancelled: bool) -> TurnErrorPlan {
+        pub fn error_plan(&self, kind: ErrorKind, retryable: bool, design: bool, cancelled: bool) -> TurnErrorPlan {
         use TurnErrorDecision as D;
         let client_4xx_retryable = design && kind == ErrorKind::Client4xx && self.step_retries < 1;
         let effective_retryable = retryable || client_4xx_retryable;
@@ -1040,11 +1036,11 @@ mod tests {
     fn client_4xx_failover_switches_immediately_with_zero_delay() {
         let c = TurnStepCounters::default();
         assert_eq!(
-            c.error_decision(ErrorKind::Client4xx, false, false, true),
+            c.error_plan(ErrorKind::Client4xx, false, false, false).resolve(true, false),
             TurnErrorDecision::Failover { delay_secs: 0 }
         );
         assert_eq!(
-            c.error_decision(ErrorKind::Upstream5xx, false, false, true),
+            c.error_plan(ErrorKind::Upstream5xx, false, false, false).resolve(true, false),
             TurnErrorDecision::Failover { delay_secs: 2 }
         );
     }

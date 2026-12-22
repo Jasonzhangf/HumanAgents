@@ -370,7 +370,7 @@ use super::prefix::detect_locked_base_prefix_len;
             description: "Read file contents".into(),
             parameters: json!({"type": "object", "properties": {}}),
         }];
-        let budget = Budget::for_window(131072, 0, &tools);
+        let budget = Budget::for_window_with_threshold(131072, 90, 0, &tools);
         let initial_messages = vec![
             ModelMessage {
                 role: MessageRole::System,

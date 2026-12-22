@@ -3,17 +3,8 @@ use super::capture::*;
 use super::exec_types::*;
 
 impl KernelRuntime {
-    pub fn set_exec_sync_grace_ms(&self, ms: u64) {
-        self.exec_sync_grace_ms.store(ms, Ordering::Relaxed);
-    }
-
     pub fn exec_sync_grace_ms(&self) -> u64 {
         self.exec_sync_grace_ms.load(Ordering::Relaxed)
-    }
-
-    pub fn set_managed_exec_coalesce_window_ms(&self, ms: u64) {
-        self.managed_exec_coalesce_window_ms
-            .store(ms, Ordering::Relaxed);
     }
 
     pub fn managed_exec_coalesce_window_ms(&self) -> u64 {

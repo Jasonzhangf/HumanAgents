@@ -401,32 +401,29 @@ pub fn is_circuit_cooldown_expired(now_ms: u64, cooldown_until_ms: Option<u64>) 
         .is_some_and(|until_ms| evaluate_circuit_cooldown_window(now_ms, 0, until_ms).expired)
 }
 
-/// Computes remaining circuit cooldown milliseconds until `cooldown_until_ms` at `now_ms`
-/// via `SharedTimeWindowChip` (`0` when absent or already expired).
-pub fn circuit_cooldown_remaining_ms(now_ms: u64, cooldown_until_ms: Option<u64>) -> u64 {
-    cooldown_until_ms
-        .map(|until_ms| evaluate_circuit_cooldown_window(now_ms, 0, until_ms).remaining_ms)
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn circuit_cooldown_window_and_deadline_preserve_shared_chip_semantics() {
+        let remaining = |now_ms: u64, cooldown_until_ms: Option<u64>| {
+            cooldown_until_ms
+                .map(|until_ms| evaluate_circuit_cooldown_window(now_ms, 0, until_ms).remaining_ms)
+                .unwrap_or(0)
+        };
         assert!(!is_circuit_cooldown_expired(1_000, None));
-        assert_eq!(circuit_cooldown_remaining_ms(1_000, None), 0);
+        assert_eq!(remaining(1_000, None), 0);
 
         // Zero deadline expires immediately.
         assert!(is_circuit_cooldown_expired(0, Some(0)));
-        assert_eq!(circuit_cooldown_remaining_ms(0, Some(0)), 0);
+        assert_eq!(remaining(0, Some(0)), 0);
 
         // Active vs exact boundary deadline.
         assert!(!is_circuit_cooldown_expired(59_999, Some(60_000)));
-        assert_eq!(circuit_cooldown_remaining_ms(59_999, Some(60_000)), 1);
+        assert_eq!(remaining(59_999, Some(60_000)), 1);
         assert!(is_circuit_cooldown_expired(60_000, Some(60_000)));
-        assert_eq!(circuit_cooldown_remaining_ms(60_000, Some(60_000)), 0);
+        assert_eq!(remaining(60_000, Some(60_000)), 0);
 
         // Clock-skew-safe anchor/window evaluation (`now_ms < anchor_ms` and `window_ms == 0`).
         let skewed = evaluate_circuit_cooldown_window(1_000, 5_000, 10_000);

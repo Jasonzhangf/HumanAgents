@@ -766,7 +766,7 @@ fn failure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{run_tool_operator, ToolContext};
+    use super::super::{run_tool_operator_with_cancel, ToolContext};
     use ha_types::{SandboxConfig, SandboxMode};
     use serde_json::Value;
     use std::collections::BTreeMap;
@@ -831,13 +831,15 @@ mod tests {
         };
         let mut args = BTreeMap::new();
         args.insert("command".into(), Value::String("echo hello-world".into()));
-        let res = run_tool_operator(
+        let res = run_tool_operator_with_cancel(
             &ctx,
             &ToolCall {
                 call_id: "c-sh-1".into(),
                 name: "exec_command".into(),
                 arguments: args,
             },
+            None,
+            None,
         )
         .await;
         assert!(res.ok);
@@ -862,13 +864,15 @@ mod tests {
         };
         let mut args2 = BTreeMap::new();
         args2.insert("command".into(), Value::String("git status -sb".into()));
-        let fail = run_tool_operator(
+        let fail = run_tool_operator_with_cancel(
             &ro_ctx,
             &ToolCall {
                 call_id: "c-sh-2".into(),
                 name: "exec_command".into(),
                 arguments: args2,
             },
+            None,
+            None,
         )
         .await;
         assert!(!fail.ok);

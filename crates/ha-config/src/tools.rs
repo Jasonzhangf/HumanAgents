@@ -3,7 +3,6 @@ use crate::op_contract_table::{
     lookup_tool_group, lookup_tool_group_by_code, OpContractRow, ParamSpec, ParamType,
     RoleSurfaceMask, OPERATION_CONTRACT_TABLE, TOOL_GROUP_TABLE,
 };
-use ha_types::ConsoleAgentRole;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -28,36 +27,7 @@ pub fn authorized_tools_for_mask(bit: RoleSurfaceMask) -> &'static [&'static str
     }
 }
 
-pub fn model_exposed_tools_for_mask(bit: RoleSurfaceMask) -> &'static [&'static str] {
-    match bit {
-        RoleSurfaceMask::CEO => MODEL_TOOLS_CEO,
-        RoleSurfaceMask::EXPLICIT => MODEL_TOOLS_EXPLICIT,
-        RoleSurfaceMask::PATROL => MODEL_TOOLS_PATROL,
-        RoleSurfaceMask::IMPLICIT => MODEL_TOOLS_IMPLICIT,
-        RoleSurfaceMask::MEMORY => MODEL_TOOLS_MEMORY,
-        RoleSurfaceMask::AUDITOR => MODEL_TOOLS_AUDITOR,
-        RoleSurfaceMask::TECH_MASTER => MODEL_TOOLS_TECH_MASTER,
-        RoleSurfaceMask::SUB_REVIEWER => MODEL_TOOLS_SUB_REVIEWER,
-        RoleSurfaceMask::SUB_AUDITOR => MODEL_TOOLS_SUB_AUDITOR,
-        RoleSurfaceMask::SUB_WORKER => MODEL_TOOLS_SUB_WORKER,
-        RoleSurfaceMask::SUB_TECH_MASTER => MODEL_TOOLS_SUB_TECH_MASTER,
-        RoleSurfaceMask::DESIGN_AUTHOR => MODEL_TOOLS_DESIGN_AUTHOR,
-        RoleSurfaceMask::DESIGN_READONLY => MODEL_TOOLS_DESIGN_READONLY,
-        _ => &[],
-    }
-}
 
-pub fn default_allowed_tools(role: ConsoleAgentRole) -> &'static [&'static str] {
-    match role {
-        ConsoleAgentRole::Ceo => TOOLS_CEO,
-        ConsoleAgentRole::Explicit => TOOLS_EXPLICIT,
-        ConsoleAgentRole::Patrol => TOOLS_PATROL,
-        ConsoleAgentRole::Implicit => TOOLS_IMPLICIT,
-        ConsoleAgentRole::Memory => TOOLS_MEMORY,
-        ConsoleAgentRole::Auditor => TOOLS_AUDITOR,
-        ConsoleAgentRole::TechMaster => TOOLS_TECH_MASTER,
-    }
-}
 
 fn compile_param_schema_filtered(
     params: &[ParamSpec],

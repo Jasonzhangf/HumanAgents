@@ -8,6 +8,16 @@ use ha_types::{KernelError, TaskStage};
 use ha_runtime::CreateTrustLevel;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+fn console_default_tools(role: ha_types::ConsoleAgentRole) -> &'static [&'static str] {
+    let (_, mask) = ha_operators::fsm::turn_tool_policy_op::resolve_tool_surface(
+        role,
+        None,
+        false,
+        false,
+    );
+    ha_config::authorized_tools_for_mask(mask)
+}
+
 #[test]
 fn gate_ontology_task_close_forbidden_for_pure_executor() {
     let dir = std::env::temp_dir().join(format!("ha-ont-gate-{}", uuid::Uuid::new_v4().simple()));
@@ -274,7 +284,7 @@ async fn gate_ontology_tool_purpose_and_codex_names() {
         name: "read_file".into(),
         arguments: args,
     };
-    let res = ha_operators::tool_ops::run_tool_operator(&ctx, &call).await;
+    let res = ha_operators::tool_ops::run_tool_operator_with_cancel(&ctx, &call, None, None).await;
     assert!(res.ok);
     assert_eq!(res.output, "world");
     assert_eq!(res.semantic.as_ref().unwrap().title, "读取示例文件确认内容");
@@ -284,7 +294,7 @@ async fn gate_ontology_tool_purpose_and_codex_names() {
 
 #[test]
 fn gate_ontology_implicit_allowlist_excludes_task_close() {
-    let tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Implicit);
+    let tools = console_default_tools(ha_types::ConsoleAgentRole::Implicit);
     assert!(!tools.contains(&"task.close"), "Implicit allowlist must not expose task.close");
     assert!(tools.contains(&"read_file"));
     assert!(tools.contains(&"exec_command"));
@@ -436,7 +446,7 @@ fn gate_dag_dependency_readiness_and_failure_propagation() {
 async fn gate_ceo_dispatch_defaults_to_implicit_and_keeps_analysis_tools() {
     // CEO & Explicit keep their inspection/analysis tools (behavior guided by ceo-explicit-routing skill)
     for role in [ha_types::ConsoleAgentRole::Ceo, ha_types::ConsoleAgentRole::Explicit] {
-        let allowed = ha_config::default_allowed_tools(role);
+        let allowed = console_default_tools(role);
         assert!(allowed.contains(&"read_file"));
         assert!(allowed.contains(&"scope.status"));
         assert!(allowed.contains(&"board.read"));
@@ -1620,9 +1630,9 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
     //      project has zero in-flight background tasks, denies high-risk surfaces even when idle,
     //      and physically strips/denies workspace write tools when background tasks are in flight.
     for (role_name, tools) in [
-        ("Explicit", ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Explicit)),
-        ("Ceo", ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Ceo)),
-        ("Implicit", ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Implicit)),
+        ("Explicit", console_default_tools(ha_types::ConsoleAgentRole::Explicit)),
+        ("Ceo", console_default_tools(ha_types::ConsoleAgentRole::Ceo)),
+        ("Implicit", console_default_tools(ha_types::ConsoleAgentRole::Implicit)),
     ] {
         for required in ["exec_command", "read_file"] {
             assert!(
@@ -1631,14 +1641,14 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
             );
         }
     }
-    let ceo_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Ceo);
+    let ceo_tools = console_default_tools(ha_types::ConsoleAgentRole::Ceo);
     for forbidden_write in ["write_file", "edit_file"] {
         assert!(
             !ceo_tools.contains(&forbidden_write),
             "Ceo must physically forbid workspace write tool {forbidden_write}"
         );
     }
-    let implicit_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Implicit);
+    let implicit_tools = console_default_tools(ha_types::ConsoleAgentRole::Implicit);
     for allowed_write in ["write_file", "edit_file"] {
         assert!(
             implicit_tools.contains(&allowed_write),
@@ -2127,27 +2137,27 @@ async fn gate_ceo_intake_routes_project_work_to_project_explicit_never_global_im
     );
     match parsed.decision {
         ha_operators::intake_op::ExplicitIntakeDecision::RouteProject { project_id, directive, .. } => {
-            let res = rt
-                .route_to_project_explicit(
+            let (target_explicit_agent, _forwarded_user_chat, _ack_chat, task_input) =
+                ha_operators::subjects::s6_intake_settlement::plan_cross_project_explicit_dispatch(
                     ha_types::DEFAULT_CEO_AGENT_KEY,
                     &project_id,
+                    rt.find_project_cwd(&project_id),
                     &directive,
                     vec![],
                     None,
+                    None,
                 )
                 .unwrap();
-            assert_eq!(res["decision"]["kind"].as_str(), Some("route_project"));
+            assert_eq!(target_explicit_agent, expected_explicit);
             assert_eq!(
-                res["decision"]["targetExplicitAgent"].as_str(),
-                Some(expected_explicit.as_str())
+                task_input.project_id.as_deref(),
+                Some(project_id.as_str()),
             );
-            let routed_agent = res["task"]["agentKey"]
-                .as_str()
-                .or_else(|| res["task"]["snapshot"]["agentKey"].as_str());
+            let routed_agent = task_input.agent_key.as_deref();
             assert_eq!(
                 routed_agent,
                 Some(expected_explicit.as_str()),
-                "routed project task must land on project Explicit Agent, NEVER gp-mvp:implicit: {res}"
+                "routed project task must land on project Explicit Agent, NEVER gp-mvp:implicit: {task_input:?}"
             );
         }
         other => panic!("expected RouteProject decision, got: {other:?}"),
@@ -3163,7 +3173,7 @@ async fn gate_single_explicit_main_session_and_implicit_reuse_max_8() {
 async fn gate_implicit_main_session_8_cap_allows_subagents_and_memory_approval_only() {
     // 1) Memory Agent's sole user interaction channel is `memory.propose_approval`;
     //    it has NO `ask.user` and NO `task.create` tools.
-    let mem_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Memory);
+    let mem_tools = console_default_tools(ha_types::ConsoleAgentRole::Memory);
     assert!(
         mem_tools.contains(&"memory.propose_approval"),
         "Memory Agent must have memory.propose_approval"
@@ -3400,7 +3410,7 @@ async fn gate_explicit_delegated_idle_and_implicit_ask_agent_issuer_only() {
     assert_eq!(summary_reasoning.agent_live_counts.get(&explicit_key).copied().unwrap_or(0), 1);
 
     // 2. Implicit tools include `ask.agent` and exclude `ask.user`
-    let imp_tools = ha_config::default_allowed_tools(ha_types::ConsoleAgentRole::Implicit);
+    let imp_tools = console_default_tools(ha_types::ConsoleAgentRole::Implicit);
     assert!(imp_tools.contains(&"ask.agent"));
     assert!(!imp_tools.contains(&"ask.user"));
 
@@ -4222,15 +4232,18 @@ async fn gate_orphan_implicit_completion_delivers_final_summary_to_ceo() {
         .unwrap();
 
     let returned_to = rt
-        .return_ownership_to_creator(
+        .try_return_ownership_to_creator_with_report(
             &task.snapshot.task_id,
             &task.snapshot,
             orphan_implicit,
             "succeeded",
             None,
             "PR #721 test job 已通过并具备合并条件。",
+            None,
+            None,
         )
-        .expect("must fall back to a registered project hub rather than dropping into black hole");
+        .expect("must fall back to a registered project hub rather than dropping into black hole")
+        .expect("ownership return must produce an actual receiver receipt");
     // BUG-2026-1221-CEO-ESCALATION-BOUNDARY: a non-global orphan implicit MUST return its
     // ownership and final summary to `<project>:explicit` and NEVER bypass straight to
     // `global:ceo`.

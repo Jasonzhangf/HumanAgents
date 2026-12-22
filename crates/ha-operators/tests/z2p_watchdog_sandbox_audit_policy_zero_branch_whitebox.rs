@@ -1,6 +1,7 @@
+use ha_operators::fsm::evaluate_project_swarm_concurrency_policy;
 use ha_operators::subjects::s4_execution::s4_dead_upstream_audit_dispatch;
 use ha_operators::subjects::s4_swarm_spawn::{
-    expand_swarm_spawn_shards, s4_swarm_task_spawn, swarm_role_label_for,
+    expand_swarm_spawn_shards_with_policy, s4_swarm_task_spawn, swarm_role_label_for,
 };
 use ha_operators::subjects::s5_tool_sandbox::s5_tool_sandbox_plan;
 use ha_operators::subjects::s7_watchdog_repair_plan::s7_watchdog_anomaly_repair_plan;
@@ -66,7 +67,16 @@ fn z2p_swarm_policy_shards_and_roles_preserved() {
         name: "task.create".into(),
         arguments,
     };
-    let expanded = expand_swarm_spawn_shards(&call).unwrap().unwrap();
+    let default_policy = evaluate_project_swarm_concurrency_policy(
+        &ha_types::ProjectConcurrencyConfig {
+            high_concurrency: true,
+            max_concurrency: 17,
+            berserk_mode: false,
+        },
+    );
+    let expanded = expand_swarm_spawn_shards_with_policy(&call, &default_policy)
+        .unwrap()
+        .unwrap();
     assert_eq!(expanded.len(), 2);
     assert_eq!(expanded[1].call_id, "c1:shard:1");
     assert_eq!(expanded[1].arguments.get("title"), Some(&Value::String("b".into())));

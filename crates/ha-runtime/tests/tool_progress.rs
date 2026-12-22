@@ -1,6 +1,6 @@
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::task_ops::TaskCreateInput;
-use ha_operators::tool_ops::{is_permission_block_error, run_tool_operator, ToolContext};
+use ha_operators::tool_ops::{is_permission_block_error, run_tool_operator_with_cancel, ToolContext};
 use ha_runtime::{CreateTrustLevel, KernelRuntime};
 use ha_types::{ConsoleAgentRole, SubagentRole, ToolCall};
 use serde_json::{json, Value};
@@ -47,12 +47,12 @@ async fn output_text_does_not_grant_permission_semantics() {
         name: "read_file".into(),
         arguments: [("path".into(), json!("EACCES"))].into(),
     };
-    let missing = run_tool_operator(&ctx, &call).await;
+    let missing = run_tool_operator_with_cancel(&ctx, &call, None, None).await;
     assert!(!missing.ok && missing.output.contains("EACCES"));
     assert!(!is_permission_block_error(&missing));
     fs::write(dir.0.join("EACCES"), "sandbox: bulk delete").unwrap();
     call.call_id = "second".into();
-    let read = run_tool_operator(&ctx, &call).await;
+    let read = run_tool_operator_with_cancel(&ctx, &call, None, None).await;
     assert!(read.ok);
     assert!(!is_permission_block_error(&read));
 }

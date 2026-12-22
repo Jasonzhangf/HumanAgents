@@ -1585,7 +1585,7 @@ mod tests {
         let run = |cmd: &str| {
             let call = readonly_call(cmd);
             let ctx = &ctx;
-            async move { super::super::run_tool_operator(ctx, &call).await }
+            async move { super::super::run_tool_operator_with_cancel(ctx, &call, None, None).await }
         };
         for ok in [
             "git status --porcelain",

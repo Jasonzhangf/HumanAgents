@@ -7,7 +7,7 @@ use ha_operators::retry_op::RetryError;
 use ha_operators::subjects::s6_intake_settlement::{
     build_intake_context_reference_pure, build_intake_system_prompt,
     effective_intake_first_response_timeout_ms, evaluate_fake_intake_parse_result,
-    evaluate_intake_repair_need, plan_cross_project_explicit_dispatch, s6_intake_settlement,
+    evaluate_intake_repair_need, s6_intake_settlement,
     plan_session_slash, AdmittedIntakeSettlement, IntakeSettlementAction,
     IntakeSettlementContext, IntakeSettlementRequest, IntakeSettlementRequestBody,
     IntakeWorkspaceProjectFact, SessionSlashContext, SessionSlashMutationKind,
@@ -588,37 +588,7 @@ impl KernelRuntime {
         }))
     }
 
-    pub fn route_to_project_explicit(
-        self: &Arc<Self>,
-        eff_agent: &str,
-        project_id: &str,
-        directive: &str,
-        images: Vec<ImageAttachment>,
-        provider_id: Option<String>,
-    ) -> Result<Value, KernelError> {
-        let proj_cwd = self.find_project_cwd(project_id);
-        let (target_explicit, forwarded_chat, ack_chat, task_input) =
-            plan_cross_project_explicit_dispatch(
-                eff_agent,
-                project_id,
-                proj_cwd,
-                directive,
-                images,
-                provider_id,
-                None,
-            )?;
-        let canonical = intake_op::chat_agent(eff_agent)?;
-        self.execute_cross_project_dispatch_plan(
-            &canonical.canonical,
-            project_id,
-            &target_explicit,
-            &forwarded_chat,
-            ack_chat,
-            task_input,
-        )
-    }
-
-    pub fn is_agent_busy_for_user_input(&self, agent_key: &str) -> bool {
+        pub fn is_agent_busy_for_user_input(&self, agent_key: &str) -> bool {
         if self.admit_chat_intake_preemption(agent_key)
             == ha_types::ChatPreemptionDisposition::SerializeWait
         {

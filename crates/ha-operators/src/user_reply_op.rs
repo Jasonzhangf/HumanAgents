@@ -613,26 +613,25 @@ pub fn build_present_batch_from_user_reply(
     normalize_present_batch(title, input.message.as_deref(), &raw_items)
 }
 
-/// Formats structured user-facing content into canonical session Markdown (CLI/fallback view).
-pub fn format_user_reply_markdown(input: &UserReplyPresentationInput) -> Result<String, String> {
-    Ok(build_present_batch_from_user_reply(input)?.fallback_text)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn reply_markdown(input: &UserReplyPresentationInput) -> Result<String, String> {
+        Ok(build_present_batch_from_user_reply(input)?.fallback_text)
+    }
+
     #[test]
     fn formats_plain_message_and_rejects_empty_payload() {
         let empty = UserReplyPresentationInput::default();
-        assert!(format_user_reply_markdown(&empty).is_err());
+        assert!(reply_markdown(&empty).is_err());
 
         let img_only = UserReplyPresentationInput {
             images: vec!["/Users/fanzhang/Downloads/a.png".into(), "/Users/fanzhang/Downloads/b.jpg".into()],
             ..Default::default()
         };
         assert_eq!(
-            format_user_reply_markdown(&img_only).unwrap(),
+            reply_markdown(&img_only).unwrap(),
             "![a.png](/Users/fanzhang/Downloads/a.png)\n\n![b.jpg](/Users/fanzhang/Downloads/b.jpg)"
         );
 
@@ -641,7 +640,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            format_user_reply_markdown(&plain).unwrap(),
+            reply_markdown(&plain).unwrap(),
             "已完成原型导出，请直接点击查看。"
         );
     }
@@ -660,7 +659,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let md = format_user_reply_markdown(&input).unwrap();
+        let md = reply_markdown(&input).unwrap();
         assert!(md.starts_with("### 节点状态"));
         assert!(md.contains("**集群概览**"));
         assert!(md.contains("| 节点 | 状态 | 备注 |"));
@@ -679,13 +678,13 @@ mod tests {
             }),
             ..Default::default()
         };
-        assert!(format_user_reply_markdown(&bad_table).is_err());
+        assert!(reply_markdown(&bad_table).is_err());
 
         let bad_url = UserReplyPresentationInput {
             url: Some("javascript:alert(1)".into()),
             ..Default::default()
         };
-        assert!(format_user_reply_markdown(&bad_url).is_err());
+        assert!(reply_markdown(&bad_url).is_err());
 
         for loopback in [
             "http://127.0.0.1:8088/demo.html",
@@ -699,7 +698,7 @@ mod tests {
                 url: Some(loopback.into()),
                 ..Default::default()
             };
-            let err = format_user_reply_markdown(&inp).unwrap_err();
+            let err = reply_markdown(&inp).unwrap_err();
             assert!(err.contains("禁止使用本机回环地址"), "expected loopback rejection for {loopback}: {err}");
         }
 
@@ -713,7 +712,7 @@ mod tests {
                 ..Default::default()
             };
             assert!(
-                format_user_reply_markdown(&inp).unwrap().contains(reachable),
+                reply_markdown(&inp).unwrap().contains(reachable),
                 "expected reachable URL to pass: {reachable}"
             );
         }
@@ -741,7 +740,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let md = format_user_reply_markdown(&input).unwrap();
+        let md = reply_markdown(&input).unwrap();
         assert!(md.contains("```mermaid\nflowchart LR\n  A-->B\n```"));
         assert!(md.contains("\n\n[原型预览](/Users/fanzhang/Downloads/demo.html)\n\n"));
         assert!(md.contains("\n\n[原型预览](docs/spec.md)\n\n"));
@@ -758,7 +757,7 @@ mod tests {
             html: Some("```html\n<p>ok</p>\n```".into()),
             ..Default::default()
         };
-        let md = format_user_reply_markdown(&input).unwrap();
+        let md = reply_markdown(&input).unwrap();
         assert_eq!(md.matches("```mermaid").count(), 1);
         assert_eq!(md.matches("```html").count(), 1);
     }

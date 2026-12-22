@@ -118,7 +118,7 @@ flowchart TD
 | Directory module | Sole responsibility | Single entry | Private implementation modules |
 |---|---|---|---|
 | `code_intel/` | 源码索引、符号与调用流分析 | `execute_with_logging`、`execute_raw` | `engine`（`calls_flow`、`index`、`symbols`） |
-| `tool_ops/` | 工具调用执行、policy 检查和只读 exec 预规划 | `run_tool_operator`、`run_tool_operator_with_cancel`、`plan_readonly_exec` | `fs_sandbox`, `readonly_plan`, `registry`, `safety_guard`, `shell_semantic` |
+| `tool_ops/` | 工具调用执行、policy 检查和只读 exec 预规划 | `run_tool_operator_with_cancel`、`plan_readonly_exec` | `fs_sandbox`, `readonly_plan`, `registry`, `safety_guard`, `shell_semantic` |
 | `web_search_op/` | 搜索计划、HTML 提取和 route memory | `web_search_op/mod.rs` re-export surface；经 `ha_operators::web_search_op::*` 使用 | `extract`, `query`, `routing` |
 
 ### `ha-runtime`

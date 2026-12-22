@@ -164,7 +164,7 @@ async fn exec_command_does_not_scan_or_hash_workspace_files() {
         arguments: args(json!({ "command": "printf ok" })),
     };
     let started = std::time::Instant::now();
-    let res = ha_operators::tool_ops::run_tool_operator(&ctx, &call).await;
+    let res = ha_operators::tool_ops::run_tool_operator_with_cancel(&ctx, &call, None, None).await;
     let elapsed = started.elapsed();
 
     std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();

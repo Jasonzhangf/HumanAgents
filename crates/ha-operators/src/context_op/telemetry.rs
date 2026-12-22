@@ -25,13 +25,7 @@ impl TelemetryRoleClass {
         }
     }
 
-    pub const fn as_label(self) -> &'static str {
-        match self {
-            Self::Implicit => "implicit",
-            Self::UserFacing => "explicit",
-            Self::Leaf => "worker",
-        }
-    }
+    
 }
 
 #[derive(Debug, Clone, Copy)]

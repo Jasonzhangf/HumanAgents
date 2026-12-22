@@ -174,7 +174,14 @@ fn review_wakeup_retry_policy_never_escalates_non_ceo_to_ceo() {
 
 #[test]
 fn zombie_coord_internal_blocked_never_escalates_to_ceo() {
-    let second = ha_operators::fsm::ZombieCoordFacts::internal_blocked(false, 1, true);
+    let second = ha_operators::fsm::ZombieCoordFacts {
+        requires_human: false,
+        human_wait_ceo_timeout_eligible: false,
+        human_wait_ceo_second_timeout_eligible: false,
+        has_live_adjudication: false,
+        prev_attempts: 1,
+        cooldown_elapsed: true,
+    };
     let (_, op, _) = evaluate_zombie_coord_step(&second);
     assert_eq!(
         op,

@@ -151,7 +151,7 @@ async fn real_host_nn_browser_doctor_succeeds_inside_humanagent_tool_operator_sa
         is_runtime_data_root: false,
     };
 
-    let res = ha_operators::tool_ops::run_tool_operator(&ctx, &call).await;
+    let res = ha_operators::tool_ops::run_tool_operator_with_cancel(&ctx, &call, None, None).await;
     assert!(
         res.ok,
         "nn-browser doctor --profile-id iso-search must succeed under HumanAgent sandbox: {}",

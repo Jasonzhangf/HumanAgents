@@ -773,26 +773,6 @@ pub fn fold_task_live_stats_from_ledger(
     out
 }
 
-/// Pure aggregation operator with user-configured known cache patterns for anomaly filtering,
-/// routing directly through `S7UsageTelemetryAggregation`.
-pub fn aggregate_usage_stats_with_known_patterns(
-    records: &[UsageLedgerRecord],
-    filter: &StatsFilter,
-    project_names: &BTreeMap<String, String>,
-    known_patterns: &[KnownCachePattern],
-) -> UsageStatsReport {
-    let empty_meta = BTreeMap::new();
-    aggregate_usage_stats_with_task_meta(
-        records,
-        filter,
-        project_names,
-        &empty_meta,
-        known_patterns,
-        "custom",
-        filter.end_ms,
-    )
-}
-
 /// Full pure aggregation operator including per-task execution metadata and canonical range key.
 pub fn aggregate_usage_stats_with_task_meta(
     records: &[UsageLedgerRecord],
@@ -967,6 +947,24 @@ pub fn evaluate_cache_drop_cause_row(facts: CacheDropStepFacts) -> &'static Cach
 mod tests {
     use super::*;
 
+    fn aggregate_with_patterns(
+        records: &[UsageLedgerRecord],
+        filter: &StatsFilter,
+        project_names: &BTreeMap<String, String>,
+        known_patterns: &[KnownCachePattern],
+    ) -> UsageStatsReport {
+        let empty_meta = BTreeMap::new();
+        aggregate_usage_stats_with_task_meta(
+            records,
+            filter,
+            project_names,
+            &empty_meta,
+            known_patterns,
+            "custom",
+            filter.end_ms,
+        )
+    }
+
     #[test]
     fn redacts_keys_without_exposing_secrets() {
         assert_eq!(
@@ -1027,7 +1025,7 @@ mod tests {
         names.insert("proj-alpha".into(), "Alpha 项目".into());
         names.insert("global".into(), "全局总控处理中心".into());
 
-        let rep = aggregate_usage_stats_with_known_patterns(
+        let rep = aggregate_with_patterns(
             &records,
             &StatsFilter {
                 start_ms: base_ms,
@@ -1079,7 +1077,7 @@ mod tests {
         };
         let names = BTreeMap::new();
         // Default timezone (Asia/Shanghai UTC+8) -> bucketed on 2026-12-08
-        let bj = aggregate_usage_stats_with_known_patterns(
+        let bj = aggregate_with_patterns(
             std::slice::from_ref(&rec),
             &StatsFilter {
                 start_ms: ts_ms - 1000,
@@ -1094,7 +1092,7 @@ mod tests {
         assert_eq!(bj.time_series[0].label, "2026-12-08");
 
         // Configured UTC -> bucketed on 2026-12-07
-        let utc = aggregate_usage_stats_with_known_patterns(
+        let utc = aggregate_with_patterns(
             std::slice::from_ref(&rec),
             &StatsFilter {
                 start_ms: ts_ms - 1000,
@@ -1174,7 +1172,7 @@ mod tests {
             ..Default::default()
         };
         let names = BTreeMap::new();
-        let rep = aggregate_usage_stats_with_known_patterns(&records, &filter, &names, &[]);
+        let rep = aggregate_with_patterns(&records, &filter, &names, &[]);
         assert_eq!(rep.cache_anomalies.status, "warning");
         assert!(
             rep.cache_anomalies.active_alerts.iter().any(|a| {
@@ -1194,7 +1192,7 @@ mod tests {
             reason: "已知周二模型切换缓存冷启动".into(),
             created_at: "2026-12-08T00:00:00Z".into(),
         }];
-        let rep2 = aggregate_usage_stats_with_known_patterns(&records, &filter, &names, &known);
+        let rep2 = aggregate_with_patterns(&records, &filter, &names, &known);
         assert!(!rep2.cache_anomalies.active_alerts.iter().any(|a| {
             a.scope == "provider_model" && a.target_key == "codex-oauth::gpt-6.2-sol"
         }));
@@ -1238,7 +1236,7 @@ mod tests {
             bucket_unit: "hour".into(),
             ..Default::default()
         };
-        let rep = aggregate_usage_stats_with_known_patterns(&records, &filter, &BTreeMap::new(), &[]);
+        let rep = aggregate_with_patterns(&records, &filter, &BTreeMap::new(), &[]);
         assert_eq!(rep.cache_anomalies.status, "critical");
         assert!(rep.cache_anomalies.active_alerts.iter().any(|a| {
             a.kind == "sustained_low"
