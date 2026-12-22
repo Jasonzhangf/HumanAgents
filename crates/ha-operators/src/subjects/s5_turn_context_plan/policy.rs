@@ -1,5 +1,6 @@
+// @chip:circuit-pure
 use super::*;
-
+use pipeline_runtime::operators::logic;
 
 // ---------------------------------------------------------------------------
 // 1. Frozen Cold Policy Tables (replaceable in unit/blackbox tests)
@@ -20,8 +21,7 @@ pub struct TurnContextPolicyTable {
 pub const DEFAULT_AUXILIARY_EXCERPT_LADDER: &[usize] = &[8192, 4096, 2048, 1024, 512, 256, 128];
 
 /// Canonical notice replacing pre-typed legacy mail wake bodies in live context.
-pub const LEGACY_WAKE_NOTICE: &str =
-    "收到协作消息。请用 comm.inbox(includeRead=true) 查看原文。";
+pub const LEGACY_WAKE_NOTICE: &str = "收到协作消息。请用 comm.inbox(includeRead=true) 查看原文。";
 
 // Policy defaults for TurnContextPolicy (single constant struct; not a row table).
 pub const DEFAULT_TURN_CONTEXT_POLICY_TABLE: TurnContextPolicyTable = TurnContextPolicyTable {
@@ -84,12 +84,14 @@ pub const HUMAN_INPUT_TIMELINE_PLACEMENT_TABLE: &[HumanInputPlacementRow] = &[
 pub fn evaluate_human_input_timeline_placement(
     is_absorbed_by_checkpoint: bool,
 ) -> Result<HumanInputPlacement, String> {
-    Ok(appsdk_table_engine::find_rule(HUMAN_INPUT_TIMELINE_PLACEMENT_TABLE, |row| {
-        row.is_absorbed_by_checkpoint == is_absorbed_by_checkpoint
-    })
-    .map_err(|code| code.to_string())?
-    .ok_or_else(|| "missing human input timeline placement rule".to_string())?
-    .placement)
+    Ok(
+        appsdk_table_engine::find_rule(HUMAN_INPUT_TIMELINE_PLACEMENT_TABLE, |row| {
+            row.is_absorbed_by_checkpoint == is_absorbed_by_checkpoint
+        })
+        .map_err(|code| code.to_string())?
+        .ok_or_else(|| "missing human input timeline placement rule".to_string())?
+        .placement,
+    )
 }
 
 // @table:decisions object=AgyExecutionScopeReadonly module=s5_turn_context_plan
@@ -291,13 +293,14 @@ impl TurnLayout {
     ) -> Option<&'a str> {
         // A rotated prefix already contains just an index and the current handoff.
         // The stream loop's original snapshot predates that handoff.
-        if self.has_handoff || self.frozen_len == 0 {
+        let skip_fold = logic::or(self.has_handoff, self.frozen_len == 0);
+        let Some(()) = logic::not(skip_fold).then_some(()) else {
             return None;
-        }
+        };
         let target = messages.get_mut(self.frozen_len - 1)?;
-        if !target.content.contains("## 历史对话引用") {
+        let Some(()) = target.content.contains("## 历史对话引用").then_some(()) else {
             return None;
-        }
+        };
         let (id, history) = folded_history(&snap.checkpoints, self.history_boundary)?;
         target.content = history;
         Some(id)

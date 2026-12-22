@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 use super::*;
 
 // 2. Cold Context, Compact Hot Ports & Admitted Execution Plan Types
@@ -62,11 +63,28 @@ pub enum RejectionOutcome {
 
 impl RejectionOutcome {
     pub(crate) fn into_tool_result(self, call: &ToolCall) -> ToolResult {
-        match self {
-            Self::Fail(msg) => fail_result(call, &msg),
-            Self::Denied(msg) => denied_result(call, &msg),
-            Self::Capability(rej) => fail_result_with_capability(call, &rej),
-        }
+        let fail = || {
+            let Self::Fail(msg) = &self else {
+                return None;
+            };
+            Some(fail_result(call, msg))
+        };
+        let denied = || {
+            let Self::Denied(msg) = &self else {
+                return None;
+            };
+            Some(denied_result(call, msg))
+        };
+        let capability = || {
+            let Self::Capability(rej) = &self else {
+                return None;
+            };
+            Some(fail_result_with_capability(call, rej))
+        };
+        fail()
+            .or_else(denied)
+            .or_else(capability)
+            .expect("RejectionOutcome has exactly one variant")
     }
 }
 
@@ -74,22 +92,11 @@ impl RejectionOutcome {
 #[derive(Debug, Clone)]
 pub enum ClassifiedToolSurface {
     Rejected(RejectionOutcome),
-    ReadFile {
-        raw_path: String,
-    },
-    WriteFile {
-        raw_path: String,
-    },
-    EditFile {
-        raw_path: String,
-    },
-    ExecShell {
-        command: String,
-        timeout_ms: u64,
-    },
-    CodeIntel {
-        cli_args: Vec<String>,
-    },
+    ReadFile { raw_path: String },
+    WriteFile { raw_path: String },
+    EditFile { raw_path: String },
+    ExecShell { command: String, timeout_ms: u64 },
+    CodeIntel { cli_args: Vec<String> },
 }
 
 /// Port 2 (`capability_attributed_tool`): ReadOnly literal `argv` plan & human-only capability check.

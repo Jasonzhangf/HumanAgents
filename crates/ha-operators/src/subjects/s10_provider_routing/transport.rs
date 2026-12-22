@@ -1,3 +1,5 @@
+// @chip:circuit-pure
+use pipeline_runtime::operators::{cmp, mux};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SingleTurnTransportRoute {
     AgyCli {
@@ -78,35 +80,38 @@ pub fn resolve_single_turn_transport_with_table(
     .map_err(|code| format!("SINGLE_TURN_TRANSPORT_TABLE conflict: {code}"))?
     .ok_or_else(|| "SINGLE_TURN_TRANSPORT_TABLE missing rule".to_string())?;
 
-    Ok(match rule.kind {
-        SingleTurnTransportKind::AgyCli => {
-            let (prompt_mode, effort) = agy_marker.expect("is_agy_marker guarantees Some");
-            SingleTurnTransportRoute::AgyCli {
-                prompt_mode,
-                effort,
-            }
+    let agy_route = cmp::eq(rule.kind, SingleTurnTransportKind::AgyCli).then(|| {
+        let (prompt_mode, effort) = agy_marker.expect("is_agy_marker guarantees Some");
+        SingleTurnTransportRoute::AgyCli {
+            prompt_mode,
+            effort,
         }
-        SingleTurnTransportKind::PiCli => {
-            let (prompt_mode, effort) = pi_marker.expect("is_pi_marker guarantees Some");
-            SingleTurnTransportRoute::PiCli {
-                prompt_mode,
-                effort,
-            }
+    });
+    let pi_route = cmp::eq(rule.kind, SingleTurnTransportKind::PiCli).then(|| {
+        let (prompt_mode, effort) = pi_marker.expect("is_pi_marker guarantees Some");
+        SingleTurnTransportRoute::PiCli {
+            prompt_mode,
+            effort,
         }
-        SingleTurnTransportKind::HttpCodec => SingleTurnTransportRoute::HttpCodec,
-        SingleTurnTransportKind::RejectInvalidEndpoint => {
-            let shown = if trimmed.is_empty() {
-                "<empty>"
-            } else {
-                trimmed
-            };
+    });
+    let http_route = cmp::eq(rule.kind, SingleTurnTransportKind::HttpCodec)
+        .then_some(SingleTurnTransportRoute::HttpCodec);
+    let reject_route =
+        cmp::eq(rule.kind, SingleTurnTransportKind::RejectInvalidEndpoint).then(|| {
+            let shown = mux::mux2(trimmed.is_empty(), "<empty>", trimmed);
             SingleTurnTransportRoute::RejectInvalidEndpoint {
                 reason: format!("Provider baseUrl 无效或缺少协议前缀: {shown}"),
             }
-        }
-    })
+        });
+    agy_route
+        .or(pi_route)
+        .or(http_route)
+        .or(reject_route)
+        .ok_or_else(|| "unknown single turn transport kind".to_string())
 }
 
-pub fn resolve_single_turn_transport(raw_base_url: &str) -> Result<SingleTurnTransportRoute, String> {
+pub fn resolve_single_turn_transport(
+    raw_base_url: &str,
+) -> Result<SingleTurnTransportRoute, String> {
     resolve_single_turn_transport_with_table(SINGLE_TURN_TRANSPORT_TABLE, raw_base_url)
 }
