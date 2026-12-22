@@ -15,6 +15,7 @@ use ha_operators::subjects::s2_bug_automation::{
     BugAutoDispatchPlanRequest,
 };
 use pipeline_runtime::ontology::CompositeChip;
+use pipeline_runtime::operators::parse_gate;
 
 impl KernelRuntime {
     fn bugs_journal_path(&self) -> PathBuf {
@@ -191,7 +192,7 @@ impl KernelRuntime {
         key: &str,
         val: Option<&str>,
     ) {
-        if let Some(clean) = val.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(clean) = parse_gate::first_non_empty(&[val.as_deref()]) {
             data.insert(key.into(), Value::String(clean.to_string()));
         }
     }
@@ -675,7 +676,7 @@ impl KernelRuntime {
             if linked_bugs.len() > 1 {
                 merged_focus.push_str(&format!("；同任务还关联：{}", linked_bugs[1..].join(", ")));
             }
-            if let Some(extra) = focus.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(extra) = parse_gate::first_non_empty(&[focus.as_deref()]) {
                 merged_focus.push_str(&format!("\n{extra}"));
             }
             if let Ok(task) = self.create_bug_review_task(primary_bug_id, Some(&merged_focus)) {
@@ -721,7 +722,7 @@ impl KernelRuntime {
         for (bid, source_tids) in bug_groups {
             let bug_meta = self.get_bug(&bid);
             let mut merged_focus = format!("来源已完成任务：{}", source_tids.join(", "));
-            if let Some(extra) = focus.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(extra) = parse_gate::first_non_empty(&[focus.as_deref()]) {
                 merged_focus.push_str(&format!("\n{extra}"));
             }
             match self.create_bug_review_task(&bid, Some(&merged_focus)) {
@@ -1290,7 +1291,7 @@ fn update_bug_with_existing_and_ref(
     updated_by: &str,
 ) -> Result<BugRecord, KernelError> {
     let closes_record = status.as_ref().is_some_and(|st| st.is_closed_like());
-    let actor_tid = actor_task_id.map(str::trim).filter(|s| !s.is_empty());
+    let actor_tid = parse_gate::first_non_empty(&[actor_task_id.as_deref()]);
     let proj_tasks = if closes_record && !discard {
         rt.list_tasks(Some(bug_ref.project().as_str()))
     } else {

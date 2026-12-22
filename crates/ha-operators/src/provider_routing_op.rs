@@ -3,6 +3,7 @@ use ha_config::{
 };
 use ha_types::{ConsoleAgentRole, DispatchPurposeKind, SubagentRole, TaskSnapshot};
 use std::collections::{BTreeMap, HashSet};
+use pipeline_runtime::operators::parse_gate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderDefaultsScope {
@@ -404,8 +405,8 @@ pub fn prune_redundant_project_provider_override(
             .map(ToString::to_string)
     };
     let same_prov = |a: Option<&str>, b: Option<&str>| match (
-        a.map(str::trim).filter(|s| !s.is_empty()),
-        b.map(str::trim).filter(|s| !s.is_empty()),
+        parse_gate::first_non_empty(&[a.as_deref()]),
+        parse_gate::first_non_empty(&[b.as_deref()]),
     ) {
         (Some(x), Some(y)) => canonical_provider_id(x) == canonical_provider_id(y),
         (None, None) => true,
@@ -557,7 +558,7 @@ pub fn resolve_model_for_provider_entry(
     snap_provider_override: Option<&str>,
 ) -> Option<String> {
     fn clean(v: Option<&str>) -> Option<&str> {
-        v.map(str::trim).filter(|s| !s.is_empty())
+        parse_gate::first_non_empty(&[v])
     }
 
     let entry_id = canonical_provider_id(&entry.id);

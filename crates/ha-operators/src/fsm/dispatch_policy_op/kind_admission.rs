@@ -1,6 +1,7 @@
 // @chip:circuit-pure
 use ha_types::circuit_ops::{when, mux2_lazy, mux_opt_lazy};
 use super::*;
+use pipeline_runtime::operators::parse_gate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchScopeKind {
@@ -219,8 +220,8 @@ pub fn evaluate_dispatch_kind_admission_with_source_using_table(
     bound_active_ticket_kind: Option<&str>,
     source_rules: &[TaskKindSourceRule],
 ) -> Result<ResolvedDispatchKindAdmission, String> {
-    let norm_task_kind = raw_task_kind.map(str::trim).filter(|s| !s.is_empty());
-    let norm_gate_tier = raw_gate_tier.map(str::trim).filter(|s| !s.is_empty());
+    let norm_task_kind = parse_gate::first_non_empty(&[raw_task_kind.as_deref()]);
+    let norm_gate_tier = parse_gate::first_non_empty(&[raw_gate_tier.as_deref()]);
 
     let parsed_task_kind = mux_opt_lazy(
         norm_task_kind,

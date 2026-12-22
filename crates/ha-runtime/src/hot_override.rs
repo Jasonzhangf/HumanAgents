@@ -24,6 +24,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use pipeline_runtime::operators::parse_gate;
 
 const MAX_TELEMETRY_BYTES: u64 = 8 * 1024 * 1024;
 const KEEP_TELEMETRY_TAIL_BYTES: usize = 4 * 1024 * 1024;
@@ -495,7 +496,7 @@ impl KernelRuntime {
         if slugs.is_empty() {
             return;
         }
-        let err_snippet = (!ok).then(|| output.chars().take(240).collect::<String>());
+        let err_snippet = (!ok).then(|| parse_gate::truncate_chars(&output, 240, "").0);
         let dry_run_binding = self
             .load_hot_override_registry()
             .ok()
@@ -1256,7 +1257,7 @@ impl KernelRuntime {
         if directive.trim().is_empty() {
             return Err("action='dry_run' requires non-empty `directive`".to_string());
         }
-        let ver = if let Some(v) = staged_version.map(str::trim).filter(|s| !s.is_empty()) {
+        let ver = if let Some(v) = parse_gate::first_non_empty(&[staged_version.as_deref()]) {
             validate_override_slug(v)?;
             let dir = self.hot_override_asset_dir(kind, id)?.join("versions").join(v);
             if !dir.is_dir() {

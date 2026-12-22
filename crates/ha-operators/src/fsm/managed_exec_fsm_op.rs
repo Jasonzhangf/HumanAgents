@@ -6,6 +6,7 @@
 //! task-wake routing (`MANAGED_EXEC_DELIVERY_TABLE`), and deterministic `deliveryEventId` formatting.
 
 use ha_types::{ManagedExecJobRecord, ManagedExecKind, ManagedExecStatus, ManagedExecWakePolicy};
+use pipeline_runtime::operators::parse_gate;
 
 pub const DEFAULT_EXEC_SYNC_GRACE_MS: u64 = 5_000;
 pub const DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS: u64 = 30_000;
@@ -351,7 +352,7 @@ pub fn resolve_managed_exec_timeout_secs(
 pub fn parse_managed_exec_wake_policy(
     raw: Option<&str>,
 ) -> Result<ManagedExecWakePolicy, String> {
-    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+    match parse_gate::first_non_empty(&[raw.as_deref()]) {
         None => Ok(ManagedExecWakePolicy::Each),
         Some(v) if v.eq_ignore_ascii_case("each") => Ok(ManagedExecWakePolicy::Each),
         Some(v) if v.eq_ignore_ascii_case("all") => Ok(ManagedExecWakePolicy::All),

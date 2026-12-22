@@ -4,6 +4,7 @@ use super::*;
 // ---------------------------------------------------------------------------
 // 4. Ownership Return Disposition & Verdict Synonym Tables
 // ---------------------------------------------------------------------------
+use pipeline_runtime::operators::parse_gate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnershipReturnDisposition {
@@ -153,7 +154,7 @@ pub fn resolve_review_verdict(
     let Some(()) = issuable.then_some(()) else {
         return Ok(None);
     };
-    let Some(raw) = explicit_verdict.map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(raw) = parse_gate::first_non_empty(&[explicit_verdict.as_deref()]) else {
         return Ok(None);
     };
     let lower = raw.to_ascii_lowercase();

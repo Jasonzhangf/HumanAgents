@@ -27,6 +27,7 @@ use ha_types::{
     DesignVerdict, ProjectScopeId,
 };
 use std::path::{Path, PathBuf};
+use pipeline_runtime::operators::parse_gate;
 
 fn designs_dir(data_root: &Path) -> PathBuf {
     data_root.join("designs")
@@ -158,7 +159,7 @@ impl KernelRuntime {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return Vec::new();
         };
-        let proj_filter = project_id.map(str::trim).filter(|s| !s.is_empty());
+        let proj_filter = parse_gate::first_non_empty(&[project_id.as_deref()]);
         let mut sessions = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
@@ -489,7 +490,7 @@ impl KernelRuntime {
             return Ok(session);
         }
         let now = chrono::Utc::now().to_rfc3339();
-        if let Some(msg) = guidance.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(msg) = parse_gate::first_non_empty(&[guidance.as_deref()]) {
             session.human_messages.push(DesignHumanMessage {
                 id: format!("hmsg-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
                 round: session.current_round.max(1),
@@ -1177,7 +1178,7 @@ impl KernelRuntime {
                         let diff_preview = if diff_text.trim().is_empty() {
                             None
                         } else {
-                            Some(diff_text.chars().take(6000).collect::<String>())
+                            Some(parse_gate::truncate_chars(&diff_text, 6000, "").0)
                         };
 
                         if let Some(r) = sess_after_author

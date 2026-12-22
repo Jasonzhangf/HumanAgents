@@ -6,6 +6,7 @@ use ha_types::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 use uuid::Uuid;
+use pipeline_runtime::operators::parse_gate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskCloseAuthorityRule {
@@ -545,8 +546,8 @@ pub fn resolve_task_create_manager_id(
     current_owner: &str,
     project_id: Option<&str>,
 ) -> Option<String> {
-    let clean_explicit = explicit_manager_id.map(str::trim).filter(|s| !s.is_empty());
-    let clean_project = project_id.map(str::trim).filter(|s| !s.is_empty());
+    let clean_explicit = parse_gate::first_non_empty(&[explicit_manager_id]);
+    let clean_project = parse_gate::first_non_empty(&[project_id]);
     let source = evaluate_task_create_manager_source(TaskCreateManagerFacts {
         has_explicit_manager_id: clean_explicit.is_some(),
         creator_is_user: creator_id.eq_ignore_ascii_case("user"),

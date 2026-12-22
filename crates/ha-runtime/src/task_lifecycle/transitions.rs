@@ -26,6 +26,7 @@ pub(crate) fn task_input_fields(
     }
     Ok((fields, spec.mirror_to_chat))
 }
+use pipeline_runtime::operators::parse_gate;
 
 impl KernelRuntime {
     /// Lock in scheduler order. An ask, stop, replacement timer or pause cannot
@@ -314,7 +315,7 @@ impl KernelRuntime {
         use_directive_field: bool,
         delivery_event_id: Option<&str>,
     ) -> Result<Option<ha_types::JournalEntry>, KernelError> {
-        let clean_ev = delivery_event_id.map(str::trim).filter(|s| !s.is_empty());
+        let clean_ev = parse_gate::first_non_empty(&[delivery_event_id.as_deref()]);
         if let Some(ev_id) = clean_ev {
             let already_consumed_in_projection = self
                 .read_state()
@@ -335,7 +336,7 @@ impl KernelRuntime {
             }
         }
         let (mut inp, mirror_to_chat) = task_input_fields(text, source, use_directive_field, clean_ev)?;
-        if let Some(raw) = raw_user_text.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(raw) = parse_gate::first_non_empty(&[raw_user_text.as_deref()]) {
             inp.insert("rawUserText".into(), Value::String(raw.to_string()));
         }
         if !images.is_empty() {
@@ -1324,7 +1325,7 @@ impl KernelRuntime {
             "progressNote".into(),
             Value::String(format!(
                 "Steer 纠偏：{}",
-                corrected_directive.chars().take(120).collect::<String>()
+                parse_gate::truncate_chars(corrected_directive, 120, "").0
             )),
         );
         upd.insert("stage".into(), Value::String("executing".into()));

@@ -3,6 +3,7 @@
 //! and structured normalization for both `user.present` (alias `present`) and `user.reply`.
 
 use serde::{Deserialize, Serialize};
+use pipeline_runtime::operators::parse_gate;
 
 /// Canonical presentation kinds supported natively by the HumanAgent session UI.
 pub const SUPPORTED_PRESENT_KINDS: &[&str] = &[
@@ -173,7 +174,7 @@ pub struct NormalizedPresentBatch {
 }
 
 fn non_empty_trimmed(opt: Option<&str>) -> Option<&str> {
-    opt.map(str::trim).filter(|s| !s.is_empty())
+    parse_gate::first_non_empty(&[opt])
 }
 
 fn escape_gfm_cell(raw: &str) -> String {

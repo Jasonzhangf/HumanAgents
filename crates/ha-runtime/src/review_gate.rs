@@ -7,7 +7,7 @@ pub(crate) fn probe_review_report_file(
     report_path: Option<&str>,
 ) -> ha_operators::review_op::ReviewReportFileFact {
     use ha_operators::review_op::{ReviewReportFileFact, MIN_REVIEW_REPORT_BYTES};
-    let Some(clean) = report_path.map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(clean) = parse_gate::first_non_empty(&[report_path.as_deref()]) else {
         return ReviewReportFileFact::MissingPath;
     };
     if !clean.to_ascii_lowercase().ends_with(".md") {
@@ -1583,3 +1583,4 @@ impl KernelRuntime {
     }
 }
 
+use pipeline_runtime::operators::parse_gate;

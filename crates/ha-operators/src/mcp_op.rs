@@ -7,6 +7,7 @@
 use ha_types::{McpResourceInfo, McpServerCatalogEntry, McpServerScope, McpToolInfo, McpTransportKind};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use pipeline_runtime::operators::parse_gate;
 
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 pub const DEFAULT_MCP_TOOL_OUTPUT_MAX_CHARS: usize = 24_000;
@@ -296,7 +297,7 @@ pub fn format_turn_enabled_mcp_servers_header(entries: &[McpServerCatalogEntry])
     sorted.sort_by(|a, b| a.name.cmp(&b.name));
     let lines: Vec<String> = sorted
         .into_iter()
-        .map(|e| match e.description.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        .map(|e| match parse_gate::first_non_empty(&[e.description.as_deref()]) {
             Some(desc) => format!("- {} ({}): {}", e.name, e.transport.as_wire_str(), desc),
             None => format!("- {} ({})", e.name, e.transport.as_wire_str()),
         })
@@ -332,7 +333,7 @@ pub fn build_mcp_initialized_notification() -> Value {
 
 pub fn build_mcp_tools_list_request(id: u64, cursor: Option<&str>) -> Value {
     let mut params = Map::new();
-    if let Some(c) = cursor.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(c) = parse_gate::first_non_empty(&[cursor]) {
         params.insert("cursor".to_string(), Value::String(c.to_string()));
     }
     json!({
@@ -362,7 +363,7 @@ pub fn build_mcp_tools_call_request(id: u64, tool: &str, arguments: &Value) -> V
 
 pub fn build_mcp_resources_list_request(id: u64, cursor: Option<&str>) -> Value {
     let mut params = Map::new();
-    if let Some(c) = cursor.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(c) = parse_gate::first_non_empty(&[cursor]) {
         params.insert("cursor".to_string(), Value::String(c.to_string()));
     }
     json!({
@@ -609,7 +610,7 @@ pub fn render_static_mcp_catalog_lines(
     filtered
         .into_iter()
         .take(max_servers)
-        .map(|e| match e.description.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        .map(|e| match parse_gate::first_non_empty(&[e.description.as_deref()]) {
             Some(desc) => format!("- {} ({}): {}", e.name, e.transport.as_wire_str(), desc),
             None => format!("- {} ({})", e.name, e.transport.as_wire_str()),
         })

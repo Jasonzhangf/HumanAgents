@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use crate::ImageAttachment;
+use pipeline_runtime::operators::parse_gate;
 
 /// Authoritative three-state runtime status for agents and task runtimes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,7 +182,7 @@ pub fn validate_session_id(raw: &str) -> Result<String, crate::KernelError> {
 
 /// Normalizes an optional session ID, mapping empty/missing values to `"main"`.
 pub fn normalize_session_id(raw: Option<&str>) -> String {
-    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+    match parse_gate::first_non_empty(&[raw]) {
         None | Some(DEFAULT_MAIN_SESSION_ID) => DEFAULT_MAIN_SESSION_ID.to_string(),
         Some(s) => s.to_string(),
     }

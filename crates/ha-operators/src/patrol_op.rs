@@ -1,5 +1,6 @@
 use chrono::{DateTime, Datelike, Duration, FixedOffset, Local, NaiveTime, TimeZone, Utc};
 use ha_types::{PatrolJob, PatrolSchedule, PatrolScheduleKind};
+use pipeline_runtime::operators::parse_gate;
 
 /// Resolves default issue-delivery target for a project:
 /// - Global control center (`global`) -> `global:ceo`
@@ -290,7 +291,7 @@ pub fn build_patrol_execution_directive_with_playbook(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("（首次更新后自动写入 playbook）");
-    let playbook_section = match playbook_content.map(str::trim).filter(|s| !s.is_empty()) {
+    let playbook_section = match parse_gate::first_non_empty(&[playbook_content.as_deref()]) {
         Some(raw) => {
             let trimmed: String = raw.chars().take(2400).collect();
             let suffix = if raw.chars().count() > 2400 {
@@ -530,7 +531,7 @@ pub fn parse_patrol_script_output(
         .rev()
         .find(|l| !l.trim().is_empty())
         .or_else(|| stderr.trim().lines().rev().find(|l| !l.trim().is_empty()))
-        .map(|l| l.trim().chars().take(240).collect::<String>())
+        .map(|l| parse_gate::truncate_chars(l.trim(), 240, "").0)
         .unwrap_or_else(|| {
             if exit_code == Some(0) {
                 "聚合巡检脚本退出码 0（正常）".to_string()

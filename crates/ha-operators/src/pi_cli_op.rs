@@ -9,6 +9,7 @@ use crate::cli_backend_op::{
 use crate::retry_op::RetryError;
 use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde_json::Value;
+use pipeline_runtime::operators::parse_gate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PiThinkingEffortRule {
@@ -292,8 +293,8 @@ fn push_session_flags(
     session_dir: Option<&str>,
 ) {
     match (
-        session_id.map(str::trim).filter(|s| !s.is_empty()),
-        session_dir.map(str::trim).filter(|s| !s.is_empty()),
+        parse_gate::first_non_empty(&[session_id]),
+        parse_gate::first_non_empty(&[session_dir]),
     ) {
         (Some(sid), Some(sdir)) => {
             args.push("--session-id".to_string());
@@ -367,7 +368,7 @@ pub fn build_pi_single_turn_args(
         "--no-tools".to_string(),
     ];
     push_hermetic_isolation_flags(&mut args, true);
-    if let Some(sys_file) = system_prompt_file.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(sys_file) = parse_gate::first_non_empty(&[system_prompt_file]) {
         args.push("--system-prompt".to_string());
         args.push(sys_file.to_string());
     }

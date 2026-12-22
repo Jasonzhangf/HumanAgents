@@ -1,6 +1,7 @@
 // @chip:circuit-pure
 use ha_types::circuit_ops::{when, mux2_lazy, mux_opt_lazy};
 use super::*;
+use pipeline_runtime::operators::parse_gate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestedSwarmRole {
@@ -14,7 +15,7 @@ pub enum RequestedSwarmRole {
 pub fn parse_swarm_spawn_role_strict(
     raw_role: Option<&str>,
 ) -> Result<Option<RequestedSwarmRole>, String> {
-    let Some(trimmed) = raw_role.map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(trimmed) = parse_gate::first_non_empty(&[raw_role.as_deref()]) else {
         return Ok(None);
     };
     let lowered = trimmed.to_ascii_lowercase();
@@ -219,7 +220,7 @@ pub fn evaluate_swarm_role_and_target_admission(
         .unwrap_or_else(|| caller_canonical.project_id.clone());
 
     let target_canonical = mux_opt_lazy(
-        explicit_to_agent_key.map(str::trim).filter(|s| !s.is_empty()),
+        parse_gate::first_non_empty(&[explicit_to_agent_key.as_deref()]),
         |raw_to| {
             parse_canonical_agent_key(raw_to)
                 .map(Some)

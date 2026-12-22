@@ -2,6 +2,7 @@ use crate::KernelRuntime;
 use ha_operators::context_op::build_history_window;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
+use pipeline_runtime::operators::parse_gate;
 
 impl KernelRuntime {
     /// Manually edit a checkpoint's title (<=50 chars), summary, or detail.
@@ -76,8 +77,8 @@ impl KernelRuntime {
         let kw = keyword
             .map(|k| k.trim().to_ascii_lowercase())
             .filter(|k| !k.is_empty());
-        let before_str = before.map(str::trim).filter(|s| !s.is_empty());
-        let on_date_str = on_date.map(str::trim).filter(|s| !s.is_empty());
+        let before_str = parse_gate::first_non_empty(&[before.as_deref()]);
+        let on_date_str = parse_gate::first_non_empty(&[on_date.as_deref()]);
         let tasks = self.list_tasks_for_agent_raw(agent_key, true);
         let mut matches: Vec<(String, Value)> = Vec::new();
         for t in tasks {

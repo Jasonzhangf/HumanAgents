@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use pipeline_runtime::operators::parse_gate;
 
 pub const HUMANAGENT_APP_ID: &str = "humanagent";
 pub const ZTERM_HTTP_REQ_TOPIC: &str = "ha.http.proxy.req.v1";
@@ -135,7 +136,7 @@ pub fn resolve_zterm_runtime_path_with_env(
     explicit_env_file: Option<&str>,
     home_dir: Option<&std::path::Path>,
 ) -> Option<PathBuf> {
-    if let Some(custom) = explicit_env_file.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(custom) = parse_gate::first_non_empty(&[explicit_env_file.as_deref()]) {
         if matches!(
             custom.to_ascii_lowercase().as_str(),
             "none" | "off" | "false" | "disabled" | "0"
@@ -238,7 +239,7 @@ pub async fn zterm_auth_login(
         "password": password,
         "appId": HUMANAGENT_APP_ID,
     });
-    if let Some(r) = relay_base_url.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(r) = parse_gate::first_non_empty(&[relay_base_url.as_deref()]) {
         body["relayBaseUrl"] = Value::String(r.to_string());
     }
     let resp = client
@@ -728,7 +729,7 @@ pub async fn zterm_file_hub_put_file(
             "filePath": file_path.to_string_lossy(),
             "fileName": file_name,
         });
-        if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(n) = parse_gate::first_non_empty(&[note.as_deref()]) {
             body["note"] = Value::String(n.to_string());
         }
         client
@@ -749,7 +750,7 @@ pub async fn zterm_file_hub_put_file(
             .header("content-type", "application/octet-stream")
             .header("x-zterm-file-name", url_encode_path_seg(&file_name))
             .header("x-zterm-total-bytes", bytes.len().to_string());
-        if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(n) = parse_gate::first_non_empty(&[note.as_deref()]) {
             req = req.header("x-zterm-note", url_encode_path_seg(n));
         }
         req.body(bytes)
@@ -763,7 +764,7 @@ pub async fn zterm_file_hub_put_file(
             "fileName": file_name,
             "contentBase64": ha_types::base64_encode(&bytes),
         });
-        if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(n) = parse_gate::first_non_empty(&[note.as_deref()]) {
             body["note"] = Value::String(n.to_string());
         }
         client
@@ -790,7 +791,7 @@ pub async fn zterm_file_hub_pull(
     }
     let url = format!("{}/v1/file-hub/items/{}/pull", rt.base_url, url_encode_path_seg(id));
     let mut body = json!({});
-    if let Some(d) = dest_dir.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(d) = parse_gate::first_non_empty(&[dest_dir.as_deref()]) {
         body["destDir"] = Value::String(d.to_string());
     }
     let resp = client
@@ -1440,15 +1441,15 @@ pub fn build_zterm_exec_args(req: &ZTermExecCliRequest<'_>) -> Result<Vec<String
         "--timeout".to_string(),
         req.timeout_ms.max(1_000).to_string(),
     ];
-    if let Some(session) = req.session.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(session) = parse_gate::first_non_empty(&[req.session.as_deref()]) {
         args.push("--session".to_string());
         args.push(session.to_string());
     }
-    if let Some(cwd) = req.cwd.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(cwd) = parse_gate::first_non_empty(&[req.cwd.as_deref()]) {
         args.push("--cwd".to_string());
         args.push(cwd.to_string());
     }
-    if let Some(ttl) = req.ttl.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(ttl) = parse_gate::first_non_empty(&[req.ttl.as_deref()]) {
         args.push("--ttl".to_string());
         args.push(ttl.to_string());
     }
@@ -1604,7 +1605,7 @@ pub fn resolve_zterm_cli_bin_with_env(
     path_env: Option<&str>,
     home: Option<&str>,
 ) -> PathBuf {
-    if let Some(raw) = env_bin.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(raw) = parse_gate::first_non_empty(&[env_bin.as_deref()]) {
         let candidate = PathBuf::from(raw);
         if is_executable_file(&candidate) {
             return candidate;
@@ -1624,7 +1625,7 @@ pub fn resolve_zterm_cli_bin_with_env(
             return candidate;
         }
     }
-    if let Some(h) = home.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(h) = parse_gate::first_non_empty(&[home.as_deref()]) {
         let candidate = PathBuf::from(h).join(".local").join("bin").join("zterm");
         if is_executable_file(&candidate) {
             return candidate;

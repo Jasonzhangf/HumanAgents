@@ -44,7 +44,7 @@ pub fn build_prompt_cache_key(
         .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID);
     let role_tag = ha_config::prompt_profile(role, subagent_role).id;
     let surf = surface.trim();
-    let task_id_opt = task_scope.map(str::trim).filter(|s| !s.is_empty());
+    let task_id_opt = parse_gate::first_non_empty(&[task_scope.as_deref()]);
     let raw = if let Some(tid) = task_id_opt {
         if surf.is_empty() || surf == "turn" {
             format!("ha-task-{tid}-{role_tag}")
@@ -82,10 +82,10 @@ pub fn build_persona_and_user_reference_message(
     user_md: Option<&str>,
 ) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(s) = soul_md.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(s) = parse_gate::first_non_empty(&[soul_md.as_deref()]) {
         parts.push(format!("## Agent 人格与沟通习惯 (SOUL.md)\n{s}"));
     }
-    if let Some(u) = user_md.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(u) = parse_gate::first_non_empty(&[user_md.as_deref()]) {
         parts.push(format!("## 用户偏好与沟通习惯 (USER.md)\n{u}"));
     }
     if parts.is_empty() {
@@ -127,3 +127,4 @@ pub fn build_step_clock_anchor(turn: u64, step: usize, now_iso: &str, elapsed_se
         None => format!("[Turn {turn} / Step {step} | {ts} UTC]"),
     }
 }
+use pipeline_runtime::operators::parse_gate;

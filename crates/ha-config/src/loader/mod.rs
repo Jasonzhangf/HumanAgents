@@ -11,6 +11,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use pipeline_runtime::operators::parse_gate;
 
 mod parse_toml;
 mod persist;
@@ -97,7 +98,7 @@ fn parse_env_bool_not_false(raw: &str) -> bool {
 }
 
 fn val_as_str(v: &Value) -> Option<&str> {
-    v.as_str().map(str::trim).filter(|s| !s.is_empty())
+    parse_gate::first_non_empty(&[v.as_str()])
 }
 
 fn val_as_u64(v: &Value) -> Option<u64> {

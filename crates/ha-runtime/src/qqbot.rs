@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
+use pipeline_runtime::operators::parse_gate;
 
 const TOKEN_URL: &str = "https://bots.qq.com/app/getAppAccessToken";
 const API_BASE: &str = "https://api.sgroup.qq.com";
@@ -289,7 +290,7 @@ fn read_active_app_id(state_dir: &Path) -> Option<String> {
 
 fn write_active_app_id(state_dir: &Path, app_id: Option<&str>) -> Result<(), String> {
     let path = state_dir.join("active-bot.json");
-    match app_id.map(str::trim).filter(|s| !s.is_empty()) {
+    match parse_gate::first_non_empty(&[app_id.as_deref()]) {
         None => {
             remove_file_if_exists(&path);
             Ok(())
@@ -416,7 +417,7 @@ async fn get_access_token(
         let body = resp.text().await.unwrap_or_default();
         return Err(format!(
             "qqbot token HTTP {status}: {}",
-            body.chars().take(200).collect::<String>()
+            parse_gate::truncate_chars(&body, 200, "").0
         ));
     }
     let data: Value = resp
@@ -474,7 +475,7 @@ async fn api_request(
     if !status.is_success() {
         return Err(format!(
             "qqbot API {path} HTTP {status}: {}",
-            text.chars().take(300).collect::<String>()
+            parse_gate::truncate_chars(&text, 300, "").0
         ));
     }
     if text.trim().is_empty() {
@@ -681,7 +682,7 @@ async fn native_send_media(
         "media": { "file_info": file_info },
         "msg_seq": 1,
     });
-    if let Some(cap) = caption.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(cap) = parse_gate::first_non_empty(&[caption.as_deref()]) {
         msg_body["content"] = Value::String(cap.to_string());
     }
     let msg = api_request(
@@ -1935,8 +1936,8 @@ impl KernelRuntime {
     ) -> Result<Value, String> {
         let state_dir = self.qqbot_state_dir();
         let has_local_creds = state_dir.join("credentials.json").is_file();
-        let clean_img = image_path.map(str::trim).filter(|s| !s.is_empty());
-        let clean_fp = file_path.map(str::trim).filter(|s| !s.is_empty());
+        let clean_img = parse_gate::first_non_empty(&[image_path.as_deref()]);
+        let clean_fp = parse_gate::first_non_empty(&[file_path.as_deref()]);
 
         let plan = decide_qq_outbound_delivery_plan(
             has_local_creds,

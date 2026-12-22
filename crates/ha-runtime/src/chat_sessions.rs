@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use pipeline_runtime::operators::parse_gate;
 
 const CHAT_SESSIONS_FILENAME: &str = "chat-sessions.json";
 const MAX_TITLE_CHARS: usize = 36;
@@ -137,7 +138,7 @@ impl KernelRuntime {
         agent_key: &str,
         requested_session_id: Option<&str>,
     ) -> String {
-        if let Some(raw) = requested_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(raw) = parse_gate::first_non_empty(&[requested_session_id.as_deref()]) {
             return normalize_session_id(Some(raw));
         }
         let policy = lookup_chat_session_role_policy_by_key(agent_key);
@@ -337,7 +338,7 @@ impl KernelRuntime {
         include_archived: bool,
         limit: Option<usize>,
     ) -> Value {
-        if let Some(ak) = agent_key.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(ak) = parse_gate::first_non_empty(&[agent_key.as_deref()]) {
             let active_sid = self.resolve_effective_session_id(ak, None);
             let sessions = self.list_sessions_json_for_agent(ak, include_archived, limit);
             return json!({
@@ -348,7 +349,7 @@ impl KernelRuntime {
                 "sessions": sessions,
             });
         }
-        let pid_filter = project_id.map(str::trim).filter(|s| !s.is_empty());
+        let pid_filter = parse_gate::first_non_empty(&[project_id.as_deref()]);
         let mut agent_keys: Vec<String> = {
             let ledger = self.chat_sessions.read().unwrap_or_else(|e| e.into_inner());
             let mut set: HashSet<String> = ledger
@@ -445,7 +446,7 @@ impl KernelRuntime {
             drop(self.ensure_session_record(agent_key, DEFAULT_MAIN_SESSION_ID)?);
         }
 
-        let sid = match explicit_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let sid = match parse_gate::first_non_empty(&[explicit_session_id.as_deref()]) {
             Some(raw) => validate_session_id(raw)?,
             None => format!("sess-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
         };
@@ -745,7 +746,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn resolve_task_session_id(&self, task_id: Option<&str>) -> Option<String> {
-        let tid = task_id.map(str::trim).filter(|s| !s.is_empty())?;
+        let tid = parse_gate::first_non_empty(&[task_id.as_deref()])?;
         let st = self.read_state();
         st.tasks
             .get(tid)

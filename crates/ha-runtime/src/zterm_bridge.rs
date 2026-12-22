@@ -17,6 +17,7 @@ use ha_types::{ConsoleAgentRole, KernelError};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
+use pipeline_runtime::operators::parse_gate;
 
 impl KernelRuntime {
     pub(crate) fn build_zterm_app_metadata(&self) -> Value {
@@ -1195,10 +1196,10 @@ impl KernelRuntime {
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "file.sync publish requires `target`".to_string())?;
                 args.extend(["publish".into(), "--source".into(), src.into(), "--target".into(), dst.into()]);
-                if let Some(ch) = channel.map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(ch) = parse_gate::first_non_empty(&[channel.as_deref()]) {
                     args.extend(["--name".into(), ch.into()]);
                 }
-                if let Some(ex) = exclude.map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(ex) = parse_gate::first_non_empty(&[exclude.as_deref()]) {
                     args.extend(["--exclude".into(), ex.into()]);
                 }
             }
@@ -1212,16 +1213,16 @@ impl KernelRuntime {
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "file.sync pull requires `target` (`--dest`)".to_string())?;
                 args.extend(["pull".into(), "--source".into(), src.into(), "--dest".into(), dst.into()]);
-                if let Some(ch) = channel.map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(ch) = parse_gate::first_non_empty(&[channel.as_deref()]) {
                     args.extend(["--name".into(), ch.into()]);
                 }
-                if let Some(pr) = preserve.map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(pr) = parse_gate::first_non_empty(&[preserve.as_deref()]) {
                     args.extend(["--preserve".into(), pr.into()]);
                 }
             }
             "status" => {
                 args.push("status".into());
-                if let Some(dst) = target.or(source).map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(dst) = parse_gate::first_non_empty(&[target.or(source).as_deref()]) {
                     args.extend(["--dest".into(), dst.into()]);
                 }
             }

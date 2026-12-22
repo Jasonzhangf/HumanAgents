@@ -747,7 +747,7 @@ fn validate_and_resolve_presented_items(
         if !ha_operators::user_reply_op::present_kind_requires_existing_file(&item.kind) {
             continue;
         }
-        let Some(raw_path) = item.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(raw_path) = parse_gate::first_non_empty(&[item.path.as_deref()]) else {
             continue;
         };
         let Some(resolved) = ctx.rt.resolve_doc_path_in_workspaces(raw_path, hint_cwd) else {
@@ -1138,3 +1138,4 @@ pub(super) fn op_ask_agent(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     }))
 }
 
+use pipeline_runtime::operators::parse_gate;

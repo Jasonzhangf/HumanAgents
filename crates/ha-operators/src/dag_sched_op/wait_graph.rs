@@ -1,4 +1,5 @@
 use super::*;
+use pipeline_runtime::operators::parse_gate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaitGraphEdgeKind {
@@ -91,7 +92,7 @@ pub fn validate_task_wait_graph_admission(
             return Err(format!("DAG 依赖目标不存在：{dep}"));
         }
     }
-    if let Some(pid) = parent_task_id.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(pid) = parse_gate::first_non_empty(&[parent_task_id.as_deref()]) {
         if !tid.is_empty() && pid == tid {
             return Err(format!(
                 "等待图死锁拒绝：任务 {tid} 的 parentTaskId 不能指向自身"
@@ -111,7 +112,7 @@ pub fn validate_task_wait_graph_admission(
     for dep in depends_on {
         adj.entry(candidate_id).or_default().push(dep.as_str());
     }
-    if let Some(pid) = parent_task_id.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(pid) = parse_gate::first_non_empty(&[parent_task_id.as_deref()]) {
         if existing
             .get(pid)
             .map(|p| !p.archived && p.stage != Some(TaskStage::Closed))

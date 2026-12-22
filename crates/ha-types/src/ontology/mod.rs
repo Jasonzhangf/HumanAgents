@@ -3,6 +3,7 @@
 //! Each port is a distinct type, so a chip chain cannot pass a request where an
 //! adjudicated result is expected, or mix raw identifier strings across steps.
 //! Identifiers are parsed once at construction; downstream steps trust them.
+use pipeline_runtime::operators::parse_gate;
 
 pub mod s6_escalation_intake;
 pub use s6_escalation_intake::*;
@@ -350,7 +351,7 @@ impl AdmittedBugTransition {
             bug,
             from,
             to,
-            resolution: resolution.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+            resolution:parse_gate::first_non_empty(&[resolution.as_deref()]).map(str::to_string),
         }
     }
 }
@@ -474,7 +475,7 @@ impl AdmittedTicketSettlement {
             ticket,
             to,
             delivery_outcome,
-            resolution: resolution.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+            resolution:parse_gate::first_non_empty(&[resolution.as_deref()]).map(str::to_string),
         }
     }
 }

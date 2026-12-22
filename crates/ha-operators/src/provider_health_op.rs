@@ -1,6 +1,7 @@
 use ha_config::{canonical_provider_id, ProviderPoolEntry, SubagentDefaultConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use pipeline_runtime::operators::parse_gate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderHealthPolicy {
@@ -511,7 +512,7 @@ pub fn try_record_probe_success_with_rules(
         let drain_n = st.recent_outcomes.len() - MAX_LATENCY_SAMPLES;
         st.recent_outcomes.drain(0..drain_n);
     }
-    if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(m) = parse_gate::first_non_empty(&[model.as_deref()]) {
         st.last_model = Some(m.to_string());
     }
     st.last_error = None;
@@ -562,7 +563,7 @@ pub fn try_record_probe_failure_with_rules(
     st.last_probe_at_ms = Some(now_ms);
     st.last_failure_at_ms = Some(now_ms);
     st.last_latency_ms = Some(latency_ms);
-    if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(m) = parse_gate::first_non_empty(&[model.as_deref()]) {
         st.last_model = Some(m.to_string());
     }
     st.last_error = Some(error.chars().take(240).collect());
@@ -780,7 +781,7 @@ pub fn resolve_ordered_fallback_chain(
             }
         }
         // 2. Role legacy single fallback_provider
-        if let Some(fp) = rc.fallback_provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(fp) = parse_gate::first_non_empty(&[rc.fallback_provider.as_deref()]) {
             let fm = rc
                 .fallback_model
                 .as_deref()

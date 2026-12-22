@@ -1,6 +1,7 @@
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use pipeline_runtime::operators::parse_gate;
 
 /// OpenAI Codex (ChatGPT Subscription) OAuth constants — aligned with DSH `@earendil-works/pi-ai`.
 pub const CODEX_OAUTH_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
@@ -371,7 +372,7 @@ pub async fn discover_codex_oauth_models(
         let body = resp.text().await.unwrap_or_default();
         return Err(format!(
             "拉取 Codex 模型列表失败 (HTTP {status}): {}",
-            body.chars().take(240).collect::<String>()
+            parse_gate::truncate_chars(&body, 240, "").0
         ));
     }
     let json: Value = resp
@@ -475,7 +476,7 @@ pub async fn fetch_codex_oauth_usage(
         let body = resp.text().await.unwrap_or_default();
         return Err(format!(
             "拉取 Codex 额度失败 (HTTP {status}): {}",
-            body.chars().take(200).collect::<String>()
+            parse_gate::truncate_chars(&body, 200, "").0
         ));
     }
     let body: Value = resp
@@ -543,12 +544,12 @@ pub async fn discover_http_models(
         .timeout(std::time::Duration::from_secs(12));
     if is_anthropic {
         req = req.header("anthropic-version", "2023-06-01");
-        if let Some(k) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(k) = parse_gate::first_non_empty(&[api_key.as_deref()]) {
             req = req.header("x-api-key", k);
         }
-    } else if let Some(k) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
-        req = req.header("authorization", format!("Bearer {k}"));
-    }
+        } else if let Some(k) = parse_gate::first_non_empty(&[api_key.as_deref()]) {
+            req = req.header("authorization", format!("Bearer {k}"));
+        }
     for (hk, hv) in headers {
         if !hk.trim().is_empty() {
             req = req.header(hk.trim(), hv.trim());
@@ -564,7 +565,7 @@ pub async fn discover_http_models(
         let body = resp.text().await.unwrap_or_default();
         return Err(format!(
             "拉取模型列表失败 (HTTP {status} {url}): {}",
-            body.chars().take(240).collect::<String>()
+            parse_gate::truncate_chars(&body, 240, "").0
         ));
     }
     let json: Value = resp

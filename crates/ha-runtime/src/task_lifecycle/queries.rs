@@ -1,4 +1,5 @@
 use super::*;
+use pipeline_runtime::operators::parse_gate;
 
 impl KernelRuntime {
     pub fn task_belongs_to_project(&self, task: &TaskSnapshot, project_id: &str) -> bool {
@@ -477,8 +478,8 @@ impl KernelRuntime {
                 break;
             };
             // A distinct ticket owns its own request, even when an older task spawned it.
-            let current_ticket = root.ticket_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            let parent_ticket = parent.ticket_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let current_ticket = parse_gate::first_non_empty(&[root.ticket_id.as_deref()]);
+            let parent_ticket = parse_gate::first_non_empty(&[parent.ticket_id.as_deref()]);
             if matches!((current_ticket, parent_ticket), (Some(ct), Some(pt)) if ct != pt) {
                 break;
             }

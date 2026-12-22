@@ -28,6 +28,7 @@ pub(crate) struct ProjectAuditWatermark {
     pub dirty_status: String,
     pub audited_at: String,
 }
+use pipeline_runtime::operators::parse_gate;
 
 fn audit_watermarks_table(
     data_root: &std::path::Path,
@@ -51,7 +52,7 @@ fn inspect_project_git_changes_for_memory_audit(
     cwd: Option<&str>,
     prev: Option<&ProjectAuditWatermark>,
 ) -> (bool, Option<String>, Option<ProjectAuditWatermark>) {
-    let Some(cwd_str) = cwd.map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(cwd_str) = parse_gate::first_non_empty(&[cwd.as_deref()]) else {
         return (false, None, None);
     };
     let cwd_path = std::path::Path::new(cwd_str);

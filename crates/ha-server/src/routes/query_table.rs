@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::OnceLock;
+use pipeline_runtime::operators::parse_gate;
 
 type QueryFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
 pub type ResourceQueryCall = (AppState, BTreeMap<String, String>);
@@ -66,7 +67,7 @@ where
 }
 
 fn opt_q<'a>(q: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
-    q.get(key).map(String::as_str).map(str::trim).filter(|s| !s.is_empty())
+    parse_gate::first_non_empty(&[q.get(key).map(String::as_str)])
 }
 
 fn bool_q(q: &BTreeMap<String, String>, key: &str) -> bool {

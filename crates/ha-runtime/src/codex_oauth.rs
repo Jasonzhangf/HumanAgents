@@ -8,6 +8,7 @@ use ha_operators::codex_oauth_op::{
 use ha_types::{
     MessageRole, ModelEndpointConfig, ModelMessage, ModelRequest, ProviderProtocol,
 };
+use pipeline_runtime::operators::parse_gate;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -406,7 +407,7 @@ impl KernelRuntime {
         if !req.persist || models.is_empty() {
             return Ok(());
         }
-        let Some(pid) = req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(pid) = parse_gate::first_non_empty(&[req.id.as_deref()]) else {
             return Ok(());
         };
         if let Some(view) = self.persist_discovered_models(pid, models)? {
@@ -424,7 +425,7 @@ impl KernelRuntime {
     pub async fn discover_provider_models(&self, req: &ProviderDiscoverReq) -> Result<Value, KernelError> {
         let kind = req.kind.trim().to_ascii_lowercase();
         if kind == "codex-oauth" || kind == "codex" {
-            let pid = req.id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let pid = parse_gate::first_non_empty(&[req.id.as_deref()]);
             let oauth_status = pid.map(|id| self.codex_oauth_status(id));
             let base_url = req
                 .base_url

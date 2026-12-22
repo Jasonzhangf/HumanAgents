@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use pipeline_runtime::operators::parse_gate;
 
 fn sanitize_board_token(raw: &str) -> String {
     raw.chars()
@@ -244,7 +245,7 @@ impl KernelRuntime {
         let mut data = BTreeMap::new();
         data.insert("rootTaskId".into(), Value::String(clean_root.clone()));
         data.insert("projectId".into(), Value::String(project_id.clone()));
-        if let Some(ftid) = from_task_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(ftid) = parse_gate::first_non_empty(&[from_task_id.as_deref()]) {
             data.insert("fromTaskId".into(), Value::String(ftid.to_string()));
         }
         data.insert("fromName".into(), Value::String(from_name.to_string()));
@@ -341,7 +342,7 @@ impl KernelRuntime {
             }
         }
 
-        if let Some(ftid) = from_task_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(ftid) = parse_gate::first_non_empty(&[from_task_id.as_deref()]) {
             match self.append_task_board_cursor_journal(ftid, entry.seq) {
                 Ok(true) => cursor_updates.push((ftid.to_string(), entry.seq)),
                 Ok(false) => {}
@@ -574,8 +575,8 @@ impl KernelRuntime {
             .get_task(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
         let snap = &existing.snapshot;
-        let clean_pid = provider_id.map(str::trim).filter(|s| !s.is_empty());
-        let clean_model = model_override.map(str::trim).filter(|s| !s.is_empty());
+        let clean_pid = parse_gate::first_non_empty(&[provider_id.as_deref()]);
+        let clean_model = parse_gate::first_non_empty(&[model_override.as_deref()]);
 
         let is_closed = snap.archived || snap.stage == Some(TaskStage::Closed);
         let eff_status = {
@@ -751,7 +752,7 @@ impl KernelRuntime {
                 "向 Swarm Board 发送消息时 text 不能为空".into(),
             ));
         }
-        let target_root = match root_task_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let target_root = match parse_gate::first_non_empty(&[root_task_id.as_deref()]) {
             Some(rid) => rid.to_string(),
             None => self.resolve_project_swarm_root_task_id(project_id).ok_or_else(|| {
                 KernelError::Invalid(format!(

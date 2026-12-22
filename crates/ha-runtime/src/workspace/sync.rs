@@ -3,6 +3,7 @@ use registry::{
     make_project, save_runtime_settings, save_workspaces, try_save_queued_prompts,
 };
 use std::sync::Arc;
+use pipeline_runtime::operators::parse_gate;
 
 
 pub struct EnqueuePromptRequest<'a> {
@@ -68,10 +69,10 @@ impl KernelRuntime {
             .find(|w| w.id == ws_id)
             .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
         let old_cwd = ws.cwd.clone();
-        if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(n) = parse_gate::first_non_empty(&[name.as_deref()]) {
             ws.name = n.to_string();
         }
-        if let Some(c) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(c) = parse_gate::first_non_empty(&[cwd.as_deref()]) {
             ws.cwd = c.to_string();
             for p in &mut ws.projects {
                 if p.cwd == old_cwd {
@@ -251,10 +252,10 @@ impl KernelRuntime {
         };
         for p in &mut st.workspaces.global_projects {
             if p.id == proj_id {
-                if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(n) = parse_gate::first_non_empty(&[name.as_deref()]) {
                     p.name = n.to_string();
                 }
-                if let Some(c) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(c) = parse_gate::first_non_empty(&[cwd.as_deref()]) {
                     p.cwd = c.to_string();
                 }
                 apply_automation(p);
@@ -266,11 +267,11 @@ impl KernelRuntime {
             'outer: for w in &mut st.workspaces.workspaces {
                 for p in &mut w.projects {
                     if p.id == proj_id {
-                        if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+                        if let Some(n) = parse_gate::first_non_empty(&[name.as_deref()]) {
                             p.name = n.to_string();
                             p.name_locked = true;
                         }
-                        if let Some(c) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+                        if let Some(c) = parse_gate::first_non_empty(&[cwd.as_deref()]) {
                             p.cwd = c.to_string();
                         }
                         apply_automation(p);
@@ -409,7 +410,7 @@ impl KernelRuntime {
         if expanded.is_absolute() && expanded.is_file() {
             return Some(expanded);
         }
-        if let Some(cwd) = hint_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(cwd) = parse_gate::first_non_empty(&[hint_cwd.as_deref()]) {
             let cand = std::path::PathBuf::from(cwd).join(&expanded);
             if cand.is_file() {
                 return Some(cand);

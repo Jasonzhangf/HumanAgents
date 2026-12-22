@@ -7,6 +7,7 @@ use crate::cli_backend_op::{
 use crate::retry_op::RetryError;
 use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde_json::{json, Value};
+use pipeline_runtime::operators::parse_gate;
 
 pub const AGY_READONLY_SETTINGS_JSON: &str =
     r#"{"permissions":{"allow":["read_file(*)"],"deny":["write_file(*)","command(*)"]}}"#;
@@ -69,7 +70,7 @@ pub fn build_agy_single_turn_args(
 ) -> Vec<String> {
     let mut args = vec!["--model".to_string(), model.to_string()];
     if !agy_model_has_embedded_effort(model) {
-        if let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(eff) = parse_gate::first_non_empty(&[effort.as_deref()]) {
             args.push("--effort".to_string());
             args.push(eff.to_string());
         }
@@ -108,7 +109,7 @@ pub fn build_agy_turn_args(
 ) -> Vec<String> {
     let mut args = vec!["--model".to_string(), model.to_string()];
     if !agy_model_has_embedded_effort(model) {
-        if let Some(eff) = effort.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(eff) = parse_gate::first_non_empty(&[effort.as_deref()]) {
             args.push("--effort".to_string());
             args.push(eff.to_string());
         }

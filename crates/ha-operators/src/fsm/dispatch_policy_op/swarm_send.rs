@@ -1,6 +1,7 @@
 // @chip:circuit-pure
 use ha_types::circuit_ops::mux2_lazy;
 use super::*;
+use pipeline_runtime::operators::parse_gate;
 
 pub enum SwarmRedelivery<'a> {
     Received,
@@ -285,7 +286,7 @@ pub fn resolve_collab_delivery_event_id(
     _input_source: &str,
     _dispatch_purpose: Option<&DispatchPurpose>,
 ) -> Option<String> {
-    let id = explicit_delivery_id.map(str::trim).filter(|s| !s.is_empty())?;
+    let id = parse_gate::first_non_empty(&[explicit_delivery_id.as_deref()])?;
     mux2_lazy(
         id.starts_with("ev:") || id.starts_with("event:"),
         || Some(id.to_string()),

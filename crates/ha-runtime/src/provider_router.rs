@@ -1,6 +1,7 @@
 use super::*;
 use ha_types::{CompressedCheckpoint, FileChangeRecord};
 use ha_operators::subjects::s10_provider_routing::fallback_provider_meta_for_protocol;
+use pipeline_runtime::operators::parse_gate;
 
 impl KernelRuntime {
     pub fn get_provider_pool_config(&self) -> Value {
@@ -99,7 +100,7 @@ impl KernelRuntime {
         st: &'a RuntimeState,
         project_id: Option<&str>,
     ) -> Option<&'a ha_config::ProjectProviderOverrideConfig> {
-        let pid = project_id.map(str::trim).filter(|s| !s.is_empty())?;
+        let pid = parse_gate::first_non_empty(&[project_id.as_deref()])?;
         if ha_types::is_global_project(pid) {
             return None;
         }
@@ -766,6 +767,7 @@ use ha_types::{
 };
 use pipeline_runtime::ontology::CompositeChip;
 use std::collections::{BTreeMap, HashSet};
+use pipeline_runtime::operators::parse_gate;
 
 fn resolve_scope_project_id<'a>(
     task: Option<&'a TaskSnapshot>,
@@ -1346,7 +1348,7 @@ pub fn validate_provider_routing_via_chip(
 ) -> Result<Vec<String>, KernelError> {
     let mut target_pids: Vec<String> = Vec::new();
     let mut push_pid = |raw: Option<&str>| {
-        if let Some(p) = raw.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(p) = parse_gate::first_non_empty(&[raw.as_deref()]) {
             let canon = canonical_provider_id(p).to_string();
             if !target_pids.contains(&canon) {
                 target_pids.push(canon);

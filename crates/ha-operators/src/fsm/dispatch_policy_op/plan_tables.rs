@@ -1,5 +1,6 @@
 // @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::parse_gate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchDeliveryMode {
@@ -31,7 +32,7 @@ pub const DISPATCH_DELIVERY_MODE_TABLE: &[DispatchDeliveryModeRow] = &[
 ];
 
 pub fn parse_dispatch_delivery_mode(raw: Option<&str>) -> Result<DispatchDeliveryMode, String> {
-    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(trimmed) = parse_gate::first_non_empty(&[raw.as_deref()]) else {
         return Ok(DispatchDeliveryMode::Parallel);
     };
     let norm = trimmed.to_ascii_lowercase();

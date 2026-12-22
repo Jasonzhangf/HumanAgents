@@ -1,6 +1,7 @@
 use super::*;
 use crate::CreateTrustLevel;
 use ha_operators::memory_lifecycle_op::fold_pending_memory_journal;
+use pipeline_runtime::operators::parse_gate;
 
 impl KernelRuntime {
     pub fn recent_user_conversation_signals(
@@ -23,7 +24,7 @@ impl KernelRuntime {
             }
             _ => DEFAULT_CEO_AGENT_KEY.to_string(),
         };
-        let min_ts = since_ts.map(str::trim).filter(|s| !s.is_empty());
+        let min_ts = parse_gate::first_non_empty(&[since_ts.as_deref()]);
         let entries = self.read_chat_history(Some(&agent_key));
         let mut msgs: Vec<String> = entries
             .into_iter()

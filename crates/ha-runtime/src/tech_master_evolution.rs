@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use pipeline_runtime::operators::parse_gate;
 
 const TEST_TIMEOUT_SECS: u64 = 60;
 const TEST_OUTPUT_TAIL_BYTES: usize = 2_048;
@@ -913,7 +914,7 @@ impl KernelRuntime {
             evaluate_tech_master_evolution_transition(state.status, EvolutionOp::SelfRollback)?;
         let history = self.load_tech_master_evolution_history()?;
 
-        let resolved_target = if let Some(explicit) = target_version.map(str::trim).filter(|s| !s.is_empty()) {
+        let resolved_target = if let Some(explicit) = parse_gate::first_non_empty(&[target_version.as_deref()]) {
             explicit.to_string()
         } else if state.status == EvolutionStatus::Verifying {
             state.last_known_good.clone()
@@ -1097,7 +1098,7 @@ impl KernelRuntime {
                 .and_then(|e| e.data.get("evolutionVersion"))
                 .and_then(Value::as_str)
                 .unwrap_or("unknown");
-            if let Some(vf) = version_filter.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(vf) = parse_gate::first_non_empty(&[version_filter.as_deref()]) {
                 if evo_ver != vf {
                     continue;
                 }
@@ -1259,10 +1260,10 @@ impl KernelRuntime {
             state.last_known_good,
             state.status,
         );
-        if let Some(f) = findings.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(f) = parse_gate::first_non_empty(&[findings.as_deref()]) {
             md.push_str(&format!("\n## Findings\n{f}\n"));
         }
-        if let Some(a) = actions_taken.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(a) = parse_gate::first_non_empty(&[actions_taken.as_deref()]) {
             md.push_str(&format!("\n## Actions Taken\n{a}\n"));
         }
 
