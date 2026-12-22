@@ -12,7 +12,6 @@
 //! 2. `S5StreamStepErrorAdjudicator`:
 //!    `ClassifyAndResolveStreamErrorDecision -> SynthesizeStreamErrorSettlementPlan`
 
-use crate::context_op::build_step_clock_anchor;
 use crate::context_op::layers::TransientPrompt;
 use crate::error_sample_op::ErrorSampleRecord;
 use crate::fsm::object_coupling_table::OutputEffect;
@@ -35,7 +34,6 @@ use std::collections::BTreeMap;
 /// Cold tunable policy parameters for live HTTP SSE stream step adjudication (replaceable in tests).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamStepPolicyTable {
-    pub step_clock_anchor_min_secs: u64,
     pub explicit_fail_excerpt_max_chars: usize,
     pub plain_text_trace_preview_max: usize,
     pub default_retry_base_delay_ms: u64,
@@ -43,14 +41,13 @@ pub struct StreamStepPolicyTable {
 
 // Policy defaults for StreamStepPolicy (single constant struct; not a row table).
 pub const DEFAULT_STREAM_STEP_POLICY_TABLE: StreamStepPolicyTable = StreamStepPolicyTable {
-    step_clock_anchor_min_secs: 600,
     explicit_fail_excerpt_max_chars: 240,
     plain_text_trace_preview_max: 10,
     default_retry_base_delay_ms: 2_000,
 };
 
 // ---------------------------------------------------------------------------
-// 1. Pure Helpers: Stat Project Resolution, Clock Anchor & Rotation Receipts
+// 1. Pure Helpers: Stat Project Resolution & Rotation Receipts
 // ---------------------------------------------------------------------------
 
 /// Resolves the canonical project ID attributed to usage telemetry for a live stream loop.
@@ -75,37 +72,6 @@ pub fn resolve_stream_stat_project_id_pure(
                 .unwrap_or_else(|| holder_proj.to_string())
         },
     )
-}
-
-/// Pure step clock anchor injector controlled by `policy.step_clock_anchor_min_secs`.
-pub fn maybe_build_step_clock_anchor_message_pure(
-    policy: &StreamStepPolicyTable,
-    pending_rotation_active: bool,
-    step_retries: usize,
-    step_index: usize,
-    elapsed_secs: u64,
-    turn_count: u64,
-    step_iso: &str,
-) -> Option<ModelMessage> {
-    let blocked = logic::or3(
-        pending_rotation_active,
-        step_retries > 0,
-        logic::or(
-            step_index <= 1,
-            elapsed_secs < policy.step_clock_anchor_min_secs,
-        ),
-    );
-    let Some(()) = logic::not(blocked).then_some(()) else {
-        return None;
-    };
-    let anchor = build_step_clock_anchor(turn_count, step_index, step_iso, Some(elapsed_secs));
-    Some(ModelMessage {
-        role: MessageRole::User,
-        content: anchor,
-        images: Vec::new(),
-        tool_calls: Vec::new(),
-        tool_call_id: None,
-    })
 }
 
 /// Pure `provider.failover` journal payload builder for empty-response or checkpoint-rotation switch.
@@ -1005,34 +971,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cold_policy_table_replacement_steers_clock_anchor_and_fail_excerpt_and_retry_base() {
+    fn cold_policy_table_replacement_steers_fail_excerpt_and_retry_base() {
         let custom = StreamStepPolicyTable {
-            step_clock_anchor_min_secs: 30,
             explicit_fail_excerpt_max_chars: 6,
             plain_text_trace_preview_max: 2,
             default_retry_base_delay_ms: 750,
         };
-        assert!(maybe_build_step_clock_anchor_message_pure(
-            &DEFAULT_STREAM_STEP_POLICY_TABLE,
-            false,
-            0,
-            2,
-            45,
-            1,
-            "2026-12-15T00:00:45Z",
-        )
-        .is_none());
-        assert!(maybe_build_step_clock_anchor_message_pure(
-            &custom,
-            false,
-            0,
-            2,
-            45,
-            1,
-            "2026-12-15T00:00:45Z",
-        )
-        .is_some());
-
         let decision = TurnStepDecision::FailMissingExitContract {
             for_non_explicit: false,
         };
