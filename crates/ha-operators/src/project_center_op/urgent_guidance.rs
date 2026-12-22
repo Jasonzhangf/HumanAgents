@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::cmp;
 
 // ---------------------------------------------------------------------------
 // 4b. Urgent Item Action Guidance Table (`URGENT_ACTION_GUIDANCE_TABLE`)
@@ -17,15 +19,15 @@ pub enum UrgentItemKind {
 
 impl UrgentItemKind {
     pub fn from_str_loose(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "ask_user" => Some(Self::AskUser),
-            "approval" => Some(Self::Approval),
-            "design_paused_for_human" => Some(Self::DesignPausedForHuman),
-            "dead_upstream" => Some(Self::DeadUpstream),
-            "pending_review" => Some(Self::PendingReview),
-            "failed" => Some(Self::Failed),
-            _ => None,
-        }
+        let normalized = raw.trim().to_ascii_lowercase();
+        let s = normalized.as_str();
+        cmp::eq(s, "ask_user")
+            .then_some(Self::AskUser)
+            .or_else(|| cmp::eq(s, "approval").then_some(Self::Approval))
+            .or_else(|| cmp::eq(s, "design_paused_for_human").then_some(Self::DesignPausedForHuman))
+            .or_else(|| cmp::eq(s, "dead_upstream").then_some(Self::DeadUpstream))
+            .or_else(|| cmp::eq(s, "pending_review").then_some(Self::PendingReview))
+            .or_else(|| cmp::eq(s, "failed").then_some(Self::Failed))
     }
 }
 
@@ -38,10 +40,8 @@ pub enum UrgentHandlerKind {
 
 impl UrgentHandlerKind {
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Human => "human",
-            Self::Agent => "agent",
-        }
+        const HANDLER_NAMES: [&str; 2] = ["human", "agent"];
+        HANDLER_NAMES[self as usize]
     }
 }
 
@@ -103,10 +103,12 @@ pub const URGENT_ACTION_GUIDANCE_TABLE: &[UrgentActionGuidanceRow] = &[
 pub fn evaluate_urgent_action_guidance(
     item_kind: UrgentItemKind,
 ) -> Result<&'static UrgentActionGuidanceRow, String> {
-    appsdk_table_engine::find_rule(URGENT_ACTION_GUIDANCE_TABLE, |r| {
-        r.item_kind == item_kind
-    })
-    .map_err(|code| format!("URGENT_ACTION_GUIDANCE_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("URGENT_ACTION_GUIDANCE_TABLE missing rule for {:?}", item_kind))
+    appsdk_table_engine::find_rule(URGENT_ACTION_GUIDANCE_TABLE, |r| r.item_kind == item_kind)
+        .map_err(|code| format!("URGENT_ACTION_GUIDANCE_TABLE conflict: {code}"))?
+        .ok_or_else(|| {
+            format!(
+                "URGENT_ACTION_GUIDANCE_TABLE missing rule for {:?}",
+                item_kind
+            )
+        })
 }
-

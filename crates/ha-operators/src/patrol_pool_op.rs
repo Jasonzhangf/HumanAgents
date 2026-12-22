@@ -1,7 +1,9 @@
+// @chip:circuit-pure
 //! Pure deterministic operators and schema types for the External Patrol Event Pool & Comparator.
 //! Zero filesystem or runtime side effects: owns severity parsing, silence clamping, and fingerprinting.
 
 use ha_types::InboxPriority;
+use pipeline_runtime::operators::{cmp, logic, mux};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -23,11 +25,13 @@ pub const PATROL_POOL_POLICY_TABLE: &[PatrolPoolPolicy] = &[PatrolPoolPolicy {
     max_external_wakeups_per_cycle: 3,
 }];
 
-pub const DEFAULT_PATROL_SILENCE_SECS: u64 = PATROL_POOL_POLICY_TABLE[0].default_patrol_silence_secs;
+pub const DEFAULT_PATROL_SILENCE_SECS: u64 =
+    PATROL_POOL_POLICY_TABLE[0].default_patrol_silence_secs;
 pub const MIN_PATROL_SILENCE_SECS: u64 = PATROL_POOL_POLICY_TABLE[0].min_patrol_silence_secs;
 pub const MAX_PATROL_SILENCE_SECS: u64 = PATROL_POOL_POLICY_TABLE[0].max_patrol_silence_secs;
 pub const COMPARATOR_TICK_SECS: u64 = PATROL_POOL_POLICY_TABLE[0].comparator_tick_secs;
-pub const MAX_EXTERNAL_WAKEUPS_PER_CYCLE: usize = PATROL_POOL_POLICY_TABLE[0].max_external_wakeups_per_cycle;
+pub const MAX_EXTERNAL_WAKEUPS_PER_CYCLE: usize =
+    PATROL_POOL_POLICY_TABLE[0].max_external_wakeups_per_cycle;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -124,12 +128,32 @@ pub struct PatrolSilenceEntry {
 }
 
 pub fn parse_severity(raw: Option<&str>) -> InboxPriority {
-    match raw.map(|s| s.trim().to_ascii_uppercase()).as_deref() {
-        Some("P0") | Some("CRITICAL") | Some("S0") => InboxPriority::P0,
-        Some("P1") | Some("HIGH") | Some("S1") => InboxPriority::P1,
-        Some("P3") | Some("LOW") | Some("S3") => InboxPriority::P3,
-        _ => InboxPriority::P2,
-    }
+    let normalized = raw.map(|s| s.trim().to_ascii_uppercase());
+    let s = normalized.as_deref();
+    let p0 = logic::or3(
+        cmp::eq(s, Some("P0")),
+        cmp::eq(s, Some("CRITICAL")),
+        cmp::eq(s, Some("S0")),
+    );
+    let p1 = logic::or3(
+        cmp::eq(s, Some("P1")),
+        cmp::eq(s, Some("HIGH")),
+        cmp::eq(s, Some("S1")),
+    );
+    let p3 = logic::or3(
+        cmp::eq(s, Some("P3")),
+        cmp::eq(s, Some("LOW")),
+        cmp::eq(s, Some("S3")),
+    );
+    mux::mux2(
+        p0,
+        InboxPriority::P0,
+        mux::mux2(
+            p1,
+            InboxPriority::P1,
+            mux::mux2(p3, InboxPriority::P3, InboxPriority::P2),
+        ),
+    )
 }
 
 pub fn clamp_silence_secs(raw: u64) -> u64 {
@@ -144,7 +168,11 @@ pub fn normalize_patrol_dedup_key(raw: Option<&str>) -> String {
 }
 
 pub fn normalize_patrol_pool_key(source_id: &str, dedup_key: Option<&str>) -> String {
-    format!("{}:{}", source_id.trim(), normalize_patrol_dedup_key(dedup_key))
+    format!(
+        "{}:{}",
+        source_id.trim(),
+        normalize_patrol_dedup_key(dedup_key)
+    )
 }
 
 pub fn compute_fingerprint(
@@ -153,17 +181,20 @@ pub fn compute_fingerprint(
     summary: &str,
     explicit: Option<&str>,
 ) -> String {
-    if let Some(fp) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-        return fp.to_string();
-    }
-    let norm_summary: String = summary
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(240)
-        .collect();
-    format!("{}:{:?}:{}", status, severity, norm_summary)
+    explicit
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let norm_summary: String = summary
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(240)
+                .collect();
+            format!("{}:{:?}:{}", status, severity, norm_summary)
+        })
 }
 
 #[cfg(test)]
