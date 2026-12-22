@@ -2038,10 +2038,7 @@ pub fn parse_schedule_from_json(args: &Value) -> Result<PatrolSchedule, String> 
         .unwrap_or("interval")
         .trim()
         .to_ascii_lowercase();
-    let kind = match kind_raw.as_str() {
-        "daily" | "cron" | "fixed_time" => PatrolScheduleKind::Daily,
-        _ => PatrolScheduleKind::Interval,
-    };
+    let kind = ha_operators::runtime_policy_tables::parse_patrol_schedule_kind(&kind_raw);
     let interval_minutes = args
         .get("intervalMinutes")
         .or_else(|| args.get("schedule").and_then(|s| s.get("intervalMinutes")))

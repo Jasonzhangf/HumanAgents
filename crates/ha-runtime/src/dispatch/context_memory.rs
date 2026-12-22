@@ -893,27 +893,15 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 }
 
 fn classify_swarm_role_label(snap: &ha_types::TaskSnapshot) -> &'static str {
-    match snap.subagent_role {
-        Some(ha_types::SubagentRole::Worker) => "worker",
-        Some(ha_types::SubagentRole::Reviewer) => "reviewer",
-        Some(ha_types::SubagentRole::Auditor) => "auditor",
-        Some(ha_types::SubagentRole::TechMaster) => "tech_master",
-        None => {
-            let r = snap
-                .agent_key
-                .as_deref()
-                .map(ha_types::ConsoleAgentRole::from_agent_key)
-                .unwrap_or(ha_types::ConsoleAgentRole::Implicit);
-            match r {
-                ha_types::ConsoleAgentRole::Ceo | ha_types::ConsoleAgentRole::Explicit => "leader",
-                ha_types::ConsoleAgentRole::Implicit => "lead",
-                ha_types::ConsoleAgentRole::Patrol => "patrol",
-                ha_types::ConsoleAgentRole::Memory => "memory",
-                ha_types::ConsoleAgentRole::Auditor => "auditor",
-                ha_types::ConsoleAgentRole::TechMaster => "tech_master",
-            }
-        }
-    }
+    let console_role = snap
+        .agent_key
+        .as_deref()
+        .map(ha_types::ConsoleAgentRole::from_agent_key)
+        .unwrap_or(ha_types::ConsoleAgentRole::Implicit);
+    ha_operators::runtime_policy_tables::resolve_swarm_role_display_label(
+        console_role,
+        snap.subagent_role,
+    )
 }
 
 fn compute_task_available_ops(
