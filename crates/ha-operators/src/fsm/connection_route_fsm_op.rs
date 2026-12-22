@@ -6,6 +6,7 @@
 use super::table_engine::{
     declare_ontology_transitions, ontology_evaluate_transition, TransitionRule,
 };
+use pipeline_runtime::operators::parse_gate;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -983,19 +984,16 @@ pub fn split_udp_chunks(payload: &[u8], max_chunk_bytes: usize) -> Vec<Vec<u8>> 
     if payload.is_empty() {
         return vec![Vec::new()];
     }
-    payload.chunks(chunk_size).map(|c| c.to_vec()).collect()
+    parse_gate::split_chunks(payload, chunk_size)
+        .map(|chunks| chunks.into_iter().map(|chunk| chunk.to_vec()).collect())
+        .unwrap_or_default()
 }
 
 pub fn reassemble_udp_chunks(chunks: &[Option<Vec<u8>>]) -> Option<Vec<u8>> {
-    if chunks.is_empty() || chunks.iter().any(Option::is_none) {
+    if chunks.is_empty() {
         return None;
     }
-    let total_len: usize = chunks.iter().filter_map(|c| c.as_ref().map(Vec::len)).sum();
-    let mut out = Vec::with_capacity(total_len);
-    for part in chunks.iter().flatten() {
-        out.extend_from_slice(part);
-    }
-    Some(out)
+    parse_gate::reassemble_chunks(chunks).ok()
 }
 
 #[cfg(test)]

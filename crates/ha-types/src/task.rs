@@ -779,8 +779,7 @@ pub struct TaskSnapshot {
 
 /// Canonical path normalizer shared by `ha-store` incremental snapshot folding and `ha-operators` review tiering.
 pub fn normalize_review_path(path: &str) -> String {
-    let replaced = path.trim().replace('\\', "/");
-    replaced.trim_start_matches("./").to_string()
+    pipeline_runtime::operators::parse_gate::normalize_rel_path(path)
 }
 
 /// Shared predicate identifying compile/test/verify commands across `ha-store` and `ha-operators`.

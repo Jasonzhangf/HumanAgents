@@ -9,7 +9,7 @@
 
 use crate::fsm::table_engine::{declare_ontology_transitions, TransitionRule};
 use ha_types::{
-    normalize_review_path, CheckpointBranchStatus, CheckpointData, WorkspaceFingerprint,
+    CheckpointBranchStatus, CheckpointData, WorkspaceFileFingerprint, WorkspaceFingerprint,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -432,14 +432,7 @@ impl WorkspaceFingerprintDiff {
 }
 
 pub fn path_matches_write_scope(path: &str, write_scope: &[String]) -> bool {
-    if write_scope.is_empty() {
-        return true;
-    }
-    let norm = normalize_review_path(path);
-    write_scope.iter().any(|scope| {
-        let s = normalize_review_path(scope);
-        !s.is_empty() && (norm == s || norm.starts_with(&format!("{s}/")))
-    })
+    pipeline_runtime::operators::parse_gate::path_within_prefixes(path, write_scope, true)
 }
 
 pub fn diff_workspace_fingerprints(
@@ -455,43 +448,47 @@ pub fn diff_workspace_fingerprints(
         _ => None,
     };
 
-    let mut all_paths: Vec<String> = current.dirty_files.keys().cloned().collect();
-    if let Some(prev) = saved {
-        for path in prev.dirty_files.keys() {
-            if !all_paths.contains(path) {
-                all_paths.push(path.clone());
-            }
-        }
-    }
-    all_paths.sort();
+    let before: Vec<(String, WorkspaceFileFingerprint)> = saved
+        .map(|prev| {
+            prev.dirty_files
+                .iter()
+                .map(|(path, fingerprint)| (path.clone(), fingerprint.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let after: Vec<(String, WorkspaceFileFingerprint)> = current
+        .dirty_files
+        .iter()
+        .map(|(path, fingerprint)| (path.clone(), fingerprint.clone()))
+        .collect();
+    let diffs = pipeline_runtime::operators::fold::diff_keyed_snapshots(&before, &after);
 
     let mut in_scope_changes = Vec::new();
     let mut other_workspace_changes = Vec::new();
-    for path in all_paths {
-        let prev_entry = saved.and_then(|s| s.dirty_files.get(&path));
-        let cur_entry = current.dirty_files.get(&path);
-        let status_opt = match (prev_entry, cur_entry) {
-            (None, Some(cur)) => Some(if cur.status.starts_with('D') { "D" } else { "A" }),
-            (Some(_), None) => Some("R"),
-            (Some(prev), Some(cur))
-                if prev.content_hash != cur.content_hash
-                    || prev.size_bytes != cur.size_bytes
-                    || prev.status != cur.status =>
-            {
-                Some(if cur.status.starts_with('D') { "D" } else { "M" })
-            }
-            _ => None,
+    for entry in diffs {
+        let status = match entry.kind {
+            pipeline_runtime::operators::fold::KeyedDiffKind::Removed => "R",
+            pipeline_runtime::operators::fold::KeyedDiffKind::Added => current
+                .dirty_files
+                .get(&entry.key)
+                .is_some_and(|cur| cur.status.starts_with('D'))
+                .then_some("D")
+                .unwrap_or("A"),
+            pipeline_runtime::operators::fold::KeyedDiffKind::Modified => current
+                .dirty_files
+                .get(&entry.key)
+                .is_some_and(|cur| cur.status.starts_with('D'))
+                .then_some("D")
+                .unwrap_or("M"),
         };
-        if let Some(status) = status_opt {
-            let line = WorkspaceDiffLine {
-                status,
-                path: path.clone(),
-            };
-            if path_matches_write_scope(&path, write_scope) {
-                in_scope_changes.push(line);
-            } else {
-                other_workspace_changes.push(line);
-            }
+        let line = WorkspaceDiffLine {
+            status,
+            path: entry.key.clone(),
+        };
+        if path_matches_write_scope(&entry.key, write_scope) {
+            in_scope_changes.push(line);
+        } else {
+            other_workspace_changes.push(line);
         }
     }
 
