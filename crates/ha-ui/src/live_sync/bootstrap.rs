@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use super::z3j_ops::*;
 
 pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.workspaces.clear();
@@ -100,8 +102,7 @@ pub fn parse_client_bootstrap_value(v: &Value) -> ClientBootstrap {
         .unwrap_or("")
         .to_string();
     let mut capabilities = ClientCapabilities::default();
-    if let Some(c) = v.get("capabilities") {
-        let b = |k: &str, d: bool| c.get(k).and_then(Value::as_bool).unwrap_or(d);
+    on_some(v.get("capabilities"), |c| { let b = |k: &str, d: bool| c.get(k).and_then(Value::as_bool).unwrap_or(d);
         capabilities.remote_ui_only = b("remoteUiOnly", false);
         capabilities.can_host_local_daemon = b("canHostLocalDaemon", false);
         capabilities.supports_native_notifications = b("supportsNativeNotifications", false);
@@ -109,19 +110,16 @@ pub fn parse_client_bootstrap_value(v: &Value) -> ClientBootstrap {
         capabilities.supports_endpoint_switcher = b("supportsEndpointSwitcher", true);
         capabilities.supports_external_links = b("supportsExternalLinks", false);
         capabilities.supports_global_floating_window = b("supportsGlobalFloatingWindow", false);
-        capabilities.supports_inbound_share = b("supportsInboundShare", false);
-    }
+        capabilities.supports_inbound_share = b("supportsInboundShare", false); });
     let mut endpoints = Vec::new();
-    if let Some(arr) = v.get("endpoints").and_then(Value::as_array) {
+    on_some(v.get("endpoints").and_then(Value::as_array), |arr| {
         for ep in arr {
             let base_url = ep
                 .get("baseUrl")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            if base_url.is_empty() {
-                continue;
-            }
+            let Some(()) = (!base_url.is_empty()).then_some(()) else { continue; };
             let id = ep
                 .get("id")
                 .and_then(Value::as_str)
@@ -143,7 +141,7 @@ pub fn parse_client_bootstrap_value(v: &Value) -> ClientBootstrap {
                 is_default,
             });
         }
-    }
+    });
     ClientBootstrap {
         protocol_version: proto,
         platform,
@@ -156,17 +154,26 @@ pub fn parse_client_bootstrap_value(v: &Value) -> ClientBootstrap {
 
 pub(crate) fn push_get_effect(store: &mut UiV2AppStore, tag: &str, api_subpath: &str) {
     let tok = effective_bearer(store).map(str::to_string);
-    if let Ok(request) = build_query_get_request(&store.live_base_url, tok.as_deref(), api_subpath)
-    {
-        if let Some(existing) = store.pending_http_effects.iter_mut().find(|e| e.tag == tag) {
-            existing.request = request;
-        } else {
-            store.pending_http_effects.push(HostHttpEffect {
-                tag: tag.to_string(),
-                request,
+    on_ok(build_query_get_request(&store.live_base_url, tok.as_deref(), api_subpath), |request| {
+        let has_existing = store.pending_http_effects.iter().any(|e| e.tag == tag);
+        let mut request = Some(request);
+        when(has_existing, || {
+            on_some(
+                store.pending_http_effects.iter_mut().find(|e| e.tag == tag),
+                |existing| {
+                    on_some(request.take(), |req| existing.request = req);
+                },
+            );
+        });
+        when(!has_existing, || {
+            on_some(request.take(), |req| {
+                store.pending_http_effects.push(HostHttpEffect {
+                    tag: tag.to_string(),
+                    request: req,
+                });
             });
-        }
-    }
+        });
+    });
 }
 
 pub(crate) fn push_post_raw(
@@ -177,18 +184,16 @@ pub(crate) fn push_post_raw(
     body_json: String,
 ) {
     let tok = effective_bearer(store).map(str::to_string);
-    if let Ok(request) = build_raw_post_request(
+    on_ok(build_raw_post_request(
         &store.live_base_url,
         tok.as_deref(),
         api_path,
         route_key,
         body_json,
-    ) {
-        store.pending_http_effects.push(HostHttpEffect {
+    ), |request| { store.pending_http_effects.push(HostHttpEffect {
             tag: tag.to_string(),
             request,
-        });
-    }
+        }); });
 }
 
 pub(crate) fn push_put_raw(
@@ -199,22 +204,32 @@ pub(crate) fn push_put_raw(
     body_json: String,
 ) {
     let tok = effective_bearer(store).map(str::to_string);
-    if let Ok(request) = build_raw_put_request(
+    on_ok(build_raw_put_request(
         &store.live_base_url,
         tok.as_deref(),
         api_path,
         route_key,
         body_json,
-    ) {
-        if let Some(existing) = store.pending_http_effects.iter_mut().find(|e| e.tag == tag) {
-            existing.request = request;
-        } else {
-            store.pending_http_effects.push(HostHttpEffect {
-                tag: tag.to_string(),
-                request,
+    ), |request| {
+        let has_existing = store.pending_http_effects.iter().any(|e| e.tag == tag);
+        let mut request = Some(request);
+        when(has_existing, || {
+            on_some(
+                store.pending_http_effects.iter_mut().find(|e| e.tag == tag),
+                |existing| {
+                    on_some(request.take(), |req| existing.request = req);
+                },
+            );
+        });
+        when(!has_existing, || {
+            on_some(request.take(), |req| {
+                store.pending_http_effects.push(HostHttpEffect {
+                    tag: tag.to_string(),
+                    request: req,
+                });
             });
-        }
-    }
+        });
+    });
 }
 
 pub(crate) fn push_delete_raw(
@@ -224,14 +239,10 @@ pub(crate) fn push_delete_raw(
     route_key: &str,
 ) {
     let tok = effective_bearer(store).map(str::to_string);
-    if let Ok(request) =
-        build_raw_delete_request(&store.live_base_url, tok.as_deref(), api_path, route_key)
-    {
-        store.pending_http_effects.push(HostHttpEffect {
+    on_ok(build_raw_delete_request(&store.live_base_url, tok.as_deref(), api_path, route_key), |request| { store.pending_http_effects.push(HostHttpEffect {
             tag: tag.to_string(),
             request,
-        });
-    }
+        }); });
 }
 
 pub(crate) fn active_workspace_cwd(store: &UiV2AppStore) -> Option<&str> {
@@ -246,16 +257,15 @@ pub(crate) fn active_workspace_cwd(store: &UiV2AppStore) -> Option<&str> {
 }
 
 pub(crate) fn active_workspace_cwd_query(store: &UiV2AppStore) -> String {
-    match active_workspace_cwd(store) {
-        Some(cwd) => format!("?workspaceCwd={}", urlencode_component(cwd)),
-        None => String::new(),
-    }
+    mux_opt_lazy(
+        active_workspace_cwd(store),
+        |cwd| format!("?workspaceCwd={}", urlencode_component(cwd)),
+        || String::new(),
+    )
 }
 
 pub fn queue_mcp_hydration(store: &mut UiV2AppStore) {
-    if !store.live_sync_enabled {
-        return;
-    }
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     let qs = active_workspace_cwd_query(store);
     push_get_effect(store, "mcp_servers", &format!("api/mcp/servers{qs}"));
     push_get_effect(
@@ -266,91 +276,86 @@ pub fn queue_mcp_hydration(store: &mut UiV2AppStore) {
 }
 
 pub fn on_composer_inject_opened(store: &mut UiV2AppStore) {
-    if !store.live_sync_enabled {
-        return;
-    }
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     queue_mcp_hydration(store);
 }
 
 pub(crate) fn write_json_value_no_float(v: &Value, out: &mut String) {
-    match v {
-        Value::Null => out.push_str("null"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => {
-            if let Some(u) = n.as_u64() {
-                out.push_str(&u.to_string());
-            } else if let Some(i) = n.as_i64() {
-                out.push_str(&i.to_string());
-            } else {
-                out.push('0');
-            }
-        }
-        Value::String(s) => out.push_str(&q(s)),
-        Value::Array(arr) => {
+    when(v.is_null(), || out.push_str("null"));
+    when(v.is_boolean(), || {
+        out.push_str(mux2_lazy(v.as_bool().unwrap_or(false), || "true", || "false"));
+    });
+    when(v.is_number(), || {
+        let num_text = v
+            .as_u64()
+            .map(|u| u.to_string())
+            .or_else(|| v.as_i64().map(|i| i.to_string()))
+            .unwrap_or_else(|| "0".to_string());
+        out.push_str(&num_text);
+    });
+    when(v.is_string(), || {
+        on_some(v.as_str(), |s| out.push_str(&q(s)));
+    });
+    when(v.is_array(), || {
+        on_some(v.as_array(), |arr| {
             out.push('[');
             for (i, item) in arr.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
+                when(i > 0, || out.push(','));
                 write_json_value_no_float(item, out);
             }
             out.push(']');
-        }
-        Value::Object(map) => {
+        });
+    });
+    when(v.is_object(), || {
+        on_some(v.as_object(), |map| {
             out.push('{');
             for (i, (k, val)) in map.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
+                when(i > 0, || out.push(','));
                 out.push_str(&q(k));
                 out.push(':');
                 write_json_value_no_float(val, out);
             }
             out.push('}');
-        }
-    }
+        });
+    });
 }
 
 pub(crate) fn serialize_safety_guard_body(store: &UiV2AppStore) -> String {
     let en = store.remote_flags.sandbox_fence_on;
-    if let Some(Value::Object(orig)) = store.safety_guard_raw_config.as_ref() {
-        let mut out = String::with_capacity(256);
-        out.push('{');
-        out.push_str("\"enabled\":");
-        out.push_str(if en { "true" } else { "false" });
-        for (k, val) in orig {
-            if k == "enabled" {
-                continue;
+    let orig_opt = store.safety_guard_raw_config.as_ref().and_then(Value::as_object);
+    mux_opt_lazy(
+        orig_opt,
+        |orig| {
+            let mut out = String::with_capacity(256);
+            out.push('{');
+            out.push_str("\"enabled\":");
+            out.push_str(mux2_lazy(en, || "true", || "false"));
+            for (k, val) in orig {
+                let Some(()) = (k != "enabled").then_some(()) else { continue; };
+                out.push(',');
+                out.push_str(&q(k));
+                out.push(':');
+                when(k == "enforceWorkspaceWriteFence", || {
+                    out.push_str(mux2_lazy(en, || "true", || "false"));
+                });
+                when(k != "enforceWorkspaceWriteFence", || {
+                    write_json_value_no_float(val, &mut out);
+                });
             }
-            out.push(',');
-            out.push_str(&q(k));
-            out.push(':');
-            if k == "enforceWorkspaceWriteFence" {
-                out.push_str(if en { "true" } else { "false" });
-            } else {
-                write_json_value_no_float(val, &mut out);
-            }
-        }
-        out.push('}');
-        out
-    } else {
-        format!("{{\"enabled\":{}}}", if en { "true" } else { "false" })
-    }
+            out.push('}');
+            out
+        },
+        || format!("{{\"enabled\":{}}}", mux2_lazy(en, || "true", || "false")),
+    )
 }
 
 pub(crate) fn q(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 2);
     out.push('"');
     for ch in raw.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_control() => out.push(' '),
-            c => out.push(c),
-        }
+        on_some(json_escape_char(ch), |esc| out.push_str(esc));
+        when(json_escape_char(ch).is_none() && ch.is_control(), || out.push(' '));
+        when(json_escape_char(ch).is_none() && !ch.is_control(), || out.push(ch));
     }
     out.push('"');
     out
@@ -367,10 +372,8 @@ pub(crate) fn push_op_json(
     let mut body = String::with_capacity(extra_fields_json.len() + 32);
     body.push_str("{\"op\":");
     body.push_str(&q(op));
-    if !extra_fields_json.is_empty() {
-        body.push(',');
-        body.push_str(extra_fields_json);
-    }
+    when(!extra_fields_json.is_empty(), || { body.push(',');
+        body.push_str(extra_fields_json); });
     body.push('}');
     let enc_res = urlencode_component(resource);
     let enc_id = urlencode_component(target_id);
@@ -391,16 +394,12 @@ pub fn enable_live_sync_and_queue_hydration(
 ) {
     clear_demo_seeds_for_live_mode(store);
     store.live_sync_enabled = true;
-    if let Some(boot) = bootstrap {
-        store.bootstrap = boot;
-    }
-    if let Some(tok) = bearer_override.map(str::trim) {
-        if !tok.is_empty() {
-            store.conn.bearer_token = tok.to_string();
-        }
-    } else {
-        store.conn.bearer_token.clear();
-    }
+    on_some(bootstrap, |boot| { store.bootstrap = boot; });
+    let had_bearer_override = bearer_override.is_some();
+    on_some(bearer_override.map(str::trim), |tok| {
+        when(!tok.is_empty(), || { store.conn.bearer_token = tok.to_string(); });
+    });
+    when(!had_bearer_override, || { store.conn.bearer_token.clear(); });
 
     let candidate_base = base_url_override
         .map(str::trim)
@@ -411,14 +410,14 @@ pub fn enable_live_sync_and_queue_hydration(
             (!b.is_empty()).then(|| b.to_string())
         });
 
-    if let Some(raw_ep) = candidate_base {
-        if let Ok(norm) = normalize_daemon_endpoint(&raw_ep) {
+    let had_candidate_base = candidate_base.is_some();
+    on_some(candidate_base, |raw_ep| {
+        on_ok(normalize_daemon_endpoint(&raw_ep), |norm| {
             let _profile = store.conn.set_endpoint(&norm);
             store.live_base_url = norm;
-        }
-    } else {
-        store.live_base_url.clear();
-    }
+        });
+    });
+    when(!had_candidate_base, || { store.live_base_url.clear(); });
 
     store.sse_stream_url = Some(build_sse_events_url(&store.live_base_url));
     queue_full_hydration(store);
@@ -428,9 +427,7 @@ pub(crate) fn find_top_live_task_ids_for_session(
     store: &UiV2AppStore,
     limit: usize,
 ) -> Vec<String> {
-    if limit == 0 {
-        return Vec::new();
-    }
+    let Some(()) = (!(limit == 0)).then_some(()) else { return Vec::new(); };
     let ak = store.active_agent_key.as_str();
     let pid = store.active_project_id.as_str();
     let is_global_session =
@@ -444,11 +441,7 @@ pub(crate) fn find_top_live_task_ids_for_session(
                 && t.status.is_live()
                 && (t.agent_key.as_deref() == Some(ak)
                     || t.current_owner.as_deref() == Some(ak)
-                    || if is_global_session {
-                        store.task_belongs_to_active_session_lane(t)
-                    } else {
-                        !pid.is_empty() && store.task_belongs_to_active_session_lane(t)
-                    })
+                    || mux2_lazy(is_global_session, || { store.task_belongs_to_active_session_lane(t) }, || { !pid.is_empty() && store.task_belongs_to_active_session_lane(t) }))
         })
         .collect();
     let (picked, _) = crate::chips::borderless_stream_chip::select_compact_live_task_cards(
@@ -463,9 +456,7 @@ pub(crate) fn find_top_live_task_ids_for_session(
 }
 
 pub(crate) fn queue_active_session_live_journal(store: &mut UiV2AppStore) {
-    if !store.live_sync_enabled {
-        return;
-    }
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     for tid in find_top_live_task_ids_for_session(store, 2) {
         let enc_tid = urlencode_component(&tid);
         push_get_effect(
@@ -482,19 +473,18 @@ pub(crate) fn chat_history_url(
     limit: usize,
 ) -> String {
     let enc = urlencode_component(agent_key.trim());
-    match session_id.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(sid) => {
+    mux_opt_lazy(
+        session_id.map(str::trim).filter(|s| !s.is_empty()),
+        |sid| {
             let enc_sid = urlencode_component(sid);
             format!("api/chat/history?agentKey={enc}&sessionId={enc_sid}&limit={limit}")
-        }
-        None => format!("api/chat/history?agentKey={enc}&limit={limit}"),
-    }
+        },
+        || format!("api/chat/history?agentKey={enc}&limit={limit}"),
+    )
 }
 
 pub fn queue_session_hydration(store: &mut UiV2AppStore, agent_key: &str) {
-    if !store.live_sync_enabled || agent_key.trim().is_empty() {
-        return;
-    }
+    let Some(()) = (!(!store.live_sync_enabled || agent_key.trim().is_empty())).then_some(()) else { return; };
     let enc = urlencode_component(agent_key.trim());
     let sid_opt = (agent_key == store.active_agent_key && !store.active_session_id.trim().is_empty())
         .then(|| store.active_session_id.clone());
@@ -513,18 +503,17 @@ pub fn queue_session_hydration(store: &mut UiV2AppStore, agent_key: &str) {
         &format!("debug_ctx:{agent_key}"),
         &format!("api/agents/{enc}/debug-context"),
     );
-    let queue_url = match sid_opt.as_deref() {
-        Some(sid) => format!("chat/queue?agentKey={enc}&sessionId={}", urlencode_component(sid)),
-        None => format!("chat/queue?agentKey={enc}"),
-    };
+    let queue_url = mux_opt_lazy(
+        sid_opt.as_deref(),
+        |sid| format!("chat/queue?agentKey={enc}&sessionId={}", urlencode_component(sid)),
+        || format!("chat/queue?agentKey={enc}"),
+    );
     push_get_effect(store, &format!("chat_queue:{agent_key}"), &queue_url);
     queue_active_session_live_journal(store);
 }
 
 pub fn queue_full_hydration(store: &mut UiV2AppStore) {
-    if !store.live_sync_enabled {
-        return;
-    }
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     push_get_effect(store, "meta", "api/meta");
     push_get_effect(store, "startup_gate", "runtime/startup_gate");
     push_get_effect(store, "workspaces", "api/workspaces");
@@ -554,9 +543,7 @@ pub fn queue_full_hydration(store: &mut UiV2AppStore) {
 }
 
 pub fn on_settings_opened(store: &mut UiV2AppStore) {
-    if !store.live_sync_enabled {
-        return;
-    }
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     push_get_effect(store, "providers_config", "api/providers");
     push_get_effect(store, "vault_list", "vault/list");
     push_get_effect(store, "daemon_permissions", "daemon/permissions");
@@ -567,15 +554,9 @@ pub fn on_settings_opened(store: &mut UiV2AppStore) {
 }
 
 pub fn on_load_older_chat(store: &mut UiV2AppStore, agent_key: &str, before_seq: u64) {
-    if !store.live_sync_enabled || agent_key.trim().is_empty() || before_seq <= 1 {
-        return;
-    }
+    let Some(()) = (!(!store.live_sync_enabled || agent_key.trim().is_empty() || before_seq <= 1)).then_some(()) else { return; };
     let enc = urlencode_component(agent_key.trim());
-    let sid_q = if agent_key == store.active_agent_key && !store.active_session_id.trim().is_empty() {
-        format!("&sessionId={}", urlencode_component(&store.active_session_id))
-    } else {
-        String::new()
-    };
+    let sid_q = mux2_lazy(agent_key == store.active_agent_key && !store.active_session_id.trim().is_empty(), || { format!("&sessionId={}", urlencode_component(&store.active_session_id)) }, || { String::new() });
     push_get_effect(
         store,
         &format!("chat_older:{agent_key}"),
@@ -584,9 +565,7 @@ pub fn on_load_older_chat(store: &mut UiV2AppStore, agent_key: &str, before_seq:
 }
 
 pub fn on_project_selected(store: &mut UiV2AppStore, project_id: &str, explicit_agent_key: &str) {
-    if !store.live_sync_enabled {
-        return;
-    }
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     queue_session_hydration(store, explicit_agent_key);
     queue_mcp_hydration(store);
     let enc_pid = urlencode_component(project_id);
@@ -598,73 +577,75 @@ pub fn on_project_selected(store: &mut UiV2AppStore, project_id: &str, explicit_
 }
 
 pub fn on_session_selected(store: &mut UiV2AppStore, agent_key: &str) {
-    if !store.live_sync_enabled {
-        return;
-    }
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     queue_session_hydration(store, agent_key);
 }
 
 pub fn on_panel_opened(store: &mut UiV2AppStore, panel_tab: &str) {
-    if !store.live_sync_enabled {
-        return;
-    }
-    match panel_tab {
-        "board" | "graph" | "overview" => {
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    let is_runtime = matches!(panel_tab, "board" | "graph" | "overview");
+    let is_design = panel_tab == "design";
+    let is_bugs = panel_tab == "bugs";
+    let is_agent_panel = matches!(panel_tab, "tickets" | "inbox" | "members");
+    let is_patrol = panel_tab == "patrol";
+    let is_memory = panel_tab == "memory";
+    let is_browser = panel_tab == "browser";
+    let is_stats = panel_tab == "stats";
+    when(is_runtime, || {
+        push_get_effect(
+            store,
+            "runtime_status",
+            "api/runtime/status?includeTasks=true&limit=150",
+        );
+    });
+    when(is_design, || {
+        let pid = store.active_project_id.clone();
+        let has_pid = !pid.is_empty();
+        when(has_pid, || {
+            let enc_pid = urlencode_component(&pid);
             push_get_effect(
                 store,
-                "runtime_status",
-                "api/runtime/status?includeTasks=true&limit=150",
+                &format!("design:{pid}"),
+                &format!("design/list?projectId={enc_pid}"),
             );
-        }
-        "design" => {
-            let pid = store.active_project_id.clone();
-            if !pid.is_empty() {
-                let enc_pid = urlencode_component(&pid);
-                push_get_effect(
-                    store,
-                    &format!("design:{pid}"),
-                    &format!("design/list?projectId={enc_pid}"),
-                );
-            } else {
-                push_get_effect(store, "design:global", "design/list");
-            }
-        }
-        "bugs" => {
-            push_get_effect(store, "bugs", "api/bugs?includeClosed=true&limit=60");
-        }
-        "tickets" | "inbox" | "members" => {
-            let ak = store.active_agent_key.clone();
-            let enc = urlencode_component(&ak);
-            push_get_effect(
-                store,
-                &format!("agent_state:{ak}"),
-                &format!("api/agents/{enc}/state"),
-            );
-        }
-        "patrol" => {
-            push_get_effect(store, "patrol_jobs", "patrol/jobs");
-            push_get_effect(store, "patrol_events", "api/patrol/events");
-        }
-        "memory" => {
-            push_get_effect(store, "memory", "api/memory/pending");
-            push_get_effect(store, "memory_stored", "memory/stored");
-        }
-        "browser" => {
-            push_get_effect(store, "browser_nodes", "api/browser/nodes");
-            queue_browser_frame_refresh(store);
-        }
-        "stats" => {
-            push_get_effect(store, "nodes_metrics", "api/nodes/metrics");
-            push_get_effect(store, "usage_stats", "api/stats/usage?range=today");
-        }
-        _ => {}
-    }
+        });
+        when(!has_pid, || {
+            push_get_effect(store, "design:global", "design/list");
+        });
+    });
+    when(is_bugs, || {
+        push_get_effect(store, "bugs", "api/bugs?includeClosed=true&limit=60");
+    });
+    when(is_agent_panel, || {
+        let ak = store.active_agent_key.clone();
+        let enc = urlencode_component(&ak);
+        push_get_effect(
+            store,
+            &format!("agent_state:{ak}"),
+            &format!("api/agents/{enc}/state"),
+        );
+    });
+    when(is_patrol, || {
+        push_get_effect(store, "patrol_jobs", "patrol/jobs");
+        push_get_effect(store, "patrol_events", "api/patrol/events");
+    });
+    when(is_memory, || {
+        push_get_effect(store, "memory", "api/memory/pending");
+        push_get_effect(store, "memory_stored", "memory/stored");
+    });
+    when(is_browser, || {
+        push_get_effect(store, "browser_nodes", "api/browser/nodes");
+        queue_browser_frame_refresh(store);
+    });
+    when(is_stats, || {
+        push_get_effect(store, "nodes_metrics", "api/nodes/metrics");
+        push_get_effect(store, "usage_stats", "api/stats/usage?range=today");
+    });
+
 }
 
 pub fn queue_browser_frame_refresh(store: &mut UiV2AppStore) {
-    if !store.live_sync_enabled || store.browser_state.session_id.is_empty() {
-        return;
-    }
+    let Some(()) = (!(!store.live_sync_enabled || store.browser_state.session_id.is_empty())).then_some(()) else { return; };
     let dev = urlencode_component(&store.browser_state.device);
     let sid = urlencode_component(&store.browser_state.session_id);
     push_get_effect(
@@ -675,11 +656,8 @@ pub fn queue_browser_frame_refresh(store: &mut UiV2AppStore) {
 }
 
 pub fn on_task_drilled(store: &mut UiV2AppStore, task_id: &str) {
-    if !store.live_sync_enabled || task_id.trim().is_empty() {
-        return;
-    }
-    if !store.task_details.contains_key(task_id) {
-        let fallback_title = store
+    let Some(()) = (!(!store.live_sync_enabled || task_id.trim().is_empty())).then_some(()) else { return; };
+    when(!store.task_details.contains_key(task_id), || { let fallback_title = store
             .sse_store
             .get_task(task_id)
             .map(|t| t.title.clone())
@@ -692,8 +670,7 @@ pub fn on_task_drilled(store: &mut UiV2AppStore, task_id: &str) {
                 loading: true,
                 ..TaskDetailView::default()
             },
-        );
-    }
+        ); });
     let enc_tid = urlencode_component(task_id);
     push_get_effect(
         store,
@@ -703,9 +680,7 @@ pub fn on_task_drilled(store: &mut UiV2AppStore, task_id: &str) {
 }
 
 pub fn on_markdown_preview_opened(store: &mut UiV2AppStore, raw_path: &str) {
-    if !store.live_sync_enabled || raw_path.trim().is_empty() {
-        return;
-    }
+    let Some(()) = (!(!store.live_sync_enabled || raw_path.trim().is_empty())).then_some(()) else { return; };
     let enc_path = urlencode_component(raw_path.trim());
     let cwd_param = store
         .active_project()
