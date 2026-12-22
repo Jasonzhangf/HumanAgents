@@ -652,7 +652,36 @@ impl KernelRuntime {
                 messages: ctx.messages,
             });
 
-        let staged_snap_owned = if !snap.images.is_empty() || subagent_boot_briefing.is_some() {
+        let mcp_policy = ha_operators::mcp_op::resolve_mcp_role_access_policy(
+            role,
+            snap.subagent_role,
+            snap.is_design_member(),
+            !snap.write_scope.is_empty(),
+        );
+        let default_mcp_header: Option<String> = if mcp_policy
+            == ha_operators::mcp_op::McpRoleAccessPolicy::DefaultOnConfigured
+            && !snap.directive.contains("<enabled-mcp-servers>")
+        {
+            let ws_path = snap
+                .workspace_cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(std::path::Path::new);
+            let static_catalog = ha_config::load_static_mcp_catalog(
+                &self.config.data_root,
+                ws_path,
+                &self.config.mcp_sources,
+            );
+            ha_operators::mcp_op::format_turn_enabled_mcp_servers_header(&static_catalog)
+        } else {
+            None
+        };
+
+        let staged_snap_owned = if !snap.images.is_empty()
+            || subagent_boot_briefing.is_some()
+            || default_mcp_header.is_some()
+        {
             let mut next = snap.clone();
             if !snap.images.is_empty() {
                 let note = stage_task_directive_images(&self.config.data_root, task_id, &snap.images)
@@ -670,6 +699,12 @@ impl KernelRuntime {
                     next.directive.push_str("\n\n");
                 }
                 next.directive.push_str(&briefing);
+            }
+            if let Some(mcp_hdr) = default_mcp_header {
+                if !next.directive.is_empty() {
+                    next.directive.push_str("\n\n");
+                }
+                next.directive.push_str(&mcp_hdr);
             }
             Some(next)
         } else {

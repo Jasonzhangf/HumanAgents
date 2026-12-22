@@ -56,7 +56,7 @@
     },
     "implicit": {
       "canonicalSegment": "implicit",
-      "displayName": "隐式编排 Agent",
+      "displayName": "后台编排",
       "interactiveComposer": false,
       "isControlPlane": false,
       "isGlobalBgSingleton": false,
@@ -69,7 +69,7 @@
       "pinnedModel": false,
       "sessionSurfaceKey": "",
       "sessionTaskScope": "own_only",
-      "shortLabel": "隐式",
+      "shortLabel": "后台编排",
       "virtualPeerEligible": false
     },
     "memory": {
@@ -937,10 +937,10 @@
       "acpMethods": 10,
       "events": 79,
       "httpUiOps": 122,
-      "modelTools": 99,
-      "operations": 217,
+      "modelTools": 101,
+      "operations": 219,
       "permissions": 169,
-      "toolDisplay": 101
+      "toolDisplay": 103
     },
     "events": [
       {
@@ -5509,13 +5509,13 @@
             "type": "object"
           },
           "permission": {
-            "actor": "all_agents",
+            "actor": "mcp_executors",
             "additionalActors": [],
             "guard": "mcp_call_admission_guard",
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 8191,
+          "roleMask": 8164,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -5545,13 +5545,13 @@
             "type": "object"
           },
           "permission": {
-            "actor": "all_agents",
+            "actor": "mcp_executors",
             "additionalActors": [],
             "guard": "mcp_read_guard",
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 8191,
+          "roleMask": 8164,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -5573,13 +5573,13 @@
             "type": "object"
           },
           "permission": {
-            "actor": "all_agents",
+            "actor": "mcp_executors",
             "additionalActors": [],
             "guard": "mcp_read_guard",
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 8191,
+          "roleMask": 8164,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -5613,13 +5613,13 @@
             "type": "object"
           },
           "permission": {
-            "actor": "all_agents",
+            "actor": "mcp_executors",
             "additionalActors": [],
             "guard": "mcp_read_guard",
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 8191,
+          "roleMask": 8164,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -5654,13 +5654,13 @@
             "type": "object"
           },
           "permission": {
-            "actor": "all_agents",
+            "actor": "mcp_executors",
             "additionalActors": [],
             "guard": "mcp_read_guard",
             "source": "crates/ha-config/src/op_contract_table.rs:1"
           },
           "requiresActiveCeoNode": false,
-          "roleMask": 8191,
+          "roleMask": 8164,
           "turnExit": "continue"
         },
         "surfaces": [
@@ -10572,6 +10572,82 @@
       },
       {
         "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "user.habits_read",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Read local user habits and approval principles markdown (~/.humanagent/memory/USER.md).",
+          "execClass": "read_query",
+          "exposeToModel": true,
+          "params": {
+            "properties": {},
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "readonly_query",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 3,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "user.habits_save",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Persist standing user habits, approval principles, or project-specific authorization rules into local USER.md.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "content": {
+                "description": "Rule or habit entry to save.",
+                "type": "string"
+              },
+              "mode": {
+                "description": "append (default) or replace.",
+                "enum": [
+                  "append",
+                  "replace"
+                ],
+                "type": "string"
+              },
+              "section": {
+                "description": "Optional section heading (without ##).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "content"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "user_habits_local_md",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 3,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
         "aliases": [
           "present"
         ],
@@ -13029,6 +13105,18 @@
         "label": "记忆提案",
         "name": "memory.propose_approval",
         "summaryKind": "memory_title"
+      },
+      {
+        "fileIoKind": "",
+        "label": "读取用户习惯",
+        "name": "user.habits_read",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "保存用户习惯",
+        "name": "user.habits_save",
+        "summaryKind": ""
       },
       {
         "fileIoKind": "",

@@ -1,0 +1,74 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/feat-mcp-worker-default-on-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1222-MCP-WORKER-DEFAULT-ON",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "appsdk/chip-change-receipt-mcp-worker-default-on.json",
+    "crates/ha-config/skills/mcp/SKILL.md",
+    "crates/ha-config/src/lib.rs",
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-config/src/prompt_table.rs",
+    "crates/ha-operators/src/context_op/workspace_instructions.rs",
+    "crates/ha-operators/src/mcp_op.rs",
+    "crates/ha-operators/tests/mcp_worker_default_on_whitebox.rs",
+    "crates/ha-runtime/src/dispatch/mcp_tools.rs",
+    "crates/ha-runtime/src/intake.rs",
+    "crates/ha-runtime/src/turn_loop/context.rs",
+    "crates/ha-runtime/tests/mcp_kv_cache_blackbox.rs",
+    "tests/fixtures/ui-schema.json"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-mcp-worker-default cargo test --offline -p ha-operators --test mcp_worker_default_on_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "ABLE`\n  --> crates/ha-operators/tests/mcp_worker_default_on_whitebox.rs:9:5\n   |\n 9 |     evaluate_mcp_role_task_scope_admission, resolve_effective_mcp_servers_for_role,\n   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `resolve_effective_mcp_servers_for_role` in `mcp_op`\n   |     |\n   |     no `evaluate_mcp_role_task_scope_admission` in `mcp_op`\n10 |     resolve_mcp_role_access_policy, McpRoleAccessPolicy, MCP_ROLE_ACCESS_POLICY_TABLE,\n   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `MCP_ROLE_ACCESS_POLICY_TABLE` in `mcp_op`\n   |     |                               |\n   |     |                               no `McpRoleAccessPolicy` in `mcp_op`\n   |     no `resolve_mcp_role_access_policy` in `mcp_op`\n   |\nhelp: a similar name exists in the module\n   |\n 9 -     evaluate_mcp_role_task_scope_admission, resolve_effective_mcp_servers_for_role,\n 9 +     evaluate_mcp_task_scope_admission, resolve_effective_mcp_servers_for_role,\n   |\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"mcp_worker_default_on_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-22T13:46:52Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-mcp-worker-default cargo test --offline -p ha-runtime --test mcp_kv_cache_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest mcp_stdio_and_http_e2e_via_tool_call_and_readonly_gate ... FAILED\ntest mcp_lazy_connect_and_dynamic_tool_changes_preserve_anthropic_and_responses_kv_cache ... FAILED\n\nfailures:\n\n---- mcp_stdio_and_http_e2e_via_tool_call_and_readonly_gate stdout ----\n\nthread 'mcp_stdio_and_http_e2e_via_tool_call_and_readonly_gate' (67009620) panicked at crates/ha-runtime/tests/mcp_kv_cache_blackbox.rs:436:5:\nassertion `left == right` failed\n  left: []\n right: [\"demo\", \"remote\"]\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- mcp_lazy_connect_and_dynamic_tool_changes_preserve_anthropic_and_responses_kv_cache stdout ----\n\nthread 'mcp_lazy_connect_and_dynamic_tool_changes_preserve_anthropic_and_responses_kv_cache' (67009619) panicked at crates/ha-runtime/tests/mcp_kv_cache_blackbox.rs:878:9:\nanthropic: Worker initial request must include <enabled-mcp-servers> in Layer::Directive\n\n\nfailures:\n    mcp_lazy_connect_and_dynamic_tool_changes_preserve_anthropic_and_responses_kv_cache\n    mcp_stdio_and_http_e2e_via_tool_call_and_readonly_gate\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.30s\n\n",
+    "stderr_tail": "   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/feat-mcp-worker-default-on-20261222/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.12s\n     Running tests/mcp_kv_cache_blackbox.rs (/Volumes/extension/tmp/humanagent/target-mcp-worker-default/debug/deps/mcp_kv_cache_blackbox-74a22f619dcfe35b)\nerror: test failed, to rerun pass `-p ha-runtime --test mcp_kv_cache_blackbox`\n",
+    "ran_at": "2026-12-22T13:46:56Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-mcp-worker-default cargo test --offline -p ha-operators --test mcp_worker_default_on_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest mcp_role_access_policy_table_is_disjoint_and_exhaustive ... ok\ntest op_contract_skill_routing_and_workspace_policy_exclude_orchestrators_and_enable_workers ... ok\ntest resolve_and_admit_mcp_servers_respect_role_policy ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/feat-mcp-worker-default-on-20261222/crates/ha-operators)\n   Compiling ha-config v0.1.0 (/Volumes/extension/worktrees/humanagent/feat-mcp-worker-default-on-20261222/crates/ha-config)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 24.45s\n     Running tests/mcp_worker_default_on_whitebox.rs (/Volumes/extension/tmp/humanagent/target-mcp-worker-default/debug/deps/mcp_worker_default_on_whitebox-5c06c1ccfd49eac4)\n",
+    "ran_at": "2026-12-22T13:49:52Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-mcp-worker-default cargo test --offline -p ha-runtime --test mcp_kv_cache_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest mcp_stdio_and_http_e2e_via_tool_call_and_readonly_gate ... ok\ntest mcp_lazy_connect_and_dynamic_tool_changes_preserve_anthropic_and_responses_kv_cache ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.60s\n\n",
+    "stderr_tail": "   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/feat-mcp-worker-default-on-20261222/crates/ha-runtime)\n   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/feat-mcp-worker-default-on-20261222/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 30.66s\n     Running tests/mcp_kv_cache_blackbox.rs (/Volumes/extension/tmp/humanagent/target-mcp-worker-default/debug/deps/mcp_kv_cache_blackbox-74a22f619dcfe35b)\n",
+    "ran_at": "2026-12-22T13:50:25Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 642,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 221,
+    "sealed_refs": 8,
+    "indexed_files": 275,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T13:50:28Z",
+  "bug_bound_at": "2026-12-22T13:46:56Z",
+  "verified_at": "2026-12-22T13:50:28Z"
+}

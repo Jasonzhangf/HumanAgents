@@ -963,7 +963,20 @@ impl KernelRuntime {
         &self,
         workspace_cwd: Option<&str>,
         selected_mcp_servers: &[String],
+        role: ha_types::ConsoleAgentRole,
+        subagent_role: Option<ha_types::SubagentRole>,
+        is_design_agent: bool,
+        has_write_scope: bool,
     ) -> Option<String> {
+        let policy = ha_operators::mcp_op::resolve_mcp_role_access_policy(
+            role,
+            subagent_role,
+            is_design_agent,
+            has_write_scope,
+        );
+        if policy == ha_operators::mcp_op::McpRoleAccessPolicy::Denied {
+            return None;
+        }
         let normalized = ha_operators::mcp_op::normalize_mcp_server_selection(selected_mcp_servers);
         if normalized.is_empty() {
             return None;
@@ -1540,10 +1553,18 @@ impl KernelRuntime {
                     }
                     return Err(err);
                 }
-                let resume_ws_cwd = self
-                    .get_task(&waiting_tid)
-                    .and_then(|t| t.snapshot.workspace_cwd);
-                let resume_text = match self.resolve_selected_mcp_header(resume_ws_cwd.as_deref(), &selected_mcp_servers) {
+                let resume_snap = self.get_task(&waiting_tid).map(|t| t.snapshot);
+                let resume_text = match resume_snap.as_ref().and_then(|s| {
+                    let holder = s.agent_key.as_deref().unwrap_or(eff_agent);
+                    self.resolve_selected_mcp_header(
+                        s.workspace_cwd.as_deref(),
+                        &selected_mcp_servers,
+                        ha_types::ConsoleAgentRole::from_agent_key(holder),
+                        s.subagent_role,
+                        s.is_design_member(),
+                        !s.write_scope.is_empty(),
+                    )
+                }) {
                     Some(hdr) => format!("{hdr}\n\n{text}"),
                     None => text.clone(),
                 };
@@ -1675,9 +1696,14 @@ impl KernelRuntime {
                     } => {
                         if !selected_mcp_servers.is_empty() {
                             task_input.enabled_mcp_servers = selected_mcp_servers.clone();
+                            let target_ak = task_input.agent_key.as_deref().unwrap_or(&target_explicit_agent);
                             if let Some(hdr) = self.resolve_selected_mcp_header(
                                 task_input.workspace_cwd.as_deref(),
                                 &selected_mcp_servers,
+                                ha_types::ConsoleAgentRole::from_agent_key(target_ak),
+                                task_input.subagent_role,
+                                false,
+                                !task_input.write_scope.is_empty(),
                             ) {
                                 task_input.directive = format!("{hdr}\n\n{}", task_input.directive);
                             }
@@ -1719,9 +1745,14 @@ impl KernelRuntime {
                     } => {
                         if !selected_mcp_servers.is_empty() {
                             task_input.enabled_mcp_servers = selected_mcp_servers.clone();
+                            let target_ak = task_input.agent_key.as_deref().unwrap_or(&plan.eff_agent_key);
                             if let Some(hdr) = self.resolve_selected_mcp_header(
                                 task_input.workspace_cwd.as_deref(),
                                 &selected_mcp_servers,
+                                ha_types::ConsoleAgentRole::from_agent_key(target_ak),
+                                task_input.subagent_role,
+                                false,
+                                !task_input.write_scope.is_empty(),
                             ) {
                                 task_input.directive = format!("{hdr}\n\n{}", task_input.directive);
                             }
@@ -1806,9 +1837,14 @@ impl KernelRuntime {
                     IntakeSettlementAction::DispatchLocal { mut task_input } => {
                         if !selected_mcp_servers.is_empty() {
                             task_input.enabled_mcp_servers = selected_mcp_servers.clone();
+                            let target_ak = task_input.agent_key.as_deref().unwrap_or(&plan.eff_agent_key);
                             if let Some(hdr) = self.resolve_selected_mcp_header(
                                 task_input.workspace_cwd.as_deref(),
                                 &selected_mcp_servers,
+                                ha_types::ConsoleAgentRole::from_agent_key(target_ak),
+                                task_input.subagent_role,
+                                false,
+                                !task_input.write_scope.is_empty(),
                             ) {
                                 task_input.directive = format!("{hdr}\n\n{}", task_input.directive);
                             }
@@ -1848,13 +1884,18 @@ impl KernelRuntime {
                             }
                             return Err(err);
                         }
-                        let amend_ws_cwd = self
-                            .get_task(&task_id)
-                            .and_then(|t| t.snapshot.workspace_cwd);
-                        let effective_directive = match self.resolve_selected_mcp_header(
-                            amend_ws_cwd.as_deref(),
-                            &selected_mcp_servers,
-                        ) {
+                        let amend_snap = self.get_task(&task_id).map(|t| t.snapshot);
+                        let effective_directive = match amend_snap.as_ref().and_then(|s| {
+                            let holder = s.agent_key.as_deref().unwrap_or(&plan.eff_agent_key);
+                            self.resolve_selected_mcp_header(
+                                s.workspace_cwd.as_deref(),
+                                &selected_mcp_servers,
+                                ha_types::ConsoleAgentRole::from_agent_key(holder),
+                                s.subagent_role,
+                                s.is_design_member(),
+                                !s.write_scope.is_empty(),
+                            )
+                        }) {
                             Some(hdr) => format!("{hdr}\n\n{directive}"),
                             None => directive,
                         };
@@ -1898,13 +1939,18 @@ impl KernelRuntime {
                             }
                             return Err(err);
                         }
-                        let steer_ws_cwd = self
-                            .get_task(&task_id)
-                            .and_then(|t| t.snapshot.workspace_cwd);
-                        let effective_directive = match self.resolve_selected_mcp_header(
-                            steer_ws_cwd.as_deref(),
-                            &selected_mcp_servers,
-                        ) {
+                        let steer_snap = self.get_task(&task_id).map(|t| t.snapshot);
+                        let effective_directive = match steer_snap.as_ref().and_then(|s| {
+                            let holder = s.agent_key.as_deref().unwrap_or(&plan.eff_agent_key);
+                            self.resolve_selected_mcp_header(
+                                s.workspace_cwd.as_deref(),
+                                &selected_mcp_servers,
+                                ha_types::ConsoleAgentRole::from_agent_key(holder),
+                                s.subagent_role,
+                                s.is_design_member(),
+                                !s.write_scope.is_empty(),
+                            )
+                        }) {
                             Some(hdr) => format!("{hdr}\n\n{directive}"),
                             None => directive,
                         };

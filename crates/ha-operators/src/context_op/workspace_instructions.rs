@@ -25,8 +25,8 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         agents_md_max_chars: 0,
         filter_global_skills_by_routed: true,
         max_skills: 8,
-        inject_mcp_catalog: true,
-        max_mcp_servers: 16,
+        inject_mcp_catalog: false,
+        max_mcp_servers: 0,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "explicit",
@@ -36,8 +36,8 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         agents_md_max_chars: 0,
         filter_global_skills_by_routed: true,
         max_skills: 8,
-        inject_mcp_catalog: true,
-        max_mcp_servers: 16,
+        inject_mcp_catalog: false,
+        max_mcp_servers: 0,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "implicit",
@@ -47,8 +47,8 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         agents_md_max_chars: 0,
         filter_global_skills_by_routed: true,
         max_skills: 8,
-        inject_mcp_catalog: true,
-        max_mcp_servers: 16,
+        inject_mcp_catalog: false,
+        max_mcp_servers: 0,
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "memory",

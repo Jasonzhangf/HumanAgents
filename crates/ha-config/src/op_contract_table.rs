@@ -75,6 +75,9 @@ impl RoleSurfaceMask {
     );
     pub const DESIGN_BOTH: Self = Self(Self::DESIGN_AUTHOR.0 | Self::DESIGN_READONLY.0);
     pub const ALL: Self = Self(Self::ALL_NON_DESIGN.0 | Self::DESIGN_BOTH.0);
+    pub const MCP_EXECUTORS: Self = Self(
+        Self::ALL.0 & !(Self::CEO.0 | Self::EXPLICIT.0 | Self::IMPLICIT.0 | Self::MEMORY.0),
+    );
 
     pub const fn or(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -1165,26 +1168,26 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Saves magic-byte verified image to ~/Downloads/humanagent-images (configurable), returns lightweight metadata (zero base64 in history), auto-pushes to mobile via ZTerm (pass deliverToMobile=false for intermediate drafts), and displays inline on desktop/mobile UI. Inspect once via read_image(path)."),
 
     // 9b. Lazy MCP Client Operations (Layer-2 Cold Only — Zero Dynamic Schema Churn in L1 tools[]) (5)
-    kr_ro("mcp.list_servers", R::ALL, perm("all_agents", "mcp_read_guard", SRC),
+    kr_ro("mcp.list_servers", R::MCP_EXECUTORS, perm("mcp_executors", "mcp_read_guard", SRC),
         "List configured MCP servers and session status.",
         &[])
         .with_group(G::Mcp).with_hot(R::NONE)
         .with_l2("Example: tool.call(name=\"mcp.list_servers\", arguments={}). Returns configured servers and redacted connection metadata (zero env/header secrets)."),
-    kr_ro("mcp.list_tools", R::ALL, perm("all_agents", "mcp_read_guard", SRC),
+    kr_ro("mcp.list_tools", R::MCP_EXECUTORS, perm("mcp_executors", "mcp_read_guard", SRC),
         "List tools exposed by an MCP server (lazy connect).",
         &[req("server", Str, "Configured MCP server name"), opt("refresh", Bool, "Bypass cached tools/list")])
         .with_group(G::Mcp).with_hot(R::NONE)
         .with_l2("Example: tool.call(name=\"mcp.list_tools\", arguments={\"server\":\"demo\"}). Results enter append-only conversation tail to preserve KV-cache prefix."),
-    kr_mut("mcp.call", R::ALL, perm("all_agents", "mcp_call_admission_guard", SRC),
+    kr_mut("mcp.call", R::MCP_EXECUTORS, perm("mcp_executors", "mcp_call_admission_guard", SRC),
         "Invoke a tool on a configured MCP server.",
         &[req("server", Str, "Configured MCP server name"), req("tool", Str, "Remote MCP tool name"), opt("arguments", AnyObj, "JSON argument object")])
         .with_group(G::Mcp).with_hot(R::NONE)
         .with_l2("Example: tool.call(name=\"mcp.call\", arguments={\"server\":\"demo\",\"tool\":\"echo\",\"arguments\":{\"text\":\"hi\"}}). Readonly roles require readOnlyHint=true or readonlyTools allowlist."),
-    kr_ro("mcp.list_resources", R::ALL, perm("all_agents", "mcp_read_guard", SRC),
+    kr_ro("mcp.list_resources", R::MCP_EXECUTORS, perm("mcp_executors", "mcp_read_guard", SRC),
         "List resources exposed by an MCP server.",
         &[req("server", Str, "Configured MCP server name")])
         .with_group(G::Mcp).with_hot(R::NONE),
-    kr_ro("mcp.read_resource", R::ALL, perm("all_agents", "mcp_read_guard", SRC),
+    kr_ro("mcp.read_resource", R::MCP_EXECUTORS, perm("mcp_executors", "mcp_read_guard", SRC),
         "Read a resource URI from an MCP server.",
         &[req("server", Str, "Configured MCP server name"), req("uri", Str, "MCP resource URI")])
         .with_group(G::Mcp).with_hot(R::NONE),
