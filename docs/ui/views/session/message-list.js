@@ -53,7 +53,7 @@ import {
   extractFullTaskResultText,
   hasBackendTruncatedSuffix,
 } from '../../operators/task-result-expand-chips.js';
-import { renderLiveDelegatedFeedHtml } from '../../components/live-delegated-feed.js';
+import { renderCompactSessionTaskCardsHtml } from '../../components/live-delegated-feed.js';
 import { renderEventCardHtml, renderNavBreadcrumbBar } from './task-header.js';
 import {
   captureWaitingInputFocus,
@@ -913,16 +913,13 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     : '';
 
   const liveIntakesHtml = plan.liveIntakesList.map(renderActiveIntakeCardHtml).join('');
-  const delegatedFeedHtml = plan.useCompactDelegatedFeed
-    ? renderLiveDelegatedFeedHtml(plan.delegatedLivePool, state.allTasks || [], { agent, proj })
-    : '';
+  const compactTaskPool = [
+    ...(plan.useCompactDelegatedFeed ? (plan.delegatedLivePool || []) : []),
+    ...(plan.surface.showRunningTaskCardsInLiveZone ? (plan.unifiedRunning || []) : []),
+  ];
+  const compactTaskCardsHtml = renderCompactSessionTaskCardsHtml(compactTaskPool, state.allTasks || [], { agent, proj });
   const relayedBodyHtml = plan.surface.showHumanApprovalCards
     ? plan.unifiedApprovals
-        .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true, resultExpandState }))
-        .join('')
-    : '';
-  const delegatedBodyHtml = plan.surface.showRunningTaskCardsInLiveZone
-    ? plan.unifiedRunning
         .map((t) => renderTaskCardHtml(t, false, { expandLatestSummary: true, allowUserAction: true, resultExpandState }))
         .join('')
     : '';
@@ -933,7 +930,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     </div>`).join('')
     : '';
 
-  const boardJumpBarHtml = (plan.surface.showBoardJumpBar && plan.boardJumpParts.length > 0)
+  const boardJumpBarHtml = (!compactTaskCardsHtml && plan.surface.showBoardJumpBar && plan.boardJumpParts.length > 0)
     ? `<div class="session-board-jump-bar" aria-label="任务看板入口">
         <span class="session-board-jump-main">
           <span class="pulse-dot"></span>
@@ -942,7 +939,10 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
         <button type="button" class="subtle-btn" data-open-panel="board">查看任务看板 →</button>
       </div>`
     : '';
-  const liveBodyHtml = liveIntakesHtml + relayedBodyHtml + delegatedBodyHtml + delegatedFeedHtml + liveDesignsHtml;
+  const liveBodyHtml = liveIntakesHtml + relayedBodyHtml + liveDesignsHtml;
+  const compactTaskDockHtml = compactTaskCardsHtml
+    ? `<section class="session-compact-tasks-dock" data-compact-session-tasks-dock="1" aria-label="进行中任务入口">${compactTaskCardsHtml}</section>`
+    : '';
 
   const archiveBarHtml = !plan.focusedTask
     ? `<div class="history-tier-head" style="margin-bottom:6px;">
@@ -992,7 +992,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   const loadOlderBarHtml = activeHistoryMeta?.hasMoreBefore
     ? `<div class="session-history-top-bar"><button type="button" class="subtle-btn session-load-older-btn" data-load-older-chat="${esc(agent.key)}"${activeHistoryMeta.loadingOlder ? ' disabled' : ''}>${activeHistoryMeta.loadingOlder ? '正在向上加载更早消息…' : '↑ 加载更早消息'}</button></div>`
     : '';
-  const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + loadOlderBarHtml + timelineParts.join('') + queuedFeedHtml + pendingHtml + liveZoneHtml + trailingJournalHtml;
+  const itemsHtml = navBarHtml + implicitRtBarHtml + archiveBarHtml + loadOlderBarHtml + timelineParts.join('') + queuedFeedHtml + pendingHtml + liveZoneHtml + trailingJournalHtml + compactTaskDockHtml;
   const chatFocus = captureWaitingInputFocus(chatFeedEl);
   if (deferIfEditing(chatFeedEl, () => renderChat(agent, { chatFeedEl, activeTasksEl }))) {
     return;

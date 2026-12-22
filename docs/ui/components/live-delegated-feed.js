@@ -465,3 +465,159 @@ export function renderLiveDelegatedFeedHtml(delegatedTasks = [], allTasks = [], 
     ${groupHtmlList.join('')}
   </div>`;
 }
+
+// @table:ui object=CompactTaskCartoonRole kind=cartoon_role_avatar module=live_delegated_feed
+export const COMPACT_TASK_CARTOON_ROLE_TABLE = {
+  lead: {
+    key: 'lead',
+    label: 'Lead',
+    cssMod: 'is-lead',
+    svg: '<svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M5.4 5.8L7.2 3l2.8 1.9L12.8 3l1.8 2.8" fill="#d4d4d4" stroke="#ffffff" stroke-width="1.15" stroke-linejoin="round"/><rect x="3.5" y="6.2" width="13" height="10.4" rx="4.4" fill="#262626" stroke="#ffffff" stroke-width="1.45"/><rect x="5.7" y="8.6" width="8.6" height="5.4" rx="2.5" fill="#141414" stroke="#9e9e9e" stroke-width="0.9"/><circle cx="8" cy="11.1" r="1.15" fill="#ffffff"/><circle cx="12" cy="11.1" r="1.15" fill="#ffffff"/><path d="M8.5 13.1c.9.7 2.1.7 3 0" stroke="#d4d4d4" stroke-width="1.05" stroke-linecap="round"/></svg>',
+  },
+  worker: {
+    key: 'worker',
+    label: 'Worker',
+    cssMod: 'is-worker',
+    svg: '<svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4.2 8.2a5.8 5.2 0 0 1 11.6 0H4.2z" fill="#d4d4d4" stroke="#ffffff" stroke-width="1.2" stroke-linejoin="round"/><rect x="3.1" y="7.8" width="13.8" height="1.7" rx="0.85" fill="#ffffff"/><circle cx="10" cy="5.2" r="1.15" fill="#262626" stroke="#ffffff" stroke-width="0.9"/><rect x="4" y="9.4" width="12" height="7.6" rx="3.4" fill="#262626" stroke="#ffffff" stroke-width="1.35"/><circle cx="2.5" cy="13.2" r="1.1" fill="#9e9e9e"/><circle cx="17.5" cy="13.2" r="1.1" fill="#9e9e9e"/><circle cx="7.9" cy="12.7" r="1.1" fill="#ffffff"/><circle cx="12.1" cy="12.7" r="1.1" fill="#ffffff"/><path d="M8.2 14.9h3.6" stroke="#d4d4d4" stroke-width="1.15" stroke-linecap="round"/></svg>',
+  },
+  reviewer: {
+    key: 'reviewer',
+    label: '审查',
+    cssMod: 'is-reviewer',
+    svg: '<svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4.5 6.4L3.8 3.6l2.9 1.6M15.5 6.4l.7-2.8-2.9 1.6" stroke="#d4d4d4" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/><rect x="3.4" y="5.6" width="13.2" height="11.2" rx="4.6" fill="#262626" stroke="#ffffff" stroke-width="1.4"/><circle cx="7.5" cy="10.8" r="2.35" fill="#141414" stroke="#ffffff" stroke-width="1.2"/><circle cx="12.5" cy="10.8" r="2.35" fill="#141414" stroke="#ffffff" stroke-width="1.2"/><path d="M9.8 10.8h.4" stroke="#ffffff" stroke-width="1.2"/><circle cx="7.5" cy="10.8" r="0.85" fill="#ffffff"/><circle cx="12.5" cy="10.8" r="0.85" fill="#ffffff"/><path d="M9 14.2l1 .9 1-.9" stroke="#d4d4d4" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  },
+  tech_master: {
+    key: 'tech_master',
+    label: '大师',
+    cssMod: 'is-lead',
+    svg: '<svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 2.4l1.1 2.2 2.2 1.1-2.2 1.1L10 9l-1.1-2.2L6.7 5.7l2.2-1.1L10 2.4z" fill="#ffffff"/><rect x="3.6" y="7.6" width="12.8" height="9.4" rx="4" fill="#262626" stroke="#ffffff" stroke-width="1.4"/><rect x="5.8" y="10.4" width="8.4" height="3.2" rx="1.6" fill="#141414" stroke="#cccccc" stroke-width="1"/><circle cx="8.1" cy="12" r="0.95" fill="#ffffff"/><circle cx="11.9" cy="12" r="0.95" fill="#ffffff"/><path d="M8.5 15.2h3" stroke="#9e9e9e" stroke-width="1.1" stroke-linecap="round"/></svg>',
+  },
+};
+
+function resolveCompactTaskCartoonRole(task) {
+  const role = String(task?.subagentRole || '').trim().toLowerCase();
+  if (role === 'worker') return COMPACT_TASK_CARTOON_ROLE_TABLE.worker;
+  if (role === 'reviewer' || role === 'auditor') return COMPACT_TASK_CARTOON_ROLE_TABLE.reviewer;
+  if (role === 'tech_master' || String(task?.agentKey || '').endsWith(':tech_master')) {
+    return COMPACT_TASK_CARTOON_ROLE_TABLE.tech_master;
+  }
+  return COMPACT_TASK_CARTOON_ROLE_TABLE.lead;
+}
+
+function compactSingleLineText(raw) {
+  return String(raw || '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function resolveCompactCardProgressLine(task, fallbackLabel) {
+  const ls = task?.liveStats || {};
+  const curTool = ls.currentTool && typeof ls.currentTool === 'object'
+    ? [String(ls.currentTool.tool || ls.currentTool.rawTool || '').trim(), String(ls.currentTool.intent || ls.currentTool.target || '').trim()].filter(Boolean).join(' · ')
+    : '';
+  const recent = Array.isArray(ls.recentTools) ? ls.recentTools : [];
+  const lastRecentObj = recent.length > 0 ? recent[recent.length - 1] : null;
+  const lastRecent = lastRecentObj && typeof lastRecentObj === 'object'
+    ? [String(lastRecentObj.tool || lastRecentObj.rawTool || '').trim(), String(lastRecentObj.intent || lastRecentObj.target || '').trim()].filter(Boolean).join(' · ')
+    : '';
+  const rawStep = normalizeText(ls.lastStepLabel || '');
+  const milestoneSummary = resolveFallbackMilestone(task)?.summary || '';
+  const candidate = curTool
+    || lastRecent
+    || rawStep
+    || milestoneSummary
+    || task?.progressNote
+    || task?.semanticStage
+    || task?.waitingQuestion
+    || fallbackLabel;
+  return compactSingleLineText(candidate);
+}
+
+/**
+ * Compact 2-card entry dock for Session streams.
+ * Displays at most 2 clickable cards (prioritizing Problem -> Busy -> Lead/Worker pair)
+ * with built-in cartoon SVG avatars, minimal runtime status, and a single-line scrolling ticker.
+ * Clicking a card jumps to Board / task detail instead of inflating the chat stream.
+ */
+export function renderCompactSessionTaskCardsHtml(delegatedTasks = [], allTasks = [], { proj = null } = {}) {
+  const pool = new Map();
+  for (const t of allTasks || []) {
+    if (t?.taskId) pool.set(t.taskId, t);
+  }
+  const seen = new Set();
+  const candidates = [];
+  for (const t of delegatedTasks || []) {
+    if (!t?.taskId || seen.has(t.taskId)) continue;
+    if (!isLiveDelegatedCandidate(t)) continue;
+    seen.add(t.taskId);
+    candidates.push(t);
+    pool.set(t.taskId, t);
+  }
+  if (candidates.length === 0) return '';
+
+  candidates.sort((a, b) => {
+    const rank = (t) => {
+      const m = resolveFallbackMilestone(t);
+      const isProblem = m?.kind === 'problem';
+      const isBusy = isTaskRuntimeBusy(t) || isTaskRunningBackgroundWork(t);
+      const isLead = !t.subagentRole;
+      return {
+        p0: isProblem ? 0 : 1,
+        p1: isBusy ? 0 : 1,
+        p2: isLead ? 0 : 1,
+        ts: String(resolveOwnTaskLastActivityAt(t) || t.updatedAt || t.createdAt || ''),
+      };
+    };
+    const ra = rank(a);
+    const rb = rank(b);
+    if (ra.p0 !== rb.p0) return ra.p0 - rb.p0;
+    if (ra.p1 !== rb.p1) return ra.p1 - rb.p1;
+    if (ra.p2 !== rb.p2) return ra.p2 - rb.p2;
+    return rb.ts.localeCompare(ra.ts);
+  });
+
+  let picked;
+  let overflow = 0;
+  if (candidates.length <= 2) {
+    picked = candidates;
+  } else {
+    const first = candidates[0];
+    const second = candidates.find((t) => t.taskId !== first.taskId && Boolean(t.subagentRole)) || candidates[1];
+    picked = [first, second];
+    overflow = candidates.length - 2;
+  }
+
+  const fallbackProjId = proj?.id || '';
+  const cardsHtml = picked.map((t) => {
+    const role = resolveCompactTaskCartoonRole(t);
+    const m = resolveFallbackMilestone(t);
+    const isProblem = m?.kind === 'problem';
+    const isBusy = isTaskRuntimeBusy(t) || isTaskRunningBackgroundWork(t);
+    const stateMod = isProblem ? ' is-alert' : (isBusy ? ' is-live' : '');
+    const dotHtml = isProblem
+      ? '<span class="step-dot fail"></span>'
+      : (isBusy ? '<span class="pulse-dot"></span>' : '<span class="step-dot"></span>');
+    const statusLbl = isProblem ? '异常' : (isBusy ? '运行中' : '等待中');
+    const cleanTitle = compactSingleLineText(cleanTaskDisplayTitle(t.title || t.taskId || '任务'));
+    const progressLine = resolveCompactCardProgressLine(t, statusLbl);
+    const scrolling = isBusy || progressLine.length > 16;
+    const targetAgentKey = t.currentOwner || t.agentKey || '';
+    const targetProjId = t.projectId || fallbackProjId || '';
+    const rootId = resolveRootTaskId(t, pool) || t.taskId;
+    return `<button type="button" class="v1-task-mini-card ${esc(role.cssMod)}${stateMod}" data-enter-task="${esc(t.taskId)}" data-compact-task-card="${esc(t.taskId)}" data-root-task-id="${esc(rootId)}" data-agent-key="${esc(targetAgentKey)}" data-proj-id="${esc(targetProjId)}" title="点击前往 Board 查看任务详情">
+      <span class="v1-task-avatar ${esc(role.cssMod)}" data-cartoon-role="${esc(role.key)}" aria-hidden="true">${role.svg}</span>
+      <span class="v1-task-mini-body">
+        <span class="v1-task-mini-top">
+          <span class="v1-task-role-chip ${esc(role.cssMod)}">${esc(role.label)}</span>
+          <span class="v1-task-mini-title">${esc(cleanTitle)}</span>
+          <span class="v1-task-mini-status${stateMod}">${dotHtml}<span>${esc(statusLbl)}</span></span>
+        </span>
+        <span class="v1-task-ticker${scrolling ? ' is-scrolling' : ''}"><span class="v1-task-ticker-track">${esc(progressLine)}</span></span>
+      </span>
+    </button>`;
+  }).join('');
+
+  const overflowHtml = overflow > 0
+    ? `<div class="v1-task-mini-more"><button type="button" class="v1-task-mini-more-btn" data-open-panel="board">+ ${overflow} 个进行中任务 · 前往 Board 查看 ›</button></div>`
+    : '';
+
+  return `<div class="v1-task-mini-grid" data-compact-session-tasks="1">${cardsHtml}</div>${overflowHtml}`;
+}
