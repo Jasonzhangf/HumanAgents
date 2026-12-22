@@ -1,5 +1,5 @@
 use crate::fsm::{self, ApprovalRouteTarget, ApprovalTrigger, TaskOp, TaskOpContext};
-use ha_types::{CanonicalAgentKey, ConsoleAgentRole, KernelError, TaskSnapshot};
+use ha_types::{CanonicalAgentKey, KernelError, TaskSnapshot};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -433,12 +433,10 @@ fn relay_valid(args: &std::collections::BTreeMap<String, serde_json::Value>) -> 
 
 pub fn chat_agent(key: &str) -> Result<CanonicalAgentKey, IntakeFailure> {
     let agent = ha_types::parse_canonical_agent_key(key).map_err(|_| IntakeFailure::InvalidAgent)?;
-    // The read-only auditor also has a chat surface, separate from external task creation.
-    let entry = (fsm::is_external_inbound_role_allowed(agent.role)
-        || agent.role == ConsoleAgentRole::Auditor
-        || agent.role == ConsoleAgentRole::TechMaster)
-        && (agent.role != ConsoleAgentRole::Ceo || agent.is_global);
-    entry.then_some(agent).ok_or(IntakeFailure::InvalidAgent)
+    // Chat-surface admission and global-CEO scoping come from SWARM_ROLE_POLICY_TABLE.
+    fsm::is_chat_surface_allowed(agent.role, agent.is_global)
+        .then_some(agent)
+        .ok_or(IntakeFailure::InvalidAgent)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
