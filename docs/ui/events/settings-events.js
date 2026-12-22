@@ -8,9 +8,7 @@ import { state, findCurrentSelection } from '../state/store.js';
 import {
   refreshComposerQuotaPill,
   syncProviderSelector,
-  getModelsForProvider,
   resolveProjectProviderOverride,
-  rebuildComposerModelOptions,
   setComposerOverrideSaveInFlight,
   setComposerOverrideSavePromise,
   setLastComposerOverrideSaveFailed,
@@ -75,8 +73,6 @@ export function registerSettingsEvents(ctx) {
     }
   };
 
-  const providerSelect = document.getElementById('provider-select');
-  const modelSelect = document.getElementById('model-select');
   const providerPickerBtn = document.getElementById('composer-provider-picker-btn');
   const projectOverrideBtn = document.getElementById('composer-project-override-btn');
   const showComposerRoutingError = (msg) => {
@@ -222,8 +218,6 @@ export function registerSettingsEvents(ctx) {
         state.selectedProviderId = nextProv;
         state.selectedModelId = nextModel;
         const effectiveProv = nextProv || effDefaultProvId;
-        const fallbackModel = nextProv ? '' : effDefaultModelId;
-        rebuildComposerModelOptions(effectiveProv, nextModel, fallbackModel);
         syncProviderSelector();
         void refreshComposerQuotaPill(effectiveProv, false);
         void persistComposerProjectProviderOverride();
@@ -240,31 +234,8 @@ export function registerSettingsEvents(ctx) {
       onChanged: refreshAll,
     });
   });
-  providerSelect?.addEventListener('change', () => {
-    const nextProv = providerSelect.value || '';
-    state.selectedProviderId = nextProv;
-    const { agent } = findCurrentSelection();
-    const roleSlot = agent?.role && state.roleRouting ? state.roleRouting[agent.role] : null;
-    const effectiveProv = nextProv || roleSlot?.provider || state.defaultProvider || '';
-    const avail = getModelsForProvider(effectiveProv);
-    if (!nextProv) {
-      state.selectedModelId = '';
-    } else if (state.selectedModelId && !avail.includes(state.selectedModelId)) {
-      state.selectedModelId = '';
-    }
-    const fallbackModel = nextProv
-      ? ''
-      : (roleSlot?.model || state.defaultModel || '');
-    rebuildComposerModelOptions(effectiveProv, state.selectedModelId, fallbackModel);
-    void refreshComposerQuotaPill(effectiveProv, false);
-    void persistComposerProjectProviderOverride();
-  });
-  modelSelect?.addEventListener('change', () => {
-    state.selectedModelId = modelSelect.value || '';
-    void persistComposerProjectProviderOverride();
-  });
   document.getElementById('provider-quota-pill')?.addEventListener('click', () => {
-    const pid = state.selectedProviderId || providerSelect?.value || state.defaultProvider || '';
+    const pid = state.selectedProviderId || state.defaultProvider || '';
     if (pid) void refreshComposerQuotaPill(pid, true);
   });
 

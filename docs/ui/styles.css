@@ -1050,7 +1050,6 @@ button[data-set-button-style][aria-pressed="true"] {
   cursor: pointer;
 }
 .composer-icon-btn:hover { background: rgba(255, 255, 255, 0.1); color: var(--text); }
-.composer-select-wrap { display: inline-flex; align-items: center; }
 .composer-select {
   appearance: none;
   background: rgba(255, 255, 255, 0.04);
@@ -1069,7 +1068,6 @@ button[data-set-button-style][aria-pressed="true"] {
   background-size: 5px 5px, 5px 5px;
   background-repeat: no-repeat;
 }
-.composer-model-select { max-width: 190px; }
 .composer-select:hover, .composer-select:focus { border-color: #5a657d; color: var(--text); }
 .composer-ctx-pill {
   display: inline-flex;
@@ -3740,7 +3738,6 @@ details.task-live-stream[open] .live-stream-fold-hint::after { content: '收起 
   .composer { margin: 6px 0 0; padding-bottom: 8px; }
   .composer-toolbar { flex-wrap: wrap; gap: 6px; }
   .composer-toolbar-left { flex: 1 1 180px; min-width: 0; }
-  .composer-select-wrap { min-width: 0; flex: 1 1 auto; max-width: 100%; }
   .composer-select { max-width: 100%; width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .composer-toolbar-right { flex-shrink: 0; margin-left: auto; }
   /* Native-style Bottom Sheets for side-panel and all modals */ .panel-overlay {
