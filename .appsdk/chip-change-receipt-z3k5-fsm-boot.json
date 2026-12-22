@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/chip-z3k5-fsm-boot-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-Z3K5-FSM-BOOT-ZERO-BRANCH",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/fsm/boot_fsm_op.rs",
+    "crates/ha-operators/src/fsm/mod.rs",
+    "crates/ha-operators/src/fsm/z3k5_boot_whitebox.rs",
+    "tests/release/z3k5-fsm-boot-zero-branch.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test --offline --locked -p ha-operators --lib z3k5_",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest fsm::z3k5_boot_whitebox::z3k5_boot_routing_and_storm_gate_preserve_semantics ... ok\ntest fsm::z3k5_boot_whitebox::z3k5_boot_target_declares_circuit_pure_and_zero_branch ... FAILED\n\nfailures:\n\n---- fsm::z3k5_boot_whitebox::z3k5_boot_target_declares_circuit_pure_and_zero_branch stdout ----\n\nthread 'fsm::z3k5_boot_whitebox::z3k5_boot_target_declares_circuit_pure_and_zero_branch' (60238600) panicked at crates/ha-operators/src/fsm/z3k5_boot_whitebox.rs:23:5:\nboot_fsm_op.rs must declare the circuit-pure header\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    fsm::z3k5_boot_whitebox::z3k5_boot_target_declares_circuit_pure_and_zero_branch\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 545 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "n_ok` is never used\n  --> crates/ha-operators/src/z3k_ops.rs:13:15\n   |\n13 | pub(crate) fn on_ok<T, E>(value: Result<T, E>, f: impl FnOnce(T)) {\n   |               ^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `mux_result_lazy` is never used\n  --> crates/ha-operators/src/z3k_ops.rs:17:15\n   |\n17 | pub(crate) fn mux_result_lazy<T, E, O>(\n   |               ^^^^^^^^^^^^^^^\n\nwarning: function `json_escape_char` is never used\n  --> crates/ha-operators/src/z3k_ops.rs:37:15\n   |\n37 | pub(crate) fn json_escape_char(ch: char) -> Option<&'static str> {\n   |               ^^^^^^^^^^^^^^^^\n\nwarning: function `value_into_object` is never used\n  --> crates/ha-operators/src/z3k_ops.rs:48:15\n   |\n48 | pub(crate) fn value_into_object(\n   |               ^^^^^^^^^^^^^^^^^\n\nwarning: `ha-operators` (lib test) generated 5 warnings (run `cargo fix --lib -p ha-operators --tests` to apply 1 suggestion)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/ha_operators-296078a99133f1f8)\nerror: test failed, to rerun pass `-p ha-operators --lib`\n",
+    "ran_at": "2026-12-22T06:34:45Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/z3k5-fsm-boot-zero-branch.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "TAP version 13\n# Subtest: Z3K-5: boot_fsm_op circuit is @chip:circuit-pure zero-branch\nnot ok 1 - Z3K-5: boot_fsm_op circuit is @chip:circuit-pure zero-branch\n  ---\n  duration_ms: 4337.578167\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/chip-z3k5-fsm-boot-20261222/tests/release/z3k5-fsm-boot-zero-branch.test.mjs:10:1'\n  failureType: 'testCodeFailure'\n  error: 'boot_fsm_op.rs must be registered as @chip:circuit-pure'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/chip-z3k5-fsm-boot-20261222/tests/release/z3k5-fsm-boot-zero-branch.test.mjs:34:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4419.541709\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T06:34:50Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test --offline --locked -p ha-operators --lib z3k5_",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest fsm::z3k5_boot_whitebox::z3k5_boot_routing_and_storm_gate_preserve_semantics ... ok\ntest fsm::z3k5_boot_whitebox::z3k5_boot_target_declares_circuit_pure_and_zero_branch ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 545 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "of `#[warn(unused)]`) on by default\n\nwarning: function `on_ok` is never used\n  --> crates/ha-operators/src/z3k_ops.rs:13:15\n   |\n13 | pub(crate) fn on_ok<T, E>(value: Result<T, E>, f: impl FnOnce(T)) {\n   |               ^^^^^\n   |\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `mux_result_lazy` is never used\n  --> crates/ha-operators/src/z3k_ops.rs:17:15\n   |\n17 | pub(crate) fn mux_result_lazy<T, E, O>(\n   |               ^^^^^^^^^^^^^^^\n\nwarning: function `json_escape_char` is never used\n  --> crates/ha-operators/src/z3k_ops.rs:37:15\n   |\n37 | pub(crate) fn json_escape_char(ch: char) -> Option<&'static str> {\n   |               ^^^^^^^^^^^^^^^^\n\nwarning: function `value_into_object` is never used\n  --> crates/ha-operators/src/z3k_ops.rs:48:15\n   |\n48 | pub(crate) fn value_into_object(\n   |               ^^^^^^^^^^^^^^^^^\n\nwarning: `ha-operators` (lib test) generated 5 warnings (run `cargo fix --lib -p ha-operators --tests` to apply 1 suggestion)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 11.89s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/ha_operators-296078a99133f1f8)\n",
+    "ran_at": "2026-12-22T06:35:03Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/z3k5-fsm-boot-zero-branch.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: Z3K-5: boot_fsm_op circuit is @chip:circuit-pure zero-branch\nok 1 - Z3K-5: boot_fsm_op circuit is @chip:circuit-pure zero-branch\n  ---\n  duration_ms: 4422.056334\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4505.703625\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T06:35:08Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 642,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "circuit_pure_files": 160,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 221,
+    "sealed_refs": 8,
+    "indexed_files": 275,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 13,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T06:35:11Z",
+  "bug_bound_at": "2026-12-22T06:34:50Z",
+  "verified_at": "2026-12-22T06:35:11Z"
+}
