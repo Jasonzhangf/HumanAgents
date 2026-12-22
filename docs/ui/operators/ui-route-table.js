@@ -1496,3 +1496,15 @@ export function isCompactHeaderViewport(viewportWidth = 1440) {
   return Number.isFinite(w) && w > 0 && w <= UI_RESPONSIVE_LAYOUT_TABLE.compactHeaderMaxWidthPx;
 }
 
+// @table:ui object=UiConnectionRouteKind kind=connection_route_kind_labels module=ui_route_table
+export const CONNECTION_ROUTE_KIND_LABEL_TABLE = [
+  { id: 'lan', kind: 'lan', label: 'LAN', manualLabel: 'LAN 直连', onlyLabel: '仅 LAN' },
+  { id: 'tailscale', kind: 'tailscale', label: 'Tailscale', manualLabel: 'Tailscale', onlyLabel: '仅 Tailscale' },
+  { id: 'udp_punch', kind: 'udp_punch', label: 'UDP 打洞', manualLabel: 'UDP 打洞', onlyLabel: '仅 UDP 打洞' },
+  { id: 'relay', kind: 'relay', label: 'Relay', manualLabel: 'Relay 中继', onlyLabel: '仅 Relay' },
+];
+
+export function formatConnectionRouteLabel(kind, fallback = '未探测') {
+  const row = CONNECTION_ROUTE_KIND_LABEL_TABLE.find((item) => item.kind === kind);
+  return row ? row.label : fallback;
+}

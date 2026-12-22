@@ -730,3 +730,44 @@ pub fn parse_patrol_schedule_kind(raw: &str) -> PatrolScheduleKind {
     .map(|rule| rule.kind)
     .unwrap_or(PatrolScheduleKind::Interval)
 }
+
+// ---------------------------------------------------------------------------
+// Cluster node role wire/alias mapping.
+// ---------------------------------------------------------------------------
+
+struct ClusterNodeRoleRule {
+    role: ClusterNodeRole,
+    wire: &'static str,
+    aliases: &'static [&'static str],
+}
+
+// @table:decisions object=ClusterNodeRole module=runtime_policy_tables
+const CLUSTER_NODE_ROLE_TABLE: &[ClusterNodeRoleRule] = &[
+    ClusterNodeRoleRule {
+        role: ClusterNodeRole::ActiveCeo,
+        wire: "active_ceo",
+        aliases: &["active_ceo"],
+    },
+    ClusterNodeRoleRule {
+        role: ClusterNodeRole::LocalPresident,
+        wire: "local_president",
+        aliases: &["local_president"],
+    },
+];
+
+pub fn parse_cluster_node_role(raw: Option<&str>) -> ClusterNodeRole {
+    let raw = raw.unwrap_or("");
+    find_rule(CLUSTER_NODE_ROLE_TABLE, |rule| {
+        rule.aliases.iter().any(|alias| *alias == raw)
+    })
+    .expect("CLUSTER_NODE_ROLE_TABLE aliases must be unique")
+    .map(|rule| rule.role)
+    .unwrap_or(ClusterNodeRole::ActiveCeo)
+}
+
+pub fn cluster_node_role_wire(role: ClusterNodeRole) -> &'static str {
+    find_rule(CLUSTER_NODE_ROLE_TABLE, |rule| rule.role == role)
+        .expect("CLUSTER_NODE_ROLE_TABLE rules must be disjoint")
+        .expect("CLUSTER_NODE_ROLE_TABLE covers every cluster node role")
+        .wire
+}

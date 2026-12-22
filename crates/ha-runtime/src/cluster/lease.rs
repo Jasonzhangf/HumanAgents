@@ -37,10 +37,9 @@ pub(crate) fn load_initial_cluster_state(data_root: &Path) -> ClusterState {
                 .get("accountId")
                 .and_then(|x| x.as_str())
                 .map(ToString::to_string);
-            let role = match v.get("role").and_then(|x| x.as_str()) {
-                Some("local_president") => ClusterNodeRole::LocalPresident,
-                _ => ClusterNodeRole::ActiveCeo,
-            };
+            let role = ha_operators::runtime_policy_tables::parse_cluster_node_role(
+                v.get("role").and_then(|x| x.as_str()),
+            );
             let lease_epoch = v.get("leaseEpoch").and_then(|x| x.as_u64()).unwrap_or(1).max(1);
             return ClusterState {
                 active_ceo_node_id: if role == ClusterNodeRole::ActiveCeo {
@@ -94,10 +93,10 @@ impl KernelRuntime {
                 if let Some(obj) = v.as_object_mut() {
                     obj.insert(
                         "role".into(),
-                        Value::String(match snap.role {
-                            ClusterNodeRole::ActiveCeo => "active_ceo".into(),
-                            ClusterNodeRole::LocalPresident => "local_president".into(),
-                        }),
+                        Value::String(
+                            ha_operators::runtime_policy_tables::cluster_node_role_wire(snap.role)
+                                .to_string(),
+                        ),
                     );
                     obj.insert("leaseEpoch".into(), Value::Number(snap.lease_epoch.into()));
                     node_table

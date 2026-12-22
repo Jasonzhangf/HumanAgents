@@ -1,0 +1,67 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch16-cluster-role-and-ui-route-label-tables-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-CLUSTER-ROLE-AND-UI-ROUTE-LABEL-TABLES-BATCH16",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-operators/src/runtime_policy_tables.rs",
+    "crates/ha-operators/tests/batch16_cluster_role_whitebox.rs",
+    "crates/ha-runtime/src/cluster/lease.rs",
+    "docs/ui/components/settings/cluster-tab.js",
+    "docs/ui/operators/ui-route-table.js",
+    "tests/release/batch16-cluster-role-and-ui-route-label-tables.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch16_cluster_role_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/batch16-cluster-role-and-ui-route-label-tables-20261222/crates/ha-operators)\nerror[E0432]: unresolved imports `ha_operators::runtime_policy_tables::cluster_node_role_wire`, `ha_operators::runtime_policy_tables::parse_cluster_node_role`\n --> crates/ha-operators/tests/batch16_cluster_role_whitebox.rs:2:43\n  |\n2 | use ha_operators::runtime_policy_tables::{cluster_node_role_wire, parse_cluster_node_role};\n  |                                           ^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^ no `parse_cluster_node_role` in `runtime_policy_tables`\n  |                                           |\n  |                                           no `cluster_node_role_wire` in `runtime_policy_tables`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"batch16_cluster_role_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-22T16:32:47Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/batch16-cluster-role-and-ui-route-label-tables.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "nd connection route label tables\n  ---\n  duration_ms: 9.789416\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/batch16-cluster-role-and-ui-route-label-tables-20261222/tests/release/batch16-cluster-role-and-ui-route-label-tables.test.mjs:29:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    The expression evaluated to a falsy value:\n    \n      assert.ok(Array.isArray(uiRoute.CONNECTION_ROUTE_KIND_LABEL_TABLE))\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/batch16-cluster-role-and-ui-route-label-tables-20261222/tests/release/batch16-cluster-role-and-ui-route-label-tables.test.mjs:31:10)\n    async Test.run (node:internal/test_runner/test:1054:7)\n    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)\n  ...\n# Subtest: batch 16: strict table audit remains at zero errors/warnings\nok 3 - batch 16: strict table audit remains at zero errors/warnings\n  ---\n  duration_ms: 2184.155708\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 1\n# fail 2\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2274.523375\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T16:32:49Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch16_cluster_role_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest batch16_cluster_node_role_parse_and_wire_are_table_driven ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/batch16_cluster_role_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch16_cluster_role_whitebox-c8757541092d47b4)\n",
+    "ran_at": "2026-12-22T16:33:22Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/batch16-cluster-role-and-ui-route-label-tables.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 16: runtime cluster node role parse/wire is table-driven\nok 1 - batch 16: runtime cluster node role parse/wire is table-driven\n  ---\n  duration_ms: 0.819625\n  type: 'test'\n  ...\n# Subtest: batch 16: UI cluster tab consumes role and connection route label tables\nok 2 - batch 16: UI cluster tab consumes role and connection route label tables\n  ---\n  duration_ms: 6.147625\n  type: 'test'\n  ...\n# Subtest: batch 16: strict table audit remains at zero errors/warnings\nok 3 - batch 16: strict table audit remains at zero errors/warnings\n  ---\n  duration_ms: 2178.011792\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2261.880875\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T16:33:24Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 645,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 279,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T16:33:27Z",
+  "bug_bound_at": "2026-12-22T16:32:49Z",
+  "verified_at": "2026-12-22T16:33:27Z"
+}
