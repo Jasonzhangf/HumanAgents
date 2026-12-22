@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 use crate::codec_transport::{emit_encode_error, execute_encoded_http_sse, SseFrameSignal};
 use ha_types::{ModelEvent, ModelRequest, ProviderProtocol};
 use reqwest::Client;
@@ -8,14 +9,13 @@ pub(crate) async fn openai_chat_codec_op(
     client: &Client,
     req: &ModelRequest,
     first_response: crate::first_response_timeout_op::FirstResponseSignal,
-    on_event: impl FnMut(ModelEvent),
+    mut on_event: impl FnMut(ModelEvent),
 ) {
-    let encoded = match crate::wasm_chips::wire_encode::encode_wire_request_wasm(req, None, None) {
-        Ok(e) => e,
-        Err(err) => {
-            emit_encode_error(err, on_event);
-            return;
-        }
+    let Some(encoded) = crate::wasm_chips::wire_encode::encode_wire_request_wasm(req, None, None)
+        .map_err(|err| emit_encode_error(err, &mut on_event))
+        .ok()
+    else {
+        return;
     };
     execute_encoded_http_sse(
         client,
@@ -47,34 +47,30 @@ fn raw_openai_chat_event_is_heartbeat(event: &Value) -> bool {
 }
 
 fn raw_openai_chat_event_is_first_response(event: &Value) -> bool {
-    let Some(choice) = event
+    event
         .get("choices")
         .and_then(Value::as_array)
         .and_then(|choices| choices.first())
-    else {
-        return false;
-    };
-    if choice
-        .get("finish_reason")
-        .and_then(Value::as_str)
-        .is_some_and(|s| !s.is_empty())
-    {
-        return true;
-    }
-    let Some(delta) = choice.get("delta") else {
-        return false;
-    };
-    delta
-        .get("content")
-        .and_then(Value::as_str)
-        .is_some_and(|s| !s.is_empty())
-        || delta
-            .get("reasoning_content")
-            .or_else(|| delta.get("reasoning"))
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty())
-        || delta
-            .get("tool_calls")
-            .and_then(Value::as_array)
-            .is_some_and(|tc| !tc.is_empty())
+        .is_some_and(|choice| {
+            let finish_reason_non_empty = choice
+                .get("finish_reason")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+            let delta_has_payload = choice.get("delta").is_some_and(|delta| {
+                delta
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                    || delta
+                        .get("reasoning_content")
+                        .or_else(|| delta.get("reasoning"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                    || delta
+                        .get("tool_calls")
+                        .and_then(Value::as_array)
+                        .is_some_and(|tc| !tc.is_empty())
+            });
+            finish_reason_non_empty || delta_has_payload
+        })
 }
