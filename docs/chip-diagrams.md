@@ -2132,6 +2132,11 @@ flowchart LR
     ACT_human -->|"http_api"| PERM_human_http_api__zterm__
     PERM_human_http_api__zterm__ -->|"allow"| TGT_zterm__
     ACT_human(["human"])
+    PERM_human_http_query__agent__{"human:http_query->agent.*"}
+    TGT_agent__[("agent.*")]
+    ACT_human -->|"http_query"| PERM_human_http_query__agent__
+    PERM_human_http_query__agent__ -->|"allow"| TGT_agent__
+    ACT_human(["human"])
     PERM_human_http_query__chat__{"human:http_query->chat.*"}
     TGT_chat__[("chat.*")]
     ACT_human -->|"http_query"| PERM_human_http_query__chat__
@@ -3635,6 +3640,7 @@ flowchart LR
     PERM_human_http_api__vault__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__workspace__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_api__zterm__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_human_http_query__agent__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__chat__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__checkpoint__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_human_http_query__cluster__ -->|allows| PCIRC_S5StreamStepRoute
@@ -3853,6 +3859,7 @@ flowchart LR
     PERM_human_http_api__vault__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__workspace__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_api__zterm__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_human_http_query__agent__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__chat__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__checkpoint__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_human_http_query__cluster__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -4036,6 +4043,7 @@ flowchart LR
     PERM_human_http_api__vault__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__workspace__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_api__zterm__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_human_http_query__agent__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__chat__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__checkpoint__ -->|allows| PCIRC_S9ClusterRoute
     PERM_human_http_query__cluster__ -->|allows| PCIRC_S9ClusterRoute

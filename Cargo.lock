@@ -803,6 +803,7 @@ dependencies = [
  "appsdk-table-engine",
  "chrono",
  "ha-types",
+ "pipeline_runtime",
  "serde",
  "serde_json",
  "tempfile",

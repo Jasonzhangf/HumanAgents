@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 appsdk-table-engine.workspace = true
 ha-types = { path = "../ha-types" }
+pipeline_runtime.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true

@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 use crate::JsonlStore;
 use ha_types::{
     ApprovalResolution, CheckpointData, DeliveryOutcome, ImageAttachment, JournalEntry,
@@ -5,16 +6,23 @@ use ha_types::{
     TaskJournalStatusTrigger, TaskParticipant, TaskSnapshot, TaskStage, TaskStatus,
 };
 use serde::Deserialize;
+use pipeline_runtime::operators::mux;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+fn when(cond: bool, f: impl FnOnce()) {
+    mux::mux2_lazy(cond, (), |_| f(), |_| ());
+}
+
+fn on_some<T>(value: Option<T>, f: impl FnOnce(T)) {
+    mux::mux_opt_lazy(value, f, || ());
+}
+
 /// Applies the shared journal-status decision table to the snapshot.
 /// The target status always comes from `ha_types::TASK_JOURNAL_STATUS_TABLE`.
 fn apply_journal_status(s: &mut TaskSnapshot, facts: TaskJournalStatusFacts) {
-    if let Some(next) = ha_types::derive_task_journal_status(facts) {
-        s.status = next;
-    }
+    on_some(ha_types::derive_task_journal_status(facts), |next| s.status = next);
 }
 
 #[derive(Default)]
@@ -260,33 +268,33 @@ impl TaskSnapshotAcc {
         last_board_seq: Option<u64>,
         wake_on_board: Option<&str>,
     ) {
-        if !self.has_any {
+        when(!self.has_any, || {
             self.has_any = true;
             self.snap.created_at = ts.to_string();
-        }
+        });
         self.snap.updated_at.clear();
         self.snap.updated_at.push_str(ts);
-        if let Some(ep) = owner_epoch {
-            if ep >= self.snap.owner_epoch {
-                self.snap.owner_epoch = ep;
-            }
-        }
-        if let Some(rcid) = resume_checkpoint_id.filter(|s| !s.is_empty()) {
-            self.snap.resume_checkpoint_id = Some(rcid.to_string());
-        }
-        if let Some(bseq) = last_board_seq {
+        on_some(
+            owner_epoch.filter(|ep| *ep >= self.snap.owner_epoch),
+            |ep| self.snap.owner_epoch = ep,
+        );
+        on_some(
+            resume_checkpoint_id.filter(|s| !s.is_empty()),
+            |rcid| self.snap.resume_checkpoint_id = Some(rcid.to_string()),
+        );
+        on_some(last_board_seq, |bseq| {
             self.snap.last_board_seq = Some(
                 self.snap
                     .last_board_seq
                     .map_or(bseq, |prev| prev.max(bseq)),
             );
-        }
-        if let Some(wake_on) = wake_on_board
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-        {
-            self.snap.wake_on_board = Some(wake_on);
-        }
+        });
+        on_some(
+            wake_on_board
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty()),
+            |wake_on| self.snap.wake_on_board = Some(wake_on),
+        );
     }
 
     fn apply_light_meta(&mut self, meta: &LightJournalLine<'_>) {
@@ -308,17 +316,18 @@ impl TaskSnapshotAcc {
             d.get("lastBoardSeq").and_then(Value::as_u64),
             d.get("wakeOnBoard").and_then(Value::as_str),
         );
-        if let Some(row) = appsdk_table_engine::find_rule(TASK_JOURNAL_REDUCER_TABLE, |r| {
-            r.kind == entry.kind.as_str()
-        })
-        .expect("TASK_JOURNAL_REDUCER_TABLE must be conflict-free")
-        {
-            (row.apply)(self, entry);
-        }
+        on_some(
+            appsdk_table_engine::find_rule(TASK_JOURNAL_REDUCER_TABLE, |r| {
+                r.kind == entry.kind.as_str()
+            })
+            .expect("TASK_JOURNAL_REDUCER_TABLE must be conflict-free"),
+            |row| (row.apply)(self, entry),
+        );
     }
 
     fn apply_entry_owned(&mut self, mut entry: JournalEntry) {
-        if matches!(entry.kind.as_str(), "checkpoint" | "review.receipt") {
+        let map_kind = matches!(entry.kind.as_str(), "checkpoint" | "review.receipt");
+        when(map_kind, || {
             let d = &entry.data;
             self.apply_common_meta(
                 &entry.ts,
@@ -328,20 +337,22 @@ impl TaskSnapshotAcc {
                 d.get("wakeOnBoard").and_then(Value::as_str),
             );
             let data = std::mem::take(&mut entry.data);
-            if entry.kind == "checkpoint" {
-                reduce_checkpoint_from_map(self, &entry.ts, data);
-            } else {
-                reduce_review_receipt_from_map(self, data);
-            }
-        } else {
-            self.apply_entry(&entry);
-        }
+            let is_checkpoint = entry.kind == "checkpoint";
+            let checkpoint_data = data.clone();
+            when(is_checkpoint, || {
+                reduce_checkpoint_from_map(self, &entry.ts, checkpoint_data)
+            });
+            when(!is_checkpoint, || {
+                reduce_review_receipt_from_map(self, data)
+            });
+        });
+        when(!map_kind, || self.apply_entry(&entry));
     }
 
     fn into_output(mut self) -> Option<(TaskSnapshot, Option<String>, Option<(String, String)>)> {
-        if !self.has_any || !self.has_created {
+        let Some(()) = (!(!self.has_any || !self.has_created)).then_some(()) else {
             return None;
-        }
+        };
         self.snap.participants = self.participant_map.into_values().collect();
         Some((self.snap, self.last_patrol_wakeup, self.last_review_wakeup))
     }
@@ -362,27 +373,33 @@ fn str_vec_field(d: &BTreeMap<String, Value>, k: &str) -> Option<Vec<String>> {
 fn merge_unique_bug_ids(dst: &mut Vec<String>, incoming: Vec<String>) {
     for bid in incoming {
         let trimmed = bid.trim();
-        if !trimmed.is_empty() && !dst.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
-            dst.push(trimmed.to_string());
-        }
+        when(
+            !trimmed.is_empty() && !dst.iter().any(|x| x.eq_ignore_ascii_case(trimmed)),
+            || dst.push(trimmed.to_string()),
+        );
     }
 }
 
 fn record_consumed_delivery_id(list: &mut Vec<String>, raw_id: &str) {
     let clean = raw_id.trim();
-    if !clean.is_empty() && !list.iter().any(|x| x == clean) {
-        list.push(clean.to_string());
-    }
+    when(!clean.is_empty() && !list.iter().any(|x| x == clean), || {
+        list.push(clean.to_string())
+    });
 }
 
 fn record_accounted_delivery_source(snap: &mut TaskSnapshot, raw_token: &str) -> bool {
     let clean = raw_token.trim();
-    if clean.is_empty() || snap.accounted_delivery_sources.iter().any(|x| x == clean) {
-        return false;
-    }
-    snap.accounted_delivery_sources.push(clean.to_string());
-    snap.delivery_version = snap.delivery_version.saturating_add(1);
-    true
+    let skip = clean.is_empty() || snap.accounted_delivery_sources.iter().any(|x| x == clean);
+    mux::mux2_lazy(
+        skip,
+        (),
+        |_| false,
+        |_| {
+            snap.accounted_delivery_sources.push(clean.to_string());
+            snap.delivery_version = snap.delivery_version.saturating_add(1);
+            true
+        },
+    )
 }
 
 fn parse_stage(s: &str) -> Option<TaskStage> {
@@ -396,13 +413,13 @@ fn clear_wait_and_approval(snap: &mut TaskSnapshot) {
 }
 
 fn reduce_patrol_wakeup(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
-    if let Some(sig) = str_field(&entry.data, "signature") {
-        acc.last_patrol_wakeup = Some(sig);
-    }
+    on_some(str_field(&entry.data, "signature"), |sig| {
+        acc.last_patrol_wakeup = Some(sig)
+    });
 }
 
 fn reduce_review_wakeup(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
-    if let Some(sig) = str_field(&entry.data, "signature") {
+    on_some(str_field(&entry.data, "signature"), |sig| {
         let attempt = entry
             .data
             .get("attempt")
@@ -414,148 +431,133 @@ fn reduce_review_wakeup(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
             .unwrap_or(0);
         let marker = format!("woken:{attempt}:{ts}");
         acc.last_review_wakeup = Some((sig, marker));
-    }
+    });
 }
 
 fn reduce_created(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     acc.has_created = true;
     let d = &entry.data;
     let s = &mut acc.snap;
-    if let Some(v) = str_field(d, "title") {
-        s.title = v;
-    }
-    if let Some(v) = str_field(d, "directive") {
-        s.directive = v;
-    }
-    if let Some(v) = str_field(d, "agentKey") {
-        s.agent_key = Some(v);
-    }
-    if let Some(v) = str_field(d, "sessionId").filter(|x| !x.trim().is_empty()) {
-        s.session_id = Some(v);
-    }
-    if let Some(v) = str_field(d, "workspaceCwd") {
-        s.workspace_cwd = Some(v);
-    }
-    if let Some(v) = str_field(d, "projectId") {
-        s.project_id = Some(v);
-    }
-    if let Some(v) = str_field(d, "parentTaskId") {
-        s.parent_task_id = Some(v);
-    }
-    if let Some(v) = str_field(d, "ticketId") {
-        s.ticket_id = Some(v);
-    }
-    if let Some(arr) = str_vec_field(d, "bugIds") {
-        merge_unique_bug_ids(&mut s.bug_ids, arr);
-    }
-    if let Some(ck) = str_field(d, "canonicalDispatchKind").filter(|x| !x.trim().is_empty()) {
-        s.canonical_dispatch_kind = Some(ck);
-    }
-    if let Some(eid) = str_field(d, "deliveryEventId") {
-        record_consumed_delivery_id(&mut s.consumed_delivery_ids, &eid);
-    }
-    if let Some(v) = str_field(d, "creatorId") {
-        s.creator_id = Some(v);
-    }
-    if let Some(v) = str_field(d, "managerId") {
-        s.manager_id = Some(v);
-    }
-    if let Some(v) = str_field(d, "leaderAgentKey").filter(|x| !x.trim().is_empty()) {
-        s.leader_agent_key = Some(v);
-    }
-    if let Some(requirements) = d.get("dependencyRequirements").and_then(Value::as_object) {
-        s.dependency_requirements = requirements.iter().filter_map(|(task_id, raw)| {
-            serde_json::from_value::<ha_types::DependencyRequirement>(raw.clone())
-                .ok().map(|requirement| (task_id.clone(), requirement))
-        }).collect();
-    }
-    if let Some(v) = str_field(d, "currentOwner") {
-        s.current_owner = Some(v);
-    } else if s.current_owner.is_none() {
-        s.current_owner = s.agent_key.clone();
-    }
-    if let Some(b) = d.get("requiresCreatorClose").and_then(Value::as_bool) {
-        s.requires_creator_close = b;
-    }
-    if let Some(v) = d
-        .get("subagentRole")
-        .and_then(|v| serde_json::from_value::<SubagentRole>(v.clone()).ok())
-    {
-        s.subagent_role = Some(v);
-    }
-    if let Some(tk) = d
-        .get("taskKind")
-        .and_then(Value::as_str)
-        .and_then(ha_types::TaskKind::parse_loose)
-    {
-        s.task_kind = Some(tk);
-    }
-    if let Some(tc) = d
-        .get("taskCategory")
-        .and_then(Value::as_str)
-        .and_then(ha_types::TaskCategory::parse_loose)
-    {
-        s.task_category = tc;
-    } else if s
+    on_some(str_field(d, "title"), |v| s.title = v);
+    on_some(str_field(d, "directive"), |v| s.directive = v);
+    on_some(str_field(d, "agentKey"), |v| s.agent_key = Some(v));
+    on_some(
+        str_field(d, "sessionId").filter(|x| !x.trim().is_empty()),
+        |v| s.session_id = Some(v),
+    );
+    on_some(str_field(d, "workspaceCwd"), |v| s.workspace_cwd = Some(v));
+    on_some(str_field(d, "projectId"), |v| s.project_id = Some(v));
+    on_some(str_field(d, "parentTaskId"), |v| s.parent_task_id = Some(v));
+    on_some(str_field(d, "ticketId"), |v| s.ticket_id = Some(v));
+    on_some(str_vec_field(d, "bugIds"), |arr| {
+        merge_unique_bug_ids(&mut s.bug_ids, arr)
+    });
+    on_some(
+        str_field(d, "canonicalDispatchKind").filter(|x| !x.trim().is_empty()),
+        |ck| s.canonical_dispatch_kind = Some(ck),
+    );
+    on_some(str_field(d, "deliveryEventId"), |eid| {
+        record_consumed_delivery_id(&mut s.consumed_delivery_ids, &eid)
+    });
+    on_some(str_field(d, "creatorId"), |v| s.creator_id = Some(v));
+    on_some(str_field(d, "managerId"), |v| s.manager_id = Some(v));
+    on_some(
+        str_field(d, "leaderAgentKey").filter(|x| !x.trim().is_empty()),
+        |v| s.leader_agent_key = Some(v),
+    );
+    let dep_reqs = |d: &BTreeMap<String, Value>| {
+        d.get("dependencyRequirements")
+            .and_then(Value::as_object)
+            .map(|requirements| {
+                requirements
+                    .iter()
+                    .filter_map(|(task_id, raw)| {
+                        serde_json::from_value::<ha_types::DependencyRequirement>(raw.clone())
+                            .ok()
+                            .map(|requirement| (task_id.clone(), requirement))
+                    })
+                    .collect()
+            })
+    };
+    on_some(dep_reqs(d), |requirements: std::collections::BTreeMap<_, _>| {
+        s.dependency_requirements = requirements
+    });
+    let owner_field = str_field(d, "currentOwner");
+    let has_owner_field = owner_field.is_some();
+    on_some(owner_field, |v| s.current_owner = Some(v));
+    when(!has_owner_field && s.current_owner.is_none(), || {
+        s.current_owner = s.agent_key.clone()
+    });
+    on_some(d.get("requiresCreatorClose").and_then(Value::as_bool), |b| {
+        s.requires_creator_close = b
+    });
+    on_some(
+        d.get("subagentRole")
+            .and_then(|v| serde_json::from_value::<SubagentRole>(v.clone()).ok()),
+        |v| s.subagent_role = Some(v),
+    );
+    on_some(
+        d.get("taskKind")
+            .and_then(Value::as_str)
+            .and_then(ha_types::TaskKind::parse_loose),
+        |tk| s.task_kind = Some(tk),
+    );
+    let design_fallback = s
         .agent_key
         .as_deref()
         .is_some_and(ha_types::is_design_agent_key)
         || s.manager_id
             .as_deref()
-            .is_some_and(ha_types::is_design_agent_key)
-    {
-        s.task_category = ha_types::TaskCategory::DesignMember;
-    }
-    if let Some(dp) = d
-        .get("dispatchPurpose")
-        .and_then(|v| serde_json::from_value::<ha_types::DispatchPurpose>(v.clone()).ok())
-    {
-        s.dispatch_purpose = Some(dp);
-    }
-    if let Some(v) = str_field(d, "providerId").filter(|x| !x.trim().is_empty()) {
-        s.provider_id = Some(v);
-    }
-    if let Some(v) = str_field(d, "modelOverride").filter(|x| !x.trim().is_empty()) {
-        s.model_override = Some(v);
-    }
-    if let Some(arr) = str_vec_field(d, "dependsOn") {
-        s.depends_on = arr;
-    }
-    if let Some(requirements) = d.get("dependencyRequirements").and_then(Value::as_object) {
-        s.dependency_requirements = requirements.iter().filter_map(|(task_id, raw)| {
-            serde_json::from_value::<ha_types::DependencyRequirement>(raw.clone())
-                .ok().map(|requirement| (task_id.clone(), requirement))
-        }).collect();
-    }
-    if let Some(required) = d.get("requiresManagerAcceptance").and_then(Value::as_bool) {
-        s.requires_manager_acceptance = required;
-    }
-    if let Some(arr) = str_vec_field(d, "writeScope") {
-        s.write_scope = arr;
-    }
-    if let Some(arr) = str_vec_field(d, "enabledMcpServers") {
+            .is_some_and(ha_types::is_design_agent_key);
+    let parsed_category = d
+        .get("taskCategory")
+        .and_then(Value::as_str)
+        .and_then(ha_types::TaskCategory::parse_loose);
+    s.task_category = parsed_category.unwrap_or_else(|| {
+        mux::mux2(design_fallback, ha_types::TaskCategory::DesignMember, s.task_category)
+    });
+    on_some(
+        d.get("dispatchPurpose")
+            .and_then(|v| serde_json::from_value::<ha_types::DispatchPurpose>(v.clone()).ok()),
+        |dp| s.dispatch_purpose = Some(dp),
+    );
+    on_some(
+        str_field(d, "providerId").filter(|x| !x.trim().is_empty()),
+        |v| s.provider_id = Some(v),
+    );
+    on_some(
+        str_field(d, "modelOverride").filter(|x| !x.trim().is_empty()),
+        |v| s.model_override = Some(v),
+    );
+    on_some(str_vec_field(d, "dependsOn"), |arr| s.depends_on = arr);
+    on_some(dep_reqs(d), |requirements: std::collections::BTreeMap<_, _>| {
+        s.dependency_requirements = requirements
+    });
+    on_some(
+        d.get("requiresManagerAcceptance").and_then(Value::as_bool),
+        |required| s.requires_manager_acceptance = required,
+    );
+    on_some(str_vec_field(d, "writeScope"), |arr| s.write_scope = arr);
+    on_some(str_vec_field(d, "enabledMcpServers"), |arr| {
         let uniq: std::collections::BTreeSet<String> = arr
             .into_iter()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
             .collect();
         s.enabled_mcp_servers = uniq.into_iter().collect();
-    }
-    if let Some(pbe) = d.get("parentBranchEpoch").and_then(Value::as_u64) {
-        s.parent_branch_epoch = Some(pbe);
-    }
-    if let Some(src_ids) = str_vec_field(d, "memoryAuditSourceTaskIds") {
-        s.memory_audit_source_task_ids = src_ids;
-    }
-    if let Some(Ok(parsed)) = d
-        .get("images")
-        .map(|v| serde_json::from_value::<Vec<ImageAttachment>>(v.clone()))
-    {
-        s.images = parsed;
-    }
-    if s.owner_epoch == 0 {
-        s.owner_epoch = 1;
-    }
+    });
+    on_some(d.get("parentBranchEpoch").and_then(Value::as_u64), |pbe| {
+        s.parent_branch_epoch = Some(pbe)
+    });
+    on_some(str_vec_field(d, "memoryAuditSourceTaskIds"), |src_ids| {
+        s.memory_audit_source_task_ids = src_ids
+    });
+    on_some(
+        d.get("images")
+            .and_then(|v| serde_json::from_value::<Vec<ImageAttachment>>(v.clone()).ok()),
+        |parsed| s.images = parsed,
+    );
+    when(s.owner_epoch == 0, || s.owner_epoch = 1);
     s.stage = str_field(d, "stage")
         .and_then(|x| parse_stage(&x))
         .or(Some(TaskStage::Dispatching));
@@ -565,13 +567,17 @@ fn reduce_created(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     );
     s.last_input_is_human_origin =
         s.creator_id.as_deref() == Some("user") && s.task_category.is_standard();
-    if let Some(arr) = d.get("participants").and_then(Value::as_array) {
+    on_some(d.get("participants").and_then(Value::as_array), |arr| {
         for p in arr {
-            if let Ok(parsed) = serde_json::from_value::<TaskParticipant>(p.clone()) {
-                acc.participant_map.insert(parsed.actor_id.clone(), parsed);
-            }
+            on_some(
+                serde_json::from_value::<TaskParticipant>(p.clone()).ok(),
+                |parsed| {
+                    acc.participant_map
+                        .insert(parsed.actor_id.clone(), parsed);
+                },
+            );
         }
-    }
+    });
 }
 
 fn reduce_reopened(acc: &mut TaskSnapshotAcc, _: &JournalEntry) {
@@ -594,85 +600,95 @@ fn reduce_resumed(acc: &mut TaskSnapshotAcc) {
     s.proxy_agent = None;
     s.error = None;
     clear_wait_and_approval(s);
-    if s.agent_key.is_some() {
-        s.current_owner = s.agent_key.clone();
-    }
+    when(s.agent_key.is_some(), || s.current_owner = s.agent_key.clone());
 }
 
 fn reduce_updated(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
     let s = &mut acc.snap;
-    if let Some(v) = str_field(d, "title").filter(|x| !x.trim().is_empty()) {
-        s.title = v;
-    }
-    if let Some(v) = str_field(d, "progressNote") {
-        s.progress_note = Some(v);
-    }
-    if let Some(v) = str_field(d, "leaderAgentKey").filter(|x| !x.trim().is_empty()) {
-        s.leader_agent_key = Some(v);
-    }
-    if let Some(st) = str_field(d, "stage")
-        .and_then(|x| parse_stage(&x))
-        .filter(|x| *x != TaskStage::Closed)
-    {
-        s.stage = Some(st);
-    }
-    if let Some(v) = str_field(d, "directive").filter(|x| !x.trim().is_empty()) {
-        s.directive = v;
-    }
-    if let Some(v) = str_field(d, "ticketId").filter(|x| !x.trim().is_empty()) {
-        s.ticket_id = Some(v);
-    }
-    if let Some(arr) = str_vec_field(d, "bugIds") {
-        merge_unique_bug_ids(&mut s.bug_ids, arr);
-    }
-    if let Some(ck) = str_field(d, "canonicalDispatchKind").filter(|x| !x.trim().is_empty()) {
-        s.canonical_dispatch_kind = Some(ck);
-    }
-    if let Some(do_str) = str_field(d, "deliveryOutcome") {
-        if let Some(parsed) = DeliveryOutcome::parse_loose(&do_str) {
-            s.delivery_outcome = Some(parsed);
-        }
-    }
-    if let Some(sources) = str_vec_field(d, "accountedDeliverySources") {
+    on_some(
+        str_field(d, "title").filter(|x| !x.trim().is_empty()),
+        |v| s.title = v,
+    );
+    on_some(str_field(d, "progressNote"), |v| s.progress_note = Some(v));
+    on_some(
+        str_field(d, "leaderAgentKey").filter(|x| !x.trim().is_empty()),
+        |v| s.leader_agent_key = Some(v),
+    );
+    on_some(
+        str_field(d, "stage")
+            .and_then(|x| parse_stage(&x))
+            .filter(|x| *x != TaskStage::Closed),
+        |st| s.stage = Some(st),
+    );
+    on_some(
+        str_field(d, "directive").filter(|x| !x.trim().is_empty()),
+        |v| s.directive = v,
+    );
+    on_some(
+        str_field(d, "ticketId").filter(|x| !x.trim().is_empty()),
+        |v| s.ticket_id = Some(v),
+    );
+    on_some(str_vec_field(d, "bugIds"), |arr| {
+        merge_unique_bug_ids(&mut s.bug_ids, arr)
+    });
+    on_some(
+        str_field(d, "canonicalDispatchKind").filter(|x| !x.trim().is_empty()),
+        |ck| s.canonical_dispatch_kind = Some(ck),
+    );
+    on_some(
+        str_field(d, "deliveryOutcome").and_then(|x| DeliveryOutcome::parse_loose(&x)),
+        |parsed| s.delivery_outcome = Some(parsed),
+    );
+    let sources = str_vec_field(d, "accountedDeliverySources");
+    let has_sources = sources.is_some();
+    on_some(sources, |sources| {
         for tok in sources {
-            if record_accounted_delivery_source(s, &tok) {
-                acc.uncheckpointed_delivery_write |= tok.starts_with("self:write:");
-            }
+            when(record_accounted_delivery_source(s, &tok), || {
+                acc.uncheckpointed_delivery_write |= tok.starts_with("self:write:")
+            });
         }
-    } else if d.get("bumpDeliveryVersion").and_then(Value::as_bool) == Some(true) {
-        record_accounted_delivery_source(s, &format!("legacy-upd-seq:{}", entry.seq));
-    }
-    if let Some(ver) = d.get("deliveryVersion").and_then(Value::as_u64) {
-        if ver > s.delivery_version {
-            s.delivery_version = ver;
-        }
-    }
-    if let Some(arr) = str_vec_field(d, "dependsOn") {
-        s.depends_on = arr;
-    }
-    if let Some(requirements) = d.get("dependencyRequirements").and_then(Value::as_object) {
-        s.dependency_requirements = requirements
-            .iter()
-            .filter_map(|(task_id, raw)| {
-                serde_json::from_value::<ha_types::DependencyRequirement>(raw.clone())
-                    .ok()
-                    .map(|requirement| (task_id.clone(), requirement))
-            })
-            .collect();
-    }
-    if let Some(required) = d.get("requiresManagerAcceptance").and_then(Value::as_bool) {
-        s.requires_manager_acceptance = required;
-    }
-    if let Some(arr) = str_vec_field(d, "enabledMcpServers") {
+    });
+    when(
+        !has_sources && d.get("bumpDeliveryVersion").and_then(Value::as_bool) == Some(true),
+        || {
+            record_accounted_delivery_source(s, &format!("legacy-upd-seq:{}", entry.seq));
+        },
+    );
+    on_some(d.get("deliveryVersion").and_then(Value::as_u64), |ver| {
+        when(ver > s.delivery_version, || s.delivery_version = ver);
+    });
+    on_some(str_vec_field(d, "dependsOn"), |arr| s.depends_on = arr);
+    on_some(
+        d.get("dependencyRequirements").and_then(Value::as_object),
+        |requirements| {
+            s.dependency_requirements = requirements
+                .iter()
+                .filter_map(|(task_id, raw)| {
+                    serde_json::from_value::<ha_types::DependencyRequirement>(raw.clone())
+                        .ok()
+                        .map(|requirement| (task_id.clone(), requirement))
+                })
+                .collect();
+        },
+    );
+    on_some(
+        d.get("requiresManagerAcceptance").and_then(Value::as_bool),
+        |required| s.requires_manager_acceptance = required,
+    );
+    on_some(str_vec_field(d, "enabledMcpServers"), |arr| {
         let uniq: std::collections::BTreeSet<String> = s
             .enabled_mcp_servers
             .iter()
             .cloned()
-            .chain(arr.into_iter().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
+            .chain(
+                arr.into_iter()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty()),
+            )
             .collect();
         s.enabled_mcp_servers = uniq.into_iter().collect();
-    }
+    });
 }
 
 fn reduce_goal_amended(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -688,22 +704,23 @@ fn reduce_goal_amended(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let delivery_event_id = str_field(d, "deliveryEventId")
         .map(|id| id.trim().to_string())
         .filter(|id| !id.is_empty());
-    if let Some(ref did) = delivery_event_id {
-        if s.goal_patches
+    let duplicate_event = delivery_event_id.as_ref().is_some_and(|did| {
+        s.goal_patches
             .iter()
             .any(|p| p.delivery_event_id.as_deref() == Some(did.as_str()))
-        {
-            return;
-        }
-    }
+    });
+    let Some(()) = (!duplicate_event).then_some(()) else {
+        return;
+    };
     let patch_seq = d
         .get("patchSeq")
         .and_then(Value::as_u64)
         .filter(|seq| *seq > 0)
         .unwrap_or_else(|| s.active_goal_patch_seq.saturating_add(1));
-    if s.goal_patches.iter().any(|p| p.patch_seq == patch_seq) {
+    let duplicate_seq = s.goal_patches.iter().any(|p| p.patch_seq == patch_seq);
+    let Some(()) = (!duplicate_seq).then_some(()) else {
         return;
-    }
+    };
     s.goal_patches.push(ha_types::GoalPatchEntry {
         patch_seq,
         text: text.clone(),
@@ -715,26 +732,26 @@ fn reduce_goal_amended(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         "目标补充 #{patch_seq}：{}",
         text.chars().take(80).collect::<String>()
     ));
-    if let Some(st) = str_field(d, "stage").and_then(|raw| parse_stage(&raw)) {
-        s.stage = Some(st);
-    }
-    if !entry.ts.is_empty() {
-        s.updated_at = entry.ts.clone();
-    }
+    on_some(
+        str_field(d, "stage").and_then(|raw| parse_stage(&raw)),
+        |st| s.stage = Some(st),
+    );
+    when(!entry.ts.is_empty(), || s.updated_at = entry.ts.clone());
     // Never overwrite `s.directive` so frozen warm KV-cache prefixes stay byte-identical.
 }
 
 fn reduce_handoff(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
-    if let Some(to) = str_field(d, "toOwner") {
+    on_some(str_field(d, "toOwner"), |to| {
         acc.snap.current_owner = Some(to.clone());
-        if to != "user" {
-            if matches!(
-                str_field(d, "stage").as_deref(),
-                Some("executing" | "dispatching")
-            ) {
-                acc.snap.agent_key = Some(to.clone());
-            }
+        when(to != "user", || {
+            when(
+                matches!(
+                    str_field(d, "stage").as_deref(),
+                    Some("executing" | "dispatching")
+                ),
+                || acc.snap.agent_key = Some(to.clone()),
+            );
             acc.participant_map
                 .entry(to.clone())
                 .or_insert_with(|| TaskParticipant {
@@ -742,79 +759,92 @@ fn reduce_handoff(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
                     role: TaskAuthorityRole::Executor,
                     joined_at: entry.ts.clone(),
                 });
-        }
-    }
+        });
+    });
     let s = &mut acc.snap;
     s.proxy_agent = str_field(d, "proxyAgent");
-    if let Some(st) = str_field(d, "stage").and_then(|x| parse_stage(&x)) {
-        // Returning ownership does not complete a submitted delivery. The checkpoint's
-        // manager-review status is already durable and takes precedence over a generic
-        // leaf handoff stage of `closed` until the Manager accepts or rejects it.
-        s.stage = Some(if s.status == TaskStatus::ReadyForReview && st == TaskStage::Closed {
-            TaskStage::ReadyForReview
-        } else {
-            st
-        });
-    }
-    if let Some(v) = str_field(d, "progressNote") {
-        s.progress_note = Some(v);
-    }
-    if let Some(v) = str_field(d, "leaderAgentKey").filter(|x| !x.trim().is_empty()) {
-        s.leader_agent_key = Some(v);
-    }
+    on_some(
+        str_field(d, "stage").and_then(|x| parse_stage(&x)),
+        |st| {
+            // Returning ownership does not complete a submitted delivery. The checkpoint's
+            // manager-review status is already durable and takes precedence over a generic
+            // leaf handoff stage of `closed` until the Manager accepts or rejects it.
+            s.stage = Some(mux::mux2(
+                s.status == TaskStatus::ReadyForReview && st == TaskStage::Closed,
+                TaskStage::ReadyForReview,
+                st,
+            ));
+        },
+    );
+    on_some(str_field(d, "progressNote"), |v| s.progress_note = Some(v));
+    on_some(
+        str_field(d, "leaderAgentKey").filter(|x| !x.trim().is_empty()),
+        |v| s.leader_agent_key = Some(v),
+    );
     let handoff_status_facts = TaskJournalStatusFacts::new(
         TaskJournalStatusTrigger::Handoff,
         s.status,
     )
     .with_stage(s.stage);
-    match s.stage {
-        Some(TaskStage::ReadyForReview) => {
-            apply_journal_status(s, handoff_status_facts);
-            s.waiting_question = None;
-            s.pending_ask = None;
-        }
-        Some(TaskStage::BlockedEscalated | TaskStage::WaitingUser) => {
-            apply_journal_status(s, handoff_status_facts);
-        }
-        Some(TaskStage::Executing | TaskStage::Dispatching) => {
-            s.waiting_question = None;
-            s.pending_ask = None;
-            apply_journal_status(s, handoff_status_facts);
-        }
-        _ => {}
-    }
+    let stage = s.stage;
+    let ready = stage == Some(TaskStage::ReadyForReview);
+    let blocked_or_wait = matches!(
+        stage,
+        Some(TaskStage::BlockedEscalated | TaskStage::WaitingUser)
+    );
+    let running = matches!(
+        stage,
+        Some(TaskStage::Executing | TaskStage::Dispatching)
+    );
+    when(ready, || {
+        apply_journal_status(s, handoff_status_facts);
+        s.waiting_question = None;
+        s.pending_ask = None;
+    });
+    when(blocked_or_wait, || {
+        apply_journal_status(s, handoff_status_facts);
+    });
+    when(running, || {
+        s.waiting_question = None;
+        s.pending_ask = None;
+        apply_journal_status(s, handoff_status_facts);
+    });
 }
 
 fn reduce_legacy_lease_acquired(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     // Legacy journal compatibility: preserve owner attribution without synthesizing a lease.
-    if let Some(h) = str_field(&entry.data, "holder") {
+    on_some(str_field(&entry.data, "holder"), |h| {
         acc.snap.current_owner = Some(h);
         acc.snap.proxy_agent = None;
-    }
+    });
 }
 
 fn reduce_legacy_lease_released(_acc: &mut TaskSnapshotAcc, _: &JournalEntry) {}
 
 fn reduce_queued(acc: &mut TaskSnapshotAcc, _: &JournalEntry) {
     let s = &mut acc.snap;
-    if s.status != TaskStatus::Succeeded && s.stage != Some(TaskStage::Closed) {
-        apply_journal_status(
-            s,
-            TaskJournalStatusFacts::new(TaskJournalStatusTrigger::Queued, s.status),
-        );
-        if s.stage.is_none() || s.stage == Some(TaskStage::Dispatching) {
-            s.stage = Some(TaskStage::Dispatching);
-        }
-    }
+    when(
+        s.status != TaskStatus::Succeeded && s.stage != Some(TaskStage::Closed),
+        || {
+            apply_journal_status(
+                s,
+                TaskJournalStatusFacts::new(TaskJournalStatusTrigger::Queued, s.status),
+            );
+            when(
+                s.stage.is_none() || s.stage == Some(TaskStage::Dispatching),
+                || s.stage = Some(TaskStage::Dispatching),
+            );
+        },
+    );
 }
 
 fn reduce_started(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     acc.has_started = true;
     let s = &mut acc.snap;
-    if let Some(h) = str_field(&entry.data, "holder") {
+    on_some(str_field(&entry.data, "holder"), |h| {
         s.current_owner = Some(h);
         s.proxy_agent = None;
-    }
+    });
     s.turn_count = s.turn_count.saturating_add(1);
     apply_journal_status(
         s,
@@ -826,10 +856,10 @@ fn reduce_started(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
 }
 
 fn reduce_model_text(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
-    if let Some(t) = str_field(&entry.data, "text") {
+    on_some(str_field(&entry.data, "text"), |t| {
         acc.snap.output.push_str(&t);
         let trimmed = t.trim();
-        if !trimmed.is_empty() {
+        when(!trimmed.is_empty(), || {
             const MAX_PROSE_UPDATES: usize = 16;
             const MAX_PROSE_CHARS: usize = 2_000;
             let clipped: String = trimmed.chars().take(MAX_PROSE_CHARS).collect();
@@ -839,20 +869,20 @@ fn reduce_model_text(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
                 .prose_updates
                 .last()
                 .is_some_and(|prev| prev.turn_count == turn_count && prev.text == clipped);
-            if !should_coalesce {
-                if acc.snap.prose_updates.len() >= MAX_PROSE_UPDATES {
+            when(!should_coalesce, || {
+                when(acc.snap.prose_updates.len() >= MAX_PROSE_UPDATES, || {
                     let overflow = acc.snap.prose_updates.len() + 1 - MAX_PROSE_UPDATES;
                     acc.snap.prose_updates.drain(0..overflow);
-                }
+                });
                 acc.snap.prose_updates.push(ha_types::TaskProseUpdate {
                     seq: entry.seq,
                     ts: entry.ts.clone(),
                     text: clipped,
                     turn_count,
                 });
-            }
-        }
-    }
+            });
+        });
+    });
 }
 
 fn reduce_retry(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -871,31 +901,28 @@ fn reduce_blocked(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         TaskJournalStatusFacts::new(TaskJournalStatusTrigger::Blocked, s.status),
     );
     s.stage = Some(TaskStage::BlockedEscalated);
-    match str_field(d, "executorDirective").filter(|x| !x.trim().is_empty()) {
-        Some(executor_directive) => {
-            s.waiting_question = Some(executor_directive.clone());
-            s.executor_notice = Some(executor_directive);
-        }
-        None => {
-            s.waiting_question = Some(
-                str_field(d, "reason")
-                    .or_else(|| str_field(d, "question"))
-                    .unwrap_or_else(|| "任务受阻，等待权限或发起人审批".to_string()),
-            );
-        }
-    }
-    if let Some(Ok(ap)) = d
-        .get("approval")
-        .map(|v| serde_json::from_value::<ha_types::PendingApproval>(v.clone()))
-    {
-        s.pending_approval = Some(ap);
-    }
+    let directive = str_field(d, "executorDirective").filter(|x| !x.trim().is_empty());
+    let has_directive = directive.is_some();
+    on_some(directive, |executor_directive| {
+        s.waiting_question = Some(executor_directive.clone());
+        s.executor_notice = Some(executor_directive);
+    });
+    when(!has_directive, || {
+        s.waiting_question = Some(
+            str_field(d, "reason")
+                .or_else(|| str_field(d, "question"))
+                .unwrap_or_else(|| "任务受阻，等待权限或发起人审批".to_string()),
+        );
+    });
+    on_some(
+        d.get("approval")
+            .and_then(|v| serde_json::from_value::<ha_types::PendingApproval>(v.clone()).ok()),
+        |ap| s.pending_approval = Some(ap),
+    );
     s.proxy_agent = str_field(d, "proxyAgent").or_else(|| s.creator_id.clone());
-    if let Some(ref pa) = s.proxy_agent {
-        if !pa.trim().is_empty() {
-            s.current_owner = Some(pa.clone());
-        }
-    }
+    on_some(s.proxy_agent.clone().filter(|pa| !pa.trim().is_empty()), |pa| {
+        s.current_owner = Some(pa)
+    });
 }
 
 fn reduce_waiting(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -920,12 +947,11 @@ fn reduce_waiting(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
                 .collect()
         })
         .unwrap_or_default();
-    if let Some(Ok(ap)) = d
-        .get("approval")
-        .map(|v| serde_json::from_value::<ha_types::PendingApproval>(v.clone()))
-    {
-        s.pending_approval = Some(ap);
-    }
+    on_some(
+        d.get("approval")
+            .and_then(|v| serde_json::from_value::<ha_types::PendingApproval>(v.clone()).ok()),
+        |ap| s.pending_approval = Some(ap),
+    );
     let asked_by = str_field(d, "askedBy").or_else(|| str_field(d, "proxyAgent"));
     s.proxy_agent = str_field(d, "proxyAgent").or_else(|| s.creator_id.clone());
     let caller_can_wait_user = asked_by.as_deref().is_some_and(|k| {
@@ -947,7 +973,7 @@ fn reduce_waiting(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         TaskJournalStatusFacts::new(TaskJournalStatusTrigger::Waiting, s.status)
             .with_caller_can_wait_user(caller_can_wait_user),
     );
-    if caller_can_wait_user {
+    when(caller_can_wait_user, || {
         s.stage = Some(TaskStage::WaitingUser);
         s.pending_ask = Some(ha_types::PendingAsk {
             question: q_text,
@@ -959,15 +985,17 @@ fn reduce_waiting(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
                 .unwrap_or(false),
         });
         s.current_owner = Some("user".to_string());
-    } else {
+    });
+    when(!caller_can_wait_user, || {
         s.stage = Some(TaskStage::BlockedEscalated);
         s.pending_ask = None;
-        if let Some(ref pa) = s.proxy_agent {
-            if !pa.trim().is_empty() && pa != "user" {
-                s.current_owner = Some(pa.clone());
-            }
-        }
-    }
+        on_some(
+            s.proxy_agent
+                .clone()
+                .filter(|pa| !pa.trim().is_empty() && pa != "user"),
+            |pa| s.current_owner = Some(pa),
+        );
+    });
 }
 
 fn reduce_approval_resolved(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -975,52 +1003,50 @@ fn reduce_approval_resolved(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let s = &mut acc.snap;
     s.executor_notice = None;
     clear_wait_and_approval(s);
-    if let Some(eid) = str_field(d, "deliveryEventId") {
-        record_consumed_delivery_id(&mut s.consumed_delivery_ids, &eid);
-    }
-    match str_field(d, "decision").unwrap_or_default().as_str() {
-        "rejected" | "reject" => {
-            apply_journal_status(
-                s,
-                TaskJournalStatusFacts::new(TaskJournalStatusTrigger::ApprovalResolved, s.status)
-                    .with_approval(Some(ApprovalResolution::Rejected)),
-            );
-            s.stage = Some(TaskStage::Closed);
-            s.error = Some(TaskErrorInfo {
-                code: "approval_rejected".to_string(),
-                message: str_field(d, "note")
-                    .or_else(|| str_field(d, "reason"))
-                    .unwrap_or_else(|| "审批被明确拒绝，任务已失败并关闭".to_string()),
-                retryable: false,
-            });
-        }
-        "approved" | "approve" => {
-            apply_journal_status(
-                s,
-                TaskJournalStatusFacts::new(TaskJournalStatusTrigger::ApprovalResolved, s.status)
-                    .with_approval(Some(ApprovalResolution::Approved)),
-            );
-            s.stage = Some(TaskStage::Executing);
-            s.proxy_agent = None;
-            s.error = None;
-            if s.agent_key.is_some() {
-                s.current_owner = s.agent_key.clone();
+    on_some(str_field(d, "deliveryEventId"), |eid| {
+        record_consumed_delivery_id(&mut s.consumed_delivery_ids, &eid)
+    });
+    let decision = str_field(d, "decision").unwrap_or_default();
+    let rejected = matches!(decision.as_str(), "rejected" | "reject");
+    let approved = matches!(decision.as_str(), "approved" | "approve");
+    when(rejected, || {
+        apply_journal_status(
+            s,
+            TaskJournalStatusFacts::new(TaskJournalStatusTrigger::ApprovalResolved, s.status)
+                .with_approval(Some(ApprovalResolution::Rejected)),
+        );
+        s.stage = Some(TaskStage::Closed);
+        s.error = Some(TaskErrorInfo {
+            code: "approval_rejected".to_string(),
+            message: str_field(d, "note")
+                .or_else(|| str_field(d, "reason"))
+                .unwrap_or_else(|| "审批被明确拒绝，任务已失败并关闭".to_string()),
+            retryable: false,
+        });
+    });
+    when(approved, || {
+        apply_journal_status(
+            s,
+            TaskJournalStatusFacts::new(TaskJournalStatusTrigger::ApprovalResolved, s.status)
+                .with_approval(Some(ApprovalResolution::Approved)),
+        );
+        s.stage = Some(TaskStage::Executing);
+        s.proxy_agent = None;
+        s.error = None;
+        when(s.agent_key.is_some(), || s.current_owner = s.agent_key.clone());
+        on_some(d.get("grantedPaths").and_then(Value::as_array), |arr| {
+            for p in arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+            {
+                when(!s.approved_extra_paths.iter().any(|x| x == p), || {
+                    s.approved_extra_paths.push(p.to_string())
+                });
             }
-            if let Some(arr) = d.get("grantedPaths").and_then(Value::as_array) {
-                for p in arr
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|p| !p.is_empty())
-                {
-                    if !s.approved_extra_paths.iter().any(|x| x == p) {
-                        s.approved_extra_paths.push(p.to_string());
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
+        });
+    });
 }
 
 fn reduce_archived(acc: &mut TaskSnapshotAcc, _: &JournalEntry) {
@@ -1032,24 +1058,24 @@ fn reduce_unarchived(acc: &mut TaskSnapshotAcc, _: &JournalEntry) {
 }
 
 fn reduce_plan_updated(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
-    if let Some(Ok(parsed)) = entry
-        .data
-        .get("steps")
-        .map(|v| serde_json::from_value::<Vec<ha_types::PlanStep>>(v.clone()))
-    {
-        acc.snap.plan_steps = parsed;
-    }
+    on_some(
+        entry
+            .data
+            .get("steps")
+            .and_then(|v| serde_json::from_value::<Vec<ha_types::PlanStep>>(v.clone()).ok()),
+        |parsed| acc.snap.plan_steps = parsed,
+    );
 }
 
 fn reduce_input(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let s = &mut acc.snap;
     s.executor_notice = None;
     clear_wait_and_approval(s);
-    if let Some(ev_id) = str_field(&entry.data, "deliveryEventId")
-        .or_else(|| str_field(&entry.data, "correlationKey"))
-    {
-        record_consumed_delivery_id(&mut s.consumed_delivery_ids, &ev_id);
-    }
+    on_some(
+        str_field(&entry.data, "deliveryEventId")
+            .or_else(|| str_field(&entry.data, "correlationKey")),
+        |ev_id| record_consumed_delivery_id(&mut s.consumed_delivery_ids, &ev_id),
+    );
     let is_human = entry
         .data
         .get("isHumanOrigin")
@@ -1073,19 +1099,22 @@ fn reduce_input(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
                 )
         });
     s.last_input_is_human_origin = is_human;
-    if s.directive.trim().is_empty() {
-        if let Some(txt) = str_field(&entry.data, "text").filter(|x| !x.trim().is_empty()) {
-            s.directive = txt;
-        }
-    }
-    if s.current_owner.as_deref() == Some("user") {
+    on_some(
+        s.directive
+            .trim()
+            .is_empty()
+            .then(|| str_field(&entry.data, "text").filter(|x| !x.trim().is_empty()))
+            .flatten(),
+        |txt| s.directive = txt,
+    );
+    when(s.current_owner.as_deref() == Some("user"), || {
         s.current_owner = s
             .agent_key
             .clone()
             .or_else(|| s.proxy_agent.clone())
             .or_else(|| s.creator_id.clone());
         s.proxy_agent = None;
-    }
+    });
 }
 
 fn reduce_failed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -1130,12 +1159,12 @@ const CHECKPOINT_EFFECTS: &[(TaskStatus, CheckpointEffect, CheckpointEffect)] = 
 
 fn checkpoint_effect(s: &TaskSnapshot, result: Option<TaskStatus>) -> CheckpointEffect {
     let Some(result) = result else { return CheckpointEffect::Evidence };
-    if s.stage == Some(TaskStage::Closed) {
+    let Some(()) = (!(s.stage == Some(TaskStage::Closed))).then_some(()) else {
         return CheckpointEffect::Locked;
-    }
+    };
     let (_, stop, other) = CHECKPOINT_EFFECTS.iter().find(|(status, ..)| *status == s.status)
         .expect("all task statuses have a checkpoint effect");
-    if result == TaskStatus::Stopped { *stop } else { *other }
+    mux::mux2(result == TaskStatus::Stopped, *stop, *other)
 }
 
 fn reduce_checkpoint(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -1224,14 +1253,16 @@ fn clean_checkpoint_title_candidate(raw: &str) -> Option<String> {
             matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’' | '「' | '」' | '【' | '】')
         })
         .trim();
-    if stripped.is_empty()
+    let invalid = stripped.is_empty()
         || stripped == ha_types::PENDING_REQUIREMENT_TITLE
         || stripped == "新任务"
-        || stripped == "已完成"
-    {
-        return None;
-    }
-    Some(stripped.chars().take(60).collect())
+        || stripped == "已完成";
+    mux::mux2_lazy(
+        invalid,
+        (),
+        |_| None,
+        |_| Some(stripped.chars().take(60).collect()),
+    )
 }
 
 pub fn resolve_checkpoint_placeholder_title_sync(
@@ -1243,14 +1274,17 @@ pub fn resolve_checkpoint_placeholder_title_sync(
     let current_title_is_placeholder = cur.is_empty() || cur == ha_types::PENDING_REQUIREMENT_TITLE;
     let checkpoint_is_non_rollback = !ckpt_outcome.trim().eq_ignore_ascii_case("rollback");
     let cleaned = clean_checkpoint_title_candidate(ckpt_title);
-    match evaluate_checkpoint_placeholder_title_sync(CheckpointPlaceholderTitleSyncFacts {
+    let action = evaluate_checkpoint_placeholder_title_sync(CheckpointPlaceholderTitleSyncFacts {
         current_title_is_placeholder,
         checkpoint_is_non_rollback,
         checkpoint_title_is_clean: cleaned.is_some(),
-    }) {
-        CheckpointPlaceholderTitleSyncAction::PromoteCheckpointTitle => cleaned,
-        CheckpointPlaceholderTitleSyncAction::KeepCurrentTitle => None,
-    }
+    });
+    mux::mux2_lazy(
+        action == CheckpointPlaceholderTitleSyncAction::PromoteCheckpointTitle,
+        (),
+        |_| cleaned,
+        |_| None,
+    )
 }
 
 fn reduce_checkpoint_from_map(
@@ -1269,40 +1303,47 @@ fn reduce_checkpoint_from_map(
     let Ok(mut ckpt) = serde_json::from_value::<CheckpointData>(obj) else {
         return;
     };
-    if ckpt.outcome == "rollback" {
+    let Some(()) = (ckpt.outcome != "rollback").then_some(()) else {
         return;
-    }
+    };
     let result = serde_json::from_value::<TaskStatus>(Value::String(ckpt.outcome.clone()))
-        .ok().filter(|status| status.is_terminal() || *status == TaskStatus::ReadyForReview);
-    match checkpoint_effect(s, result) {
-        CheckpointEffect::Locked if result != Some(s.status) => return,
-        CheckpointEffect::Yield => {
-            let status = result.expect("yield requires a task result");
-            s.status = status;
-            s.manager_rejection_reason = None;
-            if status == TaskStatus::ReadyForReview {
-                s.stage = Some(TaskStage::ReadyForReview);
-            }
-            if let Some(delivery) = delivery_outcome_str
+        .ok()
+        .filter(|status| status.is_terminal() || *status == TaskStatus::ReadyForReview);
+    let effect = checkpoint_effect(s, result);
+    let locked_contradiction = matches!(effect, CheckpointEffect::Locked)
+        && result != Some(s.status);
+    let Some(()) = (!locked_contradiction).then_some(()) else {
+        return;
+    };
+    when(matches!(effect, CheckpointEffect::Yield), || {
+        let status = result.expect("yield requires a task result");
+        s.status = status;
+        s.manager_rejection_reason = None;
+        when(status == TaskStatus::ReadyForReview, || {
+            s.stage = Some(TaskStage::ReadyForReview)
+        });
+        on_some(
+            delivery_outcome_str
                 .as_deref()
-                .and_then(DeliveryOutcome::parse_loose)
-            {
-                s.delivery_outcome = Some(delivery);
-            }
-        }
-        CheckpointEffect::Evidence | CheckpointEffect::Locked => {}
-    }
+                .and_then(DeliveryOutcome::parse_loose),
+            |delivery| s.delivery_outcome = Some(delivery),
+        );
+    });
     // A legacy prefix without starts only has persisted checkpoint ordinals.
     // Once starts exist, old text-based ordinals cannot advance or rewind them.
-    if acc.has_started {
-        ckpt.turn_count = s.turn_count;
-    } else {
-        s.turn_count = s.turn_count.max(ckpt.turn_count);
-    }
-    if ckpt.created_at.trim().is_empty() {
-        ckpt.created_at = entry_ts.to_string();
-    }
-    if ckpt.title.trim().is_empty() {
+    let has_started = acc.has_started;
+    let current_turn = s.turn_count;
+    let max_turn = current_turn.max(ckpt.turn_count);
+    mux::mux2_lazy(
+        has_started,
+        (),
+        |_| ckpt.turn_count = current_turn,
+        |_| s.turn_count = max_turn,
+    );
+    when(ckpt.created_at.trim().is_empty(), || {
+        ckpt.created_at = entry_ts.to_string()
+    });
+    when(ckpt.title.trim().is_empty(), || {
         let src = ckpt
             .compressed
             .as_ref()
@@ -1310,21 +1351,23 @@ fn reduce_checkpoint_from_map(
             .filter(|x| !x.trim().is_empty())
             .unwrap_or(&ckpt.summary)
             .replace('\n', " ");
-        let t = src.trim();
-        ckpt.title = if t.chars().count() <= 50 {
-            t.to_string()
-        } else {
-            let mut clipped: String = t.chars().take(49).collect();
-            clipped.push('…');
-            clipped
-        };
-    }
-    if let Some(promoted) =
-        resolve_checkpoint_placeholder_title_sync(&s.title, &ckpt.outcome, &ckpt.title)
-    {
-        s.title = promoted;
-    }
-    if ckpt.detail.trim().is_empty() {
+        let t = src.trim().to_string();
+        ckpt.title = mux::mux2_lazy(
+            t.chars().count() <= 50,
+            (),
+            |_| t,
+            |_| {
+                let mut clipped: String = src.trim().chars().take(49).collect();
+                clipped.push('…');
+                clipped
+            },
+        );
+    });
+    on_some(
+        resolve_checkpoint_placeholder_title_sync(&s.title, &ckpt.outcome, &ckpt.title),
+        |promoted| s.title = promoted,
+    );
+    when(ckpt.detail.trim().is_empty(), || {
         ckpt.detail = ckpt
             .compressed
             .as_ref()
@@ -1332,48 +1375,51 @@ fn reduce_checkpoint_from_map(
             .filter(|x| !x.trim().is_empty())
             .unwrap_or(&ckpt.summary)
             .to_string();
-    }
-    if let Some(status) = task_status_override {
+    });
+    on_some(task_status_override, |status| {
         s.status = status;
         s.manager_rejection_reason = None;
-        if status == TaskStatus::ReadyForReview {
-            s.stage = Some(TaskStage::ReadyForReview);
-        }
-    }
+        when(status == TaskStatus::ReadyForReview, || {
+            s.stage = Some(TaskStage::ReadyForReview)
+        });
+    });
     // The policy version travels with the checkpoint that produced the bytes, so replay
     // never guesses which verification rule applied to this entry.
-    if let Some(changes) = ckpt
-        .compressed
-        .as_ref()
-        .map(|c| c.file_changes.as_slice())
-        .filter(|changes| !changes.is_empty())
-    {
-        for fc in changes {
-            record_changed_file_path(&mut s.changed_files, &fc.path);
-        }
-        // Same predicate as the write-time registration point, so the whole codebase has one
-        // answer to "do these bytes count as a delivery source".
-        let has_source = ha_types::file_changes_prove_delivery(changes, version);
-        // A write already accounted as `self:write:` must not be counted twice by the
-        // checkpoint that consumes it.
-        if has_source && !acc.uncheckpointed_delivery_write {
-            record_accounted_delivery_source(s, &format!("self:{}", ckpt.checkpoint_id));
-        }
-        acc.uncheckpointed_delivery_write = false;
-    }
-    if ckpt.parent_checkpoint_id.is_none() {
-        ckpt.parent_checkpoint_id = s.active_checkpoint_id.clone();
-    }
-    if ckpt.outcome == "failed" {
+    on_some(
+        ckpt.compressed
+            .as_ref()
+            .map(|c| c.file_changes.as_slice())
+            .filter(|changes| !changes.is_empty()),
+        |changes| {
+            for fc in changes {
+                record_changed_file_path(&mut s.changed_files, &fc.path);
+            }
+            // Same predicate as the write-time registration point, so the whole codebase has one
+            // answer to "do these bytes count as a delivery source".
+            let has_source = ha_types::file_changes_prove_delivery(changes, version);
+            // A write already accounted as `self:write:` must not be counted twice by the
+            // checkpoint that consumes it.
+            when(has_source && !acc.uncheckpointed_delivery_write, || {
+                record_accounted_delivery_source(s, &format!("self:{}", ckpt.checkpoint_id));
+            });
+            acc.uncheckpointed_delivery_write = false;
+        },
+    );
+    when(ckpt.parent_checkpoint_id.is_none(), || {
+        ckpt.parent_checkpoint_id = s.active_checkpoint_id.clone()
+    });
+    when(ckpt.outcome == "failed", || {
         ckpt.branch_status = ha_types::CheckpointBranchStatus::Abandoned;
-        if ckpt.abandoned_reason.is_none() && !ckpt.summary.trim().is_empty() {
-            ckpt.abandoned_reason = Some(ckpt.summary.clone());
-        }
-    }
+        when(
+            ckpt.abandoned_reason.is_none() && !ckpt.summary.trim().is_empty(),
+            || ckpt.abandoned_reason = Some(ckpt.summary.clone()),
+        );
+    });
     s.resume_checkpoint_id = Some(ckpt.checkpoint_id.clone());
-    if ckpt.branch_status == ha_types::CheckpointBranchStatus::Active {
-        s.active_checkpoint_id = Some(ckpt.checkpoint_id.clone());
-    }
+    when(
+        ckpt.branch_status == ha_types::CheckpointBranchStatus::Active,
+        || s.active_checkpoint_id = Some(ckpt.checkpoint_id.clone()),
+    );
     s.checkpoints.push(ckpt.clone());
     s.checkpoint = Some(ckpt);
 }
@@ -1386,32 +1432,41 @@ fn reduce_checkpoint_edited(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let new_title = str_field(d, "title");
     let new_summary = str_field(d, "summary");
     let new_detail = str_field(d, "detail");
-    for ckpt in &mut acc.snap.checkpoints {
-        if ckpt.checkpoint_id == cid {
-            if let Some(ref t) = new_title {
-                ckpt.title = t.chars().take(50).collect();
-            }
-            if let Some(ref s) = new_summary {
-                ckpt.summary = s.clone();
-                if let Some(ref mut comp) = ckpt.compressed {
-                    comp.summary = s.clone();
-                }
-            }
-            if let Some(ref det) = new_detail {
-                ckpt.detail = det.clone();
-                if let Some(ref mut comp) = ckpt.compressed {
-                    comp.result = Some(det.clone());
-                }
-            }
-        }
+    for ckpt in acc
+        .snap
+        .checkpoints
+        .iter_mut()
+        .filter(|ckpt| ckpt.checkpoint_id == cid)
+    {
+        on_some(new_title.as_ref(), |t| {
+            ckpt.title = t.chars().take(50).collect()
+        });
+        on_some(new_summary.as_ref(), |s| {
+            ckpt.summary = s.clone();
+            on_some(ckpt.compressed.as_mut(), |comp| comp.summary = s.clone());
+        });
+        on_some(new_detail.as_ref(), |det| {
+            ckpt.detail = det.clone();
+            on_some(ckpt.compressed.as_mut(), |comp| {
+                comp.result = Some(det.clone())
+            });
+        });
     }
-    if let Some(ref mut cur) = acc.snap.checkpoint {
-        if cur.checkpoint_id == cid {
-            if let Some(updated) = acc.snap.checkpoints.iter().find(|c| c.checkpoint_id == cid) {
-                *cur = updated.clone();
-            }
-        }
-    }
+    let updated = acc
+        .snap
+        .checkpoint
+        .as_ref()
+        .filter(|cur| cur.checkpoint_id == cid)
+        .and_then(|_| {
+            acc.snap
+                .checkpoints
+                .iter()
+                .find(|c| c.checkpoint_id == cid)
+                .cloned()
+        });
+    on_some(updated, |updated| {
+        on_some(acc.snap.checkpoint.as_mut(), |cur| *cur = updated)
+    });
 }
 
 fn reduce_checkpoint_rollback(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -1423,19 +1478,31 @@ fn reduce_checkpoint_rollback(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         .or_else(|| (!summary.trim().is_empty()).then(|| summary.clone()))
         .unwrap_or_else(|| reason.clone());
     let title: String = title_src.trim().chars().take(50).collect();
+    let summary_or_reason = mux::mux2_lazy(
+        summary.trim().is_empty(),
+        (),
+        |_| reason.clone(),
+        |_| summary.clone(),
+    );
+    let abandoned_lesson = mux::mux2_lazy(
+        acc.snap.checkpoints.is_empty(),
+        (),
+        |_| reason.clone(),
+        |_| title_src.clone(),
+    );
     acc.snap.checkpoints.push(CheckpointData {
         checkpoint_id: cid,
         outcome: "rollback".into(),
         title,
-        summary: if summary.trim().is_empty() { reason.clone() } else { summary },
+        summary: summary_or_reason,
         detail: reason.clone(),
         created_at: entry.ts.clone(),
         turn_count: acc.snap.turn_count,
         parent_checkpoint_id: str_field(d, "parentCheckpointId").or_else(|| acc.snap.active_checkpoint_id.clone()),
         kind: ha_types::CheckpointKind::AgentSave,
         branch_status: ha_types::CheckpointBranchStatus::Abandoned,
-        abandoned_reason: Some(reason.clone()),
-        abandoned_lesson: Some(if acc.snap.checkpoints.is_empty() { reason } else { title_src }),
+        abandoned_reason: Some(reason),
+        abandoned_lesson: Some(abandoned_lesson),
         ..Default::default()
     });
 }
@@ -1449,50 +1516,60 @@ fn reduce_checkpoint_branched(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let abandoned_ids = str_vec_field(d, "abandonedIds").unwrap_or_default();
     let reason = str_field(d, "reason").unwrap_or_else(|| "分支回退重试".into());
     let lesson = str_field(d, "lessonLearned").unwrap_or_else(|| reason.clone());
-    for ckpt in &mut s.checkpoints {
-        if abandoned_ids.iter().any(|id| id == &ckpt.checkpoint_id) {
-            ckpt.branch_status = ha_types::CheckpointBranchStatus::Abandoned;
-            if ckpt.abandoned_reason.is_none() {
-                ckpt.abandoned_reason = Some(reason.clone());
-            }
-            if ckpt.abandoned_lesson.is_none() {
-                ckpt.abandoned_lesson = Some(lesson.clone());
-            }
-        }
+    for ckpt in s
+        .checkpoints
+        .iter_mut()
+        .filter(|ckpt| abandoned_ids.iter().any(|id| id == &ckpt.checkpoint_id))
+    {
+        ckpt.branch_status = ha_types::CheckpointBranchStatus::Abandoned;
+        when(ckpt.abandoned_reason.is_none(), || {
+            ckpt.abandoned_reason = Some(reason.clone())
+        });
+        when(ckpt.abandoned_lesson.is_none(), || {
+            ckpt.abandoned_lesson = Some(lesson.clone())
+        });
     }
-    if let (Some(from_seq), Some(to_seq)) = (
-        d.get("abandonedTailFromSeq").and_then(Value::as_u64),
-        d.get("abandonedTailToSeq").and_then(Value::as_u64),
-    ) {
-        if abandoned_ids.is_empty() {
-            let branch_cid = str_field(d, "abandonedBranchCheckpointId")
-                .unwrap_or_else(|| format!("ckpt-abandoned-{}", entry.seq));
-            let title_raw = format!("废弃探索：{}", lesson.trim());
-            let title: String = title_raw.chars().take(50).collect();
-            s.checkpoints.push(CheckpointData {
-                checkpoint_id: branch_cid,
-                outcome: "continued".into(),
-                title,
-                summary: lesson.clone(),
-                detail: format!("{reason} — {lesson}"),
-                created_at: entry.ts.clone(),
-                turn_count: s.turn_count,
-                parent_checkpoint_id: Some(target_id.clone()),
-                kind: ha_types::CheckpointKind::AgentSave,
-                branch_status: ha_types::CheckpointBranchStatus::Abandoned,
-                abandoned_reason: Some(reason),
-                abandoned_lesson: Some(lesson),
-                journal_from_seq: Some(from_seq),
-                journal_to_seq: Some(to_seq),
-                ..Default::default()
+    on_some(
+        d.get("abandonedTailFromSeq")
+            .and_then(Value::as_u64)
+            .zip(d.get("abandonedTailToSeq").and_then(Value::as_u64)),
+        |(from_seq, to_seq)| {
+            when(abandoned_ids.is_empty(), || {
+                let branch_cid = str_field(d, "abandonedBranchCheckpointId")
+                    .unwrap_or_else(|| format!("ckpt-abandoned-{}", entry.seq));
+                let title_raw = format!("废弃探索：{}", lesson.trim());
+                let title: String = title_raw.chars().take(50).collect();
+                s.checkpoints.push(CheckpointData {
+                    checkpoint_id: branch_cid,
+                    outcome: "continued".into(),
+                    title,
+                    summary: lesson.clone(),
+                    detail: format!("{reason} — {lesson}"),
+                    created_at: entry.ts.clone(),
+                    turn_count: s.turn_count,
+                    parent_checkpoint_id: Some(target_id.clone()),
+                    kind: ha_types::CheckpointKind::AgentSave,
+                    branch_status: ha_types::CheckpointBranchStatus::Abandoned,
+                    abandoned_reason: Some(reason),
+                    abandoned_lesson: Some(lesson),
+                    journal_from_seq: Some(from_seq),
+                    journal_to_seq: Some(to_seq),
+                    ..Default::default()
+                });
             });
-        }
-    }
-    if let Some(target_ckpt) = s.checkpoints.iter().find(|c| c.checkpoint_id == target_id).cloned() {
-        s.active_checkpoint_id = Some(target_id.clone());
-        s.resume_checkpoint_id = Some(target_id);
-        s.checkpoint = Some(target_ckpt);
-    }
+        },
+    );
+    on_some(
+        s.checkpoints
+            .iter()
+            .find(|c| c.checkpoint_id == target_id)
+            .cloned(),
+        |target_ckpt| {
+            s.active_checkpoint_id = Some(target_id.clone());
+            s.resume_checkpoint_id = Some(target_id);
+            s.checkpoint = Some(target_ckpt);
+        },
+    );
     // P1 Invariant: NEVER decrement delivery_version or clear changed_files on branch load;
     // force re-verification before final acceptance and fence stale branch children.
     s.latest_verification = None;
@@ -1505,11 +1582,11 @@ fn reduce_task_memory_scanned(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
 }
 
 fn reduce_task_child_changes_merged(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
-    if let Some(paths) = str_vec_field(&entry.data, "paths") {
+    on_some(str_vec_field(&entry.data, "paths"), |paths| {
         for path in paths {
             record_changed_file_path(&mut acc.snap.changed_files, &path);
         }
-    }
+    });
 }
 
 fn reduce_checkpoint_removed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -1518,10 +1595,13 @@ fn reduce_checkpoint_removed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     };
     let s = &mut acc.snap;
     s.checkpoints.retain(|c| c.checkpoint_id != cid);
-    if s.checkpoint.as_ref().map(|c| c.checkpoint_id.as_str()) == Some(cid.as_str()) {
-        s.checkpoint = s.checkpoints.last().cloned();
-        s.resume_checkpoint_id = s.checkpoint.as_ref().map(|c| c.checkpoint_id.clone());
-    }
+    when(
+        s.checkpoint.as_ref().map(|c| c.checkpoint_id.as_str()) == Some(cid.as_str()),
+        || {
+            s.checkpoint = s.checkpoints.last().cloned();
+            s.resume_checkpoint_id = s.checkpoint.as_ref().map(|c| c.checkpoint_id.clone());
+        },
+    );
 }
 
 /// Pure preview of the snapshot as it will be once `checkpoint` is appended to the journal.
@@ -1545,22 +1625,21 @@ pub fn snapshot_after_checkpoint(base: &TaskSnapshot, checkpoint: &CheckpointDat
 fn reduce_closed(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
     let s = &mut acc.snap;
-    if let Some(do_str) = str_field(d, "deliveryOutcome") {
-        if let Some(parsed) = DeliveryOutcome::parse_loose(&do_str) {
-            s.delivery_outcome = Some(parsed);
-        }
-    }
-    s.status = match str_field(d, "outcome").as_deref() {
-        Some("failed") => TaskStatus::Failed,
-        Some("stopped") => TaskStatus::Stopped,
-        _ => TaskStatus::Succeeded,
-    };
+    on_some(
+        str_field(d, "deliveryOutcome").and_then(|x| DeliveryOutcome::parse_loose(&x)),
+        |parsed| s.delivery_outcome = Some(parsed),
+    );
+    let outcome = str_field(d, "outcome").unwrap_or_default();
+    s.status = mux::mux2_lazy(
+        outcome == "failed",
+        TaskStatus::Succeeded,
+        |_| TaskStatus::Failed,
+        |_| mux::mux2(outcome == "stopped", TaskStatus::Stopped, TaskStatus::Succeeded),
+    );
     s.stage = Some(TaskStage::Closed);
     s.closed_by = str_field(d, "closedBy").or_else(|| s.creator_id.clone());
     s.closed_at = Some(entry.ts.clone());
-    if let Some(ref cb) = s.closed_by {
-        s.current_owner = Some(cb.clone());
-    }
+    on_some(s.closed_by.clone(), |cb| s.current_owner = Some(cb));
     s.proxy_agent = None;
     s.waiting_question = None;
     s.pending_ask = None;
@@ -1572,20 +1651,21 @@ fn reduce_review_receipt(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
 
 fn record_changed_file_path(list: &mut Vec<String>, raw_path: &str) {
     let norm = ha_types::normalize_review_path(raw_path);
-    if !norm.is_empty() && !list.iter().any(|p| p == &norm) {
-        list.push(norm);
-    }
+    when(!norm.is_empty() && !list.iter().any(|p| p == &norm), || {
+        list.push(norm)
+    });
 }
 
 fn reduce_tool_call(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
     let name = d.get("name").and_then(Value::as_str).unwrap_or("");
-    if !matches!(
+    let shell_call = matches!(
         name,
         "exec_command" | "run_command" | "shell" | "remote.exec" | "bash"
-    ) {
+    );
+    let Some(()) = shell_call.then_some(()) else {
         return;
-    }
+    };
     let args = d.get("arguments");
     let raw_cmd = args
         .and_then(|a| {
@@ -1603,19 +1683,20 @@ fn reduce_tool_call(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let purpose = args
         .and_then(|a| a.get("purpose").and_then(Value::as_str))
         .unwrap_or("");
-    if ha_types::command_looks_like_verification(raw_cmd)
-        || ha_types::command_looks_like_verification(purpose)
-    {
-        if let Some(call_id) = d.get("callId").and_then(Value::as_str) {
-            let label = if !raw_cmd.trim().is_empty() {
-                raw_cmd.trim().to_string()
-            } else {
-                purpose.trim().to_string()
-            };
+    let verification = ha_types::command_looks_like_verification(raw_cmd)
+        || ha_types::command_looks_like_verification(purpose);
+    when(verification, || {
+        on_some(d.get("callId").and_then(Value::as_str), |call_id| {
+            let label = mux::mux2_lazy(
+                !raw_cmd.trim().is_empty(),
+                (),
+                |_| raw_cmd.trim().to_string(),
+                |_| purpose.trim().to_string(),
+            );
             acc.pending_verification_cmds
                 .insert(call_id.to_string(), label);
-        }
-    }
+        });
+    });
 }
 
 fn reduce_tool_result(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -1623,47 +1704,47 @@ fn reduce_tool_result(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let name = d.get("name").and_then(Value::as_str).unwrap_or("");
     let ok = d.get("ok").and_then(Value::as_bool).unwrap_or(false);
     let mut has_file_changes = false;
-    if let Some(arr) = d
-        .get("semantic")
-        .and_then(|s| s.get("file_changes").or_else(|| s.get("fileChanges")))
-        .and_then(Value::as_array)
-    {
-        for item in arr {
-            if let Some(p) = item.get("path").and_then(Value::as_str) {
-                has_file_changes = true;
-                record_changed_file_path(&mut acc.snap.changed_files, p);
+    on_some(
+        d.get("semantic")
+            .and_then(|s| s.get("file_changes").or_else(|| s.get("fileChanges")))
+            .and_then(Value::as_array),
+        |arr| {
+            for item in arr {
+                on_some(item.get("path").and_then(Value::as_str), |p| {
+                    has_file_changes = true;
+                    record_changed_file_path(&mut acc.snap.changed_files, p);
+                });
             }
-        }
-    }
-    if let Some(fc) = d.get("fileChange") {
+        },
+    );
+    on_some(d.get("fileChange"), |fc| {
         has_file_changes = true;
-        if let Some(p) = fc.get("path").and_then(Value::as_str) {
+        on_some(fc.get("path").and_then(Value::as_str), |p| {
             record_changed_file_path(&mut acc.snap.changed_files, p);
-        }
-    }
-    if has_file_changes
+        });
+    });
+    let edited = has_file_changes
         || (ok
             && matches!(
                 name,
                 "edit_file" | "write_file" | "file.write" | "file.edit" | "apply_patch"
-            ))
-    {
-        acc.snap.latest_verification = None;
-    }
-    if let Some(call_id) = d.get("callId").and_then(Value::as_str) {
-        if let Some(cmd) = acc.pending_verification_cmds.remove(call_id) {
-            let status = if ok { "通过" } else { "失败" };
+            ));
+    when(edited, || acc.snap.latest_verification = None);
+    on_some(d.get("callId").and_then(Value::as_str), |call_id| {
+        on_some(acc.pending_verification_cmds.remove(call_id), |cmd| {
+            let status = mux::mux2(ok, "通过", "失败");
             let preview: String = cmd.chars().take(180).collect();
             acc.snap.latest_verification = Some((ok, format!("{status}: {preview}")));
-        }
-    }
+        });
+    });
 }
 
 fn reduce_review_receipt_from_map(acc: &mut TaskSnapshotAcc, data: BTreeMap<String, Value>) {
     let obj = Value::Object(data.into_iter().collect::<Map<_, _>>());
-    if let Ok(rec) = serde_json::from_value::<ha_types::ReviewReceipt>(obj) {
-        acc.snap.review_receipts.push(rec);
-    }
+    on_some(
+        serde_json::from_value::<ha_types::ReviewReceipt>(obj).ok(),
+        |rec| acc.snap.review_receipts.push(rec),
+    );
 }
 
 pub struct TaskJournalReducerRow {
@@ -1724,18 +1805,18 @@ pub static TASK_JOURNAL_REDUCER_TABLE: &[TaskJournalReducerRow] = &[
 fn reduce_model_switched(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;
     let s = &mut acc.snap;
-    if let Some(pid) = str_field(d, "providerId").map(|v| v.trim().to_string()) {
-        s.provider_id = if pid.is_empty() { None } else { Some(pid) };
-    }
-    if let Some(model) = str_field(d, "modelOverride").map(|v| v.trim().to_string()) {
-        s.model_override = if model.is_empty() { None } else { Some(model) };
-    }
+    on_some(str_field(d, "providerId").map(|v| v.trim().to_string()), |pid| {
+        s.provider_id = (!pid.is_empty()).then_some(pid);
+    });
+    on_some(str_field(d, "modelOverride").map(|v| v.trim().to_string()), |model| {
+        s.model_override = (!model.is_empty()).then_some(model);
+    });
     let has_override = s.provider_id.is_some() || s.model_override.is_some();
-    s.provider_override_pinned = match str_field(d, "overrideSource").as_deref() {
-        Some("explicit_task") => has_override,
-        Some("session_routing_sync") => false,
-        _ => has_override,
-    };
+    s.provider_override_pinned = mux::mux2(
+        str_field(d, "overrideSource").as_deref() == Some("session_routing_sync"),
+        false,
+        has_override,
+    );
 }
 
 fn reduce_manager_accepted(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
@@ -1789,17 +1870,16 @@ impl JsonlStore {
 
     fn fold_snapshot_line(acc: &mut TaskSnapshotAcc, trimmed: &str) -> Result<(), serde_json::Error> {
         let light = serde_json::from_str::<LightJournalLine<'_>>(trimmed)?;
-        if appsdk_table_engine::find_rule(TASK_JOURNAL_REDUCER_TABLE, |r| {
+        let recognized = appsdk_table_engine::find_rule(TASK_JOURNAL_REDUCER_TABLE, |r| {
             r.kind == light.kind.as_ref()
         })
         .expect("TASK_JOURNAL_REDUCER_TABLE must be conflict-free")
-        .is_some()
-        {
-            let entry = serde_json::from_str::<JournalEntry>(trimmed)?;
-            acc.apply_entry_owned(entry);
-        } else {
-            acc.apply_light_meta(&light);
-        }
+        .is_some();
+        let parsed_entry = recognized
+            .then(|| serde_json::from_str::<JournalEntry>(trimmed))
+            .transpose()?;
+        on_some(parsed_entry, |entry| acc.apply_entry_owned(entry));
+        when(!recognized, || acc.apply_light_meta(&light));
         Ok(())
     }
 
@@ -1812,26 +1892,36 @@ impl JsonlStore {
         use std::os::unix::fs::MetadataExt;
 
         let path = self.journal_path(task_id);
-        let mut file = match std::fs::File::open(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        let file_res = std::fs::File::open(&path);
+        on_some(
+            file_res
+                .as_ref()
+                .err()
+                .filter(|e| e.kind() == std::io::ErrorKind::NotFound),
+            |_| {
                 self.snapshot_cache
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&path);
-                return None;
-            }
-            Err(e) => {
+            },
+        );
+        on_some(
+            file_res
+                .as_ref()
+                .err()
+                .filter(|e| e.kind() != std::io::ErrorKind::NotFound),
+            |e| {
                 eprintln!(
                     "[ha-store] snapshot open error on {}: {e}",
                     path.display()
                 );
-                return None;
-            }
+            },
+        );
+        let Ok(mut file) = file_res else {
+            return None;
         };
-        let meta = match file.metadata() {
-            Ok(m) => m,
-            Err(_) => return None,
+        let Ok(meta) = file.metadata() else {
+            return None;
         };
 
         #[cfg(unix)]
@@ -1850,89 +1940,123 @@ impl JsonlStore {
         #[cfg(not(unix))]
         let cached_opt: Option<CachedTaskSnapshotAcc> = None;
 
-        let (mut acc, mut committed_offset) = match cached_opt {
-            Some(c) if c.dev == dev && c.ino == ino && c.committed_offset == file_len => {
-                return c.acc.into_output();
-            }
-            Some(c) if c.dev == dev && c.ino == ino && c.committed_offset < file_len => {
-                (c.acc, c.committed_offset)
-            }
-            _ => (TaskSnapshotAcc::new(task_id), 0u64),
-        };
+        let cached_same = cached_opt.filter(|c| c.dev == dev && c.ino == ino);
+        let full_cached = cached_same
+            .as_ref()
+            .filter(|c| c.committed_offset == file_len)
+            .is_some();
+        let full_output = full_cached.then(|| {
+            cached_same
+                .clone()
+                .and_then(|c| c.acc.into_output())
+        }).flatten();
 
-        if committed_offset > 0 && file.seek(SeekFrom::Start(committed_offset)).is_err() {
-            acc = TaskSnapshotAcc::new(task_id);
-            committed_offset = 0;
-            if file.seek(SeekFrom::Start(0)).is_err() {
-                return None;
-            }
-        }
+        mux::mux2_lazy(
+            full_cached,
+            (),
+            |_| full_output,
+            |_| {
+                let (mut acc, mut committed_offset) = cached_same
+                    .filter(|c| c.committed_offset < file_len)
+                    .map_or_else(
+                        || (TaskSnapshotAcc::new(task_id), 0u64),
+                        |c| (c.acc, c.committed_offset),
+                    );
 
-        let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
-        let mut line = String::new();
-        let mut trailing_unterminated: Option<String> = None;
-        let mut read_error = false;
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if line.ends_with('\n') {
+                let seek_failed = committed_offset > 0
+                    && file.seek(SeekFrom::Start(committed_offset)).is_err();
+                when(seek_failed, || {
+                    acc = TaskSnapshotAcc::new(task_id);
+                    committed_offset = 0;
+                });
+                let reset_ok = !seek_failed || file.seek(SeekFrom::Start(0)).is_ok();
+                let Some(()) = reset_ok.then_some(()) else {
+                    return None;
+                };
+
+                let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+                let mut line = String::new();
+                let mut trailing_unterminated: Option<String> = None;
+                let mut read_error = false;
+                loop {
+                    line.clear();
+                    let read = reader.read_line(&mut line);
+                    on_some(read.as_ref().err(), |e| {
+                        eprintln!(
+                            "[ha-store] incremental replay read error on {}: {e}",
+                            path.display()
+                        );
+                        read_error = true;
+                    });
+                    let Some(n) = read.ok() else {
+                        break;
+                    };
+                    let Some(()) = (n > 0).then_some(()) else {
+                        break;
+                    };
+                    let ended = line.ends_with('\n');
+                    let trimmed = line.trim();
+                    when(ended, || {
                         committed_offset = committed_offset.saturating_add(n as u64);
-                        let trimmed = line.trim();
-                        if !trimmed.is_empty() {
-                            if let Err(err) = Self::fold_snapshot_line(&mut acc, trimmed) {
+                        when(!trimmed.is_empty(), || {
+                            let fold_res = Self::fold_snapshot_line(&mut acc, trimmed);
+                            on_some(fold_res.err(), |err| {
                                 eprintln!(
                                     "[ha-store] corrupt mid-file JSONL line in {} skipped: {err}",
                                     path.display()
                                 );
-                            }
-                        }
-                    } else {
-                        let trimmed = line.trim();
-                        if !trimmed.is_empty() {
-                            trailing_unterminated = Some(trimmed.to_string());
-                        }
+                            });
+                        });
+                    });
+                    when(!ended, || {
+                        on_some(
+                            (!trimmed.is_empty()).then(|| trimmed.to_string()),
+                            |tail| trailing_unterminated = Some(tail),
+                        );
+                    });
+                    let Some(()) = ended.then_some(()) else {
                         break;
-                    }
-                    if line.capacity() > 1024 * 1024 {
-                        line = String::new();
-                    }
+                    };
+                    when(line.capacity() > 1024 * 1024, || line = String::new());
                 }
-                Err(e) => {
-                    eprintln!("[ha-store] incremental replay read error on {}: {e}", path.display());
-                    read_error = true;
-                    break;
-                }
-            }
-        }
 
-        #[cfg(unix)]
-        if !read_error {
-            let mut cache = self.snapshot_cache.lock().unwrap_or_else(|e| e.into_inner());
-            let already_newer = cache
-                .get(&path)
-                .is_some_and(|c| c.dev == dev && c.ino == ino && c.committed_offset > committed_offset);
-            if !already_newer {
-                if cache.len() >= 2048 && !cache.contains_key(&path) {
-                    cache.clear();
-                }
-                cache.insert(
-                    path,
-                    CachedTaskSnapshotAcc {
-                        dev,
-                        ino,
-                        committed_offset,
-                        acc: acc.clone(),
-                    },
-                );
-            }
-        }
+                #[cfg(unix)]
+                when(!read_error, || {
+                    let mut cache = self
+                        .snapshot_cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let already_newer = cache.get(&path).is_some_and(|c| {
+                        c.dev == dev && c.ino == ino && c.committed_offset > committed_offset
+                    });
+                    when(!already_newer, || {
+                        when(cache.len() >= 2048 && !cache.contains_key(&path), || {
+                            cache.clear()
+                        });
+                        cache.insert(
+                            path.clone(),
+                            CachedTaskSnapshotAcc {
+                                dev,
+                                ino,
+                                committed_offset,
+                                acc: acc.clone(),
+                            },
+                        );
+                    });
+                });
 
-        if let Some(tail) = trailing_unterminated {
-            let _ = Self::fold_snapshot_line(&mut acc, &tail);
-        }
-        acc.into_output()
+                on_some(trailing_unterminated, |tail| {
+                    let fold_res = Self::fold_snapshot_line(&mut acc, &tail);
+                    on_some(fold_res.err(), |err| {
+                        eprintln!(
+                            "[ha-store] corrupt trailing JSONL line in {} skipped: {err}",
+                            path.display()
+                        );
+                    });
+                });
+                acc.into_output()
+            },
+        )
     }
 }
 
