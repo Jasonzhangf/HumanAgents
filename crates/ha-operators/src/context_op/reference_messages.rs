@@ -114,17 +114,4 @@ pub fn wrap_history(ckpt_ctx: String) -> Option<String> {
     }
 }
 
-/// Lightweight step/clock anchor injected at turn start or when elapsed >= 10 minutes.
-pub fn build_step_clock_anchor(turn: u64, step: usize, now_iso: &str, elapsed_secs: Option<u64>) -> String {
-    let ts = if now_iso.len() >= 16 {
-        now_iso[..16].replace('T', " ")
-    } else {
-        now_iso.to_string()
-    };
-    match elapsed_secs {
-        Some(s) if s >= 60 => format!("[Turn {turn} / Step {step} | {ts} UTC | 距上次交互 {}m{}s]", s / 60, s % 60),
-        Some(s) => format!("[Turn {turn} / Step {step} | {ts} UTC | 距上次交互 {s}s]"),
-        None => format!("[Turn {turn} / Step {step} | {ts} UTC]"),
-    }
-}
 use pipeline_runtime::operators::parse_gate;
