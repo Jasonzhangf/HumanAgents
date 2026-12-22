@@ -1,6 +1,9 @@
 use super::{
     current_uid, home_dir, linux_is_root, permissions_setup_path, releases_dir, unix_now_string,
 };
+use ha_operators::daemon_permission_op::{
+    plan_daemon_permissions, resolve_daemon_permission_activation, DaemonPermissionSignal,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -209,8 +212,7 @@ pub fn probe_daemon_permissions(data_root: &Path) -> Value {
             .unwrap_or_else(|_| "/opt/homebrew/bin/humanagent-rs".to_string())
     };
 
-    let mut items: Vec<PermissionCheckItem> = Vec::new();
-
+    let mut signals: Vec<DaemonPermissionSignal> = Vec::new();
     if is_macos {
         let in_proc_fda = probe_macos_full_disk_access();
         let in_proc_folders = probe_files_and_folders();
@@ -242,132 +244,72 @@ pub fn probe_daemon_permissions(data_root: &Path) -> Value {
             .and_then(|v| v.get("screenRecording").and_then(|x| x.as_bool()))
             .unwrap_or(in_proc_screen);
 
-        items.push(PermissionCheckItem {
-            id: "full_disk_access".into(),
-            name: "完全磁盘访问权限".into(),
-            category: "system_permission".into(),
-            required: true,
-            status: if fda_ok { "granted".into() } else { "needs_approval".into() },
-            needs_restart: fda_ok && !in_proc_fda,
-            reason: "后台守护进程读写项目目录、外接磁盘和配置文件时不再触发权限拦截。".into(),
-            action_hint: "点击「去激活」将同时打开「完全磁盘访问权限」与访达中的 HumanAgent 应用，将其拖入列表并开启开关后点击重启生效。".into(),
-            settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles".into()),
-            can_activate: true,
-        });
-
-        items.push(PermissionCheckItem {
-            id: "files_and_folders".into(),
-            name: "桌面与文稿目录访问".into(),
-            category: "system_permission".into(),
-            required: true,
-            status: if folders_ok {
-                "granted".into()
-            } else {
-                "needs_approval".into()
+        signals.extend([
+            DaemonPermissionSignal {
+                id: "full_disk_access",
+                granted: fda_ok,
+                in_process_granted: in_proc_fda,
             },
-            needs_restart: folders_ok && !in_proc_folders,
-            reason: "允许任务读写桌面、文稿与工作区中的项目源码和文档。".into(),
-            action_hint:
-                "点击「去激活」将直接触发系统目录授权弹窗并自动注册到「文件和文件夹」列表。".into(),
-            settings_url: Some(
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
-                    .into(),
-            ),
-            can_activate: true,
-        });
-
-        items.push(PermissionCheckItem {
-            id: "accessibility".into(),
-            name: "辅助功能权限".into(),
-            category: "system_permission".into(),
-            required: false,
-            status: if acc_ok { "granted".into() } else { "needs_approval".into() },
-            needs_restart: acc_ok && !in_proc_acc,
-            reason: "用于桌面窗口控制、终端自动化与界面交互操作，提前开启避免执行中途中断。".into(),
-            action_hint: "点击「去激活」将自动把 HumanAgent 注册进「辅助功能」列表并弹出系统授权提示，勾选开关后自动变为已授权。".into(),
-            settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility".into()),
-            can_activate: true,
-        });
-
-        items.push(PermissionCheckItem {
-            id: "automation".into(),
-            name: "应用自动化控制".into(),
-            category: "system_permission".into(),
-            required: false,
-            status: if auto_ok { "granted".into() } else { "needs_approval".into() },
-            needs_restart: auto_ok && !in_proc_auto,
-            reason: "允许守护进程通过系统事件协同终端、访达或浏览器完成本地任务。".into(),
-            action_hint: "点击「去激活」将直接弹出系统自动化授权框并自动写入「自动化」列表，点击「允许」后自动变为已授权。".into(),
-            settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation".into()),
-            can_activate: true,
-        });
-
-        items.push(PermissionCheckItem {
-            id: "screen_recording".into(),
-            name: "屏幕录制与截图权限".into(),
-            category: "system_permission".into(),
-            required: false,
-            status: if screen_ok { "granted".into() } else { "needs_approval".into() },
-            needs_restart: screen_ok && !in_proc_screen,
-            reason: "用于前端验收、界面截图取证与视觉排障。".into(),
-            action_hint: "点击「去激活」将自动把 HumanAgent 注册进「录屏与系统录音」列表并弹出系统提示，勾选后点击重启生效。".into(),
-            settings_url: Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture".into()),
-            can_activate: true,
-        });
+            DaemonPermissionSignal {
+                id: "files_and_folders",
+                granted: folders_ok,
+                in_process_granted: in_proc_folders,
+            },
+            DaemonPermissionSignal {
+                id: "accessibility",
+                granted: acc_ok,
+                in_process_granted: in_proc_acc,
+            },
+            DaemonPermissionSignal {
+                id: "automation",
+                granted: auto_ok,
+                in_process_granted: in_proc_auto,
+            },
+            DaemonPermissionSignal {
+                id: "screen_recording",
+                granted: screen_ok,
+                in_process_granted: in_proc_screen,
+            },
+        ]);
     } else {
-        items.push(PermissionCheckItem {
-            id: "files_and_folders".into(),
-            name: "本地工作区读写权限".into(),
-            category: "system_permission".into(),
-            required: true,
-            status: if probe_files_and_folders() {
-                "granted".into()
-            } else {
-                "needs_approval".into()
-            },
-            needs_restart: false,
-            reason: "允许守护进程读写当前用户主目录与项目工作区。".into(),
-            action_hint: "请确认运行守护进程的系统用户对工作区目录具备读写权限。".into(),
-            settings_url: None,
-            can_activate: false,
+        let folders_ok = probe_files_and_folders();
+        signals.push(DaemonPermissionSignal {
+            id: "files_and_folders",
+            granted: folders_ok,
+            in_process_granted: folders_ok,
         });
     }
-
     let zterm_ok = probe_zterm_ready();
-    items.push(PermissionCheckItem {
-        id: "zterm_daemon".into(),
-        name: "跨机器通信通道（ZTerm）".into(),
-        category: "runtime_service".into(),
-        required: false,
-        status: if zterm_ok {
-            "granted".into()
-        } else {
-            "unavailable".into()
-        },
-        needs_restart: false,
-        reason: "用于多机心跳、底层状态同步与跨机器任务派发。".into(),
-        action_hint: "请确保本机已安装并登录 ZTerm Daemon（~/.zterm/daemon-runtime.json）。".into(),
-        settings_url: None,
-        can_activate: false,
+    signals.push(DaemonPermissionSignal {
+        id: "zterm_daemon",
+        granted: zterm_ok,
+        in_process_granted: zterm_ok,
+    });
+    let rcc_ok = probe_rcc_ready();
+    signals.push(DaemonPermissionSignal {
+        id: "rcc_provider",
+        granted: rcc_ok,
+        in_process_granted: rcc_ok,
     });
 
-    let rcc_ok = probe_rcc_ready();
-    items.push(PermissionCheckItem {
-        id: "rcc_provider".into(),
-        name: "模型服务配置（~/.rcc）".into(),
-        category: "runtime_service".into(),
-        required: true,
-        status: if rcc_ok {
-            "granted".into()
-        } else {
-            "unavailable".into()
-        },
-        needs_restart: false,
-        reason: "为后台 Agent 推理提供可用的模型路由配置。".into(),
-        action_hint: "请确认 ~/.rcc 已完成初始化配置。".into(),
-        settings_url: None,
-        can_activate: false,
-    });
+    let items: Vec<PermissionCheckItem> = plan_daemon_permissions(
+        if is_macos { "macos" } else { "other" },
+        &signals,
+    )
+    .into_iter()
+    .map(|item| PermissionCheckItem {
+        id: item.id.into(),
+        name: item.name.into(),
+        category: item.category.into(),
+        required: item.required,
+        status: item.status.into(),
+        needs_restart: item.needs_restart,
+        reason: item.reason.into(),
+        action_hint: item.action_hint.into(),
+        settings_url: item.settings_url.map(str::to_string),
+        can_activate: item.can_activate,
+    })
+    .collect();
 
     let pending_system_count = items
         .iter()
@@ -399,93 +341,44 @@ pub fn activate_daemon_permission(data_root: &Path, id: &str) -> Result<Value, S
             .unwrap_or_else(|_| "/opt/homebrew/bin/humanagent-rs".to_string())
     };
 
-    if id == "reveal_binary" {
-        if cfg!(target_os = "macos") {
+    let spec = resolve_daemon_permission_activation(id)
+        .ok_or_else(|| format!("unknown permission id: {id}"))?;
+
+    let mut tcc_already = false;
+    if cfg!(target_os = "macos") {
+        match spec.tcc_request {
+            "accessibility" => {
+                tcc_already = crate::macos_tcc::request_accessibility();
+            }
+            "screen_recording" => {
+                tcc_already = crate::macos_tcc::request_screen_recording();
+            }
+            "automation" => {
+                std::thread::spawn(|| {
+                    let _ignored = crate::macos_tcc::request_automation();
+                });
+            }
+            _ => {}
+        }
+        let should_open_settings = !spec.settings_url.is_empty()
+            && (spec.open_settings_always
+                || (spec.open_settings_if_not_already && !tcc_already));
+        if should_open_settings {
+            if let Err(err) = Command::new("open").arg(spec.settings_url).output() {
+                eprintln!(
+                    "[ha-server][daemon] open {} failed: {err}",
+                    spec.settings_url
+                );
+            }
+        }
+        if spec.reveal_binary {
             if let Err(err) = Command::new("open").args(["-R", &reveal_target]).output() {
                 eprintln!("[ha-server][daemon] open -R {reveal_target} failed: {err}");
             }
         }
-        return Ok(json!({
-            "ok": true,
-            "id": id,
-            "message": format!("已在访达中定位：{reveal_target}"),
-            "permissions": probe_daemon_permissions(data_root),
-        }));
     }
 
-    let message = match id {
-        "accessibility" => {
-            if cfg!(target_os = "macos") {
-                let already = crate::macos_tcc::request_accessibility();
-                if !already {
-                    if let Err(err) = Command::new("open")
-                        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-                        .output()
-                    {
-                        eprintln!("[ha-server][daemon] open Privacy_Accessibility failed: {err}");
-                    }
-                }
-            }
-            "已向 macOS 注册 HumanAgent 到「辅助功能」列表并触发系统授权提示，请开启开关（本面板将自动实时检测生效）。".to_string()
-        }
-        "screen_recording" => {
-            if cfg!(target_os = "macos") {
-                let already = crate::macos_tcc::request_screen_recording();
-                if !already {
-                    if let Err(err) = Command::new("open")
-                        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
-                        .output()
-                    {
-                        eprintln!("[ha-server][daemon] open Privacy_ScreenCapture failed: {err}");
-                    }
-                }
-            }
-            "已向 macOS 注册 HumanAgent 到「录屏与系统录音」列表并弹出系统提示；开启开关后点击「重启守护进程生效」。".to_string()
-        }
-        "automation" => {
-            if cfg!(target_os = "macos") {
-                std::thread::spawn(|| {
-                    let _ignored = crate::macos_tcc::request_automation();
-                });
-                if let Err(err) = Command::new("open")
-                    .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")
-                    .output()
-                {
-                    eprintln!("[ha-server][daemon] open Privacy_Automation failed: {err}");
-                }
-            }
-            "已触发 macOS「自动化」系统授权弹窗并打开设置页，请在弹窗中点击「允许」（本面板将自动实时检测生效）。".to_string()
-        }
-        "files_and_folders" => {
-            if cfg!(target_os = "macos") {
-                // Only open Privacy_FilesAndFolders settings without proactively reading
-                // Desktop/Documents/Downloads so macOS never prompts for unneeded folders.
-                if let Err(err) = Command::new("open")
-                    .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")
-                    .output()
-                {
-                    eprintln!("[ha-server][daemon] open Privacy_FilesAndFolders failed: {err}");
-                }
-            }
-            "已打开 macOS「文件和文件夹」设置页，可按需为实际工作区所在目录开启权限（不再主动探测无关系统目录）。".to_string()
-        }
-        "full_disk_access" => {
-            if cfg!(target_os = "macos") {
-                if let Err(err) = Command::new("open")
-                    .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
-                    .output()
-                {
-                    eprintln!("[ha-server][daemon] open Privacy_AllFiles failed: {err}");
-                }
-                if let Err(err) = Command::new("open").args(["-R", &reveal_target]).output() {
-                    eprintln!("[ha-server][daemon] open -R {reveal_target} failed: {err}");
-                }
-            }
-            format!("已打开「完全磁盘访问权限」并定位 {reveal_target}（苹果限制应用无法自动加入该项，请直接将 HumanAgent 拖入列表并开启开关，随后点击「重启守护进程生效」）。")
-        }
-        _ => return Err(format!("unknown permission id: {id}")),
-    };
-
+    let message = spec.message_template.replace("{target}", &reveal_target);
     Ok(json!({
         "ok": true,
         "id": id,

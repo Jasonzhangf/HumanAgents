@@ -17,6 +17,7 @@ pub mod codec_responses;
 mod codec_transport;
 pub mod codex_oauth_op;
 pub mod context_op;
+pub mod daemon_permission_op;
 pub mod dag_sched_op;
 pub mod design_op;
 pub mod dispatch_log_op;

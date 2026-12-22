@@ -1,0 +1,67 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch13-daemon-permission-tables-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-DAEMON-PERMISSION-CATALOG-TABLE-BATCH13",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-operators/src/daemon_permission_op.rs",
+    "crates/ha-operators/src/lib.rs",
+    "crates/ha-operators/tests/batch13_daemon_permission_whitebox.rs",
+    "crates/ha-server/src/daemon/service_install.rs",
+    "crates/ha-server/tests/batch13_daemon_permission_blackbox.rs",
+    "tests/release/batch13-daemon-permission-tables.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --test batch13_daemon_permission_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling wasmprinter v0.258.3\n   Compiling ha-store v0.1.0 (/Volumes/extension/worktrees/humanagent/batch13-daemon-permission-tables-20261222/crates/ha-store)\n   Compiling tokio-rustls v0.26.6\n   Compiling wasmtime-environ v49.0.7\n   Compiling hyper-rustls v0.27.10\n   Compiling tinystr v0.8.5\n   Compiling potential_utf v0.1.6\n   Compiling icu_collections v2.4.0\n   Compiling icu_locale_core v2.4.0\n   Compiling icu_provider v2.4.0\n   Compiling icu_normalizer v2.4.0\n   Compiling icu_properties v2.4.0\n   Compiling idna_adapter v1.2.2\n   Compiling idna v1.1.0\n   Compiling url v2.5.9\n   Compiling tower-http v0.6.11\n   Compiling reqwest v0.12.28\n   Compiling cranelift-native v0.136.7\n   Compiling cranelift-frontend v0.136.7\nerror[E0432]: unresolved import `ha_operators::daemon_permission_op`\n --> crates/ha-operators/tests/batch13_daemon_permission_whitebox.rs:1:19\n  |\n1 | use ha_operators::daemon_permission_op::{\n  |                   ^^^^^^^^^^^^^^^^^^^^ could not find `daemon_permission_op` in `ha_operators`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"batch13_daemon_permission_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-22T15:59:15Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-server --test batch13_daemon_permission_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "tp v0.6.11\n   Compiling ha-types v0.1.0 (/Volumes/extension/worktrees/humanagent/batch13-daemon-permission-tables-20261222/crates/ha-types)\n   Compiling hyper-rustls v0.27.10\n   Compiling axum v0.8.9\n   Compiling reqwest v0.12.28\n   Compiling wasmprinter v0.258.3\n   Compiling cranelift-codegen v0.136.7\n   Compiling wasmtime-environ v49.0.7\n   Compiling ha-store v0.1.0 (/Volumes/extension/worktrees/humanagent/batch13-daemon-permission-tables-20261222/crates/ha-store)\n   Compiling wasmtime-internal-unwinder v49.0.7\n   Compiling cranelift-native v0.136.7\n   Compiling cranelift-frontend v0.136.7\n   Compiling wasmtime-internal-cranelift v49.0.7\n   Compiling wasmtime v49.0.7\nerror[E0432]: unresolved import `ha_operators::daemon_permission_op`\n --> crates/ha-server/tests/batch13_daemon_permission_blackbox.rs:1:19\n  |\n1 | use ha_operators::daemon_permission_op::{\n  |                   ^^^^^^^^^^^^^^^^^^^^ could not find `daemon_permission_op` in `ha_operators`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-server` (test \"batch13_daemon_permission_blackbox\") due to 1 previous error\nwarning: build failed, waiting for other jobs to finish...\n",
+    "ran_at": "2026-12-22T16:00:06Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --test batch13_daemon_permission_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest batch13_macos_catalog_plan_preserves_order_and_restart_delta ... ok\ntest batch13_activation_and_catalog_rows_are_unique_and_resolvable ... ok\ntest batch13_other_platform_catalog_uses_linux_permission_row ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/batch13-daemon-permission-tables-20261222/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.78s\n     Running tests/batch13_daemon_permission_whitebox.rs (target/debug/deps/batch13_daemon_permission_whitebox-6932eb81023942bb)\n",
+    "ran_at": "2026-12-22T16:02:22Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-server --test batch13_daemon_permission_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest batch13_activation_spec_message_renders_reveal_target ... ok\ntest batch13_daemon_permissions_probe_uses_catalog_rows ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/batch13-daemon-permission-tables-20261222/crates/ha-operators)\n   Compiling ha-server v0.1.0 (/Volumes/extension/worktrees/humanagent/batch13-daemon-permission-tables-20261222/crates/ha-server)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/batch13-daemon-permission-tables-20261222/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 25.45s\n     Running tests/batch13_daemon_permission_blackbox.rs (target/debug/deps/batch13_daemon_permission_blackbox-c79e8aa75ed40700)\n",
+    "ran_at": "2026-12-22T16:02:48Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 645,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 278,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T16:02:50Z",
+  "bug_bound_at": "2026-12-22T16:00:12Z",
+  "verified_at": "2026-12-22T16:02:50Z"
+}
