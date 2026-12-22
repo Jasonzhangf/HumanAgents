@@ -157,11 +157,13 @@ fn parse_node_override(obj: &Value) -> Result<NodeRouteOverride, String> {
     let mut ov = NodeRouteOverride::default();
     if let Some(m) = map.get("mode").and_then(Value::as_str) {
         let m_norm = m.trim().to_ascii_lowercase();
-        ov.mode = match m_norm.as_str() {
-            "auto" => Some(RouteSelectionMode::Auto),
-            "manual" => Some(RouteSelectionMode::Manual),
-            "" => None,
-            other => return Err(format!("invalid node mode `{other}`")),
+        ov.mode = if m_norm.is_empty() {
+            None
+        } else {
+            Some(
+                RouteSelectionMode::parse_loose(&m_norm)
+                    .ok_or_else(|| format!("invalid node mode `{m_norm}`"))?,
+            )
         };
     }
     if let Some(p) = map.get("pinnedTransport").and_then(Value::as_str) {
@@ -771,11 +773,9 @@ impl KernelRuntime {
     pub fn update_connection_route_policy(&self, body: &Value) -> Result<Value, String> {
         let mut policy = self.connection_routes.policy_snapshot();
         if let Some(m) = body.get("defaultMode").and_then(Value::as_str) {
-            policy.default_mode = match m.trim().to_ascii_lowercase().as_str() {
-                "auto" => RouteSelectionMode::Auto,
-                "manual" => RouteSelectionMode::Manual,
-                other => return Err(format!("invalid defaultMode `{other}`")),
-            };
+            let normalized = m.trim().to_ascii_lowercase();
+            policy.default_mode = RouteSelectionMode::parse_loose(&normalized)
+                .ok_or_else(|| format!("invalid defaultMode `{normalized}`"))?;
         }
         if let Some(prio) = body.get("defaultPriority") {
             if !prio.is_null() {

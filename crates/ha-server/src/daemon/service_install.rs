@@ -423,16 +423,15 @@ pub fn reconcile_auto_permissions(data_root: &Path) -> Value {
             "platformPolicy": policy,
         });
     }
-    for sub in ["releases", "logs", "tasks", "workspace", "security"] {
-        let p = data_root.join(sub);
+    for row in ha_operators::daemon_permission_op::daemon_auto_permission_dirs() {
+        let p = data_root.join(row.subdir);
         if let Err(err) = std::fs::create_dir_all(&p) {
             eprintln!("[ha-server][daemon] create_dir_all {} failed: {err}", p.display());
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = if sub == "security" { 0o700 } else { 0o755 };
-            if let Err(err) = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)) {
+            if let Err(err) = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(row.mode)) {
                 eprintln!("[ha-server][daemon] set_permissions {} failed: {err}", p.display());
             }
         }
