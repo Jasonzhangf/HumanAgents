@@ -9,13 +9,15 @@ use crate::micro_chips::action_bar_card::{render_chip_btn, ChipBtn};
 use crate::micro_chips::status_semantic::render_dot_label;
 use crate::ops::{
     classify_task_timeline_bucket, derive_task_actions, derive_task_semantic_dot, escape_html,
-    resolve_task_role_badge, task_dot_css_class, task_edge_css_class, task_status_short_label,
+    resolve_task_role_badge, task_dot_css_class, task_effective_dot_css_class,
+    task_effective_edge_css_class, task_effective_status_short_label, task_status_short_label,
     ui_l0_dom_projection, ui_l0_view_guard, FoldSet, TaskTimelineBucket, TaskTreeNode,
     UiL0DomProjection, UiL0ViewGuard, UiTaskAction, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
-use ha_types::{SubagentRole, TaskSnapshot};
+use ha_types::{AgentRuntimeStatus, SubagentRole, TaskSnapshot};
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
 pub struct TaskActionStripReq<'a>(pub &'a TaskSnapshot);
@@ -128,17 +130,24 @@ fn compact_timestamp(raw: &str) -> String {
     }
 }
 
-fn append_live_task_tree_level(out: &mut String, nodes: &[TaskTreeNode<'_>], compact: bool, depth: usize) {
+fn append_live_task_tree_level(
+    out: &mut String,
+    nodes: &[TaskTreeNode<'_>],
+    compact: bool,
+    depth: usize,
+    runtime_map: &BTreeMap<String, AgentRuntimeStatus>,
+) {
     if nodes.is_empty() {
         return;
     }
     out.push_str(r#"<div class="tree-children">"#);
     for node in nodes {
         let snap = node.task;
+        let rt = runtime_map.get(&snap.task_id).copied();
         let tid = escape_html(&snap.task_id);
         let title = escape_html(&snap.title);
-        let edge_cls = task_edge_css_class(snap);
-        let dot_cls = task_dot_css_class(snap);
+        let edge_cls = task_effective_edge_css_class(snap, rt);
+        let dot_cls = task_effective_dot_css_class(snap, rt);
         let (_, short_badge) = resolve_task_role_badge(snap);
         let role_mod = role_tag_modifier(snap, dot_cls);
         let title_mod = if dot_cls == "done" {
@@ -153,7 +162,7 @@ fn append_live_task_tree_level(out: &mut String, nodes: &[TaskTreeNode<'_>], com
             "alert" => " is-alert",
             _ => "",
         };
-        let status_lbl = escape_html(task_status_short_label(snap));
+        let status_lbl = escape_html(task_effective_status_short_label(snap, rt));
         let subline_html = if !compact {
             let ask_q = snap
                 .pending_ask
@@ -174,17 +183,27 @@ fn append_live_task_tree_level(out: &mut String, nodes: &[TaskTreeNode<'_>], com
             r#"<div class="tree-branch {edge_cls}"><button type="button" class="node-row" data-drill-task="{tid}"><span class="node-main"><span class="dot {dot_cls}"></span><span class="role-tag{role_mod}">{}</span><span style="min-width:0;"><span class="node-title{title_mod}">{title}</span>{subline_html}</span></span><span class="node-state{state_mod}">{status_lbl}</span></button>"#,
             escape_html(short_badge)
         ));
-        append_live_task_tree_level(out, &node.children, compact, depth + 1);
+        append_live_task_tree_level(out, &node.children, compact, depth + 1, runtime_map);
         out.push_str("</div>");
     }
     out.push_str("</div>");
 }
 
+/// Renders a recursive monochrome connector tree factoring in authoritative backend runtime status.
+pub fn render_live_task_tree_html_with_runtime(
+    nodes: &[TaskTreeNode<'_>],
+    compact: bool,
+    runtime_map: &BTreeMap<String, AgentRuntimeStatus>,
+) -> String {
+    let mut out = String::new();
+    append_live_task_tree_level(&mut out, nodes, compact, 0, runtime_map);
+    out
+}
+
 /// Renders a recursive monochrome connector tree for active/attention tasks.
 pub fn render_live_task_tree_html(nodes: &[TaskTreeNode<'_>], compact: bool) -> String {
-    let mut out = String::new();
-    append_live_task_tree_level(&mut out, nodes, compact, 0);
-    out
+    let empty = BTreeMap::new();
+    render_live_task_tree_html_with_runtime(nodes, compact, &empty)
 }
 
 fn append_history_children(out: &mut String, nodes: &[TaskTreeNode<'_>]) {

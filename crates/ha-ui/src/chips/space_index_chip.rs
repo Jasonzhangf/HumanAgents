@@ -11,13 +11,15 @@
 
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
-    render_count_pill, render_empty_group_notice, render_icon_whisper_pill, render_live_task_tree_html,
+    render_count_pill, render_empty_group_notice, render_icon_whisper_pill,
+    render_live_task_tree_html_with_runtime,
 };
 use crate::ops::{
     build_task_tree_nodes, classify_task_timeline_bucket, escape_html, is_role_always_visible,
     is_task_currently_active, resolve_role_display_label, resolve_role_display_row,
-    ui_l0_dom_projection, ui_l0_view_guard, PrimaryScene, TaskTimelineBucket, UiL0DomProjection,
-    UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+    resolve_space_project_header_state, resolve_space_role_header_state, ui_l0_dom_projection,
+    ui_l0_view_guard, PrimaryScene, TaskTimelineBucket, UiL0DomProjection, UiL0ViewGuard,
+    UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use crate::store::{AgentSessionEntry, UiV2AppStore};
 use appsdk_chip_compiler::compile_chips;
@@ -41,7 +43,7 @@ pub struct SpaceProjectTreeNodeVm {
     pub name: String,
     pub dot_cls: &'static str,
     pub state_cls: &'static str,
-    pub state_text: &'static str,
+    pub state_text: String,
     pub is_selected: bool,
     pub is_expanded: bool,
     pub priority_rank: u8,
@@ -86,17 +88,10 @@ fn role_sort_rank(role: &str) -> u8 {
         .unwrap_or(99)
 }
 
-fn role_bucket_metrics(tasks: &[&TaskSnapshot]) -> (bool, bool) {
-    let mut has_alert = false;
-    let mut has_live = false;
-    for task in tasks {
-        match classify_task_timeline_bucket(task) {
-            TaskTimelineBucket::Attention => has_alert = true,
-            TaskTimelineBucket::Active => has_live = true,
-            TaskTimelineBucket::History | TaskTimelineBucket::Archived => {}
-        }
-    }
-    (has_alert, has_live)
+fn role_has_alert(tasks: &[&TaskSnapshot]) -> bool {
+    tasks
+        .iter()
+        .any(|task| classify_task_timeline_bucket(task) == TaskTimelineBucket::Attention)
 }
 
 fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, String> {
@@ -151,21 +146,19 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         if owned.is_empty() && !is_active {
             continue;
         }
-        let (has_alert, has_live) = role_bucket_metrics(&owned);
-        let (edge_cls, state_cls, status_text) = if has_alert {
-            ("edge-alert", " is-alert", "待确认".to_string())
-        } else if has_live {
-            ("edge-live", " is-live", "运行中".to_string())
-        } else if is_active {
-            ("edge-done", "", "当前".to_string())
-        } else {
-            ("edge-done", "", "空闲".to_string())
-        };
+        let has_alert = role_has_alert(&owned);
+        let (edge_cls, state_cls, status_text_static) = resolve_space_role_header_state(
+            !owned.is_empty(),
+            is_active,
+            store.is_agent_slot_busy(&ag.key),
+            has_alert,
+        );
+        let status_text = status_text_static.to_string();
         let nested_task_tree_html = if owned.is_empty() {
             String::new()
         } else {
             let tree = build_task_tree_nodes(&owned);
-            render_live_task_tree_html(&tree, true)
+            render_live_task_tree_html_with_runtime(&tree, true, &store.task_runtime_status)
         };
         extra_global_agents.push(SpaceRoleTreeNodeVm {
             key: ag.key.clone(),
@@ -185,17 +178,12 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             .copied()
             .filter(|t| store.task_belongs_to_project(t, &proj.id))
             .collect();
-        let (tasks_alert, tasks_live) = role_bucket_metrics(&proj_active_tasks);
+        let tasks_alert = role_has_alert(&proj_active_tasks);
+        let working_count = proj_active_tasks
+            .iter()
+            .filter(|t| store.is_task_actually_working(t))
+            .count();
         let has_alert = proj.alert_count > 0 || tasks_alert;
-        let has_live = proj.running_count > 0 || tasks_live;
-
-        let (priority_rank, dot_cls, state_cls, state_text) = if has_alert {
-            (0, "alert", " is-alert", "待确认")
-        } else if has_live {
-            (1, "live", " is-live", "运行中")
-        } else {
-            (2, "idle", "", "空闲")
-        };
 
         let is_selected = store.scene == PrimaryScene::ProjectExplicitSession
             && store.active_project_id == proj.id;
@@ -203,6 +191,8 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         let is_expanded = store
             .folds
             .is_open_or(&fold_key, store.is_space_project_default_open(&proj.id));
+        let (priority_rank, dot_cls, state_cls, state_text) =
+            resolve_space_project_header_state(has_alert, working_count, is_expanded);
 
         let mut sorted_agents: Vec<&AgentSessionEntry> = proj.agents.iter().collect();
         sorted_agents.sort_by_key(|a| role_sort_rank(&a.role));
@@ -223,21 +213,19 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             for t in &owned {
                 assigned_task_ids.push(t.task_id.as_str());
             }
-            let (role_alert, role_live) = role_bucket_metrics(&owned);
-            let (edge_cls, role_state_cls, status_text) = if role_alert {
-                ("edge-alert", " is-alert", "待确认".to_string())
-            } else if role_live {
-                ("edge-live", " is-live", "运行中".to_string())
-            } else if is_cur_role {
-                ("edge-done", "", "当前".to_string())
-            } else {
-                ("edge-done", "", "空闲".to_string())
-            };
+            let role_alert = role_has_alert(&owned);
+            let (edge_cls, role_state_cls, status_text_static) = resolve_space_role_header_state(
+                !owned.is_empty(),
+                is_cur_role,
+                store.is_agent_slot_busy(&ag.key),
+                role_alert,
+            );
+            let status_text = status_text_static.to_string();
             let nested_task_tree_html = if owned.is_empty() {
                 String::new()
             } else {
                 let tree = build_task_tree_nodes(&owned);
-                render_live_task_tree_html(&tree, true)
+                render_live_task_tree_html_with_runtime(&tree, true, &store.task_runtime_status)
             };
             roles.push(SpaceRoleTreeNodeVm {
                 key: ag.key.clone(),
@@ -259,7 +247,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             String::new()
         } else {
             let tree = build_task_tree_nodes(&orphan_tasks);
-            render_live_task_tree_html(&tree, true)
+            render_live_task_tree_html_with_runtime(&tree, true, &store.task_runtime_status)
         };
 
         projects.push(SpaceProjectTreeNodeVm {
@@ -301,13 +289,20 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
 
 fn emit_role_branch_html(out: &mut String, role: &SpaceRoleTreeNodeVm) {
     let active_cls = if role.is_active { " is-active" } else { "" };
+    let state_html = if role.status_text.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<span class="node-state{}">{}</span>"#,
+            role.state_cls,
+            escape_html(&role.status_text)
+        )
+    };
     out.push_str(&format!(
-        r#"<div class="tree-branch {}"><button type="button" class="rail-role-btn{active_cls}" data-select-session="{}"><span>{}</span><span class="node-state{}">{}</span></button>{}</div>"#,
+        r#"<div class="tree-branch {}"><button type="button" class="rail-role-btn{active_cls}" data-select-session="{}"><span>{}</span>{state_html}</button>{}</div>"#,
         role.edge_cls,
         escape_html(&role.key),
         escape_html(&role.label),
-        role.state_cls,
-        escape_html(&role.status_text),
         role.nested_task_tree_html
     ));
 }
@@ -362,13 +357,20 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
             let fold_key = format!("space_proj:{}", proj.id);
             let esc_id = escape_html(&proj.id);
             let esc_name = escape_html(&proj.name);
+            let proj_state_html = if proj.state_text.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    r#"<span class="node-state{}">{}</span>"#,
+                    proj.state_cls,
+                    escape_html(&proj.state_text)
+                )
+            };
             out.push_str(&format!(
-                r#"<div class="rail-proj-wrap"><div class="rail-proj-head{head_cls}"><span class="rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="rail-proj-left" data-select-project="{esc_id}"><span class="dot {}"></span><span class="rail-proj-title">{esc_name}</span></button></span><span class="node-state{}">{}</span></div>"#,
+                r#"<div class="rail-proj-wrap"><div class="rail-proj-head{head_cls}"><span class="rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="rail-proj-left" data-select-project="{esc_id}"><span class="dot {}"></span><span class="rail-proj-title">{esc_name}</span></button></span>{proj_state_html}</div>"#,
                 escape_html(&fold_key),
                 proj.is_expanded,
-                proj.dot_cls,
-                proj.state_cls,
-                escape_html(proj.state_text)
+                proj.dot_cls
             ));
             if proj.is_expanded {
                 out.push_str(r#"<div class="tree-children">"#);

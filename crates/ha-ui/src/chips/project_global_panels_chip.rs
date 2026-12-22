@@ -24,7 +24,7 @@ use crate::micro_chips::{
     render_dot_label, render_empty_group_notice, render_empty_lane_notice,
     render_entity_action_card, render_fold_trigger, render_hairline_table,
     render_history_footer_link, render_history_task_tree_item_html,
-    render_inline_input_submit_row, render_live_task_tree_html, render_pill_tab_strip,
+    render_inline_input_submit_row, render_live_task_tree_html_with_runtime, render_pill_tab_strip,
     render_planar_group_box, render_sec_label, render_sec_label_raw, render_sec_label_spaced,
     render_task_action_card, render_tool_trace_fold, render_unified_diff_card, BatchTriageConfig,
     BentoTileSpec, ChipBtn, EntityCardSpec, InlineSubmitRowSpec, PlanarGroupRow, TabOption,
@@ -178,7 +178,7 @@ fn render_ceo_overview_pulse_tiles(store: &UiV2AppStore) -> String {
             .count();
         let live_count = p_active
             .iter()
-            .filter(|t| classify_task_timeline_bucket(t) == TaskTimelineBucket::Active)
+            .filter(|t| store.is_task_actually_working(t))
             .count();
         let proj_inbox_ap_count = store.approvals_for_project(&p.id).len();
         let approval_count = attn_count.max(p.alert_count as usize).max(proj_inbox_ap_count);
@@ -315,7 +315,11 @@ fn render_ceo_overview_pulse_tiles(store: &UiV2AppStore) -> String {
             }
             if !ep.active_tasks.is_empty() {
                 let tree = build_task_tree_nodes(&ep.active_tasks);
-                out.push_str(&render_live_task_tree_html(&tree, false));
+                out.push_str(&render_live_task_tree_html_with_runtime(
+                    &tree,
+                    false,
+                    &store.task_runtime_status,
+                ));
             } else {
                 out.push_str(
                     r#"<div class="ceo-tile-empty">暂无实时运行任务树，点击右上角进入原项目查看</div>"#,
@@ -573,7 +577,11 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                 if list.is_empty() {
                     out.push_str(&render_empty_lane_notice("当前泳道无任务"));
                 } else {
-                    out.push_str(&render_live_task_tree_html(&build_task_tree_nodes(list), false));
+                    out.push_str(&render_live_task_tree_html_with_runtime(
+                        &build_task_tree_nodes(list),
+                        false,
+                        &store.task_runtime_status,
+                    ));
                 }
             }
 
@@ -862,9 +870,10 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                     scoped_tasks.len().saturating_sub(active_overview_tasks.len());
                 if !active_overview_tasks.is_empty() {
                     out.push_str(&render_sec_label("当前进行中任务", "Active"));
-                    out.push_str(&render_live_task_tree_html(
+                    out.push_str(&render_live_task_tree_html_with_runtime(
                         &build_task_tree_nodes(&active_overview_tasks),
                         false,
+                        &store.task_runtime_status,
                     ));
                 }
                 if history_overview_count > 0 {

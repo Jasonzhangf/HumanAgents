@@ -23,6 +23,8 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.task_details.clear();
     store.active_intakes.clear();
     store.task_live_telemetry.clear();
+    store.task_runtime_status.clear();
+    store.agent_runtime_status.clear();
     store.pending_submission = None;
     store.tickets.clear();
     store.patrol_items.clear();

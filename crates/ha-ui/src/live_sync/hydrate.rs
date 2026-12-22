@@ -360,6 +360,43 @@ pub(crate) fn hydrate_active_intakes(store: &mut UiV2AppStore, val: &Value) {
     store.active_intakes = next;
 }
 
+pub(crate) fn parse_agent_runtime_status(raw: &str) -> Option<ha_types::AgentRuntimeStatus> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "busy" => Some(ha_types::AgentRuntimeStatus::Busy),
+        "idle" => Some(ha_types::AgentRuntimeStatus::Idle),
+        "offline" => Some(ha_types::AgentRuntimeStatus::Offline),
+        _ => None,
+    }
+}
+
+pub(crate) fn extract_task_runtime_status(outer: &Value) -> Option<(String, ha_types::AgentRuntimeStatus)> {
+    let v = outer.get("snapshot").unwrap_or(outer);
+    let task_id = str_or(v, "taskId", "task_id")?.to_string();
+    let rt_raw = str_or(outer, "runtimeStatus", "runtime_status")
+        .or_else(|| str_or(v, "runtimeStatus", "runtime_status"))?;
+    let rt = parse_agent_runtime_status(rt_raw)?;
+    Some((task_id, rt))
+}
+
+pub(crate) fn hydrate_projection_runtime_statuses(store: &mut UiV2AppStore, val: &Value) {
+    let Some(agents_obj) = val
+        .get("projection")
+        .and_then(|p| p.get("agents"))
+        .and_then(Value::as_object)
+    else {
+        return;
+    };
+    let mut next = BTreeMap::new();
+    for (ak, info) in agents_obj {
+        if let Some(rt_raw) = str_or(info, "runtimeStatus", "runtime_status") {
+            if let Some(rt) = parse_agent_runtime_status(rt_raw) {
+                next.insert(ak.clone(), rt);
+            }
+        }
+    }
+    store.agent_runtime_status = next;
+}
+
 pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
     let tasks: Vec<ha_types::TaskSnapshot> = store
         .sse_store
@@ -368,6 +405,7 @@ pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
         .filter(|t| !t.archived)
         .cloned()
         .collect();
+    let task_rt = store.task_runtime_status.clone();
     for proj in &mut store.projects {
         let mut running = 0u32;
         let mut alert_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -375,9 +413,9 @@ pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
             if !ha_types::shared_task_in_project_scope(t, &proj.id) {
                 continue;
             }
-            if matches!(
-                t.status,
-                TaskStatus::Running | TaskStatus::Queued | TaskStatus::Created
+            if crate::ops::is_task_runtime_actively_working(
+                t,
+                task_rt.get(&t.task_id).copied(),
             ) {
                 running = running.saturating_add(1);
             }
@@ -990,24 +1028,31 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
     }
 
     hydrate_active_intakes(store, val);
+    hydrate_projection_runtime_statuses(store, val);
 
     let arr_opt = val
         .get("tasks")
         .or_else(|| val.get("activeTasks"))
         .and_then(Value::as_array);
     let Some(arr) = arr_opt else {
+        recompute_project_task_counts(store);
         return;
     };
     let seq = val.get("tasksVersion").and_then(Value::as_u64);
     let mut parsed = Vec::new();
+    let mut next_task_rt = BTreeMap::new();
     for item in arr {
         if let Some((tid, tele)) = extract_task_live_telemetry(item) {
             merge_task_live_telemetry(store, tid, tele);
+        }
+        if let Some((tid, rt)) = extract_task_runtime_status(item) {
+            next_task_rt.insert(tid, rt);
         }
         if let Some(snap) = project_task_snapshot_value(item) {
             parsed.push(snap);
         }
     }
+    store.task_runtime_status = next_task_rt;
     store.live_tasks_hydrated = true;
     store.sse_store.replace_all_tasks(seq, parsed);
     recompute_project_task_counts(store);
