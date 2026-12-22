@@ -25,7 +25,6 @@ use tokio::sync::Notify;
 #[derive(Clone)]
 enum MockLlmReply {
     Json(Value),
-    Error(StatusCode),
     /// Waits on a notify (or timeout) before replying — used to test real in-flight `POST /stop`.
     WaitThenJson {
         started: Arc<Notify>,
@@ -47,7 +46,6 @@ async fn mock_responses_handler(
     st.requests.lock().unwrap().push(req_body);
     let next = st.replies.lock().unwrap().pop_front();
     match next {
-        Some(MockLlmReply::Error(status)) => (status, "PRIVATE_UPSTREAM").into_response(),
         Some(MockLlmReply::Json(body)) => (StatusCode::OK, Json(body)).into_response(),
         Some(MockLlmReply::WaitThenJson {
             started,
