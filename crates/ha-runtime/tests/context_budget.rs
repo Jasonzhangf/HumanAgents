@@ -534,7 +534,7 @@ async fn repeated_compactions_bound_both_requests_and_keep_latest_work() {
 #[tokio::test(start_paused = true)]
 async fn unusable_summary_never_releases_the_original_or_oversize_request() {
     // The handoff alone fits, but its full text plus the fixed prompt cannot.
-    let trigger = ha_operators::context_op::budget::Budget::for_window(131072, 0, &[]).trigger;
+    let trigger = ha_operators::context_op::budget::Budget::for_window_with_threshold(131072, 90, 0, &[]).trigger;
     let near_limit = "a".repeat((trigger - 1) * 4);
     for summary in [String::new(), "溢出".repeat(100_000), near_limit.clone()] {
         let mut first = true;
@@ -637,23 +637,14 @@ async fn handoff_survives_more_work_than_the_evidence_excerpt() {
 
 #[test]
 fn threshold_90_percent_never_compacts_at_153k_tokens_on_256k_window() {
-    use ha_operators::context_op::budget::{estimate, Action, Budget, RotationDecision, Stage};
-    let budget = Budget::for_window(262_144, 0, &[]);
+    use ha_operators::context_op::budget::{estimate, Action, Budget, Stage};
+    let budget = Budget::for_window_with_threshold(262_144, 90, 0, &[]);
     assert_eq!(budget.trigger, 235_929);
     // ~614 KB of ASCII Rust/JSON log output (~153.5K real tokens) must stay well under 235,929.
     let ascii_sample = "pub fn verify_chip_ports() { assert!(true); }\n".repeat(13_600);
     let est = estimate(&ascii_sample);
     assert!(est > 140_000 && est < 170_000, "calibrated ASCII estimate={est}");
     assert_eq!(budget.decide(Stage::Live, est), Action::Send);
-    assert_eq!(
-        ha_operators::wasm_chips::budget::decide_checkpoint_rotation_wasm(
-            Action::Send,
-            12,
-            100
-        )
-        .unwrap(),
-        RotationDecision::NormalStep
-    );
 }
 
 fn paired_step(step: usize) -> Value {

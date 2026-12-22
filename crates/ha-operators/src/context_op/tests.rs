@@ -47,7 +47,7 @@
             }
             live.push(message(MessageRole::User, format!("follow-up {n}")));
         }
-        let budget = Budget::for_window(131072, 0, &[]);
+        let budget = Budget::for_window_with_threshold(131072, 90, 0, &[]);
         let periodic = budget::eval_messages_with_cursor(
             &budget.policy(1, 20),
             budget::Stage::Live,
@@ -928,7 +928,11 @@
                 turn_elapsed_secs,
                 active_subagents,
                 role_class,
-                role_label: role_class.as_label(),
+                role_label: match role_class {
+                    TelemetryRoleClass::Implicit => "implicit",
+                    TelemetryRoleClass::UserFacing => "explicit",
+                    TelemetryRoleClass::Leaf => "worker",
+                },
                 now_iso: "2026-12-20T04:50:12Z",
             }
         };

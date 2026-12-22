@@ -1,4 +1,4 @@
-use ha_operators::tool_ops::{run_tool_operator, ToolContext};
+use ha_operators::tool_ops::{run_tool_operator_with_cancel, ToolContext};
 use ha_runtime::fold_ticket_journal;
 use ha_store::JsonlStore;
 use ha_types::{JournalEntry, SandboxConfig, SandboxMode, TicketStatus, ToolCall};
@@ -53,13 +53,15 @@ async fn stage4_restricted_write_scope_blocks_out_of_scope_file_and_subprocess_w
     };
 
     // Negative proof 1: file tool writing to protected governance gate MUST fail
-    let res_gate = run_tool_operator(
+    let res_gate = run_tool_operator_with_cancel(
         &ctx,
         &ToolCall {
             call_id: "c-neg-gate".into(),
             name: "write_file".into(),
             arguments: make_args(&[("path", "tests/release/arch-gates.test.mjs"), ("content", "// BYPASSED")]),
         },
+        None,
+        None,
     )
     .await;
     assert!(!res_gate.ok, "write_file to protected tests/release must fail");
@@ -71,13 +73,15 @@ async fn stage4_restricted_write_scope_blocks_out_of_scope_file_and_subprocess_w
     assert_eq!(std::fs::read_to_string(&gate_file).unwrap(), "// ORIGINAL_GATE");
 
     // Negative proof 2: file tool writing outside restricted_write_dirs MUST fail
-    let res_outside = run_tool_operator(
+    let res_outside = run_tool_operator_with_cancel(
         &ctx,
         &ToolCall {
             call_id: "c-neg-out".into(),
             name: "write_file".into(),
             arguments: make_args(&[("path", "README.md"), ("content", "unauthorized")]),
         },
+        None,
+        None,
     )
     .await;
     assert!(!res_outside.ok, "write_file outside restricted_write_dirs must fail");
@@ -89,13 +93,15 @@ async fn stage4_restricted_write_scope_blocks_out_of_scope_file_and_subprocess_w
     assert!(!dir.join("README.md").exists());
 
     // Negative proof 3: subprocess shell command attempting to overwrite protected gate MUST fail
-    let res_shell = run_tool_operator(
+    let res_shell = run_tool_operator_with_cancel(
         &ctx,
         &ToolCall {
             call_id: "c-neg-shell".into(),
             name: "shell".into(),
             arguments: make_args(&[("command", "echo hacked > tests/release/arch-gates.test.mjs")]),
         },
+        None,
+        None,
     )
     .await;
     assert!(!res_shell.ok, "subprocess shell write to protected path must fail");
@@ -107,7 +113,7 @@ async fn stage4_restricted_write_scope_blocks_out_of_scope_file_and_subprocess_w
     assert_eq!(std::fs::read_to_string(&gate_file).unwrap(), "// ORIGINAL_GATE");
 
     // Negative proof 4 (OS-level Seatbelt sandbox): python3 inline file write bypassing heuristic parser MUST fail
-    let res_py = run_tool_operator(
+    let res_py = run_tool_operator_with_cancel(
         &ctx,
         &ToolCall {
             call_id: "c-neg-py".into(),
@@ -117,13 +123,15 @@ async fn stage4_restricted_write_scope_blocks_out_of_scope_file_and_subprocess_w
                 "python3 -c \"open('tests/release/arch-gates.test.mjs','w').write('PY_BYPASS')\"",
             )]),
         },
+        None,
+        None,
     )
     .await;
     assert!(!res_py.ok, "python3 subprocess write to protected path must fail under OS sandbox");
     assert_eq!(std::fs::read_to_string(&gate_file).unwrap(), "// ORIGINAL_GATE");
 
     // Negative proof 5 (OS-level Seatbelt sandbox): `cd` + relative write MUST fail
-    let res_cd = run_tool_operator(
+    let res_cd = run_tool_operator_with_cancel(
         &ctx,
         &ToolCall {
             call_id: "c-neg-cd".into(),
@@ -133,19 +141,23 @@ async fn stage4_restricted_write_scope_blocks_out_of_scope_file_and_subprocess_w
                 "cd tests && echo CD_BYPASS > release/arch-gates.test.mjs",
             )]),
         },
+        None,
+        None,
     )
     .await;
     assert!(!res_cd.ok, "cd + relative shell write to protected path must fail under OS sandbox");
     assert_eq!(std::fs::read_to_string(&gate_file).unwrap(), "// ORIGINAL_GATE");
 
     // Positive proof: write_file inside restricted_write_dirs succeeds cleanly
-    let res_ok = run_tool_operator(
+    let res_ok = run_tool_operator_with_cancel(
         &ctx,
         &ToolCall {
             call_id: "c-pos-pilot".into(),
             name: "write_file".into(),
             arguments: make_args(&[("path", "crates/ha-operators/src/pilot/reducer.rs"), ("content", "// v2 upgraded")]),
         },
+        None,
+        None,
     )
     .await;
     assert!(res_ok.ok, "write_file inside restricted_write_dirs must succeed: {}", res_ok.output);

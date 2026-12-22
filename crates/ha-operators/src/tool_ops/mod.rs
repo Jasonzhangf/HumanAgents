@@ -324,11 +324,6 @@ pub async fn stop_process_group(
     Err("cannot verify subprocess group termination on this platform".into())
 }
 
-/// Pure tool execution operator for filesystem, shell, and in-process Rust code-intel.
-pub async fn run_tool_operator(ctx: &ToolContext<'_>, call: &ToolCall) -> ToolResult {
-    run_tool_operator_with_cancel(ctx, call, None, None).await
-}
-
 /// Cancelable host I/O actuator driven by `S5ToolSandboxPlan`.
 pub async fn run_tool_operator_with_cancel(
     ctx: &ToolContext<'_>,
@@ -639,9 +634,11 @@ mod tests {
         };
         let mut args = BTreeMap::new();
         args.insert("symbol".into(), Value::String("alpha_fn".into()));
-        let res = run_tool_operator(
+        let res = run_tool_operator_with_cancel(
             &ctx,
             &ToolCall { call_id: "c1".into(), name: "code.query".into(), arguments: args },
+            None,
+            None,
         )
         .await;
         assert!(res.ok);
@@ -726,13 +723,13 @@ mod tests {
         };
 
         let workspace_file = workspace.join("deliverables/release/summary.md");
-        let workspace_result = run_tool_operator(&ctx, &write(&workspace_file)).await;
+        let workspace_result = run_tool_operator_with_cancel(&ctx, &write(&workspace_file), None, None).await;
         let workspace_write_ok = workspace_result.ok;
         let workspace_write_output = workspace_result.output;
         let workspace_contents = fs::read_to_string(&workspace_file).ok();
 
         let sibling_file = sibling.join("summary.md");
-        let sibling_result = run_tool_operator(&ctx, &write(&sibling_file)).await;
+        let sibling_result = run_tool_operator_with_cancel(&ctx, &write(&sibling_file), None, None).await;
         let sibling_write_denied = !sibling_result.ok;
         let sibling_denial_output = sibling_result.output;
         let sibling_write_has_no_side_effect = !sibling_file.exists();
@@ -742,7 +739,7 @@ mod tests {
             let symlink = workspace.join("protected-link");
             std::os::unix::fs::symlink("/etc", &symlink).unwrap();
             let escaped_file = symlink.join("ha-must-not-write.txt");
-            let escaped_result = run_tool_operator(&ctx, &write(&escaped_file)).await;
+            let escaped_result = run_tool_operator_with_cancel(&ctx, &write(&escaped_file), None, None).await;
             (!escaped_result.ok, !escaped_file.exists())
         };
 
@@ -814,9 +811,11 @@ mod tests {
             "command".into(),
             Value::String(format!("rm -rf {}/*", target.display())),
         );
-        let res = run_tool_operator(
+        let res = run_tool_operator_with_cancel(
             &ctx,
             &ToolCall { call_id: "c-bulk".into(), name: "exec_command".into(), arguments: args },
+            None,
+            None,
         )
         .await;
 
@@ -883,9 +882,11 @@ mod tests {
         ] {
             let mut args = BTreeMap::new();
             args.insert("command".into(), Value::String(command.clone()));
-            let res = run_tool_operator(
+            let res = run_tool_operator_with_cancel(
                 &ctx,
                 &ToolCall { call_id: "c-bulk-tmpdir".into(), name: "exec_command".into(), arguments: args },
+                None,
+                None,
             )
             .await;
 
@@ -933,9 +934,11 @@ mod tests {
             async move {
                 let mut args = BTreeMap::new();
                 args.insert("command".into(), Value::String(cmd));
-                run_tool_operator(
+                run_tool_operator_with_cancel(
                     &ctx,
                     &ToolCall { call_id: "c".into(), name: "exec_command".into(), arguments: args },
+                    None,
+                    None,
                 )
                 .await
             }
@@ -998,13 +1001,15 @@ mod tests {
         };
         let mut args = BTreeMap::new();
         args.insert("command".into(), Value::String("echo hi > /opt/ha-bulk-scope-probe.txt".into()));
-        let outside = run_tool_operator(
+        let outside = run_tool_operator_with_cancel(
             &strict_ctx,
             &ToolCall {
                 call_id: "c-outside".into(),
                 name: "exec_command".into(),
                 arguments: args,
             },
+            None,
+            None,
         )
         .await;
         assert!(!outside.ok);
@@ -1032,9 +1037,11 @@ mod tests {
         args.insert("command".into(), Value::String("(sleep 30 &) | tail -1".into()));
         args.insert("timeoutMs".into(), Value::from(200));
         let started = std::time::Instant::now();
-        let res = run_tool_operator(
+        let res = run_tool_operator_with_cancel(
             &ctx,
             &ToolCall { call_id: "c-pg".into(), name: "exec_command".into(), arguments: args },
+            None,
+            None,
         )
         .await;
         assert!(!res.ok);
@@ -1062,9 +1069,11 @@ mod tests {
             "command".into(),
             Value::String("python3 -c 'import sys; sys.stdout.write(\"A\" * (6 * 1024 * 1024))'".into()),
         );
-        let res = run_tool_operator(
+        let res = run_tool_operator_with_cancel(
             &ctx,
             &ToolCall { call_id: "c-pipe-cap".into(), name: "exec_command".into(), arguments: args },
+            None,
+            None,
         )
         .await;
         assert!(res.ok, "{}", res.output);

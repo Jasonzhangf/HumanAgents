@@ -141,10 +141,6 @@ impl Budget {
         Self::for_window_with_threshold(window, threshold_percent, thinking, tools)
     }
 
-    pub fn for_window(window: usize, thinking: usize, tools: &[ToolDefinition]) -> Self {
-        Self::for_window_with_threshold(window, 90, thinking, tools)
-    }
-
     pub fn for_window_with_threshold(
         window: usize,
         threshold_percent: usize,

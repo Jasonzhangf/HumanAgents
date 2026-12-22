@@ -532,7 +532,7 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
         is_runtime_data_root: false,
     };
     let writable_path = workspace.join("neighbor.swift");
-    let writable = ha_operators::tool_ops::run_tool_operator(
+    let writable = ha_operators::tool_ops::run_tool_operator_with_cancel(
         &tool_context,
         &ha_types::ToolCall {
             call_id: "workspace-write-allowed".into(),
@@ -544,13 +544,15 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
                 .into_iter()
                 .collect(),
         },
+        None,
+        None,
     )
     .await;
     assert!(writable.ok, "a file in the assigned worktree must be writable: {}", writable.output);
     assert!(writable_path.is_file(), "the allowed write must have its expected effect");
 
     let protected_path = protected_dir.join("blocked.swift");
-    let blocked = ha_operators::tool_ops::run_tool_operator(
+    let blocked = ha_operators::tool_ops::run_tool_operator_with_cancel(
         &tool_context,
         &ha_types::ToolCall {
             call_id: "workspace-write-blocked".into(),
@@ -562,6 +564,8 @@ async fn blackbox_bug_0024_debug_context_matches_runtime_role_tools_and_prompt()
                 .into_iter()
                 .collect(),
         },
+        None,
+        None,
     )
     .await;
     assert!(!blocked.ok, "a protected path in the assigned worktree must stay read-only");

@@ -72,7 +72,7 @@ mod tests {
         name: &str,
         args: serde_json::Value,
     ) -> ha_types::ToolResult {
-        super::super::run_tool_operator(
+        super::super::run_tool_operator_with_cancel(
             &ToolContext {
                 task_id: "test",
                 agent_key: None,
@@ -86,6 +86,8 @@ mod tests {
                 name: name.into(),
                 arguments: serde_json::from_value(args).unwrap(),
             },
+            None,
+            None,
         )
         .await
     }

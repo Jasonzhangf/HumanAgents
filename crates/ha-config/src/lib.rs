@@ -38,6 +38,26 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
 
+    fn allowed_tools_for_role(role: ha_types::ConsoleAgentRole) -> &'static [&'static str] {
+        authorized_tools_for_mask(match role {
+            ha_types::ConsoleAgentRole::Ceo => RoleSurfaceMask::CEO,
+            ha_types::ConsoleAgentRole::Explicit => RoleSurfaceMask::EXPLICIT,
+            ha_types::ConsoleAgentRole::Patrol => RoleSurfaceMask::PATROL,
+            ha_types::ConsoleAgentRole::Implicit => RoleSurfaceMask::IMPLICIT,
+            ha_types::ConsoleAgentRole::Memory => RoleSurfaceMask::MEMORY,
+            ha_types::ConsoleAgentRole::Auditor => RoleSurfaceMask::AUDITOR,
+            ha_types::ConsoleAgentRole::TechMaster => RoleSurfaceMask::TECH_MASTER,
+        })
+    }
+
+    fn model_exposed_tools(mask: RoleSurfaceMask) -> Vec<&'static str> {
+        OPERATION_CONTRACT_TABLE
+            .iter()
+            .filter(|row| row.expose_to_model && row.roles.contains(mask))
+            .map(|row| row.name)
+            .collect()
+    }
+
     #[test]
     fn builtin_skills_have_valid_frontmatter_and_no_legacy_gp_mvp() {
         let entries = builtin_skill_entries();
@@ -144,7 +164,7 @@ mod tests {
             ConsoleAgentRole::Implicit,
             ConsoleAgentRole::Memory,
         ] {
-            let tools = default_allowed_tools(role);
+            let tools = allowed_tools_for_role(role);
             for h in human_only {
                 assert!(
                     !tools.contains(&h),
@@ -185,7 +205,7 @@ mod tests {
             ConsoleAgentRole::Patrol,
             ConsoleAgentRole::Memory,
         ] {
-            let tools = default_allowed_tools(role);
+            let tools = allowed_tools_for_role(role);
             if tools.contains(&"approval.approve") {
                 for req in ["approval.reject", "approval.escalate"] {
                     assert!(
@@ -199,7 +219,7 @@ mod tests {
         // CEO forbids workspace write tools while Explicit (gated dynamically at runtime when busy)
         // and Implicit allow workspace write tools for low-risk / L0 direct execution.
         for role in [ConsoleAgentRole::Explicit, ConsoleAgentRole::Ceo] {
-            let tools = default_allowed_tools(role);
+            let tools = allowed_tools_for_role(role);
             for required in [
                 "ask.user",
                 "approval.approve",
@@ -217,17 +237,17 @@ mod tests {
         }
         for forbidden in ["write_file", "edit_file"] {
             assert!(
-                !default_allowed_tools(ConsoleAgentRole::Ceo).contains(&forbidden),
+                !allowed_tools_for_role(ConsoleAgentRole::Ceo).contains(&forbidden),
                 "Ceo must NOT expose workspace write tool `{forbidden}`"
             );
         }
         for allowed in ["write_file", "edit_file"] {
             assert!(
-                default_allowed_tools(ConsoleAgentRole::Explicit).contains(&allowed),
+                allowed_tools_for_role(ConsoleAgentRole::Explicit).contains(&allowed),
                 "Explicit base contract must include `{allowed}` for idle low-risk direct edits"
             );
             assert!(
-                default_allowed_tools(ConsoleAgentRole::Implicit).contains(&allowed),
+                allowed_tools_for_role(ConsoleAgentRole::Implicit).contains(&allowed),
                 "Implicit must expose `{allowed}` for L0 solo direct execution"
             );
         }
@@ -249,7 +269,7 @@ mod tests {
             ConsoleAgentRole::TechMaster,
         ] {
             assert!(
-                default_allowed_tools(role).contains(&"plan.update"),
+                allowed_tools_for_role(role).contains(&"plan.update"),
                 "console role {role:?} must expose `plan.update`"
             );
         }
@@ -288,7 +308,7 @@ mod tests {
                 "surface {mask:?} must authorize `plan.update`"
             );
             assert!(
-                crate::tools::model_exposed_tools_for_mask(mask).contains(&"plan.update"),
+                model_exposed_tools(mask).contains(&"plan.update"),
                 "surface {mask:?} must expose `plan.update` to model"
             );
         }
@@ -298,7 +318,7 @@ mod tests {
             crate::op_contract_table::RoleSurfaceMask::EXPLICIT,
         ] {
             assert!(
-                crate::tools::model_exposed_tools_for_mask(mgr_mask).contains(&"task.set_title"),
+                model_exposed_tools(mgr_mask).contains(&"task.set_title"),
                 "surface {mgr_mask:?} must expose `task.set_title` to model"
             );
         }
@@ -311,7 +331,7 @@ mod tests {
             crate::op_contract_table::RoleSurfaceMask::AUDITOR,
         ] {
             assert!(
-                !crate::tools::model_exposed_tools_for_mask(non_mgr_mask).contains(&"task.set_title"),
+                !model_exposed_tools(non_mgr_mask).contains(&"task.set_title"),
                 "surface {non_mgr_mask:?} must NOT expose `task.set_title` to model"
             );
         }
@@ -629,23 +649,23 @@ model = "claude-sonnet-4-6"
         assert!(!dir.join("skills/internal-tools/implicit.md").exists());
 
         // Role tool parity checks
-        let ceo_tools = default_allowed_tools(ha_types::ConsoleAgentRole::Ceo);
+        let ceo_tools = allowed_tools_for_role(ha_types::ConsoleAgentRole::Ceo);
         assert!(ceo_tools.contains(&"remote.exec") && ceo_tools.contains(&"node.upgrade"));
         let ceo_prompt = prompt_profile(ha_types::ConsoleAgentRole::Ceo, None).prompt;
         assert!(ceo_prompt.contains("global:implicit"));
         assert!(ceo_prompt.contains("ask.user(mode=\"spec_confirm\""));
         assert!(ceo_prompt.contains("swarm.spawn("));
         assert!(ceo_prompt.contains("code.search"));
-        let imp_tools = default_allowed_tools(ha_types::ConsoleAgentRole::Implicit);
+        let imp_tools = allowed_tools_for_role(ha_types::ConsoleAgentRole::Implicit);
         assert!(imp_tools.contains(&"permission.request") && !imp_tools.contains(&"task.close"));
         let worker_tools = authorized_tools_for_mask(RoleSurfaceMask::SUB_WORKER);
         assert!(worker_tools.contains(&"permission.request"));
         assert!(worker_tools.contains(&"image.generate"));
         assert!(worker_tools.contains(&"file.deliver"));
         assert!(!worker_tools.contains(&"bug.create") && !worker_tools.contains(&"bug.update"));
-        let worker_hot = model_exposed_tools_for_mask(RoleSurfaceMask::SUB_WORKER);
+        let worker_hot = model_exposed_tools(RoleSurfaceMask::SUB_WORKER);
         assert!(worker_hot.contains(&"image.generate"));
-        let reviewer_hot = model_exposed_tools_for_mask(RoleSurfaceMask::SUB_REVIEWER);
+        let reviewer_hot = model_exposed_tools(RoleSurfaceMask::SUB_REVIEWER);
         assert!(!reviewer_hot.contains(&"image.generate"));
         assert!(!reviewer_hot.contains(&"file.deliver"));
         assert_eq!(
@@ -761,7 +781,7 @@ model = "claude-sonnet-4-6"
                 .any(|(name, body)| *name == "tech-master-workbench" && body.contains("name: tech-master-workbench"))
         );
 
-        let standalone_tools = default_allowed_tools(ConsoleAgentRole::TechMaster);
+        let standalone_tools = allowed_tools_for_role(ConsoleAgentRole::TechMaster);
         let sub_tools = authorized_tools_for_mask(RoleSurfaceMask::SUB_TECH_MASTER);
         for required in ["read_file", "write_file", "edit_file", "exec_command", "code.query", "remote.exec", "browser.op", "checkpoint.save", "turn.end"] {
             assert!(standalone_tools.contains(&required), "TECH_MASTER missing `{required}`");
@@ -802,7 +822,7 @@ model = "claude-sonnet-4-6"
             assert!(standalone_tools.contains(&evo), "TECH_MASTER missing `{evo}`");
             assert!(sub_tools.contains(&evo), "SUB_TECH_MASTER missing `{evo}`");
             assert!(
-                !model_exposed_tools_for_mask(RoleSurfaceMask::TECH_MASTER)
+                !model_exposed_tools(RoleSurfaceMask::TECH_MASTER)
                     .iter()
                     .any(|t| *t == evo)
                     || lookup_op_contract(evo).is_some_and(|r| r.hot_roles == RoleSurfaceMask::NONE),
@@ -946,7 +966,7 @@ model = "claude-sonnet-4-6"
             for tool in ["user.reply", "user.present"] {
                 assert!(
                     !authorized_tools_for_mask(mask).contains(&tool)
-                        && !model_exposed_tools_for_mask(mask).contains(&tool),
+                        && !model_exposed_tools(mask).contains(&tool),
                     "non-user-facing mask {mask:?} must not expose `{tool}`"
                 );
             }
@@ -1031,7 +1051,7 @@ model = "claude-sonnet-4-6"
             ] {
                 assert!(
                     authorized_tools_for_mask(allowed).contains(&mut_tool)
-                        && model_exposed_tools_for_mask(allowed).contains(&mut_tool),
+                        && model_exposed_tools(allowed).contains(&mut_tool),
                     "{mut_tool} must be exposed to {allowed:?}"
                 );
             }

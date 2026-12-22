@@ -298,23 +298,6 @@ pub struct ZombieCoordFacts {
     pub cooldown_elapsed: bool,
 }
 
-impl ZombieCoordFacts {
-    pub const fn internal_blocked(
-        has_live_adjudication: bool,
-        prev_attempts: u32,
-        cooldown_elapsed: bool,
-    ) -> Self {
-        Self {
-            requires_human: false,
-            human_wait_ceo_timeout_eligible: false,
-            human_wait_ceo_second_timeout_eligible: false,
-            has_live_adjudication,
-            prev_attempts,
-            cooldown_elapsed,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ZombieCoordAttemptCount {
     Any,
@@ -1591,16 +1574,24 @@ mod tests {
             ZombieCoordOp::EscalateHumanSecondTimeoutToCeo
         );
 
-        let first = ZombieCoordFacts::internal_blocked(false, 0, true);
+        let internal = |has_live_adjudication, prev_attempts, cooldown_elapsed| ZombieCoordFacts {
+            requires_human: false,
+            human_wait_ceo_timeout_eligible: false,
+            human_wait_ceo_second_timeout_eligible: false,
+            has_live_adjudication,
+            prev_attempts,
+            cooldown_elapsed,
+        };
+        let first = internal(false, 0, true);
         assert_eq!(evaluate_zombie_coord_step(&first).1, ZombieCoordOp::WakeOwner);
 
-        let cooling = ZombieCoordFacts::internal_blocked(false, 1, false);
+        let cooling = internal(false, 1, false);
         assert_eq!(evaluate_zombie_coord_step(&cooling).1, ZombieCoordOp::Noop);
 
-        let second = ZombieCoordFacts::internal_blocked(false, 1, true);
+        let second = internal(false, 1, true);
         assert_eq!(evaluate_zombie_coord_step(&second).1, ZombieCoordOp::WakeOwner);
 
-        let exhausted = ZombieCoordFacts::internal_blocked(false, 2, true);
+        let exhausted = internal(false, 2, true);
         assert_eq!(
             evaluate_zombie_coord_step(&exhausted).1,
             ZombieCoordOp::ConvergeFailed

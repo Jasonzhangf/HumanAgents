@@ -186,7 +186,7 @@ use super::capture::*;
         let (_data_tmp, ws_tmp, rt, tid, _explicit_key, agent_key) =
             setup_runtime_and_task("single-track-auto", Some(SubagentRole::Worker));
         assert_eq!(rt.exec_sync_grace_ms(), DEFAULT_EXEC_SYNC_GRACE_MS);
-        rt.set_exec_sync_grace_ms(150);
+        rt.exec_sync_grace_ms.store(150, Ordering::Relaxed);
 
         let snap = rt.get_task(&tid).unwrap().snapshot;
         let (_abort_tx, mut abort_rx) = watch::channel(false);
@@ -442,7 +442,7 @@ use super::capture::*;
         let (_data_tmp, ws_tmp, rt, tid, _explicit_key, agent_key) =
             setup_runtime_and_task("batch", Some(SubagentRole::Worker));
         rt.restarting_freeze.store(true, Ordering::Relaxed);
-        rt.set_managed_exec_coalesce_window_ms(350);
+        rt.managed_exec_coalesce_window_ms.store(350, Ordering::Relaxed);
 
         let snap = rt.get_task(&tid).unwrap().snapshot;
         let (_abort_tx, mut abort_rx) = watch::channel(false);
@@ -537,7 +537,7 @@ use super::capture::*;
     async fn managed_exec_wake_policy_all_waits_for_slow_sibling_past_coalesce_window() {
         let (_data_tmp, ws_tmp, rt, tid, _explicit_key, agent_key) =
             setup_runtime_and_task("wait-all", Some(SubagentRole::Worker));
-        rt.set_managed_exec_coalesce_window_ms(120);
+        rt.managed_exec_coalesce_window_ms.store(120, Ordering::Relaxed);
 
         let snap = rt.get_task(&tid).unwrap().snapshot;
         let (_abort_tx, mut abort_rx) = watch::channel(false);

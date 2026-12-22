@@ -2,6 +2,16 @@ use super::*;
 use ha_types::{default_explicit_agent_for_project, default_implicit_agent_for_project, TaskKind};
 use serde_json::json;
 
+fn default_swarm_policy() -> ProjectSwarmConcurrencyPolicy {
+    crate::fsm::evaluate_project_swarm_concurrency_policy(
+        &ha_types::ProjectConcurrencyConfig {
+            high_concurrency: true,
+            max_concurrency: 17,
+            berserk_mode: false,
+        },
+    )
+}
+
 fn sample_snap(task_id: &str, proj: &str, agent: &str) -> TaskSnapshot {
     serde_json::from_value(json!({
         "taskId": task_id,
@@ -56,7 +66,9 @@ fn expand_swarm_spawn_shards_caps_at_16_and_fills_numbered_titles() {
             ),
         ]),
     };
-    let expanded = expand_swarm_spawn_shards(&call).unwrap().unwrap();
+    let expanded = expand_swarm_spawn_shards_with_policy(&call, &default_swarm_policy())
+        .unwrap()
+        .unwrap();
     assert_eq!(expanded.len(), 2);
     assert_eq!(expanded[0].call_id, "c-1:shard:0");
     assert_eq!(expanded[0].arguments["title"], json!("模块审计 #1"));
@@ -70,7 +82,7 @@ fn expand_swarm_spawn_shards_caps_at_16_and_fills_numbered_titles() {
             Value::Array(vec![json!({"directive": "x"}); 17]),
         )]),
     };
-    assert!(expand_swarm_spawn_shards(&too_many).is_err());
+    assert!(expand_swarm_spawn_shards_with_policy(&too_many, &default_swarm_policy()).is_err());
 }
 
 #[test]

@@ -1,6 +1,6 @@
 #![cfg(target_os = "macos")]
 
-use ha_operators::tool_ops::{run_tool_operator, ToolContext};
+use ha_operators::tool_ops::{run_tool_operator_with_cancel, ToolContext};
 use ha_types::{SandboxConfig, SandboxMode, ToolCall};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -47,7 +47,7 @@ async fn run_exec(ws: &Path, sandbox: &SandboxConfig, command: &str) -> ha_types
         sandbox,
         is_runtime_data_root: false,
     };
-    run_tool_operator(&ctx, &call).await
+    run_tool_operator_with_cancel(&ctx, &call, None, None).await
 }
 
 #[tokio::test]

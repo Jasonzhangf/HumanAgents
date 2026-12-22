@@ -4,7 +4,7 @@
 //! Zero network or subprocess I/O lives in this module. All runtime execution lives in
 //! `ha-runtime/src/mcp/`.
 
-use ha_types::{McpResourceInfo, McpServerCatalogEntry, McpServerScope, McpToolInfo, McpTransportKind};
+use ha_types::{McpResourceInfo, McpServerCatalogEntry, McpToolInfo, McpTransportKind};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use pipeline_runtime::operators::parse_gate;
@@ -589,37 +589,10 @@ pub fn format_mcp_tool_call_result(result: &Value, max_chars: usize) -> (bool, S
     (!is_error, capped)
 }
 
-/// Pure deterministic renderer for the KV-cached static system prompt catalog.
-/// Emits strictly `- <name> (<transport>)[: <description>]`, sorted by `name`.
-pub fn render_static_mcp_catalog_lines(
-    entries: &[McpServerCatalogEntry],
-    scope_filter_workspace: bool,
-    max_servers: usize,
-) -> Vec<String> {
-    if max_servers == 0 {
-        return Vec::new();
-    }
-    let mut filtered: Vec<&McpServerCatalogEntry> = entries
-        .iter()
-        .filter(|e| {
-            let is_ws = e.scope == McpServerScope::Workspace;
-            is_ws == scope_filter_workspace
-        })
-        .collect();
-    filtered.sort_by(|a, b| a.name.cmp(&b.name));
-    filtered
-        .into_iter()
-        .take(max_servers)
-        .map(|e| match parse_gate::first_non_empty(&[e.description.as_deref()]) {
-            Some(desc) => format!("- {} ({}): {}", e.name, e.transport.as_wire_str(), desc),
-            None => format!("- {} ({})", e.name, e.transport.as_wire_str()),
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ha_types::McpServerScope;
 
     #[test]
     fn mcp_transport_and_call_admission_tables_are_disjoint_and_exhaustive() {
@@ -702,7 +675,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_static_catalog_deterministically_without_runtime_state() {
+    fn turn_enabled_catalog_header_is_sorted_and_deterministic_without_runtime_state() {
         let entries = vec![
             McpServerCatalogEntry {
                 name: "zebra".into(),
@@ -723,14 +696,13 @@ mod tests {
                 description: Some("WS tool".into()),
             },
         ];
-        assert_eq!(
-            render_static_mcp_catalog_lines(&entries, false, 8),
-            vec!["- alpha (stdio)", "- zebra (streamable_http): Remote API"]
-        );
-        assert_eq!(
-            render_static_mcp_catalog_lines(&entries, true, 8),
-            vec!["- local-ws (stdio): WS tool"]
-        );
+        let header = format_turn_enabled_mcp_servers_header(&entries).unwrap();
+        assert!(header.starts_with("<enabled-mcp-servers>\n"));
+        assert!(header.ends_with("\n</enabled-mcp-servers>"));
+        assert!(header.contains(
+            "- alpha (stdio)\n- local-ws (stdio): WS tool\n- zebra (streamable_http): Remote API"
+        ));
+        assert!(format_turn_enabled_mcp_servers_header(&[]).is_none());
     }
 
     #[test]

@@ -908,29 +908,7 @@ impl KernelRuntime {
         };
         verdict
     }
-    pub fn return_ownership_to_creator(
-        &self,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        outcome: &str,
-        explicit_verdict: Option<&str>,
-        summary_note: &str,
-    ) -> Result<String, KernelError> {
-        self.try_return_ownership_to_creator_with_report(
-            task_id,
-            snap,
-            holder,
-            outcome,
-            explicit_verdict,
-            summary_note,
-            None,
-            None,
-        )?
-        .ok_or_else(|| KernelError::Invalid(format!("任务 {task_id} 交回未产生实际接收回执。")))
-    }
-
-    pub(crate) fn report_turn_failure(&self, task_id: &str, code: &str, message: &str) {
+        pub(crate) fn report_turn_failure(&self, task_id: &str, code: &str, message: &str) {
         let failure = BTreeMap::from([
             ("code".into(), json!(code)),
             ("message".into(), json!(message)),

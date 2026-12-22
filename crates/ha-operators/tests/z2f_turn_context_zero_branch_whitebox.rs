@@ -379,7 +379,7 @@ fn z2f_step_context_budget_and_agy_context_preserve_send_rotation_and_resume_con
         description: "Read file".into(),
         parameters: json!({"type": "object", "properties": {}}),
     }];
-    let budget = Budget::for_window(131072, 0, &tools);
+    let budget = Budget::for_window_with_threshold(131072, 90, 0, &tools);
     let mut inbox = InboxNotices::default();
     inbox.directed_positions.push(4);
     let layout = TurnLayout {

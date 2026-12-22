@@ -57,10 +57,18 @@ async fn intake_project_routes_and_task_ids_cannot_bypass_scope() {
     let ws = rt.create_workspace_with_machine("local", root.0.to_str().unwrap(), None, None);
     let pid = &ws.projects[0].id;
     let local = ha_types::default_explicit_agent_for_project(pid);
+    let cwd = rt.find_project_cwd(pid);
     for sender in ["other:explicit", "other:ceo", "other:unknown"] {
-        assert!(rt
-            .route_to_project_explicit(sender, pid, "go", vec![], None)
-            .is_err());
+        assert!(ha_operators::subjects::s6_intake_settlement::plan_cross_project_explicit_dispatch(
+            sender,
+            pid,
+            cwd.clone(),
+            "go",
+            vec![],
+            None,
+            None,
+        )
+        .is_err());
     }
     assert!(rt.list_tasks(None).is_empty());
     assert!(rt.read_chat_history(Some(&local)).is_empty());

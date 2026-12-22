@@ -107,7 +107,7 @@ async fn run_script(
         .unwrap();
     let id = &task.snapshot.task_id;
     let tools = rt.debug_context_projection(&key, Some(&task)).tools;
-    let budget = ha_operators::context_op::budget::Budget::for_window(131072, 0, &tools);
+    let budget = ha_operators::context_op::budget::Budget::for_window_with_threshold(131072, 90, 0, &tools);
     let live = root.0.join("tasks").join(id).join("live-turn-context.json");
     rt.enqueue(id).unwrap();
     let mut requests = vec![];
