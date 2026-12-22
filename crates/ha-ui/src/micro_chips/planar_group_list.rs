@@ -1,4 +1,6 @@
 //! Tier-1 Shared Micro-Chip `MC02 PlanarGroupListChip` (`O01 + O02 + MC01`).
+
+// @chip:circuit-pure
 //!
 //! Renders Codex-style matte dark rounded `.group-box` lists of `.group-item` rows.
 //! Reused across Left Space Index (`C2`), Composer Injection (`C4`), CEO Pulse (`C5`),
@@ -11,6 +13,7 @@ use crate::ops::{
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::operators::mux;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
 #[derive(Clone, Copy)]
@@ -112,9 +115,15 @@ pub fn render_planar_group_box(rows: &[PlanarGroupRow]) -> String {
 }
 
 fn emit_planar_group_box(rows: &[PlanarGroupRow]) -> String {
-    if rows.is_empty() {
-        return String::new();
-    }
+    mux::mux2_lazy(
+        rows.is_empty(),
+        rows,
+        |_| String::new(),
+        |rows| emit_planar_group_box_non_empty(rows),
+    )
+}
+
+fn emit_planar_group_box_non_empty(rows: &[PlanarGroupRow]) -> String {
     let mut out = String::with_capacity(rows.len() * 220 + 48);
     out.push_str(r#"<div class="group-box">"#);
     for row in rows {
@@ -125,50 +134,59 @@ fn emit_planar_group_box(rows: &[PlanarGroupRow]) -> String {
 }
 
 fn render_single_group_row(row: &PlanarGroupRow) -> String {
-    let icon_part = match row.leading_icon {
-        Some((ic, dot)) => render_icon_svg(ic, 18, dot),
-        None => String::new(),
-    };
+    let icon_part = row
+        .leading_icon
+        .map(|(ic, dot)| render_icon_svg(ic, 18, dot))
+        .unwrap_or_default();
     let title_html = escape_html(&row.title);
-    let sub_html = match &row.subtitle {
-        Some(sub) if !sub.trim().is_empty() => format!(
-            r#"<div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">{}</div>"#,
-            escape_html(sub)
-        ),
-        _ => String::new(),
-    };
+    let sub_html = row
+        .subtitle
+        .as_deref()
+        .filter(|sub| !sub.trim().is_empty())
+        .map(|sub| {
+            format!(
+                r#"<div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">{}</div>"#,
+                escape_html(sub)
+            )
+        })
+        .unwrap_or_default();
 
-    let left_block = if icon_part.is_empty() {
-        format!(r#"<div style="min-width:0;"><div style="font-weight:550;">{title_html}</div>{sub_html}</div>"#)
-    } else {
+    let left_block = mux::mux2_owned(
+        icon_part.is_empty(),
+        format!(r#"<div style="min-width:0;"><div style="font-weight:550;">{title_html}</div>{sub_html}</div>"#),
         format!(
             r#"<div style="display:flex;align-items:center;gap:10px;min-width:0;">{icon_part}<div style="min-width:0;"><div style="font-weight:600;color:#ffffff;">{title_html}</div>{sub_html}</div></div>"#
-        )
-    };
+        ),
+    );
 
-    let right_block = match &row.trailing_text {
-        Some(tr) if !tr.is_empty() => {
+    let right_block = row
+        .trailing_text
+        .as_deref()
+        .filter(|tr| !tr.is_empty())
+        .map(|tr| {
             let inner = render_dot_label(row.trailing_dot, tr, false);
             format!(r#"<span style="font-size:12px;color:#d6d6d6;flex-shrink:0;">{inner}</span>"#)
-        }
-        _ => String::new(),
-    };
+        })
+        .unwrap_or_default();
 
-    let bg_style = if row.highlighted {
-        r#" style="background:#242424;""#
-    } else {
-        ""
-    };
+    let bg_style = mux::mux2(
+        row.highlighted,
+        r#" style="background:#242424;""#,
+        "",
+    );
 
-    if let Some((attr_k, attr_v)) = &row.action_attr {
-        let k = escape_html(attr_k);
-        let v = escape_html(attr_v);
-        format!(
-            r#"<button type="button" class="group-item"{bg_style} {k}="{v}">{left_block}{right_block}</button>"#
-        )
-    } else {
-        format!(r#"<div class="group-item is-static"{bg_style}>{left_block}{right_block}</div>"#)
-    }
+    row.action_attr
+        .as_ref()
+        .map(|(attr_k, attr_v)| {
+            let k = escape_html(attr_k);
+            let v = escape_html(attr_v);
+            format!(
+                r#"<button type="button" class="group-item"{bg_style} {k}="{v}">{left_block}{right_block}</button>"#
+            )
+        })
+        .unwrap_or_else(|| {
+            format!(r#"<div class="group-item is-static"{bg_style}>{left_block}{right_block}</div>"#)
+        })
 }
 
 #[cfg(test)]

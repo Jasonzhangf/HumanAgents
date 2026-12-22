@@ -1,4 +1,6 @@
 //! Tier-1 Shared Micro-Chip `MC06 PresentDeliverableChip` (`O01 + O02 + O10`).
+
+// @chip:circuit-pure
 //!
 //! Single declarative presentation micro-chip aligned 1:1 with backend `PRESENT_KIND_TABLE`
 //! (`html_file`, `html`, `markdown_file`, `markdown`, `image`, `table`, `mermaid`, `file`, `link`)
@@ -13,24 +15,80 @@ use crate::ops::{
     UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::operators::mux;
+use serde_json::Value;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
-pub enum PresentDeliverableSpec<'a> {
-    Deck {
-        daemon_base_url: &'a str,
-        items: &'a [PresentItem],
-    },
-    HairlineTable {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PresentDeliverableKind {
+    Deck,
+    HairlineTable,
+    UnifiedDiff,
+}
+
+pub struct PresentDeliverableSpec<'a> {
+    kind: PresentDeliverableKind,
+    daemon_base_url: &'a str,
+    items: &'a [PresentItem],
+    caption: Option<&'a str>,
+    headers: &'a [String],
+    rows: &'a [Vec<String>],
+    status_col_idx: Option<usize>,
+    file_path: &'a str,
+    stats_label: &'a str,
+    diff_text: &'a str,
+}
+
+impl<'a> PresentDeliverableSpec<'a> {
+    fn deck(daemon_base_url: &'a str, items: &'a [PresentItem]) -> Self {
+        Self {
+            kind: PresentDeliverableKind::Deck,
+            daemon_base_url,
+            items,
+            caption: None,
+            headers: &[],
+            rows: &[],
+            status_col_idx: None,
+            file_path: "",
+            stats_label: "",
+            diff_text: "",
+        }
+    }
+
+    fn hairline_table(
         caption: Option<&'a str>,
         headers: &'a [String],
         rows: &'a [Vec<String>],
         status_col_idx: Option<usize>,
-    },
-    UnifiedDiff {
-        file_path: &'a str,
-        stats_label: &'a str,
-        diff_text: &'a str,
-    },
+    ) -> Self {
+        Self {
+            kind: PresentDeliverableKind::HairlineTable,
+            daemon_base_url: "",
+            items: &[],
+            caption,
+            headers,
+            rows,
+            status_col_idx,
+            file_path: "",
+            stats_label: "",
+            diff_text: "",
+        }
+    }
+
+    fn unified_diff(file_path: &'a str, stats_label: &'a str, diff_text: &'a str) -> Self {
+        Self {
+            kind: PresentDeliverableKind::UnifiedDiff,
+            daemon_base_url: "",
+            items: &[],
+            caption: None,
+            headers: &[],
+            rows: &[],
+            status_col_idx: None,
+            file_path,
+            stats_label,
+            diff_text,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -48,23 +106,20 @@ impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for PresentDeliverableReq<'a> {
 impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedPresentDeliverableReq<'a> {
     type Output = String;
     fn project(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<String, String> {
-        Ok(match *req.0 {
-            PresentDeliverableSpec::Deck {
-                daemon_base_url,
-                items,
-            } => emit_present_deck_html(daemon_base_url, items),
-            PresentDeliverableSpec::HairlineTable {
-                caption,
-                headers,
-                rows,
-                status_col_idx,
-            } => emit_hairline_table(caption, headers, rows, status_col_idx),
-            PresentDeliverableSpec::UnifiedDiff {
-                file_path,
-                stats_label,
-                diff_text,
-            } => emit_unified_diff_card(file_path, stats_label, diff_text),
-        })
+        let spec = req.0;
+        Ok(mux::priority_mux_lazy(
+            spec,
+            [
+                (spec.kind == PresentDeliverableKind::Deck, |s| {
+                    emit_present_deck_html(s.daemon_base_url, s.items)
+                }),
+                (
+                    spec.kind == PresentDeliverableKind::HairlineTable,
+                    |s| emit_hairline_table(s.caption, s.headers, s.rows, s.status_col_idx),
+                ),
+            ],
+            |s| emit_unified_diff_card(s.file_path, s.stats_label, s.diff_text),
+        ))
     }
 }
 
@@ -144,170 +199,301 @@ pub enum PresentItem {
 
 fn is_direct_media_src(raw: &str) -> bool {
     let t = raw.trim().to_ascii_lowercase();
-    if t.starts_with("data:image/") {
-        return true;
-    }
-    if let Some((scheme, rest)) = t.split_once("://") {
-        return !rest.is_empty() && (scheme == "http" || scheme == "https");
-    }
-    false
+    let data_image = t.starts_with("data:image/");
+    let http = t
+        .split_once("://")
+        .is_some_and(|(scheme, rest)| !rest.is_empty() && (scheme == "http" || scheme == "https"));
+    data_image || http
 }
 
 /// Renders a batch of `PresentItem` entries: groups adjacent `Image` items into a 2-column
 /// native borderless photo gallery (`.photo-grid-2`), file/diff links into `.deliverable-links`,
 /// and tables/markdown/mermaid inline.
 pub fn render_present_deck_html(daemon_base_url: &str, items: &[PresentItem]) -> String {
-    let spec = PresentDeliverableSpec::Deck {
-        daemon_base_url,
-        items,
-    };
+    let spec = PresentDeliverableSpec::deck(daemon_base_url, items);
     let rendered = ui_v2_present_deliverable_chip()
         .run(&UI_V2_CHIP_POLICY_TABLE, PresentDeliverableReq(&spec))
         .unwrap_or_default();
     rendered
 }
 
+struct PresentBuckets {
+    images: Vec<(String, Option<String>)>,
+    deep_links: Vec<String>,
+    blocks: Vec<String>,
+}
+
+fn json_string(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn json_opt_string(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn json_string_list(value: &Value, key: &str) -> Vec<String> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+fn json_string_rows(value: &Value, key: &str) -> Vec<Vec<String>> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|row| {
+            row.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .collect()
+}
+
+fn push_present_link(
+    buckets: &mut PresentBuckets,
+    icon: IconId,
+    attr: &str,
+    raw: &str,
+    name: &str,
+    tag: &str,
+) {
+    buckets.deep_links.push(format!(
+        r#"<li>{}<button type="button" class="dotted-btn" {attr}="{}">{}</button><span class="kind-micro-tag">{tag}</span></li>"#,
+        render_icon_svg(icon, 16, DotSemantic::None),
+        escape_html(raw),
+        escape_html(name)
+    ));
+}
+
+fn present_image_item((value, buckets): (&Value, &mut PresentBuckets)) {
+    buckets.images.push((
+        json_string(value, "path_or_url"),
+        json_opt_string(value, "caption"),
+    ));
+}
+
+fn present_markdown_file_item((value, buckets): (&Value, &mut PresentBuckets)) {
+    let path = json_string(value, "path");
+    let name = json_opt_string(value, "label").unwrap_or_else(|| display_basename(&path).to_string());
+    push_present_link(
+        buckets,
+        IconId::DelivMd,
+        "data-open-md",
+        &path,
+        &name,
+        "MD 页内展开",
+    );
+}
+
+fn present_html_file_item((value, buckets): (&Value, &mut PresentBuckets)) {
+    let path = json_string(value, "path");
+    let name = json_opt_string(value, "label").unwrap_or_else(|| display_basename(&path).to_string());
+    push_present_link(
+        buckets,
+        IconId::ToolBrowser,
+        "data-open-html",
+        &path,
+        &name,
+        "HTML 沙箱 / 浏览器打开",
+    );
+}
+
+fn present_html_item((value, buckets): (&Value, &mut PresentBuckets)) {
+    let name = json_opt_string(value, "title").unwrap_or_else(|| "内联交互预览".to_string());
+    buckets.deep_links.push(format!(
+        r#"<li>{}<button type="button" class="dotted-btn" data-open-inline-html="1">{}</button><span class="kind-micro-tag">HTML 预览</span></li>"#,
+        render_icon_svg(IconId::ToolBrowser, 16, DotSemantic::None),
+        escape_html(&name)
+    ));
+}
+
+fn present_file_item((value, buckets): (&Value, &mut PresentBuckets)) {
+    let path = json_string(value, "path");
+    let name = json_opt_string(value, "label").unwrap_or_else(|| display_basename(&path).to_string());
+    push_present_link(
+        buckets,
+        IconId::ActFolder,
+        "data-open-raw-file",
+        &path,
+        &name,
+        "跨端下载",
+    );
+}
+
+fn present_link_item((value, buckets): (&Value, &mut PresentBuckets)) {
+    let url = json_string(value, "url");
+    let name = json_opt_string(value, "label").unwrap_or_else(|| url.clone());
+    push_present_link(
+        buckets,
+        IconId::ActShare,
+        "data-open-ext-url",
+        &url,
+        &name,
+        "外部链接",
+    );
+}
+
+fn present_changes_diff_item((value, buckets): (&Value, &mut PresentBuckets)) {
+    let file_count = value
+        .get("file_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let net_delta_label = json_string(value, "net_delta_label");
+    buckets.deep_links.push(format!(
+        r#"<li>{}<button type="button" class="dotted-btn" data-open-diff="1">查看本次 {} 个文件变更集 Diff ({})</button><span class="kind-micro-tag">Changes 抽屉</span></li>"#,
+        render_icon_svg(IconId::ToolEdit, 16, DotSemantic::Normal),
+        file_count,
+        escape_html(&net_delta_label)
+    ));
+}
+
+fn present_markdown_item((value, buckets): (&Value, &mut PresentBuckets)) {
+    let head = json_opt_string(value, "title")
+        .filter(|t| !t.trim().is_empty())
+        .map(|t| {
+            format!(
+                r#"<div class="inline-md-head"><strong style="color:#ffffff;">{}</strong></div>"#,
+                escape_html(&t)
+            )
+        })
+        .unwrap_or_default();
+    let content = json_string(value, "content");
+    buckets.blocks.push(format!(
+        r#"<section class="inline-md-box">{head}<div>{}</div></section>"#,
+        render_safe_markdown_html(&content)
+    ));
+}
+
+fn present_mermaid_item((value, buckets): (&Value, &mut PresentBuckets)) {
+    let code = json_string(value, "code");
+    let fenced = format!("```mermaid\n{code}\n```");
+    let head = json_opt_string(value, "title")
+        .map(|t| {
+            format!(
+                r#"<div class="inline-md-head"><strong>{}</strong></div>"#,
+                escape_html(&t)
+            )
+        })
+        .unwrap_or_default();
+    buckets.blocks.push(format!(
+        r#"<section class="inline-md-box">{head}{}</section>"#,
+        render_safe_markdown_html(&fenced)
+    ));
+}
+
+fn present_table_item((value, buckets): (&Value, &mut PresentBuckets)) {
+    let caption = json_opt_string(value, "caption");
+    let headers = json_string_list(value, "headers");
+    let rows = json_string_rows(value, "rows");
+    let status_col_idx = value
+        .get("status_col_idx")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    buckets.blocks.push(render_hairline_table(
+        caption.as_deref(),
+        &headers,
+        &rows,
+        status_col_idx,
+    ));
+}
+
 fn emit_present_deck_html(daemon_base_url: &str, items: &[PresentItem]) -> String {
-    if items.is_empty() {
-        return String::new();
-    }
-    let mut out = String::with_capacity(items.len() * 320);
-    let mut images: Vec<(&str, Option<&str>)> = Vec::new();
-    let mut deep_links: Vec<String> = Vec::new();
-    let mut blocks: Vec<String> = Vec::new();
+    mux::mux2_lazy(
+        items.is_empty(),
+        (daemon_base_url, items),
+        |_| String::new(),
+        |(daemon_base_url, items)| emit_present_deck_html_non_empty(daemon_base_url, items),
+    )
+}
 
+fn emit_present_deck_html_non_empty(daemon_base_url: &str, items: &[PresentItem]) -> String {
+    let mut buckets = PresentBuckets {
+        images: Vec::new(),
+        deep_links: Vec::new(),
+        blocks: Vec::new(),
+    };
     for item in items {
-        match item {
-            PresentItem::Image {
-                path_or_url,
-                caption,
-            } => {
-                images.push((path_or_url.as_str(), caption.as_deref()));
-            }
-            PresentItem::MarkdownFile { path, label } => {
-                let name = label.as_deref().unwrap_or_else(|| display_basename(path));
-                deep_links.push(format!(
-                    r#"<li>{}<button type="button" class="dotted-btn" data-open-md="{}">{}</button><span class="kind-micro-tag">MD 页内展开</span></li>"#,
-                    render_icon_svg(IconId::DelivMd, 16, DotSemantic::None),
-                    escape_html(path),
-                    escape_html(name)
-                ));
-            }
-            PresentItem::HtmlFile { path, label } => {
-                let name = label.as_deref().unwrap_or_else(|| display_basename(path));
-                deep_links.push(format!(
-                    r#"<li>{}<button type="button" class="dotted-btn" data-open-html="{}">{}</button><span class="kind-micro-tag">HTML 沙箱 / 浏览器打开</span></li>"#,
-                    render_icon_svg(IconId::ToolBrowser, 16, DotSemantic::None),
-                    escape_html(path),
-                    escape_html(name)
-                ));
-            }
-            PresentItem::Html { title, .. } => {
-                let name = title.as_deref().unwrap_or("内联交互预览");
-                deep_links.push(format!(
-                    r#"<li>{}<button type="button" class="dotted-btn" data-open-inline-html="1">{}</button><span class="kind-micro-tag">HTML 预览</span></li>"#,
-                    render_icon_svg(IconId::ToolBrowser, 16, DotSemantic::None),
-                    escape_html(name)
-                ));
-            }
-            PresentItem::File { path, label } => {
-                let name = label.as_deref().unwrap_or_else(|| display_basename(path));
-                deep_links.push(format!(
-                    r#"<li>{}<button type="button" class="dotted-btn" data-open-raw-file="{}">{}</button><span class="kind-micro-tag">跨端下载</span></li>"#,
-                    render_icon_svg(IconId::ActFolder, 16, DotSemantic::None),
-                    escape_html(path),
-                    escape_html(name)
-                ));
-            }
-            PresentItem::Link { url, label } => {
-                let name = label.as_deref().unwrap_or(url.as_str());
-                deep_links.push(format!(
-                    r#"<li>{}<button type="button" class="dotted-btn" data-open-ext-url="{}">{}</button><span class="kind-micro-tag">外部链接</span></li>"#,
-                    render_icon_svg(IconId::ActShare, 16, DotSemantic::None),
-                    escape_html(url),
-                    escape_html(name)
-                ));
-            }
-            PresentItem::ChangesDiff {
-                file_count,
-                net_delta_label,
-            } => {
-                deep_links.push(format!(
-                    r#"<li>{}<button type="button" class="dotted-btn" data-open-diff="1">查看本次 {} 个文件变更集 Diff ({})</button><span class="kind-micro-tag">Changes 抽屉</span></li>"#,
-                    render_icon_svg(IconId::ToolEdit, 16, DotSemantic::Normal),
-                    file_count,
-                    escape_html(net_delta_label)
-                ));
-            }
-            PresentItem::Markdown { title, content } => {
-                let head = match title {
-                    Some(t) if !t.trim().is_empty() => {
-                        format!(r#"<div class="inline-md-head"><strong style="color:#ffffff;">{}</strong></div>"#, escape_html(t))
-                    }
-                    _ => String::new(),
-                };
-                blocks.push(format!(
-                    r#"<section class="inline-md-box">{head}<div>{}</div></section>"#,
-                    render_safe_markdown_html(content)
-                ));
-            }
-            PresentItem::Mermaid { title, code } => {
-                let fenced = format!("```mermaid\n{code}\n```");
-                let head = title
+        let value = serde_json::to_value(item).unwrap_or(Value::Null);
+        let kind = value.get("kind").and_then(Value::as_str).unwrap_or("");
+        mux::priority_mux_lazy(
+            (&value, &mut buckets),
+            [
+                (kind == "image", present_image_item),
+                (kind == "markdown_file", present_markdown_file_item),
+                (kind == "html_file", present_html_file_item),
+                (kind == "html", present_html_item),
+                (kind == "file", present_file_item),
+                (kind == "link", present_link_item),
+                (kind == "changes_diff", present_changes_diff_item),
+                (kind == "markdown", present_markdown_item),
+                (kind == "mermaid", present_mermaid_item),
+                (kind == "table", present_table_item),
+            ],
+            |_| (),
+        );
+    }
+
+    let mut out = String::with_capacity(items.len() * 320);
+    let images_html = mux::mux2_lazy(
+        buckets.images.is_empty(),
+        &buckets.images,
+        |_| String::new(),
+        |images| {
+            let mut html = String::from(r#"<div class="photo-grid-2">"#);
+            for (src_raw, cap) in images {
+                let resolved_src = mux::mux2_owned(
+                    is_direct_media_src(src_raw),
+                    src_raw.to_string(),
+                    build_raw_media_url(daemon_base_url, src_raw),
+                );
+                let tag_text = cap
                     .as_deref()
-                    .map(|t| format!(r#"<div class="inline-md-head"><strong>{}</strong></div>"#, escape_html(t)))
-                    .unwrap_or_default();
-                blocks.push(format!(
-                    r#"<section class="inline-md-box">{head}{}</section>"#,
-                    render_safe_markdown_html(&fenced)
+                    .unwrap_or_else(|| display_basename(src_raw));
+                html.push_str(&format!(
+                    r#"<div class="photo-tile" data-open-media="{}"><img src="{}" alt="{}" /><span class="photo-tile-tag">{}</span></div>"#,
+                    escape_html(src_raw),
+                    escape_html(&resolved_src),
+                    escape_html(tag_text),
+                    escape_html(tag_text)
                 ));
             }
-            PresentItem::Table {
-                caption,
-                headers,
-                rows,
-                status_col_idx,
-            } => {
-                blocks.push(render_hairline_table(
-                    caption.as_deref(),
-                    headers,
-                    rows,
-                    *status_col_idx,
-                ));
+            html.push_str("</div>");
+            html
+        },
+    );
+    out.push_str(&images_html);
+
+    let links_html = mux::mux2_lazy(
+        buckets.deep_links.is_empty(),
+        &buckets.deep_links,
+        |_| String::new(),
+        |deep_links| {
+            let mut html = String::from(r#"<ul class="deliverable-links">"#);
+            for li in deep_links {
+                html.push_str(li);
             }
-        }
-    }
+            html.push_str("</ul>");
+            html
+        },
+    );
+    out.push_str(&links_html);
 
-    if !images.is_empty() {
-        out.push_str(r#"<div class="photo-grid-2">"#);
-        for (src_raw, cap) in images {
-            let resolved_src = if is_direct_media_src(src_raw) {
-                src_raw.to_string()
-            } else {
-                build_raw_media_url(daemon_base_url, src_raw)
-            };
-            let tag_text = cap.unwrap_or_else(|| display_basename(src_raw));
-            out.push_str(&format!(
-                r#"<div class="photo-tile" data-open-media="{}"><img src="{}" alt="{}" /><span class="photo-tile-tag">{}</span></div>"#,
-                escape_html(src_raw),
-                escape_html(&resolved_src),
-                escape_html(tag_text),
-                escape_html(tag_text)
-            ));
-        }
-        out.push_str("</div>");
-    }
-
-    if !deep_links.is_empty() {
-        out.push_str(r#"<ul class="deliverable-links">"#);
-        for li in deep_links {
-            out.push_str(&li);
-        }
-        out.push_str("</ul>");
-    }
-
-    for blk in blocks {
-        out.push_str(&blk);
+    for blk in &buckets.blocks {
+        out.push_str(blk);
     }
 
     out
@@ -320,12 +506,7 @@ pub fn render_hairline_table(
     rows: &[Vec<String>],
     status_col_idx: Option<usize>,
 ) -> String {
-    let spec = PresentDeliverableSpec::HairlineTable {
-        caption,
-        headers,
-        rows,
-        status_col_idx,
-    };
+    let spec = PresentDeliverableSpec::hairline_table(caption, headers, rows, status_col_idx);
     let rendered = ui_v2_present_deliverable_chip()
         .run(&UI_V2_CHIP_POLICY_TABLE, PresentDeliverableReq(&spec))
         .unwrap_or_default();
@@ -338,45 +519,45 @@ fn emit_hairline_table(
     rows: &[Vec<String>],
     status_col_idx: Option<usize>,
 ) -> String {
-    if headers.is_empty() {
-        return String::new();
-    }
-    let mut out = String::new();
-    if let Some(cap) = caption.filter(|c| !c.trim().is_empty()) {
-        out.push_str(&format!(r#"<h2 class="ai-h2">{}</h2>"#, escape_html(cap)));
-    }
-    out.push_str(r#"<table class="hairline-table"><thead><tr>"#);
-    for h in headers {
-        out.push_str(&format!("<th>{}</th>", escape_html(h)));
-    }
-    out.push_str("</tr></thead><tbody>");
-    for row in rows {
-        out.push_str("<tr>");
-        for (idx, _) in headers.iter().enumerate() {
-            let cell = row.get(idx).map(String::as_str).unwrap_or("");
-            if status_col_idx == Some(idx) {
-                out.push_str(&format!(
-                    r#"<td><span style="display:inline-flex;align-items:center;gap:5px;">{}<span>{}</span></span></td>"#,
-                    render_status_dot(DotSemantic::Normal),
-                    escape_html(cell)
-                ));
-            } else {
-                out.push_str(&format!("<td>{}</td>", escape_html(cell)));
+    mux::mux2_lazy(
+        headers.is_empty(),
+        (caption, headers, rows, status_col_idx),
+        |_| String::new(),
+        |(caption, headers, rows, status_col_idx)| {
+            let mut out = String::new();
+            out.extend(caption.filter(|c| !c.trim().is_empty()).map(|cap| {
+                format!(r#"<h2 class="ai-h2">{}</h2>"#, escape_html(cap))
+            }));
+            out.push_str(r#"<table class="hairline-table"><thead><tr>"#);
+            for h in headers {
+                out.push_str(&format!("<th>{}</th>", escape_html(h)));
             }
-        }
-        out.push_str("</tr>");
-    }
-    out.push_str("</tbody></table>");
-    out
+            out.push_str("</tr></thead><tbody>");
+            for row in rows {
+                out.push_str("<tr>");
+                for (idx, _) in headers.iter().enumerate() {
+                    let cell = row.get(idx).map(String::as_str).unwrap_or("");
+                    out.push_str(&mux::mux2_owned(
+                        status_col_idx == Some(idx),
+                        format!(
+                            r#"<td><span style="display:inline-flex;align-items:center;gap:5px;">{}<span>{}</span></span></td>"#,
+                            render_status_dot(DotSemantic::Normal),
+                            escape_html(cell)
+                        ),
+                        format!("<td>{}</td>", escape_html(cell)),
+                    ));
+                }
+                out.push_str("</tr>");
+            }
+            out.push_str("</tbody></table>");
+            out
+        },
+    )
 }
 
 /// Renders a file Unified Diff card with green (`+`) and red (`-`) `5px` semantic micro-dots.
 pub fn render_unified_diff_card(file_path: &str, stats_label: &str, diff_text: &str) -> String {
-    let spec = PresentDeliverableSpec::UnifiedDiff {
-        file_path,
-        stats_label,
-        diff_text,
-    };
+    let spec = PresentDeliverableSpec::unified_diff(file_path, stats_label, diff_text);
     let rendered = ui_v2_present_deliverable_chip()
         .run(&UI_V2_CHIP_POLICY_TABLE, PresentDeliverableReq(&spec))
         .unwrap_or_default();
@@ -387,22 +568,34 @@ fn emit_unified_diff_card(file_path: &str, stats_label: &str, diff_text: &str) -
     let lines = parse_unified_diff(diff_text);
     let mut body = String::with_capacity(diff_text.len() + 256);
     for line in lines {
-        if line.kind == DiffLineKind::MetaHeader {
-            continue;
-        }
-        let color = match line.kind {
-            DiffLineKind::Added => "#ffffff",
-            DiffLineKind::Removed => "#8a8a8a",
-            DiffLineKind::HunkHeader => "#737373",
-            DiffLineKind::Context | DiffLineKind::MetaHeader => "#cfcfcf",
-        };
-        let dot_part = match line.dot {
-            DotSemantic::Normal | DotSemantic::Abnormal => render_status_dot(line.dot),
-            DotSemantic::None => String::new(),
-        };
-        body.push_str(&format!(
-            r#"<div style="color:{color};display:flex;align-items:center;gap:6px;">{dot_part}<span>{}</span></div>"#,
-            escape_html(&line.content)
+        body.push_str(&mux::mux2_lazy(
+            line.kind == DiffLineKind::MetaHeader,
+            &line,
+            |_| String::new(),
+            |line| {
+                let color = mux::mux2(
+                    line.kind == DiffLineKind::Added,
+                    "#ffffff",
+                    mux::mux2(
+                        line.kind == DiffLineKind::Removed,
+                        "#8a8a8a",
+                        mux::mux2(
+                            line.kind == DiffLineKind::HunkHeader,
+                            "#737373",
+                            "#cfcfcf",
+                        ),
+                    ),
+                );
+                let dot_part = mux::mux2_owned(
+                    line.dot == DotSemantic::None,
+                    String::new(),
+                    render_status_dot(line.dot),
+                );
+                format!(
+                    r#"<div style="color:{color};display:flex;align-items:center;gap:6px;">{dot_part}<span>{}</span></div>"#,
+                    escape_html(&line.content)
+                )
+            },
         ));
     }
     format!(

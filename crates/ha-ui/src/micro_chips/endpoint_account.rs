@@ -1,5 +1,7 @@
 //! Tier-1 Shared Micro-Chip `MC10 EndpointAccountChip` (`O01 + O02 + O03 + O05 + O06 + MC12`).
 
+// @chip:circuit-pure
+
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::planar_group_list::{render_planar_group_box, PlanarGroupRow};
 use crate::micro_chips::section_fold::{render_sec_label, render_sec_label_raw};
@@ -10,6 +12,7 @@ use crate::ops::{
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::operators::mux;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use serde::{Deserialize, Serialize};
 
@@ -104,17 +107,32 @@ fn emit_endpoint_account_chip(
         .or_else(|| hosts.first());
 
     let mut presets: Vec<(ConnProfileKind, String, &str)> = Vec::new();
-    if let Some(host) = active_host {
-        presets.push((ConnProfileKind::Tailscale, format!("{}:10086", host.tailscale_host), "未探活"));
-        presets.push((ConnProfileKind::Lan, format!("{}:10086", host.lan_host), "未探活"));
-    }
-    if !conn.connected_host_id.trim().is_empty() {
-        presets.push((
-            ConnProfileKind::Relay,
-            format!("relay.zterm.internal/{}", conn.connected_host_id),
-            "未探活",
-        ));
-    }
+    active_host
+        .into_iter()
+        .flat_map(|host| {
+            [
+                (
+                    ConnProfileKind::Tailscale,
+                    format!("{}:10086", host.tailscale_host),
+                    "未探活",
+                ),
+                (
+                    ConnProfileKind::Lan,
+                    format!("{}:10086", host.lan_host),
+                    "未探活",
+                ),
+            ]
+        })
+        .for_each(|preset| presets.push(preset));
+    presets.extend(
+        (!conn.connected_host_id.trim().is_empty()).then(|| {
+            (
+                ConnProfileKind::Relay,
+                format!("relay.zterm.internal/{}", conn.connected_host_id),
+                "未探活",
+            )
+        }),
+    );
     presets.push((ConnProfileKind::Localhost, "127.0.0.1:10086".to_string(), "未探活"));
 
     let latency_text = conn
@@ -123,14 +141,14 @@ fn emit_endpoint_account_chip(
         .unwrap_or_else(|| "待探活".to_string());
 
     let mut out = String::with_capacity(3200);
-    if let Some(issue_kind) = active_auth_issue {
+    out.extend(active_auth_issue.map(|issue_kind| {
         let meta = lookup_remote_auth_issue_meta(issue_kind);
-        out.push_str(&format!(
+        format!(
             r#"<div class="context-notice-pill" style="flex-direction:column;align-items:flex-start;gap:4px;"><div>{}</div><div style="font-size:11.5px;color:var(--text-2);">{}</div></div>"#,
             render_dot_label(meta.dot, meta.title, true),
             escape_html(meta.guidance)
-        ));
-    }
+        )
+    }));
 
     out.push_str(&render_sec_label_raw(
         "连接线路与守护进程地址（ha.daemonBaseUrl）",
@@ -140,38 +158,48 @@ fn emit_endpoint_account_chip(
     out.push_str(r#"<div class="group-box">"#);
     for (kind, host_spec, est_lat) in presets {
         let is_active = conn.profile == kind;
-        let dot = if !is_active {
-            DotSemantic::None
-        } else if conn.last_probe_ok == Some(false) {
-            DotSemantic::Abnormal
-        } else {
-            DotSemantic::Normal
-        };
-        let right_txt = if is_active { "正常连接" } else { est_lat };
+        let dot = mux::mux2(
+            is_active,
+            mux::mux2(
+                conn.last_probe_ok == Some(false),
+                DotSemantic::Abnormal,
+                DotSemantic::Normal,
+            ),
+            DotSemantic::None,
+        );
+        let right_txt = mux::mux2(is_active, "正常连接", est_lat);
         out.push_str(&format!(
             r#"<button type="button" class="group-item" data-pick-conn="{:?}" data-conn-raw="{}"><div style="display:flex;align-items:center;gap:10px;min-width:0;">{}<div style="min-width:0;"><div style="font-weight:{};color:{};">{}</div><div style="font-size:11.5px;color:var(--text-3);margin-top:2px;font-family:var(--mono);">{}</div></div></div><span style="font-size:11.5px;color:{};flex-shrink:0;">{}</span></button>"#,
             kind,
             escape_html(&host_spec),
             render_icon_svg(kind.icon(), 18, dot),
-            if is_active { "650" } else { "500" },
-            if is_active { "#ffffff" } else { "#d6d6d6" },
+            mux::mux2(is_active, "650", "500"),
+            mux::mux2(is_active, "#ffffff", "#d6d6d6"),
             escape_html(kind.label()),
             escape_html(&host_spec),
-            if is_active { "#ffffff;font-weight:600" } else { "var(--text-3)" },
+            mux::mux2(is_active, "#ffffff;font-weight:600", "var(--text-3)"),
             escape_html(right_txt)
         ));
     }
 
-    let health_label = match conn.last_probe_ok {
-        Some(false) => render_dot_label(DotSemantic::Abnormal, "连接异常 · 请核对 IP 或令牌", true),
-        Some(true) => render_dot_label(DotSemantic::Normal, "401/403 与网关重定向自检通过", true),
-        None => render_dot_label(DotSemantic::None, "尚未探活", false),
-    };
+    let health_label = mux::priority_mux_owned(
+        [
+            (
+                conn.last_probe_ok == Some(false),
+                render_dot_label(DotSemantic::Abnormal, "连接异常 · 请核对 IP 或令牌", true),
+            ),
+            (
+                conn.last_probe_ok == Some(true),
+                render_dot_label(DotSemantic::Normal, "401/403 与网关重定向自检通过", true),
+            ),
+        ],
+        render_dot_label(DotSemantic::None, "尚未探活", false),
+    );
 
     out.push_str(&format!(
         r#"<div class="mono-field-row"><div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-2);"><span>自定义 IP / 端口地址</span><span>支持 Tailscale / 局域网 / 域名</span></div><input type="text" class="mono-input" id="input-daemon-url" value="{}" autocomplete="off" /></div><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-2);"><span>远端访问令牌（Bearer Token）</span><button type="button" class="text-link-mini" data-ui-act="toggle-token-vis" style="color:#d6d6d6;">{}</button></div><input type="text" class="mono-input" id="input-daemon-token" value="{}" autocomplete="off" /><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;"><span style="font-size:11px;color:var(--text-3);">{health_label}</span><button type="button" class="mini-pill-action" data-ui-act="save-probe-conn" style="background:#ffffff;color:#000000;font-weight:650;">保存并探活</button></div></div></div>"#,
         escape_html(&conn.active_url),
-        if conn.token_masked { "显示明文" } else { "隐藏" },
+        mux::mux2(conn.token_masked, "显示明文", "隐藏"),
         escape_html(&conn.display_token())
     ));
 
@@ -181,11 +209,11 @@ fn emit_endpoint_account_chip(
         &format!("在线 {}/{}", online_cnt, hosts.len()),
     ));
 
-    let handle = if conn.account_handle.is_empty() {
-        "未登录"
-    } else {
-        &conn.account_handle
-    };
+    let handle = mux::mux2(
+        conn.account_handle.is_empty(),
+        "未登录",
+        conn.account_handle.as_str(),
+    );
     let mut account_rows = vec![PlanarGroupRow::interactive(
         Some((IconId::SysAccount, DotSemantic::Normal)),
         format!("登录账号：{handle}"),
@@ -197,18 +225,16 @@ fn emit_endpoint_account_chip(
 
     for h in hosts {
         let is_cur = h.host_id == conn.connected_host_id;
-        let dot = if !h.online {
-            DotSemantic::Abnormal
-        } else if is_cur {
-            DotSemantic::Normal
-        } else {
-            DotSemantic::None
-        };
+        let dot = mux::mux2(
+            !h.online,
+            DotSemantic::Abnormal,
+            mux::mux2(is_cur, DotSemantic::Normal, DotSemantic::None),
+        );
         account_rows.push(PlanarGroupRow::interactive(
             Some((IconId::SysHost, dot)),
             format!("{}（{}）", h.display_name, h.lease_role_label),
             Some(format!("Tailscale {} · LAN {}", h.tailscale_host, h.lan_host)),
-            if is_cur { "已连接" } else { "切到此机" },
+            mux::mux2(is_cur, "已连接", "切到此机"),
             "data-pick-host",
             h.host_id.clone(),
         ));

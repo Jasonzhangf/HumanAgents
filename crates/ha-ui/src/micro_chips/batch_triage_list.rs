@@ -1,4 +1,6 @@
 //! Tier-1 Shared Micro-Chip `MC08 BatchTriageListChip` (`O01 + O02 + O07`).
+
+// @chip:circuit-pure
 //!
 //! Parameterized multi-select batch triage micro-chip shared across 3 distinct surfaces:
 //! 1. CEO Global Approval Inbox (`C5` — grouped by Ticket, multi-check, submit once),
@@ -12,6 +14,7 @@ use crate::ops::{
     UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::operators::mux;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
 #[derive(Clone, Copy)]
@@ -114,47 +117,62 @@ fn emit_batch_triage_list(
     items: &[TriageItemRow],
 ) -> String {
     let dom = escape_html(cfg.domain_key);
-    if items.is_empty() {
-        return format!(
-            r#"<div class="group-box" style="padding:13px;color:#d6d6d6;font-size:13px;">{}</div>"#,
-            render_dot_label(DotSemantic::Normal, cfg.empty_ok_message, true)
-        );
-    }
+    mux::mux2_lazy(
+        items.is_empty(),
+        (cfg, selection, items, dom),
+        |(cfg, _, _, _dom)| {
+            format!(
+                r#"<div class="group-box" style="padding:13px;color:#d6d6d6;font-size:13px;">{}</div>"#,
+                render_dot_label(DotSemantic::Normal, cfg.empty_ok_message, true)
+            )
+        },
+        |(cfg, selection, items, dom)| emit_batch_triage_list_rows(cfg, selection, items, &dom),
+    )
+}
 
+fn emit_batch_triage_list_rows(
+    cfg: &BatchTriageConfig<'_>,
+    selection: &BatchSelection,
+    items: &[TriageItemRow],
+    dom: &str,
+) -> String {
     let mut out = String::with_capacity(items.len() * 260 + 200);
-    if let Some(top_lbl) = cfg.top_n_shortcut_label {
-        out.push_str(&format!(
+    out.extend(cfg.top_n_shortcut_label.map(|top_lbl| {
+        format!(
             r#"<div style="display:flex;justify-content:space-between;align-items:center;margin:6px 0 8px;"><button type="button" class="chip-btn" data-triage-top5="{dom}">{}</button><span style="font-size:11.5px;color:var(--text-3);">已选 {} 项</span></div>"#,
             escape_html(top_lbl),
             selection.len()
-        ));
-    }
+        )
+    }));
 
     out.push_str(r#"<div class="group-box">"#);
     for it in items {
-        let checked_attr = if selection.contains(&it.id) {
-            " checked"
-        } else {
-            ""
-        };
-        let sub_html = match &it.subtitle {
-            Some(s) if !s.trim().is_empty() => format!(
-                r#"<div style="font-size:11.5px;color:#a0a0a0;margin-top:3px;">{}</div>"#,
-                render_dot_label(DotSemantic::Normal, s, false)
+        let checked_attr = mux::mux2(selection.contains(&it.id), " checked", "");
+        let sub_html = it
+            .subtitle
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| {
+                format!(
+                    r#"<div style="font-size:11.5px;color:#a0a0a0;margin-top:3px;">{}</div>"#,
+                    render_dot_label(DotSemantic::Normal, s, false)
+                )
+            })
+            .unwrap_or_default();
+        let badge_html = it
+            .right_badge
+            .as_deref()
+            .filter(|b| !b.is_empty())
+            .map(|b| format!(r#"<span class="kind-micro-tag">{}</span>"#, escape_html(b)))
+            .unwrap_or_default();
+        let dot_lead = mux::mux2_owned(
+            it.dot == DotSemantic::None,
+            String::new(),
+            format!(
+                r#"<span class="{}" style="margin-right:5px;"></span>"#,
+                it.dot.css_dot_class()
             ),
-            _ => String::new(),
-        };
-        let badge_html = match &it.right_badge {
-            Some(b) if !b.is_empty() => {
-                format!(r#"<span class="kind-micro-tag">{}</span>"#, escape_html(b))
-            }
-            _ => String::new(),
-        };
-        let dot_lead = if it.dot == DotSemantic::None {
-            String::new()
-        } else {
-            format!(r#"<span class="{}" style="margin-right:5px;"></span>"#, it.dot.css_dot_class())
-        };
+        );
         out.push_str(&format!(
             r#"<label class="group-item"><span style="display:flex;gap:9px;align-items:flex-start;min-width:0;"><input type="checkbox"{checked_attr} data-triage-chk="{dom}:{}" style="margin-top:3px;" /><span style="min-width:0;"><span>{dot_lead}<strong>{}</strong> {}</span>{sub_html}</span></span>{badge_html}</label>"#,
             escape_html(&it.id),
@@ -163,13 +181,15 @@ fn emit_batch_triage_list(
         ));
     }
 
-    let reject_btn = match cfg.secondary_reject_label {
-        Some(rej) => format!(
-            r#"<button type="button" class="mini-pill-action" data-triage-reject="{dom}" style="height:34px;color:#a0a0a0;">{}</button>"#,
-            escape_html(rej)
-        ),
-        None => String::new(),
-    };
+    let reject_btn = cfg
+        .secondary_reject_label
+        .map(|rej| {
+            format!(
+                r#"<button type="button" class="mini-pill-action" data-triage-reject="{dom}" style="height:34px;color:#a0a0a0;">{}</button>"#,
+                escape_html(rej)
+            )
+        })
+        .unwrap_or_default();
     out.push_str(&format!(
         r#"<div style="padding:10px 14px;display:flex;gap:8px;"><button type="button" class="mini-pill-action" data-triage-submit="{dom}" style="flex:1;background:#ffffff;color:#000000;height:34px;font-weight:650;">{}</button>{reject_btn}</div></div>"#,
         escape_html(cfg.primary_submit_label)

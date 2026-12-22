@@ -1,4 +1,6 @@
 //! Tier-1 Shared Micro-Chip `MC01 StatusSemanticChip` (`O01 + O02`).
+
+// @chip:circuit-pure
 //!
 //! Single shared micro-chip rendering `6px` status micro-dots (`#22c55e` green = normal,
 //! `#ef4444` red = abnormal, neutral gray = static, zero blue), monochrome count badges,
@@ -10,25 +12,24 @@ use crate::ops::{
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::operators::mux;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
-pub enum StatusSemanticSpec<'a> {
-    Dot(DotSemantic),
-    DotLabel {
-        dot: DotSemantic,
-        label: &'a str,
-        show_muted: bool,
-    },
-    CountPill {
-        label: &'a str,
-        dot: DotSemantic,
-    },
-    IconWhisper {
-        icon: IconId,
-        dot: DotSemantic,
-        label: &'a str,
-        action_attr: Option<(&'a str, &'a str)>,
-    },
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StatusSemanticKind {
+    Dot,
+    DotLabel,
+    CountPill,
+    IconWhisper,
+}
+
+pub struct StatusSemanticSpec<'a> {
+    kind: StatusSemanticKind,
+    dot: DotSemantic,
+    label: &'a str,
+    show_muted: bool,
+    icon: IconId,
+    action_attr: Option<(&'a str, &'a str)>,
 }
 
 #[derive(Clone, Copy)]
@@ -46,21 +47,22 @@ impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for StatusSemanticReq<'a> {
 impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedStatusSemanticReq<'a> {
     type Output = String;
     fn project(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<String, String> {
-        Ok(match *req.0 {
-            StatusSemanticSpec::Dot(dot) => emit_status_dot(dot),
-            StatusSemanticSpec::DotLabel {
-                dot,
-                label,
-                show_muted,
-            } => emit_dot_label(dot, label, show_muted),
-            StatusSemanticSpec::CountPill { label, dot } => emit_count_pill(label, dot),
-            StatusSemanticSpec::IconWhisper {
-                icon,
-                dot,
-                label,
-                action_attr,
-            } => emit_icon_whisper_pill(icon, dot, label, action_attr),
-        })
+        let spec = req.0;
+        Ok(mux::priority_mux_lazy(
+            spec,
+            [
+                (spec.kind == StatusSemanticKind::Dot, |s| emit_status_dot(s.dot)),
+                (
+                    spec.kind == StatusSemanticKind::DotLabel,
+                    |s| emit_dot_label(s.dot, s.label, s.show_muted),
+                ),
+                (
+                    spec.kind == StatusSemanticKind::CountPill,
+                    |s| emit_count_pill(s.label, s.dot),
+                ),
+            ],
+            |s| emit_icon_whisper_pill(s.icon, s.dot, s.label, s.action_attr),
+        ))
     }
 }
 
@@ -92,7 +94,14 @@ pub fn ui_v2_status_semantic_chip<'a>(
 
 /// Renders a standalone `6px` semantic micro-dot `<span class="status-dot ..."></span>`.
 pub fn render_status_dot(dot: DotSemantic) -> String {
-    let spec = StatusSemanticSpec::Dot(dot);
+    let spec = StatusSemanticSpec {
+        kind: StatusSemanticKind::Dot,
+        dot,
+        label: "",
+        show_muted: false,
+        icon: IconId::AppMark,
+        action_attr: None,
+    };
     let rendered = ui_v2_status_semantic_chip()
         .run(&UI_V2_CHIP_POLICY_TABLE, StatusSemanticReq(&spec))
         .unwrap_or_default();
@@ -105,10 +114,13 @@ fn emit_status_dot(dot: DotSemantic) -> String {
 
 /// Renders an inline label prefixed by a `6px` status micro-dot (or omitted when `DotSemantic::None` and `!show_muted`).
 pub fn render_dot_label(dot: DotSemantic, label: &str, show_muted: bool) -> String {
-    let spec = StatusSemanticSpec::DotLabel {
+    let spec = StatusSemanticSpec {
+        kind: StatusSemanticKind::DotLabel,
         dot,
         label,
         show_muted,
+        icon: IconId::AppMark,
+        action_attr: None,
     };
     let rendered = ui_v2_status_semantic_chip()
         .run(&UI_V2_CHIP_POLICY_TABLE, StatusSemanticReq(&spec))
@@ -118,18 +130,28 @@ pub fn render_dot_label(dot: DotSemantic, label: &str, show_muted: bool) -> Stri
 
 fn emit_dot_label(dot: DotSemantic, label: &str, show_muted: bool) -> String {
     let clean = escape_html(label);
-    if dot == DotSemantic::None && !show_muted {
-        return format!("<span>{clean}</span>");
-    }
-    let dot_html = render_status_dot(dot);
-    format!(
-        r#"<span class="ha-dot-label" style="display:inline-flex;align-items:center;gap:5px;">{dot_html}<span>{clean}</span></span>"#
+    mux::mux2_owned(
+        dot == DotSemantic::None && !show_muted,
+        format!("<span>{clean}</span>"),
+        {
+            let dot_html = render_status_dot(dot);
+            format!(
+                r#"<span class="ha-dot-label" style="display:inline-flex;align-items:center;gap:5px;">{dot_html}<span>{clean}</span></span>"#
+            )
+        },
     )
 }
 
 /// Renders a monochrome count/state capsule (`count-pill`), optionally accompanied by a semantic micro-dot.
 pub fn render_count_pill(label: &str, dot: DotSemantic) -> String {
-    let spec = StatusSemanticSpec::CountPill { label, dot };
+    let spec = StatusSemanticSpec {
+        kind: StatusSemanticKind::CountPill,
+        dot,
+        label,
+        show_muted: false,
+        icon: IconId::AppMark,
+        action_attr: None,
+    };
     let rendered = ui_v2_status_semantic_chip()
         .run(&UI_V2_CHIP_POLICY_TABLE, StatusSemanticReq(&spec))
         .unwrap_or_default();
@@ -138,18 +160,19 @@ pub fn render_count_pill(label: &str, dot: DotSemantic) -> String {
 
 fn emit_count_pill(label: &str, dot: DotSemantic) -> String {
     let clean = escape_html(label);
-    let modifier = match dot {
-        DotSemantic::Normal => " is-live",
-        DotSemantic::Abnormal => " is-warn",
-        DotSemantic::None => "",
-    };
-    match dot {
-        DotSemantic::None => format!(r#"<span class="count-pill">{clean}</span>"#),
-        DotSemantic::Normal | DotSemantic::Abnormal => format!(
+    let modifier = mux::mux2(
+        dot == DotSemantic::Normal,
+        " is-live",
+        mux::mux2(dot == DotSemantic::Abnormal, " is-warn", ""),
+    );
+    mux::mux2_owned(
+        dot == DotSemantic::None,
+        format!(r#"<span class="count-pill">{clean}</span>"#),
+        format!(
             r#"<span class="count-pill{modifier}" style="display:inline-flex;align-items:center;gap:4px;">{}<span>{clean}</span></span>"#,
             render_status_dot(dot)
         ),
-    }
+    )
 }
 
 /// Renders a compact whisper capsule with a leading planar icon (and optional dot) + text label.
@@ -159,10 +182,12 @@ pub fn render_icon_whisper_pill(
     label: &str,
     action_attr: Option<(&str, &str)>,
 ) -> String {
-    let spec = StatusSemanticSpec::IconWhisper {
-        icon,
+    let spec = StatusSemanticSpec {
+        kind: StatusSemanticKind::IconWhisper,
         dot,
         label,
+        show_muted: false,
+        icon,
         action_attr,
     };
     let rendered = ui_v2_status_semantic_chip()
@@ -179,17 +204,19 @@ fn emit_icon_whisper_pill(
 ) -> String {
     let icon_html = render_icon_svg(icon, 14, dot);
     let clean_label = escape_html(label);
-    if let Some((attr_k, attr_v)) = action_attr {
-        let k = escape_html(attr_k);
-        let v = escape_html(attr_v);
-        format!(
-            r#"<button type="button" class="scope-whisper-pill" {k}="{v}">{icon_html}<span class="truncate">{clean_label}</span></button>"#
-        )
-    } else {
-        format!(
-            r#"<span class="scope-whisper-pill">{icon_html}<span class="truncate">{clean_label}</span></span>"#
-        )
-    }
+    action_attr
+        .map(|(attr_k, attr_v)| {
+            let k = escape_html(attr_k);
+            let v = escape_html(attr_v);
+            format!(
+                r#"<button type="button" class="scope-whisper-pill" {k}="{v}">{icon_html}<span class="truncate">{clean_label}</span></button>"#
+            )
+        })
+        .unwrap_or_else(|| {
+            format!(
+                r#"<span class="scope-whisper-pill">{icon_html}<span class="truncate">{clean_label}</span></span>"#
+            )
+        })
 }
 
 #[cfg(test)]

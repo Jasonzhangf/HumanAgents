@@ -20,12 +20,7 @@ fn wave8_l1_microchips_registered_and_compiled_as_typed_static_chains() {
     let sec = ui_v2_section_fold_chip()
         .run(
             &UI_V2_CHIP_POLICY_TABLE,
-            SectionFoldReq::SectionLabel {
-                left: "模块标题",
-                right: "Badge",
-                raw_right: false,
-                top_margin_px: 0,
-            },
+            SectionFoldReq::section_label("模块标题", "Badge", false, 0),
         )
         .expect("SectionLabel");
     assert!(sec.contains(r#"class="settings-sec-label""#));
@@ -34,11 +29,7 @@ fn wave8_l1_microchips_registered_and_compiled_as_typed_static_chains() {
     let fold = ui_v2_section_fold_chip()
         .run(
             &UI_V2_CHIP_POLICY_TABLE,
-            SectionFoldReq::FoldTrigger {
-                fold_key: "board_lane:completed",
-                label: "已完成（3）",
-                is_open: false,
-            },
+            SectionFoldReq::fold_trigger("board_lane:completed", "已完成（3）", false),
         )
         .expect("FoldTrigger");
     assert!(fold.contains(r#"data-toggle-fold="board_lane:completed""#));

@@ -1,4 +1,6 @@
 //! Tier-1 Shared Micro-Chip `MC09 ProviderModelPickerChip` (`O01 + O02 + MC02`).
+
+// @chip:circuit-pure
 //!
 //! Inline 2-column `Provider | Model` table picker (1-click immediate save), live quota status,
 //! `Auditor` independent model lock indicator, per-project `config.toml` override toggle,
@@ -12,6 +14,7 @@ use crate::ops::{
 };
 use crate::store::ProviderPoolOption;
 use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::operators::mux;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use serde::{Deserialize, Serialize};
 
@@ -159,25 +162,28 @@ fn emit_provider_model_picker(
     include_context_budget_card: bool,
 ) -> String {
     let enabled: Vec<&ProviderPoolOption> = pool.iter().filter(|p| p.enabled).collect();
-    let active_left = if !selected_left_provider.trim().is_empty()
-        && enabled.iter().any(|p| p.id == selected_left_provider)
-    {
-        selected_left_provider
-    } else {
-        enabled
-            .iter()
-            .find(|p| p.label == st.active_provider || p.id == st.active_provider)
-            .or_else(|| enabled.first())
-            .map(|p| p.id.as_str())
-            .unwrap_or("")
-    };
+    let selected_ok = !selected_left_provider.trim().is_empty()
+        && enabled.iter().any(|p| p.id == selected_left_provider);
+    let active_left = mux::mux2_lazy(
+        selected_ok,
+        (),
+        |_| selected_left_provider,
+        |_| {
+            enabled
+                .iter()
+                .find(|p| p.label == st.active_provider || p.id == st.active_provider)
+                .or_else(|| enabled.first())
+                .map(|p| p.id.as_str())
+                .unwrap_or("")
+        },
+    );
 
     let mut left_html = String::from(
         r#"<button type="button" class="v2-pick-row" data-bop="provider::set_session_model"><span>跟随全局默认</span></button>"#,
     );
     for p in &enabled {
         let is_active = p.id == active_left;
-        let cls = if is_active { "v2-pick-row is-active" } else { "v2-pick-row" };
+        let cls = mux::mux2(is_active, "v2-pick-row is-active", "v2-pick-row");
         left_html.push_str(&format!(
             r#"<button type="button" class="{cls}" data-bop="provider_ui:{}:select_picker_provider"><span>{}</span><span class="v2-pick-meta">{}</span></button>"#,
             escape_html(&p.id),
@@ -187,35 +193,44 @@ fn emit_provider_model_picker(
     }
 
     let mut right_html = String::new();
-    if let Some(left_entry) = enabled.iter().find(|p| p.id == active_left) {
-        for m in &left_entry.models {
-            let is_sel = *m == st.active_model
-                && (left_entry.label == st.active_provider || left_entry.id == st.active_provider);
-            let cls = if is_sel { "v2-pick-row is-selected" } else { "v2-pick-row" };
-            let mark = if is_sel { "<span>✓</span>" } else { "" };
-            right_html.push_str(&format!(
-                r#"<button type="button" class="{cls}" data-bop="provider:{}:set_session_model" data-bop-arg1="{}"><span>{}</span>{mark}</button>"#,
-                escape_html(&left_entry.id),
-                escape_html(m),
-                escape_html(m),
+    let left_entry = enabled.iter().find(|p| p.id == active_left);
+    right_html.push_str(&mux::mux_opt_lazy(
+        left_entry,
+        |left_entry| {
+            let mut out = String::new();
+            for m in &left_entry.models {
+                let is_sel = *m == st.active_model
+                    && (left_entry.label == st.active_provider
+                        || left_entry.id == st.active_provider);
+                let cls = mux::mux2(is_sel, "v2-pick-row is-selected", "v2-pick-row");
+                let mark = mux::mux2(is_sel, "<span>✓</span>", "");
+                out.push_str(&format!(
+                    r#"<button type="button" class="{cls}" data-bop="provider:{}:set_session_model" data-bop-arg1="{}"><span>{}</span>{mark}</button>"#,
+                    escape_html(&left_entry.id),
+                    escape_html(m),
+                    escape_html(m),
+                ));
+            }
+            out.extend(mux::gate_opt(
+                left_entry.models.is_empty(),
+                format!(
+                    r#"<button type="button" class="v2-pick-row" data-bop="provider:{}:set_session_model"><span>使用该 Provider 默认模型</span></button>"#,
+                    escape_html(&left_entry.id),
+                ),
             ));
-        }
-        if left_entry.models.is_empty() {
-            right_html.push_str(&format!(
-                r#"<button type="button" class="v2-pick-row" data-bop="provider:{}:set_session_model"><span>使用该 Provider 默认模型</span></button>"#,
-                escape_html(&left_entry.id),
+            out
+        },
+        || {
+            left_html.push_str(&format!(
+                r#"<button type="button" class="v2-pick-row is-active" data-ui-act="cycle-provider"><span>{}</span><span>›</span></button>"#,
+                escape_html(&st.active_provider),
             ));
-        }
-    } else {
-        right_html.push_str(&format!(
-            r#"<button type="button" class="v2-pick-row is-selected" data-ui-act="cycle-model"><span>{}</span><span>›</span></button>"#,
-            escape_html(&st.active_model),
-        ));
-        left_html.push_str(&format!(
-            r#"<button type="button" class="v2-pick-row is-active" data-ui-act="cycle-provider"><span>{}</span><span>›</span></button>"#,
-            escape_html(&st.active_provider),
-        ));
-    }
+            format!(
+                r#"<button type="button" class="v2-pick-row is-selected" data-ui-act="cycle-model"><span>{}</span><span>›</span></button>"#,
+                escape_html(&st.active_model),
+            )
+        },
+    ));
 
     let mut out = format!(
         r#"<div class="v2-prov-picker-card"><div class="v2-prov-picker-summary"><span>{} / <strong>{}</strong></span><span class="v2-pick-meta">{}</span></div><div class="v2-prov-picker-grid"><div class="v2-prov-picker-col" role="listbox" aria-label="Provider">{left_html}</div><div class="v2-prov-picker-col" role="listbox" aria-label="Model">{right_html}</div></div></div>"#,
@@ -225,30 +240,33 @@ fn emit_provider_model_picker(
     );
 
     let mut rows = Vec::new();
-    if include_auditor_lock_row {
-        rows.push(PlanarGroupRow::static_kv(
+    rows.extend(mux::gate_opt(
+        include_auditor_lock_row,
+        PlanarGroupRow::static_kv(
             "深度审计 Auditor（强隔离固定）",
             "独立审计槽位（锁定）",
             DotSemantic::Normal,
-        ));
-    }
+        ),
+    ));
     rows.push(PlanarGroupRow {
-        leading_icon: Some((IconId::SysProvider, if st.project_override_enabled { DotSemantic::Normal } else { DotSemantic::None })),
+        leading_icon: Some((
+            IconId::SysProvider,
+            mux::mux2(
+                st.project_override_enabled,
+                DotSemantic::Normal,
+                DotSemantic::None,
+            ),
+        )),
         title: "项目独立覆盖".to_string(),
         subtitle: None,
         trailing_text: Some(
-            if st.project_override_enabled {
-                "已启用"
-            } else {
-                "跟随全局"
-            }
-            .to_string(),
+            mux::mux2(st.project_override_enabled, "已启用", "跟随全局").to_string(),
         ),
-        trailing_dot: if st.project_override_enabled {
-            DotSemantic::Normal
-        } else {
-            DotSemantic::None
-        },
+        trailing_dot: mux::mux2(
+            st.project_override_enabled,
+            DotSemantic::Normal,
+            DotSemantic::None,
+        ),
         action_attr: Some(("data-ui-act".into(), "toggle-proj-override".into())),
         highlighted: false,
     });
@@ -256,41 +274,47 @@ fn emit_provider_model_picker(
         leading_icon: None,
         title: "Turbo".to_string(),
         subtitle: None,
-        trailing_text: Some(if st.turbo_enabled { "开" } else { "关" }.to_string()),
-        trailing_dot: if st.turbo_enabled {
-            DotSemantic::Normal
-        } else {
-            DotSemantic::None
-        },
+        trailing_text: Some(mux::mux2(st.turbo_enabled, "开", "关").to_string()),
+        trailing_dot: mux::mux2(st.turbo_enabled, DotSemantic::Normal, DotSemantic::None),
         action_attr: Some(("data-ui-act".into(), "toggle-turbo".into())),
         highlighted: false,
     });
     out.push_str(&render_planar_group_box(&rows));
 
-    if include_context_budget_card {
-        let pct = if st.context_limit_tokens == 0 {
-            0
-        } else {
-            (u64::from(st.context_used_tokens) * 100 / u64::from(st.context_limit_tokens)).min(100)
-        };
-        let used_tenths = u64::from(st.context_used_tokens) / 100;
-        let limit_k = st.context_limit_tokens / 1000;
-        let ctx_dot = if pct >= 85 {
-            DotSemantic::Abnormal
-        } else {
-            DotSemantic::Normal
-        };
-        let ctx_rows = vec![PlanarGroupRow::static_kv(
-            format!("上下文窗口（{limit_k}K）"),
-            format!(
-                "{pct}% · {}.{}K / {limit_k}K",
-                used_tenths / 10,
-                used_tenths % 10
-            ),
-            ctx_dot,
-        )];
-        out.push_str(&render_planar_group_box(&ctx_rows));
-    }
+    out.push_str(&mux::mux2_lazy(
+        include_context_budget_card,
+        st,
+        |st| {
+            let pct = mux::mux2_lazy(
+                st.context_limit_tokens == 0,
+                (),
+                |_| 0u64,
+                |_| {
+                    (u64::from(st.context_used_tokens) * 100
+                        / u64::from(st.context_limit_tokens))
+                        .min(100)
+                },
+            );
+            let used_tenths = u64::from(st.context_used_tokens) / 100;
+            let limit_k = st.context_limit_tokens / 1000;
+            let ctx_dot = mux::mux2(
+                pct >= 85,
+                DotSemantic::Abnormal,
+                DotSemantic::Normal,
+            );
+            let ctx_rows = vec![PlanarGroupRow::static_kv(
+                format!("上下文窗口（{limit_k}K）"),
+                format!(
+                    "{pct}% · {}.{}K / {limit_k}K",
+                    used_tenths / 10,
+                    used_tenths % 10
+                ),
+                ctx_dot,
+            )];
+            render_planar_group_box(&ctx_rows)
+        },
+        |_| String::new(),
+    ));
     out
 }
 
