@@ -171,3 +171,207 @@ fn v2_provider_settings_defaults_to_minimal_routing_table_with_autosave_and_comp
     assert!(!c5.contains("L2 · 已废弃分支"), "Abandoned checkpoint branch tree must be removed from C5");
     assert!(c5.contains("Prompt 上下文透视"), "Context inspection remains intact");
 }
+
+#[test]
+fn v2_provider_effective_inheritance_tables_are_mece_disjoint_partitions() {
+    use ha_ui::{
+        V2RouteScopeKind, V2_PROVIDER_EFFECTIVE_EFFORT_TABLE, V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE,
+        V2_PROVIDER_EFFECTIVE_ROUTE_TABLE,
+    };
+
+    // 3 * 2^5 = 96 states for effective route table
+    for scope in [
+        V2RouteScopeKind::Global,
+        V2RouteScopeKind::Ceo,
+        V2RouteScopeKind::Project,
+    ] {
+        for is_default_row in [false, true] {
+            for has_row_override in [false, true] {
+                for proj_def_overrides_role in [false, true] {
+                    for has_global_role in [false, true] {
+                        for has_global_def in [false, true] {
+                            let hits = V2_PROVIDER_EFFECTIVE_ROUTE_TABLE
+                                .iter()
+                                .filter(|r| {
+                                    r.scope.is_none_or(|v| v == scope)
+                                        && r.is_default_row.is_none_or(|v| v == is_default_row)
+                                        && r.has_row_override.is_none_or(|v| v == has_row_override)
+                                        && r.proj_def_overrides_role
+                                            .is_none_or(|v| v == proj_def_overrides_role)
+                                        && r.has_global_role.is_none_or(|v| v == has_global_role)
+                                        && r.has_global_def.is_none_or(|v| v == has_global_def)
+                                })
+                                .count();
+                            assert_eq!(
+                                hits, 1,
+                                "V2_PROVIDER_EFFECTIVE_ROUTE_TABLE must match 1 rule for scope={scope:?} def={is_default_row} row_ov={has_row_override} pdef_ov={proj_def_overrides_role} g_role={has_global_role} g_def={has_global_def}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2^4 = 16 states for effective effort table
+    for is_project in [false, true] {
+        for has_row_effort in [false, true] {
+            for has_global_role_effort in [false, true] {
+                for has_built_in_effort in [false, true] {
+                    let hits = V2_PROVIDER_EFFECTIVE_EFFORT_TABLE
+                        .iter()
+                        .filter(|r| {
+                            r.is_project.is_none_or(|v| v == is_project)
+                                && r.has_row_effort.is_none_or(|v| v == has_row_effort)
+                                && r.has_global_role_effort
+                                    .is_none_or(|v| v == has_global_role_effort)
+                                && r.has_built_in_effort.is_none_or(|v| v == has_built_in_effort)
+                        })
+                        .count();
+                    assert_eq!(
+                        hits, 1,
+                        "V2_PROVIDER_EFFECTIVE_EFFORT_TABLE must match 1 rule for proj={is_project} row={has_row_effort} g_role={has_global_role_effort} bi={has_built_in_effort}"
+                    );
+                }
+            }
+        }
+    }
+
+    // 2^6 = 64 states for effective fallback table
+    for row_disabled in [false, true] {
+        for row_has_fb in [false, true] {
+            for is_project in [false, true] {
+                for proj_auto_disables in [false, true] {
+                    for g_role_disabled in [false, true] {
+                        for g_role_has_fb in [false, true] {
+                            let hits = V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE
+                                .iter()
+                                .filter(|r| {
+                                    r.row_disabled.is_none_or(|v| v == row_disabled)
+                                        && r.row_has_fb.is_none_or(|v| v == row_has_fb)
+                                        && r.is_project.is_none_or(|v| v == is_project)
+                                        && r.proj_auto_disables
+                                            .is_none_or(|v| v == proj_auto_disables)
+                                        && r.global_role_disabled
+                                            .is_none_or(|v| v == g_role_disabled)
+                                        && r.global_role_has_fb.is_none_or(|v| v == g_role_has_fb)
+                                })
+                                .count();
+                            assert_eq!(
+                                hits, 1,
+                                "V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE must match 1 rule for r_dis={row_disabled} r_fb={row_has_fb} proj={is_project} p_auto={proj_auto_disables} g_dis={g_role_disabled} g_fb={g_role_has_fb}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn v2_provider_routing_displays_effective_model_and_accurate_inheritance_origin() {
+    call(json!({ "cmd": "boot", "viewport_width_px": 1280, "live_sync": true }));
+    ingest_http(
+        "workspaces",
+        json!({
+            "workspaces": [
+                {
+                    "id": "ws-ficlash",
+                    "name": "FIClash",
+                    "cwd": "/tmp/ficlash",
+                    "projects": [{ "id": "proj-ficlash", "name": "FIClash" }]
+                },
+                {
+                    "id": "ws-beta",
+                    "name": "Beta",
+                    "cwd": "/tmp/beta",
+                    "projects": [{ "id": "proj-beta", "name": "Beta" }]
+                }
+            ]
+        }),
+    );
+    ingest_http(
+        "providers_config",
+        json!({
+            "ok": true,
+            "defaultProvider": "codex-main",
+            "defaultModel": "gpt-5.4",
+            "pool": [
+                { "id": "codex-main", "label": "Codex", "kind": "codex-oauth", "protocol": "codex-responses", "enabled": true, "models": ["gpt-5.4", "gpt-5.3-codex"] },
+                { "id": "omlx-local", "label": "Local oMLX", "kind": "http", "protocol": "responses", "baseUrl": "http://127.0.0.1:8000/v1", "enabled": true, "models": ["qwen3-coder-next", "qwen3-32b"] },
+                { "id": "rcc-responses", "label": "RCC", "kind": "http", "protocol": "responses", "baseUrl": "http://127.0.0.1:4444", "enabled": true, "models": ["deepseek-v4.1-flash"] }
+            ],
+            "subagentDefaults": {
+                "worker": {
+                    "provider": "rcc-responses",
+                    "model": "deepseek-v4.1-flash",
+                    "effort": "high",
+                    "fallbackProvider": "codex-main",
+                    "fallbackModel": "gpt-5.3-codex",
+                    "failoverStrategy": "on_failure"
+                }
+            },
+            "projectOverrides": {
+                "FIClash": {
+                    "defaultProvider": "omlx-local",
+                    "defaultModel": "qwen3-coder-next",
+                    "subagentDefaults": {}
+                }
+            }
+        }),
+    );
+
+    call(json!({ "cmd": "dispatch_action", "action": { "act": "set_settings_layer", "layer": "remote_server_and_providers" } }));
+    call(json!({ "cmd": "dispatch_action", "action": { "act": "set_server_settings_tab", "tab": "providers" } }));
+
+    // 1. Global scope shows resolved values and origins.
+    let c7_global = render_surface("c7");
+    assert!(c7_global.contains("codex-main / gpt-5.4"), "Global default must show resolved provider/model");
+    assert!(c7_global.contains("全局默认"), "Global default row must show 全局默认 origin");
+    assert!(c7_global.contains("继承全局默认"), "Unoverridden global role must show 继承全局默认");
+    assert!(c7_global.contains("rcc-responses / deepseek-v4.1-flash"), "Global worker must show effective model");
+    assert!(c7_global.contains("角色指定"), "Overridden global role must show 角色指定");
+
+    // 2. CEO scope without override inherits global default.
+    bop("provider_ui", "ceo", "set_scope", "", "", "");
+    let c7_ceo = render_surface("c7");
+    assert!(c7_ceo.contains("codex-main / gpt-5.4"), "CEO without override must resolve to global default");
+    assert!(c7_ceo.contains("继承全局默认"), "CEO without override must label 继承全局默认");
+
+    // 3. FIClash scope with name-keyed override having ONLY 项目默认:
+    //    no duplicate pill, all unoverridden roles resolve to omlx-local / qwen3-coder-next + 继承项目默认.
+    bop("provider_ui", "proj-ficlash", "set_scope", "", "", "");
+    let c7_fi = render_surface("c7");
+    assert!(!c7_fi.contains("项目 FIClash"), "Name-keyed projectOverride must not produce duplicate pill");
+    assert!(c7_fi.contains(r#"v2-scope-dot"#), "FIClash pill must display override dot");
+    assert!(c7_fi.contains("omlx-local / qwen3-coder-next"), "FIClash rows must show effective project default model");
+    assert!(c7_fi.contains("项目默认"), "FIClash default row must show 项目默认 origin");
+    assert!(c7_fi.contains("继承项目默认"), "FIClash non-overridden roles must show 继承项目默认");
+    assert!(!c7_fi.contains(">继承全局<"), "Must not render vague bare 继承全局 label");
+    assert!(c7_fi.contains("继承全局角色"), "FIClash worker effort must indicate 继承全局角色");
+    assert!(c7_fi.contains("随项目覆盖禁用"), "FIClash worker fallback must show 随项目覆盖禁用");
+
+    // Opening worker model picker shows accurate inherit preview target.
+    bop("provider_ui", "model", "open_cell", "worker", "omlx-local", "");
+    let c7_fi_picker = render_surface("c7");
+    assert!(
+        c7_fi_picker.contains("继承项目默认") && c7_fi_picker.contains("omlx-local / qwen3-coder-next"),
+        "Picker inherit option must preview effective fallback target"
+    );
+    bop("provider_ui", "", "close_cell", "", "", "");
+
+    // 4. Explicit project role override displays 项目角色指定.
+    bop("provider", "proj-ficlash", "set_scoped_route", "task_review", "model", "codex-main|gpt-5.4");
+    let c7_fi_role = render_surface("c7");
+    assert!(c7_fi_role.contains("项目角色指定"), "Project role override must display 项目角色指定");
+
+    // 5. Beta scope with NO override inherits global default (explicit) and global role (worker).
+    bop("provider_ui", "proj-beta", "set_scope", "", "", "");
+    let c7_beta = render_surface("c7");
+    assert!(c7_beta.contains("codex-main / gpt-5.4"), "Beta default/explicit must resolve to global default");
+    assert!(c7_beta.contains("继承全局默认"), "Beta default/explicit must label 继承全局默认");
+    assert!(c7_beta.contains("rcc-responses / deepseek-v4.1-flash"), "Beta worker must resolve to global worker");
+    assert!(c7_beta.contains("继承全局角色"), "Beta worker must label 继承全局角色");
+    assert!(c7_beta.contains("→ codex-main / gpt-5.3-codex"), "Beta worker must inherit global fallback");
+}

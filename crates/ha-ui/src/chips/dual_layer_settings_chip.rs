@@ -20,9 +20,10 @@ use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, SettingsLayer, UiL0DomProjection,
     UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
-use crate::store::UiV2AppStore;
+use crate::store::{ProjectProviderOverrideState, RoleRoutingSlot, UiV2AppStore};
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use std::collections::BTreeMap;
 
 const SERVER_SUB_TABS: &[TabOption<'static>] = &[
     TabOption {
@@ -53,6 +54,8 @@ pub struct V2ProviderRoleRule {
     pub label: &'static str,
     pub is_primary: bool,
     pub default_effort: &'static str,
+    pub built_in_effort: &'static str,
+    pub legacy_fallback_key: Option<&'static str>,
 }
 
 // @table:decisions object=UiV2ProviderSubTab kind=provider_sub_tab module=dual_layer_settings_chip
@@ -69,15 +72,15 @@ pub const V2_PROVIDER_SUB_TAB_TABLE: &[TabOption<'static>] = &[
 
 // @table:decisions object=UiV2ProviderRole kind=provider_role_slot module=dual_layer_settings_chip
 pub const V2_PROVIDER_ROLE_TABLE: &[V2ProviderRoleRule] = &[
-    V2ProviderRoleRule { key: "explicit", label: "交互 Agent", is_primary: true, default_effort: "默认" },
-    V2ProviderRoleRule { key: "implicit", label: "隐式编排", is_primary: true, default_effort: "默认" },
-    V2ProviderRoleRule { key: "worker", label: "Worker", is_primary: true, default_effort: "high" },
-    V2ProviderRoleRule { key: "task_review", label: "任务审查", is_primary: true, default_effort: "medium" },
-    V2ProviderRoleRule { key: "auditor", label: "深度审计", is_primary: true, default_effort: "medium" },
-    V2ProviderRoleRule { key: "tech_master", label: "技术大师", is_primary: true, default_effort: "high" },
-    V2ProviderRoleRule { key: "memory_review", label: "记忆审查", is_primary: false, default_effort: "medium" },
-    V2ProviderRoleRule { key: "patrol", label: "巡检", is_primary: false, default_effort: "默认" },
-    V2ProviderRoleRule { key: "image_gen", label: "生图", is_primary: false, default_effort: "默认" },
+    V2ProviderRoleRule { key: "explicit", label: "交互 Agent", is_primary: true, default_effort: "默认", built_in_effort: "", legacy_fallback_key: None },
+    V2ProviderRoleRule { key: "implicit", label: "隐式编排", is_primary: true, default_effort: "默认", built_in_effort: "", legacy_fallback_key: None },
+    V2ProviderRoleRule { key: "worker", label: "Worker", is_primary: true, default_effort: "high", built_in_effort: "high", legacy_fallback_key: None },
+    V2ProviderRoleRule { key: "task_review", label: "任务审查", is_primary: true, default_effort: "medium", built_in_effort: "medium", legacy_fallback_key: Some("reviewer") },
+    V2ProviderRoleRule { key: "auditor", label: "深度审计", is_primary: true, default_effort: "medium", built_in_effort: "medium", legacy_fallback_key: None },
+    V2ProviderRoleRule { key: "tech_master", label: "技术大师", is_primary: true, default_effort: "high", built_in_effort: "high", legacy_fallback_key: None },
+    V2ProviderRoleRule { key: "memory_review", label: "记忆审查", is_primary: false, default_effort: "medium", built_in_effort: "medium", legacy_fallback_key: Some("reviewer") },
+    V2ProviderRoleRule { key: "patrol", label: "巡检", is_primary: false, default_effort: "默认", built_in_effort: "", legacy_fallback_key: None },
+    V2ProviderRoleRule { key: "image_gen", label: "生图", is_primary: false, default_effort: "默认", built_in_effort: "", legacy_fallback_key: None },
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -133,32 +136,438 @@ pub const V2_PROVIDER_FALLBACK_DISPLAY_TABLE: &[V2ProviderFallbackDisplayRule] =
     },
 ];
 
-fn resolve_v2_fallback_display(
-    failover_strategy: &str,
-    fallback_provider: &str,
-    fallback_model: &str,
-) -> (String, &'static str) {
-    let is_disabled = failover_strategy == "disabled" || failover_strategy == "none";
-    let has_fallback = !fallback_provider.trim().is_empty();
-    let rule = appsdk_table_engine::find_rule(V2_PROVIDER_FALLBACK_DISPLAY_TABLE, |r| {
-        r.is_disabled.is_none_or(|v| v == is_disabled)
-            && r.has_fallback.is_none_or(|v| v == has_fallback)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V2RouteScopeKind {
+    Global,
+    Ceo,
+    Project,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V2EffectiveRouteOrigin {
+    GlobalDefault,
+    GlobalRoleExplicit,
+    CeoExplicit,
+    ProjectDefault,
+    ProjectRoleExplicit,
+    InheritedProjectDefault,
+    InheritedGlobalRole,
+    InheritedGlobalDefault,
+    Unconfigured,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct V2ProviderEffectiveRouteRule {
+    pub scope: Option<V2RouteScopeKind>,
+    pub is_default_row: Option<bool>,
+    pub has_row_override: Option<bool>,
+    pub proj_def_overrides_role: Option<bool>,
+    pub has_global_role: Option<bool>,
+    pub has_global_def: Option<bool>,
+    pub origin: V2EffectiveRouteOrigin,
+    pub origin_label: &'static str,
+    pub is_inherited: bool,
+}
+
+// @table:decisions object=UiV2ProviderEffectiveRoute kind=provider_effective_route module=dual_layer_settings_chip
+pub const V2_PROVIDER_EFFECTIVE_ROUTE_TABLE: &[V2ProviderEffectiveRouteRule] = &[
+    // Global scope (32 states)
+    V2ProviderEffectiveRouteRule { scope: Some(V2RouteScopeKind::Global), is_default_row: Some(true), has_row_override: None, proj_def_overrides_role: None, has_global_role: None, has_global_def: Some(true), origin: V2EffectiveRouteOrigin::GlobalDefault, origin_label: "全局默认", is_inherited: false },
+    V2ProviderEffectiveRouteRule { scope: Some(V2RouteScopeKind::Global), is_default_row: Some(true), has_row_override: None, proj_def_overrides_role: None, has_global_role: None, has_global_def: Some(false), origin: V2EffectiveRouteOrigin::Unconfigured, origin_label: "未配置", is_inherited: false },
+    V2ProviderEffectiveRouteRule { scope: Some(V2RouteScopeKind::Global), is_default_row: Some(false), has_row_override: Some(true), proj_def_overrides_role: None, has_global_role: None, has_global_def: None, origin: V2EffectiveRouteOrigin::GlobalRoleExplicit, origin_label: "角色指定", is_inherited: false },
+    V2ProviderEffectiveRouteRule { scope: Some(V2RouteScopeKind::Global), is_default_row: Some(false), has_row_override: Some(false), proj_def_overrides_role: None, has_global_role: None, has_global_def: Some(true), origin: V2EffectiveRouteOrigin::InheritedGlobalDefault, origin_label: "继承全局默认", is_inherited: true },
+    V2ProviderEffectiveRouteRule { scope: Some(V2RouteScopeKind::Global), is_default_row: Some(false), has_row_override: Some(false), proj_def_overrides_role: None, has_global_role: None, has_global_def: Some(false), origin: V2EffectiveRouteOrigin::Unconfigured, origin_label: "未配置", is_inherited: false },
+    // CEO scope (32 states)
+    V2ProviderEffectiveRouteRule { scope: Some(V2RouteScopeKind::Ceo), is_default_row: None, has_row_override: Some(true), proj_def_overrides_role: None, has_global_role: None, has_global_def: None, origin: V2EffectiveRouteOrigin::CeoExplicit, origin_label: "CEO 指定", is_inherited: false },
+    V2ProviderEffectiveRouteRule { scope: Some(V2RouteScopeKind::Ceo), is_default_row: None, has_row_override: Some(false), proj_def_overrides_role: None, has_global_role: None, has_global_def: Some(true), origin: V2EffectiveRouteOrigin::InheritedGlobalDefault, origin_label: "继承全局默认", is_inherited: true },
+    V2ProviderEffectiveRouteRule { scope: Some(V2RouteScopeKind::Ceo), is_default_row: None, has_row_override: Some(false), proj_def_overrides_role: None, has_global_role: None, has_global_def: Some(false), origin: V2EffectiveRouteOrigin::Unconfigured, origin_label: "未配置", is_inherited: false },
+    // Project scope (32 states)
+    V2ProviderEffectiveRouteRule { scope: Some(V2RouteScopeKind::Project), is_default_row: Some(true), has_row_override: Some(true), proj_def_overrides_role: None, has_global_role: None, has_global_def: None, origin: V2EffectiveRouteOrigin::ProjectDefault, origin_label: "项目默认", is_inherited: false },
+    V2ProviderEffectiveRouteRule { scope: Some(V2RouteScopeKind::Project), is_default_row: Some(true), has_row_override: Some(false), proj_def_overrides_role: None, has_global_role: None, has_global_def: Some(true), origin: V2EffectiveRouteOrigin::InheritedGlobalDefault, origin_label: "继承全局默认", is_inherited: true },
+    V2ProviderEffectiveRouteRule { scope: Some(V2RouteScopeKind::Project), is_default_row: Some(true), has_row_override: Some(false), proj_def_overrides_role: None, has_global_role: None, has_global_def: Some(false), origin: V2EffectiveRouteOrigin::Unconfigured, origin_label: "未配置", is_inherited: false },
+    V2ProviderEffectiveRouteRule { scope: Some(V2RouteScopeKind::Project), is_default_row: Some(false), has_row_override: Some(true), proj_def_overrides_role: None, has_global_role: None, has_global_def: None, origin: V2EffectiveRouteOrigin::ProjectRoleExplicit, origin_label: "项目角色指定", is_inherited: false },
+    V2ProviderEffectiveRouteRule { scope: Some(V2RouteScopeKind::Project), is_default_row: Some(false), has_row_override: Some(false), proj_def_overrides_role: Some(true), has_global_role: None, has_global_def: None, origin: V2EffectiveRouteOrigin::InheritedProjectDefault, origin_label: "继承项目默认", is_inherited: true },
+    V2ProviderEffectiveRouteRule { scope: Some(V2RouteScopeKind::Project), is_default_row: Some(false), has_row_override: Some(false), proj_def_overrides_role: Some(false), has_global_role: Some(true), has_global_def: None, origin: V2EffectiveRouteOrigin::InheritedGlobalRole, origin_label: "继承全局角色", is_inherited: true },
+    V2ProviderEffectiveRouteRule { scope: Some(V2RouteScopeKind::Project), is_default_row: Some(false), has_row_override: Some(false), proj_def_overrides_role: Some(false), has_global_role: Some(false), has_global_def: Some(true), origin: V2EffectiveRouteOrigin::InheritedGlobalDefault, origin_label: "继承全局默认", is_inherited: true },
+    V2ProviderEffectiveRouteRule { scope: Some(V2RouteScopeKind::Project), is_default_row: Some(false), has_row_override: Some(false), proj_def_overrides_role: Some(false), has_global_role: Some(false), has_global_def: Some(false), origin: V2EffectiveRouteOrigin::Unconfigured, origin_label: "未配置", is_inherited: false },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V2EffectiveEffortOrigin {
+    RowExplicit,
+    InheritedGlobalRole,
+    BuiltInDefault,
+    Default,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct V2ProviderEffectiveEffortRule {
+    pub is_project: Option<bool>,
+    pub has_row_effort: Option<bool>,
+    pub has_global_role_effort: Option<bool>,
+    pub has_built_in_effort: Option<bool>,
+    pub origin: V2EffectiveEffortOrigin,
+    pub origin_label: &'static str,
+    pub is_muted: bool,
+}
+
+// @table:decisions object=UiV2ProviderEffectiveEffort kind=provider_effective_effort module=dual_layer_settings_chip
+pub const V2_PROVIDER_EFFECTIVE_EFFORT_TABLE: &[V2ProviderEffectiveEffortRule] = &[
+    V2ProviderEffectiveEffortRule { is_project: None, has_row_effort: Some(true), has_global_role_effort: None, has_built_in_effort: None, origin: V2EffectiveEffortOrigin::RowExplicit, origin_label: "", is_muted: false },
+    V2ProviderEffectiveEffortRule { is_project: Some(true), has_row_effort: Some(false), has_global_role_effort: Some(true), has_built_in_effort: None, origin: V2EffectiveEffortOrigin::InheritedGlobalRole, origin_label: "继承全局角色", is_muted: true },
+    V2ProviderEffectiveEffortRule { is_project: Some(true), has_row_effort: Some(false), has_global_role_effort: Some(false), has_built_in_effort: Some(true), origin: V2EffectiveEffortOrigin::BuiltInDefault, origin_label: "内置默认", is_muted: true },
+    V2ProviderEffectiveEffortRule { is_project: Some(true), has_row_effort: Some(false), has_global_role_effort: Some(false), has_built_in_effort: Some(false), origin: V2EffectiveEffortOrigin::Default, origin_label: "", is_muted: true },
+    V2ProviderEffectiveEffortRule { is_project: Some(false), has_row_effort: Some(false), has_global_role_effort: None, has_built_in_effort: Some(true), origin: V2EffectiveEffortOrigin::BuiltInDefault, origin_label: "内置默认", is_muted: true },
+    V2ProviderEffectiveEffortRule { is_project: Some(false), has_row_effort: Some(false), has_global_role_effort: None, has_built_in_effort: Some(false), origin: V2EffectiveEffortOrigin::Default, origin_label: "", is_muted: true },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V2EffectiveFallbackKind {
+    Disabled,
+    Configured,
+    AutoDisabled,
+    InheritedDisabled,
+    InheritedConfigured,
+    None,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct V2ProviderEffectiveFallbackRule {
+    pub row_disabled: Option<bool>,
+    pub row_has_fb: Option<bool>,
+    pub is_project: Option<bool>,
+    pub proj_auto_disables: Option<bool>,
+    pub global_role_disabled: Option<bool>,
+    pub global_role_has_fb: Option<bool>,
+    pub kind: V2EffectiveFallbackKind,
+    pub css_cls: &'static str,
+    pub origin_label: &'static str,
+    pub is_inherited: bool,
+}
+
+// @table:decisions object=UiV2ProviderEffectiveFallback kind=provider_effective_fallback module=dual_layer_settings_chip
+pub const V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE: &[V2ProviderEffectiveFallbackRule] = &[
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(true), row_has_fb: None, is_project: None, proj_auto_disables: None, global_role_disabled: None, global_role_has_fb: None, kind: V2EffectiveFallbackKind::Disabled, css_cls: "is-disabled", origin_label: "", is_inherited: false },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(true), is_project: None, proj_auto_disables: None, global_role_disabled: None, global_role_has_fb: None, kind: V2EffectiveFallbackKind::Configured, css_cls: "is-configured", origin_label: "", is_inherited: false },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_project: Some(false), proj_auto_disables: None, global_role_disabled: None, global_role_has_fb: None, kind: V2EffectiveFallbackKind::None, css_cls: "is-muted", origin_label: "", is_inherited: false },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_project: Some(true), proj_auto_disables: Some(true), global_role_disabled: None, global_role_has_fb: Some(true), kind: V2EffectiveFallbackKind::AutoDisabled, css_cls: "is-disabled", origin_label: "随项目覆盖禁用", is_inherited: true },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_project: Some(true), proj_auto_disables: Some(true), global_role_disabled: None, global_role_has_fb: Some(false), kind: V2EffectiveFallbackKind::None, css_cls: "is-muted", origin_label: "", is_inherited: false },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_project: Some(true), proj_auto_disables: Some(false), global_role_disabled: Some(true), global_role_has_fb: None, kind: V2EffectiveFallbackKind::InheritedDisabled, css_cls: "is-disabled", origin_label: "继承全局角色", is_inherited: true },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_project: Some(true), proj_auto_disables: Some(false), global_role_disabled: Some(false), global_role_has_fb: Some(true), kind: V2EffectiveFallbackKind::InheritedConfigured, css_cls: "is-configured is-inherited", origin_label: "继承全局角色", is_inherited: true },
+    V2ProviderEffectiveFallbackRule { row_disabled: Some(false), row_has_fb: Some(false), is_project: Some(true), proj_auto_disables: Some(false), global_role_disabled: Some(false), global_role_has_fb: Some(false), kind: V2EffectiveFallbackKind::None, css_cls: "is-muted", origin_label: "", is_inherited: false },
+];
+
+struct ResolvedRouteView {
+    effective_provider: String,
+    display_value: String,
+    origin_label: &'static str,
+    is_inherited: bool,
+    has_effective: bool,
+}
+
+fn format_prov_model(provider: &str, model: &str) -> String {
+    let p = provider.trim();
+    let m = model.trim();
+    if p.is_empty() {
+        String::new()
+    } else if m.is_empty() {
+        p.to_string()
+    } else {
+        format!("{p} / {m}")
+    }
+}
+
+fn canonical_provider_key(raw: &str) -> String {
+    let s = raw.trim().to_ascii_lowercase();
+    if s == "codex" || s == "codex-oauth" {
+        "codex-oauth".to_string()
+    } else {
+        s
+    }
+}
+
+fn pool_default_model(store: &UiV2AppStore, provider_id: &str) -> String {
+    let pid = provider_id.trim();
+    if pid.is_empty() {
+        return String::new();
+    }
+    store
+        .provider_pool
+        .iter()
+        .find(|p| p.id == pid)
+        .and_then(|p| p.models.first())
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn proj_def_overrides_role(
+    proj_def_prov: &str,
+    proj_def_model: &str,
+    global_role_prov: &str,
+    global_def_prov: &str,
+) -> bool {
+    let pdp = proj_def_prov.trim();
+    let pdm = proj_def_model.trim();
+    if !pdp.is_empty() {
+        return true;
+    }
+    if pdm.is_empty() {
+        return false;
+    }
+    let grp = canonical_provider_key(global_role_prov);
+    let gdp = canonical_provider_key(global_def_prov);
+    grp.is_empty() || grp == gdp
+}
+
+fn resolve_v2_project_override<'a>(
+    store: &'a UiV2AppStore,
+    scope: &str,
+) -> Option<(&'a str, &'a ProjectProviderOverrideState)> {
+    let s = scope.trim();
+    if s.is_empty() || s == "global" || s == "ceo" {
+        return None;
+    }
+    if let Some((k, v)) = store.project_provider_overrides.get_key_value(s) {
+        return Some((k.as_str(), v));
+    }
+    let p_name = store
+        .projects
+        .iter()
+        .find(|p| p.id == s || p.name.eq_ignore_ascii_case(s))
+        .map(|p| p.name.as_str());
+    if let Some(name) = p_name {
+        if let Some((k, v)) = store.project_provider_overrides.get_key_value(name) {
+            return Some((k.as_str(), v));
+        }
+    }
+    store.project_provider_overrides.iter().find_map(|(k, v)| {
+        let hit = k.eq_ignore_ascii_case(s)
+            || p_name.is_some_and(|n| k.eq_ignore_ascii_case(n.trim()));
+        if hit {
+            Some((k.as_str(), v))
+        } else {
+            None
+        }
+    })
+}
+
+fn lookup_v2_role_slot<'a>(
+    map: &'a BTreeMap<String, RoleRoutingSlot>,
+    role_key: &str,
+) -> Option<&'a RoleRoutingSlot> {
+    if let Some(slot) = map.get(role_key) {
+        let has_any = !slot.provider.trim().is_empty()
+            || !slot.model.trim().is_empty()
+            || !slot.effort.trim().is_empty()
+            || !slot.fallback_provider.trim().is_empty()
+            || slot.failover_strategy == "disabled"
+            || slot.failover_strategy == "none";
+        if has_any {
+            return Some(slot);
+        }
+    }
+    let legacy = appsdk_table_engine::find_rule(V2_PROVIDER_ROLE_TABLE, |r| r.key == role_key)
+        .ok()
+        .flatten()
+        .and_then(|r| r.legacy_fallback_key)?;
+    map.get(legacy)
+}
+
+fn resolve_v2_effective_route(
+    store: &UiV2AppStore,
+    scope_kind: V2RouteScopeKind,
+    is_default_row: bool,
+    row_prov: &str,
+    row_model: &str,
+    proj_def_prov: &str,
+    proj_def_model: &str,
+    global_role_prov: &str,
+    global_role_model: &str,
+) -> ResolvedRouteView {
+    let rp = row_prov.trim();
+    let rm = row_model.trim();
+    let pdp = proj_def_prov.trim();
+    let pdm = proj_def_model.trim();
+    let grp = global_role_prov.trim();
+    let grm = global_role_model.trim();
+    let gdp = store.default_provider_id.trim();
+    let gdm = store.default_model_id.trim();
+
+    let has_row_override = !rp.is_empty() || !rm.is_empty();
+    let has_global_role = !grp.is_empty() || !grm.is_empty();
+    let has_global_def = !gdp.is_empty();
+    let pdef_ov = scope_kind == V2RouteScopeKind::Project
+        && !is_default_row
+        && proj_def_overrides_role(pdp, pdm, grp, gdp);
+
+    let rule = appsdk_table_engine::find_rule(V2_PROVIDER_EFFECTIVE_ROUTE_TABLE, |r| {
+        r.scope.is_none_or(|v| v == scope_kind)
+            && r.is_default_row.is_none_or(|v| v == is_default_row)
+            && r.has_row_override.is_none_or(|v| v == has_row_override)
+            && r.proj_def_overrides_role.is_none_or(|v| v == pdef_ov)
+            && r.has_global_role.is_none_or(|v| v == has_global_role)
+            && r.has_global_def.is_none_or(|v| v == has_global_def)
     })
     .ok()
     .flatten()
-    .unwrap_or(&V2_PROVIDER_FALLBACK_DISPLAY_TABLE[2]);
-    let text = match rule.kind {
-        V2FallbackDisplayKind::Disabled => "禁用".to_string(),
-        V2FallbackDisplayKind::Configured => {
-            if fallback_model.trim().is_empty() {
-                format!("→ {fallback_provider}")
-            } else {
-                format!("→ {fallback_provider} / {fallback_model}")
-            }
+    .unwrap_or(&V2_PROVIDER_EFFECTIVE_ROUTE_TABLE[1]);
+
+    let pick_model = |prov: &str, explicit: &str| -> String {
+        if !explicit.is_empty() {
+            explicit.to_string()
+        } else {
+            pool_default_model(store, prov)
         }
-        V2FallbackDisplayKind::None => "—".to_string(),
     };
-    (text, rule.css_cls)
+
+    let (eff_prov, eff_model) = match rule.origin {
+        V2EffectiveRouteOrigin::GlobalDefault | V2EffectiveRouteOrigin::InheritedGlobalDefault => {
+            (gdp.to_string(), pick_model(gdp, gdm))
+        }
+        V2EffectiveRouteOrigin::GlobalRoleExplicit | V2EffectiveRouteOrigin::CeoExplicit => {
+            let p = if !rp.is_empty() { rp } else { gdp };
+            let m = if !rm.is_empty() {
+                rm.to_string()
+            } else if p == gdp && !gdm.is_empty() {
+                gdm.to_string()
+            } else {
+                pool_default_model(store, p)
+            };
+            (p.to_string(), m)
+        }
+        V2EffectiveRouteOrigin::ProjectDefault => {
+            let p = if !pdp.is_empty() { pdp } else { gdp };
+            let m = if !pdm.is_empty() {
+                pdm.to_string()
+            } else if !pdp.is_empty() {
+                pool_default_model(store, pdp)
+            } else {
+                pick_model(gdp, gdm)
+            };
+            (p.to_string(), m)
+        }
+        V2EffectiveRouteOrigin::ProjectRoleExplicit => {
+            let base_p = if pdef_ov {
+                if !pdp.is_empty() { pdp } else { gdp }
+            } else if !grp.is_empty() {
+                grp
+            } else {
+                gdp
+            };
+            let p = if !rp.is_empty() { rp } else { base_p };
+            let m = if !rm.is_empty() {
+                rm.to_string()
+            } else if !rp.is_empty() {
+                pool_default_model(store, rp)
+            } else if pdef_ov {
+                pick_model(p, pdm)
+            } else {
+                pick_model(p, grm)
+            };
+            (p.to_string(), m)
+        }
+        V2EffectiveRouteOrigin::InheritedProjectDefault => {
+            let p = if !pdp.is_empty() {
+                pdp
+            } else if !grp.is_empty() {
+                grp
+            } else {
+                gdp
+            };
+            (p.to_string(), pick_model(p, pdm))
+        }
+        V2EffectiveRouteOrigin::InheritedGlobalRole => {
+            let p = if !grp.is_empty() { grp } else { gdp };
+            (p.to_string(), pick_model(p, grm))
+        }
+        V2EffectiveRouteOrigin::Unconfigured => (String::new(), String::new()),
+    };
+
+    let has_effective = !eff_prov.is_empty();
+    let display_value = if has_effective {
+        format_prov_model(&eff_prov, &eff_model)
+    } else {
+        "未配置".to_string()
+    };
+    ResolvedRouteView {
+        effective_provider: eff_prov,
+        display_value,
+        origin_label: rule.origin_label,
+        is_inherited: rule.is_inherited,
+        has_effective,
+    }
+}
+
+fn resolve_v2_effective_effort(
+    is_project: bool,
+    row_effort: &str,
+    global_role_effort: &str,
+    built_in_effort: &str,
+) -> (String, &'static str, bool) {
+    let re = row_effort.trim();
+    let gre = global_role_effort.trim();
+    let bi = built_in_effort.trim();
+    let rule = appsdk_table_engine::find_rule(V2_PROVIDER_EFFECTIVE_EFFORT_TABLE, |r| {
+        r.is_project.is_none_or(|v| v == is_project)
+            && r.has_row_effort.is_none_or(|v| v == !re.is_empty())
+            && r.has_global_role_effort.is_none_or(|v| v == !gre.is_empty())
+            && r.has_built_in_effort.is_none_or(|v| v == !bi.is_empty())
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(&V2_PROVIDER_EFFECTIVE_EFFORT_TABLE[5]);
+    let val = match rule.origin {
+        V2EffectiveEffortOrigin::RowExplicit => re.to_string(),
+        V2EffectiveEffortOrigin::InheritedGlobalRole => gre.to_string(),
+        V2EffectiveEffortOrigin::BuiltInDefault => bi.to_string(),
+        V2EffectiveEffortOrigin::Default => "默认".to_string(),
+    };
+    (val, rule.origin_label, rule.is_muted)
+}
+
+fn resolve_v2_effective_fallback(
+    row_strategy: &str,
+    row_fb_prov: &str,
+    row_fb_model: &str,
+    is_project: bool,
+    proj_auto_disables: bool,
+    global_role_strategy: &str,
+    global_role_fb_prov: &str,
+    global_role_fb_model: &str,
+) -> (String, &'static str, &'static str) {
+    let rs = row_strategy.trim().to_ascii_lowercase();
+    let rfp = row_fb_prov.trim();
+    let gs = global_role_strategy.trim().to_ascii_lowercase();
+    let gfp = global_role_fb_prov.trim();
+
+    let row_disabled = rs == "disabled" || rs == "none";
+    let row_has_fb = !rfp.is_empty();
+    let g_disabled = gs == "disabled" || gs == "none";
+    let g_has_fb = !gfp.is_empty();
+
+    let rule = appsdk_table_engine::find_rule(V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE, |r| {
+        r.row_disabled.is_none_or(|v| v == row_disabled)
+            && r.row_has_fb.is_none_or(|v| v == row_has_fb)
+            && r.is_project.is_none_or(|v| v == is_project)
+            && r.proj_auto_disables.is_none_or(|v| v == proj_auto_disables)
+            && r.global_role_disabled.is_none_or(|v| v == g_disabled)
+            && r.global_role_has_fb.is_none_or(|v| v == g_has_fb)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(&V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE[2]);
+
+    let text = match rule.kind {
+        V2EffectiveFallbackKind::Disabled
+        | V2EffectiveFallbackKind::AutoDisabled
+        | V2EffectiveFallbackKind::InheritedDisabled => "禁用".to_string(),
+        V2EffectiveFallbackKind::Configured => format!("→ {}", format_prov_model(rfp, row_fb_model)),
+        V2EffectiveFallbackKind::InheritedConfigured => {
+            format!("→ {}", format_prov_model(gfp, global_role_fb_model))
+        }
+        V2EffectiveFallbackKind::None => "—".to_string(),
+    };
+    (text, rule.css_cls, rule.origin_label)
 }
 
 pub struct SettingsViewModel<'a> {
@@ -181,6 +590,7 @@ fn render_inline_two_col_picker(
     cur_provider: &str,
     cur_model: &str,
     allow_inherit: bool,
+    inherit_label: &str,
 ) -> String {
     let enabled: Vec<_> = store.provider_pool.iter().filter(|p| p.enabled).collect();
     let left_pid = if !store.provider_ui_picker_provider.is_empty()
@@ -199,8 +609,9 @@ fn render_inline_two_col_picker(
     let mut left_html = String::new();
     if allow_inherit {
         let sel = if cur_provider.is_empty() && cur_model.is_empty() { " is-selected" } else { "" };
+        let inh_esc = escape_html(if inherit_label.is_empty() { "继承默认" } else { inherit_label });
         left_html.push_str(&format!(
-            r#"<button type="button" class="v2-pick-row{sel}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="{field_esc}" data-bop-arg3=""><span>继承默认</span></button>"#
+            r#"<button type="button" class="v2-pick-row{sel}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="{field_esc}" data-bop-arg3=""><span>{inh_esc}</span></button>"#
         ));
     }
     for p in &enabled {
@@ -241,6 +652,7 @@ fn render_inline_two_col_picker(
 fn render_routing_row_html(
     store: &UiV2AppStore,
     scope: &str,
+    scope_kind: V2RouteScopeKind,
     role_key: &str,
     label: &str,
     is_default_row: bool,
@@ -250,61 +662,133 @@ fn render_routing_row_html(
     cur_fb_strategy: &str,
     cur_fb_prov: &str,
     cur_fb_model: &str,
+    proj_def_prov: &str,
+    proj_def_model: &str,
 ) -> String {
-    let model_text = if cur_prov.is_empty() {
-        if scope != "global" && scope != "ceo" {
-            "继承全局".to_string()
-        } else if is_default_row {
-            "未选择".to_string()
-        } else {
-            "继承默认".to_string()
-        }
-    } else if cur_model.is_empty() {
-        cur_prov.to_string()
+    let is_proj = scope_kind == V2RouteScopeKind::Project;
+    let role_meta = appsdk_table_engine::find_rule(V2_PROVIDER_ROLE_TABLE, |r| r.key == role_key)
+        .ok()
+        .flatten();
+    let global_slot = if is_default_row {
+        None
     } else {
-        format!("{cur_prov} / {cur_model}")
+        lookup_v2_role_slot(&store.role_routing, role_key)
     };
-    let model_muted = if cur_prov.is_empty() { " is-muted" } else { "" };
-    let effort_text = if is_default_row {
-        "—"
-    } else if cur_effort.is_empty() {
-        "默认"
+    let g_prov = global_slot.map(|s| s.provider.as_str()).unwrap_or("");
+    let g_model = global_slot.map(|s| s.model.as_str()).unwrap_or("");
+    let g_effort = global_slot.map(|s| s.effort.as_str()).unwrap_or("");
+    let g_fb_strat = global_slot.map(|s| s.failover_strategy.as_str()).unwrap_or("");
+    let g_fb_prov = global_slot.map(|s| s.fallback_provider.as_str()).unwrap_or("");
+    let g_fb_model = global_slot.map(|s| s.fallback_model.as_str()).unwrap_or("");
+    let built_in_eff = role_meta.map(|r| r.built_in_effort).unwrap_or("");
+
+    let route = resolve_v2_effective_route(
+        store,
+        scope_kind,
+        is_default_row,
+        cur_prov,
+        cur_model,
+        proj_def_prov,
+        proj_def_model,
+        g_prov,
+        g_model,
+    );
+    let inherit_preview = resolve_v2_effective_route(
+        store,
+        scope_kind,
+        is_default_row,
+        "",
+        "",
+        if is_default_row { "" } else { proj_def_prov },
+        if is_default_row { "" } else { proj_def_model },
+        g_prov,
+        g_model,
+    );
+    let inherit_label = if inherit_preview.has_effective {
+        format!("{} · {}", inherit_preview.origin_label, inherit_preview.display_value)
     } else {
-        cur_effort
+        "继承默认（未配置）".to_string()
     };
-    let effort_muted = if cur_effort.is_empty() || is_default_row {
+
+    let model_btn_cls = if !route.has_effective {
         " is-muted"
+    } else if route.is_inherited {
+        " is-inherited"
     } else {
         ""
     };
-    let (fb_text, fb_cls) = if is_default_row {
-        ("—".to_string(), "is-muted")
+    let model_origin_html = if route.has_effective && !route.origin_label.is_empty() {
+        let tag_cls = if route.is_inherited {
+            "v2-prov-origin-tag is-inherited"
+        } else {
+            "v2-prov-origin-tag is-explicit"
+        };
+        format!(r#"<span class="{tag_cls}">{}</span>"#, escape_html(route.origin_label))
     } else {
-        resolve_v2_fallback_display(cur_fb_strategy, cur_fb_prov, cur_fb_model)
+        String::new()
     };
+
+    let (eff_text, eff_origin_label, eff_is_muted) = if is_default_row {
+        ("—".to_string(), "", true)
+    } else {
+        resolve_v2_effective_effort(is_proj, cur_effort, g_effort, built_in_eff)
+    };
+    let eff_muted_cls = if eff_is_muted { " is-muted" } else { "" };
+    let eff_origin_html = if !eff_origin_label.is_empty() {
+        format!(r#"<span class="v2-prov-origin-tag is-inherited">{}</span>"#, escape_html(eff_origin_label))
+    } else {
+        String::new()
+    };
+
+    let row_dis = cur_fb_strategy == "disabled" || cur_fb_strategy == "none";
+    let row_has_fb = !cur_fb_prov.trim().is_empty();
+    let row_has_primary = is_proj && !is_default_row && (!cur_prov.trim().is_empty() || !cur_model.trim().is_empty());
+    let pdef_ov = is_proj
+        && !is_default_row
+        && proj_def_overrides_role(proj_def_prov, proj_def_model, g_prov, &store.default_provider_id);
+    let (fb_text, fb_cls, fb_origin_label) = if is_default_row {
+        ("—".to_string(), "is-muted", "")
+    } else {
+        resolve_v2_effective_fallback(
+            cur_fb_strategy,
+            cur_fb_prov,
+            cur_fb_model,
+            is_proj,
+            pdef_ov || (row_has_primary && !row_has_fb && !row_dis),
+            g_fb_strat,
+            g_fb_prov,
+            g_fb_model,
+        )
+    };
+    let fb_origin_html = if !fb_origin_label.is_empty() {
+        format!(r#"<span class="v2-prov-origin-tag is-inherited">{}</span>"#, escape_html(fb_origin_label))
+    } else {
+        String::new()
+    };
+
     let role_esc = escape_html(role_key);
-    let prov_esc = escape_html(cur_prov);
+    let eff_prov_esc = escape_html(&route.effective_provider);
     let fb_prov_esc = escape_html(cur_fb_prov);
     let effort_cell = if is_default_row {
         r#"<span class="v2-prov-cell-static is-muted">—</span>"#.to_string()
     } else {
         format!(
-            r#"<button type="button" class="v2-prov-cell-btn{effort_muted}" data-bop="provider_ui:effort:open_cell" data-bop-arg1="{role_esc}">{}</button>"#,
-            escape_html(effort_text)
+            r#"<button type="button" class="v2-prov-cell-btn{eff_muted_cls}" data-bop="provider_ui:effort:open_cell" data-bop-arg1="{role_esc}"><span class="v2-prov-cell-val">{}</span>{eff_origin_html}</button>"#,
+            escape_html(&eff_text)
         )
     };
     let fb_cell = if is_default_row {
         r#"<span class="v2-prov-cell-static is-muted">—</span>"#.to_string()
     } else {
         format!(
-            r#"<button type="button" class="v2-prov-cell-btn {fb_cls}" data-bop="provider_ui:fallback:open_cell" data-bop-arg1="{role_esc}" data-bop-arg2="{fb_prov_esc}">{}</button>"#,
+            r#"<button type="button" class="v2-prov-cell-btn {fb_cls}" data-bop="provider_ui:fallback:open_cell" data-bop-arg1="{role_esc}" data-bop-arg2="{fb_prov_esc}"><span class="v2-prov-cell-val">{}</span>{fb_origin_html}</button>"#,
             escape_html(&fb_text)
         )
     };
     let mut html = format!(
-        r#"<tr><td class="v2-prov-col-role">{}</td><td><button type="button" class="v2-prov-cell-btn{model_muted}" data-bop="provider_ui:model:open_cell" data-bop-arg1="{role_esc}" data-bop-arg2="{prov_esc}">{}</button></td><td>{effort_cell}</td><td>{fb_cell}</td></tr>"#,
+        r#"<tr><td class="v2-prov-col-role">{}</td><td><button type="button" class="v2-prov-cell-btn{model_btn_cls}" data-bop="provider_ui:model:open_cell" data-bop-arg1="{role_esc}" data-bop-arg2="{eff_prov_esc}"><span class="v2-prov-cell-val">{}</span>{model_origin_html}</button></td><td>{effort_cell}</td><td>{fb_cell}</td></tr>"#,
         escape_html(label),
-        escape_html(&model_text),
+        escape_html(&route.display_value),
     );
 
     if let Some((open_kind, open_key)) = &store.provider_ui_open_cell {
@@ -318,7 +802,8 @@ fn render_routing_row_html(
                     "model",
                     cur_prov,
                     cur_model,
-                    !is_default_row || (scope != "global" && scope != "ceo"),
+                    !is_default_row || is_proj,
+                    &inherit_label,
                 ),
                 "effort" => {
                     let mut pills = String::new();
@@ -335,12 +820,12 @@ fn render_routing_row_html(
                     )
                 }
                 "fallback" => {
-                    let none_act = if cur_fb_strategy != "disabled" && cur_fb_prov.is_empty() {
+                    let none_act = if !row_dis && !row_has_fb {
                         " is-active"
                     } else {
                         ""
                     };
-                    let dis_act = if cur_fb_strategy == "disabled" {
+                    let dis_act = if row_dis {
                         " is-active"
                     } else {
                         ""
@@ -358,6 +843,7 @@ fn render_routing_row_html(
                             cur_fb_prov,
                             cur_fb_model,
                             false,
+                            "",
                         )
                     )
                 }
@@ -398,7 +884,20 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
         };
         let is_ceo = scope == "ceo";
         let is_proj = scope != "global" && !is_ceo;
+        let scope_kind = if is_ceo {
+            V2RouteScopeKind::Ceo
+        } else if is_proj {
+            V2RouteScopeKind::Project
+        } else {
+            V2RouteScopeKind::Global
+        };
+        let active_ov_pair = if is_proj {
+            resolve_v2_project_override(store, scope)
+        } else {
+            None
+        };
 
+        let mut covered_override_keys: Vec<&str> = Vec::new();
         let mut scope_ids: Vec<(&str, String, bool)> = vec![
             ("global", "全局".to_string(), false),
             (
@@ -411,11 +910,18 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
             ),
         ];
         for p in &store.projects {
-            let has_ov = store.project_provider_overrides.contains_key(&p.id);
-            scope_ids.push((p.id.as_str(), p.name.clone(), has_ov));
+            let matched_ov = resolve_v2_project_override(store, &p.id);
+            if let Some((ov_key, _)) = matched_ov {
+                covered_override_keys.push(ov_key);
+            }
+            scope_ids.push((p.id.as_str(), p.name.clone(), matched_ov.is_some()));
         }
         for pid in store.project_provider_overrides.keys() {
-            if !scope_ids.iter().any(|(id, _, _)| *id == pid.as_str()) {
+            let already_covered = covered_override_keys.iter().any(|k| *k == pid.as_str())
+                || scope_ids
+                    .iter()
+                    .any(|(id, name, _)| id.eq_ignore_ascii_case(pid) || name.eq_ignore_ascii_case(pid));
+            if !already_covered {
                 scope_ids.push((pid.as_str(), format!("项目 {pid}"), true));
             }
         }
@@ -435,10 +941,10 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
             ));
         }
         scope_html.push_str("</div>");
-        if is_proj && store.project_provider_overrides.contains_key(scope) {
+        if let Some((ov_key, _)) = active_ov_pair {
             scope_html.push_str(&format!(
                 r#"<button type="button" class="text-link-mini" data-bop="provider:{}:clear_project_override">恢复继承</button>"#,
-                escape_html(scope)
+                escape_html(ov_key)
             ));
         }
         scope_html.push_str("</div>");
@@ -450,6 +956,7 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
             rows_html.push_str(&render_routing_row_html(
                 store,
                 "ceo",
+                scope_kind,
                 "ceo",
                 "CEO 交互总控",
                 false,
@@ -459,10 +966,12 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
                 slot.map(|s| s.failover_strategy.as_str()).unwrap_or(""),
                 slot.map(|s| s.fallback_provider.as_str()).unwrap_or(""),
                 slot.map(|s| s.fallback_model.as_str()).unwrap_or(""),
+                "",
+                "",
             ));
         } else {
             let (def_p, def_m, role_map) = if is_proj {
-                if let Some(ov) = store.project_provider_overrides.get(scope) {
+                if let Some((_, ov)) = active_ov_pair {
                     (
                         ov.default_provider.as_str(),
                         ov.default_model.as_str(),
@@ -478,9 +987,12 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
                     Some(&store.role_routing),
                 )
             };
+            let proj_def_p = if is_proj { def_p } else { "" };
+            let proj_def_m = if is_proj { def_m } else { "" };
             rows_html.push_str(&render_routing_row_html(
                 store,
                 scope,
+                scope_kind,
                 "default",
                 if is_proj { "项目默认" } else { "默认" },
                 true,
@@ -490,12 +1002,15 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
                 "",
                 "",
                 "",
+                proj_def_p,
+                proj_def_m,
             ));
             for role in V2_PROVIDER_ROLE_TABLE.iter().filter(|r| r.is_primary) {
-                let slot = role_map.and_then(|m| m.get(role.key));
+                let slot = role_map.and_then(|m| lookup_v2_role_slot(m, role.key));
                 rows_html.push_str(&render_routing_row_html(
                     store,
                     scope,
+                    scope_kind,
                     role.key,
                     role.label,
                     false,
@@ -505,6 +1020,8 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
                     slot.map(|s| s.failover_strategy.as_str()).unwrap_or(""),
                     slot.map(|s| s.fallback_provider.as_str()).unwrap_or(""),
                     slot.map(|s| s.fallback_model.as_str()).unwrap_or(""),
+                    proj_def_p,
+                    proj_def_m,
                 ));
             }
             let more_lbl = if store.provider_ui_show_more_roles {
@@ -516,11 +1033,12 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
                 r#"<tr class="v2-prov-more-row"><td colspan="4"><button type="button" class="text-link-mini" data-bop="provider_ui::toggle_more_roles">{more_lbl}</button></td></tr>"#
             ));
             for role in V2_PROVIDER_ROLE_TABLE.iter().filter(|r| !r.is_primary) {
-                let slot = role_map.and_then(|m| m.get(role.key));
+                let slot = role_map.and_then(|m| lookup_v2_role_slot(m, role.key));
                 let customized = slot.is_some_and(|s| {
                     !s.provider.is_empty()
                         || !s.model.is_empty()
                         || !s.effort.is_empty()
+                        || !s.fallback_provider.is_empty()
                         || s.failover_strategy == "disabled"
                 });
                 let opened = store
@@ -531,6 +1049,7 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
                     rows_html.push_str(&render_routing_row_html(
                         store,
                         scope,
+                        scope_kind,
                         role.key,
                         role.label,
                         false,
@@ -540,6 +1059,8 @@ fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
                         slot.map(|s| s.failover_strategy.as_str()).unwrap_or(""),
                         slot.map(|s| s.fallback_provider.as_str()).unwrap_or(""),
                         slot.map(|s| s.fallback_model.as_str()).unwrap_or(""),
+                        proj_def_p,
+                        proj_def_m,
                     ));
                 }
             }

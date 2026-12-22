@@ -11,10 +11,14 @@ import {
   PROVIDER_ROUTING_EFFORT_TABLE,
   PROVIDER_SETTINGS_TAB_TABLE,
   IMAGE_PROTOCOL_OPTIONS,
+  doesProjectDefaultOverrideRole,
   getProviderKindSpec,
   hydrateProviderDefaultsFromBackend,
   renderEffortOptionsHtml,
-  resolveProviderFallbackDisplay,
+  resolveEffectiveProviderEffort,
+  resolveEffectiveProviderFallback,
+  resolveEffectiveProviderRoute,
+  resolveInheritPreviewRoute,
 } from '../../../operators/provider-kind-table.js';
 
 function isSlotCustomized(slotObj) {
@@ -193,6 +197,26 @@ export function createPoolListRenderer(state) {
       </div>`;
     };
 
+    const getPoolDefaultModel = (pid) => {
+      if (!pid) return '';
+      const entry = pool.find((p) => p.id === pid);
+      if (!entry) return '';
+      return entry.model || (Array.isArray(entry.models) ? entry.models[0] : '') || '';
+    };
+
+    const getGlobalSlot = (slotKey) => {
+      if (!slotKey || slotKey === 'global') return null;
+      const meta = PROVIDER_ROLE_SLOT_TABLE.find((s) => s.key === slotKey);
+      const primary = subDefaults[slotKey];
+      const hasPrimary = primary && (
+        primary.provider || primary.model || primary.effort || primary.fallbackProvider || primary.failoverStrategy
+      );
+      if (hasPrimary) return primary;
+      return meta?.fallbackKey ? (subDefaults[meta.fallbackKey] || null) : null;
+    };
+
+    const scopeKind = isCeoScope ? 'ceo' : (isProjectScope ? 'project' : 'global');
+
     const renderRouteRow = (slotKey, label, isDefaultRow = false) => {
       const slotObj = isDefaultRow
         ? {
@@ -212,21 +236,66 @@ export function createPoolListRenderer(state) {
             failoverStrategy: '',
           });
 
-      const effProv = slotObj.provider;
-      const effModel = slotObj.model;
-      const modelDisplay = effProv
-        ? `${effProv}${effModel ? ` / ${effModel}` : ''}`
-        : (isProjectScope ? '继承全局' : (isDefaultRow ? '未选择' : '继承默认'));
-      const modelMuted = !effProv;
-      const effortDisplay = isDefaultRow ? '—' : (slotObj.effort || '默认');
+      const roleMeta = PROVIDER_ROLE_SLOT_TABLE.find((s) => s.key === slotKey);
+      const globalSlot = getGlobalSlot(slotKey);
+      const projDefProv = isProjectScope ? (state.routingDraft.defaultProvider || '') : '';
+      const projDefModel = isProjectScope ? (state.routingDraft.defaultModel || '') : '';
+
+      const routeInput = {
+        scopeKind,
+        isDefaultRow,
+        rowProvider: slotObj.provider,
+        rowModel: slotObj.model,
+        projDefProvider: projDefProv,
+        projDefModel: projDefModel,
+        globalRoleProvider: globalSlot?.provider || '',
+        globalRoleModel: globalSlot?.model || '',
+        globalDefProvider: defaultProvider,
+        globalDefModel: defaultModel,
+        poolDefaultModelFn: getPoolDefaultModel,
+      };
+      const routeMeta = resolveEffectiveProviderRoute(routeInput);
+      const inheritPreviewLabel = resolveInheritPreviewRoute(routeInput);
+
+      const effMeta = resolveEffectiveProviderEffort({
+        isProject: isProjectScope,
+        rowEffort: slotObj.effort,
+        globalRoleEffort: globalSlot?.effort || '',
+        builtInEffort: roleMeta?.builtInEffortValue || '',
+      });
       const isDisabled = slotObj.failoverStrategy === 'disabled';
       const hasFallback = Boolean(slotObj.fallbackProvider);
-      const fbMeta = resolveProviderFallbackDisplay({
-        isDisabled,
-        hasFallback,
-        fallbackProvider: slotObj.fallbackProvider,
-        fallbackModel: slotObj.fallbackModel,
+      const projDefOverridesThisRole = isProjectScope && !isDefaultRow && doesProjectDefaultOverrideRole({
+        projDefProvider: projDefProv,
+        projDefModel: projDefModel,
+        globalRoleProvider: globalSlot?.provider || '',
+        globalDefProvider: defaultProvider,
       });
+      const rowOverridesPrimary = isProjectScope && !isDefaultRow && Boolean(slotObj.provider || slotObj.model);
+      const fbMeta = resolveEffectiveProviderFallback({
+        rowFailoverStrategy: slotObj.failoverStrategy,
+        rowFallbackProvider: slotObj.fallbackProvider,
+        rowFallbackModel: slotObj.fallbackModel,
+        isProject: isProjectScope,
+        projAutoDisablesFallback: projDefOverridesThisRole || (rowOverridesPrimary && !hasFallback && !isDisabled),
+        globalRoleFailoverStrategy: globalSlot?.failoverStrategy || '',
+        globalRoleFallbackProvider: globalSlot?.fallbackProvider || '',
+        globalRoleFallbackModel: globalSlot?.fallbackModel || '',
+      });
+
+      const modelOriginHtml = routeMeta.hasEffective && routeMeta.originLabel
+        ? `<span class="prov-origin-tag${routeMeta.isInherited ? ' is-inherited' : ' is-explicit'}">${esc(routeMeta.originLabel)}</span>`
+        : '';
+      const effOriginHtml = effMeta.originLabel
+        ? `<span class="prov-origin-tag is-inherited">${esc(effMeta.originLabel)}</span>`
+        : '';
+      const fbOriginHtml = fbMeta.originLabel
+        ? `<span class="prov-origin-tag is-inherited">${esc(fbMeta.originLabel)}</span>`
+        : '';
+
+      const modelBtnCls = !routeMeta.hasEffective
+        ? ' is-muted'
+        : (routeMeta.isInherited ? ' is-inherited' : '');
       const isSaving = state.savingSlotKey === slotKey;
       const slotErr = state.slotErrors?.[slotKey] || '';
       const imgGearBtn = slotKey === 'image_gen'
@@ -240,17 +309,17 @@ export function createPoolListRenderer(state) {
       const mainRow = `<tr class="prov-matrix-row${slotErr ? ' has-err' : ''}" data-route-row="${esc(slotKey)}">
         <td class="prov-col-role"><span>${esc(label)}</span>${imgGearBtn}${statusBadge}</td>
         <td class="prov-col-model">
-          <button type="button" class="prov-cell-btn${modelMuted ? ' is-muted' : ''}" data-open-route-popover="model" data-slot-key="${esc(slotKey)}" data-cur-prov="${esc(effProv)}">${esc(modelDisplay)}</button>
+          <button type="button" class="prov-cell-btn${modelBtnCls}" data-open-route-popover="model" data-slot-key="${esc(slotKey)}" data-cur-prov="${esc(routeMeta.effectiveProvider)}"><span class="prov-cell-val">${esc(routeMeta.displayValue)}</span>${modelOriginHtml}</button>
         </td>
         <td class="prov-col-effort">
           ${isDefaultRow
             ? '<span class="prov-cell-static is-muted">—</span>'
-            : `<button type="button" class="prov-cell-btn${!slotObj.effort ? ' is-muted' : ''}" data-open-route-popover="effort" data-slot-key="${esc(slotKey)}">${esc(effortDisplay)}</button>`}
+            : `<button type="button" class="prov-cell-btn${effMeta.isMuted ? ' is-muted' : ''}" data-open-route-popover="effort" data-slot-key="${esc(slotKey)}"><span class="prov-cell-val">${esc(effMeta.value)}</span>${effOriginHtml}</button>`}
         </td>
         <td class="prov-col-fb">
           ${isDefaultRow
             ? '<span class="prov-cell-static is-muted">—</span>'
-            : `<button type="button" class="prov-cell-btn ${esc(fbMeta.cls)}" data-open-route-popover="fallback" data-slot-key="${esc(slotKey)}" data-cur-prov="${esc(slotObj.fallbackProvider || '')}">${esc(fbMeta.text)}</button>`}
+            : `<button type="button" class="prov-cell-btn ${esc(fbMeta.cls)}" data-open-route-popover="fallback" data-slot-key="${esc(slotKey)}" data-cur-prov="${esc(slotObj.fallbackProvider || '')}"><span class="prov-cell-val">${esc(fbMeta.text)}</span>${fbOriginHtml}</button>`}
         </td>
       </tr>`;
 
@@ -261,10 +330,10 @@ export function createPoolListRenderer(state) {
         popInner = renderTwoColModelPicker({
           slotKey,
           targetKind: 'route',
-          currentProvider: effProv,
-          currentModel: effModel,
+          currentProvider: slotObj.provider,
+          currentModel: slotObj.model,
           allowInherit: !isDefaultRow || isProjectScope,
-          inheritLabel: isProjectScope ? '继承全局默认' : '继承默认',
+          inheritLabel: inheritPreviewLabel,
         });
       } else if (pop.kind === 'effort') {
         popInner = `<div class="prov-effort-pills">

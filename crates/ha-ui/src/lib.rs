@@ -21,9 +21,13 @@ pub use chips::composer_inject_chip::{
     resolve_v2_submit_mode, V2SubmitModeResolutionRule, V2_SUBMIT_MODE_RESOLUTION_TABLE,
 };
 pub use chips::dual_layer_settings_chip::{
-    V2FallbackDisplayKind, V2ProviderEffortRule, V2ProviderFallbackDisplayRule,
-    V2ProviderRoleRule, V2_PROVIDER_EFFORT_TABLE, V2_PROVIDER_FALLBACK_DISPLAY_TABLE,
-    V2_PROVIDER_ROLE_TABLE, V2_PROVIDER_SUB_TAB_TABLE,
+    V2EffectiveEffortOrigin, V2EffectiveFallbackKind, V2EffectiveRouteOrigin,
+    V2FallbackDisplayKind, V2ProviderEffectiveEffortRule, V2ProviderEffectiveFallbackRule,
+    V2ProviderEffectiveRouteRule, V2ProviderEffortRule, V2ProviderFallbackDisplayRule,
+    V2ProviderRoleRule, V2RouteScopeKind, V2_PROVIDER_EFFECTIVE_EFFORT_TABLE,
+    V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE, V2_PROVIDER_EFFECTIVE_ROUTE_TABLE,
+    V2_PROVIDER_EFFORT_TABLE, V2_PROVIDER_FALLBACK_DISPLAY_TABLE, V2_PROVIDER_ROLE_TABLE,
+    V2_PROVIDER_SUB_TAB_TABLE,
 };
 pub use icons::{
     resolve_task_cartoon_role_rule, TaskCartoonRoleRule, TASK_CARTOON_ROLE_TABLE,
