@@ -278,8 +278,8 @@ async fn tech_master_set_title_checkpoint_title_sync_and_busy_supplement_classif
         "验证浏览器后台模式搜索"
     );
 
-    // 4. Busy tech_master task routes default/classify submits through ClassifyNewOrSteer,
-    //    while explicit mode="steer" still routes straight to SteerTask.
+    // 4. Busy tech_master task routes deterministically without auxiliary LLM classification,
+    //    while explicit mode="steer" routes straight to SteerTask.
     let mut running_tm = set_title_task.snapshot.clone();
     running_tm.status = ha_types::TaskStatus::Running;
     for mode in [None, Some("classify".to_string())] {
@@ -301,7 +301,10 @@ async fn tech_master_set_title_checkpoint_title_sync_and_busy_supplement_classif
                 },
             )
             .expect("route busy tech_master submit");
-        assert_eq!(admitted.dispatch, ChatIntakeDispatchKind::ClassifyNewOrSteer);
+        assert!(matches!(
+            admitted.dispatch,
+            ChatIntakeDispatchKind::DirectLocalDispatch { .. }
+        ));
     }
     let explicit_steer = s6_chat_intake_route()
         .run(

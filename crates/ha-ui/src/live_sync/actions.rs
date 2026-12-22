@@ -5,6 +5,7 @@ pub fn on_prompt_submitted(
     prompt_body: &str,
     target_ref: Option<&TargetTaskRef>,
     images: &[(String, String)],
+    submit_mode: &str,
 ) {
     if !store.live_sync_enabled {
         return;
@@ -38,6 +39,9 @@ pub fn on_prompt_submitted(
         body.push_str(",\"taskId\":");
         body.push_str(&q(&tref.task_id));
     }
+    let mode_val = if submit_mode == "queue" { "queue" } else { "steer" };
+    body.push_str(",\"mode\":");
+    body.push_str(&q(mode_val));
     body.push_str(",\"input\":");
     body.push_str(&q(prompt_body));
     if !store.selected_mcp_servers.is_empty() && !prompt_body.trim_start().starts_with('/') {
@@ -713,7 +717,7 @@ pub fn ingest_http_response(
         push_get_effect(
             store,
             &format!("chat:{ak}"),
-            &format!("api/chat/history?agentKey={enc}&limit=60"),
+            &format!("api/chat/history?agentKey={enc}&limit={SESSION_INITIAL_TAIL_LIMIT}"),
         );
     } else if tag.starts_with("op:agent.")
         || tag.starts_with("op:ticket.")
@@ -848,11 +852,6 @@ pub fn ingest_sse_event(
                             error,
                         });
                     }
-                    if let Some(ref pend) = store.pending_submission {
-                        if ev_ak.is_empty() || pend.agent_key == ev_ak {
-                            store.pending_submission = None;
-                        }
-                    }
                 }
             }
         }
@@ -885,7 +884,7 @@ pub fn ingest_sse_event(
             push_get_effect(
                 store,
                 &format!("chat:{ak}"),
-                &format!("api/chat/history?agentKey={enc}&limit=60"),
+                &format!("api/chat/history?agentKey={enc}&limit={SESSION_INITIAL_TAIL_LIMIT}"),
             );
             queue_active_session_live_journal(store);
         } else if kind.starts_with("intake.") {
@@ -901,14 +900,29 @@ pub fn ingest_sse_event(
             );
             let d = val.get("data").unwrap_or(&val);
             let stage = str_or(d, "stage", "status").unwrap_or("");
-            if matches!(stage, "completed" | "failed" | "stopped") {
-                let ak = store.active_agent_key.clone();
+            let ak = store.active_agent_key.clone();
+            let pending_for_ak = store
+                .pending_submission
+                .as_ref()
+                .is_some_and(|p| p.agent_key == ak);
+            if matches!(
+                stage,
+                "dispatching" | "executing" | "queued" | "completed" | "failed" | "stopped"
+            ) || pending_for_ak
+            {
                 let enc = urlencode_component(&ak);
                 push_get_effect(
                     store,
                     &format!("chat:{ak}"),
-                    &format!("api/chat/history?agentKey={enc}&limit=60"),
+                    &format!("api/chat/history?agentKey={enc}&limit={SESSION_INITIAL_TAIL_LIMIT}"),
                 );
+                if stage == "queued" {
+                    push_get_effect(
+                        store,
+                        &format!("chat_queue:{ak}"),
+                        &format!("chat/queue?agentKey={enc}"),
+                    );
+                }
             }
             queue_active_session_live_journal(store);
         } else if kind.starts_with("tool.")
@@ -921,14 +935,14 @@ pub fn ingest_sse_event(
                 .as_deref()
                 .or_else(|| str_or(&val, "taskId", "task_id"))
                 .or_else(|| val.get("data").and_then(|d| str_or(d, "taskId", "task_id")));
-            let primary_live = find_primary_live_task_id_for_session(store);
+            let top_live = find_top_live_task_ids_for_session(store, 2);
             let target_tid = ev_tid
                 .filter(|id| {
-                    primary_live.as_deref() == Some(*id)
+                    top_live.iter().any(|t| t == id)
                         || store.active_drill_task_id.as_deref() == Some(*id)
                 })
                 .map(str::to_string)
-                .or_else(|| ev_tid.is_none().then_some(primary_live).flatten());
+                .or_else(|| ev_tid.is_none().then(|| top_live.first().cloned()).flatten());
             if let Some(tid) = target_tid {
                 let enc_tid = urlencode_component(&tid);
                 push_get_effect(
@@ -962,7 +976,7 @@ pub fn ingest_sse_event(
                     push_get_effect(
                         store,
                         &format!("chat:{ak}"),
-                        &format!("api/chat/history?agentKey={enc}&limit=60"),
+                        &format!("api/chat/history?agentKey={enc}&limit={SESSION_INITIAL_TAIL_LIMIT}"),
                     );
                 }
             }
@@ -978,14 +992,14 @@ pub fn ingest_sse_event(
                 .as_deref()
                 .or_else(|| str_or(&val, "taskId", "task_id"))
                 .or_else(|| val.get("data").and_then(|d| str_or(d, "taskId", "task_id")));
-            let primary_live = find_primary_live_task_id_for_session(store);
+            let top_live = find_top_live_task_ids_for_session(store, 2);
             if let Some(tid) = ev_tid
                 .filter(|id| {
-                    primary_live.as_deref() == Some(*id)
+                    top_live.iter().any(|t| t == id)
                         || store.active_drill_task_id.as_deref() == Some(*id)
                 })
                 .map(str::to_string)
-                .or_else(|| ev_tid.is_none().then_some(primary_live).flatten())
+                .or_else(|| ev_tid.is_none().then(|| top_live.first().cloned()).flatten())
             {
                 let enc_tid = urlencode_component(&tid);
                 push_get_effect(
@@ -994,16 +1008,30 @@ pub fn ingest_sse_event(
                     &format!("api/tasks/{enc_tid}"),
                 );
             }
+            let ak = store.active_agent_key.clone();
+            let pending_for_ak = store
+                .pending_submission
+                .as_ref()
+                .is_some_and(|p| p.agent_key == ak);
             if matches!(
                 inline_task_status,
                 Some(TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Stopped | TaskStatus::Waiting)
-            ) {
-                let ak = store.active_agent_key.clone();
+            ) || matches!(
+                kind,
+                "task.created"
+                    | "task.started"
+                    | "task.stopped"
+                    | "task.succeeded"
+                    | "task.failed"
+                    | "task.waiting"
+                    | "task.completed"
+            ) || pending_for_ak
+            {
                 let enc = urlencode_component(&ak);
                 push_get_effect(
                     store,
                     &format!("chat:{ak}"),
-                    &format!("api/chat/history?agentKey={enc}&limit=60"),
+                    &format!("api/chat/history?agentKey={enc}&limit={SESSION_INITIAL_TAIL_LIMIT}"),
                 );
             }
             if kind.contains("approval") {

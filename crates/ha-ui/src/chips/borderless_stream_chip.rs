@@ -4,18 +4,19 @@
 //! including Startup Inference Gate resolution, Older Chat History pagination, Session Fork/Rerun/Stop,
 //! and full Task Detail + Auditor/Stall/Approval actions.
 
-use crate::icons::{render_icon_svg, DotSemantic, IconId};
+use crate::icons::{lookup_icon_glyph, render_icon_svg, resolve_task_cartoon_role, DotSemantic, IconId};
 use crate::micro_chips::{
     render_chip_btn, render_chip_btn_strip, render_dot_label, render_empty_group_notice,
     render_endpoint_account_chip, render_execution_chain_svg,
-    render_history_footer_link, render_live_task_tree_html_with_runtime, render_planar_group_box,
+    render_history_footer_link, render_planar_group_box,
     render_present_deck_html, render_sec_label, render_sec_label_raw, render_tool_trace_fold,
     ChipBtn, DiscoveredHostNode, PlanarGroupRow,
 };
 use crate::ops::{
-    build_task_tree_nodes, classify_task_timeline_bucket, escape_html, is_role_always_visible,
+    classify_task_timeline_bucket, escape_html, is_role_always_visible,
     is_task_currently_active, render_safe_markdown_html, resolve_role_display_label,
-    task_dot_css_class, task_status_short_label, ui_l0_dom_projection, ui_l0_view_guard,
+    task_dot_css_class, task_effective_dot_css_class, task_effective_status_short_label,
+    task_status_short_label, ui_l0_dom_projection, ui_l0_view_guard,
     ClientConnectionState, FoldSet, PrimaryScene, RemoteAuthIssueKind, TaskTimelineBucket,
     UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
@@ -68,10 +69,9 @@ pub struct StreamCanvasViewModel<'a> {
     pub session_active_intakes: Vec<&'a ActiveIntakeEntry>,
     pub pending_submission: Option<&'a PendingSubmissionEntry>,
     pub queued_prompts: &'a [QueuedPromptEntry],
-    pub primary_live_task: Option<&'a TaskSnapshot>,
-    pub primary_live_telemetry: Option<&'a TaskLiveTelemetry>,
-    pub primary_live_detail: Option<&'a TaskDetailView>,
     pub task_runtime_status: &'a std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
+    pub task_live_telemetry: &'a std::collections::BTreeMap<String, TaskLiveTelemetry>,
+    pub task_details: &'a std::collections::BTreeMap<String, TaskDetailView>,
 }
 
 fn clean_role_tab_label(raw_name: &str, raw_role: &str) -> String {
@@ -256,16 +256,6 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         .pending_submission
         .as_ref()
         .filter(|p| p.agent_key == store.active_agent_key);
-    let primary_live_id = crate::live_sync::find_primary_live_task_id_for_session(store);
-    let primary_live_task = primary_live_id
-        .as_deref()
-        .and_then(|tid| store.sse_store.get_task(tid));
-    let primary_live_telemetry = primary_live_id
-        .as_deref()
-        .and_then(|tid| store.task_live_telemetry.get(tid));
-    let primary_live_detail = primary_live_id
-        .as_deref()
-        .and_then(|tid| store.task_details.get(tid));
 
     Ok(StreamCanvasViewModel {
         scene: store.scene,
@@ -301,10 +291,9 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         session_active_intakes,
         pending_submission,
         queued_prompts: &store.queued_prompt_items,
-        primary_live_task,
-        primary_live_telemetry,
-        primary_live_detail,
         task_runtime_status: &store.task_runtime_status,
+        task_live_telemetry: &store.task_live_telemetry,
+        task_details: &store.task_details,
     })
 }
 
@@ -533,6 +522,137 @@ fn render_live_turn_block_html(
     out
 }
 
+fn select_compact_live_task_cards<'a>(
+    tasks: &[&'a TaskSnapshot],
+    runtime_map: &std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
+) -> (Vec<&'a TaskSnapshot>, usize) {
+    if tasks.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let mut sorted: Vec<&'a TaskSnapshot> = tasks.to_vec();
+    sorted.sort_by(|a, b| {
+        let rank = |t: &'a TaskSnapshot| {
+            let attn = classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention;
+            let rt = runtime_map.get(&t.task_id).copied();
+            let working = task_effective_dot_css_class(t, rt) == "live";
+            let is_lead = t.subagent_role.is_none();
+            (
+                u8::from(!attn),
+                u8::from(!working),
+                u8::from(!is_lead),
+                std::cmp::Reverse(t.updated_at.as_str()),
+                t.task_id.as_str(),
+            )
+        };
+        rank(a).cmp(&rank(b))
+    });
+    if sorted.len() <= 2 {
+        return (sorted, 0);
+    }
+    let first = sorted[0];
+    let second = sorted
+        .iter()
+        .copied()
+        .find(|t| t.task_id != first.task_id && t.subagent_role.is_some())
+        .unwrap_or(sorted[1]);
+    let overflow = sorted.len() - 2;
+    (vec![first, second], overflow)
+}
+
+fn compact_single_line(raw: &str) -> String {
+    raw.replace(['\r', '\n'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn resolve_card_progress_line(
+    task: &TaskSnapshot,
+    tele: Option<&TaskLiveTelemetry>,
+    detail: Option<&TaskDetailView>,
+    fallback_status: &str,
+) -> String {
+    let candidate = detail
+        .and_then(|d| d.live_steps.last().map(|s| s.title.as_str()))
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            detail
+                .map(|d| d.latest_headline.as_str())
+                .filter(|s| !s.trim().is_empty() && s.trim() != "继续处理任务中")
+        })
+        .or_else(|| {
+            detail
+                .and_then(|d| d.live_prose.lines().find(|l| !l.trim().is_empty()))
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| tele.map(|t| t.progress_note.as_str()).filter(|s| !s.trim().is_empty()))
+        .or_else(|| task.progress_note.as_deref().filter(|s| !s.trim().is_empty()))
+        .or_else(|| tele.map(|t| t.semantic_stage.as_str()).filter(|s| !s.trim().is_empty()))
+        .or_else(|| task.waiting_question.as_deref().filter(|s| !s.trim().is_empty()))
+        .unwrap_or(fallback_status);
+    compact_single_line(candidate)
+}
+
+fn render_compact_task_cards_html(
+    tasks: &[&TaskSnapshot],
+    runtime_map: &std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
+    tele_map: &std::collections::BTreeMap<String, TaskLiveTelemetry>,
+    detail_map: &std::collections::BTreeMap<String, TaskDetailView>,
+) -> String {
+    let (picked, overflow) = select_compact_live_task_cards(tasks, runtime_map);
+    if picked.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(r#"<div class="v2-task-mini-grid" data-live-task-cards="1">"#);
+    for task in picked {
+        let rt = runtime_map.get(&task.task_id).copied();
+        let dot_cls = task_effective_dot_css_class(task, rt);
+        let status_lbl = task_effective_status_short_label(task, rt);
+        let is_working = dot_cls == "live";
+        let is_alert = dot_cls == "alert";
+        let state_mod = if is_alert {
+            " is-alert"
+        } else if is_working {
+            " is-live"
+        } else {
+            ""
+        };
+        let (icon_id, role_label, role_mod) = resolve_task_cartoon_role(task);
+        let icon_key = lookup_icon_glyph(icon_id).key;
+        let dot_sem = if is_alert {
+            DotSemantic::Abnormal
+        } else if is_working {
+            DotSemantic::Normal
+        } else {
+            DotSemantic::None
+        };
+        let tele = tele_map.get(&task.task_id);
+        let detail = detail_map.get(&task.task_id);
+        let progress = resolve_card_progress_line(task, tele, detail, status_lbl);
+        let scroll_cls = if is_working || progress.chars().count() > 16 {
+            " is-scrolling"
+        } else {
+            ""
+        };
+        let tid = escape_html(&task.task_id);
+        let title = escape_html(&compact_single_line(&task.title));
+        let prog_esc = escape_html(&progress);
+        out.push_str(&format!(
+            r#"<button type="button" class="v2-task-mini-card {role_mod}{state_mod}" data-drill-task="{tid}"><span class="v2-task-avatar {role_mod}" data-role-icon="{icon_key}" aria-hidden="true">{}</span><span class="v2-task-mini-body"><span class="v2-task-mini-top"><span class="v2-task-role-chip {role_mod}">{}</span><span class="v2-task-mini-title">{title}</span><span class="v2-task-mini-status{state_mod}"><span class="dot {dot_cls}"></span><span>{}</span></span></span><span class="v2-task-ticker{scroll_cls}"><span class="v2-task-ticker-track">{prog_esc}</span></span></span></button>"#,
+            render_icon_svg(icon_id, 20, dot_sem),
+            escape_html(role_label),
+            escape_html(status_lbl),
+        ));
+    }
+    out.push_str("</div>");
+    if overflow > 0 {
+        out.push_str(&format!(
+            r#"<div class="v2-task-mini-more"><button type="button" class="text-link-mini" data-goto-panel="board">+ {overflow} 个进行中任务 · 查看全部 ›</button></div>"#
+        ));
+    }
+    out
+}
+
 fn render_bottom_live_run_zone(vm: &StreamCanvasViewModel<'_>) -> String {
     let active_tasks: &[&TaskSnapshot] = if vm.scene == PrimaryScene::CeoOriginHome {
         &vm.ceo_global_active_tasks
@@ -541,9 +661,7 @@ fn render_bottom_live_run_zone(vm: &StreamCanvasViewModel<'_>) -> String {
     };
     let has_content = vm.pending_submission.is_some()
         || !vm.session_active_intakes.is_empty()
-        || !vm.queued_prompts.is_empty()
-        || !active_tasks.is_empty()
-        || vm.primary_live_task.is_some();
+        || !active_tasks.is_empty();
     if !has_content {
         return String::new();
     }
@@ -593,81 +711,17 @@ fn render_bottom_live_run_zone(vm: &StreamCanvasViewModel<'_>) -> String {
         ));
     }
 
-    if !vm.queued_prompts.is_empty() {
-        out.push_str(&format!(
-            r#"<div class="v2-live-queue-block"><div class="v2-live-head-row"><span class="v2-live-meta-item">待派发排队（{} 条）</span><button type="button" class="v2-live-drill-link" data-ui-act="merge-steer-queue">立即合并/转向 ›</button></div>"#,
-            vm.queued_prompts.len()
-        ));
-        for qp in vm.queued_prompts.iter().take(4) {
-            out.push_str(&format!(
-                r#"<div class="v2-live-queue-item">{}</div>"#,
-                escape_html(&qp.text)
-            ));
-        }
-        out.push_str("</div>");
-    }
-
-    if let Some(primary) = vm.primary_live_task {
-        out.push_str(&render_live_turn_block_html(
-            primary,
-            vm.primary_live_telemetry,
-            vm.primary_live_detail,
-            vm.folds,
-        ));
-    }
-
-    if vm.scene == PrimaryScene::CeoOriginHome && !vm.ceo_global_active_tasks.is_empty() {
-        out.push_str(&render_live_strip_html(
-            "CEO 进行中任务树",
-            &vm.ceo_global_active_tasks,
-            vm.folds,
+    if !active_tasks.is_empty() {
+        out.push_str(&render_compact_task_cards_html(
+            active_tasks,
             vm.task_runtime_status,
-        ));
-    } else if vm.scene == PrimaryScene::ProjectExplicitSession
-        && !vm.project_active_tasks.is_empty()
-    {
-        out.push_str(&render_live_strip_html(
-            "当前进行中任务树",
-            &vm.project_active_tasks,
-            vm.folds,
-            vm.task_runtime_status,
+            vm.task_live_telemetry,
+            vm.task_details,
         ));
     }
 
     out.push_str("</section>");
     out
-}
-
-fn render_live_strip_html(
-    title: &str,
-    tasks: &[&TaskSnapshot],
-    folds: &FoldSet,
-    runtime_map: &std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
-) -> String {
-    if tasks.is_empty() {
-        return String::new();
-    }
-    let has_alert = tasks
-        .iter()
-        .any(|t| classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention);
-    let alert_cls = if has_alert { " is-alert" } else { "" };
-    let dot_cls = if has_alert { "alert" } else { "live" };
-    let strip_open = !folds.is_open("stream_live_strip");
-    let chevron = if strip_open { "收起 ▾" } else { "展开 ▸" };
-    let mut html = format!(
-        r#"<section class="live-strip{alert_cls}" aria-label="{title}"><button type="button" class="live-strip-head" data-toggle-fold="stream_live_strip" aria-expanded="{strip_open}"><span style="display:inline-flex;align-items:center;gap:7px;font-weight:600;"><span class="dot {dot_cls}"></span><span>{}</span><span style="font-size:11px;color:var(--text-2);font-weight:500;">{}</span></span><span style="font-size:11px;color:var(--text-2);">{chevron}</span></button>"#,
-        escape_html(title),
-        tasks.len()
-    );
-    if strip_open {
-        let tree = build_task_tree_nodes(tasks);
-        html.push_str(&format!(
-            r#"<div class="live-strip-body">{}</div>"#,
-            render_live_task_tree_html_with_runtime(&tree, false, runtime_map)
-        ));
-    }
-    html.push_str("</section>");
-    html
 }
 
 fn render_drill_detail_view(vm: &StreamCanvasViewModel<'_>, out: &mut String) {
@@ -684,6 +738,12 @@ fn render_drill_detail_view(vm: &StreamCanvasViewModel<'_>, out: &mut String) {
             escape_html(&vm.drill_role_label),
             escape_html(&task.title),
             escape_html(status_lbl),
+        ));
+        out.push_str(&render_live_turn_block_html(
+            task,
+            vm.task_live_telemetry.get(&task.task_id),
+            vm.drill_detail,
+            vm.folds,
         ));
         for rcpt in &task.review_receipts {
             out.push_str(&format!(
@@ -1002,6 +1062,14 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
             out.push_str("</section>");
         }
 
+        for qp in vm.queued_prompts {
+            let qid = escape_html(&qp.id);
+            out.push_str(&format!(
+                r#"<article class="stream-turn-block is-queued" data-queued-turn="{qid}" style="margin-bottom:16px;"><div class="user-bubble-row" style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;"><span class="v2-queued-tag">排队待发</span><div class="user-bubble is-queued">{}</div></div></article>"#,
+                escape_html(&qp.text)
+            ));
+        }
+
         out.push_str(&render_bottom_live_run_zone(&vm));
 
         if vm.scene == PrimaryScene::ProjectExplicitSession && vm.project_history_count > 0 {
@@ -1102,7 +1170,9 @@ mod tests {
             .unwrap();
         let proj_html = render_borderless_stream_chip(&store).unwrap();
         assert!(proj_html.contains("看板"));
-        assert!(proj_html.contains("当前进行中任务树"));
+        assert!(proj_html.contains("v2-task-mini-grid"));
+        assert!(proj_html.contains("v2-task-mini-card"));
+        assert!(proj_html.contains("v2-task-ticker"));
         assert!(proj_html.contains("ask.user"));
         assert!(proj_html.contains("Worker"));
         assert!(!proj_html.contains("[Worker]"));

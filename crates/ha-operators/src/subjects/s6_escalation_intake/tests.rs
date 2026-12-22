@@ -353,7 +353,7 @@ use super::*;
                 title: ha_types::PENDING_REQUIREMENT_TITLE.into()
             }
         );
-        // Cross-project CEO still routes through ClassifyNewOrSteer even when idle.
+        // Cross-project CEO now routes deterministically via DirectLocalDispatch for real providers.
         let ceo_idle = s6_chat_intake_route()
             .run(
                 &empty_ctx,
@@ -363,7 +363,12 @@ use super::*;
                 },
             )
             .unwrap();
-        assert_eq!(ceo_idle.dispatch, ChatIntakeDispatchKind::ClassifyNewOrSteer);
+        assert_eq!(
+            ceo_idle.dispatch,
+            ChatIntakeDispatchKind::DirectLocalDispatch {
+                title: ha_types::PENDING_REQUIREMENT_TITLE.into()
+            }
+        );
 
         // /compact rejected when an active human-origin Explicit turn is running
         let mut active_human = sample_task("proj-a", &exp, TaskStatus::Running);
@@ -525,7 +530,12 @@ use super::*;
                 },
             )
             .unwrap();
-        assert_eq!(replay_ceo.dispatch, ChatIntakeDispatchKind::ClassifyNewOrSteer);
+        assert_eq!(
+            replay_ceo.dispatch,
+            ChatIntakeDispatchKind::DirectLocalDispatch {
+                title: ha_types::PENDING_REQUIREMENT_TITLE.into()
+            }
+        );
 
         // 5. Internal role (:implicit) rejected at chat intake boundary
         let bad_agent = s6_chat_intake_route()
@@ -854,8 +864,10 @@ use super::*;
             .unwrap();
         assert_eq!(
             admitted.dispatch,
-            ChatIntakeDispatchKind::ClassifyNewOrSteer,
-            "busy default submit must route through ClassifyNewOrSteer instead of bypassing straight to SteerTask"
+            ChatIntakeDispatchKind::DirectLocalDispatch {
+                title: ha_types::PENDING_REQUIREMENT_TITLE.into()
+            },
+            "real-provider unsteered submit must route deterministically via DirectLocalDispatch without LLM classification"
         );
 
         // Exhaustive matrix over (is_replay_cutoff, explicit_steer_mode, has_target_task_id, has_live_own_slot_task).
@@ -892,12 +904,8 @@ use super::*;
                             )
                             .unwrap();
                         let expected = if is_replay_cutoff || !explicit_steer_mode {
-                            if has_live_own_slot_task {
-                                ChatIntakeDispatchKind::ClassifyNewOrSteer
-                            } else {
-                                ChatIntakeDispatchKind::DirectLocalDispatch {
-                                    title: ha_types::PENDING_REQUIREMENT_TITLE.into(),
-                                }
+                            ChatIntakeDispatchKind::DirectLocalDispatch {
+                                title: ha_types::PENDING_REQUIREMENT_TITLE.into(),
                             }
                         } else if has_target_task_id {
                             ChatIntakeDispatchKind::SteerTask {

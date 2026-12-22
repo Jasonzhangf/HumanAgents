@@ -81,6 +81,10 @@ pub(crate) fn value_as_u64_rounded(v: &Value) -> Option<u64> {
     })
 }
 
+pub(crate) const SESSION_INITIAL_TAIL_LIMIT: usize = 15;
+pub(crate) const SESSION_OLDER_CHUNK_LIMIT: usize = 15;
+pub(crate) const SESSION_MAX_MEMORY_TURNS: usize = 40;
+
 mod actions;
 mod bootstrap;
 mod generic_ops;

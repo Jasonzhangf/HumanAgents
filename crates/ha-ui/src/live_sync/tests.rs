@@ -29,6 +29,7 @@
             "检查线上截图",
             None,
             &[("image/png".to_string(), "YWJj".to_string())],
+            "steer",
         );
         assert_eq!(store.pending_http_effects.len(), 1);
         assert!(store.pending_http_effects[0]

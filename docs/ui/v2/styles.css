@@ -1858,10 +1858,203 @@ button.group-item:hover {
   .v2-live-breathe-dot,
   .v2-live-breathe-dot::after,
   .v2-live-headline.is-active,
-  .v2-live-zone .dot.live {
+  .v2-live-zone .dot.live,
+  .v2-task-ticker.is-scrolling .v2-task-ticker-track {
     animation: none;
   }
   .v2-live-breathe-dot::after {
     opacity: 0;
   }
+}
+
+.v2-task-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.v2-task-mini-grid:has(> :only-child) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.v2-task-mini-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 12px;
+  background: #141414;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  min-width: 0;
+  text-align: left;
+  cursor: pointer;
+  color: #f4f4f5;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.v2-task-mini-card:hover {
+  background: #1a1a1a;
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.v2-task-mini-card:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.45);
+  outline-offset: 2px;
+}
+
+.v2-task-mini-card.is-alert {
+  border-color: rgba(239, 68, 68, 0.40);
+}
+
+.v2-task-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: #1f1f1f;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.v2-task-avatar.is-lead {
+  background: #242424;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.v2-task-mini-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.v2-task-mini-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.v2-task-role-chip {
+  font-size: 9.5px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #262626;
+  color: #d4d4d4;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.v2-task-role-chip.is-lead {
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.v2-task-mini-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #f4f4f5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.v2-task-mini-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: rgba(244, 244, 245, 0.58);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.v2-task-mini-status.is-live {
+  color: #e4e4e7;
+}
+
+.v2-task-mini-status.is-alert {
+  color: #fca5a5;
+}
+
+.v2-task-ticker {
+  display: block;
+  position: relative;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: rgba(244, 244, 245, 0.58);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000000 4px, #000000 calc(100% - 10px), transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0, #000000 4px, #000000 calc(100% - 10px), transparent 100%);
+}
+
+.v2-task-ticker-track {
+  display: inline-block;
+  white-space: nowrap;
+  min-width: 100%;
+}
+
+.v2-task-ticker.is-scrolling .v2-task-ticker-track {
+  padding-right: 24px;
+  animation: v2-ticker-scroll 9s ease-in-out infinite;
+}
+
+.v2-task-mini-card:hover .v2-task-ticker.is-scrolling .v2-task-ticker-track,
+.v2-task-mini-card:focus-visible .v2-task-ticker.is-scrolling .v2-task-ticker-track {
+  animation-play-state: paused;
+}
+
+@keyframes v2-ticker-scroll {
+  0%, 12% { transform: translateX(0%); }
+  50%, 62% { transform: translateX(-35%); }
+  100% { transform: translateX(0%); }
+}
+
+.v2-task-mini-more {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.composer-alt-mode-btn {
+  height: 30px;
+  min-width: 30px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: #242424;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f4f4f5;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.composer-alt-mode-btn:hover {
+  background: #303030;
+  border-color: rgba(255, 255, 255, 0.30);
+}
+
+.stream-turn-block.is-queued .v2-queued-tag {
+  font-size: 10.5px;
+  color: #a0a0a0;
+}
+
+.stream-turn-block.is-queued .user-bubble.is-queued {
+  background: #181818;
+  border: 1px dashed rgba(255, 255, 255, 0.22);
+  color: #e4e4e7;
+  padding: 9px 13px;
+  border-radius: 16px;
+  max-width: 86%;
+  font-size: 14px;
+  line-height: 1.5;
 }

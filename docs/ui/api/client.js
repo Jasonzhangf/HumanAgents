@@ -565,7 +565,7 @@ export const API_ETAG_QUERY_TABLE = [
     prepare: (agentKey, opts = {}) => {
       const activeTasksOnly = opts.activeTasksOnly !== false;
       const taskLimit = Number.isFinite(Number(opts.taskLimit)) ? Number(opts.taskLimit) : 60;
-      const tailLimit = Number.isFinite(Number(opts.limit)) && Number(opts.limit) > 0 ? Number(opts.limit) : 30;
+      const tailLimit = Number.isFinite(Number(opts.limit)) && Number(opts.limit) > 0 ? Number(opts.limit) : 15;
       const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
       const cacheKey = `${baseKey}::${agentKey || '_default'}`;
       const cached = loadPersistedChatCache(cacheKey);
@@ -594,13 +594,17 @@ export const API_ETAG_QUERY_TABLE = [
       for (const m of (Array.isArray(data?.messages) ? data.messages : [])) {
         if (m && Number.isFinite(Number(m.seq))) msgMap.set(Number(m.seq), m);
       }
-      const ordered = Array.from(msgMap.values()).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0)).slice(-240);
+      const sortedAll = Array.from(msgMap.values()).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0));
+      const wasTrimmed = sortedAll.length > 60;
+      const ordered = wasTrimmed ? sortedAll.slice(-60) : sortedAll;
       const trimmedMap = new Map(ordered.map((m) => [Number(m.seq), m]));
       const latestSeq = Number(data?.latestSeq || ordered[ordered.length - 1]?.seq || 0);
       const oldestSeq = Number(ordered[0]?.seq || data?.oldestSeq || 0);
-      const hasMoreBefore = data?.incremental
-        ? Boolean(cached?.hasMoreBefore ?? (oldestSeq > 1))
-        : Boolean(data?.hasMoreBefore);
+      const hasMoreBefore = wasTrimmed
+        ? true
+        : (data?.incremental
+          ? Boolean(cached?.hasMoreBefore ?? (oldestSeq > 1))
+          : Boolean(data?.hasMoreBefore));
       const sessionBoundaryTs = data?.incremental
         ? (cached?.sessionBoundaryTs || data?.sessionBoundaryTs || null)
         : (data?.sessionBoundaryTs || null);

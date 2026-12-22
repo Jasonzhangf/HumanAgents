@@ -161,8 +161,8 @@ fn p0_live_parity_whitebox_contracts() {
         .map(|arr| arr.iter().filter_map(|e| e["tag"].as_str()).collect())
         .unwrap_or_default();
     assert!(
-        task_tags.is_empty(),
-        "inline task snapshot SSE must upsert directly without 3-GET storm, got {task_tags:?}"
+        task_tags.iter().all(|t| *t == "chat:global:ceo"),
+        "inline task snapshot SSE must upsert directly without 3-GET storm (chat refresh allowed while submission is pending), got {task_tags:?}"
     );
 
     // P0-5: Settings permissions must query daemon/permissions (zero hardcoded 已授权),

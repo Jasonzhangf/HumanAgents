@@ -301,6 +301,7 @@ test('shipped docs/ui/v2/ha_ui.wasm executes zero-mock live_sync hydration, sess
   assert.ok(chatEffect);
   assert.deepEqual(JSON.parse(chatEffect.request.bodyJson), {
     agentKey: 'ha-core:implicit',
+    mode: 'steer',
     input: '检查隐式编排队列',
   });
 
@@ -398,7 +399,13 @@ test('P0 cutover-blocker parity: multi-image dataUrl, defaultProvider, ticket ki
       data_json: JSON.stringify({ kind: 'task.updated', task: { taskId: 't-77', title: 'direct', status: 'running' } }),
     },
   });
-  assert.deepEqual(sseInlineTask.payload.httpEffects || [], []);
+  // Inline task.updated must NOT trigger a 3-GET storm (runtime_status/state_snapshot/approvals);
+  // it may refresh chat:global:ceo only when a user submission is pending confirmation.
+  const sseInlineTags = (sseInlineTask.payload.httpEffects || []).map((e) => e.tag);
+  assert.ok(
+    sseInlineTags.every((t) => t === 'chat:global:ceo'),
+    `inline task.updated must not trigger 3-GET storm, got ${JSON.stringify(sseInlineTags)}`,
+  );
 
   // P0-5: daemon/permissions, PUT /api/safety-guard, zero fake rollback_lkg, zero mock diff
   const openSafety = callWasmJson(ex, {
@@ -733,8 +740,10 @@ test('UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 
   for (const leaked of ['(explicit)', '(implicit)', '[Agent]', 'Turn #']) {
     assert.ok(!projC3.includes(leaked) && !projSel.payload.shellHtml.includes(leaked), `Project Session must not leak ${leaked}`);
   }
-  assert.ok(projC3.includes('当前进行中任务树') && projC3.includes('data-toggle-fold="stream_live_strip"'), 'Project Session must show collapsible stream_live_strip');
-  assert.ok(projC3.includes('rn-root-live') && projC3.includes('edge-live') && projC3.includes('edge-wait'), 'Live strip must render rn-root-live with edge-live/edge-wait');
+  assert.ok(projC3.includes('v2-task-mini-grid') && projC3.includes('v2-task-mini-card'), 'Project Session must render compact 2-card strip');
+  assert.ok(projC3.includes('data-role-icon="agent_lead"') && projC3.includes('data-role-icon="agent_worker"'), 'Compact cards must render cartoon Lead and Worker icons');
+  assert.ok(projC3.includes('v2-task-ticker') && projC3.includes('rn-root-live') && projC3.includes('rn-worker-live'), 'Compact cards must show clickable Lead/Worker cards with scrolling ticker');
+  assert.ok(!projC3.includes('stream_live_strip'), 'Project Session must NOT inline the bulky expanded stream_live_strip tree');
   assert.ok(!projC3.includes('安装 sculta-3d 并落地配套 Skill'), 'Project Session main stream must exclude completed history tasks');
   assert.equal((projC3.match(/data-goto-panel="history"/g) || []).length, 1, 'Project Session must have a single history footer link');
   assert.ok(projC3.includes('查看任务历史'), 'Project Session must show 查看任务历史');
@@ -849,4 +858,36 @@ test('shipped docs/ui/v2/ha_ui.wasm renders 运行中 strictly on genuinely work
   const c2 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
   const runningCount = (c2.match(/运行中/g) || []).length;
   assert.equal(runningCount, 1, `Expected only the 1 working Worker row to show 运行中, got ${runningCount}`);
+});
+
+test('docs/ui/v2 host shell enforces non-starving throttle, programmatic scroll guard, auto-follow, lazy load, and compact card CSS without blue tokens', () => {
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'index.html'), 'utf8');
+  for (const token of [
+    'sseGetLastDispatchedAt',
+    'sseGetPendingEffects',
+    'programmaticScrollUntil',
+    'streamStickyBottom',
+    'load_older_chat',
+    'visibilitychange',
+    'submit-prompt-queue',
+    'submit-prompt-steer',
+  ]) {
+    assert.ok(indexHtml.includes(token), `docs/ui/v2/index.html must include ${token}`);
+  }
+
+  const css = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'styles.css'), 'utf8');
+  for (const token of [
+    '.v2-task-mini-grid',
+    '.v2-task-mini-card',
+    '.v2-task-ticker',
+    '@keyframes v2-ticker-scroll',
+    '.composer-alt-mode-btn',
+    'prefers-reduced-motion: reduce',
+  ]) {
+    assert.ok(css.includes(token), `docs/ui/v2/styles.css must define ${token}`);
+  }
+  const lower = css.toLowerCase();
+  for (const forbidden of ['#3b82f6', '#60a5fa', '#2563eb', '#1d4ed8', '#1e3a8a', '#1e40af', '#0f172a', '#1e293b', '#334155', '#0284c7', '#0ea5e9']) {
+    assert.ok(!lower.includes(forbidden), `docs/ui/v2/styles.css must not contain blue token ${forbidden}`);
+  }
 });

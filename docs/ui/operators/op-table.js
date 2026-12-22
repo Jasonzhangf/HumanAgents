@@ -1064,12 +1064,13 @@ export function resolveLiveStreamBubbleMeta(entryKind, inputMeta = null) {
 
 // @table:ui object=SessionHistoryWindow kind=history_window_policy module=ui
 export const SESSION_HISTORY_WINDOW_POLICY = {
-  initialTailLimit: 12,
+  initialTailLimit: 15,
   chunkSize: 15,
-  autoPrependBatches: 2,
+  autoPrependBatches: 0,
   autoPrependDelayMs: 60,
   scrollTopTriggerPx: 140,
-  maxCachedMessages: 240,
+  maxCachedMessages: 60,
+  maxPinnedWindowMessages: 24,
 };
 
 // @table:ui object=MemoryScope kind=memory_scope_approve_label_meta module=ui

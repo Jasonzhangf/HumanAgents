@@ -2027,7 +2027,6 @@ function evaluateSessionTimelineAndLiveZonePlan(input = {}, tablesOverride = nul
           && Date.parse(m.ts || '') >= (pendingIntakeStartedAt - graceMs),
       )
       || agentQueuedItems.some((q) => String(q.text || '').trim() === pendingText.trim())
-      || matchingIntakesAll.some((it) => String(it.text || '').trim() === pendingText.trim())
     ),
   );
 

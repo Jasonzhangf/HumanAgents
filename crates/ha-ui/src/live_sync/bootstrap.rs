@@ -461,11 +461,81 @@ pub(crate) fn find_primary_live_task_id_for_session(store: &UiV2AppStore) -> Opt
         .map(|t| t.task_id.clone())
 }
 
+pub(crate) fn find_top_live_task_ids_for_session(
+    store: &UiV2AppStore,
+    limit: usize,
+) -> Vec<String> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let ak = store.active_agent_key.as_str();
+    let pid = store.active_project_id.as_str();
+    let is_global_session =
+        store.scene == crate::ops::PrimaryScene::CeoOriginHome || ak.starts_with("global:");
+    let mut cands: Vec<&TaskSnapshot> = store
+        .sse_store
+        .tasks()
+        .values()
+        .filter(|t| {
+            !t.archived
+                && t.status.is_live()
+                && (t.agent_key.as_deref() == Some(ak)
+                    || t.current_owner.as_deref() == Some(ak)
+                    || if is_global_session {
+                        store.task_belongs_to_active_session_lane(t)
+                    } else {
+                        !pid.is_empty() && store.task_belongs_to_active_session_lane(t)
+                    })
+        })
+        .collect();
+    cands.sort_by(|a, b| {
+        let rank = |t: &TaskSnapshot| -> (u8, u8, u8, std::cmp::Reverse<String>, String) {
+            let attn = crate::ops::classify_task_timeline_bucket(t)
+                == crate::ops::TaskTimelineBucket::Attention;
+            let rt = store.task_runtime_status.get(&t.task_id).copied();
+            let working = crate::ops::task_effective_dot_css_class(t, rt) == "live";
+            let is_lead = t.subagent_role.is_none();
+            (
+                u8::from(!attn),
+                u8::from(!working),
+                u8::from(!is_lead),
+                std::cmp::Reverse(t.updated_at.clone()),
+                t.task_id.clone(),
+            )
+        };
+        rank(a).cmp(&rank(b))
+    });
+    if cands.len() <= limit {
+        return cands.into_iter().map(|t| t.task_id.clone()).collect();
+    }
+    let mut picked: Vec<&TaskSnapshot> = Vec::with_capacity(limit);
+    let first = cands[0];
+    picked.push(first);
+    if limit >= 2 {
+        if let Some(worker) = cands
+            .iter()
+            .copied()
+            .find(|t| t.task_id != first.task_id && t.subagent_role.is_some())
+        {
+            picked.push(worker);
+        }
+        for t in cands {
+            if picked.len() >= limit {
+                break;
+            }
+            if !picked.iter().any(|p| p.task_id == t.task_id) {
+                picked.push(t);
+            }
+        }
+    }
+    picked.into_iter().map(|t| t.task_id.clone()).collect()
+}
+
 pub(crate) fn queue_active_session_live_journal(store: &mut UiV2AppStore) {
     if !store.live_sync_enabled {
         return;
     }
-    if let Some(tid) = find_primary_live_task_id_for_session(store) {
+    for tid in find_top_live_task_ids_for_session(store, 2) {
         let enc_tid = urlencode_component(&tid);
         push_get_effect(
             store,
@@ -483,7 +553,7 @@ pub fn queue_session_hydration(store: &mut UiV2AppStore, agent_key: &str) {
     push_get_effect(
         store,
         &format!("chat:{agent_key}"),
-        &format!("api/chat/history?agentKey={enc}&limit=60"),
+        &format!("api/chat/history?agentKey={enc}&limit={SESSION_INITIAL_TAIL_LIMIT}"),
     );
     push_get_effect(
         store,
@@ -555,7 +625,7 @@ pub fn on_load_older_chat(store: &mut UiV2AppStore, agent_key: &str, before_seq:
     push_get_effect(
         store,
         &format!("chat_older:{agent_key}"),
-        &format!("api/chat/history?agentKey={enc}&beforeSeq={before_seq}&limit=40"),
+        &format!("api/chat/history?agentKey={enc}&beforeSeq={before_seq}&limit={SESSION_OLDER_CHUNK_LIMIT}"),
     );
 }
 

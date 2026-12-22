@@ -483,6 +483,7 @@ pub enum UiV2Action {
     ClearImages,
     SubmitPrompt {
         text: String,
+        mode: Option<String>,
     },
     LoadOlderChat,
     MergeSteerQueue,
@@ -660,6 +661,12 @@ impl UiV2Action {
             "clear_images" => Ok(Self::ClearImages),
             "submit_prompt" => Ok(Self::SubmitPrompt {
                 text: str_field("text"),
+                mode: v
+                    .get("mode")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
             }),
             "load_older_chat" => Ok(Self::LoadOlderChat),
             "merge_steer_queue" => Ok(Self::MergeSteerQueue),
@@ -890,7 +897,7 @@ impl UiV2AppStore {
             allowed_paths: Vec::new(),
             agent_primary_path: String::new(),
             agent_sandbox_mode: String::new(),
-            busy_input_mode: "queue".to_string(),
+            busy_input_mode: "steer".to_string(),
             pending_images: Vec::new(),
             queued_prompts: Vec::new(),
             queued_prompt_items: Vec::new(),
@@ -1263,7 +1270,7 @@ impl UiV2AppStore {
             allowed_paths: Vec::new(),
             agent_primary_path: String::new(),
             agent_sandbox_mode: String::new(),
-            busy_input_mode: "queue".to_string(),
+            busy_input_mode: "steer".to_string(),
             pending_images: Vec::new(),
             queued_prompts: vec!["顺便验证 release-tiny 下 ha_ui.wasm 体积小于 350KB".to_string()],
             queued_prompt_items: vec![QueuedPromptEntry {
@@ -2379,7 +2386,7 @@ impl UiV2AppStore {
                 match trimmed {
                     "/compact" => {
                         if self.live_sync_enabled {
-                            live_sync::on_prompt_submitted(self, "/compact", None, &[]);
+                            live_sync::on_prompt_submitted(self, "/compact", None, &[], "steer");
                             self.remote_flags.status_notice =
                                 Some("已向后端发送 /compact 上下文压缩指令".to_string());
                         } else {
@@ -2398,7 +2405,7 @@ impl UiV2AppStore {
                                 .insert(self.active_project_id.clone(), Vec::new());
                         }
                         if self.live_sync_enabled {
-                            live_sync::on_prompt_submitted(self, "/new", None, &[]);
+                            live_sync::on_prompt_submitted(self, "/new", None, &[], "steer");
                         }
                     }
                     "/clear" => {
@@ -2476,7 +2483,7 @@ impl UiV2AppStore {
             UiV2Action::ClearImages => {
                 self.pending_images.clear();
             }
-            UiV2Action::SubmitPrompt { text } => {
+            UiV2Action::SubmitPrompt { text, mode } => {
                 let clean = text.trim();
                 if clean.is_empty() && self.pending_images.is_empty() {
                     return Ok(patches);
@@ -2486,6 +2493,12 @@ impl UiV2AppStore {
                         command: clean.to_string(),
                     });
                 }
+                let effective_mode = match mode.as_deref() {
+                    Some("steer") => "steer",
+                    Some("queue") => "queue",
+                    _ if self.busy_input_mode == "queue" => "queue",
+                    _ => "steer",
+                };
                 let tref = self.target_task_ref.take();
                 let imgs = std::mem::take(&mut self.pending_images);
                 let base_text = if clean.is_empty() {
@@ -2498,7 +2511,7 @@ impl UiV2AppStore {
                 } else {
                     base_text.to_string()
                 };
-                live_sync::on_prompt_submitted(self, &prompt_body, tref.as_ref(), &imgs);
+                live_sync::on_prompt_submitted(self, &prompt_body, tref.as_ref(), &imgs, effective_mode);
                 let ak = self.active_agent_key.clone();
                 let next_idx = self
                     .session_turns
@@ -2526,17 +2539,15 @@ impl UiV2AppStore {
                         tool_name: "session.send".to_string(),
                         target_summary: ak.clone(),
                         dot: DotSemantic::Normal,
-                        status_text: if self.live_sync_enabled {
-                            "处理中".to_string()
+                        status_text: if effective_mode == "queue" {
+                            "已入队".to_string()
+                        } else if self.live_sync_enabled {
+                            "已发送".to_string()
                         } else {
                             "已派发".to_string()
                         },
                     }],
-                    assistant_markdown: if self.live_sync_enabled {
-                        "指令已投递至守护进程，等待 Agent 实时响应...".to_string()
-                    } else {
-                        "已收到指令并通过强类型 `/api/op` 管道投递执行。".to_string()
-                    },
+                    assistant_markdown: String::new(),
                     deliverables: Vec::new(),
                     pending_ask: None,
                 };
@@ -2578,6 +2589,7 @@ impl UiV2AppStore {
                     self.queued_prompt_items.clear();
                     return self.apply_action(UiV2Action::SubmitPrompt {
                         text: format!("合并追加指示：{merged}"),
+                        mode: Some("steer".to_string()),
                     });
                 }
             }
@@ -3024,6 +3036,7 @@ mod tests {
         store
             .apply_action(UiV2Action::SubmitPrompt {
                 text: "/compact".into(),
+                mode: None,
             })
             .unwrap();
         assert_eq!(store.provider_model.context_used_tokens, 14_200);

@@ -188,6 +188,27 @@ export const COMPOSER_SUBMIT_ROUTE_TABLE = [
     }),
   },
   {
+    id: 'queue_button',
+    when: (ctx) => ctx.isUserFacingAgent && (ctx.trimmedInput !== '' || ctx.imagesToSend.length > 0 || ctx.effectiveFiles.length > 0) && ctx.trigger === 'queue',
+    build: (ctx) => ({
+      action: 'send',
+      effectId: 'chat.send',
+      isSlash: false,
+      clearTargetRef: Boolean(ctx.activeTargetRef),
+      pendingText: ctx.outgoingInput || `（已附 ${ctx.imagesToSend.length} 张图片）`,
+      payload: {
+        input: ctx.outgoingInput,
+        ...(ctx.imagesToSend.length > 0 ? { images: ctx.imagesToSend } : {}),
+        agentKey: ctx.agentKey,
+        mode: 'queue',
+        ...(ctx.steerTaskId ? { taskId: ctx.steerTaskId } : {}),
+        ...(ctx.providerId ? { providerId: ctx.providerId } : {}),
+        ...(ctx.modelOverride ? { modelOverride: ctx.modelOverride } : {}),
+        ...(ctx.selectedMcpServers.length > 0 ? { selectedMcpServers: ctx.selectedMcpServers } : {}),
+      },
+    }),
+  },
+  {
     id: 'slash_command',
     when: (ctx) => ctx.isUserFacingAgent && (ctx.trimmedInput !== '' || ctx.imagesToSend.length > 0 || ctx.effectiveFiles.length > 0) && ctx.trigger === 'submit' && !ctx.isRerun && ctx.isSlashCmd,
     build: (ctx) => ({
@@ -230,8 +251,34 @@ export const COMPOSER_SUBMIT_ROUTE_TABLE = [
   },
 ];
 
+// @table:ui object=BusyInputSecondaryMode kind=busy_secondary_action module=composer_submit_chips
+export const BUSY_INPUT_SECONDARY_ACTION_TABLE = {
+  steer: {
+    defaultMode: 'steer',
+    secondaryTrigger: 'queue',
+    secondaryMode: 'queue',
+    secondaryLabel: 'Q 排队',
+    secondaryTitle: '当前默认 Steer 转向；点击将本条输入加入排队，等待下一轮执行',
+    sendTitle: '发送（Enter 发送，忙碌时默认 Steer 直接引导转向）',
+  },
+  queue: {
+    defaultMode: 'queue',
+    secondaryTrigger: 'steer',
+    secondaryMode: 'steer',
+    secondaryLabel: 'Steer 转向',
+    secondaryTitle: '当前默认排队；点击将本条输入直接引导模型转向',
+    sendTitle: '发送（Enter 发送，忙碌时默认 Q 排队）',
+  },
+};
+
+export function resolveBusyInputSecondaryAction(busyInputMode = 'steer') {
+  return busyInputMode === 'queue'
+    ? BUSY_INPUT_SECONDARY_ACTION_TABLE.queue
+    : BUSY_INPUT_SECONDARY_ACTION_TABLE.steer;
+}
+
 /**
- * Pure single-entry planner for composer `submit` and `steer` button actions.
+ * Pure single-entry planner for composer `submit`, `steer`, and `queue` button actions.
  */
 export function planComposerSubmit({
   trigger = 'submit',
@@ -250,7 +297,7 @@ export function planComposerSubmit({
   composerTargetRef = null,
   selectedMcpServers = [],
 } = {}) {
-  const normalizedTrigger = trigger === 'steer' ? 'steer' : 'submit';
+  const normalizedTrigger = trigger === 'steer' ? 'steer' : trigger === 'queue' ? 'queue' : 'submit';
   const trimmedInput = String(rawInput || '').trim();
   const imagesToSend = Array.isArray(images) ? images.slice() : [];
   const effectiveFiles = Array.isArray(pendingFiles) ? pendingFiles.filter((f) => f && f.hostPath) : [];
@@ -267,7 +314,7 @@ export function planComposerSubmit({
   const outgoingInput = buildOutgoingComposerText(trimmedInput, activeTargetRef, isSlashCmd, effectiveFiles);
   const providerId = isPinnedModelAgent(agent) ? '' : String(selectedProviderId || '');
   const modelOverride = isPinnedModelAgent(agent) ? '' : String(selectedModelId || '');
-  const submitMode = busyInputMode === 'queue' ? 'queue' : 'classify';
+  const submitMode = busyInputMode === 'queue' ? 'queue' : 'steer';
   const steerTaskId = focusedLiveTaskId || selectedTaskId || null;
   const normalizedMcpServers = Array.from(new Set(
     (Array.isArray(selectedMcpServers) ? selectedMcpServers : [])
