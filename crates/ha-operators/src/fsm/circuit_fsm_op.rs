@@ -1,5 +1,8 @@
+// @chip:circuit-pure
 //! Pure FSM Operator for Provider Circuit Breaker (`CircuitState`: `Unknown | Healthy | Degraded | Open | HalfOpen`).
 
+#[allow(unused_imports)]
+use crate::z3k_ops::*;
 use super::table_engine::ontology_guard_allow;
 use crate::provider_health_op::CircuitState;
 use ha_config::ha_ontology;
@@ -122,14 +125,10 @@ const fn rule_matches_const(
 ) -> bool {
     let st_eq = (rule.from as u8) == (state as u8);
     let op_eq = (rule.op as u8) == (op as u8);
-    let tr_eq = match rule.threshold_reached {
-        None => true,
-        Some(expected) => expected == threshold_reached,
-    };
-    let cd_eq = match rule.cooldown_expired {
-        None => true,
-        Some(expected) => expected == cooldown_expired,
-    };
+    let tr_eq = matches!(rule.threshold_reached, None)
+        || (matches!(rule.threshold_reached, Some(true)) == threshold_reached);
+    let cd_eq = matches!(rule.cooldown_expired, None)
+        || (matches!(rule.cooldown_expired, Some(true)) == cooldown_expired);
     st_eq && op_eq && tr_eq && cd_eq
 }
 
@@ -145,15 +144,13 @@ const fn count_circuit_ontology_edges() -> usize {
                 while ci < 2 {
                     let mut ri = 0;
                     while ri < CIRCUIT_TRANSITIONS.len() {
-                        if rule_matches_const(
+                        n += rule_matches_const(
                             &CIRCUIT_TRANSITIONS[ri],
                             ALL_CIRCUIT_STATES[si],
                             ALL_CIRCUIT_OPS[oi],
                             ti == 1,
                             ci == 1,
-                        ) {
-                            n += 1;
-                        }
+                        ) as usize;
                         ri += 1;
                     }
                     ci += 1;
@@ -170,7 +167,7 @@ const fn count_circuit_ontology_edges() -> usize {
 const CIRCUIT_ONTOLOGY_LEN: usize = count_circuit_ontology_edges();
 
 const fn compile_circuit_ontology_transitions(
-) -> [OntologyTransitionRule<CircuitState, CircuitFactOp, ()>; CIRCUIT_ONTOLOGY_LEN] {
+) -> [OntologyTransitionRule<CircuitState, CircuitFactOp, ()>; CIRCUIT_ONTOLOGY_LEN + 1] {
     let mut out = [const {
         OntologyTransitionRule {
             from: CircuitState::Unknown,
@@ -182,7 +179,7 @@ const fn compile_circuit_ontology_transitions(
             to: CircuitState::Unknown,
             guard: ontology_guard_allow,
         }
-    }; CIRCUIT_ONTOLOGY_LEN];
+    }; CIRCUIT_ONTOLOGY_LEN + 1];
     let mut k = 0;
     let mut si = 0;
     while si < ALL_CIRCUIT_STATES.len() {
@@ -196,25 +193,27 @@ const fn compile_circuit_ontology_transitions(
                     let cd = ci == 1;
                     let mut ri = 0;
                     while ri < CIRCUIT_TRANSITIONS.len() {
-                        if rule_matches_const(
+                        let matched = rule_matches_const(
                             &CIRCUIT_TRANSITIONS[ri],
                             ALL_CIRCUIT_STATES[si],
                             ALL_CIRCUIT_OPS[oi],
                             tr,
                             cd,
-                        ) {
-                            out[k] = OntologyTransitionRule {
-                                from: ALL_CIRCUIT_STATES[si],
-                                op: CircuitFactOp {
-                                    op: ALL_CIRCUIT_OPS[oi],
-                                    threshold_reached: tr,
-                                    cooldown_expired: cd,
-                                },
-                                to: CIRCUIT_TRANSITIONS[ri].to,
-                                guard: ontology_guard_allow,
-                            };
-                            k += 1;
-                        }
+                        );
+                        let idx = [CIRCUIT_ONTOLOGY_LEN, k][(k < CIRCUIT_ONTOLOGY_LEN) as usize];
+                        let previous = out[idx];
+                        let candidate = OntologyTransitionRule {
+                            from: ALL_CIRCUIT_STATES[si],
+                            op: CircuitFactOp {
+                                op: ALL_CIRCUIT_OPS[oi],
+                                threshold_reached: tr,
+                                cooldown_expired: cd,
+                            },
+                            to: CIRCUIT_TRANSITIONS[ri].to,
+                            guard: ontology_guard_allow,
+                        };
+                        out[idx] = [previous, candidate][matched as usize];
+                        k += matched as usize;
                         ri += 1;
                     }
                     ci += 1;
@@ -232,7 +231,7 @@ const CIRCUIT_ONTOLOGY_TRANSITIONS_BUF: [OntologyTransitionRule<
     CircuitState,
     CircuitFactOp,
     (),
->; CIRCUIT_ONTOLOGY_LEN] = compile_circuit_ontology_transitions();
+>; CIRCUIT_ONTOLOGY_LEN + 1] = compile_circuit_ontology_transitions();
 
 pub(crate) fn circuit_transitions(
 ) -> &'static Transitions<'static, CircuitState, CircuitFactOp, ()> {
@@ -240,32 +239,34 @@ pub(crate) fn circuit_transitions(
         OnceLock::new();
     TRANSITIONS.get_or_init(|| {
         ha_ontology()
-            .transitions("RuntimeGovernanceState", &CIRCUIT_ONTOLOGY_TRANSITIONS_BUF)
+            .transitions(
+                "RuntimeGovernanceState",
+                &CIRCUIT_ONTOLOGY_TRANSITIONS_BUF[..CIRCUIT_ONTOLOGY_LEN],
+            )
             .expect("RuntimeGovernanceState circuit transition table must bind cleanly against ha_ontology()")
     })
 }
 
 fn circuit_deny_reason(state: CircuitState, op: CircuitOp) -> &'static str {
-    match (state, op) {
-        (CircuitState::Open, CircuitOp::RouteRequest) => "熔断器处于打开（open）冷却期，禁止路由请求",
-        (
-            CircuitState::Unknown | CircuitState::Healthy | CircuitState::Degraded | CircuitState::HalfOpen,
-            CircuitOp::ProbeCooldown,
-        ) => "仅熔断打开态需要冷却探测转入半开态",
-        (
-            CircuitState::Unknown | CircuitState::Healthy | CircuitState::Degraded | CircuitState::HalfOpen,
-            CircuitOp::RouteRequest,
-        )
-        | (CircuitState::Open, CircuitOp::ProbeCooldown)
-        | (
-            CircuitState::Unknown
-            | CircuitState::Healthy
-            | CircuitState::Degraded
-            | CircuitState::Open
-            | CircuitState::HalfOpen,
-            CircuitOp::RecordSuccess | CircuitOp::RecordFailure | CircuitOp::ResetToUnknown,
-        ) => "",
-    }
+    let mut reason = "";
+    when(
+        matches!((state, op), (CircuitState::Open, CircuitOp::RouteRequest)),
+        || reason = "熔断器处于打开（open）冷却期，禁止路由请求",
+    );
+    when(
+        matches!(
+            (state, op),
+            (
+                CircuitState::Unknown
+                    | CircuitState::Healthy
+                    | CircuitState::Degraded
+                    | CircuitState::HalfOpen,
+                CircuitOp::ProbeCooldown
+            )
+        ),
+        || reason = "仅熔断打开态需要冷却探测转入半开态",
+    );
+    reason
 }
 
 fn rule_matches(
@@ -291,43 +292,51 @@ pub fn check_circuit_op_enabled_with_rules(
     state: CircuitState,
     op: CircuitOp,
 ) -> Result<bool, &'static str> {
-    if std::ptr::eq(rules, CIRCUIT_TRANSITIONS) {
-        let table = circuit_transitions();
-        let mut any_match = false;
-        for threshold_reached in [false, true] {
-            for cooldown_expired in [false, true] {
-                match table.transition(
-                    state,
-                    CircuitFactOp {
-                        op,
-                        threshold_reached,
-                        cooldown_expired,
-                    },
-                    &(),
-                ) {
-                    Ok(_) => any_match = true,
-                    Err("ONTOLOGY_TRANSITION_MISSING") => {}
-                    Err(code) => return Err(code),
+    let is_builtin = std::ptr::eq(rules, CIRCUIT_TRANSITIONS);
+    mux2_lazy(
+        is_builtin,
+        || {
+            let table = circuit_transitions();
+            let mut any_match = false;
+            for threshold_reached in [false, true] {
+                for cooldown_expired in [false, true] {
+                    let result = table.transition(
+                        state,
+                        CircuitFactOp {
+                            op,
+                            threshold_reached,
+                            cooldown_expired,
+                        },
+                        &(),
+                    );
+                    when(result.is_ok(), || any_match = true);
+                    let Some(code) = result.err() else {
+                        continue;
+                    };
+                    let Some(()) = (code == "ONTOLOGY_TRANSITION_MISSING").then_some(()) else {
+                        return Err(code);
+                    };
                 }
             }
-        }
-        return Ok(any_match);
-    }
-    let mut any_match = false;
-    for threshold_reached in [false, true] {
-        for cooldown_expired in [false, true] {
-            let facts = CircuitTransitionFacts {
-                threshold_reached,
-                cooldown_expired,
-            };
-            if appsdk_table_engine::find_rule(rules, |rule| rule_matches(rule, state, op, facts))?
-                .is_some()
-            {
-                any_match = true;
+            Ok(any_match)
+        },
+        || {
+            let mut any_match = false;
+            for threshold_reached in [false, true] {
+                for cooldown_expired in [false, true] {
+                    let facts = CircuitTransitionFacts {
+                        threshold_reached,
+                        cooldown_expired,
+                    };
+                    let matched = appsdk_table_engine::find_rule(rules, |rule| {
+                        rule_matches(rule, state, op, facts)
+                    })?;
+                    when(matched.is_some(), || any_match = true);
+                }
             }
-        }
-    }
-    Ok(any_match)
+            Ok(any_match)
+        },
+    )
 }
 
 
@@ -340,29 +349,39 @@ pub fn evaluate_circuit_transition_with_rules(
     op: CircuitOp,
     facts: CircuitTransitionFacts,
 ) -> Result<CircuitState, String> {
-    if std::ptr::eq(rules, CIRCUIT_TRANSITIONS) {
-        return match circuit_transitions().transition(
-            state,
-            CircuitFactOp {
-                op,
-                threshold_reached: facts.threshold_reached,
-                cooldown_expired: facts.cooldown_expired,
-            },
-            &(),
-        ) {
-            Ok(to) => Ok(to),
-            Err("ONTOLOGY_TRANSITION_MISSING") => Err(circuit_deny_reason(state, op).to_string()),
-            Err(code) => Err(code.to_string()),
-        };
-    }
-    let matched = appsdk_table_engine::find_rule(rules, |rule| {
-        rule_matches(rule, state, op, facts)
-    })
-    .map_err(str::to_owned)?;
-    match matched {
-        Some(rule) => Ok(rule.to),
-        None => Err(circuit_deny_reason(state, op).to_string()),
-    }
+    let is_builtin = std::ptr::eq(rules, CIRCUIT_TRANSITIONS);
+    mux2_lazy(
+        is_builtin,
+        || {
+            circuit_transitions()
+                .transition(
+                    state,
+                    CircuitFactOp {
+                        op,
+                        threshold_reached: facts.threshold_reached,
+                        cooldown_expired: facts.cooldown_expired,
+                    },
+                    &(),
+                )
+                .map_err(|code| {
+                    mux2_lazy(
+                        code == "ONTOLOGY_TRANSITION_MISSING",
+                        || circuit_deny_reason(state, op).to_string(),
+                        || code.to_string(),
+                    )
+                })
+        },
+        || {
+            let matched = appsdk_table_engine::find_rule(rules, |rule| {
+                rule_matches(rule, state, op, facts)
+            })
+            .map_err(str::to_owned)?;
+            matched.map_or_else(
+                || Err(circuit_deny_reason(state, op).to_string()),
+                |rule| Ok(rule.to),
+            )
+        },
+    )
 }
 
 
