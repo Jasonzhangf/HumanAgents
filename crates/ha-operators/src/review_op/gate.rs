@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::cmp;
 
 pub const MIN_REVIEW_REPORT_BYTES: usize = 1;
 
@@ -95,19 +97,29 @@ pub fn evaluate_review_gate_requirement(
     facts: ReviewGateFacts,
 ) -> Result<ReviewGateRequirement, String> {
     let matches_opt = |rule_val: Option<bool>, actual: bool| rule_val.is_none_or(|v| v == actual);
-    appsdk_table_engine::decide(&(REVIEW_GATE_POLICY_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
-        matches_opt(r.skips_gate_by_kind, facts.skips_gate_by_kind)
-            && matches_opt(r.requires_gate_by_kind, facts.requires_gate_by_kind)
-            && matches_opt(r.is_explicit_or_ceo_root, facts.is_explicit_or_ceo_root)
-            && matches_opt(
-                r.has_own_write_scope_or_file_changes,
-                facts.has_own_write_scope_or_file_changes,
-            )
-            && matches_opt(
-                r.has_non_exempt_engineering_child,
-                facts.has_non_exempt_engineering_child,
-            )
-    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
+    appsdk_table_engine::decide(
+        &(REVIEW_GATE_POLICY_TABLE).iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| {
+            let r = *__r;
+            {
+                matches_opt(r.skips_gate_by_kind, facts.skips_gate_by_kind)
+                    && matches_opt(r.requires_gate_by_kind, facts.requires_gate_by_kind)
+                    && matches_opt(r.is_explicit_or_ceo_root, facts.is_explicit_or_ceo_root)
+                    && matches_opt(
+                        r.has_own_write_scope_or_file_changes,
+                        facts.has_own_write_scope_or_file_changes,
+                    )
+                    && matches_opt(
+                        r.has_non_exempt_engineering_child,
+                        facts.has_non_exempt_engineering_child,
+                    )
+            }
+        },
+        |__r| Ok(*__r),
+    )
+    .ok()
+    .and_then(|__v| __v.into_iter().next())
     .map(|r| r.requirement)
     .ok_or_else(|| "REVIEW_GATE_POLICY_TABLE decision rejected: no matching row".to_string())
 }
@@ -182,24 +194,53 @@ pub fn resolve_dispatch_review_policy(
     let has_ticket_kind = ticket.is_some();
     let has_task_kind = task.is_some();
     let matches_opt = |expected: Option<bool>, actual: bool| expected.is_none_or(|v| v == actual);
-    let source = appsdk_table_engine::decide(&(DISPATCH_REVIEW_POLICY_SOURCE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let rule = *__r; {
-        matches_opt(rule.has_canonical_kind, has_canonical_kind)
-            && matches_opt(rule.has_ticket_kind, has_ticket_kind)
-            && matches_opt(rule.has_task_kind, has_task_kind)
-    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
+    let source = appsdk_table_engine::decide(
+        &(DISPATCH_REVIEW_POLICY_SOURCE_TABLE)
+            .iter()
+            .collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| {
+            let rule = *__r;
+            {
+                matches_opt(rule.has_canonical_kind, has_canonical_kind)
+                    && matches_opt(rule.has_ticket_kind, has_ticket_kind)
+                    && matches_opt(rule.has_task_kind, has_task_kind)
+            }
+        },
+        |__r| Ok(*__r),
+    )
+    .ok()
+    .and_then(|__v| __v.into_iter().next())
     .ok_or_else(|| {
         "DISPATCH_REVIEW_POLICY_SOURCE_TABLE decision rejected: no matching row".to_string()
     })?;
-    match source.source {
-        DispatchReviewPolicySource::CanonicalKind => canonical
-            .map(|row| row.review_policy)
-            .ok_or_else(|| "canonical dispatch review policy fact disappeared".to_string()),
-        DispatchReviewPolicySource::TicketKind => ticket
-            .map(|row| row.review_policy)
-            .ok_or_else(|| "Ticket review policy fact disappeared".to_string()),
-        DispatchReviewPolicySource::TaskKind => task
-            .map(|row| row.review_policy)
-            .ok_or_else(|| "Task review policy fact disappeared".to_string()),
-        DispatchReviewPolicySource::Exempt => Ok(DispatchReviewPolicy::Exempt),
-    }
+    cmp::eq(source.source, DispatchReviewPolicySource::CanonicalKind)
+        .then(|| {
+            canonical
+                .map(|row| row.review_policy)
+                .ok_or_else(|| "canonical dispatch review policy fact disappeared".to_string())
+        })
+        .or_else(|| {
+            cmp::eq(source.source, DispatchReviewPolicySource::TicketKind).then(|| {
+                ticket
+                    .map(|row| row.review_policy)
+                    .ok_or_else(|| "Ticket review policy fact disappeared".to_string())
+            })
+        })
+        .or_else(|| {
+            cmp::eq(source.source, DispatchReviewPolicySource::TaskKind).then(|| {
+                task.map(|row| row.review_policy)
+                    .ok_or_else(|| "Task review policy fact disappeared".to_string())
+            })
+        })
+        .or_else(|| {
+            cmp::eq(source.source, DispatchReviewPolicySource::Exempt)
+                .then_some(Ok(DispatchReviewPolicy::Exempt))
+        })
+        .unwrap_or_else(|| {
+            Err(
+                "DISPATCH_REVIEW_POLICY_SOURCE_TABLE decision rejected: no matching row"
+                    .to_string(),
+            )
+        })
 }

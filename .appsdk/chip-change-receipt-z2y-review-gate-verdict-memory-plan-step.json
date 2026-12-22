@@ -1,0 +1,69 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/chip-z2y-review-gate-verdict-memory-plan-step-zero-branch-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-Z2Y-REVIEW-GATE-VERDICT-MEMORY-PLAN-STEP-ZERO-BRANCH",
+  "root_cause_layer": "circuit_wiring",
+  "covered_files": [
+    "appsdk/chip-change-receipt-z2y-review-gate-verdict-memory-plan-step.json",
+    "crates/ha-operators/src/fsm/memory_reconcile_fsm_op.rs",
+    "crates/ha-operators/src/fsm/plan_step_fsm_op.rs",
+    "crates/ha-operators/src/review_op/gate.rs",
+    "crates/ha-operators/src/review_op/ownership_verdict.rs",
+    "crates/ha-operators/tests/z2y_review_gate_verdict_memory_plan_step_zero_branch_whitebox.rs",
+    "docs/chip-netlist.md",
+    "tests/release/z2y-zero-branch-review-gate-verdict-memory-plan-step.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target CARGO_NET_OFFLINE=true cargo test --offline -p ha-operators --test z2y_review_gate_verdict_memory_plan_step_zero_branch_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 3 tests\ntest z2y_review_gate_and_verdict_behaviors_preserved ... ok\ntest z2y_target_files_declare_circuit_pure_headers ... FAILED\ntest z2y_memory_reconcile_and_plan_step_behaviors_preserved ... ok\n\nfailures:\n\n---- z2y_target_files_declare_circuit_pure_headers stdout ----\n\nthread 'z2y_target_files_declare_circuit_pure_headers' (56488001) panicked at crates/ha-operators/tests/z2y_review_gate_verdict_memory_plan_step_zero_branch_whitebox.rs:26:9:\nsrc/review_op/gate.rs must declare // @chip:circuit-pure\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    z2y_target_files_declare_circuit_pure_headers\n\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/z2y_review_gate_verdict_memory_plan_step_zero_branch_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/z2y_review_gate_verdict_memory_plan_step_zero_branch_whitebox-f0705cc75b41f592)\nerror: test failed, to rerun pass `-p ha-operators --test z2y_review_gate_verdict_memory_plan_step_zero_branch_whitebox`\n",
+    "ran_at": "2026-12-22T01:54:31Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/z2y-zero-branch-review-gate-verdict-memory-plan-step.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "hip:circuit-pure --enforce-zero-branch\nnot ok 1 - Z2Y: review gate, ownership verdict, memory reconcile and plan step pass @chip:circuit-pure --enforce-zero-branch\n  ---\n  duration_ms: 3690.318\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/chip-z2y-review-gate-verdict-memory-plan-step-zero-branch-20261221/tests/release/z2y-zero-branch-review-gate-verdict-memory-plan-step.test.mjs:16:1'\n  failureType: 'testCodeFailure'\n  error: 'crates/ha-operators/src/review_op/gate.rs must be circuit-pure'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/chip-z2y-review-gate-verdict-memory-plan-step-zero-branch-20261221/tests/release/z2y-zero-branch-review-gate-verdict-memory-plan-step.test.mjs:34:12)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3767.176416\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T01:54:35Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target CARGO_NET_OFFLINE=true cargo test --offline -p ha-operators --test z2y_review_gate_verdict_memory_plan_step_zero_branch_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest z2y_target_files_declare_circuit_pure_headers ... ok\ntest z2y_review_gate_and_verdict_behaviors_preserved ... ok\ntest z2y_memory_reconcile_and_plan_step_behaviors_preserved ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/chip-z2y-review-gate-verdict-memory-plan-step-zero-branch-20261221/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.67s\n     Running tests/z2y_review_gate_verdict_memory_plan_step_zero_branch_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/z2y_review_gate_verdict_memory_plan_step_zero_branch_whitebox-f0705cc75b41f592)\n",
+    "ran_at": "2026-12-22T01:54:48Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/z2y-zero-branch-review-gate-verdict-memory-plan-step.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: Z2Y: review gate, ownership verdict, memory reconcile and plan step pass @chip:circuit-pure --enforce-zero-branch\nok 1 - Z2Y: review gate, ownership verdict, memory reconcile and plan step pass @chip:circuit-pure --enforce-zero-branch\n  ---\n  duration_ms: 3683.469916\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3764.519958\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T01:54:52Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 629,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "circuit_pure_files": 88,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 220,
+    "sealed_refs": 8,
+    "indexed_files": 255,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 13,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T01:54:54Z",
+  "bug_bound_at": "2026-12-22T01:54:35Z",
+  "verified_at": "2026-12-22T01:54:54Z"
+}
