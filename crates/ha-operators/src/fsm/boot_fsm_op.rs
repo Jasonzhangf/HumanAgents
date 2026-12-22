@@ -1,6 +1,9 @@
+// @chip:circuit-pure
 //! Pure FSM Boot-Recovery Operator (`ha_operators::fsm::boot_fsm_op`).
 //! Boot and live queueing use the same task admission plan.
 
+#[allow(unused_imports)]
+use crate::z3k_ops::*;
 use super::task_fsm_op::{
     automatic_wake_op, effective_runtime_slot, task_waits_for_approval, AutomaticWake,
 };
@@ -329,13 +332,17 @@ pub fn resolve_wakeup_holder_route<'a>(
     })
     .expect("WAKEUP_HOLDER_ROUTE_TABLE must be mutually exclusive")
     .expect("WAKEUP_HOLDER_ROUTE_TABLE must cover all combinations");
-    match rule.target {
-        WakeupHolderTargetKind::KeepOriginal => std::borrow::Cow::Borrowed(holder),
-        WakeupHolderTargetKind::ProjectExplicit => {
-            std::borrow::Cow::Owned(agent_key_for_project(&pid, ConsoleAgentRole::Explicit))
-        }
-        WakeupHolderTargetKind::GlobalCeo => std::borrow::Cow::Borrowed(DEFAULT_CEO_AGENT_KEY),
-    }
+    mux2_lazy(
+        matches!(rule.target, WakeupHolderTargetKind::KeepOriginal),
+        || std::borrow::Cow::Borrowed(holder),
+        || {
+            mux2_lazy(
+                matches!(rule.target, WakeupHolderTargetKind::ProjectExplicit),
+                || std::borrow::Cow::Owned(agent_key_for_project(&pid, ConsoleAgentRole::Explicit)),
+                || std::borrow::Cow::Borrowed(DEFAULT_CEO_AGENT_KEY),
+            )
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -443,37 +450,44 @@ pub fn resolve_boot_recovery_plan_with_paused_tasks(
     let mut latest_main_by_agent: BTreeMap<&str, &TaskSnapshot> = BTreeMap::new();
     for t in tasks {
         tasks_by_id.insert(t.task_id.as_str(), t);
-        if !t.archived {
-            non_archived_task_ids.insert(t.task_id.as_str());
-            if t.stage != Some(TaskStage::Closed) && !t.status.is_terminal() {
-                live_task_ids.insert(t.task_id.as_str());
-                if let Some(pid) = t.parent_task_id.as_deref() {
-                    parents_with_live_children.insert(pid);
-                }
-            }
-            if t.parent_task_id.is_none() && t.subagent_role.is_none() {
-                if let Some(ak) = t.agent_key.as_deref() {
-                    if crate::stats_op::is_user_facing_role(ConsoleAgentRole::from_agent_key(ak)) {
-                        let replace = latest_main_by_agent
-                            .get(ak)
-                            .is_none_or(|prev| t.updated_at >= prev.updated_at);
-                        if replace {
-                            latest_main_by_agent.insert(ak, t);
-                        }
-                    }
-                }
-            }
-        }
+        let Some(()) = (!t.archived).then_some(()) else {
+            continue;
+        };
+        non_archived_task_ids.insert(t.task_id.as_str());
+        let is_live = t.stage != Some(TaskStage::Closed) && !t.status.is_terminal();
+        when(is_live, || {
+            live_task_ids.insert(t.task_id.as_str());
+            when(t.parent_task_id.is_some(), || {
+                let pid = t.parent_task_id.as_deref().expect("checked parent");
+                parents_with_live_children.insert(pid);
+            });
+        });
+        let is_main_candidate = t.parent_task_id.is_none() && t.subagent_role.is_none();
+        when(is_main_candidate, || {
+            let Some(ak) = t.agent_key.as_deref() else {
+                return;
+            };
+            let is_user_facing =
+                crate::stats_op::is_user_facing_role(ConsoleAgentRole::from_agent_key(ak));
+            when(is_user_facing, || {
+                let replace = latest_main_by_agent
+                    .get(ak)
+                    .is_none_or(|prev| t.updated_at >= prev.updated_at);
+                when(replace, || {
+                    latest_main_by_agent.insert(ak, t);
+                });
+            });
+        });
     }
 
     let resume_tasks: Vec<BootResumeTask> = tasks.iter().filter_map(|snap| {
-        if snap
+        let parent_not_live = snap
             .parent_task_id
             .as_deref()
-            .is_some_and(|pid| !live_task_ids.contains(pid))
-        {
+            .is_some_and(|pid| !live_task_ids.contains(pid));
+        let Some(()) = (!parent_not_live).then_some(()) else {
             return None;
-        }
+        };
         let holder = effective_runtime_slot(snap);
         let unfinished_boot_wake = shared_main_with_unfinished_turn.contains(&snap.task_id)
             || parents_with_live_children.contains(snap.task_id.as_str());
@@ -499,13 +513,13 @@ pub fn resolve_boot_recovery_plan_with_paused_tasks(
         BTreeMap::new();
     let mut prune_orphan_children: Vec<String> = Vec::new();
     for s in tasks {
-        if s.archived
+        let skip_task = s.archived
             || s.is_design_member()
             || s.task_category == TaskCategory::MemoryAudit
-            || resumed_ids.contains(s.task_id.as_str())
-        {
+            || resumed_ids.contains(s.task_id.as_str());
+        let Some(()) = (!skip_task).then_some(()) else {
             continue;
-        }
+        };
         let is_closed = s.stage == Some(TaskStage::Closed);
         let is_child_task = s.parent_task_id.is_some();
         let is_zero_turn_prespawned_dead = s.turn_count == 0
@@ -539,18 +553,23 @@ pub fn resolve_boot_recovery_plan_with_paused_tasks(
             && !has_pending_approval
             && !has_pending_timer
             && !shared_main_with_unfinished_turn.contains(&s.task_id);
-        let explicit_hub = match s.project_id.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-            Some(pid) if !is_global_project(pid) => {
-                agent_key_for_project(pid, ConsoleAgentRole::Explicit)
-            }
-            _ => DEFAULT_CEO_AGENT_KEY.to_string(),
-        };
+        let project_opt = s.project_id.as_deref().map(str::trim).filter(|p| !p.is_empty());
+        let explicit_hub = mux2_lazy(
+            project_opt.is_some_and(|pid| !is_global_project(pid)),
+            || {
+                agent_key_for_project(
+                    project_opt.expect("non-global project checked"),
+                    ConsoleAgentRole::Explicit,
+                )
+            },
+            || DEFAULT_CEO_AGENT_KEY.to_string(),
+        );
         let is_ready_for_review = !is_closed && s.status == TaskStatus::ReadyForReview;
-        let target_candidate = if is_ready_for_review && has_user_facing_owner {
-            owner
-        } else {
-            explicit_hub.as_str()
-        };
+        let target_candidate = mux2_lazy(
+            is_ready_for_review && has_user_facing_owner,
+            || owner,
+            || explicit_hub.as_str(),
+        );
         let has_live_parent = s
             .parent_task_id
             .as_deref()
@@ -585,18 +604,21 @@ pub fn resolve_boot_recovery_plan_with_paused_tasks(
             has_user_facing_owner,
             has_explicit_hub: !explicit_hub.is_empty(),
         });
-        match action {
-            BootHolderRecoveryAction::Skip => {}
-            BootHolderRecoveryAction::PruneOrphanChild => {
+        when(
+            matches!(action, BootHolderRecoveryAction::PruneOrphanChild),
+            || {
                 prune_orphan_children.push(s.task_id.clone());
-            }
-            BootHolderRecoveryAction::WakeOwnerForReadyForReview => {
+            },
+        );
+        when(
+            matches!(action, BootHolderRecoveryAction::WakeOwnerForReadyForReview),
+            || {
                 let entry = holder_items
                     .entry(owner.to_string())
                     .or_insert_with(|| (s.project_id.clone(), Vec::new()));
-                if entry.0.is_none() {
+                when(entry.0.is_none(), || {
                     entry.0 = s.project_id.clone();
-                }
+                });
                 entry.1.push((
                     s.task_id.clone(),
                     HolderWakeupItem {
@@ -610,14 +632,17 @@ pub fn resolve_boot_recovery_plan_with_paused_tasks(
                         ),
                     },
                 ));
-            }
-            BootHolderRecoveryAction::RouteDyingWaitingToExplicit => {
+            },
+        );
+        when(
+            matches!(action, BootHolderRecoveryAction::RouteDyingWaitingToExplicit),
+            || {
                 let entry = holder_items
                     .entry(explicit_hub.clone())
                     .or_insert_with(|| (s.project_id.clone(), Vec::new()));
-                if entry.0.is_none() {
+                when(entry.0.is_none(), || {
                     entry.0 = s.project_id.clone();
-                }
+                });
                 entry.1.push((
                     s.task_id.clone(),
                     HolderWakeupItem {
@@ -631,8 +656,8 @@ pub fn resolve_boot_recovery_plan_with_paused_tasks(
                         ),
                     },
                 ));
-            }
-        }
+            },
+        );
     }
 
     let wake_holders = holder_items
