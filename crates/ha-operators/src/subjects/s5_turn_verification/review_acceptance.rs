@@ -1,8 +1,11 @@
+// @chip:circuit-pure
 use super::*;
+use crate::review_op::EngineeringAcceptanceFailureKind;
 use crate::review_op::{
-    engineering_failure_kind_to_review_acceptance,
-    review_acceptance_failure_kind_to_engineering,
+    engineering_failure_kind_to_review_acceptance, review_acceptance_failure_kind_to_engineering,
 };
+use ha_types::{ReviewAcceptanceFailureKind, ReviewReceipt};
+use pipeline_runtime::operators::logic;
 
 // ---------------------------------------------------------------------------
 // 3. S5ReviewAcceptanceChip:
@@ -45,23 +48,60 @@ pub struct ValidatedReviewSubject {
     pub delegated_children: DelegatedChildrenAcceptanceFact,
 }
 
+fn review_acceptance_allowed_part(
+    decision: &ReviewAcceptanceDecision,
+) -> Option<&Option<ReviewReceipt>> {
+    let ReviewAcceptanceDecision::Allowed { verified_receipt } = decision else {
+        return None;
+    };
+    Some(verified_receipt)
+}
+
+fn review_acceptance_denied_part(
+    decision: &ReviewAcceptanceDecision,
+) -> Option<(ReviewAcceptanceFailureKind, &str)> {
+    let ReviewAcceptanceDecision::Denied { kind, reason } = decision else {
+        return None;
+    };
+    Some((*kind, reason.as_str()))
+}
+
+fn verdict_allowed_part(
+    verdict: &EngineeringDeliveryAcceptanceVerdict,
+) -> Option<&Option<ReviewReceipt>> {
+    let EngineeringDeliveryAcceptanceVerdict::Allow { verified_receipt } = verdict else {
+        return None;
+    };
+    Some(verified_receipt)
+}
+
+fn verdict_denied_part(
+    verdict: &EngineeringDeliveryAcceptanceVerdict,
+) -> Option<(EngineeringAcceptanceFailureKind, &str)> {
+    let EngineeringDeliveryAcceptanceVerdict::Deny { kind, reason } = verdict else {
+        return None;
+    };
+    Some((*kind, reason.as_str()))
+}
+
 /// Converts an `AdmittedReviewAcceptance` back to the operator's `EngineeringDeliveryAcceptanceVerdict`.
 pub fn admitted_review_to_verdict(
     admitted: &AdmittedReviewAcceptance,
 ) -> EngineeringDeliveryAcceptanceVerdict {
-    match &admitted.decision {
-        ReviewAcceptanceDecision::Allowed { verified_receipt } => {
-            EngineeringDeliveryAcceptanceVerdict::Allow {
+    review_acceptance_allowed_part(&admitted.decision)
+        .map(
+            |verified_receipt| EngineeringDeliveryAcceptanceVerdict::Allow {
                 verified_receipt: verified_receipt.clone(),
-            }
-        }
-        ReviewAcceptanceDecision::Denied { kind, reason } => {
+            },
+        )
+        .unwrap_or_else(|| {
+            let (kind, reason) = review_acceptance_denied_part(&admitted.decision)
+                .expect("review acceptance decision must be allowed or denied");
             EngineeringDeliveryAcceptanceVerdict::Deny {
-                kind: review_acceptance_failure_kind_to_engineering(*kind),
-                reason: reason.clone(),
+                kind: review_acceptance_failure_kind_to_engineering(kind),
+                reason: reason.to_string(),
             }
-        }
-    }
+        })
 }
 
 /// Cold policy table injected into `s5_review_acceptance` via `&S5ReviewAcceptancePolicyTable`.
@@ -83,26 +123,28 @@ fn validate_review_subject(
     req: ReviewAcceptanceRequest,
 ) -> Result<ValidatedReviewSubject, String> {
     let subject_label = req.subject_label.trim().to_string();
-    if subject_label.is_empty() {
+    let Some(()) = logic::not(subject_label.is_empty()).then_some(()) else {
         return Err("review subjectLabel must not be empty".to_string());
-    }
-    let target_task_id = match req.target_task_id {
-        Some(raw) => {
-            let clean = raw.trim().to_string();
-            if clean.is_empty() {
-                return Err("targetTaskId must not be blank".to_string());
-            }
-            Some(clean)
-        }
-        None => None,
     };
-    if policy.require_non_empty_receipt_id {
-        if let Some(ref receipt_fact) = req.latest_receipt {
-            if receipt_fact.receipt.receipt_id.trim().is_empty() {
-                return Err("ReviewReceipt receiptId must not be empty".to_string());
-            }
-        }
-    }
+    let target_task_id = req
+        .target_task_id
+        .map(|raw| {
+            let clean = raw.trim().to_string();
+            let Some(()) = logic::not(clean.is_empty()).then_some(()) else {
+                return Err("targetTaskId must not be blank".to_string());
+            };
+            Ok(clean)
+        })
+        .transpose()?;
+    let invalid_receipt = logic::and(
+        policy.require_non_empty_receipt_id,
+        req.latest_receipt
+            .as_ref()
+            .is_some_and(|receipt_fact| receipt_fact.receipt.receipt_id.trim().is_empty()),
+    );
+    let Some(()) = logic::not(invalid_receipt).then_some(()) else {
+        return Err("ReviewReceipt receiptId must not be empty".to_string());
+    };
     Ok(ValidatedReviewSubject {
         consumer: req.consumer,
         subject_label,
@@ -142,17 +184,18 @@ fn adjudicate_engineering_delivery(
         latest_receipt: subj.latest_receipt,
         delegated_children: subj.delegated_children,
     });
-    let decision = match verdict {
-        EngineeringDeliveryAcceptanceVerdict::Allow { verified_receipt } => {
-            ReviewAcceptanceDecision::Allowed { verified_receipt }
-        }
-        EngineeringDeliveryAcceptanceVerdict::Deny { kind, reason } => {
+    let decision = verdict_allowed_part(&verdict)
+        .map(|verified_receipt| ReviewAcceptanceDecision::Allowed {
+            verified_receipt: verified_receipt.clone(),
+        })
+        .unwrap_or_else(|| {
+            let (kind, reason) = verdict_denied_part(&verdict)
+                .expect("engineering delivery verdict must be allow or deny");
             ReviewAcceptanceDecision::Denied {
                 kind: engineering_failure_kind_to_review_acceptance(kind),
-                reason,
+                reason: reason.to_string(),
             }
-        }
-    };
+        });
     Ok(AdmittedReviewAcceptance {
         subject_label: subj.subject_label,
         target_task_id: subj.target_task_id,
@@ -165,7 +208,8 @@ fn adjudicate_engineering_delivery(
 /// Compile-time wired S5 engineering delivery acceptance chip (`S5ReviewAcceptance`).
 #[compile_chips(typed)]
 pub fn s5_review_acceptance(
-) -> impl CompositeChip<S5ReviewAcceptancePolicyTable, ReviewAcceptanceRequest, AdmittedReviewAcceptance, > {
+) -> impl CompositeChip<S5ReviewAcceptancePolicyTable, ReviewAcceptanceRequest, AdmittedReviewAcceptance>
+{
     StaticChain::bind_chips(
         "S5ReviewAcceptance",
         "review_acceptance_request",

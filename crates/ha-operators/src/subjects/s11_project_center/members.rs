@@ -1,5 +1,6 @@
+// @chip:circuit-pure
 use super::*;
-
+use pipeline_runtime::operators::{cmp, logic, mux};
 
 // ---------------------------------------------------------------------------
 // 4. Circuit 2 (`S11MemberDualStatus`):
@@ -36,43 +37,47 @@ fn aggregate_management_member_load(
     req: ProjectMemberStatusRequest,
 ) -> Result<ManagementMemberProjection, String> {
     let topo = ctx.indexed_topology();
-    let mut mgmt_keys: Vec<(String, &'static str, &'static str, bool)> = Vec::new();
-    if is_global_project(&ctx.project_id) {
-        let live = ctx
-            .agent_live_map
-            .get(DEFAULT_CEO_AGENT_KEY)
-            .copied()
-            .unwrap_or(true);
-        mgmt_keys.push((
-            DEFAULT_CEO_AGENT_KEY.to_string(),
-            "ceo",
-            "CEO (全局经理)",
-            live,
-        ));
-    } else {
-        let exp_live = ctx
-            .agent_live_map
-            .get(&ctx.default_explicit)
-            .copied()
-            .unwrap_or(true);
-        let imp_live = ctx
-            .agent_live_map
-            .get(&ctx.default_implicit)
-            .copied()
-            .unwrap_or(true);
-        mgmt_keys.push((
-            ctx.default_explicit.clone(),
-            "explicit",
-            "项目经理 (Explicit)",
-            exp_live,
-        ));
-        mgmt_keys.push((
-            ctx.default_implicit.clone(),
-            "implicit",
-            "执行负责人 (Implicit)",
-            imp_live,
-        ));
-    }
+    let mgmt_keys: Vec<(String, &'static str, &'static str, bool)> =
+        is_global_project(&ctx.project_id)
+            .then(|| {
+                let live = ctx
+                    .agent_live_map
+                    .get(DEFAULT_CEO_AGENT_KEY)
+                    .copied()
+                    .unwrap_or(true);
+                vec![(
+                    DEFAULT_CEO_AGENT_KEY.to_string(),
+                    "ceo",
+                    "CEO (全局经理)",
+                    live,
+                )]
+            })
+            .unwrap_or_else(|| {
+                let exp_live = ctx
+                    .agent_live_map
+                    .get(&ctx.default_explicit)
+                    .copied()
+                    .unwrap_or(true);
+                let imp_live = ctx
+                    .agent_live_map
+                    .get(&ctx.default_implicit)
+                    .copied()
+                    .unwrap_or(true);
+                vec![
+                    (
+                        ctx.default_explicit.clone(),
+                        "explicit",
+                        "项目经理 (Explicit)",
+                        exp_live,
+                    ),
+                    (
+                        ctx.default_implicit.clone(),
+                        "implicit",
+                        "执行负责人 (Implicit)",
+                        imp_live,
+                    ),
+                ]
+            });
 
     let mut management = Vec::with_capacity(mgmt_keys.len());
     for (akey, role_str, display_title, is_live) in mgmt_keys {
@@ -136,17 +141,18 @@ fn aggregate_management_member_load(
             .iter()
             .any(|pt| ctx.active_set.contains(&pt.snapshot.task_id));
         let has_ever_run = own_tasks.iter().any(|pt| task_has_ever_run(&pt.snapshot));
-        let business_status = match rep {
-            Some(pt) => topo.computed[&pt.snapshot.task_id].business_status,
-            None => evaluate_member_business_status(MemberBusinessStatusFacts {
-                has_task: false,
-                is_closed: false,
-                status: TaskStatus::Created,
-                has_unsatisfied_dependency: false,
-                awaits_review: false,
-                has_error: false,
-            })?,
-        };
+        let business_status = rep
+            .map(|pt| Ok(topo.computed[&pt.snapshot.task_id].business_status))
+            .unwrap_or_else(|| {
+                evaluate_member_business_status(MemberBusinessStatusFacts {
+                    has_task: false,
+                    is_closed: false,
+                    status: TaskStatus::Created,
+                    has_unsatisfied_dependency: false,
+                    awaits_review: false,
+                    has_error: false,
+                })
+            })?;
         let runtime_status = evaluate_member_runtime_status(MemberRuntimeStatusFacts {
             agent_offline: !is_live,
             in_active_pool,
@@ -155,11 +161,11 @@ fn aggregate_management_member_load(
         let last_activity_at = own_tasks
             .iter()
             .map(|pt| {
-                if !pt.last_activity_at.is_empty() {
-                    pt.last_activity_at.as_str()
-                } else {
-                    pt.snapshot.updated_at.as_str()
-                }
+                mux::mux2(
+                    !pt.last_activity_at.is_empty(),
+                    pt.last_activity_at.as_str(),
+                    pt.snapshot.updated_at.as_str(),
+                )
             })
             .max()
             .map(ToString::to_string);
@@ -198,11 +204,11 @@ fn rank_execution_member_dual_status(
                     .agent_key
                     .as_deref()
                     .map(|k| {
-                        matches!(
-                            ConsoleAgentRole::from_agent_key(k),
-                            ConsoleAgentRole::Patrol
-                                | ConsoleAgentRole::Auditor
-                                | ConsoleAgentRole::TechMaster
+                        let role = ConsoleAgentRole::from_agent_key(k);
+                        logic::or3(
+                            cmp::eq(role, ConsoleAgentRole::Patrol),
+                            cmp::eq(role, ConsoleAgentRole::Auditor),
+                            cmp::eq(role, ConsoleAgentRole::TechMaster),
                         )
                     })
                     .unwrap_or(false)
@@ -213,15 +219,16 @@ fn rank_execution_member_dual_status(
         let a_col = topo.computed[&a.snapshot.task_id].board_col;
         let b_col = topo.computed[&b.snapshot.task_id].board_col;
         let rank = |col: ProjectCenterBoardColumn, tid: &str| -> u8 {
-            if ctx.active_set.contains(tid) {
-                return 5;
-            }
-            match col {
-                ProjectCenterBoardColumn::InProgress => 4,
-                ProjectCenterBoardColumn::PendingReview => 3,
-                ProjectCenterBoardColumn::Pending => 2,
-                ProjectCenterBoardColumn::Done => 1,
-            }
+            let column_rank = mux::mux2(
+                cmp::eq(col, ProjectCenterBoardColumn::InProgress),
+                4u8,
+                mux::mux2(
+                    cmp::eq(col, ProjectCenterBoardColumn::PendingReview),
+                    3u8,
+                    mux::mux2(cmp::eq(col, ProjectCenterBoardColumn::Pending), 2u8, 1u8),
+                ),
+            );
+            mux::mux2(ctx.active_set.contains(tid), 5u8, column_rank)
         };
         rank(b_col, &b.snapshot.task_id)
             .cmp(&rank(a_col, &a.snapshot.task_id))
@@ -254,13 +261,11 @@ fn rank_execution_member_dual_status(
             let role = shared_task_card_summary(s).role_label;
             let is_active_task = cf.board_col != ProjectCenterBoardColumn::Done;
             let progress = pt.current_progress();
-            let last_act = if !pt.last_activity_at.is_empty() {
-                Some(pt.last_activity_at.clone())
-            } else if !s.updated_at.is_empty() {
-                Some(s.updated_at.clone())
-            } else {
-                None
-            };
+            let last_act = mux::mux2_owned(
+                !pt.last_activity_at.is_empty(),
+                Some(pt.last_activity_at.clone()),
+                mux::mux2_owned(!s.updated_at.is_empty(), Some(s.updated_at.clone()), None),
+            );
             json!({
                 "agentKey": agent_key,
                 "role": role,

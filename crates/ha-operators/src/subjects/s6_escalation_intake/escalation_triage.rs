@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::{cmp, logic, mux};
 
 // ---------------------------------------------------------------------------
 // 1. S6EscalationTriageChip:
@@ -152,38 +154,43 @@ fn validate_escalation_transition<'a>(
     let project = ProjectScopeId::parse_optional(task.project_id.as_deref());
     let target = EscalationTargetRef::new(&task.task_id, project)?;
     let requested_by = req.requested_by.trim();
-    if requested_by.is_empty() {
+    let Some(()) = logic::not(requested_by.is_empty()).then_some(()) else {
         return Err("requestedBy must not be empty".to_string());
-    }
-    if req.reason.trim().is_empty() {
+    };
+    let Some(()) = logic::not(req.reason.trim().is_empty()).then_some(()) else {
         return Err("escalation reason must not be empty".to_string());
-    }
+    };
 
     let requester_role = ConsoleAgentRole::from_agent_key(requested_by);
-    if req.capability.is_none() {
-        let uses_ask_user_when_not_agent_only = matches!(
-            requester_role,
-            ConsoleAgentRole::Explicit
-                | ConsoleAgentRole::Ceo
-                | ConsoleAgentRole::Auditor
-                | ConsoleAgentRole::TechMaster
-        );
-        let rule = appsdk_table_engine::find_rule(ESCALATION_ASK_OP_TABLE, |r| {
-            r.agent_only == req.agent_only
-                && r.uses_ask_user_when_not_agent_only == uses_ask_user_when_not_agent_only
-        })
-        .map_err(str::to_string)?
-        .ok_or_else(|| "ESCALATION_ASK_OP_TABLE missing rule".to_string())?;
+    let transition_check: Result<(), String> = req
+        .capability
+        .is_none()
+        .then(|| -> Result<(), String> {
+            let uses_ask_user_when_not_agent_only =
+                logic::or3(
+                    cmp::eq(requester_role, ConsoleAgentRole::Explicit),
+                    cmp::eq(requester_role, ConsoleAgentRole::Ceo),
+                    cmp::eq(requester_role, ConsoleAgentRole::Auditor),
+                ) || cmp::eq(requester_role, ConsoleAgentRole::TechMaster);
+            let rule = appsdk_table_engine::find_rule(ESCALATION_ASK_OP_TABLE, |r| {
+                r.agent_only == req.agent_only
+                    && r.uses_ask_user_when_not_agent_only == uses_ask_user_when_not_agent_only
+            })
+            .map_err(str::to_string)?
+            .ok_or_else(|| "ESCALATION_ASK_OP_TABLE missing rule".to_string())?;
 
-        evaluate_task_transition(
-            task,
-            rule.op,
-            &TaskOpContext {
-                caller_role: Some(requester_role),
-                ..Default::default()
-            },
-        )?;
-    }
+            evaluate_task_transition(
+                task,
+                rule.op,
+                &TaskOpContext {
+                    caller_role: Some(requester_role),
+                    ..Default::default()
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap_or(Ok(()));
+    transition_check?;
 
     Ok(ValidatedEscalationTransition {
         target,
@@ -219,11 +226,11 @@ fn resolve_approver_and_options<'a>(
     );
     let normalized_options = normalize_approval_options(&validated.kind, &validated.options);
     let kind_event = lookup_approval_kind_event(validated.kind.clone());
-    let event_kind = if requires_human {
-        kind_event.event_kind_on_human
-    } else {
-        kind_event.event_kind_on_agent
-    };
+    let event_kind = mux::mux2(
+        requires_human,
+        kind_event.event_kind_on_human,
+        kind_event.event_kind_on_agent,
+    );
 
     Ok(ResolvedApproverAndOptions {
         target: validated.target,
@@ -250,13 +257,13 @@ fn build_pending_approval_plan<'a>(
     resolved: ResolvedApproverAndOptions,
 ) -> Result<AdmittedEscalationTriage, String> {
     let approval_id = resolved.approval_id.trim();
-    if approval_id.is_empty() {
+    let Some(()) = logic::not(approval_id.is_empty()).then_some(()) else {
         return Err("approvalId must not be empty".to_string());
-    }
+    };
     let created_at = resolved.created_at.trim();
-    if created_at.is_empty() {
+    let Some(()) = logic::not(created_at.is_empty()).then_some(()) else {
         return Err("approval createdAt must not be empty".to_string());
-    }
+    };
 
     let is_permission = resolved.kind == ApprovalKind::Permission;
     let approver_is_human_literal = resolved.current_approver == "human";
@@ -299,7 +306,8 @@ fn build_pending_approval_plan<'a>(
 /// Compile-time wired S6 escalation triage chip (`S6EscalationTriage`).
 #[compile_chips(typed)]
 pub fn s6_escalation_triage<'a>(
-) -> impl CompositeChip<EscalationTriageContext<'a>, EscalationTriageRequest<'a>, AdmittedEscalationTriage> {
+) -> impl CompositeChip<EscalationTriageContext<'a>, EscalationTriageRequest<'a>, AdmittedEscalationTriage>
+{
     StaticChain::bind_chips(
         "S6EscalationTriage",
         "escalation_triage_request",
