@@ -1,4 +1,6 @@
 //! Tier-1 Shared Micro-Chip `MC04 BentoGridPickerChip` (`O01 + O02`).
+
+// @chip:circuit-pure
 //!
 //! Renders 2-column planar Bento icon cards (`.bento-2col` -> `.bento-tile`), placing the title
 //! and subtitle at the top and the bespoke flat `20x20` planar SVG icon badge at the bottom-left.
@@ -10,6 +12,7 @@ use crate::ops::{
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::operators::mux;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
 #[derive(Clone, Copy)]
@@ -84,20 +87,26 @@ pub fn render_bento_grid(attr_name: &str, tiles: &[BentoTileSpec]) -> String {
 }
 
 fn emit_bento_grid(attr_name: &str, tiles: &[BentoTileSpec]) -> String {
-    if tiles.is_empty() {
-        return String::new();
-    }
+    mux::mux2_lazy(
+        tiles.is_empty(),
+        (attr_name, tiles),
+        |_| String::new(),
+        |(attr_name, tiles)| emit_bento_grid_non_empty(attr_name, tiles),
+    )
+}
+
+fn emit_bento_grid_non_empty(attr_name: &str, tiles: &[BentoTileSpec]) -> String {
     let attr = escape_html(attr_name);
     let mut out = String::with_capacity(tiles.len() * 260 + 36);
     out.push_str(r#"<div class="bento-2col">"#);
     for t in tiles {
         let icon_svg = render_icon_svg(t.icon, 18, t.dot);
-        let hint_html = match &t.action_hint {
-            Some(h) if !h.is_empty() => {
-                format!(r#"<span style="font-size:11px;color:#7a7a7a;">{}</span>"#, escape_html(h))
-            }
-            _ => String::new(),
-        };
+        let hint_html = t
+            .action_hint
+            .as_deref()
+            .filter(|h| !h.is_empty())
+            .map(|h| format!(r#"<span style="font-size:11px;color:#7a7a7a;">{}</span>"#, escape_html(h)))
+            .unwrap_or_default();
         out.push_str(&format!(
             r#"<button type="button" class="bento-tile" {attr}="{}"><div><div class="bento-t1">{}</div><div class="bento-t2">{}</div></div><div style="width:100%;display:flex;align-items:center;justify-content:space-between;margin-top:6px;"><span class="bento-icon-badge">{icon_svg}</span>{hint_html}</div></button>"#,
             escape_html(&t.key),

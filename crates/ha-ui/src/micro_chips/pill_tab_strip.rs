@@ -1,4 +1,6 @@
 //! Tier-1 Shared Micro-Chip `MC03 PillTabStripChip` (`O01`).
+
+// @chip:circuit-pure
 //!
 //! Renders both:
 //! 1. Two-segment tier switchers (`.settings-tier-seg`, e.g. `1. App 端 · 连接与账号` vs `2. 远端 · 服务器与 Provider`);
@@ -9,20 +11,22 @@ use crate::ops::{
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::operators::mux;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
-pub enum PillTabStripSpec<'a> {
-    TwoTier {
-        attr_name: &'a str,
-        left: TabOption<'a>,
-        right: TabOption<'a>,
-        active_key: &'a str,
-    },
-    Strip {
-        attr_name: &'a str,
-        tabs: &'a [TabOption<'a>],
-        active_key: &'a str,
-    },
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PillTabStripKind {
+    TwoTier,
+    Strip,
+}
+
+pub struct PillTabStripSpec<'a> {
+    kind: PillTabStripKind,
+    attr_name: &'a str,
+    left: TabOption<'a>,
+    right: TabOption<'a>,
+    tabs: &'a [TabOption<'a>],
+    active_key: &'a str,
 }
 
 #[derive(Clone, Copy)]
@@ -40,19 +44,17 @@ impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for PillTabStripReq<'a> {
 impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedPillTabStripReq<'a> {
     type Output = String;
     fn project(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<String, String> {
-        Ok(match *req.0 {
-            PillTabStripSpec::TwoTier {
-                attr_name,
-                left,
-                right,
-                active_key,
-            } => emit_two_tier_switcher(attr_name, left, right, active_key),
-            PillTabStripSpec::Strip {
-                attr_name,
-                tabs,
-                active_key,
-            } => emit_pill_tab_strip(attr_name, tabs, active_key),
-        })
+        let spec = req.0;
+        Ok(mux::mux2_lazy(
+            spec.kind == PillTabStripKind::TwoTier,
+            (spec.attr_name, spec.left, spec.right, spec.tabs, spec.active_key),
+            |(attr_name, left, right, _, active_key)| {
+                emit_two_tier_switcher(attr_name, left, right, active_key)
+            },
+            |(attr_name, _, _, tabs, active_key)| {
+                emit_pill_tab_strip(attr_name, tabs, active_key)
+            },
+        ))
     }
 }
 
@@ -95,10 +97,12 @@ pub fn render_two_tier_switcher(
     right: TabOption<'_>,
     active_key: &str,
 ) -> String {
-    let spec = PillTabStripSpec::TwoTier {
+    let spec = PillTabStripSpec {
+        kind: PillTabStripKind::TwoTier,
         attr_name,
         left,
         right,
+        tabs: &[],
         active_key,
     };
     let rendered = ui_v2_pill_tab_strip_chip()
@@ -115,7 +119,7 @@ fn emit_two_tier_switcher(
 ) -> String {
     let attr = escape_html(attr_name);
     let render_btn = |opt: TabOption<'_>| {
-        let active_cls = if opt.key == active_key { " is-active" } else { "" };
+        let active_cls = mux::mux2(opt.key == active_key, " is-active", "");
         format!(
             r#"<button type="button" class="settings-tier-btn{active_cls}" {attr}="{}"><span>{}</span></button>"#,
             escape_html(opt.key),
@@ -131,8 +135,11 @@ fn emit_two_tier_switcher(
 
 /// Renders a horizontal scrollable monochrome pill tab strip (`.pill-tabs`).
 pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_key: &str) -> String {
-    let spec = PillTabStripSpec::Strip {
+    let spec = PillTabStripSpec {
+        kind: PillTabStripKind::Strip,
         attr_name,
+        left: TabOption { key: "", label: "" },
+        right: TabOption { key: "", label: "" },
         tabs,
         active_key,
     };
@@ -143,22 +150,26 @@ pub fn render_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_key
 }
 
 fn emit_pill_tab_strip(attr_name: &str, tabs: &[TabOption<'_>], active_key: &str) -> String {
-    if tabs.is_empty() {
-        return String::new();
-    }
-    let attr = escape_html(attr_name);
-    let mut out = String::with_capacity(tabs.len() * 96 + 32);
-    out.push_str(r#"<div class="pill-tabs">"#);
-    for tab in tabs {
-        let active_cls = if tab.key == active_key { " is-active" } else { "" };
-        out.push_str(&format!(
-            r#"<button type="button" class="pill-tab{active_cls}" {attr}="{}">{}</button>"#,
-            escape_html(tab.key),
-            escape_html(tab.label)
-        ));
-    }
-    out.push_str("</div>");
-    out
+    mux::mux2_lazy(
+        tabs.is_empty(),
+        (attr_name, tabs, active_key),
+        |_| String::new(),
+        |(attr_name, tabs, active_key)| {
+            let attr = escape_html(attr_name);
+            let mut out = String::with_capacity(tabs.len() * 96 + 32);
+            out.push_str(r#"<div class="pill-tabs">"#);
+            for tab in tabs {
+                let active_cls = mux::mux2(tab.key == active_key, " is-active", "");
+                out.push_str(&format!(
+                    r#"<button type="button" class="pill-tab{active_cls}" {attr}="{}">{}</button>"#,
+                    escape_html(tab.key),
+                    escape_html(tab.label)
+                ));
+            }
+            out.push_str("</div>");
+            out
+        },
+    )
 }
 
 #[cfg(test)]

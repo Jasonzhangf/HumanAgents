@@ -1,10 +1,13 @@
 //! Tier-1 Shared Micro-Chip `MC13 UiV2ActionBarCardChip` (`O01 + O02 + O12`).
 
+// @chip:circuit-pure
+
 use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, UiL0DomProjection, UiL0ViewGuard,
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::operators::mux;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
 #[derive(Debug, Clone, Copy)]
@@ -21,8 +24,8 @@ impl<'a> ChipBtn<'a> {
     pub const fn attr(label: &'a str, k: &'a str, v: &'a str, primary: bool) -> Self {
         Self { label, attr1: (k, v), attr2: None, attr3: None, primary, danger: false }
     }
-    pub const fn bop(label: &'a str, op: &'a str, arg1: Option<&'a str>, primary: bool) -> Self {
-        let attr2 = match arg1 { Some(a) => Some(("data-bop-arg1", a)), None => None };
+    pub fn bop(label: &'a str, op: &'a str, arg1: Option<&'a str>, primary: bool) -> Self {
+        let attr2 = arg1.map(|a| ("data-bop-arg1", a));
         Self { label, attr1: ("data-bop", op), attr2, attr3: None, primary, danger: false }
     }
     pub const fn task_act(label: &'a str, act: &'a str, tid: &'a str, primary: bool) -> Self {
@@ -54,12 +57,64 @@ pub struct InlineSubmitRowSpec<'a> {
     pub chip_submit: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActionBarCardKind {
+    Btn,
+    BtnStrip,
+    EntityCard,
+    InlineSubmitRow,
+}
+
 #[derive(Clone, Copy)]
-pub enum ActionBarCardReq<'a> {
-    Btn(&'a ChipBtn<'a>),
-    BtnStrip(&'a [ChipBtn<'a>]),
-    EntityCard(&'a EntityCardSpec<'a>),
-    InlineSubmitRow(&'a InlineSubmitRowSpec<'a>),
+pub struct ActionBarCardReq<'a> {
+    kind: ActionBarCardKind,
+    btn: Option<&'a ChipBtn<'a>>,
+    btns: Option<&'a [ChipBtn<'a>]>,
+    entity: Option<&'a EntityCardSpec<'a>>,
+    inline: Option<&'a InlineSubmitRowSpec<'a>>,
+}
+
+#[allow(non_snake_case)]
+impl<'a> ActionBarCardReq<'a> {
+    pub const fn Btn(btn: &'a ChipBtn<'a>) -> Self {
+        Self {
+            kind: ActionBarCardKind::Btn,
+            btn: Some(btn),
+            btns: None,
+            entity: None,
+            inline: None,
+        }
+    }
+
+    pub const fn BtnStrip(btns: &'a [ChipBtn<'a>]) -> Self {
+        Self {
+            kind: ActionBarCardKind::BtnStrip,
+            btn: None,
+            btns: Some(btns),
+            entity: None,
+            inline: None,
+        }
+    }
+
+    pub const fn EntityCard(spec: &'a EntityCardSpec<'a>) -> Self {
+        Self {
+            kind: ActionBarCardKind::EntityCard,
+            btn: None,
+            btns: None,
+            entity: Some(spec),
+            inline: None,
+        }
+    }
+
+    pub const fn InlineSubmitRow(spec: &'a InlineSubmitRowSpec<'a>) -> Self {
+        Self {
+            kind: ActionBarCardKind::InlineSubmitRow,
+            btn: None,
+            btns: None,
+            entity: None,
+            inline: Some(spec),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -99,8 +154,12 @@ pub fn render_entity_action_card(spec: &EntityCardSpec<'_>) -> String { run_ac(A
 pub fn render_inline_input_submit_row(spec: &InlineSubmitRowSpec<'_>) -> String { run_ac(ActionBarCardReq::InlineSubmitRow(spec)) }
 
 fn push_btn_html(out: &mut String, btn: &ChipBtn<'_>) {
-    let cls = if btn.danger { "chip-btn is-danger" } else { "chip-btn" };
-    let st = if btn.primary { r#" style="background:#ffffff;color:#000000;font-weight:650;""# } else { "" };
+    let cls = mux::mux2(btn.danger, "chip-btn is-danger", "chip-btn");
+    let st = mux::mux2(
+        btn.primary,
+        r#" style="background:#ffffff;color:#000000;font-weight:650;""#,
+        "",
+    );
     out.push_str(&format!(r#"<button type="button" class="{cls}"{st} {}="{}""#, escape_html(btn.attr1.0), escape_html(btn.attr1.1)));
     for (k, v) in [btn.attr2, btn.attr3].into_iter().flatten() {
         out.push_str(&format!(r#" {}="{}""#, escape_html(k), escape_html(v)));
@@ -109,40 +168,110 @@ fn push_btn_html(out: &mut String, btn: &ChipBtn<'_>) {
 }
 
 fn emit_action_bar_card_html(req: ActionBarCardReq<'_>) -> String {
-    match req {
-        ActionBarCardReq::Btn(btn) => { let mut o = String::with_capacity(128); push_btn_html(&mut o, btn); o }
-        ActionBarCardReq::BtnStrip(btns) => {
-            if btns.is_empty() { return String::new(); }
-            let mut o = String::from(r#"<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">"#);
-            for b in btns { push_btn_html(&mut o, b); }
-            o.push_str("</div>");
+    mux::priority_mux_lazy(
+        req,
+        [
+            (req.kind == ActionBarCardKind::Btn, emit_action_btn_req),
+            (req.kind == ActionBarCardKind::BtnStrip, emit_action_btn_strip_req),
+            (req.kind == ActionBarCardKind::EntityCard, emit_action_entity_req),
+        ],
+        emit_action_inline_req,
+    )
+}
+
+fn emit_action_btn_req(req: ActionBarCardReq<'_>) -> String {
+    mux::mux_opt_lazy(
+        req.btn,
+        |btn| {
+            let mut o = String::with_capacity(128);
+            push_btn_html(&mut o, btn);
             o
-        }
-        ActionBarCardReq::EntityCard(spec) => {
-            let mut o = format!(
-                r#"<div class="group-box" style="padding:11px 14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><strong style="color:#ffffff;font-size:13px;">{}</strong>{}</div>"#,
-                escape_html(spec.title), spec.right_html
+        },
+        String::new,
+    )
+}
+
+fn emit_action_btn_strip_req(req: ActionBarCardReq<'_>) -> String {
+    mux::mux_opt_lazy(
+        req.btns,
+        |btns| {
+            mux::mux2_lazy(
+                btns.is_empty(),
+                btns,
+                |_| String::new(),
+                |btns| {
+                    let mut o = String::from(
+                        r#"<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">"#,
+                    );
+                    for b in btns {
+                        push_btn_html(&mut o, b);
+                    }
+                    o.push_str("</div>");
+                    o
+                },
+            )
+        },
+        String::new,
+    )
+}
+
+fn render_entity_card_spec(spec: &EntityCardSpec<'_>) -> String {
+    let mut o = format!(
+        r#"<div class="group-box" style="padding:11px 14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><strong style="color:#ffffff;font-size:13px;">{}</strong>{}</div>"#,
+        escape_html(spec.title),
+        spec.right_html
+    );
+    o.extend(spec.subtitle.filter(|s| !s.is_empty()).map(|sub| {
+        let font = mux::mux2(
+            spec.mono_subtitle,
+            "font-size:11.5px;color:var(--text-2);font-family:var(--font-mono);margin-top:3px;",
+            "font-size:12px;color:var(--text-2);margin-top:4px;",
+        );
+        format!(r#"<div style="{font}">{}</div>"#, escape_html(sub))
+    }));
+    o.push_str(spec.extra_html);
+    o.push_str(&mux::mux2_lazy(
+        !spec.btns.is_empty(),
+        spec.btns,
+        |btns| {
+            let mut buttons = String::from(
+                r#"<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">"#,
             );
-            if let Some(sub) = spec.subtitle.filter(|s| !s.is_empty()) {
-                let font = if spec.mono_subtitle { "font-size:11.5px;color:var(--text-2);font-family:var(--font-mono);margin-top:3px;" } else { "font-size:12px;color:var(--text-2);margin-top:4px;" };
-                o.push_str(&format!(r#"<div style="{font}">{}</div>"#, escape_html(sub)));
+            for b in btns {
+                push_btn_html(&mut buttons, b);
             }
-            o.push_str(spec.extra_html);
-            if !spec.btns.is_empty() {
-                o.push_str(r#"<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">"#);
-                for b in spec.btns { push_btn_html(&mut o, b); }
-                o.push_str("</div>");
-            }
-            o.push_str("</div>");
-            o
-        }
-        ActionBarCardReq::InlineSubmitRow(spec) => {
-            let val_attr = if spec.value.is_empty() { String::new() } else { format!(r#" value="{}""#, escape_html(spec.value)) };
-            let cls = if spec.chip_submit { "chip-btn" } else { "mini-pill-action" };
+            buttons.push_str("</div>");
+            buttons
+        },
+        |_| String::new(),
+    ));
+    o.push_str("</div>");
+    o
+}
+
+fn emit_action_entity_req(req: ActionBarCardReq<'_>) -> String {
+    mux::mux_opt_lazy(req.entity, render_entity_card_spec, String::new)
+}
+
+fn emit_action_inline_req(req: ActionBarCardReq<'_>) -> String {
+    mux::mux_opt_lazy(
+        req.inline,
+        |spec| {
+            let val_attr = mux::mux2_owned(
+                spec.value.is_empty(),
+                String::new(),
+                format!(r#" value="{}""#, escape_html(spec.value)),
+            );
+            let cls = mux::mux2(spec.chip_submit, "chip-btn", "mini-pill-action");
             format!(
                 r#"<div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="{}" class="mono-input" style="margin-top:0;flex:1;"{val_attr} placeholder="{}" autocomplete="off" /><button type="button" class="{cls}" {}="{}" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">{}</button></div>"#,
-                escape_html(spec.input_id), escape_html(spec.placeholder), escape_html(spec.submit_attr), escape_html(spec.submit_val), escape_html(spec.submit_label)
+                escape_html(spec.input_id),
+                escape_html(spec.placeholder),
+                escape_html(spec.submit_attr),
+                escape_html(spec.submit_val),
+                escape_html(spec.submit_label)
             )
-        }
-    }
+        },
+        String::new,
+    )
 }

@@ -1,4 +1,6 @@
 //! Tier-1 Shared Micro-Chip `MC07 TaskActionStripChip` (`O01 + O02 + O11`).
+
+// @chip:circuit-pure
 //!
 //! Consumes `&ha_types::TaskSnapshot` directly and renders an interactive task card (clicking the
 //! header drills into full task journal & output, clicking `进入会话` jumps directly to the task's
@@ -15,6 +17,7 @@ use crate::ops::{
     UiL0DomProjection, UiL0ViewGuard, UiTaskAction, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::operators::mux;
 use ha_types::{AgentRuntimeStatus, SubagentRole, TaskSnapshot};
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use std::collections::BTreeMap;
@@ -71,6 +74,87 @@ pub fn render_task_action_card(snap: &TaskSnapshot) -> String {
         .unwrap_or_default()
 }
 
+fn action_chip_btn<'a>(
+    act: UiTaskAction,
+    lbl: &'a str,
+    tid: &'a str,
+    title: &'a str,
+    agent_key: Option<&'a str>,
+) -> Option<ChipBtn<'a>> {
+    mux::priority_mux_lazy(
+        (lbl, tid, title, agent_key),
+        [
+            (
+                act == UiTaskAction::AcceptClose,
+                |(l, t, _, _)| Some(ChipBtn::task_act(l, "accept_close", t, true)),
+            ),
+            (
+                act == UiTaskAction::StopTask,
+                |(l, t, _, _)| Some(ChipBtn::task_danger(l, "stop", t)),
+            ),
+            (
+                act == UiTaskAction::ResumeTask,
+                |(l, t, _, _)| Some(ChipBtn::task_act(l, "resume", t, false)),
+            ),
+            (
+                act == UiTaskAction::AskInteract,
+                |(l, t, tt, _)| {
+                    Some(
+                        ChipBtn::attr(l, "data-del-ref", "ask", false)
+                            .with_attr2("data-tid", t)
+                            .with_attr3("data-ttitle", tt),
+                    )
+                },
+            ),
+            (
+                act == UiTaskAction::InstructSteer,
+                |(l, t, tt, _)| {
+                    Some(
+                        ChipBtn::attr(l, "data-del-ref", "instruct", false)
+                            .with_attr2("data-tid", t)
+                            .with_attr3("data-ttitle", tt),
+                    )
+                },
+            ),
+            (
+                act == UiTaskAction::InspectSession,
+                |(l, t, _, _)| Some(ChipBtn::attr(l, "data-drill-task", t, false)),
+            ),
+            (
+                act == UiTaskAction::JumpOwnerSession,
+                |(l, _, _, ak)| {
+                    ak.filter(|k| !k.trim().is_empty())
+                        .map(|ak| ChipBtn::attr(l, "data-select-session", ak, false))
+                },
+            ),
+            (
+                act == UiTaskAction::OpenGraph,
+                |(l, t, _, _)| {
+                    Some(
+                        ChipBtn::attr(l, "data-goto-panel", "graph", false)
+                            .with_attr2("data-tid", t),
+                    )
+                },
+            ),
+            (
+                act == UiTaskAction::ViewReviewReceipt,
+                |(l, t, _, _)| {
+                    Some(
+                        ChipBtn::attr(l, "data-goto-panel", "tickets", false)
+                            .with_attr2("data-tid", t),
+                    )
+                },
+            ),
+            (
+                act == UiTaskAction::ResolveApproval
+                    || act == UiTaskAction::AnswerPendingAsk,
+                |(l, t, _, _)| Some(ChipBtn::attr(l, "data-open-pulse", t, true)),
+            ),
+        ],
+        |_| None,
+    )
+}
+
 fn emit_task_action_card(snap: &TaskSnapshot) -> String {
     let dot = derive_task_semantic_dot(snap);
     let actions = derive_task_actions(snap);
@@ -81,21 +165,12 @@ fn emit_task_action_card(snap: &TaskSnapshot) -> String {
     let (tid_raw, title_raw) = (snap.task_id.as_str(), snap.title.as_str());
     for act in actions {
         let lbl = act.label();
-        let spec = match act {
-            UiTaskAction::AcceptClose => Some(ChipBtn::task_act(lbl, "accept_close", tid_raw, true)),
-            UiTaskAction::StopTask => Some(ChipBtn::task_danger(lbl, "stop", tid_raw)),
-            UiTaskAction::ResumeTask => Some(ChipBtn::task_act(lbl, "resume", tid_raw, false)),
-            UiTaskAction::AskInteract => Some(ChipBtn::attr(lbl, "data-del-ref", "ask", false).with_attr2("data-tid", tid_raw).with_attr3("data-ttitle", title_raw)),
-            UiTaskAction::InstructSteer => Some(ChipBtn::attr(lbl, "data-del-ref", "instruct", false).with_attr2("data-tid", tid_raw).with_attr3("data-ttitle", title_raw)),
-            UiTaskAction::InspectSession => Some(ChipBtn::attr(lbl, "data-drill-task", tid_raw, false)),
-            UiTaskAction::JumpOwnerSession => snap.agent_key.as_deref().filter(|k| !k.trim().is_empty()).map(|ak| ChipBtn::attr(lbl, "data-select-session", ak, false)),
-            UiTaskAction::OpenGraph => Some(ChipBtn::attr(lbl, "data-goto-panel", "graph", false).with_attr2("data-tid", tid_raw)),
-            UiTaskAction::ViewReviewReceipt => Some(ChipBtn::attr(lbl, "data-goto-panel", "tickets", false).with_attr2("data-tid", tid_raw)),
-            UiTaskAction::ResolveApproval | UiTaskAction::AnswerPendingAsk => Some(ChipBtn::attr(lbl, "data-open-pulse", tid_raw, true)),
-        };
-        if let Some(btn) = spec {
-            btns.push_str(&render_chip_btn(&btn));
-        }
+        let spec = action_chip_btn(act, lbl, tid_raw, title_raw, snap.agent_key.as_deref());
+        btns.push_str(&mux::mux_opt_lazy(
+            spec,
+            |btn| render_chip_btn(&btn),
+            String::new,
+        ));
     }
     let (tid, ttitle) = (escape_html(tid_raw), escape_html(title_raw));
 
@@ -108,26 +183,26 @@ fn emit_task_action_card(snap: &TaskSnapshot) -> String {
 }
 
 fn role_tag_modifier(snap: &TaskSnapshot, dot_cls: &str) -> &'static str {
-    if dot_cls == "done" {
-        return " is-dim";
-    }
-    match snap.subagent_role {
-        Some(SubagentRole::TechMaster) => " is-lead",
-        Some(SubagentRole::Worker | SubagentRole::Reviewer | SubagentRole::Auditor) => "",
-        None if snap.is_design_member() => "",
-        None => " is-lead",
-    }
+    let role = snap.subagent_role;
+    let is_lead = role == Some(SubagentRole::TechMaster)
+        || (role.is_none() && !snap.is_design_member());
+    mux::mux2(
+        dot_cls == "done",
+        " is-dim",
+        mux::mux2(is_lead, " is-lead", ""),
+    )
 }
 
 fn compact_timestamp(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.len() >= 16 && trimmed.as_bytes().get(10) == Some(&b'T') {
-        format!("{} {}", &trimmed[5..10], &trimmed[11..16])
-    } else if !trimmed.is_empty() {
-        trimmed.chars().take(16).collect()
-    } else {
-        String::new()
-    }
+    let has_t = trimmed.len() >= 16 && trimmed.as_bytes().get(10) == Some(&b'T');
+    let formatted = mux::mux2_lazy(
+        has_t,
+        trimmed,
+        |t| format!("{} {}", &t[5..10], &t[11..16]),
+        |t| t.chars().take(16).collect(),
+    );
+    mux::mux2_owned(!trimmed.is_empty(), formatted, String::new())
 }
 
 fn append_live_task_tree_level(
@@ -137,9 +212,23 @@ fn append_live_task_tree_level(
     depth: usize,
     runtime_map: &BTreeMap<String, AgentRuntimeStatus>,
 ) {
-    if nodes.is_empty() {
-        return;
-    }
+    out.push_str(&mux::mux2_lazy(
+        nodes.is_empty(),
+        (nodes, compact, depth, runtime_map),
+        |_| String::new(),
+        |(nodes, compact, depth, runtime_map)| {
+            build_live_task_tree_level(nodes, compact, depth, runtime_map)
+        },
+    ));
+}
+
+fn build_live_task_tree_level(
+    nodes: &[TaskTreeNode<'_>],
+    compact: bool,
+    depth: usize,
+    runtime_map: &BTreeMap<String, AgentRuntimeStatus>,
+) -> String {
+    let mut out = String::new();
     out.push_str(r#"<div class="tree-children">"#);
     for node in nodes {
         let snap = node.task;
@@ -150,43 +239,47 @@ fn append_live_task_tree_level(
         let dot_cls = task_effective_dot_css_class(snap, rt);
         let (_, short_badge) = resolve_task_role_badge(snap);
         let role_mod = role_tag_modifier(snap, dot_cls);
-        let title_mod = if dot_cls == "done" {
-            " is-done"
-        } else if depth > 0 || compact {
-            " is-sub"
-        } else {
-            ""
-        };
-        let state_mod = match dot_cls {
-            "live" => " is-live",
-            "alert" => " is-alert",
-            _ => "",
-        };
+        let title_mod = mux::mux2(
+            dot_cls == "done",
+            " is-done",
+            mux::mux2(depth > 0 || compact, " is-sub", ""),
+        );
+        let state_mod = mux::mux2(
+            dot_cls == "live",
+            " is-live",
+            mux::mux2(dot_cls == "alert", " is-alert", ""),
+        );
         let status_lbl = escape_html(task_effective_status_short_label(snap, rt));
-        let subline_html = if !compact {
-            let ask_q = snap
-                .pending_ask
-                .as_ref()
-                .map(|a| a.question.trim())
-                .filter(|s| !s.is_empty())
-                .or_else(|| snap.waiting_question.as_deref().map(str::trim).filter(|s| !s.is_empty()));
-            if let Some(q) = ask_q {
-                format!(r#"<div class="node-subline">{}</div>"#, escape_html(q))
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        };
+        let ask_q = snap
+            .pending_ask
+            .as_ref()
+            .map(|a| a.question.trim())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                snap.waiting_question
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        let subline_html = mux::mux2_lazy(
+            !compact,
+            ask_q,
+            |q| {
+                q.map(|q| format!(r#"<div class="node-subline">{}</div>"#, escape_html(q)))
+                    .unwrap_or_default()
+            },
+            |_| String::new(),
+        );
 
         out.push_str(&format!(
             r#"<div class="tree-branch {edge_cls}"><button type="button" class="node-row" data-drill-task="{tid}"><span class="node-main"><span class="dot {dot_cls}"></span><span class="role-tag{role_mod}">{}</span><span style="min-width:0;"><span class="node-title{title_mod}">{title}</span>{subline_html}</span></span><span class="node-state{state_mod}">{status_lbl}</span></button>"#,
             escape_html(short_badge)
         ));
-        append_live_task_tree_level(out, &node.children, compact, depth + 1, runtime_map);
+        append_live_task_tree_level(&mut out, &node.children, compact, depth + 1, runtime_map);
         out.push_str("</div>");
     }
     out.push_str("</div>");
+    out
 }
 
 /// Renders a recursive monochrome connector tree factoring in authoritative backend runtime status.
@@ -207,9 +300,16 @@ pub fn render_live_task_tree_html(nodes: &[TaskTreeNode<'_>], compact: bool) -> 
 }
 
 fn append_history_children(out: &mut String, nodes: &[TaskTreeNode<'_>]) {
-    if nodes.is_empty() {
-        return;
-    }
+    out.push_str(&mux::mux2_lazy(
+        nodes.is_empty(),
+        nodes,
+        |_| String::new(),
+        build_history_children,
+    ));
+}
+
+fn build_history_children(nodes: &[TaskTreeNode<'_>]) -> String {
+    let mut out = String::new();
     out.push_str(r#"<div class="tree-children">"#);
     for node in nodes {
         let snap = node.task;
@@ -221,10 +321,11 @@ fn append_history_children(out: &mut String, nodes: &[TaskTreeNode<'_>]) {
             r#"<div class="tree-branch edge-done"><button type="button" class="node-row" data-drill-task="{tid}"><span class="node-main"><span class="dot done"></span><span class="role-tag is-dim">{}</span><span style="min-width:0;"><span class="node-title is-done">{title}</span></span></span><span class="node-state">{status_lbl}</span></button>"#,
             escape_html(short_badge)
         ));
-        append_history_children(out, &node.children);
+        append_history_children(&mut out, &node.children);
         out.push_str("</div>");
     }
     out.push_str("</div>");
+    out
 }
 
 /// Renders a concise completed history row with optional collapsible child tree.
@@ -238,41 +339,64 @@ pub fn render_history_task_tree_item_html(node: &TaskTreeNode<'_>, folds: &FoldS
     let has_children = !node.children.is_empty();
     let is_open = has_children && folds.is_open(&fold_key);
 
-    let toggle_html = if has_children {
-        let glyph = if is_open { "▾" } else { "▸" };
-        format!(
-            r#"<button type="button" class="hist-toggle" data-toggle-fold="{}" aria-expanded="{is_open}" aria-label="展开或折叠子任务">{glyph}</button>"#,
-            escape_html(&fold_key)
-        )
-    } else {
-        r#"<span class="hist-toggle is-empty" aria-hidden="true"></span>"#.to_string()
-    };
+    let glyph = mux::mux2(is_open, "▾", "▸");
+    let toggle_html = mux::mux2_lazy(
+        has_children,
+        (fold_key.as_str(), glyph, is_open),
+        |(fold_key, glyph, is_open)| {
+            format!(
+                r#"<button type="button" class="hist-toggle" data-toggle-fold="{}" aria-expanded="{is_open}" aria-label="展开或折叠子任务">{glyph}</button>"#,
+                escape_html(fold_key)
+            )
+        },
+        |_| r#"<span class="hist-toggle is-empty" aria-hidden="true"></span>"#.to_string(),
+    );
 
-    let raw_ts = if !snap.updated_at.trim().is_empty() {
-        snap.updated_at.as_str()
-    } else {
-        snap.created_at.as_str()
-    };
+    let raw_ts = mux::mux2(
+        !snap.updated_at.trim().is_empty(),
+        snap.updated_at.as_str(),
+        snap.created_at.as_str(),
+    );
     let ts_label = compact_timestamp(raw_ts);
-    let child_hint = if has_children {
-        format!("{} 个子任务", node.children.len())
-    } else {
-        String::new()
-    };
-    let meta_note = match (ts_label.is_empty(), child_hint.is_empty()) {
-        (false, false) => format!("<span>{} · {}</span>", escape_html(&ts_label), escape_html(&child_hint)),
-        (false, true) => format!("<span>{}</span>", escape_html(&ts_label)),
-        (true, false) => format!("<span>{}</span>", escape_html(&child_hint)),
-        (true, true) => String::new(),
-    };
+    let child_hint = mux::mux2_owned(
+        has_children,
+        format!("{} 个子任务", node.children.len()),
+        String::new(),
+    );
+    let has_ts = !ts_label.is_empty();
+    let has_child = !child_hint.is_empty();
+    let meta_note = mux::mux2_owned(
+        has_ts,
+        mux::mux2_owned(
+            has_child,
+            format!(
+                "<span>{} · {}</span>",
+                escape_html(&ts_label),
+                escape_html(&child_hint)
+            ),
+            format!("<span>{}</span>", escape_html(&ts_label)),
+        ),
+        mux::mux2_owned(
+            has_child,
+            format!("<span>{}</span>", escape_html(&child_hint)),
+            String::new(),
+        ),
+    );
 
     let mut out = format!(
         r#"<div class="hist-item"><div class="hist-row-head">{toggle_html}<button type="button" class="hist-main-btn" data-drill-task="{tid}"><div class="hist-top"><span class="hist-title-wrap"><span class="dot done"></span><span class="hist-title">{title}</span></span><span class="node-state">{status_lbl}</span></div><div class="hist-meta"><span class="role-tag is-dim">{}</span>{meta_note}</div></button></div>"#,
         escape_html(short_badge)
     );
-    if is_open {
-        append_history_children(&mut out, &node.children);
-    }
+    out.push_str(&mux::mux2_lazy(
+        is_open,
+        &node.children,
+        |children| {
+            let mut children_html = String::new();
+            append_history_children(&mut children_html, children);
+            children_html
+        },
+        |_| String::new(),
+    ));
     out.push_str("</div>");
     out
 }
@@ -286,17 +410,16 @@ pub fn render_execution_chain_svg(snap: &TaskSnapshot, role_label: &str) -> Stri
     let bucket = classify_task_timeline_bucket(snap);
     let dot_cls = task_dot_css_class(snap);
     let status_lbl = task_status_short_label(snap);
-    let mid_label = {
-        let trimmed = role_label.trim();
-        if trimmed.is_empty() {
-            resolve_task_role_badge(snap).1
-        } else {
-            trimmed
-        }
-    };
+    let trimmed = role_label.trim();
+    let mid_label = mux::mux2(
+        trimmed.is_empty(),
+        resolve_task_role_badge(snap).1,
+        trimmed,
+    );
     let nodes = ["交互入口", mid_label, status_lbl];
     let n = nodes.len();
     let width = 6 + n * 96 - 20 + 6;
+    let is_attention = bucket == TaskTimelineBucket::Attention;
     let mut svg = format!(
         r#"<svg width="{width}" height="54" viewBox="0 0 {width} 54" fill="none" role="img" aria-label="任务执行链路图">"#
     );
@@ -304,50 +427,63 @@ pub fn render_execution_chain_svg(snap: &TaskSnapshot, role_label: &str) -> Stri
         let x = 6 + idx * 96;
         let is_last = idx + 1 == n;
         let is_active = idx == 1;
-        let fill = if is_last && bucket == TaskTimelineBucket::Attention {
-            "#1c1212"
-        } else {
-            "#161616"
-        };
-        let stroke = if (is_last || is_active) && bucket == TaskTimelineBucket::Attention {
-            "#ef4444"
-        } else if (is_last || is_active) && dot_cls == "live" {
-            "#ffffff"
-        } else {
-            "rgba(255,255,255,0.28)"
-        };
-        let dot_color = if is_last && bucket == TaskTimelineBucket::Attention {
-            "#ef4444"
-        } else if dot_cls == "live" && idx <= 1 {
-            "#22c55e"
-        } else if bucket == TaskTimelineBucket::Attention && is_active {
-            "#ef4444"
-        } else {
-            "#7a7a7a"
-        };
+        let fill = mux::mux2(
+            is_last && is_attention,
+            "#1c1212",
+            "#161616",
+        );
+        let stroke = mux::mux2(
+            is_attention,
+            mux::mux2(
+                is_last || is_active,
+                "#ef4444",
+                "rgba(255,255,255,0.28)",
+            ),
+            mux::mux2(
+                (is_last || is_active) && dot_cls == "live",
+                "#ffffff",
+                "rgba(255,255,255,0.28)",
+            ),
+        );
+        let dot_color = mux::mux2(
+            is_last && is_attention,
+            "#ef4444",
+            mux::mux2(
+                dot_cls == "live" && idx <= 1,
+                "#22c55e",
+                mux::mux2(
+                    is_attention && is_active,
+                    "#ef4444",
+                    "#7a7a7a",
+                ),
+            ),
+        );
         let short_lbl = escape_html(&truncate_chars(label, 5));
         svg.push_str(&format!(
             r##"<rect x="{x}" y="10" width="76" height="34" rx="7" fill="{fill}" stroke="{stroke}" stroke-width="1.2"/><circle cx="{}" cy="27" r="3" fill="{dot_color}"/><text x="{}" y="31" fill="#e5e5e5" font-size="11" font-family="-apple-system, sans-serif">{short_lbl}</text>"##,
             x + 12,
             x + 21
         ));
-        if !is_last {
-            let x1 = x + 76;
-            let x2 = x + 96;
-            let dash = if (dot_cls == "wait" || bucket == TaskTimelineBucket::Attention)
-                && idx + 2 == n
-            {
-                r#" stroke-dasharray="3 3""#
-            } else {
-                ""
-            };
-            svg.push_str(&format!(
-                r#"<line x1="{x1}" y1="27" x2="{}" y2="27" stroke="rgba(255,255,255,0.45)" stroke-width="1.2"{dash}/><path d="M{} 23.5 L{x2} 27 L{} 30.5" stroke="rgba(255,255,255,0.45)" stroke-width="1.2" fill="none"/>"#,
-                x2 - 2,
-                x2 - 5,
-                x2 - 5
-            ));
-        }
+        svg.push_str(&mux::mux2_lazy(
+            !is_last,
+            (x, idx, n, dot_cls, is_attention),
+            |(x, idx, n, dot_cls, is_attention)| {
+                let x1 = x + 76;
+                let x2 = x + 96;
+                let dash = mux::mux2(
+                    (dot_cls == "wait" || is_attention) && idx + 2 == n,
+                    r#" stroke-dasharray="3 3""#,
+                    "",
+                );
+                format!(
+                    r#"<line x1="{x1}" y1="27" x2="{}" y2="27" stroke="rgba(255,255,255,0.45)" stroke-width="1.2"{dash}/><path d="M{} 23.5 L{x2} 27 L{} 30.5" stroke="rgba(255,255,255,0.45)" stroke-width="1.2" fill="none"/>"#,
+                    x2 - 2,
+                    x2 - 5,
+                    x2 - 5
+                )
+            },
+            |_| String::new(),
+        ));
     }
     svg.push_str("</svg>");
     svg
