@@ -1,5 +1,7 @@
-use super::*;
+// @chip:circuit-pure
 use super::kind_admission::opt_eq;
+use super::*;
+use pipeline_runtime::operators::{cmp, logic};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskCreateDispatchFacts {
@@ -158,10 +160,15 @@ pub fn evaluate_task_create_dispatch_plan_with_tables(
         )
     })?;
 
-    let requires_inbound_ticket_bind = matches!(
-        owner_row.ticket_binding,
-        DispatchTicketBindingPolicy::BindExistingInboundTicket
-            | DispatchTicketBindingPolicy::InheritActiveParentTicket
+    let requires_inbound_ticket_bind = logic::or(
+        cmp::eq(
+            owner_row.ticket_binding,
+            DispatchTicketBindingPolicy::BindExistingInboundTicket,
+        ),
+        cmp::eq(
+            owner_row.ticket_binding,
+            DispatchTicketBindingPolicy::InheritActiveParentTicket,
+        ),
     );
     let start_row = appsdk_table_engine::find_rule(tables.start_condition_rules, |r| {
         opt_eq(r.delivery_mode, facts.delivery_mode)
