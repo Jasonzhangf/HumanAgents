@@ -90,18 +90,3 @@ pub fn window_point_to_screen(window: WindowBounds, x: f64, y: f64) -> Result<(f
     }
     Ok((window.x + x, window.y + y))
 }
-
-/// Computes aspect-preserving target pixel dimensions bounded by `long_edge`.
-pub fn compute_target_dimensions(src_w: u32, src_h: u32, long_edge: u32) -> (u32, u32) {
-    if src_w == 0 || src_h == 0 || long_edge == 0 {
-        return (src_w, src_h);
-    }
-    let max_side = src_w.max(src_h);
-    if max_side <= long_edge {
-        return (src_w, src_h);
-    }
-    let ratio = (long_edge as f64) / (max_side as f64);
-    let tw = ((src_w as f64) * ratio).round().max(1.0) as u32;
-    let th = ((src_h as f64) * ratio).round().max(1.0) as u32;
-    (tw, th)
-}

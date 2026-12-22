@@ -1970,14 +1970,6 @@ impl KernelRuntime {
             }
         }
     }
-    pub fn build_intake_context_reference_with_cutoff(
-        &self,
-        agent_key: &str,
-        cutoff: Option<(u64, &str)>,
-    ) -> String {
-        self.build_intake_context_reference_with_cutoff_in_session(agent_key, None, cutoff)
-    }
-
     pub fn build_intake_context_reference_with_cutoff_in_session(
         &self,
         agent_key: &str,

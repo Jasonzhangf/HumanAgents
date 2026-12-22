@@ -1,10 +1,7 @@
-#[allow(unused_imports)]
 pub use ha_operators::pi_cli_op::{
     build_pi_checkpoint_rpc_args, build_pi_native_turn_args, build_pi_prompt_payload,
-    build_pi_single_turn_args, classify_pi_error_message, encode_pi_kernel_tool_name,
-    map_pi_thinking_effort, map_pi_tool_for_sandbox_guard, normalize_pi_usage,
-    parse_pi_endpoint_marker, resolve_pi_checkpoint_tools_allowlist, resolve_pi_tools_allowlist,
-    should_use_agent_pi_session_scope, PiStepUsage,
+    build_pi_single_turn_args, map_pi_tool_for_sandbox_guard, normalize_pi_usage,
+    parse_pi_endpoint_marker, should_use_agent_pi_session_scope,
 };
 use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde_json::Value;

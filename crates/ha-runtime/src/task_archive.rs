@@ -335,16 +335,6 @@ impl KernelRuntime {
     }
 
 
-    pub fn close_task_by_actor_with_outcome(
-        self: &std::sync::Arc<Self>,
-        task_id: &str,
-        actor: &str,
-        note: Option<&str>,
-        outcome: Option<ha_types::DeliveryOutcome>,
-    ) -> Result<ProjectedTask, KernelError> {
-        self.close_task_by_actor_with_result(task_id, actor, "succeeded", note, outcome)
-    }
-
     pub fn close_task_by_actor_with_result(
         self: &std::sync::Arc<Self>,
         task_id: &str,

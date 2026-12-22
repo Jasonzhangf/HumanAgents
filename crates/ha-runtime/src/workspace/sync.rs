@@ -87,43 +87,6 @@ impl KernelRuntime {
         Ok(updated)
     }
 
-    pub fn delete_workspace(&self, ws_id: &str) -> Result<(), KernelError> {
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-        let proj_ids: Vec<String> = st
-            .workspaces
-            .workspaces
-            .iter()
-            .find(|w| w.id == ws_id)
-            .map(|w| w.projects.iter().map(|p| p.id.clone()).collect())
-            .ok_or_else(|| KernelError::Invalid(format!("unknown workspace: {ws_id}")))?;
-        let live_count = st
-            .tasks
-            .values()
-            .filter(|t| {
-                !t.archived
-                    && t.status.is_live()
-                    && t.project_id
-                        .as_deref()
-                        .map(|pid| proj_ids.iter().any(|x| x == pid))
-                        .unwrap_or(false)
-            })
-            .count();
-        if live_count > 0 {
-            return Err(KernelError::Invalid(format!(
-                "工作区 {ws_id} 下仍有 {live_count} 个活跃/等待中的任务，请先停止或选择强制移除"
-            )));
-        }
-        st.workspaces.workspaces.retain(|w| w.id != ws_id);
-        let ws_snap = st.workspaces.clone();
-        drop(st);
-        save_workspaces(&self.config.data_root, &ws_snap);
-        self.broadcast_update(
-            "settings.updated",
-            serde_json::json!({ "deletedWorkspaceId": ws_id }),
-        );
-        Ok(())
-    }
-
     pub async fn delete_workspace_with_force(
         self: &Arc<Self>,
         ws_id: &str,
@@ -986,46 +949,6 @@ impl KernelRuntime {
         Ok(target.to_string())
     }
 
-    pub fn list_queued_prompts(&self, agent_key: Option<&str>) -> Vec<ha_types::QueuedPromptItem> {
-        let st = self.read_state();
-        st.queued_prompts
-            .iter()
-            .filter(|it| agent_key.map(|ak| it.agent_key == ak).unwrap_or(true))
-            .cloned()
-            .collect()
-    }
-
-    pub fn enqueue_user_prompt(
-        &self,
-        agent_key: &str,
-        text: &str,
-        images: Vec<ha_types::ImageAttachment>,
-        provider_id: Option<&str>,
-        task_id: Option<&str>,
-    ) -> Result<ha_types::QueuedPromptItem, KernelError> {
-        self.enqueue_user_prompt_with_mcp(agent_key, text, images, provider_id, task_id, Vec::new())
-    }
-
-    pub fn enqueue_user_prompt_with_mcp(
-        &self,
-        agent_key: &str,
-        text: &str,
-        images: Vec<ha_types::ImageAttachment>,
-        provider_id: Option<&str>,
-        task_id: Option<&str>,
-        selected_mcp_servers: Vec<String>,
-    ) -> Result<ha_types::QueuedPromptItem, KernelError> {
-        self.enqueue_user_prompt_with_session_and_mcp(EnqueuePromptRequest {
-            agent_key,
-            session_id: None,
-            text,
-            images,
-            provider_id,
-            task_id,
-            selected_mcp_servers,
-        })
-    }
-
     pub fn enqueue_user_prompt_with_session_and_mcp(
         &self,
         req: EnqueuePromptRequest<'_>,
@@ -1374,79 +1297,6 @@ impl KernelRuntime {
         })
     }
 
-    pub fn set_project_concurrency(
-        &self,
-        project_id: &str,
-        high_concurrency: Option<bool>,
-        max_concurrency: Option<usize>,
-        berserk_mode: Option<bool>,
-    ) -> ProjectConcurrencyConfig {
-        let mut cur = self.get_project_concurrency(Some(project_id));
-        if let Some(h) = high_concurrency {
-            cur.high_concurrency = h;
-        }
-        if let Some(m) = max_concurrency {
-            cur.max_concurrency = m.clamp(1, self.config.max_concurrent_tasks.max(1));
-        }
-        if let Some(b) = berserk_mode {
-            cur.berserk_mode = b;
-        }
-        let canon = ha_types::canonical_project_id(project_id).to_string();
-        let (mode, overrides, save_logs, busy_input_mode, stats_tz, mem_mode, ws_snap) = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            st.project_overrides
-                .insert(project_id.to_string(), cur.clone());
-            if canon != project_id {
-                st.project_overrides.insert(canon.clone(), cur.clone());
-            }
-            let mut ws_mutated = false;
-            for p in &mut st.workspaces.global_projects {
-                if p.id == project_id || ha_types::canonical_project_id(&p.id) == canon {
-                    p.high_concurrency = cur.high_concurrency;
-                    p.max_concurrency = cur.max_concurrency;
-                    p.berserk_mode = cur.berserk_mode;
-                    ws_mutated = true;
-                }
-            }
-            for w in &mut st.workspaces.workspaces {
-                for p in &mut w.projects {
-                    if p.id == project_id || ha_types::canonical_project_id(&p.id) == canon {
-                        p.high_concurrency = cur.high_concurrency;
-                        p.max_concurrency = cur.max_concurrency;
-                        p.berserk_mode = cur.berserk_mode;
-                        ws_mutated = true;
-                    }
-                }
-            }
-            let ws_snap = ws_mutated.then(|| st.workspaces.clone());
-            (
-                st.sandbox_mode,
-                st.project_overrides.clone(),
-                st.save_success_logs,
-                st.busy_input_mode,
-                st.stats_timezone.clone(),
-                st.memory_audit_trigger_mode,
-                ws_snap,
-            )
-        };
-        save_runtime_settings(
-            &self.config.data_root,
-            mode,
-            &overrides,
-            save_logs,
-            busy_input_mode,
-            &stats_tz,
-            mem_mode,
-        );
-        if let Some(ws) = ws_snap {
-            save_workspaces(&self.config.data_root, &ws);
-        }
-        self.broadcast_update(
-            "workspaces.updated",
-            serde_json::json!({ "projectId": project_id }),
-        );
-        cur
-    }
 }
 
 #[cfg(test)]

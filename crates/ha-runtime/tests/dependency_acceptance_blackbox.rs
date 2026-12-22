@@ -375,9 +375,10 @@ async fn manager_acceptance_intent_persists_and_unsatisfied_dependency_waits() {
         1,
         "replaying one acceptance must not append another decision or wake"
     );
-    rt.close_task_by_actor_with_outcome(
+    rt.close_task_by_actor_with_result(
         &worker_id,
         &manager_actor,
+        "succeeded",
         Some("Fast task accepted and formally delivered"),
         Some(ha_types::DeliveryOutcome::VerifiedDelivered),
     ).unwrap();
