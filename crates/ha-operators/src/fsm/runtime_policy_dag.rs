@@ -1,5 +1,8 @@
+// @chip:circuit-pure
 //! Live-Modifiable Permission & Approval Policy Overlay.
 
+#[allow(unused_imports)]
+use crate::z3k_ops::*;
 use super::approval_policy_op::{
     export_approval_authority_matrix_json, is_role_workspace_sandbox_unrestricted,
     lookup_role_scope_and_tool, resolve_role_profile_id,
@@ -74,28 +77,27 @@ pub struct RuntimePolicyTableOverride {
 }
 
 fn role_key(role: ConsoleAgentRole) -> &'static str {
-    match role {
-        ConsoleAgentRole::Ceo => "ceo",
-        ConsoleAgentRole::Explicit => "explicit",
-        ConsoleAgentRole::Implicit => "implicit",
-        ConsoleAgentRole::Memory => "memory",
-        ConsoleAgentRole::Patrol => "patrol",
-        ConsoleAgentRole::Auditor => "auditor",
-        ConsoleAgentRole::TechMaster => "tech_master",
-    }
+    let mut key = "";
+    when(matches!(role, ConsoleAgentRole::Ceo), || key = "ceo");
+    when(matches!(role, ConsoleAgentRole::Explicit), || key = "explicit");
+    when(matches!(role, ConsoleAgentRole::Implicit), || key = "implicit");
+    when(matches!(role, ConsoleAgentRole::Memory), || key = "memory");
+    when(matches!(role, ConsoleAgentRole::Patrol), || key = "patrol");
+    when(matches!(role, ConsoleAgentRole::Auditor), || key = "auditor");
+    when(matches!(role, ConsoleAgentRole::TechMaster), || key = "tech_master");
+    key
 }
 
 fn parse_role_key(key: &str) -> Result<ConsoleAgentRole, String> {
-    match key {
-        "ceo" => Ok(ConsoleAgentRole::Ceo),
-        "explicit" => Ok(ConsoleAgentRole::Explicit),
-        "implicit" => Ok(ConsoleAgentRole::Implicit),
-        "memory" => Ok(ConsoleAgentRole::Memory),
-        "patrol" => Ok(ConsoleAgentRole::Patrol),
-        "auditor" => Ok(ConsoleAgentRole::Auditor),
-        "tech_master" => Ok(ConsoleAgentRole::TechMaster),
-        other => Err(format!("unknown ConsoleAgentRole key `{other}`")),
-    }
+    let mut parsed = Err(format!("unknown ConsoleAgentRole key `{key}`"));
+    when(key == "ceo", || parsed = Ok(ConsoleAgentRole::Ceo));
+    when(key == "explicit", || parsed = Ok(ConsoleAgentRole::Explicit));
+    when(key == "implicit", || parsed = Ok(ConsoleAgentRole::Implicit));
+    when(key == "memory", || parsed = Ok(ConsoleAgentRole::Memory));
+    when(key == "patrol", || parsed = Ok(ConsoleAgentRole::Patrol));
+    when(key == "auditor", || parsed = Ok(ConsoleAgentRole::Auditor));
+    when(key == "tech_master", || parsed = Ok(ConsoleAgentRole::TechMaster));
+    parsed
 }
 
 fn profile_key(profile: RoleProfileId) -> String {
@@ -123,22 +125,22 @@ fn validate_policy_fields(
         parse_profile_key(key).map_err(|e| format!("{scope_label}: {e}"))?;
     }
     for (idx, rule) in approval_route_overrides.iter().enumerate() {
-        if rule.trigger == ApprovalTrigger::DestructiveCapability
-            && rule.route == ApprovalRouteTarget::SelfDecideNoApproval
-        {
+        let forbidden_self_decide = rule.trigger == ApprovalTrigger::DestructiveCapability
+            && rule.route == ApprovalRouteTarget::SelfDecideNoApproval;
+        let Some(()) = (!forbidden_self_decide).then_some(()) else {
             return Err(format!(
                 "{scope_label}.approvalRouteOverrides[{idx}]: DestructiveCapability cannot be overridden to self_decide_no_approval"
             ));
-        }
-        if approval_route_overrides[idx + 1..]
+        };
+        let duplicate = approval_route_overrides[idx + 1..]
             .iter()
-            .any(|other| other.role == rule.role && other.trigger == rule.trigger)
-        {
+            .any(|other| other.role == rule.role && other.trigger == rule.trigger);
+        let Some(()) = (!duplicate).then_some(()) else {
             return Err(format!(
                 "{scope_label}.approvalRouteOverrides[{idx}]: duplicate override for ({:?}, {:?})",
                 rule.role, rule.trigger
             ));
-        }
+        };
     }
     Ok(())
 }
@@ -148,15 +150,15 @@ fn validate_worker_write_scope_extension(
     role_write_scope_extends_sandbox: &BTreeMap<String, bool>,
 ) -> Result<(), String> {
     let worker_key = profile_key(RoleProfileId::Worker);
-    if role_write_scope_extends_sandbox
+    let extends = role_write_scope_extends_sandbox
         .get(&worker_key)
         .copied()
-        .unwrap_or(false)
-    {
+        .unwrap_or(false);
+    let Some(()) = (!extends).then_some(()) else {
         return Err(format!(
             "{scope_label}.roleWriteScopeExtendsSandbox[worker]: Worker writeScope cannot extend the workspace sandbox"
         ));
-    }
+    };
     Ok(())
 }
 
@@ -166,9 +168,10 @@ pub fn validate_project_policy_override(
     ov: &ProjectPolicyOverride,
 ) -> Result<(), String> {
     let pid = project_id.trim();
-    if pid.is_empty() || pid == ha_types::DEFAULT_GLOBAL_PROJECT_ID {
+    let invalid = pid.is_empty() || pid == ha_types::DEFAULT_GLOBAL_PROJECT_ID;
+    let Some(()) = (!invalid).then_some(()) else {
         return Err(format!("invalid project policy target `{project_id}`"));
-    }
+    };
     validate_policy_fields(
         &format!("projectOverrides[{pid}]"),
         &ov.role_sandbox_unrestricted,
@@ -192,34 +195,57 @@ pub fn authorize_policy_table_mutation(
 ) -> Result<(), String> {
     let profile = resolve_role_profile_id(actor_role, None, false, false);
     let rule = lookup_role_scope_and_tool(profile);
-    match rule.tool_config_authority {
-        ToolConfigAuthority::FullGlobalAndProject => Ok(()),
-        ToolConfigAuthority::ProjectLocal if rule.can_approve_internal => match target_scope {
-            PolicyMutationScope::Global => Err(
+    let full_global = matches!(
+        rule.tool_config_authority,
+        ToolConfigAuthority::FullGlobalAndProject
+    );
+    let project_local = matches!(rule.tool_config_authority, ToolConfigAuthority::ProjectLocal)
+        && rule.can_approve_internal;
+    let is_global = matches!(target_scope, PolicyMutationScope::Global);
+    let target_pid = mux2_lazy(
+        is_global,
+        || "",
+        || {
+            let PolicyMutationScope::Project(pid) = target_scope else {
+                unreachable!("non-global scope is project");
+            };
+            pid
+        },
+    );
+    let own_pid = actor_project_id.map(str::trim).filter(|s| !s.is_empty());
+    let project_outcome = mux2_lazy(
+        target_pid.trim().is_empty(),
+        || Err("target projectId 不能为空".to_string()),
+        || {
+            mux2_lazy(
+                own_pid == Some(target_pid.trim()),
+                || Ok(()),
+                || {
+                    Err(format!(
+                        "越权拒绝：当前显式 Agent 仅归属项目 `{}`，无权修改项目 `{}` 的访问权限",
+                        own_pid.unwrap_or("<unknown>"),
+                        target_pid.trim()
+                    ))
+                },
+            )
+        },
+    );
+    let mut outcome = Err(format!(
+        "角色 {:?} 无动态修改权限策略表的权限（仅 CEO 可改全局/跨项目，项目显式 Agent 可改本项目）",
+        actor_role
+    ));
+    when(project_local, || {
+        outcome = mux2_lazy(
+            is_global,
+            || Err(
                 "项目显式 Agent 仅可管理本项目的权限策略表，无权修改全局策略表（全局权限归 CEO）"
                     .to_string(),
             ),
-            PolicyMutationScope::Project(target_pid) => {
-                let target_pid = target_pid.trim();
-                let own_pid = actor_project_id.map(str::trim).filter(|s| !s.is_empty());
-                if target_pid.is_empty() {
-                    return Err("target projectId 不能为空".to_string());
-                }
-                if own_pid == Some(target_pid) {
-                    Ok(())
-                } else {
-                    Err(format!(
-                        "越权拒绝：当前显式 Agent 仅归属项目 `{}`，无权修改项目 `{target_pid}` 的访问权限",
-                        own_pid.unwrap_or("<unknown>")
-                    ))
-                }
-            }
-        },
-        _ => Err(format!(
-            "角色 {:?} 无动态修改权限策略表的权限（仅 CEO 可改全局/跨项目，项目显式 Agent 可改本项目）",
-            actor_role
-        )),
-    }
+            || project_outcome,
+        );
+    });
+    when(full_global, || outcome = Ok(()));
+    outcome
 }
 
 /// Fail-closed validation for dynamic runtime policy table updates.
@@ -276,9 +302,9 @@ pub fn resolve_effective_write_scope_extends_sandbox_for_project(
     overrides: &RuntimePolicyTableOverride,
 ) -> bool {
     let profile = resolve_role_profile_id(role, subagent_role, is_design_agent, false);
-    if profile == RoleProfileId::Worker {
+    let Some(()) = (profile != RoleProfileId::Worker).then_some(()) else {
         return false;
-    }
+    };
     let pk = profile_key(profile);
     policy_flag(
         project_policy(project_id, overrides).and_then(|p| p.role_write_scope_extends_sandbox.get(&pk)),
