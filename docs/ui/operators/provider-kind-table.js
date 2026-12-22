@@ -493,6 +493,7 @@ export const PROVIDER_KIND_TABLE = {
   'codex-oauth': {
     kind: 'codex-oauth',
     label: 'Codex OAuth',
+    pickerBadge: '[Codex]',
     wizardTabLabel: 'Codex OAuth 订阅（分步激活）',
     supportsOAuth: true,
     defaultProtocol: 'codex-responses',
@@ -518,6 +519,7 @@ export const PROVIDER_KIND_TABLE = {
   http: {
     kind: 'http',
     label: 'HTTP 接口',
+    pickerBadge: '[HTTP]',
     wizardTabLabel: 'HTTP 兼容接口（Anthropic / Responses / OpenAI Chat / RCC）',
     supportsOAuth: false,
     defaultProtocol: 'responses',
@@ -539,6 +541,7 @@ export const PROVIDER_KIND_TABLE = {
   agy: {
     kind: 'agy',
     label: 'AGY 订阅',
+    pickerBadge: '[AGY]',
     wizardTabLabel: 'AGY CLI 托管后端',
     supportsOAuth: false,
     defaultProtocol: 'responses',
@@ -561,6 +564,7 @@ export const PROVIDER_KIND_TABLE = {
   pi: {
     kind: 'pi',
     label: 'Pi CLI',
+    pickerBadge: '[Pi]',
     wizardTabLabel: 'Pi CLI 托管后端（Checkpoint / Native）',
     supportsOAuth: false,
     defaultProtocol: 'responses',

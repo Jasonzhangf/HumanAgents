@@ -423,8 +423,8 @@ impl KernelRuntime {
 
     /// Discovers available models for a provider draft (live `/codex/models` for authorized Codex OAuth, `/v1/models` for HTTP).
     pub async fn discover_provider_models(&self, req: &ProviderDiscoverReq) -> Result<Value, KernelError> {
-        let kind = req.kind.trim().to_ascii_lowercase();
-        if kind == "codex-oauth" || kind == "codex" {
+        let kind = ha_operators::runtime_policy_tables::resolve_provider_discovery_kind(&req.kind);
+        if kind == ha_operators::runtime_policy_tables::ProviderDiscoveryKind::CodexOAuth {
             let pid = parse_gate::first_non_empty(&[req.id.as_deref()]);
             let oauth_status = pid.map(|id| self.codex_oauth_status(id));
             let base_url = req
@@ -472,7 +472,7 @@ impl KernelRuntime {
                 "note": "完成 OAuth 授权后将自动从 OpenAI Codex 拉取当前账号真实可用模型列表",
             }));
         }
-        if kind == "agy" {
+        if kind == ha_operators::runtime_policy_tables::ProviderDiscoveryKind::Agy {
             match crate::agy_backend::list_agy_models().await {
                 Ok(models) => {
                     let mut payload = json!({
@@ -494,7 +494,7 @@ impl KernelRuntime {
                 }
             }
         }
-        if kind == "pi" {
+        if kind == ha_operators::runtime_policy_tables::ProviderDiscoveryKind::Pi {
             match crate::pi_backend::list_pi_models().await {
                 Ok(models) => {
                     let mut payload = json!({
@@ -585,7 +585,8 @@ impl KernelRuntime {
             .as_ref()
             .map(|e| e.kind.as_str())
             .unwrap_or("codex-oauth");
-        if kind == "agy" {
+        let discovery_kind = ha_operators::runtime_policy_tables::resolve_provider_discovery_kind(kind);
+        if discovery_kind == ha_operators::runtime_policy_tables::ProviderDiscoveryKind::Agy {
             let target_model = entry
                 .as_ref()
                 .and_then(|e| e.model.as_deref().or_else(|| e.models.first().map(String::as_str)));
@@ -601,7 +602,7 @@ impl KernelRuntime {
             }
             return Ok(usage);
         }
-        if kind != "codex-oauth" && kind != "codex" {
+        if discovery_kind != ha_operators::runtime_policy_tables::ProviderDiscoveryKind::CodexOAuth {
             return Ok(json!({
                 "ok": true,
                 "supported": false,
@@ -641,7 +642,8 @@ impl KernelRuntime {
     /// Runs a minimal live 1-message probe against a provider draft to verify connectivity, auth, and protocol.
     pub async fn probe_provider(&self, req: &ProviderProbeReq) -> Result<Value, KernelError> {
         let started = Instant::now();
-        let kind = req.kind.trim().to_ascii_lowercase();
+        let kind_raw = req.kind.trim().to_ascii_lowercase();
+        let kind = ha_operators::runtime_policy_tables::resolve_provider_discovery_kind(&req.kind);
         let stored_entry = req
             .id
             .as_deref()
@@ -652,7 +654,7 @@ impl KernelRuntime {
                 st.provider_pool.get(id).cloned()
             });
 
-        let endpoint = if kind == "codex-oauth" || kind == "codex" {
+        let endpoint = if kind == ha_operators::runtime_policy_tables::ProviderDiscoveryKind::CodexOAuth {
             let pid = req
                 .id
                 .as_deref()
@@ -711,7 +713,7 @@ impl KernelRuntime {
                 extra_headers,
                 reasoning_effort: None,
             }
-        } else if kind == "agy" {
+        } else if kind == ha_operators::runtime_policy_tables::ProviderDiscoveryKind::Agy {
             let model = req
                 .model
                 .as_deref()
@@ -734,7 +736,7 @@ impl KernelRuntime {
                 }
                 Err(e) => return Err(KernelError::Invalid(format!("AGY 探针失败：{e}"))),
             }
-        } else if kind == "pi" {
+        } else if kind == ha_operators::runtime_policy_tables::ProviderDiscoveryKind::Pi {
             let model = req
                 .model
                 .as_deref()
@@ -840,7 +842,7 @@ impl KernelRuntime {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(&kind);
+            .unwrap_or(&kind_raw);
         let probe_res = self
             .invoke_model_single_turn_with_options(
                 &probe_req,

@@ -12,11 +12,8 @@ let activePickerEl = null;
 
 function formatProviderKindBadge(kind) {
   const spec = getProviderKindSpec(kind);
-  if (spec.kind === 'codex-oauth') return '[Codex]';
-  if (spec.kind === 'agy') return '[AGY]';
-  if (spec.kind === 'pi') return '[Pi]';
-  if (spec.kind === 'http') return '[HTTP]';
-  return spec.label ? `[${spec.label}]` : '';
+  if (!spec) return '';
+  return spec.pickerBadge || (spec.label ? `[${spec.label}]` : '');
 }
 
 export function collectProviderModels(providerId, providers = [], providerPool = []) {

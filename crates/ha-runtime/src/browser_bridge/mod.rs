@@ -81,6 +81,7 @@ fn build_ego_script(space_name: &str, req: &BrowserOpRequest, screenshot_path: O
     let script_json = serde_json::to_string(&req.script).unwrap_or_else(|_| "null".into());
     let timeout_ms = req.timeout_ms.unwrap_or(15_000).clamp(1_000, 120_000);
     let shot_json = serde_json::to_string(&screenshot_path).unwrap_or_else(|_| "null".into());
+    let handlers_js = ha_operators::runtime_policy_tables::build_ego_handlers_js();
 
     format!(
         r#"
@@ -97,68 +98,26 @@ async function run() {{
   const task = await taskSpace(spaceName);
   let pages = await task.pages();
   let page = pages.find((p) => p.label === "p1") || pages[0];
-  if (op === "close") {{
-    if (page) {{
-      await page.close();
-    }}
-    await task.finish({{ keep: [] }});
-    return {{ closed: true }};
-  }}
-  if (!page) {{
+  const opHandlers = {{
+{handlers_js}
+  }};
+  const spec = opHandlers[op];
+  if (!spec) throw new Error("unsupported browser op: " + op);
+  if (spec.needsPage && !page) {{
     page = await task.newPage();
   }}
-  let textOut = null;
-  let snapshotOut = null;
-  let savedShot = null;
-
-  if (op === "open" || op === "navigate") {{
-    if (targetUrl) {{
-      await page.goto(targetUrl, {{ timeout: timeoutMs }});
-    }}
-    snapshotOut = await page.snapshot();
-  }} else if (op === "snapshot") {{
-    snapshotOut = await page.snapshot();
-  }} else if (op === "click") {{
-    if (!selector) throw new Error("click requires selector");
-    await page.click(selector, {{ timeout: timeoutMs }});
-    snapshotOut = await page.snapshot();
-  }} else if (op === "fill") {{
-    if (!selector) throw new Error("fill requires selector");
-    await page.fill(selector, fillText ?? "", {{ timeout: timeoutMs }});
-    snapshotOut = await page.snapshot();
-  }} else if (op === "extract") {{
-    if (evalScript) {{
-      const res = await page.evaluate(evalScript);
-      textOut = typeof res === "string" ? res : JSON.stringify(res);
-    }} else {{
-      textOut = await page.evaluate(() => document.body ? document.body.innerText.slice(0, 16000) : "");
-    }}
-  }} else if (op === "screenshot") {{
-    if (shotPath) {{
-      await page.screenshot({{ path: shotPath }});
-      savedShot = shotPath;
-    }} else {{
-      await page.screenshot();
-    }}
-  }} else if (op === "wait") {{
-    if (selector) {{
-      await page.waitForSelector(selector, {{ timeout: timeoutMs }});
-    }} else if (targetUrl) {{
-      await page.waitForURL(targetUrl, {{ timeout: timeoutMs }});
-    }} else {{
-      await page.waitForTimeout(Math.min(timeoutMs, 10000));
-    }}
-    snapshotOut = await page.snapshot();
+  const out = await spec.run({{ page, task, targetUrl, selector, fillText, evalScript, timeoutMs, shotPath }});
+  if (out && out.close) {{
+    return {{ closed: true }};
   }}
-
   const curUrl = await page.url();
   const curTitle = await page.title();
   return {{
     url: curUrl,
     title: curTitle,
-    snapshot: typeof snapshotOut === "string" ? snapshotOut.slice(0, 16000) : snapshotOut,
-    text: textOut,
-    screenshotPath: savedShot,
+    snapshot: typeof out?.snapshot === "string" ? out.snapshot.slice(0, 16000) : out?.snapshot ?? null,
+    text: out?.text ?? null,
+    screenshotPath: out?.screenshotPath ?? null,
   }};
 }}
 
@@ -279,34 +238,22 @@ async fn run_ego_browser_input(
 ) -> Result<(), String> {
     let space_json = serde_json::to_string(space_name).unwrap_or_else(|_| "\"ha-default\"".into());
     let ev_json = serde_json::to_string(event).unwrap_or_else(|_| "{}".into());
+    let handlers_js = ha_operators::runtime_policy_tables::build_human_input_handlers_js();
     let script = format!(
         r#"
 const spaceName = {space_json};
 const ev = {ev_json};
+const inputHandlers = {{
+{handlers_js}
+}};
 async function run() {{
   const task = await taskSpace(spaceName);
   let pages = await task.pages();
   let page = pages.find((p) => p.label === "p1") || pages[0];
   if (!page) throw new Error("no active page in ego-browser space");
-  if (ev.kind === "click") {{
-    await page.mouse.click(ev.x, ev.y, {{ button: ev.button || "left", clickCount: ev.clickCount || 1 }});
-  }} else if (ev.kind === "move") {{
-    await page.mouse.move(ev.x, ev.y);
-  }} else if (ev.kind === "wheel") {{
-    await page.mouse.move(ev.x, ev.y);
-    await page.mouse.wheel(ev.deltaX || 0, ev.deltaY || 0);
-  }} else if (ev.kind === "insert_text") {{
-    await page.keyboard.insertText(ev.text || "");
-  }} else if (ev.kind === "key") {{
-    await page.keyboard.press(ev.key || "Enter");
-  }} else if (ev.kind === "navigate") {{
-    await page.goto(ev.url, {{ timeout: 20000 }});
-  }} else if (ev.kind === "back") {{
-    await page.evaluate(() => history.back());
-  }} else if (ev.kind === "forward") {{
-    await page.evaluate(() => history.forward());
-  }} else if (ev.kind === "reload") {{
-    await page.reload({{ timeout: 20000 }});
+  const handler = inputHandlers[ev.kind];
+  if (handler) {{
+    await handler(page, ev);
   }}
   return {{ ok: true }};
 }}

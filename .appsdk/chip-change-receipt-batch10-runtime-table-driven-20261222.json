@@ -1,0 +1,81 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch10-remaining-table-driven-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-TABLE-DRIVEN-REMAINING-BATCH10",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "crates/ha-operators/src/cluster_op.rs",
+    "crates/ha-operators/src/runtime_policy_tables.rs",
+    "crates/ha-operators/tests/batch10_runtime_tables_whitebox.rs",
+    "crates/ha-runtime/src/browser_bridge/mod.rs",
+    "crates/ha-runtime/src/chat_sessions.rs",
+    "crates/ha-runtime/src/codex_oauth.rs",
+    "crates/ha-runtime/src/hot_override.rs",
+    "crates/ha-runtime/src/inbox.rs",
+    "crates/ha-runtime/src/projection.rs",
+    "crates/ha-runtime/src/swarm_board.rs",
+    "crates/ha-runtime/src/task_lifecycle/queries.rs",
+    "crates/ha-runtime/src/workspace/mod.rs",
+    "crates/ha-runtime/src/workspace/registry.rs",
+    "crates/ha-ui/src/ops/task_fsm_gate_op.rs",
+    "docs/ui/components/composer-provider-picker.js",
+    "docs/ui/operators/checkpoint-view.js",
+    "docs/ui/operators/provider-kind-table.js",
+    "docs/ui/operators/session-stream-chips.js",
+    "docs/ui/views/project-overview.js",
+    "tests/release/batch10-runtime-table-driven.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch10_runtime_tables_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "ault_chat_session_title` in `runtime_policy_tables`\n  |     |\n  |     no `default_agent_nodes_for_project` in `runtime_policy_tables`\n5 |     is_placeholder_chat_session_title, legacy_global_migration_role_suffixes,\n  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `legacy_global_migration_role_suffixes` in `runtime_policy_tables`\n  |     |\n  |     no `is_placeholder_chat_session_title` in `runtime_policy_tables`\n6 |     reconcile_default_agents, resolve_agent_task_scoped_project, resolve_provider_discovery_kind,\n  |     ^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `resolve_provider_discovery_kind` in `runtime_policy_tables`\n  |     |                         |\n  |     |                         no `resolve_agent_task_scoped_project` in `runtime_policy_tables`\n  |     no `reconcile_default_agents` in `runtime_policy_tables`\n7 |     swarm_member_role_tag, ProviderDiscoveryKind,\n  |     ^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"batch10_runtime_tables_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-22T15:22:51Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/batch10-runtime-table-driven.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": " runtime/UI decisions are table-derived and netlist stays strict clean\nnot ok 1 - batch 10: remaining handwritten runtime/UI decisions are table-derived and netlist stays strict clean\n  ---\n  duration_ms: 4312.942166\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/batch10-remaining-table-driven-20261222/tests/release/batch10-runtime-table-driven.test.mjs:56:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    crates/ha-runtime/src/workspace/registry.rs still contains handwritten branch: p.agents.retain(|a|\n    \n    true !== false\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: false\n  actual: true\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/batch10-remaining-table-driven-20261222/tests/release/batch10-runtime-table-driven.test.mjs:81:12)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4391.839958\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T15:22:56Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch10_runtime_tables_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest batch10_scope_and_provider_kind_classification_are_table_derived ... ok\ntest batch10_workspace_default_agents_and_reconcile_are_table_derived ... ok\ntest batch10_chat_titles_swarm_tags_and_browser_scripts_are_table_derived ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/batch10-remaining-table-driven-20261222/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.99s\n     Running tests/batch10_runtime_tables_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch10_runtime_tables_whitebox-b530f745966af767)\n",
+    "ran_at": "2026-12-22T15:23:23Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/batch10-runtime-table-driven.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 10: remaining handwritten runtime/UI decisions are table-derived and netlist stays strict clean\nok 1 - batch 10: remaining handwritten runtime/UI decisions are table-derived and netlist stays strict clean\n  ---\n  duration_ms: 4363.750291\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4440.241625\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T15:23:28Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 643,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 221,
+    "sealed_refs": 8,
+    "indexed_files": 276,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T15:23:30Z",
+  "bug_bound_at": "2026-12-22T15:23:05Z",
+  "verified_at": "2026-12-22T15:23:30Z"
+}

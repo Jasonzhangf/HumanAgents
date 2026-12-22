@@ -39,26 +39,11 @@ impl KernelRuntime {
         key_opt: Option<&str>,
     ) -> (Option<ha_operators::fsm::AgentSessionTaskScopeMode>, Option<String>) {
         let mode = key_opt.map(ha_operators::fsm::resolve_agent_session_task_scope);
-        let is_hub = matches!(
-            mode,
-            Some(ha_operators::fsm::AgentSessionTaskScopeMode::ProjectHub)
-        );
-        let scoped_pid = key_opt.and_then(|key| {
-            let role = ha_types::ConsoleAgentRole::from_agent_key(key);
-            if role == ha_types::ConsoleAgentRole::Ceo {
-                return Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string());
-            }
-            let is_global_singleton = ha_types::is_global_singleton_role(role);
-            let is_global_memory = role == ha_types::ConsoleAgentRole::Memory
-                && ha_types::is_global_project(ha_types::project_id_from_agent_key(key));
-            if is_global_singleton || is_global_memory {
-                None
-            } else if is_hub {
-                Some(ha_types::project_id_from_agent_key(key).to_string())
-            } else {
-                key.split_once(':').map(|(p, _)| p.to_string())
-            }
-        });
+        let scoped_pid = key_opt
+            .zip(mode)
+            .and_then(|(key, mode)| {
+                ha_operators::runtime_policy_tables::resolve_agent_task_scoped_project(key, mode)
+            });
         (mode, scoped_pid)
     }
 

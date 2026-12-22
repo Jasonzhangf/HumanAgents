@@ -69,29 +69,49 @@ export function stripDocPathLineSuffix(rawTarget) {
   return clean.replace(/(?::|#L)\d+(?:-(?:L)?\d+)?$/i, '');
 }
 
+// @table:ui object=DeliverableFileKind kind=deliverable_file_kind module=checkpoint_view
+export const DELIVERABLE_FILE_KIND_TABLE = [
+  { kind: 'markdown', patterns: [/\.(md|markdown|mdx)$/] },
+  { kind: 'html', patterns: [/\.html?$/] },
+  { kind: 'image', patterns: [IMAGE_FILE_EXT_RE] },
+  { kind: 'native', patterns: [NATIVE_FILE_EXT_RE] },
+];
+
+const DELIVERABLE_DEFAULT_FILE_KIND = 'code';
+
 export function classifyDeliverableFileKind(pathStr) {
   const base = stripDocPathLineSuffix(pathStr).split('?')[0].split('#')[0].trim().toLowerCase();
-  if (/\.(md|markdown|mdx)$/.test(base)) return 'markdown';
-  if (/\.html?$/.test(base)) return 'html';
-  if (IMAGE_FILE_EXT_RE.test(base)) return 'image';
-  if (NATIVE_FILE_EXT_RE.test(base)) return 'native';
-  return 'code';
+  const row = DELIVERABLE_FILE_KIND_TABLE.find((candidate) => (
+    candidate.patterns.some((pattern) => pattern.test(base))
+  ));
+  return row ? row.kind : DELIVERABLE_DEFAULT_FILE_KIND;
 }
+
+// @table:ui object=DeliverableBadgeMeta kind=deliverable_badge_meta module=checkpoint_view
+export const DELIVERABLE_BADGE_META_TABLE = [
+  { matchKind: 'markdown', pattern: null, glyph: 'M', tone: 'md', subtitle: 'Markdown 文档 · 点击页内渲染' },
+  { matchKind: 'html', pattern: null, glyph: 'H', tone: 'html', subtitle: 'HTML 网页 · 桌面弹窗 / 手机浏览器打开' },
+  { matchKind: 'image', pattern: null, glyph: 'IMG', tone: 'img', subtitle: '图片 · 点击查看大图 / 推到手机' },
+  { matchKind: null, pattern: /\.pdf$/, glyph: 'PDF', tone: 'pdf', subtitle: 'PDF 文档 · 调用系统工具打开' },
+  { matchKind: null, pattern: /\.(xlsx?|numbers|csv)$/, glyph: 'XLS', tone: 'sheet', subtitle: '表格文件 · 调用系统工具打开' },
+  { matchKind: null, pattern: /\.(docx?|pages)$/, glyph: 'DOC', tone: 'doc', subtitle: '文档文件 · 调用系统工具打开' },
+  { matchKind: null, pattern: /\.(pptx?|key)$/, glyph: 'PPT', tone: 'slide', subtitle: '演示文稿 · 调用系统工具打开' },
+  { matchKind: null, pattern: /\.(zip|tar|gz|tgz|bz2|xz|7z|dmg|pkg|apk|hap|ipa)$/, glyph: 'PKG', tone: 'pkg', subtitle: '归档/安装包 · 调用系统工具打开' },
+  { matchKind: null, pattern: /\.(png|jpe?g|gif|webp|heic|ico|psd|ai|fig|sketch)$/, glyph: 'IMG', tone: 'img', subtitle: '图像设计稿 · 调用系统工具打开' },
+  { matchKind: null, pattern: /\.(mp4|mov|webm|mkv|mp3|wav|m4a|flac|ogg)$/, glyph: 'AV', tone: 'media', subtitle: '音视频媒体 · 调用系统工具打开' },
+  { matchKind: null, pattern: /\.(sqlite3?|db|parquet|arrow)$/, glyph: 'DB', tone: 'db', subtitle: '数据文件 · 调用系统工具打开' },
+  { matchKind: null, pattern: null, glyph: '</>', tone: 'code', subtitle: '源码/文本 · 点击侧栏预览' },
+];
 
 export function resolveDeliverableBadgeMeta(pathStr, kind = classifyDeliverableFileKind(pathStr)) {
   const base = stripDocPathLineSuffix(pathStr).split('?')[0].split('#')[0].trim().toLowerCase();
-  if (kind === 'markdown') return { glyph: 'M', tone: 'md', subtitle: 'Markdown 文档 · 点击页内渲染' };
-  if (kind === 'html') return { glyph: 'H', tone: 'html', subtitle: 'HTML 网页 · 桌面弹窗 / 手机浏览器打开' };
-  if (kind === 'image') return { glyph: 'IMG', tone: 'img', subtitle: '图片 · 点击查看大图 / 推到手机' };
-  if (/\.pdf$/.test(base)) return { glyph: 'PDF', tone: 'pdf', subtitle: 'PDF 文档 · 调用系统工具打开' };
-  if (/\.(xlsx?|numbers|csv)$/.test(base)) return { glyph: 'XLS', tone: 'sheet', subtitle: '表格文件 · 调用系统工具打开' };
-  if (/\.(docx?|pages)$/.test(base)) return { glyph: 'DOC', tone: 'doc', subtitle: '文档文件 · 调用系统工具打开' };
-  if (/\.(pptx?|key)$/.test(base)) return { glyph: 'PPT', tone: 'slide', subtitle: '演示文稿 · 调用系统工具打开' };
-  if (/\.(zip|tar|gz|tgz|bz2|xz|7z|dmg|pkg|apk|hap|ipa)$/.test(base)) return { glyph: 'PKG', tone: 'pkg', subtitle: '归档/安装包 · 调用系统工具打开' };
-  if (/\.(png|jpe?g|gif|webp|heic|ico|psd|ai|fig|sketch)$/.test(base)) return { glyph: 'IMG', tone: 'img', subtitle: '图像设计稿 · 调用系统工具打开' };
-  if (/\.(mp4|mov|webm|mkv|mp3|wav|m4a|flac|ogg)$/.test(base)) return { glyph: 'AV', tone: 'media', subtitle: '音视频媒体 · 调用系统工具打开' };
-  if (/\.(sqlite3?|db|parquet|arrow)$/.test(base)) return { glyph: 'DB', tone: 'db', subtitle: '数据文件 · 调用系统工具打开' };
-  return { glyph: '</>', tone: 'code', subtitle: '源码/文本 · 点击侧栏预览' };
+  const row = DELIVERABLE_BADGE_META_TABLE.find((candidate) => {
+    const kindMatched = candidate.matchKind !== null && candidate.matchKind === kind;
+    const patternMatched = candidate.pattern !== null && candidate.pattern.test(base);
+    const fallback = candidate.matchKind === null && candidate.pattern === null;
+    return kindMatched || patternMatched || fallback;
+  });
+  return { glyph: row.glyph, tone: row.tone, subtitle: row.subtitle };
 }
 
 export function buildIdeDeepLink(rawTarget) {
@@ -111,18 +131,28 @@ function externalBrowserSvg() {
   return '<svg class="ha-dl-ext-ico" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5h4v4"/><path d="M13.5 2.5L7.2 8.8"/><path d="M7 3.5H3.8A1.3 1.3 0 0 0 2.5 4.8v7.4a1.3 1.3 0 0 0 1.3 1.3h7.4a1.3 1.3 0 0 0 1.3-1.3V9"/></svg>';
 }
 
+const FILE_LINK_ICON_FOLDER_HTML = folderDeepLinkSvg();
+const FILE_LINK_ICON_HTML = '<svg class="file-link-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.8"/><path d="M2 5.5h12"/><path d="M6.2 8.2L4.5 9.8l1.7 1.6M9.8 8.2l1.7 1.6-1.7 1.6"/></svg>';
+const FILE_LINK_ICON_DATA = '<svg class="file-link-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3.5C4.5 3.5 4 4.2 4 5v1.8c0 .7-.4 1.2-1 1.2.6 0 1 .5 1 1.2V11c0 .8.5 1.5 1.5 1.5M10.5 3.5c1 0 1.5.7 1.5 1.5v1.8c0 .7.4 1.2 1 1.2-.6 0-1 .5-1 1.2V11c0 .8-.5 1.5-1.5 1.5"/></svg>';
+const FILE_LINK_ICON_FILE = '<svg class="file-link-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.5h5.2L12.5 5.8V13a.8.8 0 0 1-.8.8H4.3a.8.8 0 0 1-.8-.8V3.3a.8.8 0 0 1 .5-.8z"/><path d="M9 2.5V6h3.5"/></svg>';
+
+// @table:ui object=FileLinkIcon kind=file_link_icon module=checkpoint_view
+export const FILE_LINK_ICON_TABLE = [
+  { kind: 'html', pattern: null, svg: FILE_LINK_ICON_HTML },
+  { kind: 'native', pattern: null, svg: FILE_LINK_ICON_FOLDER_HTML },
+  { kind: null, pattern: /\.(json|jsonl|ya?ml|toml|xml|ini|conf|cfg)$/, svg: FILE_LINK_ICON_DATA },
+  { kind: null, pattern: null, svg: FILE_LINK_ICON_FILE },
+];
+
 function fileLinkIconSvg(pathStr, kind = 'code') {
-  if (kind === 'html') {
-    return '<svg class="file-link-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.8"/><path d="M2 5.5h12"/><path d="M6.2 8.2L4.5 9.8l1.7 1.6M9.8 8.2l1.7 1.6-1.7 1.6"/></svg>';
-  }
-  if (kind === 'native') {
-    return folderDeepLinkSvg();
-  }
   const clean = String(pathStr || '').split('#')[0].split(':')[0].toLowerCase();
-  if (/\.(json|jsonl|ya?ml|toml|xml|ini|conf|cfg)$/.test(clean)) {
-    return '<svg class="file-link-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3.5C4.5 3.5 4 4.2 4 5v1.8c0 .7-.4 1.2-1 1.2.6 0 1 .5 1 1.2V11c0 .8.5 1.5 1.5 1.5M10.5 3.5c1 0 1.5.7 1.5 1.5v1.8c0 .7.4 1.2 1 1.2-.6 0-1 .5-1 1.2V11c0 .8-.5 1.5-1.5 1.5"/></svg>';
-  }
-  return '<svg class="file-link-ico" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.5h5.2L12.5 5.8V13a.8.8 0 0 1-.8.8H4.3a.8.8 0 0 1-.8-.8V3.3a.8.8 0 0 1 .5-.8z"/><path d="M9 2.5V6h3.5"/></svg>';
+  const row = FILE_LINK_ICON_TABLE.find((candidate) => {
+    const kindMatched = candidate.kind !== null && candidate.kind === kind;
+    const patternMatched = candidate.pattern !== null && candidate.pattern.test(clean);
+    const fallback = candidate.kind === null && candidate.pattern === null;
+    return kindMatched || patternMatched || fallback;
+  });
+  return row.svg;
 }
 
 function renderDocChipHtml(pathStr, labelOverride = null) {

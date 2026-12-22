@@ -43,20 +43,11 @@ fn session_ledger_key(agent_key: &str, session_id: &str) -> String {
 }
 
 fn default_session_title(is_main: bool, is_sub_session: bool) -> String {
-    if is_main {
-        "主会话".to_string()
-    } else if is_sub_session {
-        "子会话".to_string()
-    } else {
-        "新会话".to_string()
-    }
+    ha_operators::runtime_policy_tables::default_chat_session_title(is_main, is_sub_session).to_string()
 }
 
 fn is_placeholder_title(title: &str) -> bool {
-    matches!(
-        title.trim(),
-        "" | "主会话" | "子会话" | "新会话" | "默认会话"
-    )
+    ha_operators::runtime_policy_tables::is_placeholder_chat_session_title(title)
 }
 
 fn sanitize_single_line(raw: &str, max_chars: usize) -> String {

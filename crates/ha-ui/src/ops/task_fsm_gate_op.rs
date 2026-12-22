@@ -292,32 +292,69 @@ pub fn task_dot_css_class(snap: &TaskSnapshot) -> &'static str {
     task_effective_dot_css_class(snap, None)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskStatusShortLabelRule {
+    pub pending_approval: Option<bool>,
+    pub pending_ask: Option<bool>,
+    pub status: Option<TaskStatus>,
+    pub waiting_question: Option<bool>,
+    pub runtime_key: Option<&'static str>,
+    pub label: &'static str,
+}
+
+// @table:decisions object=TaskStatusShortLabel module=task_fsm_gate_op
+pub const TASK_STATUS_SHORT_LABEL_TABLE: &[TaskStatusShortLabelRule] = &[
+    TaskStatusShortLabelRule { pending_approval: Some(true), pending_ask: None, status: None, waiting_question: None, runtime_key: None, label: "待审批" },
+    TaskStatusShortLabelRule { pending_approval: None, pending_ask: Some(true), status: None, waiting_question: None, runtime_key: None, label: "待你确认" },
+    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Waiting), waiting_question: Some(true), runtime_key: None, label: "待你确认" },
+    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::ReadyForReview), waiting_question: None, runtime_key: None, label: "待验收" },
+    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Blocked), waiting_question: None, runtime_key: None, label: "阻塞" },
+    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Failed), waiting_question: None, runtime_key: None, label: "失败" },
+    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Running), waiting_question: None, runtime_key: Some("idle"), label: "等待中" },
+    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Running), waiting_question: None, runtime_key: Some("offline"), label: "空闲" },
+    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Running), waiting_question: None, runtime_key: None, label: "运行中" },
+    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Queued), waiting_question: None, runtime_key: None, label: "排队中" },
+    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Created), waiting_question: None, runtime_key: None, label: "排队中" },
+    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Waiting), waiting_question: Some(false), runtime_key: None, label: "等待中" },
+    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Succeeded), waiting_question: None, runtime_key: None, label: "已完成" },
+    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Stopped), waiting_question: None, runtime_key: None, label: "已停止" },
+];
+
+fn runtime_status_key(runtime_status: Option<AgentRuntimeStatus>) -> &'static str {
+    match runtime_status {
+        Some(AgentRuntimeStatus::Idle) => "idle",
+        Some(AgentRuntimeStatus::Offline) => "offline",
+        Some(AgentRuntimeStatus::Busy) | None => "unknown",
+    }
+}
+
 /// Concise user-facing status label factoring in authoritative backend `AgentRuntimeStatus`.
 pub fn task_effective_status_short_label(
     snap: &TaskSnapshot,
     runtime_status: Option<AgentRuntimeStatus>,
 ) -> &'static str {
-    if snap.pending_approval.is_some() {
-        return "待审批";
-    }
-    if snap.pending_ask.is_some() {
-        return "待你确认";
-    }
-    match snap.status {
-        TaskStatus::Waiting if snap.waiting_question.is_some() => "待你确认",
-        TaskStatus::ReadyForReview => "待验收",
-        TaskStatus::Blocked => "阻塞",
-        TaskStatus::Failed => "失败",
-        TaskStatus::Running => match runtime_status {
-            Some(AgentRuntimeStatus::Idle) => "等待中",
-            Some(AgentRuntimeStatus::Offline) => "空闲",
-            Some(AgentRuntimeStatus::Busy) | None => "运行中",
+    let pending_approval = snap.pending_approval.is_some();
+    let pending_ask = snap.pending_ask.is_some();
+    let waiting_question = snap.waiting_question.is_some();
+    let runtime_key = runtime_status_key(runtime_status);
+    let refs = TASK_STATUS_SHORT_LABEL_TABLE.iter().collect::<Vec<_>>();
+    let rule = appsdk_table_engine::decide(
+        &refs,
+        appsdk_table_engine::Mode::Ordered,
+        |r| {
+            r.pending_approval.map_or(true, |v| v == pending_approval)
+                && r.pending_ask.map_or(true, |v| v == pending_ask)
+                && r.status.map_or(true, |v| v == snap.status)
+                && r.waiting_question.map_or(true, |v| v == waiting_question)
+                && r.runtime_key.map_or(true, |v| v == runtime_key)
         },
-        TaskStatus::Queued | TaskStatus::Created => "排队中",
-        TaskStatus::Waiting => "等待中",
-        TaskStatus::Succeeded => "已完成",
-        TaskStatus::Stopped => "已停止",
-    }
+        |r| Ok(*r),
+    )
+    .expect("TASK_STATUS_SHORT_LABEL_TABLE evaluation failed")
+    .into_iter()
+    .next()
+    .expect("TASK_STATUS_SHORT_LABEL_TABLE covers every task status");
+    rule.label
 }
 
 /// Concise user-facing status label for `TaskSnapshot`.
@@ -426,6 +463,28 @@ mod tests {
             val["waitingQuestion"] = json!(q);
         }
         serde_json::from_value(val).unwrap()
+    }
+
+    #[test]
+    fn short_label_table_covers_overrides_and_runtime_variants() {
+        assert_eq!(TASK_STATUS_SHORT_LABEL_TABLE.len(), 14);
+        assert!(TASK_STATUS_SHORT_LABEL_TABLE.iter().any(|row| row.label == "待审批"));
+        let ask = sample_task("waiting", true, false);
+        assert_eq!(task_status_short_label(&ask), "待你确认");
+        let running = sample_task("running", false, false);
+        assert_eq!(
+            task_effective_status_short_label(&running, Some(AgentRuntimeStatus::Idle)),
+            "等待中"
+        );
+        assert_eq!(
+            task_effective_status_short_label(&running, Some(AgentRuntimeStatus::Offline)),
+            "空闲"
+        );
+        assert_eq!(task_effective_status_short_label(&running, None), "运行中");
+        assert_eq!(
+            task_effective_status_short_label(&running, Some(AgentRuntimeStatus::Busy)),
+            "运行中"
+        );
     }
 
     #[test]

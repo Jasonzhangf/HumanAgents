@@ -121,37 +121,108 @@ export function resolveProjectSwarmConcurrency(center, proj) {
   };
 }
 
+const SWARM_MAX_POLICY_TABLE = {
+  serial: () => 2,
+  ensureAtLeast4: ({ globalMax, curMax }) => Math.min(globalMax, curMax >= 3 ? curMax : 4),
+  keep: ({ curMax }) => curMax,
+  absolute: ({ globalMax, value }) => Math.min(globalMax, Math.max(2, Math.round(Number(value) || 2))),
+  step: ({ globalMax, curMax, delta }) => Math.min(globalMax, Math.max(2, curMax + delta)),
+};
+
+const SWARM_BOOL_POLICY_TABLE = {
+  false: () => false,
+  true: () => true,
+  deriveFromMax: ({ nextMax }) => nextMax >= 3,
+  preserveParallel: ({ curParallel }) => curParallel,
+  preserveBerserk: ({ curBerserk }) => curBerserk,
+  preserveBerserkIfParallel: ({ curBerserk, nextMax }) => (nextMax >= 3 ? curBerserk : false),
+};
+
+// @table:ui object=SwarmConcurrencyTransition kind=swarm_concurrency_transition module=project_overview
+export const SWARM_CONCURRENCY_TRANSITION_TABLE = [
+  { actionType: 'toggle', curParallel: true, curBerserk: null, maxPolicy: 'serial', highPolicy: 'false', berserkPolicy: 'false' },
+  { actionType: 'toggle', curParallel: false, curBerserk: null, maxPolicy: 'ensureAtLeast4', highPolicy: 'deriveFromMax', berserkPolicy: 'false' },
+  { actionType: 'toggleBerserk', curParallel: false, curBerserk: false, maxPolicy: 'ensureAtLeast4', highPolicy: 'deriveFromMax', berserkPolicy: 'deriveFromMax' },
+  { actionType: 'toggleBerserk', curParallel: true, curBerserk: false, maxPolicy: 'keep', highPolicy: 'true', berserkPolicy: 'true' },
+  { actionType: 'toggleBerserk', curParallel: true, curBerserk: true, maxPolicy: 'keep', highPolicy: 'true', berserkPolicy: 'false' },
+  { actionType: 'set', curParallel: null, curBerserk: null, maxPolicy: 'absolute', highPolicy: 'deriveFromMax', berserkPolicy: 'preserveBerserkIfParallel' },
+  { actionType: 'step', curParallel: null, curBerserk: null, maxPolicy: 'step', highPolicy: 'deriveFromMax', berserkPolicy: 'preserveBerserkIfParallel' },
+  { actionType: null, curParallel: null, curBerserk: null, maxPolicy: 'keep', highPolicy: 'preserveParallel', berserkPolicy: 'preserveBerserk' },
+];
+
 export function buildSwarmConcurrencyUpdate(current, action) {
   const globalMax = Math.max(2, Number(current?.globalMaxConcurrency || 16));
   const curMax = Math.min(globalMax, Math.max(2, Math.round(Number(current?.maxConcurrency || 8))));
   const curParallel = Boolean(current?.highConcurrency) && curMax >= 3;
   const curBerserk = Boolean(current?.berserkMode) && curParallel;
-  let nextMax = curMax;
-  if (action?.type === 'toggle') {
-    if (curParallel) {
-      return { highConcurrency: false, maxConcurrency: 2, berserkMode: false };
-    }
-    nextMax = Math.min(globalMax, curMax >= 3 ? curMax : 4);
-    return { highConcurrency: nextMax >= 3, maxConcurrency: nextMax, berserkMode: false };
-  }
-  if (action?.type === 'toggleBerserk') {
-    if (!curBerserk && !curParallel) {
-      nextMax = Math.min(globalMax, curMax >= 3 ? curMax : 4);
-      return { highConcurrency: nextMax >= 3, maxConcurrency: nextMax, berserkMode: nextMax >= 3 };
-    }
-    return { highConcurrency: curParallel, maxConcurrency: curMax, berserkMode: !curBerserk };
-  }
-  if (action?.type === 'set') {
-    nextMax = Math.min(globalMax, Math.max(2, Math.round(Number(action.value) || 2)));
-    return { highConcurrency: nextMax >= 3, maxConcurrency: nextMax, berserkMode: nextMax >= 3 ? curBerserk : false };
-  }
-  if (action?.type === 'step') {
-    const delta = Math.round(Number(action.delta) || 0);
-    nextMax = Math.min(globalMax, Math.max(2, curMax + delta));
-    return { highConcurrency: nextMax >= 3, maxConcurrency: nextMax, berserkMode: nextMax >= 3 ? curBerserk : false };
-  }
-  return { highConcurrency: curParallel, maxConcurrency: curMax, berserkMode: curBerserk };
+  const actionType = action?.type || null;
+  const row = SWARM_CONCURRENCY_TRANSITION_TABLE.find((candidate) => (
+    (candidate.actionType === null || candidate.actionType === actionType)
+    && (candidate.curParallel === null || candidate.curParallel === curParallel)
+    && (candidate.curBerserk === null || candidate.curBerserk === curBerserk)
+  )) || SWARM_CONCURRENCY_TRANSITION_TABLE[SWARM_CONCURRENCY_TRANSITION_TABLE.length - 1];
+  const ctx = {
+    globalMax,
+    curMax,
+    curParallel,
+    curBerserk,
+    value: action?.value,
+    delta: Math.round(Number(action?.delta) || 0),
+  };
+  const nextMax = SWARM_MAX_POLICY_TABLE[row.maxPolicy](ctx);
+  const evalCtx = { ...ctx, nextMax };
+  return {
+    highConcurrency: SWARM_BOOL_POLICY_TABLE[row.highPolicy](evalCtx),
+    maxConcurrency: nextMax,
+    berserkMode: SWARM_BOOL_POLICY_TABLE[row.berserkPolicy](evalCtx),
+  };
 }
+
+// @table:ui object=UrgentOpenRoute kind=urgent_open_route module=project_overview
+export const URGENT_OPEN_ROUTE_TABLE = [
+  { id: 'design', views: ['design'], panels: ['design'], kinds: ['design_paused_for_human'], requiresSessionTarget: false, handler: 'design', focusTab: null },
+  { id: 'approvals', views: ['approvals'], panels: [], kinds: ['approval'], requiresSessionTarget: false, handler: 'approvalInbox', focusTab: null },
+  { id: 'ask_user', views: [], panels: [], kinds: ['ask_user'], requiresSessionTarget: true, handler: 'agentSession', focusTab: null },
+  { id: 'dead_upstream', views: [], panels: [], kinds: ['dead_upstream'], requiresSessionTarget: false, handler: 'taskDetail', focusTab: 'deps' },
+  { id: 'task_detail', views: [], panels: [], kinds: [], requiresSessionTarget: false, handler: 'taskDetail', focusTab: 'summary' },
+];
+
+function rowMatchesUrgentRoute(row, route, kind, hasSessionTarget) {
+  if (row.requiresSessionTarget && !hasSessionTarget) return false;
+  const matchesView = row.views.includes(String(route.view || ''));
+  const matchesPanel = row.panels.includes(String(route.panel || ''));
+  const matchesKind = row.kinds.includes(String(kind || ''));
+  return matchesView || matchesPanel || matchesKind || (row.views.length === 0 && row.panels.length === 0 && row.kinds.length === 0);
+}
+
+export function resolveUrgentOpenRoute(item, projectId) {
+  if (!item) return null;
+  const route = item.targetRoute || {};
+  const kind = item.urgentKind || item.kind || '';
+  const targetTaskId = route.taskId || item.sourceTaskId || item.id || null;
+  const targetAgentKey = route.agentKey || item.initiator || null;
+  const hasSessionTarget = Boolean(targetAgentKey || targetTaskId);
+  const row = URGENT_OPEN_ROUTE_TABLE.find((candidate) => rowMatchesUrgentRoute(candidate, route, kind, hasSessionTarget));
+  if (!row) return null;
+  return {
+    id: row.id,
+    handler: row.handler,
+    focusTab: row.focusTab,
+    designId: route.designId || item.id || '',
+    projectId: item.sourceProjectId || projectId || '',
+    targetTaskId,
+    targetAgentKey,
+  };
+}
+
+const URGENT_OPEN_HANDLER_TABLE = {
+  design: (target, actions) => actions.openPanel?.('design', { designId: target.designId, projectId: target.projectId }),
+  approvalInbox: (_target, actions) => actions.openApprovalInbox?.(),
+  agentSession: (target, actions) => actions.openAgentSession?.(target.targetAgentKey, target.targetTaskId),
+  taskDetail: (target, actions) => {
+    if (target.targetTaskId) actions.openTaskDetail?.(target.targetTaskId, { focusTab: target.focusTab || 'summary' });
+  },
+};
 
 // @table:ui object=OverviewSectionTab kind=overview_section_tabs module=project_overview
 export const OVERVIEW_SECTION_TAB_TABLE = [
@@ -1599,29 +1670,10 @@ export function renderProjectCenterOverview(containerEl, data = {}, callbacks = 
     btn.addEventListener('click', () => {
       const idx = Number(btn.getAttribute('data-pc-urgent-open'));
       const item = urgentItems[idx];
-      if (!item) return;
-      const route = item.targetRoute || {};
-      const kind = item.urgentKind || item.kind || '';
-      if (route.view === 'design' || route.panel === 'design' || kind === 'design_paused_for_human') {
-        openPanel?.('design', {
-          designId: route.designId || item.id || '',
-          projectId: item.sourceProjectId || projectId,
-        });
-        return;
-      }
-      if (route.view === 'approvals' || kind === 'approval') {
-        openApprovalInbox?.();
-        return;
-      }
-      const targetTaskId = route.taskId || item.sourceTaskId || item.id || null;
-      const targetAgentKey = route.agentKey || item.initiator || null;
-      if (kind === 'ask_user' && (targetAgentKey || targetTaskId)) {
-        openAgentSession?.(targetAgentKey, targetTaskId);
-        return;
-      }
-      if (targetTaskId) {
-        openTaskDetail?.(targetTaskId, { focusTab: kind === 'dead_upstream' ? 'deps' : 'summary' });
-      }
+      const target = resolveUrgentOpenRoute(item, projectId);
+      if (!target) return;
+      const handler = URGENT_OPEN_HANDLER_TABLE[target.handler];
+      handler?.(target, { openPanel, openApprovalInbox, openAgentSession, openTaskDetail });
     });
   });
 

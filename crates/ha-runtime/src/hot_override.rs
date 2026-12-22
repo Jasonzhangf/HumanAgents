@@ -182,16 +182,9 @@ fn read_builtin_content_for_diff(data_root: &Path, kind: HotOverrideKind, id: &s
             fs::read_to_string(p).ok()
         }
         HotOverrideKind::Prompt => {
-            let role_opt = match id {
-                "ceo" => Some(ha_types::ConsoleAgentRole::Ceo),
-                "explicit" => Some(ha_types::ConsoleAgentRole::Explicit),
-                "implicit" => Some(ha_types::ConsoleAgentRole::Implicit),
-                "memory" => Some(ha_types::ConsoleAgentRole::Memory),
-                "patrol" => Some(ha_types::ConsoleAgentRole::Patrol),
-                "auditor" => Some(ha_types::ConsoleAgentRole::Auditor),
-                "tech_master" => Some(ha_types::ConsoleAgentRole::TechMaster),
-                _ => None,
-            };
+            let role_opt = ha_types::lookup_agent_role_identity_by_segment(id)
+                .and_then(|row| row.role)
+                .filter(|role| role.as_str() == id.trim());
             role_opt.map(|r| ha_config::prompt_profile(r, None).prompt.to_string())
         }
         HotOverrideKind::Tool => None,
