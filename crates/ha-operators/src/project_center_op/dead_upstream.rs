@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::cmp;
 
 pub const DEAD_UPSTREAM_CLEANUP_MARKER_PREFIX: &str = "dead-upstream-cleanup:";
 
@@ -41,14 +43,13 @@ pub enum DeadUpstreamAuditUiPhase {
 
 impl DeadUpstreamAuditUiPhase {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::AuditQueued => "audit_queued",
-            Self::AuditRunning => "audit_running",
-            Self::CleanupRunning => "cleanup_running",
-            Self::Completed => "completed",
-            Self::Failed => "failed",
-        }
+        cmp::eq(self, Self::Idle)
+            .then_some("idle")
+            .or_else(|| cmp::eq(self, Self::AuditQueued).then_some("audit_queued"))
+            .or_else(|| cmp::eq(self, Self::AuditRunning).then_some("audit_running"))
+            .or_else(|| cmp::eq(self, Self::CleanupRunning).then_some("cleanup_running"))
+            .or_else(|| cmp::eq(self, Self::Completed).then_some("completed"))
+            .unwrap_or("failed")
     }
 }
 
@@ -274,7 +275,12 @@ pub fn evaluate_dead_upstream_audit_phase(
             && opt_eq(r.cleanup_failed, facts.cleanup_failed)
     })
     .map_err(|code| format!("DEAD_UPSTREAM_AUDIT_PHASE_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("DEAD_UPSTREAM_AUDIT_PHASE_TABLE missing rule for {:?}", facts))?;
+    .ok_or_else(|| {
+        format!(
+            "DEAD_UPSTREAM_AUDIT_PHASE_TABLE missing rule for {:?}",
+            facts
+        )
+    })?;
     Ok(row.decision)
 }
 

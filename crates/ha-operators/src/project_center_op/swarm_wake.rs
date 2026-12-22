@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::{cmp, logic};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwarmModelSwitchFacts {
@@ -119,9 +121,11 @@ pub fn evaluate_swarm_model_switch(
 /// Routine informational kinds (`note` | `progress` | `brief` | `handoff` | `review_ok`) record
 /// silently on the board without waking sleeping members or scheduling mid-turn requeues.
 pub fn is_board_interrupt_kind(kind: &str) -> bool {
-    matches!(
-        kind.trim().to_ascii_lowercase().as_str(),
-        "question" | "blocker" | "status"
+    let normalized = kind.trim().to_ascii_lowercase();
+    let value = normalized.as_str();
+    logic::or(
+        logic::or(cmp::eq(value, "question"), cmp::eq(value, "blocker")),
+        cmp::eq(value, "status"),
     )
 }
 
@@ -294,4 +298,3 @@ pub fn task_has_ever_run(snap: &TaskSnapshot) -> bool {
         || flags.is_waiting_or_paused
         || snap.status == TaskStatus::ReadyForReview
 }
-

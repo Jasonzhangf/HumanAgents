@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -14,11 +15,8 @@ pub enum OverviewPriorityTier {
 
 impl OverviewPriorityTier {
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Urgent => "urgent",
-            Self::Running => "running",
-            Self::Completed => "completed",
-        }
+        const WIRES: &[&str] = &["urgent", "running", "completed"];
+        WIRES[self as usize]
     }
 }
 
@@ -106,4 +104,3 @@ pub fn evaluate_overview_priority_tier(
     .ok_or_else(|| format!("OVERVIEW_PRIORITY_TIER_TABLE missing rule for {:?}", facts))?;
     Ok(row.tier)
 }
-
