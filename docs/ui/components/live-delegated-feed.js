@@ -8,6 +8,7 @@
  */
 
 import { LIVE_DELEGATED_ACTION_TABLE } from '../operators/ui-route-table.js';
+import { parseAgentKeyIdentity } from '../operators/agent-identity.js';
 import { renderTaskExecutionStatsBarHtml } from '../operators/task-stats-format.js';
 import { formatDurationMs } from '../operators/task-tree.js';
 import {
@@ -799,7 +800,7 @@ export const COMPACT_TASK_PROGRESS_SOURCE_TABLE = [
 
 function resolveCompactTaskCartoonRoleRule(task) {
   const role = String(task?.subagentRole || '').trim().toLowerCase();
-  const isTechMasterAgent = String(task?.agentKey || '').endsWith(':tech_master');
+  const isTechMasterAgent = parseAgentKeyIdentity(task?.agentKey || '').canonicalRole === 'tech_master';
   return evalSingleMatchTable(
     'COMPACT_TASK_CARTOON_ROLE_RULE_TABLE',
     COMPACT_TASK_CARTOON_ROLE_RULE_TABLE,

@@ -2,7 +2,7 @@
 //! Runtime modules keep only IO/state binding and look up decisions here.
 
 use appsdk_table_engine::find_rule;
-use ha_types::{AgentNode, AgentRuntimeStatus, ConsoleAgentRole, SubagentRole};
+use ha_types::{AgentNode, AgentRuntimeStatus, ConsoleAgentRole, PatrolScheduleKind, SubagentRole};
 use crate::cluster_op::ClusterNodeRole;
 use crate::fsm::AgentSessionTaskScopeMode;
 
@@ -620,4 +620,113 @@ pub fn resolve_provider_discovery_kind(raw: &str) -> ProviderDiscoveryKind {
     .expect("PROVIDER_DISCOVERY_KIND_TABLE aliases must be unique")
     .map(|rule| rule.kind)
     .unwrap_or(ProviderDiscoveryKind::Http)
+}
+
+// ---------------------------------------------------------------------------
+// Runtime swarm role display labels and patrol schedule kind aliases.
+// ---------------------------------------------------------------------------
+
+struct SwarmRoleDisplayLabelRule {
+    subagent_role: Option<SubagentRole>,
+    console_role: Option<ConsoleAgentRole>,
+    label: &'static str,
+}
+
+// @table:decisions object=SwarmRoleDisplayLabel module=runtime_policy_tables
+const SWARM_ROLE_DISPLAY_LABEL_TABLE: &[SwarmRoleDisplayLabelRule] = &[
+    SwarmRoleDisplayLabelRule {
+        subagent_role: Some(SubagentRole::Worker),
+        console_role: None,
+        label: "worker",
+    },
+    SwarmRoleDisplayLabelRule {
+        subagent_role: Some(SubagentRole::Reviewer),
+        console_role: None,
+        label: "reviewer",
+    },
+    SwarmRoleDisplayLabelRule {
+        subagent_role: Some(SubagentRole::Auditor),
+        console_role: None,
+        label: "auditor",
+    },
+    SwarmRoleDisplayLabelRule {
+        subagent_role: Some(SubagentRole::TechMaster),
+        console_role: None,
+        label: "tech_master",
+    },
+    SwarmRoleDisplayLabelRule {
+        subagent_role: None,
+        console_role: Some(ConsoleAgentRole::Ceo),
+        label: "leader",
+    },
+    SwarmRoleDisplayLabelRule {
+        subagent_role: None,
+        console_role: Some(ConsoleAgentRole::Explicit),
+        label: "leader",
+    },
+    SwarmRoleDisplayLabelRule {
+        subagent_role: None,
+        console_role: Some(ConsoleAgentRole::Implicit),
+        label: "lead",
+    },
+    SwarmRoleDisplayLabelRule {
+        subagent_role: None,
+        console_role: Some(ConsoleAgentRole::Patrol),
+        label: "patrol",
+    },
+    SwarmRoleDisplayLabelRule {
+        subagent_role: None,
+        console_role: Some(ConsoleAgentRole::Memory),
+        label: "memory",
+    },
+    SwarmRoleDisplayLabelRule {
+        subagent_role: None,
+        console_role: Some(ConsoleAgentRole::Auditor),
+        label: "auditor",
+    },
+    SwarmRoleDisplayLabelRule {
+        subagent_role: None,
+        console_role: Some(ConsoleAgentRole::TechMaster),
+        label: "tech_master",
+    },
+];
+
+pub fn resolve_swarm_role_display_label(
+    console_role: ConsoleAgentRole,
+    subagent_role: Option<SubagentRole>,
+) -> &'static str {
+    find_rule(SWARM_ROLE_DISPLAY_LABEL_TABLE, |rule| {
+        rule.subagent_role == subagent_role
+            && rule.console_role.is_none_or(|expected| expected == console_role)
+    })
+    .expect("SWARM_ROLE_DISPLAY_LABEL_TABLE must be conflict-free")
+    .expect("SWARM_ROLE_DISPLAY_LABEL_TABLE covers every runtime role combination")
+    .label
+}
+
+struct PatrolScheduleKindAliasRule {
+    aliases: &'static [&'static str],
+    kind: PatrolScheduleKind,
+}
+
+// @table:decisions object=PatrolScheduleKindAlias module=patrol
+const PATROL_SCHEDULE_KIND_ALIAS_TABLE: &[PatrolScheduleKindAliasRule] = &[
+    PatrolScheduleKindAliasRule {
+        aliases: &["daily", "cron", "fixed_time"],
+        kind: PatrolScheduleKind::Daily,
+    },
+    PatrolScheduleKindAliasRule {
+        aliases: &["interval"],
+        kind: PatrolScheduleKind::Interval,
+    },
+];
+
+pub fn parse_patrol_schedule_kind(raw: &str) -> PatrolScheduleKind {
+    let normalized = raw.trim().to_ascii_lowercase();
+    find_rule(PATROL_SCHEDULE_KIND_ALIAS_TABLE, |rule| {
+        rule.aliases.iter().any(|alias| *alias == normalized)
+    })
+    .expect("PATROL_SCHEDULE_KIND_ALIAS_TABLE aliases must be unique")
+    .map(|rule| rule.kind)
+    .unwrap_or(PatrolScheduleKind::Interval)
 }
