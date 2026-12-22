@@ -30,6 +30,7 @@ pub(crate) use ha_operators::subjects::s5_turn_context_plan::{
 pub(in crate::turn_loop) fn context_error(code: &str, message: impl Into<String>) -> RetryError {
     context_retry_error(code, message)
 }
+use pipeline_runtime::operators::parse_gate;
 
 fn stage_images_to_dir(
     dir: &std::path::Path,
@@ -191,7 +192,7 @@ pub(crate) fn hydrate_image_attachments(
             out.push(img.clone());
             continue;
         }
-        let Some(ref raw_path) = img.local_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(ref raw_path) = parse_gate::first_non_empty(&[img.local_path.as_deref()]) else {
             return Err(context_error(
                 "context.task_images",
                 "图片附件缺少 dataUrl 与 localPath，无法发送给模型",
@@ -232,7 +233,7 @@ pub(crate) fn stage_task_directive_images(
     let dir = data_root.join("artifacts").join("task-images").join(task_id);
     let mut lines = Vec::with_capacity(images.len());
     for (img_idx, img) in images.iter().enumerate() {
-        if let Some(local) = img.local_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(local) = parse_gate::first_non_empty(&[img.local_path.as_deref()]) {
             lines.push(format_native_staged_image_line(
                 local,
                 &img.mime_type,
@@ -1207,7 +1208,7 @@ impl KernelRuntime {
                 } else {
                     join_role(false)
                 };
-                if let Some(extra) = custom.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(extra) = parse_gate::first_non_empty(&[custom.as_deref()]) {
                     if mode == "native" && resume_session.is_none() {
                         user_prompt = format!("[深度客制化提示词]\n{extra}\n\n{user_prompt}");
                     } else if resume_session.is_none() {

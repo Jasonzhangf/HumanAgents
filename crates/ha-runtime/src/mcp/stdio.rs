@@ -13,6 +13,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
+use pipeline_runtime::operators::parse_gate;
 
 const STDERR_TAIL_CAP: usize = 2048;
 
@@ -46,7 +47,7 @@ impl StdioMcpTransport {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        if let Some(cwd) = cfg.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(cwd) = parse_gate::first_non_empty(&[cfg.cwd.as_deref()]) {
             cmd.current_dir(cwd);
         }
         for var_name in &cfg.env_vars {

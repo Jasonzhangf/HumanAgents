@@ -14,6 +14,7 @@ use std::sync::Arc;
 pub use ha_operators::fsm::{
     apply_ticket_journal_entry, fold_ticket_journal, TicketProjection,
 };
+use pipeline_runtime::operators::parse_gate;
 
 impl KernelRuntime {
     #[allow(clippy::too_many_arguments)]
@@ -275,7 +276,7 @@ impl TicketLedgerIndex {
                 .push(idx);
             if ha_operators::status_projection_op::classify_ticket_status(t.status).is_live_outgoing
             {
-                if let Some(from_tid) = t.from_task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(from_tid) = parse_gate::first_non_empty(&[t.from_task_id.as_deref()]) {
                     live_outgoing_by_from_task
                         .entry(from_tid.to_string())
                         .or_default()
@@ -486,7 +487,7 @@ impl KernelRuntime {
             };
             let caller_proj = project_id_from_agent_key(from_agent_key);
             let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            let kind_str = match explicit_kind.map(str::trim).filter(|s| !s.is_empty()) {
+            let kind_str = match parse_gate::first_non_empty(&[explicit_kind.as_deref()]) {
                 Some(k) => k.to_string(),
                 None if parent_ticket_id.is_some() => "subticket".into(),
                 None => "task".into(),

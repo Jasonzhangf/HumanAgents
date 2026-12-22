@@ -24,6 +24,7 @@ use ha_types::{TaskSnapshot, TaskStatus};
 #[cfg(test)]
 use ha_types::{ReviewReceipt, SubagentRole, TaskCategory};
 use std::collections::BTreeMap;
+use pipeline_runtime::operators::parse_gate;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSessionEntry {
@@ -1499,7 +1500,7 @@ impl UiV2AppStore {
                 .map(str::to_string)
         };
 
-        if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(pid) = parse_gate::first_non_empty(&[project_id.as_deref()]) {
             if let Some(name) = lookup_by_id(pid) {
                 return name;
             }

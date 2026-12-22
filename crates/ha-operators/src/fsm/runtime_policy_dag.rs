@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 // ---------------------------------------------------------------------------
 // 3. Live-Modifiable Permission & Approval Policy Overlay
 // ---------------------------------------------------------------------------
+use pipeline_runtime::operators::parse_gate;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -211,7 +212,7 @@ pub fn authorize_policy_table_mutation(
             pid
         },
     );
-    let own_pid = actor_project_id.map(str::trim).filter(|s| !s.is_empty());
+    let own_pid = parse_gate::first_non_empty(&[actor_project_id.as_deref()]);
     let project_outcome = mux2_lazy(
         target_pid.trim().is_empty(),
         || Err("target projectId 不能为空".to_string()),
@@ -267,7 +268,7 @@ pub fn validate_runtime_policy_override(ov: &RuntimePolicyTableOverride) -> Resu
 fn project_policy<'a>(
     project_id: Option<&str>, overrides: &'a RuntimePolicyTableOverride,
 ) -> Option<&'a ProjectPolicyOverride> {
-    project_id.map(str::trim).filter(|s| !s.is_empty())
+    parse_gate::first_non_empty(&[project_id.as_deref()])
         .and_then(|id| overrides.project_overrides.get(id))
 }
 

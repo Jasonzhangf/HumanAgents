@@ -1,5 +1,6 @@
 // @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::parse_gate;
 
 /// Consumer surface querying the unified review circuit-breaker table (`MAX_REVIEW_REJECT_ROUNDS = 10`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,7 +169,7 @@ pub fn summarize_valid_review_round(
     receipts: &[ReviewReceipt],
     target_task_id: Option<&str>,
 ) -> ReviewRoundSummary {
-    let target = target_task_id.map(str::trim).filter(|s| !s.is_empty());
+    let target = parse_gate::first_non_empty(&[target_task_id.as_deref()]);
     let mut latest_valid_verdict = LatestReviewVerdict::None;
     let mut latest_reviewed_delivery_version: Option<u64> = None;
     let mut valid_rejection_count: usize = 0;

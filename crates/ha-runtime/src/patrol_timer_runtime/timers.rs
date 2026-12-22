@@ -1,4 +1,5 @@
 use super::*;
+use pipeline_runtime::operators::parse_gate;
 
 impl KernelRuntime {
     pub(crate) fn mark_agent_busy_in_state(st: &mut RuntimeState, agent_key: &str) {
@@ -125,8 +126,8 @@ impl KernelRuntime {
         project_id: Option<&str>,
         holder_agent: Option<&str>,
     ) -> Vec<TimerScheduleRecord> {
-        let pid_filter = project_id.map(str::trim).filter(|s| !s.is_empty());
-        let holder_filter = holder_agent.map(str::trim).filter(|s| !s.is_empty());
+        let pid_filter = parse_gate::first_non_empty(&[project_id.as_deref()]);
+        let holder_filter = parse_gate::first_non_empty(&[holder_agent.as_deref()]);
         let mut out: Vec<TimerScheduleRecord> = self
             .read_state()
             .pending_timers

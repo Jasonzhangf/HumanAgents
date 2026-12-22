@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use pipeline_runtime::operators::parse_gate;
 
 /// Canonical update trigger modes supported by HumanAgent's multi-machine OTA architecture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -463,7 +464,7 @@ pub fn select_disaster_recovery_target<'a>(
     current_release_id: Option<&str>,
     lkg: &'a [LkgBackupEntry],
 ) -> Option<&'a LkgBackupEntry> {
-    let cur = current_release_id.map(str::trim).filter(|s| !s.is_empty());
+    let cur = parse_gate::first_non_empty(&[current_release_id.as_deref()]);
     if let Some(c) = cur {
         lkg.iter().find(|e| e.release_id != c).or_else(|| lkg.first())
     } else {
@@ -673,7 +674,7 @@ pub fn select_latest_artifact_candidate<'a>(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let cur_rid = current_release_id.map(str::trim).filter(|s| !s.is_empty());
+    let cur_rid = parse_gate::first_non_empty(&[current_release_id.as_deref()]);
     let same_running_release_id =
         matches!((cand_rid, cur_rid), (Some(cr), Some(rr)) if cr == rr);
 

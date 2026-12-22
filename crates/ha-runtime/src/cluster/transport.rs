@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
+use pipeline_runtime::operators::parse_gate;
 
 const POLICY_FILENAME: &str = "connection-routes.json";
 
@@ -883,7 +884,7 @@ impl KernelRuntime {
                 node_ids.push(nid.clone());
             }
         }
-        if let Some(f) = node_filter.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(f) = parse_gate::first_non_empty(&[node_filter.as_deref()]) {
             node_ids.retain(|id| id == f);
         }
 

@@ -8,6 +8,7 @@ use super::parse_toml::{canonical_provider_id, get_bool, get_str, get_usize};
 use super::SUBAGENT_ROLE_KEYS;
 
 // @table:protocols object=BuiltinRccSeed module=provider_pool protocol=rcc_provider dir=seed
+use pipeline_runtime::operators::parse_gate;
 const BUILTIN_RCC_SEED_TABLE: &[(&str, &str, &str)] = &[
     ("rcc-anthropic", "RCC Anthropic", "anthropic"),
     ("rcc-responses", "RCC Responses", "responses"),
@@ -305,7 +306,7 @@ pub(super) fn hydrate_providers(
         .and_then(|pid| provider_pool.get(pid))
         .or_else(|| provider_pool.get("rcc-responses"));
     if let Some(entry) = preferred_pool_entry.filter(|e| e.enabled && e.kind == "http") {
-        if let Some(bu) = entry.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(bu) = parse_gate::first_non_empty(&[entry.base_url.as_deref()]) {
             default_endpoint.base_url = bu.to_string();
         }
         if let Some(dm) = default_model_id

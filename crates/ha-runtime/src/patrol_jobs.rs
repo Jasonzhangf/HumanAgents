@@ -27,6 +27,7 @@ use ha_types::{
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
+use pipeline_runtime::operators::parse_gate;
 
 type PrecomputedScriptResult = (bool, Option<i32>, String, String);
 
@@ -126,7 +127,7 @@ pub fn resolve_patrol_runner_from_args(
     runner_arg: Option<&str>,
     independent: Option<bool>,
 ) -> Option<String> {
-    if let Some(raw) = runner_arg.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(raw) = parse_gate::first_non_empty(&[runner_arg.as_deref()]) {
         if ha_types::ConsoleAgentRole::from_agent_key(raw) == ha_types::ConsoleAgentRole::Patrol {
             return Some(ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.to_string());
         }
@@ -238,7 +239,7 @@ impl KernelRuntime {
     }
 
     pub fn list_patrol_jobs(&self, project_id: Option<&str>) -> Vec<PatrolJob> {
-        let pid_filter = project_id.map(str::trim).filter(|s| !s.is_empty());
+        let pid_filter = parse_gate::first_non_empty(&[project_id.as_deref()]);
         let mut jobs: Vec<PatrolJob> = self
             .state
             .read()

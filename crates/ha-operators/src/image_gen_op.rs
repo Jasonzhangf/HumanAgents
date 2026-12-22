@@ -9,6 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use pipeline_runtime::operators::parse_gate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -318,7 +319,7 @@ pub fn decode_image_bytes(
 }
 
 pub fn normalize_image_size(size: Option<&str>, aspect_ratio: Option<&str>) -> Option<String> {
-    if let Some(s) = size.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(s) = parse_gate::first_non_empty(&[size.as_deref()]) {
         return Some(s.to_string());
     }
     match aspect_ratio.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
@@ -382,10 +383,10 @@ pub fn build_openai_generate_payload(
         "model": model,
         "prompt": prompt,
     });
-    if let Some(sz) = size.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(sz) = parse_gate::first_non_empty(&[size.as_deref()]) {
         payload["size"] = Value::String(sz.to_string());
     }
-    if let Some(q) = quality.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(q) = parse_gate::first_non_empty(&[quality.as_deref()]) {
         payload["quality"] = Value::String(q.to_ascii_lowercase());
     }
     if transparent_background {
@@ -411,10 +412,10 @@ pub fn build_openai_edit_payload(
         "prompt": prompt,
         "images": images,
     });
-    if let Some(sz) = size.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(sz) = parse_gate::first_non_empty(&[size.as_deref()]) {
         payload["size"] = Value::String(sz.to_string());
     }
-    if let Some(q) = quality.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(q) = parse_gate::first_non_empty(&[quality.as_deref()]) {
         payload["quality"] = Value::String(q.to_ascii_lowercase());
     }
     if transparent_background {
@@ -477,10 +478,10 @@ pub fn build_responses_image_gen_payload(
         }));
     }
     let mut tool = json!({ "type": "image_generation" });
-    if let Some(sz) = size.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(sz) = parse_gate::first_non_empty(&[size.as_deref()]) {
         tool["size"] = Value::String(sz.to_string());
     }
-    if let Some(q) = quality.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(q) = parse_gate::first_non_empty(&[quality.as_deref()]) {
         tool["quality"] = Value::String(q.to_ascii_lowercase());
     }
     if transparent_background {

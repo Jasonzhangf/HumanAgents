@@ -16,6 +16,7 @@ use ha_operators::subjects::s11_runtime_projection_plan::{
 use ha_types::DEFAULT_CEO_AGENT_KEY;
 use pipeline_runtime::ontology::CompositeChip;
 use std::path::PathBuf;
+use pipeline_runtime::operators::parse_gate;
 
 pub(crate) struct ChatAppendInSession<'a> {
     pub role: &'a str,
@@ -1905,7 +1906,7 @@ impl KernelRuntime {
         let mut known_projects = Vec::new();
         let mut known_agents = Vec::new();
         let mut scoped_proj_cwd: Option<String> = None;
-        let target_pid = project_id.map(str::trim).filter(|s| !s.is_empty());
+        let target_pid = parse_gate::first_non_empty(&[project_id.as_deref()]);
 
         for p in &st.workspaces.global_projects {
             if Some(p.id.as_str()) == target_pid {

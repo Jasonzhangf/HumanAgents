@@ -2,6 +2,7 @@ use chrono::{Datelike, Duration, NaiveDate, TimeZone, Utc};
 use ha_types::{ConsoleAgentRole, SubagentRole, TaskLiveStats};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use pipeline_runtime::operators::parse_gate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatsTimeRangeKind {
@@ -664,8 +665,8 @@ pub fn redact_key_identifier(
     account_id: Option<&str>,
 ) -> String {
     let is_oauth = kind.eq_ignore_ascii_case("codex-oauth") || kind.eq_ignore_ascii_case("codex");
-    let acct = account_id.map(str::trim).filter(|s| !s.is_empty());
-    let key = api_key.map(str::trim).filter(|s| !s.is_empty());
+    let acct = parse_gate::first_non_empty(&[account_id]);
+    let key = parse_gate::first_non_empty(&[api_key]);
     let key_chars: Vec<char> = key.map(|s| s.chars().collect()).unwrap_or_default();
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let strategy = appsdk_table_engine::find_rule(KEY_REDACTION_RULE_TABLE, |r| {
@@ -718,7 +719,7 @@ pub fn fold_task_live_stats_from_ledger(
     let mut earliest_ms = HashMap::<String, i64>::new();
 
     for r in records {
-        let Some(tid) = r.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(tid) = parse_gate::first_non_empty(&[r.task_id.as_deref()]) else {
             continue;
         };
         let entry = out.entry(tid.to_string()).or_default();

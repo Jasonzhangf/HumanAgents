@@ -13,6 +13,7 @@ use std::process::Command;
 pub(super) fn linux_is_root() -> bool {
     cfg!(target_os = "linux") && current_uid() == "0"
 }
+use pipeline_runtime::operators::parse_gate;
 
 pub fn linux_service_path() -> PathBuf {
     if linux_is_root() {
@@ -517,7 +518,7 @@ pub fn stage_pending_release(
         binary_path: dest_bin.display().to_string(),
         ui_dir: staged_ui_dir,
         staged_at: ts.clone(),
-        notes: notes.map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
+        notes:parse_gate::first_non_empty(&[notes.as_deref()]).map(ToString::to_string),
         source: source.to_string(),
         size_bytes,
         published_at: published_at.or_else(|| ts.parse::<u64>().ok()),

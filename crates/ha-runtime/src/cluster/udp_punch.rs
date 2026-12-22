@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 use tokio::sync::{oneshot, Notify};
 use uuid::Uuid;
+use pipeline_runtime::operators::parse_gate;
 
 const UDP_WIRE_MAGIC: [u8; 2] = [b'H', b'U'];
 const STUN_PROBE_TIMEOUT_MS: u64 = 500;
@@ -331,7 +332,7 @@ impl UdpPunchManager {
                 out.push(s);
             }
         };
-        if let Some(ov) = extra_override.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(ov) = parse_gate::first_non_empty(&[extra_override.as_deref()]) {
             let clean = ov.strip_prefix("udp://").unwrap_or(ov);
             push_unique(clean.to_string());
         }

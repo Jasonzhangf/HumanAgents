@@ -18,6 +18,7 @@ use ha_operators::ota_op::{
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use pipeline_runtime::operators::parse_gate;
 
 pub fn rollback_to_lkg_release(
     data_root: &Path,
@@ -29,7 +30,7 @@ pub fn rollback_to_lkg_release(
     let previous_link = dir.join("previous");
     let mut manifest = read_release_manifest(data_root);
 
-    let target_entry = if let Some(tid) = target_release_id.map(str::trim).filter(|s| !s.is_empty())
+    let target_entry = if let Some(tid) = parse_gate::first_non_empty(&[target_release_id.as_deref()])
     {
         manifest
             .lkg_backups

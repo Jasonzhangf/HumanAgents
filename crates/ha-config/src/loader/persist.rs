@@ -6,6 +6,7 @@ use std::path::Path;
 
 use super::parse_toml::{parse_simple_toml, serialize_simple_toml};
 use super::SUBAGENT_ROLE_KEYS;
+use pipeline_runtime::operators::parse_gate;
 
 const PROVIDER_KIND_CANONICAL_TABLE: &[(&[&str], &str)] = &[
     (&["codex-oauth", "codex"], "codex-oauth"),
@@ -35,7 +36,7 @@ const SUBAGENT_OPT_STR_FIELD_TABLE: &[(&str, SubagentFieldAccessor)] = &[
 ];
 
 fn insert_non_empty_str(map: &mut serde_json::Map<String, Value>, key: &str, raw: Option<&str>) {
-    if let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(s) = parse_gate::first_non_empty(&[raw.as_deref()]) {
         map.insert(key.to_string(), Value::String(s.to_string()));
     }
 }

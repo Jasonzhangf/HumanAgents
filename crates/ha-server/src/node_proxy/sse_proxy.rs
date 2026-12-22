@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
+use pipeline_runtime::operators::parse_gate;
 
 const MAX_PROXY_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PROXY_HOPS: u8 = 2;
@@ -389,7 +390,7 @@ pub async fn put_release_artifact(
         "version": version,
         "releaseId": release_id,
         "publishedAt": published_at,
-        "notes": q.notes.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        "notes":parse_gate::first_non_empty(&[q.notes.as_deref()]),
         "sizeBytes": bytes.len(),
     });
     if let Err(err) = std::fs::write(

@@ -3,6 +3,7 @@ use ha_operators::memory_lifecycle_op::{
     decide_memory_scope_and_project, fold_pending_memory_journal, resolve_memory_target_file_path,
     sanitize_project_memory_stem,
 };
+use pipeline_runtime::operators::parse_gate;
 
 impl KernelRuntime {
     pub fn sanitize_erp_skill_slug(raw: &str) -> Result<String, String> {
@@ -108,7 +109,7 @@ impl KernelRuntime {
         title: &str,
         content: &str,
     ) -> (MemoryTargetScope, String) {
-        let req_pid = requested_project_id.map(str::trim).filter(|s| !s.is_empty());
+        let req_pid = parse_gate::first_non_empty(&[requested_project_id.as_deref()]);
         let explicit_exists = req_pid
             .filter(|pid| *pid != DEFAULT_GLOBAL_PROJECT_ID)
             .is_some_and(|pid| self.project_exists(pid));

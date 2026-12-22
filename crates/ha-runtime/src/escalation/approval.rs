@@ -6,6 +6,7 @@ use ha_operators::subjects::s6_escalation_intake::{
 };
 use ha_types::{ApprovalChannel, ApprovalOutcome};
 use pipeline_runtime::ontology::CompositeChip;
+use pipeline_runtime::operators::parse_gate;
 
 /// A resolved approval plus the authoritative outcome that produced it.
 ///
@@ -75,7 +76,7 @@ impl KernelRuntime {
         } else if spec.source == "answer" {
             fields.insert("isAnswer".into(), json!(true));
         }
-        if let Some(raw) = raw_user_text.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(raw) = parse_gate::first_non_empty(&[raw_user_text.as_deref()]) {
             fields.insert("rawUserText".into(), Value::String(raw.to_string()));
         }
         if !images.is_empty() {
@@ -100,7 +101,7 @@ impl KernelRuntime {
         delivery_event_id: Option<&str>,
     ) -> Result<Option<(ha_types::JournalEntry, bool)>, KernelError> {
         let jpath = journal.journal_path(task_id);
-        let clean_ev = delivery_event_id.map(str::trim).filter(|s| !s.is_empty());
+        let clean_ev = parse_gate::first_non_empty(&[delivery_event_id.as_deref()]);
         if let Some(ev_id) = clean_ev {
             let already_consumed = snap.consumed_delivery_ids.iter().any(|x| x == ev_id);
             let already_persisted = self.store.replay(&jpath).iter().any(|entry| {

@@ -17,6 +17,7 @@ use ha_types::BoardProjectionMode;
 use pipeline_runtime::ontology::CompositeChip;
 use std::collections::HashMap;
 use std::path::Path;
+use pipeline_runtime::operators::parse_gate;
 
 #[derive(Debug, Clone, Default)]
 pub struct ProjectCenterOptions<'a> {
@@ -32,7 +33,7 @@ pub struct ProjectCenterOptions<'a> {
 }
 
 fn probe_project_requirements_goal(project_cwd: Option<&str>) -> Option<(String, String)> {
-    let cwd = project_cwd.map(str::trim).filter(|s| !s.is_empty())?;
+    let cwd = parse_gate::first_non_empty(&[project_cwd.as_deref()])?;
     let base = Path::new(cwd);
 
     for priority in 1..=ha_operators::project_center_op::requirements_doc_candidate_count() {
@@ -70,7 +71,7 @@ fn resolve_existing_report_file(
     if direct.is_absolute() {
         return direct.is_file().then(|| direct.to_path_buf());
     }
-    if let Some(cwd) = task_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(cwd) = parse_gate::first_non_empty(&[task_cwd.as_deref()]) {
         let cand = Path::new(cwd).join(trimmed);
         if cand.is_file() {
             return Some(cand);

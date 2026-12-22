@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use pipeline_runtime::operators::parse_gate;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -173,7 +174,7 @@ impl KernelRuntime {
         if rec.ok {
             let _ignored = self.record_successful_request();
         }
-        if let Some(tid) = rec.task_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(tid) = parse_gate::first_non_empty(&[rec.task_id.as_deref()]) {
             if rec.ok && rec.input_tokens > 0 {
                 self.latest_usage_input_tokens
                     .write()
@@ -522,7 +523,7 @@ impl KernelRuntime {
     }
 
     pub fn query_usage_stats(&self, q: &UsageStatsQuery) -> Value {
-        let effective_tz = if let Some(req_tz) = q.timezone.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let effective_tz = if let Some(req_tz) = parse_gate::first_non_empty(&[q.timezone.as_deref()]) {
             if q.save_timezone == Some(true) {
                 self.set_stats_timezone(req_tz).unwrap_or_else(|_| self.stats_timezone())
             } else {

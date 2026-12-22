@@ -1,6 +1,7 @@
 use ha_types::{BugKind, BugRecord, BugStatus, JournalEntry};
 use serde_json::Value;
 use std::collections::HashMap;
+use pipeline_runtime::operators::parse_gate;
 
 pub fn project_bug_slug(project_id: &str) -> String {
     if project_id.trim().is_empty() || ha_types::is_global_project(project_id) {
@@ -39,7 +40,7 @@ pub fn next_bug_id(existing: &[BugRecord], project_id: &str, kind: &BugKind) -> 
 }
 
 pub fn normalize_bug_severity(severity: Option<&str>, title: &str) -> String {
-    if let Some(raw) = severity.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(raw) = parse_gate::first_non_empty(&[severity.as_deref()]) {
         let low = raw.to_ascii_lowercase();
         if matches!(low.as_str(), "p0" | "p1" | "p2" | "p3") {
             return low;

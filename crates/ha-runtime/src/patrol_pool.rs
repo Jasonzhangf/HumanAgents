@@ -30,6 +30,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
+use pipeline_runtime::operators::parse_gate;
 
 const PATROL_SOURCES_FILE: &str = "patrol-sources.json";
 const PATROL_EVENT_POOL_FILE: &str = "patrol-event-pool.json";
@@ -66,7 +67,7 @@ impl KernelRuntime {
     }
 
     pub fn list_patrol_event_pool(&self, source_id: Option<&str>) -> Vec<PatrolPoolEvent> {
-        let filter = source_id.map(str::trim).filter(|s| !s.is_empty());
+        let filter = parse_gate::first_non_empty(&[source_id.as_deref()]);
         load_json_map::<PatrolPoolEvent>(&self.patrol_event_pool_path())
             .into_values()
             .filter(|e| filter.is_none_or(|sid| e.source_id == sid))

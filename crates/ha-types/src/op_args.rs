@@ -5,6 +5,7 @@
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use pipeline_runtime::operators::parse_gate;
 
 pub trait JsonFieldMap {
     fn get_field(&self, key: &str) -> Option<&Value>;
@@ -80,7 +81,7 @@ impl<'a, M: JsonFieldMap + ?Sized> JsonOpArgs<'a, M> {
     }
 
     pub fn opt_trimmed(&self, key: &str) -> Option<&'a str> {
-        self.opt_str(key).map(str::trim).filter(|s| !s.is_empty())
+        parse_gate::first_non_empty(&[self.opt_str(key)])
     }
 
     pub fn trimmed(&self, key: &str) -> Option<&'a str> {

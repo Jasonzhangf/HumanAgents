@@ -1,6 +1,7 @@
 // @chip:circuit-pure
 use super::*;
 use ha_types::circuit_ops::{when, on_some, on_ok, mux2_lazy, mux_opt_lazy, json_escape_char};
+use pipeline_runtime::operators::parse_gate;
 
 pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.workspaces.clear();
@@ -474,7 +475,7 @@ pub(crate) fn chat_history_url(
 ) -> String {
     let enc = urlencode_component(agent_key.trim());
     mux_opt_lazy(
-        session_id.map(str::trim).filter(|s| !s.is_empty()),
+        parse_gate::first_non_empty(&[session_id.as_deref()]),
         |sid| {
             let enc_sid = urlencode_component(sid);
             format!("api/chat/history?agentKey={enc}&sessionId={enc_sid}&limit={limit}")

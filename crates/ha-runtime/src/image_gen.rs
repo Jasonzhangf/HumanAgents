@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use uuid::Uuid;
+use pipeline_runtime::operators::parse_gate;
 
 const DEFAULT_OPENAI_IMAGE_MODEL: &str = "gpt-image-2";
 const DEFAULT_AGY_IMAGE_MODEL: &str = "gemini-2.5-flash";
@@ -93,7 +94,7 @@ fn resolve_default_model_for_entry(
     wire: ImageGenWireProtocol,
     explicit_model: Option<&str>,
 ) -> String {
-    if let Some(m) = explicit_model.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(m) = parse_gate::first_non_empty(&[explicit_model.as_deref()]) {
         return m.to_string();
     }
     if wire == ImageGenWireProtocol::AgyHeadlessImageGen {
@@ -169,7 +170,7 @@ fn resolve_image_candidates(
         }
     };
 
-    if let Some(ep) = explicit_provider.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(ep) = parse_gate::first_non_empty(&[explicit_provider.as_deref()]) {
         if let Some(entry) = pool.get(ep) {
             let override_proto = img_cfg.provider_protocols.get(ep).map(String::as_str);
             let (wire, fb_resp) = resolve_image_gen_protocol(
@@ -190,7 +191,7 @@ fn resolve_image_candidates(
     }
 
     if let Some(role_cfg) = subagent_defaults.get("image_gen") {
-        if let Some(p) = role_cfg.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(p) = parse_gate::first_non_empty(&[role_cfg.provider.as_deref()]) {
             push_candidate(p, explicit_model.or(role_cfg.model.as_deref()), false);
         }
         if let Some(fp) = role_cfg
@@ -751,7 +752,7 @@ impl KernelRuntime {
         {
             let mut dest = PathBuf::from(req_out);
             if dest.is_relative() {
-                if let Some(cwd) = hint_cwd.map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(cwd) = parse_gate::first_non_empty(&[hint_cwd.as_deref()]) {
                     dest = PathBuf::from(cwd).join(dest);
                 }
             }
