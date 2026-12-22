@@ -1,5 +1,5 @@
 /**
- * Components layer: sole owner of the provider settings tab and provider access controls.
+ * Components layer: sole owner of the provider settings tab state and minimal quota formatting.
  * Exports createProviderTab for the settings modal composition path.
  */
 
@@ -24,7 +24,6 @@ function createProviderState(shared, { modal, renderModal, onChanged, stopOAuthP
     cardMode: null,
     editingId: null,
     draft: null,
-    codexStep: 1,
     codexAuthState: null,
     probeState: null,
     probeSelectedModel: '',
@@ -34,14 +33,18 @@ function createProviderState(shared, { modal, renderModal, onChanged, stopOAuthP
     rowDiscoverBusy: {},
     rowDiscoverResults: {},
     discoverAllBusy: false,
+    probeAllBusy: false,
     discoverBusy: false,
     discoverNote: '',
     showHeaders: false,
+    showAdvancedEditor: false,
+    showMoreRoles: false,
+    activePopover: null,
     routingScope: initialRoutingScope || 'global',
-    activeSection: (initialRoutingScope && initialRoutingScope !== 'global') ? 'routing' : 'pool',
-    routingZone: (initialRoutingScope && initialRoutingScope !== 'global') ? 'projects' : 'global',
-    editingProjectScope: (initialRoutingScope && initialRoutingScope !== 'global') ? initialRoutingScope : null,
+    activeSection: 'routing',
     routingDraft: null,
+    savingSlotKey: '',
+    slotErrors: {},
     saveBusy: false,
     saveFeedback: null,
     routingSaveBusy: false,
@@ -61,7 +64,7 @@ function createProviderState(shared, { modal, renderModal, onChanged, stopOAuthP
       if (this.draft?.id === pid && Array.isArray(this.draft.models)) {
         for (const m of this.draft.models) if (m && !list.includes(m)) list.push(m);
       }
-      const entry = pool.find((p) => p.id === pid);
+      const entry = (pool || []).find((p) => p.id === pid);
       if (entry) {
         for (const m of (Array.isArray(entry.models) ? entry.models : [])) {
           if (m && !list.includes(m)) list.push(m);
@@ -70,57 +73,37 @@ function createProviderState(shared, { modal, renderModal, onChanged, stopOAuthP
       }
       return list;
     },
-    formatResetAfter: (secs) => {
-      const n = Number(secs);
-      if (!Number.isFinite(n) || n <= 0) return '';
-      const days = Math.floor(n / 86400);
-      const hours = Math.floor((n % 86400) / 3600);
-      const mins = Math.floor((n % 3600) / 60);
-      if (days > 0) return `${days}天${hours}小时后重置`;
-      if (hours > 0) return `${hours}小时${mins}分钟后重置`;
-      return `${Math.max(1, mins)}分钟后重置`;
-    },
     formatWindowLabel: (secs) => {
       const n = Number(secs);
-      if (!Number.isFinite(n) || n <= 0) return '额度窗口';
-      if (n >= 86400 * 6) return '周额度';
-      if (n >= 3600 * 4 && n <= 3600 * 6) return '5h 额度';
-      if (n >= 86400) return `${Math.round(n / 86400)}天额度`;
-      return `${Math.round(n / 3600)}h 额度`;
+      if (!Number.isFinite(n) || n <= 0) return '额度';
+      if (n >= 86400 * 6) return '周剩';
+      if (n >= 3600 * 4 && n <= 3600 * 6) return '5h剩';
+      return '剩';
+    },
+    formatCompactQuotaSummary(q) {
+      if (!q) return '';
+      if (q.loading) return '检测中…';
+      if (q.error) return '额度失败';
+      if (!q.supported) return '';
+      const parts = [];
+      if (q.planType) parts.push(String(q.planType).toUpperCase());
+      const w = (typeof q.secondaryWindow?.usedPercent === 'number' ? q.secondaryWindow : null)
+        || (typeof q.primaryWindow?.usedPercent === 'number' ? q.primaryWindow : null);
+      if (w) {
+        const rem = Math.max(0, Math.min(100, Math.round(100 - w.usedPercent)));
+        parts.push(`${this.formatWindowLabel(w.windowSeconds)} ${rem}%`);
+      } else if (q.limitReached) {
+        parts.push('已限额');
+      } else {
+        parts.push('可用');
+      }
+      return parts.join(' · ');
     },
     renderQuotaBarHtml(q) {
-      if (!q) return '';
-      if (q.loading) return '<div class="muted" style="margin-top:5px;font-size:11px;">正在拉取实时订阅额度…</div>';
-      if (q.error) return `<div style="margin-top:5px;font-size:11px;color:#fca5a5;">额度查询失败：${esc(q.error)}</div>`;
-      if (!q.supported) return '';
-      const plan = q.planType ? String(q.planType).toUpperCase() : '';
-      const wins = [q.secondaryWindow, q.primaryWindow].filter((w) => w && typeof w.usedPercent === 'number');
-      const winHtml = wins.map((w) => {
-        const used = Math.max(0, Math.min(100, Math.round(w.usedPercent)));
-        const barColor = used >= 90 ? '#ef4444' : (used >= 70 ? '#f59e0b' : '#22c55e');
-        const resetTxt = this.formatResetAfter(w.resetAfterSeconds);
-        return `<div style="display:flex;align-items:center;gap:8px;font-size:11px;">
-          <span style="min-width:54px;color:#cbd5e1;">${esc(this.formatWindowLabel(w.windowSeconds))}</span>
-          <div style="flex:1;max-width:150px;height:6px;border-radius:999px;background:rgba(255,255,255,0.1);overflow:hidden;">
-            <div style="width:${used}%;height:100%;background:${barColor};"></div>
-          </div>
-          <span style="color:${barColor};font-weight:600;">已用 ${used}%（剩余 ${100 - used}%）</span>
-          ${resetTxt ? `<span class="muted">${esc(resetTxt)}</span>` : ''}
-        </div>`;
-      }).join('');
-      const creditsTxt = q.credits?.unlimited
-        ? 'Credits：无限制'
-        : (q.credits?.hasCredits && q.credits?.balance
-          ? `Credits 余额：${Number.isFinite(Number(q.credits.balance)) ? Number(q.credits.balance).toFixed(2) : q.credits.balance}`
-          : '');
-      return `<div style="margin-top:6px;padding:6px 8px;border-radius:6px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.07);display:flex;flex-direction:column;gap:4px;">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px;">
-          ${plan ? `<span style="padding:0 5px;border-radius:4px;background:rgba(99,102,241,0.22);color:#c7d2fe;font-weight:600;">${esc(plan)}</span>` : ''}
-          ${q.limitReached ? '<span style="color:#f87171;font-weight:600;">已触及限额</span>' : '<span style="color:#86efac;">额度可用</span>'}
-          ${creditsTxt ? `<span class="muted">· ${esc(creditsTxt)}</span>` : ''}
-        </div>
-        ${winHtml}
-      </div>`;
+      const txt = this.formatCompactQuotaSummary(q);
+      if (!txt) return '';
+      const color = q?.limitReached || q?.error ? '#fca5a5' : 'rgba(244,244,245,0.72)';
+      return `<span class="prov-quota-inline" style="color:${color};">${esc(txt)}</span>`;
     },
   };
 }

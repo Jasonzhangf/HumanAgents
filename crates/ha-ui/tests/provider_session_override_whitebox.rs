@@ -142,8 +142,8 @@ fn v2_project_session_and_ceo_provider_override_lifecycle() {
     assert_eq!(settings_res["ok"], true);
     let html = settings_res["payload"]["html"].as_str().unwrap_or("");
     assert!(
-        html.contains("项目 proj-alpha") || html.contains("已启用独立配置"),
-        "expected project override visible in V2 settings C7 HTML: {html}"
+        html.contains("proj-alpha") && html.contains("v2-scope-dot"),
+        "expected project override indicator visible in V2 settings C7 HTML: {html}"
     );
     assert!(
         html.contains("CEO 独立路由"),

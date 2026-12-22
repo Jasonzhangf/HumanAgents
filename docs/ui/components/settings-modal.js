@@ -146,7 +146,7 @@ export async function openSettingsModal({ tab = 'providers', routingScope = null
       provider.bind(result);
       if (pendingRoutingScroll) {
         pendingRoutingScroll = false;
-        const routeForm = modal.querySelector('#prov-defaults-form');
+        const routeForm = modal.querySelector('.prov-matrix-table');
         routeForm?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
       }
     }

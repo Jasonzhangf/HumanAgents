@@ -6,19 +6,18 @@
 //! 2. Longitudinal 3-layer Checkpoint tree (`L3 -> L2 -> L1`) preserving abandoned-branch lessons;
 //! 3. Layered `262K` Prompt Context Inspection (`System`, `Tools`, `Checkpoints`, `Live Turn` + 9-layer detail).
 
-use crate::icons::{render_icon_svg, DotSemantic, IconId};
+use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::{
-    render_batch_triage_list, render_count_pill, render_dot_label, render_empty_group_notice,
-    render_planar_group_box, render_sec_label_raw, render_sec_label_spaced, BatchTriageConfig,
-    PlanarGroupRow, TriageItemRow,
+    render_batch_triage_list, render_count_pill, render_planar_group_box, render_sec_label_raw,
+    render_sec_label_spaced, BatchTriageConfig, PlanarGroupRow, TriageItemRow,
 };
 use crate::ops::{
-    escape_html, ui_l0_dom_projection, ui_l0_view_guard, BatchSelection, PrimaryScene,
-    UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+    ui_l0_dom_projection, ui_l0_view_guard, BatchSelection, PrimaryScene, UiL0DomProjection,
+    UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use crate::store::{CheckpointNodeEntry, UiV2AppStore};
+use crate::store::UiV2AppStore;
 
 pub struct CeoPulseViewModel<'a> {
     pub scene: PrimaryScene,
@@ -29,7 +28,6 @@ pub struct CeoPulseViewModel<'a> {
     pub jump_rows: Vec<PlanarGroupRow>,
     pub other_project_rows: Vec<PlanarGroupRow>,
     pub selection: &'a BatchSelection,
-    pub checkpoints: &'a [CheckpointNodeEntry],
     pub context_layers: &'a [(String, String)],
     pub context_layer_summary: &'a str,
     pub context_used_tokens: u32,
@@ -119,7 +117,6 @@ fn project_ceo_pulse_vm(store: &UiV2AppStore) -> Result<CeoPulseViewModel<'_>, S
         jump_rows,
         other_project_rows,
         selection: &store.approval_selection,
-        checkpoints: &store.checkpoints,
         context_layers: &store.context_layers,
         context_layer_summary: &store.provider_model.context_layer_summary,
         context_used_tokens: store.provider_model.context_used_tokens,
@@ -156,44 +153,6 @@ fn emit_ceo_pulse_html(vm: CeoPulseViewModel<'_>) -> Result<String, String> {
             14,
         ));
         out.push_str(&render_planar_group_box(&vm.other_project_rows));
-    }
-
-    out.push_str(&render_sec_label_spaced(
-        "纵向三层 Checkpoint 回溯树（含废弃分支教训）",
-        "L3 → L1",
-        14,
-    ));
-    if vm.checkpoints.is_empty() {
-        out.push_str(&render_empty_group_notice("当前活跃会话暂无已提交的 Checkpoint 存档"));
-    } else {
-        out.push_str(r#"<div class="group-box">"#);
-        for ck in vm.checkpoints {
-            let dot = if ck.abandoned_branch {
-                DotSemantic::Abnormal
-            } else {
-                DotSemantic::Normal
-            };
-            let ic = if ck.abandoned_branch {
-                IconId::ToolGuard
-            } else {
-                IconId::ToolMemory
-            };
-            let lesson_html = match &ck.lesson_note {
-                Some(note) => format!(
-                    r#"<div style="margin-top:5px;font-size:11.5px;color:#d6d6d6;">{}</div>"#,
-                    render_dot_label(DotSemantic::Abnormal, &format!("废弃教训：{note}"), true)
-                ),
-                None => String::new(),
-            };
-            out.push_str(&format!(
-                r#"<div class="group-item is-static" style="flex-direction:column;align-items:flex-start;gap:4px;"><div style="display:flex;align-items:center;gap:8px;width:100%;">{}<strong style="color:#ffffff;font-size:13px;">{}</strong></div><div style="font-size:12.5px;color:#d6d6d6;">{}</div><div style="font-size:11.5px;color:var(--text-2);">{}</div>{lesson_html}</div>"#,
-                render_icon_svg(ic, 16, dot),
-                escape_html(&ck.layer_label),
-                escape_html(&ck.summary),
-                escape_html(&ck.detail),
-            ));
-        }
-        out.push_str("</div>");
     }
 
     let used_tenths = u64::from(vm.context_used_tokens) / 100;
@@ -286,12 +245,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_ticket_batch_approvals_three_layer_checkpoint_tree_and_abandoned_lessons() {
+    fn renders_ticket_batch_approvals_and_omits_right_side_checkpoint_tree() {
         let mut store = UiV2AppStore::new(392);
         let ceo_html = render_ceo_pulse_ckpt_chip(&store).unwrap();
         assert!(ceo_html.contains("各项目待审批汇总投影"));
         assert!(ceo_html.contains("HumanAgent"));
         assert!(!ceo_html.contains("TKT-204"));
+        assert!(!ceo_html.contains("纵向三层 Checkpoint"));
 
         store
             .apply_action(crate::store::UiV2Action::SelectProject {
@@ -301,8 +261,8 @@ mod tests {
         let html = render_ceo_pulse_ckpt_chip(&store).unwrap();
         assert!(html.contains("TKT-204"));
         assert!(html.contains("一次性批准选中事项"));
-        assert!(html.contains("L2 · 已废弃分支"));
-        assert!(html.contains("废弃教训"));
+        assert!(!html.contains("纵向三层 Checkpoint"));
+        assert!(!html.contains("L2 · 已废弃分支"));
         assert!(html.contains("Prompt 上下文透视"));
         assert!(!html.contains("3b82f6"));
     }

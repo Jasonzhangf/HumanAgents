@@ -88,13 +88,19 @@ export function createOAuthPanel(state) {
     const resetWizardForKind = (kind) => {
       stopOAuthPolling();
       state.draft = makeEmptyDraft(kind, result?.data || null);
-      state.codexStep = 1;
       state.codexAuthState = null;
       state.probeState = null;
       state.showHeaders = false;
+      state.showAdvancedEditor = false;
       shared.feedbackText = '';
       void renderModal(result.data);
     };
+
+    document.getElementById('prov-toggle-advanced')?.addEventListener('click', () => {
+      syncDraftFromDom();
+      state.showAdvancedEditor = !state.showAdvancedEditor;
+      void renderModal(result.data);
+    });
 
     document.getElementById('prov-open-add')?.addEventListener('click', () => {
       state.cardMode = 'add';
@@ -163,8 +169,7 @@ export function createOAuthPanel(state) {
               state.draft.models = [...chk.models];
               state.probeSelectedModel = state.draft.models[0] || '';
             }
-            state.codexStep = 3;
-            state.discoverNote = `✓ OAuth 授权成功，已从 OpenAI Codex 实时拉取 ${state.draft.models.length} 个可用模型。`;
+            state.discoverNote = `授权成功 · ${state.draft.models.length} 个模型`;
             shared.feedbackText = state.discoverNote;
             await renderModal(null);
           }
@@ -186,8 +191,7 @@ export function createOAuthPanel(state) {
           state.draft.models = [...chk.models];
           state.probeSelectedModel = state.draft.models[0] || '';
         }
-        state.codexStep = 3;
-        state.discoverNote = `✓ 已导入本机 ~/.codex 登录态，并实时拉取 ${state.draft.models.length} 个可用模型。`;
+        state.discoverNote = `已导入本机登录态 · ${state.draft.models.length} 个模型`;
         shared.feedbackText = state.discoverNote;
         await renderModal(next);
         await onChanged?.();

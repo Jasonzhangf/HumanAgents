@@ -13,7 +13,6 @@ import { esc, renderRoleChipHtml } from '../../operators/task-tree.js';
 import { formatElapsed, formatElapsedChinese, renderMarkdown } from '../../operators/checkpoint-view.js';
 import { rehydrateInlineMarkdownDeliverables } from '../../components/deliverable-renderer.js';
 import { renderPresentationsHtml } from '../../components/present-renderer.js';
-import { syncSessionCheckpointDrawer } from '../../components/session-checkpoint-drawer.js';
 import {
   formatLastActivityText,
   renderLastActivityIsoSpanHtml,
@@ -782,14 +781,12 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     delete chatFeedEl.dataset.lastHtml;
     chatFeedEl.innerHTML = groupOverviewHtml;
     if (activeTasksEl) activeTasksEl.innerHTML = '';
-    syncSessionCheckpointDrawer({ agent, proj });
     return;
   }
   if (plan.isEmptySession) {
     delete chatFeedEl.dataset.lastHtml;
     chatFeedEl.innerHTML = `${renderNavBreadcrumbBar()}<div class="msg system">${esc(plan.emptyMsg)}</div>`;
     if (activeTasksEl) activeTasksEl.innerHTML = '';
-    syncSessionCheckpointDrawer({ agent, proj });
     return;
   }
 
@@ -1394,5 +1391,4 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
   renderComposerQueueBar(agent);
   renderComposerContextIndicator(agent);
   renderComposerTargetRef();
-  syncSessionCheckpointDrawer({ agent, proj });
 }

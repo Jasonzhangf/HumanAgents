@@ -166,8 +166,11 @@ export function openComposerProviderPicker({
   const currentActiveProvId = selectedProviderId || (hasProjectOverride ? effectiveDefaultProviderId : '');
   let localPool = Array.isArray(providerPool) ? [...providerPool] : [];
   let localProviders = Array.isArray(providers) ? [...providers] : [];
-  let step = 'provider';
-  let chosenProviderId = '';
+  let chosenProviderId = currentActiveProvId
+    || effectiveDefaultProviderId
+    || localProviders[0]?.id
+    || localPool[0]?.id
+    || '';
   let searchQuery = '';
   let discoverBusy = false;
   let discoverStatusText = '';
@@ -242,74 +245,55 @@ export function openComposerProviderPicker({
           </div>`
         : '');
 
-    if (step === 'provider') {
-      overlay.innerHTML = `
-        <div class="ha-select-sheet-backdrop" data-picker-close="1"></div>
-        <div class="ha-select-sheet-dialog ha-provider-picker-dialog">
-          <div class="ha-select-sheet-handle" aria-hidden="true"></div>
-          <div class="ha-select-sheet-head">
-            <div class="ha-picker-head-title">
-              <strong class="ha-select-sheet-title">选择 Provider</strong>
-              <span class="ha-picker-head-sub">${esc(scopeText)} · 选择后再挑选模型</span>
-            </div>
-            <button type="button" class="subtle-btn" data-picker-close="1">关闭</button>
-          </div>
-          <div class="ha-select-sheet-list">
-            ${buildProviderListRowsHtml({
-              providers: localProviders,
-              providerPool: localPool,
-              activeProviderId: currentActiveProvId,
-              effectiveDefaultProviderId,
-              effectiveDefaultModelId,
-              hasProjectOverride,
-            })}
-          </div>
-          ${footerHtml}
-        </div>
-      `;
-      return;
-    }
-
     const prov = findProvider(chosenProviderId);
     const models = collectProviderModels(chosenProviderId, localProviders, localPool);
     const isActiveProvider = currentActiveProvId === chosenProviderId;
-    const provLabel = prov ? (prov.label || prov.id) : chosenProviderId;
+    const provLabel = prov ? (prov.label || prov.id) : (chosenProviderId || '模型');
     const statusHtml = discoverStatusText
       ? `<div class="ha-picker-status-bar">${esc(discoverStatusText)}</div>`
       : (discoverErrorText
         ? `<div class="ha-picker-status-bar is-error">${esc(discoverErrorText)}</div>`
         : '');
-    const searchHtml = models.length > 8
-      ? `<div class="ha-select-sheet-search-wrap">
-          <input type="search" class="ws-modal-input ha-select-sheet-search" id="ha-picker-model-search" value="${esc(searchQuery)}" placeholder="搜索 ${models.length} 个模型..." autocomplete="off" />
-        </div>`
-      : '';
+    const searchHtml = `<div class="ha-select-sheet-search-wrap">
+        <input type="search" class="ws-modal-input ha-select-sheet-search" id="ha-picker-model-search" value="${esc(searchQuery)}" placeholder="筛选模型…" autocomplete="off" />
+      </div>`;
 
     overlay.innerHTML = `
       <div class="ha-select-sheet-backdrop" data-picker-close="1"></div>
-      <div class="ha-select-sheet-dialog ha-provider-picker-dialog">
+      <div class="ha-select-sheet-dialog ha-provider-picker-dialog ha-provider-picker-two-col">
         <div class="ha-select-sheet-handle" aria-hidden="true"></div>
-        <div class="ha-select-sheet-head ha-picker-step2-head">
-          <button type="button" class="subtle-btn ha-picker-back-btn" data-picker-back="1">← Provider</button>
+        <div class="ha-select-sheet-head">
           <div class="ha-picker-head-title">
-            <strong class="ha-select-sheet-title">${esc(provLabel)}</strong>
-            <span class="ha-picker-head-sub">${models.length} 个可用模型</span>
+            <strong class="ha-select-sheet-title">选择 Provider · 模型</strong>
+            <span class="ha-picker-head-sub">${esc(scopeText)} · ${esc(provLabel)}（${models.length} 个可用模型）</span>
           </div>
           <div class="ha-picker-head-actions">
-            <button type="button" class="subtle-btn" data-picker-refresh-models="1" ${discoverBusy ? 'disabled' : ''}>${discoverBusy ? '拉取中…' : '刷新模型'}</button>
+            ${chosenProviderId ? `<button type="button" class="subtle-btn" data-picker-refresh-models="1" ${discoverBusy ? 'disabled' : ''}>${discoverBusy ? '拉取中…' : '刷新模型'}</button>` : ''}
             <button type="button" class="subtle-btn" data-picker-close="1">关闭</button>
           </div>
         </div>
         ${statusHtml}
         ${searchHtml}
-        <div class="ha-select-sheet-list" id="ha-picker-model-list">
-          ${buildModelListRowsHtml({
-            provider: prov,
-            models,
-            selectedModelId: selectedModelId || '',
-            isActiveProvider,
-            query: searchQuery,
-          })}
+        <div class="ha-provider-picker-grid">
+          <div class="ha-select-sheet-list ha-picker-col-left" role="listbox" aria-label="Provider">
+            ${buildProviderListRowsHtml({
+              providers: localProviders,
+              providerPool: localPool,
+              activeProviderId: chosenProviderId || currentActiveProvId,
+              effectiveDefaultProviderId,
+              effectiveDefaultModelId,
+              hasProjectOverride,
+            })}
+          </div>
+          <div class="ha-select-sheet-list ha-picker-col-right" id="ha-picker-model-list" role="listbox" aria-label="Model">
+            ${buildModelListRowsHtml({
+              provider: prov,
+              models,
+              selectedModelId: selectedModelId || '',
+              isActiveProvider,
+              query: searchQuery,
+            })}
+          </div>
         </div>
         ${footerHtml}
       </div>
@@ -346,7 +330,6 @@ export function openComposerProviderPicker({
       return;
     }
     if (ev.target.closest?.('[data-picker-back]')) {
-      step = 'provider';
       searchQuery = '';
       discoverStatusText = '';
       discoverErrorText = '';
@@ -368,7 +351,6 @@ export function openComposerProviderPicker({
     if (provBtn) {
       chosenProviderId = provBtn.getAttribute('data-picker-provider') || '';
       if (!chosenProviderId) return;
-      step = 'model';
       searchQuery = '';
       discoverStatusText = '';
       discoverErrorText = '';

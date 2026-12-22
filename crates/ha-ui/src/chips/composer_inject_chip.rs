@@ -7,7 +7,7 @@
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
     render_bento_grid, render_chip_btn, render_dot_label, render_mcp_picker_chip,
-    render_planar_group_box, render_provider_model_picker, render_sec_label,
+    render_planar_group_box, render_provider_model_picker_with_pool, render_sec_label,
     render_sec_label_spaced, render_selected_mcp_pills_bar, BentoTileSpec, ChipBtn, PlanarGroupRow,
 };
 use crate::ops::{
@@ -420,9 +420,11 @@ fn emit_composer_inject_drawer_html(store: &UiV2AppStore) -> String {
     out.push_str(&render_bento_grid("data-bridge-pick", &media_tiles));
     out.push_str(&render_planar_group_box(&busy_rows));
     out.push_str(&render_mcp_picker_chip(&store.mcp_servers, &store.mcp_candidates, &store.selected_mcp_servers, false));
-    out.push_str(&render_sec_label_spaced("两步式 Provider → 模型与上下文预算", "MC09", 12));
-    out.push_str(&render_provider_model_picker(
+    out.push_str(&render_sec_label_spaced("Provider · 模型", "MC09", 12));
+    out.push_str(&render_provider_model_picker_with_pool(
         &store.provider_model,
+        &store.provider_pool,
+        &store.provider_ui_picker_provider,
         false,
         true,
     ));
@@ -452,7 +454,8 @@ mod tests {
         assert!(drawer.contains("相册与截图直传"));
         assert!(drawer.contains("按需 MCP 插件选择"));
         assert!(drawer.contains("Queue 排队"));
-        assert!(drawer.contains("Codex OAuth ›"));
+        assert!(drawer.contains("v2-prov-picker-grid"));
+        assert!(drawer.contains("Codex OAuth"));
         assert!(!drawer.contains("3b82f6"));
     }
 }

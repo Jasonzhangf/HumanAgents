@@ -525,6 +525,232 @@ pub fn on_generic_backend_op(
             let kind = if arg1.is_empty() { "feature" } else { arg1 };
             notify_push_op(store, format!("已将定稿设计 `{target_id}` 转化为 `{kind}` 需求单"), "op:design.deliver_bug", "design", target_id, "deliver_bug", &format!("\"kind\":{}", q(kind)));
         }
+        ("provider_ui", "set_tab") => {
+            store.provider_ui_tab = if target_id == "pool" {
+                "pool".to_string()
+            } else {
+                "routing".to_string()
+            };
+            store.provider_ui_open_cell = None;
+        }
+        ("provider_ui", "set_scope") => {
+            let next = target_id.trim();
+            store.provider_ui_scope = if next.is_empty() {
+                "global".to_string()
+            } else {
+                next.to_string()
+            };
+            store.provider_ui_open_cell = None;
+        }
+        ("provider_ui", "toggle_more_roles") => {
+            store.provider_ui_show_more_roles = !store.provider_ui_show_more_roles;
+        }
+        ("provider_ui", "toggle_advanced") => {
+            store.provider_ui_show_advanced = !store.provider_ui_show_advanced;
+        }
+        ("provider_ui", "open_cell") => {
+            let kind = target_id.trim().to_string();
+            let key = arg1.trim().to_string();
+            let same = store
+                .provider_ui_open_cell
+                .as_ref()
+                .is_some_and(|(k, v)| *k == kind && *v == key);
+            if same {
+                store.provider_ui_open_cell = None;
+            } else {
+                store.provider_ui_open_cell = Some((kind, key));
+                let init_prov = arg2.trim();
+                if !init_prov.is_empty() {
+                    store.provider_ui_picker_provider = init_prov.to_string();
+                } else if store.provider_ui_picker_provider.is_empty() {
+                    store.provider_ui_picker_provider = store
+                        .provider_pool
+                        .iter()
+                        .find(|p| p.enabled)
+                        .map(|p| p.id.clone())
+                        .unwrap_or_default();
+                }
+                store.provider_ui_show_advanced = false;
+            }
+        }
+        ("provider_ui", "close_cell") => {
+            store.provider_ui_open_cell = None;
+        }
+        ("provider_ui", "select_picker_provider") => {
+            store.provider_ui_picker_provider = target_id.trim().to_string();
+        }
+        ("provider", "set_session_model") => {
+            let pid = target_id.trim();
+            let model = arg1.trim();
+            if pid.is_empty() {
+                match store.resolve_active_provider_scope() {
+                    crate::store::UiV2ProviderScope::Project => {
+                        let proj_id = store.active_project_id.clone();
+                        store.project_provider_overrides.remove(&proj_id);
+                        store.sync_active_provider_model_from_scope();
+                        store.remote_flags.status_notice = Some(format!("已恢复项目 `{proj_id}` 跟随全局默认"));
+                        if store.live_sync_enabled {
+                            on_project_override_cleared(store, &proj_id);
+                        }
+                    }
+                    crate::store::UiV2ProviderScope::Ceo => {
+                        store.role_routing.remove("ceo");
+                        store.sync_active_provider_model_from_scope();
+                        let sub_json = serialize_role_routing_map(&store.role_routing);
+                        let extra = format!("\"routingScope\":\"ceo\",\"subagentDefaults\":{sub_json}");
+                        notify_push_op(store, "已恢复 CEO 跟随全局默认", "op:provider.set_defaults", "provider", "defaults", "set_defaults", &extra);
+                    }
+                    crate::store::UiV2ProviderScope::Global => {}
+                }
+            } else {
+                let effective_model = if !model.is_empty() {
+                    model.to_string()
+                } else {
+                    store
+                        .provider_pool
+                        .iter()
+                        .find(|p| p.id == pid)
+                        .and_then(|p| p.models.first().cloned())
+                        .unwrap_or_default()
+                };
+                match store.resolve_active_provider_scope() {
+                    crate::store::UiV2ProviderScope::Project => {
+                        let ov = store
+                            .project_provider_overrides
+                            .entry(store.active_project_id.clone())
+                            .or_default();
+                        ov.default_provider = pid.to_string();
+                        ov.default_model = effective_model.clone();
+                    }
+                    crate::store::UiV2ProviderScope::Ceo => {
+                        let slot = store.role_routing.entry("ceo".to_string()).or_default();
+                        slot.provider = pid.to_string();
+                        slot.model = effective_model.clone();
+                    }
+                    crate::store::UiV2ProviderScope::Global => {
+                        store.default_provider_id = pid.to_string();
+                        store.default_model_id = effective_model.clone();
+                    }
+                }
+                store.provider_model.active_provider = store
+                    .provider_pool
+                    .iter()
+                    .find(|p| p.id == pid)
+                    .map(|p| p.label.clone())
+                    .unwrap_or_else(|| pid.to_string());
+                if !effective_model.is_empty() {
+                    store.provider_model.active_model = effective_model.clone();
+                }
+                store.provider_ui_picker_provider = pid.to_string();
+                store.remote_flags.status_notice = Some(format!(
+                    "已切换至 {pid}{}",
+                    if effective_model.is_empty() { String::new() } else { format!(" / {effective_model}") }
+                ));
+                on_session_provider_changed(store, pid, &effective_model);
+            }
+        }
+        ("provider", "set_scoped_route") => {
+            let scope = if target_id.trim().is_empty() { "global" } else { target_id.trim() };
+            let role = arg1.trim();
+            let field_kind = arg2.trim();
+            let val = arg3.trim();
+            let is_project_scope = scope != "global" && scope != "ceo";
+            let is_ceo_scope = scope == "ceo";
+            let apply_field = |slot: &mut RoleRoutingSlot| match field_kind {
+                "model" => {
+                    let mut parts = val.splitn(2, '|');
+                    slot.provider = parts.next().unwrap_or("").trim().to_string();
+                    slot.model = parts.next().unwrap_or("").trim().to_string();
+                }
+                "effort" => {
+                    slot.effort = val.to_string();
+                }
+                "fallback" => {
+                    if val == "disabled" {
+                        slot.failover_strategy = "disabled".to_string();
+                        slot.fallback_provider.clear();
+                        slot.fallback_model.clear();
+                    } else if val == "none" || val.is_empty() {
+                        slot.failover_strategy.clear();
+                        slot.fallback_provider.clear();
+                        slot.fallback_model.clear();
+                    } else {
+                        let mut parts = val.splitn(2, '|');
+                        let fb_p = parts.next().unwrap_or("").trim();
+                        let fb_m = parts.next().unwrap_or("").trim();
+                        slot.failover_strategy = if fb_p.is_empty() { String::new() } else { "on_failure".to_string() };
+                        slot.fallback_provider = fb_p.to_string();
+                        slot.fallback_model = fb_m.to_string();
+                    }
+                }
+                _ => {}
+            };
+
+            let extra = if is_project_scope {
+                let ov = store
+                    .project_provider_overrides
+                    .entry(scope.to_string())
+                    .or_default();
+                if role == "default" {
+                    let mut parts = val.splitn(2, '|');
+                    ov.default_provider = parts.next().unwrap_or("").trim().to_string();
+                    ov.default_model = parts.next().unwrap_or("").trim().to_string();
+                } else if !role.is_empty() {
+                    let slot = ov.subagent_defaults.entry(role.to_string()).or_default();
+                    apply_field(slot);
+                }
+                let sub_json = serialize_role_routing_map(&ov.subagent_defaults);
+                let mut s = format!("\"projectId\":{},\"subagentDefaults\":{sub_json}", q(scope));
+                if !ov.default_provider.is_empty() {
+                    s.push_str(&format!(",\"defaultProvider\":{}", q(&ov.default_provider)));
+                }
+                if !ov.default_model.is_empty() {
+                    s.push_str(&format!(",\"defaultModel\":{}", q(&ov.default_model)));
+                }
+                s
+            } else if is_ceo_scope {
+                let slot = store.role_routing.entry("ceo".to_string()).or_default();
+                apply_field(slot);
+                let sub_json = serialize_role_routing_map(&store.role_routing);
+                let mut s = format!("\"routingScope\":\"ceo\",\"subagentDefaults\":{sub_json}");
+                if !store.default_provider_id.is_empty() {
+                    s.push_str(&format!(",\"defaultProvider\":{}", q(&store.default_provider_id)));
+                }
+                if !store.default_model_id.is_empty() {
+                    s.push_str(&format!(",\"defaultModel\":{}", q(&store.default_model_id)));
+                }
+                s
+            } else {
+                if role == "default" {
+                    let mut parts = val.splitn(2, '|');
+                    store.default_provider_id = parts.next().unwrap_or("").trim().to_string();
+                    store.default_model_id = parts.next().unwrap_or("").trim().to_string();
+                } else if !role.is_empty() {
+                    let slot = store.role_routing.entry(role.to_string()).or_default();
+                    apply_field(slot);
+                }
+                let sub_json = serialize_role_routing_map(&store.role_routing);
+                let mut s = format!("\"subagentDefaults\":{sub_json}");
+                if !store.default_provider_id.is_empty() {
+                    s.push_str(&format!(",\"defaultProvider\":{}", q(&store.default_provider_id)));
+                }
+                if !store.default_model_id.is_empty() {
+                    s.push_str(&format!(",\"defaultModel\":{}", q(&store.default_model_id)));
+                }
+                s
+            };
+            store.provider_ui_open_cell = None;
+            store.sync_active_provider_model_from_scope();
+            notify_push_op(
+                store,
+                format!("已自动保存 {scope} · {role}"),
+                "op:provider.set_defaults",
+                "provider",
+                "defaults",
+                "set_defaults",
+                &extra,
+            );
+        }
         ("provider", "set_defaults") => {
             let (pid, model) = (target_id.trim(), arg1.trim());
             store.default_provider_id = pid.to_string();
