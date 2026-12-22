@@ -36,6 +36,148 @@ pub fn parse_route_task_action(raw: &str) -> Option<RouteTaskActionMode> {
     .map(|r| r.mode)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatInputModeKind {
+    DefaultBusy,
+    ExplicitSteer,
+    ExplicitQueue,
+    UnknownRaw,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatInputModeTokenRule {
+    pub token: &'static str,
+    pub kind: ChatInputModeKind,
+}
+
+// @table:decisions object=ChatInputModeToken module=intake_op
+pub const CHAT_INPUT_MODE_TOKEN_TABLE: &[ChatInputModeTokenRule] = &[
+    ChatInputModeTokenRule {
+        token: "",
+        kind: ChatInputModeKind::DefaultBusy,
+    },
+    ChatInputModeTokenRule {
+        token: "auto",
+        kind: ChatInputModeKind::DefaultBusy,
+    },
+    ChatInputModeTokenRule {
+        token: "classify",
+        kind: ChatInputModeKind::DefaultBusy,
+    },
+    ChatInputModeTokenRule {
+        token: "flush",
+        kind: ChatInputModeKind::DefaultBusy,
+    },
+    ChatInputModeTokenRule {
+        token: "steer",
+        kind: ChatInputModeKind::ExplicitSteer,
+    },
+    ChatInputModeTokenRule {
+        token: "queue",
+        kind: ChatInputModeKind::ExplicitQueue,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectiveChatModeAction {
+    PassThroughRaw,
+    ForceSteer,
+    ForceQueue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectiveChatModeRule {
+    pub is_replay_cutoff: Option<bool>,
+    pub is_fake_provider: Option<bool>,
+    pub input_kind: Option<ChatInputModeKind>,
+    pub default_busy_mode: Option<ha_types::BusyInputMode>,
+    pub action: EffectiveChatModeAction,
+}
+
+// @table:decisions object=ChatEffectiveMode module=intake_op
+pub const EFFECTIVE_CHAT_MODE_TABLE: &[EffectiveChatModeRule] = &[
+    EffectiveChatModeRule {
+        is_replay_cutoff: Some(true),
+        is_fake_provider: None,
+        input_kind: None,
+        default_busy_mode: None,
+        action: EffectiveChatModeAction::PassThroughRaw,
+    },
+    EffectiveChatModeRule {
+        is_replay_cutoff: Some(false),
+        is_fake_provider: Some(true),
+        input_kind: None,
+        default_busy_mode: None,
+        action: EffectiveChatModeAction::PassThroughRaw,
+    },
+    EffectiveChatModeRule {
+        is_replay_cutoff: Some(false),
+        is_fake_provider: Some(false),
+        input_kind: Some(ChatInputModeKind::ExplicitSteer),
+        default_busy_mode: None,
+        action: EffectiveChatModeAction::ForceSteer,
+    },
+    EffectiveChatModeRule {
+        is_replay_cutoff: Some(false),
+        is_fake_provider: Some(false),
+        input_kind: Some(ChatInputModeKind::ExplicitQueue),
+        default_busy_mode: None,
+        action: EffectiveChatModeAction::ForceQueue,
+    },
+    EffectiveChatModeRule {
+        is_replay_cutoff: Some(false),
+        is_fake_provider: Some(false),
+        input_kind: Some(ChatInputModeKind::DefaultBusy),
+        default_busy_mode: Some(ha_types::BusyInputMode::Steer),
+        action: EffectiveChatModeAction::ForceSteer,
+    },
+    EffectiveChatModeRule {
+        is_replay_cutoff: Some(false),
+        is_fake_provider: Some(false),
+        input_kind: Some(ChatInputModeKind::DefaultBusy),
+        default_busy_mode: Some(ha_types::BusyInputMode::Queue),
+        action: EffectiveChatModeAction::ForceQueue,
+    },
+    EffectiveChatModeRule {
+        is_replay_cutoff: Some(false),
+        is_fake_provider: Some(false),
+        input_kind: Some(ChatInputModeKind::UnknownRaw),
+        default_busy_mode: None,
+        action: EffectiveChatModeAction::PassThroughRaw,
+    },
+];
+
+pub fn resolve_effective_chat_mode(
+    raw_mode: Option<&str>,
+    is_replay_cutoff: bool,
+    is_fake_provider: bool,
+    default_busy_mode: ha_types::BusyInputMode,
+) -> Option<String> {
+    let trimmed = raw_mode.map(str::trim).unwrap_or("");
+    let input_kind = appsdk_table_engine::find_rule(CHAT_INPUT_MODE_TOKEN_TABLE, |r| {
+        r.token.eq_ignore_ascii_case(trimmed)
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.kind)
+    .unwrap_or(ChatInputModeKind::UnknownRaw);
+    let action = appsdk_table_engine::find_rule(EFFECTIVE_CHAT_MODE_TABLE, |r| {
+        r.is_replay_cutoff.is_none_or(|v| v == is_replay_cutoff)
+            && r.is_fake_provider.is_none_or(|v| v == is_fake_provider)
+            && r.input_kind.is_none_or(|v| v == input_kind)
+            && r.default_busy_mode.is_none_or(|v| v == default_busy_mode)
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.action)
+    .unwrap_or(EffectiveChatModeAction::PassThroughRaw);
+    match action {
+        EffectiveChatModeAction::ForceSteer => Some("steer".to_string()),
+        EffectiveChatModeAction::ForceQueue => Some("queue".to_string()),
+        EffectiveChatModeAction::PassThroughRaw => raw_mode.map(ToString::to_string),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExplicitIntakeDecision {

@@ -69,6 +69,7 @@ import {
   coalesceLiveJournalEntries,
   isBlankVisualMessage,
   isInternalAgentSystemMessage,
+  resolveSessionCompactDockVisibility,
   stripZeroWidth,
 } from '../../operators/session-stream-chips.js';
 
@@ -930,7 +931,12 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
     </div>`).join('')
     : '';
 
-  const boardJumpBarHtml = (!compactTaskCardsHtml && plan.surface.showBoardJumpBar && plan.boardJumpParts.length > 0)
+  const dockVisibility = resolveSessionCompactDockVisibility({
+    hasCompactCards: Boolean(compactTaskCardsHtml),
+    showBoardJumpBar: Boolean(plan.surface.showBoardJumpBar),
+    hasBoardJumpParts: plan.boardJumpParts.length > 0,
+  });
+  const boardJumpBarHtml = dockVisibility.renderBoardJumpBar
     ? `<div class="session-board-jump-bar" aria-label="任务看板入口">
         <span class="session-board-jump-main">
           <span class="pulse-dot"></span>
@@ -940,7 +946,7 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       </div>`
     : '';
   const liveBodyHtml = liveIntakesHtml + relayedBodyHtml + liveDesignsHtml;
-  const compactTaskDockHtml = compactTaskCardsHtml
+  const compactTaskDockHtml = dockVisibility.renderCompactDock
     ? `<section class="session-compact-tasks-dock" data-compact-session-tasks-dock="1" aria-label="进行中任务入口">${compactTaskCardsHtml}</section>`
     : '';
 

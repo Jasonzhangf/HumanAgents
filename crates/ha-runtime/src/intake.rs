@@ -2304,30 +2304,12 @@ impl KernelRuntime {
                 .collect(),
             _ => Vec::new(),
         };
-        let effective_mode = if !is_replay_cutoff && self.config.provider_mode != "fake" {
-            let trimmed = mode.map(str::trim).unwrap_or("");
-            if trimmed.eq_ignore_ascii_case("steer") {
-                Some("steer".to_string())
-            } else if trimmed.eq_ignore_ascii_case("queue") {
-                Some("queue".to_string())
-            } else if trimmed.is_empty()
-                || trimmed.eq_ignore_ascii_case("auto")
-                || trimmed.eq_ignore_ascii_case("classify")
-                || trimmed.eq_ignore_ascii_case("flush")
-            {
-                Some(
-                    match self.busy_input_mode() {
-                        ha_types::BusyInputMode::Queue => "queue",
-                        ha_types::BusyInputMode::Steer => "steer",
-                    }
-                    .to_string(),
-                )
-            } else {
-                mode.map(ToString::to_string)
-            }
-        } else {
-            mode.map(ToString::to_string)
-        };
+        let effective_mode = ha_operators::intake_op::resolve_effective_chat_mode(
+            mode,
+            is_replay_cutoff,
+            self.config.provider_mode == "fake",
+            self.busy_input_mode(),
+        );
         let ctx = ha_types::ChatIntakeContext {
             target_task,
             target_task_id: task_id.map(ToString::to_string),

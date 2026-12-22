@@ -271,10 +271,27 @@ export const BUSY_INPUT_SECONDARY_ACTION_TABLE = {
   },
 };
 
+// @table:ui object=ComposerTrigger kind=composer_trigger module=composer_submit_chips
+export const COMPOSER_TRIGGER_TABLE = {
+  steer: 'steer',
+  queue: 'queue',
+  submit: 'submit',
+};
+
+// @table:ui object=ComposerSubmitErrorPrefix kind=composer_error_prefix module=composer_submit_chips
+export const COMPOSER_SUBMIT_ERROR_PREFIX_TABLE = {
+  queue: '排队请求发送失败',
+  steer: 'Steer 请求发送失败',
+  submit: '请求发送失败',
+};
+
+export function resolveComposerSubmitErrorPrefix(trigger = 'submit') {
+  const normalized = COMPOSER_TRIGGER_TABLE[trigger] || COMPOSER_TRIGGER_TABLE.submit;
+  return COMPOSER_SUBMIT_ERROR_PREFIX_TABLE[normalized] || COMPOSER_SUBMIT_ERROR_PREFIX_TABLE.submit;
+}
+
 export function resolveBusyInputSecondaryAction(busyInputMode = 'steer') {
-  return busyInputMode === 'queue'
-    ? BUSY_INPUT_SECONDARY_ACTION_TABLE.queue
-    : BUSY_INPUT_SECONDARY_ACTION_TABLE.steer;
+  return BUSY_INPUT_SECONDARY_ACTION_TABLE[busyInputMode] || BUSY_INPUT_SECONDARY_ACTION_TABLE.steer;
 }
 
 /**
@@ -297,7 +314,7 @@ export function planComposerSubmit({
   composerTargetRef = null,
   selectedMcpServers = [],
 } = {}) {
-  const normalizedTrigger = trigger === 'steer' ? 'steer' : trigger === 'queue' ? 'queue' : 'submit';
+  const normalizedTrigger = COMPOSER_TRIGGER_TABLE[trigger] || COMPOSER_TRIGGER_TABLE.submit;
   const trimmedInput = String(rawInput || '').trim();
   const imagesToSend = Array.isArray(images) ? images.slice() : [];
   const effectiveFiles = Array.isArray(pendingFiles) ? pendingFiles.filter((f) => f && f.hostPath) : [];
@@ -314,7 +331,7 @@ export function planComposerSubmit({
   const outgoingInput = buildOutgoingComposerText(trimmedInput, activeTargetRef, isSlashCmd, effectiveFiles);
   const providerId = isPinnedModelAgent(agent) ? '' : String(selectedProviderId || '');
   const modelOverride = isPinnedModelAgent(agent) ? '' : String(selectedModelId || '');
-  const submitMode = busyInputMode === 'queue' ? 'queue' : 'steer';
+  const submitMode = (BUSY_INPUT_SECONDARY_ACTION_TABLE[busyInputMode] || BUSY_INPUT_SECONDARY_ACTION_TABLE.steer).defaultMode;
   const steerTaskId = focusedLiveTaskId || selectedTaskId || null;
   const normalizedMcpServers = Array.from(new Set(
     (Array.isArray(selectedMcpServers) ? selectedMcpServers : [])

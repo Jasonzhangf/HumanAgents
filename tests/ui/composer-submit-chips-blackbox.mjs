@@ -9,11 +9,14 @@ import assert from 'node:assert/strict';
 import {
   BUSY_INPUT_SECONDARY_ACTION_TABLE,
   COMPOSER_ATTACHMENT_POLICY_TABLE,
+  COMPOSER_SUBMIT_ERROR_PREFIX_TABLE,
   COMPOSER_SUBMIT_ROUTE_TABLE,
+  COMPOSER_TRIGGER_TABLE,
   evaluateAttachmentCandidate,
   isImageFileLike,
   planComposerSubmit,
   resolveBusyInputSecondaryAction,
+  resolveComposerSubmitErrorPrefix,
   validateImageDataUrl,
 } from '../../docs/ui/operators/composer-submit-chips.js';
 
@@ -232,4 +235,19 @@ test('V1 immediate chronological user display does not suppress pending bubble v
     sendSection.includes('invalidateChatCache') && !sendSection.includes("decision?.kind === 'slash_command'"),
     'chat.send must unconditionally invalidate chat cache on success',
   );
+});
+
+test('composer-submit-chips: trigger and error prefix tables drive composer events with zero ternaries', () => {
+  assert.equal(COMPOSER_TRIGGER_TABLE.steer, 'steer');
+  assert.equal(COMPOSER_TRIGGER_TABLE.queue, 'queue');
+  assert.equal(COMPOSER_TRIGGER_TABLE.submit, 'submit');
+
+  assert.equal(COMPOSER_SUBMIT_ERROR_PREFIX_TABLE.queue, '排队请求发送失败');
+  assert.equal(COMPOSER_SUBMIT_ERROR_PREFIX_TABLE.steer, 'Steer 请求发送失败');
+  assert.equal(COMPOSER_SUBMIT_ERROR_PREFIX_TABLE.submit, '请求发送失败');
+
+  assert.equal(resolveComposerSubmitErrorPrefix('queue'), '排队请求发送失败');
+  assert.equal(resolveComposerSubmitErrorPrefix('steer'), 'Steer 请求发送失败');
+  assert.equal(resolveComposerSubmitErrorPrefix('submit'), '请求发送失败');
+  assert.equal(resolveComposerSubmitErrorPrefix('unknown'), '请求发送失败');
 });

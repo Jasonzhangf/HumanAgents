@@ -1877,7 +1877,111 @@ button.group-item:hover {
   grid-template-columns: minmax(0, 1fr);
 }
 
+.v2-task-mini-grid.v2-task-mini-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.v2-task-tree-node {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.v2-task-tree-children {
+  position: relative;
+  margin-left: 16px;
+  padding-left: 16px;
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.v2-task-tree-branch {
+  position: relative;
+  min-width: 0;
+}
+
+.v2-task-tree-branch::before {
+  content: "";
+  position: absolute;
+  left: -16px;
+  top: -4px;
+  bottom: -4px;
+  width: 1px;
+  background: var(--line-tree);
+}
+
+.v2-task-tree-branch.is-last::before,
+.v2-task-tree-branch:last-child::before {
+  bottom: auto;
+  height: 24px;
+}
+
+.v2-task-tree-branch::after {
+  content: "";
+  position: absolute;
+  left: -16px;
+  top: 20px;
+  width: 13px;
+  height: 0;
+  border-top: 1px solid var(--line-tree);
+}
+
+.v2-task-tree-branch.edge-live::before {
+  background: var(--line-live);
+}
+
+.v2-task-tree-branch.edge-live::after {
+  border-top: 1.5px solid rgba(255, 255, 255, 0.72);
+}
+
+.v2-task-tree-branch.edge-wait::before {
+  background: transparent;
+  border-left: 1px dashed var(--line-wait);
+}
+
+.v2-task-tree-branch.edge-wait::after {
+  border-top: 1px dashed var(--line-wait);
+}
+
+.v2-task-tree-branch.edge-alert::before {
+  background: rgba(239, 68, 68, 0.65);
+}
+
+.v2-task-tree-branch.edge-alert::after {
+  border-top: 1.5px solid rgba(239, 68, 68, 0.85);
+}
+
+.v2-task-tree-more {
+  padding: 2px 0;
+}
+
+.v2-task-tree-more::before {
+  height: 15px;
+}
+
+.v2-task-tree-more::after {
+  top: 11px;
+}
+
+.v2-task-child-count {
+  font-size: 9.5px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: #222222;
+  color: #d4d4d4;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .v2-task-mini-card {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 8px;
