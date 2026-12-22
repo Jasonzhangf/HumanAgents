@@ -813,7 +813,7 @@ mod tests {
                 "src/a.rs".into(),
                 WorkspaceFileFingerprint {
                     status: "M".into(),
-                    content_hash: 1,
+                    mtime_ns: 1,
                     size_bytes: 10,
                 },
             )]),
@@ -826,7 +826,7 @@ mod tests {
                     "src/a.rs".into(),
                     WorkspaceFileFingerprint {
                         status: "M".into(),
-                        content_hash: 2,
+                        mtime_ns: 2,
                         size_bytes: 20,
                     },
                 ),
@@ -834,7 +834,7 @@ mod tests {
                     "src/sibling.rs".into(),
                     WorkspaceFileFingerprint {
                         status: "M".into(),
-                        content_hash: 99,
+                        mtime_ns: 99,
                         size_bytes: 40,
                     },
                 ),

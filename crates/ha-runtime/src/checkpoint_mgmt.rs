@@ -261,15 +261,16 @@ impl KernelRuntime {
     }
 }
 
-fn fnv1a_file_fingerprint(path: &std::path::Path) -> (u64, u64) {
-    match std::fs::read(path) {
-        Ok(bytes) => {
-            let mut h: u64 = 0xcbf29ce484222325;
-            for b in &bytes {
-                h ^= *b as u64;
-                h = h.wrapping_mul(0x100000001b3);
-            }
-            (h, bytes.len() as u64)
+fn file_metadata_fingerprint(path: &std::path::Path) -> (u64, u64) {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            let mtime_ns = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0);
+            (mtime_ns, meta.len())
         }
         Err(_) => (0, 0),
     }
@@ -306,12 +307,12 @@ fn walk_non_git_workspace_fingerprint(
             let Ok(rel) = path.strip_prefix(root) else {
                 continue;
             };
-            let (content_hash, size_bytes) = fnv1a_file_fingerprint(&path);
+            let (mtime_ns, size_bytes) = file_metadata_fingerprint(&path);
             out.insert(
                 ha_types::normalize_review_path(&rel.to_string_lossy()),
                 ha_types::WorkspaceFileFingerprint {
                     status: "present".into(),
-                    content_hash,
+                    mtime_ns,
                     size_bytes,
                 },
             );
@@ -383,10 +384,10 @@ fn capture_git_workspace_fingerprint(
             continue;
         }
         let abs = cwd.join(&rel_raw);
-        let (content_hash, size_bytes) = if status_code.contains('D') {
+        let (mtime_ns, size_bytes) = if status_code.contains('D') {
             (0, 0)
         } else if abs.is_file() {
-            fnv1a_file_fingerprint(&abs)
+            file_metadata_fingerprint(&abs)
         } else {
             (0, 0)
         };
@@ -394,7 +395,7 @@ fn capture_git_workspace_fingerprint(
             ha_types::normalize_review_path(&rel_raw),
             ha_types::WorkspaceFileFingerprint {
                 status: if status_code.is_empty() { "M".into() } else { status_code },
-                content_hash,
+                mtime_ns,
                 size_bytes,
             },
         );

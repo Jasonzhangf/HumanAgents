@@ -152,19 +152,9 @@ impl IncrementalFileIdentity {
     }
 }
 
-fn hash_prefix_bytes(bytes: &[u8]) -> u64 {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut h = DefaultHasher::new();
-    bytes.hash(&mut h);
-    h.finish()
-}
-
 struct CachedIncrementalFold<A, P> {
     ident: IncrementalFileIdentity,
     consumed_len: u64,
-    head_len: usize,
-    head_hash: u64,
     acc: A,
     projected: std::sync::Arc<P>,
 }
@@ -233,15 +223,11 @@ impl<A, P> IncrementalJsonlFoldCache<A, P> {
         }
 
         let mut file = std::fs::File::open(path).ok()?;
-        let mut head_buf = [0u8; 256];
-        let head_n = file.read(&mut head_buf).unwrap_or(0);
 
         let can_append = guard.as_ref().is_some_and(|cached| {
             cached.ident.same_inode(&cur)
                 && cached.consumed_len > 0
                 && cur.len > cached.consumed_len
-                && head_n >= cached.head_len
-                && hash_prefix_bytes(&head_buf[..cached.head_len]) == cached.head_hash
         });
 
         if can_append {
@@ -269,8 +255,6 @@ impl<A, P> IncrementalJsonlFoldCache<A, P> {
                         }
                     }
                     cached.consumed_len += valid_end as u64;
-                    cached.head_len = head_n;
-                    cached.head_hash = hash_prefix_bytes(&head_buf[..head_n]);
                     if cached.consumed_len == cur.len {
                         cached.ident = cur;
                     } else {
@@ -312,8 +296,6 @@ impl<A, P> IncrementalJsonlFoldCache<A, P> {
         *guard = Some(CachedIncrementalFold {
             ident,
             consumed_len,
-            head_len: head_n,
-            head_hash: hash_prefix_bytes(&head_buf[..head_n]),
             acc,
             projected: std::sync::Arc::clone(&proj),
         });

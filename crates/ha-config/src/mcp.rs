@@ -9,7 +9,7 @@
 //!   `mcp_sources`.
 
 use ha_types::{
-    atomic_write_str, compute_mcp_config_fingerprint, home_dir, McpExternalCandidate,
+    atomic_write_str, home_dir, McpExternalCandidate,
     McpScanSourceSummary, McpServerCatalogEntry, McpServerConfig, McpServerScope,
     McpTransportKind, ResolvedMcpServerConfig,
 };
@@ -253,17 +253,11 @@ fn insert_resolved_layer(
                         existing.effective_enabled = false;
                         existing.scope = scope;
                         existing.source_path = source_str.clone();
-                        existing.config_fingerprint = compute_mcp_config_fingerprint(
-                            &name,
-                            existing.transport,
-                            &existing.config,
-                        );
                     }
                 }
                 continue;
             }
         };
-        let config_fingerprint = compute_mcp_config_fingerprint(&name, transport, &cfg);
         target.insert(
             name.clone(),
             ResolvedMcpServerConfig {
@@ -273,7 +267,6 @@ fn insert_resolved_layer(
                 transport,
                 config: cfg,
                 effective_enabled,
-                config_fingerprint,
             },
         );
     }
@@ -637,7 +630,6 @@ pub fn import_external_mcp_candidate(
     let transport = resolve_mcp_transport(&cfg)
         .ok_or_else(|| format!("MCP candidate `{target_name}` has invalid transport configuration"))?;
     upsert_humanagent_mcp_server(data_root, &target_name, &cfg)?;
-    let fp = compute_mcp_config_fingerprint(&target_name, transport, &cfg);
     Ok(ResolvedMcpServerConfig {
         name: target_name,
         scope: McpServerScope::HumanAgent,
@@ -645,7 +637,6 @@ pub fn import_external_mcp_candidate(
         transport,
         config: cfg,
         effective_enabled: true,
-        config_fingerprint: fp,
     })
 }
 

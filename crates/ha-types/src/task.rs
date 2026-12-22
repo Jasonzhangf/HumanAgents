@@ -222,7 +222,8 @@ impl CheckpointBranchStatus {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceFileFingerprint {
     pub status: String,
-    pub content_hash: u64,
+    #[serde(default, alias = "contentHash")]
+    pub mtime_ns: u64,
     pub size_bytes: u64,
 }
 

@@ -7,14 +7,13 @@
 //! 3. 30-minute dead-man's-switch watchdog policy (`TECH_MASTER_WATCHDOG_TABLE`).
 //! 4. Daily 02:00 Asia/Shanghai retrospective gate (`TECH_MASTER_RETROSPECTIVE_GATE_TABLE`).
 //! 5. Zero-IO candidate validators (size caps, L0 immutability guards, skill frontmatter,
-//!    safe filenames, anti-test-deletion), deterministic SHA-256 manifest digest, prompt
+//!    safe filenames, anti-test-deletion), prompt
 //!    overlay formatter, and mandatory boot-time upgrade-history briefing formatter.
 
 use super::table_engine::{
     declare_ontology_transitions, ontology_evaluate_transition, TransitionRule,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 pub const TECH_MASTER_BASE_VERSION: &str = "base";
@@ -105,8 +104,6 @@ pub struct EvolutionHistoryEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub evidence_digest: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests_passed: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests_total: Option<usize>,
@@ -134,7 +131,6 @@ pub struct EvolutionCandidateManifest {
     pub parent_version: String,
     pub created_at: String,
     pub reason: String,
-    pub candidate_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_test_removal_reason: Option<String>,
     pub skill_names: Vec<String>,
@@ -158,7 +154,6 @@ pub struct EvolutionTestCaseReceipt {
 #[serde(rename_all = "camelCase")]
 pub struct EvolutionTestEvidence {
     pub version: String,
-    pub candidate_digest: String,
     pub executed_at: String,
     pub l0_invariants_passed: bool,
     pub tests_passed: usize,
@@ -171,7 +166,6 @@ pub struct EvolutionPromoteGuardFacts {
     pub has_candidate: bool,
     pub not_already_verifying: bool,
     pub l0_invariants_passed: bool,
-    pub digest_matches_candidate: bool,
     pub tests_non_empty: bool,
     pub tests_all_passed: bool,
 }
@@ -257,7 +251,6 @@ pub struct EvolutionPromoteGateRule {
     pub not_already_verifying: Option<bool>,
     pub has_candidate: Option<bool>,
     pub l0_invariants_passed: Option<bool>,
-    pub digest_matches_candidate: Option<bool>,
     pub tests_non_empty: Option<bool>,
     pub tests_all_passed: Option<bool>,
     pub allow: bool,
@@ -271,7 +264,6 @@ pub const TECH_MASTER_PROMOTE_GATE_TABLE: &[EvolutionPromoteGateRule] = &[
         not_already_verifying: Some(false),
         has_candidate: None,
         l0_invariants_passed: None,
-        digest_matches_candidate: None,
         tests_non_empty: None,
         tests_all_passed: None,
         allow: false,
@@ -282,7 +274,6 @@ pub const TECH_MASTER_PROMOTE_GATE_TABLE: &[EvolutionPromoteGateRule] = &[
         not_already_verifying: Some(true),
         has_candidate: Some(false),
         l0_invariants_passed: None,
-        digest_matches_candidate: None,
         tests_non_empty: None,
         tests_all_passed: None,
         allow: false,
@@ -293,29 +284,16 @@ pub const TECH_MASTER_PROMOTE_GATE_TABLE: &[EvolutionPromoteGateRule] = &[
         not_already_verifying: Some(true),
         has_candidate: Some(true),
         l0_invariants_passed: Some(false),
-        digest_matches_candidate: None,
         tests_non_empty: None,
         tests_all_passed: None,
         allow: false,
         reason: "候选版本未通过 L0 不可变基线校验",
     },
     EvolutionPromoteGateRule {
-        id: "reject_digest_mismatch",
-        not_already_verifying: Some(true),
-        has_candidate: Some(true),
-        l0_invariants_passed: Some(true),
-        digest_matches_candidate: Some(false),
-        tests_non_empty: None,
-        tests_all_passed: None,
-        allow: false,
-        reason: "测试证据哈希与候选版本摘要不一致，请重新执行测试后再 promote",
-    },
-    EvolutionPromoteGateRule {
         id: "reject_missing_tests",
         not_already_verifying: Some(true),
         has_candidate: Some(true),
         l0_invariants_passed: Some(true),
-        digest_matches_candidate: Some(true),
         tests_non_empty: Some(false),
         tests_all_passed: None,
         allow: false,
@@ -326,7 +304,6 @@ pub const TECH_MASTER_PROMOTE_GATE_TABLE: &[EvolutionPromoteGateRule] = &[
         not_already_verifying: Some(true),
         has_candidate: Some(true),
         l0_invariants_passed: Some(true),
-        digest_matches_candidate: Some(true),
         tests_non_empty: Some(true),
         tests_all_passed: Some(false),
         allow: false,
@@ -337,7 +314,6 @@ pub const TECH_MASTER_PROMOTE_GATE_TABLE: &[EvolutionPromoteGateRule] = &[
         not_already_verifying: Some(true),
         has_candidate: Some(true),
         l0_invariants_passed: Some(true),
-        digest_matches_candidate: Some(true),
         tests_non_empty: Some(true),
         tests_all_passed: Some(true),
         allow: true,
@@ -351,7 +327,6 @@ pub fn evaluate_tech_master_promote_gate(facts: EvolutionPromoteGuardFacts) -> R
         m(r.not_already_verifying, facts.not_already_verifying)
             && m(r.has_candidate, facts.has_candidate)
             && m(r.l0_invariants_passed, facts.l0_invariants_passed)
-            && m(r.digest_matches_candidate, facts.digest_matches_candidate)
             && m(r.tests_non_empty, facts.tests_non_empty)
             && m(r.tests_all_passed, facts.tests_all_passed)
     })
@@ -705,40 +680,6 @@ pub fn validate_tech_master_evolution_candidate(
     Ok(())
 }
 
-pub fn compute_candidate_manifest_digest(candidate: &EvolutionContentBundle) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"tm-evo-v1\0sys\0");
-    hasher.update((candidate.system_prompt_overlay.len() as u64).to_be_bytes());
-    hasher.update(candidate.system_prompt_overlay.as_bytes());
-    hasher.update(b"\0role\0");
-    hasher.update((candidate.role_prompt_overlay.len() as u64).to_be_bytes());
-    hasher.update(candidate.role_prompt_overlay.as_bytes());
-    for (k, v) in &candidate.skills {
-        hasher.update(b"\0skill\0");
-        hasher.update((k.len() as u64).to_be_bytes());
-        hasher.update(k.as_bytes());
-        hasher.update(b"\0");
-        hasher.update((v.len() as u64).to_be_bytes());
-        hasher.update(v.as_bytes());
-    }
-    for (k, v) in &candidate.tests {
-        hasher.update(b"\0test\0");
-        hasher.update((k.len() as u64).to_be_bytes());
-        hasher.update(k.as_bytes());
-        hasher.update(b"\0");
-        hasher.update((v.len() as u64).to_be_bytes());
-        hasher.update(v.as_bytes());
-    }
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(digest.len() * 2);
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    for b in digest {
-        hex.push(HEX[(b >> 4) as usize] as char);
-        hex.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    hex
-}
-
 pub fn format_tech_master_prompt_overlay_section(
     active_version: &str,
     status: EvolutionStatus,
@@ -988,7 +929,6 @@ mod tests {
             has_candidate: true,
             not_already_verifying: true,
             l0_invariants_passed: true,
-            digest_matches_candidate: true,
             tests_non_empty: true,
             tests_all_passed: true,
         };
@@ -1000,11 +940,6 @@ mod tests {
         .is_err());
         assert!(evaluate_tech_master_promote_gate(EvolutionPromoteGuardFacts {
             tests_all_passed: false,
-            ..ok
-        })
-        .is_err());
-        assert!(evaluate_tech_master_promote_gate(EvolutionPromoteGuardFacts {
-            digest_matches_candidate: false,
             ..ok
         })
         .is_err());
@@ -1147,7 +1082,6 @@ mod tests {
             to_version: "base".into(),
             reason: "unconfirmed after 30m".into(),
             summary: None,
-            evidence_digest: None,
             tests_passed: Some(1),
             tests_total: Some(1),
             rollback_trigger: Some(TECH_MASTER_VERIFY_TIMEOUT_REASON.into()),

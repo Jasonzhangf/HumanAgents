@@ -289,7 +289,7 @@ pub use hot_override_fsm_op::{
     MAX_HOT_OVERRIDE_CONTENT_BYTES, MAX_HOT_OVERRIDE_TEST_BYTES,
 };
 pub use tech_master_evolution_fsm_op::{
-    compute_candidate_manifest_digest, evaluate_tech_master_confirm_gate,
+    evaluate_tech_master_confirm_gate,
     evaluate_tech_master_daily_retrospective_gate, evaluate_tech_master_evolution_transition,
     evaluate_tech_master_promote_gate, evaluate_tech_master_rollback_gate,
     evaluate_tech_master_watchdog, format_tech_master_boot_history_briefing,

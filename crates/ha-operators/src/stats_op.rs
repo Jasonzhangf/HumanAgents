@@ -578,7 +578,7 @@ enum KeyRedactionStrategy {
     OauthAccountPrefix8,
     OauthCodexDefault,
     ApiKeyHeadTail4,
-    ApiKeySha256Short,
+    ApiKeyMaskedShort,
     NoKey,
 }
 
@@ -619,12 +619,12 @@ const KEY_REDACTION_RULE_TABLE: &[KeyRedactionRule] = &[
         strategy: KeyRedactionStrategy::ApiKeyHeadTail4,
     },
     KeyRedactionRule {
-        id: "api_key_sha256_short",
+        id: "api_key_masked_short",
         is_oauth_kind: Some(false),
         has_account_id: None,
         has_api_key: Some(true),
         api_key_at_least_10_chars: Some(false),
-        strategy: KeyRedactionStrategy::ApiKeySha256Short,
+        strategy: KeyRedactionStrategy::ApiKeyMaskedShort,
     },
     KeyRedactionRule {
         id: "no_key",
@@ -689,11 +689,7 @@ pub fn redact_key_identifier(
             let tail: String = key_chars[key_chars.len() - 4..].iter().collect();
             format!("key:{head}…{tail}")
         }
-        KeyRedactionStrategy::ApiKeySha256Short => {
-            let digest = crate::codex_oauth_op::sha256(key.unwrap_or("").as_bytes());
-            let hex: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
-            format!("key:#{hex}")
-        }
+        KeyRedactionStrategy::ApiKeyMaskedShort => "key:***".to_string(),
         KeyRedactionStrategy::NoKey => "no-key".to_string(),
     }
 }

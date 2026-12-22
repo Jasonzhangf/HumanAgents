@@ -335,27 +335,10 @@ pub struct FileChangeRecord {
     pub byte_evidence: Option<ByteChangeEvidence>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ByteChangeEvidence {
     pub changed: bool,
-}
-
-impl<'de> Deserialize<'de> for ByteChangeEvidence {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Wire {
-            changed: Option<bool>,
-            before_sha256: Option<String>,
-            after_sha256: Option<String>,
-        }
-        let wire = Wire::deserialize(deserializer)?;
-        let changed = wire
-            .changed
-            .unwrap_or_else(|| wire.before_sha256 != wire.after_sha256);
-        Ok(Self { changed })
-    }
 }
 
 impl ByteChangeEvidence {

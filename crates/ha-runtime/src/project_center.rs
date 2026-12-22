@@ -15,9 +15,7 @@ use ha_operators::subjects::s11_projection::{
 };
 use ha_types::BoardProjectionMode;
 use pipeline_runtime::ontology::CompositeChip;
-use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::path::Path;
 
 #[derive(Debug, Clone, Default)]
@@ -296,7 +294,7 @@ impl KernelRuntime {
 
         let is_global_ceo_scope = ha_types::is_global_project(pid) && !boot_check;
 
-        // Phase 1: Zero-clone single-lock fingerprint & idle `boot_check` short-circuit
+        // Phase 1: Lightweight monotonic watermark & idle `boot_check` short-circuit
         // strictly BEFORE running `S11BoardProjection` or scanning task journals.
         let (
             project_name,
@@ -304,7 +302,6 @@ impl KernelRuntime {
             registered_agents,
             global_agent_live_map,
             active_set,
-            mut project_hasher,
             board_hint_root_id,
             project_names_by_id,
             total_managed_projects,
@@ -320,22 +317,6 @@ impl KernelRuntime {
             let global_live = scope.global_agent_live_map;
             let project_names_by_id = scope.project_names_by_id;
             let total_managed_projects = scope.total_managed_projects;
-
-            let mut h = DefaultHasher::new();
-            ha_operators::project_center_op::hash_project_center_header(
-                &mut h,
-                pid,
-                is_global_ceo_scope,
-                total_managed_projects,
-                section_key,
-                root_filter,
-                opts.history_limit,
-                opts.history_offset,
-                opts.done_limit,
-                opts.done_offset,
-                opts.deliverables_limit,
-                &agents,
-            );
 
             let prefix = format!("{pid}:");
             let cwd_opt = (!cwd.trim().is_empty()).then_some(cwd.as_str());
@@ -359,7 +340,6 @@ impl KernelRuntime {
                     agents,
                     global_live,
                     st.active.clone(),
-                    h,
                     None,
                     project_names_by_id,
                     total_managed_projects,
@@ -368,11 +348,6 @@ impl KernelRuntime {
                 let mut matched_snaps: Vec<&TaskSnapshot> = matching.collect();
                 matched_snaps.sort_by(|a, b| a.task_id.cmp(&b.task_id));
 
-                ha_operators::project_center_op::hash_project_center_snapshots(
-                    &mut h,
-                    &matched_snaps,
-                    &st.active,
-                );
                 let hint_root_id = if need_board {
                     ha_operators::project_center_op::pick_project_center_board_hint_root_id(
                         &matched_snaps,
@@ -387,7 +362,6 @@ impl KernelRuntime {
                     agents,
                     global_live,
                     st.active.clone(),
-                    h,
                     hint_root_id,
                     project_names_by_id,
                     total_managed_projects,
@@ -395,63 +369,61 @@ impl KernelRuntime {
             }
         };
 
+        let live_agents_count = registered_agents.iter().filter(|a| a.live).count();
         let cluster_state = if !boot_check {
-            let cs = self.cluster_status();
-            if is_global_ceo_scope {
-                cs.local_node_id.hash(&mut project_hasher);
-                cs.sync_version.hash(&mut project_hasher);
-                for peer in cs.peers.values() {
-                    peer.node_id.hash(&mut project_hasher);
-                    peer.online.hash(&mut project_hasher);
-                    peer.live_tasks.hash(&mut project_hasher);
-                    peer.waiting_tasks.hash(&mut project_hasher);
-                    peer.open_tickets.hash(&mut project_hasher);
-                }
-            }
-            Some(cs)
+            Some(self.cluster_status())
         } else {
             None
+        };
+        let cluster_ver = match cluster_state.as_ref() {
+            Some(cs) if is_global_ceo_scope => {
+                let online = cs.peers.values().filter(|p| p.online).count();
+                let live_sum: usize = cs.peers.values().map(|p| p.live_tasks).sum();
+                let wait_sum: usize = cs.peers.values().map(|p| p.waiting_tasks).sum();
+                let open_sum: usize = cs.peers.values().map(|p| p.open_tickets).sum();
+                format!("c{}-{online}-{live_sum}-{wait_sum}-{open_sum}", cs.sync_version)
+            }
+            _ => "c0".to_string(),
         };
 
         let patrol_cards = if need_overview && !boot_check {
             let filter_pid = (!is_global_ceo_scope).then_some(pid);
-            let cards = self.project_patrol_jobs_for_overview(filter_pid);
-            for card in &cards {
-                card.get("id").and_then(Value::as_str).hash(&mut project_hasher);
-                card.get("updatedAt").and_then(Value::as_str).hash(&mut project_hasher);
-                card.get("enabled").and_then(Value::as_bool).hash(&mut project_hasher);
-                card.get("lastStatus").and_then(Value::as_str).hash(&mut project_hasher);
-                card.get("lastRunAt").and_then(Value::as_str).hash(&mut project_hasher);
-                card.get("nextRunAt").and_then(Value::as_str).hash(&mut project_hasher);
-                card.get("lastChangedAt").and_then(Value::as_str).hash(&mut project_hasher);
-                card.get("lastDelta").and_then(Value::as_str).hash(&mut project_hasher);
-                card.get("isLiveRunning").and_then(Value::as_bool).hash(&mut project_hasher);
-                card.get("deltaLog").and_then(Value::as_array).map(|a| a.len()).hash(&mut project_hasher);
-                card.get("actionItems").and_then(Value::as_array).map(|a| a.len()).hash(&mut project_hasher);
-            }
-            cards
+            self.project_patrol_jobs_for_overview(filter_pid)
         } else {
             Vec::new()
         };
+        let patrol_live = patrol_cards
+            .iter()
+            .filter(|c| c.get("isLiveRunning").and_then(Value::as_bool).unwrap_or(false))
+            .count();
+        let patrol_max_ts = patrol_cards
+            .iter()
+            .flat_map(|c| {
+                [
+                    c.get("updatedAt").and_then(Value::as_str),
+                    c.get("lastRunAt").and_then(Value::as_str),
+                    c.get("lastChangedAt").and_then(Value::as_str),
+                ]
+            })
+            .flatten()
+            .max()
+            .unwrap_or("-");
 
         let design_sessions = if need_overview && !boot_check {
             let filter_pid = (!is_global_ceo_scope).then_some(pid);
-            let sessions = self.list_design_sessions(filter_pid);
-            for d in &sessions {
-                d.design_id.hash(&mut project_hasher);
-                d.updated_at.hash(&mut project_hasher);
-                std::mem::discriminant(&d.status).hash(&mut project_hasher);
-                d.status_message.hash(&mut project_hasher);
-                d.active_task_id.hash(&mut project_hasher);
-            }
-            sessions
+            self.list_design_sessions(filter_pid)
         } else {
             Vec::new()
         };
+        let design_max_ts = design_sessions
+            .iter()
+            .map(|d| d.updated_at.as_str())
+            .max()
+            .unwrap_or("-");
 
-        if need_board && !boot_check {
+        let (board_len, board_mtime_ns) = if need_board && !boot_check {
             if let Some(rid) = board_hint_root_id.as_deref() {
-                let board_meta = std::fs::metadata(self.swarm_board_path(rid))
+                std::fs::metadata(self.swarm_board_path(rid))
                     .ok()
                     .map(|m| {
                         let mtime = m
@@ -462,30 +434,51 @@ impl KernelRuntime {
                             .unwrap_or(0);
                         (m.len(), mtime)
                     })
-                    .unwrap_or((0, 0));
-                board_meta.hash(&mut project_hasher);
+                    .unwrap_or((0, 0))
+            } else {
+                (0, 0)
             }
-        }
+        } else {
+            (0, 0)
+        };
 
         let swarm_concurrency_val = self.project_swarm_concurrency_json(Some(pid));
-        swarm_concurrency_val
-            .get("highConcurrency")
-            .and_then(Value::as_bool)
-            .hash(&mut project_hasher);
-        swarm_concurrency_val
-            .get("maxConcurrency")
-            .and_then(Value::as_u64)
-            .hash(&mut project_hasher);
-        swarm_concurrency_val
-            .get("globalMaxConcurrency")
-            .and_then(Value::as_u64)
-            .hash(&mut project_hasher);
-        swarm_concurrency_val
-            .get("berserkMode")
-            .and_then(Value::as_bool)
-            .hash(&mut project_hasher);
+        let conc_ver = format!(
+            "{}-{}-{}-{}",
+            swarm_concurrency_val
+                .get("highConcurrency")
+                .and_then(Value::as_bool)
+                .unwrap_or(false) as u8,
+            swarm_concurrency_val
+                .get("maxConcurrency")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            swarm_concurrency_val
+                .get("globalMaxConcurrency")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            swarm_concurrency_val
+                .get("berserkMode")
+                .and_then(Value::as_bool)
+                .unwrap_or(false) as u8,
+        );
 
-        let project_version = format!("{pid}:{section_key}:{:016x}", project_hasher.finish());
+        let project_version = format!(
+            "{pid}:{section_key}:g{}-p{total_managed_projects}-r{}-h{}-{}-d{}-{}-dl{}-t{}-a{}-ag{}/{}-{cluster_ver}-pt{}/{patrol_live}/{patrol_max_ts}-ds{}/{design_max_ts}-b{board_len}/{board_mtime_ns}-{conc_ver}",
+            is_global_ceo_scope as u8,
+            root_filter.unwrap_or("-"),
+            opts.history_limit.unwrap_or(0),
+            opts.history_offset,
+            opts.done_limit.unwrap_or(0),
+            opts.done_offset,
+            opts.deliverables_limit.unwrap_or(0),
+            tasks_version,
+            active_set.len(),
+            live_agents_count,
+            registered_agents.len(),
+            patrol_cards.len(),
+            design_sessions.len(),
+        );
         if !boot_check
             && opts.history_offset == 0
             && opts.done_offset == 0
