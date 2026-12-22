@@ -684,19 +684,77 @@ fn op_agent_remove_path((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     })())
 }
 
+fn op_agent_session_create((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    sync_resp(super::json_ok_or_bad_request((|| {
+        let title = opt_trimmed(&body, "title");
+        let kind = opt_trimmed(&body, "kind");
+        st.runtime
+            .create_chat_session(&id, title, kind)
+            .map(|rec| {
+                let sessions = st.runtime.list_sessions_json_for_agent(&id, false, Some(20));
+                json!({
+                    "ok": true,
+                    "sessionId": rec.session_id,
+                    "session": rec,
+                    "sessions": sessions,
+                })
+            })
+            .map_err(err_str)
+    })()))
+}
+
+fn op_agent_session_select((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    sync_resp(super::json_ok_or_bad_request((|| {
+        let sid = req_str(&body, "sessionId")?;
+        st.runtime
+            .select_chat_session(&id, sid)
+            .map(|rec| json!({ "ok": true, "sessionId": rec.session_id, "session": rec }))
+            .map_err(err_str)
+    })()))
+}
+
+fn op_agent_session_rename((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    sync_resp(super::json_ok_or_bad_request((|| {
+        let sid = req_str(&body, "sessionId")?;
+        let title = req_str(&body, "title")?;
+        st.runtime
+            .rename_chat_session(&id, sid, title)
+            .map(|rec| json!({ "ok": true, "sessionId": rec.session_id, "session": rec }))
+            .map_err(err_str)
+    })()))
+}
+
+fn op_agent_session_archive((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    async_op(async move {
+        let sid = match req_str(&body, "sessionId") {
+            Ok(s) => s.to_string(),
+            Err(e) => return super::json_ok_or_bad_request::<String>(Err(e)),
+        };
+        let res = st
+            .runtime
+            .archive_chat_session(&id, &sid)
+            .await
+            .map_err(err_str);
+        super::json_ok_or_bad_request(res)
+    })
+}
+
 fn op_agent_session_remove((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     let seq = opt_u64(&body, "seq").unwrap_or(0);
-    sync_resp(Json(json!({ "ok": st.runtime.remove_chat_seq(&id, seq), "seq": seq })).into_response())
+    let sid = opt_trimmed(&body, "sessionId");
+    sync_resp(Json(json!({ "ok": st.runtime.remove_chat_seq_in_session(&id, sid, seq), "seq": seq })).into_response())
 }
 
 fn op_agent_session_fork((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     let seq = opt_u64(&body, "seq").unwrap_or(0);
-    sync_resp(Json(json!({ "ok": st.runtime.fork_chat_from_seq(&id, seq), "seq": seq })).into_response())
+    let sid = opt_trimmed(&body, "sessionId");
+    sync_resp(Json(json!({ "ok": st.runtime.fork_chat_from_seq_in_session(&id, sid, seq), "seq": seq })).into_response())
 }
 
 fn op_agent_session_rerun((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     async_op(async move {
         let seq = opt_u64(&body, "seq").unwrap_or(0);
+        let sid = opt_trimmed(&body, "sessionId").map(ToString::to_string);
         let input = opt_str(&body, "input").unwrap_or("").to_string();
         let provider_id = opt_trimmed(&body, "providerId").map(ToString::to_string);
         let images: Vec<ha_types::ImageAttachment> = match body.get("images") {
@@ -713,7 +771,14 @@ fn op_agent_session_rerun((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
         let rt = std::sync::Arc::clone(&st.runtime);
         let outcome = super::tasks::run_detached_kernel_call(async move {
             let res = rt
-                .rerun_session_from_seq(&id, seq, &input, provider_id.as_deref(), images)
+                .rerun_session_from_seq_in_session(
+                    &id,
+                    sid.as_deref(),
+                    seq,
+                    &input,
+                    provider_id.as_deref(),
+                    images,
+                )
                 .await;
             if res.is_ok() {
                 let _req_count = rt.record_successful_request();
@@ -1754,6 +1819,10 @@ pub const RESOURCE_OP_CATALOG_ROWS: &[Operation<ResourceOpCall, ResourceOpOutcom
     op_row("agent.runtime", "PauseAndGateState", None, "human_ui_only", op_agent_runtime),
     op_row("agent.add_path", "AgentAllowedPathsAndNicknames", None, "path_required", op_agent_add_path),
     op_row("agent.remove_path", "AgentAllowedPathsAndNicknames", None, "path_required", op_agent_remove_path),
+    op_row("agent.session_create", "Task", None, "human_ui_only", op_agent_session_create),
+    op_row("agent.session_select", "Task", None, "human_ui_only", op_agent_session_select),
+    op_row("agent.session_rename", "Task", None, "human_ui_only", op_agent_session_rename),
+    op_row("agent.session_archive", "Task", None, "human_ui_only", op_agent_session_archive),
     op_row("agent.session_remove", "Task", None, "human_ui_only", op_agent_session_remove),
     op_row("agent.session_fork", "Task", None, "human_ui_only", op_agent_session_fork),
     op_row("agent.session_rerun", "Task", None, "human_ui_only", op_agent_session_rerun),

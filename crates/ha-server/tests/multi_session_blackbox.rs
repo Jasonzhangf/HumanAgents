@@ -1,0 +1,337 @@
+//! HTTP blackbox tests for multi-session & CEO main/sub-session architecture.
+//! Bug: BUG-2026-1221-MULTI-SESSION-AND-CEO-SUBSESSIONS
+
+use ha_config::{install_builtin_skills, resolve_kernel_config, ConfigOverrides};
+use ha_runtime::KernelRuntime;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+async fn spawn_test_server() -> (String, Arc<KernelRuntime>, PathBuf, tokio::task::JoinHandle<()>) {
+    let base = PathBuf::from("/Volumes/extension/tmp/humanagent");
+    std::fs::create_dir_all(&base).unwrap();
+    let dir = base.join(format!("ha-multi-session-bb-{}", uuid::Uuid::new_v4().simple()));
+    let ui_dir = dir.join("ui");
+    std::fs::create_dir_all(&ui_dir).unwrap();
+    std::fs::write(ui_dir.join("index.html"), "<!doctype html>").unwrap();
+    install_builtin_skills(&dir);
+
+    let cfg = resolve_kernel_config(Some(ConfigOverrides {
+        data_root: Some(dir.clone()),
+        provider: Some("fake".into()),
+        ..Default::default()
+    }));
+    let rt = KernelRuntime::new(cfg, true);
+    let app = ha_server::build_router_with_options(
+        Arc::clone(&rt),
+        Some(ui_dir),
+        Arc::new(ha_server::auth::AllowAllPolicy),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        if let Err(err) = axum::serve(listener, app).await {
+            eprintln!("test server error: {err}");
+        }
+    });
+    (format!("http://{addr}"), rt, dir, handle)
+}
+
+#[tokio::test]
+async fn ceo_keeps_unique_main_supports_side_subsessions_and_new_resets_current() {
+    let (base, _rt, dir, srv) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    // Send a message to CEO default (main)
+    let r1: Value = client
+        .post(format!("{base}/api/chat"))
+        .json(&json!({ "agentKey": "global:ceo", "input": "主规划第一条消息" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r1["sessionId"].as_str(), Some("main"));
+
+    // Create sub-session via /side
+    let side_res: Value = client
+        .post(format!("{base}/api/chat"))
+        .json(&json!({ "agentKey": "global:ceo", "input": "/side 专项子规划" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sub_id = side_res["decision"]["sessionId"]
+        .as_str()
+        .expect("/side must return sessionId")
+        .to_string();
+    assert_ne!(sub_id, "main");
+    assert_eq!(side_res["sessionId"].as_str(), Some(sub_id.as_str()));
+
+    // Post message inside sub-session
+    client
+        .post(format!("{base}/api/chat"))
+        .json(&json!({
+            "agentKey": "global:ceo",
+            "sessionId": sub_id,
+            "input": "子规划里的消息"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    // Omitting sessionId on CEO MUST still return "main"
+    let default_hist: Value = client
+        .get(format!("{base}/api/chat/history?agentKey=global:ceo"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(default_hist["sessionId"].as_str(), Some("main"));
+    let sessions = default_hist["sessions"].as_array().expect("sessions array");
+    assert!(sessions.iter().any(|s| s["sessionId"] == "main" && s["isMain"] == true));
+    assert!(sessions.iter().any(|s| s["sessionId"] == sub_id && s["isSubSession"] == true));
+
+    // Archiving CEO "main" must be rejected
+    let arch_main = client
+        .post(format!("{base}/api/op/agent/global:ceo"))
+        .json(&json!({ "op": "session_archive", "sessionId": "main" }))
+        .send()
+        .await
+        .unwrap();
+    assert!(!arch_main.status().is_success(), "archiving CEO main must fail");
+
+    // CEO /new resets current session (sub_id) instead of creating another session
+    let ceo_new: Value = client
+        .post(format!("{base}/api/chat"))
+        .json(&json!({
+            "agentKey": "global:ceo",
+            "sessionId": sub_id,
+            "input": "/new"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ceo_new["decision"]["command"].as_str(), Some("new"));
+    let list_after_new: Value = client
+        .get(format!("{base}/api/query/agent/sessions?agentKey=global:ceo"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        list_after_new["sessions"].as_array().unwrap().len(),
+        sessions.len(),
+        "CEO /new resets current session instead of adding a new session"
+    );
+
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn explicit_and_tech_master_support_multi_session_retention_and_last_active_default() {
+    let (base, _rt, dir, srv) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    for agent_key in ["proj-ms:explicit", "proj-ms:tech_master"] {
+        // Legacy/initial message lands in "main"
+        let m1: Value = client
+            .post(format!("{base}/api/chat"))
+            .json(&json!({ "agentKey": agent_key, "input": "旧会话内容" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let s1 = m1["sessionId"].as_str().unwrap().to_string();
+
+        let t1_id = m1["task"]["taskId"].as_str().map(str::to_string);
+
+        // /new opens a brand new session while preserving old session
+        let new_res: Value = client
+            .post(format!("{base}/api/chat"))
+            .json(&json!({ "agentKey": agent_key, "sessionId": s1, "input": "/new 新话题" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let s2 = new_res["decision"]["sessionId"]
+            .as_str()
+            .expect("/new must return new sessionId")
+            .to_string();
+        assert_ne!(s1, s2);
+
+        let m2: Value = client
+            .post(format!("{base}/api/chat"))
+            .json(&json!({ "agentKey": agent_key, "sessionId": s2, "input": "新会话内容" }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let t2_id = m2["task"]["taskId"].as_str().map(str::to_string);
+        if let (Some(a), Some(b)) = (&t1_id, &t2_id) {
+            assert_ne!(a, b, "session s2 must NOT reuse session s1's task");
+        }
+        assert_eq!(m2["sessionId"].as_str(), Some(s2.as_str()));
+
+        // Default open (omitting sessionId) returns last active session (s2)
+        let def_hist: Value = client
+            .get(format!("{base}/api/chat/history?agentKey={agent_key}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(def_hist["sessionId"].as_str(), Some(s2.as_str()));
+
+        // Both s1 and s2 remain listed
+        let sessions = def_hist["sessions"].as_array().expect("sessions array");
+        assert!(sessions.iter().any(|s| s["sessionId"] == s1));
+        assert!(sessions.iter().any(|s| s["sessionId"] == s2));
+
+        // Selecting s1 updates default last active back to s1 and preserves old messages
+        client
+            .post(format!("{base}/api/op/agent/{agent_key}"))
+            .json(&json!({ "op": "session_select", "sessionId": s1 }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let reopened: Value = client
+            .get(format!("{base}/api/chat/history?agentKey={agent_key}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reopened["sessionId"].as_str(), Some(s1.as_str()));
+        let joined = reopened["messages"].to_string();
+        assert!(joined.contains("旧会话内容"));
+        assert!(!joined.contains("新会话内容"));
+
+        // /clear only clears s1, not s2
+        client
+            .post(format!("{base}/api/chat"))
+            .json(&json!({ "agentKey": agent_key, "sessionId": s1, "input": "/clear" }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let s2_hist: Value = client
+            .get(format!("{base}/api/chat/history?agentKey={agent_key}&sessionId={s2}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(s2_hist["messages"].to_string().contains("新会话内容"));
+    }
+
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn legacy_chat_journal_hydrates_as_main_and_sub_session_conclusion_routes_back() {
+    let (base, _rt, dir, srv) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    // Seed legacy chat/<safe_agent_key>.jsonl without chat-sessions.json
+    let legacy_path = dir.join("chat").join("proj-leg_explicit.jsonl");
+    if let Some(parent) = legacy_path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let line = json!({
+        "seq": 1,
+        "ts": "2026-12-20T10:00:00Z",
+        "kind": "chat.message",
+        "data": { "role": "user", "content": "历史遗留消息" }
+    });
+    std::fs::write(&legacy_path, format!("{line}\n")).unwrap();
+
+    let hist: Value = client
+        .get(format!("{base}/api/chat/history?agentKey=proj-leg:explicit"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(hist["sessionId"].as_str(), Some("main"));
+    assert!(hist["messages"].to_string().contains("历史遗留消息"));
+    let sessions = hist["sessions"].as_array().expect("sessions array");
+    assert!(sessions.iter().any(|s| s["sessionId"] == "main" && s["isMain"] == true));
+
+    // Create CEO sub-session, dispatch a message, verify conclusion lands in sub-session, not main
+    let side_res: Value = client
+        .post(format!("{base}/api/chat"))
+        .json(&json!({ "agentKey": "global:ceo", "input": "/side 路由验证子规划" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sub_id = side_res["decision"]["sessionId"].as_str().unwrap().to_string();
+
+    let sub_msg: Value = client
+        .post(format!("{base}/api/chat"))
+        .json(&json!({ "agentKey": "global:ceo", "sessionId": sub_id, "input": "子规划专属指令" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sub_msg["sessionId"].as_str(), Some(sub_id.as_str()));
+
+    // Wait briefly for fake turn conclusion
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+
+    let main_hist: Value = client
+        .get(format!("{base}/api/chat/history?agentKey=global:ceo&sessionId=main"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sub_hist: Value = client
+        .get(format!("{base}/api/chat/history?agentKey=global:ceo&sessionId={sub_id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(sub_hist["messages"].to_string().contains("子规划专属指令"));
+    assert!(!main_hist["messages"].to_string().contains("子规划专属指令"));
+
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

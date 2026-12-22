@@ -968,6 +968,7 @@ pub enum SessionSlashCommandKind {
     Compact,
     Clear,
     New,
+    Side,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1004,7 +1005,13 @@ pub const SESSION_SLASH_COMMAND_TABLE: &[SessionSlashCommandRule] = &[
         literal: "/new",
         command: "new",
         kind: SessionSlashCommandKind::New,
-        description: "开启一个新的会话轮次边界",
+        description: "开启新会话（项目角色保留旧会话；CEO 归档并重置当前会话）",
+    },
+    SessionSlashCommandRule {
+        literal: "/side",
+        command: "side",
+        kind: SessionSlashCommandKind::Side,
+        description: "在 CEO 下开启独立子会话（主会话保留不变）",
     },
 ];
 

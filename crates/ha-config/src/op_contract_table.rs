@@ -1663,20 +1663,41 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
         &[req("path", Str, "")],
     ),
     http_op(
+        "agent.session_create",
+        "human_ui_only",
+        &[opt("title", Str, ""), opt("kind", Str, "")],
+    ),
+    http_op(
+        "agent.session_select",
+        "human_ui_only",
+        &[req("sessionId", Str, "")],
+    ),
+    http_op(
+        "agent.session_rename",
+        "human_ui_only",
+        &[req("sessionId", Str, ""), req("title", Str, "")],
+    ),
+    http_op(
+        "agent.session_archive",
+        "human_ui_only",
+        &[req("sessionId", Str, "")],
+    ),
+    http_op(
         "agent.session_remove",
         "human_ui_only",
-        &[opt("seq", Int, "")],
+        &[opt("seq", Int, ""), opt("sessionId", Str, "")],
     ),
     http_op(
         "agent.session_fork",
         "human_ui_only",
-        &[opt("seq", Int, "")],
+        &[opt("seq", Int, ""), opt("sessionId", Str, "")],
     ),
     http_op(
         "agent.session_rerun",
         "human_ui_only",
         &[
             opt("seq", Int, ""),
+            opt("sessionId", Str, ""),
             opt("input", Str, ""),
             opt("providerId", Str, ""),
             opt("images", ObjArray(IMAGE_ATTACHMENT_PARAMS), ""),

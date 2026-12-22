@@ -134,6 +134,7 @@ fn intake_parses_and_settles_amend_separately_from_steer() {
         .run(
             &ctx,
             IntakeSettlementRequest(Box::new(IntakeSettlementRequestBody {
+                session_id: None,
                 agent,
                 user_text: "补充：还要兼容移动窄屏".to_string(),
                 images: vec![],

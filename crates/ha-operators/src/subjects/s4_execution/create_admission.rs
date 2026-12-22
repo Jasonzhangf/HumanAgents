@@ -401,12 +401,14 @@ fn control_plane_reuse_route(
     target_proj: Option<&str>,
     pending_cross_ticket: bool,
 ) -> Result<Option<TaskCreateRoute>, KernelError> {
+    let target_sid = ha_types::normalize_session_id(inp.session_id.as_deref());
     let is_for_target = |t: &&TaskSnapshot| {
         !t.archived
             && !t.is_design_member()
             && !t.is_memory_background()
             && !t.is_system_wakeup_or_diagnostic()
             && t.agent_key.as_deref() == Some(target_key)
+            && ha_types::normalize_session_id(t.session_id.as_deref()) == target_sid
             && target_proj
                 .map(|p| t.project_id.as_deref() == Some(p))
                 .unwrap_or(true)

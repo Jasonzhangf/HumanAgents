@@ -42,6 +42,11 @@ pub struct StreamCanvasViewModel<'a> {
     pub hosts: &'a [DiscoveredHostNode],
     pub auth_issue: Option<RemoteAuthIssueKind>,
     pub active_agent_key: &'a str,
+    pub active_session_id: &'a str,
+    pub session_strip_visible: bool,
+    pub session_strip_is_ceo: bool,
+    pub session_strip_items: Vec<crate::store::ChatSessionSummary>,
+    pub session_filter_query: &'a str,
     pub header_title: String,
     pub header_subtitle: String,
     pub startup_gate_reason: Option<&'a str>,
@@ -230,11 +235,20 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
             && (t.agent_key.as_deref() == Some(store.active_agent_key.as_str())
                 || t.current_owner.as_deref() == Some(store.active_agent_key.as_str()))
     });
+    let active_slot_key = store.active_session_slot_key();
     let has_older_chat = store
         .chat_has_more
-        .get(&store.active_agent_key)
+        .get(&active_slot_key)
         .copied()
         .unwrap_or(false);
+    let session_strip_is_ceo = store.is_ceo_agent_key(&store.active_agent_key);
+    let session_strip_visible = store.scene != PrimaryScene::ImplicitReadonlyDrill
+        && (session_strip_is_ceo || store.is_multi_session_agent_key(&store.active_agent_key));
+    let session_strip_items = if session_strip_visible {
+        store.sessions_for_agent(&store.active_agent_key)
+    } else {
+        Vec::new()
+    };
 
     let session_active_intakes: Vec<&ActiveIntakeEntry> = store
         .active_intakes
@@ -264,6 +278,11 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         hosts: &store.hosts,
         auth_issue: store.auth_issue,
         active_agent_key: &store.active_agent_key,
+        active_session_id: &store.active_session_id,
+        session_strip_visible,
+        session_strip_is_ceo,
+        session_strip_items,
+        session_filter_query: &store.session_filter_query,
         header_title,
         header_subtitle,
         startup_gate_reason: store.startup_gate_reason.as_deref(),
@@ -1497,6 +1516,65 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                 render_chip_btn_strip(&nav),
             ));
         }
+    }
+
+    if vm.session_strip_visible {
+        let q = vm.session_filter_query.trim().to_ascii_lowercase();
+        let filtered: Vec<&crate::store::ChatSessionSummary> = vm
+            .session_strip_items
+            .iter()
+            .filter(|s| {
+                q.is_empty()
+                    || s.title.to_ascii_lowercase().contains(&q)
+                    || s.session_id.to_ascii_lowercase().contains(&q)
+            })
+            .take(12)
+            .collect();
+        let create_kind = if vm.session_strip_is_ceo { "sub" } else { "new" };
+        let create_label = if vm.session_strip_is_ceo { "+ 子会话" } else { "+ 新会话" };
+        out.push_str(r#"<div class="v2-sess-strip" aria-label="最近会话筛选"><div class="v2-sess-chips">"#);
+        for s in filtered {
+            let is_act = s.session_id == vm.active_session_id;
+            let act_cls = if is_act { " is-active" } else { "" };
+            let label = if s.is_main && vm.session_strip_is_ceo {
+                "主会话"
+            } else if s.title.trim().is_empty() {
+                s.session_id.as_str()
+            } else {
+                s.title.as_str()
+            };
+            let dot = if s.has_live_task {
+                r#"<span class="dot live"></span>"#
+            } else {
+                ""
+            };
+            let arch = if !(vm.session_strip_is_ceo && s.is_main) {
+                format!(
+                    r#"<button type="button" class="v2-sess-chip-arch" data-archive-chat-session="{}" data-chat-agent-key="{}" aria-label="归档会话" title="归档会话">×</button>"#,
+                    escape_html(&s.session_id),
+                    escape_html(vm.active_agent_key),
+                )
+            } else {
+                String::new()
+            };
+            out.push_str(&format!(
+                r#"<div class="v2-sess-chip{act_cls}"><button type="button" class="v2-sess-chip-btn" data-select-chat-session="{}" data-chat-agent-key="{}">{dot}<span>{}</span></button>{arch}</div>"#,
+                escape_html(&s.session_id),
+                escape_html(vm.active_agent_key),
+                escape_html(label),
+            ));
+        }
+        out.push_str(&format!(
+            r#"<button type="button" class="v2-sess-chip-create" data-create-chat-session="{}" data-create-session-kind="{create_kind}">{create_label}</button></div>"#,
+            escape_html(vm.active_agent_key),
+        ));
+        if vm.session_strip_items.len() > 5 {
+            out.push_str(&format!(
+                r#"<input type="search" class="v2-sess-filter" data-session-filter-input="1" placeholder="筛选会话…" value="{}" aria-label="筛选会话" />"#,
+                escape_html(vm.session_filter_query),
+            ));
+        }
+        out.push_str("</div>");
     }
 
     if vm.auth_issue.is_some() {

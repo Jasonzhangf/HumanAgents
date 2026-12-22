@@ -32,9 +32,13 @@ pub fn on_prompt_submitted(
     }
 
     let ak = store.active_agent_key.clone();
-    let mut body = String::with_capacity(prompt_body.len() + 192);
+    let mut body = String::with_capacity(prompt_body.len() + 224);
     body.push_str("{\"agentKey\":");
     body.push_str(&q(&ak));
+    if !store.active_session_id.trim().is_empty() {
+        body.push_str(",\"sessionId\":");
+        body.push_str(&q(store.active_session_id.trim()));
+    }
     if let Some(tref) = target_ref {
         body.push_str(",\"taskId\":");
         body.push_str(&q(&tref.task_id));
@@ -84,6 +88,54 @@ pub fn on_prompt_submitted(
     }
     body.push('}');
     push_post_raw(store, "chat_send", "api/chat", "chat.send", body);
+}
+
+pub fn on_chat_session_selected(store: &mut UiV2AppStore, agent_key: &str, session_id: &str) {
+    if !store.live_sync_enabled {
+        return;
+    }
+    push_op_json(
+        store,
+        &format!("op:agent.session_select:{agent_key}"),
+        "agent",
+        agent_key,
+        "session_select",
+        &format!("\"sessionId\":{}", q(session_id)),
+    );
+    queue_session_hydration(store, agent_key);
+}
+
+pub fn on_chat_session_created(store: &mut UiV2AppStore, agent_key: &str, kind: &str) {
+    if !store.live_sync_enabled {
+        return;
+    }
+    let clean_kind = if kind.trim().is_empty() {
+        if store.is_ceo_agent_key(agent_key) { "sub" } else { "new" }
+    } else {
+        kind.trim()
+    };
+    push_op_json(
+        store,
+        &format!("op:agent.session_create:{agent_key}"),
+        "agent",
+        agent_key,
+        "session_create",
+        &format!("\"kind\":{}", q(clean_kind)),
+    );
+}
+
+pub fn on_chat_session_archived(store: &mut UiV2AppStore, agent_key: &str, session_id: &str) {
+    if !store.live_sync_enabled {
+        return;
+    }
+    push_op_json(
+        store,
+        &format!("op:agent.session_archive:{agent_key}"),
+        "agent",
+        agent_key,
+        "session_archive",
+        &format!("\"sessionId\":{}", q(session_id)),
+    );
 }
 
 pub fn on_turbo_toggled(store: &mut UiV2AppStore) {
@@ -709,16 +761,55 @@ pub fn ingest_http_response(
     } else if tag.starts_with("op:chat_queue.") {
         let ak = store.active_agent_key.clone();
         let enc = urlencode_component(&ak);
-        push_get_effect(
-            store,
-            &format!("chat_queue:{ak}"),
-            &format!("chat/queue?agentKey={enc}"),
-        );
+        let sid_opt = (!store.active_session_id.trim().is_empty())
+            .then(|| store.active_session_id.clone());
+        let queue_url = match sid_opt.as_deref() {
+            Some(sid) => format!("chat/queue?agentKey={enc}&sessionId={}", urlencode_component(sid)),
+            None => format!("chat/queue?agentKey={enc}"),
+        };
+        push_get_effect(store, &format!("chat_queue:{ak}"), &queue_url);
         push_get_effect(
             store,
             &format!("chat:{ak}"),
-            &format!("api/chat/history?agentKey={enc}&limit={SESSION_INITIAL_TAIL_LIMIT}"),
+            &chat_history_url(&ak, sid_opt.as_deref(), SESSION_INITIAL_TAIL_LIMIT),
         );
+    } else if tag.starts_with("op:agent.session_create:") {
+        let ak = tag.strip_prefix("op:agent.session_create:").unwrap_or(&store.active_agent_key).to_string();
+        if let Some(arr) = val.get("sessions").and_then(Value::as_array) {
+            store
+                .sessions_by_agent
+                .insert(ak.clone(), parse_session_summary_list(arr));
+        }
+        if let Some(sid) = str_or(&val, "sessionId", "session_id") {
+            let norm_sid = ha_types::normalize_session_id(Some(sid));
+            store.active_agent_key = ak.clone();
+            store.active_session_id = norm_sid.clone();
+            if !store.is_ceo_agent_key(&ak) {
+                store.active_session_by_agent.insert(ak.clone(), norm_sid);
+            }
+        }
+        queue_session_hydration(store, &ak);
+    } else if tag.starts_with("op:agent.session_archive:") {
+        let ak = tag.strip_prefix("op:agent.session_archive:").unwrap_or(&store.active_agent_key).to_string();
+        let archived_sid = str_or(&val, "archivedSessionId", "sessionId").map(str::to_string);
+        if let Some(next_sid) = str_or(&val, "nextSessionId", "next_session_id") {
+            if store.active_agent_key == ak && archived_sid.as_deref() == Some(store.active_session_id.as_str()) {
+                let norm_next = ha_types::normalize_session_id(Some(next_sid));
+                store.active_session_id = norm_next.clone();
+                if !store.is_ceo_agent_key(&ak) {
+                    store.active_session_by_agent.insert(ak.clone(), norm_next);
+                }
+            }
+        }
+        let enc = urlencode_component(&ak);
+        push_get_effect(
+            store,
+            &format!("agent_sessions:{ak}"),
+            &format!("agent/sessions?agentKey={enc}&limit=30"),
+        );
+        queue_session_hydration(store, &ak);
+    } else if tag == "agent_sessions" || tag.starts_with("agent_sessions:") {
+        hydrate_agent_sessions_map(store, &val);
     } else if tag.starts_with("op:agent.")
         || tag.starts_with("op:ticket.")
         || tag.starts_with("op:task.")
@@ -880,11 +971,11 @@ pub fn ingest_sse_event(
             );
             push_get_effect(store, "approvals", "api/approvals/inbox");
             let ak = store.active_agent_key.clone();
-            let enc = urlencode_component(&ak);
+            let sid = store.active_session_id.clone();
             push_get_effect(
                 store,
                 &format!("chat:{ak}"),
-                &format!("api/chat/history?agentKey={enc}&limit={SESSION_INITIAL_TAIL_LIMIT}"),
+                &chat_history_url(&ak, Some(&sid), SESSION_INITIAL_TAIL_LIMIT),
             );
             queue_active_session_live_journal(store);
         } else if kind.starts_with("intake.") {
@@ -911,16 +1002,18 @@ pub fn ingest_sse_event(
             ) || pending_for_ak
             {
                 let enc = urlencode_component(&ak);
+                let sid = store.active_session_id.clone();
                 push_get_effect(
                     store,
                     &format!("chat:{ak}"),
-                    &format!("api/chat/history?agentKey={enc}&limit={SESSION_INITIAL_TAIL_LIMIT}"),
+                    &chat_history_url(&ak, Some(&sid), SESSION_INITIAL_TAIL_LIMIT),
                 );
                 if stage == "queued" {
+                    let sid_q = format!("&sessionId={}", urlencode_component(&sid));
                     push_get_effect(
                         store,
                         &format!("chat_queue:{ak}"),
-                        &format!("chat/queue?agentKey={enc}"),
+                        &format!("chat/queue?agentKey={enc}{sid_q}"),
                     );
                 }
             }
@@ -956,9 +1049,24 @@ pub fn ingest_sse_event(
                 "runtime_status",
                 "api/runtime/status?includeTasks=true&limit=150",
             );
+        } else if kind == "session.updated" {
+            let ev_ak = str_or(&val, "agentKey", "agent_key")
+                .or_else(|| val.get("data").and_then(|d| str_or(d, "agentKey", "agent_key")));
+            if let Some(ak) = ev_ak {
+                let enc = urlencode_component(ak);
+                push_get_effect(
+                    store,
+                    &format!("agent_sessions:{ak}"),
+                    &format!("agent/sessions?agentKey={enc}&limit=30"),
+                );
+            } else {
+                push_get_effect(store, "agent_sessions", "agent/sessions?limit=30");
+            }
         } else if kind.starts_with("chat.") {
             let ev_ak = str_or(&val, "agentKey", "agent_key")
                 .or_else(|| val.get("data").and_then(|d| str_or(d, "agentKey", "agent_key")));
+            let ev_sid = str_or(&val, "sessionId", "session_id")
+                .or_else(|| val.get("data").and_then(|d| str_or(d, "sessionId", "session_id")));
             let target_ak = match ev_ak {
                 Some(ak) if ak == store.active_agent_key => Some(ak.to_string()),
                 None => Some(store.active_agent_key.clone()),
@@ -966,17 +1074,27 @@ pub fn ingest_sse_event(
             };
             if let Some(ak) = target_ak {
                 let enc = urlencode_component(&ak);
-                if kind.starts_with("chat.queue") {
+                let matches_active_sid = ev_sid.is_none_or(|s| {
+                    ha_types::normalize_session_id(Some(s)) == store.active_session_id
+                });
+                if !matches_active_sid {
+                    push_get_effect(
+                        store,
+                        &format!("agent_sessions:{ak}"),
+                        &format!("agent/sessions?agentKey={enc}&limit=30"),
+                    );
+                } else if kind.starts_with("chat.queue") {
+                    let sid_q = format!("&sessionId={}", urlencode_component(&store.active_session_id));
                     push_get_effect(
                         store,
                         &format!("chat_queue:{ak}"),
-                        &format!("chat/queue?agentKey={enc}"),
+                        &format!("chat/queue?agentKey={enc}{sid_q}"),
                     );
                 } else {
                     push_get_effect(
                         store,
                         &format!("chat:{ak}"),
-                        &format!("api/chat/history?agentKey={enc}&limit={SESSION_INITIAL_TAIL_LIMIT}"),
+                        &chat_history_url(&ak, Some(&store.active_session_id), SESSION_INITIAL_TAIL_LIMIT),
                     );
                 }
             }
@@ -1027,11 +1145,11 @@ pub fn ingest_sse_event(
                     | "task.completed"
             ) || pending_for_ak
             {
-                let enc = urlencode_component(&ak);
+                let sid = store.active_session_id.clone();
                 push_get_effect(
                     store,
                     &format!("chat:{ak}"),
-                    &format!("api/chat/history?agentKey={enc}&limit={SESSION_INITIAL_TAIL_LIMIT}"),
+                    &chat_history_url(&ak, Some(&sid), SESSION_INITIAL_TAIL_LIMIT),
                 );
             }
             if kind.contains("approval") {

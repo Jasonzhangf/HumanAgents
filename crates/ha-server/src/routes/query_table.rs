@@ -504,9 +504,24 @@ fn q_zterm_sessions((st, q): ResourceQueryCall) -> QueryFuture {
     })
 }
 
+fn q_agent_sessions((st, q): ResourceQueryCall) -> QueryFuture {
+    sync_json(|| {
+        let include_archived = bool_q(&q, "includeArchived");
+        let limit = opt_q(&q, "limit").and_then(|s| s.parse::<usize>().ok());
+        st.runtime.list_sessions_json_for_scope(
+            opt_q(&q, "agentKey"),
+            opt_q(&q, "projectId"),
+            include_archived,
+            limit,
+        )
+    })
+}
+
 fn q_chat_queue((st, q): ResourceQueryCall) -> QueryFuture {
     sync_json(|| {
-        let items = st.runtime.list_queued_prompts(opt_q(&q, "agentKey"));
+        let items = st
+            .runtime
+            .list_queued_prompts_for_session(opt_q(&q, "agentKey"), opt_q(&q, "sessionId"));
         json!({
             "ok": true,
             "busyInputMode": st.runtime.busy_input_mode(),
@@ -649,7 +664,8 @@ pub const RESOURCE_QUERY_ROUTES: &[ResourceQueryRouteRow] = &[
     q_row("zterm.deliveries", "ClusterNodeState", None, "readonly_query", &[], q_zterm_deliveries),
     q_row("zterm.file_hub", "ClusterNodeState", None, "readonly_query", &[], q_zterm_file_hub),
     q_row("zterm.sessions", "ClusterNodeState", None, "readonly_query", &["device"], q_zterm_sessions),
-    q_row("chat.queue", "QueuedPrompt", None, "readonly_query", &["agentKey"], q_chat_queue),
+    q_row("agent.sessions", "Task", None, "readonly_query", &["agentKey", "projectId", "includeArchived", "limit"], q_agent_sessions),
+    q_row("chat.queue", "QueuedPrompt", None, "readonly_query", &["agentKey", "sessionId"], q_chat_queue),
     q_row("patrol.jobs", "PatrolJob", None, "readonly_query", &["projectId"], q_patrol_jobs),
     q_row("vault.list", "MachineVault", None, "redacted_vault_readonly", &[], q_vault_list),
     q_row("tech_master_evolution.status", "TechMasterEvolution", None, "readonly_query", &[], q_tech_master_evolution_status),

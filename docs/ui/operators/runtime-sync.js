@@ -133,6 +133,32 @@ export function createRuntimeSyncController({
     }
   };
 
+  function syncSessionsMap(agentKey, sessions) {
+    if (!agentKey || !Array.isArray(sessions)) return false;
+    if (!(state.sessionsByAgent instanceof Map)) state.sessionsByAgent = new Map();
+    const prev = state.sessionsByAgent.get(agentKey);
+    const prevSig = Array.isArray(prev)
+      ? prev.map((s) => `${s.sessionId}:${s.title}:${s.updatedAt}:${s.messageCount}:${s.hasLiveTask ? 1 : 0}`).join('|')
+      : '';
+    const nextSig = sessions
+      .map((s) => `${s.sessionId}:${s.title}:${s.updatedAt}:${s.messageCount}:${s.hasLiveTask ? 1 : 0}`)
+      .join('|');
+    state.sessionsByAgent.set(agentKey, sessions);
+    return prevSig !== nextSig;
+  }
+
+  function hydrateAllAgentSessions(guard = null) {
+    return apiClient.getAgentSessions({ limit: 30 }).then((res) => {
+      if (guard && !isNavGuardCurrent(state, guard)) return;
+      if (!res || res.aborted || !res.byAgent || typeof res.byAgent !== 'object') return;
+      let changed = false;
+      for (const [ak, list] of Object.entries(res.byAgent)) {
+        if (syncSessionsMap(ak, list)) changed = true;
+      }
+      if (changed) void appRenderer.schedule(['sidebar', 'main']);
+    }).catch(() => {});
+  }
+
   function commitHydratedChatResponse(agentKey, chatRes, dirtySet = null) {
     if (!chatRes || chatRes.aborted || !agentKey) return;
     const commitPlan = UiBootTierPlanChip.evaluateChatCommit({
@@ -143,6 +169,23 @@ export function createRuntimeSyncController({
       hasDirtySet: Boolean(dirtySet),
     });
     if (commitPlan.action === 'drop_stale_agent') return;
+    if (Array.isArray(chatRes.sessions)) {
+      const sessionsChanged = syncSessionsMap(agentKey, chatRes.sessions);
+      if (sessionsChanged && dirtySet) {
+        dirtySet.add('sidebar');
+        dirtySet.add('main');
+      }
+    }
+    if (agentKey === state.agentKey && chatRes.sessionId) {
+      const nextSid = String(chatRes.sessionId).trim();
+      if (nextSid && state.activeSessionId !== nextSid) {
+        state.activeSessionId = nextSid;
+        if (dirtySet) {
+          dirtySet.add('sidebar');
+          dirtySet.add('main');
+        }
+      }
+    }
     if (!state.chatHistoryMetaByAgent) state.chatHistoryMetaByAgent = new Map();
     const prevMeta = state.chatHistoryMetaByAgent.get(agentKey) || {};
     state.chatHistoryMetaByAgent.set(agentKey, {
@@ -304,12 +347,13 @@ export function createRuntimeSyncController({
     const dirty = new Set();
     try {
       const loadSpec = resolveActiveModuleLoadSpec({ viewMode: state.viewMode, activePanel: state.activePanel });
+      const reqSessionId = state.activeSessionId || '';
       const [chatRes, queueRes] = await Promise.all([
         (needsChat && loadSpec.fetchChatHistory)
-          ? apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit }).catch(() => null)
+          ? apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit, sessionId: reqSessionId }).catch(() => null)
           : Promise.resolve(null),
         needsQueue
-          ? apiClient.getChatQueue(guard.agentKey).catch(() => null)
+          ? apiClient.getChatQueue(guard.agentKey, reqSessionId || null).catch(() => null)
           : Promise.resolve(null),
       ]);
       if (!isNavGuardCurrent(state, guard, { checkAgent: true })) return;
@@ -474,7 +518,7 @@ export function createRuntimeSyncController({
       }
 
       if (plan.loadVisibleChat && guard.agentKey) {
-        const chatRes = await apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit }).catch(() => null);
+        const chatRes = await apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit, sessionId: state.activeSessionId || '' }).catch(() => null);
         if (!isNavGuardCurrent(state, guard, { checkAgent: true })) return;
         commitHydratedChatResponse(guard.agentKey, chatRes, dirty);
       }
@@ -581,6 +625,8 @@ export function createRuntimeSyncController({
       if (changed) void appRenderer.schedule(['sidebar']);
     });
 
+    void hydrateAllAgentSessions(guard);
+
     void Promise.all([
       apiClient.getMemoryPending({ summaryOnly: true }).catch(() => null),
       nodePool.discoverNodes().catch(() => []),
@@ -622,6 +668,19 @@ export function createRuntimeSyncController({
   }
 
   const SSE_SPECIAL_EVENT_HANDLER_TABLE = {
+    'session.updated': ({ parsed }) => {
+      const ak = String(parsed?.data?.agentKey || '').trim();
+      if (!ak) {
+        void hydrateAllAgentSessions();
+        return;
+      }
+      void apiClient.getAgentSessions({ agentKey: ak, limit: 30 }).then((res) => {
+        if (res && !res.aborted && Array.isArray(res.sessions)) {
+          syncSessionsMap(ak, res.sessions);
+          void appRenderer.schedule(['sidebar', 'main']);
+        }
+      }).catch(() => {});
+    },
     'vault.credential_required': ({ parsed }) => {
       const p = parsed?.data;
       if (!p) return;
@@ -688,26 +747,44 @@ export function createRuntimeSyncController({
         const data = parsed?.data || parsed || {};
         const deltaAction = resolveSseDeltaAction(kind);
         if (deltaAction) {
-          const intakePlan = UiSseIntakeChip.evaluate({
-            hidden: Boolean(document.hidden),
-            deltaAction,
-            kind,
-            taskId: parsed?.data?.taskId || parsed?.taskId || '',
-            eventAgentKey: parsed?.data?.agentKey || '',
-            activeAgentKey: state.agentKey || '',
-            eventProjectId: parsed?.data?.projectId || '',
-            activeProjectId: state.projId || 'global',
-            activePanel: state.activePanel,
-            viewMode: state.viewMode,
-            invalidateChatSession: Boolean(
-              parsed?.data?.rollbackBeforeSeq
-              || parsed?.data?.cleared
-              || parsed?.data?.newSession
-              || parsed?.data?.isCompactionSummary,
-            ),
-            hasLiveActivity: Boolean(data.lastExecutionAt || data.lastActivityAt || data.liveStats),
-          });
-          enactIntakePlan(intakePlan, { parsed });
+          const eventSid = String(parsed?.data?.sessionId || '').trim();
+          const activeSid = String(state.activeSessionId || 'main').trim();
+          const eventAk = String(parsed?.data?.agentKey || '').trim();
+          if (
+            kind === 'chat.message'
+            && eventSid
+            && eventAk
+            && eventAk === state.agentKey
+            && eventSid !== activeSid
+          ) {
+            void apiClient.getAgentSessions({ agentKey: eventAk, limit: 30 }).then((res) => {
+              if (res && !res.aborted && Array.isArray(res.sessions)) {
+                syncSessionsMap(eventAk, res.sessions);
+                void appRenderer.schedule(['sidebar', 'main']);
+              }
+            }).catch(() => {});
+          } else {
+            const intakePlan = UiSseIntakeChip.evaluate({
+              hidden: Boolean(document.hidden),
+              deltaAction,
+              kind,
+              taskId: parsed?.data?.taskId || parsed?.taskId || '',
+              eventAgentKey: eventAk,
+              activeAgentKey: state.agentKey || '',
+              eventProjectId: parsed?.data?.projectId || '',
+              activeProjectId: state.projId || 'global',
+              activePanel: state.activePanel,
+              viewMode: state.viewMode,
+              invalidateChatSession: Boolean(
+                parsed?.data?.rollbackBeforeSeq
+                || parsed?.data?.cleared
+                || parsed?.data?.newSession
+                || parsed?.data?.isCompactionSummary,
+              ),
+              hasLiveActivity: Boolean(data.lastExecutionAt || data.lastActivityAt || data.liveStats),
+            });
+            enactIntakePlan(intakePlan, { parsed });
+          }
         }
         const customWinEvent = resolveSseWindowEvent(kind);
         if (customWinEvent) {
@@ -825,13 +902,14 @@ export function createRuntimeSyncController({
       let fetchedAgentKey = state.agentKey || null;
 
       if (fetchedAgentKey) {
+        const reqSid = state.activeSessionId || '';
         [wsRes, chatRes, queueRes, liveRes, snapRes] = await Promise.all([
           apiClient.getWorkspaces(),
           tierPlan.loadChatInTier1
-            ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit }).catch(() => null)
+            ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit, sessionId: reqSid }).catch(() => null)
             : Promise.resolve(null),
           tierPlan.loadChatInTier1
-            ? apiClient.getChatQueue(fetchedAgentKey).catch(() => null)
+            ? apiClient.getChatQueue(fetchedAgentKey, reqSid || null).catch(() => null)
             : Promise.resolve(null),
           apiClient.getLiveness(),
           apiClient.getStateSnapshot({ activeLimit: loadSpec.taskLimit }),
@@ -853,9 +931,10 @@ export function createRuntimeSyncController({
         if (sel.scopeType) state.scopeType = sel.scopeType;
         fetchedAgentKey = state.agentKey || null;
         if (tierPlan.loadChatAfterDiscovery && fetchedAgentKey) {
+          const reqSid = state.activeSessionId || '';
           [chatRes, queueRes] = await Promise.all([
-            apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit }).catch(() => null),
-            apiClient.getChatQueue(fetchedAgentKey).catch(() => null),
+            apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit, sessionId: reqSid }).catch(() => null),
+            apiClient.getChatQueue(fetchedAgentKey, reqSid || null).catch(() => null),
           ]);
         }
       }

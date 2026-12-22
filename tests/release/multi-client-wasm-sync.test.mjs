@@ -301,6 +301,7 @@ test('shipped docs/ui/v2/ha_ui.wasm executes zero-mock live_sync hydration, sess
   assert.ok(chatEffect);
   assert.deepEqual(JSON.parse(chatEffect.request.bodyJson), {
     agentKey: 'ha-core:implicit',
+    sessionId: 'main',
     mode: 'steer',
     input: '检查隐式编排队列',
   });

@@ -403,6 +403,7 @@ pub static RUNTIME_EVENTS_TABLE: &[RuntimeEventRow] = &[
     ev("memory.reconcile.completed", "sse", "MemoryReconciler", "WebUI", "RefreshMemory", "none", "sse_reconnect", false, Some("refresh_active_module"), "crates/ha-runtime/src/memory/reconcile.rs"),
     ev("memory.reconcile.resolved", "sse", "MemoryReconciler", "WebUI", "RefreshMemory", "none", "sse_reconnect", false, Some("refresh_active_module"), "crates/ha-runtime/src/memory/reconcile.rs"),
     ev("chat.message", "sse", "ChatProjection", "WebUI", "AppendChat", "seq", "sse_reconnect", false, Some("refresh_chat"), "crates/ha-runtime/src/projection.rs"),
+    ev("session.updated", "sse", "ChatSessions", "WebUI", "RefreshSessions", "none", "sse_reconnect", false, Some("refresh_sessions"), "crates/ha-runtime/src/chat_sessions.rs"),
     ev("intake.updated", "sse", "IntakeRouter", "WebUI", "PatchTask", "tasks_version", "sse_reconnect", true, Some("patch_task"), "crates/ha-runtime/src/intake.rs"),
     ev("chat.queue.updated", "sse", "WorkspaceSync", "WebUI", "RefreshChatQueue", "none", "sse_reconnect", false, Some("refresh_chat_queue"), "crates/ha-runtime/src/workspace/sync.rs"),
     ev("comm.message", "sse", "WorkspaceSync", "WebUI", "AppendComm", "none", "sse_reconnect", false, Some("refresh_chat"), "crates/ha-runtime/src/workspace/sync.rs"),

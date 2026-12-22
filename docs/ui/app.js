@@ -32,6 +32,7 @@ import {
   refreshFocusedTaskJournalStream,
   renderChat,
   renderComposerContextIndicator,
+  renderSessionFilterStrip,
   renderTaskPills,
   syncProjectCenterTabBar,
   syncProviderSelector,
@@ -229,6 +230,7 @@ function renderView() {
   if (els.debugToggleBtn) els.debugToggleBtn.textContent = state.debug ? 'Debug：开' : '打开 Debug';
   syncProviderSelector();
   if (shell?.showAgentSession) {
+    renderSessionFilterStrip(document.getElementById('session-filter-strip'));
     renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl });
     renderTaskPills(els.taskPillBarEl);
   }

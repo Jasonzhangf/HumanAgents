@@ -131,6 +131,7 @@ pub enum ChatSlashCommandKind {
     Compact,
     Clear,
     New,
+    Side,
 }
 
 /// Preemption disposition computed from `CONTROL_PLANE_PREEMPTION_TABLE` for chat intake.
@@ -167,6 +168,7 @@ pub enum ChatIntakeDispatchKind {
 /// Cold read-only task snapshots and scope facts supplied to `S6_CHAT_INTAKE_ROUTE` via `&C`.
 #[derive(Debug, Clone, Default)]
 pub struct ChatIntakeContext {
+    pub session_id: Option<String>,
     pub target_task: Option<TaskSnapshot>,
     pub target_task_id: Option<String>,
     pub target_task_belongs_to_agent_project: bool,

@@ -684,6 +684,94 @@ export function registerSidebarEvents(ctx) {
       renderView();
       void refreshAll();
     }],
+    ['[data-select-session]', async (btn) => {
+      const sid = String(btn.getAttribute('data-select-session') || 'main').trim() || 'main';
+      const targetAgentKey = btn.getAttribute('data-agent-key') || state.agentKey;
+      const targetProjId = btn.getAttribute('data-proj-id') || state.projId;
+      const targetScope = btn.getAttribute('data-scope-type') || state.scopeType || 'workspace';
+      if (!targetAgentKey) return;
+      abortInFlightNavigationReads();
+      setActiveRouteBaseUrl('');
+      try {
+        await apiClient.selectAgentSession(targetAgentKey, sid);
+      } catch (err) {
+        console.warn('[sidebar] selectAgentSession failed:', err);
+      }
+      applyUiNavTransition(state, 'select_agent', {
+        nodeId: selectLocalActivity(btn),
+        agentKey: targetAgentKey,
+        projId: targetProjId,
+        scopeType: targetScope,
+      });
+      state.activeSessionId = sid;
+      state.hydratedChatAgentKey = null;
+      apiClient.invalidateChatCache?.(targetAgentKey);
+      if (els.chatFeedEl) delete els.chatFeedEl.dataset.lastHtml;
+      setSidebarOpen(false);
+      closePanel({ skipHydrate: true });
+      renderSidebar();
+      renderView();
+      void refreshAll();
+    }],
+    ['[data-create-session]', async (btn) => {
+      const targetAgentKey = btn.getAttribute('data-create-session') || state.agentKey;
+      const kind = btn.getAttribute('data-session-kind') || undefined;
+      const targetProjId = btn.getAttribute('data-proj-id') || state.projId;
+      const targetScope = btn.getAttribute('data-scope-type') || state.scopeType || 'workspace';
+      if (!targetAgentKey) return;
+      abortInFlightNavigationReads();
+      setActiveRouteBaseUrl('');
+      try {
+        const res = await apiClient.createAgentSession(targetAgentKey, { kind });
+        const newSid = res?.sessionId || res?.session?.sessionId;
+        if (Array.isArray(res?.sessions)) {
+          if (!(state.sessionsByAgent instanceof Map)) state.sessionsByAgent = new Map();
+          state.sessionsByAgent.set(targetAgentKey, res.sessions);
+        }
+        applyUiNavTransition(state, 'select_agent', {
+          nodeId: selectLocalActivity(btn),
+          agentKey: targetAgentKey,
+          projId: targetProjId,
+          scopeType: targetScope,
+        });
+        if (newSid) state.activeSessionId = newSid;
+        state.hydratedChatAgentKey = null;
+        apiClient.invalidateChatCache?.(targetAgentKey);
+        if (els.chatFeedEl) delete els.chatFeedEl.dataset.lastHtml;
+        setSidebarOpen(false);
+        closePanel({ skipHydrate: true });
+        renderSidebar();
+        renderView();
+        void refreshAll();
+      } catch (err) {
+        window.alert(`新建会话失败：${err?.message || err}`);
+      }
+    }],
+    ['[data-archive-session]', async (btn, e) => {
+      e.stopPropagation();
+      const sid = btn.getAttribute('data-archive-session');
+      const targetAgentKey = btn.getAttribute('data-agent-key') || state.agentKey;
+      if (!sid || !targetAgentKey) return;
+      try {
+        const res = await apiClient.archiveAgentSession(targetAgentKey, sid);
+        if (state.agentKey === targetAgentKey && state.activeSessionId === sid) {
+          state.activeSessionId = res?.nextSessionId || 'main';
+          state.hydratedChatAgentKey = null;
+          apiClient.invalidateChatCache?.(targetAgentKey);
+          if (els.chatFeedEl) delete els.chatFeedEl.dataset.lastHtml;
+        }
+        const listRes = await apiClient.getAgentSessions({ agentKey: targetAgentKey, limit: 30 }).catch(() => null);
+        if (Array.isArray(listRes?.sessions)) {
+          if (!(state.sessionsByAgent instanceof Map)) state.sessionsByAgent = new Map();
+          state.sessionsByAgent.set(targetAgentKey, listRes.sessions);
+        }
+        renderSidebar();
+        renderView();
+        void refreshAll();
+      } catch (err) {
+        window.alert(`归档会话失败：${err?.message || err}`);
+      }
+    }],
     ['[data-select-agent]', (agentBtn) => {
       state.liveWorkspaceProjectId = null;
       const fromSidebar = Boolean(agentBtn.closest('#sidebar'));
@@ -697,6 +785,8 @@ export function registerSidebarEvents(ctx) {
         projId: agentBtn.getAttribute('data-proj-id'),
         scopeType: agentBtn.getAttribute('data-scope-type') || 'workspace',
       });
+      state.activeSessionId = null;
+      state.hydratedChatAgentKey = null;
       Object.assign(state, { debugSelectedAgentKey: nextAgentKey, debugSelectedTaskId: null, debugPaneMode: 'callchain' });
       const dbgSummary = document.getElementById('debug-summary');
       if (dbgSummary) dbgSummary.textContent = '上下文';
@@ -729,6 +819,13 @@ export function registerSidebarEvents(ctx) {
       });
     }],
   ];
+
+  document.addEventListener('input', (e) => {
+    const inp = e.target?.closest?.('[data-session-filter-input]');
+    if (!inp) return;
+    state.sessionFilterQuery = String(inp.value || '');
+    renderView();
+  });
 
   return {
     navigation: buildPhaseDispatcher(NAVIGATION_ACTION_TABLE),

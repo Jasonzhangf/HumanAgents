@@ -672,6 +672,8 @@
           action.act === 'submit_prompt'
           || action.act === 'select_project'
           || action.act === 'select_session'
+          || action.act === 'select_chat_session'
+          || action.act === 'create_chat_session'
           || action.act === 'jump_to_bottom'
         )
       ) {
@@ -1063,6 +1065,31 @@
         blurDrawerInputOnUserCommit();
         return void dispatchAction({ act: 'select_session', agent_key: ds.selectSession });
       }
+      if (ds.selectChatSession) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({
+          act: 'select_chat_session',
+          agent_key: ds.chatAgentKey || '',
+          session_id: ds.selectChatSession,
+        });
+      }
+      if (ds.createChatSession) {
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({
+          act: 'create_chat_session',
+          agent_key: ds.createChatSession,
+          kind: ds.createSessionKind || '',
+        });
+      }
+      if (ds.archiveChatSession) {
+        ev.stopPropagation();
+        blurDrawerInputOnUserCommit();
+        return void dispatchAction({
+          act: 'archive_chat_session',
+          agent_key: ds.chatAgentKey || '',
+          session_id: ds.archiveChatSession,
+        });
+      }
       if (ds.gotoPanel) {
         blurDrawerInputOnUserCommit();
         return void dispatchAction({ act: 'open_panel', panel_tab: ds.gotoPanel });
@@ -1290,6 +1317,24 @@
           include_shell_html: true,
         });
         processWasmResponse(res, false);
+        return;
+      }
+      const filterInp = ev.target && ev.target.closest ? ev.target.closest('[data-session-filter-input]') : null;
+      if (filterInp) {
+        const selStart = typeof filterInp.selectionStart === 'number' ? filterInp.selectionStart : null;
+        const res = callWasm({
+          cmd: 'dispatch_action',
+          action: { act: 'set_session_filter', query: filterInp.value },
+          include_shell_html: true,
+        });
+        processWasmResponse(res, false);
+        const restored = rootEl.querySelector('[data-session-filter-input]');
+        if (restored) {
+          restored.focus();
+          if (selStart !== null && typeof restored.setSelectionRange === 'function') {
+            restored.setSelectionRange(selStart, selStart);
+          }
+        }
       }
     });
 

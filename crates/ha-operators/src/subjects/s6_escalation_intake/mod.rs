@@ -15,7 +15,7 @@
 use crate::l0_shared::{L0FsmGuard, l0_fsm_guard};
 use crate::escalation_op::{normalize_approval_options, resolve_escalation_approver_decision};
 use crate::fsm::{
-    effective_runtime_slot, enabled_task_operations, evaluate_control_plane_preemption,
+    enabled_task_operations, evaluate_control_plane_preemption,
     evaluate_task_transition, is_inbox_active, is_task_op_enabled, lookup_approval_kind_event,
     lookup_role_policy_for_key, ControlPlanePreemptionAction, ControlPlanePreemptionFacts, TaskOp,
     TaskOpContext,

@@ -24,6 +24,7 @@ export {
   currentNavLabel,
   restoreNavSnapshot,
   renderNavBreadcrumbBar,
+  renderSessionFilterStrip,
   renderTaskPills,
   isMobileSplitViewport,
   syncProjectCenterTabBar,

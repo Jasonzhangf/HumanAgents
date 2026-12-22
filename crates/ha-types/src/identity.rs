@@ -47,6 +47,8 @@ pub struct QueuedPromptItem {
     pub task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub selected_mcp_servers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -153,6 +155,193 @@ pub struct AgentInboxItem {
     pub claimed_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+pub const DEFAULT_MAIN_SESSION_ID: &str = "main";
+
+/// Validates an explicit session ID slug (`[a-zA-Z0-9_-]{1,64}`).
+pub fn validate_session_id(raw: &str) -> Result<String, crate::KernelError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(crate::KernelError::Invalid("sessionId 不能为空".into()));
+    }
+    if trimmed.len() > 64 {
+        return Err(crate::KernelError::Invalid("sessionId 长度不能超过 64".into()));
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+    {
+        return Err(crate::KernelError::Invalid(format!(
+            "sessionId `{trimmed}` 包含非法字符（仅允许字母、数字、下划线和连字符）"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Normalizes an optional session ID, mapping empty/missing values to `"main"`.
+pub fn normalize_session_id(raw: Option<&str>) -> String {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None | Some(DEFAULT_MAIN_SESSION_ID) => DEFAULT_MAIN_SESSION_ID.to_string(),
+        Some(s) => s.to_string(),
+    }
+}
+
+/// True when `session_id` represents the default/main session.
+pub fn is_main_session_id(session_id: &str) -> bool {
+    let s = session_id.trim();
+    s.is_empty() || s == DEFAULT_MAIN_SESSION_ID
+}
+
+/// Composite concurrency/routing slot key orthogonal to canonical `agent_key`.
+/// Main session keeps bare `agent_key` for full backward compatibility.
+pub fn effective_session_slot_key(agent_key: &str, session_id: Option<&str>) -> String {
+    let sid = normalize_session_id(session_id);
+    if is_main_session_id(&sid) {
+        agent_key.to_string()
+    } else {
+        format!("{agent_key}#{sid}")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatSessionRolePolicyMode {
+    SingleMainWithSubs,
+    MultiSession,
+    LegacySingle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatSessionDefaultEntryMode {
+    AlwaysMain,
+    LastActiveOrMain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatSessionSlashNewAction {
+    ArchiveCurrent,
+    CreateNewSession,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSessionRolePolicyRow {
+    pub role: ConsoleAgentRole,
+    pub role_segment: &'static str,
+    pub mode: ChatSessionRolePolicyMode,
+    pub default_entry: ChatSessionDefaultEntryMode,
+    pub slash_new: ChatSessionSlashNewAction,
+    pub allow_create_sub: bool,
+    pub allow_create_new: bool,
+    pub allow_archive_main: bool,
+}
+
+// @table:protocols object=ChatSessionRolePolicy module=ha-types
+pub const CHAT_SESSION_ROLE_POLICY_TABLE: &[ChatSessionRolePolicyRow] = &[
+    ChatSessionRolePolicyRow {
+        role: ConsoleAgentRole::Ceo,
+        role_segment: "ceo",
+        mode: ChatSessionRolePolicyMode::SingleMainWithSubs,
+        default_entry: ChatSessionDefaultEntryMode::AlwaysMain,
+        slash_new: ChatSessionSlashNewAction::ArchiveCurrent,
+        allow_create_sub: true,
+        allow_create_new: false,
+        allow_archive_main: false,
+    },
+    ChatSessionRolePolicyRow {
+        role: ConsoleAgentRole::Explicit,
+        role_segment: "explicit",
+        mode: ChatSessionRolePolicyMode::MultiSession,
+        default_entry: ChatSessionDefaultEntryMode::LastActiveOrMain,
+        slash_new: ChatSessionSlashNewAction::CreateNewSession,
+        allow_create_sub: false,
+        allow_create_new: true,
+        allow_archive_main: true,
+    },
+    ChatSessionRolePolicyRow {
+        role: ConsoleAgentRole::TechMaster,
+        role_segment: "tech_master",
+        mode: ChatSessionRolePolicyMode::MultiSession,
+        default_entry: ChatSessionDefaultEntryMode::LastActiveOrMain,
+        slash_new: ChatSessionSlashNewAction::CreateNewSession,
+        allow_create_sub: false,
+        allow_create_new: true,
+        allow_archive_main: true,
+    },
+    ChatSessionRolePolicyRow {
+        role: ConsoleAgentRole::Implicit,
+        role_segment: "implicit",
+        mode: ChatSessionRolePolicyMode::LegacySingle,
+        default_entry: ChatSessionDefaultEntryMode::AlwaysMain,
+        slash_new: ChatSessionSlashNewAction::ArchiveCurrent,
+        allow_create_sub: false,
+        allow_create_new: false,
+        allow_archive_main: false,
+    },
+    ChatSessionRolePolicyRow {
+        role: ConsoleAgentRole::Memory,
+        role_segment: "memory",
+        mode: ChatSessionRolePolicyMode::LegacySingle,
+        default_entry: ChatSessionDefaultEntryMode::AlwaysMain,
+        slash_new: ChatSessionSlashNewAction::ArchiveCurrent,
+        allow_create_sub: false,
+        allow_create_new: false,
+        allow_archive_main: false,
+    },
+    ChatSessionRolePolicyRow {
+        role: ConsoleAgentRole::Patrol,
+        role_segment: "patrol",
+        mode: ChatSessionRolePolicyMode::LegacySingle,
+        default_entry: ChatSessionDefaultEntryMode::AlwaysMain,
+        slash_new: ChatSessionSlashNewAction::ArchiveCurrent,
+        allow_create_sub: false,
+        allow_create_new: false,
+        allow_archive_main: false,
+    },
+    ChatSessionRolePolicyRow {
+        role: ConsoleAgentRole::Auditor,
+        role_segment: "auditor",
+        mode: ChatSessionRolePolicyMode::LegacySingle,
+        default_entry: ChatSessionDefaultEntryMode::AlwaysMain,
+        slash_new: ChatSessionSlashNewAction::ArchiveCurrent,
+        allow_create_sub: false,
+        allow_create_new: false,
+        allow_archive_main: false,
+    },
+];
+
+pub fn lookup_chat_session_role_policy(role: ConsoleAgentRole) -> &'static ChatSessionRolePolicyRow {
+    appsdk_table_engine::find_rule(CHAT_SESSION_ROLE_POLICY_TABLE, |row| row.role == role)
+        .expect("CHAT_SESSION_ROLE_POLICY_TABLE must have unique ConsoleAgentRole rows")
+        .expect("CHAT_SESSION_ROLE_POLICY_TABLE must cover every ConsoleAgentRole variant")
+}
+
+pub fn lookup_chat_session_role_policy_by_key(agent_key: &str) -> &'static ChatSessionRolePolicyRow {
+    let role = try_parse_agent_role_from_key(agent_key).unwrap_or(ConsoleAgentRole::Explicit);
+    lookup_chat_session_role_policy(role)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSessionRecord {
+    pub session_id: String,
+    pub agent_key: String,
+    pub project_id: String,
+    pub role: String,
+    pub is_main: bool,
+    pub is_sub_session: bool,
+    pub title: String,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message_preview: Option<String>,
+    #[serde(default)]
+    pub message_count: usize,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 pub const DEFAULT_GLOBAL_PROJECT_ID: &str = "global";

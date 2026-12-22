@@ -327,14 +327,18 @@ pub fn on_generic_backend_op(
         ("agent", "session_remove") => {
             if let Ok(seq) = arg1.trim().parse::<u64>() {
                 let ak = if target_id.trim().is_empty() { store.active_agent_key.clone() } else { target_id.trim().to_string() };
-                if let Some(turns) = store.session_turns.get_mut(&ak) {
+                let slot_key = ha_types::effective_session_slot_key(&ak, Some(&store.active_session_id));
+                if let Some(turns) = store.session_turns.get_mut(&slot_key) {
                     turns.retain(|t| t.seq != Some(seq));
                 }
-                store.ceo_turns.retain(|t| t.seq != Some(seq));
-                for turns in store.project_turns.values_mut() {
-                    turns.retain(|t| t.seq != Some(seq));
+                if ha_types::is_main_session_id(&store.active_session_id) {
+                    store.ceo_turns.retain(|t| t.seq != Some(seq));
+                    for turns in store.project_turns.values_mut() {
+                        turns.retain(|t| t.seq != Some(seq));
+                    }
                 }
-                notify_push_op(store, format!("已移除会话 `{ak}` 序号 #{seq} 轮次"), &format!("op:agent.session_remove:{ak}"), "agent", &ak, "session_remove", &format!("\"seq\":{seq}"));
+                let sid_json = format!("\"seq\":{seq},\"sessionId\":{}", q(&store.active_session_id));
+                notify_push_op(store, format!("已移除会话 `{ak}` 序号 #{seq} 轮次"), &format!("op:agent.session_remove:{ak}"), "agent", &ak, "session_remove", &sid_json);
             }
         }
         ("agent", "remove_path") => {

@@ -391,7 +391,70 @@ pub(crate) fn extract_ask_options_value(outer: &Value) -> Vec<String> {
     out
 }
 
+pub(crate) fn parse_session_summary_list(arr: &[Value]) -> Vec<crate::store::ChatSessionSummary> {
+    arr.iter()
+        .filter_map(|s| {
+            let sid = str_or(s, "sessionId", "session_id")?.to_string();
+            let title = str_or(s, "title", "sessionTitle").unwrap_or("会话").to_string();
+            let is_main = s.get("isMain").and_then(Value::as_bool).unwrap_or(sid == "main");
+            let is_sub_session = s.get("isSubSession").and_then(Value::as_bool).unwrap_or(false);
+            let has_live_task = s.get("hasLiveTask").and_then(Value::as_bool).unwrap_or(false);
+            let last_message_preview = str_or(s, "lastMessagePreview", "last_message_preview")
+                .unwrap_or("")
+                .to_string();
+            let updated_at = str_or(s, "updatedAt", "updated_at").unwrap_or("").to_string();
+            let archived = s.get("archived").and_then(Value::as_bool).unwrap_or(false);
+            Some(crate::store::ChatSessionSummary {
+                session_id: sid,
+                title,
+                is_main,
+                is_sub_session,
+                has_live_task,
+                last_message_preview,
+                updated_at,
+                archived,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn hydrate_agent_sessions_map(store: &mut UiV2AppStore, val: &Value) {
+    if let Some(by_agent) = val.get("byAgent").and_then(Value::as_object) {
+        for (ak, list_val) in by_agent {
+            if let Some(arr) = list_val.as_array() {
+                store
+                    .sessions_by_agent
+                    .insert(ak.clone(), parse_session_summary_list(arr));
+            }
+        }
+        return;
+    }
+    if let (Some(ak), Some(arr)) = (
+        str_or(val, "agentKey", "agent_key"),
+        val.get("sessions").and_then(Value::as_array),
+    ) {
+        store
+            .sessions_by_agent
+            .insert(ak.to_string(), parse_session_summary_list(arr));
+    }
+}
+
 pub(crate) fn hydrate_chat_send_ack(store: &mut UiV2AppStore, val: &Value) {
+    let returned_sid = val
+        .get("decision")
+        .and_then(|d| str_or(d, "sessionId", "session_id"))
+        .or_else(|| str_or(val, "sessionId", "session_id"))
+        .map(str::to_string);
+    if let Some(ref sid) = returned_sid {
+        let norm_sid = ha_types::normalize_session_id(Some(sid));
+        if norm_sid != store.active_session_id {
+            store.active_session_id = norm_sid.clone();
+            let ak = store.active_agent_key.clone();
+            if !store.is_ceo_agent_key(&ak) {
+                store.active_session_by_agent.insert(ak, norm_sid);
+            }
+        }
+    }
     let mut ack_tid: Option<String> = None;
     if let Some(t) = val.get("task") {
         if let Some((tid, tele)) = extract_task_live_telemetry(t) {
@@ -471,6 +534,29 @@ pub(crate) fn hydrate_chat_history(
     if let Some(cb) = val.get("contextBudget") {
         apply_context_budget_value(store, cb);
     }
+    let resolved_sid = str_or(val, "sessionId", "session_id")
+        .map(|s| ha_types::normalize_session_id(Some(s)))
+        .unwrap_or_else(|| {
+            if agent_key == store.active_agent_key {
+                ha_types::normalize_session_id(Some(&store.active_session_id))
+            } else {
+                ha_types::DEFAULT_MAIN_SESSION_ID.to_string()
+            }
+        });
+    if let Some(arr) = val.get("sessions").and_then(Value::as_array) {
+        store
+            .sessions_by_agent
+            .insert(agent_key.to_string(), parse_session_summary_list(arr));
+    }
+    if agent_key == store.active_agent_key {
+        store.active_session_id = resolved_sid.clone();
+        if !store.is_ceo_agent_key(agent_key) {
+            store
+                .active_session_by_agent
+                .insert(agent_key.to_string(), resolved_sid.clone());
+        }
+    }
+    let slot_key = ha_types::effective_session_slot_key(agent_key, Some(&resolved_sid));
 
     let Some(msgs) = val.get("messages").and_then(Value::as_array) else {
         return;
@@ -538,10 +624,10 @@ pub(crate) fn hydrate_chat_history(
     }
 
     if min_seq != u64::MAX {
-        let prev_min = store.chat_oldest_seq.get(agent_key).copied().unwrap_or(u64::MAX);
+        let prev_min = store.chat_oldest_seq.get(&slot_key).copied().unwrap_or(u64::MAX);
         store
             .chat_oldest_seq
-            .insert(agent_key.to_string(), if prepend_older { min_seq.min(prev_min) } else { min_seq });
+            .insert(slot_key.clone(), if prepend_older { min_seq.min(prev_min) } else { min_seq });
     }
     let mut has_more = val
         .get("hasMoreBefore")
@@ -550,7 +636,7 @@ pub(crate) fn hydrate_chat_history(
 
     if prepend_older {
         let mut combined = turns;
-        if let Some(existing) = store.session_turns.get(agent_key) {
+        if let Some(existing) = store.session_turns.get(&slot_key) {
             for et in existing {
                 if !combined.iter().any(|c| c.turn_id == et.turn_id) {
                     combined.push(et.clone());
@@ -562,12 +648,12 @@ pub(crate) fn hydrate_chat_history(
             combined.drain(0..drop_n);
             has_more = true;
             if let Some(new_min) = combined.iter().filter_map(|t| t.seq).next() {
-                store.chat_oldest_seq.insert(agent_key.to_string(), new_min);
+                store.chat_oldest_seq.insert(slot_key.clone(), new_min);
             }
         }
         turns = combined;
     }
-    store.chat_has_more.insert(agent_key.to_string(), has_more);
+    store.chat_has_more.insert(slot_key.clone(), has_more);
 
     if let Some(tasks_arr) = val.get("tasks").and_then(Value::as_array) {
         let mut hydrated_snaps = Vec::new();
@@ -652,7 +738,7 @@ pub(crate) fn hydrate_chat_history(
                 None => {
                     let preserved = store
                         .session_turns
-                        .get(agent_key)
+                        .get(&slot_key)
                         .and_then(|existing| {
                             existing
                                 .iter()
@@ -682,12 +768,14 @@ pub(crate) fn hydrate_chat_history(
 
     store
         .session_turns
-        .insert(agent_key.to_string(), turns.clone());
-    if agent_key == store.ceo_agent_key || agent_key == "global:ceo" {
-        store.ceo_turns = turns;
-    } else if let Some((proj_id, role_part)) = agent_key.split_once(':') {
-        if role_part == "explicit" {
-            store.project_turns.insert(proj_id.to_string(), turns);
+        .insert(slot_key, turns.clone());
+    if ha_types::is_main_session_id(&resolved_sid) {
+        if agent_key == store.ceo_agent_key || agent_key == "global:ceo" {
+            store.ceo_turns = turns;
+        } else if let Some((proj_id, role_part)) = agent_key.split_once(':') {
+            if role_part == "explicit" {
+                store.project_turns.insert(proj_id.to_string(), turns);
+            }
         }
     }
 }

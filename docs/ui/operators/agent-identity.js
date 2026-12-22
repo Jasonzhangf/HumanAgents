@@ -10,6 +10,7 @@
 // Hydrated from `ha_types::AGENT_ROLE_IDENTITY_TABLE` via `GET /api/system/ui-schema` (zero local copy).
 const AGENT_ROLE_IDENTITY_MAP = Object.create(null);
 const ROLE_SEGMENT_ALIAS_MAP = Object.create(null);
+const SESSION_POLICY_BY_ROLE_MAP = Object.create(null);
 const GLOBAL_PROJECT_ALIAS_SET = new Set();
 let hydrated = false;
 
@@ -30,6 +31,13 @@ export function hydrateAgentIdentityFromSchema(schema) {
       const a = String(alias || '').trim().toLowerCase();
       const c = String(canonical || '').trim().toLowerCase();
       if (a && c) ROLE_SEGMENT_ALIAS_MAP[a] = c;
+    }
+  }
+  if (schema.sessionPolicies && typeof schema.sessionPolicies === 'object') {
+    for (const [k, v] of Object.entries(schema.sessionPolicies)) {
+      if (v && typeof v === 'object') {
+        SESSION_POLICY_BY_ROLE_MAP[String(k).trim().toLowerCase()] = { ...v };
+      }
     }
   }
   if (Array.isArray(schema.globalProjectAliases)) {
@@ -74,6 +82,12 @@ export function lookupAgentRoleMeta(agentOrRole) {
   const key = resolveRoleKeyOf(agentOrRole);
   if (!key) return null;
   return AGENT_ROLE_IDENTITY_MAP[key] || null;
+}
+
+export function lookupSessionPolicy(agentOrRole) {
+  const key = resolveRoleKeyOf(agentOrRole);
+  if (!key) return null;
+  return SESSION_POLICY_BY_ROLE_MAP[key] || null;
 }
 
 export function requireAgentRoleMeta(agentOrRole) {

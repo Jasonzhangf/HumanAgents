@@ -22,9 +22,9 @@ use crate::task_ops::TaskCreateInput;
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     agent_key_for_project, default_implicit_agent_for_project, display_name_for_agent_key,
-    project_id_from_agent_key, CanonicalAgentKey, ChatSlashCommandKind, ConsoleAgentRole,
-    ImageAttachment, JournalEntry, KernelError, TaskSnapshot, DEFAULT_CEO_AGENT_KEY,
-    DEFAULT_GLOBAL_PROJECT_ID,
+    lookup_chat_session_role_policy_by_key, project_id_from_agent_key, CanonicalAgentKey,
+    ChatSessionRolePolicyMode, ChatSlashCommandKind, ConsoleAgentRole, ImageAttachment,
+    JournalEntry, KernelError, TaskSnapshot, DEFAULT_CEO_AGENT_KEY, DEFAULT_GLOBAL_PROJECT_ID,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{cmp, logic, mux};
@@ -43,11 +43,15 @@ pub enum SlashPlanDisposition {
     ExecuteCompact,
     ExecuteClear,
     ExecuteNewSession,
+    CreateNewSession,
+    CreateSubSession,
+    RejectUnsupportedSide,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SessionSlashPlanRule {
     kind: ChatSlashCommandKind,
+    role_mode: Option<ChatSessionRolePolicyMode>,
     agent_is_busy: Option<bool>,
     has_effective_entries: Option<bool>,
     disposition: SlashPlanDisposition,
@@ -57,33 +61,73 @@ struct SessionSlashPlanRule {
 const SESSION_SLASH_PLAN_TABLE: &[SessionSlashPlanRule] = &[
     SessionSlashPlanRule {
         kind: ChatSlashCommandKind::Compact,
+        role_mode: None,
         agent_is_busy: Some(true),
         has_effective_entries: None,
         disposition: SlashPlanDisposition::RejectBusyCompact,
     },
     SessionSlashPlanRule {
         kind: ChatSlashCommandKind::Compact,
+        role_mode: None,
         agent_is_busy: Some(false),
         has_effective_entries: Some(false),
         disposition: SlashPlanDisposition::NoopEmptyCompact,
     },
     SessionSlashPlanRule {
         kind: ChatSlashCommandKind::Compact,
+        role_mode: None,
         agent_is_busy: Some(false),
         has_effective_entries: Some(true),
         disposition: SlashPlanDisposition::ExecuteCompact,
     },
     SessionSlashPlanRule {
         kind: ChatSlashCommandKind::Clear,
+        role_mode: None,
         agent_is_busy: None,
         has_effective_entries: None,
         disposition: SlashPlanDisposition::ExecuteClear,
     },
     SessionSlashPlanRule {
         kind: ChatSlashCommandKind::New,
+        role_mode: Some(ChatSessionRolePolicyMode::SingleMainWithSubs),
         agent_is_busy: None,
         has_effective_entries: None,
         disposition: SlashPlanDisposition::ExecuteNewSession,
+    },
+    SessionSlashPlanRule {
+        kind: ChatSlashCommandKind::New,
+        role_mode: Some(ChatSessionRolePolicyMode::MultiSession),
+        agent_is_busy: None,
+        has_effective_entries: None,
+        disposition: SlashPlanDisposition::CreateNewSession,
+    },
+    SessionSlashPlanRule {
+        kind: ChatSlashCommandKind::New,
+        role_mode: Some(ChatSessionRolePolicyMode::LegacySingle),
+        agent_is_busy: None,
+        has_effective_entries: None,
+        disposition: SlashPlanDisposition::ExecuteNewSession,
+    },
+    SessionSlashPlanRule {
+        kind: ChatSlashCommandKind::Side,
+        role_mode: Some(ChatSessionRolePolicyMode::SingleMainWithSubs),
+        agent_is_busy: None,
+        has_effective_entries: None,
+        disposition: SlashPlanDisposition::CreateSubSession,
+    },
+    SessionSlashPlanRule {
+        kind: ChatSlashCommandKind::Side,
+        role_mode: Some(ChatSessionRolePolicyMode::MultiSession),
+        agent_is_busy: None,
+        has_effective_entries: None,
+        disposition: SlashPlanDisposition::RejectUnsupportedSide,
+    },
+    SessionSlashPlanRule {
+        kind: ChatSlashCommandKind::Side,
+        role_mode: Some(ChatSessionRolePolicyMode::LegacySingle),
+        agent_is_busy: None,
+        has_effective_entries: None,
+        disposition: SlashPlanDisposition::RejectUnsupportedSide,
     },
 ];
 
@@ -141,6 +185,13 @@ pub enum SessionSlashMutationKind {
         chat_broadcast: Value,
         task_broadcast: Value,
     },
+    CreateSession {
+        session_id: String,
+        title: Option<String>,
+        is_sub_session: bool,
+        chat_entry_data: BTreeMap<String, Value>,
+        chat_broadcast: Value,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -168,6 +219,7 @@ fn validate_session_slash_preconditions(
         (agent_key, req),
         |_| Err("agentKey must not be empty".to_string()),
         |(agent_key, req)| {
+            let role_mode = lookup_chat_session_role_policy_by_key(&agent_key).mode;
             let has_effective = ctx
                 .chat_history
                 .iter()
@@ -175,6 +227,7 @@ fn validate_session_slash_preconditions(
             let m_opt = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
             let rule = appsdk_table_engine::find_rule(SESSION_SLASH_PLAN_TABLE, |r| {
                 r.kind == req.kind
+                    && r.role_mode.is_none_or(|m| m == role_mode)
                     && m_opt(r.agent_is_busy, ctx.agent_is_busy)
                     && m_opt(r.has_effective_entries, has_effective)
             })
@@ -183,20 +236,27 @@ fn validate_session_slash_preconditions(
             let disposition = rule.disposition;
             mux::mux2_lazy(
                 cmp::eq(disposition, SlashPlanDisposition::RejectBusyCompact),
-                disposition,
+                (agent_key, req, disposition),
                 |_| {
                     Err(
                         "当前会话仍有运行中任务，请等待完成或先停止后再执行 /compact。"
                             .to_string(),
                     )
                 },
-                |disposition| {
-                    Ok(ValidatedSessionSlash(Box::new(ValidatedSessionSlashBody {
-                        agent_key,
-                        args: req.args,
-                        candidate_session_id: req.candidate_session_id,
-                        disposition,
-                    })))
+                |(agent_key, req, disposition)| {
+                    mux::mux2_lazy(
+                        cmp::eq(disposition, SlashPlanDisposition::RejectUnsupportedSide),
+                        (agent_key, req, disposition),
+                        |_| Err("非 CEO 角色请直接使用 /new 开启新会话。".to_string()),
+                        |(agent_key, req, disposition)| {
+                            Ok(ValidatedSessionSlash(Box::new(ValidatedSessionSlashBody {
+                                agent_key,
+                                args: req.args,
+                                candidate_session_id: req.candidate_session_id,
+                                disposition,
+                            })))
+                        },
+                    )
                 },
             )
         },
@@ -418,6 +478,65 @@ fn build_session_slash_new_session(
     )
 }
 
+fn build_session_slash_create_session(
+    v: ValidatedSessionSlashBody,
+    is_sub_session: bool,
+) -> Result<AdmittedSessionSlashPlan, String> {
+    let session_id = v.candidate_session_id.trim().to_string();
+    mux::mux2_lazy(
+        session_id.is_empty(),
+        (session_id, v),
+        |_| Err("candidateSessionId must not be empty".to_string()),
+        |(session_id, v)| {
+            let title = v.args.trim().to_string();
+            let kind_label = mux::mux2(is_sub_session, "子会话", "新会话");
+            let content = mux::mux2_owned(
+                title.is_empty(),
+                format!("{kind_label}已开启（{session_id}）"),
+                format!("{kind_label}已开启：{title}（{session_id}）"),
+            );
+            let command = mux::mux2(is_sub_session, "side", "new");
+            let mut chat_entry_data = BTreeMap::new();
+            chat_entry_data.insert("role".into(), Value::String("system".into()));
+            chat_entry_data.insert("isSessionBoundary".into(), Value::Bool(true));
+            chat_entry_data.insert("sessionId".into(), Value::String(session_id.clone()));
+            chat_entry_data.insert("isSubSession".into(), Value::Bool(is_sub_session));
+            logic::not(title.is_empty())
+                .then(|| {
+                    chat_entry_data.insert("sessionTitle".into(), Value::String(title.clone()));
+                })
+                .unwrap_or(());
+            chat_entry_data.insert("content".into(), Value::String(content.clone()));
+            Ok(AdmittedSessionSlashPlan(Box::new(AdmittedSessionSlashPlanBody {
+                mutation: SessionSlashMutationKind::CreateSession {
+                    session_id: session_id.clone(),
+                    title: (!title.is_empty()).then_some(title.clone()),
+                    is_sub_session,
+                    chat_entry_data,
+                    chat_broadcast: json!({
+                        "agentKey": v.agent_key,
+                        "sessionId": session_id,
+                        "isSubSession": is_sub_session,
+                        "newSession": true,
+                    }),
+                },
+                response_json: json!({
+                    "ok": true,
+                    "sessionId": session_id,
+                    "decision": {
+                        "kind": "slash_command",
+                        "command": command,
+                        "sessionId": session_id,
+                        "isSubSession": is_sub_session,
+                        "sessionTitle": (!title.is_empty()).then_some(title),
+                        "message": content,
+                    }
+                }),
+            })))
+        },
+    )
+}
+
 fn build_session_slash_mutation_plan(
     ctx: &SessionSlashContext<'_>,
     validated: ValidatedSessionSlash,
@@ -468,10 +587,30 @@ fn build_session_slash_mutation_plan(
                                         ),
                                         v,
                                         |v| build_session_slash_new_session(ctx, v),
-                                        |_| {
-                                            Err(
-                                                "unknown slash plan disposition"
-                                                    .to_string(),
+                                        |v| {
+                                            mux::mux2_lazy(
+                                                cmp::eq(
+                                                    v.disposition,
+                                                    SlashPlanDisposition::CreateNewSession,
+                                                ),
+                                                v,
+                                                |v| build_session_slash_create_session(v, false),
+                                                |v| {
+                                                    mux::mux2_lazy(
+                                                        cmp::eq(
+                                                            v.disposition,
+                                                            SlashPlanDisposition::CreateSubSession,
+                                                        ),
+                                                        v,
+                                                        |v| build_session_slash_create_session(v, true),
+                                                        |_| {
+                                                            Err(
+                                                                "非 CEO 角色请直接使用 /new 开启新会话。"
+                                                                    .to_string(),
+                                                            )
+                                                        },
+                                                    )
+                                                },
                                             )
                                         },
                                     )
@@ -709,6 +848,7 @@ pub struct IntakeSettlementContext<'a> {
 #[derive(Debug, Clone)]
 pub struct IntakeSettlementRequestBody {
     pub agent: CanonicalAgentKey,
+    pub session_id: Option<String>,
     pub user_text: String,
     pub images: Vec<ImageAttachment>,
     pub chosen_provider: Option<String>,
@@ -913,6 +1053,7 @@ fn dispatch_intake_action(
                                 directive: req.user_text,
                                 project_id: Some(own_project_id.to_string()),
                                 agent_key: Some(eff_agent_key.to_string()),
+                                session_id: req.session_id.clone(),
                                 initial_owner: Some(eff_agent_key.to_string()),
                                 provider_id: req.chosen_provider,
                                 model_override: req.chosen_model,
@@ -940,6 +1081,7 @@ fn dispatch_intake_action(
                                         creator_id: Some("user".to_string()),
                                         initial_owner: Some(eff_agent_key.to_string()),
                                         agent_key: Some(eff_agent_key.to_string()),
+                                        session_id: req.session_id.clone(),
                                         provider_id: req.chosen_provider,
                                         model_override: req.chosen_model,
                                         images: req.images,
@@ -1468,6 +1610,7 @@ mod tests {
                 &ctx,
                 IntakeSettlementRequest(Box::new(IntakeSettlementRequestBody {
                     agent: ceo,
+                    session_id: None,
                     user_text: "修复 proj-a 缓存".into(),
                     images: Vec::new(),
                     chosen_provider: Some("prov-1".into()),
@@ -1505,6 +1648,7 @@ mod tests {
             &ctx,
             IntakeSettlementRequest(Box::new(IntakeSettlementRequestBody {
                 agent: exp,
+                session_id: None,
                 user_text: "跨项目越权".into(),
                 images: Vec::new(),
                 chosen_provider: None,

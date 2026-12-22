@@ -10,6 +10,7 @@ mod boot_graph;
 mod boot_recovery;
 pub mod bugs;
 mod checkpoint_mgmt;
+pub mod chat_sessions;
 pub mod cluster;
 pub mod qqbot;
 pub mod codex_oauth;
@@ -95,6 +96,8 @@ pub struct ApprovalAuditAdvice {
 pub struct ActiveIntakeRecord {
     pub request_id: String,
     pub agent_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     pub project_id: String,
     pub text: String,
     pub stage: String,
@@ -255,6 +258,7 @@ pub struct KernelRuntime {
     >,
     pub(crate) sse_tunnel_tx: broadcast::Sender<ha_operators::zterm_bridge_op::ZTermSseTunnelEvent>,
     pub(crate) active_sse_relays: std::sync::Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
+    pub(crate) chat_sessions: RwLock<chat_sessions::ChatSessionLedger>,
     pub(crate) browser_bridge: browser_bridge::BrowserBridgeState,
     pub(crate) started_at: Instant,
     pub(crate) rejection_reflection_gen: std::sync::atomic::AtomicU64,
@@ -286,6 +290,7 @@ impl KernelRuntime {
         let initial_memory_audit_trigger_mode =
             saved_memory_audit_trigger_mode.unwrap_or(config.memory_audit_trigger_mode);
         let initial_queued_prompts = workspace::load_queued_prompts(&config.data_root);
+        let initial_chat_sessions = chat_sessions::load_chat_session_ledger(&config.data_root);
         let initial_agent_inbox = inbox::load_agent_inbox(&config.data_root);
         let initial_watchdog_woken = Self::load_watchdog_woken_state(&config.data_root);
         let initial_inference_pause = pause_control::load_inference_pause_state(&config.data_root);
@@ -432,6 +437,7 @@ impl KernelRuntime {
             pending_http_tunnels: std::sync::Mutex::new(HashMap::new()),
             sse_tunnel_tx,
             active_sse_relays: std::sync::Mutex::new(HashMap::new()),
+            chat_sessions: RwLock::new(initial_chat_sessions),
             browser_bridge: browser_bridge::BrowserBridgeState::default(),
             started_at: Instant::now(),
             rejection_reflection_gen: std::sync::atomic::AtomicU64::new(0),

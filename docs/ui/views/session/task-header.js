@@ -512,3 +512,71 @@ export function syncSplitShellVisibility(els) {
   syncProjectCenterTabBar(state.activePanel);
   return shell;
 }
+
+export function renderSessionFilterStrip(stripEl) {
+  if (!stripEl) return;
+  const { proj, agent } = findCurrentSelection();
+  if (!agent?.key || state.selectedTaskId || state.viewMode !== 'agent') {
+    stripEl.classList.add('hidden');
+    if (stripEl.dataset.lastHtml !== '') {
+      stripEl.dataset.lastHtml = '';
+      stripEl.innerHTML = '';
+    }
+    return;
+  }
+  const role = String(agent.role || '').toLowerCase();
+  const isCeo = role === 'ceo';
+  const isMulti = role === 'explicit' || role === 'tech_master';
+  if (!isCeo && !isMulti) {
+    stripEl.classList.add('hidden');
+    if (stripEl.dataset.lastHtml !== '') {
+      stripEl.dataset.lastHtml = '';
+      stripEl.innerHTML = '';
+    }
+    return;
+  }
+  const rawSessions = (state.sessionsByAgent instanceof Map ? state.sessionsByAgent.get(agent.key) : null) || [];
+  const sessions = rawSessions.length > 0
+    ? rawSessions.filter((s) => !s.archived)
+    : [{ sessionId: 'main', title: '主会话', isMain: true, isSubSession: false, hasLiveTask: false }];
+  const q = String(state.sessionFilterQuery || '').trim().toLowerCase();
+  const filtered = q
+    ? sessions.filter((s) => String(s.title || '').toLowerCase().includes(q) || String(s.sessionId || '').toLowerCase().includes(q))
+    : sessions;
+  const activeSid = String(state.activeSessionId || 'main');
+  const scopeType = state.scopeType || (isCeo ? 'global' : 'workspace');
+  const projId = proj?.id || state.projId || (isCeo ? 'global' : '');
+  const createKind = isCeo ? 'sub' : 'new';
+  const createLabel = isCeo ? '+ 子会话' : '+ 新会话';
+  const chipsHtml = filtered.slice(0, 12).map((s) => {
+    const sid = String(s.sessionId || 'main');
+    const isAct = sid === activeSid;
+    const label = s.isMain ? (isCeo ? '主会话' : (s.title || '主会话')) : (s.title || sid);
+    const liveDot = s.hasLiveTask ? '<span class="pulse-dot"></span>' : '';
+    const canArchive = !(isCeo && s.isMain);
+    const archiveBtn = canArchive
+      ? `<button type="button" class="session-chip-archive" data-archive-session="${esc(sid)}" data-agent-key="${esc(agent.key)}" title="归档会话" aria-label="归档会话">×</button>`
+      : '';
+    return `<div class="session-filter-chip${isAct ? ' is-active' : ''}${s.isMain ? ' is-main' : ''}">
+      <button type="button" class="session-filter-chip-btn" data-select-session="${esc(sid)}" data-agent-key="${esc(agent.key)}" data-proj-id="${esc(projId)}" data-scope-type="${esc(scopeType)}" title="${esc(s.lastMessagePreview || label)}">${liveDot}<span>${esc(label)}</span></button>${archiveBtn}
+    </div>`;
+  }).join('');
+  const filterInputHtml = sessions.length > 5
+    ? `<input type="search" class="session-filter-input" data-session-filter-input="1" placeholder="筛选会话…" value="${esc(state.sessionFilterQuery || '')}" aria-label="筛选会话" />`
+    : '';
+  const html = `<div class="session-filter-chips">${chipsHtml}<button type="button" class="session-filter-create-btn" data-create-session="${esc(agent.key)}" data-session-kind="${createKind}" data-proj-id="${esc(projId)}" data-scope-type="${esc(scopeType)}">${createLabel}</button></div>${filterInputHtml}`;
+  stripEl.classList.remove('hidden');
+  if (stripEl.dataset.lastHtml !== html) {
+    const hadFocus = document.activeElement?.getAttribute?.('data-session-filter-input') === '1';
+    const selStart = hadFocus ? document.activeElement.selectionStart : null;
+    stripEl.dataset.lastHtml = html;
+    stripEl.innerHTML = html;
+    if (hadFocus) {
+      const inp = stripEl.querySelector('[data-session-filter-input]');
+      if (inp) {
+        inp.focus();
+        if (typeof selStart === 'number') inp.setSelectionRange(selStart, selStart);
+      }
+    }
+  }
+}

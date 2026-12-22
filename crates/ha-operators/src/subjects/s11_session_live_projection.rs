@@ -1202,6 +1202,7 @@ mod tests {
             active_goal_patch_seq: 0,
             project_id: Some("humanagent".to_string()),
             parent_task_id: Some("root-1".to_string()),
+            session_id: None,
             ticket_id: None,
             bug_ids: Vec::new(),
             canonical_dispatch_kind: None,

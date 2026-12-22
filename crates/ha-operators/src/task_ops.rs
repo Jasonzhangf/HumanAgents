@@ -395,6 +395,7 @@ pub struct TaskCreateInput {
     pub leader_agent_key: Option<String>,
     pub initial_owner: Option<String>,
     pub agent_key: Option<String>,
+    pub session_id: Option<String>,
     pub workspace_cwd: Option<String>,
     pub subagent_role: Option<SubagentRole>,
     pub task_kind: Option<ha_types::TaskKind>,
@@ -720,6 +721,14 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
         }
         let eff_agent = input.agent_key.clone().unwrap_or_else(|| current_owner.clone());
         m.insert("agentKey".into(), Value::String(eff_agent));
+        if let Some(v) = input
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            m.insert("sessionId".into(), Value::String(v.to_string()));
+        }
         if let Some(v) = &input.workspace_cwd {
             m.insert("workspaceCwd".into(), Value::String(v.clone()));
         }

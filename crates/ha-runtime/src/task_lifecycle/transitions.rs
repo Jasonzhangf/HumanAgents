@@ -784,6 +784,61 @@ impl KernelRuntime {
         })
     }
 
+    pub async fn stop_session_cascade(
+        self: &Arc<Self>,
+        agent_key: &str,
+        session_id: &str,
+        reason: &str,
+    ) -> Value {
+        let target_sid = ha_types::normalize_session_id(Some(session_id));
+        let stopped_intakes = self.cancel_active_intakes_for_session(agent_key, &target_sid, reason);
+        let root_ids: Vec<String> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .values()
+                .filter(|t| !t.archived && t.stage != Some(TaskStage::Closed))
+                .filter(|t| {
+                    (t.agent_key.as_deref() == Some(agent_key)
+                        || t.current_owner.as_deref() == Some(agent_key))
+                        && ha_types::normalize_session_id(t.session_id.as_deref()) == target_sid
+                })
+                .filter(|t| {
+                    ha_operators::fsm::evaluate_task_transition(
+                        t,
+                        ha_operators::fsm::TaskOp::Stop,
+                        &ha_operators::fsm::TaskOpContext::default(),
+                    )
+                    .is_ok()
+                })
+                .map(|t| t.task_id.clone())
+                .collect()
+        };
+        let mut all_ids = root_ids.clone();
+        all_ids.extend(self.collect_live_descendants(&root_ids));
+        let stopped = match self.stop_task_set_internal(&all_ids, reason, true, true).await {
+            Ok(ids) => ids,
+            Err(e) => return json!({"ok": false, "error": e.to_string()}),
+        };
+        self.broadcast_update(
+            "runtime.agent_stopped",
+            json!({
+                "agentKey": agent_key,
+                "sessionId": target_sid,
+                "stoppedTaskIds": stopped,
+                "stoppedIntakeIds": stopped_intakes,
+                "reason": reason,
+            }),
+        );
+        json!({
+            "ok": true,
+            "agentKey": agent_key,
+            "sessionId": target_sid,
+            "stoppedTaskIds": stopped,
+            "stoppedIntakeIds": stopped_intakes,
+            "count": stopped.len() + stopped_intakes.len(),
+        })
+    }
+
     /// Global emergency brake: immediately halt ALL reasoning from CEO down through every
     /// project explicit agent, implicit agent, and sub-agent without re-triggering the queue.
     pub async fn stop_all_reasoning(self: &Arc<Self>, reason: &str) -> Value {

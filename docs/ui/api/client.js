@@ -445,6 +445,10 @@ export const API_OP_METHOD_TABLE = [
     },
   }],
   ['uploadInboundFile', 'system', 'local', 'upload_inbound_file', (payload) => payload || {}],
+  ['createAgentSession', 'agent', idArg, 'session_create', (_id, opts = {}) => ({ ...(opts?.title ? { title: opts.title } : {}), ...(opts?.kind ? { kind: opts.kind } : {}) })],
+  ['selectAgentSession', 'agent', idArg, 'session_select', (_id, sessionId) => ({ sessionId })],
+  ['renameAgentSession', 'agent', idArg, 'session_rename', (_id, sessionId, title) => ({ sessionId, title })],
+  ['archiveAgentSession', 'agent', idArg, 'session_archive', (_id, sessionId) => ({ sessionId })],
 ];
 
 // [methodName, resource, view, queryMapper?, fallbackValue?, anchor?]
@@ -481,7 +485,16 @@ export const API_QUERY_METHOD_TABLE = [
   ['searchCheckpoints', 'checkpoint', 'search', (params) => params || {}, () => ({ checkpoints: [] })],
   ['getTaskDetail', 'task', 'detail', (taskId, detailId) => ({ taskId, detailId }), null],
   ['searchArchivedTasks', 'task', 'archived', (q, agentKey) => ({ q: q || '', ...(agentKey ? { agentKey } : {}) }), () => ({ tasks: [] })],
-  ['getChatQueue', 'chat', 'queue', (agentKey) => (agentKey ? { agentKey } : {}), NO_FALLBACK],
+  ['getAgentSessions', 'agent', 'sessions', (opts = {}) => ({
+    ...(opts?.agentKey ? { agentKey: opts.agentKey } : {}),
+    ...(opts?.projectId ? { projectId: opts.projectId } : {}),
+    ...(opts?.includeArchived ? { includeArchived: 'true' } : {}),
+    ...(Number.isFinite(Number(opts?.limit)) ? { limit: Number(opts.limit) } : {}),
+  }), () => ({ ok: false, sessions: [], byAgent: {} })],
+  ['getChatQueue', 'chat', 'queue', (agentKey, sessionId = null) => ({
+    ...(agentKey ? { agentKey } : {}),
+    ...(sessionId ? { sessionId } : {}),
+  }), NO_FALLBACK],
   ['listPatrolJobs', 'patrol', 'jobs', (projectId) => (projectId ? { projectId } : {}), NO_FALLBACK],
   ['getQqbotStatus', 'qqbot', 'status', null, NO_FALLBACK],
   ['listDesigns', 'design', 'list', (projectId = '') => (projectId ? { projectId } : {}), NO_FALLBACK],
@@ -566,12 +579,14 @@ export const API_ETAG_QUERY_TABLE = [
       const activeTasksOnly = opts.activeTasksOnly !== false;
       const taskLimit = Number.isFinite(Number(opts.taskLimit)) ? Number(opts.taskLimit) : 60;
       const tailLimit = Number.isFinite(Number(opts.limit)) && Number(opts.limit) > 0 ? Number(opts.limit) : 15;
+      const sessionId = opts.sessionId ? String(opts.sessionId).trim() : '';
       const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
-      const cacheKey = `${baseKey}::${agentKey || '_default'}`;
+      const cacheKey = `${baseKey}::${agentKey || '_default'}::${sessionId || '_auto'}`;
       const cached = loadPersistedChatCache(cacheKey);
       const hasCachedMsgs = Boolean(cached && cached.latestSeq > 0 && cached.msgMap.size > 0);
       const query = {
         ...(agentKey ? { agentKey } : {}),
+        ...(sessionId ? { sessionId } : {}),
         ...(activeTasksOnly ? { activeTasksOnly: 'true' } : {}),
         ...(taskLimit > 0 ? { taskLimit } : {}),
         ...(hasCachedMsgs ? { sinceSeq: cached.latestSeq } : { limit: tailLimit }),
@@ -581,6 +596,10 @@ export const API_ETAG_QUERY_TABLE = [
     onNotModified: (cached) => {
       const ordered = Array.from(cached.msgMap.values()).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0));
       return {
+        sessionId: cached.sessionId || null,
+        isMainSession: Boolean(cached.isMainSession),
+        sessions: cached.sessions || null,
+        sessionPolicy: cached.sessionPolicy || null,
         messages: ordered,
         tasks: cached.tasks || [],
         unchanged: true,
@@ -609,8 +628,29 @@ export const API_ETAG_QUERY_TABLE = [
         ? (cached?.sessionBoundaryTs || data?.sessionBoundaryTs || null)
         : (data?.sessionBoundaryTs || null);
       const nextTasks = Array.isArray(data?.tasks) ? data.tasks : [];
-      savePersistedChatCache(cacheKey, { etag, latestSeq, oldestSeq, hasMoreBefore, sessionBoundaryTs, msgMap: trimmedMap, tasks: nextTasks });
+      const sessionId = data?.sessionId || cached?.sessionId || null;
+      const isMainSession = Boolean(data?.isMainSession ?? cached?.isMainSession);
+      const sessions = Array.isArray(data?.sessions) ? data.sessions : (cached?.sessions || null);
+      const sessionPolicy = data?.sessionPolicy || cached?.sessionPolicy || null;
+      savePersistedChatCache(cacheKey, {
+        etag,
+        latestSeq,
+        oldestSeq,
+        hasMoreBefore,
+        sessionBoundaryTs,
+        sessionId,
+        isMainSession,
+        sessions,
+        sessionPolicy,
+        msgMap: trimmedMap,
+        tasks: nextTasks,
+      });
       return {
+        sessionId,
+        isMainSession,
+        session: data?.session || null,
+        sessions,
+        sessionPolicy,
         messages: ordered,
         tasks: nextTasks,
         incremental: Boolean(data?.incremental),
@@ -626,18 +666,20 @@ export const API_ETAG_QUERY_TABLE = [
     name: 'getOlderChatHistory',
     path: '/api/chat/history',
     ignoreEtag: true,
-    prepare: (agentKey, { beforeSeq, limit = 15 } = {}) => {
+    prepare: (agentKey, { beforeSeq, limit = 15, sessionId = '' } = {}) => {
       const before = Number(beforeSeq || 0);
       if (!before || before <= 1) {
         return {
           shortCircuit: { messages: [], addedCount: 0, hasMoreBefore: false, oldestSeq: before },
         };
       }
+      const sid = sessionId ? String(sessionId).trim() : '';
       const baseKey = activeRouteBaseUrl || getDaemonBaseUrl() || 'local';
-      const cacheKey = `${baseKey}::${agentKey || '_default'}`;
+      const cacheKey = `${baseKey}::${agentKey || '_default'}::${sid || '_auto'}`;
       const cached = loadPersistedChatCache(cacheKey);
       const query = {
         ...(agentKey ? { agentKey } : {}),
+        ...(sid ? { sessionId: sid } : {}),
         beforeSeq: before,
         limit: Math.max(1, Math.min(200, Number(limit) || 15)),
         activeTasksOnly: 'true',

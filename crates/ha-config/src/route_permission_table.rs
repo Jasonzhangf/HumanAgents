@@ -210,6 +210,13 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
     RoutePermissionRow {
         actor: "human",
         channel: "http_query",
+        target: "agent.*",
+        effect: "allow",
+        guard: "http_query_readonly_gate",
+    },
+    RoutePermissionRow {
+        actor: "human",
+        channel: "http_query",
         target: "chat.*",
         effect: "allow",
         guard: "http_query_readonly_gate",

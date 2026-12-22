@@ -514,6 +514,8 @@ impl KernelRuntime {
                             }
                         }
                         let allows_concurrent = eff_policy.allows_concurrent_runtime;
+                        let eff_session_slot =
+                            ha_types::task_projection_core::effective_runtime_session_slot(snap);
                         let mut active_bg_for_holder: Vec<String> = Vec::new();
                         let mut has_active_human = false;
                         if !allows_concurrent {
@@ -522,8 +524,8 @@ impl KernelRuntime {
                                     let genuinely_running =
                                         ha_operators::task_ops::is_task_active_or_scheduled(at);
                                     if genuinely_running
-                                        && ha_operators::fsm::effective_runtime_slot(at)
-                                            == eff_holder
+                                        && ha_types::task_projection_core::effective_runtime_session_slot(at)
+                                            == eff_session_slot
                                     {
                                         if at.last_input_is_human_origin {
                                             has_active_human = true;

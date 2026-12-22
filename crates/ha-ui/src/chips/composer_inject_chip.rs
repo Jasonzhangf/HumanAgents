@@ -120,6 +120,8 @@ pub struct ComposerDockViewModel<'a> {
     pub slash_menu_open: bool,
     pub voice_listening: bool,
     pub pending_image_count: usize,
+    pub is_ceo_agent: bool,
+    pub is_multi_session_agent: bool,
     pub queued_prompts: &'a [String],
     pub queued_items: &'a [QueuedPromptEntry],
     pub selected_mcp_servers: &'a [String],
@@ -172,6 +174,8 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
         slash_menu_open: store.slash_menu_open,
         voice_listening: store.voice_listening,
         pending_image_count: store.pending_images.len(),
+        is_ceo_agent: store.is_ceo_agent_key(&store.active_agent_key),
+        is_multi_session_agent: store.is_multi_session_agent_key(&store.active_agent_key),
         queued_prompts: &store.queued_prompts,
         queued_items: &store.queued_prompt_items,
         selected_mcp_servers: &store.selected_mcp_servers,
@@ -186,9 +190,14 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
     out.push_str(r#"<footer class="ha-composer-zone" aria-label="指令输入与四角底栏">"#);
 
     if vm.slash_menu_open {
-        out.push_str(
-            r#"<div class="slash-popup group-box" style="margin-bottom:8px;"><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">开启全新主会话轮次</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空排队队列、已选 MCP、附图与引用锚点</span></button></div>"#,
-        );
+        let popup_html = if vm.is_ceo_agent {
+            r#"<div class="slash-popup group-box" style="margin-bottom:8px;"><button type="button" class="group-item" data-slash-cmd="/side"><strong>/side</strong><span style="font-size:11.5px;color:#a0a0a0;">开启 CEO 子规划会话（主会话不受影响）</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">重置当前 CEO 会话上下文</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空当前会话排队队列、已选 MCP、附图与引用锚点</span></button></div>"#
+        } else if vm.is_multi_session_agent {
+            r#"<div class="slash-popup group-box" style="margin-bottom:8px;"><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">开启新会话（旧会话保留在列表中）</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空当前会话排队队列、已选 MCP、附图与引用锚点</span></button></div>"#
+        } else {
+            r#"<div class="slash-popup group-box" style="margin-bottom:8px;"><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">开启全新主会话轮次</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空排队队列、已选 MCP、附图与引用锚点</span></button></div>"#
+        };
+        out.push_str(popup_html);
     }
 
     out.push_str(&render_selected_mcp_pills_bar(vm.selected_mcp_servers));

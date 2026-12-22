@@ -11,10 +11,12 @@ use pipeline_runtime::operators::{cmp, logic, mux};
 const PREEMPTIBLE_ACTIVE_STATUSES: &[TaskStatus] =
     &[TaskStatus::Running, TaskStatus::Queued, TaskStatus::Created];
 
-pub fn evaluate_chat_preemption_for_agent_iter<'a>(
+pub fn evaluate_chat_preemption_for_session_iter<'a>(
     agent_key: &str,
+    session_id: Option<&str>,
     active_tasks: impl IntoIterator<Item = &'a TaskSnapshot>,
 ) -> ChatPreemptionDisposition {
+    let target_slot = ha_types::effective_session_slot_key(agent_key, session_id);
     let is_control_plane =
         lookup_role_policy_for_key(agent_key, None, is_design_agent_key(agent_key))
             .is_control_plane_slot;
@@ -26,7 +28,8 @@ pub fn evaluate_chat_preemption_for_agent_iter<'a>(
             cmp::ne(t.stage, Some(TaskStage::Closed)),
             PREEMPTIBLE_ACTIVE_STATUSES.contains(&t.status),
         );
-        let matched = logic::and(genuinely_running, cmp::eq(effective_runtime_slot(t), agent_key));
+        let task_slot = ha_types::task_projection_core::effective_runtime_session_slot(t);
+        let matched = logic::and(genuinely_running, cmp::eq(task_slot.as_str(), target_slot.as_str()));
         has_active_human = has_active_human || logic::and(matched, t.last_input_is_human_origin);
         has_active_bg = has_active_bg || logic::and(matched, logic::not(t.last_input_is_human_origin));
     }
@@ -50,6 +53,13 @@ pub fn evaluate_chat_preemption_for_agent_iter<'a>(
     )
 }
 
+pub fn evaluate_chat_preemption_for_agent_iter<'a>(
+    agent_key: &str,
+    active_tasks: impl IntoIterator<Item = &'a TaskSnapshot>,
+) -> ChatPreemptionDisposition {
+    evaluate_chat_preemption_for_session_iter(agent_key, None, active_tasks)
+}
+
 pub fn evaluate_chat_preemption_for_agent(
     agent_key: &str,
     active_tasks: &[TaskSnapshot],
@@ -64,7 +74,11 @@ fn map_slash_kind(kind: SessionSlashCommandKind) -> ChatSlashCommandKind {
         mux::mux2(
             cmp::eq(kind, SessionSlashCommandKind::Clear),
             ChatSlashCommandKind::Clear,
-            ChatSlashCommandKind::New,
+            mux::mux2(
+                cmp::eq(kind, SessionSlashCommandKind::Side),
+                ChatSlashCommandKind::Side,
+                ChatSlashCommandKind::New,
+            ),
         ),
     )
 }
@@ -254,11 +268,15 @@ fn adjudicate_non_slash_dispatch(
     validated: ValidatedChatIntake,
     preemption: ChatPreemptionDisposition,
 ) -> Result<AdmittedChatIntakeRoute, String> {
+    let target_slot = ha_types::effective_session_slot_key(
+        validated.agent.canonical.as_str(),
+        ctx.session_id.as_deref(),
+    );
     let live_own_slot_tid = ctx
         .agent_live_tasks
         .iter()
         .find(|t| {
-            effective_runtime_slot(t) == validated.agent.canonical.as_str()
+            ha_types::task_projection_core::effective_runtime_session_slot(t) == target_slot
                 && t.status.is_live()
                 && can_steer(&validated.agent, t)
         })
@@ -490,11 +508,16 @@ fn adjudicate_non_slash_dispatch(
                 ha_types::ConsoleAgentRole::from_agent_key(validated.agent.canonical.as_str()),
             )
             .can_route_cross_project;
+            let target_slot = ha_types::effective_session_slot_key(
+                validated.agent.canonical.as_str(),
+                ctx.session_id.as_deref(),
+            );
             let own_slot_steerable_count = ctx
                 .agent_live_tasks
                 .iter()
                 .filter(|t| {
-                    effective_runtime_slot(t) == validated.agent.canonical.as_str()
+                    ha_types::task_projection_core::effective_runtime_session_slot(t)
+                        == target_slot
                         && t.status.is_live()
                         && can_steer(&validated.agent, t)
                 })
@@ -533,8 +556,11 @@ fn adjudicate_chat_intake_dispatch(
     ctx: &ChatIntakeContext,
     validated: ValidatedChatIntake,
 ) -> Result<AdmittedChatIntakeRoute, String> {
-    let preemption =
-        evaluate_chat_preemption_for_agent(validated.agent.canonical.as_str(), &ctx.active_tasks);
+    let preemption = evaluate_chat_preemption_for_session_iter(
+        validated.agent.canonical.as_str(),
+        ctx.session_id.as_deref(),
+        ctx.active_tasks.iter(),
+    );
     let has_slash = validated.slash_command.is_some();
     mux::mux2_lazy(
         has_slash,

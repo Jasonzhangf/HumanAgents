@@ -27,6 +27,17 @@ use ha_types::TaskSnapshot;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
 #[derive(Debug, Clone)]
+pub struct SpaceChatSessionItemVm {
+    pub agent_key: String,
+    pub session_id: String,
+    pub title: String,
+    pub is_main: bool,
+    pub is_active: bool,
+    pub has_live_task: bool,
+    pub can_archive: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct SpaceRoleTreeNodeVm {
     pub key: String,
     pub label: String,
@@ -35,6 +46,8 @@ pub struct SpaceRoleTreeNodeVm {
     pub state_cls: &'static str,
     pub status_text: String,
     pub nested_task_tree_html: String,
+    pub chat_sessions: Vec<SpaceChatSessionItemVm>,
+    pub create_session_kind: Option<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +76,7 @@ pub struct SpaceIndexViewModel {
     pub ceo_dot_cls: &'static str,
     pub ceo_state_cls: &'static str,
     pub ceo_state_text: String,
+    pub ceo_sessions: Vec<SpaceChatSessionItemVm>,
     pub extra_global_agents: Vec<SpaceRoleTreeNodeVm>,
     pub projects: Vec<SpaceProjectTreeNodeVm>,
     pub live_hydrating: bool,
@@ -168,6 +182,8 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             state_cls,
             status_text,
             nested_task_tree_html,
+            chat_sessions: Vec::new(),
+            create_session_kind: None,
         });
     }
 
@@ -227,6 +243,29 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
                 let tree = build_task_tree_nodes(&owned);
                 render_live_task_tree_html_with_runtime(&tree, true, &store.task_runtime_status)
             };
+            let is_multi_role = store.is_multi_session_agent_key(&ag.key);
+            let chat_sessions = if is_multi_role {
+                store
+                    .sessions_for_agent(&ag.key)
+                    .into_iter()
+                    .take(12)
+                    .map(|s| SpaceChatSessionItemVm {
+                        is_active: is_cur_role && s.session_id == store.active_session_id,
+                        can_archive: true,
+                        agent_key: ag.key.clone(),
+                        session_id: s.session_id,
+                        title: if s.is_main && s.title.trim().is_empty() {
+                            "主会话".to_string()
+                        } else {
+                            s.title
+                        },
+                        is_main: s.is_main,
+                        has_live_task: s.has_live_task,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             roles.push(SpaceRoleTreeNodeVm {
                 key: ag.key.clone(),
                 label: friendly_role_label(ag),
@@ -235,6 +274,8 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
                 state_cls: role_state_cls,
                 status_text,
                 nested_task_tree_html,
+                chat_sessions,
+                create_session_kind: is_multi_role.then_some("new"),
             });
         }
 
@@ -267,6 +308,25 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
     // Stable sort: Attention (0) -> Live (1) -> Idle (2)
     projects.sort_by_key(|p| p.priority_rank);
 
+    let ceo_sessions: Vec<SpaceChatSessionItemVm> = store
+        .sessions_for_agent(&store.ceo_agent_key)
+        .into_iter()
+        .take(12)
+        .map(|s| SpaceChatSessionItemVm {
+            is_active: is_ceo_active && s.session_id == store.active_session_id,
+            can_archive: !s.is_main,
+            agent_key: store.ceo_agent_key.clone(),
+            session_id: s.session_id,
+            title: if s.is_main {
+                "主会话".to_string()
+            } else {
+                s.title
+            },
+            is_main: s.is_main,
+            has_live_task: s.has_live_task,
+        })
+        .collect();
+
     Ok(SpaceIndexViewModel {
         account_pill_label,
         conn_icon: store.conn.profile.icon(),
@@ -278,6 +338,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         ceo_dot_cls,
         ceo_state_cls,
         ceo_state_text,
+        ceo_sessions,
         extra_global_agents,
         projects,
         live_hydrating: store.live_hydrating,
@@ -285,6 +346,39 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         memory_pending_count: store.memory_candidates.len(),
         online_hosts_count: store.hosts.iter().filter(|h| h.online).count().max(1),
     })
+}
+
+fn emit_chat_sessions_sublist_html(
+    out: &mut String,
+    agent_key: &str,
+    sessions: &[SpaceChatSessionItemVm],
+    create_kind: &str,
+) {
+    out.push_str(r#"<div class="v2-sess-list">"#);
+    for s in sessions {
+        let act_cls = if s.is_active { " is-active" } else { "" };
+        let dot_cls = if s.has_live_task { "live" } else { "idle" };
+        let arch = if s.can_archive {
+            format!(
+                r#"<button type="button" class="v2-sess-arch" data-archive-chat-session="{}" data-chat-agent-key="{}" aria-label="归档会话" title="归档会话">×</button>"#,
+                escape_html(&s.session_id),
+                escape_html(&s.agent_key),
+            )
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            r#"<div class="v2-sess-row"><button type="button" class="v2-sess-btn{act_cls}" data-select-chat-session="{}" data-chat-agent-key="{}"><span class="dot {dot_cls}"></span><span class="v2-sess-title">{}</span></button>{arch}</div>"#,
+            escape_html(&s.session_id),
+            escape_html(&s.agent_key),
+            escape_html(&s.title),
+        ));
+    }
+    let create_label = if create_kind == "sub" { "+ 子会话" } else { "+ 新会话" };
+    out.push_str(&format!(
+        r#"<button type="button" class="v2-sess-create" data-create-chat-session="{}" data-create-session-kind="{create_kind}">{create_label}</button></div>"#,
+        escape_html(agent_key),
+    ));
 }
 
 fn emit_role_branch_html(out: &mut String, role: &SpaceRoleTreeNodeVm) {
@@ -299,12 +393,16 @@ fn emit_role_branch_html(out: &mut String, role: &SpaceRoleTreeNodeVm) {
         )
     };
     out.push_str(&format!(
-        r#"<div class="tree-branch {}"><button type="button" class="rail-role-btn{active_cls}" data-select-session="{}"><span>{}</span>{state_html}</button>{}</div>"#,
+        r#"<div class="tree-branch {}"><button type="button" class="rail-role-btn{active_cls}" data-select-session="{}"><span>{}</span>{state_html}</button>"#,
         role.edge_cls,
         escape_html(&role.key),
         escape_html(&role.label),
-        role.nested_task_tree_html
     ));
+    if let Some(kind) = role.create_session_kind {
+        emit_chat_sessions_sublist_html(out, &role.key, &role.chat_sessions, kind);
+    }
+    out.push_str(&role.nested_task_tree_html);
+    out.push_str("</div>");
 }
 
 fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
@@ -334,6 +432,7 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         vm.ceo_state_cls,
         escape_html(&vm.ceo_state_text)
     ));
+    emit_chat_sessions_sublist_html(&mut out, &vm.ceo_agent_key, &vm.ceo_sessions, "sub");
     for ag in &vm.extra_global_agents {
         emit_role_branch_html(&mut out, ag);
     }

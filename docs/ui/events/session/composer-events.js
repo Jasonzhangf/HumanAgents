@@ -5,6 +5,7 @@
 
 import { apiClient } from '../../api/client.js';
 import { state, findCurrentSelection } from '../../state/store.js';
+import { lookupSessionPolicy } from '../../operators/agent-identity.js';
 import { esc } from '../../operators/task-tree.js';
 import { bindActionTable } from '../../operators/dom-action-table.js';
 import { openImageLightbox } from './task-action-events.js';
@@ -34,11 +35,32 @@ import {
   openComposerMcpPicker,
 } from '../../components/composer-mcp-picker.js';
 
-const SESSION_SLASH_COMMANDS = [
-  { cmd: '/compact', desc: '手动压缩当前会话记忆与上下文（可附聚焦说明）', acceptsArgs: true },
-  { cmd: '/clear', desc: '清空当前会话聊天记录与活跃上下文', acceptsArgs: false },
-  { cmd: '/new', desc: '开启全新会话（归档旧主会话上下文，可附新标题）', acceptsArgs: true },
-];
+function getSlashCommandsForCurrentAgent() {
+  const policy = lookupSessionPolicy(state.agentKey);
+  const roleSeg = String(state.agentKey || '').split(':').pop()?.toLowerCase() || '';
+  const isCeo = policy?.mode === 'single_main_with_subs' || roleSeg === 'ceo';
+  const isMulti = policy?.mode === 'multi_session' || roleSeg === 'explicit' || roleSeg === 'tech_master';
+  if (isCeo) {
+    return [
+      { cmd: '/side', desc: '开启 CEO 子规划会话（主会话不受影响，可附标题）', acceptsArgs: true },
+      { cmd: '/new', desc: '重置当前 CEO 会话上下文（不新建平级会话）', acceptsArgs: true },
+      { cmd: '/compact', desc: '手动压缩当前会话记忆与上下文（可附聚焦说明）', acceptsArgs: true },
+      { cmd: '/clear', desc: '清空当前会话聊天记录与活跃上下文', acceptsArgs: false },
+    ];
+  }
+  if (isMulti) {
+    return [
+      { cmd: '/new', desc: '开启全新独立会话，旧会话保留在列表中（可附新标题）', acceptsArgs: true },
+      { cmd: '/compact', desc: '手动压缩当前会话记忆与上下文（可附聚焦说明）', acceptsArgs: true },
+      { cmd: '/clear', desc: '清空当前会话聊天记录与活跃上下文', acceptsArgs: false },
+    ];
+  }
+  return [
+    { cmd: '/compact', desc: '手动压缩当前会话记忆与上下文（可附聚焦说明）', acceptsArgs: true },
+    { cmd: '/clear', desc: '清空当前会话聊天记录与活跃上下文', acceptsArgs: false },
+    { cmd: '/new', desc: '开启全新会话（归档旧会话上下文，可附新标题）', acceptsArgs: true },
+  ];
+}
 
 export function createComposerEvents(ctx) {
   const { els, renderChat } = ctx;
@@ -64,7 +86,7 @@ export function createComposerEvents(ctx) {
       return;
     }
     const q = raw.toLowerCase();
-    slashMatches = SESSION_SLASH_COMMANDS.filter((item) => item.cmd.startsWith(q));
+    slashMatches = getSlashCommandsForCurrentAgent().filter((item) => item.cmd.startsWith(q));
     if (slashMatches.length === 0) {
       hideSlashMenu();
       return;
@@ -97,7 +119,7 @@ export function createComposerEvents(ctx) {
     const btn = e.target.closest('button[data-slash-cmd]');
     if (!btn) return;
     const cmd = btn.getAttribute('data-slash-cmd');
-    const item = SESSION_SLASH_COMMANDS.find((entry) => entry.cmd === cmd);
+    const item = getSlashCommandsForCurrentAgent().find((entry) => entry.cmd === cmd);
     if (item) applySlashSelection(item, false);
   });
 
@@ -713,7 +735,17 @@ export function createComposerEvents(ctx) {
         });
         return;
       }
-      const sendRes = await runUiEffect(plan.effectId, plan.payload, ctx);
+      const sendPayload = (plan.action === 'send' && state.activeSessionId)
+        ? { ...plan.payload, sessionId: state.activeSessionId }
+        : plan.payload;
+      const sendRes = await runUiEffect(plan.effectId, sendPayload, ctx);
+      const returnedSid = String(sendRes?.decision?.sessionId || sendRes?.sessionId || '').trim();
+      if (returnedSid && returnedSid !== (state.activeSessionId || 'main')) {
+        state.activeSessionId = returnedSid;
+        state.hydratedChatAgentKey = null;
+        apiClient.invalidateChatCache?.(agent.key);
+        if (ctx?.els?.chatFeedEl) delete ctx.els.chatFeedEl.dataset.lastHtml;
+      }
       if (sendRes?.task?.taskId) {
         state.focusedJournalHtmlByTask?.delete?.(sendRes.task.taskId);
         commitUiStateDelta(state, 'task_patch', { tasks: [sendRes.task] });
@@ -721,7 +753,7 @@ export function createComposerEvents(ctx) {
       if (sendRes?.decision?.kind === 'slash_command') {
         apiClient.invalidateChatCache?.(agent.key);
         const cmd = sendRes.decision.command;
-        if (cmd === 'clear' || cmd === 'new') {
+        if (cmd === 'clear' || cmd === 'new' || cmd === 'side') {
           state.selectedTaskId = null;
           state.rerunFromSeq = null;
           state.rerunAgentKey = '';

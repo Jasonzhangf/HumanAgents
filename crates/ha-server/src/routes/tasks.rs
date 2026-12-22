@@ -736,6 +736,8 @@ pub async fn post_task_kernel_tool(
 pub struct ChatHistoryQuery {
     #[serde(rename = "agentKey")]
     agent_key: Option<String>,
+    #[serde(rename = "sessionId")]
+    session_id: Option<String>,
     #[serde(rename = "sinceSeq")]
     since_seq: Option<u64>,
     #[serde(rename = "beforeSeq")]
@@ -779,22 +781,39 @@ pub async fn get_chat_history(
     let rt = std::sync::Arc::clone(&st.runtime);
     let headers_clone = headers.clone();
     let res = tokio::task::spawn_blocking(move || {
-        let folded = rt.load_folded_chat_snapshot(q.agent_key.as_deref());
+        let eff_agent_key = q
+            .agent_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY)
+            .to_string();
+        let resolved_session_id =
+            rt.resolve_effective_session_id(&eff_agent_key, q.session_id.as_deref());
+        let is_main_session = ha_types::is_main_session_id(&resolved_session_id);
+        let folded = rt.load_folded_chat_snapshot_for_session(
+            Some(&eff_agent_key),
+            Some(&resolved_session_id),
+        );
         let raw_msgs = &folded.tail_entries;
         let limit = q.limit.unwrap_or(60).clamp(1, 200);
         let active_only = q.active_tasks_only.unwrap_or(false);
         let mut raw_tasks = if q.before_seq.is_some() {
             Vec::new()
         } else if active_only {
-            rt.list_tasks_for_agent_sliced(q.agent_key.as_deref(), true, Some(0), None)
+            rt.list_tasks_for_agent_sliced(Some(&eff_agent_key), true, Some(0), None)
                 .0
         } else {
-            rt.list_tasks_for_agent_sliced(q.agent_key.as_deref(), false, q.task_limit, None)
+            rt.list_tasks_for_agent_sliced(Some(&eff_agent_key), false, q.task_limit, None)
                 .0
         };
         let timeline_cutoff_ts = folded.timeline_cutoff_ts.clone();
-        if timeline_cutoff_ts.is_some() && !raw_tasks.is_empty() {
-            rt.retain_tasks_for_chat_timeline(q.agent_key.as_deref(), &mut raw_tasks);
+        if !raw_tasks.is_empty() {
+            let _ = rt.retain_tasks_for_chat_timeline_in_session(
+                Some(&eff_agent_key),
+                Some(&resolved_session_id),
+                &mut raw_tasks,
+            );
         }
         if active_only {
             raw_tasks.retain(|pt| task_matches_status_group(&pt.snapshot, Some("active")));
@@ -806,19 +825,29 @@ pub async fn get_chat_history(
         let first_seq = folded.first_seq;
         let latest_rollback_seq = folded.latest_rollback_seq;
         let context_budget = if q.before_seq.is_none() {
-            q.agent_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|k| !k.is_empty())
-                .map(|ak| {
-                    let own_latest = select_latest_own_task_for_context(&rt, ak);
-                    compute_agent_context_budget(&rt, ak, own_latest.as_ref(), false, None, false)
-                })
+            let own_latest = select_latest_own_task_for_context(&rt, &eff_agent_key);
+            Some(compute_agent_context_budget(
+                &rt,
+                &eff_agent_key,
+                own_latest.as_ref(),
+                false,
+                None,
+                false,
+            ))
         } else {
             None
         };
+        let sessions_list = rt.list_sessions_json_for_agent(&eff_agent_key, false, Some(20));
+        let current_session = sessions_list
+            .iter()
+            .find(|s| s.get("sessionId").and_then(Value::as_str) == Some(resolved_session_id.as_str()))
+            .cloned();
+        let session_policy = ha_types::lookup_chat_session_role_policy_by_key(&eff_agent_key);
+        let session_policy_json = serde_json::to_value(session_policy).unwrap_or_else(|_| json!({}));
         let mut hasher = DefaultHasher::new();
-        q.agent_key.hash(&mut hasher);
+        eff_agent_key.hash(&mut hasher);
+        resolved_session_id.hash(&mut hasher);
+        sessions_list.len().hash(&mut hasher);
         q.before_seq.hash(&mut hasher);
         limit.hash(&mut hasher);
         folded.entries_fingerprint_hash.hash(&mut hasher);
@@ -845,7 +874,11 @@ pub async fn get_chat_history(
         let (incremental, messages, has_more_before, oldest_seq): (bool, Vec<Value>, bool, u64) =
             if let Some(before) = q.before_seq {
                 let older_owned = if folded.total_effective_len > 200 && before <= first_seq {
-                    Some(rt.read_chat_history_before_seq(q.agent_key.as_deref(), before))
+                    Some(rt.read_chat_history_before_seq_for_session(
+                        Some(&eff_agent_key),
+                        Some(&resolved_session_id),
+                        before,
+                    ))
                 } else {
                     None
                 };
@@ -892,7 +925,22 @@ pub async fn get_chat_history(
             })
             .collect();
         (
-            Some((incremental, latest_seq, oldest_seq, has_more_before, folded.total_effective_len, timeline_cutoff_ts, messages, tasks, context_budget.map(|cb| cb.context_budget))),
+            Some((
+                incremental,
+                latest_seq,
+                oldest_seq,
+                has_more_before,
+                folded.total_effective_len,
+                timeline_cutoff_ts,
+                messages,
+                tasks,
+                context_budget.map(|cb| cb.context_budget),
+                resolved_session_id,
+                is_main_session,
+                current_session,
+                sessions_list,
+                session_policy_json,
+            )),
             etag,
         )
     })
@@ -900,11 +948,31 @@ pub async fn get_chat_history(
     let Ok((maybe_payload, etag)) = res else {
         return Json(json!({ "ok": false, "error": "chat history worker failed" })).into_response();
     };
-    let Some((incremental, latest_seq, oldest_seq, has_more_before, total_messages, timeline_cutoff_ts, messages, tasks, context_budget)) = maybe_payload else {
+    let Some((
+        incremental,
+        latest_seq,
+        oldest_seq,
+        has_more_before,
+        total_messages,
+        timeline_cutoff_ts,
+        messages,
+        tasks,
+        context_budget,
+        resolved_session_id,
+        is_main_session,
+        current_session,
+        sessions_list,
+        session_policy_json,
+    )) = maybe_payload else {
         return not_modified_with_etag(&etag);
     };
     json_with_etag(
         json!({
+            "sessionId": resolved_session_id,
+            "isMainSession": is_main_session,
+            "session": current_session,
+            "sessions": sessions_list,
+            "sessionPolicy": session_policy_json,
             "incremental": incremental,
             "latestSeq": latest_seq,
             "oldestSeq": oldest_seq,
@@ -958,6 +1026,7 @@ pub struct ChatBody {
     input: Option<String>,
     text: Option<String>,
     agent_key: Option<String>,
+    session_id: Option<String>,
     task_id: Option<String>,
     provider_id: Option<String>,
     #[serde(default, alias = "modelOverride")]
@@ -991,6 +1060,7 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
         .or(body.delivery_event_id);
     let rt = std::sync::Arc::clone(&st.runtime);
     let agent_key = body.agent_key;
+    let session_id = body.session_id;
     let task_id = body.task_id;
     let images = body.images;
     let provider_id = body.provider_id;
@@ -1000,9 +1070,10 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
     super::json_ok_or_bad_request(
         run_detached_kernel_call(async move {
             let res = rt
-                .receive_chat_with_model_mcp_and_delivery_id(
+                .receive_chat_with_session(
                     &text,
                     agent_key.as_deref(),
+                    session_id.as_deref(),
                     task_id.as_deref(),
                     images,
                     provider_id.as_deref(),

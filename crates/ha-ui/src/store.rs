@@ -34,6 +34,18 @@ pub struct AgentSessionEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatSessionSummary {
+    pub session_id: String,
+    pub title: String,
+    pub is_main: bool,
+    pub is_sub_session: bool,
+    pub has_live_task: bool,
+    pub last_message_preview: String,
+    pub updated_at: String,
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceEntryRow {
     pub id: String,
     pub name: String,
@@ -417,6 +429,21 @@ pub enum UiV2Action {
     SelectSession {
         agent_key: String,
     },
+    SelectChatSession {
+        agent_key: String,
+        session_id: String,
+    },
+    CreateChatSession {
+        agent_key: String,
+        kind: String,
+    },
+    ArchiveChatSession {
+        agent_key: String,
+        session_id: String,
+    },
+    SetSessionFilter {
+        query: String,
+    },
     OpenPanel {
         panel_tab: String,
     },
@@ -579,6 +606,21 @@ impl UiV2Action {
             "select_session" => Ok(Self::SelectSession {
                 agent_key: str_field("agent_key"),
             }),
+            "select_chat_session" => Ok(Self::SelectChatSession {
+                agent_key: str_field("agent_key"),
+                session_id: str_field("session_id"),
+            }),
+            "create_chat_session" => Ok(Self::CreateChatSession {
+                agent_key: str_field("agent_key"),
+                kind: str_field("kind"),
+            }),
+            "archive_chat_session" => Ok(Self::ArchiveChatSession {
+                agent_key: str_field("agent_key"),
+                session_id: str_field("session_id"),
+            }),
+            "set_session_filter" => Ok(Self::SetSessionFilter {
+                query: str_field("query"),
+            }),
             "open_panel" => Ok(Self::OpenPanel {
                 panel_tab: str_field("panel_tab"),
             }),
@@ -737,6 +779,10 @@ pub struct UiV2AppStore {
     pub ceo_agent_key: String,
     pub active_project_id: String,
     pub active_agent_key: String,
+    pub active_session_id: String,
+    pub sessions_by_agent: BTreeMap<String, Vec<ChatSessionSummary>>,
+    pub active_session_by_agent: BTreeMap<String, String>,
+    pub session_filter_query: String,
     pub active_drill_task_id: Option<String>,
     pub preview_target: String,
     pub markdown_preview_title: String,
@@ -859,6 +905,10 @@ impl UiV2AppStore {
             ceo_agent_key: "global:ceo".to_string(),
             active_project_id: String::new(),
             active_agent_key: "global:ceo".to_string(),
+            active_session_id: ha_types::DEFAULT_MAIN_SESSION_ID.to_string(),
+            sessions_by_agent: BTreeMap::new(),
+            active_session_by_agent: BTreeMap::new(),
+            session_filter_query: String::new(),
             active_drill_task_id: None,
             preview_target: String::new(),
             markdown_preview_title: String::new(),
@@ -1238,6 +1288,10 @@ impl UiV2AppStore {
             ceo_agent_key: "global:ceo".to_string(),
             active_project_id: "humanagent".to_string(),
             active_agent_key: "global:ceo".to_string(),
+            active_session_id: ha_types::DEFAULT_MAIN_SESSION_ID.to_string(),
+            sessions_by_agent: BTreeMap::new(),
+            active_session_by_agent: BTreeMap::new(),
+            session_filter_query: String::new(),
             active_drill_task_id: None,
             preview_target: String::new(),
             markdown_preview_title: String::new(),
@@ -1765,9 +1819,61 @@ impl UiV2AppStore {
         )
     }
 
+    pub fn active_session_slot_key(&self) -> String {
+        ha_types::effective_session_slot_key(
+            &self.active_agent_key,
+            Some(&self.active_session_id),
+        )
+    }
+
+    pub fn is_ceo_agent_key(&self, agent_key: &str) -> bool {
+        agent_key == self.ceo_agent_key || agent_key.eq_ignore_ascii_case("global:ceo")
+    }
+
+    pub fn is_multi_session_agent_key(&self, agent_key: &str) -> bool {
+        let role_seg = agent_key.rsplit(':').next().unwrap_or("").to_ascii_lowercase();
+        matches!(role_seg.as_str(), "explicit" | "interaction" | "tech_master")
+    }
+
+    pub fn default_session_id_for_agent(&self, agent_key: &str) -> String {
+        if self.is_ceo_agent_key(agent_key) {
+            return ha_types::DEFAULT_MAIN_SESSION_ID.to_string();
+        }
+        self.active_session_by_agent
+            .get(agent_key)
+            .cloned()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| ha_types::DEFAULT_MAIN_SESSION_ID.to_string())
+    }
+
+    pub fn sessions_for_agent(&self, agent_key: &str) -> Vec<ChatSessionSummary> {
+        let list: Vec<ChatSessionSummary> = self
+            .sessions_by_agent
+            .get(agent_key)
+            .map(|v| v.iter().filter(|s| !s.archived).cloned().collect())
+            .unwrap_or_default();
+        if !list.is_empty() {
+            return list;
+        }
+        vec![ChatSessionSummary {
+            session_id: ha_types::DEFAULT_MAIN_SESSION_ID.to_string(),
+            title: "主会话".to_string(),
+            is_main: true,
+            is_sub_session: false,
+            has_live_task: false,
+            last_message_preview: String::new(),
+            updated_at: String::new(),
+            archived: false,
+        }]
+    }
+
     pub fn turns_for_active_session(&self) -> &[ConversationTurnEntry] {
-        if let Some(list) = self.session_turns.get(&self.active_agent_key) {
+        let slot_key = self.active_session_slot_key();
+        if let Some(list) = self.session_turns.get(&slot_key) {
             return list.as_slice();
+        }
+        if !ha_types::is_main_session_id(&self.active_session_id) {
+            return &[];
         }
         if self.active_agent_key == self.ceo_agent_key || self.active_agent_key == "global:ceo" {
             return self.ceo_turns.as_slice();
@@ -1957,6 +2063,7 @@ impl UiV2AppStore {
                                 self.pending_submission = None;
                             }
                             self.active_agent_key = ceo_key.clone();
+                            self.active_session_id = ha_types::DEFAULT_MAIN_SESSION_ID.to_string();
                             live_sync::on_session_selected(self, &ceo_key);
                         } else if sc == PrimaryScene::ProjectExplicitSession {
                             let ak = self
@@ -1971,6 +2078,7 @@ impl UiV2AppStore {
                                 self.pending_submission = None;
                             }
                             self.active_agent_key = ak.clone();
+                            self.active_session_id = self.default_session_id_for_agent(&ak);
                             let pid = self.active_project_id.clone();
                             live_sync::on_project_selected(self, &pid, &ak);
                         }
@@ -2024,6 +2132,7 @@ impl UiV2AppStore {
                     self.pending_submission = None;
                 }
                 self.active_agent_key = explicit_ak.clone();
+                self.active_session_id = self.default_session_id_for_agent(&explicit_ak);
                 self.scene = PrimaryScene::ProjectExplicitSession;
                 self.active_drill_task_id = None;
                 self.sync_active_provider_model_from_scope();
@@ -2045,6 +2154,7 @@ impl UiV2AppStore {
                     self.pending_submission = None;
                 }
                 self.active_agent_key = clean_ak.to_string();
+                self.active_session_id = self.default_session_id_for_agent(clean_ak);
                 self.active_drill_task_id = None;
                 if clean_ak == self.ceo_agent_key {
                     self.active_project_id = "global".to_string();
@@ -2066,6 +2176,71 @@ impl UiV2AppStore {
                 if self.drawer.viewport_width_px < crate::ops::DESKTOP_THREE_COL_BREAKPOINT_PX {
                     self.drawer.close_overlays();
                 }
+            }
+            UiV2Action::SelectChatSession {
+                agent_key,
+                session_id,
+            } => {
+                let clean_ak = if agent_key.trim().is_empty() {
+                    self.active_agent_key.clone()
+                } else {
+                    agent_key.trim().to_string()
+                };
+                let sid = ha_types::normalize_session_id(Some(&session_id));
+                self.active_agent_key = clean_ak.clone();
+                self.active_session_id = sid.clone();
+                if !self.is_ceo_agent_key(&clean_ak) {
+                    self.active_session_by_agent
+                        .insert(clean_ak.clone(), sid.clone());
+                }
+                self.active_drill_task_id = None;
+                if self.is_ceo_agent_key(&clean_ak) {
+                    self.active_project_id = "global".to_string();
+                    self.scene = PrimaryScene::CeoOriginHome;
+                } else {
+                    if let Some((proj_prefix, _)) = clean_ak.split_once(':') {
+                        if proj_prefix != "global"
+                            && (self.live_sync_enabled
+                                || self.projects.iter().any(|p| p.id == proj_prefix))
+                        {
+                            self.active_project_id = proj_prefix.to_string();
+                        }
+                    }
+                    self.scene = PrimaryScene::ProjectExplicitSession;
+                }
+                self.queued_prompt_items.clear();
+                self.queued_prompts.clear();
+                self.target_task_ref = None;
+                self.pending_submission = None;
+                self.sync_active_provider_model_from_scope();
+                live_sync::on_chat_session_selected(self, &clean_ak, &sid);
+                let _decision = self.scroll_anchor.jump_to_bottom();
+                if self.drawer.viewport_width_px < crate::ops::DESKTOP_THREE_COL_BREAKPOINT_PX {
+                    self.drawer.close_overlays();
+                }
+            }
+            UiV2Action::CreateChatSession { agent_key, kind } => {
+                let clean_ak = if agent_key.trim().is_empty() {
+                    self.active_agent_key.clone()
+                } else {
+                    agent_key.trim().to_string()
+                };
+                live_sync::on_chat_session_created(self, &clean_ak, &kind);
+            }
+            UiV2Action::ArchiveChatSession {
+                agent_key,
+                session_id,
+            } => {
+                let clean_ak = if agent_key.trim().is_empty() {
+                    self.active_agent_key.clone()
+                } else {
+                    agent_key.trim().to_string()
+                };
+                let sid = ha_types::normalize_session_id(Some(&session_id));
+                live_sync::on_chat_session_archived(self, &clean_ak, &sid);
+            }
+            UiV2Action::SetSessionFilter { query } => {
+                self.session_filter_query = query;
             }
             UiV2Action::OpenPanel { panel_tab } => {
                 self.drawer.active_panel_tab = panel_tab.clone();
@@ -2415,15 +2590,22 @@ impl UiV2AppStore {
                     }
                     "/new" => {
                         let ak = self.active_agent_key.clone();
-                        self.session_turns.insert(ak, Vec::new());
-                        if self.scene == PrimaryScene::CeoOriginHome {
-                            self.ceo_turns.clear();
-                        } else if self.active_agent_key.ends_with(":explicit") {
-                            self.project_turns
-                                .insert(self.active_project_id.clone(), Vec::new());
+                        let slot_key = self.active_session_slot_key();
+                        if self.is_ceo_agent_key(&ak) {
+                            self.session_turns.insert(slot_key, Vec::new());
+                            if ha_types::is_main_session_id(&self.active_session_id) {
+                                self.ceo_turns.clear();
+                            }
+                        } else if !self.is_multi_session_agent_key(&ak) {
+                            self.session_turns.insert(slot_key, Vec::new());
                         }
                         if self.live_sync_enabled {
                             live_sync::on_prompt_submitted(self, "/new", None, &[], "steer");
+                        }
+                    }
+                    "/side" => {
+                        if self.live_sync_enabled {
+                            live_sync::on_prompt_submitted(self, "/side", None, &[], "steer");
                         }
                     }
                     "/clear" => {
@@ -2529,11 +2711,16 @@ impl UiV2AppStore {
                 };
                 live_sync::on_prompt_submitted(self, &prompt_body, tref.as_ref(), &imgs, effective_mode);
                 let ak = self.active_agent_key.clone();
+                let slot_key = self.active_session_slot_key();
                 let next_idx = self
                     .session_turns
-                    .get(&ak)
+                    .get(&slot_key)
                     .map(Vec::len)
-                    .unwrap_or(self.ceo_turns.len())
+                    .unwrap_or(if ha_types::is_main_session_id(&self.active_session_id) {
+                        self.ceo_turns.len()
+                    } else {
+                        0
+                    })
                     + 1;
                 let display_prompt = if imgs.is_empty() {
                     prompt_body
@@ -2568,16 +2755,18 @@ impl UiV2AppStore {
                     pending_ask: None,
                 };
                 self.session_turns
-                    .entry(ak)
+                    .entry(slot_key)
                     .or_default()
                     .push(new_turn.clone());
-                if self.scene == PrimaryScene::CeoOriginHome {
-                    self.ceo_turns.push(new_turn);
-                } else if self.active_agent_key.ends_with(":explicit") {
-                    self.project_turns
-                        .entry(self.active_project_id.clone())
-                        .or_default()
-                        .push(new_turn);
+                if ha_types::is_main_session_id(&self.active_session_id) {
+                    if self.scene == PrimaryScene::CeoOriginHome {
+                        self.ceo_turns.push(new_turn);
+                    } else if self.active_agent_key.ends_with(":explicit") {
+                        self.project_turns
+                            .entry(self.active_project_id.clone())
+                            .or_default()
+                            .push(new_turn);
+                    }
                 }
                 self.composer_draft.clear();
                 self.slash_menu_open = false;
@@ -2589,7 +2778,8 @@ impl UiV2AppStore {
             }
             UiV2Action::LoadOlderChat => {
                 let ak = self.active_agent_key.clone();
-                let before_seq = self.chat_oldest_seq.get(&ak).copied().unwrap_or(0);
+                let slot_key = self.active_session_slot_key();
+                let before_seq = self.chat_oldest_seq.get(&slot_key).copied().unwrap_or(0);
                 if before_seq > 1 {
                     live_sync::on_load_older_chat(self, &ak, before_seq);
                 }
@@ -2874,6 +3064,7 @@ fn build_seed_snapshot(
         write_scope: Vec::new(),
         images: Vec::new(),
         agent_key: Some("humanagent:explicit".to_string()),
+        session_id: None,
         workspace_cwd: None,
         status,
         output: String::new(),

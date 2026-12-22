@@ -218,6 +218,7 @@ impl TaskSnapshotAcc {
                 enabled_mcp_servers: Vec::new(),
                 images: Vec::new(),
                 agent_key: None,
+                session_id: None,
                 workspace_cwd: None,
                 status: TaskStatus::Created,
                 output: String::new(),
@@ -428,6 +429,9 @@ fn reduce_created(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     }
     if let Some(v) = str_field(d, "agentKey") {
         s.agent_key = Some(v);
+    }
+    if let Some(v) = str_field(d, "sessionId").filter(|x| !x.trim().is_empty()) {
+        s.session_id = Some(v);
     }
     if let Some(v) = str_field(d, "workspaceCwd") {
         s.workspace_cwd = Some(v);

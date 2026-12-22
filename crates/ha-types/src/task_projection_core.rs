@@ -195,6 +195,10 @@ pub fn effective_runtime_slot(snap: &TaskSnapshot) -> &str {
         .trim()
 }
 
+pub fn effective_runtime_session_slot(snap: &TaskSnapshot) -> String {
+    crate::effective_session_slot_key(effective_runtime_slot(snap), snap.session_id.as_deref())
+}
+
 pub fn is_main_session_task(snap: &TaskSnapshot) -> bool {
     snap.parent_task_id.is_none()
         && actor_role_identity(

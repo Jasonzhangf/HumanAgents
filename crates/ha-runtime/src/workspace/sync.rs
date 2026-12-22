@@ -1002,7 +1002,33 @@ impl KernelRuntime {
         task_id: Option<&str>,
         selected_mcp_servers: Vec<String>,
     ) -> Result<ha_types::QueuedPromptItem, KernelError> {
+        self.enqueue_user_prompt_with_session_and_mcp(
+            agent_key,
+            None,
+            text,
+            images,
+            provider_id,
+            task_id,
+            selected_mcp_servers,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_user_prompt_with_session_and_mcp(
+        &self,
+        agent_key: &str,
+        session_id: Option<&str>,
+        text: &str,
+        images: Vec<ha_types::ImageAttachment>,
+        provider_id: Option<&str>,
+        task_id: Option<&str>,
+        selected_mcp_servers: Vec<String>,
+    ) -> Result<ha_types::QueuedPromptItem, KernelError> {
         let now = chrono::Utc::now().to_rfc3339();
+        let norm_sid = session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| ha_types::normalize_session_id(Some(s)));
         let item = ha_types::QueuedPromptItem {
             id: format!("q-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
             agent_key: agent_key.to_string(),
@@ -1011,6 +1037,7 @@ impl KernelRuntime {
             provider_id: provider_id.map(ToString::to_string),
             task_id: task_id.map(ToString::to_string),
             selected_mcp_servers: ha_operators::mcp_op::normalize_mcp_server_selection(&selected_mcp_servers),
+            session_id: norm_sid.clone(),
             created_at: now.clone(),
             updated_at: now,
         };
@@ -1021,8 +1048,33 @@ impl KernelRuntime {
             try_save_queued_prompts(&self.config.data_root, &next_prompts)?;
             st.queued_prompts = next_prompts;
         }
-        self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": agent_key }));
+        self.broadcast_update(
+            "chat.queue.updated",
+            serde_json::json!({
+                "agentKey": agent_key,
+                "sessionId": norm_sid.unwrap_or_else(|| ha_types::DEFAULT_MAIN_SESSION_ID.to_string()),
+            }),
+        );
         Ok(item)
+    }
+
+    pub fn list_queued_prompts_for_session(
+        &self,
+        agent_key: Option<&str>,
+        session_id: Option<&str>,
+    ) -> Vec<ha_types::QueuedPromptItem> {
+        let target_sid = session_id.map(|s| ha_types::normalize_session_id(Some(s)));
+        let st = self.read_state();
+        st.queued_prompts
+            .iter()
+            .filter(|q| agent_key.is_none_or(|ak| q.agent_key == ak))
+            .filter(|q| {
+                target_sid.as_deref().is_none_or(|sid| {
+                    ha_types::normalize_session_id(q.session_id.as_deref()) == sid
+                })
+            })
+            .cloned()
+            .collect()
     }
 
     pub fn edit_queued_prompt(
@@ -1130,6 +1182,7 @@ impl KernelRuntime {
                 provider_id,
                 task_id,
                 selected_mcp_servers: ha_operators::mcp_op::normalize_mcp_server_selection(&merged_mcp),
+                session_id: targets.iter().find_map(|t| t.session_id.clone()),
                 created_at: targets[0].created_at.clone(),
                 updated_at: now,
             };
@@ -1167,6 +1220,7 @@ impl KernelRuntime {
         self.delete_queued_prompt(id)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn clear_queued_prompts_for_agent(&self, agent_key: &str) -> Result<usize, KernelError> {
         let removed = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
@@ -1186,6 +1240,40 @@ impl KernelRuntime {
         };
         if removed > 0 {
             self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": agent_key }));
+        }
+        Ok(removed)
+    }
+
+    pub(crate) fn clear_queued_prompts_for_session(
+        &self,
+        agent_key: &str,
+        session_id: &str,
+    ) -> Result<usize, KernelError> {
+        let target_sid = ha_types::normalize_session_id(Some(session_id));
+        let removed = {
+            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let before = st.queued_prompts.len();
+            let next_prompts: Vec<_> = st
+                .queued_prompts
+                .iter()
+                .filter(|q| {
+                    !(q.agent_key == agent_key
+                        && ha_types::normalize_session_id(q.session_id.as_deref()) == target_sid)
+                })
+                .cloned()
+                .collect();
+            let diff = before.saturating_sub(next_prompts.len());
+            if diff > 0 {
+                try_save_queued_prompts(&self.config.data_root, &next_prompts)?;
+                st.queued_prompts = next_prompts;
+            }
+            diff
+        };
+        if removed > 0 {
+            self.broadcast_update(
+                "chat.queue.updated",
+                serde_json::json!({ "agentKey": agent_key, "sessionId": target_sid }),
+            );
         }
         Ok(removed)
     }

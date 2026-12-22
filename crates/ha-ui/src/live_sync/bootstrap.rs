@@ -20,6 +20,9 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.session_turns.clear();
     store.chat_oldest_seq.clear();
     store.chat_has_more.clear();
+    store.sessions_by_agent.clear();
+    store.active_session_by_agent.clear();
+    store.active_session_id = ha_types::DEFAULT_MAIN_SESSION_ID.to_string();
     store.task_details.clear();
     store.active_intakes.clear();
     store.task_live_telemetry.clear();
@@ -473,15 +476,32 @@ pub(crate) fn queue_active_session_live_journal(store: &mut UiV2AppStore) {
     }
 }
 
+pub(crate) fn chat_history_url(
+    agent_key: &str,
+    session_id: Option<&str>,
+    limit: usize,
+) -> String {
+    let enc = urlencode_component(agent_key.trim());
+    match session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sid) => {
+            let enc_sid = urlencode_component(sid);
+            format!("api/chat/history?agentKey={enc}&sessionId={enc_sid}&limit={limit}")
+        }
+        None => format!("api/chat/history?agentKey={enc}&limit={limit}"),
+    }
+}
+
 pub fn queue_session_hydration(store: &mut UiV2AppStore, agent_key: &str) {
     if !store.live_sync_enabled || agent_key.trim().is_empty() {
         return;
     }
     let enc = urlencode_component(agent_key.trim());
+    let sid_opt = (agent_key == store.active_agent_key && !store.active_session_id.trim().is_empty())
+        .then(|| store.active_session_id.clone());
     push_get_effect(
         store,
         &format!("chat:{agent_key}"),
-        &format!("api/chat/history?agentKey={enc}&limit={SESSION_INITIAL_TAIL_LIMIT}"),
+        &chat_history_url(agent_key, sid_opt.as_deref(), SESSION_INITIAL_TAIL_LIMIT),
     );
     push_get_effect(
         store,
@@ -493,11 +513,11 @@ pub fn queue_session_hydration(store: &mut UiV2AppStore, agent_key: &str) {
         &format!("debug_ctx:{agent_key}"),
         &format!("api/agents/{enc}/debug-context"),
     );
-    push_get_effect(
-        store,
-        &format!("chat_queue:{agent_key}"),
-        &format!("chat/queue?agentKey={enc}"),
-    );
+    let queue_url = match sid_opt.as_deref() {
+        Some(sid) => format!("chat/queue?agentKey={enc}&sessionId={}", urlencode_component(sid)),
+        None => format!("chat/queue?agentKey={enc}"),
+    };
+    push_get_effect(store, &format!("chat_queue:{agent_key}"), &queue_url);
     queue_active_session_live_journal(store);
 }
 
@@ -508,6 +528,7 @@ pub fn queue_full_hydration(store: &mut UiV2AppStore) {
     push_get_effect(store, "meta", "api/meta");
     push_get_effect(store, "startup_gate", "runtime/startup_gate");
     push_get_effect(store, "workspaces", "api/workspaces");
+    push_get_effect(store, "agent_sessions", "agent/sessions?limit=30");
     push_get_effect(store, "providers_config", "api/providers");
     push_get_effect(store, "nodes_metrics", "api/nodes/metrics");
     push_get_effect(
@@ -550,10 +571,15 @@ pub fn on_load_older_chat(store: &mut UiV2AppStore, agent_key: &str, before_seq:
         return;
     }
     let enc = urlencode_component(agent_key.trim());
+    let sid_q = if agent_key == store.active_agent_key && !store.active_session_id.trim().is_empty() {
+        format!("&sessionId={}", urlencode_component(&store.active_session_id))
+    } else {
+        String::new()
+    };
     push_get_effect(
         store,
         &format!("chat_older:{agent_key}"),
-        &format!("api/chat/history?agentKey={enc}&beforeSeq={before_seq}&limit={SESSION_OLDER_CHUNK_LIMIT}"),
+        &format!("api/chat/history?agentKey={enc}{sid_q}&beforeSeq={before_seq}&limit={SESSION_OLDER_CHUNK_LIMIT}"),
     );
 }
 

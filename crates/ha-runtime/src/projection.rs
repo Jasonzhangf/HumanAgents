@@ -1092,7 +1092,11 @@ impl KernelRuntime {
         )
     }
 
-    pub(crate) fn chat_path(&self, agent_key: Option<&str>) -> PathBuf {
+    pub(crate) fn chat_path_for_session(
+        &self,
+        agent_key: Option<&str>,
+        session_id: Option<&str>,
+    ) -> PathBuf {
         let key = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
         let safe: String = key
             .chars()
@@ -1104,7 +1108,29 @@ impl KernelRuntime {
                 }
             })
             .collect();
-        self.config.data_root.join("chat").join(format!("{safe}.jsonl"))
+        let sid = ha_types::normalize_session_id(session_id);
+        if ha_types::is_main_session_id(&sid) {
+            self.config.data_root.join("chat").join(format!("{safe}.jsonl"))
+        } else {
+            let safe_sid: String = sid
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            self.config
+                .data_root
+                .join("chat")
+                .join(format!("{safe}__{safe_sid}.jsonl"))
+        }
+    }
+
+    pub(crate) fn chat_path(&self, agent_key: Option<&str>) -> PathBuf {
+        self.chat_path_for_session(agent_key, None)
     }
 
     pub(crate) fn strip_zero_width_and_trim(content: &str) -> String {
@@ -1149,13 +1175,22 @@ impl KernelRuntime {
                 m.insert("hideFallbackContent".into(), Value::Bool(true));
             }
         }
-        if let Err(err) = self.store.append(&self.chat_path(agent_key), "chat.message", m) {
+        let resolved_sid = self.resolve_task_session_id(task_id);
+        if let Err(err) = self.store.append(
+            &self.chat_path_for_session(agent_key, resolved_sid.as_deref()),
+            "chat.message",
+            m,
+        ) {
             eprintln!("[ha-runtime][chat] failed to append presentation message: {err}");
             return;
         }
+        let sid_norm = ha_types::normalize_session_id(resolved_sid.as_deref());
+        if let Some(ak) = agent_key {
+            self.touch_session_on_message(ak, &sid_norm, role, seed_content);
+        }
         self.broadcast_update(
             "chat.message",
-            json!({ "role": role, "agentKey": agent_key, "taskId": task_id }),
+            json!({ "role": role, "agentKey": agent_key, "sessionId": sid_norm, "taskId": task_id }),
         );
     }
 
@@ -1205,6 +1240,31 @@ impl KernelRuntime {
         delivery_event_id: Option<&str>,
         provider_id: Option<&str>,
     ) -> Result<(), KernelError> {
+        let inferred_sid = self.resolve_task_session_id(task_id);
+        self.append_chat_with_delivery_id_and_provider_in_session(
+            role,
+            content,
+            agent_key,
+            task_id,
+            images,
+            delivery_event_id,
+            provider_id,
+            inferred_sid.as_deref(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn append_chat_with_delivery_id_and_provider_in_session(
+        &self,
+        role: &str,
+        content: &str,
+        agent_key: Option<&str>,
+        task_id: Option<&str>,
+        images: &[ImageAttachment],
+        delivery_event_id: Option<&str>,
+        provider_id: Option<&str>,
+        session_id: Option<&str>,
+    ) -> Result<(), KernelError> {
         let Some(m) = build_chat_message_record(
             role,
             content,
@@ -1215,10 +1275,22 @@ impl KernelRuntime {
         ) else {
             return Ok(());
         };
-        self.store.append(&self.chat_path(agent_key), "chat.message", m)?;
+        let eff_ak = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
+        let sid_norm = ha_types::normalize_session_id(session_id);
+        self.store.append(
+            &self.chat_path_for_session(Some(eff_ak), Some(&sid_norm)),
+            "chat.message",
+            m,
+        )?;
+        self.touch_session_on_message(eff_ak, &sid_norm, role, content);
         self.broadcast_update(
             "chat.message",
-            json!({ "role": role, "agentKey": agent_key, "taskId": task_id }),
+            json!({
+                "role": role,
+                "agentKey": eff_ak,
+                "sessionId": sid_norm,
+                "taskId": task_id,
+            }),
         );
         Ok(())
     }
@@ -1241,20 +1313,25 @@ impl KernelRuntime {
         if let Some(tid) = task_id {
             m.insert("taskId".into(), Value::String(tid.to_string()));
         }
-        if let Err(err) = self
-            .store
-            .append(&self.chat_path(Some(agent_key)), "chat.message", m)
-        {
+        let resolved_sid = self.resolve_task_session_id(task_id);
+        let sid_norm = ha_types::normalize_session_id(resolved_sid.as_deref());
+        if let Err(err) = self.store.append(
+            &self.chat_path_for_session(Some(agent_key), Some(&sid_norm)),
+            "chat.message",
+            m,
+        ) {
             eprintln!(
                 "[ha-runtime][projection] failed to append human event chat.message for {agent_key} ({task_id:?}): {err}"
             );
         }
+        self.touch_session_on_message(agent_key, &sid_norm, "system", summary_text);
         self.broadcast_update(
             "chat.message",
             json!({
                 "role": "system",
                 "audience": "human",
                 "agentKey": agent_key,
+                "sessionId": sid_norm,
                 "taskId": task_id
             }),
         );
@@ -1267,19 +1344,26 @@ impl KernelRuntime {
         task_id: &str,
         meta: Option<&TaskConclusionMeta>,
     ) {
-        let history = self.read_chat_history(Some(agent_key));
-        let Some((record, broadcast_payload)) =
+        let resolved_sid = self.resolve_task_session_id(Some(task_id));
+        let sid_norm = ha_types::normalize_session_id(resolved_sid.as_deref());
+        let history = self.read_chat_history_for_session(Some(agent_key), Some(&sid_norm));
+        let Some((record, mut broadcast_payload)) =
             plan_task_conclusion_chat_append(content, agent_key, task_id, meta, &history)
         else {
             return;
         };
-        if let Err(err) = self
-            .store
-            .append(&self.chat_path(Some(agent_key)), "chat.message", record)
-        {
+        if let Err(err) = self.store.append(
+            &self.chat_path_for_session(Some(agent_key), Some(&sid_norm)),
+            "chat.message",
+            record,
+        ) {
             eprintln!(
                 "[ha-runtime][projection] failed to append task conclusion chat.message for {agent_key}/{task_id}: {err}"
             );
+        }
+        self.touch_session_on_message(agent_key, &sid_norm, "assistant", content);
+        if let Some(obj) = broadcast_payload.as_object_mut() {
+            obj.insert("sessionId".into(), Value::String(sid_norm));
         }
         self.broadcast_update("chat.message", broadcast_payload);
     }
@@ -1291,7 +1375,15 @@ impl KernelRuntime {
     }
 
     pub fn load_folded_chat_snapshot(&self, agent_key: Option<&str>) -> Arc<FoldedChatSnapshot> {
-        let path = self.chat_path(agent_key);
+        self.load_folded_chat_snapshot_for_session(agent_key, None)
+    }
+
+    pub fn load_folded_chat_snapshot_for_session(
+        &self,
+        agent_key: Option<&str>,
+        session_id: Option<&str>,
+    ) -> Arc<FoldedChatSnapshot> {
+        let path = self.chat_path_for_session(agent_key, session_id);
         let Some(stamp) = ha_store::file_stamp(&path) else {
             return Arc::new(FoldedChatSnapshot::default());
         };
@@ -1342,7 +1434,15 @@ impl KernelRuntime {
     }
 
     pub fn read_chat_history(&self, agent_key: Option<&str>) -> Vec<ha_types::JournalEntry> {
-        self.load_folded_chat_snapshot(agent_key)
+        self.read_chat_history_for_session(agent_key, None)
+    }
+
+    pub fn read_chat_history_for_session(
+        &self,
+        agent_key: Option<&str>,
+        session_id: Option<&str>,
+    ) -> Vec<ha_types::JournalEntry> {
+        self.load_folded_chat_snapshot_for_session(agent_key, session_id)
             .tail_entries
             .clone()
     }
@@ -1352,7 +1452,16 @@ impl KernelRuntime {
         agent_key: Option<&str>,
         before_seq: u64,
     ) -> Vec<ha_types::JournalEntry> {
-        let snap = self.load_folded_chat_snapshot(agent_key);
+        self.read_chat_history_before_seq_for_session(agent_key, None, before_seq)
+    }
+
+    pub fn read_chat_history_before_seq_for_session(
+        &self,
+        agent_key: Option<&str>,
+        session_id: Option<&str>,
+        before_seq: u64,
+    ) -> Vec<ha_types::JournalEntry> {
+        let snap = self.load_folded_chat_snapshot_for_session(agent_key, session_id);
         if snap.total_effective_len <= DEFAULT_CHAT_FOLD_AND_ROLLBACK_POLICY_TABLE.folded_tail_window
         {
             return snap
@@ -1362,7 +1471,7 @@ impl KernelRuntime {
                 .cloned()
                 .collect();
         }
-        let raw = self.store.replay(&self.chat_path(agent_key));
+        let raw = self.store.replay(&self.chat_path_for_session(agent_key, session_id));
         let ctx = ChatJournalFoldPlanContext {
             raw_entries: &raw,
             policy: &DEFAULT_CHAT_FOLD_AND_ROLLBACK_POLICY_TABLE,
@@ -1379,14 +1488,31 @@ impl KernelRuntime {
             .tail_entries;
         out
     }
+
     pub fn latest_session_boundary_ts(&self, agent_key: Option<&str>) -> Option<String> {
-        self.load_folded_chat_snapshot(agent_key)
+        self.latest_session_boundary_ts_for_session(agent_key, None)
+    }
+
+    pub fn latest_session_boundary_ts_for_session(
+        &self,
+        agent_key: Option<&str>,
+        session_id: Option<&str>,
+    ) -> Option<String> {
+        self.load_folded_chat_snapshot_for_session(agent_key, session_id)
             .session_boundary_ts
             .clone()
     }
 
     pub fn latest_chat_timeline_cutoff_ts(&self, agent_key: Option<&str>) -> Option<String> {
-        self.load_folded_chat_snapshot(agent_key)
+        self.latest_chat_timeline_cutoff_ts_for_session(agent_key, None)
+    }
+
+    pub fn latest_chat_timeline_cutoff_ts_for_session(
+        &self,
+        agent_key: Option<&str>,
+        session_id: Option<&str>,
+    ) -> Option<String> {
+        self.load_folded_chat_snapshot_for_session(agent_key, session_id)
             .timeline_cutoff_ts
             .clone()
     }
@@ -1400,22 +1526,61 @@ impl KernelRuntime {
         tasks.retain(|pt| should_retain_task_after_timeline_cutoff(&pt.snapshot, &cutoff));
         Some(cutoff)
     }
-    fn rewrite_chat_journal_where<F>(&self, agent_key: &str, keep: F) -> bool
+
+    pub fn retain_tasks_for_chat_timeline_in_session(
+        &self,
+        agent_key: Option<&str>,
+        session_id: Option<&str>,
+        tasks: &mut Vec<ProjectedTask>,
+    ) -> Option<String> {
+        let target_sid = ha_types::normalize_session_id(session_id);
+        tasks.retain(|pt| {
+            ha_types::normalize_session_id(pt.snapshot.session_id.as_deref()) == target_sid
+        });
+        let cutoff = self.latest_chat_timeline_cutoff_ts_for_session(agent_key, Some(&target_sid))?;
+        tasks.retain(|pt| should_retain_task_after_timeline_cutoff(&pt.snapshot, &cutoff));
+        Some(cutoff)
+    }
+
+    fn rewrite_chat_journal_where_in_session<F>(
+        &self,
+        agent_key: &str,
+        session_id: Option<&str>,
+        keep: F,
+    ) -> bool
     where
         F: Fn(&ha_types::JournalEntry) -> bool,
     {
-        let path = self.chat_path(Some(agent_key));
+        let path = self.chat_path_for_session(Some(agent_key), session_id);
         self.store
             .update_atomic(&path, |entries| entries.into_iter().filter(keep).collect())
             .is_ok()
     }
 
     pub fn remove_chat_seq(&self, agent_key: &str, seq: u64) -> bool {
-        self.rewrite_chat_journal_where(agent_key, |e| e.seq != seq)
+        self.remove_chat_seq_in_session(agent_key, None, seq)
+    }
+
+    pub fn remove_chat_seq_in_session(
+        &self,
+        agent_key: &str,
+        session_id: Option<&str>,
+        seq: u64,
+    ) -> bool {
+        self.rewrite_chat_journal_where_in_session(agent_key, session_id, |e| e.seq != seq)
     }
 
     pub fn fork_chat_from_seq(&self, agent_key: &str, seq: u64) -> bool {
-        self.rewrite_chat_journal_where(agent_key, |e| e.seq <= seq)
+        self.fork_chat_from_seq_in_session(agent_key, None, seq)
+    }
+
+    pub fn fork_chat_from_seq_in_session(
+        &self,
+        agent_key: &str,
+        session_id: Option<&str>,
+        seq: u64,
+    ) -> bool {
+        self.rewrite_chat_journal_where_in_session(agent_key, session_id, |e| e.seq <= seq)
     }
     pub async fn commit_rollback_session_before_seq(
         self: &Arc<Self>,
@@ -1423,14 +1588,26 @@ impl KernelRuntime {
         seq: u64,
         target_entry: &ha_types::JournalEntry,
     ) -> Result<Value, ha_types::KernelError> {
+        self.commit_rollback_session_before_seq_in_session(agent_key, None, seq, target_entry)
+            .await
+    }
+
+    pub async fn commit_rollback_session_before_seq_in_session(
+        self: &Arc<Self>,
+        agent_key: &str,
+        session_id: Option<&str>,
+        seq: u64,
+        target_entry: &ha_types::JournalEntry,
+    ) -> Result<Value, ha_types::KernelError> {
         if seq == 0 {
             return Err(ha_types::KernelError::Invalid("seq 必须大于 0".into()));
         }
-        let chat_path = self.chat_path(Some(agent_key));
+        let eff_sid = ha_types::normalize_session_id(session_id);
+        let chat_path = self.chat_path_for_session(Some(agent_key), Some(&eff_sid));
         let entries = Self::fold_effective_chat_entries(self.store.replay(&chat_path));
 
         let stop_res = self
-            .stop_agent_cascade(agent_key, "session-rerun-rollback")
+            .stop_session_cascade(agent_key, &eff_sid, "session-rerun-rollback")
             .await;
         if stop_res.get("ok").and_then(Value::as_bool) != Some(true) {
             return Err(ha_types::KernelError::Invalid(format!(
@@ -1446,7 +1623,11 @@ impl KernelRuntime {
             let st = self.read_state();
             st.tasks
                 .values()
-                .filter(|t| !t.archived && t.agent_key.as_deref() == Some(agent_key))
+                .filter(|t| {
+                    !t.archived
+                        && t.agent_key.as_deref() == Some(agent_key)
+                        && ha_types::normalize_session_id(t.session_id.as_deref()) == eff_sid
+                })
                 .map(|t| {
                     (
                         t.task_id.clone(),
@@ -1602,12 +1783,14 @@ impl KernelRuntime {
             "chat.message",
             json!({
                 "agentKey": agent_key,
+                "sessionId": eff_sid,
                 "rollbackBeforeSeq": seq,
             }),
         );
         Ok(json!({
             "ok": true,
             "agentKey": agent_key,
+            "sessionId": eff_sid,
             "rolledBackBeforeSeq": seq,
             "keptMessages": plan.kept_count,
             "rewoundTaskIds": rewound_task_ids,
@@ -1623,7 +1806,21 @@ impl KernelRuntime {
         provider_id: Option<&str>,
         images: Vec<ImageAttachment>,
     ) -> Result<Value, ha_types::KernelError> {
-        let chat_path = self.chat_path(Some(agent_key));
+        self.rerun_session_from_seq_in_session(agent_key, None, seq, input, provider_id, images)
+            .await
+    }
+
+    pub async fn rerun_session_from_seq_in_session(
+        self: &Arc<Self>,
+        agent_key: &str,
+        session_id: Option<&str>,
+        seq: u64,
+        input: &str,
+        provider_id: Option<&str>,
+        images: Vec<ImageAttachment>,
+    ) -> Result<Value, ha_types::KernelError> {
+        let eff_sid = ha_types::normalize_session_id(session_id);
+        let chat_path = self.chat_path_for_session(Some(agent_key), Some(&eff_sid));
         let effective_entries = Self::fold_effective_chat_entries(self.store.replay(&chat_path));
         let pre_plan = {
             let st = self.read_state();
@@ -1653,13 +1850,19 @@ impl KernelRuntime {
             .unwrap_or_else(|| input.trim());
 
         let rollback = self
-            .commit_rollback_session_before_seq(agent_key, seq, &pre_plan.target_entry)
+            .commit_rollback_session_before_seq_in_session(
+                agent_key,
+                Some(&eff_sid),
+                seq,
+                &pre_plan.target_entry,
+            )
             .await?;
 
         let prepared = self
-            .prepare_chat_intake(
+            .prepare_chat_intake_in_session(
                 trimmed,
                 Some(agent_key),
+                Some(&eff_sid),
                 None,
                 pre_plan.inherited_images,
                 pre_plan.inherited_provider.as_deref(),

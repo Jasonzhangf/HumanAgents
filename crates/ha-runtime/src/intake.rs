@@ -223,6 +223,7 @@ pub(crate) enum PreparedIntakeAction {
 
 pub(crate) struct PreparedChatIntake {
     pub(crate) agent: ha_types::CanonicalAgentKey,
+    pub(crate) session_id: String,
     pub(crate) text: String,
     pub(crate) images: Vec<ImageAttachment>,
     pub(crate) chosen_provider: Option<String>,
@@ -312,6 +313,42 @@ impl KernelRuntime {
         !self.broadcast_cancelled_intakes(signalled, reason).is_empty()
     }
 
+    fn has_live_active_intake_for_session_in_state(
+        st: &crate::RuntimeState,
+        agent_key: &str,
+        session_id: &str,
+    ) -> bool {
+        let target_sid = ha_types::normalize_session_id(Some(session_id));
+        st.active_intakes.values().any(|rec| {
+            rec.agent_key == agent_key
+                && ha_types::normalize_session_id(rec.session_id.as_deref()) == target_sid
+                && !matches!(rec.stage.as_str(), "done" | "failed" | "cancelled")
+        })
+    }
+
+    pub fn cancel_active_intakes_for_session(
+        &self,
+        agent_key: &str,
+        session_id: &str,
+        reason: &str,
+    ) -> Vec<String> {
+        let target_sid = ha_types::normalize_session_id(Some(session_id));
+        let signalled = {
+            let mut st = self.write_state();
+            let ids: Vec<String> = st
+                .active_intakes
+                .iter()
+                .filter(|(_, rec)| {
+                    rec.agent_key == agent_key
+                        && ha_types::normalize_session_id(rec.session_id.as_deref()) == target_sid
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            Self::signal_abort_in_state(&mut st, &ids, reason)
+        };
+        self.broadcast_cancelled_intakes(signalled, reason)
+    }
+
     pub fn cancel_active_intakes_for_agent(&self, agent_key: &str, reason: &str) -> Vec<String> {
         let signalled = {
             let mut st = self.write_state();
@@ -339,6 +376,7 @@ impl KernelRuntime {
         self: &Arc<Self>,
         request_id: String,
         agent_key: &str,
+        session_id: &str,
         project_id: &str,
         text: &str,
         is_slash_or_replay: bool,
@@ -349,10 +387,12 @@ impl KernelRuntime {
             IntakeConcurrencyRequest,
         };
 
+        let norm_sid = ha_types::normalize_session_id(Some(session_id));
         let now = chrono::Utc::now().to_rfc3339();
         let rec = ActiveIntakeRecord {
             request_id: request_id.clone(),
             agent_key: agent_key.to_string(),
+            session_id: Some(norm_sid.clone()),
             project_id: project_id.to_string(),
             text: text.chars().take(200).collect(),
             stage: "accepted".to_string(),
@@ -365,7 +405,8 @@ impl KernelRuntime {
         let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
         let superseded = {
             let mut st = self.write_state();
-            let has_active = Self::has_live_active_intake_for_agent_in_state(&st, agent_key);
+            let has_active =
+                Self::has_live_active_intake_for_session_in_state(&st, agent_key, &norm_sid);
             let action = evaluate_intake_concurrency_admission(IntakeConcurrencyRequest {
                 is_slash_or_replay,
                 has_same_agent_active_intake: has_active,
@@ -380,7 +421,11 @@ impl KernelRuntime {
                     let existing_ids: Vec<String> = st
                         .active_intakes
                         .iter()
-                        .filter(|(_, r)| r.agent_key == agent_key)
+                        .filter(|(_, r)| {
+                            r.agent_key == agent_key
+                                && ha_types::normalize_session_id(r.session_id.as_deref())
+                                    == norm_sid
+                        })
                         .map(|(id, _)| id.clone())
                         .collect();
                     let aborted = Self::signal_abort_in_state(
@@ -883,6 +928,7 @@ impl KernelRuntime {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn receive_chat_with_model_mcp_and_delivery_id(
         self: &Arc<Self>,
         text: &str,
@@ -895,10 +941,40 @@ impl KernelRuntime {
         delivery_event_id: Option<&str>,
         selected_mcp_servers: Vec<String>,
     ) -> Result<Value, KernelError> {
+        self.receive_chat_with_session(
+            text,
+            agent_key,
+            None,
+            task_id,
+            images,
+            provider_id,
+            model_override,
+            mode,
+            delivery_event_id,
+            selected_mcp_servers,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn receive_chat_with_session(
+        self: &Arc<Self>,
+        text: &str,
+        agent_key: Option<&str>,
+        session_id: Option<&str>,
+        task_id: Option<&str>,
+        images: Vec<ImageAttachment>,
+        provider_id: Option<&str>,
+        model_override: Option<&str>,
+        mode: Option<&str>,
+        delivery_event_id: Option<&str>,
+        selected_mcp_servers: Vec<String>,
+    ) -> Result<Value, KernelError> {
         let mut prepared = self
-            .prepare_chat_intake(
+            .prepare_chat_intake_in_session(
                 text,
                 agent_key,
+                session_id,
                 task_id,
                 images,
                 provider_id,
@@ -975,14 +1051,32 @@ impl KernelRuntime {
         self: &Arc<Self>,
         agent_key: &str,
         cmd: &ParsedSessionSlashCommand,
+        provider_id: Option<&str>,
+    ) -> Result<Value, KernelError> {
+        self.execute_session_slash_command_in_session(
+            agent_key,
+            ha_types::DEFAULT_MAIN_SESSION_ID,
+            cmd,
+            provider_id,
+        )
+        .await
+    }
+
+    pub async fn execute_session_slash_command_in_session(
+        self: &Arc<Self>,
+        agent_key: &str,
+        session_id: &str,
+        cmd: &ParsedSessionSlashCommand,
         _provider_id: Option<&str>,
     ) -> Result<Value, KernelError> {
+        let eff_sid = ha_types::normalize_session_id(Some(session_id));
         let kind = match cmd.kind {
             SessionSlashCommandKind::Compact => ChatSlashCommandKind::Compact,
             SessionSlashCommandKind::Clear => ChatSlashCommandKind::Clear,
             SessionSlashCommandKind::New => ChatSlashCommandKind::New,
+            SessionSlashCommandKind::Side => ChatSlashCommandKind::Side,
         };
-        let chat_history = self.read_chat_history(Some(agent_key));
+        let chat_history = self.read_chat_history_for_session(Some(agent_key), Some(&eff_sid));
         let all_tasks: Vec<TaskSnapshot> = self
             .list_tasks(None)
             .into_iter()
@@ -995,6 +1089,7 @@ impl KernelRuntime {
                 .filter(|t| {
                     !t.archived
                         && t.agent_key.as_deref() == Some(agent_key)
+                        && ha_types::normalize_session_id(t.session_id.as_deref()) == eff_sid
                         && Self::is_shared_main_session_task(t)
                 })
                 .map(|t| {
@@ -1007,31 +1102,47 @@ impl KernelRuntime {
         };
         let candidate_session_id =
             format!("sess-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let session_is_busy = {
+            let st = self.read_state();
+            let disp = ha_operators::subjects::s6_escalation_intake::evaluate_chat_preemption_for_session_iter(
+                agent_key,
+                Some(&eff_sid),
+                st.active.iter().filter_map(|aid| st.tasks.get(aid)),
+            );
+            disp == ha_types::ChatPreemptionDisposition::SerializeWait
+                || Self::has_live_active_intake_for_session_in_state(&st, agent_key, &eff_sid)
+        };
         let slash_ctx = SessionSlashContext {
             chat_history: &chat_history,
             all_tasks: &all_tasks,
             shared_main_tasks: &shared_main_tasks,
-            agent_is_busy: self.is_agent_busy_for_user_input(agent_key),
+            agent_is_busy: session_is_busy,
         };
         let plan = plan_session_slash(
-                &slash_ctx,
-                SessionSlashPlanRequest {
-                    agent_key: agent_key.to_string(),
-                    kind,
-                    args: cmd.args.clone(),
-                    candidate_session_id,
-                },
-            )
-            .map_err(KernelError::Invalid)?;
+            &slash_ctx,
+            SessionSlashPlanRequest {
+                agent_key: agent_key.to_string(),
+                kind,
+                args: cmd.args.clone(),
+                candidate_session_id,
+            },
+        )
+        .map_err(KernelError::Invalid)?;
 
-        let chat_path = self.chat_path(Some(agent_key));
+        let chat_path = self.chat_path_for_session(Some(agent_key), Some(&eff_sid));
         match plan.0.mutation {
-            SessionSlashMutationKind::Noop => Ok(plan.0.response_json),
+            SessionSlashMutationKind::Noop => {
+                let mut resp = plan.0.response_json;
+                if let Some(obj) = resp.as_object_mut() {
+                    obj.insert("sessionId".into(), Value::String(eff_sid));
+                }
+                Ok(resp)
+            }
             SessionSlashMutationKind::Compact {
                 chat_entry_data,
                 shared_task_writes,
-                chat_broadcast,
-                task_broadcast,
+                mut chat_broadcast,
+                mut task_broadcast,
             } => {
                 self.store.append(&chat_path, "chat.compact", chat_entry_data)?;
                 for write_spec in shared_task_writes {
@@ -1043,24 +1154,35 @@ impl KernelRuntime {
                     )?;
                 }
                 self.bump_tasks_version();
+                if let Some(obj) = chat_broadcast.as_object_mut() {
+                    obj.insert("sessionId".into(), Value::String(eff_sid.clone()));
+                }
+                if let Some(obj) = task_broadcast.as_object_mut() {
+                    obj.insert("sessionId".into(), Value::String(eff_sid.clone()));
+                }
                 self.broadcast_update("chat.message", chat_broadcast);
                 self.broadcast_update("task.updated", task_broadcast);
-                Ok(plan.0.response_json)
+                let mut resp = plan.0.response_json;
+                if let Some(obj) = resp.as_object_mut() {
+                    obj.insert("sessionId".into(), Value::String(eff_sid));
+                }
+                Ok(resp)
             }
             SessionSlashMutationKind::ResetSession {
                 stop_reason,
                 shared_task_ids_to_archive,
                 chat_entry_kind,
                 chat_entry_data,
-                chat_broadcast,
-                task_broadcast,
+                mut chat_broadcast,
+                mut task_broadcast,
             } => {
-                drop(self.stop_agent_cascade(agent_key, stop_reason).await);
-                if let Err(err) = self.clear_queued_prompts_for_agent(agent_key) {
-                    eprintln!("[ha-runtime][intake] clear_queued_prompts_for_agent failed: {err}");
+                drop(self.stop_session_cascade(agent_key, &eff_sid, stop_reason).await);
+                if let Err(err) = self.clear_queued_prompts_for_session(agent_key, &eff_sid) {
+                    eprintln!("[ha-runtime][intake] clear_queued_prompts_for_session failed: {err}");
                 }
-                if ha_operators::fsm::resolve_agent_session_task_scope(agent_key)
-                    != ha_operators::fsm::AgentSessionTaskScopeMode::IsolatedDirectSession
+                if ha_types::is_main_session_id(&eff_sid)
+                    && ha_operators::fsm::resolve_agent_session_task_scope(agent_key)
+                        != ha_operators::fsm::AgentSessionTaskScopeMode::IsolatedDirectSession
                 {
                     drop(self.clear_project_internal_subrole_pauses(
                         ha_types::project_id_from_agent_key(agent_key),
@@ -1074,19 +1196,78 @@ impl KernelRuntime {
                     }
                 }
                 self.store.append(&chat_path, chat_entry_kind, chat_entry_data)?;
+                self.reset_session_metadata(agent_key, &eff_sid);
                 self.bump_tasks_version();
+                if let Some(obj) = chat_broadcast.as_object_mut() {
+                    obj.insert("sessionId".into(), Value::String(eff_sid.clone()));
+                }
+                if let Some(obj) = task_broadcast.as_object_mut() {
+                    obj.insert("sessionId".into(), Value::String(eff_sid.clone()));
+                }
                 self.broadcast_update("chat.message", chat_broadcast);
                 self.broadcast_update("task.updated", task_broadcast);
-                Ok(plan.0.response_json)
+                let mut resp = plan.0.response_json;
+                if let Some(obj) = resp.as_object_mut() {
+                    obj.insert("sessionId".into(), Value::String(eff_sid));
+                }
+                Ok(resp)
+            }
+            SessionSlashMutationKind::CreateSession {
+                session_id: new_sid,
+                title,
+                is_sub_session,
+                ..
+            } => {
+                let rec = self.create_chat_session_with_id(
+                    agent_key,
+                    Some(&new_sid),
+                    title.as_deref(),
+                    Some(is_sub_session),
+                )?;
+                let mut resp = plan.0.response_json;
+                if let Some(obj) = resp.as_object_mut() {
+                    obj.insert("sessionId".into(), Value::String(rec.session_id.clone()));
+                    obj.insert("session".into(), serde_json::to_value(&rec).unwrap_or(Value::Null));
+                }
+                Ok(resp)
             }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, dead_code)]
     pub(crate) async fn prepare_chat_intake(
         self: &Arc<Self>,
         text: &str,
         agent_key: Option<&str>,
+        task_id: Option<&str>,
+        images: Vec<ImageAttachment>,
+        provider_id: Option<&str>,
+        model_override: Option<&str>,
+        mode: Option<&str>,
+        delivery_event_id: Option<&str>,
+        cutoff: Option<(u64, &str)>,
+    ) -> Result<PreparedChatIntake, KernelError> {
+        self.prepare_chat_intake_in_session(
+            text,
+            agent_key,
+            None,
+            task_id,
+            images,
+            provider_id,
+            model_override,
+            mode,
+            delivery_event_id,
+            cutoff,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn prepare_chat_intake_in_session(
+        self: &Arc<Self>,
+        text: &str,
+        agent_key: Option<&str>,
+        session_id: Option<&str>,
         task_id: Option<&str>,
         images: Vec<ImageAttachment>,
         provider_id: Option<&str>,
@@ -1107,6 +1288,10 @@ impl KernelRuntime {
             .clone()
             .unwrap_or_else(|| format!("intake-{}", uuid::Uuid::new_v4().simple()));
 
+        let resolved_session_id = {
+            let ak_preview = agent_key.unwrap_or(DEFAULT_CEO_AGENT_KEY);
+            self.resolve_effective_session_id(ak_preview, session_id)
+        };
         if cutoff.is_none() {
             let st = self.read_state();
             if let Some(cached) = st.completed_intake_results.get(&request_id) {
@@ -1117,6 +1302,7 @@ impl KernelRuntime {
                     .map(ToString::to_string);
                 return Ok(PreparedChatIntake {
                     agent,
+                    session_id: resolved_session_id,
                     text: text.to_string(),
                     images,
                     chosen_provider,
@@ -1139,9 +1325,10 @@ impl KernelRuntime {
             images,
         );
 
-        let admitted = self.admit_chat_intake_route(
+        let admitted = self.admit_chat_intake_route_in_session(
             text,
             agent_key,
+            Some(&resolved_session_id),
             task_id,
             provider_id,
             mode,
@@ -1154,6 +1341,7 @@ impl KernelRuntime {
         {
             return Ok(PreparedChatIntake {
                 agent: admitted.agent,
+                session_id: resolved_session_id,
                 text: text.to_string(),
                 images,
                 chosen_provider: admitted.chosen_provider,
@@ -1165,8 +1353,9 @@ impl KernelRuntime {
             });
         }
 
+        let eff_agent = admitted.agent.canonical.as_str().to_string();
+        let eff_session_id = resolved_session_id;
         let agent = admitted.agent;
-        let eff_agent = agent.canonical.as_str().to_string();
         let chosen_provider = admitted.chosen_provider;
         let normalized_delivery_id = admitted.delivery_event_id;
         let requested_mode_is_steer = mode
@@ -1175,6 +1364,7 @@ impl KernelRuntime {
         let Some(guard) = self.admit_and_begin_active_intake(
             request_id,
             &eff_agent,
+            &eff_session_id,
             &agent.project_id,
             text,
             cutoff.is_some(),
@@ -1183,6 +1373,7 @@ impl KernelRuntime {
         else {
             return Ok(PreparedChatIntake {
                 agent,
+                session_id: eff_session_id,
                 text: text.to_string(),
                 images,
                 chosen_provider,
@@ -1202,6 +1393,7 @@ impl KernelRuntime {
                 guard.update_stage("routing", 0, Some(&waiting_task_id), None);
                 return Ok(PreparedChatIntake {
                     agent,
+                    session_id: eff_session_id,
                     text: text.to_string(),
                     images,
                     chosen_provider,
@@ -1218,6 +1410,7 @@ impl KernelRuntime {
                 guard.update_stage("routing", 0, task_id.as_deref(), None);
                 return Ok(PreparedChatIntake {
                     agent,
+                    session_id: eff_session_id,
                     text: text.to_string(),
                     images,
                     chosen_provider,
@@ -1270,8 +1463,9 @@ impl KernelRuntime {
                     evaluate_fake_intake_parse_result(text)
                 } else {
                     match self
-                        .run_real_intake_with_cutoff(
+                        .run_real_intake_with_cutoff_in_session(
                             &eff_agent,
+                            &eff_session_id,
                             text,
                             &images,
                             cutoff,
@@ -1310,6 +1504,7 @@ impl KernelRuntime {
             &settle_ctx,
             IntakeSettlementRequest(Box::new(IntakeSettlementRequestBody {
                 agent: agent.clone(),
+                session_id: Some(eff_session_id.clone()),
                 user_text: text.to_string(),
                 images: images.clone(),
                 chosen_provider: chosen_provider.clone(),
@@ -1327,6 +1522,7 @@ impl KernelRuntime {
 
         Ok(PreparedChatIntake {
             agent,
+            session_id: eff_session_id,
             text: text.to_string(),
             images,
             chosen_provider,
@@ -1344,6 +1540,7 @@ impl KernelRuntime {
     ) -> Result<Value, KernelError> {
         let PreparedChatIntake {
             agent,
+            session_id: eff_session_id,
             text,
             images,
             chosen_provider,
@@ -1361,9 +1558,11 @@ impl KernelRuntime {
                     ChatSlashCommandKind::Compact => (SessionSlashCommandKind::Compact, "compact"),
                     ChatSlashCommandKind::Clear => (SessionSlashCommandKind::Clear, "clear"),
                     ChatSlashCommandKind::New => (SessionSlashCommandKind::New, "new"),
+                    ChatSlashCommandKind::Side => (SessionSlashCommandKind::Side, "side"),
                 };
-                self.execute_session_slash_command(
+                self.execute_session_slash_command_in_session(
                     eff_agent,
+                    &eff_session_id,
                     &ParsedSessionSlashCommand {
                         kind: slash_kind,
                         command,
@@ -1380,7 +1579,7 @@ impl KernelRuntime {
                     .filter(|id| !id.is_empty())
                     .is_some_and(|id| {
                         Self::fold_effective_chat_entries(
-                            self.store.replay(&self.chat_path(Some(eff_agent))),
+                            self.store.replay(&self.chat_path_for_session(Some(eff_agent), Some(&eff_session_id))),
                         )
                         .iter()
                         .any(|entry| {
@@ -1388,7 +1587,7 @@ impl KernelRuntime {
                         })
                     });
                 if !already_projected {
-                    if let Err(err) = self.append_chat_with_delivery_id_and_provider(
+                    if let Err(err) = self.append_chat_with_delivery_id_and_provider_in_session(
                         "user",
                         &text,
                         Some(eff_agent),
@@ -1396,6 +1595,7 @@ impl KernelRuntime {
                         &images,
                         delivery_event_id.as_deref(),
                         chosen_provider.as_deref(),
+                        Some(&eff_session_id),
                     ) {
                         if let Some(g) = guard.take() {
                             g.fail(&err.to_string());
@@ -1430,6 +1630,7 @@ impl KernelRuntime {
                 {
                     Ok(resolved) => {
                         let mut res = json!({
+                            "sessionId": eff_session_id,
                             "decision": { "kind": "resumed", "taskId": waiting_tid },
                             "task": resolved.task
                         });
@@ -1447,8 +1648,9 @@ impl KernelRuntime {
                 }
             }
             PreparedIntakeAction::Enqueue { task_id } => {
-                match self.enqueue_user_prompt_with_mcp(
+                match self.enqueue_user_prompt_with_session_and_mcp(
                     eff_agent,
+                    Some(&eff_session_id),
                     &text,
                     images,
                     chosen_provider.as_deref(),
@@ -1457,6 +1659,7 @@ impl KernelRuntime {
                 ) {
                     Ok(item) => {
                         let mut res = json!({
+                            "sessionId": eff_session_id,
                             "decision": { "kind": "queued", "queuedItem": item },
                             "queuedItem": item
                         });
@@ -1475,7 +1678,7 @@ impl KernelRuntime {
             }
             PreparedIntakeAction::Settlement(admitted) => {
                 let plan = *admitted.0;
-                if let Err(err) = self.append_chat_with_delivery_id_and_provider(
+                if let Err(err) = self.append_chat_with_delivery_id_and_provider_in_session(
                     "user",
                     &text,
                     Some(&plan.eff_agent_key),
@@ -1483,6 +1686,7 @@ impl KernelRuntime {
                     &images,
                     delivery_event_id.as_deref(),
                     chosen_provider.as_deref(),
+                    Some(&eff_session_id),
                 ) {
                     if let Some(g) = guard.take() {
                         g.fail(&err.to_string());
@@ -1502,13 +1706,15 @@ impl KernelRuntime {
                         answer,
                         auto_project_name,
                     } => {
-                        if let Err(err) = self.append_chat_with_delivery_id(
+                        if let Err(err) = self.append_chat_with_delivery_id_and_provider_in_session(
                             "assistant",
                             &answer,
                             Some(&plan.eff_agent_key),
                             None,
                             &[],
                             None,
+                            None,
+                            Some(&eff_session_id),
                         ) {
                             if let Some(g) = guard.take() {
                                 g.fail(&err.to_string());
@@ -1516,6 +1722,7 @@ impl KernelRuntime {
                             return Err(err);
                         }
                         let mut res = json!({
+                            "sessionId": eff_session_id,
                             "decision": { "kind": "answer", "answer": answer },
                             "autoProjectName": auto_project_name
                         });
@@ -1549,6 +1756,9 @@ impl KernelRuntime {
                             task_input,
                         ) {
                         Ok(mut res) => {
+                            if let Some(obj) = res.as_object_mut() {
+                                obj.insert("sessionId".into(), Value::String(eff_session_id));
+                            }
                             let tid = res
                                 .get("task")
                                 .and_then(|t| t.get("snapshot"))
@@ -1630,13 +1840,15 @@ impl KernelRuntime {
                         };
                         let question = approval.reason.clone();
                         if approval.requires_human {
-                            if let Err(err) = self.append_chat_with_delivery_id(
+                            if let Err(err) = self.append_chat_with_delivery_id_and_provider_in_session(
                                 "assistant",
                                 &question,
                                 Some(&plan.eff_agent_key),
                                 Some(&tid),
                                 &[],
                                 None,
+                                None,
+                                Some(&eff_session_id),
                             ) {
                                 if let Some(g) = guard.take() {
                                     g.fail(&err.to_string());
@@ -1645,6 +1857,7 @@ impl KernelRuntime {
                             }
                         }
                         let mut res = json!({
+                            "sessionId": eff_session_id,
                             "decision": { "kind": "relay", "question": question },
                             "task": waiting
                         });
@@ -1667,7 +1880,7 @@ impl KernelRuntime {
                             Ok(created) => {
                                 let tid = created.snapshot.task_id.clone();
                                 let mut res =
-                                    json!({ "decision": { "kind": "dispatch" }, "task": created });
+                                    json!({ "sessionId": eff_session_id, "decision": { "kind": "dispatch" }, "task": created });
                                 if let Some(g) = guard.take() {
                                     g.complete(&mut res, Some(&tid));
                                 }
@@ -1710,6 +1923,7 @@ impl KernelRuntime {
                             Ok(amended) => {
                                 let patch_seq = amended.snapshot.active_goal_patch_seq;
                                 let mut res = json!({
+                                    "sessionId": eff_session_id,
                                     "decision": {
                                         "kind": "amended",
                                         "taskId": task_id,
@@ -1758,6 +1972,7 @@ impl KernelRuntime {
                         {
                             Ok(steered) => {
                                 let mut res = json!({
+                                    "sessionId": eff_session_id,
                                     "decision": { "kind": "steered", "taskId": task_id },
                                     "task": steered
                                 });
@@ -1783,6 +1998,16 @@ impl KernelRuntime {
         agent_key: &str,
         cutoff: Option<(u64, &str)>,
     ) -> String {
+        self.build_intake_context_reference_with_cutoff_in_session(agent_key, None, cutoff)
+    }
+
+    pub fn build_intake_context_reference_with_cutoff_in_session(
+        &self,
+        agent_key: &str,
+        session_id: Option<&str>,
+        cutoff: Option<(u64, &str)>,
+    ) -> String {
+        let eff_sid = ha_types::normalize_session_id(session_id);
         let vis = ha_operators::fsm::lookup_scope_visibility(
             ha_types::ConsoleAgentRole::from_agent_key(agent_key),
         );
@@ -1803,12 +2028,16 @@ impl KernelRuntime {
             })
             .collect();
         let chat_entries = match cutoff {
-            Some((cutoff_seq, _)) => self.read_chat_history_before_seq(Some(agent_key), cutoff_seq),
-            None => self.read_chat_history(Some(agent_key)),
+            Some((cutoff_seq, _)) => self.read_chat_history_before_seq_for_session(
+                Some(agent_key),
+                Some(&eff_sid),
+                cutoff_seq,
+            ),
+            None => self.read_chat_history_for_session(Some(agent_key), Some(&eff_sid)),
         };
         let session_boundary_ts = cutoff
             .is_none()
-            .then(|| self.latest_session_boundary_ts(Some(agent_key)))
+            .then(|| self.latest_session_boundary_ts_for_session(Some(agent_key), Some(&eff_sid)))
             .flatten();
         let all_tasks: Vec<TaskSnapshot> = self
             .list_tasks(if vis.can_see_foreign_projects {
@@ -1818,6 +2047,10 @@ impl KernelRuntime {
             })
             .into_iter()
             .map(|t| t.snapshot)
+            .filter(|t| {
+                t.agent_key.as_deref() != Some(agent_key)
+                    || ha_types::normalize_session_id(t.session_id.as_deref()) == eff_sid
+            })
             .collect();
 
         build_intake_context_reference_pure(
@@ -1830,9 +2063,11 @@ impl KernelRuntime {
         )
     }
 
-    async fn run_real_intake_with_cutoff(
+    #[allow(clippy::too_many_arguments)]
+    async fn run_real_intake_with_cutoff_in_session(
         &self,
         agent_key: &str,
+        session_id: &str,
         text: &str,
         images: &[ImageAttachment],
         cutoff: Option<(u64, &str)>,
@@ -1840,8 +2075,13 @@ impl KernelRuntime {
         explicit_provider_id: Option<&str>,
         explicit_model_override: Option<&str>,
     ) -> Result<IntakeParseResult, KernelError> {
+        let eff_sid = ha_types::normalize_session_id(Some(session_id));
         let static_sys = build_intake_system_prompt(agent_key);
-        let dynamic_ref = self.build_intake_context_reference_with_cutoff(agent_key, cutoff);
+        let dynamic_ref = self.build_intake_context_reference_with_cutoff_in_session(
+            agent_key,
+            Some(&eff_sid),
+            cutoff,
+        );
         let (mut live_endpoint, mut live_provider_id, mut live_key_id) = crate::provider_router::resolve_live_intake_endpoint_with_override_via_chip(
             self,
             agent_key,
@@ -1863,7 +2103,7 @@ impl KernelRuntime {
             "intake",
             None,
         ));
-        let intake_session_id = Some(format!("ha-intake-{agent_key}"));
+        let intake_session_id = Some(format!("ha-intake-{agent_key}-{eff_sid}"));
         let mut tried_providers = vec![live_provider_id.clone()];
         let intake_res = {
             use ha_operators::context_op::budget::{Action, Budget, Stage};
@@ -2259,10 +2499,11 @@ impl KernelRuntime {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn admit_chat_intake_route(
+    fn admit_chat_intake_route_in_session(
         &self,
         text: &str,
         agent_key: Option<&str>,
+        session_id: Option<&str>,
         task_id: Option<&str>,
         provider_id: Option<&str>,
         mode: Option<&str>,
@@ -2276,6 +2517,7 @@ impl KernelRuntime {
             agent_key.unwrap_or(ha_types::DEFAULT_CEO_AGENT_KEY),
         )
         .ok();
+        let norm_sid = session_id.map(|s| ha_types::normalize_session_id(Some(s)));
         let target_task = task_id.and_then(|id| self.get_task(id)).map(|t| t.snapshot);
         let target_task_belongs_to_agent_project = match (&target_task, &parsed_agent) {
             (Some(t), Some(a)) => self.task_belongs_to_project(t, &a.project_id),
@@ -2301,6 +2543,11 @@ impl KernelRuntime {
                 .list_tasks_for_agent(Some(a.canonical.as_str()))
                 .into_iter()
                 .map(|t| t.snapshot)
+                .filter(|t| {
+                    norm_sid.as_deref().is_none_or(|sid| {
+                        ha_types::normalize_session_id(t.session_id.as_deref()) == sid
+                    })
+                })
                 .collect(),
             _ => Vec::new(),
         };
@@ -2311,6 +2558,7 @@ impl KernelRuntime {
             self.busy_input_mode(),
         );
         let ctx = ha_types::ChatIntakeContext {
+            session_id: norm_sid,
             target_task,
             target_task_id: task_id.map(ToString::to_string),
             target_task_belongs_to_agent_project,

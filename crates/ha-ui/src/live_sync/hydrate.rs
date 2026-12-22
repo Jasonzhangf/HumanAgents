@@ -156,6 +156,7 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
         enabled_mcp_servers: Vec::new(),
         images: Vec::new(),
         agent_key,
+        session_id: str_or(v, "sessionId", "session_id").map(str::to_string),
         workspace_cwd: str_or(v, "workspaceCwd", "workspace_cwd").map(str::to_string),
         status,
         output: str_or(v, "output", "output").unwrap_or("").to_string(),

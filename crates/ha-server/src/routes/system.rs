@@ -262,6 +262,14 @@ pub fn build_system_ui_schema_value() -> Value {
                 dst.insert(k.clone(), v.clone());
             }
         }
+        let mut session_policies = serde_json::Map::new();
+        for row in ha_types::CHAT_SESSION_ROLE_POLICY_TABLE {
+            session_policies.insert(
+                row.role_segment.to_string(),
+                serde_json::to_value(row).unwrap_or(Value::Null),
+            );
+        }
+        dst.insert("sessionPolicies".into(), Value::Object(session_policies));
     }
     base
 }
