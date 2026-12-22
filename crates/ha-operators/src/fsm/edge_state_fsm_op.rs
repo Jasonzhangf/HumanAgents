@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! Pure Table-Driven FSM Operators for Edge Subsystems:
 //! 1. External Patrol Pool Event state (`PatrolEventState` / `PatrolEventOp`)
 //! 2. Browser Session Arbitrator control state (`BrowserArbitratorState` / `BrowserArbitratorOp`)
@@ -7,10 +8,10 @@
 //! `table_engine` (zero IO, fail-closed on `Unknown`).
 
 use super::table_engine::{
-    declare_ontology_transitions, ontology_evaluate_transition,
-    TransitionRule,
+    declare_ontology_transitions, ontology_evaluate_transition, TransitionRule,
 };
 use crate::browser_bridge_op::{BrowserControlMode, GateAction};
+use pipeline_runtime::operators::{cmp, mux};
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -38,7 +39,6 @@ const PATROL_EVENT_PARSE_TABLE: &[(&str, PatrolEventState)] = &[
     ("normal", PatrolEventState::Ok),
     ("alert", PatrolEventState::Alert),
 ];
-
 
 const PATROL_EVENT_TRANSITIONS: &[TransitionRule<PatrolEventState, PatrolEventOp>] = &[
     TransitionRule::new(
@@ -94,18 +94,17 @@ impl PatrolEventState {
     }
 
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ok => "ok",
-            Self::Alert => "alert",
-            Self::Unknown => "unknown",
-        }
+        const NAMES: [&str; 3] = ["ok", "alert", "unknown"];
+        NAMES[self as usize]
     }
 
     pub fn to_op(self) -> PatrolEventOp {
-        match self {
-            Self::Ok => PatrolEventOp::ReportOk,
-            Self::Alert | Self::Unknown => PatrolEventOp::ReportAlert,
-        }
+        const OPS: [PatrolEventOp; 3] = [
+            PatrolEventOp::ReportOk,
+            PatrolEventOp::ReportAlert,
+            PatrolEventOp::ReportAlert,
+        ];
+        OPS[self as usize]
     }
 }
 
@@ -113,12 +112,17 @@ fn patrol_event_deny_reason(_state: PatrolEventState, _op: PatrolEventOp) -> &'s
     "未知巡检事件状态（fail-closed 拒绝迁移）"
 }
 
-
 pub fn evaluate_patrol_event_transition(
     state: PatrolEventState,
     op: PatrolEventOp,
 ) -> Result<PatrolEventState, String> {
-    ontology_evaluate_transition(patrol_event_transitions(), state, op, &(), patrol_event_deny_reason)
+    ontology_evaluate_transition(
+        patrol_event_transitions(),
+        state,
+        op,
+        &(),
+        patrol_event_deny_reason,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -143,7 +147,6 @@ pub enum BrowserArbitratorOp {
     ReleaseToAgent,
     CancelTakeover,
 }
-
 
 const BROWSER_ARBITRATOR_TRANSITIONS: &[TransitionRule<
     BrowserArbitratorState,
@@ -241,10 +244,22 @@ const BROWSER_ARBITRATOR_TRANSITIONS: &[TransitionRule<
 ];
 
 const BROWSER_STATE_MODE_TABLE: &[(BrowserArbitratorState, BrowserControlMode)] = &[
-    (BrowserArbitratorState::AgentIdle, BrowserControlMode::AgentActive),
-    (BrowserArbitratorState::AgentInFlight, BrowserControlMode::AgentActive),
-    (BrowserArbitratorState::TakeoverPending, BrowserControlMode::TakeoverPending),
-    (BrowserArbitratorState::HumanControl, BrowserControlMode::HumanControl),
+    (
+        BrowserArbitratorState::AgentIdle,
+        BrowserControlMode::AgentActive,
+    ),
+    (
+        BrowserArbitratorState::AgentInFlight,
+        BrowserControlMode::AgentActive,
+    ),
+    (
+        BrowserArbitratorState::TakeoverPending,
+        BrowserControlMode::TakeoverPending,
+    ),
+    (
+        BrowserArbitratorState::HumanControl,
+        BrowserControlMode::HumanControl,
+    ),
 ];
 
 const BROWSER_GATE_ACTION_TABLE: &[(BrowserArbitratorState, BrowserArbitratorOp, GateAction)] = &[
@@ -319,13 +334,15 @@ declare_ontology_transitions!(
 
 impl BrowserArbitratorState {
     pub fn from_parts(mode: BrowserControlMode, has_in_flight_op: bool) -> Self {
-        match (mode, has_in_flight_op) {
-            (BrowserControlMode::HumanControl, _) => Self::HumanControl,
-            (BrowserControlMode::TakeoverPending, true) => Self::TakeoverPending,
-            (BrowserControlMode::TakeoverPending, false) => Self::HumanControl,
-            (BrowserControlMode::AgentActive, true) => Self::AgentInFlight,
-            (BrowserControlMode::AgentActive, false) => Self::AgentIdle,
-        }
+        let is_human = cmp::eq(mode, BrowserControlMode::HumanControl);
+        let is_takeover = cmp::eq(mode, BrowserControlMode::TakeoverPending);
+        let takeover_state = mux::mux2(has_in_flight_op, Self::TakeoverPending, Self::HumanControl);
+        let agent_state = mux::mux2(has_in_flight_op, Self::AgentInFlight, Self::AgentIdle);
+        mux::mux2(
+            is_human,
+            Self::HumanControl,
+            mux::mux2(is_takeover, takeover_state, agent_state),
+        )
     }
 
     pub fn control_mode(self) -> BrowserControlMode {
@@ -340,18 +357,14 @@ fn browser_arbitrator_deny_reason(
     state: BrowserArbitratorState,
     _op: BrowserArbitratorOp,
 ) -> &'static str {
-    match state {
-        BrowserArbitratorState::HumanControl => {
-            "session is currently in human_control; wait for human to release back to agent"
-        }
-        BrowserArbitratorState::TakeoverPending => {
-            "human takeover is pending; new agent operations are paused"
-        }
-        BrowserArbitratorState::AgentInFlight => "another browser operation is already in flight",
-        BrowserArbitratorState::AgentIdle => "operation not permitted in agent_idle",
-    }
+    const REASONS: [&str; 4] = [
+        "operation not permitted in agent_idle",
+        "another browser operation is already in flight",
+        "human takeover is pending; new agent operations are paused",
+        "session is currently in human_control; wait for human to release back to agent",
+    ];
+    REASONS[state as usize]
 }
-
 
 pub fn evaluate_browser_arbitrator_transition(
     state: BrowserArbitratorState,
@@ -406,105 +419,106 @@ const GATEWAY_STATE_STR_TABLE: &[(GatewayLifecycleState, &str, bool)] = &[
     (GatewayLifecycleState::Error, "error", false),
 ];
 
-
-const GATEWAY_LIFECYCLE_TRANSITIONS: &[TransitionRule<GatewayLifecycleState, GatewayLifecycleOp>] =
-    &[
-        // Stopped -> Start
-        TransitionRule::new(
-            GatewayLifecycleState::Stopped,
-            GatewayLifecycleOp::Start,
-            GatewayLifecycleState::Starting,
-        ),
-        TransitionRule::new(
-            GatewayLifecycleState::Stopped,
-            GatewayLifecycleOp::Stop,
-            GatewayLifecycleState::Stopped,
-        ),
-        // Starting -> Ready / Reconnecting / Error / Stop
-        TransitionRule::new(
-            GatewayLifecycleState::Starting,
-            GatewayLifecycleOp::MarkReady,
-            GatewayLifecycleState::Ready,
-        ),
-        TransitionRule::new(
-            GatewayLifecycleState::Starting,
-            GatewayLifecycleOp::MarkReconnecting,
-            GatewayLifecycleState::Reconnecting,
-        ),
-        TransitionRule::new(
-            GatewayLifecycleState::Starting,
-            GatewayLifecycleOp::MarkError,
-            GatewayLifecycleState::Error,
-        ),
-        TransitionRule::new(
-            GatewayLifecycleState::Starting,
-            GatewayLifecycleOp::Stop,
-            GatewayLifecycleState::Stopped,
-        ),
-        // Ready -> Ready (resumed) / Reconnecting / Error / Stop
-        TransitionRule::new(
-            GatewayLifecycleState::Ready,
-            GatewayLifecycleOp::MarkReady,
-            GatewayLifecycleState::Ready,
-        ),
-        TransitionRule::new(
-            GatewayLifecycleState::Ready,
-            GatewayLifecycleOp::MarkReconnecting,
-            GatewayLifecycleState::Reconnecting,
-        ),
-        TransitionRule::new(
-            GatewayLifecycleState::Ready,
-            GatewayLifecycleOp::MarkError,
-            GatewayLifecycleState::Error,
-        ),
-        TransitionRule::new(
-            GatewayLifecycleState::Ready,
-            GatewayLifecycleOp::Stop,
-            GatewayLifecycleState::Stopped,
-        ),
-        // Reconnecting -> Ready / Reconnecting / Error / Stop
-        TransitionRule::new(
-            GatewayLifecycleState::Reconnecting,
-            GatewayLifecycleOp::MarkReady,
-            GatewayLifecycleState::Ready,
-        ),
-        TransitionRule::new(
-            GatewayLifecycleState::Reconnecting,
-            GatewayLifecycleOp::MarkReconnecting,
-            GatewayLifecycleState::Reconnecting,
-        ),
-        TransitionRule::new(
-            GatewayLifecycleState::Reconnecting,
-            GatewayLifecycleOp::MarkError,
-            GatewayLifecycleState::Error,
-        ),
-        TransitionRule::new(
-            GatewayLifecycleState::Reconnecting,
-            GatewayLifecycleOp::Stop,
-            GatewayLifecycleState::Stopped,
-        ),
-        // Error -> Ready / Reconnecting / Error / Stop
-        TransitionRule::new(
-            GatewayLifecycleState::Error,
-            GatewayLifecycleOp::MarkReady,
-            GatewayLifecycleState::Ready,
-        ),
-        TransitionRule::new(
-            GatewayLifecycleState::Error,
-            GatewayLifecycleOp::MarkReconnecting,
-            GatewayLifecycleState::Reconnecting,
-        ),
-        TransitionRule::new(
-            GatewayLifecycleState::Error,
-            GatewayLifecycleOp::MarkError,
-            GatewayLifecycleState::Error,
-        ),
-        TransitionRule::new(
-            GatewayLifecycleState::Error,
-            GatewayLifecycleOp::Stop,
-            GatewayLifecycleState::Stopped,
-        ),
-    ];
+const GATEWAY_LIFECYCLE_TRANSITIONS: &[TransitionRule<
+    GatewayLifecycleState,
+    GatewayLifecycleOp,
+>] = &[
+    // Stopped -> Start
+    TransitionRule::new(
+        GatewayLifecycleState::Stopped,
+        GatewayLifecycleOp::Start,
+        GatewayLifecycleState::Starting,
+    ),
+    TransitionRule::new(
+        GatewayLifecycleState::Stopped,
+        GatewayLifecycleOp::Stop,
+        GatewayLifecycleState::Stopped,
+    ),
+    // Starting -> Ready / Reconnecting / Error / Stop
+    TransitionRule::new(
+        GatewayLifecycleState::Starting,
+        GatewayLifecycleOp::MarkReady,
+        GatewayLifecycleState::Ready,
+    ),
+    TransitionRule::new(
+        GatewayLifecycleState::Starting,
+        GatewayLifecycleOp::MarkReconnecting,
+        GatewayLifecycleState::Reconnecting,
+    ),
+    TransitionRule::new(
+        GatewayLifecycleState::Starting,
+        GatewayLifecycleOp::MarkError,
+        GatewayLifecycleState::Error,
+    ),
+    TransitionRule::new(
+        GatewayLifecycleState::Starting,
+        GatewayLifecycleOp::Stop,
+        GatewayLifecycleState::Stopped,
+    ),
+    // Ready -> Ready (resumed) / Reconnecting / Error / Stop
+    TransitionRule::new(
+        GatewayLifecycleState::Ready,
+        GatewayLifecycleOp::MarkReady,
+        GatewayLifecycleState::Ready,
+    ),
+    TransitionRule::new(
+        GatewayLifecycleState::Ready,
+        GatewayLifecycleOp::MarkReconnecting,
+        GatewayLifecycleState::Reconnecting,
+    ),
+    TransitionRule::new(
+        GatewayLifecycleState::Ready,
+        GatewayLifecycleOp::MarkError,
+        GatewayLifecycleState::Error,
+    ),
+    TransitionRule::new(
+        GatewayLifecycleState::Ready,
+        GatewayLifecycleOp::Stop,
+        GatewayLifecycleState::Stopped,
+    ),
+    // Reconnecting -> Ready / Reconnecting / Error / Stop
+    TransitionRule::new(
+        GatewayLifecycleState::Reconnecting,
+        GatewayLifecycleOp::MarkReady,
+        GatewayLifecycleState::Ready,
+    ),
+    TransitionRule::new(
+        GatewayLifecycleState::Reconnecting,
+        GatewayLifecycleOp::MarkReconnecting,
+        GatewayLifecycleState::Reconnecting,
+    ),
+    TransitionRule::new(
+        GatewayLifecycleState::Reconnecting,
+        GatewayLifecycleOp::MarkError,
+        GatewayLifecycleState::Error,
+    ),
+    TransitionRule::new(
+        GatewayLifecycleState::Reconnecting,
+        GatewayLifecycleOp::Stop,
+        GatewayLifecycleState::Stopped,
+    ),
+    // Error -> Ready / Reconnecting / Error / Stop
+    TransitionRule::new(
+        GatewayLifecycleState::Error,
+        GatewayLifecycleOp::MarkReady,
+        GatewayLifecycleState::Ready,
+    ),
+    TransitionRule::new(
+        GatewayLifecycleState::Error,
+        GatewayLifecycleOp::MarkReconnecting,
+        GatewayLifecycleState::Reconnecting,
+    ),
+    TransitionRule::new(
+        GatewayLifecycleState::Error,
+        GatewayLifecycleOp::MarkError,
+        GatewayLifecycleState::Error,
+    ),
+    TransitionRule::new(
+        GatewayLifecycleState::Error,
+        GatewayLifecycleOp::Stop,
+        GatewayLifecycleState::Stopped,
+    ),
+];
 
 declare_ontology_transitions!(
     pub(crate) fn gateway_lifecycle_transitions(
@@ -530,19 +544,28 @@ impl GatewayLifecycleState {
 }
 
 fn gateway_deny_reason(state: GatewayLifecycleState, _op: GatewayLifecycleOp) -> &'static str {
-    match state {
-        GatewayLifecycleState::Stopped => "网关已停止，必须先 Start",
-        GatewayLifecycleState::Unknown => "未知网关状态（fail-closed 拒绝迁移）",
-        _ => "当前网关生命周期状态不允许该迁移",
-    }
+    mux::mux2(
+        cmp::eq(state, GatewayLifecycleState::Stopped),
+        "网关已停止，必须先 Start",
+        mux::mux2(
+            cmp::eq(state, GatewayLifecycleState::Unknown),
+            "未知网关状态（fail-closed 拒绝迁移）",
+            "当前网关生命周期状态不允许该迁移",
+        ),
+    )
 }
-
 
 pub fn evaluate_gateway_lifecycle_transition(
     state: GatewayLifecycleState,
     op: GatewayLifecycleOp,
 ) -> Result<GatewayLifecycleState, String> {
-    ontology_evaluate_transition(gateway_lifecycle_transitions(), state, op, &(), gateway_deny_reason)
+    ontology_evaluate_transition(
+        gateway_lifecycle_transitions(),
+        state,
+        op,
+        &(),
+        gateway_deny_reason,
+    )
 }
 
 #[cfg(test)]
@@ -576,11 +599,9 @@ mod tests {
         assert_eq!(st1, BrowserArbitratorState::AgentInFlight);
         assert_eq!(gate1, GateAction::LockObserveOnly);
 
-        let (st2, gate2) = evaluate_browser_arbitrator_transition(
-            st1,
-            BrowserArbitratorOp::RequestHumanTakeover,
-        )
-        .unwrap();
+        let (st2, gate2) =
+            evaluate_browser_arbitrator_transition(st1, BrowserArbitratorOp::RequestHumanTakeover)
+                .unwrap();
         assert_eq!(st2, BrowserArbitratorState::TakeoverPending);
         assert_eq!(gate2, GateAction::None);
 
@@ -589,8 +610,9 @@ mod tests {
                 .unwrap();
         assert_eq!(st3, BrowserArbitratorState::HumanControl);
         assert_eq!(gate3, GateAction::UnlockOpen);
-        assert!(evaluate_browser_arbitrator_transition(st3, BrowserArbitratorOp::BeginAgentOp)
-            .is_err());
+        assert!(
+            evaluate_browser_arbitrator_transition(st3, BrowserArbitratorOp::BeginAgentOp).is_err()
+        );
 
         // Gateway
         let g1 = evaluate_gateway_lifecycle_transition(
