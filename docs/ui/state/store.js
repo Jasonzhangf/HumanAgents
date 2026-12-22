@@ -19,7 +19,7 @@ export const MAIN_TAB_PANELS = new Set([
 ]);
 
 // @table:ui object=UiStore kind=store_schema module=ui
-export const UI_STORE_SCHEMA_TABLE = [
+const UI_STORE_SCHEMA_TABLE = [
   // Core domain collections & backend authoritative projection
   { key: 'globalProjects', group: 'domain', createDefault: () => [] },
   { key: 'workspaces', group: 'domain', createDefault: () => [] },

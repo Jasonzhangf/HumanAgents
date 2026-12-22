@@ -23,7 +23,7 @@ export const COMPOSER_ATTACHMENT_POLICY_TABLE = {
   defaultMimeType: 'image/png',
 };
 
-export const COMPOSER_FILE_ATTACHMENT_POLICY_TABLE = {
+const COMPOSER_FILE_ATTACHMENT_POLICY_TABLE = {
   maxCount: 8,
   maxBytes: 25 * 1024 * 1024,
 };

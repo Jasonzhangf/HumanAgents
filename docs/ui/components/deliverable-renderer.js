@@ -449,7 +449,7 @@ function ensureHtmlDeliverableModalEl() {
   return htmlModalEl;
 }
 
-export async function openHtmlDeliverableModal({ path = '', cwd = '', title = '', rawHtml = null } = {}) {
+async function openHtmlDeliverableModal({ path = '', cwd = '', title = '', rawHtml = null } = {}) {
   const cleanPath = stripDocPathLineSuffix(path);
   const resolvedCwd = resolveDefaultCwd(cwd);
   const el = ensureHtmlDeliverableModalEl();

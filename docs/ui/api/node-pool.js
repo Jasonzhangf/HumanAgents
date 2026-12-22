@@ -31,7 +31,7 @@ const READONLY_ACP_METHODS = new Set([
   'workspaces/list',
 ]);
 
-export function isReadOnlyNodeRequest(path, options = {}) {
+function isReadOnlyNodeRequest(path, options = {}) {
   if (options.readOnly === true) return true;
   if (options.readOnly === false) return false;
   const cleanPath = String(path || '').split('?')[0];

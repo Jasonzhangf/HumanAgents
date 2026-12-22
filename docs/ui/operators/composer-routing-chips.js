@@ -13,7 +13,7 @@ import { isPinnedModelAgent } from './op-table.js';
  * @table:ui object=ComposerRoutingScope kind=composer_routing_scope module=composer_routing_chips
  * Declarative routing scope rules for persisting session composer provider/model changes.
  */
-export const COMPOSER_ROUTING_SCOPE_TABLE = [
+const COMPOSER_ROUTING_SCOPE_TABLE = [
   {
     id: 'pinned_agent',
     scope: 'pinned',

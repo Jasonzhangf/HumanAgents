@@ -284,7 +284,7 @@ export const UI_LIVE_STEP_ICON_TABLE = [
 /**
  * @table:ui object=UiStreamAlertReason kind=ui_stream_alert_reason module=session_stream_chips
  */
-export const UI_STREAM_ALERT_REASON_TABLE = [
+const UI_STREAM_ALERT_REASON_TABLE = [
   { kind: 'task.empty_response_retry', label: '模型返回空响应' },
   {
     errorKinds: ['stream_decode'],
@@ -1428,7 +1428,7 @@ function matchLiveStepIconSpecPure(row, iconTable = UI_LIVE_STEP_ICON_TABLE) {
   return spec;
 }
 
-export function resolveLiveStepDisplayMeta(row, tableOverride = null) {
+function resolveLiveStepDisplayMeta(row, tableOverride = null) {
   const iconTable = tableOverride?.UI_LIVE_STEP_ICON_TABLE || UI_LIVE_STEP_ICON_TABLE;
   const spec = matchLiveStepIconSpecPure(row, iconTable);
   let conciseTitle = spec.fallbackTitle;

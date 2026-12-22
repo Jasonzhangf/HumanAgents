@@ -20,7 +20,7 @@ import {
 const STALL_SUSPECT_SECS = 300;
 
 // @table:ui object=ActivityTimerMode kind=activity_timer_mode_meta module=task_activity
-export const ACTIVITY_TIMER_MODE_TABLE = {
+const ACTIVITY_TIMER_MODE_TABLE = {
   executing: {
     mode: 'executing',
     defaultPrefix: '最近执行 ',

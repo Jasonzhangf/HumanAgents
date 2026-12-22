@@ -33,7 +33,7 @@ import {
 } from '../operators/task-stats-format.js';
 
 // @table:ui object=OverviewRoleLabel kind=overview_role_labels module=project_overview
-export const OWNER_ROLE_LABEL_TABLE = {
+const OWNER_ROLE_LABEL_TABLE = {
   ceo: '全局总控',
   explicit: '项目经理',
   implicit: '执行 Leader',
@@ -45,7 +45,7 @@ export const OWNER_ROLE_LABEL_TABLE = {
 };
 
 // @table:ui object=OverviewAttentionKind kind=overview_attention_kinds module=project_overview
-export const ATTENTION_KIND_META_TABLE = {
+const ATTENTION_KIND_META_TABLE = {
   ask_user: { label: '需要你回复', actionLabel: '前往回复 →', badgeCls: 'pc-biz-waiting', expectedInput: '请回答上方问题或选择预设选项' },
   approval: { label: '待人工审批', actionLabel: '前往审批 →', badgeCls: 'pc-biz-waiting', expectedInput: '请批准或拒绝该请求，可附说明' },
   design_paused_for_human: { label: '设计方案待裁决', actionLabel: '查看设计 →', badgeCls: 'pc-biz-review', expectedInput: '请确认当前设计方案或补充修改意见' },
@@ -83,7 +83,7 @@ export function renderInternalUrgentProgressHtml(item) {
 }
 
 // @table:ui object=OverviewDeliveryOutcome kind=overview_delivery_outcomes module=project_overview
-export const DELIVERY_OUTCOME_LABEL_TABLE = {
+const DELIVERY_OUTCOME_LABEL_TABLE = {
   verified_delivered: '已审查交付',
   executed_pending_review: '待审查',
   plan_proposed: '方案已提出',
@@ -286,7 +286,7 @@ export function renderProjectUsagePanelHtml({
 }
 
 // @table:ui object=OverviewPatrolTone kind=overview_patrol_tones module=project_overview
-export const PATROL_TONE_BADGE_TABLE = {
+const PATROL_TONE_BADGE_TABLE = {
   live: 'pc-biz-executing',
   danger: 'pc-biz-failed',
   warn: 'pc-biz-waiting',

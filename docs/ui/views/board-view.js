@@ -51,7 +51,7 @@ export const BOARD_COLUMN_SPECS = [
  * @table:ui object=BoardLaneTab kind=board_lane_tabs module=board_view
  * Unified lane tabs shared identically across phone, split-screen, and wide viewports.
  */
-export const BOARD_LANE_TAB_TABLE = [
+const BOARD_LANE_TAB_TABLE = [
   { id: 'all',            label: '全部' },
   { id: 'in_progress',    label: '执行中' },
   { id: 'pending',        label: '待执行' },

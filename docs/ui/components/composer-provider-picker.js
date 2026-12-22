@@ -10,7 +10,7 @@ import { getProviderKindSpec } from '../operators/provider-kind-table.js';
 
 let activePickerEl = null;
 
-export function formatProviderKindBadge(kind) {
+function formatProviderKindBadge(kind) {
   const spec = getProviderKindSpec(kind);
   if (spec.kind === 'codex-oauth') return '[Codex]';
   if (spec.kind === 'agy') return '[AGY]';
@@ -132,7 +132,7 @@ export function buildModelListRowsHtml({
     : '<div class="ha-select-sheet-empty">无匹配模型，可尝试点击右上角「刷新模型」</div>';
 }
 
-export function closeComposerProviderPicker() {
+function closeComposerProviderPicker() {
   if (activePickerEl) {
     activePickerEl.remove();
     activePickerEl = null;

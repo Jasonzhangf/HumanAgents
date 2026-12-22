@@ -309,7 +309,7 @@ const anchorExecQuery = (resource, view, params = {}) => anchorRequestJson(build
 // [methodName, resource, idOrFn, op, bodyMapper?, anchorOrOpts?]
 const idArg = (id) => id;
 const NO_FALLBACK = Symbol('no_fallback');
-export const API_OP_METHOD_TABLE = [
+const API_OP_METHOD_TABLE = [
   ['updateNodeNickname', 'node', idArg, 'update_nickname', (_id, nickname) => ({ nickname: String(nickname || '') }), true],
   ['saveSecurityVaultEntry', 'vault', idArg, 'save', (_k, payload) => payload || {}, true],
   ['deleteSecurityVaultEntry', 'vault', idArg, 'delete', null, true],
@@ -452,7 +452,7 @@ export const API_OP_METHOD_TABLE = [
 ];
 
 // [methodName, resource, view, queryMapper?, fallbackValue?, anchor?]
-export const API_QUERY_METHOD_TABLE = [
+const API_QUERY_METHOD_TABLE = [
   ['getSecurityVault', 'vault', 'list', null, null, true],
   ['getStartupGate', 'runtime', 'startup_gate', null, null],
   ['getClusterStatus', 'cluster', 'status', null, null],
@@ -502,7 +502,7 @@ export const API_QUERY_METHOD_TABLE = [
 
 // Read views + conversational chat turn intake ONLY (zero domain mutations; all domain mutations live in API_OP_METHOD_TABLE).
 // [methodName, verb, pathOrBuilder, payloadOrQueryMapper?, fallbackValue?, options?]
-export const API_REST_METHOD_TABLE = [
+const API_REST_METHOD_TABLE = [
   ['getHealth', 'GET', '/api/health', null, null, { fetchOpts: { cache: 'no-store', persistentRead: true } }],
   ['getDaemonMeta', 'GET', '/api/meta', null, null, { fetchOpts: { persistentRead: true } }],
   ['getAnchorWorkspaces', 'GET', '/api/workspaces', null, NO_FALLBACK, { anchor: true, fetchOpts: { persistentRead: true } }],
@@ -571,7 +571,7 @@ export const API_REST_METHOD_TABLE = [
   ['getProvidersHealth', 'GET', '/api/providers/health'],
 ];
 
-export const API_ETAG_QUERY_TABLE = [
+const API_ETAG_QUERY_TABLE = [
   {
     name: 'getChatHistory',
     path: '/api/chat/history',

@@ -1478,7 +1478,7 @@ export function resolveOverviewViewRoute(ctx) {
  * @table:ui object=UiResponsiveLayout kind=ui_responsive_layout module=ui_route_table
  * Single source of truth for phone-card-unit width, tab strips, and automatic sidebar drawer collapse.
  */
-export const UI_RESPONSIVE_LAYOUT_TABLE = {
+const UI_RESPONSIVE_LAYOUT_TABLE = {
   cardUnitPx: 320,
   cardGapPx: 12,
   sidebarDrawerMaxWidthPx: 759,
