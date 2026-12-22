@@ -176,7 +176,7 @@ export function buildExternalMcpCandidatesHtml({
   return `${pillsHtml}<div class="ha-mcp-list">${rowsHtml}</div>`;
 }
 
-export function closeComposerMcpPicker() {
+function closeComposerMcpPicker() {
   if (activeMcpPickerEl) {
     activeMcpPickerEl.remove();
     activeMcpPickerEl = null;

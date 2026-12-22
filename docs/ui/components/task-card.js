@@ -125,7 +125,7 @@ export function renderStepItem(s) {
   return `<div class="task-step ${esc(stepCls)}"><div class="task-step-row"><span style="display:flex;align-items:center;gap:6px;">${dot}<span class="step-cat-icon">${catIcon}</span><span>${esc(labelText)}</span></span>${timeHtml}</div>${sumHtml}${generatedImageHtml}${diffHtml}${outHtml}</div>`;
 }
 
-export function renderFailedBranch(taskId, f, opts = {}) {
+function renderFailedBranch(taskId, f, opts = {}) {
   const readOnly = Boolean(opts.readOnly);
   const detailBtn = (!readOnly && f.detailRef?.detailId)
     ? `<button type="button" class="subtle-btn" data-detail-task="${esc(taskId)}" data-detail-id="${esc(f.detailRef.detailId)}">查看详情</button>`
@@ -143,7 +143,7 @@ export function renderFailedBranch(taskId, f, opts = {}) {
   `;
 }
 
-export function renderCheckpointTree(t, expandLatestSummary = false, opts = {}) {
+function renderCheckpointTree(t, expandLatestSummary = false, opts = {}) {
   const readOnly = Boolean(opts.readOnly);
   const rawCheckpoints = Array.isArray(t.checkpoints) && t.checkpoints.length > 0
     ? t.checkpoints
@@ -257,7 +257,7 @@ export function renderTaskConclusion(t, checkpoints, steps, expandState = null) 
   `;
 }
 
-export function getSubtasksForRoot(rootTaskId, pool = null) {
+function getSubtasksForRoot(rootTaskId, pool = null) {
   const merged = new Map();
   for (const item of (Array.isArray(pool) ? pool : [])) merged.set(item.taskId, item);
   for (const item of (Array.isArray(state.allTasks) ? state.allTasks : [])) if (!merged.has(item.taskId)) merged.set(item.taskId, item);
@@ -266,7 +266,7 @@ export function getSubtasksForRoot(rootTaskId, pool = null) {
   return all.filter((item) => item.taskId !== rootTaskId && (item.parentTaskId === rootTaskId || resolveRootTaskId(item, merged) === rootTaskId));
 }
 
-export function renderSubtasksHtml(subtasks, opts = {}) {
+function renderSubtasksHtml(subtasks, opts = {}) {
   const readOnly = Boolean(opts.readOnly);
   if (!Array.isArray(subtasks) || subtasks.length === 0) return '';
   const subIds = new Set(subtasks.map((s) => s.taskId));
@@ -762,7 +762,7 @@ function renderSessionTaskOpButtons(task, table) {
   );
 }
 
-export const BOARD_CARD_OP_TABLE = [
+const BOARD_CARD_OP_TABLE = [
   { op: 'close',   label: '验收关闭', cls: 'send-btn',            attrName: 'data-close-task' },
   { op: 'resume',  label: '继续',     cls: 'subtle-btn',          attrName: 'data-resume-task' },
   { op: 'reopen',  label: '重开',     cls: 'subtle-btn',          attrName: 'data-reopen-task' },

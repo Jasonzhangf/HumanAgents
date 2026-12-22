@@ -15,7 +15,7 @@ export function renderDiffLines(diff) {
   }).join('');
 }
 
-export function renderDiffWithLineNumbers(diff) {
+function renderDiffWithLineNumbers(diff) {
   if (!diff) return '<div class="changes-empty">暂无具体行级变更内容</div>';
   let oldLine = 1;
   let newLine = 1;
@@ -45,7 +45,7 @@ export function renderDiffWithLineNumbers(diff) {
 
 let activeChangesModalState = null;
 
-export function renderChangesModalContent() {
+function renderChangesModalContent() {
   const modal = document.getElementById('changes-modal');
   if (!modal || !activeChangesModalState) return;
   const { files, selectedPath } = activeChangesModalState;

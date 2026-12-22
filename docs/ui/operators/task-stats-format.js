@@ -51,7 +51,7 @@ export function formatExecDuration(ms) {
   return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
 }
 
-export function computeCacheHitRatePct(inputTokens, cachedInputTokens, backendRate = null) {
+function computeCacheHitRatePct(inputTokens, cachedInputTokens, backendRate = null) {
   if (backendRate !== null && backendRate !== undefined && Number.isFinite(Number(backendRate))) {
     return Math.max(0, Math.min(100, Number(backendRate)));
   }
@@ -61,7 +61,7 @@ export function computeCacheHitRatePct(inputTokens, cachedInputTokens, backendRa
   return Math.max(0, Math.min(100, (cachedTok / inTok) * 100));
 }
 
-export function formatCacheHitRateText(pct) {
+function formatCacheHitRateText(pct) {
   if (pct === null || pct === undefined || !Number.isFinite(pct)) return '';
   return `${pct.toFixed(1).replace(/\.0$/, '')}%`;
 }

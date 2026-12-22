@@ -150,7 +150,7 @@ export const UI_TIER1_PRELOAD_PLAN_TABLE = [
  * @table:ui object=UiPersistedSelectionRestore kind=ui_persisted_selection_restore module=runtime_sync_chips
  * Ordered rules governing reload / cold-boot restoration of `activePanel` and sidebar project expansion.
  */
-export const UI_PERSISTED_SELECTION_RESTORE_TABLE = [
+const UI_PERSISTED_SELECTION_RESTORE_TABLE = [
   {
     id: 'url_override',
     when: ({ savedSelection }) => Boolean(savedSelection && savedSelection.source === 'url'),
@@ -187,7 +187,7 @@ export const UI_PERSISTED_SELECTION_RESTORE_TABLE = [
  * @table:ui object=UiSessionHydrationPolicy kind=ui_session_hydration_policy module=runtime_sync_chips
  * Ordered rules deciding whether `ensureSessionHydrated()` fetches chat history or defers to an active refresh.
  */
-export const UI_SESSION_HYDRATION_POLICY_TABLE = [
+const UI_SESSION_HYDRATION_POLICY_TABLE = [
   {
     id: 'no_agent',
     action: 'skip',
@@ -223,7 +223,7 @@ export const UI_SESSION_HYDRATION_POLICY_TABLE = [
  * @table:ui object=UiChatCommitPolicy kind=ui_chat_commit_policy module=runtime_sync_chips
  * Ordered rules deciding how `commitHydratedChatResponse()` handles fresh vs HTTP 304 cached replies.
  */
-export const UI_CHAT_COMMIT_POLICY_TABLE = [
+const UI_CHAT_COMMIT_POLICY_TABLE = [
   {
     id: 'stale_or_missing_agent',
     action: 'drop_stale_agent',

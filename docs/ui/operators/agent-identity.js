@@ -57,7 +57,7 @@ export function isGlobalProjectId(projectId) {
   return GLOBAL_PROJECT_ALIAS_SET.has(pid);
 }
 
-export function resolveRoleKeyOf(agentOrRole) {
+function resolveRoleKeyOf(agentOrRole) {
   if (!agentOrRole) return '';
   let raw = '';
   if (typeof agentOrRole === 'string') {
@@ -70,7 +70,7 @@ export function resolveRoleKeyOf(agentOrRole) {
   return ROLE_SEGMENT_ALIAS_MAP[raw] || raw;
 }
 
-export function lookupAgentRoleMeta(agentOrRole) {
+function lookupAgentRoleMeta(agentOrRole) {
   const key = resolveRoleKeyOf(agentOrRole);
   if (!key) return null;
   return AGENT_ROLE_IDENTITY_MAP[key] || null;
@@ -225,7 +225,7 @@ export function findProjectHubAgent(proj) {
     || null;
 }
 
-export function createVirtualPeerAgent(projId, agentKey) {
+function createVirtualPeerAgent(projId, agentKey) {
   const parsed = parseAgentKeyIdentity(agentKey);
   if (!parsed.valid || !parsed.row?.virtualPeerEligible) return null;
   if (projId && parsed.projectId !== projId) return null;
@@ -247,7 +247,7 @@ function collectProjectEntries(stateObj) {
 }
 
 // @table:decisions object=UiSelectionResolution module=agent_identity
-export const UI_SELECTION_RESOLUTION_TABLE = [
+const UI_SELECTION_RESOLUTION_TABLE = [
   {
     id: 'exact_agent_in_proj',
     resolve(ctx) {

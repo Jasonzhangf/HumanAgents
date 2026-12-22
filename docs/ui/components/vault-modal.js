@@ -7,7 +7,7 @@ import { apiClient } from '../api/client.js';
 import { esc } from '../operators/task-tree.js';
 import { renderModalShellHtml } from '../operators/op-table.js';
 
-export function closeVaultModal() {
+function closeVaultModal() {
   const modal = document.getElementById('ws-modal');
   if (!modal) return;
   modal.classList.add('hidden');

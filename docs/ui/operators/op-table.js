@@ -67,7 +67,7 @@ export function esc(val) {
     .replace(/'/g, '&#39;');
 }
 
-export const escapeAttr = esc;
+const escapeAttr = esc;
 
 /**
  * Renders action buttons strictly by looking up `entity.availableOperations` against a static UI table.
@@ -1063,7 +1063,7 @@ export const SESSION_HISTORY_WINDOW_POLICY = {
 };
 
 // @table:ui object=MemoryScope kind=memory_scope_approve_label_meta module=ui
-export const MEMORY_SCOPE_APPROVE_LABEL_META = {
+const MEMORY_SCOPE_APPROVE_LABEL_META = {
   erp_skill:       { approveLabel: '批准并更新 Skill 文档', showTargetFile: true },
   global_memory:   { approveLabel: '批准入库',              showTargetFile: false },
   user_preference: { approveLabel: '批准入库',              showTargetFile: false },

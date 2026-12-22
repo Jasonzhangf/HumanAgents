@@ -270,7 +270,7 @@ export const REVIEW_OWNER_HUMAN_WAIT_SCOPE_TABLE = [
   { isSameTaskOrLineage: false, isSameTicket: false, isOwnerSharedMainSession: true, humanWaitCreatedAtOrAfterReview: false, relation: 'unrelated_does_not_block' },
 ];
 
-export function evaluateReviewOwnerHumanWaitScope(facts) {
+function evaluateReviewOwnerHumanWaitScope(facts) {
   const m = (expected, actual) => expected === null || expected === actual;
   const hit = REVIEW_OWNER_HUMAN_WAIT_SCOPE_TABLE.find((r) => (
     m(r.isSameTaskOrLineage, Boolean(facts.isSameTaskOrLineage))
