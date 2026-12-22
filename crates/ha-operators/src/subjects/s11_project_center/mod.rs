@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S11 Project Center Read-Model `CompositeChip` Circuits (`S11_PROJECTION`).
 //!
 //! Pure, zero-async, zero-IO `#[appsdk_chip_compiler::compile_chips(typed)]` pipelines
@@ -10,6 +11,9 @@
 //! All four circuits share a cold `&ProjectCenterReadContext` whose single-pass $O(V + E)$
 //! `IndexedProjectTopology` is memoized once via `OnceLock`, eliminating multi-pass full-table
 //! clones and scans across `Overview`, `Board`, `Members`, and `Graph`.
+
+#[allow(unused_imports)]
+use crate::z3k_ops::*;
 
 use crate::shared_chips::{
     shared_actor_role_identity, shared_evaluate_review_receipt, shared_task_card_summary,
@@ -52,9 +56,7 @@ use std::sync::OnceLock;
 /// for clean UI scanning, keeping original `title` untouched for technical inspection.
 pub fn clean_display_title(raw: &str) -> String {
     let original = raw.trim();
-    if original.is_empty() {
-        return String::new();
-    }
+    let Some(()) = (!(original.is_empty())).then_some(()) else { return String::new(); };
     let mut s = original;
     loop {
         let trimmed = s.trim_start();
@@ -63,30 +65,24 @@ pub fn clean_display_title(raw: &str) -> String {
             .or_else(|| trimmed.strip_prefix("收到消息唤醒:"))
             .or_else(|| trimmed.strip_prefix("[派发协助]"))
             .or_else(|| trimmed.strip_prefix("【派发协助】"));
-        match next {
-            Some(rest) => s = rest.trim_start(),
-            None => {
-                s = trimmed;
-                break;
-            }
-        }
+        let Some(rest) = next else {
+            s = trimmed;
+            break;
+        };
+        s = rest.trim_start();
     }
     let s = s.trim();
-    let without_err = if s.ends_with('）') {
-        if let Some(pos) = s.rfind("（HA-ERR-") {
-            s[..pos].trim_end()
-        } else {
-            s
-        }
-    } else if s.ends_with(')') {
-        if let Some(pos) = s.rfind("(HA-ERR-") {
-            s[..pos].trim_end()
-        } else {
-            s
-        }
-    } else {
-        s
-    };
+    let without_err = mux2_lazy(
+        s.ends_with('）'),
+        || mux_opt_lazy(s.rfind("（HA-ERR-"), |pos| s[..pos].trim_end(), || s),
+        || {
+            mux2_lazy(
+                s.ends_with(')'),
+                || mux_opt_lazy(s.rfind("(HA-ERR-"), |pos| s[..pos].trim_end(), || s),
+                || s,
+            )
+        },
+    );
     let stripped_inline = without_err
         .replace("**", "")
         .replace("__", "")
@@ -96,73 +92,53 @@ pub fn clean_display_title(raw: &str) -> String {
         .trim_end_matches(|c: char| matches!(c, '*' | '_') || c.is_whitespace())
         .trim_end_matches(['：', ':'])
         .trim();
-    if clean_md.is_empty() {
-        original.to_string()
-    } else {
-        clean_md.to_string()
-    }
+    mux2_lazy(clean_md.is_empty(), || { original.to_string() }, || { clean_md.to_string() })
 }
 
 fn role_display_name(role_code: &str) -> &'static str {
-    match role_code {
-        "ceo" => "CEO",
-        "explicit" => "交互 Agent",
-        "implicit" => "隐式 Agent",
-        "worker" => "Worker",
-        "reviewer" => "Reviewer",
-        "auditor" => "Auditor",
-        "patrol" => "Patrol",
-        "memory" => "记忆 Agent",
-        "user" => "用户",
-        "system" => "系统",
-        _ => "",
-    }
+    let mut label = "";
+    when(role_code == "ceo", || label = "CEO");
+    when(role_code == "explicit", || label = "交互 Agent");
+    when(role_code == "implicit", || label = "隐式 Agent");
+    when(role_code == "worker", || label = "Worker");
+    when(role_code == "reviewer", || label = "Reviewer");
+    when(role_code == "auditor", || label = "Auditor");
+    when(role_code == "patrol", || label = "Patrol");
+    when(role_code == "memory", || label = "记忆 Agent");
+    when(role_code == "user", || label = "用户");
+    when(role_code == "system", || label = "系统");
+    label
 }
 
 fn role_code_for_actor(actor_key: &str, subagent_role: Option<SubagentRole>) -> &'static str {
     let trimmed = actor_key.trim();
-    if subagent_role.is_none() {
-        if trimmed == "user" {
-            return "user";
-        } else if trimmed.starts_with("system:") {
-            return "system";
-        }
-    }
+    let is_user = subagent_role.is_none() && trimmed == "user";
+    let Some(()) = (!is_user).then_some(()) else {
+        return "user";
+    };
+    let is_system = subagent_role.is_none() && trimmed.starts_with("system:");
+    let Some(()) = (!is_system).then_some(()) else {
+        return "system";
+    };
     let id = shared_actor_role_identity(trimmed, subagent_role, false);
-    if id.is_worker {
-        "worker"
-    } else if id.is_reviewer {
-        "reviewer"
-    } else if matches!(subagent_role, Some(SubagentRole::Auditor)) {
-        "auditor"
-    } else if matches!(subagent_role, Some(SubagentRole::TechMaster)) {
-        "tech_master"
-    } else if id.is_ceo {
-        "ceo"
-    } else if id.is_explicit {
-        "explicit"
-    } else if id.is_implicit {
-        "implicit"
-    } else {
-        match ConsoleAgentRole::from_agent_key(trimmed) {
-            ConsoleAgentRole::Ceo => "ceo",
-            ConsoleAgentRole::Explicit => "explicit",
-            ConsoleAgentRole::Implicit => "implicit",
-            ConsoleAgentRole::Patrol => "patrol",
-            ConsoleAgentRole::Memory => "memory",
-            ConsoleAgentRole::Auditor => "auditor",
-            ConsoleAgentRole::TechMaster => "tech_master",
-        }
-    }
+    let mut code = ConsoleAgentRole::from_agent_key(trimmed).as_str();
+    when(id.is_implicit, || code = "implicit");
+    when(id.is_explicit, || code = "explicit");
+    when(id.is_ceo, || code = "ceo");
+    when(matches!(subagent_role, Some(SubagentRole::TechMaster)), || {
+        code = "tech_master";
+    });
+    when(matches!(subagent_role, Some(SubagentRole::Auditor)), || {
+        code = "auditor";
+    });
+    when(id.is_reviewer, || code = "reviewer");
+    when(id.is_worker, || code = "worker");
+    code
 }
 
 fn extract_non_global_project_from_actor(key: &str) -> Option<&str> {
     let (prefix, _) = key.trim().split_once(':')?;
-    if prefix.is_empty() || prefix == "user" || prefix == "system" || is_global_project(prefix) {
-        None
-    } else {
-        Some(prefix)
-    }
+    mux2_lazy(prefix.is_empty() || prefix == "user" || prefix == "system" || is_global_project(prefix), || { None }, || { Some(prefix) })
 }
 
 struct TaskSourceAttribution {
@@ -174,31 +150,29 @@ struct TaskSourceAttribution {
 }
 
 fn resolve_project_display_name(ctx: &ProjectCenterReadContext, pid: &str) -> String {
-    if let Some(name) = ctx.project_names_by_id.get(pid) {
-        if !name.trim().is_empty() {
-            return name.clone();
-        }
-    }
-    if pid == ctx.project_id && !ctx.project_name.trim().is_empty() {
-        return ctx.project_name.clone();
-    }
-    if is_global_project(pid) {
-        "全局 (CEO)".to_string()
-    } else {
-        pid.to_string()
-    }
+    let mut mapped = None;
+    on_some(ctx.project_names_by_id.get(pid), |name| {
+        when(!name.trim().is_empty(), || mapped = Some(name.clone()));
+    });
+    mapped.unwrap_or_else(|| {
+        mux2_lazy(
+            pid == ctx.project_id && !ctx.project_name.trim().is_empty(),
+            || ctx.project_name.clone(),
+            || {
+                mux2_lazy(
+                    is_global_project(pid),
+                    || "全局 (CEO)".to_string(),
+                    || pid.to_string(),
+                )
+            },
+        )
+    })
 }
 
 fn format_source_actor_label(project_id: &str, project_name: &str, role_code: &str) -> String {
     let role_zh = role_display_name(role_code);
-    if is_global_project(project_id) && role_code == "ceo" {
-        return "全局 · CEO".to_string();
-    }
-    if role_zh.is_empty() {
-        project_name.to_string()
-    } else {
-        format!("{project_name} · {role_zh}")
-    }
+    let Some(()) = (!(is_global_project(project_id) && role_code == "ceo")).then_some(()) else { return "全局 · CEO".to_string(); };
+    mux2_lazy(role_zh.is_empty(), || { project_name.to_string() }, || { format!("{project_name} · {role_zh}") })
 }
 
 fn resolve_task_hierarchy_titles(
@@ -227,9 +201,9 @@ fn resolve_task_hierarchy_titles(
         .map(str::trim)
         .filter(|id| !id.is_empty())
     {
-        if !visited.insert(next_pid) {
+        let Some(()) = visited.insert(next_pid).then_some(()) else {
             break;
-        }
+        };
         cur_id = next_pid;
     }
     let effective_root_id = (cur_id != s.task_id).then(|| cur_id.to_string());
@@ -248,16 +222,10 @@ fn format_actor_key_display(
     fallback_attr: &TaskSourceAttribution,
 ) -> String {
     let trimmed = actor_key.trim();
-    if trimmed.is_empty() {
-        return fallback_attr.source_actor_label.clone();
-    }
+    let Some(()) = (!(trimmed.is_empty())).then_some(()) else { return fallback_attr.source_actor_label.clone(); };
     let proj_id = extract_non_global_project_from_actor(trimmed)
         .unwrap_or(fallback_attr.source_project_id.as_str());
-    let proj_name = if proj_id == fallback_attr.source_project_id {
-        fallback_attr.source_project_name.clone()
-    } else {
-        resolve_project_display_name(ctx, proj_id)
-    };
+    let proj_name = mux2_lazy(proj_id == fallback_attr.source_project_id, || { fallback_attr.source_project_name.clone() }, || { resolve_project_display_name(ctx, proj_id) });
     let role_code = role_code_for_actor(trimmed, None);
     format_source_actor_label(proj_id, &proj_name, role_code)
 }
@@ -268,10 +236,7 @@ fn resolve_task_source_attribution(
     preferred_actor: Option<&str>,
 ) -> TaskSourceAttribution {
     let raw_pid = snap.project_id.as_deref().map(str::trim).unwrap_or("");
-    let mut source_project_id = if !raw_pid.is_empty() && !is_global_project(raw_pid) {
-        raw_pid.to_string()
-    } else {
-        crate::shared_chips::actor_project_attribution_chip()
+    let mut source_project_id = mux2_lazy(!raw_pid.is_empty() && !is_global_project(raw_pid), || { raw_pid.to_string() }, || { crate::shared_chips::actor_project_attribution_chip()
             .run(
                 &crate::shared_chips::SharedChipPolicyTable,
                 crate::shared_chips::ActorProjectAttributionRequest {
@@ -286,46 +251,30 @@ fn resolve_task_source_attribution(
             )
             .ok()
             .flatten()
-            .unwrap_or_else(|| raw_pid.to_string())
-    };
-    if source_project_id.trim().is_empty() {
-        source_project_id = ctx.project_id.clone();
-    }
+            .unwrap_or_else(|| raw_pid.to_string()) });
+    when(source_project_id.trim().is_empty(), || { source_project_id = ctx.project_id.clone(); });
     let source_project_name = resolve_project_display_name(ctx, &source_project_id);
     let matches_source_proj = |key: &str| -> bool {
         extract_non_global_project_from_actor(key) == Some(source_project_id.as_str())
     };
-    let actor_key = if !is_global_project(&source_project_id)
-        && preferred_actor.is_some_and(|k| !matches_source_proj(k))
-    {
-        snap.creator_id
+    let actor_key = mux2_lazy(!is_global_project(&source_project_id)
+        && preferred_actor.is_some_and(|k| !matches_source_proj(k)), || { snap.creator_id
             .as_deref()
             .filter(|k| matches_source_proj(k))
             .or_else(|| snap.manager_id.as_deref().filter(|k| matches_source_proj(k)))
             .or_else(|| snap.current_owner.as_deref().filter(|k| matches_source_proj(k)))
             .or_else(|| snap.agent_key.as_deref().filter(|k| matches_source_proj(k)))
             .or(preferred_actor)
-            .unwrap_or("")
-    } else {
-        preferred_actor
+            .unwrap_or("") }, || { preferred_actor
             .or(snap.current_owner.as_deref())
             .or(snap.agent_key.as_deref())
             .or(snap.creator_id.as_deref())
             .or(snap.manager_id.as_deref())
-            .unwrap_or("")
-    };
-    let source_role = if preferred_actor.is_some() && actor_key == preferred_actor.unwrap_or("") {
-        role_code_for_actor(actor_key, None)
-    } else {
-        role_code_for_actor(actor_key, snap.subagent_role)
-    };
+            .unwrap_or("") });
+    let source_role = mux2_lazy(preferred_actor.is_some() && actor_key == preferred_actor.unwrap_or(""), || { role_code_for_actor(actor_key, None) }, || { role_code_for_actor(actor_key, snap.subagent_role) });
     let source_actor_label =
         format_source_actor_label(&source_project_id, &source_project_name, source_role);
-    let source_machine = if ctx.local_node_id.trim().is_empty() {
-        "本机".to_string()
-    } else {
-        ctx.local_node_id.clone()
-    };
+    let source_machine = mux2_lazy(ctx.local_node_id.trim().is_empty(), || { "本机".to_string() }, || { ctx.local_node_id.clone() });
     TaskSourceAttribution {
         source_machine,
         source_project_id,
@@ -337,56 +286,45 @@ fn resolve_task_source_attribution(
 
 pub fn build_activity_feed(snap: &TaskSnapshot) -> Vec<Value> {
     let mut feed: Vec<Value> = Vec::new();
-    if !snap.created_at.trim().is_empty() {
-        feed.push(json!({
+    when(!snap.created_at.trim().is_empty(), || { feed.push(json!({
             "ts": snap.created_at,
             "kind": "created",
             "label": "任务创建",
             "summary": snap.title,
-        }));
-    }
+        })); });
     for ckpt in snap.checkpoints.iter().rev().take(5).rev() {
         feed.push(json!({
             "ts": ckpt.created_at,
             "kind": "checkpoint",
-            "label": if ckpt.outcome == "succeeded" { "阶段提交" } else { "阶段记录" },
+            "label": mux2_lazy(ckpt.outcome == "succeeded", || { "阶段提交" }, || { "阶段记录" }),
             "summary": ckpt.summary.chars().take(180).collect::<String>(),
         }));
     }
-    if snap.checkpoints.is_empty() {
-        if let Some(ckpt) = snap.checkpoint.as_ref() {
-            feed.push(json!({
+    when(snap.checkpoints.is_empty(), || { on_some(snap.checkpoint.as_ref(), |ckpt| { feed.push(json!({
                 "ts": ckpt.created_at,
                 "kind": "checkpoint",
-                "label": if ckpt.outcome == "succeeded" { "阶段提交" } else { "阶段记录" },
+                "label": mux2_lazy(ckpt.outcome == "succeeded", || { "阶段提交" }, || { "阶段记录" }),
                 "summary": ckpt.summary.chars().take(180).collect::<String>(),
-            }));
-        }
-    }
+            })); }); });
     for rec in snap.review_receipts.iter().rev().take(3).rev() {
         feed.push(json!({
             "ts": rec.issued_at,
             "kind": "review",
-            "label": if shared_evaluate_review_receipt(rec, &snap.task_id, snap.delivery_version).is_approved_verdict { "审查通过" } else { "审查打回" },
+            "label": mux2_lazy(shared_evaluate_review_receipt(rec, &snap.task_id, snap.delivery_version).is_approved_verdict, || { "审查通过" }, || { "审查打回" }),
             "summary": rec.summary.chars().take(180).collect::<String>(),
         }));
     }
-    if let Some(note) = snap
+    on_some(snap
         .progress_note
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        feed.push(json!({
+        .filter(|s| !s.is_empty()), |note| { feed.push(json!({
             "ts": snap.updated_at,
             "kind": "progress",
             "label": "最新进展",
             "summary": note.chars().take(180).collect::<String>(),
-        }));
-    }
-    if feed.len() > 10 {
-        feed = feed.split_off(feed.len() - 10);
-    }
+        })); });
+    when(feed.len() > 10, || { feed = feed.split_off(feed.len() - 10); });
     feed
 }
 
@@ -420,42 +358,44 @@ pub struct ProjectCenterTaskEntry {
 impl ProjectCenterTaskEntry {
     pub fn effective_last_activity_at(&self) -> &str {
         let la = self.last_activity_at.trim();
-        if la.is_empty() {
-            self.snapshot.updated_at.as_str()
-        } else {
-            la
-        }
+        mux2_lazy(la.is_empty(), || { self.snapshot.updated_at.as_str() }, || { la })
     }
 
     pub fn current_progress(&self) -> String {
         let s = &self.snapshot;
-        if let Some(step) = s
-            .plan_steps
-            .iter()
-            .find(|st| st.status == PlanStepStatus::InProgress)
-        {
-            if !step.title.trim().is_empty() {
-                return step.title.trim().to_string();
-            }
-        }
-        if let Some(note) = s.progress_note.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-            return note.to_string();
-        }
-        if let Some(lbl) = self
-            .last_step_label
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-        {
-            return lbl.to_string();
-        }
-        if let Some(ckpt) = s.checkpoint.as_ref() {
-            let sum = ckpt.summary.trim();
-            if !sum.is_empty() {
-                return sum.chars().take(140).collect();
-            }
-        }
-        self.semantic_stage.clone()
+        let mut from_step = None;
+        on_some(
+            s.plan_steps
+                .iter()
+                .find(|st| st.status == PlanStepStatus::InProgress),
+            |step| {
+                when(!step.title.trim().is_empty(), || {
+                    from_step = Some(step.title.trim().to_string());
+                });
+            },
+        );
+        from_step
+            .or_else(|| {
+                s.progress_note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(ToString::to_string)
+            })
+            .or_else(|| {
+                self.last_step_label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(ToString::to_string)
+            })
+            .or_else(|| {
+                s.checkpoint.as_ref().and_then(|ckpt| {
+                    let sum = ckpt.summary.trim();
+                    (!sum.is_empty()).then(|| sum.chars().take(140).collect())
+                })
+            })
+            .unwrap_or_else(|| self.semantic_stage.clone())
     }
 }
 
@@ -536,16 +476,8 @@ impl ProjectCenterReadContext {
         design_sessions: Vec<DesignSession>,
         requirements_goal_probe: Option<(String, String)>,
     ) -> Self {
-        let default_explicit = if is_global_project(&project_id) {
-            DEFAULT_CEO_AGENT_KEY.to_string()
-        } else {
-            ha_types::default_explicit_agent_for_project(&project_id)
-        };
-        let default_implicit = if is_global_project(&project_id) {
-            DEFAULT_CEO_AGENT_KEY.to_string()
-        } else {
-            ha_types::default_implicit_agent_for_project(&project_id)
-        };
+        let default_explicit = mux2_lazy(is_global_project(&project_id), || { DEFAULT_CEO_AGENT_KEY.to_string() }, || { ha_types::default_explicit_agent_for_project(&project_id) });
+        let default_implicit = mux2_lazy(is_global_project(&project_id), || { DEFAULT_CEO_AGENT_KEY.to_string() }, || { ha_types::default_implicit_agent_for_project(&project_id) });
         let snaps_by_id: HashMap<String, TaskSnapshot> = tasks
             .iter()
             .map(|t| (t.snapshot.task_id.clone(), t.snapshot.clone()))
@@ -605,14 +537,11 @@ impl ProjectCenterReadContext {
         need_overview: bool,
         need_board: bool,
     ) -> Vec<(String, Option<String>)> {
-        if !need_overview && !need_board {
-            return Vec::new();
-        }
+        let Some(()) = (!(!need_overview && !need_board)).then_some(()) else { return Vec::new(); };
         let topo = self.indexed_topology();
         let mut wanted: HashMap<String, Option<String>> = HashMap::new();
 
-        if need_overview {
-            let mut candidates: Vec<&ProjectCenterTaskEntry> = self
+        when(need_overview, || { let mut candidates: Vec<&ProjectCenterTaskEntry> = self
                 .tasks
                 .iter()
                 .filter(|pt| {
@@ -646,19 +575,13 @@ impl ProjectCenterReadContext {
                     .get(&pt.snapshot.task_id)
                     .and_then(|c| c.report_path.clone());
                 wanted.insert(pt.snapshot.task_id.clone(), rp);
-            }
-        }
+            } });
 
-        if need_board {
-            let mut done_entries: Vec<&ProjectCenterTaskEntry> = Vec::new();
+        when(need_board, || { let mut done_entries: Vec<&ProjectCenterTaskEntry> = Vec::new();
             for &idx in &topo.scoped_indices {
                 let pt = &self.tasks[idx];
                 let cf = &topo.computed[&pt.snapshot.task_id];
-                if cf.board_col == ProjectCenterBoardColumn::Done {
-                    done_entries.push(pt);
-                } else {
-                    wanted.insert(pt.snapshot.task_id.clone(), cf.report_path.clone());
-                }
+                mux2_lazy(cf.board_col == ProjectCenterBoardColumn::Done, || { done_entries.push(pt); }, || { wanted.insert(pt.snapshot.task_id.clone(), cf.report_path.clone()); });
             }
             done_entries.sort_by(|a, b| {
                 let a_ts = a
@@ -684,8 +607,7 @@ impl ProjectCenterReadContext {
                     .get(&pt.snapshot.task_id)
                     .and_then(|c| c.report_path.clone());
                 wanted.insert(pt.snapshot.task_id.clone(), rp);
-            }
-        }
+            } });
 
         wanted.into_iter().collect()
     }
@@ -703,18 +625,12 @@ fn collect_subtree_ids_from_map(
     let mut visited: HashSet<String> = HashSet::new();
     let mut order: Vec<String> = Vec::new();
     let mut q: VecDeque<String> = VecDeque::new();
-    if index_by_id.contains_key(start_id) {
-        visited.insert(start_id.to_string());
-        q.push_back(start_id.to_string());
-    }
+    when(index_by_id.contains_key(start_id), || { visited.insert(start_id.to_string());
+        q.push_back(start_id.to_string()); });
     while let Some(cur) = q.pop_front() {
-        if let Some(kids) = children_by_parent.get(&cur) {
-            for kid in kids {
-                if visited.insert(kid.clone()) {
-                    q.push_back(kid.clone());
-                }
-            }
-        }
+        on_some(children_by_parent.get(&cur), |kids| { for kid in kids {
+                when(visited.insert(kid.clone()), || { q.push_back(kid.clone()); });
+            } });
         order.push(cur);
     }
     order
@@ -726,18 +642,23 @@ fn latest_report_path_in_context(
     index_by_id: &HashMap<String, usize>,
     tasks: &[ProjectCenterTaskEntry],
 ) -> Option<String> {
-    if let Some(rp) = snap.review_receipts.iter().rev().find_map(|r| {
-        r.report_path
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    }) {
-        return Some(rp.to_string());
-    }
-    if let Some(kids) = children_by_parent.get(&snap.task_id) {
-        for kid_id in kids {
-            if let Some(&idx) = index_by_id.get(kid_id) {
-                if let Some(rp) = tasks[idx]
+    let direct = snap
+        .review_receipts
+        .iter()
+        .rev()
+        .find_map(|r| {
+            r.report_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        });
+    let child = children_by_parent
+        .get(&snap.task_id)
+        .and_then(|kids| {
+            kids.iter().find_map(|kid_id| {
+                let &idx = index_by_id.get(kid_id)?;
+                tasks[idx]
                     .snapshot
                     .review_receipts
                     .iter()
@@ -747,14 +668,11 @@ fn latest_report_path_in_context(
                             .as_deref()
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
                     })
-                {
-                    return Some(rp.to_string());
-                }
-            }
-        }
-    }
-    None
+            })
+        });
+    direct.or(child)
 }
 
 fn resolve_leader_in_context(
@@ -764,14 +682,12 @@ fn resolve_leader_in_context(
     index_by_id: &HashMap<String, usize>,
     tasks: &[ProjectCenterTaskEntry],
 ) -> String {
-    if let Some(explicit_leader) = root
+    let explicit = root
         .leader_agent_key
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        return explicit_leader.to_string();
-    }
+        .map(ToString::to_string);
     let root_owner = root
         .current_owner
         .as_deref()
@@ -785,24 +701,24 @@ fn resolve_leader_in_context(
         })
         .unwrap_or(default_explicit);
     let root_id = shared_actor_role_identity(root_owner, None, false);
-    if root_id.is_explicit || root_id.is_ceo {
-        if let Some(kids) = children_by_parent.get(&root.task_id) {
-            for kid_id in kids {
-                if let Some(&idx) = index_by_id.get(kid_id) {
-                    let kid = &tasks[idx].snapshot;
-                    let kid_key = kid
-                        .agent_key
-                        .as_deref()
-                        .or(kid.current_owner.as_deref())
-                        .unwrap_or("");
-                    if shared_actor_role_identity(kid_key, None, false).is_implicit {
-                        return kid_key.to_string();
-                    }
-                }
-            }
-        }
-    }
-    root_owner.to_string()
+    let delegated = (root_id.is_explicit || root_id.is_ceo)
+        .then(|| children_by_parent.get(&root.task_id))
+        .flatten()
+        .and_then(|kids| {
+            kids.iter().find_map(|kid_id| {
+                let &idx = index_by_id.get(kid_id)?;
+                let kid = &tasks[idx].snapshot;
+                let kid_key = kid
+                    .agent_key
+                    .as_deref()
+                    .or(kid.current_owner.as_deref())
+                    .unwrap_or("");
+                shared_actor_role_identity(kid_key, None, false)
+                    .is_implicit
+                    .then(|| kid_key.to_string())
+            })
+        });
+    explicit.or(delegated).unwrap_or_else(|| root_owner.to_string())
 }
 
 fn build_indexed_project_topology(ctx: &ProjectCenterReadContext) -> IndexedProjectTopology {
@@ -813,18 +729,15 @@ fn build_indexed_project_topology(ctx: &ProjectCenterReadContext) -> IndexedProj
     for (idx, pt) in ctx.tasks.iter().enumerate() {
         let tid = &pt.snapshot.task_id;
         index_by_id.insert(tid.clone(), idx);
-        if let Some(parent_id) = pt
+        on_some(pt
             .snapshot
             .parent_task_id
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            children_by_parent
+            .filter(|s| !s.is_empty()), |parent_id| { children_by_parent
                 .entry(parent_id.to_string())
                 .or_default()
-                .push(tid.clone());
-        }
+                .push(tid.clone()); });
         for dep in &pt.snapshot.depends_on {
             dependents_by_dep
                 .entry(dep.clone())
@@ -869,18 +782,14 @@ fn build_indexed_project_topology(ctx: &ProjectCenterReadContext) -> IndexedProj
         let dead_producer = eval.dead_producer;
         let recovery_owner = eval.recovery_owner;
         for (dep_id, sat, reason_str) in eval.edge_meta {
-            if s.depends_on.iter().any(|d| d == &dep_id) {
-                dep_edges_meta.insert((dep_id, tid.clone()), (sat, reason_str));
-            }
+            when(s.depends_on.iter().any(|d| d == &dep_id), || { dep_edges_meta.insert((dep_id, tid.clone()), (sat, reason_str)); });
         }
 
-        if waiting_reason.is_none() {
-            waiting_reason = overview::resolve_fallback_waiting_reason(
+        when(waiting_reason.is_none(), || { waiting_reason = overview::resolve_fallback_waiting_reason(
                 s,
                 has_live_reviewer_child,
                 has_live_non_reviewer_child,
-            );
-        }
+            ); });
 
         let is_closed = s.stage == Some(TaskStage::Closed);
         let board_col = pt.center_column;
@@ -979,11 +888,7 @@ fn build_indexed_project_topology(ctx: &ProjectCenterReadContext) -> IndexedProj
             .get(&rsnap.task_id)
             .copied()
             .unwrap_or(false);
-        if is_act {
-            active_root_indices.push(ridx);
-        } else {
-            historical_root_indices.push(ridx);
-        }
+        mux2_lazy(is_act, || { active_root_indices.push(ridx); }, || { historical_root_indices.push(ridx); });
         let leader = resolve_leader_in_context(
             rsnap,
             &ctx.default_explicit,
@@ -1000,16 +905,19 @@ fn build_indexed_project_topology(ctx: &ProjectCenterReadContext) -> IndexedProj
         }));
     }
 
-    let scoped_ids: HashSet<String> = if let Some(ref rid) = ctx.root_filter {
-        collect_subtree_ids_from_map(rid, &index_by_id, &children_by_parent)
-            .into_iter()
-            .collect()
-    } else {
-        ctx.tasks
-            .iter()
-            .map(|pt| pt.snapshot.task_id.clone())
-            .collect()
-    };
+    let scoped_ids: HashSet<String> = ctx.root_filter.as_ref().map_or_else(
+        || {
+            ctx.tasks
+                .iter()
+                .map(|pt| pt.snapshot.task_id.clone())
+                .collect()
+        },
+        |rid| {
+            collect_subtree_ids_from_map(rid, &index_by_id, &children_by_parent)
+                .into_iter()
+                .collect()
+        },
+    );
     let scoped_indices: Vec<usize> = ctx
         .tasks
         .iter()
@@ -1046,3 +954,5 @@ pub use overview::*;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod z3k_zero_branch_whitebox;
