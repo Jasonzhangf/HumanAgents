@@ -1,0 +1,70 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch4-duplicate-helpers-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1222-DUPLICATE-HELPERS-BATCH4",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "appsdk/chip-change-receipt-batch4-duplicate-helpers-20261222.json",
+    "crates/ha-config/src/cli_flag_table.rs",
+    "crates/ha-operators/src/pi_cli_op.rs",
+    "crates/ha-operators/src/stream_fold_op.rs",
+    "crates/ha-runtime/src/agy_backend/cli_args.rs",
+    "crates/ha-runtime/src/pi_backend/cli_args.rs",
+    "crates/ha-server/src/cli_client.rs",
+    "crates/ha-types/tests/batch4_duplicate_helpers_whitebox.rs",
+    "tests/release/batch4-duplicate-helpers.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-types --test batch4_duplicate_helpers_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest batch4_shared_cli_flags_and_session_scope_helpers_have_single_owners ... FAILED\n\nfailures:\n\n---- batch4_shared_cli_flags_and_session_scope_helpers_have_single_owners stdout ----\n\nthread 'batch4_shared_cli_flags_and_session_scope_helpers_have_single_owners' (66961875) panicked at crates/ha-types/tests/batch4_duplicate_helpers_whitebox.rs:17:5:\nassertion failed: CLI_FLAG_TABLE.contains(\"pub fn read_flag(\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    batch4_shared_cli_flags_and_session_scope_helpers_have_single_owners\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s\n     Running tests/batch4_duplicate_helpers_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch4_duplicate_helpers_whitebox-9e75c9363d66acfd)\nerror: test failed, to rerun pass `-p ha-types --test batch4_duplicate_helpers_whitebox`\n",
+    "ran_at": "2026-12-22T13:44:51Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/batch4-duplicate-helpers.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "ion 13\n# Subtest: batch 4: netlist stays strict/registry/reuse/zero-branch clean and duplicate helpers are consolidated\nnot ok 1 - batch 4: netlist stays strict/registry/reuse/zero-branch clean and duplicate helpers are consolidated\n  ---\n  duration_ms: 4407.692958\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/batch4-duplicate-helpers-20261222/tests/release/batch4-duplicate-helpers.test.mjs:28:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    crates/ha-config/src/cli_flag_table.rs must retain: pub fn read_flag(\n    \n    false !== true\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/batch4-duplicate-helpers-20261222/tests/release/batch4-duplicate-helpers.test.mjs:56:12)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4493.601917\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T13:44:56Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-types --test batch4_duplicate_helpers_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest batch4_shared_cli_flags_and_session_scope_helpers_have_single_owners ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s\n     Running tests/batch4_duplicate_helpers_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch4_duplicate_helpers_whitebox-9e75c9363d66acfd)\n",
+    "ran_at": "2026-12-22T13:47:44Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/batch4-duplicate-helpers.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 4: netlist stays strict/registry/reuse/zero-branch clean and duplicate helpers are consolidated\nok 1 - batch 4: netlist stays strict/registry/reuse/zero-branch clean and duplicate helpers are consolidated\n  ---\n  duration_ms: 4384.021666\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4462.160125\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T13:47:49Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 642,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 221,
+    "sealed_refs": 8,
+    "indexed_files": 275,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T13:47:51Z",
+  "bug_bound_at": "2026-12-22T13:44:56Z",
+  "verified_at": "2026-12-22T13:47:51Z"
+}

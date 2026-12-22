@@ -1,11 +1,10 @@
 //! AGY CLI subprocess policy tables.
 
 use crate::cli_backend_op::{
-    classify_cli_error_message, parse_cli_endpoint_marker, should_use_agent_cli_session_scope,
-    CliErrorMarkerRow,
+    classify_cli_error_message, parse_cli_endpoint_marker, CliErrorMarkerRow,
 };
 use crate::retry_op::RetryError;
-use ha_types::{ConsoleAgentRole, SubagentRole};
+use ha_types::SubagentRole;
 use serde_json::{json, Value};
 use pipeline_runtime::operators::parse_gate;
 
@@ -26,15 +25,6 @@ pub const AGY_EMBEDDED_EFFORT_SUFFIX_TABLE: &[&str] =
 pub fn agy_model_has_embedded_effort(model: &str) -> bool {
     let m = model.trim().to_ascii_lowercase();
     appsdk_table_engine::find_rule(AGY_EMBEDDED_EFFORT_SUFFIX_TABLE, |suf| m.ends_with(suf)).expect("unique table rule").is_some()
-}
-
-pub fn should_use_agent_agy_session_scope(
-    is_design_agent: bool,
-    has_parent_task: bool,
-    has_subagent_role: bool,
-    role: ConsoleAgentRole,
-) -> bool {
-    should_use_agent_cli_session_scope(is_design_agent, has_parent_task, has_subagent_role, role)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

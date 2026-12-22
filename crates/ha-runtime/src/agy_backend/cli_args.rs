@@ -1,7 +1,7 @@
 pub use ha_operators::stream_fold_op::{
-    build_agy_probe_args, build_agy_single_turn_args, build_agy_turn_args,
-    should_use_agent_agy_session_scope, AgyToolStepState,
+    build_agy_probe_args, build_agy_single_turn_args, build_agy_turn_args, AgyToolStepState,
 };
+use ha_operators::cli_backend_op::should_use_agent_cli_session_scope;
 use ha_types::{ConsoleAgentRole, SubagentRole};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -20,7 +20,7 @@ pub fn resolve_agy_session_scope<'a>(
     has_parent_task: bool,
     subagent_role: Option<SubagentRole>,
 ) -> AgySessionScope<'a> {
-    if should_use_agent_agy_session_scope(
+    if should_use_agent_cli_session_scope(
         ha_types::is_design_agent_key(holder),
         has_parent_task,
         subagent_role.is_some(),

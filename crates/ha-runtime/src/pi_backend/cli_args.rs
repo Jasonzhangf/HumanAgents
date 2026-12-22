@@ -1,8 +1,9 @@
 pub use ha_operators::pi_cli_op::{
     build_pi_checkpoint_rpc_args, build_pi_native_turn_args, build_pi_prompt_payload,
     build_pi_single_turn_args, map_pi_tool_for_sandbox_guard, normalize_pi_usage,
-    parse_pi_endpoint_marker, should_use_agent_pi_session_scope,
+    parse_pi_endpoint_marker,
 };
+use ha_operators::cli_backend_op::should_use_agent_cli_session_scope;
 use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -21,7 +22,7 @@ pub fn resolve_pi_session_scope<'a>(
     has_parent_task: bool,
     subagent_role: Option<SubagentRole>,
 ) -> PiSessionScope<'a> {
-    if should_use_agent_pi_session_scope(
+    if should_use_agent_cli_session_scope(
         ha_types::is_design_agent_key(holder),
         has_parent_task,
         subagent_role.is_some(),

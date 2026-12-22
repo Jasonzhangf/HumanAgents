@@ -18,22 +18,7 @@ pub struct ExternalProjectInfo {
 }
 
 pub use ha_config::{parse_cli_config_overrides, CliConfigField, CliFlagSpec, CLI_FLAG_TABLE};
-
-fn read_flag(args: &[String], flag: &str) -> Option<String> {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
-}
-
-fn read_multi_flag(args: &[String], flag: &str) -> Vec<String> {
-    args.windows(2).filter(|w| w[0] == flag).map(|w| w[1].clone()).collect()
-}
-
-fn has_flag(args: &[String], flag: &str) -> bool {
-    args.iter().any(|a| a == flag)
-}
-
-fn read_project_flag(args: &[String]) -> Option<String> {
-    read_flag(args, "--project").or_else(|| read_flag(args, "-p"))
-}
+use ha_config::{has_flag, read_flag, read_multi_flag, read_project_flag};
 
 fn collect_positional_args(args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
