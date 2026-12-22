@@ -613,15 +613,6 @@ pub fn scan_external_mcp_candidates_with_sources(
     (out, sources)
 }
 
-/// Read-only discovery scan across default MCP folders and host CLI configs.
-/// Never copies secrets or modifies external config files.
-pub fn scan_external_mcp_candidates(
-    data_root: &Path,
-    workspace_cwd: Option<&Path>,
-) -> Vec<McpExternalCandidate> {
-    scan_external_mcp_candidates_with_sources(data_root, workspace_cwd).0
-}
-
 /// Selectively imports one candidate `(source_kind, name)` into `<data_root>/mcp.json`
 /// without exposing secret `env` / `headers` values to the HTTP caller.
 pub fn import_external_mcp_candidate(

@@ -17,6 +17,17 @@ use ha_types::DEFAULT_CEO_AGENT_KEY;
 use pipeline_runtime::ontology::CompositeChip;
 use std::path::PathBuf;
 
+pub(crate) struct ChatAppendInSession<'a> {
+    pub role: &'a str,
+    pub content: &'a str,
+    pub agent_key: Option<&'a str>,
+    pub task_id: Option<&'a str>,
+    pub images: &'a [ImageAttachment],
+    pub delivery_event_id: Option<&'a str>,
+    pub provider_id: Option<&'a str>,
+    pub session_id: Option<&'a str>,
+}
+
 #[path = "project_center.rs"]
 mod project_center;
 pub use ha_types::{
@@ -1241,7 +1252,7 @@ impl KernelRuntime {
         provider_id: Option<&str>,
     ) -> Result<(), KernelError> {
         let inferred_sid = self.resolve_task_session_id(task_id);
-        self.append_chat_with_delivery_id_and_provider_in_session(
+        self.append_chat_with_delivery_id_and_provider_in_session(ChatAppendInSession {
             role,
             content,
             agent_key,
@@ -1249,22 +1260,24 @@ impl KernelRuntime {
             images,
             delivery_event_id,
             provider_id,
-            inferred_sid.as_deref(),
-        )
+            session_id: inferred_sid.as_deref(),
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn append_chat_with_delivery_id_and_provider_in_session(
         &self,
-        role: &str,
-        content: &str,
-        agent_key: Option<&str>,
-        task_id: Option<&str>,
-        images: &[ImageAttachment],
-        delivery_event_id: Option<&str>,
-        provider_id: Option<&str>,
-        session_id: Option<&str>,
+        req: ChatAppendInSession<'_>,
     ) -> Result<(), KernelError> {
+        let ChatAppendInSession {
+            role,
+            content,
+            agent_key,
+            task_id,
+            images,
+            delivery_event_id,
+            provider_id,
+            session_id,
+        } = req;
         let Some(m) = build_chat_message_record(
             role,
             content,
@@ -1374,10 +1387,6 @@ impl KernelRuntime {
         ha_operators::subjects::s11_runtime_projection_plan::fold_effective_chat_entries(entries)
     }
 
-    pub fn load_folded_chat_snapshot(&self, agent_key: Option<&str>) -> Arc<FoldedChatSnapshot> {
-        self.load_folded_chat_snapshot_for_session(agent_key, None)
-    }
-
     pub fn load_folded_chat_snapshot_for_session(
         &self,
         agent_key: Option<&str>,
@@ -1447,14 +1456,6 @@ impl KernelRuntime {
             .clone()
     }
 
-    pub fn read_chat_history_before_seq(
-        &self,
-        agent_key: Option<&str>,
-        before_seq: u64,
-    ) -> Vec<ha_types::JournalEntry> {
-        self.read_chat_history_before_seq_for_session(agent_key, None, before_seq)
-    }
-
     pub fn read_chat_history_before_seq_for_session(
         &self,
         agent_key: Option<&str>,
@@ -1489,10 +1490,6 @@ impl KernelRuntime {
         out
     }
 
-    pub fn latest_session_boundary_ts(&self, agent_key: Option<&str>) -> Option<String> {
-        self.latest_session_boundary_ts_for_session(agent_key, None)
-    }
-
     pub fn latest_session_boundary_ts_for_session(
         &self,
         agent_key: Option<&str>,
@@ -1503,10 +1500,6 @@ impl KernelRuntime {
             .clone()
     }
 
-    pub fn latest_chat_timeline_cutoff_ts(&self, agent_key: Option<&str>) -> Option<String> {
-        self.latest_chat_timeline_cutoff_ts_for_session(agent_key, None)
-    }
-
     pub fn latest_chat_timeline_cutoff_ts_for_session(
         &self,
         agent_key: Option<&str>,
@@ -1515,16 +1508,6 @@ impl KernelRuntime {
         self.load_folded_chat_snapshot_for_session(agent_key, session_id)
             .timeline_cutoff_ts
             .clone()
-    }
-
-    pub fn retain_tasks_for_chat_timeline(
-        &self,
-        agent_key: Option<&str>,
-        tasks: &mut Vec<ProjectedTask>,
-    ) -> Option<String> {
-        let cutoff = self.latest_chat_timeline_cutoff_ts(agent_key)?;
-        tasks.retain(|pt| should_retain_task_after_timeline_cutoff(&pt.snapshot, &cutoff));
-        Some(cutoff)
     }
 
     pub fn retain_tasks_for_chat_timeline_in_session(
@@ -1557,10 +1540,6 @@ impl KernelRuntime {
             .is_ok()
     }
 
-    pub fn remove_chat_seq(&self, agent_key: &str, seq: u64) -> bool {
-        self.remove_chat_seq_in_session(agent_key, None, seq)
-    }
-
     pub fn remove_chat_seq_in_session(
         &self,
         agent_key: &str,
@@ -1570,9 +1549,6 @@ impl KernelRuntime {
         self.rewrite_chat_journal_where_in_session(agent_key, session_id, |e| e.seq != seq)
     }
 
-    pub fn fork_chat_from_seq(&self, agent_key: &str, seq: u64) -> bool {
-        self.fork_chat_from_seq_in_session(agent_key, None, seq)
-    }
 
     pub fn fork_chat_from_seq_in_session(
         &self,
@@ -1582,16 +1558,6 @@ impl KernelRuntime {
     ) -> bool {
         self.rewrite_chat_journal_where_in_session(agent_key, session_id, |e| e.seq <= seq)
     }
-    pub async fn commit_rollback_session_before_seq(
-        self: &Arc<Self>,
-        agent_key: &str,
-        seq: u64,
-        target_entry: &ha_types::JournalEntry,
-    ) -> Result<Value, ha_types::KernelError> {
-        self.commit_rollback_session_before_seq_in_session(agent_key, None, seq, target_entry)
-            .await
-    }
-
     pub async fn commit_rollback_session_before_seq_in_session(
         self: &Arc<Self>,
         agent_key: &str,
@@ -1798,18 +1764,6 @@ impl KernelRuntime {
         }))
     }
 
-    pub async fn rerun_session_from_seq(
-        self: &Arc<Self>,
-        agent_key: &str,
-        seq: u64,
-        input: &str,
-        provider_id: Option<&str>,
-        images: Vec<ImageAttachment>,
-    ) -> Result<Value, ha_types::KernelError> {
-        self.rerun_session_from_seq_in_session(agent_key, None, seq, input, provider_id, images)
-            .await
-    }
-
     pub async fn rerun_session_from_seq_in_session(
         self: &Arc<Self>,
         agent_key: &str,
@@ -1859,18 +1813,18 @@ impl KernelRuntime {
             .await?;
 
         let prepared = self
-            .prepare_chat_intake_in_session(
-                trimmed,
-                Some(agent_key),
-                Some(&eff_sid),
-                None,
-                pre_plan.inherited_images,
-                pre_plan.inherited_provider.as_deref(),
-                None,
-                None,
-                None,
-                Some((seq, pre_plan.target_entry.ts.as_str())),
-            )
+            .prepare_chat_intake_in_session(crate::intake::PrepareChatIntakeRequest {
+                text: trimmed,
+                agent_key: Some(agent_key),
+                session_id: Some(&eff_sid),
+                task_id: None,
+                images: pre_plan.inherited_images,
+                provider_id: pre_plan.inherited_provider.as_deref(),
+                model_override: None,
+                mode: None,
+                delivery_event_id: None,
+                cutoff: Some((seq, pre_plan.target_entry.ts.as_str())),
+            })
             .await?;
 
         let mut result = self.execute_chat_intake(prepared).await?;

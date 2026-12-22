@@ -2,7 +2,9 @@
 //! The original execution paths (shell tools and the AGY subprocess) both compare a
 //! before/after snapshot of the same write scope, so delivery-source records come from
 //! observed filesystem state rather than backend self-reports.
-use super::{fs_sandbox::text_diff, ToolContext};
+use super::fs_sandbox::text_diff;
+#[cfg(test)]
+use super::ToolContext;
 use ha_types::{FileChangeRecord, SandboxConfig};
 use std::{
     collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet},
@@ -65,7 +67,7 @@ pub fn evaluate_snapshot_io_error(kind: std::io::ErrorKind) -> SnapshotIoErrorDi
     })
     .expect("SNAPSHOT_IO_ERROR_DISPOSITION_TABLE unique")
     .expect("SNAPSHOT_IO_ERROR_DISPOSITION_TABLE total");
-    let _ = rule.id;
+    debug_assert!(!rule.id.is_empty());
     rule.disposition
 }
 
@@ -103,7 +105,7 @@ pub fn evaluate_shell_snapshot_mode(is_runtime_data_root: bool) -> ShellSnapshot
     })
     .expect("SHELL_SNAPSHOT_MODE_TABLE unique")
     .expect("SHELL_SNAPSHOT_MODE_TABLE total");
-    let _ = rule.id;
+    debug_assert!(!rule.id.is_empty());
     rule.mode
 }
 
@@ -366,10 +368,6 @@ pub async fn snapshot_workspace_async(
             res.map_err(|e| format!("snapshot blocking task failed: {e}"))?
         }
     }
-}
-
-pub fn snapshot_ctx(ctx: &ToolContext<'_>) -> Result<WorkspaceSnapshot, String> {
-    snapshot_workspace(ctx.workspace_root, ctx.sandbox)
 }
 
 fn visit(

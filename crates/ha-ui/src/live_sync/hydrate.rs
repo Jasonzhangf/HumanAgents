@@ -1,6 +1,6 @@
 // @chip:circuit-pure
 use super::*;
-use super::z3j_ops::*;
+use ha_types::circuit_ops::{when, on_some, mux2_lazy, mux_opt_lazy};
 
 pub(crate) fn str_or<'a>(v: &'a Value, k1: &str, k2: &str) -> Option<&'a str> {
     v.get(k1)

@@ -680,17 +680,27 @@ fn compute_source_stats(records: &[&OverrideTelemetryRecord]) -> SourceTelemetry
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TelemetryThresholds {
+    pub min_samples: u64,
+    pub target_success_rate_pct: u64,
+    pub circuit_broken: bool,
+    pub max_failure_samples: usize,
+}
+
 pub fn aggregate_telemetry_records(
     records: &[OverrideTelemetryRecord],
     kind: HotOverrideKind,
     id: &str,
     since_ms: u64,
-    min_samples: u64,
-    target_success_rate_pct: u64,
-    circuit_broken: bool,
-    max_failure_samples: usize,
+    thresholds: TelemetryThresholds,
 ) -> TargetTelemetrySummary {
+    let TelemetryThresholds {
+        min_samples,
+        target_success_rate_pct,
+        circuit_broken,
+        max_failure_samples,
+    } = thresholds;
     let filtered: Vec<&OverrideTelemetryRecord> = records
         .iter()
         .filter(|r| r.kind == kind && r.id == id && r.ts_ms >= since_ms)
@@ -957,7 +967,7 @@ mod tests {
             mk(103, "builtin", true, 300, None),
             mk(104, "builtin", false, 600, Some("403")),
         ];
-        let s_low = aggregate_telemetry_records(&builtin_low, HotOverrideKind::Skill, "web-search", 0, 5, 85, false, 10);
+        let s_low = aggregate_telemetry_records(&builtin_low, HotOverrideKind::Skill, "web-search", 0, TelemetryThresholds { min_samples: 5, target_success_rate_pct: 85, circuit_broken: false, max_failure_samples: 10 });
         assert_eq!(s_low.success_rate_pct, 40);
         assert_eq!(s_low.p50_latency_ms, 450);
         assert_eq!(s_low.top_errors[0], ("timeout".to_string(), 2));
@@ -971,7 +981,7 @@ mod tests {
             mk(203, "override:v0001", true, 150, None),
             mk(204, "override:v0001", true, 110, None),
         ];
-        let s_good = aggregate_telemetry_records(&ov_good, HotOverrideKind::Skill, "web-search", 0, 5, 85, false, 10);
+        let s_good = aggregate_telemetry_records(&ov_good, HotOverrideKind::Skill, "web-search", 0, TelemetryThresholds { min_samples: 5, target_success_rate_pct: 85, circuit_broken: false, max_failure_samples: 10 });
         assert_eq!(s_good.override_stats.success_rate_pct, 100);
         assert_eq!(s_good.recommendation, EvolutionRecommendation::ReadyToGraduateToSource);
 
@@ -990,7 +1000,7 @@ mod tests {
             mk(313, "override:v0002", true, 100, None),
             mk(314, "override:v0002", false, 200, Some("bad")),
         ]);
-        let s_bad = aggregate_telemetry_records(&mixed, HotOverrideKind::Skill, "web-search", 0, 5, 85, false, 10);
+        let s_bad = aggregate_telemetry_records(&mixed, HotOverrideKind::Skill, "web-search", 0, TelemetryThresholds { min_samples: 5, target_success_rate_pct: 85, circuit_broken: false, max_failure_samples: 10 });
         assert_eq!(s_bad.recommendation, EvolutionRecommendation::AutoRollbackRecommended);
     }
 }

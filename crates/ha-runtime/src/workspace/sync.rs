@@ -3,6 +3,18 @@ use registry::{
     make_project, save_runtime_settings, save_workspaces, try_save_queued_prompts,
 };
 use std::sync::Arc;
+
+
+pub struct EnqueuePromptRequest<'a> {
+    pub agent_key: &'a str,
+    pub session_id: Option<&'a str>,
+    pub text: &'a str,
+    pub images: Vec<ha_types::ImageAttachment>,
+    pub provider_id: Option<&'a str>,
+    pub task_id: Option<&'a str>,
+    pub selected_mcp_servers: Vec<String>,
+}
+
 impl KernelRuntime {
     pub fn create_project(&self, ws_id: &str, name: &str) -> Result<ProjectNode, KernelError> {
         let proj_id = format!("proj-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
@@ -1002,28 +1014,30 @@ impl KernelRuntime {
         task_id: Option<&str>,
         selected_mcp_servers: Vec<String>,
     ) -> Result<ha_types::QueuedPromptItem, KernelError> {
-        self.enqueue_user_prompt_with_session_and_mcp(
+        self.enqueue_user_prompt_with_session_and_mcp(EnqueuePromptRequest {
             agent_key,
-            None,
+            session_id: None,
             text,
             images,
             provider_id,
             task_id,
             selected_mcp_servers,
-        )
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn enqueue_user_prompt_with_session_and_mcp(
         &self,
-        agent_key: &str,
-        session_id: Option<&str>,
-        text: &str,
-        images: Vec<ha_types::ImageAttachment>,
-        provider_id: Option<&str>,
-        task_id: Option<&str>,
-        selected_mcp_servers: Vec<String>,
+        req: EnqueuePromptRequest<'_>,
     ) -> Result<ha_types::QueuedPromptItem, KernelError> {
+        let EnqueuePromptRequest {
+            agent_key,
+            session_id,
+            text,
+            images,
+            provider_id,
+            task_id,
+            selected_mcp_servers,
+        } = req;
         let now = chrono::Utc::now().to_rfc3339();
         let norm_sid = session_id
             .map(str::trim)
@@ -1218,30 +1232,6 @@ impl KernelRuntime {
     /// mutating in-memory `st.queued_prompts`, propagating disk failures to callers.
     pub fn try_ack_queued_prompt_by_id(&self, id: &str) -> Result<bool, KernelError> {
         self.delete_queued_prompt(id)
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn clear_queued_prompts_for_agent(&self, agent_key: &str) -> Result<usize, KernelError> {
-        let removed = {
-            let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            let before = st.queued_prompts.len();
-            let next_prompts: Vec<_> = st
-                .queued_prompts
-                .iter()
-                .filter(|q| q.agent_key != agent_key)
-                .cloned()
-                .collect();
-            let diff = before.saturating_sub(next_prompts.len());
-            if diff > 0 {
-                try_save_queued_prompts(&self.config.data_root, &next_prompts)?;
-                st.queued_prompts = next_prompts;
-            }
-            diff
-        };
-        if removed > 0 {
-            self.broadcast_update("chat.queue.updated", serde_json::json!({ "agentKey": agent_key }));
-        }
-        Ok(removed)
     }
 
     pub(crate) fn clear_queued_prompts_for_session(

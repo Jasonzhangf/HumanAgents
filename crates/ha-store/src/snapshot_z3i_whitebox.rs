@@ -40,7 +40,7 @@ fn entry(seq: u64, kind: &str, data: Value) -> JournalEntry {
 fn z3i_target_files_declare_circuit_pure_and_zero_branch() {
     for rel in Z3I_TARGETS {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
-        let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+        let src = std::fs::read_to_string(&path).map_err(|e| format!("read {rel}: {e}")).unwrap();
         assert!(
             src.lines().take(24).any(|line| line.trim() == PURE_HEADER),
             "{rel} must declare the circuit-pure header"
@@ -117,7 +117,9 @@ fn z3i_projection_core_classifies_created_and_review_states() {
     .expect("created snapshot must exist");
     let lane = ha_types::task_projection_core::classify_board_lane_snapshot(&created);
     assert_eq!(lane.label(), lane.label());
-    let _ = ha_types::task_projection_core::derive_task_semantic_dot(&created);
-    let _ = ha_types::task_projection_core::resolve_task_role_badge(&created);
-    let _ = ha_types::task_projection_core::derive_task_actions(&created);
+    let dot = ha_types::task_projection_core::derive_task_semantic_dot(&created);
+    assert_eq!(dot, ha_types::task_projection_core::TaskSemanticDot::None);
+    let (badge_icon, badge_text) = ha_types::task_projection_core::resolve_task_role_badge(&created);
+    assert!(!badge_icon.is_empty() && !badge_text.is_empty());
+    assert!(!ha_types::task_projection_core::derive_task_actions(&created).is_empty());
 }

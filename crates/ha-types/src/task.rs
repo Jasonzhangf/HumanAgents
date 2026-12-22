@@ -432,7 +432,6 @@ impl ApprovalChannel {
     }
 }
 
-pub const MAX_SUBTASK_DEPTH: usize = 2;
 pub const MAX_REVIEW_REJECT_ROUNDS: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

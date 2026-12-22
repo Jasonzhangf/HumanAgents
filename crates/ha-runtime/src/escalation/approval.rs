@@ -123,48 +123,6 @@ impl KernelRuntime {
         Ok(Some((entry, mirror_to_chat)))
     }
 
-    fn mirror_task_input_to_chat(
-        &self,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        text: &str,
-        raw_user_text: Option<&str>,
-        images: &[ImageAttachment],
-    ) {
-        let mirror_text = raw_user_text
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| text.trim());
-        if mirror_text.is_empty() && images.is_empty() {
-            return;
-        }
-        let target_agent = snap
-            .agent_key
-            .as_deref()
-            .or(snap.current_owner.as_deref())
-            .filter(|s| !s.trim().is_empty());
-        if let Some(agent_key) = target_agent {
-            let recent = self.read_chat_history(Some(agent_key));
-            let already = recent.iter().rev().take(6).any(|m| {
-                m.data.get("role").and_then(|v| v.as_str()) == Some("user")
-                    && m.data
-                        .get("content")
-                        .and_then(|v| v.as_str())
-                        .map(|c| c.trim() == mirror_text)
-                        .unwrap_or(false)
-            });
-            if !already {
-                self.append_chat(
-                    "user",
-                    mirror_text,
-                    Some(agent_key),
-                    Some(task_id),
-                    images,
-                );
-            }
-        }
-    }
-
     fn apply_approval_executor_handoff(
         journal: &dyn ha_types::JournalSink,
         task_id: &str,

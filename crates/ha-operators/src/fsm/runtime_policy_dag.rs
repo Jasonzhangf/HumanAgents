@@ -1,8 +1,7 @@
 // @chip:circuit-pure
 //! Live-Modifiable Permission & Approval Policy Overlay.
 
-#[allow(unused_imports)]
-use crate::z3k_ops::*;
+use ha_types::circuit_ops::{when, mux2_lazy};
 use super::approval_policy_op::{
     export_approval_authority_matrix_json, is_role_workspace_sandbox_unrestricted,
     lookup_role_scope_and_tool, resolve_role_profile_id,
@@ -207,7 +206,7 @@ pub fn authorize_policy_table_mutation(
         || "",
         || {
             let PolicyMutationScope::Project(pid) = target_scope else {
-                unreachable!("non-global scope is project");
+                return "";
             };
             pid
         },

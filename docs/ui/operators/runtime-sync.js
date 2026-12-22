@@ -156,7 +156,7 @@ export function createRuntimeSyncController({
         if (syncSessionsMap(ak, list)) changed = true;
       }
       if (changed) void appRenderer.schedule(['sidebar', 'main']);
-    }).catch(() => {});
+    }).catch((err) => { console.warn('[runtime-sync] background refresh failed', err); });
   }
 
   function commitHydratedChatResponse(agentKey, chatRes, dirtySet = null) {
@@ -235,7 +235,7 @@ export function createRuntimeSyncController({
     if (!Array.isArray(evictedIds) || evictedIds.length === 0) return false;
     const bounded = evictedIds.slice(0, 12);
     const settled = await Promise.all(
-      bounded.map((tid) => apiClient.getTaskCompact(tid).catch(() => null)),
+      bounded.map((tid) => apiClient.getTaskCompact(tid).catch((err) => (console.warn('[runtime-sync] request failed', err), null))),
     );
     if (!isNavGuardCurrent(state, guard)) return false;
     const tasks = [];
@@ -323,7 +323,7 @@ export function createRuntimeSyncController({
     }
     if (plan.refreshAnchorSidebar) void refreshAnchorSidebar();
     if (plan.flushMemoryRejections) flushPendingRejectionsOnLeave();
-    if (plan.probeHealth) void apiClient.getHealth?.().catch(() => {});
+    if (plan.probeHealth) void apiClient.getHealth?.().catch((err) => { console.warn('[runtime-sync] background refresh failed', err); });
     for (const s of plan.schedules) {
       scheduleLane(s.lane, s.delayMs);
     }
@@ -350,10 +350,10 @@ export function createRuntimeSyncController({
       const reqSessionId = state.activeSessionId || '';
       const [chatRes, queueRes] = await Promise.all([
         (needsChat && loadSpec.fetchChatHistory)
-          ? apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit, sessionId: reqSessionId }).catch(() => null)
+          ? apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit, sessionId: reqSessionId }).catch((err) => (console.warn('[runtime-sync] request failed', err), null))
           : Promise.resolve(null),
         needsQueue
-          ? apiClient.getChatQueue(guard.agentKey, reqSessionId || null).catch(() => null)
+          ? apiClient.getChatQueue(guard.agentKey, reqSessionId || null).catch((err) => (console.warn('[runtime-sync] request failed', err), null))
           : Promise.resolve(null),
       ]);
       if (!isNavGuardCurrent(state, guard, { checkAgent: true })) return;
@@ -447,7 +447,7 @@ export function createRuntimeSyncController({
     const dirty = new Set();
     try {
       if (plan.loadWorkspaces) {
-        const wsRes = await apiClient.getWorkspaces().catch(() => null);
+        const wsRes = await apiClient.getWorkspaces().catch((err) => (console.warn('[runtime-sync] request failed', err), null));
         if (!isNavGuardCurrent(state, guard)) return;
         if (wsRes && !wsRes.aborted) {
           const res = commitUiStateDelta(state, 'workspaces_sync', {
@@ -467,8 +467,8 @@ export function createRuntimeSyncController({
       const sinceVersion = state.authoritativeProjection?.tasksVersion;
       if (plan.loadCompactTasks) {
         const [results, snapRes] = await Promise.all([
-          Promise.all(taskIds.map((tid) => apiClient.getTaskCompact(tid).catch(() => null))),
-          apiClient.getStateSnapshot({ sinceVersion, activeLimit: 150 }).catch(() => null),
+          Promise.all(taskIds.map((tid) => apiClient.getTaskCompact(tid).catch((err) => (console.warn('[runtime-sync] request failed', err), null)))),
+          apiClient.getStateSnapshot({ sinceVersion, activeLimit: 150 }).catch((err) => (console.warn('[runtime-sync] request failed', err), null)),
         ]);
         if (!isNavGuardCurrent(state, guard)) return;
         if (refreshAtStart !== ledger.refresh.runSeq) {
@@ -491,7 +491,7 @@ export function createRuntimeSyncController({
           for (const r of res.dirtyRegions) dirty.add(r);
         }
       } else if (plan.loadStateSnapshot) {
-        const snapRes = await apiClient.getStateSnapshot({ sinceVersion, activeLimit: 150 }).catch(() => null);
+        const snapRes = await apiClient.getStateSnapshot({ sinceVersion, activeLimit: 150 }).catch((err) => (console.warn('[runtime-sync] request failed', err), null));
         if (!isNavGuardCurrent(state, guard)) return;
         if (refreshAtStart !== ledger.refresh.runSeq) {
           restorePendingOnRefreshPreempt();
@@ -518,7 +518,7 @@ export function createRuntimeSyncController({
       }
 
       if (plan.loadVisibleChat && guard.agentKey) {
-        const chatRes = await apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit, sessionId: state.activeSessionId || '' }).catch(() => null);
+        const chatRes = await apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit, sessionId: state.activeSessionId || '' }).catch((err) => (console.warn('[runtime-sync] request failed', err), null));
         if (!isNavGuardCurrent(state, guard, { checkAgent: true })) return;
         commitHydratedChatResponse(guard.agentKey, chatRes, dirty);
       }
@@ -551,7 +551,7 @@ export function createRuntimeSyncController({
     try {
       const [wsRes, tasksRes] = await Promise.all([
         nodePool.requestNode(id, '/api/workspaces'),
-        nodePool.requestNode(id, '/api/tasks?statusGroup=active&limit=120').catch(() => ({ tasks: [] })),
+        nodePool.requestNode(id, '/api/tasks?statusGroup=active&limit=120').catch((err) => (console.warn('[runtime-sync] request failed', err), { tasks: [] })),
       ]);
       state.remoteNodeSnapshots[id] = {
         globalProjects: wsRes?.globalProjects || [],
@@ -573,8 +573,8 @@ export function createRuntimeSyncController({
 
     const needInitialProviders = !Array.isArray(state.providers) || state.providers.length === 0;
     void Promise.all([
-      needInitialProviders ? apiClient.getRuntimeStatus().catch(() => null) : Promise.resolve(null),
-      apiClient.getProviders().catch(() => null),
+      needInitialProviders ? apiClient.getRuntimeStatus().catch((err) => (console.warn('[runtime-sync] request failed', err), null)) : Promise.resolve(null),
+      apiClient.getProviders().catch((err) => (console.warn('[runtime-sync] request failed', err), null)),
     ]).then(([rtStatusRes, providersRes]) => {
       if (!isNavGuardCurrent(state, guard)) return;
       if (providersRes && !providersRes.aborted) {
@@ -599,8 +599,8 @@ export function createRuntimeSyncController({
     });
 
     void Promise.all([
-      apiClient.getZTermMachines().catch(() => null),
-      apiClient.getClusterStatus().catch(() => null),
+      apiClient.getZTermMachines().catch((err) => (console.warn('[runtime-sync] request failed', err), null)),
+      apiClient.getClusterStatus().catch((err) => (console.warn('[runtime-sync] request failed', err), null)),
     ]).then(([ztermRes, clusterRes]) => {
       if (!isNavGuardCurrent(state, guard)) return;
       let changed = false;
@@ -628,8 +628,8 @@ export function createRuntimeSyncController({
     void hydrateAllAgentSessions(guard);
 
     void Promise.all([
-      apiClient.getMemoryPending({ summaryOnly: true }).catch(() => null),
-      nodePool.discoverNodes().catch(() => []),
+      apiClient.getMemoryPending({ summaryOnly: true }).catch((err) => (console.warn('[runtime-sync] request failed', err), null)),
+      nodePool.discoverNodes().catch((err) => (console.warn('[runtime-sync] request failed', err), [])),
     ]).then(([memPendingRes, clusterNodes]) => {
       if (!isNavGuardCurrent(state, guard)) return;
       if (memPendingRes?.aborted) return;
@@ -679,7 +679,7 @@ export function createRuntimeSyncController({
           syncSessionsMap(ak, res.sessions);
           void appRenderer.schedule(['sidebar', 'main']);
         }
-      }).catch(() => {});
+      }).catch((err) => { console.warn('[runtime-sync] background refresh failed', err); });
     },
     'vault.credential_required': ({ parsed }) => {
       const p = parsed?.data;
@@ -762,7 +762,7 @@ export function createRuntimeSyncController({
                 syncSessionsMap(eventAk, res.sessions);
                 void appRenderer.schedule(['sidebar', 'main']);
               }
-            }).catch(() => {});
+            }).catch((err) => { console.warn('[runtime-sync] background refresh failed', err); });
           } else {
             const intakePlan = UiSseIntakeChip.evaluate({
               hidden: Boolean(document.hidden),
@@ -906,10 +906,10 @@ export function createRuntimeSyncController({
         [wsRes, chatRes, queueRes, liveRes, snapRes] = await Promise.all([
           apiClient.getWorkspaces(),
           tierPlan.loadChatInTier1
-            ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit, sessionId: reqSid }).catch(() => null)
+            ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit, sessionId: reqSid }).catch((err) => (console.warn('[runtime-sync] request failed', err), null))
             : Promise.resolve(null),
           tierPlan.loadChatInTier1
-            ? apiClient.getChatQueue(fetchedAgentKey, reqSid || null).catch(() => null)
+            ? apiClient.getChatQueue(fetchedAgentKey, reqSid || null).catch((err) => (console.warn('[runtime-sync] request failed', err), null))
             : Promise.resolve(null),
           apiClient.getLiveness(),
           apiClient.getStateSnapshot({ activeLimit: loadSpec.taskLimit }),
@@ -933,8 +933,8 @@ export function createRuntimeSyncController({
         if (tierPlan.loadChatAfterDiscovery && fetchedAgentKey) {
           const reqSid = state.activeSessionId || '';
           [chatRes, queueRes] = await Promise.all([
-            apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit, sessionId: reqSid }).catch(() => null),
-            apiClient.getChatQueue(fetchedAgentKey, reqSid || null).catch(() => null),
+            apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit, sessionId: reqSid }).catch((err) => (console.warn('[runtime-sync] request failed', err), null)),
+            apiClient.getChatQueue(fetchedAgentKey, reqSid || null).catch((err) => (console.warn('[runtime-sync] request failed', err), null)),
           ]);
         }
       }
@@ -1176,7 +1176,7 @@ export function createRuntimeSyncController({
       const params = new URLSearchParams(window.location.search || '');
       const hasSetupParam = params.get('setup') === 'permissions';
       if (!hasSetupParam && Boolean(window.__HA_CLIENT_BOOTSTRAP__?.capabilities?.remoteUiOnly)) return;
-      const perms = await apiClient.getDaemonPermissions().catch(() => null);
+      const perms = await apiClient.getDaemonPermissions().catch((err) => (console.warn('[runtime-sync] request failed', err), null));
       const pendingRequiredCount = Array.isArray(perms?.items)
         ? perms.items.filter((it) => it?.required && !isSystemPermissionGranted(it)).length
         : (perms?.pendingSystemCount || 0);

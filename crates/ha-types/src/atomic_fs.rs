@@ -197,6 +197,15 @@ pub fn atomic_write_str(path: &Path, content: &str) -> std::io::Result<()> {
     atomic_write_bytes_with_mode(path, content.as_bytes(), None)
 }
 
+/// Atomic write with parent-directory creation centralized in the shared IO utility.
+pub fn atomic_write_str_creating_parent(path: &Path, content: &str) -> std::io::Result<()> {
+    let Some(parent) = path.parent() else {
+        return atomic_write_str(path, content);
+    };
+    std::fs::create_dir_all(parent)?;
+    atomic_write_str(path, content)
+}
+
 
 /// Resolve the current user's home directory across Unix and Windows without returning a
 /// fabricated relative path. Callers that need a fallback must choose it explicitly.

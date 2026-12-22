@@ -637,10 +637,6 @@ pub fn is_user_facing_agent_key(agent_key: &str) -> bool {
     lookup_agent_role_identity_by_key(agent_key).is_some_and(|row| row.is_user_facing)
 }
 
-pub fn is_internal_bg_agent_key(agent_key: &str) -> bool {
-    lookup_agent_role_identity_by_key(agent_key).is_some_and(|row| row.is_internal_bg)
-}
-
 pub fn is_global_bg_singleton_agent_key(agent_key: &str) -> bool {
     lookup_agent_role_identity_by_key(agent_key).is_some_and(|row| row.is_global_bg_singleton)
 }

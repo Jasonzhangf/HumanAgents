@@ -50,6 +50,7 @@ mod managed_exec;
 mod projection;
 
 pub use boot_recovery::StartupInferenceGateState;
+pub use intake::ChatReceiveRequest;
 pub use escalation::ApprovalInboxQueryHandle;
 pub use runtime_helpers::{adaptive_host_profile, detect_host_memory_mb};
 pub use tickets::{apply_ticket_journal_entry, fold_ticket_journal, TicketProjection};

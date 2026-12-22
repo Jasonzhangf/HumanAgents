@@ -17,7 +17,6 @@
 //!    conclusion-deduplicated settled prose updates.
 
 use crate::shared_chips::{shared_actor_role_identity, shared_task_lifecycle_flags};
-use crate::status_projection_op::{resolve_task_semantic_stage, WaitingSemanticFacts};
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     CallChainStallDiagnosis, DeliveryOutcome, LiveToolPhase, LiveToolStep, MilestoneKind,
@@ -1091,47 +1090,6 @@ pub fn s11_subagent_milestone_plan<'a>(
     )
 }
 
-// ---------------------------------------------------------------------------
-// 3. Session 3-Zone Settlement Table & Helpers
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionZoneKind {
-    Static,
-    Stable,
-    Dynamic,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SessionZoneSettlementRow {
-    pub event_kind: Option<&'static str>,
-    pub zone: SessionZoneKind,
-    pub persist_to_chat: bool,
-}
-
-// @table:decisions object=SessionZoneSettlement module=s11_session_live_projection
-pub const SESSION_ZONE_SETTLEMENT_TABLE: &[SessionZoneSettlementRow] = &[
-    SessionZoneSettlementRow { event_kind: Some("task.directive"), zone: SessionZoneKind::Static, persist_to_chat: false },
-    SessionZoneSettlementRow { event_kind: Some("chat.user"), zone: SessionZoneKind::Stable, persist_to_chat: true },
-    SessionZoneSettlementRow { event_kind: Some("model.text"), zone: SessionZoneKind::Stable, persist_to_chat: true },
-    SessionZoneSettlementRow { event_kind: Some("checkpoint"), zone: SessionZoneKind::Stable, persist_to_chat: false },
-    SessionZoneSettlementRow { event_kind: Some("task.conclusion"), zone: SessionZoneKind::Stable, persist_to_chat: true },
-    SessionZoneSettlementRow { event_kind: Some("subagent.milestone"), zone: SessionZoneKind::Dynamic, persist_to_chat: false },
-    SessionZoneSettlementRow { event_kind: Some("tool.call"), zone: SessionZoneKind::Dynamic, persist_to_chat: false },
-    SessionZoneSettlementRow { event_kind: Some("tool.result"), zone: SessionZoneKind::Dynamic, persist_to_chat: false },
-    SessionZoneSettlementRow { event_kind: Some("model.reasoning"), zone: SessionZoneKind::Dynamic, persist_to_chat: false },
-    SessionZoneSettlementRow { event_kind: Some("task.retry"), zone: SessionZoneKind::Dynamic, persist_to_chat: false },
-    SessionZoneSettlementRow { event_kind: None, zone: SessionZoneKind::Dynamic, persist_to_chat: false },
-];
-
-pub fn classify_session_zone(event_kind: &str) -> SessionZoneKind {
-    let key = event_kind.trim();
-    appsdk_table_engine::find_rule(SESSION_ZONE_SETTLEMENT_TABLE, |r| r.event_kind == Some(key))
-        .ok()
-        .flatten()
-        .map(|r| r.zone)
-        .unwrap_or(SessionZoneKind::Dynamic)
-}
 
 /// Formats parent task's `progressNote` when a child returns an outcome, carrying the child's
 /// human-readable title and summary instead of opaque `子任务 task-xxxx 已完成`.
@@ -1178,11 +1136,6 @@ pub fn select_settled_prose_updates(
         .collect();
     let start = filtered.len().saturating_sub(max_items);
     filtered.into_iter().skip(start).collect()
-}
-
-pub fn derive_milestone_waiting_facts(snap: &TaskSnapshot) -> WaitingSemanticFacts {
-    let _ = resolve_task_semantic_stage(snap.status, snap.stage);
-    WaitingSemanticFacts::default()
 }
 
 #[cfg(test)]

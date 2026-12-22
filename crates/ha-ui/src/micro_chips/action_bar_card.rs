@@ -74,9 +74,8 @@ pub struct ActionBarCardReq<'a> {
     inline: Option<&'a InlineSubmitRowSpec<'a>>,
 }
 
-#[allow(non_snake_case)]
 impl<'a> ActionBarCardReq<'a> {
-    pub const fn Btn(btn: &'a ChipBtn<'a>) -> Self {
+    pub const fn btn(btn: &'a ChipBtn<'a>) -> Self {
         Self {
             kind: ActionBarCardKind::Btn,
             btn: Some(btn),
@@ -86,7 +85,7 @@ impl<'a> ActionBarCardReq<'a> {
         }
     }
 
-    pub const fn BtnStrip(btns: &'a [ChipBtn<'a>]) -> Self {
+    pub const fn btn_strip(btns: &'a [ChipBtn<'a>]) -> Self {
         Self {
             kind: ActionBarCardKind::BtnStrip,
             btn: None,
@@ -96,7 +95,7 @@ impl<'a> ActionBarCardReq<'a> {
         }
     }
 
-    pub const fn EntityCard(spec: &'a EntityCardSpec<'a>) -> Self {
+    pub const fn entity_card(spec: &'a EntityCardSpec<'a>) -> Self {
         Self {
             kind: ActionBarCardKind::EntityCard,
             btn: None,
@@ -106,7 +105,7 @@ impl<'a> ActionBarCardReq<'a> {
         }
     }
 
-    pub const fn InlineSubmitRow(spec: &'a InlineSubmitRowSpec<'a>) -> Self {
+    pub const fn inline_submit_row(spec: &'a InlineSubmitRowSpec<'a>) -> Self {
         Self {
             kind: ActionBarCardKind::InlineSubmitRow,
             btn: None,
@@ -148,10 +147,10 @@ fn run_ac(req: ActionBarCardReq<'_>) -> String {
     ui_v2_action_bar_card_chip().run(&UI_V2_CHIP_POLICY_TABLE, req).unwrap_or_default()
 }
 
-pub fn render_chip_btn(btn: &ChipBtn<'_>) -> String { run_ac(ActionBarCardReq::Btn(btn)) }
-pub fn render_chip_btn_strip(btns: &[ChipBtn<'_>]) -> String { run_ac(ActionBarCardReq::BtnStrip(btns)) }
-pub fn render_entity_action_card(spec: &EntityCardSpec<'_>) -> String { run_ac(ActionBarCardReq::EntityCard(spec)) }
-pub fn render_inline_input_submit_row(spec: &InlineSubmitRowSpec<'_>) -> String { run_ac(ActionBarCardReq::InlineSubmitRow(spec)) }
+pub fn render_chip_btn(btn: &ChipBtn<'_>) -> String { run_ac(ActionBarCardReq::btn(btn)) }
+pub fn render_chip_btn_strip(btns: &[ChipBtn<'_>]) -> String { run_ac(ActionBarCardReq::btn_strip(btns)) }
+pub fn render_entity_action_card(spec: &EntityCardSpec<'_>) -> String { run_ac(ActionBarCardReq::entity_card(spec)) }
+pub fn render_inline_input_submit_row(spec: &InlineSubmitRowSpec<'_>) -> String { run_ac(ActionBarCardReq::inline_submit_row(spec)) }
 
 fn push_btn_html(out: &mut String, btn: &ChipBtn<'_>) {
     let cls = mux::mux2(btn.danger, "chip-btn is-danger", "chip-btn");

@@ -1,8 +1,6 @@
 //! Whitebox behavioral and zero-branch regression tests for Z3K-5 boot_fsm_op refactor.
 
 use super::boot_fsm_op::*;
-use super::*;
-
 const PURE_HEADER: &str = concat!("// @chip:", "circuit-pure");
 const BOOT_SRC: &str = include_str!("boot_fsm_op.rs");
 

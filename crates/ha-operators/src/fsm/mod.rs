@@ -281,6 +281,7 @@ pub use hot_override_fsm_op::{
     HotOverrideRegistryState, HotOverrideStatus, HotOverrideTechMasterScopeRule,
     HotOverrideTechMasterScopeVerdict, HotToolManifest, OverrideTelemetryRecord,
     PromptOverrideMode, SourceTelemetryStats, TargetAuditVerdict, TargetTelemetrySummary,
+    TelemetryThresholds,
     WatchedEvolutionTarget, WatchedTargetsConfig, DEFAULT_CIRCUIT_BREAKER_THRESHOLD,
     DEFAULT_TOOL_OVERRIDE_TIMEOUT_MS, DEFAULT_WATCH_MIN_SAMPLES,
     DEFAULT_WATCH_TARGET_SUCCESS_RATE_PCT, HOT_OVERRIDE_FALLBACK_TABLE,

@@ -1,6 +1,6 @@
 // @chip:circuit-pure
 use super::*;
-use super::z3j_ops::*;
+use ha_types::circuit_ops::{when, on_some, on_ok, mux2_lazy, mux_opt_lazy, value_into_object};
 
 pub(crate) fn normalize_ticket_kind(raw: &str) -> &'static str {
     let key = raw.trim().to_ascii_lowercase();

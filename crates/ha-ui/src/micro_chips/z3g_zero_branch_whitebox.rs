@@ -36,7 +36,7 @@ fn z3g_target_files_declare_circuit_pure_headers() {
     for name in Z3G_TARGETS {
         let rel = format!("src/micro_chips/{name}");
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(&rel);
-        let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+        let src = std::fs::read_to_string(&path).map_err(|e| format!("read {rel}: {e}")).unwrap();
         assert!(has_circuit_pure_header(&src), "{rel} must declare the circuit-pure header");
     }
 }

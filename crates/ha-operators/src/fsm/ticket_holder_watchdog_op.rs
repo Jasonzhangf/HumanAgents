@@ -6,8 +6,7 @@
 //! - No provider error & holder idle -> `WakeHolder` (bounded by cooldown & max wakes)
 //! - Provider error present (failed linked/holder task or open circuit) -> `ReportProviderErrorToCeo`
 
-#[allow(unused_imports)]
-use crate::z3k_ops::*;
+use ha_types::circuit_ops::{when, mux2_lazy};
 use super::table_engine::{
     declare_ontology_transitions, ontology_is_op_enabled,
     TransitionRule,

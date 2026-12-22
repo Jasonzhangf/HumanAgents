@@ -12,8 +12,7 @@
 //! `IndexedProjectTopology` is memoized once via `OnceLock`, eliminating multi-pass full-table
 //! clones and scans across `Overview`, `Board`, `Members`, and `Graph`.
 
-#[allow(unused_imports)]
-use crate::z3k_ops::*;
+use ha_types::circuit_ops::{when, on_some, mux2_lazy, mux_opt_lazy};
 
 use crate::shared_chips::{
     shared_actor_role_identity, shared_evaluate_review_receipt, shared_task_card_summary,

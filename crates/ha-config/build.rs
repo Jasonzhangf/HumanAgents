@@ -4,21 +4,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use ha_compile_gate::{collect_rs_files, contains_fn_decl, contains_manual_table_scan, strip_comments_and_cfg_test};
 
-#[allow(dead_code)]
 #[path = "src/op_contract_table.rs"]
-mod op_contract_table;
-#[allow(dead_code)]
+pub mod op_contract_table;
 #[path = "src/prompt_table.rs"]
-mod prompt_table;
-#[allow(dead_code)]
+pub mod prompt_table;
 #[path = "src/role_budget_table.rs"]
-mod role_budget_table;
-#[allow(dead_code)]
+pub mod role_budget_table;
 #[path = "src/env_tuning_table.rs"]
-mod env_tuning_table;
-#[allow(dead_code)]
+pub mod env_tuning_table;
 #[path = "src/prompt_kernel_table.rs"]
-mod prompt_kernel_table;
+pub mod prompt_kernel_table;
 
 use op_contract_table::{
     RoleSurfaceMask, ACP_OP_CONTRACT_TABLE, ARCHITECTURAL_PERMISSION_LAW_TABLE,

@@ -760,7 +760,7 @@ export function registerSidebarEvents(ctx) {
           apiClient.invalidateChatCache?.(targetAgentKey);
           if (els.chatFeedEl) delete els.chatFeedEl.dataset.lastHtml;
         }
-        const listRes = await apiClient.getAgentSessions({ agentKey: targetAgentKey, limit: 30 }).catch(() => null);
+        const listRes = await apiClient.getAgentSessions({ agentKey: targetAgentKey, limit: 30 }).catch((err) => (console.warn('[sidebar] refresh sessions failed', err), null));
         if (Array.isArray(listRes?.sessions)) {
           if (!(state.sessionsByAgent instanceof Map)) state.sessionsByAgent = new Map();
           state.sessionsByAgent.set(targetAgentKey, listRes.sessions);

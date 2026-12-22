@@ -267,6 +267,42 @@ impl KernelRuntime {
         }
     }
 
+    pub(crate) fn mirror_task_input_to_chat(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        text: &str,
+        raw_user_text: Option<&str>,
+        images: &[ImageAttachment],
+    ) {
+        let mirror_text = raw_user_text
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| text.trim());
+        if mirror_text.is_empty() && images.is_empty() {
+            return;
+        }
+        let target_agent = snap
+            .agent_key
+            .as_deref()
+            .or(snap.current_owner.as_deref())
+            .filter(|s| !s.trim().is_empty());
+        if let Some(agent_key) = target_agent {
+            let recent = self.read_chat_history(Some(agent_key));
+            let already = recent.iter().rev().take(6).any(|m| {
+                m.data.get("role").and_then(|v| v.as_str()) == Some("user")
+                    && m.data
+                        .get("content")
+                        .and_then(|v| v.as_str())
+                        .map(|c| c.trim() == mirror_text)
+                        .unwrap_or(false)
+            });
+            if !already {
+                self.append_chat("user", mirror_text, Some(agent_key), Some(task_id), images);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_task_input_with_event_id(
         &self,
@@ -312,38 +348,8 @@ impl KernelRuntime {
             .append(&self.store.journal_path(task_id), "task.input", inp)?;
         self.record_task_real_progress(task_id, "task.input", None, &entry.ts, None);
         if mirror_to_chat {
-            let mirror_text = raw_user_text
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| text.trim());
-            if !mirror_text.is_empty() || !images.is_empty() {
-                if let Some(snap) = self.get_task(task_id).map(|t| t.snapshot) {
-                    let target_agent = snap
-                        .agent_key
-                        .as_deref()
-                        .or(snap.current_owner.as_deref())
-                        .filter(|s| !s.trim().is_empty());
-                    if let Some(agent_key) = target_agent {
-                        let recent = self.read_chat_history(Some(agent_key));
-                        let already = recent.iter().rev().take(6).any(|m| {
-                            m.data.get("role").and_then(|v| v.as_str()) == Some("user")
-                                && m.data
-                                    .get("content")
-                                    .and_then(|v| v.as_str())
-                                    .map(|c| c.trim() == mirror_text)
-                                    .unwrap_or(false)
-                        });
-                        if !already {
-                            self.append_chat(
-                                "user",
-                                mirror_text,
-                                Some(agent_key),
-                                Some(task_id),
-                                images,
-                            );
-                        }
-                    }
-                }
+            if let Some(snap) = self.get_task(task_id).map(|t| t.snapshot) {
+                self.mirror_task_input_to_chat(task_id, &snap, text, raw_user_text, images);
             }
         }
         if clean_ev.is_some() {

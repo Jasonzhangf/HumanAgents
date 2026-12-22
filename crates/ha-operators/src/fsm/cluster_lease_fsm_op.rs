@@ -1,8 +1,7 @@
 // @chip:circuit-pure
 //! Pure FSM Operator for Multi-Machine Cluster CEO Lease & Role Transitions (`ActiveCeo <-> LocalPresident`).
 
-#[allow(unused_imports)]
-use crate::z3k_ops::*;
+use ha_types::circuit_ops::{when, mux2_lazy};
 use super::table_engine::{
     declare_ontology_transitions, ontology_evaluate_transition,
     TransitionRule,
@@ -99,11 +98,16 @@ pub fn evaluate_cluster_lease_transition(
     let is_heartbeat = matches!(event, ClusterLeaseEvent::RemoteCeoHeartbeat { .. });
     let is_timeout = matches!(event, ClusterLeaseEvent::LeaseTimeoutCheck { .. });
     let is_promote = matches!(event, ClusterLeaseEvent::ManualPromote);
+    let unchanged = ClusterLeaseDecision {
+        next_role: current_role,
+        next_epoch: current_epoch,
+        changed: false,
+    };
     let heartbeat_outcome = mux2_lazy(
         is_heartbeat,
         || {
             let ClusterLeaseEvent::RemoteCeoHeartbeat { remote_epoch } = event else {
-                unreachable!("heartbeat checked");
+                return unchanged;
             };
             mux2_lazy(
                 remote_epoch > current_epoch,
@@ -130,7 +134,7 @@ pub fn evaluate_cluster_lease_transition(
                         lease_ttl_ms,
                     } = event
                     else {
-                        unreachable!("timeout checked");
+                        return unchanged;
                     };
                     let expired = now_ms.saturating_sub(last_heartbeat_ms) >= lease_ttl_ms;
                     let promote_now = current_role == ClusterRoleState::LocalPresident && expired;

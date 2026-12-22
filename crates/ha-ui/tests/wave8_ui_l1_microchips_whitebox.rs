@@ -49,7 +49,7 @@ fn wave8_l1_microchips_registered_and_compiled_as_typed_static_chains() {
         btns: &btns,
     };
     let card = ui_v2_action_bar_card_chip()
-        .run(&UI_V2_CHIP_POLICY_TABLE, ActionBarCardReq::EntityCard(&spec))
+        .run(&UI_V2_CHIP_POLICY_TABLE, ActionBarCardReq::entity_card(&spec))
         .expect("EntityCard");
     assert!(card.contains(r#"class="group-box""#));
     assert!(card.contains(r#"data-bop="provider:agy:set_defaults""#));

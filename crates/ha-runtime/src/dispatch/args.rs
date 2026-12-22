@@ -9,7 +9,6 @@ pub(crate) type DispatchArgs<'a> = ha_config::JsonOpArgs<'a, BTreeMap<String, Va
 /// Ergonomic extension methods on `DispatchArgs<'a>` (`ha_config::JsonOpArgs`).
 pub(crate) trait DispatchArgsExt<'a> {
     fn opt_str_any(&self, keys: &[&str]) -> Option<&'a str>;
-    #[allow(dead_code)]
     fn opt_usize(&self, key: &str) -> Option<usize>;
     fn opt_str_vec(&self, key: &str) -> Vec<String>;
     fn req_str_with(&self, key: &str, msg: &str) -> Result<&'a str, String>;

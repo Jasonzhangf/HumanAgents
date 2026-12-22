@@ -33,7 +33,7 @@ fn z3h_target_files_declare_circuit_pure_and_zero_branch() {
     for name in Z3H_TARGETS {
         let rel = format!("src/chips/{name}");
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(&rel);
-        let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+        let src = std::fs::read_to_string(&path).map_err(|e| format!("read {rel}: {e}")).unwrap();
         assert!(
             src.lines().take(24).any(|line| line.trim() == PURE_HEADER),
             "{rel} must declare the circuit-pure header"
