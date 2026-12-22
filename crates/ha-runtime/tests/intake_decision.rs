@@ -75,8 +75,10 @@ async fn intake_project_routes_and_task_ids_cannot_bypass_scope() {
         .await
         .is_err());
     assert_eq!(rt.get_task(id).unwrap().snapshot.directive, "before");
+    // SteerExistingTask only routes when the chat carries an explicit `steer` mode
+    // (CHAT_INTAKE_BUSY_DISPATCH_TABLE: route_is_steer=true + target task id).
     let response = rt
-        .receive_chat("after", Some(&local), Some(id), vec![])
+        .receive_chat_with_provider("after", Some(&local), Some(id), vec![], None, Some("steer"))
         .await
         .unwrap();
     assert_eq!(response["decision"]["kind"], "steered");

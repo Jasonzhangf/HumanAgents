@@ -334,6 +334,8 @@ async fn blackbox_turn_fsm_multistep_tool_loop_preserves_kv_cache_and_tool_pairi
             "task__close",
             json!({
                 "outcome": "succeeded",
+                "stopReason": "completed",
+                "nextStep": "无需后续动作",
                 "summary": "Verified secret token 42",
                 "userReply": "### 结论摘要\n已完成核对，token 为 42。\n\n### 执行来龙去脉\n已读取样本文件并核验内容。\n\n### 核心结果与证据\n读取样本成功。\n\n### 遗留问题与下一步\n无"
             }),
@@ -411,6 +413,8 @@ async fn blackbox_turn_fsm_empty_response_retries_and_recovers_cleanly() {
             "task__close",
             json!({
                 "outcome": "succeeded",
+                "stopReason": "completed",
+                "nextStep": "无需后续动作",
                 "summary": "Recovered after empty response",
                 "userReply": "### 结论摘要\n已从空响应恢复并完成。"
             }),
@@ -530,6 +534,8 @@ async fn blackbox_turn_fsm_unauthorized_tool_blocked_and_paired_cleanly() {
             "task__close",
             json!({
                 "outcome": "succeeded",
+                "stopReason": "completed",
+                "nextStep": "无需后续动作",
                 "summary": "Acknowledged whitelist denial",
                 "userReply": "### 结论摘要\n已确认白名单拒绝并结束。"
             }),
@@ -608,6 +614,8 @@ async fn blackbox_turn_fsm_stop_releases_active_and_reopen_completes_cleanly() {
             "task__close",
             json!({
                 "outcome": "succeeded",
+                "stopReason": "completed",
+                "nextStep": "无需后续动作",
                 "summary": "Completed after explicit reopen",
                 "userReply": "### 结论摘要\n重开后已完成交付。"
             }),

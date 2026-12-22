@@ -935,11 +935,11 @@
     ],
     "counts": {
       "acpMethods": 10,
-      "events": 78,
-      "httpUiOps": 118,
+      "events": 79,
+      "httpUiOps": 122,
       "modelTools": 99,
-      "operations": 213,
-      "permissions": 168,
+      "operations": 217,
+      "permissions": 169,
       "toolDisplay": 101
     },
     "events": [
@@ -1474,6 +1474,19 @@
         "source": "crates/ha-runtime/src/projection.rs",
         "targetOp": "AppendChat",
         "uiDeltaAction": "refresh_chat",
+        "uiWindowEvent": null
+      },
+      {
+        "bumpsTasksVersion": false,
+        "coalesce": "none",
+        "consumer": "WebUI",
+        "event": "session.updated",
+        "mode": "sse",
+        "onFailure": "sse_reconnect",
+        "producer": "ChatSessions",
+        "source": "crates/ha-runtime/src/chat_sessions.rs",
+        "targetOp": "RefreshSessions",
+        "uiDeltaAction": "refresh_sessions",
         "uiWindowEvent": null
       },
       {
@@ -2433,8 +2446,65 @@
             "guard": "human_ui_only",
             "params": {
               "properties": {
+                "sessionId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sessionId"
+              ],
+              "type": "object"
+            },
+            "route": "agent.session_archive",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "agent.session_archive",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "route": "agent.session_create",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "agent.session_create",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
                 "seq": {
                   "type": "integer"
+                },
+                "sessionId": {
+                  "type": "string"
                 }
               },
               "type": "object"
@@ -2459,6 +2529,9 @@
               "properties": {
                 "seq": {
                   "type": "integer"
+                },
+                "sessionId": {
+                  "type": "string"
                 }
               },
               "type": "object"
@@ -2468,6 +2541,37 @@
           }
         ],
         "id": "agent.session_remove",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "sessionId": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sessionId",
+                "title"
+              ],
+              "type": "object"
+            },
+            "route": "agent.session_rename",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "agent.session_rename",
         "modelTool": null,
         "surfaces": [
           "httpUi"
@@ -2516,6 +2620,9 @@
                 },
                 "seq": {
                   "type": "integer"
+                },
+                "sessionId": {
+                  "type": "string"
                 }
               },
               "type": "object"
@@ -2525,6 +2632,33 @@
           }
         ],
         "id": "agent.session_rerun",
+        "modelTool": null,
+        "surfaces": [
+          "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [
+          {
+            "guard": "human_ui_only",
+            "params": {
+              "properties": {
+                "sessionId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sessionId"
+              ],
+              "type": "object"
+            },
+            "route": "agent.session_select",
+            "source": "crates/ha-server/src/routes/resource_op.rs:1"
+          }
+        ],
+        "id": "agent.session_select",
         "modelTool": null,
         "surfaces": [
           "httpUi"
@@ -11322,6 +11456,13 @@
         "channel": "http_query",
         "effect": "allow",
         "guard": "http_query_readonly_gate",
+        "target": "agent.*"
+      },
+      {
+        "actor": "human",
+        "channel": "http_query",
+        "effect": "allow",
+        "guard": "http_query_readonly_gate",
         "target": "chat.*"
       },
       {
@@ -13164,9 +13305,21 @@
     },
     {
       "guard": "readonly_query",
+      "object": "Task",
+      "params": [
+        "agentKey",
+        "projectId",
+        "includeArchived",
+        "limit"
+      ],
+      "route": "agent.sessions"
+    },
+    {
+      "guard": "readonly_query",
       "object": "QueuedPrompt",
       "params": [
-        "agentKey"
+        "agentKey",
+        "sessionId"
       ],
       "route": "chat.queue"
     },
@@ -13275,6 +13428,78 @@
     }
   },
   "schemaVersion": 1,
+  "sessionPolicies": {
+    "auditor": {
+      "allowArchiveMain": false,
+      "allowCreateNew": false,
+      "allowCreateSub": false,
+      "defaultEntry": "always_main",
+      "mode": "legacy_single",
+      "role": "auditor",
+      "roleSegment": "auditor",
+      "slashNew": "archive_current"
+    },
+    "ceo": {
+      "allowArchiveMain": false,
+      "allowCreateNew": false,
+      "allowCreateSub": true,
+      "defaultEntry": "always_main",
+      "mode": "single_main_with_subs",
+      "role": "ceo",
+      "roleSegment": "ceo",
+      "slashNew": "archive_current"
+    },
+    "explicit": {
+      "allowArchiveMain": true,
+      "allowCreateNew": true,
+      "allowCreateSub": false,
+      "defaultEntry": "last_active_or_main",
+      "mode": "multi_session",
+      "role": "explicit",
+      "roleSegment": "explicit",
+      "slashNew": "create_new_session"
+    },
+    "implicit": {
+      "allowArchiveMain": false,
+      "allowCreateNew": false,
+      "allowCreateSub": false,
+      "defaultEntry": "always_main",
+      "mode": "legacy_single",
+      "role": "implicit",
+      "roleSegment": "implicit",
+      "slashNew": "archive_current"
+    },
+    "memory": {
+      "allowArchiveMain": false,
+      "allowCreateNew": false,
+      "allowCreateSub": false,
+      "defaultEntry": "always_main",
+      "mode": "legacy_single",
+      "role": "memory",
+      "roleSegment": "memory",
+      "slashNew": "archive_current"
+    },
+    "patrol": {
+      "allowArchiveMain": false,
+      "allowCreateNew": false,
+      "allowCreateSub": false,
+      "defaultEntry": "always_main",
+      "mode": "legacy_single",
+      "role": "patrol",
+      "roleSegment": "patrol",
+      "slashNew": "archive_current"
+    },
+    "tech_master": {
+      "allowArchiveMain": true,
+      "allowCreateNew": true,
+      "allowCreateSub": false,
+      "defaultEntry": "last_active_or_main",
+      "mode": "multi_session",
+      "role": "tech_master",
+      "roleSegment": "tech_master",
+      "slashNew": "create_new_session"
+    }
+  },
   "shellGrammar": {
     "preSubcommandValueFlags": {
       "cargo": [

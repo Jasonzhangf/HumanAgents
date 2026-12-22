@@ -2485,6 +2485,8 @@ async fn remediation_5_dispatch_write_or_compensation_failure_never_reports_fals
                 name: "task.close".into(),
                 arguments: mk_args(json!({
                     "outcome": "succeeded",
+                    "stopReason": "completed",
+                    "nextStep": "无需后续动作",
                     "summary": "initial turn settled",
                     "userReply": "【结论摘要】初始轮次已完成收口。",
                 })),
@@ -3538,6 +3540,8 @@ async fn explicit_shared_session_dispatches_detached_parallel_peers_and_clarifie
                 name: "task.close".into(),
                 arguments: mk_args(json!({
                     "outcome": "succeeded",
+                    "stopReason": "completed",
+                    "nextStep": "无需后续动作",
                     "summary": "只读审计完成",
                     "userReply": "【结论摘要】只读审计已完成。",
                 })),

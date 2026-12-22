@@ -1846,6 +1846,16 @@ impl KernelRuntime {
                         match self.create_task(task_input, true, CreateTrustLevel::Internal) {
                             Ok(created) => {
                                 let tid = created.snapshot.task_id.clone();
+                                // Reused main-session tasks do not persist `input.enabled_mcp_servers`
+                                // on the ReuseExisting route; merge the explicit per-command MCP
+                                // selection onto the reused task so its tool admission sees it.
+                                if let Err(err) = self.merge_task_enabled_mcp_servers(&tid, &selected_mcp_servers)
+                                {
+                                    if let Some(g) = guard.take() {
+                                        g.fail(&err.to_string());
+                                    }
+                                    return Err(err);
+                                }
                                 let mut res =
                                     json!({ "sessionId": eff_session_id, "decision": { "kind": "dispatch" }, "task": created });
                                 if let Some(g) = guard.take() {
