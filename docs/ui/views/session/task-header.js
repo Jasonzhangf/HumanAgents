@@ -5,6 +5,7 @@
 
 import { abortInFlightNavigationReads, setActiveRouteBaseUrl } from '../../api/client.js';
 import { MAIN_TAB_PANELS, state, findCurrentSelection } from '../../state/store.js';
+import { resolveSessionRoleUiPolicy } from '../../operators/session-role-policy-chips.js';
 import { isHumanApprovalRequired } from '../../operators/status-selector.js';
 import { esc, renderRoleChipHtml } from '../../operators/task-tree.js';
 import { formatElapsed, renderMarkdown } from '../../operators/checkpoint-view.js';
@@ -524,10 +525,8 @@ export function renderSessionFilterStrip(stripEl) {
     }
     return;
   }
-  const role = String(agent.role || '').toLowerCase();
-  const isCeo = role === 'ceo';
-  const isMulti = role === 'explicit' || role === 'tech_master';
-  if (!isCeo && !isMulti) {
+  const sessionPolicy = resolveSessionRoleUiPolicy(agent);
+  if (!sessionPolicy?.showSessionStrip) {
     stripEl.classList.add('hidden');
     if (stripEl.dataset.lastHtml !== '') {
       stripEl.dataset.lastHtml = '';
@@ -544,16 +543,16 @@ export function renderSessionFilterStrip(stripEl) {
     ? sessions.filter((s) => String(s.title || '').toLowerCase().includes(q) || String(s.sessionId || '').toLowerCase().includes(q))
     : sessions;
   const activeSid = String(state.activeSessionId || 'main');
-  const scopeType = state.scopeType || (isCeo ? 'global' : 'workspace');
-  const projId = proj?.id || state.projId || (isCeo ? 'global' : '');
-  const createKind = isCeo ? 'sub' : 'new';
-  const createLabel = isCeo ? '+ 子会话' : '+ 新会话';
+  const scopeType = state.scopeType || (sessionPolicy.isSingleMain ? 'global' : 'workspace');
+  const projId = proj?.id || state.projId || (sessionPolicy.isSingleMain ? 'global' : '');
+  const createKind = sessionPolicy.createKind;
+  const createLabel = sessionPolicy.createLabel;
   const chipsHtml = filtered.slice(0, 12).map((s) => {
     const sid = String(s.sessionId || 'main');
     const isAct = sid === activeSid;
-    const label = s.isMain ? (isCeo ? '主会话' : (s.title || '主会话')) : (s.title || sid);
+    const label = s.isMain ? (sessionPolicy.isSingleMain ? '主会话' : (s.title || '主会话')) : (s.title || sid);
     const liveDot = s.hasLiveTask ? '<span class="pulse-dot"></span>' : '';
-    const canArchive = !(isCeo && s.isMain);
+    const canArchive = !(sessionPolicy.isSingleMain && s.isMain);
     const archiveBtn = canArchive
       ? `<button type="button" class="session-chip-archive" data-archive-session="${esc(sid)}" data-agent-key="${esc(agent.key)}" title="归档会话" aria-label="归档会话">×</button>`
       : '';

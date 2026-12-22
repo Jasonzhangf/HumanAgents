@@ -5,7 +5,7 @@
 
 import { apiClient } from '../../api/client.js';
 import { state, findCurrentSelection } from '../../state/store.js';
-import { lookupSessionPolicy } from '../../operators/agent-identity.js';
+import { resolveSlashCommandsForAgent } from '../../operators/session-role-policy-chips.js';
 import { esc } from '../../operators/task-tree.js';
 import { bindActionTable } from '../../operators/dom-action-table.js';
 import { openImageLightbox } from './task-action-events.js';
@@ -36,30 +36,7 @@ import {
 } from '../../components/composer-mcp-picker.js';
 
 function getSlashCommandsForCurrentAgent() {
-  const policy = lookupSessionPolicy(state.agentKey);
-  const roleSeg = String(state.agentKey || '').split(':').pop()?.toLowerCase() || '';
-  const isCeo = policy?.mode === 'single_main_with_subs' || roleSeg === 'ceo';
-  const isMulti = policy?.mode === 'multi_session' || roleSeg === 'explicit' || roleSeg === 'tech_master';
-  if (isCeo) {
-    return [
-      { cmd: '/side', desc: '开启 CEO 子规划会话（主会话不受影响，可附标题）', acceptsArgs: true },
-      { cmd: '/new', desc: '重置当前 CEO 会话上下文（不新建平级会话）', acceptsArgs: true },
-      { cmd: '/compact', desc: '手动压缩当前会话记忆与上下文（可附聚焦说明）', acceptsArgs: true },
-      { cmd: '/clear', desc: '清空当前会话聊天记录与活跃上下文', acceptsArgs: false },
-    ];
-  }
-  if (isMulti) {
-    return [
-      { cmd: '/new', desc: '开启全新独立会话，旧会话保留在列表中（可附新标题）', acceptsArgs: true },
-      { cmd: '/compact', desc: '手动压缩当前会话记忆与上下文（可附聚焦说明）', acceptsArgs: true },
-      { cmd: '/clear', desc: '清空当前会话聊天记录与活跃上下文', acceptsArgs: false },
-    ];
-  }
-  return [
-    { cmd: '/compact', desc: '手动压缩当前会话记忆与上下文（可附聚焦说明）', acceptsArgs: true },
-    { cmd: '/clear', desc: '清空当前会话聊天记录与活跃上下文', acceptsArgs: false },
-    { cmd: '/new', desc: '开启全新会话（归档旧会话上下文，可附新标题）', acceptsArgs: true },
-  ];
+  return resolveSlashCommandsForAgent(state.agentKey);
 }
 
 export function createComposerEvents(ctx) {

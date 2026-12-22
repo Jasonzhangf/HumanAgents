@@ -62,6 +62,83 @@ function isMechanicalProgressText(raw) {
     || s.startsWith('等待模型推理');
 }
 
+// @table:ui object=LiveToolPhase kind=live_tool_phase_meta module=live_delegated_feed
+export const LIVE_TOOL_PHASE_TABLE = [
+  { id: 'running', rowCls: 'is-running', icon: '⋯' },
+  { id: 'failed', rowCls: 'is-failed', icon: '✗' },
+  { id: 'ok', rowCls: 'is-ok', icon: '✓' },
+];
+
+export function resolveLiveToolPhaseMeta(phase) {
+  const key = String(phase || 'ok').trim().toLowerCase();
+  return LIVE_TOOL_PHASE_TABLE.find((row) => row.id === key)
+    || LIVE_TOOL_PHASE_TABLE.find((row) => row.id === 'ok');
+}
+
+// @table:ui object=LiveMilestoneKind kind=live_milestone_kind_meta module=live_delegated_feed
+export const LIVE_MILESTONE_KIND_TABLE = [
+  {
+    id: 'problem',
+    priority: 0,
+    badgeCls: 'badge-failed',
+    tagLabel: '阶段进展',
+    handoffTo: '',
+    headlineFallback: '执行中',
+  },
+  {
+    id: 'active',
+    priority: 1,
+    badgeCls: 'badge-pending',
+    tagLabel: '阶段进展',
+    handoffTo: '',
+    headlineFallback: '执行中',
+  },
+  {
+    id: 'handoff',
+    priority: 2,
+    badgeCls: 'badge-waiting',
+    tagLabel: '交接状态',
+    handoffTo: '已交接等待验收',
+    headlineFallback: '执行中',
+  },
+  {
+    id: 'completed',
+    priority: 3,
+    badgeCls: 'badge-succeeded',
+    tagLabel: '里程碑',
+    handoffTo: '结果已交回上级',
+    headlineFallback: '已完成',
+  },
+];
+
+// @table:ui object=LiveMilestoneKindSelect kind=live_milestone_kind_select module=live_delegated_feed
+export const LIVE_MILESTONE_KIND_SELECT_TABLE = [
+  {
+    id: 'problem',
+    when: ({ hasProblem }) => Boolean(hasProblem),
+  },
+  {
+    id: 'handoff',
+    when: ({ readyForReview, deliveryOutcome }) => Boolean(readyForReview)
+      || deliveryOutcome === 'executed_pending_review'
+      || deliveryOutcome === 'handed_off',
+  },
+  {
+    id: 'completed',
+    when: ({ terminal, succeeded }) => Boolean(terminal || succeeded),
+  },
+  {
+    id: 'active',
+    when: () => true,
+  },
+];
+
+export function resolveLiveMilestoneKindMeta(kind) {
+  const key = String(kind || 'active').trim().toLowerCase();
+  return LIVE_MILESTONE_KIND_TABLE.find((row) => row.id === key)
+    || LIVE_MILESTONE_KIND_TABLE.find((row) => row.id === 'active');
+}
+
 function resolveFallbackMilestone(task) {
   if (!task) return null;
   if (task.milestone && typeof task.milestone === 'object') {
@@ -92,12 +169,16 @@ function resolveFallbackMilestone(task) {
   const proseArr = Array.isArray(task.proseUpdates) ? task.proseUpdates : [];
   const latestProse = proseArr.length > 0 ? normalizeText(proseArr[proseArr.length - 1]?.text || '') : '';
   const stepLabel = normalizeText(task.liveStats?.lastStepLabel || '');
-  const kind = hasProblem
-    ? 'problem'
-    : (isTaskReadyForReview(task) || task.deliveryOutcome === 'executed_pending_review' || task.deliveryOutcome === 'handed_off'
-      ? 'handoff'
-      : (isTaskTerminal(task) || isTaskSucceeded(task) ? 'completed' : 'active'));
-  const priority = kind === 'problem' ? 0 : (kind === 'active' ? 1 : (kind === 'handoff' ? 2 : 3));
+  const kindFacts = {
+    hasProblem,
+    readyForReview: isTaskReadyForReview(task),
+    deliveryOutcome: task.deliveryOutcome,
+    terminal: isTaskTerminal(task),
+    succeeded: isTaskSucceeded(task),
+  };
+  const kind = LIVE_MILESTONE_KIND_SELECT_TABLE.find((row) => row.when(kindFacts))?.id || 'active';
+  const kindMeta = resolveLiveMilestoneKindMeta(kind);
+  const priority = kindMeta.priority;
   const summary = problemReason || ckptSum || latestProse || nonMechNote || stepLabel || normalizeText(task.semanticStage || '');
   const fullResult = String(task.checkpoint?.compressed?.result || '').trim();
   const ckptId = String(task.checkpoint?.checkpointId || '').trim();
@@ -105,9 +186,9 @@ function resolveFallbackMilestone(task) {
   return {
     kind,
     priority,
-    headline: resolveTaskStatusMeta(task.status || 'running')?.label || (kind === 'completed' ? '已完成' : '执行中'),
+    headline: resolveTaskStatusMeta(task.status || 'running')?.label || kindMeta.headlineFallback,
     summary,
-    handoffTo: kind === 'handoff' ? '已交接等待验收' : (kind === 'completed' ? '结果已交回上级' : ''),
+    handoffTo: kindMeta.handoffTo,
     problemReason,
     latestProse: latestProse && latestProse !== summary ? latestProse : '',
     hasFullResult,
@@ -128,9 +209,9 @@ function renderLiveToolTrailHtml(task, milestoneKind) {
   }
   if (steps.length > 0) {
     const rowsHtml = steps.map((st) => {
-      const phase = String(st.phase || 'ok').toLowerCase();
-      const rowCls = phase === 'running' ? 'is-running' : (phase === 'failed' ? 'is-failed' : 'is-ok');
-      const icon = phase === 'running' ? '⋯' : (phase === 'failed' ? '✗' : '✓');
+      const phaseMeta = resolveLiveToolPhaseMeta(st.phase || 'ok');
+      const rowCls = phaseMeta.rowCls;
+      const icon = phaseMeta.icon;
       const badge = String(st.tool || st.rawTool || '工具').trim();
       const intent = String(st.intent || '').trim();
       const target = String(st.target || '').trim();
@@ -232,12 +313,11 @@ function renderChildCardHtml(child, rootId, fallbackProjId) {
   const ticketBadge = child.ticketId
     ? `<span class="live-delegated-ticket-pill" title="关联跨项目 Ticket ${esc(child.ticketId)}">Ticket ${esc(child.ticketId)}</span>`
     : '';
+  const milestoneKindMeta = resolveLiveMilestoneKindMeta(kind);
   const headlineText = String(milestone?.headline || meta?.label || child.status || '').trim();
-  const statusPillCls = kind === 'problem'
-    ? 'badge-failed'
-    : (kind === 'handoff'
-      ? 'badge-waiting'
-      : (kind === 'completed' ? 'badge-succeeded' : (meta?.badgeCls || 'badge-pending')));
+  const statusPillCls = kind === 'active'
+    ? (meta?.badgeCls || milestoneKindMeta.badgeCls)
+    : milestoneKindMeta.badgeCls;
 
   const toolTrailHtml = renderLiveToolTrailHtml(child, kind);
   const problemBannerHtml = (kind === 'problem' && milestone?.problemReason)
@@ -259,7 +339,7 @@ function renderChildCardHtml(child, rootId, fallbackProjId) {
   const milestoneBoxHtml = showMilestoneBox
     ? `<div class="live-milestone-box is-${esc(kind)}" data-live-milestone="${esc(kind)}">
         <div class="live-milestone-head">
-          <span class="live-milestone-tag">${esc(kind === 'completed' ? '里程碑' : (kind === 'handoff' ? '交接状态' : '阶段进展'))}</span>
+          <span class="live-milestone-tag">${esc(milestoneKindMeta.tagLabel)}</span>
           ${handoffPillHtml}
           ${expandBtnHtml}
         </div>
