@@ -5,7 +5,8 @@
 
 import { apiClient } from '../../api/client.js';
 import { esc } from '../../operators/task-tree.js';
-import { resolveQrSessionMeta } from '../../operators/op-table.js';
+import { resolveClusterRoleLabel, resolveQrSessionMeta } from '../../operators/op-table.js';
+import { CONNECTION_ROUTE_KIND_LABEL_TABLE, formatConnectionRouteLabel } from '../../operators/ui-route-table.js';
 
 export function createClusterTab(shared, { renderModal, onChanged }) {
   const renderAccountBody = async () => {
@@ -29,15 +30,6 @@ export function createClusterTab(shared, { renderModal, onChanged }) {
     const routeNodePlans = new Map(
       (Array.isArray(routeRes?.nodes) ? routeRes.nodes : []).map((n) => [n.nodeId, n]),
     );
-    const formatRouteLabel = (kind) => {
-      switch (kind) {
-        case 'lan': return 'LAN';
-        case 'tailscale': return 'Tailscale';
-        case 'udp_punch': return 'UDP 打洞';
-        case 'relay': return 'Relay';
-        default: return '未探测';
-      }
-    };
     const daemonOk = Boolean(statusRes?.daemonAvailable || machinesRes?.daemonAvailable);
     const loggedIn = Boolean(machinesRes?.loggedIn || statusRes?.loggedIn);
     const username = machinesRes?.user?.username || statusRes?.auth?.user?.username || '';
@@ -46,7 +38,7 @@ export function createClusterTab(shared, { renderModal, onChanged }) {
     const cliAuthReady = Boolean(machinesRes?.cliAuthReady ?? statusRes?.cliAuthReady);
     const allMachines = Array.isArray(machinesRes?.machines) ? machinesRes.machines : [];
     const onlineExecMachines = allMachines.filter((m) => m.online && m.ztermExecAvailable !== false);
-    const roleLabel = clusterRes?.role === 'local_president' ? '本地节点' : '全局主节点';
+    const roleLabel = resolveClusterRoleLabel(clusterRes?.role || 'active_ceo');
 
     if (!shared.ztermExecDevice && onlineExecMachines.length > 0) {
       shared.ztermExecDevice = onlineExecMachines[0].deviceId;
@@ -65,8 +57,8 @@ export function createClusterTab(shared, { renderModal, onChanged }) {
           const sel = plan?.selected || null;
           const ov = routePolicy.nodes?.[m.deviceId] || null;
           const activeLabel = sel
-            ? `${formatRouteLabel(sel.kind)}${Number.isFinite(sel.health?.rttMs) ? ` ${sel.health.rttMs}ms` : ''}`
-            : (plan?.effectiveMode === 'manual' ? `手动 ${formatRouteLabel(plan.pinnedTransport)}` : '');
+            ? `${formatConnectionRouteLabel(sel.kind)}${Number.isFinite(sel.health?.rttMs) ? ` ${sel.health.rttMs}ms` : ''}`
+            : (plan?.effectiveMode === 'manual' ? `手动 ${formatConnectionRouteLabel(plan.pinnedTransport)}` : '');
           const nodeModeVal = ov?.mode === 'manual' && ov?.pinnedTransport
             ? ov.pinnedTransport
             : (ov?.mode === 'auto' ? 'auto_node' : 'global');
@@ -74,10 +66,7 @@ export function createClusterTab(shared, { renderModal, onChanged }) {
             ? `<select class="ws-modal-input" data-route-node-select="${esc(m.deviceId)}" style="width:118px;font-size:11px;padding:2px 6px;">
                 <option value="global" ${nodeModeVal === 'global' ? 'selected' : ''}>跟随全局</option>
                 <option value="auto_node" ${nodeModeVal === 'auto_node' ? 'selected' : ''}>自动选路</option>
-                <option value="lan" ${nodeModeVal === 'lan' ? 'selected' : ''}>仅 LAN</option>
-                <option value="tailscale" ${nodeModeVal === 'tailscale' ? 'selected' : ''}>仅 Tailscale</option>
-                <option value="udp_punch" ${nodeModeVal === 'udp_punch' ? 'selected' : ''}>仅 UDP 打洞</option>
-                <option value="relay" ${nodeModeVal === 'relay' ? 'selected' : ''}>仅 Relay</option>
+                ${CONNECTION_ROUTE_KIND_LABEL_TABLE.map((row) => `<option value="${esc(row.kind)}" ${nodeModeVal === row.kind ? 'selected' : ''}>${esc(row.onlyLabel)}</option>`).join('')}
               </select>
               <button type="button" class="subtle-btn" data-route-probe-node="${esc(m.deviceId)}" style="font-size:11px;padding:2px 8px;">探测</button>`
             : '';
@@ -174,10 +163,7 @@ export function createClusterTab(shared, { renderModal, onChanged }) {
             <option value="manual" ${routePolicy.defaultMode === 'manual' ? 'selected' : ''}>手动指定传输方式</option>
           </select>
           <select id="route-manual-transport" class="ws-modal-input" style="width:140px;">
-            <option value="lan" ${routePolicy.manualTransport === 'lan' ? 'selected' : ''}>LAN 直连</option>
-            <option value="tailscale" ${routePolicy.manualTransport === 'tailscale' ? 'selected' : ''}>Tailscale</option>
-            <option value="udp_punch" ${routePolicy.manualTransport === 'udp_punch' ? 'selected' : ''}>UDP 打洞</option>
-            <option value="relay" ${routePolicy.manualTransport === 'relay' ? 'selected' : ''}>Relay 中继</option>
+            ${CONNECTION_ROUTE_KIND_LABEL_TABLE.map((row) => `<option value="${esc(row.kind)}" ${routePolicy.manualTransport === row.kind ? 'selected' : ''}>${esc(row.manualLabel)}</option>`).join('')}
           </select>
           <input type="number" id="route-connect-timeout" class="ws-modal-input" style="width:110px;" min="300" max="15000" step="100" value="${esc(routePolicy.directConnectTimeoutMs || 1500)}" title="直连超时 (ms)" />
         </div>
