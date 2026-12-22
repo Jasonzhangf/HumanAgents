@@ -808,7 +808,6 @@ impl KernelRuntime {
             "width": img.width,
             "height": img.height,
             "bytes": img.bytes.len(),
-            "sha256": img.sha256_hex,
             "providerId": used_cand.entry.id,
             "model": used_cand.model,
             "protocol": used_proto,

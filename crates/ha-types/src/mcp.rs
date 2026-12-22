@@ -144,7 +144,6 @@ pub struct ResolvedMcpServerConfig {
     pub transport: McpTransportKind,
     pub config: McpServerConfig,
     pub effective_enabled: bool,
-    pub config_fingerprint: String,
 }
 
 /// Strictly static server catalog entry allowed in the KV-cached static system prompt.
@@ -235,57 +234,4 @@ pub struct McpScanSourceSummary {
     pub count: usize,
 }
 
-/// Deterministic FNV-1a 64-bit fingerprint over canonical sorted MCP server config fields.
-pub fn compute_mcp_config_fingerprint(
-    name: &str,
-    transport: McpTransportKind,
-    cfg: &McpServerConfig,
-) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let feed = |state: &mut u64, bytes: &[u8]| {
-        for &b in bytes {
-            *state ^= b as u64;
-            *state = state.wrapping_mul(0x0100_0000_01b3);
-        }
-        *state ^= 0xff;
-        *state = state.wrapping_mul(0x0100_0000_01b3);
-    };
-    feed(&mut h, name.as_bytes());
-    feed(&mut h, transport.as_wire_str().as_bytes());
-    feed(&mut h, cfg.command.as_deref().unwrap_or("").as_bytes());
-    for a in &cfg.args {
-        feed(&mut h, a.as_bytes());
-    }
-    feed(&mut h, cfg.cwd.as_deref().unwrap_or("").as_bytes());
-    for (k, v) in &cfg.env {
-        feed(&mut h, k.as_bytes());
-        feed(&mut h, v.as_bytes());
-    }
-    let mut env_vars = cfg.env_vars.clone();
-    env_vars.sort();
-    for ev in &env_vars {
-        feed(&mut h, ev.as_bytes());
-    }
-    feed(&mut h, cfg.url.as_deref().unwrap_or("").as_bytes());
-    for (k, v) in &cfg.headers {
-        feed(&mut h, k.as_bytes());
-        feed(&mut h, v.as_bytes());
-    }
-    feed(&mut h, if cfg.effective_enabled() { b"1" } else { b"0" });
-    feed(
-        &mut h,
-        &cfg.startup_timeout_secs.unwrap_or(0).to_le_bytes(),
-    );
-    feed(&mut h, &cfg.tool_timeout_secs.unwrap_or(0).to_le_bytes());
-    let mut ro = cfg.readonly_tools.clone();
-    ro.sort();
-    for t in &ro {
-        feed(&mut h, t.as_bytes());
-    }
-    let mut dis = cfg.disabled_tools.clone();
-    dis.sort();
-    for t in &dis {
-        feed(&mut h, t.as_bytes());
-    }
-    format!("mcp-fnv1a-{h:016x}")
-}
+

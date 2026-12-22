@@ -109,16 +109,6 @@ fn fold_effective_window_and_fingerprint(
     });
     let first_seq = effective.first().map(|e| e.seq).unwrap_or(0);
     let latest_seq = effective.last().map(|e| e.seq).unwrap_or(0);
-    let mut hasher = DefaultHasher::new();
-    effective.len().hash(&mut hasher);
-    first_seq.hash(&mut hasher);
-    latest_seq.hash(&mut hasher);
-    mid.latest_rollback_seq.hash(&mut hasher);
-    mid.timeline_cutoff_ts.hash(&mut hasher);
-    for m in &effective {
-        m.seq.hash(&mut hasher);
-        m.ts.hash(&mut hasher);
-    }
     Ok(FoldedChatSnapshot {
         tail_entries: effective,
         total_effective_len,
@@ -127,7 +117,6 @@ fn fold_effective_window_and_fingerprint(
         latest_rollback_seq: mid.latest_rollback_seq,
         session_boundary_ts: mid.session_boundary_ts,
         timeline_cutoff_ts: mid.timeline_cutoff_ts,
-        entries_fingerprint_hash: hasher.finish(),
     })
 }
 

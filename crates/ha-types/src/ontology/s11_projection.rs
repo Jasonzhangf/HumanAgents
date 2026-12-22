@@ -524,7 +524,6 @@ pub struct FoldedChatSnapshot {
     pub latest_rollback_seq: u64,
     pub session_boundary_ts: Option<String>,
     pub timeline_cutoff_ts: Option<String>,
-    pub entries_fingerprint_hash: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

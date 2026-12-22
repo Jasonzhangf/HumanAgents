@@ -24,7 +24,8 @@ use pipeline_runtime::ontology::CompositeChip;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProjectAuditWatermark {
     pub head_sha: Option<String>,
-    pub dirty_fingerprint: String,
+    #[serde(default, alias = "dirtyFingerprint")]
+    pub dirty_status: String,
     pub audited_at: String,
 }
 
@@ -95,21 +96,15 @@ fn inspect_project_git_changes_for_memory_audit(
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
 
-    let mut hasher: u64 = 0xcbf29ce484222325;
-    for b in porcelain.as_bytes() {
-        hasher ^= *b as u64;
-        hasher = hasher.wrapping_mul(0x100000001b3);
-    }
-    let dirty_fingerprint = format!("{hasher:016x}");
     let current = ProjectAuditWatermark {
         head_sha: head_sha.clone(),
-        dirty_fingerprint: dirty_fingerprint.clone(),
+        dirty_status: porcelain.clone(),
         audited_at: chrono::Utc::now().to_rfc3339(),
     };
 
     let git_has_changes = match prev {
         None => head_sha.is_some() || !porcelain.is_empty(),
-        Some(p) => p.head_sha != head_sha || p.dirty_fingerprint != dirty_fingerprint,
+        Some(p) => p.head_sha != head_sha || p.dirty_status != porcelain,
     };
 
     let mut diff_sections = Vec::new();

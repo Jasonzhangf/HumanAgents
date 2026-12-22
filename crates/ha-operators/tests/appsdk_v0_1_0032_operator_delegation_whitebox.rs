@@ -128,20 +128,20 @@ fn ha_wrappers_delegate_with_preserved_behavior() {
     let mut before_files = BTreeMap::new();
     before_files.insert(
         "a.rs".to_string(),
-        WorkspaceFileFingerprint { status: "M".into(), content_hash: 1, size_bytes: 10 },
+        WorkspaceFileFingerprint { status: "M".into(), mtime_ns: 1, size_bytes: 10 },
     );
     before_files.insert(
         "removed.rs".to_string(),
-        WorkspaceFileFingerprint { status: "M".into(), content_hash: 2, size_bytes: 20 },
+        WorkspaceFileFingerprint { status: "M".into(), mtime_ns: 2, size_bytes: 20 },
     );
     let mut after_files = BTreeMap::new();
     after_files.insert(
         "a.rs".to_string(),
-        WorkspaceFileFingerprint { status: "M".into(), content_hash: 9, size_bytes: 30 },
+        WorkspaceFileFingerprint { status: "M".into(), mtime_ns: 9, size_bytes: 30 },
     );
     after_files.insert(
         "added.rs".to_string(),
-        WorkspaceFileFingerprint { status: "A".into(), content_hash: 3, size_bytes: 40 },
+        WorkspaceFileFingerprint { status: "A".into(), mtime_ns: 3, size_bytes: 40 },
     );
     let saved = WorkspaceFingerprint { git_head: Some("old".into()), is_git_repo: true, dirty_files: before_files };
     let current = WorkspaceFingerprint { git_head: Some("new".into()), is_git_repo: true, dirty_files: after_files };

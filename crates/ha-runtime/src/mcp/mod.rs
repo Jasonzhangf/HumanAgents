@@ -2,7 +2,7 @@
 //!
 //! Strict KV-cache invariant:
 //! - Sessions are NEVER eagerly spawned during prompt assembly or boot.
-//! - Config edits (`config_fingerprint` mismatch) invalidate only that server's pooled session.
+//! - Config edits (transport/config equality mismatch) invalidate only that server's pooled session.
 //! - All secret `env` / `headers` values are redacted from `McpServerRuntimeStatus`.
 
 mod http;
@@ -17,7 +17,7 @@ use ha_operators::mcp_op::{
     DEFAULT_MCP_TOOL_OUTPUT_MAX_CHARS,
 };
 use ha_types::{
-    McpResourceInfo, McpServerRuntimeStatus, McpToolInfo, McpTransportKind,
+    McpResourceInfo, McpServerConfig, McpServerRuntimeStatus, McpToolInfo, McpTransportKind,
     ResolvedMcpServerConfig,
 };
 use http::HttpMcpTransport;
@@ -58,7 +58,8 @@ impl McpSessionTransport {
 }
 
 struct McpServerSession {
-    fingerprint: String,
+    transport_kind: McpTransportKind,
+    config: McpServerConfig,
     transport: McpSessionTransport,
     cached_tools: Mutex<Option<Vec<McpToolInfo>>>,
     last_error: Mutex<Option<String>>,
@@ -107,9 +108,12 @@ impl McpClientManager {
             return Err(format!("MCP server `{}` is disabled", resolved.name));
         }
 
-        // Fast path: reuse healthy session with matching config fingerprint.
+        // Fast path: reuse healthy session when transport and config match exactly.
         if let Some(existing) = self.sessions.lock().await.get(&resolved.name).cloned() {
-            if existing.fingerprint == resolved.config_fingerprint && existing.transport.is_alive().await {
+            if existing.transport_kind == resolved.transport
+                && existing.config == resolved.config
+                && existing.transport.is_alive().await
+            {
                 return Ok(existing);
             }
         }
@@ -153,7 +157,8 @@ impl McpClientManager {
         };
 
         let session = Arc::new(McpServerSession {
-            fingerprint: resolved.config_fingerprint.clone(),
+            transport_kind: resolved.transport,
+            config: resolved.config.clone(),
             transport,
             cached_tools: Mutex::new(None),
             last_error: Mutex::new(None),

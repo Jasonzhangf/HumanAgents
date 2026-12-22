@@ -4,7 +4,7 @@
 //! Responsibilities:
 //! - Immutable versioned storage (`versions/vNNNN/...`), atomic `state.json`, append-only
 //!   `upgrade_history.jsonl`, and daily `retrospectives/YYYY-MM-DD.md`.
-//! - Kernel-executed pre-promote test runner (with bounded timeout and SHA-256 evidence).
+//! - Kernel-executed pre-promote test runner (with bounded timeout).
 //! - 30-minute dead-man's-switch verification watchdog (auto-rollback with `verify_timeout_30m`).
 //! - Daily 02:00 `Asia/Shanghai` retrospective scheduler (deduped via `lastRetrospectiveDate`).
 //! - Strict role isolation helpers consumed exclusively by TechMaster context assembly & tools.
@@ -13,7 +13,7 @@
 use crate::{CreateTrustLevel, KernelRuntime};
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
 use ha_operators::fsm::{
-    compute_candidate_manifest_digest, evaluate_tech_master_confirm_gate,
+    evaluate_tech_master_confirm_gate,
     evaluate_tech_master_daily_retrospective_gate, evaluate_tech_master_evolution_transition,
     evaluate_tech_master_promote_gate, evaluate_tech_master_rollback_gate,
     evaluate_tech_master_watchdog, format_tech_master_boot_history_briefing,
@@ -542,7 +542,6 @@ impl KernelRuntime {
             to_version,
             reason: "未在 30 分钟验证窗口内收到 TechMaster 主动 confirm，内核看门狗已自动回退到 lastKnownGood".to_string(),
             summary: Some("Automatic rollback after 30-minute unconfirmed verification window".to_string()),
-            evidence_digest: None,
             tests_passed: None,
             tests_total: None,
             rollback_trigger: Some(TECH_MASTER_VERIFY_TIMEOUT_REASON.to_string()),
@@ -605,14 +604,12 @@ impl KernelRuntime {
         let version_dir = self.tm_evo_version_dir(&version)?;
         write_bundle_to_dir(&version_dir, &merged)?;
 
-        let digest = compute_candidate_manifest_digest(&merged);
         let now_str = Utc::now().to_rfc3339();
         let manifest = EvolutionCandidateManifest {
             version: version.clone(),
             parent_version: parent_version.clone(),
             created_at: now_str.clone(),
             reason: reason.to_string(),
-            candidate_digest: digest.clone(),
             allow_test_removal_reason: input
                 .allow_test_removal_reason
                 .filter(|s| !s.trim().is_empty()),
@@ -641,7 +638,6 @@ impl KernelRuntime {
                 manifest.skill_names.len(),
                 manifest.test_names.len()
             )),
-            evidence_digest: Some(digest),
             tests_passed: None,
             tests_total: Some(manifest.test_names.len()),
             rollback_trigger: None,
@@ -668,12 +664,9 @@ impl KernelRuntime {
             manifest.allow_test_removal_reason.as_deref(),
         )
         .is_ok();
-        let actual_digest = compute_candidate_manifest_digest(&bundle);
-        let digest_ok = actual_digest == manifest.candidate_digest;
-
         let mut cases = Vec::new();
         let mut passed = 0usize;
-        if l0_ok && digest_ok {
+        if l0_ok {
             let tests_dir = version_dir.join("tests");
             for name in bundle.tests.keys() {
                 let path = tests_dir.join(name);
@@ -686,7 +679,6 @@ impl KernelRuntime {
         }
         let evidence = EvolutionTestEvidence {
             version: version.to_string(),
-            candidate_digest: actual_digest,
             executed_at: Utc::now().to_rfc3339(),
             l0_invariants_passed: l0_ok,
             tests_passed: passed,
@@ -732,7 +724,6 @@ impl KernelRuntime {
                     has_candidate: false,
                     not_already_verifying: state.status != EvolutionStatus::Verifying,
                     l0_invariants_passed: false,
-                    digest_matches_candidate: false,
                     tests_non_empty: false,
                     tests_all_passed: false,
                 })?;
@@ -744,7 +735,6 @@ impl KernelRuntime {
                 has_candidate: true,
                 not_already_verifying: state.status != EvolutionStatus::Verifying,
                 l0_invariants_passed: evidence.l0_invariants_passed,
-                digest_matches_candidate: evidence.candidate_digest == manifest.candidate_digest,
                 tests_non_empty: evidence.tests_total > 0,
                 tests_all_passed: evidence.tests_total > 0
                     && evidence.tests_passed == evidence.tests_total,
@@ -774,7 +764,6 @@ impl KernelRuntime {
                 summary: Some(format!(
                     "Promoted into 30m verifying window (deadline {deadline_str})"
                 )),
-                evidence_digest: Some(evidence.candidate_digest.clone()),
                 tests_passed: Some(evidence.tests_passed),
                 tests_total: Some(evidence.tests_total),
                 rollback_trigger: None,
@@ -892,7 +881,6 @@ impl KernelRuntime {
                 .unwrap_or("live verification passed")
                 .to_string(),
             summary: Some(evidence_trimmed.to_string()),
-            evidence_digest: test_ev.as_ref().map(|e| e.candidate_digest.clone()),
             tests_passed: test_ev.as_ref().map(|e| e.tests_passed),
             tests_total: test_ev.as_ref().map(|e| e.tests_total),
             rollback_trigger: None,
@@ -975,7 +963,6 @@ impl KernelRuntime {
             to_version: resolved_target,
             reason: reason_trimmed.to_string(),
             summary: Some("Proactive rollback executed by TechMaster".to_string()),
-            evidence_digest: None,
             tests_passed: None,
             tests_total: None,
             rollback_trigger: Some("self_rollback".to_string()),
@@ -1296,7 +1283,6 @@ impl KernelRuntime {
             to_version: state.active_version.clone(),
             reason: format!("daily retrospective {date} recorded"),
             summary: Some(summary_trimmed.to_string()),
-            evidence_digest: None,
             tests_passed: None,
             tests_total: None,
             rollback_trigger: None,

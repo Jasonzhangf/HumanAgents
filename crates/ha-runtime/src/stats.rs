@@ -349,8 +349,10 @@ impl KernelRuntime {
 
 #[derive(Debug, Clone)]
 pub(crate) struct UsageLedgerIncrementalCache {
+    pub(crate) dev: u64,
+    pub(crate) ino: u64,
+    pub(crate) modified_ns: u128,
     pub(crate) file_len: u64,
-    pub(crate) head_hash: u64,
     pub(crate) earliest_ms: i64,
     pub(crate) records: std::sync::Arc<Vec<UsageLedgerRecord>>,
 }
@@ -358,44 +360,60 @@ pub(crate) struct UsageLedgerIncrementalCache {
 impl Default for UsageLedgerIncrementalCache {
     fn default() -> Self {
         Self {
+            dev: 0,
+            ino: 0,
+            modified_ns: 0,
             file_len: 0,
-            head_hash: 0,
             earliest_ms: i64::MAX,
             records: std::sync::Arc::new(Vec::new()),
         }
     }
 }
 
+fn ledger_file_identity(meta: &std::fs::Metadata) -> (u64, u64, u128, u64) {
+    #[cfg(unix)]
+    let (dev, ino) = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    #[cfg(not(unix))]
+    let (dev, ino) = (0, 0);
+    let modified_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    (dev, ino, modified_ns, meta.len())
+}
+
 impl KernelRuntime {
     fn load_usage_ledger_incremental(&self) -> (std::sync::Arc<Vec<UsageLedgerRecord>>, i64) {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
         use std::io::{Read, Seek, SeekFrom};
 
         let path = self.usage_ledger_path();
-        let Ok(mut file) = std::fs::File::open(&path) else {
+        let Ok(meta) = std::fs::metadata(&path) else {
             return (std::sync::Arc::new(Vec::new()), i64::MAX);
         };
-        let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let (dev, ino, modified_ns, file_len) = ledger_file_identity(&meta);
         if file_len == 0 {
             return (std::sync::Arc::new(Vec::new()), i64::MAX);
         }
-        let mut head_buf = [0u8; 256];
-        let head_n = file.read(&mut head_buf).unwrap_or(0);
-        let mut hasher = DefaultHasher::new();
-        head_buf[..head_n].hash(&mut hasher);
-        let head_hash = hasher.finish();
 
         let mut cache = self
             .usage_ledger_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if cache.file_len == file_len && cache.head_hash == head_hash {
+        let same_inode =
+            (dev == 0 && ino == 0) || (cache.dev == dev && cache.ino == ino);
+        if same_inode && cache.file_len == file_len && cache.modified_ns == modified_ns {
             return (std::sync::Arc::clone(&cache.records), cache.earliest_ms);
         }
 
-        let can_append =
-            cache.file_len > 0 && file_len > cache.file_len && cache.head_hash == head_hash;
+        let Ok(mut file) = std::fs::File::open(&path) else {
+            return (std::sync::Arc::clone(&cache.records), cache.earliest_ms);
+        };
+        let can_append = same_inode && cache.file_len > 0 && file_len > cache.file_len;
         let seek_offset = if can_append { cache.file_len } else { 0 };
         if file.seek(SeekFrom::Start(seek_offset)).is_err() {
             return (std::sync::Arc::clone(&cache.records), cache.earliest_ms);
@@ -430,8 +448,10 @@ impl KernelRuntime {
                 }
             }
             let arc = std::sync::Arc::clone(&cache.records);
+            cache.dev = dev;
+            cache.ino = ino;
+            cache.modified_ns = modified_ns;
             cache.file_len = consumed_len;
-            cache.head_hash = head_hash;
             cache.earliest_ms = earliest;
             (arc, earliest)
         } else {
@@ -449,8 +469,10 @@ impl KernelRuntime {
                 }
             }
             let arc = std::sync::Arc::new(vec);
+            cache.dev = dev;
+            cache.ino = ino;
+            cache.modified_ns = modified_ns;
             cache.file_len = consumed_len;
-            cache.head_hash = head_hash;
             cache.earliest_ms = earliest;
             cache.records = std::sync::Arc::clone(&arc);
             (arc, earliest)

@@ -10,7 +10,6 @@
  *   node scripts/sync-client-wasm-ui.mjs --dest /path/to/bundle/OfflineUI
  */
 
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -19,11 +18,9 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const UI_V2_DIR = path.join(ROOT, 'docs', 'ui', 'v2');
 const CORE_ASSETS = ['index.html', 'styles.css', 'ha_ui.wasm'];
 
-function sha256File(filePath) {
-  const bytes = fs.readFileSync(filePath);
+function statAsset(filePath) {
   return {
-    bytes: bytes.length,
-    sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+    bytes: fs.statSync(filePath).size,
   };
 }
 
@@ -51,7 +48,7 @@ export function computeWasmUiBundleReport(rootDir = ROOT) {
     if (!fs.existsSync(full)) {
       throw new Error(`missing required UI V2 WASM bundle file: docs/ui/v2/${rel}`);
     }
-    assets[rel] = sha256File(full);
+    assets[rel] = statAsset(full);
   }
 
   const wasmBytes = assets['ha_ui.wasm'].bytes;

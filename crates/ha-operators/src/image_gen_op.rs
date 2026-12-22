@@ -9,7 +9,6 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -207,7 +206,6 @@ pub struct DecodedGeneratedImage {
     pub ext: &'static str,
     pub width: Option<u32>,
     pub height: Option<u32>,
-    pub sha256_hex: String,
     pub revised_prompt: Option<String>,
     pub generation_id: Option<String>,
 }
@@ -300,17 +298,6 @@ pub fn parse_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(digest.len() * 2);
-    for b in digest {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
-}
-
 pub fn decode_image_bytes(
     bytes: Vec<u8>,
     revised_prompt: Option<String>,
@@ -319,14 +306,12 @@ pub fn decode_image_bytes(
     let (mime, ext) = detect_image_magic(&bytes)
         .ok_or_else(|| "生成的字节内容不是有效的 PNG/JPEG/WebP/GIF 图片".to_string())?;
     let dims = parse_image_dimensions(&bytes);
-    let sha = sha256_hex(&bytes);
     Ok(DecodedGeneratedImage {
         bytes,
         mime,
         ext,
         width: dims.map(|d| d.0),
         height: dims.map(|d| d.1),
-        sha256_hex: sha,
         revised_prompt,
         generation_id,
     })

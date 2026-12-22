@@ -7,8 +7,6 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use super::api::compact_projected_task;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::stream::Stream;
@@ -50,30 +48,6 @@ pub struct ListTasksQuery {
 }
 
 use ha_operators::fsm::board_fsm_op::task_matches_status_group;
-
-fn hash_tasks_fingerprint(tasks: &[ha_runtime::ProjectedTask], hasher: &mut DefaultHasher) {
-    tasks.len().hash(hasher);
-    for pt in tasks {
-        let t = &pt.snapshot;
-        t.task_id.hash(hasher);
-        std::mem::discriminant(&t.status).hash(hasher);
-        std::mem::discriminant(&pt.runtime_status).hash(hasher);
-        t.title.hash(hasher);
-        t.updated_at.hash(hasher);
-        t.owner_epoch.hash(hasher);
-        t.turn_count.hash(hasher);
-        t.archived.hash(hasher);
-        if let Some(ap) = &t.pending_approval {
-            ap.approval_id.hash(hasher);
-        }
-        if let Some(q) = &t.waiting_question {
-            q.len().hash(hasher);
-        }
-        if let Some(ask) = &t.pending_ask {
-            ask.options.len().hash(hasher);
-        }
-    }
-}
 
 fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
     headers
@@ -118,15 +92,18 @@ pub async fn list_tasks(
     }
     let has_slice_params = q.status_group.is_some() || q.limit.is_some() || q.offset.is_some();
     let etag = if has_slice_params {
-        let mut hasher = DefaultHasher::new();
-        q.project_id.hash(&mut hasher);
-        q.status_group.hash(&mut hasher);
-        q.limit.hash(&mut hasher);
-        offset.hash(&mut hasher);
-        tasks_version.hash(&mut hasher);
-        format!("\"tasks-slice-{:016x}\"", hasher.finish())
+        format!(
+            "\"tasks-slice-{}-{}-{}-{}-{tasks_version}\"",
+            q.project_id.as_deref().unwrap_or("all"),
+            q.status_group.as_deref().unwrap_or("all"),
+            q.limit.map(|v| v.to_string()).unwrap_or_else(|| "none".into()),
+            offset
+        )
     } else {
-        st.runtime.tasks_etag(q.project_id.as_deref())
+        format!(
+            "\"tasks-{}-{tasks_version}\"",
+            q.project_id.as_deref().unwrap_or("all")
+        )
     };
     if etag_matches(&headers, &etag) {
         return not_modified_with_etag(&etag);
@@ -844,19 +821,19 @@ pub async fn get_chat_history(
             .cloned();
         let session_policy = ha_types::lookup_chat_session_role_policy_by_key(&eff_agent_key);
         let session_policy_json = serde_json::to_value(session_policy).unwrap_or_else(|_| json!({}));
-        let mut hasher = DefaultHasher::new();
-        eff_agent_key.hash(&mut hasher);
-        resolved_session_id.hash(&mut hasher);
-        sessions_list.len().hash(&mut hasher);
-        q.before_seq.hash(&mut hasher);
-        limit.hash(&mut hasher);
-        folded.entries_fingerprint_hash.hash(&mut hasher);
-        hash_tasks_fingerprint(&raw_tasks, &mut hasher);
-        if let Some(ref cb) = context_budget {
-            cb.used_tokens.hash(&mut hasher);
-            rt.context_window_tokens().hash(&mut hasher);
-        }
-        let etag = format!("\"chat-{:016x}\"", hasher.finish());
+        let etag = format!(
+            "\"chat-{eff_agent_key}-{resolved_session_id}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}\"",
+            sessions_list.len(),
+            q.before_seq.unwrap_or(0),
+            limit,
+            folded.total_effective_len,
+            folded.first_seq,
+            folded.latest_seq,
+            folded.latest_rollback_seq,
+            rt.tasks_version(),
+            context_budget.as_ref().map(|c| c.used_tokens).unwrap_or(0),
+            rt.context_window_tokens()
+        );
         if etag_matches(&headers_clone, &etag) {
             return (None, etag);
         }

@@ -198,52 +198,6 @@ impl KernelRuntime {
         )
     }
 
-    /// Zero-clone ETag fingerprint for `GET /api/tasks`: hashes live task state directly
-    /// under a single read lock without cloning any `TaskSnapshot` or `CheckpointData`.
-    pub fn tasks_etag(&self, project_id: Option<&str>) -> String {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-        let st = self.read_state();
-        let proj_cwd = Self::find_project_cwd_in_state(&st, project_id);
-        let prefix = project_id.map(|pid| format!("{pid}:"));
-        let mut refs: Vec<&TaskSnapshot> = st
-            .tasks
-            .values()
-            .filter(|t| !t.archived)
-            .filter(|t| {
-                Self::task_matches_project_in_state(
-                    t,
-                    project_id,
-                    prefix.as_deref(),
-                    proj_cwd,
-                )
-            })
-            .collect();
-        refs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.task_id.cmp(&b.task_id)));
-        let mut hasher = DefaultHasher::new();
-        project_id.hash(&mut hasher);
-        refs.len().hash(&mut hasher);
-        for t in refs {
-            t.task_id.hash(&mut hasher);
-            let eff_status = Self::effective_task_status_in_state(&st, t);
-            std::mem::discriminant(&eff_status).hash(&mut hasher);
-            t.updated_at.hash(&mut hasher);
-            t.owner_epoch.hash(&mut hasher);
-            t.turn_count.hash(&mut hasher);
-            t.archived.hash(&mut hasher);
-            if let Some(ap) = &t.pending_approval {
-                ap.approval_id.hash(&mut hasher);
-            }
-            if let Some(q) = &t.waiting_question {
-                q.len().hash(&mut hasher);
-            }
-            if let Some(ask) = &t.pending_ask {
-                ask.options.len().hash(&mut hasher);
-            }
-        }
-        format!("\"tasks-{:016x}\"", hasher.finish())
-    }
-
     pub(crate) fn task_matches_project_in_state(
         t: &TaskSnapshot,
         project_id: Option<&str>,
