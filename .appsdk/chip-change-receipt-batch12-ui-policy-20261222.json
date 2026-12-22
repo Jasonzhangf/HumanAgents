@@ -1,0 +1,70 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch12-ui-session-policy-tables-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-UI-SESSION-AND-STATUS-POLICY-TABLES-BATCH12",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "docs/ui/components/live-delegated-feed.js",
+    "docs/ui/events/session/composer-events.js",
+    "docs/ui/operators/board-projection-chips.js",
+    "docs/ui/operators/session-role-policy-chips.js",
+    "docs/ui/operators/session-stream-chips.js",
+    "docs/ui/views/session/task-header.js",
+    "docs/ui/views/sidebar-view.js",
+    "tests/release/batch12-ui-session-policy-tables.test.mjs",
+    "tests/ui/batch12-session-role-policy-whitebox.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "node --test tests/ui/batch12-session-role-policy-whitebox.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "ve:275:11)\n#     at moduleResolve (node:internal/modules/esm/resolve:865:10)\n#     at defaultResolve (node:internal/modules/esm/resolve:989:11)\n#     at \\#cachedDefaultResolve (node:internal/modules/esm/loader:747:20)\n#     at ModuleLoader.resolve (node:internal/modules/esm/loader:724:38)\n#     at ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:320:38)\n#     at ModuleJob._link (node:internal/modules/esm/module_job:182:49) {\n#   code: 'ERR_MODULE_NOT_FOUND',\n#   url: 'file:///Volumes/extension/worktrees/humanagent/batch12-ui-session-policy-tables-20261222/docs/ui/operators/session-role-policy-chips.js'\n# }\n# Node.js v22.24.0\n# Subtest: tests/ui/batch12-session-role-policy-whitebox.test.mjs\nnot ok 1 - tests/ui/batch12-session-role-policy-whitebox.test.mjs\n  ---\n  duration_ms: 74.72\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/batch12-ui-session-policy-tables-20261222/tests/ui/batch12-session-role-policy-whitebox.test.mjs:1:1'\n  failureType: 'testCodeFailure'\n  exitCode: 1\n  signal: ~\n  error: 'test failed'\n  code: 'ERR_TEST_FAILURE'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 79.515375\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T15:51:45Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/batch12-ui-session-policy-tables.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "11)\n#     at moduleResolve (node:internal/modules/esm/resolve:865:10)\n#     at defaultResolve (node:internal/modules/esm/resolve:989:11)\n#     at \\#cachedDefaultResolve (node:internal/modules/esm/loader:747:20)\n#     at ModuleLoader.resolve (node:internal/modules/esm/loader:724:38)\n#     at ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:320:38)\n#     at ModuleJob._link (node:internal/modules/esm/module_job:182:49) {\n#   code: 'ERR_MODULE_NOT_FOUND',\n#   url: 'file:///Volumes/extension/worktrees/humanagent/batch12-ui-session-policy-tables-20261222/docs/ui/operators/session-role-policy-chips.js'\n# }\n# Node.js v22.24.0\n# Subtest: tests/release/batch12-ui-session-policy-tables.test.mjs\nnot ok 1 - tests/release/batch12-ui-session-policy-tables.test.mjs\n  ---\n  duration_ms: 76.631666\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/batch12-ui-session-policy-tables-20261222/tests/release/batch12-ui-session-policy-tables.test.mjs:1:1'\n  failureType: 'testCodeFailure'\n  exitCode: 1\n  signal: ~\n  error: 'test failed'\n  code: 'ERR_TEST_FAILURE'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 81.423583\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T15:51:45Z"
+  },
+  "whitebox_green": {
+    "cmd": "node --test tests/ui/batch12-session-role-policy-whitebox.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 12 whitebox: session policy derives strip/create/archive from backend fields\nok 1 - batch 12 whitebox: session policy derives strip/create/archive from backend fields\n  ---\n  duration_ms: 1.34825\n  type: 'test'\n  ...\n# Subtest: batch 12 whitebox: delegated outcome, tool phase and milestone labels are table-keyed\nok 2 - batch 12 whitebox: delegated outcome, tool phase and milestone labels are table-keyed\n  ---\n  duration_ms: 0.144916\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 96.981792\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T15:53:54Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/batch12-ui-session-policy-tables.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 12: session role policy is consumed from hydrated backend session policy table\nok 1 - batch 12: session role policy is consumed from hydrated backend session policy table\n  ---\n  duration_ms: 1.99575\n  type: 'test'\n  ...\n# Subtest: batch 12: delegated step outcome and live tool phase use presentation tables\nok 2 - batch 12: delegated step outcome and live tool phase use presentation tables\n  ---\n  duration_ms: 0.133917\n  type: 'test'\n  ...\n# Subtest: batch 12: board terminal key source priority is table-driven\nok 3 - batch 12: board terminal key source priority is table-driven\n  ---\n  duration_ms: 0.078042\n  type: 'test'\n  ...\n# Subtest: batch 12: table audit stays at zero errors/warnings\nok 4 - batch 12: table audit stays at zero errors/warnings\n  ---\n  duration_ms: 2246.322292\n  type: 'test'\n  ...\n1..4\n# tests 4\n# suites 0\n# pass 4\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2345.043208\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T15:53:57Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 644,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 277,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T15:53:59Z",
+  "bug_bound_at": "2026-12-22T15:51:48Z",
+  "verified_at": "2026-12-22T15:53:59Z"
+}

@@ -4,6 +4,7 @@
  */
 
 import { state } from '../state/store.js';
+import { resolveSessionRoleUiPolicy } from '../operators/session-role-policy-chips.js';
 import {
   findProjectHubAgent,
   getAgentRoleDisplayName,
@@ -282,24 +283,23 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
           const agentStopBtn = (liveRtCount > 0 || liveAgentTasks.length > 0)
             ? `<button type="button" class="rt-stop-btn" data-stop-agent="${esc(a.key)}" title="停止 ${esc(a.name)} 及其全部子 Agent 推理">■ 停</button>`
             : '';
-          const roleSeg = String(a.role || '').toLowerCase();
-          const isCeoAgent = roleSeg === 'ceo';
-          const isMultiAgent = roleSeg === 'explicit' || roleSeg === 'tech_master';
+          const sessionPolicy = resolveSessionRoleUiPolicy(a);
+          
           let sessionSubListHtml = '';
-          if (isCeoAgent || isMultiAgent) {
+          if (sessionPolicy?.showSessionStrip) {
             const rawSess = (state.sessionsByAgent instanceof Map ? state.sessionsByAgent.get(a.key) : null) || [];
             const activeSessList = rawSess.length > 0
               ? rawSess.filter((s) => !s.archived)
               : [{ sessionId: 'main', title: '主会话', isMain: true, isSubSession: false, hasLiveTask: false }];
             const curSid = state.agentKey === a.key ? String(state.activeSessionId || 'main') : '';
-            const createKind = isCeoAgent ? 'sub' : 'new';
-            const createText = isCeoAgent ? '+ 子会话' : '+ 新会话';
+            const createKind = sessionPolicy.createKind;
+            const createText = sessionPolicy.createLabel;
             const rowsHtml = activeSessList.slice(0, 12).map((s) => {
               const sid = String(s.sessionId || 'main');
               const rowAct = state.viewMode === 'agent' && state.agentKey === a.key && !state.selectedTaskId && sid === curSid;
-              const label = s.isMain ? (isCeoAgent ? '主会话' : (s.title || '主会话')) : (s.title || sid);
+              const label = s.isMain ? (sessionPolicy.isSingleMain ? '主会话' : (s.title || '主会话')) : (s.title || sid);
               const dotCls = s.hasLiveTask ? 'rt-dot live' : 'rt-dot';
-              const canArchive = !(isCeoAgent && s.isMain);
+              const canArchive = !(sessionPolicy.isSingleMain && s.isMain);
               const archBtn = canArchive
                 ? `<button type="button" class="sidebar-session-archive" data-archive-session="${esc(sid)}" data-agent-key="${esc(a.key)}" title="归档会话" aria-label="归档会话">×</button>`
                 : '';

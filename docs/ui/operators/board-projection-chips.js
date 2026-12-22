@@ -6,14 +6,21 @@ export const UI_BOARD_TERMINAL_OUTCOME_TABLE = {
   stopped: { label: '已停止', cls: 'pc-biz-waiting' },
 };
 
+// @table:ui object=BoardTerminalKeySource kind=board_terminal_key_source module=board_projection_chips
+export const BOARD_TERMINAL_KEY_SOURCE_TABLE = [
+  { id: 'terminal_outcome', field: 'terminalOutcome' },
+  { id: 'status', field: 'status' },
+  { id: 'business_status', field: 'businessStatus' },
+];
+
 export function resolveBoardTaskTerminalKey(task) {
   if (!task) return '';
-  const outcome = String(task.terminalOutcome || '').trim().toLowerCase();
-  if (outcome === 'failed' || outcome === 'stopped') return outcome;
-  const st = String(task.status || '').trim().toLowerCase();
-  if (st === 'failed' || st === 'stopped') return st;
-  const biz = String(task.businessStatus || '').trim().toLowerCase();
-  if (biz === 'failed' || biz === 'stopped') return biz;
+  for (const source of BOARD_TERMINAL_KEY_SOURCE_TABLE) {
+    const value = String(task[source.field] || '').trim().toLowerCase();
+    if (value && Object.prototype.hasOwnProperty.call(UI_BOARD_TERMINAL_OUTCOME_TABLE, value)) {
+      return value;
+    }
+  }
   return '';
 }
 

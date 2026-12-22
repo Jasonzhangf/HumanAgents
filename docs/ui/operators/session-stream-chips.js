@@ -624,6 +624,24 @@ function evaluateActiveIntakePlan(intake, tablesOverride = null) {
   };
 }
 
+// @table:ui object=DelegatedStepOutcome kind=delegated_step_outcome_meta module=session_stream_chips
+export const UI_DELEGATED_STEP_OUTCOME_TABLE = [
+  { id: 'succeeded', icon: '✓', stCls: 'is-ok' },
+  { id: 'verified_delivered', icon: '✓', stCls: 'is-ok' },
+  { id: 'failed', icon: '✕', stCls: 'is-fail' },
+  { id: 'rejected', icon: '✕', stCls: 'is-fail' },
+  { id: 'stopped', icon: '■', stCls: 'is-other' },
+  { id: 'other', icon: '●', stCls: 'is-other' },
+];
+
+export function resolveDelegatedStepOutcome(outcome) {
+  const key = String(outcome || '').trim().toLowerCase();
+  const row = UI_DELEGATED_STEP_OUTCOME_TABLE.find((item) => item.id === key);
+  if (row) return { icon: row.icon, stCls: row.stCls };
+  const other = UI_DELEGATED_STEP_OUTCOME_TABLE.find((item) => item.id === 'other');
+  return { icon: other.icon, stCls: other.stCls };
+}
+
 function evaluateTaskConclusionPlan(m, linkedTask, tablesOverride = null) {
   const outcomeTable = tablesOverride?.UI_CONCLUSION_OUTCOME_META_TABLE || UI_CONCLUSION_OUTCOME_META_TABLE;
   const deliveryTable = tablesOverride?.UI_DELIVERY_OUTCOME_LABEL_TABLE || UI_DELIVERY_OUTCOME_LABEL_TABLE;
@@ -638,11 +656,9 @@ function evaluateTaskConclusionPlan(m, linkedTask, tablesOverride = null) {
   const showSummaryStrip = Boolean(summaryRaw) && !contentTrimmed;
   const rawSteps = Array.isArray(m?.data?.delegatedSteps) ? m.data.delegatedSteps : [];
   const steps = rawSteps.map((s) => {
-    const st = String(s?.outcome || s?.status || '').toLowerCase();
-    const isOk = st === 'succeeded' || st === 'verified_delivered';
-    const isFail = st === 'failed' || st === 'rejected';
-    const icon = isOk ? '✓' : (isFail ? '✕' : (st === 'stopped' ? '■' : '●'));
-    const stCls = isOk ? 'is-ok' : (isFail ? 'is-fail' : 'is-other');
+    const outcomeMeta = resolveDelegatedStepOutcome(s?.outcome || s?.status || '');
+    const icon = outcomeMeta.icon;
+    const stCls = outcomeMeta.stCls;
     const summaryText = String(s?.summary || '').trim();
     const cleanSummary = summaryText && !summaryText.startsWith('子任务 task-') ? summaryText : '';
     return {
