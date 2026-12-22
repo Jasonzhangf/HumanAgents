@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use super::z3j_ops::*;
 
 pub(crate) fn hydrate_mcp_servers(store: &mut UiV2AppStore, val: &Value) {
     let Some(arr) = val
@@ -78,13 +80,17 @@ pub(crate) fn hydrate_mcp_candidates(store: &mut UiV2AppStore, val: &Value) {
         let transport = str_or(c, "transport", "kind")
             .unwrap_or("stdio")
             .to_string();
-        let target_summary = if let Some(u) = str_or(c, "url", "endpoint") {
-            format!("HTTP · {u}")
-        } else if let Some(cmd) = str_or(c, "command", "cmd") {
-            format!("stdio · {cmd}")
-        } else {
-            transport.clone()
-        };
+        let target_summary = mux_opt_lazy(
+            str_or(c, "url", "endpoint"),
+            |u| format!("HTTP · {u}"),
+            || {
+                mux_opt_lazy(
+                    str_or(c, "command", "cmd"),
+                    |cmd| format!("stdio · {cmd}"),
+                    || transport.clone(),
+                )
+            },
+        );
         let already_configured = c
             .get("alreadyConfigured")
             .and_then(Value::as_bool)
@@ -112,9 +118,7 @@ pub(crate) fn hydrate_bugs_ledger(store: &mut UiV2AppStore, val: &Value) {
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
-        if id.is_empty() {
-            continue;
-        }
+        let Some(()) = (!id.is_empty()).then_some(()) else { continue; };
         let sev = b
             .get("severity")
             .and_then(Value::as_str)
@@ -145,9 +149,7 @@ pub(crate) fn hydrate_pending_memories(store: &mut UiV2AppStore, val: &Value) {
     let mut mems = Vec::new();
     for m in arr {
         let id = m.get("id").and_then(Value::as_str).unwrap_or("").trim();
-        if id.is_empty() {
-            continue;
-        }
+        let Some(()) = (!id.is_empty()).then_some(()) else { continue; };
         let scope = m.get("scope").and_then(Value::as_str).unwrap_or("memory");
         let title = m.get("title").and_then(Value::as_str).unwrap_or(id).to_string();
         let verdict = m
@@ -217,8 +219,7 @@ pub(crate) fn hydrate_usage_stats(store: &mut UiV2AppStore, val: &Value) {
         .unwrap_or(0);
 
     let mut by_model_rows = Vec::new();
-    if let Some(marr) = val.get("byModel").and_then(Value::as_array) {
-        for r in marr.iter().take(8) {
+    on_some(val.get("byModel").and_then(Value::as_array), |marr| { for r in marr.iter().take(8) {
             let model = str_or(r, "model", "providerId").unwrap_or("model");
             let m_tok = r
                 .get("totalTokens")
@@ -235,8 +236,7 @@ pub(crate) fn hydrate_usage_stats(store: &mut UiV2AppStore, val: &Value) {
                 fmt_compact_num(m_tok),
                 format!("缓存 {m_hit}%"),
             ]);
-        }
-    }
+        } });
 
     store.usage_kpis = Some(UsageStatsSummary {
         total_tokens_label: format!(
@@ -271,12 +271,11 @@ pub(crate) fn hydrate_vault_list(store: &mut UiV2AppStore, val: &Value) {
             .get("hasSshPassword")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let kind_tag = match (has_sudo, has_ssh) {
-            (true, true) => "sudo + SSH",
-            (true, false) => "sudo",
-            (false, true) => "SSH",
-            (false, false) => "已登记",
-        };
+        let kind_tag = mux2_lazy(
+            has_sudo,
+            || mux2_lazy(has_ssh, || "sudo + SSH", || "sudo"),
+            || mux2_lazy(has_ssh, || "SSH", || "已登记"),
+        );
         rows.push(VaultEntryRow {
             device_key: dk.to_string(),
             label,
@@ -287,74 +286,40 @@ pub(crate) fn hydrate_vault_list(store: &mut UiV2AppStore, val: &Value) {
 }
 
 pub(crate) fn hydrate_browser_nodes(store: &mut UiV2AppStore, val: &Value) {
-    if let Some(loc) = str_or(val, "localDeviceId", "device") {
-        if store.browser_state.device == "local" || store.browser_state.device.is_empty() {
-            store.browser_state.device = loc.to_string();
-        }
-    }
+    on_some(str_or(val, "localDeviceId", "device"), |loc| { when(store.browser_state.device == "local" || store.browser_state.device.is_empty(), || { store.browser_state.device = loc.to_string(); }); });
     let mut node_ids = Vec::new();
-    if let Some(arr) = val.get("nodes").and_then(Value::as_array) {
-        for n in arr {
-            if let Some(did) = str_or(n, "deviceId", "id") {
-                node_ids.push(did.to_string());
-            }
-        }
-    }
+    on_some(val.get("nodes").and_then(Value::as_array), |arr| { for n in arr {
+            on_some(str_or(n, "deviceId", "id"), |did| { node_ids.push(did.to_string()); });
+        } });
     store.browser_state.nodes = node_ids;
-    if store.browser_state.session_id.is_empty() {
-        if let Some(sarr) = val.get("localSessions").and_then(Value::as_array) {
-            if let Some(first) = sarr.first() {
-                if let Some(sid) = str_or(first, "sessionId", "id") {
-                    store.browser_state.session_id = sid.to_string();
-                    if let Some(cm) = str_or(first, "controlMode", "mode") {
-                        store.browser_state.control_mode = cm.to_string();
-                    }
-                    queue_browser_frame_refresh(store);
-                }
-            }
-        }
-    }
+    when(store.browser_state.session_id.is_empty(), || { on_some(val.get("localSessions").and_then(Value::as_array), |sarr| { on_some(sarr.first(), |first| { on_some(str_or(first, "sessionId", "id"), |sid| { store.browser_state.session_id = sid.to_string();
+                    on_some(str_or(first, "controlMode", "mode"), |cm| { store.browser_state.control_mode = cm.to_string(); });
+                    queue_browser_frame_refresh(store); }); }); }); });
 }
 
 pub(crate) fn hydrate_browser_frame(store: &mut UiV2AppStore, val: &Value) {
-    if let Some(cm) = str_or(val, "controlMode", "mode") {
-        store.browser_state.control_mode = cm.to_string();
-    }
-    if let Some(rev) = val.get("leaseRevision").and_then(Value::as_u64) {
-        store.browser_state.lease_revision = rev;
-    }
-    if let Some(u) = str_or(val, "url", "currentUrl") {
-        store.browser_state.url = u.to_string();
-    }
-    if let Some(w) = val
+    on_some(str_or(val, "controlMode", "mode"), |cm| { store.browser_state.control_mode = cm.to_string(); });
+    on_some(val.get("leaseRevision").and_then(Value::as_u64), |rev| { store.browser_state.lease_revision = rev; });
+    on_some(str_or(val, "url", "currentUrl"), |u| { store.browser_state.url = u.to_string(); });
+    on_some(val
         .get("width")
         .and_then(Value::as_u64)
-        .and_then(|n| u32::try_from(n).ok())
-    {
-        store.browser_state.width = w.max(1);
-    }
-    if let Some(h) = val
+        .and_then(|n| u32::try_from(n).ok()), |w| { store.browser_state.width = w.max(1); });
+    on_some(val
         .get("height")
         .and_then(Value::as_u64)
-        .and_then(|n| u32::try_from(n).ok())
-    {
-        store.browser_state.height = h.max(1);
-    }
-    if let Some(b64) = str_or(val, "dataBase64", "data") {
-        let mime = str_or(val, "mimeType", "mime").unwrap_or("image/jpeg");
-        store.browser_state.frame_data_url = Some(format!("data:{mime};base64,{b64}"));
-    }
+        .and_then(|n| u32::try_from(n).ok()), |h| { store.browser_state.height = h.max(1); });
+    on_some(str_or(val, "dataBase64", "data"), |b64| { let mime = str_or(val, "mimeType", "mime").unwrap_or("image/jpeg");
+        store.browser_state.frame_data_url = Some(format!("data:{mime};base64,{b64}")); });
 }
 
 pub(crate) fn hydrate_ota_status(store: &mut UiV2AppStore, val: &Value) {
-    if let Some(cur) = str_or(val, "currentVersion", "version") {
-        store.remote_flags.active_daemon_version = cur.to_string();
-    }
+    on_some(str_or(val, "currentVersion", "version"), |cur| { store.remote_flags.active_daemon_version = cur.to_string(); });
     let ready = val
         .get("pendingUpdateReady")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if ready {
+    when(ready, || {
         store.remote_flags.ota_staged_version = val
             .get("pendingRelease")
             .and_then(|pr| str_or(pr, "version", "releaseId"))
@@ -363,27 +328,21 @@ pub(crate) fn hydrate_ota_status(store: &mut UiV2AppStore, val: &Value) {
             .get("pendingRelease")
             .and_then(|pr| str_or(pr, "releaseId", "version"))
             .map(str::to_string);
-    } else {
+    });
+    when(!ready, || {
         store.remote_flags.ota_staged_version = None;
         store.remote_flags.ota_staged_release_id = None;
-    }
-    if let Some(lkg) = str_or(val, "lkgVersion", "previousVersion") {
-        store.remote_flags.lkg_backup_version = lkg.to_string();
-    }
+    });
+    on_some(str_or(val, "lkgVersion", "previousVersion"), |lkg| { store.remote_flags.lkg_backup_version = lkg.to_string(); });
 }
 
 pub(crate) fn hydrate_safety_guard(store: &mut UiV2AppStore, val: &Value) {
     let cfg = val.get("config").unwrap_or(val);
-    if cfg.is_object() {
-        store.safety_guard_raw_config = Some(cfg.clone());
-        if let Some(en) = cfg
+    when(cfg.is_object(), || { store.safety_guard_raw_config = Some(cfg.clone());
+        on_some(cfg
             .get("enabled")
             .or_else(|| cfg.get("enforceWorkspaceWriteFence"))
-            .and_then(Value::as_bool)
-        {
-            store.remote_flags.sandbox_fence_on = en;
-        }
-    }
+            .and_then(Value::as_bool), |en| { store.remote_flags.sandbox_fence_on = en; }); });
 }
 
 pub(crate) fn hydrate_daemon_permissions(store: &mut UiV2AppStore, val: &Value) {
@@ -432,14 +391,11 @@ pub(crate) fn hydrate_daemon_permissions(store: &mut UiV2AppStore, val: &Value) 
 }
 
 pub(crate) fn hydrate_qqbot_status(store: &mut UiV2AppStore, val: &Value) {
-    if let Some(running) = val
+    on_some(val
         .get("running")
         .or_else(|| val.get("connected"))
         .or_else(|| val.get("enabled"))
-        .and_then(Value::as_bool)
-    {
-        store.remote_flags.qq_gateway_on = running;
-    }
+        .and_then(Value::as_bool), |running| { store.remote_flags.qq_gateway_on = running; });
 }
 
 pub(crate) fn hydrate_patrol_events(store: &mut UiV2AppStore, val: &Value) {
@@ -456,40 +412,26 @@ pub(crate) fn hydrate_patrol_events(store: &mut UiV2AppStore, val: &Value) {
             job_id: None,
             title: format!("[{src}] {summary}"),
             subtitle: str_or(ev, "createdAt", "ts").unwrap_or("").to_string(),
-            dot: if abnormal {
-                DotSemantic::Abnormal
-            } else {
-                DotSemantic::Normal
-            },
+            dot: mux2_lazy(abnormal, || { DotSemantic::Abnormal }, || { DotSemantic::Normal }),
         });
     }
 }
 
 pub(crate) fn hydrate_agent_state(store: &mut UiV2AppStore, _agent_key: &str, val: &Value) {
-    if let Some(cb) = val.get("contextBudget") {
-        apply_context_budget_value(store, cb);
-    }
-    if let Some(sb) = val.get("sandboxMode").and_then(Value::as_str) {
-        store.agent_sandbox_mode = sb.to_string();
-        store.provider_model.turbo_enabled = sb.eq_ignore_ascii_case("turbo");
-    }
-    if let Some(paths) = val
+    on_some(val.get("contextBudget"), |cb| { apply_context_budget_value(store, cb); });
+    on_some(val.get("sandboxMode").and_then(Value::as_str), |sb| { store.agent_sandbox_mode = sb.to_string();
+        store.provider_model.turbo_enabled = sb.eq_ignore_ascii_case("turbo"); });
+    on_some(val
         .get("effectiveAllowedPaths")
         .or_else(|| val.get("allowedPaths"))
-        .and_then(Value::as_array)
-    {
-        let list: Vec<String> = paths
+        .and_then(Value::as_array), |paths| { let list: Vec<String> = paths
             .iter()
             .filter_map(Value::as_str)
             .map(str::to_string)
             .collect();
-        if let Some(first) = list.first() {
-            store.agent_primary_path = first.clone();
-        }
-        store.allowed_paths = list;
-    }
-    if let Some(tarr) = val.get("tickets").and_then(Value::as_array) {
-        let mut tickets = Vec::new();
+        on_some(list.first(), |first| { store.agent_primary_path = first.clone(); });
+        store.allowed_paths = list; });
+    on_some(val.get("tickets").and_then(Value::as_array), |tarr| { let mut tickets = Vec::new();
         for t in tarr.iter().take(30) {
             let id = str_or(t, "ticketId", "id").unwrap_or("TKT");
             let title = str_or(t, "title", "goal").unwrap_or(id);
@@ -508,32 +450,23 @@ pub(crate) fn hydrate_agent_state(store: &mut UiV2AppStore, _agent_key: &str, va
                 summary,
             });
         }
-        store.tickets = tickets;
-    }
-    if let Some(tasks_arr) = val.get("tasks").and_then(Value::as_array) {
-        for t in tasks_arr {
-            if let Some(snap) = project_task_snapshot_value(t) {
-                let _merged = store.sse_store.upsert_task_snapshot(None, snap);
-            }
+        store.tickets = tickets; });
+    on_some(val.get("tasks").and_then(Value::as_array), |tasks_arr| { for t in tasks_arr {
+            on_some(project_task_snapshot_value(t), |snap| { let _merged = store.sse_store.upsert_task_snapshot(None, snap); });
         }
-        recompute_project_task_counts(store);
-    }
+        recompute_project_task_counts(store); });
 }
 
 pub(crate) fn hydrate_debug_context(store: &mut UiV2AppStore, _agent_key: &str, val: &Value) {
     let view = val.get("view").unwrap_or(val);
-    if let Some(cb) = view.get("contextBudget") {
-        apply_context_budget_value(store, cb);
-    }
+    on_some(view.get("contextBudget"), |cb| { apply_context_budget_value(store, cb); });
     let mut layers_out = Vec::new();
-    if let Some(tl_arr) = val
+    on_some(val
         .get("activeRequest")
         .and_then(|ar| ar.get("data"))
         .and_then(|d| d.get("layers").or_else(|| d.get("taskLayers")))
         .or_else(|| view.get("taskLayers"))
-        .and_then(Value::as_array)
-    {
-        for (idx, l) in tl_arr.iter().enumerate() {
+        .and_then(Value::as_array), |tl_arr| { for (idx, l) in tl_arr.iter().enumerate() {
             let name = str_or(l, "label", "name").unwrap_or("上下文分层");
             let tok = l
                 .get("tokens")
@@ -541,13 +474,11 @@ pub(crate) fn hydrate_debug_context(store: &mut UiV2AppStore, _agent_key: &str, 
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
             layers_out.push((format!("L{} · {name}", idx + 1), fmt_tenths_k(tok)));
-        }
-    }
+        } });
     store.context_layers = layers_out;
 
     let mut ckpts = Vec::new();
-    if let Some(arr) = view.get("checkpoints").and_then(Value::as_array) {
-        for (idx, c) in arr.iter().rev().enumerate() {
+    on_some(view.get("checkpoints").and_then(Value::as_array), |arr| { for (idx, c) in arr.iter().rev().enumerate() {
             let cid = str_or(c, "checkpointId", "id").unwrap_or("ckpt");
             let summary = str_or(c, "summary", "outcome").unwrap_or("阶段存档");
             let detail = str_or(c, "detail", "createdAt").unwrap_or("");
@@ -560,10 +491,8 @@ pub(crate) fn hydrate_debug_context(store: &mut UiV2AppStore, _agent_key: &str, 
                 abandoned_branch: false,
                 lesson_note: None,
             });
-        }
-    }
-    if let Some(ab_arr) = view.get("abandonedBranches").and_then(Value::as_array) {
-        for ab in ab_arr.iter().take(4) {
+        } });
+    on_some(view.get("abandonedBranches").and_then(Value::as_array), |ab_arr| { for ab in ab_arr.iter().take(4) {
             let cid = str_or(ab, "checkpointId", "id").unwrap_or("abandoned");
             let summary = str_or(ab, "summary", "reason").unwrap_or("已废弃分支");
             let lesson = str_or(ab, "lesson", "failureReason").map(str::to_string);
@@ -575,18 +504,13 @@ pub(crate) fn hydrate_debug_context(store: &mut UiV2AppStore, _agent_key: &str, 
                 abandoned_branch: true,
                 lesson_note: lesson,
             });
-        }
-    }
+        } });
     store.checkpoints = ckpts;
 }
 
 pub(crate) fn apply_context_budget_value(store: &mut UiV2AppStore, cb: &Value) {
-    if let Some(used) = cb.get("usedTokens").and_then(Value::as_u64) {
-        store.provider_model.context_used_tokens = u32::try_from(used).unwrap_or(u32::MAX);
-    }
-    if let Some(win) = cb.get("windowTokens").and_then(Value::as_u64) {
-        store.provider_model.context_limit_tokens = u32::try_from(win).unwrap_or(262_144);
-    }
+    on_some(cb.get("usedTokens").and_then(Value::as_u64), |used| { store.provider_model.context_used_tokens = u32::try_from(used).unwrap_or(u32::MAX); });
+    on_some(cb.get("windowTokens").and_then(Value::as_u64), |win| { store.provider_model.context_limit_tokens = u32::try_from(win).unwrap_or(262_144); });
     let sys_k = fmt_tenths_k(cb.get("systemPromptTokens").and_then(Value::as_u64).unwrap_or(0));
     let tools_k = fmt_tenths_k(cb.get("toolsTokens").and_then(Value::as_u64).unwrap_or(0));
     let ckpt_k = fmt_tenths_k(
@@ -600,33 +524,24 @@ pub(crate) fn apply_context_budget_value(store: &mut UiV2AppStore, cb: &Value) {
 }
 
 pub(crate) fn hydrate_chat_queue(store: &mut UiV2AppStore, agent_key: &str, val: &Value) {
-    if agent_key != store.active_agent_key {
-        return;
-    }
+    let Some(()) = (!(agent_key != store.active_agent_key)).then_some(()) else { return; };
     let mut queued_texts = Vec::new();
     let mut queued_entries = Vec::new();
-    if let Some(items) = val.get("items").and_then(Value::as_array) {
-        for (idx, it) in items.iter().enumerate() {
-            if let Some(txt) = it
+    on_some(val.get("items").and_then(Value::as_array), |items| { for (idx, it) in items.iter().enumerate() {
+            on_some(it
                 .get("input")
                 .or_else(|| it.get("text"))
                 .and_then(Value::as_str)
-                .or_else(|| it.as_str())
-            {
-                let trimmed = txt.trim();
-                if !trimmed.is_empty() {
-                    let id = str_or(it, "id", "itemId")
+                .or_else(|| it.as_str()), |txt| { let trimmed = txt.trim();
+                when(!trimmed.is_empty(), || { let id = str_or(it, "id", "itemId")
                         .map(str::to_string)
                         .unwrap_or_else(|| format!("qp-{}", idx + 1));
                     queued_texts.push(trimmed.to_string());
                     queued_entries.push(QueuedPromptEntry {
                         id,
                         text: trimmed.to_string(),
-                    });
-                }
-            }
-        }
-    }
+                    }); }); });
+        } });
     store.queued_prompts = queued_texts;
     store.queued_prompt_items = queued_entries;
 }

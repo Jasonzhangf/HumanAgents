@@ -1,0 +1,73 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/chip-z3j-live-sync-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-Z3J-LIVE-SYNC-ZERO-BRANCH",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "appsdk/chip-change-receipt-z3j-live-sync.json",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/bootstrap.rs",
+    "crates/ha-ui/src/live_sync/generic_ops.rs",
+    "crates/ha-ui/src/live_sync/hydrate.rs",
+    "crates/ha-ui/src/live_sync/hydrate_extras.rs",
+    "crates/ha-ui/src/live_sync/mod.rs",
+    "crates/ha-ui/src/live_sync/task_detail.rs",
+    "crates/ha-ui/src/live_sync/z3j_ops.rs",
+    "crates/ha-ui/src/live_sync/z3j_zero_branch_whitebox.rs",
+    "docs/chip-netlist.md",
+    "tests/release/z3j-live-sync-zero-branch.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test --offline --locked -p ha-ui --lib z3j_zero_branch_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 3 tests\ntest live_sync::z3j_zero_branch_whitebox::z3j_parsers_and_escaping_preserve_semantics ... ok\ntest live_sync::z3j_zero_branch_whitebox::z3j_target_files_declare_circuit_pure_and_zero_branch ... FAILED\ntest live_sync::z3j_zero_branch_whitebox::z3j_hydrators_keep_startup_gate_and_ota_flags ... ok\n\nfailures:\n\n---- live_sync::z3j_zero_branch_whitebox::z3j_target_files_declare_circuit_pure_and_zero_branch stdout ----\n\nthread 'live_sync::z3j_zero_branch_whitebox::z3j_target_files_declare_circuit_pure_and_zero_branch' (59662810) panicked at crates/ha-ui/src/live_sync/z3j_zero_branch_whitebox.rs:35:9:\nactions.rs must declare the circuit-pure header\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    live_sync::z3j_zero_branch_whitebox::z3j_target_files_declare_circuit_pure_and_zero_branch\n\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 54 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "s:17:15\n   |\n17 | pub(crate) fn on_err<T, E>(value: Result<T, E>, f: impl FnOnce(E)) {\n   |               ^^^^^^\n\nwarning: function `mux2_lazy` is never used\n  --> crates/ha-ui/src/live_sync/z3j_ops.rs:21:15\n   |\n21 | pub(crate) fn mux2_lazy<T>(cond: bool, yes: impl FnOnce() -> T, no: impl FnOnce() -> T) -> T {\n   |               ^^^^^^^^^\n\nwarning: function `mux_opt_lazy` is never used\n  --> crates/ha-ui/src/live_sync/z3j_ops.rs:25:15\n   |\n25 | pub(crate) fn mux_opt_lazy<T, O>(\n   |               ^^^^^^^^^^^^\n\nwarning: function `json_escape_char` is never used\n  --> crates/ha-ui/src/live_sync/z3j_ops.rs:33:15\n   |\n33 | pub(crate) fn json_escape_char(ch: char) -> Option<&'static str> {\n   |               ^^^^^^^^^^^^^^^^\n\nwarning: function `value_into_object` is never used\n  --> crates/ha-ui/src/live_sync/z3j_ops.rs:44:15\n   |\n44 | pub(crate) fn value_into_object(\n   |               ^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib test) generated 10 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.93s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/ha_ui-065608649c825b2c)\nerror: test failed, to rerun pass `-p ha-ui --lib`\n",
+    "ran_at": "2026-12-22T05:50:02Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/z3j-live-sync-zero-branch.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "TAP version 13\n# Subtest: Z3J: live_sync orchestration files are @chip:circuit-pure zero-branch\nnot ok 1 - Z3J: live_sync orchestration files are @chip:circuit-pure zero-branch\n  ---\n  duration_ms: 4155.019625\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/chip-z3j-live-sync-20261222/tests/release/z3j-live-sync-zero-branch.test.mjs:19:1'\n  failureType: 'testCodeFailure'\n  error: 'crates/ha-ui/src/live_sync/actions.rs must be registered as @chip:circuit-pure'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/chip-z3j-live-sync-20261222/tests/release/z3j-live-sync-zero-branch.test.mjs:45:12)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4233.768\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T05:50:06Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test --offline --locked -p ha-ui --lib z3j_zero_branch_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest live_sync::z3j_zero_branch_whitebox::z3j_parsers_and_escaping_preserve_semantics ... ok\ntest live_sync::z3j_zero_branch_whitebox::z3j_hydrators_keep_startup_gate_and_ota_flags ... ok\ntest live_sync::z3j_zero_branch_whitebox::z3j_target_files_declare_circuit_pure_and_zero_branch ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 54 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": " read\n    --> crates/ha-ui/src/chips/borderless_stream_chip.rs:1032:5\n     |\n1031 | struct CompactCardCompanionRule {\n     |        ------------------------ field in this struct\n1032 |     id: &'static str,\n     |     ^^\n     |\n     = note: `CompactCardCompanionRule` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis\n     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `resolve_task_cartoon_role` is never used\n   --> crates/ha-ui/src/icons.rs:517:8\n    |\n517 | pub fn resolve_task_cartoon_role(snap: &ha_types::TaskSnapshot) -> (IconId, &'static str, &'static str) {\n    |        ^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `on_err` is never used\n  --> crates/ha-ui/src/live_sync/z3j_ops.rs:17:15\n   |\n17 | pub(crate) fn on_err<T, E>(value: Result<T, E>, f: impl FnOnce(E)) {\n   |               ^^^^^^\n\nwarning: `ha-ui` (lib test) generated 64 warnings (run `cargo fix --lib -p ha-ui --tests` to apply 61 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/ha_ui-065608649c825b2c)\n",
+    "ran_at": "2026-12-22T05:50:29Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/z3j-live-sync-zero-branch.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: Z3J: live_sync orchestration files are @chip:circuit-pure zero-branch\nok 1 - Z3J: live_sync orchestration files are @chip:circuit-pure zero-branch\n  ---\n  duration_ms: 4194.15525\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4271.855542\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T05:50:34Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 636,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "circuit_pure_files": 142,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 221,
+    "sealed_refs": 8,
+    "indexed_files": 268,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 13,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T05:50:36Z",
+  "bug_bound_at": "2026-12-22T05:50:10Z",
+  "verified_at": "2026-12-22T05:50:36Z"
+}
