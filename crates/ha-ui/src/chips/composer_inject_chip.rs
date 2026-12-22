@@ -4,6 +4,8 @@
 //! targeted task ask/instruct pill, FIFO queued prompts Steer bar, input pill bar,
 //! 3-button origin dock, and multimodal + opt-in MCP + Provider/Model inject drawer.
 
+// @chip:circuit-pure
+
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
     render_bento_grid, render_chip_btn, render_dot_label, render_mcp_picker_chip,
@@ -16,6 +18,7 @@ use crate::ops::{
 };
 use crate::store::{QueuedPromptEntry, TargetTaskRef, UiV2AppStore};
 use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::operators::mux;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
 #[derive(Debug, Clone, Copy)]
@@ -97,11 +100,15 @@ pub fn resolve_v2_submit_mode(explicit_mode: Option<&str>, default_busy_mode: &s
     let is_other = !is_explicit_steer && !is_explicit_queue;
     let default_is_queue = default_busy_mode == "queue";
     appsdk_table_engine::find_rule(V2_SUBMIT_MODE_RESOLUTION_TABLE, |r| {
-        let match_explicit = match r.explicit_mode {
-            Some("steer") => is_explicit_steer,
-            Some("queue") => is_explicit_queue,
-            _ => r.explicit_is_other && is_other,
-        };
+        let match_explicit = mux::mux2(
+            r.explicit_mode == Some("steer"),
+            is_explicit_steer,
+            mux::mux2(
+                r.explicit_mode == Some("queue"),
+                is_explicit_queue,
+                r.explicit_is_other && is_other,
+            ),
+        );
         match_explicit && r.default_is_queue.is_none_or(|v| v == default_is_queue)
     })
     .ok()
@@ -132,38 +139,49 @@ pub struct ComposerDockViewModel<'a> {
 
 fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>, String> {
     let active_session_label = store.session_display_label(&store.active_agent_key);
-    let active_scope_label = match store.scene {
-        PrimaryScene::CeoOriginHome => format!("主页 · {active_session_label}"),
-        PrimaryScene::ProjectExplicitSession => active_session_label.clone(),
-        PrimaryScene::ImplicitReadonlyDrill => "任务详情只读视图".to_string(),
-    };
-    let drill_owner_session = if store.scene == PrimaryScene::ImplicitReadonlyDrill {
-        store
-            .active_drill_task_id
-            .as_deref()
-            .and_then(|tid| {
-                store
-                    .task_details
-                    .get(tid)
-                    .and_then(|d| d.agent_key.as_deref())
-                    .or_else(|| {
-                        store
-                            .sse_store
-                            .get_task(tid)
-                            .and_then(|t| t.agent_key.as_deref())
-                    })
-            })
-            .filter(|s| !s.is_empty())
-    } else {
-        None
-    };
+    let active_scope_label = mux::priority_mux_owned(
+        [
+            (store.scene == PrimaryScene::CeoOriginHome, format!("主页 · {active_session_label}")),
+            (
+                store.scene == PrimaryScene::ProjectExplicitSession,
+                active_session_label.clone(),
+            ),
+        ],
+        "任务详情只读视图".to_string(),
+    );
+    let drill_owner_session = mux::mux2_lazy(
+        store.scene == PrimaryScene::ImplicitReadonlyDrill,
+        store,
+        |store| {
+            store
+                .active_drill_task_id
+                .as_deref()
+                .and_then(|tid| {
+                    store
+                        .task_details
+                        .get(tid)
+                        .and_then(|d| d.agent_key.as_deref())
+                        .or_else(|| {
+                            store
+                                .sse_store
+                                .get_task(tid)
+                                .and_then(|t| t.agent_key.as_deref())
+                        })
+                })
+                .filter(|s| !s.is_empty())
+        },
+        |_| None,
+    );
     let drill_owner_label = drill_owner_session.map(|ak| store.session_display_label(ak));
     let limit = store.provider_model.context_limit_tokens;
-    let context_pct = if limit == 0 {
-        0
-    } else {
-        (u64::from(store.provider_model.context_used_tokens) * 100 / u64::from(limit)).min(100)
-    };
+    let context_pct = mux::mux2_lazy(
+        limit == 0,
+        limit,
+        |_| 0,
+        |limit| {
+            (u64::from(store.provider_model.context_used_tokens) * 100 / u64::from(limit)).min(100)
+        },
+    );
     Ok(ComposerDockViewModel {
         scene: store.scene,
         active_session_label,
@@ -185,128 +203,187 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
     })
 }
 
+fn drill_jump_btn(ak: Option<&str>, lbl: Option<&str>) -> String {
+    mux::mux_opt_lazy(
+        ak,
+        |ak| {
+            mux::mux_opt_lazy(
+                lbl,
+                |lbl| {
+                    render_chip_btn(&ChipBtn::attr(
+                        &format!("跳转至 {lbl} 发指令 ↗"),
+                        "data-select-session",
+                        ak,
+                        true,
+                    ))
+                },
+                || {
+                    render_chip_btn(&ChipBtn::attr(
+                        "跳转至所属会话发指令 ↗",
+                        "data-select-session",
+                        ak,
+                        true,
+                    ))
+                },
+            )
+        },
+        || {
+            render_chip_btn(&ChipBtn::attr(
+                "← 返回上一会话发指令",
+                "data-ui-act",
+                "exit-drill",
+                true,
+            ))
+        },
+    )
+}
+
+fn emit_composer_drill_lock(vm: &ComposerDockViewModel<'_>) -> String {
+    let jump_btn = drill_jump_btn(vm.drill_owner_session, vm.drill_owner_label.as_deref());
+    format!(
+        r#"<div class="readonly-composer-lock" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:16px;background:#141414;color:#b8b8b8;font-size:12.5px;"><span>当前为任务详情与审计轨迹视图</span>{jump_btn}</div>"#
+    )
+}
+
+fn emit_composer_input_bar(vm: &ComposerDockViewModel<'_>) -> String {
+    let placeholder = mux::mux2_owned(
+        vm.scene == PrimaryScene::CeoOriginHome,
+        format!(
+            "向 {} 下达跨项目指令、粘贴截图或输入 /compact...",
+            vm.active_session_label
+        ),
+        format!(
+            "向 {} 发送需求、粘贴截图或 / 斜杠命令...",
+            vm.active_session_label
+        ),
+    );
+    let voice_dot = mux::mux2(
+        vm.voice_listening,
+        DotSemantic::Normal,
+        DotSemantic::None,
+    );
+    let inject_title = mux::mux2_owned(
+        vm.selected_mcp_servers.is_empty(),
+        format!("多模态图片、按需 MCP 与模型上下文 ({}%)", vm.context_pct),
+        format!(
+            "多模态图片、MCP ({} 项已选) 与模型上下文 ({}%)",
+            vm.selected_mcp_servers.len(),
+            vm.context_pct
+        ),
+    );
+    let alt = lookup_v2_busy_secondary_action(vm.busy_input_mode);
+    let send_title = alt.send_title;
+    format!(
+        r#"<div class="composer-pill-bar" style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:24px;background:#161616;border:1px solid rgba(255,255,255,0.11);"><button type="button" class="corner-circle-btn" data-route="nav.composer_inject" title="{}" aria-label="展开多模态、按需 MCP 与模型注入">＋</button><input type="text" id="ha-composer-input" class="composer-text-input" value="{}" placeholder="{}" autocomplete="off" style="flex:1;min-width:0;background:transparent;border:none;color:#ffffff;font-size:14px;outline:none;" /><button type="button" class="corner-circle-btn" data-ui-act="toggle-voice" aria-label="语音输入">{}</button><button type="button" class="composer-alt-mode-btn" data-ui-act="{}" title="{}" aria-label="{}">{}</button><button type="button" class="corner-circle-btn is-send" data-ui-act="submit-prompt" title="{}" style="background:#ffffff;color:#000000;font-weight:700;" aria-label="发送">↑</button></div>"#,
+        escape_html(&inject_title),
+        escape_html(vm.draft),
+        escape_html(&placeholder),
+        render_icon_svg(IconId::VoiceWave, 16, voice_dot),
+        alt.act,
+        escape_html(alt.title),
+        escape_html(alt.title),
+        alt.label,
+        escape_html(send_title),
+    )
+}
+
 fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, String> {
     let mut out = String::with_capacity(3800);
     out.push_str(r#"<footer class="ha-composer-zone" aria-label="指令输入与四角底栏">"#);
 
-    if vm.slash_menu_open {
-        let popup_html = if vm.is_ceo_agent {
-            r#"<div class="slash-popup group-box" style="margin-bottom:8px;"><button type="button" class="group-item" data-slash-cmd="/side"><strong>/side</strong><span style="font-size:11.5px;color:#a0a0a0;">开启 CEO 子规划会话（主会话不受影响）</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">重置当前 CEO 会话上下文</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空当前会话排队队列、已选 MCP、附图与引用锚点</span></button></div>"#
-        } else if vm.is_multi_session_agent {
-            r#"<div class="slash-popup group-box" style="margin-bottom:8px;"><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">开启新会话（旧会话保留在列表中）</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空当前会话排队队列、已选 MCP、附图与引用锚点</span></button></div>"#
-        } else {
-            r#"<div class="slash-popup group-box" style="margin-bottom:8px;"><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">开启全新主会话轮次</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空排队队列、已选 MCP、附图与引用锚点</span></button></div>"#
-        };
-        out.push_str(popup_html);
-    }
+    let slash_popup_html = mux::mux2(
+        vm.is_ceo_agent,
+        r#"<div class="slash-popup group-box" style="margin-bottom:8px;"><button type="button" class="group-item" data-slash-cmd="/side"><strong>/side</strong><span style="font-size:11.5px;color:#a0a0a0;">开启 CEO 子规划会话（主会话不受影响）</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">重置当前 CEO 会话上下文</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空当前会话排队队列、已选 MCP、附图与引用锚点</span></button></div>"#,
+        mux::mux2(
+            vm.is_multi_session_agent,
+            r#"<div class="slash-popup group-box" style="margin-bottom:8px;"><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">开启新会话（旧会话保留在列表中）</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空当前会话排队队列、已选 MCP、附图与引用锚点</span></button></div>"#,
+            r#"<div class="slash-popup group-box" style="margin-bottom:8px;"><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">开启全新主会话轮次</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空排队队列、已选 MCP、附图与引用锚点</span></button></div>"#,
+        ),
+    );
+    out.push_str(mux::mux2(vm.slash_menu_open, slash_popup_html, ""));
 
     out.push_str(&render_selected_mcp_pills_bar(vm.selected_mcp_servers));
 
-    if vm.pending_image_count > 0 {
-        out.push_str(&format!(
-            r#"<div class="target-ref-pill" style="display:flex;align-items:center;justify-content:space-between;padding:6px 11px;margin-bottom:7px;border-radius:10px;background:#1c1c1c;font-size:12px;color:#ffffff;"><span>{}</span><button type="button" class="text-link-mini" data-ui-act="clear-images">移除附图 ×</button></div>"#,
-            render_dot_label(
-                DotSemantic::Normal,
-                &format!("已附 {} 张图片/截图（随下一条指令直传）", vm.pending_image_count),
-                true
-            )
-        ));
-    }
-
-    if !vm.queued_prompts.is_empty() {
-        let mut bar_btns = String::new();
-        if let Some(first) = vm.queued_items.first() {
-            let (op_s, op_d) = (format!("chat_queue:{}:steer", first.id), format!("chat_queue:{}:delete", first.id));
-            bar_btns.push_str(&render_chip_btn(&ChipBtn::bop("立即插队", &op_s, None, false)));
-            bar_btns.push_str(&render_chip_btn(&ChipBtn::bop("×", &op_d, None, false)));
-        }
-        let merge_lbl = format!("合并 Steer ({})", vm.queued_prompts.len());
-        bar_btns.push_str(&render_chip_btn(&ChipBtn::attr(&merge_lbl, "data-ui-act", "merge-steer-queue", true)));
-        out.push_str(&format!(
-            r#"<div class="queued-steer-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;margin-bottom:8px;border-radius:12px;background:#161616;border:1px solid rgba(255,255,255,0.09);font-size:12px;"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{} · 「{}」</span><div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">{bar_btns}</div></div>"#,
-            render_dot_label(DotSemantic::Normal, "排队待发", true),
-            escape_html(&vm.queued_prompts[0]),
-        ));
-    }
-
-    if let Some(tref) = vm.target_ref {
-        let mode_lbl = if tref.mode == "ask" {
-            "定向询问"
-        } else {
-            "定向指示"
-        };
-        out.push_str(&format!(
-            r#"<div class="target-ref-pill" style="display:flex;align-items:center;justify-content:space-between;padding:6px 11px;margin-bottom:7px;border-radius:10px;background:#1c1c1c;font-size:12px;color:#ffffff;"><span><strong>[{mode_lbl}]</strong> {}</span><button type="button" class="text-link-mini" data-ui-act="clear-target-ref">取消 ×</button></div>"#,
-            escape_html(&tref.title)
-        ));
-    }
-
-    if vm.scene == PrimaryScene::ImplicitReadonlyDrill {
-        let jump_btn = match (vm.drill_owner_session, vm.drill_owner_label.as_deref()) {
-            (Some(ak), Some(lbl)) => render_chip_btn(&ChipBtn::attr(&format!("跳转至 {lbl} 发指令 ↗"), "data-select-session", ak, true)),
-            (Some(ak), None) => render_chip_btn(&ChipBtn::attr("跳转至所属会话发指令 ↗", "data-select-session", ak, true)),
-            _ => render_chip_btn(&ChipBtn::attr("← 返回上一会话发指令", "data-ui-act", "exit-drill", true)),
-        };
-        out.push_str(&format!(
-            r#"<div class="readonly-composer-lock" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:16px;background:#141414;color:#b8b8b8;font-size:12.5px;"><span>当前为任务详情与审计轨迹视图</span>{jump_btn}</div>"#
-        ));
-    } else {
-        let placeholder = if vm.scene == PrimaryScene::CeoOriginHome {
+    out.push_str(&mux::mux2_lazy(
+        vm.pending_image_count > 0,
+        vm.pending_image_count,
+        |n| {
             format!(
-                "向 {} 下达跨项目指令、粘贴截图或输入 /compact...",
-                vm.active_session_label
+                r#"<div class="target-ref-pill" style="display:flex;align-items:center;justify-content:space-between;padding:6px 11px;margin-bottom:7px;border-radius:10px;background:#1c1c1c;font-size:12px;color:#ffffff;"><span>{}</span><button type="button" class="text-link-mini" data-ui-act="clear-images">移除附图 ×</button></div>"#,
+                render_dot_label(
+                    DotSemantic::Normal,
+                    &format!("已附 {n} 张图片/截图（随下一条指令直传）"),
+                    true
+                )
             )
-        } else {
-            format!(
-                "向 {} 发送需求、粘贴截图或 / 斜杠命令...",
-                vm.active_session_label
-            )
-        };
-        let voice_dot = if vm.voice_listening {
-            DotSemantic::Normal
-        } else {
-            DotSemantic::None
-        };
-        let inject_title = if vm.selected_mcp_servers.is_empty() {
-            format!("多模态图片、按需 MCP 与模型上下文 ({}%)", vm.context_pct)
-        } else {
-            format!(
-                "多模态图片、MCP ({} 项已选) 与模型上下文 ({}%)",
-                vm.selected_mcp_servers.len(),
-                vm.context_pct
-            )
-        };
-        let alt = lookup_v2_busy_secondary_action(vm.busy_input_mode);
-        let send_title = alt.send_title;
-        out.push_str(&format!(
-            r#"<div class="composer-pill-bar" style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:24px;background:#161616;border:1px solid rgba(255,255,255,0.11);"><button type="button" class="corner-circle-btn" data-route="nav.composer_inject" title="{}" aria-label="展开多模态、按需 MCP 与模型注入">＋</button><input type="text" id="ha-composer-input" class="composer-text-input" value="{}" placeholder="{}" autocomplete="off" style="flex:1;min-width:0;background:transparent;border:none;color:#ffffff;font-size:14px;outline:none;" /><button type="button" class="corner-circle-btn" data-ui-act="toggle-voice" aria-label="语音输入">{}</button><button type="button" class="composer-alt-mode-btn" data-ui-act="{}" title="{}" aria-label="{}">{}</button><button type="button" class="corner-circle-btn is-send" data-ui-act="submit-prompt" title="{}" style="background:#ffffff;color:#000000;font-weight:700;" aria-label="发送">↑</button></div>"#,
-            escape_html(&inject_title),
-            escape_html(vm.draft),
-            escape_html(&placeholder),
-            render_icon_svg(IconId::VoiceWave, 16, voice_dot),
-            alt.act,
-            escape_html(alt.title),
-            escape_html(alt.title),
-            alt.label,
-            escape_html(send_title),
-        ));
-    }
+        },
+        |_| String::new(),
+    ));
 
-    let home_active = if vm.scene == PrimaryScene::CeoOriginHome {
-        " is-active"
-    } else {
-        ""
-    };
+    out.push_str(&mux::mux2_lazy(
+        vm.queued_prompts.is_empty(),
+        &vm,
+        |_| String::new(),
+        |vm| {
+            let mut bar_btns = mux::mux_opt_lazy(
+                vm.queued_items.first(),
+                |first| {
+                    let (op_s, op_d) = (
+                        format!("chat_queue:{}:steer", first.id),
+                        format!("chat_queue:{}:delete", first.id),
+                    );
+                    format!(
+                        "{}{}",
+                        render_chip_btn(&ChipBtn::bop("立即插队", &op_s, None, false)),
+                        render_chip_btn(&ChipBtn::bop("×", &op_d, None, false))
+                    )
+                },
+                String::new,
+            );
+            let merge_lbl = format!("合并 Steer ({})", vm.queued_prompts.len());
+            bar_btns.push_str(&render_chip_btn(&ChipBtn::attr(
+                &merge_lbl,
+                "data-ui-act",
+                "merge-steer-queue",
+                true,
+            )));
+            format!(
+                r#"<div class="queued-steer-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;margin-bottom:8px;border-radius:12px;background:#161616;border:1px solid rgba(255,255,255,0.09);font-size:12px;"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{} · 「{}」</span><div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">{bar_btns}</div></div>"#,
+                render_dot_label(DotSemantic::Normal, "排队待发", true),
+                escape_html(&vm.queued_prompts[0]),
+            )
+        },
+    ));
+
+    out.push_str(&mux::mux_opt_lazy(
+        vm.target_ref,
+        |tref| {
+            let mode_lbl = mux::mux2(tref.mode == "ask", "定向询问", "定向指示");
+            format!(
+                r#"<div class="target-ref-pill" style="display:flex;align-items:center;justify-content:space-between;padding:6px 11px;margin-bottom:7px;border-radius:10px;background:#1c1c1c;font-size:12px;color:#ffffff;"><span><strong>[{mode_lbl}]</strong> {}</span><button type="button" class="text-link-mini" data-ui-act="clear-target-ref">取消 ×</button></div>"#,
+                escape_html(&tref.title)
+            )
+        },
+        String::new,
+    ));
+
+    out.push_str(&mux::mux2_owned(
+        vm.scene == PrimaryScene::ImplicitReadonlyDrill,
+        emit_composer_drill_lock(&vm),
+        emit_composer_input_bar(&vm),
+    ));
+
+    let home_active = mux::mux2(vm.scene == PrimaryScene::CeoOriginHome, " is-active", "");
     out.push_str(&format!(
         r#"<nav class="bottom-origin-dock" aria-label="底部三键空间导航" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding:2px 4px;"><button type="button" class="origin-dock-btn{home_active}" data-route="nav.home_ceo" title="回到默认主页 CEO">{}<span>CEO 主页</span></button><button type="button" class="scope-whisper-pill" data-route="nav.left_spaces" title="切换项目或会话"><span>{}</span></button><button type="button" class="origin-dock-btn" data-route="nav.bento_hub" title="打开工作台百宝箱">{}<span>面板</span></button></nav></footer>"#,
         render_icon_svg(
             IconId::CeoHome,
             16,
-            if vm.scene == PrimaryScene::CeoOriginHome {
-                DotSemantic::Normal
-            } else {
-                DotSemantic::None
-            }
+            mux::mux2(
+                vm.scene == PrimaryScene::CeoOriginHome,
+                DotSemantic::Normal,
+                DotSemantic::None,
+            )
         ),
         escape_html(&vm.active_scope_label),
         render_icon_svg(IconId::BentoGrid, 16, DotSemantic::None)
@@ -315,34 +392,54 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
     Ok(out)
 }
 
-#[derive(Clone, Copy)]
-pub enum ComposerSurfaceReq<'a> {
-    Dock(&'a UiV2AppStore),
-    InjectDrawer(&'a UiV2AppStore),
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ComposerSurfaceKind {
+    Dock,
+    InjectDrawer,
 }
 
-pub enum ValidatedComposerSurface<'a> {
-    Dock(ComposerDockViewModel<'a>),
-    InjectDrawer(&'a UiV2AppStore),
+#[derive(Clone, Copy)]
+pub struct ComposerSurfaceReq<'a> {
+    kind: ComposerSurfaceKind,
+    store: &'a UiV2AppStore,
+}
+
+impl<'a> ComposerSurfaceReq<'a> {
+    pub const fn dock(store: &'a UiV2AppStore) -> Self {
+        Self { kind: ComposerSurfaceKind::Dock, store }
+    }
+
+    pub const fn inject_drawer(store: &'a UiV2AppStore) -> Self {
+        Self { kind: ComposerSurfaceKind::InjectDrawer, store }
+    }
+}
+
+pub struct ValidatedComposerSurface<'a> {
+    dock_vm: Option<ComposerDockViewModel<'a>>,
+    store: &'a UiV2AppStore,
 }
 
 impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for ComposerSurfaceReq<'a> {
     type Output = ValidatedComposerSurface<'a>;
     fn guard(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<Self::Output, String> {
-        match req {
-            Self::Dock(store) => Ok(ValidatedComposerSurface::Dock(project_composer_vm(store)?)),
-            Self::InjectDrawer(store) => Ok(ValidatedComposerSurface::InjectDrawer(store)),
-        }
+        let dock_vm = mux::mux2_lazy(
+            req.kind == ComposerSurfaceKind::Dock,
+            req.store,
+            |store| project_composer_vm(store).map(Some),
+            |_| Ok(None),
+        )?;
+        Ok(ValidatedComposerSurface { dock_vm, store: req.store })
     }
 }
 
 impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedComposerSurface<'a> {
     type Output = String;
     fn project(_cold: &UiV2ChipPolicyTable, vm: Self) -> Result<String, String> {
-        match vm {
-            Self::Dock(dvm) => emit_composer_dock_html(dvm),
-            Self::InjectDrawer(store) => Ok(emit_composer_inject_drawer_html(store)),
-        }
+        mux::mux_opt_lazy(
+            vm.dock_vm,
+            emit_composer_dock_html,
+            || Ok(emit_composer_inject_drawer_html(vm.store)),
+        )
     }
 }
 
@@ -374,14 +471,14 @@ pub fn ui_v2_composer_inject_circuit<'a>(
 
 pub fn render_composer_dock_chip(store: &UiV2AppStore) -> Result<String, String> {
     ui_v2_composer_inject_circuit()
-        .run(&UI_V2_CHIP_POLICY_TABLE, ComposerSurfaceReq::Dock(store))
+        .run(&UI_V2_CHIP_POLICY_TABLE, ComposerSurfaceReq::dock(store))
 }
 
 pub fn render_composer_inject_drawer_chip(store: &UiV2AppStore) -> String {
     ui_v2_composer_inject_circuit()
         .run(
             &UI_V2_CHIP_POLICY_TABLE,
-            ComposerSurfaceReq::InjectDrawer(store),
+            ComposerSurfaceReq::inject_drawer(store),
         )
         .unwrap_or_default()
 }
@@ -406,18 +503,13 @@ fn emit_composer_inject_drawer_html(store: &UiV2AppStore) -> String {
         },
     ];
     let is_steer = store.busy_input_mode == "steer";
-    let next_mode = if is_steer { "queue" } else { "steer" };
+    let next_mode = mux::mux2(is_steer, "queue", "steer");
     let busy_rows = vec![PlanarGroupRow {
         leading_icon: None,
         title: "Agent 忙碌时追加指令策略".into(),
         subtitle: Some("Queue 排队顺序执行 · Steer 实时热插队转向".into()),
         trailing_text: Some(
-            if is_steer {
-                "当前：Steer 插队 ›"
-            } else {
-                "当前：Queue 排队 ›"
-            }
-            .into(),
+            mux::mux2(is_steer, "当前：Steer 插队 ›", "当前：Queue 排队 ›").into(),
         ),
         trailing_dot: DotSemantic::Normal,
         action_attr: Some(("data-bop-busy".into(), next_mode.into())),

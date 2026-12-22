@@ -18,6 +18,8 @@
 //!   - `Stats`: Live `/api/stats/usage` Token KPIs & per-model breakdown + hardware node CPU/RAM metrics + Provider health probe + Low-power mode;
 //! - Sub-drawers for `MediaPreview`, `HtmlPreview`, `MarkdownPreview`, and `ChangesDiff`.
 
+// @chip:circuit-pure
+
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
     render_batch_triage_list, render_bento_grid, render_chip_btn, render_count_pill,
@@ -39,6 +41,7 @@ use crate::ops::{
 };
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::mux;
 use crate::store::UiV2AppStore;
 use ha_types::{SubagentRole, TaskSnapshot, TaskStatus};
 use std::collections::BTreeMap;
@@ -112,20 +115,50 @@ fn project_panels_kind(store: &UiV2AppStore) -> Result<PanelsDrawerInput<'_>, St
 
 fn emit_panels_html(input: PanelsDrawerInput<'_>) -> Result<String, String> {
     let store = input.store;
-    match input.kind {
-        DrawerKind::BentoHub => Ok(render_bento_hub(store)),
-        DrawerKind::MediaPreview => Ok(render_media_preview(store)),
-        DrawerKind::HtmlPreview => Ok(render_html_preview(store)),
-        DrawerKind::MarkdownPreview => Ok(render_markdown_preview(store)),
-        DrawerKind::ChangesDiff => Ok(render_changes_diff_drawer(store)),
-        _ => Ok(render_tabbed_panel(store, &store.drawer.active_panel_tab)),
-    }
+    let kind = input.kind;
+    Ok(mux::mux2_lazy(
+        kind == DrawerKind::BentoHub,
+        (),
+        |_| render_bento_hub(store),
+        |_| {
+            mux::mux2_lazy(
+                kind == DrawerKind::MediaPreview,
+                (),
+                |_| render_media_preview(store),
+                |_| {
+                    mux::mux2_lazy(
+                        kind == DrawerKind::HtmlPreview,
+                        (),
+                        |_| render_html_preview(store),
+                        |_| {
+                            mux::mux2_lazy(
+                                kind == DrawerKind::MarkdownPreview,
+                                (),
+                                |_| render_markdown_preview(store),
+                                |_| {
+                                    mux::mux2_lazy(
+                                        kind == DrawerKind::ChangesDiff,
+                                        (),
+                                        |_| render_changes_diff_drawer(store),
+                                        |_| {
+                                            render_tabbed_panel(
+                                                store,
+                                                &store.drawer.active_panel_tab,
+                                            )
+                                        },
+                                    )
+                                },
+                            )
+                        },
+                    )
+                },
+            )
+        },
+    ))
 }
 
 fn scoped_tasks_for_panel(store: &UiV2AppStore) -> Vec<&TaskSnapshot> {
-    let is_global_scope = store.scene == PrimaryScene::CeoOriginHome
-        || store.active_agent_key.starts_with("global:")
-        || store.active_project_id.is_empty();
+    let is_global_scope = is_global_panel_scope(store);
     store
         .sse_store
         .tasks()
@@ -136,6 +169,12 @@ fn scoped_tasks_for_panel(store: &UiV2AppStore) -> Vec<&TaskSnapshot> {
                 || t.agent_key.as_deref() == Some(store.active_agent_key.as_str())
         })
         .collect()
+}
+
+fn is_global_panel_scope(store: &UiV2AppStore) -> bool {
+    store.scene == PrimaryScene::CeoOriginHome
+        || store.active_agent_key.starts_with("global:")
+        || store.active_project_id.is_empty()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,10 +195,99 @@ struct CeoPulseProjectView<'a> {
     active_tasks: Vec<&'a TaskSnapshot>,
 }
 
-fn render_ceo_overview_pulse_tiles(store: &UiV2AppStore) -> String {
-    if store.projects.is_empty() {
-        return String::new();
+fn ceo_pulse_tile_key(id: &str) -> String {
+    format!("ceo_proj_tile:{id}")
+}
+
+fn render_ceo_active_projects(
+    store: &UiV2AppStore,
+    active_projects: &[CeoPulseProjectView<'_>],
+) -> String {
+    let mut out = String::from(r#"<div class="ceo-tile-grid">"#);
+    for p in active_projects {
+        let is_alert = p.bucket == CeoPulseBucket::Alert;
+        let tile_key = ceo_pulse_tile_key(p.id);
+        let is_open = store.folds.is_open(&tile_key);
+        let state_cls = mux::mux2(is_alert, "is-alert", "is-live");
+        let expanded_cls = mux::mux2(is_open, " is-expanded", "");
+        let dot_cls = mux::mux2(is_alert, "alert", "live");
+        let chevron = mux::mux2(is_open, "收起 ▴", "展开 ▾");
+        let mut badges = mux::mux2_owned(
+            p.approval_count > 0,
+            format!(
+                r#"<span class="ceo-tile-pill is-alert">{} 待审</span>"#,
+                p.approval_count
+            ),
+            String::new(),
+        );
+        badges.push_str(&mux::mux2_owned(
+            p.running_count > 0,
+            format!(
+                r#"<span class="ceo-tile-pill is-live">{} 运行</span>"#,
+                p.running_count
+            ),
+            String::new(),
+        ));
+        out.push_str(&format!(
+            r#"<button type="button" class="ceo-proj-tile {state_cls}{expanded_cls}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="ceo-tile-head"><span class="dot {dot_cls}"></span><span class="ceo-tile-name">{}</span></span><span class="ceo-tile-summary">{}</span><span class="ceo-tile-foot"><span class="ceo-tile-pills">{badges}</span><span class="ceo-tile-caret">{chevron}</span></span></button>"#,
+            escape_html(&tile_key),
+            escape_html(&p.name),
+            escape_html(&p.summary_line),
+        ));
     }
+    out.push_str("</div>");
+
+    let expanded_proj = active_projects
+        .iter()
+        .filter(|p| store.folds.is_open(&ceo_pulse_tile_key(p.id)))
+        .last();
+    out.push_str(&mux::mux_opt_lazy(
+        expanded_proj,
+        |ep| {
+            let is_alert = ep.bucket == CeoPulseBucket::Alert;
+            let dot_cls = mux::mux2(is_alert, "alert", "live");
+            let tile_key = ceo_pulse_tile_key(ep.id);
+            let mut drawer = format!(
+                r#"<div class="ceo-tile-drawer" data-expanded-project="{}"><div class="ceo-tile-drawer-head"><span class="pulse-proj-name"><span class="dot {dot_cls}"></span><span>{}</span><span class="node-state">{}</span></span><span class="ceo-tile-drawer-actions"><button type="button" class="text-link" data-select-project="{}">进入原项目 ›</button><button type="button" class="text-link-mini" data-toggle-fold="{}">收起</button></span></div>"#,
+                escape_html(ep.id),
+                escape_html(&ep.name),
+                escape_html(&ep.status_text),
+                escape_html(ep.id),
+                escape_html(&tile_key),
+            );
+            drawer.push_str(&mux::mux2_lazy(
+                ep.approval_count > 0,
+                (),
+                |_| {
+                    format!(
+                        r#"<div class="ceo-tile-approval-proj"><span><span class="dot alert"></span> 原项目有 {} 项待审批（归属该项目，CEO 仅做投影）</span><button type="button" class="text-link" data-select-project="{}">前往原项目审批 ›</button></div>"#,
+                        ep.approval_count,
+                        escape_html(ep.id),
+                    )
+                },
+                |_| String::new(),
+            ));
+            drawer.push_str(&mux::mux2_lazy(
+                !ep.active_tasks.is_empty(),
+                (),
+                |_| {
+                    let tree = build_task_tree_nodes(&ep.active_tasks);
+                    render_live_task_tree_html_with_runtime(&tree, false, &store.task_runtime_status)
+                },
+                |_| {
+                    r#"<div class="ceo-tile-empty">暂无实时运行任务树，点击右上角进入原项目查看</div>"#
+                        .to_string()
+                },
+            ));
+            drawer.push_str("</div>");
+            drawer
+        },
+        String::new,
+    ));
+    out
+}
+
+fn render_ceo_overview_pulse_tiles_inner(store: &UiV2AppStore) -> String {
     let all_tasks: Vec<&TaskSnapshot> = store.sse_store.tasks().values().collect();
     let total_projected_approvals_count = store.total_projected_approval_count();
     let mut alert_list: Vec<(usize, CeoPulseProjectView<'_>)> = Vec::new();
@@ -190,53 +318,69 @@ fn render_ceo_overview_pulse_tiles(store: &UiV2AppStore) -> String {
             .find(|t| classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention)
             .or_else(|| p_active.iter().copied().find(|t| t.parent_task_id.is_none()))
             .or_else(|| p_active.first().copied());
-        let summary_line = match lead_task {
-            Some(t) if !t.title.trim().is_empty() => t.title.trim().to_string(),
-            _ if approval_count > 0 => format!("原项目有 {approval_count} 项待审批"),
-            _ if running_count > 0 => format!("{running_count} 个任务推进中"),
-            _ => "当前无运行任务".to_string(),
-        };
+        let summary_line = mux::mux_opt_lazy(
+            lead_task.filter(|t| !t.title.trim().is_empty()),
+            |t| t.title.trim().to_string(),
+            || {
+                mux::mux2_owned(
+                    approval_count > 0,
+                    format!("原项目有 {approval_count} 项待审批"),
+                    mux::mux2_owned(
+                        running_count > 0,
+                        format!("{running_count} 个任务推进中"),
+                        "当前无运行任务".to_string(),
+                    ),
+                )
+            },
+        );
 
-        if approval_count > 0 {
-            alert_list.push((
-                approval_count,
-                CeoPulseProjectView {
-                    id: &p.id,
-                    name: p.name.clone(),
-                    bucket: CeoPulseBucket::Alert,
-                    status_text: format!("{approval_count} 待审"),
-                    summary_line,
-                    running_count,
-                    approval_count,
-                    active_tasks: p_active,
-                },
-            ));
-        } else if running_count > 0 {
-            live_list.push((
-                running_count,
-                CeoPulseProjectView {
-                    id: &p.id,
-                    name: p.name.clone(),
-                    bucket: CeoPulseBucket::Live,
-                    status_text: format!("{running_count} 运行中"),
-                    summary_line,
-                    running_count,
-                    approval_count: 0,
-                    active_tasks: p_active,
-                },
-            ));
-        } else {
-            idle_list.push(CeoPulseProjectView {
-                id: &p.id,
-                name: p.name.clone(),
-                bucket: CeoPulseBucket::Idle,
-                status_text: "空闲".to_string(),
-                summary_line,
-                running_count: 0,
-                approval_count: 0,
-                active_tasks: Vec::new(),
-            });
-        }
+        let alert_view = CeoPulseProjectView {
+            id: &p.id,
+            name: p.name.clone(),
+            bucket: CeoPulseBucket::Alert,
+            status_text: format!("{approval_count} 待审"),
+            summary_line: summary_line.clone(),
+            running_count,
+            approval_count,
+            active_tasks: p_active.clone(),
+        };
+        alert_list.extend(mux::mux2_owned(
+            approval_count > 0,
+            vec![(approval_count, alert_view)],
+            Vec::new(),
+        ));
+
+        let live_view = CeoPulseProjectView {
+            id: &p.id,
+            name: p.name.clone(),
+            bucket: CeoPulseBucket::Live,
+            status_text: format!("{running_count} 运行中"),
+            summary_line: summary_line.clone(),
+            running_count,
+            approval_count: 0,
+            active_tasks: p_active.clone(),
+        };
+        live_list.extend(mux::mux2_owned(
+            approval_count == 0 && running_count > 0,
+            vec![(running_count, live_view)],
+            Vec::new(),
+        ));
+
+        let idle_view = CeoPulseProjectView {
+            id: &p.id,
+            name: p.name.clone(),
+            bucket: CeoPulseBucket::Idle,
+            status_text: "空闲".to_string(),
+            summary_line,
+            running_count: 0,
+            approval_count: 0,
+            active_tasks: Vec::new(),
+        };
+        idle_list.extend(mux::mux2_owned(
+            approval_count == 0 && running_count == 0,
+            vec![idle_view],
+            Vec::new(),
+        ));
     }
 
     alert_list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
@@ -246,181 +390,144 @@ fn render_ceo_overview_pulse_tiles(store: &UiV2AppStore) -> String {
     active_projects.extend(alert_list.into_iter().map(|(_, v)| v));
     active_projects.extend(live_list.into_iter().map(|(_, v)| v));
 
-    let pulse_right = if total_projected_approvals_count > 0 {
+    let pulse_right = mux::mux2_owned(
+        total_projected_approvals_count > 0,
         format!(
             r#"<button type="button" class="text-link" data-route="nav.ceo_pulse">待审投影 {total_projected_approvals_count} 项 ›</button>"#
-        )
-    } else {
+        ),
         r#"<button type="button" class="text-link" data-goto-panel="board">看板 ›</button>"#
-            .to_string()
-    };
+            .to_string(),
+    );
     let mut out = format!(
         r#"<section class="tree-block" aria-label="项目实时态势"><div class="section-head"><span class="section-head-title">项目实时态势</span>{pulse_right}</div>"#
     );
+    out.push_str(&mux::mux2_lazy(
+        active_projects.is_empty(),
+        (),
+        |_| String::new(),
+        |_| render_ceo_active_projects(store, &active_projects),
+    ));
 
-    if !active_projects.is_empty() {
-        let mut expanded_proj: Option<&CeoPulseProjectView<'_>> = None;
-        out.push_str(r#"<div class="ceo-tile-grid">"#);
-        for p in &active_projects {
-            let is_alert = p.bucket == CeoPulseBucket::Alert;
-            let tile_key = format!("ceo_proj_tile:{}", p.id);
-            let is_open = store.folds.is_open(&tile_key);
-            if is_open {
-                expanded_proj = Some(p);
-            }
-            let state_cls = if is_alert { "is-alert" } else { "is-live" };
-            let expanded_cls = if is_open { " is-expanded" } else { "" };
-            let dot_cls = if is_alert { "alert" } else { "live" };
-            let chevron = if is_open { "收起 ▴" } else { "展开 ▾" };
-            let mut badges = String::new();
-            if p.approval_count > 0 {
-                badges.push_str(&format!(
-                    r#"<span class="ceo-tile-pill is-alert">{} 待审</span>"#,
-                    p.approval_count
-                ));
-            }
-            if p.running_count > 0 {
-                badges.push_str(&format!(
-                    r#"<span class="ceo-tile-pill is-live">{} 运行</span>"#,
-                    p.running_count
-                ));
-            }
-            out.push_str(&format!(
-                r#"<button type="button" class="ceo-proj-tile {state_cls}{expanded_cls}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="ceo-tile-head"><span class="dot {dot_cls}"></span><span class="ceo-tile-name">{}</span></span><span class="ceo-tile-summary">{}</span><span class="ceo-tile-foot"><span class="ceo-tile-pills">{badges}</span><span class="ceo-tile-caret">{chevron}</span></span></button>"#,
-                escape_html(&tile_key),
-                escape_html(&p.name),
-                escape_html(&p.summary_line),
+    out.push_str(&mux::mux2_lazy(
+        idle_list.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            let idle_open = store.folds.is_open("ceo_idle_projects");
+            let mut idle_out = render_fold_trigger(
+                "ceo_idle_projects",
+                &format!("空闲项目（{} 个）", idle_list.len()),
+                idle_open,
+            );
+            idle_out.push_str(&mux::mux2_lazy(
+                idle_open,
+                (),
+                |_| {
+                    let mut children = String::from(r#"<div class="tree-children">"#);
+                    for p in &idle_list {
+                        children.push_str(&format!(
+                            r#"<div class="tree-branch edge-done"><button type="button" class="node-row" data-select-project="{}"><span class="node-main"><span class="dot idle"></span><span class="node-title is-done">{}</span></span><span class="node-state">进入 ›</span></button></div>"#,
+                            escape_html(p.id),
+                            escape_html(&p.name),
+                        ));
+                    }
+                    children.push_str("</div>");
+                    children
+                },
+                |_| String::new(),
             ));
-        }
-        out.push_str("</div>");
-
-        if let Some(ep) = expanded_proj {
-            let is_alert = ep.bucket == CeoPulseBucket::Alert;
-            let dot_cls = if is_alert { "alert" } else { "live" };
-            let tile_key = format!("ceo_proj_tile:{}", ep.id);
-            out.push_str(&format!(
-                r#"<div class="ceo-tile-drawer" data-expanded-project="{}"><div class="ceo-tile-drawer-head"><span class="pulse-proj-name"><span class="dot {dot_cls}"></span><span>{}</span><span class="node-state">{}</span></span><span class="ceo-tile-drawer-actions"><button type="button" class="text-link" data-select-project="{}">进入原项目 ›</button><button type="button" class="text-link-mini" data-toggle-fold="{}">收起</button></span></div>"#,
-                escape_html(ep.id),
-                escape_html(&ep.name),
-                escape_html(&ep.status_text),
-                escape_html(ep.id),
-                escape_html(&tile_key),
-            ));
-            if ep.approval_count > 0 {
-                out.push_str(&format!(
-                    r#"<div class="ceo-tile-approval-proj"><span><span class="dot alert"></span> 原项目有 {} 项待审批（归属该项目，CEO 仅做投影）</span><button type="button" class="text-link" data-select-project="{}">前往原项目审批 ›</button></div>"#,
-                    ep.approval_count,
-                    escape_html(ep.id),
-                ));
-            }
-            if !ep.active_tasks.is_empty() {
-                let tree = build_task_tree_nodes(&ep.active_tasks);
-                out.push_str(&render_live_task_tree_html_with_runtime(
-                    &tree,
-                    false,
-                    &store.task_runtime_status,
-                ));
-            } else {
-                out.push_str(
-                    r#"<div class="ceo-tile-empty">暂无实时运行任务树，点击右上角进入原项目查看</div>"#,
-                );
-            }
-            out.push_str("</div>");
-        }
-    }
-
-    if !idle_list.is_empty() {
-        let idle_open = store.folds.is_open("ceo_idle_projects");
-        out.push_str(&render_fold_trigger(
-            "ceo_idle_projects",
-            &format!("空闲项目（{} 个）", idle_list.len()),
-            idle_open,
-        ));
-        if idle_open {
-            out.push_str(r#"<div class="tree-children">"#);
-            for p in &idle_list {
-                out.push_str(&format!(
-                    r#"<div class="tree-branch edge-done"><button type="button" class="node-row" data-select-project="{}"><span class="node-main"><span class="dot idle"></span><span class="node-title is-done">{}</span></span><span class="node-state">进入 ›</span></button></div>"#,
-                    escape_html(p.id),
-                    escape_html(&p.name),
-                ));
-            }
-            out.push_str("</div>");
-        }
-    }
+            idle_out
+        },
+    ));
     out.push_str("</section>");
     out
 }
 
+fn render_ceo_overview_pulse_tiles(store: &UiV2AppStore) -> String {
+    mux::mux2_lazy(
+        store.projects.is_empty(),
+        (),
+        |_| String::new(),
+        |_| render_ceo_overview_pulse_tiles_inner(store),
+    )
+}
+
 fn render_bento_hub(store: &UiV2AppStore) -> String {
     let open_bugs = store.bugs.iter().filter(|b| !b.dispatched).count();
-    let bug_dot = if open_bugs > 0 {
-        DotSemantic::Abnormal
-    } else {
-        DotSemantic::Normal
-    };
+    let bug_dot = mux::mux2(
+        open_bugs > 0,
+        DotSemantic::Abnormal,
+        DotSemantic::Normal,
+    );
 
     let mut out = String::with_capacity(4400);
-    if store.scene == PrimaryScene::CeoOriginHome {
-        out.push_str(&render_sec_label("CEO 全局统筹百宝箱", "全局总控"));
-        let global_tiles = vec![
-            BentoTileSpec {
-                key: "overview".into(),
-                title: "Overview 全局态势".into(),
-                subtitle: "跨项目实时方块卡片与待审投影".into(),
-                icon: IconId::PanelOverview,
-                dot: DotSemantic::Normal,
-                action_hint: Some("查看 ›".into()),
-            },
-            BentoTileSpec {
-                key: "history".into(),
-                title: "任务历史".into(),
-                subtitle: "已收拢的完成与归档任务".into(),
-                icon: IconId::PanelBoard,
-                dot: DotSemantic::None,
-                action_hint: Some("查看 ›".into()),
-            },
-            BentoTileSpec {
-                key: "memory".into(),
-                title: "全局记忆中心".into(),
-                subtitle: format!("{} 条待 Reviewer 晋升", store.memory_candidates.len()),
-                icon: IconId::PanelMemory,
-                dot: DotSemantic::Normal,
-                action_hint: Some("审批 ›".into()),
-            },
-            BentoTileSpec {
-                key: "stats".into(),
-                title: "跨机算力与用量统计".into(),
-                subtitle: format!("{} 台主机在线 · Token 明细", store.hosts.len().max(1)),
-                icon: IconId::PanelStats,
-                dot: DotSemantic::Normal,
-                action_hint: Some("监控 ›".into()),
-            },
-            BentoTileSpec {
-                key: "inbox".into(),
-                title: "跨机通讯与目录".into(),
-                subtitle: "跨 Agent 消息 · 工作区 CRUD".into(),
-                icon: IconId::PanelInbox,
-                dot: DotSemantic::None,
-                action_hint: Some("管理 ›".into()),
-            },
-            BentoTileSpec {
-                key: "patrol".into(),
-                title: "全局 2h 定时巡检".into(),
-                subtitle: "看门狗与一键触发自愈".into(),
-                icon: IconId::PanelPatrol,
-                dot: DotSemantic::Normal,
-                action_hint: Some("查看 ›".into()),
-            },
-        ];
-        out.push_str(&render_bento_grid("data-goto-panel", &global_tiles));
-    }
+    out.push_str(&mux::mux2_lazy(
+        store.scene == PrimaryScene::CeoOriginHome,
+        (),
+        |_| {
+            let mut ceo_out = String::new();
+            ceo_out.push_str(&render_sec_label("CEO 全局统筹百宝箱", "全局总控"));
+            let global_tiles = vec![
+                BentoTileSpec {
+                    key: "overview".into(),
+                    title: "Overview 全局态势".into(),
+                    subtitle: "跨项目实时方块卡片与待审投影".into(),
+                    icon: IconId::PanelOverview,
+                    dot: DotSemantic::Normal,
+                    action_hint: Some("查看 ›".into()),
+                },
+                BentoTileSpec {
+                    key: "history".into(),
+                    title: "任务历史".into(),
+                    subtitle: "已收拢的完成与归档任务".into(),
+                    icon: IconId::PanelBoard,
+                    dot: DotSemantic::None,
+                    action_hint: Some("查看 ›".into()),
+                },
+                BentoTileSpec {
+                    key: "memory".into(),
+                    title: "全局记忆中心".into(),
+                    subtitle: format!("{} 条待 Reviewer 晋升", store.memory_candidates.len()),
+                    icon: IconId::PanelMemory,
+                    dot: DotSemantic::Normal,
+                    action_hint: Some("审批 ›".into()),
+                },
+                BentoTileSpec {
+                    key: "stats".into(),
+                    title: "跨机算力与用量统计".into(),
+                    subtitle: format!("{} 台主机在线 · Token 明细", store.hosts.len().max(1)),
+                    icon: IconId::PanelStats,
+                    dot: DotSemantic::Normal,
+                    action_hint: Some("监控 ›".into()),
+                },
+                BentoTileSpec {
+                    key: "inbox".into(),
+                    title: "跨机通讯与目录".into(),
+                    subtitle: "跨 Agent 消息 · 工作区 CRUD".into(),
+                    icon: IconId::PanelInbox,
+                    dot: DotSemantic::None,
+                    action_hint: Some("管理 ›".into()),
+                },
+                BentoTileSpec {
+                    key: "patrol".into(),
+                    title: "全局 2h 定时巡检".into(),
+                    subtitle: "看门狗与一键触发自愈".into(),
+                    icon: IconId::PanelPatrol,
+                    dot: DotSemantic::Normal,
+                    action_hint: Some("查看 ›".into()),
+                },
+            ];
+            ceo_out.push_str(&render_bento_grid("data-goto-panel", &global_tiles));
+            ceo_out
+        },
+        |_| String::new(),
+    ));
 
-    let proj_name = if store.active_project_id.is_empty() {
-        "全局工作台".to_string()
-    } else {
-        store.project_display_name(Some(&store.active_project_id), None)
-    };
+    let proj_name = mux::mux2_owned(
+        store.active_project_id.is_empty(),
+        "全局工作台".to_string(),
+        store.project_display_name(Some(&store.active_project_id), None),
+    );
     out.push_str(&render_sec_label_spaced(&format!("项目工作台面板（{proj_name}）"), "不中断对话", 12));
 
     let project_tiles = vec![
@@ -517,527 +624,706 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
     out
 }
 
-fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
-    let active_tab = if ALL_PANEL_TABS.iter().any(|t| t.key == raw_tab) {
-        raw_tab
-    } else {
-        "board"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoardLaneBucket {
+    Archived,
+    Attention,
+    Done,
+    Running,
+    Waiting,
+}
+
+fn classify_board_lane_bucket(t: &TaskSnapshot) -> BoardLaneBucket {
+    let timeline = classify_task_timeline_bucket(t);
+    let lane = project_task_board_lane(t);
+    mux::mux2(
+        timeline == TaskTimelineBucket::Archived || lane == BoardLaneId::Archived,
+        BoardLaneBucket::Archived,
+        mux::mux2(
+            timeline == TaskTimelineBucket::Attention,
+            BoardLaneBucket::Attention,
+            mux::mux2(
+                timeline == TaskTimelineBucket::History || lane == BoardLaneId::Completed,
+                BoardLaneBucket::Done,
+                mux::mux2(
+                    lane == BoardLaneId::ReadyForReview,
+                    BoardLaneBucket::Attention,
+                    mux::mux2(
+                        lane == BoardLaneId::Running,
+                        BoardLaneBucket::Running,
+                        BoardLaneBucket::Waiting,
+                    ),
+                ),
+            ),
+        ),
+    )
+}
+
+fn render_board_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> String {
+    let pick = |bucket: BoardLaneBucket| -> Vec<&TaskSnapshot> {
+        scoped_tasks
+            .iter()
+            .copied()
+            .filter(move |t| classify_board_lane_bucket(t) == bucket)
+            .collect()
     };
-    let mut out = String::with_capacity(6800);
-    out.push_str(&render_pill_tab_strip("data-goto-panel", ALL_PANEL_TABS, active_tab));
-    out.push_str(r#"<div class="panel-tab-body" style="margin-top:12px;">"#);
+    let attn_tasks = pick(BoardLaneBucket::Attention);
+    let run_tasks = pick(BoardLaneBucket::Running);
+    let wait_tasks = pick(BoardLaneBucket::Waiting);
+    let done_tasks = pick(BoardLaneBucket::Done);
+    let arch_tasks = pick(BoardLaneBucket::Archived);
 
-    let scoped_tasks = scoped_tasks_for_panel(store);
+    let mut out = String::new();
+    for (label, list, dot) in [
+        (
+            "待拍板 / 阻塞",
+            &attn_tasks,
+            mux::mux2(
+                attn_tasks.is_empty(),
+                DotSemantic::None,
+                DotSemantic::Abnormal,
+            ),
+        ),
+        (
+            BoardLaneId::Running.label(),
+            &run_tasks,
+            mux::mux2(
+                run_tasks.is_empty(),
+                DotSemantic::None,
+                DotSemantic::Normal,
+            ),
+        ),
+        (BoardLaneId::Waiting.label(), &wait_tasks, DotSemantic::None),
+    ] {
+        out.push_str(&render_sec_label_raw(label, &render_count_pill(&list.len().to_string(), dot)));
+        out.push_str(&mux::mux2_lazy(
+            list.is_empty(),
+            (),
+            |_| render_empty_lane_notice("当前泳道无任务"),
+            |_| {
+                render_live_task_tree_html_with_runtime(
+                    &build_task_tree_nodes(list),
+                    false,
+                    &store.task_runtime_status,
+                )
+            },
+        ));
+    }
 
-    match active_tab {
-        "board" => {
-            let mut attn_tasks: Vec<&TaskSnapshot> = Vec::new();
-            let mut run_tasks: Vec<&TaskSnapshot> = Vec::new();
-            let mut wait_tasks: Vec<&TaskSnapshot> = Vec::new();
-            let mut done_tasks: Vec<&TaskSnapshot> = Vec::new();
-            let mut arch_tasks: Vec<&TaskSnapshot> = Vec::new();
-
-            for &t in &scoped_tasks {
-                match (classify_task_timeline_bucket(t), project_task_board_lane(t)) {
-                    (TaskTimelineBucket::Archived, _) | (_, BoardLaneId::Archived) => {
-                        arch_tasks.push(t)
-                    }
-                    (TaskTimelineBucket::Attention, _) => attn_tasks.push(t),
-                    (TaskTimelineBucket::History, _) | (_, BoardLaneId::Completed) => {
-                        done_tasks.push(t)
-                    }
-                    (_, BoardLaneId::ReadyForReview) => attn_tasks.push(t),
-                    (_, BoardLaneId::Running) => run_tasks.push(t),
-                    (_, BoardLaneId::Waiting) => wait_tasks.push(t),
-                }
-            }
-
-            for (label, list, dot) in [
-                (
-                    "待拍板 / 阻塞",
-                    &attn_tasks,
-                    if attn_tasks.is_empty() {
-                        DotSemantic::None
-                    } else {
-                        DotSemantic::Abnormal
-                    },
-                ),
-                (
-                    BoardLaneId::Running.label(),
-                    &run_tasks,
-                    if run_tasks.is_empty() {
-                        DotSemantic::None
-                    } else {
-                        DotSemantic::Normal
-                    },
-                ),
-                (BoardLaneId::Waiting.label(), &wait_tasks, DotSemantic::None),
-            ] {
-                out.push_str(&render_sec_label_raw(label, &render_count_pill(&list.len().to_string(), dot)));
-                if list.is_empty() {
-                    out.push_str(&render_empty_lane_notice("当前泳道无任务"));
-                } else {
-                    out.push_str(&render_live_task_tree_html_with_runtime(
-                        &build_task_tree_nodes(list),
-                        false,
-                        &store.task_runtime_status,
-                    ));
-                }
-            }
-
-            for (label, fold_key, list) in [
-                (BoardLaneId::Completed.label(), "board_lane:completed", &done_tasks),
-                (BoardLaneId::Archived.label(), "board_lane:archived", &arch_tasks),
-            ] {
-                let is_open = store.folds.is_open(fold_key);
-                out.push_str(&render_fold_trigger(fold_key, &format!("{label}（{}）", list.len()), is_open));
-                if is_open {
-                    if list.is_empty() {
-                        out.push_str(&render_empty_lane_notice("当前泳道无任务"));
-                    } else {
+    for (label, fold_key, list) in [
+        (BoardLaneId::Completed.label(), "board_lane:completed", &done_tasks),
+        (BoardLaneId::Archived.label(), "board_lane:archived", &arch_tasks),
+    ] {
+        let is_open = store.folds.is_open(fold_key);
+        out.push_str(&render_fold_trigger(fold_key, &format!("{label}（{}）", list.len()), is_open));
+        out.push_str(&mux::mux2_lazy(
+            is_open,
+            (),
+            |_| {
+                mux::mux2_lazy(
+                    list.is_empty(),
+                    (),
+                    |_| render_empty_lane_notice("当前泳道无任务"),
+                    |_| {
                         let tree = build_task_tree_nodes(list);
+                        let mut body = String::new();
                         for node in &tree {
-                            out.push_str(&render_history_task_tree_item_html(node, &store.folds));
+                            body.push_str(&render_history_task_tree_item_html(node, &store.folds));
+                        }
+                        body
+                    },
+                )
+            },
+            |_| String::new(),
+        ));
+    }
+    out
+}
+
+fn render_history_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> String {
+    let hist_tasks: Vec<&TaskSnapshot> = scoped_tasks
+        .iter()
+        .copied()
+        .filter(|t| {
+            let bucket = classify_task_timeline_bucket(t);
+            bucket == TaskTimelineBucket::History || bucket == TaskTimelineBucket::Archived
+        })
+        .collect();
+    mux::mux2_lazy(
+        hist_tasks.is_empty(),
+        (),
+        |_| render_empty_group_notice("当前作用域暂无已完成任务历史"),
+        |_| {
+            mux::mux2_lazy(
+                is_global_panel_scope(store),
+                (),
+                |_| {
+                    let mut grouped: BTreeMap<String, Vec<&TaskSnapshot>> = BTreeMap::new();
+                    for t in &hist_tasks {
+                        let pname = store
+                            .project_display_name(t.project_id.as_deref(), t.agent_key.as_deref());
+                        grouped.entry(pname).or_default().push(*t);
+                    }
+                    let mut grouped_out = String::new();
+                    for (pname, group_tasks) in grouped {
+                        let tree = build_task_tree_nodes(&group_tasks);
+                        grouped_out.push_str(&format!(
+                            r#"<div class="hist-group-head"><span>{}</span><span style="color:var(--text-2);">{}</span></div>"#,
+                            escape_html(&pname),
+                            tree.len()
+                        ));
+                        for node in &tree {
+                            grouped_out.push_str(&render_history_task_tree_item_html(node, &store.folds));
                         }
                     }
-                }
+                    grouped_out
+                },
+                |_| {
+                    let tree = build_task_tree_nodes(&hist_tasks);
+                    let mut body = format!(
+                        r#"<div class="hist-group-head"><span>已完成与已归档任务</span><span style="color:var(--text-2);">{}</span></div>"#,
+                        tree.len()
+                    );
+                    for node in &tree {
+                        body.push_str(&render_history_task_tree_item_html(node, &store.folds));
+                    }
+                    body
+                },
+            )
+        },
+    )
+}
+
+fn render_graph_panel(scoped_tasks: &[&TaskSnapshot]) -> String {
+    let worker_cnt = scoped_tasks
+        .iter()
+        .filter(|t| t.subagent_role == Some(SubagentRole::Worker))
+        .count();
+    let rev_cnt = scoped_tasks
+        .iter()
+        .filter(|t| t.subagent_role == Some(SubagentRole::Reviewer))
+        .count();
+    let aud_cnt = scoped_tasks
+        .iter()
+        .filter(|t| t.subagent_role == Some(SubagentRole::Auditor))
+        .count();
+    let rev_alert = scoped_tasks.iter().any(|t| {
+        t.subagent_role == Some(SubagentRole::Reviewer)
+            && (t.status == TaskStatus::ReadyForReview
+                || t.status == TaskStatus::Failed
+                || t.status == TaskStatus::Blocked)
+    });
+    let rev_fill = mux::mux2(rev_alert, "#ef4444", "#22c55e");
+
+    let mut out = format!(
+        r##"<div class="settings-sec-label"><span>Agent 委派拓扑与状态脉冲</span><span>DAG ({})</span></div><div class="group-box" style="padding:14px;"><svg viewBox="0 0 340 132" width="100%" height="132" fill="none" aria-label="Agent 调用拓扑图"><rect x="8" y="44" width="94" height="44" rx="10" fill="#1e1e1e" stroke="#ffffff" stroke-width="1.4"/><circle cx="22" cy="66" r="3.5" fill="#22c55e"/><text x="32" y="63" fill="#ffffff" font-size="11" font-weight="600">Explicit</text><text x="32" y="77" fill="#9e9e9e" font-size="9.5">交互主控</text><path d="M102 58 L138 32 M102 74 L138 100" stroke="#7a7a7a" stroke-width="1.4"/><rect x="138" y="10" width="96" height="42" rx="10" fill="#181818" stroke="#9e9e9e" stroke-width="1.2"/><circle cx="152" cy="31" r="3.5" fill="#22c55e"/><text x="162" y="28" fill="#ffffff" font-size="10.5">Worker ({worker_cnt})</text><text x="162" y="42" fill="#9e9e9e" font-size="9">执行编队</text><rect x="138" y="80" width="96" height="42" rx="10" fill="#181818" stroke="#ffffff" stroke-width="1.3"/><circle cx="152" cy="101" r="3.5" fill="{rev_fill}"/><text x="162" y="98" fill="#ffffff" font-size="10.5">Reviewer ({rev_cnt})</text><text x="162" y="112" fill="#d6d6d6" font-size="9">独立门禁</text><path d="M234 31 L262 64 M234 101 L262 68" stroke="#7a7a7a" stroke-width="1.3"/><rect x="262" y="45" width="70" height="42" rx="10" fill="#161616" stroke="#7a7a7a" stroke-width="1.2"/><circle cx="275" cy="66" r="3.5" fill="#22c55e"/><text x="284" y="64" fill="#ffffff" font-size="10">Auditor ({aud_cnt})</text><text x="284" y="77" fill="#9e9e9e" font-size="8.8">独立槽位</text></svg></div>"##,
+        scoped_tasks.len()
+    );
+    out.push_str(&mux::mux2_lazy(
+        scoped_tasks.is_empty(),
+        (),
+        |_| render_empty_group_notice("当前作用域暂无委派任务节点"),
+        |_| {
+            let mut cards = String::new();
+            for snap in scoped_tasks {
+                cards.push_str(&render_task_action_card(snap));
             }
-        }
-        "history" => {
-            let hist_tasks: Vec<&TaskSnapshot> = scoped_tasks
+            cards
+        },
+    ));
+    out
+}
+
+fn render_design_panel(store: &UiV2AppStore) -> String {
+    let mut out = render_sec_label("新建多模型协同设计群聊 (Design Room)", "POST /api/op/design/new");
+    out.push_str(&format!(
+        r#"<div class="group-box"><div class="mono-field-row"><input type="text" id="input-design-title" class="mono-input" placeholder="设计主题（可选，例如：高并发调度器重构）" autocomplete="off" />{}</div></div>"#,
+        render_inline_input_submit_row(&InlineSubmitRowSpec {
+            input_id: "input-design-goal",
+            value: "",
+            placeholder: "输入设计目标与核心约束（自动分配 ≥3 模型会审）",
+            submit_label: "+ 创建并启动",
+            submit_attr: "data-bop-form",
+            submit_val: "design-create",
+            chip_submit: false,
+        })
+    ));
+    out.push_str(&render_sec_label(&format!("活跃与历史设计会话 ({})", store.design_sessions.len()), "Sessions"));
+    out.push_str(&mux::mux2_lazy(
+        store.design_sessions.is_empty(),
+        (),
+        |_| {
+            mux::mux2_lazy(
+                store.live_sync_enabled,
+                (),
+                |_| render_empty_group_notice("当前项目暂无多模型协同设计会话 · 在上方输入设计目标即可一键拉起会审"),
+                |_| {
+                    r#"<div class="group-box"><div class="group-item is-static" style="flex-direction:column;align-items:flex-start;gap:4px;"><strong style="color:#ffffff;">[Opus 架构师]</strong><span style="font-size:12.5px;color:#d6d6d6;">先冻结 O01~O12 共享基础算子，再抽 MC01~MC10 共享小芯片，禁止大芯片直接拼原生 HTML 或越过 O03 调接口。</span></div></div>"#.to_string()
+                },
+            )
+        },
+        |_| {
+            let mut cards = String::new();
+            for d in &store.design_sessions {
+                let (msg_id, cont_form) = (format!("input-design-msg-{}", d.design_id), format!("design-continue:{}", d.design_id));
+                let (op_fin, op_bug, op_stop) = (
+                    format!("design:{}:finalize", d.design_id),
+                    format!("design:{}:deliver_bug", d.design_id),
+                    format!("design:{}:stop", d.design_id),
+                );
+                let inline_row = render_inline_input_submit_row(&InlineSubmitRowSpec {
+                    input_id: &msg_id,
+                    value: "",
+                    placeholder: "输入人类指导并推进下一轮...",
+                    submit_label: "推进 ›",
+                    submit_attr: "data-bop-form",
+                    submit_val: &cont_form,
+                    chip_submit: true,
+                });
+                let mut btns = Vec::with_capacity(4);
+                btns.extend(mux::mux_opt_lazy(
+                    d.doc_path.as_ref(),
+                    |p| vec![ChipBtn::attr("预览 design.md", "data-open-md", p, false)],
+                    Vec::new,
+                ));
+                btns.push(ChipBtn::bop("定稿方案", &op_fin, None, false));
+                btns.push(ChipBtn::bop("一键转 Feature 单", &op_bug, Some("feature"), false));
+                btns.push(ChipBtn::bop("停止", &op_stop, None, false));
+                let right_st = format!(r#"<span style="font-size:11px;color:var(--text-2);">{}</span>"#, escape_html(&d.status));
+                cards.push_str(&render_entity_action_card(&EntityCardSpec {
+                    title: &d.title,
+                    right_html: &right_st,
+                    subtitle: Some(&d.summary),
+                    mono_subtitle: false,
+                    extra_html: &inline_row,
+                    btns: &btns,
+                }));
+            }
+            cards
+        },
+    ));
+    out
+}
+
+fn render_swarm_card(proj: &crate::store::WorkspaceProjectEntry) -> String {
+    let pid_esc = escape_html(&proj.id);
+    let cur_high = mux::mux2(proj.high_concurrency, "true", "false");
+    let next_high = mux::mux2(proj.high_concurrency, "false", "true");
+    let cur_berserk = mux::mux2(proj.berserk_mode, "true", "false");
+    let next_berserk = mux::mux2(proj.berserk_mode, "false", "true");
+    let cur_max = proj.max_concurrency.max(1);
+    let mut preset_btns = String::new();
+    for n in [2u32, 4, 6, 8] {
+        let st = mux::mux2(
+            cur_max == n,
+            "background:#ffffff;color:#000000;font-weight:650;",
+            "",
+        );
+        preset_btns.push_str(&format!(
+            r#"<button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="true" data-bop-arg2="{n}" data-bop-arg3="{cur_berserk}" style="{st}">{n} 并发</button>"#
+        ));
+    }
+    let high_style = mux::mux2(
+        proj.high_concurrency,
+        "background:#ffffff;color:#000000;font-weight:650;",
+        "",
+    );
+    let berserk_style = mux::mux2(
+        proj.berserk_mode,
+        "background:#ffffff;color:#000000;font-weight:650;",
+        "",
+    );
+    format!(
+        r#"<div class="settings-sec-label"><span>项目级 Swarm 并发与狂暴模式 (project.update)</span><span>上限 {cur_max}</span></div><div class="group-box" style="padding:11px 14px;"><div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;"><button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="{next_high}" data-bop-arg2="{cur_max}" data-bop-arg3="{cur_berserk}" style="{high_style}">{}</button><button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="{cur_high}" data-bop-arg2="{cur_max}" data-bop-arg3="{next_berserk}" style="{berserk_style}">{}</button>{preset_btns}<button type="button" class="chip-btn" data-bop="project:{pid_esc}:delete" title="从工作区移除此项目（不删除磁盘文件）">移除项目 ×</button></div></div>"#,
+        mux::mux2(
+            proj.high_concurrency,
+            "Swarm 高并发：已开启 ✓",
+            "Swarm 高并发：已关闭"
+        ),
+        mux::mux2(
+            proj.berserk_mode,
+            "狂暴模式 (Berserk)：已开启 ✓",
+            "狂暴模式 (Berserk)：已关闭"
+        )
+    )
+}
+
+fn render_overview_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> String {
+    let is_ceo_overview = store.scene == PrimaryScene::CeoOriginHome
+        || store.active_agent_key.starts_with("global:");
+    let mut out = String::new();
+    out.push_str(&mux::mux2_lazy(
+        is_ceo_overview,
+        (),
+        |_| render_ceo_overview_pulse_tiles(store),
+        |_| String::new(),
+    ));
+    let scope_path_label = mux::mux2_lazy(
+        is_ceo_overview,
+        (),
+        |_| "全局总控作用域".to_string(),
+        |_| {
+            store
+                .active_project()
+                .map(|p| p.cwd.as_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    (!store.agent_primary_path.is_empty())
+                        .then_some(store.agent_primary_path.as_str())
+                })
+                .unwrap_or("全局总控作用域")
+                .to_string()
+        },
+    );
+    let mut rows = vec![
+        PlanarGroupRow::static_kv(
+            "当前活跃会话",
+            store.session_display_label(&store.active_agent_key),
+            DotSemantic::Normal,
+        ),
+        PlanarGroupRow::static_kv(
+            mux::mux2(is_ceo_overview, "作用域", "工作区主路径"),
+            scope_path_label,
+            DotSemantic::Normal,
+        ),
+        PlanarGroupRow::static_kv(
+            "模型路由",
+            format!(
+                "{} · {}",
+                store.provider_model.active_provider, store.provider_model.active_model
+            ),
+            DotSemantic::Normal,
+        ),
+    ];
+    rows.extend(mux::mux2_owned(
+        !store.agent_sandbox_mode.is_empty(),
+        vec![PlanarGroupRow::static_kv(
+            "沙箱模式",
+            store.agent_sandbox_mode.clone(),
+            DotSemantic::Normal,
+        )],
+        Vec::new(),
+    ));
+    let swarm_card = mux::mux2_lazy(
+        is_ceo_overview,
+        (),
+        |_| String::new(),
+        |_| {
+            mux::mux_opt_lazy(
+                store.active_project(),
+                |proj| {
+                    let next_pause = mux::mux2(proj.paused, "false", "true");
+                    rows.push(PlanarGroupRow {
+                        leading_icon: Some((
+                            IconId::ToolGuard,
+                            mux::mux2(proj.paused, DotSemantic::Abnormal, DotSemantic::Normal),
+                        )),
+                        title: format!("项目调度状态：{}", proj.name),
+                        subtitle: Some("暂停后该项目不再自动拉起新的后台子任务".into()),
+                        trailing_text: Some(
+                            mux::mux2(
+                                proj.paused,
+                                "已暂停 · 恢复 ›",
+                                "运行中 · 暂停 ›",
+                            )
+                            .into(),
+                        ),
+                        trailing_dot: DotSemantic::None,
+                        action_attr: Some((
+                            "data-bop-proj-pause".into(),
+                            format!("{}:{next_pause}", proj.id),
+                        )),
+                        highlighted: false,
+                    });
+                    render_swarm_card(proj)
+                },
+                String::new,
+            )
+        },
+    );
+    out.push_str(&render_planar_group_box(&rows));
+    out.push_str(&swarm_card);
+    out.push_str(&mux::mux2_lazy(
+        is_ceo_overview,
+        (),
+        |_| String::new(),
+        |_| {
+            let active_overview_tasks: Vec<&TaskSnapshot> = scoped_tasks
                 .iter()
                 .copied()
-                .filter(|t| {
-                    matches!(
-                        classify_task_timeline_bucket(t),
-                        TaskTimelineBucket::History | TaskTimelineBucket::Archived
-                    )
-                })
+                .filter(|t| is_task_currently_active(t))
                 .collect();
-            if hist_tasks.is_empty() {
-                out.push_str(&render_empty_group_notice("当前作用域暂无已完成任务历史"));
-            } else if store.scene == PrimaryScene::CeoOriginHome
-                || store.active_agent_key.starts_with("global:")
-                || store.active_project_id.is_empty()
-            {
-                let mut grouped: BTreeMap<String, Vec<&TaskSnapshot>> = BTreeMap::new();
-                for t in hist_tasks {
-                    let pname = store
-                        .project_display_name(t.project_id.as_deref(), t.agent_key.as_deref());
-                    grouped.entry(pname).or_default().push(t);
-                }
-                for (pname, group_tasks) in grouped {
-                    let tree = build_task_tree_nodes(&group_tasks);
-                    out.push_str(&format!(
-                        r#"<div class="hist-group-head"><span>{}</span><span style="color:var(--text-2);">{}</span></div>"#,
-                        escape_html(&pname),
-                        tree.len()
-                    ));
-                    for node in &tree {
-                        out.push_str(&render_history_task_tree_item_html(node, &store.folds));
-                    }
-                }
-            } else {
-                let tree = build_task_tree_nodes(&hist_tasks);
-                out.push_str(&format!(
-                    r#"<div class="hist-group-head"><span>已完成与已归档任务</span><span style="color:var(--text-2);">{}</span></div>"#,
-                    tree.len()
-                ));
-                for node in &tree {
-                    out.push_str(&render_history_task_tree_item_html(node, &store.folds));
-                }
-            }
-        }
-        "graph" => {
-            let worker_cnt = scoped_tasks
-                .iter()
-                .filter(|t| t.subagent_role == Some(SubagentRole::Worker))
-                .count();
-            let rev_cnt = scoped_tasks
-                .iter()
-                .filter(|t| t.subagent_role == Some(SubagentRole::Reviewer))
-                .count();
-            let aud_cnt = scoped_tasks
-                .iter()
-                .filter(|t| t.subagent_role == Some(SubagentRole::Auditor))
-                .count();
-            let rev_alert = scoped_tasks.iter().any(|t| {
-                t.subagent_role == Some(SubagentRole::Reviewer)
-                    && matches!(
-                        t.status,
-                        TaskStatus::ReadyForReview | TaskStatus::Failed | TaskStatus::Blocked
-                    )
-            });
-            let rev_fill = if rev_alert { "#ef4444" } else { "#22c55e" };
-
-            out.push_str(&format!(
-                r##"<div class="settings-sec-label"><span>Agent 委派拓扑与状态脉冲</span><span>DAG ({})</span></div><div class="group-box" style="padding:14px;"><svg viewBox="0 0 340 132" width="100%" height="132" fill="none" aria-label="Agent 调用拓扑图"><rect x="8" y="44" width="94" height="44" rx="10" fill="#1e1e1e" stroke="#ffffff" stroke-width="1.4"/><circle cx="22" cy="66" r="3.5" fill="#22c55e"/><text x="32" y="63" fill="#ffffff" font-size="11" font-weight="600">Explicit</text><text x="32" y="77" fill="#9e9e9e" font-size="9.5">交互主控</text><path d="M102 58 L138 32 M102 74 L138 100" stroke="#7a7a7a" stroke-width="1.4"/><rect x="138" y="10" width="96" height="42" rx="10" fill="#181818" stroke="#9e9e9e" stroke-width="1.2"/><circle cx="152" cy="31" r="3.5" fill="#22c55e"/><text x="162" y="28" fill="#ffffff" font-size="10.5">Worker ({worker_cnt})</text><text x="162" y="42" fill="#9e9e9e" font-size="9">执行编队</text><rect x="138" y="80" width="96" height="42" rx="10" fill="#181818" stroke="#ffffff" stroke-width="1.3"/><circle cx="152" cy="101" r="3.5" fill="{rev_fill}"/><text x="162" y="98" fill="#ffffff" font-size="10.5">Reviewer ({rev_cnt})</text><text x="162" y="112" fill="#d6d6d6" font-size="9">独立门禁</text><path d="M234 31 L262 64 M234 101 L262 68" stroke="#7a7a7a" stroke-width="1.3"/><rect x="262" y="45" width="70" height="42" rx="10" fill="#161616" stroke="#7a7a7a" stroke-width="1.2"/><circle cx="275" cy="66" r="3.5" fill="#22c55e"/><text x="284" y="64" fill="#ffffff" font-size="10">Auditor ({aud_cnt})</text><text x="284" y="77" fill="#9e9e9e" font-size="8.8">独立槽位</text></svg></div>"##,
-                scoped_tasks.len()
-            ));
-            if scoped_tasks.is_empty() {
-                out.push_str(&render_empty_group_notice("当前作用域暂无委派任务节点"));
-            } else {
-                for snap in scoped_tasks {
-                    out.push_str(&render_task_action_card(snap));
-                }
-            }
-        }
-        "design" => {
-            out.push_str(&render_sec_label("新建多模型协同设计群聊 (Design Room)", "POST /api/op/design/new"));
-            out.push_str(&format!(
-                r#"<div class="group-box"><div class="mono-field-row"><input type="text" id="input-design-title" class="mono-input" placeholder="设计主题（可选，例如：高并发调度器重构）" autocomplete="off" />{}</div></div>"#,
-                render_inline_input_submit_row(&InlineSubmitRowSpec {
-                    input_id: "input-design-goal",
-                    value: "",
-                    placeholder: "输入设计目标与核心约束（自动分配 ≥3 模型会审）",
-                    submit_label: "+ 创建并启动",
-                    submit_attr: "data-bop-form",
-                    submit_val: "design-create",
-                    chip_submit: false,
-                })
-            ));
-            out.push_str(&render_sec_label(&format!("活跃与历史设计会话 ({})", store.design_sessions.len()), "Sessions"));
-            if !store.design_sessions.is_empty() {
-                for d in &store.design_sessions {
-                    let (msg_id, cont_form) = (format!("input-design-msg-{}", d.design_id), format!("design-continue:{}", d.design_id));
-                    let (op_fin, op_bug, op_stop) = (
-                        format!("design:{}:finalize", d.design_id),
-                        format!("design:{}:deliver_bug", d.design_id),
-                        format!("design:{}:stop", d.design_id),
-                    );
-                    let inline_row = render_inline_input_submit_row(&InlineSubmitRowSpec {
-                        input_id: &msg_id,
-                        value: "",
-                        placeholder: "输入人类指导并推进下一轮...",
-                        submit_label: "推进 ›",
-                        submit_attr: "data-bop-form",
-                        submit_val: &cont_form,
-                        chip_submit: true,
-                    });
-                    let mut btns = Vec::with_capacity(4);
-                    if let Some(ref p) = d.doc_path {
-                        btns.push(ChipBtn::attr("预览 design.md", "data-open-md", p, false));
-                    }
-                    btns.push(ChipBtn::bop("定稿方案", &op_fin, None, false));
-                    btns.push(ChipBtn::bop("一键转 Feature 单", &op_bug, Some("feature"), false));
-                    btns.push(ChipBtn::bop("停止", &op_stop, None, false));
-                    let right_st = format!(r#"<span style="font-size:11px;color:var(--text-2);">{}</span>"#, escape_html(&d.status));
-                    out.push_str(&render_entity_action_card(&EntityCardSpec {
-                        title: &d.title,
-                        right_html: &right_st,
-                        subtitle: Some(&d.summary),
-                        mono_subtitle: false,
-                        extra_html: &inline_row,
-                        btns: &btns,
-                    }));
-                }
-            } else if store.live_sync_enabled {
-                out.push_str(&render_empty_group_notice("当前项目暂无多模型协同设计会话 · 在上方输入设计目标即可一键拉起会审"));
-            } else {
-                out.push_str(
-                    r#"<div class="group-box"><div class="group-item is-static" style="flex-direction:column;align-items:flex-start;gap:4px;"><strong style="color:#ffffff;">[Opus 架构师]</strong><span style="font-size:12.5px;color:#d6d6d6;">先冻结 O01~O12 共享基础算子，再抽 MC01~MC10 共享小芯片，禁止大芯片直接拼原生 HTML 或越过 O03 调接口。</span></div></div>"#,
-                );
-            }
-        }
-        "overview" => {
-            let is_ceo_overview = store.scene == PrimaryScene::CeoOriginHome
-                || store.active_agent_key.starts_with("global:");
-            if is_ceo_overview {
-                out.push_str(&render_ceo_overview_pulse_tiles(store));
-            }
-            let scope_path_label = if is_ceo_overview {
-                "全局总控作用域"
-            } else {
-                store
-                    .active_project()
-                    .map(|p| p.cwd.as_str())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| {
-                        (!store.agent_primary_path.is_empty())
-                            .then_some(store.agent_primary_path.as_str())
-                    })
-                    .unwrap_or("全局总控作用域")
-            };
-            let mut rows = vec![
-                PlanarGroupRow::static_kv(
-                    "当前活跃会话",
-                    store.session_display_label(&store.active_agent_key),
-                    DotSemantic::Normal,
-                ),
-                PlanarGroupRow::static_kv(
-                    if is_ceo_overview { "作用域" } else { "工作区主路径" },
-                    scope_path_label,
-                    DotSemantic::Normal,
-                ),
-                PlanarGroupRow::static_kv(
-                    "模型路由",
+            let history_overview_count =
+                scoped_tasks.len().saturating_sub(active_overview_tasks.len());
+            let mut tail = mux::mux2_lazy(
+                active_overview_tasks.is_empty(),
+                (),
+                |_| String::new(),
+                |_| {
                     format!(
-                        "{} · {}",
-                        store.provider_model.active_provider, store.provider_model.active_model
-                    ),
-                    DotSemantic::Normal,
-                ),
-            ];
-            if !store.agent_sandbox_mode.is_empty() {
-                rows.push(PlanarGroupRow::static_kv(
-                    "沙箱模式",
-                    store.agent_sandbox_mode.clone(),
-                    DotSemantic::Normal,
-                ));
-            }
-            let mut swarm_card = String::new();
-            if !is_ceo_overview {
-                if let Some(proj) = store.active_project() {
-                let pid_esc = escape_html(&proj.id);
-                let next_pause = if proj.paused { "false" } else { "true" };
-                rows.push(PlanarGroupRow {
-                    leading_icon: Some((
-                        IconId::ToolGuard,
-                        if proj.paused {
-                            DotSemantic::Abnormal
-                        } else {
-                            DotSemantic::Normal
-                        },
-                    )),
-                    title: format!("项目调度状态：{}", proj.name),
-                    subtitle: Some("暂停后该项目不再自动拉起新的后台子任务".into()),
-                    trailing_text: Some(
-                        if proj.paused {
-                            "已暂停 · 恢复 ›"
-                        } else {
-                            "运行中 · 暂停 ›"
-                        }
-                        .into(),
-                    ),
-                    trailing_dot: DotSemantic::None,
-                    action_attr: Some((
-                        "data-bop-proj-pause".into(),
-                        format!("{}:{next_pause}", proj.id),
-                    )),
-                    highlighted: false,
-                });
-
-                let cur_high = if proj.high_concurrency { "true" } else { "false" };
-                let next_high = if proj.high_concurrency { "false" } else { "true" };
-                let cur_berserk = if proj.berserk_mode { "true" } else { "false" };
-                let next_berserk = if proj.berserk_mode { "false" } else { "true" };
-                let cur_max = proj.max_concurrency.max(1);
-                let mut preset_btns = String::new();
-                for n in [2u32, 4, 6, 8] {
-                    let st = if cur_max == n {
-                        "background:#ffffff;color:#000000;font-weight:650;"
-                    } else {
-                        ""
-                    };
-                    preset_btns.push_str(&format!(
-                        r#"<button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="true" data-bop-arg2="{n}" data-bop-arg3="{cur_berserk}" style="{st}">{n} 并发</button>"#
-                    ));
-                }
-                let high_style = if proj.high_concurrency {
-                    "background:#ffffff;color:#000000;font-weight:650;"
-                } else {
-                    ""
-                };
-                let berserk_style = if proj.berserk_mode {
-                    "background:#ffffff;color:#000000;font-weight:650;"
-                } else {
-                    ""
-                };
-                swarm_card = format!(
-                    r#"<div class="settings-sec-label"><span>项目级 Swarm 并发与狂暴模式 (project.update)</span><span>上限 {cur_max}</span></div><div class="group-box" style="padding:11px 14px;"><div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;"><button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="{next_high}" data-bop-arg2="{cur_max}" data-bop-arg3="{cur_berserk}" style="{high_style}">{}</button><button type="button" class="chip-btn" data-bop="project:{pid_esc}:update" data-bop-arg1="{cur_high}" data-bop-arg2="{cur_max}" data-bop-arg3="{next_berserk}" style="{berserk_style}">{}</button>{preset_btns}<button type="button" class="chip-btn" data-bop="project:{pid_esc}:delete" title="从工作区移除此项目（不删除磁盘文件）">移除项目 ×</button></div></div>"#,
-                    if proj.high_concurrency {
-                        "Swarm 高并发：已开启 ✓"
-                    } else {
-                        "Swarm 高并发：已关闭"
-                    },
-                    if proj.berserk_mode {
-                        "狂暴模式 (Berserk)：已开启 ✓"
-                    } else {
-                        "狂暴模式 (Berserk)：已关闭"
-                    }
-                );
-                }
-            }
-            out.push_str(&render_planar_group_box(&rows));
-            out.push_str(&swarm_card);
-            if !is_ceo_overview {
-                let active_overview_tasks: Vec<&TaskSnapshot> = scoped_tasks
-                    .iter()
-                    .copied()
-                    .filter(|t| is_task_currently_active(t))
-                    .collect();
-                let history_overview_count =
-                    scoped_tasks.len().saturating_sub(active_overview_tasks.len());
-                if !active_overview_tasks.is_empty() {
-                    out.push_str(&render_sec_label("当前进行中任务", "Active"));
-                    out.push_str(&render_live_task_tree_html_with_runtime(
-                        &build_task_tree_nodes(&active_overview_tasks),
-                        false,
-                        &store.task_runtime_status,
-                    ));
-                }
-                if history_overview_count > 0 {
-                    out.push_str(&render_history_footer_link(&format!(
-                        "已完成历史任务（{history_overview_count} 项）"
-                    )));
-                }
-            }
-        }
-        "bugs" => {
-            out.push_str(
-                r#"<div class="settings-sec-label"><span>快速登记新缺陷 / 需求 (Bug & Feature Ledger)</span><span>Create</span></div><div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-bug-sev" class="mono-input" style="margin-top:0;width:82px;"><option value="P0">P0</option><option value="P1" selected>P1</option><option value="P2">P2</option><option value="P3">P3</option></select><select id="input-bug-kind" class="mono-input" style="margin-top:0;width:98px;"><option value="bug" selected>Bug</option><option value="feature">Feature</option></select><input type="text" id="input-bug-title" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入缺陷或需求标题..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="bug-create" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 登记</button></div></div></div>"#,
+                        "{}{}",
+                        render_sec_label("当前进行中任务", "Active"),
+                        render_live_task_tree_html_with_runtime(
+                            &build_task_tree_nodes(&active_overview_tasks),
+                            false,
+                            &store.task_runtime_status,
+                        )
+                    )
+                },
             );
-            let rows: Vec<TriageItemRow> = store
-                .bugs
-                .iter()
-                .map(|b| TriageItemRow {
-                    id: b.id.clone(),
-                    tag_prefix: format!("[{} · {}]", b.severity, b.id),
-                    title: b.title.clone(),
-                    subtitle: Some(b.source_note.clone()),
-                    right_badge: Some(if b.dispatched { "已派发" } else { "待派发" }.into()),
-                    dot: if b.dispatched {
-                        DotSemantic::Normal
-                    } else {
-                        DotSemantic::Abnormal
-                    },
+            tail.push_str(&mux::mux2_lazy(
+                history_overview_count > 0,
+                (),
+                |_| {
+                    render_history_footer_link(&format!(
+                        "已完成历史任务（{history_overview_count} 项）"
+                    ))
+                },
+                |_| String::new(),
+            ));
+            tail
+        },
+    ));
+    out
+}
+
+fn render_bugs_panel(store: &UiV2AppStore) -> String {
+    let mut out = String::from(
+        r#"<div class="settings-sec-label"><span>快速登记新缺陷 / 需求 (Bug & Feature Ledger)</span><span>Create</span></div><div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-bug-sev" class="mono-input" style="margin-top:0;width:82px;"><option value="P0">P0</option><option value="P1" selected>P1</option><option value="P2">P2</option><option value="P3">P3</option></select><select id="input-bug-kind" class="mono-input" style="margin-top:0;width:98px;"><option value="bug" selected>Bug</option><option value="feature">Feature</option></select><input type="text" id="input-bug-title" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入缺陷或需求标题..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="bug-create" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 登记</button></div></div></div>"#,
+    );
+    let rows: Vec<TriageItemRow> = store
+        .bugs
+        .iter()
+        .map(|b| TriageItemRow {
+            id: b.id.clone(),
+            tag_prefix: format!("[{} · {}]", b.severity, b.id),
+            title: b.title.clone(),
+            subtitle: Some(b.source_note.clone()),
+            right_badge: Some(mux::mux2(b.dispatched, "已派发", "待派发").to_string()),
+            dot: mux::mux2(b.dispatched, DotSemantic::Normal, DotSemantic::Abnormal),
+        })
+        .collect();
+    let cfg = BatchTriageConfig {
+        domain_key: "bugs",
+        empty_ok_message: "当前账本无待修缺陷",
+        primary_submit_label: "批量派发给空闲 Worker 自动修复",
+        secondary_reject_label: None,
+        top_n_shortcut_label: Some("按 P0→P3 选中前 5 项待派发"),
+    };
+    out.push_str(&render_batch_triage_list(&cfg, &store.bug_selection, &rows));
+
+    let dispatched_bugs: Vec<_> = store.bugs.iter().filter(|b| b.dispatched).take(8).collect();
+    out.push_str(&mux::mux2_lazy(
+        dispatched_bugs.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            let reopen_rows: Vec<PlanarGroupRow> = dispatched_bugs
+                .into_iter()
+                .map(|b| {
+                    PlanarGroupRow::interactive(
+                        Some((IconId::PanelBugs, DotSemantic::Normal)),
+                        format!("[{}] {}", b.severity, b.title),
+                        Some(b.id.clone()),
+                        "重开 ›",
+                        "data-bop",
+                        format!("bug:{}:reopen", b.id),
+                    )
                 })
                 .collect();
-            let cfg = BatchTriageConfig {
-                domain_key: "bugs",
-                empty_ok_message: "当前账本无待修缺陷",
-                primary_submit_label: "批量派发给空闲 Worker 自动修复",
-                secondary_reject_label: None,
-                top_n_shortcut_label: Some("按 P0→P3 选中前 5 项待派发"),
-            };
-            out.push_str(&render_batch_triage_list(&cfg, &store.bug_selection, &rows));
+            format!(
+                "{}{}",
+                render_sec_label("已派发 / 已关闭项（点击可重开）", "Reopen"),
+                render_planar_group_box(&reopen_rows)
+            )
+        },
+    ));
+    out
+}
 
-            let dispatched_bugs: Vec<_> = store.bugs.iter().filter(|b| b.dispatched).take(8).collect();
-            if !dispatched_bugs.is_empty() {
-                out.push_str(&render_sec_label("已派发 / 已关闭项（点击可重开）", "Reopen"));
-                let reopen_rows: Vec<PlanarGroupRow> = dispatched_bugs
-                    .into_iter()
-                    .map(|b| {
-                        PlanarGroupRow::interactive(
-                            Some((IconId::PanelBugs, DotSemantic::Normal)),
-                            format!("[{}] {}", b.severity, b.title),
-                            Some(b.id.clone()),
-                            "重开 ›",
-                            "data-bop",
-                            format!("bug:{}:reopen", b.id),
-                        )
-                    })
-                    .collect();
-                out.push_str(&render_planar_group_box(&reopen_rows));
+fn render_tickets_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> String {
+    let mut out = render_sec_label("新建结构化工单 (Ticket)", "Create");
+    out.push_str(
+        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-ticket-kind" class="mono-input" style="margin-top:0;width:108px;"><option value="feature" selected>Feature</option><option value="bug">Bug</option><option value="dev">Dev</option><option value="work">Work</option><option value="debug">Debug</option><option value="discussion">Discussion</option><option value="search">Search</option></select><input type="text" id="input-ticket-title" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入工单目标与验收条件..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="ticket-create" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 新建工单</button></div></div></div>"#,
+    );
+    out.push_str(&mux::mux2_lazy(
+        store.tickets.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            let mut tickets_out = render_sec_label("结构化工单留痕（查看关联任务 / 完结 / 审计）", "Tickets");
+            for t in &store.tickets {
+                let is_done = t.status == "resolved" || t.status == "closed";
+                let dot = mux::mux2(is_done, DotSemantic::Normal, DotSemantic::Abnormal);
+                let (op_res, op_aud) = (format!("ticket:{}:resolve", t.ticket_id), format!("ticket:{}:audit", t.ticket_id));
+                let mut btns = Vec::with_capacity(4);
+                btns.extend(mux::mux_opt_lazy(
+                    t.task_id.as_ref(),
+                    |tid| vec![ChipBtn::attr("任务详情 ›", "data-drill-task", tid, false)],
+                    Vec::new,
+                ));
+                btns.extend(mux::mux_opt_lazy(
+                    t.owner_agent_key.as_ref(),
+                    |ak| vec![ChipBtn::attr("进入会话 ›", "data-select-session", ak, false)],
+                    Vec::new,
+                ));
+                btns.extend(mux::mux2_owned(
+                    !is_done,
+                    vec![
+                        ChipBtn::bop("完结工单", &op_res, None, true),
+                        ChipBtn::bop("独立审计", &op_aud, None, false),
+                    ],
+                    Vec::new(),
+                ));
+                let title = format!("{} · {}", t.ticket_id, t.title);
+                let right = render_dot_label(dot, &t.status, false);
+                tickets_out.push_str(&render_entity_action_card(&EntityCardSpec {
+                    title: &title,
+                    right_html: &right,
+                    subtitle: Some(&t.summary),
+                    mono_subtitle: false,
+                    extra_html: "",
+                    btns: &btns,
+                }));
             }
-        }
-        "tickets" => {
-            out.push_str(&render_sec_label("新建结构化工单 (Ticket)", "Create"));
-            out.push_str(
-                r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-ticket-kind" class="mono-input" style="margin-top:0;width:108px;"><option value="feature" selected>Feature</option><option value="bug">Bug</option><option value="dev">Dev</option><option value="work">Work</option><option value="debug">Debug</option><option value="discussion">Discussion</option><option value="search">Search</option></select><input type="text" id="input-ticket-title" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入工单目标与验收条件..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="ticket-create" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 新建工单</button></div></div></div>"#,
+            tickets_out
+        },
+    ));
+
+    let receipt_tasks: Vec<_> = scoped_tasks
+        .iter()
+        .copied()
+        .filter(|t| !t.review_receipts.is_empty() || t.ticket_id.is_some())
+        .collect();
+    out.push_str(&mux::mux2_lazy(
+        receipt_tasks.is_empty(),
+        (),
+        |_| {
+            mux::mux2_lazy(
+                store.tickets.is_empty(),
+                (),
+                |_| render_empty_group_notice("当前作用域暂无关联工单或 ReviewReceipt 凭证"),
+                |_| String::new(),
+            )
+        },
+        |_| {
+            let mut cards = render_sec_label("关联验收凭证任务 (ReviewReceipts)", "Receipts");
+            for snap in receipt_tasks {
+                cards.push_str(&render_task_action_card(snap));
+            }
+            cards
+        },
+    ));
+    out
+}
+
+fn render_members_panel(store: &UiV2AppStore) -> String {
+    let mut out = mux::mux_opt_lazy(
+        store.active_project(),
+        |proj| {
+            let pname = store.project_display_name(Some(&proj.id), None);
+            let mut section = render_sec_label(
+                &format!("项目角色会话（{pname} · 点击进入会话或停止推理）"),
+                "Project",
             );
-            if !store.tickets.is_empty() {
-                out.push_str(&render_sec_label("结构化工单留痕（查看关联任务 / 完结 / 审计）", "Tickets"));
-                for t in &store.tickets {
-                    let is_done = t.status == "resolved" || t.status == "closed";
-                    let dot = if is_done { DotSemantic::Normal } else { DotSemantic::Abnormal };
-                    let (op_res, op_aud) = (format!("ticket:{}:resolve", t.ticket_id), format!("ticket:{}:audit", t.ticket_id));
-                    let mut btns = Vec::with_capacity(4);
-                    if let Some(ref tid) = t.task_id {
-                        btns.push(ChipBtn::attr("任务详情 ›", "data-drill-task", tid, false));
-                    }
-                    if let Some(ref ak) = t.owner_agent_key {
-                        btns.push(ChipBtn::attr("进入会话 ›", "data-select-session", ak, false));
-                    }
-                    if !is_done {
-                        btns.push(ChipBtn::bop("完结工单", &op_res, None, true));
-                        btns.push(ChipBtn::bop("独立审计", &op_aud, None, false));
-                    }
-                    let title = format!("{} · {}", t.ticket_id, t.title);
-                    let right = render_dot_label(dot, &t.status, false);
-                    out.push_str(&render_entity_action_card(&EntityCardSpec {
-                        title: &title,
-                        right_html: &right,
-                        subtitle: Some(&t.summary),
-                        mono_subtitle: false,
-                        extra_html: "",
-                        btns: &btns,
-                    }));
-                }
+            for ag in &proj.agents {
+                let is_cur = ag.key == store.active_agent_key;
+                let role_label = store.role_display_for_agent(&ag.key);
+                let stop_op = format!("runtime:{}:stop_agent", ag.key);
+                let right_btns = format!(
+                    r#"<div style="display:flex;gap:6px;">{}{}</div>"#,
+                    render_chip_btn(&ChipBtn::bop("停止执行", &stop_op, None, false)),
+                    render_chip_btn(&ChipBtn::attr(
+                        mux::mux2(is_cur, "当前会话", "进入会话 ›"),
+                        "data-select-session",
+                        &ag.key,
+                        is_cur
+                    )),
+                );
+                section.push_str(&render_entity_action_card(&EntityCardSpec {
+                    title: &role_label,
+                    right_html: &right_btns,
+                    subtitle: Some(&pname),
+                    mono_subtitle: false,
+                    extra_html: "",
+                    btns: &[],
+                }));
             }
-
-            let receipt_tasks: Vec<_> = scoped_tasks.iter().copied().filter(|t| !t.review_receipts.is_empty() || t.ticket_id.is_some()).collect();
-            if !receipt_tasks.is_empty() {
-                out.push_str(&render_sec_label("关联验收凭证任务 (ReviewReceipts)", "Receipts"));
-                for snap in receipt_tasks {
-                    out.push_str(&render_task_action_card(snap));
-                }
-            } else if store.tickets.is_empty() {
-                out.push_str(&render_empty_group_notice("当前作用域暂无关联工单或 ReviewReceipt 凭证"));
-            }
-        }
-        "members" => {
-            if let Some(proj) = store.active_project() {
-                let pname = store.project_display_name(Some(&proj.id), None);
-                out.push_str(&render_sec_label(&format!("项目角色会话（{pname} · 点击进入会话或停止推理）"), "Project"));
-                for ag in &proj.agents {
+            section
+        },
+        String::new,
+    );
+    out.push_str(&mux::mux2_lazy(
+        store.global_agents.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            let global_rows: Vec<PlanarGroupRow> = store
+                .global_agents
+                .iter()
+                .map(|ag| {
                     let is_cur = ag.key == store.active_agent_key;
                     let role_label = store.role_display_for_agent(&ag.key);
-                    let stop_op = format!("runtime:{}:stop_agent", ag.key);
-                    let right_btns = format!(
-                        r#"<div style="display:flex;gap:6px;">{}{}</div>"#,
-                        render_chip_btn(&ChipBtn::bop("停止执行", &stop_op, None, false)),
-                        render_chip_btn(&ChipBtn::attr(if is_cur { "当前会话" } else { "进入会话 ›" }, "data-select-session", &ag.key, is_cur)),
-                    );
-                    out.push_str(&render_entity_action_card(&EntityCardSpec {
-                        title: &role_label,
-                        right_html: &right_btns,
-                        subtitle: Some(&pname),
-                        mono_subtitle: false,
-                        extra_html: "",
-                        btns: &[],
-                    }));
-                }
-            }
+                    PlanarGroupRow {
+                        leading_icon: Some((
+                            IconId::CeoHome,
+                            mux::mux2(is_cur, DotSemantic::Normal, DotSemantic::None),
+                        )),
+                        title: role_label,
+                        subtitle: Some("全局总控".to_string()),
+                        trailing_text: Some(
+                            mux::mux2(is_cur, "当前会话", "进入会话 ›").to_string(),
+                        ),
+                        trailing_dot: DotSemantic::None,
+                        action_attr: Some(("data-select-session".into(), ag.key.clone())),
+                        highlighted: is_cur,
+                    }
+                })
+                .collect();
+            format!(
+                "{}{}",
+                render_sec_label("全局常驻角色会话（点击直接进入会话）", "Global"),
+                render_planar_group_box(&global_rows)
+            )
+        },
+    ));
+    out
+}
 
-            if !store.global_agents.is_empty() {
-                out.push_str(&render_sec_label("全局常驻角色会话（点击直接进入会话）", "Global"));
-                let global_rows: Vec<PlanarGroupRow> = store
-                    .global_agents
-                    .iter()
-                    .map(|ag| {
-                        let is_cur = ag.key == store.active_agent_key;
-                        let role_label = store.role_display_for_agent(&ag.key);
-                        PlanarGroupRow {
-                            leading_icon: Some((
-                                IconId::CeoHome,
-                                if is_cur {
-                                    DotSemantic::Normal
-                                } else {
-                                    DotSemantic::None
-                                },
-                            )),
-                            title: role_label,
-                            subtitle: Some("全局总控".to_string()),
-                            trailing_text: Some(
-                                if is_cur { "当前会话" } else { "进入会话 ›" }.to_string(),
-                            ),
-                            trailing_dot: DotSemantic::None,
-                            action_attr: Some(("data-select-session".into(), ag.key.clone())),
-                            highlighted: is_cur,
-                        }
-                    })
-                    .collect();
-                out.push_str(&render_planar_group_box(&global_rows));
-            }
-        }
-        "patrol" => {
-            if !store.patrol_items.is_empty() {
-                out.push_str(&render_sec_label("定时巡检任务与事件池（点击可立即触发巡检）", "Patrol"));
-                let mut job_rows: Vec<PlanarGroupRow> = Vec::new();
-                let mut event_traces: Vec<ToolTraceItem> = Vec::new();
-                for p in &store.patrol_items {
-                    if let Some(ref jid) = p.job_id {
+fn render_patrol_panel(store: &UiV2AppStore) -> String {
+    mux::mux2_lazy(
+        store.patrol_items.is_empty(),
+        (),
+        |_| {
+            mux::mux2_lazy(
+                store.live_sync_enabled,
+                (),
+                |_| render_empty_group_notice("守护进程巡检池运行正常 · 当前无异常告警事件"),
+                |_| {
+                    let rows = vec![
+                        PlanarGroupRow::static_kv(
+                            "周期自进化巡检 (7200s)",
+                            "运行正常 · 无僵尸租约",
+                            DotSemantic::Normal,
+                        ),
+                        PlanarGroupRow::static_kv(
+                            "Playbook 自动止血守卫",
+                            "连续失败 2 次自动挂起告警",
+                            DotSemantic::Normal,
+                        ),
+                    ];
+                    render_planar_group_box(&rows)
+                },
+            )
+        },
+        |_| {
+            let mut out = render_sec_label("定时巡检任务与事件池（点击可立即触发巡检）", "Patrol");
+            let mut job_rows: Vec<PlanarGroupRow> = Vec::new();
+            let mut event_traces: Vec<ToolTraceItem> = Vec::new();
+            for p in &store.patrol_items {
+                mux::mux_opt_lazy(
+                    p.job_id.as_ref(),
+                    |jid| {
                         job_rows.push(PlanarGroupRow::interactive(
                             Some((IconId::PanelPatrol, p.dot)),
                             p.title.clone(),
@@ -1046,281 +1332,308 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                             "data-bop",
                             format!("patrol:{jid}:trigger"),
                         ));
-                    } else {
+                    },
+                    || {
                         event_traces.push(ToolTraceItem {
                             tool_name: p.title.clone(),
                             target_summary: p.subtitle.clone(),
                             dot: p.dot,
-                            status_text: if p.dot == DotSemantic::Abnormal {
-                                "告警".to_string()
-                            } else {
-                                "正常".to_string()
-                            },
+                            status_text: mux::mux2_owned(
+                                p.dot == DotSemantic::Abnormal,
+                                "告警".to_string(),
+                                "正常".to_string(),
+                            ),
                         });
-                    }
-                }
-                if !job_rows.is_empty() {
-                    out.push_str(&render_planar_group_box(&job_rows));
-                }
-                if !event_traces.is_empty() {
-                    out.push_str(&render_sec_label("近期巡检轨迹折叠详情", "Trace"));
-                    out.push_str(&render_tool_trace_fold("patrol_trace", &store.folds, &event_traces));
-                }
-            } else if store.live_sync_enabled {
-                out.push_str(&render_empty_group_notice("守护进程巡检池运行正常 · 当前无异常告警事件"));
-            } else {
-                let rows = vec![
-                    PlanarGroupRow::static_kv(
-                        "周期自进化巡检 (7200s)",
-                        "运行正常 · 无僵尸租约",
-                        DotSemantic::Normal,
-                    ),
-                    PlanarGroupRow::static_kv(
-                        "Playbook 自动止血守卫",
-                        "连续失败 2 次自动挂起告警",
-                        DotSemantic::Normal,
-                    ),
-                ];
-                out.push_str(&render_planar_group_box(&rows));
-            }
-        }
-        "browser" => {
-            let bs = &store.browser_state;
-            let is_human = bs.control_mode == "human_control";
-            let mode_text = if bs.session_id.is_empty() {
-                "空闲 · 输入网址新建会话"
-            } else if is_human {
-                "人工接管中（点击下方画面直接转发点击）"
-            } else {
-                "观察模式 · Agent 控制"
-            };
-            let takeover_lbl = if is_human {
-                "完成并交还 Agent"
-            } else {
-                "请求人工接管"
-            };
-            out.push_str(&format!(
-                r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;"><span style="font-weight:600;color:#ffffff;">nn-browser 视口接管 ({})</span>{}</div><div style="display:flex;gap:6px;margin-bottom:10px;"><input type="text" id="input-browser-url" class="mono-input" style="margin-top:0;flex:1;" value="{}" placeholder="输入网址打开或导航..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="browser-open" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">打开 / 导航</button></div>"#,
-                escape_html(&bs.device),
-                render_dot_label(
-                    if is_human {
-                        DotSemantic::Abnormal
-                    } else {
-                        DotSemantic::Normal
                     },
-                    mode_text,
-                    true
-                ),
-                escape_html(&bs.url)
-            ));
-            if let Some(ref data_url) = bs.frame_data_url {
-                out.push_str(&format!(
-                    r#"<div style="border-radius:10px;overflow:hidden;border:1px solid var(--line-1);background:#000000;"><img id="ha-v2-browser-img" src="{}" alt="浏览器实时视口" data-br-w="{}" data-br-h="{}" data-br-human="{}" style="display:block;width:100%;cursor:{};" /></div>"#,
-                    escape_html(data_url),
-                    bs.width,
-                    bs.height,
-                    if is_human { "1" } else { "0" },
-                    if is_human { "crosshair" } else { "default" }
-                ));
-            } else {
-                out.push_str(
-                    r#"<div style="padding:20px;border-radius:10px;background:#0d0d0d;border:1px solid rgba(255,255,255,0.08);font-size:12.5px;color:#a0a0a0;text-align:center;">当前暂无活动浏览器视口画面 · 输入网址点击「打开 / 导航」或点击下方「刷新画面」同步现有 Agent 会话</div>"#,
                 );
             }
-            out.push_str(&format!(
-                r#"<div style="margin-top:10px;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;"><button type="button" class="chip-btn" data-bop="browser:local:frame">{}<span>刷新画面</span></button><button type="button" class="chip-btn" data-bop="browser:local:takeover" style="background:#ffffff;color:#000000;font-weight:650;">{takeover_lbl}</button><button type="button" class="chip-btn" data-bop="browser:local:close">关闭会话</button></div></div>"#,
-                render_icon_svg(IconId::PanelBrowser, 13, DotSemantic::None)
+            out.push_str(&mux::mux2_lazy(
+                job_rows.is_empty(),
+                (),
+                |_| String::new(),
+                |_| render_planar_group_box(&job_rows),
             ));
-        }
-        "inbox" => {
-            let proj_exp = store
+            out.push_str(&mux::mux2_lazy(
+                event_traces.is_empty(),
+                (),
+                |_| String::new(),
+                |_| {
+                    format!(
+                        "{}{}",
+                        render_sec_label("近期巡检轨迹折叠详情", "Trace"),
+                        render_tool_trace_fold("patrol_trace", &store.folds, &event_traces)
+                    )
+                },
+            ));
+            out
+        },
+    )
+}
+
+fn render_browser_panel(store: &UiV2AppStore) -> String {
+    let bs = &store.browser_state;
+    let is_human = bs.control_mode == "human_control";
+    let mode_text = mux::mux2(
+        bs.session_id.is_empty(),
+        "空闲 · 输入网址新建会话",
+        mux::mux2(
+            is_human,
+            "人工接管中（点击下方画面直接转发点击）",
+            "观察模式 · Agent 控制",
+        ),
+    );
+    let takeover_lbl = mux::mux2(is_human, "完成并交还 Agent", "请求人工接管");
+    let mut out = format!(
+        r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;"><span style="font-weight:600;color:#ffffff;">nn-browser 视口接管 ({})</span>{}</div><div style="display:flex;gap:6px;margin-bottom:10px;"><input type="text" id="input-browser-url" class="mono-input" style="margin-top:0;flex:1;" value="{}" placeholder="输入网址打开或导航..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="browser-open" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">打开 / 导航</button></div>"#,
+        escape_html(&bs.device),
+        render_dot_label(
+            mux::mux2(is_human, DotSemantic::Abnormal, DotSemantic::Normal),
+            mode_text,
+            true
+        ),
+        escape_html(&bs.url)
+    );
+    out.push_str(&mux::mux_opt_lazy(
+        bs.frame_data_url.as_ref(),
+        |data_url| {
+            format!(
+                r#"<div style="border-radius:10px;overflow:hidden;border:1px solid var(--line-1);background:#000000;"><img id="ha-v2-browser-img" src="{}" alt="浏览器实时视口" data-br-w="{}" data-br-h="{}" data-br-human="{}" style="display:block;width:100%;cursor:{};" /></div>"#,
+                escape_html(data_url),
+                bs.width,
+                bs.height,
+                mux::mux2(is_human, "1", "0"),
+                mux::mux2(is_human, "crosshair", "default")
+            )
+        },
+        || {
+            r#"<div style="padding:20px;border-radius:10px;background:#0d0d0d;border:1px solid rgba(255,255,255,0.08);font-size:12.5px;color:#a0a0a0;text-align:center;">当前暂无活动浏览器视口画面 · 输入网址点击「打开 / 导航」或点击下方「刷新画面」同步现有 Agent 会话</div>"#.to_string()
+        },
+    ));
+    out.push_str(&format!(
+        r#"<div style="margin-top:10px;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;"><button type="button" class="chip-btn" data-bop="browser:local:frame">{}<span>刷新画面</span></button><button type="button" class="chip-btn" data-bop="browser:local:takeover" style="background:#ffffff;color:#000000;font-weight:650;">{takeover_lbl}</button><button type="button" class="chip-btn" data-bop="browser:local:close">关闭会话</button></div></div>"#,
+        render_icon_svg(IconId::PanelBrowser, 13, DotSemantic::None)
+    ));
+    out
+}
+
+fn render_inbox_panel(store: &UiV2AppStore) -> String {
+    let proj_exp = mux::mux_opt_lazy(
+        store.active_project(),
+        |p| p.explicit_agent_key.clone(),
+        || store.active_agent_key.clone(),
+    );
+    let mut addr_rows = vec![PlanarGroupRow::interactive(
+        Some((IconId::CeoHome, DotSemantic::Normal)),
+        "CEO 全局寻址键",
+        Some(store.ceo_agent_key.clone()),
+        "进入会话 ›",
+        "data-select-session",
+        store.ceo_agent_key.clone(),
+    )];
+    addr_rows.extend(mux::mux2_owned(
+        proj_exp != store.ceo_agent_key && !proj_exp.is_empty(),
+        vec![PlanarGroupRow::interactive(
+            Some((IconId::ActFolder, DotSemantic::Normal)),
+            "当前项目交互主会话键",
+            Some(proj_exp.clone()),
+            "进入会话 ›",
+            "data-select-session",
+            proj_exp.clone(),
+        )],
+        Vec::new(),
+    ));
+    let mut out = render_sec_label("跨 Agent 寻址直达与消息投递 (agent.comm)", "Addressing");
+    out.push_str(&render_planar_group_box(&addr_rows));
+    out.push_str(&format!(
+        r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">跨 Agent 定向协同投递（从 `{}` 发送至目标会话键）</div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-comm-to" class="mono-input" style="margin-top:0;width:150px;" value="{}" placeholder="目标如 global:auditor" autocomplete="off" /><input type="text" id="input-comm-body" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入协同消息内容..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="agent-comm" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">投递 ›</button></div></div></div>"#,
+        escape_html(&store.active_agent_key),
+        escape_html(&proj_exp)
+    ));
+
+    out.push_str(
+        r#"<div class="settings-sec-label"><span>当前会话免审批安全目录白名单</span><span>Allowed Paths</span></div><div class="group-box">"#,
+    );
+    out.push_str(&mux::mux2_lazy(
+        store.allowed_paths.is_empty(),
+        (),
+        |_| {
+            let fallback_p = store
                 .active_project()
-                .map(|p| p.explicit_agent_key.clone())
-                .unwrap_or_else(|| store.active_agent_key.clone());
-            let mut addr_rows = vec![PlanarGroupRow::interactive(
-                Some((IconId::CeoHome, DotSemantic::Normal)),
-                "CEO 全局寻址键",
-                Some(store.ceo_agent_key.clone()),
-                "进入会话 ›",
-                "data-select-session",
-                store.ceo_agent_key.clone(),
-            )];
-            if proj_exp != store.ceo_agent_key && !proj_exp.is_empty() {
-                addr_rows.push(PlanarGroupRow::interactive(
-                    Some((IconId::ActFolder, DotSemantic::Normal)),
-                    "当前项目交互主会话键",
-                    Some(proj_exp.clone()),
-                    "进入会话 ›",
-                    "data-select-session",
-                    proj_exp.clone(),
+                .map(|p| p.cwd.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("默认受工作区目录沙箱保护");
+            format!(
+                r#"<div class="group-item is-static"><span style="font-family:var(--font-mono);font-size:12px;color:#d6d6d6;">{}</span></div>"#,
+                escape_html(fallback_p)
+            )
+        },
+        |_| {
+            let mut paths = String::new();
+            for p in &store.allowed_paths {
+                let p_esc = escape_html(p);
+                paths.push_str(&format!(
+                    r#"<div class="group-item is-static"><span style="font-family:var(--font-mono);font-size:12px;color:#ffffff;word-break:break-all;">{p_esc}</span><button type="button" class="text-link-mini" data-bop="agent:local:remove_path" data-bop-arg1="{p_esc}">移除 ×</button></div>"#
                 ));
             }
-            out.push_str(&render_sec_label("跨 Agent 寻址直达与消息投递 (agent.comm)", "Addressing"));
-            out.push_str(&render_planar_group_box(&addr_rows));
-            out.push_str(&format!(
-                r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">跨 Agent 定向协同投递（从 `{}` 发送至目标会话键）</div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-comm-to" class="mono-input" style="margin-top:0;width:150px;" value="{}" placeholder="目标如 global:auditor" autocomplete="off" /><input type="text" id="input-comm-body" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入协同消息内容..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="agent-comm" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">投递 ›</button></div></div></div>"#,
-                escape_html(&store.active_agent_key),
-                escape_html(&proj_exp)
-            ));
+            paths
+        },
+    ));
+    out.push_str(&format!(
+        r#"<div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">新增免审批目录绝对路径</div>{}</div></div>"#,
+        render_inline_input_submit_row(&InlineSubmitRowSpec {
+            input_id: "input-allowed-path",
+            value: "",
+            placeholder: "/Volumes/extension/code/...",
+            submit_label: "授权目录",
+            submit_attr: "data-ui-act",
+            submit_val: "add-allowed-path",
+            chip_submit: false,
+        })
+    ));
 
-            out.push_str(
-                r#"<div class="settings-sec-label"><span>当前会话免审批安全目录白名单</span><span>Allowed Paths</span></div><div class="group-box">"#,
-            );
-            if store.allowed_paths.is_empty() {
-                let fallback_p = store
-                    .active_project()
-                    .map(|p| p.cwd.as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("默认受工作区目录沙箱保护");
-                out.push_str(&format!(
-                    r#"<div class="group-item is-static"><span style="font-family:var(--font-mono);font-size:12px;color:#d6d6d6;">{}</span></div>"#,
-                    escape_html(fallback_p)
-                ));
-            } else {
-                for p in &store.allowed_paths {
-                    let p_esc = escape_html(p);
-                    out.push_str(&format!(
-                        r#"<div class="group-item is-static"><span style="font-family:var(--font-mono);font-size:12px;color:#ffffff;word-break:break-all;">{p_esc}</span><button type="button" class="text-link-mini" data-bop="agent:local:remove_path" data-bop-arg1="{p_esc}">移除 ×</button></div>"#
-                    ));
-                }
-            }
-            out.push_str(&format!(
-                r#"<div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">新增免审批目录绝对路径</div>{}</div></div>"#,
-                render_inline_input_submit_row(&InlineSubmitRowSpec {
-                    input_id: "input-allowed-path",
+    out.push_str(&mux::mux2_lazy(
+        store.workspaces.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            let mut ws_out = render_sec_label("已注册工作空间管理（新建子项目 / 移除列表）", "Workspaces");
+            for ws in &store.workspaces {
+                let wid = escape_html(&ws.id);
+                let (in_id, form_op) = (format!("input-proj-name-{}", ws.id), format!("project-create:{}", ws.id));
+                let del_btn = format!(r#"<button type="button" class="text-link-mini" data-bop="workspace:{wid}:delete">移除工作区 ×</button>"#);
+                let proj_row = render_inline_input_submit_row(&InlineSubmitRowSpec {
+                    input_id: &in_id,
                     value: "",
-                    placeholder: "/Volumes/extension/code/...",
-                    submit_label: "授权目录",
-                    submit_attr: "data-ui-act",
-                    submit_val: "add-allowed-path",
-                    chip_submit: false,
-                })
-            ));
-
-            if !store.workspaces.is_empty() {
-                out.push_str(&render_sec_label("已注册工作空间管理（新建子项目 / 移除列表）", "Workspaces"));
-                for ws in &store.workspaces {
-                    let wid = escape_html(&ws.id);
-                    let (in_id, form_op) = (format!("input-proj-name-{}", ws.id), format!("project-create:{}", ws.id));
-                    let del_btn = format!(r#"<button type="button" class="text-link-mini" data-bop="workspace:{wid}:delete">移除工作区 ×</button>"#);
-                    let proj_row = render_inline_input_submit_row(&InlineSubmitRowSpec {
-                        input_id: &in_id,
-                        value: "",
-                        placeholder: "在此工作区下新建项目（可留空自动命名）",
-                        submit_label: "+ 新建项目",
-                        submit_attr: "data-bop-form",
-                        submit_val: &form_op,
-                        chip_submit: true,
-                    });
-                    out.push_str(&render_entity_action_card(&EntityCardSpec {
-                        title: &ws.name,
-                        right_html: &del_btn,
-                        subtitle: Some(&ws.cwd),
-                        mono_subtitle: true,
-                        extra_html: &proj_row,
-                        btns: &[],
-                    }));
-                }
+                    placeholder: "在此工作区下新建项目（可留空自动命名）",
+                    submit_label: "+ 新建项目",
+                    submit_attr: "data-bop-form",
+                    submit_val: &form_op,
+                    chip_submit: true,
+                });
+                ws_out.push_str(&render_entity_action_card(&EntityCardSpec {
+                    title: &ws.name,
+                    right_html: &del_btn,
+                    subtitle: Some(&ws.cwd),
+                    mono_subtitle: true,
+                    extra_html: &proj_row,
+                    btns: &[],
+                }));
             }
+            ws_out
+        },
+    ));
 
-            out.push_str(&render_sec_label("注册新工作空间 (Workspace)", "POST /api/op/workspace/new"));
-            out.push_str(&format!(
-                r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">工作区名称（可选，留空自动取目录名）</div><input type="text" id="input-ws-name" class="mono-input" placeholder="例如：my-service" autocomplete="off" /></div><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">本地代码目录绝对路径 (cwd)</div>{}</div></div>"#,
-                render_inline_input_submit_row(&InlineSubmitRowSpec {
-                    input_id: "input-ws-cwd",
-                    value: "",
-                    placeholder: "/Volumes/extension/code/my-service",
-                    submit_label: "+ 注册工作区",
-                    submit_attr: "data-ui-act",
-                    submit_val: "create-workspace",
-                    chip_submit: false,
-                })
-            ));
-        }
-        "memory" => {
-            let rows: Vec<TriageItemRow> = store
-                .memory_candidates
+    out.push_str(&render_sec_label("注册新工作空间 (Workspace)", "POST /api/op/workspace/new"));
+    out.push_str(&format!(
+        r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">工作区名称（可选，留空自动取目录名）</div><input type="text" id="input-ws-name" class="mono-input" placeholder="例如：my-service" autocomplete="off" /></div><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">本地代码目录绝对路径 (cwd)</div>{}</div></div>"#,
+        render_inline_input_submit_row(&InlineSubmitRowSpec {
+            input_id: "input-ws-cwd",
+            value: "",
+            placeholder: "/Volumes/extension/code/my-service",
+            submit_label: "+ 注册工作区",
+            submit_attr: "data-ui-act",
+            submit_val: "create-workspace",
+            chip_submit: false,
+        })
+    ));
+    out
+}
+
+fn render_memory_panel(store: &UiV2AppStore) -> String {
+    let rows: Vec<TriageItemRow> = store
+        .memory_candidates
+        .iter()
+        .map(|m| TriageItemRow {
+            id: m.id.clone(),
+            tag_prefix: m.scope_tag.clone(),
+            title: m.title.clone(),
+            subtitle: Some(m.reviewer_verdict.clone()),
+            right_badge: Some("待审".into()),
+            dot: m.dot,
+        })
+        .collect();
+    let cfg = BatchTriageConfig {
+        domain_key: "memory",
+        empty_ok_message: "所有候选长期记忆均已审批归档",
+        primary_submit_label: "批准晋升选中记忆",
+        secondary_reject_label: Some("驳回"),
+        top_n_shortcut_label: None,
+    };
+    let mut out = render_batch_triage_list(&cfg, &store.memory_selection, &rows);
+
+    let rec_rows = vec![PlanarGroupRow::interactive(
+        Some((IconId::PanelMemory, DotSemantic::Normal)),
+        "触发长期记忆全量对账与冲突归并",
+        Some("自动扫描重复条目并合并过期约束".into()),
+        "立即对账 ›",
+        "data-bop",
+        "memory:global:reconcile_run",
+    )];
+    out.push_str(&render_planar_group_box(&rec_rows));
+    out.push_str(&mux::mux2_lazy(
+        store.stored_memories.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            let stored_rows: Vec<PlanarGroupRow> = store
+                .stored_memories
                 .iter()
-                .map(|m| TriageItemRow {
-                    id: m.id.clone(),
-                    tag_prefix: m.scope_tag.clone(),
-                    title: m.title.clone(),
-                    subtitle: Some(m.reviewer_verdict.clone()),
-                    right_badge: Some("待审".into()),
-                    dot: m.dot,
+                .map(|(_id, sc, title)| {
+                    PlanarGroupRow::static_kv(
+                        title.clone(),
+                        format!("[{sc}]"),
+                        DotSemantic::Normal,
+                    )
                 })
                 .collect();
-            let cfg = BatchTriageConfig {
-                domain_key: "memory",
-                empty_ok_message: "所有候选长期记忆均已审批归档",
-                primary_submit_label: "批准晋升选中记忆",
-                secondary_reject_label: Some("驳回"),
-                top_n_shortcut_label: None,
-            };
-            out.push_str(&render_batch_triage_list(
-                &cfg,
-                &store.memory_selection,
-                &rows,
-            ));
+            format!(
+                "{}{}",
+                render_sec_label(&format!("已生效长期记忆库 ({})", store.stored_memories.len()), "Stored"),
+                render_planar_group_box(&stored_rows)
+            )
+        },
+    ));
+    out
+}
 
-            let rec_rows = vec![PlanarGroupRow::interactive(
-                Some((IconId::PanelMemory, DotSemantic::Normal)),
-                "触发长期记忆全量对账与冲突归并",
-                Some("自动扫描重复条目并合并过期约束".into()),
-                "立即对账 ›",
-                "data-bop",
-                "memory:global:reconcile_run",
-            )];
-            out.push_str(&render_planar_group_box(&rec_rows));
-
-            if !store.stored_memories.is_empty() {
-                out.push_str(&render_sec_label(&format!("已生效长期记忆库 ({})", store.stored_memories.len()), "Stored"));
-                let stored_rows: Vec<PlanarGroupRow> = store
-                    .stored_memories
-                    .iter()
-                    .map(|(_id, sc, title)| {
-                        PlanarGroupRow::static_kv(
-                            title.clone(),
-                            format!("[{sc}]"),
-                            DotSemantic::Normal,
-                        )
-                    })
-                    .collect();
-                out.push_str(&render_planar_group_box(&stored_rows));
-            }
-        }
-        "stats" => {
-            if let Some(ref kpi) = store.usage_kpis {
-                let kpi_rows = vec![
-                    PlanarGroupRow::static_kv(
-                        "今日总消耗 Token",
-                        kpi.total_tokens_label.clone(),
+fn render_stats_panel(store: &UiV2AppStore) -> String {
+    let mut out = mux::mux_opt_lazy(
+        store.usage_kpis.as_ref(),
+        |kpi| {
+            let kpi_rows = vec![
+                PlanarGroupRow::static_kv(
+                    "今日总消耗 Token",
+                    kpi.total_tokens_label.clone(),
+                    DotSemantic::Normal,
+                ),
+                PlanarGroupRow::static_kv(
+                    "总调用次数与平均延迟",
+                    kpi.calls_label.clone(),
+                    DotSemantic::Normal,
+                ),
+                PlanarGroupRow::static_kv(
+                    "Prompt 缓存命中率",
+                    kpi.cache_hit_label.clone(),
+                    DotSemantic::Normal,
+                ),
+                PlanarGroupRow::static_kv(
+                    "错误调用次数",
+                    kpi.errors_label.clone(),
+                    mux::mux2(
+                        kpi.errors_label.starts_with("0 "),
                         DotSemantic::Normal,
+                        DotSemantic::Abnormal,
                     ),
-                    PlanarGroupRow::static_kv(
-                        "总调用次数与平均延迟",
-                        kpi.calls_label.clone(),
-                        DotSemantic::Normal,
-                    ),
-                    PlanarGroupRow::static_kv(
-                        "Prompt 缓存命中率",
-                        kpi.cache_hit_label.clone(),
-                        DotSemantic::Normal,
-                    ),
-                    PlanarGroupRow::static_kv(
-                        "错误调用次数",
-                        kpi.errors_label.clone(),
-                        if kpi.errors_label.starts_with("0 ") {
-                            DotSemantic::Normal
-                        } else {
-                            DotSemantic::Abnormal
-                        },
-                    ),
-                ];
-                out.push_str(&render_sec_label("今日 Token 用量与缓存统计 (/api/stats/usage)", "Today"));
-                out.push_str(&render_planar_group_box(&kpi_rows));
-                if !kpi.by_model_rows.is_empty() {
-                    out.push_str(&render_hairline_table(
+                ),
+            ];
+            let mut kpi_out = render_sec_label("今日 Token 用量与缓存统计 (/api/stats/usage)", "Today");
+            kpi_out.push_str(&render_planar_group_box(&kpi_rows));
+            kpi_out.push_str(&mux::mux2_lazy(
+                kpi.by_model_rows.is_empty(),
+                (),
+                |_| String::new(),
+                |_| {
+                    render_hairline_table(
                         Some("按模型用量与缓存命中明细"),
                         &[
                             "模型".into(),
@@ -1330,102 +1643,113 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
                         ],
                         &kpi.by_model_rows,
                         None,
-                    ));
-                }
-            }
-
-            let rows_data: Vec<Vec<String>> = if !store.node_metrics.is_empty() {
-                store
-                    .node_metrics
-                    .iter()
-                    .map(|n| {
-                        vec![
-                            n.display_name.clone(),
-                            n.role_label.clone(),
-                            n.cpu_mem_label.clone(),
-                            n.status_label.clone(),
-                        ]
-                    })
-                    .collect()
-            } else if !store.hosts.is_empty() {
-                store
-                    .hosts
-                    .iter()
-                    .map(|h| {
-                        vec![
-                            h.display_name.clone(),
-                            h.lease_role_label.clone(),
-                            h.tailscale_host.clone(),
-                            if h.online { "正常" } else { "离线" }.to_string(),
-                        ]
-                    })
-                    .collect()
-            } else {
-                vec![vec![
-                    store.conn.account_handle.clone(),
-                    "active_ceo".into(),
-                    "同步算力指标中...".into(),
-                    "在线".into(),
-                ]]
-            };
-
-            let table = render_hairline_table(
-                Some("跨机节点算力与低功耗实时监控"),
-                &[
-                    "主机节点".into(),
-                    "角色".into(),
-                    "CPU / 内存".into(),
-                    "状态".into(),
-                ],
-                &rows_data,
-                Some(3),
-            );
-            out.push_str(&table);
-            let pwr_rows = vec![
-                PlanarGroupRow {
-                    leading_icon: Some((IconId::PanelStats, DotSemantic::Normal)),
-                    title: "低功耗静默节流模式（保留心跳 · 暂停后台巡检）".into(),
-                    subtitle: Some("适合笔记本电池供电或夜间待机".into()),
-                    trailing_text: Some(
-                        if store.remote_flags.low_power_mode {
-                            "已开启 · 关闭"
-                        } else {
-                            "未开启 · 开启"
-                        }
-                        .into(),
-                    ),
-                    trailing_dot: if store.remote_flags.low_power_mode {
-                        DotSemantic::Normal
-                    } else {
-                        DotSemantic::None
-                    },
-                    action_attr: Some(("data-remote-flag".into(), "low_power".into())),
-                    highlighted: false,
+                    )
                 },
-                PlanarGroupRow::interactive(
-                    Some((IconId::SysProvider, DotSemantic::Normal)),
-                    "立即执行全部 Provider 实时探活",
-                    Some("校验各模型通道可用性与熔断恢复".into()),
-                    "探活 ›",
-                    "data-bop",
-                    "provider:all:health_probe",
-                ),
-            ];
-            out.push_str(&render_planar_group_box(&pwr_rows));
-        }
-        _ => {}
-    }
+            ));
+            kpi_out
+        },
+        String::new,
+    );
 
-    out.push_str("</div>");
+    let rows_data: Vec<Vec<String>> = mux::mux2_lazy(
+        !store.node_metrics.is_empty(),
+        (),
+        |_| {
+            store
+                .node_metrics
+                .iter()
+                .map(|n| {
+                    vec![
+                        n.display_name.clone(),
+                        n.role_label.clone(),
+                        n.cpu_mem_label.clone(),
+                        n.status_label.clone(),
+                    ]
+                })
+                .collect()
+        },
+        |_| {
+            mux::mux2_lazy(
+                !store.hosts.is_empty(),
+                (),
+                |_| {
+                    store
+                        .hosts
+                        .iter()
+                        .map(|h| {
+                            vec![
+                                h.display_name.clone(),
+                                h.lease_role_label.clone(),
+                                h.tailscale_host.clone(),
+                                mux::mux2_owned(h.online, "正常".to_string(), "离线".to_string()),
+                            ]
+                        })
+                        .collect()
+                },
+                |_| {
+                    vec![vec![
+                        store.conn.account_handle.clone(),
+                        "active_ceo".into(),
+                        "同步算力指标中...".into(),
+                        "在线".into(),
+                    ]]
+                },
+            )
+        },
+    );
+
+    let table = render_hairline_table(
+        Some("跨机节点算力与低功耗实时监控"),
+        &[
+            "主机节点".into(),
+            "角色".into(),
+            "CPU / 内存".into(),
+            "状态".into(),
+        ],
+        &rows_data,
+        Some(3),
+    );
+    out.push_str(&table);
+    let pwr_rows = vec![
+        PlanarGroupRow {
+            leading_icon: Some((IconId::PanelStats, DotSemantic::Normal)),
+            title: "低功耗静默节流模式（保留心跳 · 暂停后台巡检）".into(),
+            subtitle: Some("适合笔记本电池供电或夜间待机".into()),
+            trailing_text: Some(
+                mux::mux2(
+                    store.remote_flags.low_power_mode,
+                    "已开启 · 关闭",
+                    "未开启 · 开启",
+                )
+                .into(),
+            ),
+            trailing_dot: mux::mux2(
+                store.remote_flags.low_power_mode,
+                DotSemantic::Normal,
+                DotSemantic::None,
+            ),
+            action_attr: Some(("data-remote-flag".into(), "low_power".into())),
+            highlighted: false,
+        },
+        PlanarGroupRow::interactive(
+            Some((IconId::SysProvider, DotSemantic::Normal)),
+            "立即执行全部 Provider 实时探活",
+            Some("校验各模型通道可用性与熔断恢复".into()),
+            "探活 ›",
+            "data-bop",
+            "provider:all:health_probe",
+        ),
+    ];
+    out.push_str(&render_planar_group_box(&pwr_rows));
     out
 }
 
 fn render_media_preview(store: &UiV2AppStore) -> String {
-    let target = if store.preview_target.is_empty() {
-        "preview.png"
-    } else {
-        store.preview_target.as_str()
-    };
+    let target = mux::mux2(
+        store.preview_target.is_empty(),
+        "preview.png",
+        store.preview_target.as_str(),
+    );
     let raw_url = build_raw_media_url(&store.conn.active_url, target);
     format!(
         r#"<div class="group-box" style="padding:14px;"><div style="font-size:12.5px;color:#d6d6d6;margin-bottom:8px;">原图直览 ({})</div><img src="{}" alt="预览图像" style="width:100%;border-radius:10px;background:#0a0a0a;" /></div>"#,
@@ -1435,11 +1759,11 @@ fn render_media_preview(store: &UiV2AppStore) -> String {
 }
 
 fn render_html_preview(store: &UiV2AppStore) -> String {
-    let target = if store.preview_target.is_empty() {
-        "index.html"
-    } else {
-        store.preview_target.as_str()
-    };
+    let target = mux::mux2(
+        store.preview_target.is_empty(),
+        "index.html",
+        store.preview_target.as_str(),
+    );
     let raw_url = build_raw_media_url(&store.conn.active_url, target);
     format!(
         r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><strong style="color:#ffffff;">HTML 隔离沙箱预览</strong><button type="button" class="chip-btn" data-open-ext-url="{}">新标签页打开 ↗</button></div><div style="font-size:12px;color:#a0a0a0;margin-bottom:10px;">资源：<code>{}</code></div><iframe sandbox="allow-scripts" src="{}" title="HTML 预览" style="width:100%;height:420px;border:1px solid var(--line-1);border-radius:10px;background:#ffffff;"></iframe></div>"#,
@@ -1450,11 +1774,11 @@ fn render_html_preview(store: &UiV2AppStore) -> String {
 }
 
 fn render_markdown_preview(store: &UiV2AppStore) -> String {
-    let title = if store.markdown_preview_title.is_empty() {
-        store.preview_target.as_str()
-    } else {
-        store.markdown_preview_title.as_str()
-    };
+    let title = mux::mux2(
+        store.markdown_preview_title.is_empty(),
+        store.preview_target.as_str(),
+        store.markdown_preview_title.as_str(),
+    );
     format!(
         r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><strong style="color:#ffffff;">{}</strong><button type="button" class="chip-btn" data-open-raw-file="{}">下载原文件 ↓</button></div><div class="md-prose" style="color:#eaeaea;font-size:13.5px;line-height:1.68;">{}</div></div>"#,
         escape_html(title),
@@ -1472,9 +1796,92 @@ fn render_changes_diff_drawer(store: &UiV2AppStore) -> String {
             out.push_str(&render_unified_diff_card(f, &detail.status_label, &format!("+modified in task {}", detail.task_id)));
         }
     }
-    if !any {
-        out.push_str(&render_empty_group_notice("当前任务或会话暂无已记录的文件变更"));
-    }
+    out.push_str(&mux::mux2_lazy(
+        any,
+        (),
+        |_| String::new(),
+        |_| render_empty_group_notice("当前任务或会话暂无已记录的文件变更"),
+    ));
+    out
+}
+
+type PanelInput<'a> = (&'a UiV2AppStore, &'a [&'a TaskSnapshot]);
+
+fn render_board_panel_input(input: PanelInput<'_>) -> String {
+    render_board_panel(input.0, input.1)
+}
+fn render_history_panel_input(input: PanelInput<'_>) -> String {
+    render_history_panel(input.0, input.1)
+}
+fn render_graph_panel_input(input: PanelInput<'_>) -> String {
+    render_graph_panel(input.1)
+}
+fn render_design_panel_input(input: PanelInput<'_>) -> String {
+    render_design_panel(input.0)
+}
+fn render_overview_panel_input(input: PanelInput<'_>) -> String {
+    render_overview_panel(input.0, input.1)
+}
+fn render_bugs_panel_input(input: PanelInput<'_>) -> String {
+    render_bugs_panel(input.0)
+}
+fn render_tickets_panel_input(input: PanelInput<'_>) -> String {
+    render_tickets_panel(input.0, input.1)
+}
+fn render_members_panel_input(input: PanelInput<'_>) -> String {
+    render_members_panel(input.0)
+}
+fn render_patrol_panel_input(input: PanelInput<'_>) -> String {
+    render_patrol_panel(input.0)
+}
+fn render_browser_panel_input(input: PanelInput<'_>) -> String {
+    render_browser_panel(input.0)
+}
+fn render_inbox_panel_input(input: PanelInput<'_>) -> String {
+    render_inbox_panel(input.0)
+}
+fn render_memory_panel_input(input: PanelInput<'_>) -> String {
+    render_memory_panel(input.0)
+}
+fn render_stats_panel_input(input: PanelInput<'_>) -> String {
+    render_stats_panel(input.0)
+}
+fn render_unknown_panel_input(_input: PanelInput<'_>) -> String {
+    String::new()
+}
+
+fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
+    let active_tab = mux::mux2(
+        ALL_PANEL_TABS.iter().any(|t| t.key == raw_tab),
+        raw_tab,
+        "board",
+    );
+    let mut out = String::with_capacity(6800);
+    out.push_str(&render_pill_tab_strip("data-goto-panel", ALL_PANEL_TABS, active_tab));
+    out.push_str(r#"<div class="panel-tab-body" style="margin-top:12px;">"#);
+
+    let scoped_tasks = scoped_tasks_for_panel(store);
+    let body = mux::priority_mux_lazy(
+        (store, scoped_tasks.as_slice()),
+        [
+            (active_tab == "board", render_board_panel_input),
+            (active_tab == "history", render_history_panel_input),
+            (active_tab == "graph", render_graph_panel_input),
+            (active_tab == "design", render_design_panel_input),
+            (active_tab == "overview", render_overview_panel_input),
+            (active_tab == "bugs", render_bugs_panel_input),
+            (active_tab == "tickets", render_tickets_panel_input),
+            (active_tab == "members", render_members_panel_input),
+            (active_tab == "patrol", render_patrol_panel_input),
+            (active_tab == "browser", render_browser_panel_input),
+            (active_tab == "inbox", render_inbox_panel_input),
+            (active_tab == "memory", render_memory_panel_input),
+            (active_tab == "stats", render_stats_panel_input),
+        ],
+        render_unknown_panel_input,
+    );
+    out.push_str(&body);
+    out.push_str("</div>");
     out
 }
 

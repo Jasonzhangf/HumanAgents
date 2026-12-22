@@ -1,0 +1,75 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/fix-provider-effective-inheritance-display-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1221-PROVIDER-EFFECTIVE-INHERITANCE-DISPLAY",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "appsdk/chip-change-receipt-provider-effective-inheritance.json",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ha_ui.wasm",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/styles.css",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ui-version.json",
+    "crates/ha-ui/src/chips/dual_layer_settings_chip.rs",
+    "crates/ha-ui/src/lib.rs",
+    "crates/ha-ui/tests/provider_table_ux_and_ckpt_removal_whitebox.rs",
+    "docs/ui/components/settings/provider/pool-list.js",
+    "docs/ui/operators/provider-kind-table.js",
+    "docs/ui/styles.css",
+    "docs/ui/v2/ha_ui.wasm",
+    "docs/ui/v2/styles.css",
+    "docs/ui/v2/ui-version.json",
+    "tests/ui/provider-table-picker-blackbox.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/ha-prov-inherit-target cargo test --offline -p ha-ui --test provider_table_ux_and_ckpt_removal_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "_table_ux_and_ckpt_removal_whitebox.rs:178:9\n    |\n178 | ...   V2RouteScopeKind, V2_PROVIDER_EFFECTIVE_EFFORT_TABLE, V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE,\n    |       ^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE` in the root\n    |       |                 |\n    |       |                 no `V2_PROVIDER_EFFECTIVE_EFFORT_TABLE` in the root\n    |       no `V2RouteScopeKind` in the root\n179 | ...   V2_PROVIDER_EFFECTIVE_ROUTE_TABLE,\n    |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `V2_PROVIDER_EFFECTIVE_ROUTE_TABLE` in the root\n    |\nhelp: a similar name exists in the module\n    |\n178 -         V2RouteScopeKind, V2_PROVIDER_EFFECTIVE_EFFORT_TABLE, V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE,\n178 +         V2RouteScopeKind, V2_PROVIDER_EFFORT_TABLE, V2_PROVIDER_EFFECTIVE_FALLBACK_TABLE,\n    |\nhelp: a similar name exists in the module\n    |\n179 -         V2_PROVIDER_EFFECTIVE_ROUTE_TABLE,\n179 +         V2_PROVIDER_EFFORT_TABLE,\n    |\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-ui` (test \"provider_table_ux_and_ckpt_removal_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-22T04:45:32Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/ui/provider-table-picker-blackbox.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "fective-inheritance-display-20261221/tests/ui/provider-table-picker-blackbox.test.mjs:8\n#   PROVIDER_EFFECTIVE_EFFORT_TABLE,\n#   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n# SyntaxError: The requested module '../../docs/ui/operators/provider-kind-table.js' does not provide an export named 'PROVIDER_EFFECTIVE_EFFORT_TABLE'\n#     at ModuleJob._instantiate (node:internal/modules/esm/module_job:226:21)\n#     at async ModuleJob.run (node:internal/modules/esm/module_job:335:5)\n#     at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)\n#     at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5)\n# Node.js v22.24.0\n# Subtest: tests/ui/provider-table-picker-blackbox.test.mjs\nnot ok 1 - tests/ui/provider-table-picker-blackbox.test.mjs\n  ---\n  duration_ms: 73.2035\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/fix-provider-effective-inheritance-display-20261221/tests/ui/provider-table-picker-blackbox.test.mjs:1:1'\n  failureType: 'testCodeFailure'\n  exitCode: 1\n  signal: ~\n  error: 'test failed'\n  code: 'ERR_TEST_FAILURE'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 78.217541\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T04:45:32Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/ha-prov-inherit-target cargo test --offline -p ha-ui --test provider_table_ux_and_ckpt_removal_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 4 tests\ntest v2_provider_tables_form_complete_disjoint_partitions ... ok\ntest v2_provider_effective_inheritance_tables_are_mece_disjoint_partitions ... ok\ntest v2_provider_routing_displays_effective_model_and_accurate_inheritance_origin ... ok\ntest v2_provider_settings_defaults_to_minimal_routing_table_with_autosave_and_compact_pool ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "rtoon_role` is never used\n   --> crates/ha-ui/src/icons.rs:517:8\n    |\n517 | pub fn resolve_task_cartoon_role(snap: &ha_types::TaskSnapshot) -> (Ico...\n    |        ^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `render_provider_model_picker` is never used\n   --> crates/ha-ui/src/micro_chips/provider_model_picker.rs:143:8\n    |\n143 | pub fn render_provider_model_picker(\n    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `render_live_task_tree_html` is never used\n   --> crates/ha-ui/src/micro_chips/task_action_strip.rs:297:8\n    |\n297 | pub fn render_live_task_tree_html(nodes: &[TaskTreeNode<'_>], compact: ...\n    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: function `task_edge_css_class` is never used\n   --> crates/ha-ui/src/ops/task_fsm_gate_op.rs:273:8\n    |\n273 | pub fn task_edge_css_class(snap: &TaskSnapshot) -> &'static str {\n    |        ^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-ui` (lib) generated 5 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.09s\n     Running tests/provider_table_ux_and_ckpt_removal_whitebox.rs (/Volumes/extension/tmp/humanagent/ha-prov-inherit-target/debug/deps/provider_table_ux_and_ckpt_removal_whitebox-becc81c367c5898b)\n",
+    "ran_at": "2026-12-22T04:49:05Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/ui/provider-table-picker-blackbox.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "provider UI declarative tables form complete disjoint partitions\nok 1 - provider UI declarative tables form complete disjoint partitions\n  ---\n  duration_ms: 1.32325\n  type: 'test'\n  ...\n# Subtest: V1 provider tab defaults to compact auto-save routing table and compact pool table\nok 2 - V1 provider tab defaults to compact auto-save routing table and compact pool table\n  ---\n  duration_ms: 2.529167\n  type: 'test'\n  ...\n# Subtest: V1 right-side checkpoint drawer markup and runtime sync calls are removed\nok 3 - V1 right-side checkpoint drawer markup and runtime sync calls are removed\n  ---\n  duration_ms: 0.537459\n  type: 'test'\n  ...\n# Subtest: provider effective inheritance tables are MECE disjoint partitions\nok 4 - provider effective inheritance tables are MECE disjoint partitions\n  ---\n  duration_ms: 0.588375\n  type: 'test'\n  ...\n# Subtest: V1 provider routing table shows resolved effective model and inheritance origin across scopes\nok 5 - V1 provider routing table shows resolved effective model and inheritance origin across scopes\n  ---\n  duration_ms: 1.372833\n  type: 'test'\n  ...\n1..5\n# tests 5\n# suites 0\n# pass 5\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 93.1255\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T04:49:05Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 631,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "circuit_pure_files": 127,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 220,
+    "sealed_refs": 8,
+    "indexed_files": 262,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 13,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T04:49:08Z",
+  "bug_bound_at": "2026-12-22T04:45:32Z",
+  "verified_at": "2026-12-22T04:49:08Z"
+}

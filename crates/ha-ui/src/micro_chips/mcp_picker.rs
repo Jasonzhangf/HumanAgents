@@ -1,5 +1,7 @@
 //! Tier-1 Shared Micro-Chip `MC11 UiV2McpPickerChip` (`O01 + O02 + MC01 + MC02 + MC12 + MC13`).
 
+// @chip:circuit-pure
+
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::action_bar_card::{
     render_chip_btn, render_entity_action_card, ChipBtn, EntityCardSpec,
@@ -12,6 +14,7 @@ use crate::ops::{
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::operators::mux;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,17 +33,24 @@ pub struct McpServerRow {
 
 impl McpServerRow {
     pub fn target_summary(&self) -> String {
-        if self.transport == "streamable_http" && !self.url.is_empty() {
-            format!("HTTP · {}", self.url)
-        } else if !self.command.is_empty() {
-            if self.args.is_empty() {
-                format!("stdio · {}", self.command)
-            } else {
-                format!("stdio · {} {}", self.command, self.args.join(" "))
-            }
-        } else {
-            self.transport.clone()
-        }
+        let http = self.transport == "streamable_http" && !self.url.is_empty();
+        let stdio = format!(
+            "stdio · {}",
+            mux::mux2_owned(
+                self.args.is_empty(),
+                self.command.clone(),
+                format!("{} {}", self.command, self.args.join(" ")),
+            )
+        );
+        mux::mux2_owned(
+            http,
+            format!("HTTP · {}", self.url),
+            mux::mux2_owned(
+                !self.command.is_empty(),
+                stdio,
+                self.transport.clone(),
+            ),
+        )
     }
 }
 
@@ -126,22 +136,26 @@ pub fn render_mcp_picker_chip(
 }
 
 pub fn render_selected_mcp_pills_bar(selected_names: &[String]) -> String {
-    if selected_names.is_empty() {
-        return String::new();
-    }
-    let mut pills = String::new();
-    for name in selected_names {
-        let label = format!("{name} ×");
-        let op = format!("mcp:{name}:toggle_select");
-        pills.push_str(&render_chip_btn(&ChipBtn::bop(&label, &op, None, false)));
-    }
-    format!(
-        r#"<div class="target-ref-pill" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:6px 11px;margin-bottom:7px;border-radius:10px;background:#161616;border:1px solid rgba(255,255,255,0.09);font-size:12px;"><span>{}</span><div style="display:flex;flex-wrap:wrap;gap:6px;">{pills}</div></div>"#,
-        render_dot_label(
-            DotSemantic::Normal,
-            &format!("MCP · {} 项按需启用", selected_names.len()),
-            true
-        )
+    mux::mux2_lazy(
+        selected_names.is_empty(),
+        selected_names,
+        |_| String::new(),
+        |selected_names| {
+            let mut pills = String::new();
+            for name in selected_names {
+                let label = format!("{name} ×");
+                let op = format!("mcp:{name}:toggle_select");
+                pills.push_str(&render_chip_btn(&ChipBtn::bop(&label, &op, None, false)));
+            }
+            format!(
+                r#"<div class="target-ref-pill" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:6px 11px;margin-bottom:7px;border-radius:10px;background:#161616;border:1px solid rgba(255,255,255,0.09);font-size:12px;"><span>{}</span><div style="display:flex;flex-wrap:wrap;gap:6px;">{pills}</div></div>"#,
+                render_dot_label(
+                    DotSemantic::Normal,
+                    &format!("MCP · {} 项按需启用", selected_names.len()),
+                    true
+                )
+            )
+        },
     )
 }
 
@@ -155,148 +169,197 @@ fn emit_mcp_picker_html(req: McpPickerReq<'_>) -> String {
         "MCP",
     ));
 
-    if req.servers.is_empty() {
-        out.push_str(&render_empty_group_notice(
-            "当前尚未配置 MCP 服务 · 可从下方本地扫描候选一键导入，或手动新增 stdio / HTTP MCP 服务",
-        ));
-    } else if !req.show_crud_controls {
-        let rows: Vec<PlanarGroupRow> = req
-            .servers
-            .iter()
-            .map(|srv| {
-                let is_sel = req.selected_names.iter().any(|s| s == &srv.name);
-                let dot = if srv.last_error.is_some() || !srv.enabled {
-                    DotSemantic::Abnormal
-                } else if is_sel || srv.connected {
-                    DotSemantic::Normal
-                } else {
-                    DotSemantic::None
-                };
-                let status_note = match &srv.last_error {
-                    Some(err) => format!("异常: {err}"),
-                    None if srv.cached_tool_count > 0 => {
-                        format!("{} 个工具 · {}", srv.cached_tool_count, srv.target_summary())
-                    }
-                    None => srv.target_summary(),
-                };
-                PlanarGroupRow {
-                    leading_icon: Some((IconId::ToolSearch, dot)),
-                    title: srv.name.clone(),
-                    subtitle: Some(status_note),
-                    trailing_text: Some(
-                        if is_sel { "本轮已勾选 ✓" } else { "勾选启用 ›" }.into(),
-                    ),
-                    trailing_dot: if is_sel { DotSemantic::Normal } else { DotSemantic::None },
-                    action_attr: Some(("data-bop".into(), format!("mcp:{}:toggle_select", srv.name))),
-                    highlighted: is_sel,
-                }
-            })
-            .collect();
-        out.push_str(&render_planar_group_box(&rows));
-    } else {
-        for srv in req.servers {
+    out.push_str(&mux::priority_mux_lazy(
+        req,
+        [
+            (req.servers.is_empty(), emit_mcp_empty_servers),
+            (!req.show_crud_controls, emit_mcp_compact_servers),
+        ],
+        emit_mcp_full_servers,
+    ));
+
+    out.push_str(&render_mcp_unconfigured_section(req));
+
+    out.push_str(&mux::mux2_lazy(
+        req.show_crud_controls,
+        (),
+        |_| render_mcp_crud_form(),
+        |_| render_mcp_jump_rows(),
+    ));
+
+    out
+}
+
+fn emit_mcp_empty_servers(_req: McpPickerReq<'_>) -> String {
+    render_empty_group_notice(
+        "当前尚未配置 MCP 服务 · 可从下方本地扫描候选一键导入，或手动新增 stdio / HTTP MCP 服务",
+    )
+}
+
+fn emit_mcp_compact_servers(req: McpPickerReq<'_>) -> String {
+    let rows: Vec<PlanarGroupRow> = req
+        .servers
+        .iter()
+        .map(|srv| {
             let is_sel = req.selected_names.iter().any(|s| s == &srv.name);
-            let dot = if srv.last_error.is_some() || !srv.enabled {
-                DotSemantic::Abnormal
-            } else if srv.connected || srv.cached_tool_count > 0 {
-                DotSemantic::Normal
-            } else {
-                DotSemantic::None
-            };
-            let state_badge = if !srv.enabled {
-                "已停用".to_string()
-            } else if srv.connected {
-                format!("已连接 · {} 工具", srv.cached_tool_count)
-            } else if srv.cached_tool_count > 0 {
-                format!("按需就绪 · {} 工具", srv.cached_tool_count)
-            } else {
-                "待探活".to_string()
-            };
-            let next_en = if srv.enabled { "false" } else { "true" };
-            let en_lbl = if srv.enabled { "停用" } else { "启用" };
-            let sel_lbl = if is_sel { "移出本轮 ✓" } else { "加入本轮" };
-            let err_html = match srv.last_error.as_deref().filter(|s| !s.is_empty()) {
-                Some(err) => format!(
+            let dot = mux::mux2(
+                srv.last_error.is_some() || !srv.enabled,
+                DotSemantic::Abnormal,
+                mux::mux2(
+                    is_sel || srv.connected,
+                    DotSemantic::Normal,
+                    DotSemantic::None,
+                ),
+            );
+            let status_note = srv
+                .last_error
+                .as_deref()
+                .map(|err| format!("异常: {err}"))
+                .unwrap_or_else(|| {
+                    mux::mux2_owned(
+                        srv.cached_tool_count > 0,
+                        format!("{} 个工具 · {}", srv.cached_tool_count, srv.target_summary()),
+                        srv.target_summary(),
+                    )
+                });
+            PlanarGroupRow {
+                leading_icon: Some((IconId::ToolSearch, dot)),
+                title: srv.name.clone(),
+                subtitle: Some(status_note),
+                trailing_text: Some(mux::mux2(is_sel, "本轮已勾选 ✓", "勾选启用 ›").into()),
+                trailing_dot: mux::mux2(is_sel, DotSemantic::Normal, DotSemantic::None),
+                action_attr: Some(("data-bop".into(), format!("mcp:{}:toggle_select", srv.name))),
+                highlighted: is_sel,
+            }
+        })
+        .collect();
+    render_planar_group_box(&rows)
+}
+
+fn emit_mcp_full_servers(req: McpPickerReq<'_>) -> String {
+    let mut out = String::new();
+    for srv in req.servers {
+        let is_sel = req.selected_names.iter().any(|s| s == &srv.name);
+        let dot = mux::mux2(
+            srv.last_error.is_some() || !srv.enabled,
+            DotSemantic::Abnormal,
+            mux::mux2(
+                srv.connected || srv.cached_tool_count > 0,
+                DotSemantic::Normal,
+                DotSemantic::None,
+            ),
+        );
+        let state_badge = mux::mux2_owned(
+            !srv.enabled,
+            "已停用".to_string(),
+            mux::mux2_owned(
+                srv.connected,
+                format!("已连接 · {} 工具", srv.cached_tool_count),
+                mux::mux2_owned(
+                    srv.cached_tool_count > 0,
+                    format!("按需就绪 · {} 工具", srv.cached_tool_count),
+                    "待探活".to_string(),
+                ),
+            ),
+        );
+        let next_en = mux::mux2(srv.enabled, "false", "true");
+        let en_lbl = mux::mux2(srv.enabled, "停用", "启用");
+        let sel_lbl = mux::mux2(is_sel, "移出本轮 ✓", "加入本轮");
+        let err_html = srv
+            .last_error
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|err| {
+                format!(
                     r#"<div style="font-size:11.5px;color:#ef4444;margin-top:4px;">{}</div>"#,
                     escape_html(err)
-                ),
-                None => String::new(),
-            };
-            let op_toggle = format!("mcp:{}:toggle_select", srv.name);
-            let op_probe = format!("mcp:{}:probe", srv.name);
-            let op_en = format!("mcp:{}:set_enabled", srv.name);
-            let op_del = format!("mcp:{}:delete", srv.name);
-            let btns = [
-                ChipBtn::bop(sel_lbl, &op_toggle, None, is_sel),
-                ChipBtn::bop("探活工具", &op_probe, None, false),
-                ChipBtn::bop(en_lbl, &op_en, Some(next_en), false),
-                ChipBtn::bop("删除 ×", &op_del, None, false),
-            ];
-            let right_html = render_dot_label(dot, &state_badge, false);
-            let target = srv.target_summary();
-            out.push_str(&render_entity_action_card(&EntityCardSpec {
-                title: &srv.name,
-                right_html: &right_html,
-                subtitle: Some(&target),
-                mono_subtitle: true,
-                extra_html: &err_html,
-                btns: &btns,
-            }));
-        }
+                )
+            })
+            .unwrap_or_default();
+        let op_toggle = format!("mcp:{}:toggle_select", srv.name);
+        let op_probe = format!("mcp:{}:probe", srv.name);
+        let op_en = format!("mcp:{}:set_enabled", srv.name);
+        let op_del = format!("mcp:{}:delete", srv.name);
+        let btns = [
+            ChipBtn::bop(sel_lbl, &op_toggle, None, is_sel),
+            ChipBtn::bop("探活工具", &op_probe, None, false),
+            ChipBtn::bop(en_lbl, &op_en, Some(next_en), false),
+            ChipBtn::bop("删除 ×", &op_del, None, false),
+        ];
+        let right_html = render_dot_label(dot, &state_badge, false);
+        let target = srv.target_summary();
+        out.push_str(&render_entity_action_card(&EntityCardSpec {
+            title: &srv.name,
+            right_html: &right_html,
+            subtitle: Some(&target),
+            mono_subtitle: true,
+            extra_html: &err_html,
+            btns: &btns,
+        }));
     }
+    out
+}
 
+fn render_mcp_unconfigured_section(req: McpPickerReq<'_>) -> String {
     let unconfigured: Vec<&McpCandidateRow> = req
         .candidates
         .iter()
         .filter(|c| !c.already_configured)
         .take(12)
         .collect();
-    if !unconfigured.is_empty() {
-        out.push_str(&render_sec_label(
-            &format!("扫描发现外部 MCP 配置（点击一键导入 · {} 项）", unconfigured.len()),
-            "Import",
-        ));
-        for c in unconfigured {
-            let import_op = format!("mcp:{}:import", c.name);
-            let import_btn = render_chip_btn(&ChipBtn::bop(
-                "一键导入",
-                &import_op,
-                Some(&c.source_kind),
-                true,
+    mux::mux2_lazy(
+        unconfigured.is_empty(),
+        unconfigured,
+        |_| String::new(),
+        |unconfigured| {
+            let mut out = String::new();
+            out.push_str(&render_sec_label(
+                &format!(
+                    "扫描发现外部 MCP 配置（点击一键导入 · {} 项）",
+                    unconfigured.len()
+                ),
+                "Import",
             ));
-            let title = format!("{} [{}]", c.name, c.source_kind);
-            out.push_str(&render_entity_action_card(&EntityCardSpec {
-                title: &title,
-                right_html: &import_btn,
-                subtitle: Some(&c.target_summary),
-                mono_subtitle: true,
-                extra_html: "",
-                btns: &[],
-            }));
-        }
-    }
+            for c in unconfigured {
+                let import_op = format!("mcp:{}:import", c.name);
+                let import_btn = render_chip_btn(&ChipBtn::bop(
+                    "一键导入",
+                    &import_op,
+                    Some(&c.source_kind),
+                    true,
+                ));
+                let title = format!("{} [{}]", c.name, c.source_kind);
+                out.push_str(&render_entity_action_card(&EntityCardSpec {
+                    title: &title,
+                    right_html: &import_btn,
+                    subtitle: Some(&c.target_summary),
+                    mono_subtitle: true,
+                    extra_html: "",
+                    btns: &[],
+                }));
+            }
+            out
+        },
+    )
+}
 
-    if req.show_crud_controls {
-        out.push_str(&render_sec_label(
-            "新增 / 更新 MCP 服务 (PUT /api/mcp/servers/{name})",
-            "Upsert",
-        ));
-        out.push_str(
-            r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><input type="text" id="input-mcp-name" class="mono-input" style="margin-top:0;flex:1;" placeholder="服务名 (如 playwright)" autocomplete="off" /><select id="input-mcp-transport" class="mono-input" style="margin-top:0;width:138px;"><option value="stdio" selected>stdio 本地进程</option><option value="streamable_http">Streamable HTTP</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-mcp-target" class="mono-input" style="margin-top:0;flex:1;" placeholder="命令 (如 npx) 或远端 MCP Endpoint" autocomplete="off" /><input type="text" id="input-mcp-args" class="mono-input" style="margin-top:0;flex:1;" placeholder="stdio 参数（空格分隔，HTTP 留空）" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="mcp-upsert" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 保存 MCP</button></div></div></div>"#,
-        );
-    } else {
-        let jump_rows = vec![PlanarGroupRow::interactive(
-            Some((IconId::SysGear, DotSemantic::None)),
-            "管理 MCP 服务器池（新增 / 探活 / 删除 / 扫描目录）",
-            None,
-            "打开设置 ›",
-            "data-server-tab",
-            "mcp",
-        )];
-        out.push_str(&render_planar_group_box(&jump_rows));
-    }
+fn render_mcp_crud_form() -> String {
+    render_sec_label(
+        "新增 / 更新 MCP 服务 (PUT /api/mcp/servers/{name})",
+        "Upsert",
+    ) + r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><input type="text" id="input-mcp-name" class="mono-input" style="margin-top:0;flex:1;" placeholder="服务名 (如 playwright)" autocomplete="off" /><select id="input-mcp-transport" class="mono-input" style="margin-top:0;width:138px;"><option value="stdio" selected>stdio 本地进程</option><option value="streamable_http">Streamable HTTP</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-mcp-target" class="mono-input" style="margin-top:0;flex:1;" placeholder="命令 (如 npx) 或远端 MCP Endpoint" autocomplete="off" /><input type="text" id="input-mcp-args" class="mono-input" style="margin-top:0;flex:1;" placeholder="stdio 参数（空格分隔，HTTP 留空）" autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="mcp-upsert" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 保存 MCP</button></div></div></div>"#
+}
 
-    out
+fn render_mcp_jump_rows() -> String {
+    let jump_rows = vec![PlanarGroupRow::interactive(
+        Some((IconId::SysGear, DotSemantic::None)),
+        "管理 MCP 服务器池（新增 / 探活 / 删除 / 扫描目录）",
+        None,
+        "打开设置 ›",
+        "data-server-tab",
+        "mcp",
+    )];
+    render_planar_group_box(&jump_rows)
 }
 
 #[cfg(test)]

@@ -8,12 +8,12 @@
       "sha256": "11cca44b06155ea84e1f04739e1802edc49c5a1a2301ac8a31f661d653d3b045"
     },
     "styles.css": {
-      "bytes": 46227,
-      "sha256": "bfd3bec8f5e7633272720b271c34898f85543a7853f8d82dde34a8f1c4c88d6c"
+      "bytes": 46832,
+      "sha256": "d278655c920820024935c31b5ea5ba940829e4b70b3c3f69f71bc0f7ceb5f2a5"
     },
     "ha_ui.wasm": {
-      "bytes": 1087488,
-      "sha256": "d4efa4c4d1a7839ba3a563d68392464f8588cc0afa55a8eb759094b1a3bc13cb"
+      "bytes": 1129003,
+      "sha256": "759308d871bd57620c8196cffde0f90b14fc606391d24c48cb01dd463e30ae9b"
     }
   }
 }

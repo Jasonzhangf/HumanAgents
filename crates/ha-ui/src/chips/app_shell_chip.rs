@@ -1,5 +1,7 @@
 //! Tier-2 Root Composite Surface Chip `C1 AppShellChip`
 //! (`O12 UiCircuit3 + O09 ShellProjection + MC01 + C2..C7`).
+
+// @chip:circuit-pure
 //!
 //! Single pure-Rust root shell chip mounted at `/v2/` unifying:
 //! - Mobile / Narrow Window (`< 880px`): Pure `#000000` borderless 1-column canvas + Four-Corner
@@ -21,6 +23,7 @@ use crate::ops::{
     UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::operators::mux;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::store::UiV2AppStore;
 
@@ -41,23 +44,29 @@ pub struct AssembledShellSlots {
 }
 
 fn drawer_kind_title(kind: DrawerKind, scene: PrimaryScene) -> &'static str {
-    match kind {
-        DrawerKind::BentoHub => "工作台百宝箱",
-        DrawerKind::ComposerInject => "多模态注入与模型预算",
-        DrawerKind::CeoPulseApprovals | DrawerKind::ContextLayers => {
-            if scene == PrimaryScene::ProjectExplicitSession {
-                "当前项目待审批"
-            } else {
-                "CEO 待审批"
-            }
-        }
-        DrawerKind::MediaPreview => "图像原片预览",
-        DrawerKind::HtmlPreview => "HTML 沙箱预览",
-        DrawerKind::MarkdownPreview => "Markdown 文档在线预览",
-        DrawerKind::ChangesDiff => "文件变更集 Diff",
-        DrawerKind::ProjectOrGlobalPanel => "项目与全局面板",
-        DrawerKind::DualLayerSettings => "全局系统配置（端侧连接 + 远端服务器）",
-    }
+    mux::priority_mux_lazy(
+        (kind, scene),
+        [
+            (kind == DrawerKind::BentoHub, |_| "工作台百宝箱"),
+            (kind == DrawerKind::ComposerInject, |_| "多模态注入与模型预算"),
+            (
+                kind == DrawerKind::CeoPulseApprovals || kind == DrawerKind::ContextLayers,
+                |(_, scene)| {
+                    mux::mux2(
+                        scene == PrimaryScene::ProjectExplicitSession,
+                        "当前项目待审批",
+                        "CEO 待审批",
+                    )
+                },
+            ),
+            (kind == DrawerKind::MediaPreview, |_| "图像原片预览"),
+            (kind == DrawerKind::HtmlPreview, |_| "HTML 沙箱预览"),
+            (kind == DrawerKind::MarkdownPreview, |_| "Markdown 文档在线预览"),
+            (kind == DrawerKind::ChangesDiff, |_| "文件变更集 Diff"),
+            (kind == DrawerKind::ProjectOrGlobalPanel, |_| "项目与全局面板"),
+        ],
+        |_| "全局系统配置（端侧连接 + 远端服务器）",
+    )
 }
 
 fn step_plan_shell(store: &UiV2AppStore) -> Result<ShellLayoutPlan<'_>, String> {
@@ -68,49 +77,77 @@ fn step_plan_shell(store: &UiV2AppStore) -> Result<ShellLayoutPlan<'_>, String> 
     })
 }
 
+fn render_drawer_body(store: &UiV2AppStore, kind: DrawerKind) -> Result<String, String> {
+    mux::priority_mux_lazy(
+        (kind, store),
+        [
+            (kind == DrawerKind::ComposerInject, |(_, store)| {
+                Ok(render_composer_inject_drawer_chip(store))
+            }),
+            (
+                kind == DrawerKind::CeoPulseApprovals || kind == DrawerKind::ContextLayers,
+                |(_, store)| render_ceo_pulse_ckpt_chip(store),
+            ),
+            (kind == DrawerKind::DualLayerSettings, |(_, store)| {
+                render_dual_layer_settings_chip(store)
+            }),
+        ],
+        |(_, store)| render_project_global_panels_chip(store),
+    )
+}
+
 fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots, String> {
     let store = plan.store;
     let proj = plan.projection;
 
-    let left_trigger = if proj.show_top_left_trigger {
-        let space_dot = if store.remote_flags.global_paused {
-            DotSemantic::Abnormal
-        } else {
-            store.conn.status_dot()
-        };
-        format!(
-            r#"<button type="button" class="top-corner-pill" id="btn-tl-spaces" data-route="nav.left_spaces" aria-label="切换项目与工作空间">{}</button>"#,
-            render_icon_svg(IconId::SpaceMenu, 18, space_dot)
-        )
-    } else {
-        let active_lbl = store.session_display_label(&store.active_agent_key);
-        format!(
-            r#"<div style="display:inline-flex;align-items:center;gap:10px;min-width:0;"><div class="desktop-crumb" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);min-width:0;"><span>空间</span><span>/</span><strong style="color:#ffffff;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{}</strong></div><button type="button" class="chip-btn" data-route="nav.bento_hub" title="打开工作台面板">面板</button></div>"#,
-            escape_html(&active_lbl)
-        )
-    };
+    let left_trigger = mux::mux2_lazy(
+        proj.show_top_left_trigger,
+        store,
+        |store| {
+            let space_dot = mux::mux2(
+                store.remote_flags.global_paused,
+                DotSemantic::Abnormal,
+                store.conn.status_dot(),
+            );
+            format!(
+                r#"<button type="button" class="top-corner-pill" id="btn-tl-spaces" data-route="nav.left_spaces" aria-label="切换项目与工作空间">{}</button>"#,
+                render_icon_svg(IconId::SpaceMenu, 18, space_dot)
+            )
+        },
+        |store| {
+            let active_lbl = store.session_display_label(&store.active_agent_key);
+            format!(
+                r#"<div style="display:inline-flex;align-items:center;gap:10px;min-width:0;"><div class="desktop-crumb" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);min-width:0;"><span>空间</span><span>/</span><strong style="color:#ffffff;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{}</strong></div><button type="button" class="chip-btn" data-route="nav.bento_hub" title="打开工作台面板">面板</button></div>"#,
+                escape_html(&active_lbl)
+            )
+        },
+    );
 
     let ceo_pending_cnt = store.ceo_pending_approval_count();
     let proj_pending_cnt = store.active_project_pending_approval_count();
-    let (ceo_dot, ceo_label) = if store.scene == PrimaryScene::ProjectExplicitSession
-        && proj_pending_cnt > 0
-    {
-        (DotSemantic::Abnormal, format!("待审批 · {proj_pending_cnt}"))
-    } else if ceo_pending_cnt > 0 {
-        (DotSemantic::Abnormal, format!("CEO · {ceo_pending_cnt}"))
-    } else {
-        (store.ceo_pulse_dot(), "CEO".to_string())
-    };
-    let voice_dot = if store.voice_listening {
-        DotSemantic::Normal
-    } else {
-        DotSemantic::None
-    };
-    let gear_dot = if store.auth_issue.is_some() || store.conn.last_probe_ok == Some(false) {
-        DotSemantic::Abnormal
-    } else {
-        DotSemantic::None
-    };
+    let (ceo_dot, ceo_label) = mux::priority_mux_owned(
+        [
+            (
+                store.scene == PrimaryScene::ProjectExplicitSession && proj_pending_cnt > 0,
+                (DotSemantic::Abnormal, format!("待审批 · {proj_pending_cnt}")),
+            ),
+            (
+                ceo_pending_cnt > 0,
+                (DotSemantic::Abnormal, format!("CEO · {ceo_pending_cnt}")),
+            ),
+        ],
+        (store.ceo_pulse_dot(), "CEO".to_string()),
+    );
+    let voice_dot = mux::mux2(
+        store.voice_listening,
+        DotSemantic::Normal,
+        DotSemantic::None,
+    );
+    let gear_dot = mux::mux2(
+        store.auth_issue.is_some() || store.conn.last_probe_ok == Some(false),
+        DotSemantic::Abnormal,
+        DotSemantic::None,
+    );
 
     let v1_href = escape_html(&store.v1_switch_href());
     let top_chrome_html = format!(
@@ -128,23 +165,12 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
 
     let drawer_visible =
         proj.right_drawer_docked || proj.right_drawer_overlay_open || proj.bottom_drawer_sheet_open;
-    let active_drawer_body_html = if drawer_visible {
-        match store.drawer.drawer_kind {
-            DrawerKind::ComposerInject => render_composer_inject_drawer_chip(store),
-            DrawerKind::CeoPulseApprovals | DrawerKind::ContextLayers => {
-                render_ceo_pulse_ckpt_chip(store)?
-            }
-            DrawerKind::DualLayerSettings => render_dual_layer_settings_chip(store)?,
-            DrawerKind::BentoHub
-            | DrawerKind::ProjectOrGlobalPanel
-            | DrawerKind::MediaPreview
-            | DrawerKind::HtmlPreview
-            | DrawerKind::MarkdownPreview
-            | DrawerKind::ChangesDiff => render_project_global_panels_chip(store)?,
-        }
-    } else {
-        String::new()
-    };
+    let active_drawer_body_html = mux::mux2_lazy(
+        drawer_visible,
+        store.drawer.drawer_kind,
+        |kind| render_drawer_body(store, kind),
+        |_| Ok(String::new()),
+    )?;
 
     Ok(AssembledShellSlots {
         projection: proj,
@@ -159,70 +185,75 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
 
 fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
     let proj = slots.projection;
-    let mode_cls = match proj.form_factor {
-        ShellFormFactor::MobileFourCorner => "is-mobile-four-corner",
-        ShellFormFactor::DesktopDockedSplit => {
-            if proj.right_drawer_docked {
-                "is-desktop-docked-split is-three-col"
-            } else {
-                "is-desktop-docked-split is-two-col"
-            }
-        }
-    };
+    let mode_cls = mux::mux2(
+        proj.form_factor == ShellFormFactor::MobileFourCorner,
+        "is-mobile-four-corner",
+        mux::mux2(
+            proj.right_drawer_docked,
+            "is-desktop-docked-split is-three-col",
+            "is-desktop-docked-split is-two-col",
+        ),
+    );
 
-    let left_cls = if proj.left_space_docked {
-        "ha-left-column is-docked"
-    } else if proj.left_sheet_overlay_open {
-        "ha-left-column is-sheet-open"
-    } else {
-        "ha-left-column is-hidden"
-    };
+    let left_cls = mux::mux2(
+        proj.left_space_docked,
+        "ha-left-column is-docked",
+        mux::mux2(
+            proj.left_sheet_overlay_open,
+            "ha-left-column is-sheet-open",
+            "ha-left-column is-hidden",
+        ),
+    );
 
     let drawer_open =
         proj.right_drawer_docked || proj.right_drawer_overlay_open || proj.bottom_drawer_sheet_open;
-    let drawer_cls = if proj.right_drawer_docked {
-        "ha-adaptive-drawer is-right-docked"
-    } else if proj.right_drawer_overlay_open {
-        "ha-adaptive-drawer is-right-overlay"
-    } else if proj.bottom_drawer_fullscreen {
-        "ha-adaptive-drawer is-bottom-open is-fullscreen"
-    } else if proj.bottom_drawer_sheet_open {
-        "ha-adaptive-drawer is-bottom-open"
-    } else {
-        "ha-adaptive-drawer is-closed"
-    };
+    let drawer_cls = mux::priority_mux_lazy(
+        proj,
+        [
+            (proj.right_drawer_docked, |_| "ha-adaptive-drawer is-right-docked"),
+            (proj.right_drawer_overlay_open, |_| "ha-adaptive-drawer is-right-overlay"),
+            (
+                proj.bottom_drawer_fullscreen,
+                |_| "ha-adaptive-drawer is-bottom-open is-fullscreen",
+            ),
+            (proj.bottom_drawer_sheet_open, |_| "ha-adaptive-drawer is-bottom-open"),
+        ],
+        |_| "ha-adaptive-drawer is-closed",
+    );
 
     let needs_backdrop = proj.left_sheet_overlay_open
         || proj.right_drawer_overlay_open
         || proj.bottom_drawer_sheet_open;
-    let backdrop_html = if needs_backdrop {
-        r#"<div class="ha-overlay-backdrop" data-ui-act="close-overlays" aria-hidden="true"></div>"#
-    } else {
-        r#"<div class="ha-overlay-backdrop" data-ui-act="close-overlays" hidden aria-hidden="true"></div>"#
-    };
+    let backdrop_html = mux::mux2(
+        needs_backdrop,
+        r#"<div class="ha-overlay-backdrop" data-ui-act="close-overlays" aria-hidden="true"></div>"#,
+        r#"<div class="ha-overlay-backdrop" data-ui-act="close-overlays" hidden aria-hidden="true"></div>"#,
+    );
 
-    let drawer_section = if drawer_open {
-        let size_btn = if proj.form_factor == ShellFormFactor::MobileFourCorner {
-            let lbl = if proj.bottom_drawer_fullscreen {
-                "半屏"
-            } else {
-                "全屏"
-            };
+    let drawer_section = mux::mux2_lazy(
+        drawer_open,
+        &slots,
+        |slots| {
+            let size_btn = mux::mux2_lazy(
+                proj.form_factor == ShellFormFactor::MobileFourCorner,
+                proj.bottom_drawer_fullscreen,
+                |full| {
+                    let lbl = mux::mux2(full, "半屏", "全屏");
+                    format!(
+                        r#"<button type="button" class="text-link-mini" data-ui-act="toggle-drawer-full">{lbl}</button>"#
+                    )
+                },
+                |_| String::new(),
+            );
             format!(
-                r#"<button type="button" class="text-link-mini" data-ui-act="toggle-drawer-full">{lbl}</button>"#
+                r#"<section class="{drawer_cls}" id="ha-active-drawer" aria-label="{}"><div class="drawer-grabber-head" style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,0.08);"><strong style="font-size:13.5px;color:#ffffff;">{}</strong><div style="display:flex;align-items:center;gap:10px;">{size_btn}<button type="button" class="text-link-mini" data-ui-act="close-overlays">关闭 ×</button></div></div><div class="drawer-scroll-body" style="padding:12px 14px;">{}</div></section>"#,
+                escape_html(slots.active_drawer_title),
+                escape_html(slots.active_drawer_title),
+                slots.active_drawer_body_html
             )
-        } else {
-            String::new()
-        };
-        format!(
-            r#"<section class="{drawer_cls}" id="ha-active-drawer" aria-label="{}"><div class="drawer-grabber-head" style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,0.08);"><strong style="font-size:13.5px;color:#ffffff;">{}</strong><div style="display:flex;align-items:center;gap:10px;">{size_btn}<button type="button" class="text-link-mini" data-ui-act="close-overlays">关闭 ×</button></div></div><div class="drawer-scroll-body" style="padding:12px 14px;">{}</div></section>"#,
-            escape_html(slots.active_drawer_title),
-            escape_html(slots.active_drawer_title),
-            slots.active_drawer_body_html
-        )
-    } else {
-        format!(r#"<section class="{drawer_cls}" id="ha-active-drawer" hidden></section>"#)
-    };
+        },
+        |_| format!(r#"<section class="{drawer_cls}" id="ha-active-drawer" hidden></section>"#),
+    );
 
     Ok(format!(
         r#"<div class="ha-ui-v2-shell {mode_cls}" style="background:#000000;color:#ffffff;">{backdrop_html}<div class="{left_cls}" id="ha-left-space-slot">{}</div><div class="ha-center-stage" id="ha-center-stage">{}{}{}</div>{drawer_section}</div>"#,
