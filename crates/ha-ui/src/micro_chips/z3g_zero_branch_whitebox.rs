@@ -335,7 +335,7 @@ fn z3g_lists_triage_trace_and_pickers_preserve_branches() {
     assert!(probe_fail.contains("连接异常 · 请核对 IP 或令牌"));
 
     let st = ProviderModelViewState::default();
-    let picker = render_provider_model_picker(&st, true, true);
+    let picker = render_provider_model_picker_with_pool(&st, &[], "", true, true);
     assert!(picker.contains("独立审计槽位（锁定）"));
     assert!(picker.contains("14% · 36.8K / 262K"));
     assert!(picker.contains("已启用"));
@@ -362,7 +362,7 @@ fn z3g_lists_triage_trace_and_pickers_preserve_branches() {
         turbo_enabled: false,
         ..ProviderModelViewState::default()
     };
-    let no_budget = render_provider_model_picker(&no_limits, false, true);
+    let no_budget = render_provider_model_picker_with_pool(&no_limits, &[], "", false, true);
     assert!(no_budget.contains("0% · 36.8K / 0K"));
     assert!(no_budget.contains("跟随全局"));
     assert!(no_budget.contains(">关<"));
@@ -514,11 +514,11 @@ fn z3g_task_action_strip_preserves_cards_tree_history_and_svg() {
     }))
     .expect("child snapshot");
     let tree = build_task_tree_nodes(&[&root, &child]);
-    let live = render_live_task_tree_html(&tree, false);
+    let live = render_live_task_tree_html_with_runtime(&tree, false, &std::collections::BTreeMap::new());
     assert!(live.contains("node-subline"));
     assert!(live.contains("是否继续？"));
     assert!(live.contains("is-done"));
-    let compact = render_live_task_tree_html(&tree, true);
+    let compact = render_live_task_tree_html_with_runtime(&tree, true, &std::collections::BTreeMap::new());
     assert!(!compact.contains("node-subline"));
 
     let hist_root: TaskSnapshot = serde_json::from_value(json!({

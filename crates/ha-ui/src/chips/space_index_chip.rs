@@ -6,7 +6,7 @@
 //!   with indented `全局任务历史` (`data-goto-panel="history"`) child branch;
 //! - `项目空间` sorted by Attention -> Live -> Idle, each project collapsible via
 //!   `data-toggle-fold="space_proj:{id}"` with readable user-facing roles, active background roles,
-//!   nested monochrome active task trees (`render_live_task_tree_html`), and `任务历史` link;
+//!   nested monochrome active task trees (`render_live_task_tree_html_with_runtime`), and `任务历史` link;
 //! - Compact 4-item global footer (`记忆`, `算力`, `巡检`, `工作区`) plus quick utility actions.
 
 // @chip:circuit-pure
