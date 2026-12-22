@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! Pure Ontology-Bound FSM Operator for two-layer Memory Proposal Approval (`MemoryApprovalStatus`).
 //! Enforces the strict boundary:
 //! - Independent Reviewer may ONLY auto-reject (`ReviewAutoReject`), NEVER approve into memory files.
@@ -7,6 +8,7 @@ use super::EnabledOp;
 use ha_config::ha_ontology;
 use ha_types::{MemoryApprovalStatus, MemoryEntry};
 use pipeline_runtime::ontology::{TransitionRule as OntologyTransitionRule, Transitions};
+use pipeline_runtime::operators::{cmp, logic, mux};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
@@ -70,9 +72,8 @@ const MEMORY_APPROVAL_ONTOLOGY_TRANSITIONS: &[OntologyTransitionRule<
 
 fn memory_approval_transitions(
 ) -> &'static Transitions<'static, MemoryApprovalStatus, MemoryApprovalOp, ()> {
-    static TRANSITIONS: OnceLock<
-        Transitions<'static, MemoryApprovalStatus, MemoryApprovalOp, ()>,
-    > = OnceLock::new();
+    static TRANSITIONS: OnceLock<Transitions<'static, MemoryApprovalStatus, MemoryApprovalOp, ()>> =
+        OnceLock::new();
     TRANSITIONS.get_or_init(|| {
         ha_ontology()
             .transitions("MemoryEntry", MEMORY_APPROVAL_ONTOLOGY_TRANSITIONS)
@@ -80,18 +81,23 @@ fn memory_approval_transitions(
     })
 }
 
-fn memory_approval_deny_reason(_status: MemoryApprovalStatus, op: MemoryApprovalOp) -> &'static str {
-    match op {
-        MemoryApprovalOp::ReviewAutoReject => "仅待审批（pending）提案可由独立审查自动驳回",
-        MemoryApprovalOp::HumanApprove => "该记忆提案已终态，不可重复批准",
-        MemoryApprovalOp::HumanReject => "该记忆条目已移除",
-    }
+fn memory_approval_deny_reason(
+    _status: MemoryApprovalStatus,
+    op: MemoryApprovalOp,
+) -> &'static str {
+    mux::mux2(
+        cmp::eq(op, MemoryApprovalOp::ReviewAutoReject),
+        "仅待审批（pending）提案可由独立审查自动驳回",
+        mux::mux2(
+            cmp::eq(op, MemoryApprovalOp::HumanApprove),
+            "该记忆提案已终态，不可重复批准",
+            "该记忆条目已移除",
+        ),
+    )
 }
 
 /// Pure ontology-bound operation-enablement query for `MemoryEntry`.
-pub fn enabled_memory_approval_operations(
-    entry: &MemoryEntry,
-) -> Vec<EnabledOp<MemoryApprovalOp>> {
+pub fn enabled_memory_approval_operations(entry: &MemoryEntry) -> Vec<EnabledOp<MemoryApprovalOp>> {
     super::table_engine::ontology_enabled_operations(
         memory_approval_transitions(),
         entry.status,
@@ -118,12 +124,16 @@ pub fn evaluate_memory_approval_transition(
     op: MemoryApprovalOp,
     is_human_actor: bool,
 ) -> Result<MemoryApprovalStatus, String> {
-    if op == MemoryApprovalOp::HumanApprove && !is_human_actor {
+    let non_human_approve = logic::and(
+        cmp::eq(op, MemoryApprovalOp::HumanApprove),
+        logic::not(is_human_actor),
+    );
+    let Some(()) = logic::not(non_human_approve).then_some(()) else {
         return Err(
             "[MemoryApprovalFSM 拒绝] 记忆/Skill 提案批准仅限人类终审，独立 Reviewer 或后台 Agent 禁止自动放行落盘。"
                 .to_string(),
         );
-    }
+    };
     super::table_engine::ontology_evaluate_transition(
         memory_approval_transitions(),
         entry.status,
@@ -160,23 +170,33 @@ mod tests {
     #[test]
     fn memory_approval_fsm_blocks_non_human_approve_and_allows_reviewer_reject() {
         let e = mk_entry(MemoryApprovalStatus::Pending);
-        assert!(evaluate_memory_approval_transition(&e, MemoryApprovalOp::HumanApprove, false).is_err());
+        assert!(
+            evaluate_memory_approval_transition(&e, MemoryApprovalOp::HumanApprove, false).is_err()
+        );
         assert_eq!(
             evaluate_memory_approval_transition(&e, MemoryApprovalOp::HumanApprove, true).unwrap(),
             MemoryApprovalStatus::Approved
         );
         assert_eq!(
-            evaluate_memory_approval_transition(&e, MemoryApprovalOp::ReviewAutoReject, false).unwrap(),
+            evaluate_memory_approval_transition(&e, MemoryApprovalOp::ReviewAutoReject, false)
+                .unwrap(),
             MemoryApprovalStatus::Removed
         );
 
         let done = mk_entry(MemoryApprovalStatus::Approved);
-        assert!(evaluate_memory_approval_transition(&done, MemoryApprovalOp::HumanApprove, true).is_err());
+        assert!(
+            evaluate_memory_approval_transition(&done, MemoryApprovalOp::HumanApprove, true)
+                .is_err()
+        );
         assert_eq!(
-            evaluate_memory_approval_transition(&done, MemoryApprovalOp::HumanReject, true).unwrap(),
+            evaluate_memory_approval_transition(&done, MemoryApprovalOp::HumanReject, true)
+                .unwrap(),
             MemoryApprovalStatus::Removed
         );
         let removed = mk_entry(MemoryApprovalStatus::Removed);
-        assert!(evaluate_memory_approval_transition(&removed, MemoryApprovalOp::HumanReject, true).is_err());
+        assert!(
+            evaluate_memory_approval_transition(&removed, MemoryApprovalOp::HumanReject, true)
+                .is_err()
+        );
     }
 }
