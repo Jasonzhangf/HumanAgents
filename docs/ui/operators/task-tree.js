@@ -37,9 +37,9 @@ export function normalizeText(raw) {
   return text;
 }
 
-const ROLE_SUFFIX_LABELS = {
+export const ROLE_SUFFIX_LABELS = {
   explicit: '交互 Agent',
-  implicit: '隐式编排 Agent',
+  implicit: '后台编排',
   memory: '记忆 Agent',
   reviewer: '独立 Reviewer',
   auditor: '深度审计 Auditor',
@@ -48,6 +48,21 @@ const ROLE_SUFFIX_LABELS = {
   worker: '执行 Worker',
   patrol: '巡检 Patrol',
 };
+
+export function normalizeAgentDisplayName(rawName, role = '') {
+  const name = String(rawName || '').trim();
+  const r = String(role || '').trim().toLowerCase();
+  if (
+    r === 'implicit'
+    || name === '隐式 Agent'
+    || name === '隐式编排 Agent'
+    || name === '隐式编排'
+    || name === '隐式 Leader'
+  ) {
+    return '后台编排';
+  }
+  return name;
+}
 
 // @table:ui object=MemberRole kind=member_role_meta module=ui
 const MEMBER_ROLE_META = {

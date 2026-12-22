@@ -98,7 +98,7 @@ fn role_display_name(role_code: &str) -> &'static str {
     let mut label = "";
     when(role_code == "ceo", || label = "CEO");
     when(role_code == "explicit", || label = "交互 Agent");
-    when(role_code == "implicit", || label = "隐式 Agent");
+    when(role_code == "implicit", || label = "后台编排");
     when(role_code == "worker", || label = "Worker");
     when(role_code == "reviewer", || label = "Reviewer");
     when(role_code == "auditor", || label = "Auditor");

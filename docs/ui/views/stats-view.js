@@ -590,7 +590,7 @@ export async function renderUsageStatsView(containerEl) {
           <option value="">全部 Agent</option>
           <option value="ceo" ${uiState.agentCategory === 'ceo' ? 'selected' : ''}>总控 CEO</option>
           <option value="explicit" ${uiState.agentCategory === 'explicit' ? 'selected' : ''}>交互 Agent</option>
-          <option value="implicit" ${uiState.agentCategory === 'implicit' ? 'selected' : ''}>隐式编排 Agent</option>
+          <option value="implicit" ${uiState.agentCategory === 'implicit' ? 'selected' : ''}>后台编排</option>
           <option value="subagent" ${uiState.agentCategory === 'subagent' ? 'selected' : ''}>子 Agent</option>
           <option value="memory" ${uiState.agentCategory === 'memory' ? 'selected' : ''}>记忆 Agent</option>
         </select>
@@ -600,7 +600,7 @@ export async function renderUsageStatsView(containerEl) {
           <option value="task_review" ${uiState.workRole === 'task_review' ? 'selected' : ''}>Task Review（任务审查）</option>
           <option value="memory_review" ${uiState.workRole === 'memory_review' ? 'selected' : ''}>Memory Review（记忆审查）</option>
           <option value="reviewer" ${uiState.workRole === 'reviewer' ? 'selected' : ''}>Reviewer（历史审查）</option>
-          <option value="orchestration" ${uiState.workRole === 'orchestration' ? 'selected' : ''}>隐式编排</option>
+          <option value="orchestration" ${uiState.workRole === 'orchestration' ? 'selected' : ''}>后台编排</option>
           <option value="interaction" ${uiState.workRole === 'interaction' ? 'selected' : ''}>交互对话 / 总控</option>
           <option value="memory" ${uiState.workRole === 'memory' ? 'selected' : ''}>记忆整理</option>
         </select>
@@ -656,7 +656,7 @@ export async function renderUsageStatsView(containerEl) {
 
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;">
       <div style="${cardStyle}">
-        <div style="font-size:13px;font-weight:600;margin-bottom:10px;">按 Agent 类型分布（交互 / 隐式 / 子 Agent / 记忆）</div>
+        <div style="font-size:13px;font-weight:600;margin-bottom:10px;">按 Agent 类型分布（交互 / 后台编排 / 子 Agent / 记忆）</div>
         ${renderShareBars(data?.byAgentCategory || [], (r) => r.label, ['#38bdf8', '#a78bfa', '#34d399', '#fbbf24', '#fb7185'])}
       </div>
       <div style="${cardStyle}">

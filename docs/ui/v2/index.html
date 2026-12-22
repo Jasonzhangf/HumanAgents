@@ -219,6 +219,15 @@
       return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
     }
 
+    function isEditingStreamInput(el) {
+      return Boolean(
+        el && el.classList && (
+          el.classList.contains('v2-msg-edit-input')
+          || el.classList.contains('v2-ask-custom-input')
+        ),
+      );
+    }
+
     function blurDrawerInputOnUserCommit() {
       if (document.activeElement && isEditingDrawerInput(document.activeElement)) {
         document.activeElement.blur();
@@ -365,7 +374,7 @@
         if (curStream && nxtStream) {
           const nextStreamHtml = nxtStream.innerHTML;
           if (nextStreamHtml !== scrollState.lastHtml.streamHtml) {
-            if (!isUserAction && isContainerActivelyScrolling('stream')) {
+            if (!isUserAction && (isContainerActivelyScrolling('stream') || isEditingStreamInput(activeEl))) {
               deferredAny = true;
             } else {
               curStream.innerHTML = nextStreamHtml;
@@ -857,6 +866,16 @@
     rootEl.addEventListener('click', (ev) => {
       const anchor = ev.target.closest('a[href]');
       if (anchor) return;
+      const bubbleHit = ev.target.closest('[data-select-turn]');
+      if (bubbleHit && !ev.target.closest('button, a, input, textarea, select') && !(window.getSelection && String(window.getSelection() || '').length > 0)) {
+        return void dispatchAction({ act: 'message_interact', event: 'select_toggle', turn_id: bubbleHit.dataset.selectTurn, text: '' }, true);
+      }
+      if (!ev.target.closest('.v2-msg-action-bar, .v2-msg-edit-card, .user-bubble')) {
+        const openBar = rootEl.querySelector('.v2-msg-action-bar.is-visible');
+        if (openBar) {
+          void dispatchAction({ act: 'message_interact', event: 'clear', turn_id: '', text: '' }, true);
+        }
+      }
 
       const backdrop = ev.target.closest('.ha-overlay-backdrop');
       if (backdrop && !backdrop.hasAttribute('hidden')) {
@@ -1170,6 +1189,20 @@
       if (ds.askTurn && ds.askChoice) {
         return void dispatchAction({ act: 'resolve_ask_user', turn_id: ds.askTurn, chosen_option: ds.askChoice });
       }
+      if (ds.askCustomSubmit) {
+        const inp = document.querySelector(`.v2-ask-custom-input[data-ask-custom-input="${ds.askCustomSubmit}"]`);
+        const text = inp ? inp.value.trim() : '';
+        if (!text) return;
+        if (inp) inp.blur();
+        return void dispatchAction({ act: 'resolve_ask_user', turn_id: ds.askCustomSubmit, chosen_option: text }, true);
+      }
+      if (ds.approvalCustomSubmit) {
+        const inp = document.querySelector(`.v2-ask-custom-input[data-approval-custom-input="${ds.approvalCustomSubmit}"]`);
+        const text = inp ? inp.value.trim() : '';
+        if (!text) return;
+        if (inp) inp.blur();
+        return void dispatchAction({ act: 'backend_op', resource: 'task', target_id: ds.approvalCustomSubmit, op: 'approve', arg1: text, arg2: '', arg3: '' }, true);
+      }
       if (ds.remoteFlag) {
         blurDrawerInputOnUserCommit();
         return void dispatchAction({ act: 'toggle_remote_flag', flag: ds.remoteFlag });
@@ -1193,12 +1226,60 @@
       if (ds.openRawFile) return void openExternalOrRawUrl(buildRawFileDownloadUrl(ds.openRawFile));
       if (ds.openExtUrl) return void openExternalOrRawUrl(ds.openExtUrl);
       if (ds.rerunTurn) return void dispatchAction({ act: 'rerun_turn', turn_id: ds.rerunTurn });
+      if (ds.editTurn) {
+        void dispatchAction({ act: 'message_interact', event: 'enter_edit', turn_id: ds.editTurn, text: '' }, true);
+        requestAnimationFrame(() => {
+          const ta = document.querySelector(`.v2-msg-edit-input[data-edit-input-turn="${ds.editTurn}"]`);
+          if (ta) {
+            ta.style.height = 'auto';
+            ta.style.height = `${Math.max(46, Math.min(260, ta.scrollHeight))}px`;
+            ta.focus();
+            const end = ta.value.length;
+            ta.setSelectionRange(end, end);
+          }
+        });
+        return;
+      }
+      if (ds.cancelEditTurn) {
+        return void dispatchAction({ act: 'message_interact', event: 'cancel_edit', turn_id: ds.cancelEditTurn, text: '' }, true);
+      }
+      if (ds.submitEditTurn) {
+        const ta = document.querySelector(`.v2-msg-edit-input[data-edit-input-turn="${ds.submitEditTurn}"]`);
+        const text = ta ? ta.value.trim() : '';
+        if (!text) return;
+        if (ta) ta.blur();
+        return void dispatchAction({ act: 'message_interact', event: 'submit_edit', turn_id: ds.submitEditTurn, text }, true);
+      }
+      if (ds.moreTurn) {
+        return void dispatchAction({ act: 'message_interact', event: 'toggle_more', turn_id: ds.moreTurn, text: '' }, true);
+      }
+      if (ds.copyUserTurn) {
+        const art = btn.closest('article.stream-turn-block');
+        const bubble = art ? art.querySelector('.user-bubble') : null;
+        const text = bubble ? bubble.innerText : '';
+        if (text && navigator.clipboard && navigator.clipboard.writeText) {
+          void navigator.clipboard.writeText(text);
+          btn.classList.add('is-copied');
+          btn.setAttribute('data-tooltip', '已复制');
+          setTimeout(() => {
+            btn.classList.remove('is-copied');
+            btn.setAttribute('data-tooltip', '复制');
+          }, 1200);
+        }
+        return;
+      }
       if (ds.copyTurn) {
         const art = btn.closest('article.stream-turn-block');
         const prose = art ? art.querySelector('.ai-borderless-prose') : null;
         const text = prose ? prose.innerText : '';
         if (text && navigator.clipboard && navigator.clipboard.writeText) {
           void navigator.clipboard.writeText(text);
+          btn.classList.add('is-copied');
+          btn.setAttribute('data-tooltip', '已复制');
+          setTimeout(() => {
+            btn.classList.remove('is-copied');
+            btn.setAttribute('data-tooltip', '复制');
+          }, 1200);
         }
         return;
       }
@@ -1338,7 +1419,44 @@
       }
     });
 
+    rootEl.addEventListener('input', (ev) => {
+      if (ev.target && ev.target.classList && ev.target.classList.contains('v2-msg-edit-input')) {
+        ev.target.style.height = 'auto';
+        ev.target.style.height = `${Math.max(46, Math.min(260, ev.target.scrollHeight))}px`;
+        const tid = ev.target.getAttribute('data-edit-input-turn');
+        const sendBtn = document.querySelector(`.v2-msg-edit-send[data-submit-edit-turn="${tid}"]`);
+        if (sendBtn) sendBtn.disabled = ev.target.value.trim().length === 0;
+      }
+    });
+
     rootEl.addEventListener('keydown', (ev) => {
+      if (ev.target && ev.target.classList && ev.target.classList.contains('v2-msg-edit-input')) {
+        const tid = ev.target.getAttribute('data-edit-input-turn');
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          return void dispatchAction({ act: 'message_interact', event: 'cancel_edit', turn_id: tid, text: '' }, true);
+        }
+        if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+          ev.preventDefault();
+          const text = ev.target.value.trim();
+          if (!text) return;
+          ev.target.blur();
+          return void dispatchAction({ act: 'message_interact', event: 'submit_edit', turn_id: tid, text }, true);
+        }
+        return;
+      }
+      if (ev.target && ev.target.classList && ev.target.classList.contains('v2-ask-custom-input')) {
+        if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+          ev.preventDefault();
+          const askTid = ev.target.getAttribute('data-ask-custom-input');
+          const appTid = ev.target.getAttribute('data-approval-custom-input');
+          const btn = askTid
+            ? document.querySelector(`[data-ask-custom-submit="${askTid}"]`)
+            : (appTid ? document.querySelector(`[data-approval-custom-submit="${appTid}"]`) : null);
+          if (btn) btn.click();
+        }
+        return;
+      }
       if (ev.target && ev.target.id === 'ha-composer-input' && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
         ev.preventDefault();
         const text = ev.target.value;

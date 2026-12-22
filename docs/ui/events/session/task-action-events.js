@@ -32,6 +32,7 @@ import { renderStepItem } from '../../components/task-card.js';
 import { applyUiNavTransition, captureNavGuard, isNavGuardCurrent } from '../../operators/ui-route-table.js';
 import { runUiEffect } from '../../operators/ui-effect-table.js';
 import { buildPhaseDispatcher, copyTextWithFallback } from '../../operators/dom-action-table.js';
+import { applyMessageInteractionTransition } from '../../operators/message-interaction-table.js';
 import { buildAskExplicitDraft, setComposerTargetRef } from '../../views/session/composer-bar.js';
 import {
   UI_POPOVER_LAYOUT_CONFIG_TABLE,
@@ -1095,20 +1096,102 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       const msg = state.messages.find((m) => m.seq === Number(btn.getAttribute('data-copy-seq')));
       if (msg?.data?.content && navigator.clipboard) {
         await navigator.clipboard.writeText(String(msg.data.content)).catch(() => {});
-        btn.textContent = '已复制';
-        setTimeout(() => { btn.textContent = '复制'; }, 1200);
+        btn.classList.add('is-copied');
+        btn.setAttribute('data-tooltip', '已复制');
+        setTimeout(() => {
+          btn.classList.remove('is-copied');
+          btn.setAttribute('data-tooltip', '复制');
+        }, 1200);
+      }
+    }],
+    ['button[data-msg-more-seq]', (btn) => {
+      const seq = Number(btn.getAttribute('data-msg-more-seq'));
+      const next = applyMessageInteractionTransition(state, { event: 'toggle_more', seq });
+      Object.assign(state, next);
+      const { agent } = findCurrentSelection();
+      if (agent) renderChat(agent);
+    }],
+    ['button[data-edit-seq]', (btn) => {
+      const seq = Number(btn.getAttribute('data-edit-seq'));
+      const msg = state.messages.find((m) => m.seq === seq);
+      if (!msg?.data) return;
+      const next = applyMessageInteractionTransition(state, { event: 'enter_edit', seq });
+      Object.assign(state, next);
+      state.editingMsgDraft = String(msg.data.content || '');
+      const { agent } = findCurrentSelection();
+      if (agent) renderChat(agent);
+      requestAnimationFrame(() => {
+        const ta = document.querySelector(`.msg-inline-edit-input[data-edit-input-seq="${seq}"]`);
+        if (ta) {
+          ta.style.height = 'auto';
+          ta.style.height = `${Math.max(46, Math.min(260, ta.scrollHeight))}px`;
+          ta.focus();
+          const end = ta.value.length;
+          ta.setSelectionRange(end, end);
+        }
+      });
+    }],
+    ['button[data-edit-cancel-seq]', (btn) => {
+      const seq = Number(btn.getAttribute('data-edit-cancel-seq'));
+      const next = applyMessageInteractionTransition(state, { event: 'cancel_edit', seq });
+      Object.assign(state, next);
+      state.editingMsgDraft = '';
+      const { agent } = findCurrentSelection();
+      if (agent) renderChat(agent);
+    }],
+    ['button[data-edit-send-seq]', async (btn) => {
+      const seq = Number(btn.getAttribute('data-edit-send-seq'));
+      const ta = document.querySelector(`.msg-inline-edit-input[data-edit-input-seq="${seq}"]`);
+      const trimmed = String(ta?.value ?? state.editingMsgDraft ?? '').trim();
+      if (!trimmed) return;
+      const msg = state.messages.find((m) => m.seq === seq);
+      const { agent } = findCurrentSelection();
+      if (!agent) return;
+      const next = applyMessageInteractionTransition(state, { event: 'submit_edit', seq });
+      Object.assign(state, next);
+      state.editingMsgDraft = '';
+      state.pendingRerunSeq = seq;
+      state.pendingRerunAgentKey = agent.key;
+      renderChat(agent);
+      const images = Array.isArray(msg?.data?.images) ? msg.data.images : [];
+      try {
+        await runUiEffect('session.rerun', {
+          agentKey: agent.key,
+          seq,
+          input: trimmed,
+          providerId: '',
+          images,
+        }, {
+          ...ctx,
+          refreshAll: async (...args) => {
+            state.pendingRerunSeq = null;
+            state.pendingRerunAgentKey = '';
+            state.focusedJournalHtmlByTask?.clear?.();
+            apiClient.invalidateChatCache?.(agent.key);
+            if (typeof ctx?.refreshAll === 'function') await ctx.refreshAll(...args);
+          },
+        });
+      } catch {
+        state.pendingRerunSeq = null;
+        state.pendingRerunAgentKey = '';
+        renderChat(agent);
       }
     }],
     ['button[data-remove-seq]', async (btn) => {
+      const seq = Number(btn.getAttribute('data-remove-seq'));
+      Object.assign(state, applyMessageInteractionTransition(state, { event: 'clear', seq }));
       const { agent } = findCurrentSelection();
-      if (agent) await runUiEffect('session.remove_seq', { agentKey: agent.key, seq: Number(btn.getAttribute('data-remove-seq')) }, ctx);
+      if (agent) await runUiEffect('session.remove_seq', { agentKey: agent.key, seq }, ctx);
     }],
     ['button[data-fork-seq]', async (btn) => {
+      const seq = Number(btn.getAttribute('data-fork-seq'));
+      Object.assign(state, applyMessageInteractionTransition(state, { event: 'clear', seq }));
       const { agent } = findCurrentSelection();
-      if (agent) await runUiEffect('session.fork_seq', { agentKey: agent.key, seq: Number(btn.getAttribute('data-fork-seq')) }, ctx);
+      if (agent) await runUiEffect('session.fork_seq', { agentKey: agent.key, seq }, ctx);
     }],
     ['button[data-rerun-seq]', (btn) => {
       const seq = Number(btn.getAttribute('data-rerun-seq'));
+      Object.assign(state, applyMessageInteractionTransition(state, { event: 'clear', seq }));
       const plan = UiSessionCardFocusAndBatchChip.evaluateRerun({
         seq,
         message: state.messages.find((m) => m.seq === seq) || null,
@@ -1166,6 +1249,15 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
     });
     if (clickPlan.decision === 'ignore') return false;
     if (clickPlan.decision === 'native_summary') return true;
+    const msgBubble = e.target.closest('.msg[data-msg-seq] .msg-user-bubble, .msg[data-msg-seq] .md-body');
+    const hasTextSel = Boolean(window.getSelection?.()?.toString?.());
+    if (msgBubble && !hasTextSel && !e.target.closest('button, a, input, textarea, select, form, pre, code')) {
+      const msgEl = msgBubble.closest('.msg[data-msg-seq]');
+      const seq = Number(msgEl?.getAttribute('data-msg-seq'));
+      if (Number.isFinite(seq) && seq > 0) {
+        Object.assign(state, applyMessageInteractionTransition(state, { event: 'select_toggle', seq }));
+      }
+    }
     if (clickPlan.decision === 'navigate_subtask') {
       navigateToTaskInAgentView(clickPlan.subtaskId, findTaskById(clickPlan.subtaskId));
       return true;
@@ -1204,12 +1296,43 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
   });
 
   document.addEventListener('pointerdown', (e) => {
+    if ((state.moreMenuMsgSeq !== null || state.selectedMsgSeq !== null) && !e.target.closest('.msg[data-msg-seq]')) {
+      Object.assign(state, applyMessageInteractionTransition(state, { event: 'clear' }));
+      const { agent } = findCurrentSelection();
+      if (agent && state.editingMsgSeq === null) renderChat(agent);
+    }
     if (!diffPopoverEl || diffPopoverEl.classList.contains('hidden')) return;
     if (diffPopoverEl.contains(e.target) || diffPopoverAnchor?.contains(e.target)) return;
     hideDiffPopover();
   });
 
+  document.addEventListener('input', (e) => {
+    const ta = e.target?.closest?.('.msg-inline-edit-input');
+    if (!ta) return;
+    state.editingMsgDraft = ta.value;
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.max(46, Math.min(260, ta.scrollHeight))}px`;
+    const seq = ta.getAttribute('data-edit-input-seq');
+    const sendBtn = document.querySelector(`.msg-edit-send-btn[data-edit-send-seq="${seq}"]`);
+    if (sendBtn) sendBtn.disabled = ta.value.trim().length === 0;
+  });
+
   document.addEventListener('keydown', (e) => {
+    const editTa = e.target?.closest?.('.msg-inline-edit-input');
+    if (editTa) {
+      const seq = editTa.getAttribute('data-edit-input-seq');
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        document.querySelector(`.msg-edit-cancel-btn[data-edit-cancel-seq="${seq}"]`)?.click();
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        const sendBtn = document.querySelector(`.msg-edit-send-btn[data-edit-send-seq="${seq}"]`);
+        if (sendBtn && !sendBtn.disabled) sendBtn.click();
+        return;
+      }
+    }
     const lightboxOpen = Boolean(imageLightboxEl && !imageLightboxEl.classList.contains('hidden'));
     if (lightboxOpen && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       stepLightbox(e.key === 'ArrowLeft' ? -1 : 1);

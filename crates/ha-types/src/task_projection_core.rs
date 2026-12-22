@@ -366,8 +366,8 @@ pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
     },
     AgentRoleDisplayRow {
         role_key: "implicit",
-        display_label: "隐式编排",
-        short_badge: "编排",
+        display_label: "后台编排",
+        short_badge: "后台编排",
         always_visible_in_tree: false,
         sort_rank: 3,
         icon_key: "tool_subagent",

@@ -282,7 +282,7 @@ export function openWorkspaceModal({ mode, ws = null, proj = null, wsId = null, 
     });
     if (swarmHintEl) {
       swarmHintEl.textContent = !enabled
-        ? `总并发 ${maxVal}：仅交互 Agent 与隐式 Agent 串行推进，禁止多路 Worker 扇出`
+        ? `总并发 ${maxVal}：仅交互 Agent 与后台编排串行推进，禁止多路 Worker 扇出`
         : berserk
           ? `总并发 ${maxVal}：狂暴模式已开，允许显式多路拆 Lead 极致爆发（最多 ${maxVal - 1} 路并行 Worker）`
           : `总并发 ${maxVal}：交互 Agent + 最多 ${maxVal - 1} 路并行 Worker（狂暴模式关，默认单需求交 1 个 Lead）`;

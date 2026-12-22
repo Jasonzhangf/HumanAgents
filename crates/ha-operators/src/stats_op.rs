@@ -641,7 +641,7 @@ const KEY_REDACTION_RULE_TABLE: &[KeyRedactionRule] = &[
 pub const AGENT_CATEGORY_LABEL_TABLE: &[(&str, &str)] = &[
     ("ceo", "总控 CEO"),
     ("explicit", "显式 Agent"),
-    ("implicit", "隐式编排 Agent"),
+    ("implicit", "后台编排"),
     ("subagent", "子 Agent"),
     ("memory", "记忆 Agent"),
     ("auditor", "深度审计 Auditor"),
@@ -653,7 +653,7 @@ pub const WORK_ROLE_LABEL_TABLE: &[(&str, &str)] = &[
     ("task_review", "Task Review（任务审查）"),
     ("memory_review", "Memory Review（记忆审查）"),
     ("reviewer", "Reviewer（审查）"),
-    ("orchestration", "隐式编排"),
+    ("orchestration", "后台编排"),
     ("interaction", "显式对话 / 总控"),
     ("memory", "记忆整理"),
 ];

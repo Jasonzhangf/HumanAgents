@@ -24,7 +24,7 @@ export function renderEffortOptionsHtml(esc, selected = '', emptyLabel = '（默
 export const PROVIDER_ROLE_SLOT_TABLE = [
   { key: 'ceo', title: 'CEO 交互总控', builtInEffort: '默认', builtInEffortValue: '' },
   { key: 'explicit', title: '项目交互 Agent', builtInEffort: '默认', builtInEffortValue: '' },
-  { key: 'implicit', title: '隐式编排 Agent', builtInEffort: '默认', builtInEffortValue: '' },
+  { key: 'implicit', title: '后台编排', builtInEffort: '默认', builtInEffortValue: '' },
   { key: 'worker', title: 'Worker（框架强制）', builtInEffort: '默认: high', builtInEffortValue: 'high' },
   { key: 'task_review', title: 'Task Review（任务审查）', fallbackKey: 'reviewer', builtInEffort: '默认: medium', builtInEffortValue: 'medium' },
   { key: 'memory_review', title: 'Memory Review（记忆审查）', fallbackKey: 'reviewer', builtInEffort: '默认: medium', builtInEffortValue: 'medium' },

@@ -574,7 +574,7 @@ fn hierarchy_surface3_project_session_separates_live_strip_from_history_and_hide
         c3_html.contains("router-network"),
         "Project Session c3 must display router-network"
     );
-    for role in ["交互 Agent", "技术大师", "隐式编排"] {
+    for role in ["交互 Agent", "技术大师", "后台编排"] {
         assert!(
             c3_html.contains(role) || shell_html.contains(role),
             "Project Session must show readable role label {role}"

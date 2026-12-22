@@ -13,7 +13,7 @@ import {
   isTechMasterRole,
 } from '../operators/agent-identity.js';
 import { getDaemonBaseUrl } from '../api/client.js';
-import { esc, formatRoleLabel, renderRoleChipHtml } from '../operators/task-tree.js';
+import { esc, formatRoleLabel, normalizeAgentDisplayName, renderRoleChipHtml } from '../operators/task-tree.js';
 import {
   computeStatusSnapshot,
   isHumanApprovalRequired,
@@ -121,7 +121,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
   const isSerialSwarm = p.highConcurrency === false || maxConc <= 2;
   const isBerserk = !isSerialSwarm && Boolean(p.berserkMode);
   const swarmTip = isSerialSwarm
-    ? `总并发 ${maxConc}（仅交互+隐式，禁多路扇出）· 点击快速配置`
+    ? `总并发 ${maxConc}（仅交互+后台编排，禁多路扇出）· 点击快速配置`
     : isBerserk
       ? `狂暴模式已开 · 总并发 ${maxConc}（允许显式多路拆 Lead 极致爆发）· 点击快速配置`
       : `Swarm 并发上限 ${maxConc}（最多 ${Math.max(1, maxConc - 1)} 路 Worker · 狂暴关）· 点击快速配置`;
@@ -314,7 +314,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
           }
           return `<div class="agent-row-wrap">
             <button type="button" class="agent-row live ${isAct ? 'active' : ''}" data-select-agent="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}">
-              <span>${esc(a.name)}</span>
+              <span>${esc(normalizeAgentDisplayName(a.name, a.role))}</span>
             </button>
             ${statusBadge}
             ${canControlLocal ? agentPauseBtn + agentStopBtn : ''}

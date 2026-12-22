@@ -493,6 +493,10 @@ export function applyUiNavTransition(stateObj, actionId, payload = {}) {
     stateObj.rerunImages = [];
     if ('pendingRerunSeq' in stateObj) stateObj.pendingRerunSeq = null;
     if ('pendingRerunAgentKey' in stateObj) stateObj.pendingRerunAgentKey = '';
+    if ('selectedMsgSeq' in stateObj) stateObj.selectedMsgSeq = null;
+    if ('editingMsgSeq' in stateObj) stateObj.editingMsgSeq = null;
+    if ('editingMsgDraft' in stateObj) stateObj.editingMsgDraft = '';
+    if ('moreMenuMsgSeq' in stateObj) stateObj.moreMenuMsgSeq = null;
   }
 
   // Isolate node-scoped & project/agent-scoped transient state immediately so slow-network latency

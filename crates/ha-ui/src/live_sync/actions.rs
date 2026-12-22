@@ -173,13 +173,14 @@ pub fn on_merge_or_steer_queue(store: &mut UiV2AppStore) {
 pub fn on_turn_rerun(store: &mut UiV2AppStore, seq: u64, prompt: &str) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     let ak = store.active_agent_key.clone();
+    let sid = store.active_session_id.clone();
     push_op_json(
         store,
         &format!("op:agent.session_rerun:{ak}"),
         "agent",
         &ak,
         "session_rerun",
-        &format!("\"seq\":{seq},\"input\":{}", q(prompt)),
+        &format!("\"seq\":{seq},\"sessionId\":{},\"input\":{}", q(&sid), q(prompt)),
     );
 }
 

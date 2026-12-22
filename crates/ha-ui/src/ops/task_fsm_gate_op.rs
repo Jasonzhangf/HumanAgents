@@ -436,7 +436,7 @@ mod tests {
             "交互 Agent"
         );
         assert_eq!(resolve_role_display_label("tech_master"), "技术大师");
-        assert_eq!(resolve_role_display_label("proj-1:implicit"), "隐式编排");
+        assert_eq!(resolve_role_display_label("proj-1:implicit"), "后台编排");
         assert_eq!(resolve_role_display_label("sub:reviewer"), "独立 Reviewer");
         assert!(is_role_always_visible("ceo"));
         assert!(is_role_always_visible("explicit"));

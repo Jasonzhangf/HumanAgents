@@ -42,8 +42,8 @@ fn build_urgent_action_guidance_json(
         |_| {
             mux::mux2_owned(
                 is_global_project(source_project_id),
-                "由 CEO / 隐式编排内部自动裁决".to_string(),
-                format!("由 {source_project_name} · 交互 Agent / 隐式 Agent 内部自动裁决"),
+                "由 CEO / 后台编排内部自动裁决".to_string(),
+                format!("由 {source_project_name} · 交互 Agent / 后台编排内部自动裁决"),
             )
         },
     );
