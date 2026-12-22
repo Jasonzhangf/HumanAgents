@@ -1,0 +1,76 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/absorb-appsdk-v0-1-0032-20261221",
+  "phase": "verified_green",
+  "bug_id": "BUG-Z3D-APPSDK-V0-1-0032-OPERATOR-ABSORPTION",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "appsdk/chip-change-receipt-z3d-absorb-appsdk-v0-1-0032-operators.json",
+    "crates/ha-operators/src/checkpoint_tree_op.rs",
+    "crates/ha-operators/src/fsm/connection_route_fsm_op.rs",
+    "crates/ha-operators/src/fsm/table_engine.rs",
+    "crates/ha-operators/src/l0_shared.rs",
+    "crates/ha-operators/src/ota_op.rs",
+    "crates/ha-operators/src/shared_chips.rs",
+    "crates/ha-operators/src/subjects/s11_graph_semantic_plan.rs",
+    "crates/ha-operators/src/subjects/s7_usage_telemetry_plan.rs",
+    "crates/ha-operators/tests/appsdk_v0_1_0032_operator_delegation_whitebox.rs",
+    "crates/ha-types/src/task.rs",
+    "docs/chip-netlist.md",
+    "tests/release/z3d-absorb-appsdk-v0-1-0032-operators.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test --offline --locked -p ha-operators --test appsdk_v0_1_0032_operator_delegation_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "^^^^^^^^^^^^^^^^^ not found in `parse_gate`\n\nerror[E0425]: cannot find function `time_window` in module `timer`\n  --> crates/ha-operators/tests/appsdk_v0_1_0032_operator_delegation_whitebox.rs:30:25\n   |\n30 |     let window = timer::time_window(1_500, 1_000, 500, true);\n   |                         ^^^^^^^^^^^ not found in `timer`\n\nerror[E0425]: cannot find function `bucket_start_ms` in module `timer`\n  --> crates/ha-operators/tests/appsdk_v0_1_0032_operator_delegation_whitebox.rs:32:23\n   |\n32 |     assert_eq!(timer::bucket_start_ms(3_661_000, 3_600_000, 0), Ok(3_600_000));\n   |                       ^^^^^^^^^^^^^^^ not found in `timer`\n\nerror[E0425]: cannot find function `filter_rank_indices` in module `fold`\n  --> crates/ha-operators/tests/appsdk_v0_1_0032_operator_delegation_whitebox.rs:43:15\n   |\n43 |         fold::filter_rank_indices(&items, |(k, _)| *k != \"b\", |(_, rank)| *rank),\n   |               ^^^^^^^^^^^^^^^^^^^ not found in `fold`\n\nSome errors have detailed explanations: E0425, E0432.\nFor more information about an error, try `rustc --explain E0425`.\nerror: could not compile `ha-operators` (test \"appsdk_v0_1_0032_operator_delegation_whitebox\") due to 9 previous errors\n",
+    "ran_at": "2026-12-22T03:18:27Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/z3d-absorb-appsdk-v0-1-0032-operators.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "v0.1.0032 and absorbed operator delegations stay netlist-clean\n  ---\n  duration_ms: 1.307375\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/absorb-appsdk-v0-1-0032-20261221/tests/release/z3d-absorb-appsdk-v0-1-0032-operators.test.mjs:20:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    pipeline_runtime must pin AppSDK v0.1.0032\n    + actual - expected\n    \n    + 'c98f2c95aa3808e587730805b96400ae37f43179'\n    - 'a4a1333a4bc91a554e15b3fa838bc01d2b37b4e5'\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 'a4a1333a4bc91a554e15b3fa838bc01d2b37b4e5'\n  actual: 'c98f2c95aa3808e587730805b96400ae37f43179'\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/absorb-appsdk-v0-1-0032-20261221/tests/release/z3d-absorb-appsdk-v0-1-0032-operators.test.mjs:24:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 79.237125\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T03:18:27Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test --offline --locked -p ha-operators --test appsdk_v0_1_0032_operator_delegation_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest appsdk_v0_1_0032_absorbed_operators_are_available_and_deterministic ... ok\ntest ha_wrappers_delegate_with_preserved_behavior ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s\n     Running tests/appsdk_v0_1_0032_operator_delegation_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/appsdk_v0_1_0032_operator_delegation_whitebox-ef09f409a1e2aeaa)\n",
+    "ran_at": "2026-12-22T03:26:01Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/z3d-absorb-appsdk-v0-1-0032-operators.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: Z3D: HumanAgent pins AppSDK v0.1.0032 and absorbed operator delegations stay netlist-clean\nok 1 - Z3D: HumanAgent pins AppSDK v0.1.0032 and absorbed operator delegations stay netlist-clean\n  ---\n  duration_ms: 3763.681416\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3842.71225\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T03:26:05Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 629,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 156,
+    "circuit_pure_files": 104,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 220,
+    "sealed_refs": 8,
+    "indexed_files": 262,
+    "reused_step_fns": 9,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 13,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T03:26:08Z",
+  "bug_bound_at": "2026-12-22T03:18:33Z",
+  "verified_at": "2026-12-22T03:26:08Z"
+}

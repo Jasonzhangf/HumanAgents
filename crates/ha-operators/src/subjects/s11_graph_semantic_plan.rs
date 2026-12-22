@@ -30,8 +30,8 @@ use ha_types::{
     TaskStage, TaskStatus,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use pipeline_runtime::operators::{cmp, logic, mux, parse_gate};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use pipeline_runtime::operators::{cmp, graph, logic, mux, parse_gate};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Cold tunable parameters for Graph semantic title/badge/summary abstraction and dead-audit text slicing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -755,85 +755,34 @@ pub struct TopologicalCycleSafeOrder<'a> {
     include_bottleneck: bool,
     weight_by_id: BTreeMap<&'a str, u32>,
     finished_by_id: BTreeMap<&'a str, bool>,
-    adj: BTreeMap<&'a str, Vec<&'a str>>,
     topo: Vec<&'a str>,
 }
 
 impl<'a> L0DagCascade<GraphCriticalPathContext<'a>> for GraphCriticalPathRequest {
     type Output = TopologicalCycleSafeOrder<'a>;
     fn order(ctx: &GraphCriticalPathContext<'a>, req: Self) -> Result<Self::Output, String> {
-    let mut weight_by_id: BTreeMap<&'a str, u32> = BTreeMap::new();
-    let mut finished_by_id: BTreeMap<&'a str, bool> = BTreeMap::new();
-    let mut adj: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
-    let mut indeg: BTreeMap<&'a str, usize> = BTreeMap::new();
-
-    for n in ctx.nodes {
-        weight_by_id.insert(n.task_id.as_str(), n.weight);
-        finished_by_id.insert(n.task_id.as_str(), n.finished);
-        adj.insert(n.task_id.as_str(), Vec::new());
-        indeg.insert(n.task_id.as_str(), 0);
+        let node_ids: Vec<&'a str> = ctx.nodes.iter().map(|n| n.task_id.as_str()).collect();
+        let edge_pairs: Vec<(&'a str, &'a str)> = ctx
+            .edges
+            .iter()
+            .map(|e| (e.from.as_str(), e.to.as_str()))
+            .collect();
+        let topo = graph::topo_order_cycle_safe(&node_ids, &edge_pairs);
+        Ok(TopologicalCycleSafeOrder {
+            include_bottleneck: req.include_bottleneck,
+            weight_by_id: ctx
+                .nodes
+                .iter()
+                .map(|n| (n.task_id.as_str(), n.weight))
+                .collect(),
+            finished_by_id: ctx
+                .nodes
+                .iter()
+                .map(|n| (n.task_id.as_str(), n.finished))
+                .collect(),
+            topo: topo.order,
+        })
     }
-
-    let mut seen_pairs: BTreeSet<(&'a str, &'a str)> = BTreeSet::new();
-    for e in ctx.edges {
-        let f = e.from.as_str();
-        let t = e.to.as_str();
-        let inserted = seen_pairs.insert((f, t));
-        let valid_edge = logic::and4(
-            cmp::ne(f, t),
-            weight_by_id.contains_key(f),
-            weight_by_id.contains_key(t),
-            inserted,
-        );
-        mux::mux2_lazy(
-            valid_edge,
-            (),
-            |_| {
-                adj.get_mut(f).expect("present").push(t);
-                *indeg.get_mut(t).expect("present") += 1;
-            },
-            |_| {},
-        );
-    }
-
-    let mut q: VecDeque<&'a str> = indeg
-        .iter()
-        .filter_map(|(&id, &deg)| cmp::eq(deg, 0).then_some(id))
-        .collect();
-    let mut topo: Vec<&'a str> = Vec::with_capacity(ctx.nodes.len());
-    while let Some(u) = q.pop_front() {
-        topo.push(u);
-        for &v in adj.get(u).into_iter().flatten() {
-            let Some(d) = indeg.get_mut(v) else {
-                continue;
-            };
-            *d = d.saturating_sub(1);
-            mux::mux2_lazy(
-                cmp::eq(*d, 0),
-                (),
-                |_| q.push_back(v),
-                |_| {},
-            );
-        }
-    }
-    let topo_set: BTreeSet<&'a str> = topo.iter().copied().collect();
-    for &id in weight_by_id.keys() {
-        mux::mux2_lazy(
-            topo_set.contains(id),
-            (),
-            |_| {},
-            |_| topo.push(id),
-        );
-    }
-
-    Ok(TopologicalCycleSafeOrder {
-        include_bottleneck: req.include_bottleneck,
-        weight_by_id,
-        finished_by_id,
-        adj,
-        topo,
-    })
-}
 }
 
 fn relax_longest_weighted_critical_path<'a>(
@@ -846,90 +795,37 @@ fn relax_longest_weighted_critical_path<'a>(
         (),
         |_| Ok(GraphCriticalPathResult::default()),
         |_| {
-            let mut dp: BTreeMap<&'a str, u64> = BTreeMap::new();
-            let mut prev: BTreeMap<&'a str, Option<&'a str>> = BTreeMap::new();
-            let mut pos: BTreeMap<&'a str, usize> = BTreeMap::new();
-            for (idx, &id) in mid.topo.iter().enumerate() {
-                pos.insert(id, idx);
-                dp.insert(id, u64::from(*mid.weight_by_id.get(id).unwrap_or(&1)));
-                prev.insert(id, None);
-            }
-
-            for &u in &mid.topo {
-                let base = *dp.get(u).unwrap_or(&1);
-                let u_pos = pos[u];
-                for &v in mid.adj.get(u).into_iter().flatten() {
-                    let forward = cmp::gt(pos[v], u_pos);
-                    let cand =
-                        base.saturating_add(u64::from(*mid.weight_by_id.get(v).unwrap_or(&1)));
-                    let cur = *dp.get(v).unwrap_or(&0);
-                    let better = logic::and(forward, cmp::gt(cand, cur));
-                    mux::mux2_lazy(
-                        better,
-                        (),
-                        |_| {
-                            dp.insert(v, cand);
-                            prev.insert(v, Some(u));
-                        },
-                        |_| {},
-                    );
-                }
-            }
-
-            let best_end = mid
-                .topo
+            let weighted_nodes: Vec<(&'a str, u64)> = mid
+                .weight_by_id
+                .iter()
+                .map(|(&id, &weight)| (id, u64::from(weight)))
+                .collect();
+            let edge_pairs: Vec<(&'a str, &'a str)> = ctx
+                .edges
+                .iter()
+                .map(|e| (e.from.as_str(), e.to.as_str()))
+                .collect();
+            let path = graph::longest_weighted_path(&weighted_nodes, &edge_pairs);
+            let node_ids: Vec<String> = path.node_ids.iter().map(|id| (*id).to_string()).collect();
+            let edge_keys: Vec<String> = path
+                .edges
+                .iter()
+                .map(|(from, to)| format!("{from}->{to}"))
+                .collect();
+            let bottleneck = path
+                .node_ids
                 .iter()
                 .copied()
-                .max_by(|a, b| dp[a].cmp(&dp[b]).then_with(|| b.cmp(a)));
-            let Some(end_id) = best_end else {
-                return Ok(GraphCriticalPathResult::default());
-            };
-
-            let mut rev_nodes: Vec<String> = Vec::new();
-            let mut edge_keys: Vec<String> = Vec::new();
-            let mut cur: Option<&'a str> = Some(end_id);
-            for _ in 0..=ctx.nodes.len() {
-                let Some(u) = cur else {
-                    break;
-                };
-                rev_nodes.push(u.to_string());
-                let next = prev.get(u).copied().flatten();
-                let parent = mux::mux2_lazy(
-                    cmp::is_some(&next),
-                    next,
-                    |p| p,
-                    |_| None,
-                );
-                mux::mux2_lazy(
-                    cmp::is_some(&parent),
-                    parent,
-                    |p| edge_keys.push(format!("{}->{}", p.expect("checked some"), u)),
-                    |_| {},
-                );
-                cur = parent;
-            }
-            rev_nodes.reverse();
-            edge_keys.reverse();
-
-            let bottleneck_task_id = mux::mux2_lazy(
-                mid.include_bottleneck,
-                (),
-                |_| {
-                    rev_nodes
-                        .iter()
-                        .filter(|id| !mid.finished_by_id.get(id.as_str()).copied().unwrap_or(false))
-                        .max_by(|a, b| {
-                            let wa = mid.weight_by_id.get(a.as_str()).copied().unwrap_or(0);
-                            let wb = mid.weight_by_id.get(b.as_str()).copied().unwrap_or(0);
-                            wa.cmp(&wb).then_with(|| a.cmp(b))
-                        })
-                        .cloned()
-                },
-                |_| None,
-            );
-
+                .filter(|id| !mid.finished_by_id.get(*id).copied().unwrap_or(false))
+                .max_by(|a, b| {
+                    let wa = mid.weight_by_id.get(*a).copied().unwrap_or(0);
+                    let wb = mid.weight_by_id.get(*b).copied().unwrap_or(0);
+                    wa.cmp(&wb).then_with(|| a.cmp(b))
+                })
+                .map(str::to_string);
+            let bottleneck_task_id = mux::mux2_owned(mid.include_bottleneck, bottleneck, None);
             Ok(GraphCriticalPathResult {
-                node_ids: rev_nodes,
+                node_ids,
                 edge_keys,
                 bottleneck_task_id,
             })

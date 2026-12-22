@@ -11,7 +11,7 @@ pub use ha_types::{
     task_ancestry_root_ref, task_has_ancestor, SharedProjectScopeOutcome,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use pipeline_runtime::operators::{cmp, fold, logic, lut, mux, parse_gate};
+use pipeline_runtime::operators::{cmp, fold, fsm, logic, lut, mux, parse_gate, timer};
 use std::collections::{BTreeSet, HashMap};
 
 /// SharedMainSessionClassifierChip: root control-plane task (no parent, control-plane runtime slot).
@@ -595,14 +595,8 @@ fn shared_fsm_eval<S: Copy + Eq + Ord + 'static, Op: Copy + Eq + Ord + 'static, 
     c: &SharedFsmTransitionPolicy<S, Op, Ctx>,
     r: SharedFsmTransitionRequest<'_, S, Op, Ctx>,
 ) -> Result<S, String> {
-    c.table.transition(r.state, r.op, r.ctx).map_err(|code| {
-        mux::mux2_lazy(
-            cmp::eq(code, "ONTOLOGY_TRANSITION_MISSING"),
-            code,
-            |_| (c.deny_reason)(r.state, r.op).to_string(),
-            str::to_string,
-        )
-    })
+    fsm::ontology_transition_eval(c.table, r.state, r.op, r.ctx, c.deny_reason)
+        .map_err(str::to_string)
 }
 
 #[compile_chips(typed)]
@@ -690,17 +684,16 @@ fn shared_time_window_eval(
     c: &SharedTimeWindowPolicyTable,
     r: SharedTimeWindowRequest,
 ) -> Result<SharedTimeWindowOutcome, String> {
-    let elapsed_ms = r.now_ms.saturating_sub(r.anchor_ms);
-    let remaining_ms = r.window_ms.saturating_sub(elapsed_ms);
-    let expired = mux::mux2(
-        cmp::eq(r.window_ms, 0),
+    let out = timer::time_window(
+        r.now_ms,
+        r.anchor_ms,
+        r.window_ms,
         c.zero_window_expires_immediately,
-        cmp::ge(elapsed_ms, r.window_ms),
     );
     Ok(SharedTimeWindowOutcome {
-        elapsed_ms,
-        remaining_ms,
-        expired,
+        elapsed_ms: out.elapsed_ms,
+        remaining_ms: out.remaining_ms,
+        expired: out.expired,
     })
 }
 

@@ -70,16 +70,10 @@ pub fn l0_filter_projection<C, R: L0FilterProjection<C>>(cold: &C, req: R) -> Re
 /// Shared filter+stable-rank kernel used by L0.6 projection chips.
 pub fn l0_filter_sort_indices<T, K: Ord>(
     items: &[T],
-    mut keep: impl FnMut(&T) -> bool,
-    key: impl Fn(&T) -> K,
+    keep: impl FnMut(&T) -> bool,
+    key: impl FnMut(&T) -> K,
 ) -> Vec<usize> {
-    let mut indices: Vec<usize> = items
-        .iter()
-        .enumerate()
-        .filter_map(|(i, item)| keep(item).then_some(i))
-        .collect();
-    indices.sort_by_key(|&i| key(&items[i]));
-    indices
+    pipeline_runtime::operators::fold::filter_rank_indices(items, keep, key)
 }
 
 /// Shared order-preserving filter kernel used by L0.6 projection chips.

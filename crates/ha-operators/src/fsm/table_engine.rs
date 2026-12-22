@@ -2,7 +2,6 @@
 //! HumanAgent transition rows and projections for the shared table engine.
 
 use super::EnabledOp;
-use pipeline_runtime::operators::cmp;
 /// Single authoritative transition rule row `(from, op, to)` for static FSM declarations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransitionRule<S: Copy + Eq, Op: Copy + Eq> {
@@ -36,20 +35,20 @@ where
     Op: Copy + Eq + Ord,
     F: Fn(S, Op) -> &'static str,
 {
-    all_ops
-        .iter()
-        .map(|&op| {
-            table
-                .transition(state, op, ctx)
-                .map(|_| EnabledOp::allow(op))
-                .unwrap_or_else(|code| {
-                    let reason = cmp::eq(code, "ONTOLOGY_TRANSITION_MISSING")
-                        .then(|| deny_reason(state, op))
-                        .unwrap_or(code);
-                    EnabledOp::deny(op, reason)
-                })
-        })
-        .collect()
+    pipeline_runtime::operators::fsm::ontology_enabled_ops(
+        table,
+        state,
+        all_ops,
+        ctx,
+        deny_reason,
+    )
+    .into_iter()
+    .map(|row| EnabledOp {
+        op: row.op,
+        enabled: row.enabled,
+        reason: row.disabled_reason.map(str::to_string),
+    })
+    .collect()
 }
 
 /// Evaluates one state transition through an Ontology-bound `Transitions` table via `SharedFsmTransitionChip`.
@@ -66,21 +65,14 @@ where
     Ctx: 'static,
     F: Fn(S, Op) -> &'static str,
 {
-    use pipeline_runtime::ontology::CompositeChip;
-    let policy = crate::shared_chips::SharedFsmTransitionPolicy {
+    pipeline_runtime::operators::fsm::ontology_transition_eval(
         table,
-        deny_reason: |_, _| "ONTOLOGY_TRANSITION_MISSING",
-    };
-    crate::shared_chips::shared_fsm_transition_chip::<S, Op, Ctx>()
-        .run(
-            &policy,
-            crate::shared_chips::SharedFsmTransitionRequest { state, op, ctx },
-        )
-        .map_err(|code| {
-            cmp::eq(code.as_str(), "ONTOLOGY_TRANSITION_MISSING")
-                .then(|| deny_reason(state, op).to_string())
-                .unwrap_or(code)
-        })
+        state,
+        op,
+        ctx,
+        deny_reason,
+    )
+    .map_err(str::to_string)
 }
 
 /// Reports enabled only when the Ontology-bound `Transitions` table admits `(state, op)`.

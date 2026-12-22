@@ -20,7 +20,7 @@ use crate::stats_op::{
 use appsdk_chip_compiler::compile_chips;
 use chrono::{DateTime, FixedOffset, Utc};
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use pipeline_runtime::operators::{cmp, logic, mux};
+use pipeline_runtime::operators::{cmp, logic, mux, timer};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Cold tunable policy parameters for usage aggregation & cache anomaly detection (replaceable in tests).
@@ -185,10 +185,14 @@ impl CacheAcc {
     }
 }
 
-fn bucket_start_and_label_pure(ts_ms: i64, hourly: bool, tz_offset_secs: i32) -> (i64, String) {
-    let bucket_ms = mux::mux2(hourly, 3_600_000, 86_400_000);
+fn bucket_start_and_label_pure(
+    ts_ms: i64,
+    hourly: bool,
+    tz_offset_secs: i32,
+) -> Result<(i64, String), String> {
+    let bucket_ms = mux::mux2(hourly, 3_600_000u64, 86_400_000u64);
     let offset_ms = i64::from(tz_offset_secs) * 1000;
-    let start = (ts_ms + offset_ms).div_euclid(bucket_ms) * bucket_ms - offset_ms;
+    let start = timer::bucket_start_ms(ts_ms, bucket_ms, offset_ms).map_err(str::to_string)?;
     let offset = FixedOffset::east_opt(tz_offset_secs)
         .unwrap_or_else(|| FixedOffset::east_opt(8 * 3600).expect("UTC+8"));
     let dt = DateTime::<Utc>::from_timestamp_millis(start)
@@ -199,7 +203,7 @@ fn bucket_start_and_label_pure(ts_ms: i64, hourly: bool, tz_offset_secs: i32) ->
         dt.format("%m-%d %H:00").to_string(),
         dt.format("%Y-%m-%d").to_string(),
     );
-    (start, label)
+    Ok((start, label))
 }
 
 fn format_compact_tokens(tokens: u64) -> String {
@@ -963,7 +967,7 @@ fn fold_dimensional_usage_buckets(
     let mut ts_acc = BTreeMap::<i64, TimeBucketPoint>::new();
 
     for r in ctx.records {
-        cmp::in_range_incl(r.ts_ms, ctx.filter.start_ms, ctx.filter.end_ms).then(|| {
+        cmp::in_range_incl(r.ts_ms, ctx.filter.start_ms, ctx.filter.end_ms).then(|| -> Result<(), String> {
             avail_providers.insert(r.provider_id.clone());
             avail_models.insert(r.model.clone());
             let pname = ctx
@@ -973,7 +977,7 @@ fn fold_dimensional_usage_buckets(
                 .unwrap_or_else(|| r.project_id.clone());
             avail_projects.insert(r.project_id.clone(), pname);
 
-            matches_dimensional_filters_pure(r, ctx.filter).then(|| {
+            matches_dimensional_filters_pure(r, ctx.filter).then(|| -> Result<(), String> {
                 actual_min_ts_ms = mux::mux2(
                     r.ts_ms > 0 && r.ts_ms < actual_min_ts_ms,
                     r.ts_ms,
@@ -1058,7 +1062,7 @@ fn fold_dimensional_usage_buckets(
                     });
 
                 let (b_start, b_label) =
-                    bucket_start_and_label_pure(r.ts_ms, req.hourly_buckets, req.tz_offset_secs);
+                    bucket_start_and_label_pure(r.ts_ms, req.hourly_buckets, req.tz_offset_secs)?;
                 let eff_total = mux::mux2(
                     r.total_tokens > 0,
                     r.total_tokens,
@@ -1080,8 +1084,12 @@ fn fold_dimensional_usage_buckets(
                 entry.output_tokens += r.output_tokens;
                 entry.cached_input_tokens += r.cached_input_tokens;
                 entry.total_tokens += eff_total;
-            });
-        });
+                Ok(())
+            })
+            .transpose()?;
+            Ok(())
+        })
+        .transpose()?;
     }
 
     let grand_total = summary_acc.total_tokens;

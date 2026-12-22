@@ -560,13 +560,7 @@ pub struct ArtifactReleaseCandidate {
 }
 
 pub fn parse_version_rank(raw: &str) -> (u64, u64, u64) {
-    let trimmed = raw.trim().trim_start_matches('v');
-    let core = trimmed.split(['-', '+']).next().unwrap_or("");
-    let mut parts = core.split('.');
-    let major = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-    let minor = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-    let patch = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-    (major, minor, patch)
+    pipeline_runtime::operators::parse_gate::parse_semver_core(raw).unwrap_or((0, 0, 0))
 }
 
 /// Pure table-driven gate (`OTA_AUTO_DOWNLOAD_GATE_TABLE`): background OTA download runs ONLY
