@@ -698,11 +698,8 @@ fn shared_time_window_eval(
 }
 
 #[compile_chips(typed)]
-pub fn shared_time_window_chip() -> impl CompositeChip<
-    SharedTimeWindowPolicyTable,
-    SharedTimeWindowRequest,
-    SharedTimeWindowOutcome,
-> {
+pub fn shared_time_window_chip(
+) -> impl CompositeChip<SharedTimeWindowPolicyTable, SharedTimeWindowRequest, SharedTimeWindowOutcome> {
     StaticChain::bind_chips(
         "SharedTimeWindowChip",
         "time_window_request",
@@ -828,11 +825,8 @@ fn shared_task_lifecycle_eval(
 }
 
 #[compile_chips(typed)]
-pub fn shared_task_lifecycle_chip() -> impl CompositeChip<
-    TaskLifecyclePredicatePolicy,
-    SharedTaskLifecycleRequest,
-    SharedTaskLifecycleFlags,
-> {
+pub fn shared_task_lifecycle_chip(
+) -> impl CompositeChip<TaskLifecyclePredicatePolicy, SharedTaskLifecycleRequest, SharedTaskLifecycleFlags> {
     StaticChain::bind_chips(
         "SharedTaskLifecycleChip",
         "task_lifecycle_request",
@@ -1135,11 +1129,8 @@ fn shared_review_receipt_eval(
 }
 
 #[compile_chips(typed)]
-pub fn shared_review_receipt_chip<'a>() -> impl CompositeChip<
-    SharedReviewReceiptPolicyTable,
-    SharedReviewReceiptRequest<'a>,
-    SharedReviewReceiptOutcome,
-> {
+pub fn shared_review_receipt_chip<'a>(
+) -> impl CompositeChip<SharedReviewReceiptPolicyTable, SharedReviewReceiptRequest<'a>, SharedReviewReceiptOutcome> {
     StaticChain::bind_chips(
         "SharedReviewReceiptChip",
         "review_receipt_request",
@@ -1251,11 +1242,8 @@ fn shared_task_card_project(
 }
 
 #[compile_chips(typed)]
-pub fn shared_task_card_projection_chip<'a>() -> impl CompositeChip<
-    SharedChipPolicyTable,
-    SharedTaskCardProjectionRequest<'a>,
-    SharedTaskCardSummary,
-> {
+pub fn shared_task_card_projection_chip<'a>(
+) -> impl CompositeChip<SharedChipPolicyTable, SharedTaskCardProjectionRequest<'a>, SharedTaskCardSummary> {
     StaticChain::bind_chips(
         "SharedTaskCardProjectionChip",
         "task_card_projection_request",

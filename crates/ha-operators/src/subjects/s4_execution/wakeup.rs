@@ -38,9 +38,10 @@ pub struct WakeupIdempotencyChecked {
 }
 
 /// Step 1 of `s4_task_wakeup`: validates input source policy and detects duplicate delivery events.
-impl<'a> L0IdempotencyGate<TaskWakeupContext<'a>> for TaskWakeupRequest<'a> {
-    type Output = WakeupIdempotencyChecked;
-    fn decide(ctx: &TaskWakeupContext<'a>, req: Self) -> Result<Self::Output, String> {
+fn decide_wakeup_idempotency<'a>(
+    ctx: &TaskWakeupContext<'a>,
+    req: TaskWakeupRequest<'a>,
+) -> Result<WakeupIdempotencyChecked, String> {
     let spec = classify_task_input_source(
         Some(req.source),
         req.source == "steer",
@@ -66,7 +67,6 @@ impl<'a> L0IdempotencyGate<TaskWakeupContext<'a>> for TaskWakeupRequest<'a> {
         progress_note: req.progress_note.map(ToString::to_string),
         delivery_event_id: clean_ev,
     })
-}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,7 +195,7 @@ pub fn s4_task_wakeup<'a>(
                 "task_wakeup_request",
                 "wakeup_idempotency_checked",
                 Effect::Pure,
-                l0_idempotency_gate,
+                decide_wakeup_idempotency,
             ),
             Chip::new(
                 "PlanTaskWakeupRoute",

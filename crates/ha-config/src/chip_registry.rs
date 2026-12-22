@@ -18,12 +18,6 @@ pub struct ChipRegistryRow {
 
 // @table:chips module=chip_registry
 pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
-    ChipRegistryRow { chip_id: "l0_scope_guard", tier: "L0", cold_policy: "L0ScopeColdPolicy", in_port: "l0_cold_plus_hot_request", out_port: "l0_output", effect: "Pure", owner: "ha_operators::l0_shared", sealed_ref: "" },
-    ChipRegistryRow { chip_id: "l0_fsm_guard", tier: "L0", cold_policy: "L0FsmColdPolicy", in_port: "l0_cold_plus_hot_request", out_port: "l0_output", effect: "Pure", owner: "ha_operators::l0_shared", sealed_ref: "" },
-    ChipRegistryRow { chip_id: "l0_idempotency_gate", tier: "L0", cold_policy: "L0IdempotencyColdPolicy", in_port: "l0_cold_plus_hot_request", out_port: "l0_output", effect: "Pure", owner: "ha_operators::l0_shared", sealed_ref: "" },
-    ChipRegistryRow { chip_id: "l0_dag_cascade", tier: "L0", cold_policy: "L0DagColdPolicy", in_port: "l0_cold_plus_hot_request", out_port: "l0_output", effect: "Pure", owner: "ha_operators::l0_shared", sealed_ref: "" },
-    ChipRegistryRow { chip_id: "l0_threshold_fold", tier: "L0", cold_policy: "L0ThresholdColdPolicy", in_port: "l0_cold_plus_hot_request", out_port: "l0_output", effect: "Pure", owner: "ha_operators::l0_shared", sealed_ref: "" },
-    ChipRegistryRow { chip_id: "l0_filter_projection", tier: "L0", cold_policy: "L0FilterColdPolicy", in_port: "l0_cold_plus_hot_request", out_port: "l0_output", effect: "Pure", owner: "ha_operators::l0_shared", sealed_ref: "" },
     ChipRegistryRow { chip_id: "SharedFsmTransitionChip", tier: "L1", cold_policy: "SharedFsmTransitionPolicy", in_port: "fsm_transition_request", out_port: "fsm_next_state", effect: "Pure", owner: "crates/ha-operators/src/shared_chips.rs", sealed_ref: "" },
     ChipRegistryRow { chip_id: "SharedTimeWindowChip", tier: "L1", cold_policy: "SharedTimeWindowPolicyTable", in_port: "time_window_request", out_port: "time_window_outcome", effect: "Pure", owner: "crates/ha-operators/src/shared_chips.rs", sealed_ref: "" },
     ChipRegistryRow { chip_id: "SharedActorRoleChip", tier: "L1", cold_policy: "SharedChipPolicyTable", in_port: "actor_role_request", out_port: "actor_role_identity", effect: "Pure", owner: "crates/ha-operators/src/shared_chips.rs", sealed_ref: "" },

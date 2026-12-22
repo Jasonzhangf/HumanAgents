@@ -14,7 +14,6 @@
 //! 3. `S11GraphCriticalPathPlan`:
 //!    `TopologicalOrderCycleSafeGraph -> RelaxLongestWeightedCriticalPath`
 
-use crate::l0_shared::{L0DagCascade, l0_dag_cascade};
 use crate::dag_sched_op::{
     evaluate_dependency_wait_edge_in_scope, resolve_dependency_recovery_owner, DependencyReadiness,
     DependencyWaitReason,
@@ -758,9 +757,10 @@ pub struct TopologicalCycleSafeOrder<'a> {
     topo: Vec<&'a str>,
 }
 
-impl<'a> L0DagCascade<GraphCriticalPathContext<'a>> for GraphCriticalPathRequest {
-    type Output = TopologicalCycleSafeOrder<'a>;
-    fn order(ctx: &GraphCriticalPathContext<'a>, req: Self) -> Result<Self::Output, String> {
+fn order_graph_critical_path_topology<'a>(
+    ctx: &GraphCriticalPathContext<'a>,
+    req: GraphCriticalPathRequest,
+) -> Result<TopologicalCycleSafeOrder<'a>, String> {
         let node_ids: Vec<&'a str> = ctx.nodes.iter().map(|n| n.task_id.as_str()).collect();
         let edge_pairs: Vec<(&'a str, &'a str)> = ctx
             .edges
@@ -782,7 +782,6 @@ impl<'a> L0DagCascade<GraphCriticalPathContext<'a>> for GraphCriticalPathRequest
                 .collect(),
             topo: topo.order,
         })
-    }
 }
 
 fn relax_longest_weighted_critical_path<'a>(
@@ -845,7 +844,7 @@ pub fn s11_graph_critical_path_plan<'a>() -> impl CompositeChip<GraphCriticalPat
                 "graph_critical_path_request",
                 "topological_cycle_safe_order",
                 Effect::Pure,
-                l0_dag_cascade,
+                order_graph_critical_path_topology,
             ),
             Chip::new(
                 "RelaxLongestWeightedCriticalPath",

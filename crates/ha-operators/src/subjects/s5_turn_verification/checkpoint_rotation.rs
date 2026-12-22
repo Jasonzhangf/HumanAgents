@@ -241,11 +241,8 @@ fn decide_checkpoint_rotation_action(
 
 /// Compile-time wired S5 checkpoint rotation response chip (`S5CheckpointRotationResponse`).
 #[compile_chips(typed)]
-pub fn s5_checkpoint_rotation_response() -> impl CompositeChip<
-    S5CheckpointRotationPolicyTable,
-    CheckpointRotationResponseRequest,
-    CheckpointRotationAction,
-> {
+pub fn s5_checkpoint_rotation_response(
+) -> impl CompositeChip<S5CheckpointRotationPolicyTable, CheckpointRotationResponseRequest, CheckpointRotationAction> {
     StaticChain::bind_chips(
         "S5CheckpointRotationResponse",
         "checkpoint_rotation_response_request",

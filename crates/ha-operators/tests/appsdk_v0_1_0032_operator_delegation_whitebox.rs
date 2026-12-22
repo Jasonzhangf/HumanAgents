@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use ha_operators::checkpoint_tree_op::{diff_workspace_fingerprints, path_matches_write_scope};
 use ha_operators::fsm::connection_route_fsm_op::{reassemble_udp_chunks, split_udp_chunks};
-use ha_operators::l0_shared::l0_filter_sort_indices;
 use ha_operators::ota_op::parse_version_rank;
 use ha_operators::shared_chips::eval_shared_time_window;
 use ha_operators::stats_op::{StatsFilter, UsageLedgerRecord};
@@ -162,5 +161,5 @@ fn ha_wrappers_delegate_with_preserved_behavior() {
 
     assert_eq!(parse_version_rank("v1.2.3-beta"), (1, 2, 3));
     assert_eq!(parse_version_rank("0.1.44"), (0, 1, 44));
-    assert_eq!(l0_filter_sort_indices(&[3, 1, 2], |v| *v > 1, |v| *v), vec![2, 0]);
+    assert_eq!(fold::filter_rank_indices(&[3, 1, 2], |v| *v > 1, |v| *v), vec![2, 0]);
 }

@@ -27,7 +27,6 @@ pub mod fsm;
 pub mod image_gen_op;
 pub mod inbox_op;
 pub mod intake_op;
-pub mod l0_shared;
 pub mod mcp_op;
 pub mod shared_chips;
 pub mod memory_lifecycle_op;
@@ -68,7 +67,6 @@ pub mod pure {
     pub use crate::image_gen_op;
     pub use crate::inbox_op;
     pub use crate::intake_op;
-    pub use crate::l0_shared;
     pub use crate::memory_lifecycle_op;
     pub use crate::ota_op;
     pub use crate::patrol_op;

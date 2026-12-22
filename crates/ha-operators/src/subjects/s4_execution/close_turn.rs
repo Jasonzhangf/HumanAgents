@@ -1420,11 +1420,7 @@ fn plan_close_turn_side_effects(
 /// Compile-time wired S4 Task close / turn-end / delegation-return chip (`S4TaskCloseTurn`).
 #[compile_chips(typed)]
 pub fn s4_task_close_turn<'a>(
-) -> impl CompositeChip<
-    CloseTurnContext,
-    CloseTurnRequest<'a>,
-    Result<AdmittedCloseTurn, KernelError>,
-> {
+) -> impl CompositeChip<CloseTurnContext, CloseTurnRequest<'a>, Result<AdmittedCloseTurn, KernelError>> {
     StaticChain::bind_chips(
         "S4TaskCloseTurn",
         "close_turn_request",
