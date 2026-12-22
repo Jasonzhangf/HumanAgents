@@ -523,11 +523,6 @@ fn s4_dep_select(_c: &S4WakePolicyTable, r: S4DependencySelectorRequest) -> Resu
     ]))
 }
 
-pub fn is_ready_dependency_dependent_candidate(req: S4DependencySelectorRequest) -> bool {
-    s4_dependency_dependents_selector_chip()
-        .run(&S4_WAKE_POLICY_TABLE, req)
-        .unwrap_or(false)
-}
 #[compile_chips(typed)]
 pub fn s4_dependency_dependents_selector_chip(
 ) -> impl CompositeChip<S4WakePolicyTable, S4DependencySelectorRequest, bool> {
