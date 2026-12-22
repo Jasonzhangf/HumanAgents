@@ -332,46 +332,12 @@ impl KernelRuntime {
                 seatbelt_profile,
                 ..
             } => {
-                let concurrent_local = self.read_state().managed_exec_jobs.values().any(|j| {
-                    j.task_id == task_id
-                        && j.kind == ManagedExecKind::LocalShell
-                        && j.status == ManagedExecStatus::Running
-                });
-                let snap_mode = shell_snapshot::evaluate_shell_snapshot_mode(is_runtime_data_root);
-                let before_snap =
-                    if !concurrent_local && snap_mode == ShellSnapshotMode::SnapshotBeforeAfter {
-                        match shell_snapshot::snapshot_workspace_async(
-                            ws_root.to_path_buf(),
-                            sandbox.clone(),
-                            Some(turn_abort_rx),
-                        )
-                        .await
-                        {
-                            Ok(s) => Some(s),
-                            Err(err)
-                                if *turn_abort_rx.borrow()
-                                    || err == shell_snapshot::SNAPSHOT_CANCELLED_ERR =>
-                            {
-                                return failed_local_tool_result(
-                                    call,
-                                    semantic_meta,
-                                    "[tool skipped: task aborted or steered during execution]"
-                                        .into(),
-                                    Vec::new(),
-                                );
-                            }
-                            Err(err) => {
-                                return failed_local_tool_result(
-                                    call,
-                                    semantic_meta,
-                                    err,
-                                    Vec::new(),
-                                );
-                            }
-                        }
-                    } else {
-                        None
-                    };
+                if !is_runtime_data_root {
+                    if let Err(err) = ha_operators::tool_ops::validate_write_scope(ws_root, sandbox)
+                    {
+                        return failed_local_tool_result(call, semantic_meta, err, Vec::new());
+                    }
+                }
 
                 let mut cmd_builder = if let Some(profile) = seatbelt_profile {
                     let mut sb_cmd = Command::new("/usr/bin/sandbox-exec");
@@ -445,50 +411,9 @@ impl KernelRuntime {
                                 status.code().unwrap_or(-1)
                             )
                         });
-                        let file_changes = match before_snap.as_ref() {
-                            Some(before) => {
-                                match shell_snapshot::snapshot_workspace_async(
-                                    ws_root.to_path_buf(),
-                                    sandbox.clone(),
-                                    Some(turn_abort_rx),
-                                )
-                                .await
-                                .and_then(|after| shell_snapshot::diff_snapshots(before, &after))
-                                {
-                                    Ok(changes) => changes,
-                                    Err(e)
-                                        if *turn_abort_rx.borrow()
-                                            || e == shell_snapshot::SNAPSHOT_CANCELLED_ERR =>
-                                    {
-                                        return failed_local_tool_result(
-                                            call,
-                                            semantic_meta,
-                                            "[tool skipped: task aborted or steered during execution]"
-                                                .into(),
-                                            Vec::new(),
-                                        );
-                                    }
-                                    Err(e) => {
-                                        let msg = match process_error {
-                                            Some(reason) => {
-                                                format!("{reason}\nFile evidence collection failed: {e}")
-                                            }
-                                            None => format!("File evidence collection failed: {e}"),
-                                        };
-                                        return failed_local_tool_result(
-                                            call,
-                                            semantic_meta,
-                                            msg,
-                                            Vec::new(),
-                                        );
-                                    }
-                                }
-                            }
-                            None => Vec::new(),
-                        };
                         match process_error {
                             Some(reason) => {
-                                failed_local_tool_result(call, semantic_meta, reason, file_changes)
+                                failed_local_tool_result(call, semantic_meta, reason, Vec::new())
                             }
                             None => {
                                 let output = if combined.is_empty() {
@@ -496,7 +421,7 @@ impl KernelRuntime {
                                 } else {
                                     combined
                                 };
-                                semantic_meta.into_succeeded_result(call, output, file_changes)
+                                semantic_meta.into_succeeded_result(call, output, Vec::new())
                             }
                         }
                     }
@@ -558,10 +483,6 @@ impl KernelRuntime {
 
                         let remaining_ms = total_timeout_ms.saturating_sub(elapsed_ms).max(1);
                         let rt = Arc::clone(self);
-                        let ws_owned = ws_root.to_path_buf();
-                        let sb_owned = sandbox.clone();
-                        let task_id_owned = task_id.to_string();
-                        let call_id_owned = call.call_id.clone();
                         let job_id_owned = job_id.clone();
 
                         tokio::spawn(async move {
@@ -584,59 +505,9 @@ impl KernelRuntime {
                                 Ok(status) => {
                                     drain_pipe_pump(&mut out_pump, PIPE_DRAIN_AFTER_EXIT_MS).await;
                                     drain_pipe_pump(&mut err_pump, PIPE_DRAIN_AFTER_EXIT_MS).await;
-                                    if concurrent_local {
-                                        sink.append_note("\n[note] 同任务存在并发本地命令，跳过自动文件变更归因；请用 git status 核对工作区。\n").await;
-                                    }
                                     let duration_ms = t0.elapsed().as_millis() as u64;
                                     let preview = sink.finish_preview().await;
                                     let exit_code = status.code();
-                                    let file_changes_recorded = if let Some(ref before) = before_snap
-                                    {
-                                        match shell_snapshot::snapshot_workspace_async(
-                                            ws_owned.clone(),
-                                            sb_owned.clone(),
-                                            Some(&mut job_abort_rx),
-                                        )
-                                        .await
-                                        .and_then(|after| {
-                                            shell_snapshot::diff_snapshots(before, &after)
-                                        }) {
-                                            Ok(changes)
-                                                if file_changes_prove_delivery(
-                                                    &changes,
-                                                    DeliveryPolicyVersion::Current,
-                                                ) =>
-                                            {
-                                                let source = format!(
-                                                    "self:managed_exec:{call_id_owned}:{job_id_owned}"
-                                                );
-                                                let update = BTreeMap::from([(
-                                                    "accountedDeliverySources".into(),
-                                                    Value::Array(vec![Value::String(source)]),
-                                                )]);
-                                                let jpath = rt.store.journal_path(&task_id_owned);
-                                                if rt
-                                                    .store
-                                                    .append(&jpath, "task.updated", update)
-                                                    .is_ok()
-                                                {
-                                                    if let Some(cur) = rt
-                                                        .store
-                                                        .rebuild_task_snapshot(&task_id_owned)
-                                                    {
-                                                        rt.cache_task_snapshot(
-                                                            &task_id_owned,
-                                                            cur,
-                                                        );
-                                                    }
-                                                }
-                                                changes.len()
-                                            }
-                                            _ => 0,
-                                        }
-                                    } else {
-                                        0
-                                    };
                                     let (next_status, err) = if status.success() {
                                         (ManagedExecStatus::Succeeded, None)
                                     } else {
@@ -655,7 +526,7 @@ impl KernelRuntime {
                                         duration_ms,
                                         preview,
                                         err,
-                                        file_changes_recorded,
+                                        0,
                                     );
                                 }
                                 Err((next_status, reason)) => {

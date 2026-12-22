@@ -38,7 +38,7 @@ pub use shell_semantic::{
     parse_shell_command, parse_shell_tool_call, SHELL_SETUP_BUILTINS, SHELL_SUBCOMMAND_CLI_TABLE,
     SHELL_WRAPPER_TOOLS,
 };
-pub use shell_snapshot::{diff_snapshots, snapshot_workspace, WorkspaceSnapshot};
+pub use shell_snapshot::validate_write_scope;
 use std::{fs, path::Path, time::Duration};
 use tokio::{process::Command, sync::watch};
 
@@ -450,22 +450,12 @@ pub async fn execute_admitted_tool_operator_with_cancel(
             seatbelt_profile,
             timeout_ms,
         } => {
-            let snap_mode = shell_snapshot::evaluate_shell_snapshot_mode(ctx.is_runtime_data_root);
-            let before = match snap_mode {
-                shell_snapshot::ShellSnapshotMode::SnapshotBeforeAfter => {
-                    match shell_snapshot::snapshot_workspace_async(
-                        ctx.workspace_root.to_path_buf(),
-                        ctx.sandbox.clone(),
-                        abort_rx.as_mut(),
-                    )
-                    .await
-                    {
-                        Ok(s) => Some(s),
-                        Err(e) => return fail_result(call, &e),
-                    }
+            if !ctx.is_runtime_data_root {
+                if let Err(e) = shell_snapshot::validate_write_scope(ctx.workspace_root, ctx.sandbox)
+                {
+                    return fail_result(call, &e);
                 }
-                shell_snapshot::ShellSnapshotMode::SkipRuntimeDataRoot => None,
-            };
+            }
             let mut cmd_builder = if let Some(profile) = seatbelt_profile {
                 let mut sb_cmd = Command::new("/usr/bin/sandbox-exec");
                 sb_cmd
@@ -537,30 +527,7 @@ pub async fn execute_admitted_tool_operator_with_cancel(
                                     status.code().unwrap_or(-1)
                                 )
                             });
-                            file_changes = match before.as_ref() {
-                                Some(before_snap) => match shell_snapshot::snapshot_workspace_async(
-                                    ctx.workspace_root.to_path_buf(),
-                                    ctx.sandbox.clone(),
-                                    abort_rx.as_mut(),
-                                )
-                                .await
-                                .and_then(|after| shell_snapshot::diff_snapshots(before_snap, &after))
-                                {
-                                    Ok(changes) => changes,
-                                    Err(e) => {
-                                        return fail_result(
-                                            call,
-                                            &match process_error {
-                                                Some(reason) => {
-                                                    format!("{reason}\nFile evidence collection failed: {e}")
-                                                }
-                                                None => format!("File evidence collection failed: {e}"),
-                                            },
-                                        )
-                                    }
-                                },
-                                None => Vec::new(),
-                            };
+                            file_changes = Vec::new();
                             match process_error {
                                 Some(reason) => Err(reason),
                                 None => Ok(if combined.is_empty() {

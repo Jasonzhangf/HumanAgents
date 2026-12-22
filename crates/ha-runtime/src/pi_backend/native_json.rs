@@ -2,8 +2,8 @@ use super::cli_args::{
     build_pi_native_turn_args, extract_pi_message_text, normalize_pi_usage, PiTurnOutput,
 };
 use super::{
-    create_stdin_stdio_for_text, stop_failure_error, unregistered_changes_note,
-    unsettled_difference_error, PiRequest, CANCELLED_REASON,
+    create_stdin_stdio_for_text, stop_failure_error, unsettled_difference_error, PiRequest,
+    CANCELLED_REASON, SNAPSHOT_DISABLED_NOTE,
 };
 use crate::KernelRuntime;
 use ha_types::{KernelError, TaskSnapshot};
@@ -29,8 +29,7 @@ impl KernelRuntime {
     ) -> Result<(PiTurnOutput, u64), KernelError> {
         let started = std::time::Instant::now();
         let cwd = &request.cwd;
-        let (effective_sandbox, before_snapshot) =
-            self.prepare_ext_cli_workspace_snapshot(snap, holder, cwd)?;
+        let _effective_sandbox = self.prepare_ext_cli_sandbox(snap, holder, cwd)?;
 
         let stdin_stdio =
             create_stdin_stdio_for_text(&request.native_payload).map_err(KernelError::Invalid)?;
@@ -86,12 +85,10 @@ impl KernelRuntime {
                 .map_err(|e| stop_failure_error(CANCELLED_REASON, &e))?;
             let status_res = child.wait().await;
             let _ = stderr_handle.await;
-            let observed = ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox)
-                .and_then(|after| ha_operators::tool_ops::diff_snapshots(&before_snapshot, &after));
             let _ = status_res;
             return Err(unsettled_difference_error(
                 CANCELLED_REASON,
-                &unregistered_changes_note(&observed),
+                SNAPSHOT_DISABLED_NOTE,
             ));
         }
 
@@ -240,17 +237,12 @@ impl KernelRuntime {
         }
         self.flush_pi_step_text(task_id, &mut step_text_buf, &mut pending_model_timing);
 
-        let observe = || {
-            ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox)
-                .and_then(|after| ha_operators::tool_ops::diff_snapshots(&before_snapshot, &after))
-        };
         let status = match child.wait().await {
             Ok(status) => status,
             Err(e) => {
-                let observed = observe();
                 return Err(unsettled_difference_error(
                     &format!("等待 Pi 退出失败 {e}"),
-                    &unregistered_changes_note(&observed),
+                    SNAPSHOT_DISABLED_NOTE,
                 ));
             }
         };
@@ -264,27 +256,13 @@ impl KernelRuntime {
                 )
             })
         });
-        let observed = observe();
-        let changes = match (process_error, observed) {
-            (Some(reason), observed) => {
-                return Err(unsettled_difference_error(
-                    &reason,
-                    &unregistered_changes_note(&observed),
-                ))
-            }
-            (None, Err(e)) => {
-                return Err(unsettled_difference_error(
-                    "Pi 单轮执行已完成，但差异采集失败",
-                    &format!("observation failed: {e}"),
-                ))
-            }
-            (None, Ok(changes)) => changes,
-        };
-        let unregistered = format!("{} changed path(s) left unregistered", changes.len());
+        if let Some(reason) = process_error {
+            return Err(unsettled_difference_error(&reason, SNAPSHOT_DISABLED_NOTE));
+        }
         if !saw_settled {
             return Err(unsettled_difference_error(
                 "Pi 输出流缺少 agent_settled 结束事件",
-                &unregistered,
+                SNAPSHOT_DISABLED_NOTE,
             ));
         }
         let response_text = if !last_assistant_text.trim().is_empty() {
@@ -295,7 +273,7 @@ impl KernelRuntime {
         if response_text.trim().is_empty() {
             return Err(unsettled_difference_error(
                 "Pi 未返回有效正文结果",
-                &unregistered,
+                SNAPSHOT_DISABLED_NOTE,
             ));
         }
         let _ = started;
@@ -304,7 +282,7 @@ impl KernelRuntime {
                 response_text,
                 session_id,
                 effective_model,
-                file_changes: changes,
+                file_changes: Vec::new(),
                 terminal_outcome_committed: false,
             },
             last_context_tokens,

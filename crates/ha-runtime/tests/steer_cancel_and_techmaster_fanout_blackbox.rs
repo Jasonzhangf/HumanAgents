@@ -140,20 +140,41 @@ async fn tech_master_direct_fans_out_sharded_concurrent_workers_under_its_own_se
 }
 
 #[tokio::test]
-async fn snapshot_workspace_async_respects_abort_watch() {
-    let dir = make_temp_root("snap-cancel");
+async fn exec_command_does_not_scan_or_hash_workspace_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = make_temp_root("no-scan");
     let ws = dir.join("ws");
     std::fs::create_dir_all(ws.join("src")).unwrap();
-    std::fs::write(ws.join("src/main.rs"), "fn main() {}\n").unwrap();
-    let (tx, mut rx) = tokio::sync::watch::channel(true);
-    let err = ha_operators::tool_ops::shell_snapshot::snapshot_workspace_async(
-        ws,
-        ha_types::SandboxConfig::default(),
-        Some(&mut rx),
-    )
-    .await
-    .expect_err("aborted snapshot must fail fast");
-    assert_eq!(err, ha_operators::tool_ops::shell_snapshot::SNAPSHOT_CANCELLED_ERR);
-    drop(tx);
+    let unreadable = ws.join("src/unrelated-unreadable.bin");
+    std::fs::write(&unreadable, b"secret-bytes").unwrap();
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let sandbox = ha_types::SandboxConfig::default();
+    let ctx = ha_operators::tool_ops::ToolContext {
+        task_id: "test-no-scan",
+        agent_key: None,
+        workspace_root: &ws,
+        logs_root: None,
+        sandbox: &sandbox,
+        is_runtime_data_root: false,
+    };
+    let call = ToolCall {
+        call_id: "c-no-scan".into(),
+        name: "exec_command".into(),
+        arguments: args(json!({ "command": "printf ok" })),
+    };
+    let started = std::time::Instant::now();
+    let res = ha_operators::tool_ops::run_tool_operator(&ctx, &call).await;
+    let elapsed = started.elapsed();
+
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
     cleanup_dir(&dir);
+
+    assert!(res.ok, "exec_command must not read unrelated workspace files: {}", res.output);
+    assert_eq!(res.output, "ok");
+    assert!(res.semantic.unwrap().file_changes.is_empty());
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "expected fast exec_command without workspace scanning, got {elapsed:?}"
+    );
 }

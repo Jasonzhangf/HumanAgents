@@ -581,7 +581,7 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
     run_task_until_settled(&rt, &err_task.task_id, 15).await;
     assert_eq!(rt.get_task(&err_task.task_id).unwrap().snapshot.status, TaskStatus::Failed);
 
-    // 3. Writable Worker captures proven file_changes via snapshot_workspace
+    // 3. Writable Worker completes cleanly without full-workspace snapshot hashing
     let worker = rt
         .create_task(
             TaskCreateInput {
@@ -611,6 +611,10 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         "unexpected worker status: {:?}",
         w_snap.status
     );
+    assert_eq!(
+        fs::read_to_string(ws_edit.join("native-edited.txt")).unwrap(),
+        "hello pi native\n"
+    );
     let changes = &w_snap
         .checkpoint
         .as_ref()
@@ -620,8 +624,8 @@ printf '%s\n' '{"type":"agent_settled","aborted":false}'
         .unwrap()
         .file_changes;
     assert!(
-        changes.iter().any(|c| c.path == "native-edited.txt" && c.added > 0),
-        "expected proven file_changes for native-edited.txt: {changes:?}"
+        changes.is_empty(),
+        "external CLI turn must not run full-workspace snapshot hashing: {changes:?}"
     );
 }
 

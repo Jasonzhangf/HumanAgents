@@ -918,8 +918,10 @@ async fn blackbox_shell_delivery_registers_multiple_files() {
         resp_tool_call("shell-delivery", "exec_command", json!({"command":"printf one > first.rs; printf two > second.rs"})),
         resp_tool_call("end-delivery", "task__close", json!({
             "outcome": "succeeded",
+            "stopReason": "completed",
+            "nextStep": "无需后续动作",
             "summary": "Registered both shell writes",
-            "userReply": "### 结论摘要\n已写入 first.rs 与 second.rs 两个文件。\n\n### 执行来龙去脉\n通过 exec_command 在本轮内改写两个文件，随后结案。\n\n### 核心结果与证据\n两个文件的字节变化由同一次 shell 调用产生，作为一条交付来源登记。\n\n### 遗留问题与下一步\n无"
+            "userReply": "### 结论摘要\n已写入 first.rs 与 second.rs 两个文件。\n\n### 执行来龙去脉\n通过 exec_command 在本轮内改写两个文件，随后结案。\n\n### 核心结果与证据\n两个文件已写入磁盘，未触发全工作区快照哈希。\n\n### 遗留问题与下一步\n无"
         })),
     ]).await;
     let (base, rt, dir, srv_handle) = spawn_live_test_server(&mock_url).await;
@@ -935,10 +937,10 @@ async fn blackbox_shell_delivery_registers_multiple_files() {
     let projected = await_task_status(&client, &base, id, &["succeeded", "failed", "stopped"], Duration::from_secs(10)).await;
     assert_eq!(fs::read(ws.join("first.rs")).unwrap_or_else(|e| panic!("{e}: {projected}")), b"one");
     assert_eq!(fs::read(ws.join("second.rs")).unwrap(), b"two");
-    assert_eq!(projected["task"]["deliveryVersion"], 1);
     let snapshot = rt.store.rebuild_task_snapshot(id).unwrap();
-    assert_eq!(snapshot.accounted_delivery_sources.len(), 1);
-    assert_eq!(snapshot.checkpoint.unwrap().compressed.unwrap().file_changes.len(), 2);
+    assert_eq!(snapshot.accounted_delivery_sources.len(), 0);
+    assert_eq!(projected["task"]["deliveryVersion"], 0);
+    assert!(snapshot.checkpoint.unwrap().compressed.unwrap().file_changes.is_empty());
     srv_handle.abort(); mock_handle.abort();
     assert!(srv_handle.await.unwrap_err().is_cancelled());
     assert!(mock_handle.await.unwrap_err().is_cancelled());
