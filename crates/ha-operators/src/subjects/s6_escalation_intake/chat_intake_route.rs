@@ -60,13 +60,6 @@ pub fn evaluate_chat_preemption_for_agent_iter<'a>(
     evaluate_chat_preemption_for_session_iter(agent_key, None, active_tasks)
 }
 
-pub fn evaluate_chat_preemption_for_agent(
-    agent_key: &str,
-    active_tasks: &[TaskSnapshot],
-) -> ChatPreemptionDisposition {
-    evaluate_chat_preemption_for_agent_iter(agent_key, active_tasks.iter())
-}
-
 fn map_slash_kind(kind: SessionSlashCommandKind) -> ChatSlashCommandKind {
     mux::mux2(
         cmp::eq(kind, SessionSlashCommandKind::Compact),

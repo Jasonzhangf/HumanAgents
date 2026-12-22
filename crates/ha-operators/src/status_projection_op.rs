@@ -1180,28 +1180,6 @@ pub const UI_SLICE_CONTRACTS_TABLE: &[UiSliceContractRow] = &[
 /// for `GET /api/system/ui-schema`, eliminating duplicate hand-coded JSON in `ha-server`.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgentRoleUiMetaRow {
-    pub key: &'static str,
-    pub short_label: &'static str,
-    pub is_user_facing: bool,
-    pub is_user_facing_session: bool,
-    pub is_single_session: bool,
-    pub pinned_model: bool,
-}
-
-// @table:ui object=AgentRole kind=agent_role_meta module=status-projection
-pub const AGENT_ROLE_UI_META_TABLE: &[AgentRoleUiMetaRow] = &[
-    AgentRoleUiMetaRow { key: "ceo", short_label: "CEO", is_user_facing: true, is_user_facing_session: true, is_single_session: true, pinned_model: false },
-    AgentRoleUiMetaRow { key: "explicit", short_label: "交互", is_user_facing: true, is_user_facing_session: true, is_single_session: true, pinned_model: false },
-    AgentRoleUiMetaRow { key: "implicit", short_label: "隐式", is_user_facing: false, is_user_facing_session: false, is_single_session: false, pinned_model: false },
-    AgentRoleUiMetaRow { key: "auditor", short_label: "审计", is_user_facing: false, is_user_facing_session: true, is_single_session: false, pinned_model: true },
-    AgentRoleUiMetaRow { key: "tech_master", short_label: "技术大师", is_user_facing: true, is_user_facing_session: true, is_single_session: true, pinned_model: false },
-    AgentRoleUiMetaRow { key: "memory", short_label: "记忆", is_user_facing: false, is_user_facing_session: false, is_single_session: false, pinned_model: false },
-    AgentRoleUiMetaRow { key: "reviewer", short_label: "审查", is_user_facing: false, is_user_facing_session: false, is_single_session: false, pinned_model: false },
-    AgentRoleUiMetaRow { key: "patrol", short_label: "巡检", is_user_facing: false, is_user_facing_session: false, is_single_session: false, pinned_model: false },
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClusterRoleUiMetaRow {
     pub key: &'static str,
     pub is_active_ceo: bool,

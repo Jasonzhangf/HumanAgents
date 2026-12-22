@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use ha_operators::subjects::s11_session_live_projection::{
     advance_task_live_tool_step, build_parent_child_outcome_progress_note,
     is_mechanical_progress_note, s11_live_tool_step_plan, s11_subagent_milestone_plan,
-    select_settled_prose_updates, LiveToolStepPlanContext, LiveToolStepPlanRequest,
+    LiveToolStepPlanContext, LiveToolStepPlanRequest,
     SubagentMilestonePlanContext, SubagentMilestonePlanRequest,
 };
 use ha_operators::subjects::s8_memory_approval_plan::{
@@ -16,7 +16,7 @@ use ha_operators::subjects::s8_memory_approval_plan::{
 };
 use ha_types::{
     DeliveryOutcome, LiveToolPhase, MilestoneKind, MemoryApprovalStatus, MemoryTargetScope,
-    ParsedShellTool, SubagentRole, TaskLiveStats, TaskProseUpdate, TaskSnapshot, TaskStage,
+    ParsedShellTool, SubagentRole, TaskLiveStats, TaskSnapshot, TaskStage,
     TaskStatus, ToolCall,
 };
 use pipeline_runtime::ontology::CompositeChip;
@@ -121,13 +121,6 @@ fn live_tool_step_and_milestone_contracts_preserved() {
     assert!(is_mechanical_progress_note("完成工具：ls"));
     assert!(!is_mechanical_progress_note("已定位根因"));
 
-    let updates = vec![TaskProseUpdate {
-        seq: 2,
-        ts: "2026-12-18T00:00:10Z".into(),
-        text: "我先排查 liveStats 的写入点。".into(),
-        turn_count: 1,
-    }];
-    assert_eq!(select_settled_prose_updates(&updates, None, 8).len(), 1);
     let note = build_parent_child_outcome_progress_note(
         "修复工具意图投影",
         "已完成",

@@ -1172,14 +1172,14 @@ async fn gate_startup_storm_cap_and_dag_failure_and_scoped_waiting() {
 
 #[test]
 fn gate_ontology_readonly_intent_and_destructive_safety_guard() {
-    let base_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Explicit);
+    let base_prompt = ha_config::prompt_profile(ha_types::ConsoleAgentRole::Explicit, None).prompt.trim().to_owned();
     assert!(
         base_prompt.contains("ask.user")
             && base_prompt.contains("rm -rf /")
             && base_prompt.contains("tmux kill-server"),
         "role system prompt must carry ask.user and destructive-action refusal discipline"
     );
-    let implicit_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
+    let implicit_prompt = ha_config::prompt_profile(ha_types::ConsoleAgentRole::Implicit, None).prompt.trim().to_owned();
     assert!(implicit_prompt.contains("writeScope"));
 
     for dangerous in [
@@ -2637,7 +2637,7 @@ async fn gate_non_explicit_forbids_direct_user_chat_and_blocks_duplicate_dispatc
     assert_ne!(t1.ticket_id, t2.ticket_id, "Same-title distinct delegations must mint distinct Tickets");
 
     // 4. Explicit prompt must carry Single-Pass Wakeup Discipline
-    let base_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Explicit);
+    let base_prompt = ha_config::prompt_profile(ha_types::ConsoleAgentRole::Explicit, None).prompt.trim().to_owned();
     assert!(base_prompt.contains("Single-Pass Wakeup Discipline"));
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -3176,12 +3176,12 @@ async fn gate_implicit_main_session_8_cap_allows_subagents_and_memory_approval_o
         !mem_tools.contains(&"task.create"),
         "Memory Agent must NOT spawn tasks"
     );
-    let mem_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Memory);
+    let mem_prompt = ha_config::prompt_profile(ha_types::ConsoleAgentRole::Memory, None).prompt.trim().to_owned();
     assert!(
         mem_prompt.contains("memory.propose_approval"),
         "memory.md must declare memory.propose_approval as user channel"
     );
-    let imp_prompt = ha_config::role_system_prompt(ha_types::ConsoleAgentRole::Implicit);
+    let imp_prompt = ha_config::prompt_profile(ha_types::ConsoleAgentRole::Implicit, None).prompt.trim().to_owned();
     assert!(
         imp_prompt.contains("turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\"")
             && imp_prompt.contains("deliveryOutcome=\"verified_delivered\"")

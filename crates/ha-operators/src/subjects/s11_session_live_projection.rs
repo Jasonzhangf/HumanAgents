@@ -20,7 +20,7 @@ use crate::shared_chips::{shared_actor_role_identity, shared_task_lifecycle_flag
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     CallChainStallDiagnosis, DeliveryOutcome, LiveToolPhase, LiveToolStep, MilestoneKind,
-    ParsedShellTool, TaskLiveStats, TaskMilestoneProjection, TaskProseUpdate,
+    ParsedShellTool, TaskLiveStats, TaskMilestoneProjection,
     TaskSnapshot, TaskStage, TaskStatus, ToolCall, ToolSemantic,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
@@ -1118,26 +1118,6 @@ pub fn build_parent_child_outcome_progress_note(
     clip_clean_line(&base, 140)
 }
 
-/// Selects settled `model.text` prose updates for stable zone display without repeating the final
-/// conclusion verbatim.
-pub fn select_settled_prose_updates(
-    prose_updates: &[TaskProseUpdate],
-    conclusion_body: Option<&str>,
-    max_items: usize,
-) -> Vec<TaskProseUpdate> {
-    let conclusion_trimmed = conclusion_body.map(str::trim).unwrap_or("");
-    let filtered: Vec<TaskProseUpdate> = prose_updates
-        .iter()
-        .filter(|u| {
-            let txt = u.text.trim();
-            !txt.is_empty() && (conclusion_trimmed.is_empty() || txt != conclusion_trimmed)
-        })
-        .cloned()
-        .collect();
-    let start = filtered.len().saturating_sub(max_items);
-    filtered.into_iter().skip(start).collect()
-}
-
 #[cfg(test)]
 use ha_types::SubagentRole;
 
@@ -1319,25 +1299,7 @@ mod tests {
     }
 
     #[test]
-    fn settled_prose_updates_filter_out_exact_duplicate_conclusion() {
-        let updates = vec![
-            TaskProseUpdate {
-                seq: 2,
-                ts: "2026-12-18T00:00:10Z".into(),
-                text: "我先排查 liveStats 的写入点与前端过滤条件。".into(),
-                turn_count: 1,
-            },
-            TaskProseUpdate {
-                seq: 8,
-                ts: "2026-12-18T00:01:00Z".into(),
-                text: "全部修复已完成并验证通过。".into(),
-                turn_count: 2,
-            },
-        ];
-        let picked = select_settled_prose_updates(&updates, Some("全部修复已完成并验证通过。"), 8);
-        assert_eq!(picked.len(), 1);
-        assert!(picked[0].text.contains("我先排查 liveStats"));
-
+    fn parent_child_outcome_progress_note_carries_child_title_and_handoff() {
         let note = build_parent_child_outcome_progress_note(
             "修复工具意图投影",
             "已完成",

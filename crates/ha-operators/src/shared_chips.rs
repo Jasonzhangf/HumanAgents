@@ -466,11 +466,6 @@ fn s4_wake_decide(
     })
 }
 
-pub fn evaluate_timer_fire_admission_via_chip(
-    req: S4TimerWakeRequest,
-) -> Result<crate::fsm::TimerFireAdmissionAction, String> {
-    s4_timer_wake_settlement_chip().run(&S4_WAKE_POLICY_TABLE, req)
-}
 #[compile_chips(typed)]
 pub fn s4_timer_wake_settlement_chip(
 ) -> impl CompositeChip<S4WakePolicyTable, S4TimerWakeRequest, crate::fsm::TimerFireAdmissionAction>

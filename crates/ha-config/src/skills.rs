@@ -227,6 +227,3 @@ const BUILTIN_SKILL_USER_PRESENTATION: &str = include_str!("../skills/user-prese
 const BUILTIN_SKILL_WEB_SEARCH: &str = include_str!("../skills/web-search/SKILL.md");
 const BUILTIN_SKILL_ZTERM_FILE_DELIVERY: &str =
     include_str!("../skills/zterm-file-delivery/SKILL.md");
-pub fn role_system_prompt(role: ConsoleAgentRole) -> String {
-    prompt_profile(role, None).prompt.trim().to_owned()
-}
