@@ -12,7 +12,7 @@ use ha_types::{
 
 mod registry;
 mod sync;
-pub(crate) use sync::EnqueuePromptRequest;
+pub use sync::EnqueuePromptRequest;
 
 #[derive(Debug, Clone)]
 pub struct EffectivePermissionView {

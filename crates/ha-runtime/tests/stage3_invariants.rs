@@ -57,7 +57,7 @@ async fn stage3_concurrent_parent_close_vs_child_create_preserves_invariant() {
         let pid_close = parent_id.clone();
         let actor_close = explicit_key.clone();
         let h_close = tokio::spawn(async move {
-            rt_close.close_task_by_actor_with_outcome(&pid_close, &actor_close, Some("closing parent"), None)
+            rt_close.close_task_by_actor_with_result(&pid_close, &actor_close, "succeeded", Some("closing parent"), None)
         });
 
         let rt_child = Arc::clone(&rt);

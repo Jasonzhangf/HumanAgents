@@ -1,8 +1,6 @@
-#[allow(unused_imports)]
 pub use ha_operators::stream_fold_op::{
-    agy_model_has_embedded_effort, build_agy_probe_args, build_agy_prompt_payload,
-    build_agy_single_turn_args, build_agy_turn_args, should_use_agent_agy_session_scope,
-    AgyToolStepEvent, AgyToolStepState, AGY_READONLY_SETTINGS_JSON,
+    build_agy_probe_args, build_agy_single_turn_args, build_agy_turn_args,
+    should_use_agent_agy_session_scope, AgyToolStepState,
 };
 use ha_types::{ConsoleAgentRole, SubagentRole};
 use std::path::{Path, PathBuf};

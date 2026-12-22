@@ -32,3 +32,6 @@ mimalloc.workspace = true
 
 [build-dependencies]
 ha-compile-gate = { path = "../ha-compile-gate" }
+
+[dev-dependencies]
+chrono.workspace = true

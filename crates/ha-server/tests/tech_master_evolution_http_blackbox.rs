@@ -56,7 +56,7 @@ async fn tech_master_evolution_http_queries_and_debug_context_isolation() {
         })
         .unwrap();
     let ver = staged["version"].as_str().unwrap();
-    rt.promote_tech_master_evolution_now(ver).unwrap();
+    rt.promote_tech_master_evolution(ver, chrono::Utc::now()).unwrap();
 
     let client = reqwest::Client::new();
 

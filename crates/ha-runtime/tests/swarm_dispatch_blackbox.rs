@@ -999,9 +999,10 @@ async fn sample_06_child_reverse_dependency_on_parent_rejected_before_creation()
         .unwrap();
     assert!(c1_done.ok, "finishing c1 failed: {}", c1_done.output);
     if rt.get_task(&c1_id).unwrap().snapshot.stage != Some(ha_types::TaskStage::Closed) {
-        rt.close_task_by_actor_with_outcome(
+        rt.close_task_by_actor_with_result(
             &c1_id,
             &implicit_key,
+            "succeeded",
             Some("第一步验收闭合"),
             Some(ha_types::DeliveryOutcome::InvestigatedOnly),
         )
@@ -1378,7 +1379,7 @@ async fn extra_swarm_list_and_read_project_checkpoints_deterministic_order_and_a
         },
     )
     .unwrap();
-    rt.close_task_by_actor_with_outcome(&target_cid, &explicit_key, Some("子任务验收完成"), None)
+    rt.close_task_by_actor_with_result(&target_cid, &explicit_key, "succeeded", Some("子任务验收完成"), None)
         .unwrap();
 
     // Restart a fresh KernelRuntime on the same `data_root` (triggers cold snapshot slimming in RAM).
@@ -2850,9 +2851,10 @@ async fn round3_1_internal_subagents_never_bind_or_close_parent_inbound_ticket()
         // R1 acceptance contract: an engineering-kind leaf (e.g. Worker/Debug) must declare a
         // resolving structured deliveryOutcome (`verified_delivered`) to close as succeeded;
         // review-exempt leaves (Search) accept it as well, and neither touches the parent ticket.
-        rt.close_task_by_actor_with_outcome(
+        rt.close_task_by_actor_with_result(
             ltid,
             &b_implicit,
+            "succeeded",
             Some("第一轮子任务收口"),
             Some(ha_types::DeliveryOutcome::VerifiedDelivered),
         )

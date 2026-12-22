@@ -637,9 +637,7 @@ async fn handoff_survives_more_work_than_the_evidence_excerpt() {
 
 #[test]
 fn threshold_90_percent_never_compacts_at_153k_tokens_on_256k_window() {
-    use ha_operators::context_op::budget::{
-        decide_checkpoint_rotation, estimate, Action, Budget, RotationDecision, Stage,
-    };
+    use ha_operators::context_op::budget::{estimate, Action, Budget, RotationDecision, Stage};
     let budget = Budget::for_window(262_144, 0, &[]);
     assert_eq!(budget.trigger, 235_929);
     // ~614 KB of ASCII Rust/JSON log output (~153.5K real tokens) must stay well under 235,929.
@@ -647,7 +645,15 @@ fn threshold_90_percent_never_compacts_at_153k_tokens_on_256k_window() {
     let est = estimate(&ascii_sample);
     assert!(est > 140_000 && est < 170_000, "calibrated ASCII estimate={est}");
     assert_eq!(budget.decide(Stage::Live, est), Action::Send);
-    assert_eq!(decide_checkpoint_rotation(Action::Send, 12, 100), RotationDecision::NormalStep);
+    assert_eq!(
+        ha_operators::wasm_chips::budget::decide_checkpoint_rotation_wasm(
+            Action::Send,
+            12,
+            100
+        )
+        .unwrap(),
+        RotationDecision::NormalStep
+    );
 }
 
 fn paired_step(step: usize) -> Value {

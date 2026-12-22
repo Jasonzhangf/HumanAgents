@@ -691,13 +691,6 @@ impl KernelRuntime {
         Ok(evidence)
     }
 
-    pub fn promote_tech_master_evolution_now(
-        self: &Arc<Self>,
-        version: &str,
-    ) -> Result<Value, String> {
-        self.promote_tech_master_evolution(version, Utc::now())
-    }
-
     pub fn promote_tech_master_evolution(
         self: &Arc<Self>,
         version: &str,

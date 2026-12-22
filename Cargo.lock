@@ -779,6 +779,7 @@ version = "0.1.0"
 dependencies = [
  "appsdk-table-engine",
  "axum",
+ "chrono",
  "futures-util",
  "ha-compile-gate",
  "ha-config",

@@ -24,11 +24,19 @@ async fn receive_chat_without_endpoint_rejects_and_keeps_fifo_unacknowledged() {
     let agent = DEFAULT_CEO_AGENT_KEY;
     let result = rt.receive_chat("read", Some(agent), None, vec![]).await;
     let item = rt
-        .enqueue_user_prompt(agent, "queued", vec![], None, None)
+        .enqueue_user_prompt_with_session_and_mcp(ha_runtime::EnqueuePromptRequest {
+            agent_key: agent,
+            session_id: None,
+            text: "queued",
+            images: vec![],
+            provider_id: None,
+            task_id: None,
+            selected_mcp_servers: vec![],
+        })
         .unwrap();
     rt.flush_queued_prompts_if_agent_idle(agent).await;
     assert!(result.is_err(), "endpoint failure became a chat success");
-    assert_eq!(rt.list_queued_prompts(Some(agent)).len(), 1);
+    assert_eq!(rt.list_queued_prompts_for_session(Some(agent), None).len(), 1);
     assert!(!matches!(rt.evaluate_user_fifo_item_ack(agent, &item.id, ha_operators::intake_op::UserFifoAckPhase::PreDispatchCheck), Ok(ha_operators::intake_op::UserFifoAckAction::AckAlreadyDelivered)));
     assert!(rt.list_tasks(None).is_empty());
     assert!(rt.read_chat_history(Some(agent)).is_empty());

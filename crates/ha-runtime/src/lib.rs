@@ -61,6 +61,7 @@ pub use projection::{
     TaskLiveStats, WorkspaceNode, WorkspaceRegistry, DEFAULT_STALL_SUSPECT_SECS,
 };
 pub use task_lifecycle::CreateTrustLevel;
+pub use workspace::EnqueuePromptRequest;
 
 use crate::workspace::{load_or_init_workspaces, load_runtime_settings, write_file_atomic};
 use ha_config::KernelRuntimeConfig;

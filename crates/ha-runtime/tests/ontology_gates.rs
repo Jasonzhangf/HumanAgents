@@ -871,11 +871,24 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
         )
         .unwrap();
     assert!(rt.delete_project(&proj_b).is_err());
-    assert!(rt.delete_workspace(&ws_b.id).is_err());
+    assert!(rt.delete_workspace_with_force(&ws_b.id, false).await.is_err());
     let _ = rt.stop_task(&live_in_b.snapshot.task_id, "cleanup").await;
 
     // 5. Patrol subscription persistence + runtime settings persistence across restart
-    rt.set_project_concurrency(&proj_b, Some(false), Some(2), None);
+    rt.update_project_with_automation(
+        &proj_b,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(false),
+        Some(2),
+        None,
+    )
+    .unwrap();
     let sub = rt.subscribe_patrol("gp-mvp:ceo", 60, vec![], "watch");
     let rt2 = ha_runtime::KernelRuntime::new(cfg, false);
     assert_eq!(rt2.get_project_concurrency(Some(&proj_b)).max_concurrency, 2);
@@ -2091,7 +2104,11 @@ async fn gate_ceo_intake_routes_project_work_to_project_explicit_never_global_im
     );
 
     // 2. Intake context reference MUST include registered projectId, recent CEO conversation, and historical task projectId
-    let ctx_ref = rt.build_intake_context_reference_with_cutoff(ha_types::DEFAULT_CEO_AGENT_KEY, None);
+    let ctx_ref = rt.build_intake_context_reference_with_cutoff_in_session(
+        ha_types::DEFAULT_CEO_AGENT_KEY,
+        None,
+        None,
+    );
     assert!(
         ctx_ref.contains(&format!("projectId={proj_id}")),
         "intake context must expose projectId for both Available Projects and Historical Tasks: {ctx_ref}"
@@ -4899,7 +4916,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
         .snapshot;
     let journal = rt.store.journal_path(&task.task_id);
     let before = std::fs::read(&journal).unwrap();
-    assert!(rt.close_task_by_actor_with_outcome(&task.task_id, "user", Some("accepted"), None).is_err());
+    assert!(rt.close_task_by_actor_with_result(&task.task_id, "user", "succeeded", Some("accepted"), None).is_err());
     assert_eq!(std::fs::read(&journal).unwrap(), before);
     let receipt = serde_json::json!({
         "receiptId":"receipt-reopen", "reviewerTaskId":"reviewer-reopen",
@@ -4916,7 +4933,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
         .unwrap();
     rt.commit_task_state_and_broadcast(&task.task_id, "task.updated", serde_json::json!({}))
         .unwrap();
-    rt.close_task_by_actor_with_outcome(&task.task_id, "user", Some("accepted"), None)
+    rt.close_task_by_actor_with_result(&task.task_id, "user", "succeeded", Some("accepted"), None)
         .unwrap();
     // Resolve with closure note
     let resolved = ha_runtime::bugs::update_bug_via_chip(&rt, &bug.bug_id, Some(ha_types::BugStatus::Resolved), Some("fixed in commit 1"), None, Some("旧结案说明"), None, false, None, "gp-mvp:explicit")
@@ -4989,9 +5006,10 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
         .unwrap();
     rt.commit_task_state_and_broadcast(&new_task.task_id, "task.updated", serde_json::json!({}))
         .unwrap();
-    rt.close_task_by_actor_with_outcome(
+    rt.close_task_by_actor_with_result(
         &new_task.task_id,
         "user",
+        "succeeded",
         Some("accepted after reopen"),
         Some(ha_types::DeliveryOutcome::VerifiedDelivered),
     )
@@ -5469,13 +5487,21 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
     // -----------------------------------------------------------------------
     let qp_path = dir.join("queued-prompts.json");
     std::fs::create_dir_all(&qp_path).unwrap(); // directory blocks atomic file write
-    let enq_err = rt.enqueue_user_prompt(&explicit_key, "must not enter RAM", Vec::new(), None, None);
+    let enq_err = rt.enqueue_user_prompt_with_session_and_mcp(ha_runtime::EnqueuePromptRequest {
+        agent_key: &explicit_key,
+        session_id: None,
+        text: "must not enter RAM",
+        images: Vec::new(),
+        provider_id: None,
+        task_id: None,
+        selected_mcp_servers: vec![],
+    });
     assert!(
         enq_err.is_err(),
         "enqueue_user_prompt must propagate disk write failure"
     );
     assert!(
-        rt.list_queued_prompts(Some(&explicit_key)).is_empty(),
+        rt.list_queued_prompts_for_session(Some(&explicit_key), None).is_empty(),
         "failed enqueue_user_prompt must NOT mutate in-memory queued_prompts"
     );
     std::fs::remove_dir_all(&qp_path).unwrap();
@@ -5509,7 +5535,15 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
     rt.append_chat("user", "seed chat file", Some(&explicit_key), Some(&main_session.task_id), &[]);
 
     let queued_item = rt
-        .enqueue_user_prompt(&explicit_key, "FIFO unique user command #1", Vec::new(), None, None)
+        .enqueue_user_prompt_with_session_and_mcp(ha_runtime::EnqueuePromptRequest {
+            agent_key: &explicit_key,
+            session_id: None,
+            text: "FIFO unique user command #1",
+            images: Vec::new(),
+            provider_id: None,
+            task_id: None,
+            selected_mcp_servers: vec![],
+        })
         .expect("enqueue_user_prompt succeeds when writable");
     let expected_ev_id = format!("event:user_fifo:{}", queued_item.id);
 
@@ -5521,7 +5555,7 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
 
     // Delivery succeeded (recorded `event:user_fifo:<id>`), while queue write-off failed (item retained!)
     assert_eq!(
-        rt.list_queued_prompts(Some(&explicit_key)).len(),
+        rt.list_queued_prompts_for_session(Some(&explicit_key), None).len(),
         1,
         "failed ack disk write must preserve queued item until write-off succeeds"
     );
@@ -5556,7 +5590,7 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
     rt2.flush_queued_prompts_if_agent_idle(&explicit_key).await;
 
     assert!(
-        rt2.list_queued_prompts(Some(&explicit_key)).is_empty(),
+        rt2.list_queued_prompts_for_session(Some(&explicit_key), None).is_empty(),
         "once disk is writable after restart, already-delivered FIFO item must be cleanly written off"
     );
     let inputs_after_restart: usize = rt2
@@ -5593,7 +5627,15 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
         }
     }
     let conc_item = rt2
-        .enqueue_user_prompt(&explicit_key, "FIFO concurrent single-consume #2", Vec::new(), None, None)
+        .enqueue_user_prompt_with_session_and_mcp(ha_runtime::EnqueuePromptRequest {
+            agent_key: &explicit_key,
+            session_id: None,
+            text: "FIFO concurrent single-consume #2",
+            images: Vec::new(),
+            provider_id: None,
+            task_id: None,
+            selected_mcp_servers: vec![],
+        })
         .unwrap();
     let conc_ev_id = format!("event:user_fifo:{}", conc_item.id);
     tokio::join!(
@@ -5836,7 +5878,7 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
             .await
             .unwrap();
         assert!(leaf_end.ok, "leaf {role:?} turn.end failed: {}", leaf_end.output);
-        let _ = rt2.close_task_by_actor_with_outcome(&leaf.task_id, &implicit_key, Some("leaf closed"), None);
+        let _ = rt2.close_task_by_actor_with_result(&leaf.task_id, &implicit_key, "succeeded", Some("leaf closed"), None);
 
         let cur_tkt = rt2
             .list_structured_tickets(Some(&proj_id))
@@ -5957,13 +5999,15 @@ async fn p1_fifo_chat_projection_does_not_ack_unpersisted_approval_reply() {
     )
     .unwrap();
     let queued = rt
-        .enqueue_user_prompt(
-            "fifo-approval:explicit",
-            "继续并提供细节",
-            Vec::new(),
-            None,
-            Some(&task_id),
-        )
+        .enqueue_user_prompt_with_session_and_mcp(ha_runtime::EnqueuePromptRequest {
+            agent_key: "fifo-approval:explicit",
+            session_id: None,
+            text: "继续并提供细节",
+            images: Vec::new(),
+            provider_id: None,
+            task_id: Some(&task_id),
+            selected_mcp_servers: vec![],
+        })
         .unwrap();
     let delivery_id = ha_runtime::KernelRuntime::user_fifo_delivery_event_id(&queued.id);
     // Failure likelihood: observed projection-before-acceptance bug. Losing either target
@@ -5978,8 +6022,17 @@ async fn p1_fifo_chat_projection_does_not_ack_unpersisted_approval_reply() {
     let second_id = second.snapshot.task_id;
     rt.escalate_task_blocked(&second_id, ha_types::ApprovalKind::Feedback,
         "Second question", "fifo-approval:explicit").unwrap();
-    let second_queued = rt.enqueue_user_prompt("fifo-approval:explicit", "second answer",
-        Vec::new(), None, Some(&second_id)).unwrap();
+    let second_queued = rt
+        .enqueue_user_prompt_with_session_and_mcp(ha_runtime::EnqueuePromptRequest {
+            agent_key: "fifo-approval:explicit",
+            session_id: None,
+            text: "second answer",
+            images: Vec::new(),
+            provider_id: None,
+            task_id: Some(&second_id),
+            selected_mcp_servers: vec![],
+        })
+        .unwrap();
     let second_delivery = ha_runtime::KernelRuntime::user_fifo_delivery_event_id(&second_queued.id);
 
     // Fail the target task journal after the session projection can be written.
@@ -5988,7 +6041,7 @@ async fn p1_fifo_chat_projection_does_not_ack_unpersisted_approval_reply() {
     std::fs::rename(&journal, &saved_journal).unwrap();
     std::fs::create_dir(&journal).unwrap();
     rt.flush_queued_prompts_if_agent_idle("fifo-approval:explicit").await;
-    let pending = rt.list_queued_prompts(Some("fifo-approval:explicit"));
+    let pending = rt.list_queued_prompts_for_session(Some("fifo-approval:explicit"), None);
     assert_eq!(pending.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
         vec![queued.id.as_str(), second_queued.id.as_str()]);
     assert!(!rt.get_task(&second_id).unwrap().snapshot.consumed_delivery_ids.contains(&second_delivery),
@@ -6010,7 +6063,7 @@ async fn p1_fifo_chat_projection_does_not_ack_unpersisted_approval_reply() {
     restarted
         .flush_queued_prompts_if_agent_idle("fifo-approval:explicit")
         .await;
-    let remaining = restarted.list_queued_prompts(Some("fifo-approval:explicit"));
+    let remaining = restarted.list_queued_prompts_for_session(Some("fifo-approval:explicit"), None);
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].id, second_queued.id);
     assert!(restarted.get_task(&task_id).unwrap().snapshot.pending_approval.is_none());
@@ -6020,7 +6073,7 @@ async fn p1_fifo_chat_projection_does_not_ack_unpersisted_approval_reply() {
     drop(restarted);
     let restarted = ha_runtime::KernelRuntime::new(cfg(), false);
     restarted.flush_queued_prompts_if_agent_idle("fifo-approval:explicit").await;
-    assert!(restarted.list_queued_prompts(Some("fifo-approval:explicit")).is_empty());
+    assert!(restarted.list_queued_prompts_for_session(Some("fifo-approval:explicit"), None).is_empty());
     assert!(restarted.get_task(&second_id).unwrap().snapshot.pending_approval.is_none());
     for (target, expected, forbidden) in [(&task_id, &delivery_id, &second_delivery),
         (&second_id, &second_delivery, &delivery_id)] {
@@ -6066,7 +6119,17 @@ async fn business_chat_projection_is_not_task_receipt_and_free_text_is_not_permi
     }, false, CreateTrustLevel::Internal).unwrap();
     let tid = task.snapshot.task_id;
     rt.escalate_task_blocked(&tid, ha_types::ApprovalKind::Permission, "grant permission", key).unwrap();
-    let queued = rt.enqueue_user_prompt(key, "ordinary input", Vec::new(), None, Some(&tid)).unwrap();
+    let queued = rt
+        .enqueue_user_prompt_with_session_and_mcp(ha_runtime::EnqueuePromptRequest {
+            agent_key: key,
+            session_id: None,
+            text: "ordinary input",
+            images: Vec::new(),
+            provider_id: None,
+            task_id: Some(&tid),
+            selected_mcp_servers: vec![],
+        })
+        .unwrap();
     let delivery = ha_runtime::KernelRuntime::user_fifo_delivery_event_id(&queued.id);
     rt.store.append(&dir.join("chat/business_explicit.jsonl"), "chat.message", std::collections::BTreeMap::from([
         ("deliveryEventId".into(), serde_json::json!(delivery)), ("taskId".into(), serde_json::json!(tid))
@@ -6090,7 +6153,17 @@ async fn business_fifo_projection_without_task_acceptance_cannot_ack() {
         title: "Task receipt".into(), directive: "input".into(), project_id: Some("business".into()),
         creator_id: Some(key.into()), agent_key: Some(key.into()), ..Default::default()
     }, false, CreateTrustLevel::Internal).unwrap();
-    let queued = rt.enqueue_user_prompt(key, "input", Vec::new(), None, Some(&task.snapshot.task_id)).unwrap();
+    let queued = rt
+        .enqueue_user_prompt_with_session_and_mcp(ha_runtime::EnqueuePromptRequest {
+            agent_key: key,
+            session_id: None,
+            text: "input",
+            images: Vec::new(),
+            provider_id: None,
+            task_id: Some(&task.snapshot.task_id),
+            selected_mcp_servers: vec![],
+        })
+        .unwrap();
     rt.store.append(&dir.join("chat/business_explicit.jsonl"), "chat.message", std::collections::BTreeMap::from([
         ("deliveryEventId".into(), serde_json::json!(ha_runtime::KernelRuntime::user_fifo_delivery_event_id(&queued.id))),
         ("taskId".into(), serde_json::json!(task.snapshot.task_id))

@@ -1,8 +1,5 @@
 use ha_cua::engine::CuaEngine;
-use ha_cua::geometry::{
-    compute_target_dimensions, validate_observed_size, validate_window_bounds,
-    window_point_to_screen,
-};
+use ha_cua::geometry::{validate_observed_size, validate_window_bounds, window_point_to_screen};
 use ha_cua::grants::AppGrantStore;
 use ha_cua::platform::{AxQueryOptions, CaptureOptions, ClickOptions, DragOptions, PlatformBackend};
 use ha_cua::tables::{
@@ -368,8 +365,6 @@ fn geometry_validation_and_scaling() {
 
     assert_eq!(window_point_to_screen(resized, 50.0, 25.0).expect("pt"), (60.0, 45.0));
     assert!(window_point_to_screen(resized, 901.0, 10.0).is_err());
-    assert_eq!(compute_target_dimensions(4096, 2048, 2048), (2048, 1024));
-    assert_eq!(compute_target_dimensions(800, 600, 2048), (800, 600));
 }
 
 #[test]

@@ -149,9 +149,10 @@ async fn bug_2026_1220_midflight_stage_downstream_on_active_upstream_and_reject_
     );
 
     // 2. Completing/closing upstream unlocks downstream.
-    rt.close_task_by_actor_with_outcome(
+    rt.close_task_by_actor_with_result(
         &upstream.task_id,
         &explicit_key,
+        "succeeded",
         Some("impl done"),
         Some(DeliveryOutcome::InvestigatedOnly),
     )

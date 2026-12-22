@@ -7,20 +7,11 @@ pub use crate::wasm_chips::budget::{
 };
 use crate::retry_op::RetryError;
 use crate::wasm_chips::budget::{
-    compute_budget_bounds_wasm, decide_checkpoint_rotation_wasm, estimate_messages_tokens_wasm,
-    estimate_text_tokens_wasm, estimate_tools_tokens_wasm, eval_budget_wasm, ha_budget_policy,
-    ha_thinking_reserve_tokens, model_message_to_budget_ref, BudgetEvalInputRef, BudgetMessageRef,
+    compute_budget_bounds_wasm, estimate_messages_tokens_wasm, estimate_text_tokens_wasm,
+    estimate_tools_tokens_wasm, eval_budget_wasm, ha_budget_policy, ha_thinking_reserve_tokens,
+    model_message_to_budget_ref, BudgetEvalInputRef, BudgetMessageRef,
 };
 use ha_types::{ModelEndpointConfig, ModelMessage, ToolDefinition};
-
-pub fn decide_checkpoint_rotation(
-    budget_action: Action,
-    steps_since_checkpoint: usize,
-    interval_steps: usize,
-) -> RotationDecision {
-    decide_checkpoint_rotation_wasm(budget_action, steps_since_checkpoint, interval_steps)
-        .expect("inference-budget-chip rotation evaluation succeeds for valid arguments")
-}
 
 pub fn estimate(text: &str) -> usize {
     estimate_text_tokens_wasm(text)
