@@ -2162,3 +2162,206 @@ button.group-item:hover {
   font-size: 14px;
   line-height: 1.5;
 }
+
+/* Minimal monochrome table-selection Provider config (V2) */
+.v2-prov-subtabs,
+.v2-prov-scope-pills,
+.v2-prov-effort-row,
+.v2-prov-menu-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.v2-prov-subtabs {
+  margin-bottom: 8px;
+}
+.v2-prov-scope-bar,
+.v2-prov-pool-head,
+.v2-prov-picker-summary,
+.v2-prov-picker-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.v2-prov-pool-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #f4f4f5;
+}
+.v2-scope-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: #161616;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #d4d4d4;
+  cursor: pointer;
+}
+.v2-scope-pill.is-active {
+  background: #f4f4f5;
+  border-color: #f4f4f5;
+  color: #09090b;
+  font-weight: 600;
+}
+.v2-scope-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.75;
+}
+.v2-prov-table-wrap {
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 12px;
+  overflow-x: auto;
+  background: #101010;
+}
+.v2-prov-table,
+.v2-prov-pool-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.v2-prov-table th,
+.v2-prov-pool-table th {
+  text-align: left;
+  padding: 7px 9px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #9e9e9e;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  white-space: nowrap;
+}
+.v2-prov-pool-table th.is-num,
+.v2-prov-pool-table td.is-num {
+  text-align: right;
+}
+.v2-prov-pool-table th.is-ops,
+.v2-prov-pool-table td.is-ops {
+  text-align: right;
+  white-space: nowrap;
+}
+.v2-prov-table td,
+.v2-prov-pool-table td {
+  padding: 6px 9px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  vertical-align: middle;
+}
+.v2-prov-table tbody tr:last-child td,
+.v2-prov-pool-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.v2-prov-col-role {
+  color: #f4f4f5;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.v2-prov-cell-btn {
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #f4f4f5;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.v2-prov-cell-btn:hover {
+  background: #1f1f1f;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+.v2-prov-cell-btn.is-muted,
+.v2-prov-cell-static.is-muted {
+  color: #787878;
+}
+.v2-prov-cell-btn.is-disabled {
+  color: #b8b8b8;
+}
+.v2-prov-popover-row td {
+  background: #151515;
+  padding: 9px;
+}
+.v2-prov-picker-card {
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 12px;
+  padding: 9px;
+  background: #111111;
+  margin-bottom: 8px;
+}
+.v2-prov-picker-grid {
+  display: grid;
+  grid-template-columns: minmax(110px, 0.85fr) minmax(0, 1.35fr);
+  gap: 6px;
+}
+.v2-prov-picker-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 200px;
+  overflow-y: auto;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  padding: 4px;
+  background: #0a0a0a;
+}
+.v2-pick-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 7px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: #d4d4d4;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.v2-pick-row:hover {
+  background: #1e1e1e;
+}
+.v2-pick-row.is-active,
+.v2-pick-row.is-selected {
+  background: #262626;
+  color: #ffffff;
+  font-weight: 600;
+}
+.v2-pick-meta {
+  font-size: 10.5px;
+  color: #888888;
+}
+.v2-pick-empty {
+  padding: 8px;
+  font-size: 11.5px;
+  color: #787878;
+  text-align: center;
+}
+.v2-prov-def-tag {
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  background: #262626;
+  color: #f4f4f5;
+}
+.v2-prov-more-row td {
+  padding: 5px 9px;
+}
+.v2-prov-menu-strip {
+  justify-content: flex-end;
+}
+.v2-prov-picker-foot {
+  margin-top: 6px;
+  margin-bottom: 0;
+  justify-content: flex-end;
+}

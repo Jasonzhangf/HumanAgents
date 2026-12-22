@@ -42,6 +42,145 @@ export const IMAGE_PROTOCOL_OPTIONS = [
   { value: 'none', label: '不支持生图' },
 ];
 
+// @table:ui object=ProviderSettingsTab kind=provider_settings_tab module=provider_kind_table
+export const PROVIDER_SETTINGS_TAB_TABLE = [
+  { id: 'routing', label: '路由表' },
+  { id: 'pool', label: '连接池' },
+];
+
+// @table:ui object=ProviderRoleGroup kind=provider_role_group module=provider_kind_table
+export const PROVIDER_ROLE_GROUP_TABLE = {
+  ceo: 'ceo',
+  explicit: 'primary',
+  implicit: 'primary',
+  worker: 'primary',
+  task_review: 'primary',
+  auditor: 'primary',
+  tech_master: 'primary',
+  memory_review: 'secondary',
+  patrol: 'secondary',
+  image_gen: 'secondary',
+};
+
+// @table:ui object=ProviderRoutingEffort kind=provider_routing_effort module=provider_kind_table
+export const PROVIDER_ROUTING_EFFORT_TABLE = [
+  { value: '', label: '默认' },
+  { value: 'low', label: 'low' },
+  { value: 'medium', label: 'medium' },
+  { value: 'high', label: 'high' },
+  { value: 'xhigh', label: 'xhigh' },
+  { value: 'off', label: 'off' },
+];
+
+// @table:ui object=ProviderFallbackDisplay kind=provider_fallback_display module=provider_kind_table
+export const PROVIDER_FALLBACK_DISPLAY_TABLE = [
+  {
+    id: 'disabled',
+    cls: 'is-disabled',
+    when: ({ isDisabled }) => Boolean(isDisabled),
+    format: () => '禁用',
+  },
+  {
+    id: 'configured',
+    cls: 'is-configured',
+    when: ({ isDisabled, hasFallback }) => !isDisabled && Boolean(hasFallback),
+    format: ({ fallbackProvider, fallbackModel }) =>
+      `→ ${fallbackProvider}${fallbackModel ? ` / ${fallbackModel}` : ''}`,
+  },
+  {
+    id: 'none',
+    cls: 'is-muted',
+    when: ({ isDisabled, hasFallback }) => !isDisabled && !hasFallback,
+    format: () => '—',
+  },
+];
+
+export function resolveProviderFallbackDisplay({
+  isDisabled = false,
+  hasFallback = false,
+  fallbackProvider = '',
+  fallbackModel = '',
+} = {}) {
+  const matched = PROVIDER_FALLBACK_DISPLAY_TABLE.filter((r) =>
+    r.when({ isDisabled, hasFallback }),
+  );
+  if (matched.length !== 1) {
+    throw new Error(`PROVIDER_FALLBACK_DISPLAY_TABLE partition violation (${matched.length})`);
+  }
+  const row = matched[0];
+  return {
+    id: row.id,
+    cls: row.cls,
+    text: row.format({ fallbackProvider, fallbackModel }),
+  };
+}
+
+// @table:ui object=ProviderPoolMenuAction kind=provider_pool_menu_action module=provider_kind_table
+export const PROVIDER_POOL_MENU_ACTION_TABLE = [
+  {
+    id: 'set_default',
+    label: '设为默认',
+    attr: 'data-prov-set-default',
+    danger: false,
+    when: ({ isDefault, enabled }) => !isDefault && enabled,
+  },
+  {
+    id: 'probe',
+    label: '探针验证',
+    attr: 'data-prov-row-probe',
+    danger: false,
+    when: () => true,
+  },
+  {
+    id: 'discover',
+    label: '拉取模型',
+    attr: 'data-prov-row-discover',
+    danger: false,
+    when: () => true,
+  },
+  {
+    id: 'quota',
+    label: '刷新额度',
+    attr: 'data-prov-row-quota',
+    danger: false,
+    when: ({ supportsQuota }) => Boolean(supportsQuota),
+  },
+  {
+    id: 'toggle',
+    label: ({ enabled }) => (enabled ? '停用' : '启用'),
+    attr: 'data-prov-toggle',
+    danger: false,
+    when: () => true,
+  },
+  {
+    id: 'delete',
+    label: '移除',
+    attr: 'data-prov-delete',
+    danger: true,
+    when: () => true,
+  },
+];
+
+// @table:ui object=ProviderEditorField kind=provider_editor_field module=provider_kind_table
+export const PROVIDER_EDITOR_FIELD_TABLE = {
+  http: {
+    basic: ['id', 'label', 'protocol', 'baseUrl', 'apiKey'],
+    advanced: ['effort', 'firstResponseTimeoutMs', 'maxTokens', 'headers'],
+  },
+  'codex-oauth': {
+    basic: ['id', 'label', 'oauth'],
+    advanced: ['effort', 'firstResponseTimeoutMs', 'maxTokens', 'headers'],
+  },
+  agy: {
+    basic: ['id', 'label', 'promptMode'],
+    advanced: ['effort', 'firstResponseTimeoutMs', 'maxTokens', 'customSystemPrompt'],
+  },
+  pi: {
+    basic: ['id', 'label', 'promptMode'],
+    advanced: ['effort', 'firstResponseTimeoutMs', 'maxTokens', 'customSystemPrompt'],
+  },
+};
+
 function canonicalProviderKind(kind) {
   if (kind === 'codex' || kind === 'codex-oauth') return 'codex-oauth';
   if (kind === 'agy') return 'agy';

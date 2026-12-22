@@ -126,7 +126,12 @@ test('Wave 8 WASM blackbox: shipped ha_ui.wasm preserves all decomposed section 
   }
 
   callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'set_settings_layer', layer: 'remote_server_and_providers' } });
+  const c7Routing = callWasmJson(ex, { cmd: 'render_surface', surface: 'c7' }).payload.html;
+  assert.match(c7Routing, /v2-prov-table/);
+  callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'backend_op', resource: 'provider_ui', target_id: 'pool', op: 'set_tab', arg1: '', arg2: '', arg3: '' } });
+  callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'backend_op', resource: 'provider_ui', target_id: 'pool_add', op: 'open_cell', arg1: '', arg2: '', arg3: '' } });
   const c7Prov = callWasmJson(ex, { cmd: 'render_surface', surface: 'c7' }).payload.html;
+  assert.match(c7Prov, /v2-prov-pool-table/);
   assert.match(c7Prov, /data-bop-form="provider-upsert"/);
   callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'set_server_settings_tab', tab: 'mcp' } });
   const c7Mcp = callWasmJson(ex, { cmd: 'render_surface', surface: 'c7' }).payload.html;

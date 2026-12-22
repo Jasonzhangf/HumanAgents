@@ -12,10 +12,9 @@
 
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::{
-    render_chip_btn, render_dot_label, render_endpoint_account_chip, render_entity_action_card,
-    render_mcp_picker_chip, render_pill_tab_strip, render_planar_group_box,
-    render_provider_model_picker, render_sec_label, render_two_tier_switcher, ChipBtn,
-    EntityCardSpec, PlanarGroupRow, TabOption,
+    render_chip_btn, render_endpoint_account_chip, render_mcp_picker_chip, render_pill_tab_strip,
+    render_planar_group_box, render_sec_label, render_two_tier_switcher, ChipBtn, PlanarGroupRow,
+    TabOption,
 };
 use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, SettingsLayer, UiL0DomProjection,
@@ -48,14 +47,119 @@ const SERVER_SUB_TABS: &[TabOption<'static>] = &[
     },
 ];
 
-const ROLE_SLOT_KEYS: &[(&str, &str)] = &[
-    ("ceo", "CEO 全局总控"),
-    ("explicit", "Explicit 交互主控"),
-    ("implicit", "Implicit 隐式编排"),
-    ("worker", "Worker 执行编队"),
-    ("reviewer", "Reviewer 独立门禁"),
-    ("auditor", "Auditor 深度审计"),
+#[derive(Debug, Clone, Copy)]
+pub struct V2ProviderRoleRule {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub is_primary: bool,
+    pub default_effort: &'static str,
+}
+
+// @table:decisions object=UiV2ProviderSubTab kind=provider_sub_tab module=dual_layer_settings_chip
+pub const V2_PROVIDER_SUB_TAB_TABLE: &[TabOption<'static>] = &[
+    TabOption {
+        key: "routing",
+        label: "路由表",
+    },
+    TabOption {
+        key: "pool",
+        label: "连接池",
+    },
 ];
+
+// @table:decisions object=UiV2ProviderRole kind=provider_role_slot module=dual_layer_settings_chip
+pub const V2_PROVIDER_ROLE_TABLE: &[V2ProviderRoleRule] = &[
+    V2ProviderRoleRule { key: "explicit", label: "交互 Agent", is_primary: true, default_effort: "默认" },
+    V2ProviderRoleRule { key: "implicit", label: "隐式编排", is_primary: true, default_effort: "默认" },
+    V2ProviderRoleRule { key: "worker", label: "Worker", is_primary: true, default_effort: "high" },
+    V2ProviderRoleRule { key: "task_review", label: "任务审查", is_primary: true, default_effort: "medium" },
+    V2ProviderRoleRule { key: "auditor", label: "深度审计", is_primary: true, default_effort: "medium" },
+    V2ProviderRoleRule { key: "tech_master", label: "技术大师", is_primary: true, default_effort: "high" },
+    V2ProviderRoleRule { key: "memory_review", label: "记忆审查", is_primary: false, default_effort: "medium" },
+    V2ProviderRoleRule { key: "patrol", label: "巡检", is_primary: false, default_effort: "默认" },
+    V2ProviderRoleRule { key: "image_gen", label: "生图", is_primary: false, default_effort: "默认" },
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct V2ProviderEffortRule {
+    pub value: &'static str,
+    pub label: &'static str,
+}
+
+// @table:decisions object=UiV2ProviderEffort kind=provider_effort_option module=dual_layer_settings_chip
+pub const V2_PROVIDER_EFFORT_TABLE: &[V2ProviderEffortRule] = &[
+    V2ProviderEffortRule { value: "", label: "默认" },
+    V2ProviderEffortRule { value: "low", label: "low" },
+    V2ProviderEffortRule { value: "medium", label: "medium" },
+    V2ProviderEffortRule { value: "high", label: "high" },
+    V2ProviderEffortRule { value: "xhigh", label: "xhigh" },
+    V2ProviderEffortRule { value: "off", label: "off" },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V2FallbackDisplayKind {
+    Disabled,
+    Configured,
+    None,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct V2ProviderFallbackDisplayRule {
+    pub is_disabled: Option<bool>,
+    pub has_fallback: Option<bool>,
+    pub kind: V2FallbackDisplayKind,
+    pub css_cls: &'static str,
+}
+
+// @table:decisions object=UiV2ProviderFallbackDisplay kind=provider_fallback_display module=dual_layer_settings_chip
+pub const V2_PROVIDER_FALLBACK_DISPLAY_TABLE: &[V2ProviderFallbackDisplayRule] = &[
+    V2ProviderFallbackDisplayRule {
+        is_disabled: Some(true),
+        has_fallback: None,
+        kind: V2FallbackDisplayKind::Disabled,
+        css_cls: "is-disabled",
+    },
+    V2ProviderFallbackDisplayRule {
+        is_disabled: Some(false),
+        has_fallback: Some(true),
+        kind: V2FallbackDisplayKind::Configured,
+        css_cls: "is-configured",
+    },
+    V2ProviderFallbackDisplayRule {
+        is_disabled: Some(false),
+        has_fallback: Some(false),
+        kind: V2FallbackDisplayKind::None,
+        css_cls: "is-muted",
+    },
+];
+
+fn resolve_v2_fallback_display(
+    failover_strategy: &str,
+    fallback_provider: &str,
+    fallback_model: &str,
+) -> (String, &'static str) {
+    let is_disabled = failover_strategy == "disabled" || failover_strategy == "none";
+    let has_fallback = !fallback_provider.trim().is_empty();
+    let rule = appsdk_table_engine::find_rule(V2_PROVIDER_FALLBACK_DISPLAY_TABLE, |r| {
+        r.is_disabled.is_none_or(|v| v == is_disabled)
+            && r.has_fallback.is_none_or(|v| v == has_fallback)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(&V2_PROVIDER_FALLBACK_DISPLAY_TABLE[2]);
+    let text = match rule.kind {
+        V2FallbackDisplayKind::Disabled => "禁用".to_string(),
+        V2FallbackDisplayKind::Configured => {
+            if fallback_model.trim().is_empty() {
+                format!("→ {fallback_provider}")
+            } else {
+                format!("→ {fallback_provider} / {fallback_model}")
+            }
+        }
+        V2FallbackDisplayKind::None => "—".to_string(),
+    };
+    (text, rule.css_cls)
+}
 
 pub struct SettingsViewModel<'a> {
     pub store: &'a UiV2AppStore,
@@ -69,206 +173,491 @@ fn project_settings_vm(store: &UiV2AppStore) -> Result<SettingsViewModel<'_>, St
     })
 }
 
-fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
-    out.push_str(&render_provider_model_picker(
-        &store.provider_model,
-        true,
-        true,
-    ));
-
-    if store.provider_model.project_override_enabled
-        && !store.active_project_id.is_empty()
-        && store.active_project_id != "global"
+fn render_inline_two_col_picker(
+    store: &UiV2AppStore,
+    scope: &str,
+    role_key: &str,
+    field_kind: &str,
+    cur_provider: &str,
+    cur_model: &str,
+    allow_inherit: bool,
+) -> String {
+    let enabled: Vec<_> = store.provider_pool.iter().filter(|p| p.enabled).collect();
+    let left_pid = if !store.provider_ui_picker_provider.is_empty()
+        && enabled.iter().any(|p| p.id == store.provider_ui_picker_provider)
     {
-        let pid_esc = escape_html(&store.active_project_id);
-        let clear_rows = vec![PlanarGroupRow::interactive(
-            Some((IconId::ActRerun, DotSemantic::Normal)),
-            format!("当前项目 `{}` 已开启独立模型覆盖", store.active_project_id),
-            Some("点击清除项目级覆盖并恢复继承全局默认路由".into()),
-            "清除项目覆盖 ›",
-            "data-bop",
-            format!("provider:{pid_esc}:clear_project_override"),
-        )];
-        out.push_str(&render_planar_group_box(&clear_rows));
-    }
-
-    if !store.provider_pool.is_empty() {
-        out.push_str(&render_sec_label("已配置 Provider 池（默认切换 / 拉取模型 / OAuth / 删除）", "Pool"));
-        for p in &store.provider_pool {
-            let is_cur = p.id == store.default_provider_id || p.label == store.provider_model.active_provider || p.id == store.provider_model.active_provider;
-            let dot = if p.healthy { DotSemantic::Normal } else { DotSemantic::Abnormal };
-            let (op_def, op_disc, op_probe, op_del) = (
-                format!("provider:{}:set_defaults", p.id),
-                format!("provider:{}:discover_models", p.id),
-                format!("provider:{}:probe", p.id),
-                format!("provider:{}:delete", p.id),
-            );
-            let (op_oa_imp, op_oa_start, op_oa_disc) = (
-                format!("provider:{}:oauth_import_local", p.id),
-                format!("provider:{}:oauth_start", p.id),
-                format!("provider:{}:oauth_disconnect", p.id),
-            );
-            let mut model_pills = String::new();
-            for m in p.models.iter().take(10) {
-                model_pills.push_str(&render_chip_btn(&ChipBtn::bop(m, &op_def, Some(m), is_cur && *m == store.provider_model.active_model)));
-            }
-            let extra_models = if model_pills.is_empty() {
-                String::new()
-            } else {
-                format!(r#"<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;">{model_pills}</div>"#)
-            };
-            let mut btns = vec![
-                ChipBtn::bop(if is_cur { "当前默认 ✓" } else { "设为默认" }, &op_def, None, is_cur),
-                ChipBtn::bop("拉取模型", &op_disc, Some(&p.kind), false),
-                ChipBtn::bop("探针测试", &op_probe, Some(&p.kind), false),
-            ];
-            if p.kind.contains("oauth") {
-                btns.push(ChipBtn::bop("导入本机凭证", &op_oa_imp, None, false));
-                btns.push(ChipBtn::bop("浏览器 OAuth", &op_oa_start, None, false));
-                btns.push(ChipBtn::bop("断开授权", &op_oa_disc, None, false));
-            }
-            btns.push(ChipBtn::bop("删除 ×", &op_del, None, false));
-            let base_note = if p.base_url.is_empty() {
-                format!("{} · max {}K", p.protocol, p.max_tokens / 1024)
-            } else {
-                format!("{} · {} · max {}K", p.protocol, p.base_url, p.max_tokens / 1024)
-            };
-            let title = format!("{} ({})", p.label, p.id);
-            let right = render_dot_label(dot, &p.quota_note, false);
-            out.push_str(&render_entity_action_card(&EntityCardSpec {
-                title: &title,
-                right_html: &right,
-                subtitle: Some(&base_note),
-                mono_subtitle: true,
-                extra_html: &extra_models,
-                btns: &btns,
-            }));
-        }
-    }
-
-    let probe_rows = vec![PlanarGroupRow::interactive(
-        Some((IconId::ActRerun, DotSemantic::Normal)),
-        "立即执行全部 Provider 最小请求探活",
-        Some("检测各节点延迟与熔断恢复状态".into()),
-        "全部探活 ›",
-        "data-bop",
-        "provider:all:health_probe",
-    )];
-    out.push_str(&render_planar_group_box(&probe_rows));
-
-    let active_role_map = if store.provider_model.project_override_enabled
-        && !store.active_project_id.is_empty()
-        && store.active_project_id != "global"
-    {
-        store
-            .project_provider_overrides
-            .get(&store.active_project_id)
-            .map(|ov| &ov.subagent_defaults)
-            .unwrap_or(&store.role_routing)
+        store.provider_ui_picker_provider.as_str()
+    } else if !cur_provider.is_empty() && enabled.iter().any(|p| p.id == cur_provider) {
+        cur_provider
     } else {
-        &store.role_routing
+        enabled.first().map(|p| p.id.as_str()).unwrap_or("")
     };
+    let scope_esc = escape_html(scope);
+    let role_esc = escape_html(role_key);
+    let field_esc = escape_html(field_kind);
 
-    out.push_str(&render_sec_label("分项目路由覆盖与 CEO 独立路由", "Scopes"));
-    let mut scope_rows = Vec::new();
-    let ceo_slot = store.role_routing.get("ceo");
-    let ceo_p = ceo_slot
-        .map(|s| s.provider.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(store.default_provider_id.as_str());
-    let ceo_m = ceo_slot
-        .map(|s| s.model.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(store.default_model_id.as_str());
-    scope_rows.push(PlanarGroupRow::static_kv(
-        "CEO 独立路由 (global:ceo)",
-        if ceo_m.is_empty() {
-            ceo_p.to_string()
-        } else {
-            format!("{ceo_p} / {ceo_m}")
-        },
-        DotSemantic::Normal,
-    ));
-    for (pid, ov) in &store.project_provider_overrides {
-        let p_disp = if ov.default_provider.is_empty() {
-            store.default_provider_id.as_str()
-        } else {
-            ov.default_provider.as_str()
-        };
-        let m_disp = if ov.default_model.is_empty() {
-            if ov.default_provider.is_empty() {
-                store.default_model_id.as_str()
-            } else {
-                "默认"
-            }
-        } else {
-            ov.default_model.as_str()
-        };
-        let role_suffix = if ov.subagent_defaults.is_empty() {
-            String::new()
-        } else {
-            format!(" · {} 角色覆盖", ov.subagent_defaults.len())
-        };
-        scope_rows.push(PlanarGroupRow::interactive(
-            None,
-            format!("项目 {pid}"),
-            Some(format!("{p_disp} / {m_disp}{role_suffix}")),
-            "恢复继承 ›",
-            "data-bop",
-            format!("provider:{}:clear_project_override", escape_html(pid)),
+    let mut left_html = String::new();
+    if allow_inherit {
+        let sel = if cur_provider.is_empty() && cur_model.is_empty() { " is-selected" } else { "" };
+        left_html.push_str(&format!(
+            r#"<button type="button" class="v2-pick-row{sel}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="{field_esc}" data-bop-arg3=""><span>继承默认</span></button>"#
         ));
     }
-    out.push_str(&render_planar_group_box(&scope_rows));
-
-    out.push_str(&render_sec_label("分角色模型路由与禁止回退策略 (subagentDefaults)", "Routing"));
-    if !active_role_map.is_empty() {
-        let role_rows: Vec<PlanarGroupRow> = ROLE_SLOT_KEYS
-            .iter()
-            .filter_map(|(rk, rlabel)| {
-                let slot = active_role_map.get(*rk)?;
-                if slot.provider.is_empty() && slot.model.is_empty() {
-                    return None;
-                }
-                let fb_lbl = if slot.failover_strategy == "disabled" {
-                    "禁止回退"
-                } else {
-                    "故障回退"
-                };
-                let right = if slot.model.is_empty() {
-                    format!("{} · {fb_lbl}", slot.provider)
-                } else {
-                    format!("{} / {} · {fb_lbl}", slot.provider, slot.model)
-                };
-                Some(PlanarGroupRow::static_kv(*rlabel, right, DotSemantic::Normal))
-            })
-            .collect();
-        if !role_rows.is_empty() {
-            out.push_str(&render_planar_group_box(&role_rows));
-        }
+    for p in &enabled {
+        let act = if p.id == left_pid { " is-active" } else { "" };
+        let pid_esc = escape_html(&p.id);
+        left_html.push_str(&format!(
+            r#"<button type="button" class="v2-pick-row{act}" data-bop="provider_ui:{pid_esc}:select_picker_provider"><span>{pid_esc}</span><span class="v2-pick-meta">{}</span></button>"#,
+            p.models.len()
+        ));
     }
 
-    let default_prov_prefill = if !store.default_provider_id.is_empty() {
-        escape_html(&store.default_provider_id)
+    let mut right_html = String::new();
+    if let Some(p) = enabled.iter().find(|p| p.id == left_pid) {
+        let pid_esc = escape_html(&p.id);
+        for m in &p.models {
+            let is_sel = cur_provider == p.id && cur_model == *m;
+            let cls = if is_sel { "v2-pick-row is-selected" } else { "v2-pick-row" };
+            let mark = if is_sel { "<span>✓</span>" } else { "" };
+            let m_esc = escape_html(m);
+            right_html.push_str(&format!(
+                r#"<button type="button" class="{cls}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="{field_esc}" data-bop-arg3="{pid_esc}|{m_esc}"><span>{m_esc}</span>{mark}</button>"#
+            ));
+        }
+        if p.models.is_empty() {
+            right_html.push_str(&format!(
+                r#"<button type="button" class="v2-pick-row" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="{field_esc}" data-bop-arg3="{pid_esc}|"><span>使用默认模型</span></button>"#
+            ));
+        }
     } else {
-        store
-            .provider_pool
-            .first()
-            .map(|p| escape_html(&p.id))
-            .unwrap_or_default()
-    };
-    let default_model_prefill = if !store.default_model_id.is_empty() {
-        escape_html(&store.default_model_id)
+        right_html.push_str(r#"<div class="v2-pick-empty">暂无启用 Provider</div>"#);
+    }
+
+    format!(
+        r#"<div class="v2-prov-picker-grid"><div class="v2-prov-picker-col" role="listbox">{left_html}</div><div class="v2-prov-picker-col" role="listbox">{right_html}</div></div><div class="v2-prov-picker-foot"><button type="button" class="text-link-mini" data-bop="provider_ui::close_cell">收起</button></div>"#
+    )
+}
+
+fn render_routing_row_html(
+    store: &UiV2AppStore,
+    scope: &str,
+    role_key: &str,
+    label: &str,
+    is_default_row: bool,
+    cur_prov: &str,
+    cur_model: &str,
+    cur_effort: &str,
+    cur_fb_strategy: &str,
+    cur_fb_prov: &str,
+    cur_fb_model: &str,
+) -> String {
+    let model_text = if cur_prov.is_empty() {
+        if scope != "global" && scope != "ceo" {
+            "继承全局".to_string()
+        } else if is_default_row {
+            "未选择".to_string()
+        } else {
+            "继承默认".to_string()
+        }
+    } else if cur_model.is_empty() {
+        cur_prov.to_string()
     } else {
-        String::new()
+        format!("{cur_prov} / {cur_model}")
     };
+    let model_muted = if cur_prov.is_empty() { " is-muted" } else { "" };
+    let effort_text = if is_default_row {
+        "—"
+    } else if cur_effort.is_empty() {
+        "默认"
+    } else {
+        cur_effort
+    };
+    let effort_muted = if cur_effort.is_empty() || is_default_row {
+        " is-muted"
+    } else {
+        ""
+    };
+    let (fb_text, fb_cls) = if is_default_row {
+        ("—".to_string(), "is-muted")
+    } else {
+        resolve_v2_fallback_display(cur_fb_strategy, cur_fb_prov, cur_fb_model)
+    };
+    let role_esc = escape_html(role_key);
+    let prov_esc = escape_html(cur_prov);
+    let fb_prov_esc = escape_html(cur_fb_prov);
+    let effort_cell = if is_default_row {
+        r#"<span class="v2-prov-cell-static is-muted">—</span>"#.to_string()
+    } else {
+        format!(
+            r#"<button type="button" class="v2-prov-cell-btn{effort_muted}" data-bop="provider_ui:effort:open_cell" data-bop-arg1="{role_esc}">{}</button>"#,
+            escape_html(effort_text)
+        )
+    };
+    let fb_cell = if is_default_row {
+        r#"<span class="v2-prov-cell-static is-muted">—</span>"#.to_string()
+    } else {
+        format!(
+            r#"<button type="button" class="v2-prov-cell-btn {fb_cls}" data-bop="provider_ui:fallback:open_cell" data-bop-arg1="{role_esc}" data-bop-arg2="{fb_prov_esc}">{}</button>"#,
+            escape_html(&fb_text)
+        )
+    };
+    let mut html = format!(
+        r#"<tr><td class="v2-prov-col-role">{}</td><td><button type="button" class="v2-prov-cell-btn{model_muted}" data-bop="provider_ui:model:open_cell" data-bop-arg1="{role_esc}" data-bop-arg2="{prov_esc}">{}</button></td><td>{effort_cell}</td><td>{fb_cell}</td></tr>"#,
+        escape_html(label),
+        escape_html(&model_text),
+    );
+
+    if let Some((open_kind, open_key)) = &store.provider_ui_open_cell {
+        if open_key == role_key {
+            let scope_esc = escape_html(scope);
+            let inner = match open_kind.as_str() {
+                "model" => render_inline_two_col_picker(
+                    store,
+                    scope,
+                    role_key,
+                    "model",
+                    cur_prov,
+                    cur_model,
+                    !is_default_row || (scope != "global" && scope != "ceo"),
+                ),
+                "effort" => {
+                    let mut pills = String::new();
+                    for er in V2_PROVIDER_EFFORT_TABLE {
+                        let act = if cur_effort == er.value { " is-active" } else { "" };
+                        pills.push_str(&format!(
+                            r#"<button type="button" class="v2-scope-pill{act}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="effort" data-bop-arg3="{}">{}</button>"#,
+                            escape_html(er.value),
+                            escape_html(er.label),
+                        ));
+                    }
+                    format!(
+                        r#"<div class="v2-prov-effort-row">{pills}<button type="button" class="text-link-mini" data-bop="provider_ui::close_cell">收起</button></div>"#
+                    )
+                }
+                "fallback" => {
+                    let none_act = if cur_fb_strategy != "disabled" && cur_fb_prov.is_empty() {
+                        " is-active"
+                    } else {
+                        ""
+                    };
+                    let dis_act = if cur_fb_strategy == "disabled" {
+                        " is-active"
+                    } else {
+                        ""
+                    };
+                    let head = format!(
+                        r#"<div class="v2-prov-effort-row"><button type="button" class="v2-scope-pill{none_act}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="fallback" data-bop-arg3="none">无备用</button><button type="button" class="v2-scope-pill{dis_act}" data-bop="provider:{scope_esc}:set_scoped_route" data-bop-arg1="{role_esc}" data-bop-arg2="fallback" data-bop-arg3="disabled">禁用回退</button></div>"#
+                    );
+                    format!(
+                        "{head}{}",
+                        render_inline_two_col_picker(
+                            store,
+                            scope,
+                            role_key,
+                            "fallback",
+                            cur_fb_prov,
+                            cur_fb_model,
+                            false,
+                        )
+                    )
+                }
+                _ => String::new(),
+            };
+            if !inner.is_empty() {
+                html.push_str(&format!(
+                    r#"<tr class="v2-prov-popover-row"><td colspan="4">{inner}</td></tr>"#
+                ));
+            }
+        }
+    }
+    html
+}
+
+fn render_providers_sub_tab(store: &UiV2AppStore, out: &mut String) {
+    let tab = if store.provider_ui_tab == "pool" {
+        "pool"
+    } else {
+        "routing"
+    };
+    let mut tabs_html = String::from(r#"<div class="v2-prov-subtabs" role="tablist">"#);
+    for t in V2_PROVIDER_SUB_TAB_TABLE {
+        let act = if t.key == tab { " is-active" } else { "" };
+        tabs_html.push_str(&format!(
+            r#"<button type="button" role="tab" class="v2-scope-pill{act}" data-bop="provider_ui:{}:set_tab">{}</button>"#,
+            t.key, t.label
+        ));
+    }
+    tabs_html.push_str("</div>");
+    out.push_str(&tabs_html);
+
+    if tab == "routing" {
+        let scope = if store.provider_ui_scope.is_empty() {
+            "global"
+        } else {
+            store.provider_ui_scope.as_str()
+        };
+        let is_ceo = scope == "ceo";
+        let is_proj = scope != "global" && !is_ceo;
+
+        let mut scope_ids: Vec<(&str, String, bool)> = vec![
+            ("global", "全局".to_string(), false),
+            (
+                "ceo",
+                "CEO 独立路由".to_string(),
+                store
+                    .role_routing
+                    .get("ceo")
+                    .is_some_and(|s| !s.provider.is_empty() || !s.model.is_empty()),
+            ),
+        ];
+        for p in &store.projects {
+            let has_ov = store.project_provider_overrides.contains_key(&p.id);
+            scope_ids.push((p.id.as_str(), p.name.clone(), has_ov));
+        }
+        for pid in store.project_provider_overrides.keys() {
+            if !scope_ids.iter().any(|(id, _, _)| *id == pid.as_str()) {
+                scope_ids.push((pid.as_str(), format!("项目 {pid}"), true));
+            }
+        }
+
+        let mut scope_html = String::from(r#"<div class="v2-prov-scope-bar"><div class="v2-prov-scope-pills">"#);
+        for (sid, slabel, has_ov) in &scope_ids {
+            let act = if *sid == scope { " is-active" } else { "" };
+            let dot = if *has_ov {
+                r#"<span class="v2-scope-dot"></span>"#
+            } else {
+                ""
+            };
+            scope_html.push_str(&format!(
+                r#"<button type="button" class="v2-scope-pill{act}" data-bop="provider_ui:{}:set_scope">{}{dot}</button>"#,
+                escape_html(sid),
+                escape_html(slabel),
+            ));
+        }
+        scope_html.push_str("</div>");
+        if is_proj && store.project_provider_overrides.contains_key(scope) {
+            scope_html.push_str(&format!(
+                r#"<button type="button" class="text-link-mini" data-bop="provider:{}:clear_project_override">恢复继承</button>"#,
+                escape_html(scope)
+            ));
+        }
+        scope_html.push_str("</div>");
+        out.push_str(&scope_html);
+
+        let mut rows_html = String::new();
+        if is_ceo {
+            let slot = store.role_routing.get("ceo");
+            rows_html.push_str(&render_routing_row_html(
+                store,
+                "ceo",
+                "ceo",
+                "CEO 交互总控",
+                false,
+                slot.map(|s| s.provider.as_str()).unwrap_or(""),
+                slot.map(|s| s.model.as_str()).unwrap_or(""),
+                slot.map(|s| s.effort.as_str()).unwrap_or(""),
+                slot.map(|s| s.failover_strategy.as_str()).unwrap_or(""),
+                slot.map(|s| s.fallback_provider.as_str()).unwrap_or(""),
+                slot.map(|s| s.fallback_model.as_str()).unwrap_or(""),
+            ));
+        } else {
+            let (def_p, def_m, role_map) = if is_proj {
+                if let Some(ov) = store.project_provider_overrides.get(scope) {
+                    (
+                        ov.default_provider.as_str(),
+                        ov.default_model.as_str(),
+                        Some(&ov.subagent_defaults),
+                    )
+                } else {
+                    ("", "", None)
+                }
+            } else {
+                (
+                    store.default_provider_id.as_str(),
+                    store.default_model_id.as_str(),
+                    Some(&store.role_routing),
+                )
+            };
+            rows_html.push_str(&render_routing_row_html(
+                store,
+                scope,
+                "default",
+                if is_proj { "项目默认" } else { "默认" },
+                true,
+                def_p,
+                def_m,
+                "",
+                "",
+                "",
+                "",
+            ));
+            for role in V2_PROVIDER_ROLE_TABLE.iter().filter(|r| r.is_primary) {
+                let slot = role_map.and_then(|m| m.get(role.key));
+                rows_html.push_str(&render_routing_row_html(
+                    store,
+                    scope,
+                    role.key,
+                    role.label,
+                    false,
+                    slot.map(|s| s.provider.as_str()).unwrap_or(""),
+                    slot.map(|s| s.model.as_str()).unwrap_or(""),
+                    slot.map(|s| s.effort.as_str()).unwrap_or(""),
+                    slot.map(|s| s.failover_strategy.as_str()).unwrap_or(""),
+                    slot.map(|s| s.fallback_provider.as_str()).unwrap_or(""),
+                    slot.map(|s| s.fallback_model.as_str()).unwrap_or(""),
+                ));
+            }
+            let more_lbl = if store.provider_ui_show_more_roles {
+                "▾ 收起更多角色"
+            } else {
+                "▸ 更多角色（记忆审查 · 巡检 · 生图）"
+            };
+            rows_html.push_str(&format!(
+                r#"<tr class="v2-prov-more-row"><td colspan="4"><button type="button" class="text-link-mini" data-bop="provider_ui::toggle_more_roles">{more_lbl}</button></td></tr>"#
+            ));
+            for role in V2_PROVIDER_ROLE_TABLE.iter().filter(|r| !r.is_primary) {
+                let slot = role_map.and_then(|m| m.get(role.key));
+                let customized = slot.is_some_and(|s| {
+                    !s.provider.is_empty()
+                        || !s.model.is_empty()
+                        || !s.effort.is_empty()
+                        || s.failover_strategy == "disabled"
+                });
+                let opened = store
+                    .provider_ui_open_cell
+                    .as_ref()
+                    .is_some_and(|(_, k)| k == role.key);
+                if store.provider_ui_show_more_roles || customized || opened {
+                    rows_html.push_str(&render_routing_row_html(
+                        store,
+                        scope,
+                        role.key,
+                        role.label,
+                        false,
+                        slot.map(|s| s.provider.as_str()).unwrap_or(""),
+                        slot.map(|s| s.model.as_str()).unwrap_or(""),
+                        slot.map(|s| s.effort.as_str()).unwrap_or(""),
+                        slot.map(|s| s.failover_strategy.as_str()).unwrap_or(""),
+                        slot.map(|s| s.fallback_provider.as_str()).unwrap_or(""),
+                        slot.map(|s| s.fallback_model.as_str()).unwrap_or(""),
+                    ));
+                }
+            }
+        }
+        out.push_str(&format!(
+            r#"<div class="v2-prov-table-wrap"><table class="v2-prov-table"><thead><tr><th scope="col">角色</th><th scope="col">模型 (Provider / Model)</th><th scope="col">思考档位</th><th scope="col">回退</th></tr></thead><tbody>{rows_html}</tbody></table></div>"#
+        ));
+        return;
+    }
+
+    // Pool tab: compact 5-column table + inline ··· menu + single-page Add/Edit form.
+    out.push_str(
+        r#"<div class="v2-prov-pool-head"><span class="v2-prov-pool-title">连接池</span><div style="display:inline-flex;gap:6px;"><button type="button" class="chip-btn" data-bop="provider:all:health_probe">全部探活</button><button type="button" class="chip-btn is-active" data-bop="provider_ui:pool_add:open_cell">+ 添加</button></div></div>"#,
+    );
+
+    let mut pool_rows = String::new();
+    for p in &store.provider_pool {
+        let is_cur = p.id == store.default_provider_id;
+        let dot_cls = if !p.enabled {
+            "off"
+        } else if p.healthy {
+            "ok"
+        } else {
+            "prob"
+        };
+        let pid_esc = escape_html(&p.id);
+        let def_tag = if is_cur {
+            r#"<span class="v2-prov-def-tag">默认</span>"#
+        } else {
+            ""
+        };
+        let type_lbl = if p.kind == "http" && !p.protocol.is_empty() {
+            format!("HTTP · {}", p.protocol)
+        } else {
+            p.kind.clone()
+        };
+        let status_txt = if !p.quota_note.is_empty() {
+            p.quota_note.clone()
+        } else if p.enabled {
+            "可用".to_string()
+        } else {
+            "已停用".to_string()
+        };
+        pool_rows.push_str(&format!(
+            r#"<tr><td><span class="dot {dot_cls}"></span></td><td><strong>{}</strong>{def_tag}<span class="v2-pick-meta"> {pid_esc}</span></td><td class="v2-pick-meta">{}</td><td class="is-num">{}</td><td class="v2-pick-meta">{}</td><td class="is-ops"><button type="button" class="chip-btn" data-bop="provider_ui:pool_edit:open_cell" data-bop-arg1="{pid_esc}">编辑</button><button type="button" class="chip-btn" data-bop="provider_ui:pool_menu:open_cell" data-bop-arg1="{pid_esc}">···</button></td></tr>"#,
+            escape_html(&p.label),
+            escape_html(&type_lbl),
+            p.models.len(),
+            escape_html(&status_txt),
+        ));
+        if store
+            .provider_ui_open_cell
+            .as_ref()
+            .is_some_and(|(k, id)| k == "pool_menu" && id == &p.id)
+        {
+            let mut btns = Vec::new();
+            if !is_cur && p.enabled {
+                btns.push(render_chip_btn(&ChipBtn::bop("设为默认", &format!("provider:{pid_esc}:set_defaults"), None, false)));
+            }
+            btns.push(render_chip_btn(&ChipBtn::bop("探针验证", &format!("provider:{pid_esc}:probe"), Some(&p.kind), false)));
+            btns.push(render_chip_btn(&ChipBtn::bop("拉取模型", &format!("provider:{pid_esc}:discover_models"), Some(&p.kind), false)));
+            if p.kind.contains("oauth") {
+                btns.push(render_chip_btn(&ChipBtn::bop("导入本机凭证", &format!("provider:{pid_esc}:oauth_import_local"), None, false)));
+                btns.push(render_chip_btn(&ChipBtn::bop("浏览器 OAuth", &format!("provider:{pid_esc}:oauth_start"), None, false)));
+            }
+            btns.push(render_chip_btn(&ChipBtn::bop("移除", &format!("provider:{pid_esc}:delete"), None, false)));
+            pool_rows.push_str(&format!(
+                r#"<tr class="v2-prov-popover-row"><td colspan="6"><div class="v2-prov-menu-strip">{}</div></td></tr>"#,
+                btns.join("")
+            ));
+        }
+    }
+    if store.provider_pool.is_empty() {
+        pool_rows.push_str(r#"<tr><td colspan="6" class="v2-pick-empty">连接池为空</td></tr>"#);
+    }
     out.push_str(&format!(
-        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-role-slot" class="mono-input" style="margin-top:0;width:136px;"><option value="worker" selected>Worker 执行</option><option value="reviewer">Reviewer 门禁</option><option value="auditor">Auditor 审计</option><option value="explicit">Explicit 主控</option><option value="implicit">Implicit 编排</option><option value="ceo">CEO 总控</option></select><input type="text" id="input-role-prov" class="mono-input" style="margin-top:0;flex:1;" value="{default_prov_prefill}" placeholder="Provider ID (如 codex-main)" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-role-model" class="mono-input" style="margin-top:0;flex:1;" value="{default_model_prefill}" placeholder="指定模型 ID（留空用该 Provider 默认模型）" autocomplete="off" /><select id="input-role-failover" class="mono-input" style="margin-top:0;width:146px;"><option value="on_failure" selected>故障回退 (on_failure)</option><option value="disabled">禁止回退 (disabled)</option></select><button type="button" class="mini-pill-action" data-bop-form="provider-role-route" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">保存路由</button></div></div></div>"#
+        r#"<div class="v2-prov-table-wrap"><table class="v2-prov-pool-table"><thead><tr><th scope="col">状态</th><th scope="col">名称</th><th scope="col">类型</th><th scope="col" class="is-num">模型</th><th scope="col">额度 / 状态</th><th scope="col" class="is-ops">操作</th></tr></thead><tbody>{pool_rows}</tbody></table></div>"#
     ));
 
-    out.push_str(&render_sec_label("新增 / 更新 Provider（支持 32k maxTokens）", "Upsert"));
-    out.push_str(
-        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><input type="text" id="input-prov-id" class="mono-input" style="margin-top:0;flex:1;" placeholder="Provider ID (如 omlx-local)" autocomplete="off" /><input type="text" id="input-prov-label" class="mono-input" style="margin-top:0;flex:1;" placeholder="显示名称 (如 Local oMLX)" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><select id="input-prov-kind" class="mono-input" style="margin-top:0;flex:1;"><option value="http" selected>HTTP / OpenAI 兼容</option><option value="codex-oauth">Codex OAuth</option><option value="agy">AGY Antigravity</option><option value="pi">Pi Local</option></select><select id="input-prov-proto" class="mono-input" style="margin-top:0;flex:1;"><option value="responses" selected>responses 协议</option><option value="chat-completions">chat-completions</option><option value="anthropic-messages">anthropic-messages</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-base" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Base (如 127.0.0.1:8000/v1)" autocomplete="off" /><input type="password" id="input-prov-key" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Key（本机或 OAuth 可留空）" autocomplete="new-password" /></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-model" class="mono-input" style="margin-top:0;flex:1;" placeholder="默认模型 ID (如 qwen3-coder-next)" autocomplete="off" /><input type="number" id="input-prov-maxtok" class="mono-input" style="margin-top:0;width:108px;" value="32768" min="1024" max="262144" title="单次输出 maxTokens 上限（默认 32768）" /><button type="button" class="mini-pill-action" data-bop-form="provider-upsert" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 保存 Provider</button></div></div></div>"#,
-    );
+    let editor_open = store
+        .provider_ui_open_cell
+        .as_ref()
+        .filter(|(k, _)| k == "pool_add" || k == "pool_edit");
+    if let Some((kind_key, edit_id)) = editor_open {
+        let existing = if kind_key == "pool_edit" {
+            store.provider_pool.iter().find(|p| p.id == *edit_id)
+        } else {
+            None
+        };
+        let (id_val, lbl_val, base_val, model_val, maxtok_val) = match existing {
+            Some(p) => (
+                escape_html(&p.id),
+                escape_html(&p.label),
+                escape_html(&p.base_url),
+                escape_html(p.models.first().map(String::as_str).unwrap_or("")),
+                p.max_tokens.max(1024),
+            ),
+            None => (String::new(), String::new(), String::new(), String::new(), 32768),
+        };
+        let adv_lbl = if store.provider_ui_show_advanced {
+            "▾ 收起高级选项"
+        } else {
+            "▸ 高级选项"
+        };
+        let adv_html = if store.provider_ui_show_advanced {
+            format!(
+                r#"<div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-model" class="mono-input" style="margin-top:0;flex:1;" value="{model_val}" placeholder="默认模型 ID" autocomplete="off" /><input type="number" id="input-prov-maxtok" class="mono-input" style="margin-top:0;width:108px;" value="{maxtok_val}" min="1024" max="262144" title="maxTokens" /></div>"#
+            )
+        } else {
+            format!(
+                r#"<input type="hidden" id="input-prov-model" value="{model_val}" /><input type="hidden" id="input-prov-maxtok" value="{maxtok_val}" />"#
+            )
+        };
+        out.push_str(&format!(
+            r#"<div class="group-box" style="margin-top:10px;"><div class="mono-field-row"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;"><strong style="font-size:12px;">{}</strong><button type="button" class="text-link-mini" data-bop="provider_ui::close_cell">取消</button></div><div style="display:flex;gap:6px;"><input type="text" id="input-prov-id" class="mono-input" style="margin-top:0;flex:1;" value="{id_val}" placeholder="Provider ID" autocomplete="off" /><input type="text" id="input-prov-label" class="mono-input" style="margin-top:0;flex:1;" value="{lbl_val}" placeholder="显示名称" autocomplete="off" /></div><div style="display:flex;gap:6px;margin-top:6px;"><select id="input-prov-kind" class="mono-input" style="margin-top:0;flex:1;"><option value="http" selected>HTTP</option><option value="codex-oauth">Codex OAuth</option><option value="agy">AGY</option><option value="pi">Pi</option></select><select id="input-prov-proto" class="mono-input" style="margin-top:0;flex:1;"><option value="responses" selected>responses</option><option value="chat-completions">chat-completions</option><option value="anthropic-messages">anthropic-messages</option></select></div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-prov-base" class="mono-input" style="margin-top:0;flex:1;" value="{base_val}" placeholder="Base URL" autocomplete="off" /><input type="password" id="input-prov-key" class="mono-input" style="margin-top:0;flex:1;" placeholder="API Key（可选）" autocomplete="new-password" /></div><div style="margin-top:6px;"><button type="button" class="text-link-mini" data-bop="provider_ui::toggle_advanced">{adv_lbl}</button></div>{adv_html}<div style="display:flex;justify-content:flex-end;margin-top:8px;"><button type="button" class="mini-pill-action" data-bop-form="provider-upsert" style="background:#ffffff;color:#000000;font-weight:650;">保存</button></div></div></div>"#,
+            if existing.is_some() { format!("编辑 {id_val}") } else { "添加 Provider".to_string() }
+        ));
+    }
 }
 
 fn emit_settings_html(vm: SettingsViewModel<'_>) -> Result<String, String> {
@@ -635,9 +1024,14 @@ mod tests {
             })
             .unwrap();
         let srv_providers = render_dual_layer_settings_chip(&store).unwrap();
-        assert!(srv_providers.contains("独立审计槽位（锁定）"));
-        assert!(srv_providers.contains("data-bop-form=\"provider-upsert\""));
-        assert!(srv_providers.contains("data-bop-form=\"provider-role-route\""));
+        assert!(srv_providers.contains("v2-prov-table"));
+        assert!(!srv_providers.contains("input-role-prov"));
+
+        crate::live_sync::on_generic_backend_op(&mut store, "provider_ui", "pool", "set_tab", "", "", "");
+        crate::live_sync::on_generic_backend_op(&mut store, "provider_ui", "pool_add", "open_cell", "", "", "");
+        let srv_pool_add = render_dual_layer_settings_chip(&store).unwrap();
+        assert!(srv_pool_add.contains("v2-prov-pool-table"));
+        assert!(srv_pool_add.contains("data-bop-form=\"provider-upsert\""));
 
         for sub in ["mcp", "channels", "safety", "ota"] {
             store

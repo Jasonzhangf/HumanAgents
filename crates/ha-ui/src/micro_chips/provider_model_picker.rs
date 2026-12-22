@@ -1,30 +1,33 @@
 //! Tier-1 Shared Micro-Chip `MC09 ProviderModelPickerChip` (`O01 + O02 + MC02`).
 //!
-//! Two-step `Provider -> Model` selector, live OAuth/subscription quota status, `Auditor`
-//! independent model lock indicator, per-project `config.toml` override toggle, `Turbo` mode,
-//! and `262K` layered context budget breakdown.
-//! Shared across:
-//! 1. Bottom-Left (`+`) Multimodal & Model Injection Drawer (`C4`),
-//! 2. Layer-2 Remote Server Provider & Role Routing Settings (`C7`).
+//! Inline 2-column `Provider | Model` table picker (1-click immediate save), live quota status,
+//! `Auditor` independent model lock indicator, per-project `config.toml` override toggle,
+//! `Turbo` mode, and `262K` layered context budget breakdown.
 
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::planar_group_list::{render_planar_group_box, PlanarGroupRow};
 use crate::ops::{
-    ui_l0_dom_projection, ui_l0_view_guard, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
-    UI_V2_CHIP_POLICY_TABLE,
+    escape_html, ui_l0_dom_projection, ui_l0_view_guard, UiL0DomProjection, UiL0ViewGuard,
+    UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
+use crate::store::ProviderPoolOption;
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy)]
 pub struct ProviderModelPickerReq<'a> {
     pub state: &'a ProviderModelViewState,
+    pub pool: &'a [ProviderPoolOption],
+    pub selected_left_provider: &'a str,
     pub include_auditor_lock_row: bool,
     pub include_context_budget_card: bool,
 }
 #[derive(Clone, Copy)]
 pub struct ValidatedProviderModelPickerReq<'a> {
     state: &'a ProviderModelViewState,
+    pool: &'a [ProviderPoolOption],
+    selected_left_provider: &'a str,
     include_auditor_lock_row: bool,
     include_context_budget_card: bool,
 }
@@ -34,6 +37,8 @@ impl<'a> UiL0ViewGuard<UiV2ChipPolicyTable> for ProviderModelPickerReq<'a> {
     fn guard(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<Self::Output, String> {
         Ok(ValidatedProviderModelPickerReq {
             state: req.state,
+            pool: req.pool,
+            selected_left_provider: req.selected_left_provider,
             include_auditor_lock_row: req.include_auditor_lock_row,
             include_context_budget_card: req.include_context_budget_card,
         })
@@ -45,6 +50,8 @@ impl<'a> UiL0DomProjection<UiV2ChipPolicyTable> for ValidatedProviderModelPicker
     fn project(_cold: &UiV2ChipPolicyTable, req: Self) -> Result<String, String> {
         Ok(emit_provider_model_picker(
             req.state,
+            req.pool,
+            req.selected_left_provider,
             req.include_auditor_lock_row,
             req.include_context_budget_card,
         ))
@@ -76,7 +83,6 @@ pub fn ui_v2_provider_model_picker_chip<'a>(
         ],
     )
 }
-use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,9 +115,11 @@ impl Default for ProviderModelViewState {
     }
 }
 
-/// Renders the shared 2-step Provider -> Model picker + quota + project override + context budget cards.
-pub fn render_provider_model_picker(
+/// Renders the shared 2-column `Provider | Model` table picker + quota + context budget cards.
+pub fn render_provider_model_picker_with_pool(
     st: &ProviderModelViewState,
+    pool: &[ProviderPoolOption],
+    selected_left_provider: &str,
     include_auditor_lock_row: bool,
     include_context_budget_card: bool,
 ) -> String {
@@ -120,6 +128,8 @@ pub fn render_provider_model_picker(
             &UI_V2_CHIP_POLICY_TABLE,
             ProviderModelPickerReq {
                 state: st,
+                pool,
+                selected_left_provider,
                 include_auditor_lock_row,
                 include_context_budget_card,
             },
@@ -127,36 +137,94 @@ pub fn render_provider_model_picker(
         .unwrap_or_default()
 }
 
-fn emit_provider_model_picker(
+pub fn render_provider_model_picker(
     st: &ProviderModelViewState,
     include_auditor_lock_row: bool,
     include_context_budget_card: bool,
 ) -> String {
-    let quota_dot = if st.quota_healthy {
-        DotSemantic::Normal
-    } else {
-        DotSemantic::Abnormal
-    };
-    let mut rows = vec![
-        PlanarGroupRow::interactive(
-            Some((IconId::SysProvider, DotSemantic::Normal)),
-            "执行 Provider（两步式选择）",
-            None,
-            format!("{} ›", st.active_provider),
-            "data-ui-act",
-            "cycle-provider",
-        ),
-        PlanarGroupRow::interactive(
-            None,
-            "执行模型",
-            None,
-            format!("{} ›", st.active_model),
-            "data-ui-act",
-            "cycle-model",
-        ),
-        PlanarGroupRow::static_kv("订阅额度实时探活", st.quota_summary.clone(), quota_dot),
-    ];
+    render_provider_model_picker_with_pool(
+        st,
+        &[],
+        "",
+        include_auditor_lock_row,
+        include_context_budget_card,
+    )
+}
 
+fn emit_provider_model_picker(
+    st: &ProviderModelViewState,
+    pool: &[ProviderPoolOption],
+    selected_left_provider: &str,
+    include_auditor_lock_row: bool,
+    include_context_budget_card: bool,
+) -> String {
+    let enabled: Vec<&ProviderPoolOption> = pool.iter().filter(|p| p.enabled).collect();
+    let active_left = if !selected_left_provider.trim().is_empty()
+        && enabled.iter().any(|p| p.id == selected_left_provider)
+    {
+        selected_left_provider
+    } else {
+        enabled
+            .iter()
+            .find(|p| p.label == st.active_provider || p.id == st.active_provider)
+            .or_else(|| enabled.first())
+            .map(|p| p.id.as_str())
+            .unwrap_or("")
+    };
+
+    let mut left_html = String::from(
+        r#"<button type="button" class="v2-pick-row" data-bop="provider::set_session_model"><span>跟随全局默认</span></button>"#,
+    );
+    for p in &enabled {
+        let is_active = p.id == active_left;
+        let cls = if is_active { "v2-pick-row is-active" } else { "v2-pick-row" };
+        left_html.push_str(&format!(
+            r#"<button type="button" class="{cls}" data-bop="provider_ui:{}:select_picker_provider"><span>{}</span><span class="v2-pick-meta">{}</span></button>"#,
+            escape_html(&p.id),
+            escape_html(&p.id),
+            p.models.len(),
+        ));
+    }
+
+    let mut right_html = String::new();
+    if let Some(left_entry) = enabled.iter().find(|p| p.id == active_left) {
+        for m in &left_entry.models {
+            let is_sel = *m == st.active_model
+                && (left_entry.label == st.active_provider || left_entry.id == st.active_provider);
+            let cls = if is_sel { "v2-pick-row is-selected" } else { "v2-pick-row" };
+            let mark = if is_sel { "<span>✓</span>" } else { "" };
+            right_html.push_str(&format!(
+                r#"<button type="button" class="{cls}" data-bop="provider:{}:set_session_model" data-bop-arg1="{}"><span>{}</span>{mark}</button>"#,
+                escape_html(&left_entry.id),
+                escape_html(m),
+                escape_html(m),
+            ));
+        }
+        if left_entry.models.is_empty() {
+            right_html.push_str(&format!(
+                r#"<button type="button" class="v2-pick-row" data-bop="provider:{}:set_session_model"><span>使用该 Provider 默认模型</span></button>"#,
+                escape_html(&left_entry.id),
+            ));
+        }
+    } else {
+        right_html.push_str(&format!(
+            r#"<button type="button" class="v2-pick-row is-selected" data-ui-act="cycle-model"><span>{}</span><span>›</span></button>"#,
+            escape_html(&st.active_model),
+        ));
+        left_html.push_str(&format!(
+            r#"<button type="button" class="v2-pick-row is-active" data-ui-act="cycle-provider"><span>{}</span><span>›</span></button>"#,
+            escape_html(&st.active_provider),
+        ));
+    }
+
+    let mut out = format!(
+        r#"<div class="v2-prov-picker-card"><div class="v2-prov-picker-summary"><span>{} / <strong>{}</strong></span><span class="v2-pick-meta">{}</span></div><div class="v2-prov-picker-grid"><div class="v2-prov-picker-col" role="listbox" aria-label="Provider">{left_html}</div><div class="v2-prov-picker-col" role="listbox" aria-label="Model">{right_html}</div></div></div>"#,
+        escape_html(&st.active_provider),
+        escape_html(&st.active_model),
+        escape_html(&st.quota_summary),
+    );
+
+    let mut rows = Vec::new();
     if include_auditor_lock_row {
         rows.push(PlanarGroupRow::static_kv(
             "深度审计 Auditor（强隔离固定）",
@@ -164,16 +232,15 @@ fn emit_provider_model_picker(
             DotSemantic::Normal,
         ));
     }
-
     rows.push(PlanarGroupRow {
-        leading_icon: None,
-        title: "项目独立 Provider 覆盖 (config.toml)".to_string(),
+        leading_icon: Some((IconId::SysProvider, if st.project_override_enabled { DotSemantic::Normal } else { DotSemantic::None })),
+        title: "项目独立覆盖".to_string(),
         subtitle: None,
         trailing_text: Some(
             if st.project_override_enabled {
-                "已启用独立配置"
+                "已启用"
             } else {
-                "跟随全局路由"
+                "跟随全局"
             }
             .to_string(),
         ),
@@ -185,12 +252,11 @@ fn emit_provider_model_picker(
         action_attr: Some(("data-ui-act".into(), "toggle-proj-override".into())),
         highlighted: false,
     });
-
     rows.push(PlanarGroupRow {
         leading_icon: None,
-        title: "Turbo 极速执行模式".to_string(),
+        title: "Turbo".to_string(),
         subtitle: None,
-        trailing_text: Some(if st.turbo_enabled { "已开启" } else { "已关闭" }.to_string()),
+        trailing_text: Some(if st.turbo_enabled { "开" } else { "关" }.to_string()),
         trailing_dot: if st.turbo_enabled {
             DotSemantic::Normal
         } else {
@@ -199,8 +265,8 @@ fn emit_provider_model_picker(
         action_attr: Some(("data-ui-act".into(), "toggle-turbo".into())),
         highlighted: false,
     });
+    out.push_str(&render_planar_group_box(&rows));
 
-    let mut out = render_planar_group_box(&rows);
     if include_context_budget_card {
         let pct = if st.context_limit_tokens == 0 {
             0
@@ -214,22 +280,15 @@ fn emit_provider_model_picker(
         } else {
             DotSemantic::Normal
         };
-        let ctx_rows = vec![
-            PlanarGroupRow::static_kv(
-                format!("上下文窗口占用（实测 {limit_k}K）"),
-                format!(
-                    "{pct}% · {}.{}K / {limit_k}K",
-                    used_tenths / 10,
-                    used_tenths % 10
-                ),
-                ctx_dot,
+        let ctx_rows = vec![PlanarGroupRow::static_kv(
+            format!("上下文窗口（{limit_k}K）"),
+            format!(
+                "{pct}% · {}.{}K / {limit_k}K",
+                used_tenths / 10,
+                used_tenths % 10
             ),
-            PlanarGroupRow::static_kv(
-                format!("分层明细：{}", st.context_layer_summary),
-                "",
-                DotSemantic::None,
-            ),
-        ];
+            ctx_dot,
+        )];
         out.push_str(&render_planar_group_box(&ctx_rows));
     }
     out
@@ -240,11 +299,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_two_step_picker_auditor_lock_and_262k_context_budget() {
+    fn renders_two_column_picker_auditor_lock_and_262k_context_budget() {
         let st = ProviderModelViewState::default();
         let html = render_provider_model_picker(&st, true, true);
-        assert!(html.contains("Codex OAuth ›"));
-        assert!(html.contains("gpt-5.3-codex ›"));
+        assert!(html.contains("v2-prov-picker-grid"));
+        assert!(html.contains("Codex OAuth"));
+        assert!(html.contains("gpt-5.3-codex"));
         assert!(html.contains("独立审计槽位（锁定）"));
         assert!(html.contains("14% · 36.8K / 262K"));
     }

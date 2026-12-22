@@ -46,9 +46,9 @@ fn drawer_kind_title(kind: DrawerKind, scene: PrimaryScene) -> &'static str {
         DrawerKind::ComposerInject => "多模态注入与模型预算",
         DrawerKind::CeoPulseApprovals | DrawerKind::ContextLayers => {
             if scene == PrimaryScene::ProjectExplicitSession {
-                "当前项目审批与存档树"
+                "当前项目待审批"
             } else {
-                "CEO 待审批与三层存档树"
+                "CEO 待审批"
             }
         }
         DrawerKind::MediaPreview => "图像原片预览",
