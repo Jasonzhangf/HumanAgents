@@ -44,8 +44,8 @@ export function renderTaskHistoryTreeNode(t, childrenByParent, depth = 0, seen =
     </span>
     ${formatTaskTrackingBadge(t)}
   `;
-  const canArchive = t.availableOperations ? isOpEnabled(t, 'archive') : true;
-  const canRemove = t.availableOperations ? isOpEnabled(t, 'remove') : true;
+  const canArchive = isOpEnabled(t, 'archive');
+  const canRemove = isOpEnabled(t, 'remove');
   const historyStatsHtml = renderTaskExecutionStatsBarHtml(t, { compact: true, showLiveTimer: isLive });
   const bodyHtml = `
     <div class="track-row-meta" style="padding-left:22px;">

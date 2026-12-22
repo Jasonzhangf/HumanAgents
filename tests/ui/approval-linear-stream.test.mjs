@@ -160,6 +160,10 @@ test('memory-approvals renders linear single-stream cards, preserves draft notes
           content: '第一条正文内容说明',
           status: 'pending',
           createdAt: '2026-12-17T03:00:00Z',
+          availableOperations: [
+            { op: 'human_approve', enabled: true },
+            { op: 'human_reject', enabled: true },
+          ],
         },
         {
           id: 'mem-2',
@@ -168,6 +172,10 @@ test('memory-approvals renders linear single-stream cards, preserves draft notes
           content: '第二条正文内容说明',
           status: 'pending',
           createdAt: '2026-12-17T02:00:00Z',
+          availableOperations: [
+            { op: 'human_approve', enabled: true },
+            { op: 'human_reject', enabled: true },
+          ],
         },
       ],
     },
