@@ -41,7 +41,7 @@ pub struct ImageGenProtocolRule {
     pub fallback_responses_tool: bool,
 }
 
-// @table:routes protocol=image_gen module=image_gen_op
+// @table:decisions object=ImageGenProtocol module=image_gen_op
 pub static IMAGE_GEN_PROTOCOL_TABLE: &[ImageGenProtocolRule] = &[
     // Explicit per-provider overrides (highest priority, unique match keys)
     ImageGenProtocolRule {

@@ -19,14 +19,7 @@ fn validate_provider_failover_scope<'a>(
         |_| -> Result<(String, bool), String> {
             let agent_key = clean_opt(req.agent_key)
                 .ok_or_else(|| "agentKey must not be empty for intake failover".to_string())?;
-            let rk = mux::mux2(
-                cmp::eq(
-                    ConsoleAgentRole::from_agent_key(&agent_key),
-                    ConsoleAgentRole::Ceo,
-                ),
-                "ceo",
-                "explicit",
-            );
+            let rk = resolve_intake_failover_role_key(ConsoleAgentRole::from_agent_key(&agent_key))?;
             Ok((rk.to_string(), false))
         },
         |_| -> Result<(String, bool), String> {

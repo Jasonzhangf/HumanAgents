@@ -72,8 +72,32 @@ pub(crate) const INTAKE_AGENT_ROLE_ROUTING_TABLE: &[IntakeAgentRoleRoutingRule] 
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IntakeFailoverRoleRoutingRule {
+    pub agent_role: ConsoleAgentRole,
+    pub role_key: &'static str,
+}
+
+// @table:decisions object=IntakeFailoverRoleRouting module=s10_provider_routing
+pub(crate) const INTAKE_FAILOVER_ROLE_ROUTING_TABLE: &[IntakeFailoverRoleRoutingRule] = &[
+    IntakeFailoverRoleRoutingRule { agent_role: ConsoleAgentRole::Ceo, role_key: "ceo" },
+    IntakeFailoverRoleRoutingRule { agent_role: ConsoleAgentRole::Explicit, role_key: "explicit" },
+    IntakeFailoverRoleRoutingRule { agent_role: ConsoleAgentRole::Implicit, role_key: "explicit" },
+    IntakeFailoverRoleRoutingRule { agent_role: ConsoleAgentRole::TechMaster, role_key: "explicit" },
+    IntakeFailoverRoleRoutingRule { agent_role: ConsoleAgentRole::Auditor, role_key: "explicit" },
+    IntakeFailoverRoleRoutingRule { agent_role: ConsoleAgentRole::Memory, role_key: "explicit" },
+    IntakeFailoverRoleRoutingRule { agent_role: ConsoleAgentRole::Patrol, role_key: "explicit" },
+];
+
+pub fn resolve_intake_failover_role_key(role: ConsoleAgentRole) -> Result<&'static str, String> {
+    appsdk_table_engine::find_rule(INTAKE_FAILOVER_ROLE_ROUTING_TABLE, |r| r.agent_role == role)
+        .map_err(str::to_string)?
+        .map(|r| r.role_key)
+        .ok_or_else(|| "INTAKE_FAILOVER_ROLE_ROUTING_TABLE missing agent role".to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FallbackProbePolicyRule {
-    pub is_ceo: bool,
+    pub role_key: &'static str,
     pub max_probes: usize,
     pub on_resolve_error: FallbackResolutionErrorAction,
 }
@@ -81,12 +105,62 @@ pub struct FallbackProbePolicyRule {
 // @table:decisions object=FallbackProbePolicy module=s10_provider_routing
 pub const FALLBACK_PROBE_POLICY_TABLE: &[FallbackProbePolicyRule] = &[
     FallbackProbePolicyRule {
-        is_ceo: true,
+        role_key: "ceo",
         max_probes: 16,
         on_resolve_error: FallbackResolutionErrorAction::SkipCandidateAndContinue,
     },
     FallbackProbePolicyRule {
-        is_ceo: false,
+        role_key: "explicit",
+        max_probes: 1,
+        on_resolve_error: FallbackResolutionErrorAction::ReturnError,
+    },
+    FallbackProbePolicyRule {
+        role_key: "implicit",
+        max_probes: 1,
+        on_resolve_error: FallbackResolutionErrorAction::ReturnError,
+    },
+    FallbackProbePolicyRule {
+        role_key: "tech_master",
+        max_probes: 1,
+        on_resolve_error: FallbackResolutionErrorAction::ReturnError,
+    },
+    FallbackProbePolicyRule {
+        role_key: "auditor",
+        max_probes: 1,
+        on_resolve_error: FallbackResolutionErrorAction::ReturnError,
+    },
+    FallbackProbePolicyRule {
+        role_key: "memory",
+        max_probes: 1,
+        on_resolve_error: FallbackResolutionErrorAction::ReturnError,
+    },
+    FallbackProbePolicyRule {
+        role_key: "patrol",
+        max_probes: 1,
+        on_resolve_error: FallbackResolutionErrorAction::ReturnError,
+    },
+    FallbackProbePolicyRule {
+        role_key: "task_review",
+        max_probes: 1,
+        on_resolve_error: FallbackResolutionErrorAction::ReturnError,
+    },
+    FallbackProbePolicyRule {
+        role_key: "memory_review",
+        max_probes: 1,
+        on_resolve_error: FallbackResolutionErrorAction::ReturnError,
+    },
+    FallbackProbePolicyRule {
+        role_key: "worker",
+        max_probes: 1,
+        on_resolve_error: FallbackResolutionErrorAction::ReturnError,
+    },
+    FallbackProbePolicyRule {
+        role_key: "reviewer",
+        max_probes: 1,
+        on_resolve_error: FallbackResolutionErrorAction::ReturnError,
+    },
+    FallbackProbePolicyRule {
+        role_key: "design",
         max_probes: 1,
         on_resolve_error: FallbackResolutionErrorAction::ReturnError,
     },
@@ -96,8 +170,7 @@ pub fn resolve_fallback_probe_policy_with_rules(
     rules: &[FallbackProbePolicyRule],
     role_key: &str,
 ) -> Result<FallbackProbePolicyRule, &'static str> {
-    let is_ceo = role_key == "ceo";
-    appsdk_table_engine::find_rule(rules, |r| r.is_ceo == is_ceo)?
+    appsdk_table_engine::find_rule(rules, |r| r.role_key == role_key)?
         .copied()
         .ok_or("TABLE_NO_MATCH")
 }

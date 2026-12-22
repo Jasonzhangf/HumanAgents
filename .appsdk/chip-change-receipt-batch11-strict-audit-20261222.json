@@ -1,0 +1,75 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch11-strict-audit-and-policy-tables-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-STRICT-AUDIT-AND-PROVIDER-POLICY-BATCH11",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-config/src/cli_flag_table.rs",
+    "crates/ha-config/src/ontology_table.rs",
+    "crates/ha-config/src/route_permission_table.rs",
+    "crates/ha-cua/src/engine.rs",
+    "crates/ha-cua/src/tables.rs",
+    "crates/ha-cua/tests/tables_whitebox.rs",
+    "crates/ha-operators/src/image_gen_op.rs",
+    "crates/ha-operators/src/provider_routing_op.rs",
+    "crates/ha-operators/src/subjects/s10_provider_routing/failover.rs",
+    "crates/ha-operators/src/subjects/s10_provider_routing/policy.rs",
+    "crates/ha-operators/src/subjects/s10_provider_routing/tests.rs",
+    "crates/ha-operators/tests/batch11_strict_table_audit_whitebox.rs",
+    "scripts/tools/table_tool.py",
+    "tests/release/batch11-strict-table-audit.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch11_strict_table_audit_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "udit-and-policy-tables-20261222/crates/ha-operators)\n   Compiling ha-store v0.1.0 (/Volumes/extension/worktrees/humanagent/batch11-strict-audit-and-policy-tables-20261222/crates/ha-store)\nerror[E0432]: unresolved import `ha_operators::subjects::s10_provider_routing::resolve_intake_failover_role_key`\n --> crates/ha-operators/tests/batch11_strict_table_audit_whitebox.rs:2:36\n  |\n2 |     resolve_fallback_probe_policy, resolve_intake_failover_role_key, FALLBACK_PROBE_POLICY_TABLE,\n  |                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `resolve_intake_failover_role_key` in `subjects::s10_provider_routing`\n\nerror[E0609]: no field `role_key` on type `&FallbackProbePolicyRule`\n  --> crates/ha-operators/tests/batch11_strict_table_audit_whitebox.rs:39:27\n   |\n39 |         .all(|rule| !rule.role_key.is_empty()));\n   |                           ^^^^^^^^ unknown field\n   |\n   = note: available fields are: `is_ceo`, `max_probes`, `on_resolve_error`\n\nSome errors have detailed explanations: E0432, E0609.\nFor more information about an error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"batch11_strict_table_audit_whitebox\") due to 2 previous errors\n",
+    "ran_at": "2026-12-22T15:31:58Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/batch11-strict-table-audit.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "nter_op\"\n          },\n          {\n            \"Object\": \"GraphCriticalWeight\",\n            \"State\": \"\",\n            \"Fact\": \"*\",\n            \"Op\": \"\",\n            \"Escalation\": \"\",\n            \"Source\": \"crates/ha-operators/src/project_center_op/graph_visual.rs:133\",\n            \"_module\": \"project_center_op\"\n          },\n          {\n            \"Object\": \"GraphEdgeVisualKind\",\n            \"Stat\n    \n    \n    null !== 0\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 0\n  actual: ~\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/batch11-strict-audit-and-policy-tables-20261222/tests/release/batch11-strict-table-audit.test.mjs:82:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n    Test.postRun (node:internal/test_runner/test:1173:19)\n    Test.run (node:internal/test_runner/test:1101:12)\n    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 0\n# fail 3\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 7467.275708\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T15:32:06Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch11_strict_table_audit_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest intake_failover_role_key_is_table_driven ... ok\ntest fallback_probe_policy_is_keyed_directly_by_role_key ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/batch11_strict_table_audit_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch11_strict_table_audit_whitebox-ae3cc66805fed645)\n",
+    "ran_at": "2026-12-22T15:45:30Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/batch11-strict-table-audit.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 11: table audit strict has zero errors and zero repo warnings\nok 1 - batch 11: table audit strict has zero errors and zero repo warnings\n  ---\n  duration_ms: 2176.591208\n  type: 'test'\n  ...\n# Subtest: batch 11: protocol metadata tables extract non-empty unique keys\nok 2 - batch 11: protocol metadata tables extract non-empty unique keys\n  ---\n  duration_ms: 781.561292\n  type: 'test'\n  ...\n# Subtest: batch 11: strict chip netlist remains clean and role policy is table-keyed\nok 3 - batch 11: strict chip netlist remains clean and role policy is table-keyed\n  ---\n  duration_ms: 4309.718542\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 7348.46375\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T15:45:37Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 643,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 276,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T15:45:40Z",
+  "bug_bound_at": "2026-12-22T15:32:11Z",
+  "verified_at": "2026-12-22T15:45:40Z"
+}
