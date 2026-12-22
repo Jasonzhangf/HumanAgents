@@ -224,6 +224,7 @@ struct DesignContinuePolicyRow {
     budget_mode: DesignBudgetContinueMode,
     design_op: DesignOp,
     was_approved: bool,
+    should_apply_transition: bool,
 }
 
 // @table:decisions module=design object=DesignContinuePolicy
@@ -233,36 +234,42 @@ const DESIGN_CONTINUE_POLICY_TABLE: &[DesignContinuePolicyRow] = &[
         budget_mode: DesignBudgetContinueMode::ReadyOverrideOrKeep,
         design_op: DesignOp::Start,
         was_approved: false,
+        should_apply_transition: true,
     },
     DesignContinuePolicyRow {
         status: DesignSessionStatus::Failed,
         budget_mode: DesignBudgetContinueMode::FailedAtLeastNextRound,
         design_op: DesignOp::Resume,
         was_approved: false,
+        should_apply_transition: true,
     },
     DesignContinuePolicyRow {
         status: DesignSessionStatus::Approved,
         budget_mode: DesignBudgetContinueMode::AddExtraToCompleted,
         design_op: DesignOp::Revise,
         was_approved: true,
+        should_apply_transition: true,
     },
     DesignContinuePolicyRow {
         status: DesignSessionStatus::Running,
         budget_mode: DesignBudgetContinueMode::AddExtraToCompleted,
         design_op: DesignOp::Resume,
         was_approved: false,
+        should_apply_transition: false,
     },
     DesignContinuePolicyRow {
         status: DesignSessionStatus::PausedForHuman,
         budget_mode: DesignBudgetContinueMode::AddExtraToCompleted,
         design_op: DesignOp::Resume,
         was_approved: false,
+        should_apply_transition: true,
     },
     DesignContinuePolicyRow {
         status: DesignSessionStatus::Stopped,
         budget_mode: DesignBudgetContinueMode::AddExtraToCompleted,
         design_op: DesignOp::Resume,
         was_approved: false,
+        should_apply_transition: true,
     },
 ];
 
@@ -273,6 +280,7 @@ pub struct DesignContinuePlan {
     pub next_round_budget: u32,
     pub design_op: DesignOp,
     pub was_approved: bool,
+    pub should_apply_transition: bool,
     pub status_message: String,
 }
 
@@ -331,6 +339,7 @@ pub fn plan_design_continue(
         next_round_budget,
         design_op: policy.design_op,
         was_approved: policy.was_approved,
+        should_apply_transition: policy.should_apply_transition,
         status_message,
     }
 }
