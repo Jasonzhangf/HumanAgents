@@ -1,5 +1,106 @@
+// @chip:circuit-pure
+use pipeline_runtime::operators::{cmp, logic, lut, mux};
 use super::*;
 
+type BudgetFailure = (&'static str, String);
+
+struct FinalPlanFinalizeInput {
+    keep_recent_steps: usize,
+    base_len: usize,
+    before_tokens: usize,
+    folded: bool,
+    through: Option<String>,
+    fold_receipt: Option<FoldCommitReceipt>,
+    prepared_layout: TurnLayout,
+    final_plan: BudgetStepPlan,
+    messages: Vec<ModelMessage>,
+}
+
+type FinalPlanActionFn = fn(FinalPlanFinalizeInput) -> LiveFoldedEvaluationPort;
+
+fn finalize_send_plan(input: FinalPlanFinalizeInput) -> LiveFoldedEvaluationPort {
+    LiveFoldedEvaluationPort {
+        settled: Some(AdmittedStepContextBudgetOutcome::Admitted {
+            plan: StepBudgetPlan::Normal {
+                folded: input.folded,
+            },
+            next_layout: Some(input.prepared_layout),
+            messages: input.messages,
+            force_stream: false,
+            clear_tools: false,
+            fold_receipt: input.fold_receipt,
+        }),
+        rotation: None,
+    }
+}
+
+fn finalize_rotate_checkpoint_plan(input: FinalPlanFinalizeInput) -> LiveFoldedEvaluationPort {
+    let reason = input
+        .final_plan
+        .reason
+        .unwrap_or(RotationReason::ContextThresholdExceeded);
+    LiveFoldedEvaluationPort {
+        settled: None,
+        rotation: Some(RotationCandidateState {
+            keep_recent_steps: input.keep_recent_steps,
+            base_len: input.base_len,
+            before_tokens: input.before_tokens,
+            through: input.through,
+            reason,
+            final_plan: input.final_plan,
+            messages: input.messages,
+        }),
+    }
+}
+
+fn finalize_reject_plan(input: FinalPlanFinalizeInput) -> LiveFoldedEvaluationPort {
+    LiveFoldedEvaluationPort {
+        settled: Some(AdmittedStepContextBudgetOutcome::Rejected {
+            code: "context.budget",
+            message: input
+                .final_plan
+                .message
+                .unwrap_or_else(|| "context budget rejected".into()),
+        }),
+        rotation: None,
+    }
+}
+
+fn finalize_unexpected_fold_plan(_input: FinalPlanFinalizeInput) -> LiveFoldedEvaluationPort {
+    LiveFoldedEvaluationPort {
+        settled: Some(AdmittedStepContextBudgetOutcome::Rejected {
+            code: "context.budget",
+            message: "unexpected fold action after folded stage evaluation".into(),
+        }),
+        rotation: None,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct StepBudgetPlanActionRule {
+    action: PlanAction,
+    finalize: FinalPlanActionFn,
+}
+
+// @table:decisions object=StepBudgetPlanAction module=s5_turn_context_plan
+const STEP_BUDGET_PLAN_ACTION_TABLE: &[StepBudgetPlanActionRule] = &[
+    StepBudgetPlanActionRule {
+        action: PlanAction::Send,
+        finalize: finalize_send_plan,
+    },
+    StepBudgetPlanActionRule {
+        action: PlanAction::RotateCheckpoint,
+        finalize: finalize_rotate_checkpoint_plan,
+    },
+    StepBudgetPlanActionRule {
+        action: PlanAction::Reject,
+        finalize: finalize_reject_plan,
+    },
+    StepBudgetPlanActionRule {
+        action: PlanAction::FoldHistory,
+        finalize: finalize_unexpected_fold_plan,
+    },
+];
 
 // ---------------------------------------------------------------------------
 // 6. Chip #3: S5StepContextBudgetPlan
@@ -25,41 +126,38 @@ pub struct StepContextBudgetContext<'a> {
 }
 
 #[derive(Debug, Clone)]
-pub enum LiveFoldedEvaluationPort {
-    Rejected {
-        code: &'static str,
-        message: String,
-    },
-    NormalSend {
-        folded: bool,
-        prepared_layout: TurnLayout,
-        messages: Vec<ModelMessage>,
-        fold_receipt: Option<FoldCommitReceipt>,
-    },
-    NeedsRotation {
-        keep_recent_steps: usize,
-        base_len: usize,
-        before_tokens: usize,
-        through: Option<String>,
-        reason: RotationReason,
-        final_plan: BudgetStepPlan,
-        messages: Vec<ModelMessage>,
-    },
+pub struct RotationCandidateState {
+    pub keep_recent_steps: usize,
+    pub base_len: usize,
+    pub before_tokens: usize,
+    pub through: Option<String>,
+    pub reason: RotationReason,
+    pub final_plan: BudgetStepPlan,
+    pub messages: Vec<ModelMessage>,
 }
 
 #[derive(Debug, Clone)]
-pub enum SlicedRotationWindowPort {
-    PassThrough(AdmittedStepContextBudgetOutcome),
-    NeedsAuxiliaryFit {
-        keep_recent_steps: usize,
-        summary_end: usize,
-        before_tokens: usize,
-        through: Option<String>,
-        reason: RotationReason,
-        retained_steps: usize,
-        retained: Vec<ModelMessage>,
-        messages: Vec<ModelMessage>,
-    },
+pub struct LiveFoldedEvaluationPort {
+    pub settled: Option<AdmittedStepContextBudgetOutcome>,
+    pub rotation: Option<RotationCandidateState>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AuxiliaryFitCandidateState {
+    pub keep_recent_steps: usize,
+    pub summary_end: usize,
+    pub before_tokens: usize,
+    pub through: Option<String>,
+    pub reason: RotationReason,
+    pub retained_steps: usize,
+    pub retained: Vec<ModelMessage>,
+    pub messages: Vec<ModelMessage>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SlicedRotationWindowPort {
+    pub settled: Option<AdmittedStepContextBudgetOutcome>,
+    pub aux_fit: Option<AuxiliaryFitCandidateState>,
 }
 
 #[derive(Debug, Clone)]
@@ -78,10 +176,10 @@ pub enum AdmittedStepContextBudgetOutcome {
     },
 }
 
-fn evaluate_live_and_folded_window(
+fn evaluate_live_and_folded_inner(
     ctx: &StepContextBudgetContext<'_>,
     req: StepContextBudgetRequest,
-) -> Result<LiveFoldedEvaluationPort, String> {
+) -> Result<LiveFoldedEvaluationPort, BudgetFailure> {
     let budget_policy = ctx
         .budget
         .policy(req.checkpoint_interval_steps, req.keep_recent_steps);
@@ -89,7 +187,7 @@ fn evaluate_live_and_folded_window(
     let mut messages = ctx.initial_messages.to_vec();
     let mut prepared = ctx.initial_layout.clone();
 
-    let mut deferred = match append_preloaded_swarm_inputs_pure(
+    let deferred = append_preloaded_swarm_inputs_pure(
         ctx.task_id,
         ctx.preloaded_inputs,
         ctx.tail_last_seq,
@@ -97,23 +195,15 @@ fn evaluate_live_and_folded_window(
         &mut messages,
         ctx.budget,
         ctx.prompt,
-    ) {
-        Ok(cost) => cost,
-        Err(err) => {
-            return Ok(LiveFoldedEvaluationPort::Rejected {
-                code: "context.input_source",
-                message: err.to_string(),
-            });
-        }
-    };
+    )
+    .map_err(|err| ("context.input_source", err.to_string()))?;
 
     let steps_since_ckpt = ctx.initial_layout.steps_since_checkpoint(&messages[..base_len]);
-    let resume_tokens = ctx
-        .initial_layout
-        .resume_message()
-        .map_or(0, |m| ctx.budget.tokens_with_prompt(&[], Some(m)) - ctx.budget.tokens(&[]));
+    let resume_tokens = ctx.initial_layout.resume_message().map_or(0, |m| {
+        ctx.budget.tokens_with_prompt(&[], Some(m)) - ctx.budget.tokens(&[])
+    });
 
-    let initial_plan = match eval_messages_with_cursor(
+    let initial_plan = eval_messages_with_cursor(
         &budget_policy,
         Stage::Live,
         prepared.token_cursor,
@@ -123,118 +213,166 @@ fn evaluate_live_and_folded_window(
         ctx.budget.tools_tokens() + deferred + resume_tokens,
         &messages,
         ctx.prompt,
-    ) {
-        Ok(p) => p,
-        Err(err) => {
-            return Ok(LiveFoldedEvaluationPort::Rejected {
-                code: "context.budget",
-                message: err.to_string(),
-            });
-        }
-    };
+    )
+    .map_err(|err| ("context.budget", err.to_string()))?;
+
     let before = initial_plan.estimated_tokens;
     prepared.token_cursor = initial_plan.next_cursor;
-    let mut folded = false;
-    let mut through: Option<String> = None;
-    let mut fold_receipt: Option<FoldCommitReceipt> = None;
 
-    let final_plan = match initial_plan.action {
-        PlanAction::FoldHistory => {
-            through = ctx
+    let (folded, through, fold_receipt, final_plan) = mux::mux2_lazy(
+        cmp::eq(initial_plan.action, PlanAction::FoldHistory),
+        (initial_plan, &mut prepared, &mut messages),
+        |(_, prep, msgs)| -> Result<(bool, Option<String>, Option<FoldCommitReceipt>, BudgetStepPlan), BudgetFailure> {
+            let folded_through = ctx
                 .initial_layout
-                .fold_history(ctx.snap, &mut messages)
+                .fold_history(ctx.snap, msgs)
                 .map(str::to_string);
-            folded = true;
-            if deferred > 0 {
-                deferred = match append_preloaded_swarm_inputs_pure(
-                    ctx.task_id,
-                    ctx.preloaded_inputs,
-                    ctx.tail_last_seq,
-                    &mut prepared,
-                    &mut messages,
-                    ctx.budget,
-                    ctx.prompt,
-                ) {
-                    Ok(cost) => cost,
-                    Err(err) => {
-                        return Ok(LiveFoldedEvaluationPort::Rejected {
-                            code: "context.input_source",
-                            message: err.to_string(),
-                        });
-                    }
-                };
-            }
-            let recheck = match eval_messages_with_cursor(
+            let next_deferred = mux::mux2_lazy(
+                cmp::gt(deferred, 0),
+                (&mut *prep, &mut *msgs),
+                |(p, m)| {
+                    append_preloaded_swarm_inputs_pure(
+                        ctx.task_id,
+                        ctx.preloaded_inputs,
+                        ctx.tail_last_seq,
+                        p,
+                        m,
+                        ctx.budget,
+                        ctx.prompt,
+                    )
+                    .map_err(|err| ("context.input_source", err.to_string()))
+                },
+                |_| Ok(deferred),
+            )?;
+            let recheck = eval_messages_with_cursor(
                 &budget_policy,
                 Stage::Folded,
                 TokenCursor::default(),
                 true,
-                prepared.frozen_len,
+                prep.frozen_len,
                 steps_since_ckpt,
-                ctx.budget.tools_tokens() + deferred + resume_tokens,
-                &messages,
+                ctx.budget.tools_tokens() + next_deferred + resume_tokens,
+                msgs,
                 ctx.prompt,
-            ) {
-                Ok(p) => p,
-                Err(err) => {
-                    return Ok(LiveFoldedEvaluationPort::Rejected {
-                        code: "context.budget",
-                        message: err.to_string(),
-                    });
-                }
-            };
-            prepared.token_cursor = recheck.next_cursor;
-            if recheck.action == PlanAction::Send {
-                if let Err(err) = ctx.budget.require_final(recheck.estimated_tokens) {
-                    return Ok(LiveFoldedEvaluationPort::Rejected {
-                        code: "context.budget",
-                        message: err.message,
-                    });
-                }
-                fold_receipt = Some(build_fold_commit_receipt_pure(
-                    ctx.snap,
-                    ctx.initial_layout.history_boundary,
-                    ctx.initial_layout.has_handoff,
-                    before,
-                    recheck.estimated_tokens,
-                    through.as_deref(),
-                ));
-            }
-            recheck
-        }
-        _ => initial_plan,
-    };
+            )
+            .map_err(|err| ("context.budget", err.to_string()))?;
+            prep.token_cursor = recheck.next_cursor;
+            let receipt = mux::mux2_lazy(
+                cmp::eq(recheck.action, PlanAction::Send),
+                recheck.estimated_tokens,
+                |est| -> Result<Option<FoldCommitReceipt>, BudgetFailure> {
+                    ctx.budget
+                        .require_final(est)
+                        .map_err(|err| ("context.budget", err.message))?;
+                    Ok(Some(build_fold_commit_receipt_pure(
+                        ctx.snap,
+                        ctx.initial_layout.history_boundary,
+                        ctx.initial_layout.has_handoff,
+                        before,
+                        est,
+                        folded_through.as_deref(),
+                    )))
+                },
+                |_| Ok(None),
+            )?;
+            Ok((true, folded_through, receipt, recheck))
+        },
+        |(plan, _, _)| Ok((false, None, None, plan)),
+    )?;
 
-    match final_plan.action {
-        PlanAction::Send => Ok(LiveFoldedEvaluationPort::NormalSend {
-            folded,
-            prepared_layout: prepared,
-            messages,
-            fold_receipt,
+    let rule = lut::lookup_unique(STEP_BUDGET_PLAN_ACTION_TABLE, |r| {
+        cmp::eq(r.action, final_plan.action)
+    })
+    .map_err(|code| ("context.budget", code.to_string()))?;
+
+    Ok((rule.finalize)(FinalPlanFinalizeInput {
+        keep_recent_steps: req.keep_recent_steps,
+        base_len,
+        before_tokens: before,
+        folded,
+        through,
+        fold_receipt,
+        prepared_layout: prepared,
+        final_plan,
+        messages,
+    }))
+}
+
+fn evaluate_live_and_folded_window(
+    ctx: &StepContextBudgetContext<'_>,
+    req: StepContextBudgetRequest,
+) -> Result<LiveFoldedEvaluationPort, String> {
+    Ok(
+        evaluate_live_and_folded_inner(ctx, req).unwrap_or_else(|(code, message)| {
+            LiveFoldedEvaluationPort {
+                settled: Some(AdmittedStepContextBudgetOutcome::Rejected { code, message }),
+                rotation: None,
+            }
         }),
-        PlanAction::RotateCheckpoint => {
-            let reason = final_plan
-                .reason
-                .unwrap_or(RotationReason::ContextThresholdExceeded);
-            Ok(LiveFoldedEvaluationPort::NeedsRotation {
-                keep_recent_steps: req.keep_recent_steps,
-                base_len,
-                before_tokens: before,
-                through,
-                reason,
-                final_plan,
-                messages,
-            })
-        }
-        PlanAction::Reject => Ok(LiveFoldedEvaluationPort::Rejected {
-            code: "context.budget",
-            message: final_plan
-                .message
-                .unwrap_or_else(|| "context budget rejected".into()),
-        }),
-        PlanAction::FoldHistory => Ok(LiveFoldedEvaluationPort::Rejected {
-            code: "context.budget",
-            message: "unexpected fold action after folded stage evaluation".into(),
+    )
+}
+
+fn slice_rotation_candidate(
+    ctx: &StepContextBudgetContext<'_>,
+    mut cand: RotationCandidateState,
+) -> SlicedRotationWindowPort {
+    let live_end = cand
+        .base_len
+        .max(ctx.initial_layout.frozen_len)
+        .min(cand.messages.len());
+    let summary_end = cand
+        .final_plan
+        .retain_from_idx
+        .unwrap_or(live_end)
+        .max(ctx.initial_layout.frozen_len)
+        .min(live_end);
+
+    let mut tail = cand.messages.split_off(summary_end);
+    tail.truncate(live_end - summary_end);
+    let retained_steps = tail
+        .iter()
+        .filter(|m| cmp::eq(m.role, MessageRole::Assistant))
+        .count();
+    let retained: Vec<ModelMessage> = tail
+        .into_iter()
+        .enumerate()
+        .filter(|(offset, msg)| {
+            logic::or(
+                cmp::ne(msg.role, MessageRole::User),
+                ctx.initial_layout
+                    .inbox
+                    .directed_positions
+                    .contains(&(summary_end + offset)),
+            )
+        })
+        .map(|(_, msg)| msg)
+        .collect();
+
+    cand.messages.push(ModelMessage {
+        role: MessageRole::User,
+        content: format!(
+            "{}\n\n[强制约束] 本次请求仅用于轮内压缩摘要，严禁调用任何工具（即使工具列表存在，也必须保持 tool_calls 为空），只输出纯文本压缩交接内容。",
+            build_live_turn_compaction_instruction(
+                &ctx.initial_layout.latest_instruction,
+                &ctx.snap.checkpoints,
+            )
+        ),
+        images: Vec::new(),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+    });
+
+    SlicedRotationWindowPort {
+        settled: None,
+        aux_fit: Some(AuxiliaryFitCandidateState {
+            keep_recent_steps: cand.keep_recent_steps,
+            summary_end,
+            before_tokens: cand.before_tokens,
+            through: cand.through,
+            reason: cand.reason,
+            retained_steps,
+            retained,
+            messages: cand.messages,
         }),
     }
 }
@@ -243,179 +381,90 @@ fn slice_checkpoint_rotation_window(
     ctx: &StepContextBudgetContext<'_>,
     eval_port: LiveFoldedEvaluationPort,
 ) -> Result<SlicedRotationWindowPort, String> {
-    match eval_port {
-        LiveFoldedEvaluationPort::Rejected { code, message } => Ok(
-            SlicedRotationWindowPort::PassThrough(AdmittedStepContextBudgetOutcome::Rejected {
-                code,
-                message,
-            }),
-        ),
-        LiveFoldedEvaluationPort::NormalSend {
-            folded,
-            prepared_layout,
-            messages,
-            fold_receipt,
-        } => Ok(SlicedRotationWindowPort::PassThrough(
-            AdmittedStepContextBudgetOutcome::Admitted {
-                plan: StepBudgetPlan::Normal { folded },
-                next_layout: Some(prepared_layout),
-                messages,
-                force_stream: false,
-                clear_tools: false,
-                fold_receipt,
-            },
-        )),
-        LiveFoldedEvaluationPort::NeedsRotation {
-            keep_recent_steps,
-            base_len,
-            before_tokens,
-            through,
-            reason,
-            final_plan,
-            mut messages,
-        } => {
-            let live_end = base_len
-                .max(ctx.initial_layout.frozen_len)
-                .min(messages.len());
-            let summary_end = final_plan
-                .retain_from_idx
-                .unwrap_or(live_end)
-                .max(ctx.initial_layout.frozen_len)
-                .min(live_end);
-
-            let mut tail = messages.split_off(summary_end);
-            tail.truncate(live_end - summary_end);
-            let retained_steps = tail
-                .iter()
-                .filter(|m| m.role == MessageRole::Assistant)
-                .count();
-            let retained: Vec<ModelMessage> = tail
-                .into_iter()
-                .enumerate()
-                .filter(|(offset, msg)| {
-                    msg.role != MessageRole::User
-                        || ctx
-                            .initial_layout
-                            .inbox
-                            .directed_positions
-                            .contains(&(summary_end + offset))
-                })
-                .map(|(_, msg)| msg)
-                .collect();
-
-            messages.push(ModelMessage {
-                role: MessageRole::User,
-                content: format!(
-                    "{}\n\n[强制约束] 本次请求仅用于轮内压缩摘要，严禁调用任何工具（即使工具列表存在，也必须保持 tool_calls 为空），只输出纯文本压缩交接内容。",
-                    build_live_turn_compaction_instruction(
-                        &ctx.initial_layout.latest_instruction,
-                        &ctx.snap.checkpoints,
-                    )
-                ),
-                images: Vec::new(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            });
-
-            Ok(SlicedRotationWindowPort::NeedsAuxiliaryFit {
-                keep_recent_steps,
-                summary_end,
-                before_tokens,
-                through,
-                reason,
-                retained_steps,
-                retained,
-                messages,
-            })
-        }
-    }
+    eval_port
+        .settled
+        .map(|out| SlicedRotationWindowPort {
+            settled: Some(out),
+            aux_fit: None,
+        })
+        .or_else(|| {
+            eval_port
+                .rotation
+                .map(|cand| slice_rotation_candidate(ctx, cand))
+        })
+        .ok_or_else(|| "missing live/folded step budget evaluation port state".to_string())
 }
 
-fn fit_auxiliary_compaction_prompt(
+fn fit_auxiliary_compaction_inner(
     ctx: &StepContextBudgetContext<'_>,
-    sliced: SlicedRotationWindowPort,
-) -> Result<AdmittedStepContextBudgetOutcome, String> {
-    match sliced {
-        SlicedRotationWindowPort::PassThrough(out) => Ok(out),
-        SlicedRotationWindowPort::NeedsAuxiliaryFit {
-            keep_recent_steps,
-            summary_end,
-            before_tokens,
-            through,
-            reason,
-            retained_steps,
-            retained,
-            mut messages,
-        } => {
-            let aux_policy = ctx.budget.policy(0, keep_recent_steps);
-            let mut aux_plan = match eval_messages_with_cursor(
-                &aux_policy,
-                Stage::Auxiliary,
-                TokenCursor::default(),
-                true,
-                ctx.initial_layout.frozen_len,
-                0,
-                ctx.budget.tools_tokens(),
-                &messages,
-                None,
-            ) {
-                Ok(p) => p,
-                Err(err) => {
-                    return Ok(AdmittedStepContextBudgetOutcome::Rejected {
-                        code: "context.budget",
-                        message: err.to_string(),
-                    });
-                }
-            };
+    mut cand: AuxiliaryFitCandidateState,
+) -> Result<AdmittedStepContextBudgetOutcome, BudgetFailure> {
+    let aux_policy = ctx.budget.policy(0, cand.keep_recent_steps);
+    let initial_aux_plan = eval_messages_with_cursor(
+        &aux_policy,
+        Stage::Auxiliary,
+        TokenCursor::default(),
+        true,
+        ctx.initial_layout.frozen_len,
+        0,
+        ctx.budget.tools_tokens(),
+        &cand.messages,
+        None,
+    )
+    .map_err(|err| ("context.budget", err.to_string()))?;
 
-            for &chars in ctx.policy.auxiliary_excerpt_ladder {
-                if aux_plan.action != PlanAction::Reject {
-                    break;
-                }
-                if let Err(err) =
-                    excerpt_work(&mut messages[ctx.initial_layout.frozen_len..summary_end], chars)
-                {
-                    return Ok(AdmittedStepContextBudgetOutcome::Rejected {
-                        code: "context.budget",
-                        message: err.to_string(),
-                    });
-                }
-                aux_plan = match eval_messages_with_cursor(
-                    &aux_policy,
-                    Stage::Auxiliary,
-                    TokenCursor::default(),
-                    true,
-                    ctx.initial_layout.frozen_len,
-                    0,
-                    ctx.budget.tools_tokens(),
-                    &messages,
-                    None,
-                ) {
-                    Ok(p) => p,
-                    Err(err) => {
-                        return Ok(AdmittedStepContextBudgetOutcome::Rejected {
-                            code: "context.budget",
-                            message: err.to_string(),
-                        });
-                    }
-                };
-            }
+    let final_aux_plan = ctx
+        .policy
+        .auxiliary_excerpt_ladder
+        .iter()
+        .copied()
+        .try_fold(
+            initial_aux_plan,
+            |plan, chars| -> Result<BudgetStepPlan, BudgetFailure> {
+                mux::mux2_lazy(
+                    cmp::eq(plan.action, PlanAction::Reject),
+                    (plan, &mut cand.messages),
+                    |(_, msgs)| {
+                        excerpt_work(
+                            &mut msgs[ctx.initial_layout.frozen_len..cand.summary_end],
+                            chars,
+                        )
+                        .map_err(|err| ("context.budget", err.to_string()))?;
+                        eval_messages_with_cursor(
+                            &aux_policy,
+                            Stage::Auxiliary,
+                            TokenCursor::default(),
+                            true,
+                            ctx.initial_layout.frozen_len,
+                            0,
+                            ctx.budget.tools_tokens(),
+                            msgs,
+                            None,
+                        )
+                        .map_err(|err| ("context.budget", err.to_string()))
+                    },
+                    |(p, _)| Ok(p),
+                )
+            },
+        )?;
 
-            if aux_plan.action == PlanAction::Reject {
-                return Ok(AdmittedStepContextBudgetOutcome::Rejected {
-                    code: "context.budget",
-                    message: aux_plan
-                        .message
-                        .unwrap_or_else(|| "auxiliary summary exceeds context budget".into()),
-                });
-            }
-
+    mux::mux2_lazy(
+        cmp::eq(final_aux_plan.action, PlanAction::Reject),
+        (final_aux_plan, cand.messages, cand.through, cand.retained),
+        |(plan, _, _, _)| {
+            Err((
+                "context.budget",
+                plan.message
+                    .unwrap_or_else(|| "auxiliary summary exceeds context budget".into()),
+            ))
+        },
+        |(_, messages, through, retained)| {
             Ok(AdmittedStepContextBudgetOutcome::Admitted {
                 plan: StepBudgetPlan::RotateCheckpoint(PendingCheckpointRotation {
-                    before: before_tokens,
+                    before: cand.before_tokens,
                     through,
-                    reason,
-                    retained_steps,
+                    reason: cand.reason,
+                    retained_steps: cand.retained_steps,
                     retained,
                 }),
                 next_layout: None,
@@ -424,8 +473,24 @@ fn fit_auxiliary_compaction_prompt(
                 clear_tools: false,
                 fold_receipt: None,
             })
-        }
-    }
+        },
+    )
+}
+
+fn fit_auxiliary_compaction_prompt(
+    ctx: &StepContextBudgetContext<'_>,
+    sliced: SlicedRotationWindowPort,
+) -> Result<AdmittedStepContextBudgetOutcome, String> {
+    sliced
+        .settled
+        .or_else(|| {
+            sliced.aux_fit.map(|cand| {
+                fit_auxiliary_compaction_inner(ctx, cand).unwrap_or_else(|(code, message)| {
+                    AdmittedStepContextBudgetOutcome::Rejected { code, message }
+                })
+            })
+        })
+        .ok_or_else(|| "missing sliced checkpoint rotation window port state".to_string())
 }
 
 /// Compile-time validated pure circuit #3: evaluates live/folded step context token budget,

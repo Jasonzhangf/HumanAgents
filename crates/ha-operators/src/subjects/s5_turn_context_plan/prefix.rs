@@ -1,5 +1,198 @@
+// @chip:circuit-pure
+use pipeline_runtime::operators::{cmp, logic, lut, mux};
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DirectiveSourceFieldRule {
+    entry_kind: &'static str,
+    field_key: &'static str,
+}
+
+// @table:decisions object=TurnDirectiveJournalSource module=s5_turn_context_plan
+const DIRECTIVE_SOURCE_FIELD_TABLE: &[DirectiveSourceFieldRule] = &[
+    DirectiveSourceFieldRule {
+        entry_kind: "task.created",
+        field_key: "directive",
+    },
+    DirectiveSourceFieldRule {
+        entry_kind: "task.updated",
+        field_key: "directive",
+    },
+    DirectiveSourceFieldRule {
+        entry_kind: "task.input",
+        field_key: "text",
+    },
+];
+
+type WarmPrefixLockEvalFn = fn(usize, &[ModelMessage], Option<&InboxNotices>) -> Option<usize>;
+
+fn eval_exact_prefix_len(
+    composed_prefix_len: usize,
+    _cached_messages: &[ModelMessage],
+    _inbox: Option<&InboxNotices>,
+) -> Option<usize> {
+    Some(composed_prefix_len)
+}
+
+fn eval_detect_locked_base_len(
+    _composed_prefix_len: usize,
+    cached_messages: &[ModelMessage],
+    inbox: Option<&InboxNotices>,
+) -> Option<usize> {
+    detect_locked_base_prefix_len(cached_messages, inbox)
+}
+
+fn eval_no_match_prefix_len(
+    _composed_prefix_len: usize,
+    _cached_messages: &[ModelMessage],
+    _inbox: Option<&InboxNotices>,
+) -> Option<usize> {
+    None
+}
+
+#[derive(Clone, Copy)]
+struct WarmPrefixLockExecRule {
+    strategy: WarmPrefixLockStrategy,
+    eval_fn: WarmPrefixLockEvalFn,
+}
+
+// @table:decisions object=WarmPrefixLockExecution module=s5_turn_context_plan
+const WARM_PREFIX_LOCK_EXEC_TABLE: &[WarmPrefixLockExecRule] = &[
+    WarmPrefixLockExecRule {
+        strategy: WarmPrefixLockStrategy::ExactPrefix,
+        eval_fn: eval_exact_prefix_len,
+    },
+    WarmPrefixLockExecRule {
+        strategy: WarmPrefixLockStrategy::DetectLockedBase,
+        eval_fn: eval_detect_locked_base_len,
+    },
+    WarmPrefixLockExecRule {
+        strategy: WarmPrefixLockStrategy::NoMatch,
+        eval_fn: eval_no_match_prefix_len,
+    },
+];
+
+type CachedResumeReconcileFn = fn(
+    &mut ComposedPrefixAndHandoffPort,
+    CachedLiveTurnContext,
+    Option<usize>,
+    usize,
+) -> (usize, Vec<ModelMessage>, bool, Option<InboxNotices>);
+
+fn apply_cached_resume_continue(
+    prefix: &mut ComposedPrefixAndHandoffPort,
+    mut cached: CachedLiveTurnContext,
+    locked_prefix_len: Option<usize>,
+    seen: usize,
+) -> (usize, Vec<ModelMessage>, bool, Option<InboxNotices>) {
+    let split_at = locked_prefix_len.unwrap_or(prefix.messages.len());
+    prefix.layout.seen_goal_patch_seq = cached.seen_goal_patch_seq;
+    prefix.layout.folded_goal_patch_seq = cached.folded_goal_patch_seq;
+    let live = cached.messages.split_off(split_at);
+    prefix.messages = cached.messages;
+    prefix.layout.frozen_len = split_at;
+    (seen, live, true, cached.inbox)
+}
+
+fn apply_cached_resume_refresh(
+    prefix: &mut ComposedPrefixAndHandoffPort,
+    cached: CachedLiveTurnContext,
+    _locked_prefix_len: Option<usize>,
+    _seen: usize,
+) -> (usize, Vec<ModelMessage>, bool, Option<InboxNotices>) {
+    let first_assistant = cached
+        .messages
+        .iter()
+        .position(|m| cmp::eq(m.role, MessageRole::Assistant))
+        .unwrap_or(cached.messages.len());
+    let prefix_len = prefix.messages.len();
+    let has_inbox = cmp::is_some(&cached.inbox);
+    mux::mux2_lazy(
+        has_inbox,
+        (cached.messages, cached.inbox),
+        |(msgs, inbox_opt)| {
+            let mut live = Vec::new();
+            let next_inbox = inbox_opt.map(|mut inbox| {
+                let mut directed = Vec::new();
+                inbox.leading.retain_mut(|position| {
+                    let valid_notice = msgs[..first_assistant]
+                        .get(*position)
+                        .filter(|notice| cmp::eq(notice.role, MessageRole::User))
+                        .cloned();
+                    let keep = cmp::is_some(&valid_notice);
+                    valid_notice.into_iter().for_each(|notice| {
+                        let next = prefix_len + live.len();
+                        let is_directed = inbox.directed_positions.contains(position);
+                        mux::mux2_lazy(
+                            is_directed,
+                            &mut directed,
+                            |dir| dir.push(next),
+                            |_| {},
+                        );
+                        *position = next;
+                        live.push(notice);
+                    });
+                    keep
+                });
+                for (index, message) in msgs
+                    .into_iter()
+                    .enumerate()
+                    .skip(first_assistant)
+                    .filter(|(idx, _)| logic::not(inbox.rebuilt_positions.contains(idx)))
+                {
+                    let is_directed = inbox.directed_positions.contains(&index);
+                    let next = prefix_len + live.len();
+                    mux::mux2_lazy(
+                        is_directed,
+                        &mut directed,
+                        |dir| dir.push(next),
+                        |_| {},
+                    );
+                    live.push(message);
+                }
+                inbox.directed_positions = directed;
+                inbox.rebuilt_positions.clear();
+                inbox
+            });
+            (0, live, false, next_inbox)
+        },
+        |(msgs, _)| {
+            let live: Vec<ModelMessage> = msgs.into_iter().skip(first_assistant).collect();
+            (0, live, false, None)
+        },
+    )
+}
+
+fn apply_cached_resume_rebuild(
+    _prefix: &mut ComposedPrefixAndHandoffPort,
+    cached: CachedLiveTurnContext,
+    _locked_prefix_len: Option<usize>,
+    _seen: usize,
+) -> (usize, Vec<ModelMessage>, bool, Option<InboxNotices>) {
+    (0, Vec::new(), false, cached.inbox)
+}
+
+#[derive(Clone, Copy)]
+struct CachedResumeReconcileRule {
+    resume_mode: Resume,
+    apply_fn: CachedResumeReconcileFn,
+}
+
+// @table:decisions object=CachedLiveResumeReconcile module=s5_turn_context_plan
+const CACHED_RESUME_RECONCILE_TABLE: &[CachedResumeReconcileRule] = &[
+    CachedResumeReconcileRule {
+        resume_mode: Resume::Continue,
+        apply_fn: apply_cached_resume_continue,
+    },
+    CachedResumeReconcileRule {
+        resume_mode: Resume::Refresh,
+        apply_fn: apply_cached_resume_refresh,
+    },
+    CachedResumeReconcileRule {
+        resume_mode: Resume::Rebuild,
+        apply_fn: apply_cached_resume_rebuild,
+    },
+];
 
 // ---------------------------------------------------------------------------
 // 4. Chip #1: S5TurnContextPrefixAndResumePlan
@@ -56,41 +249,56 @@ fn resolve_turn_directive_from_journal(
 ) -> Result<ResolvedTurnDirectivePort, String> {
     let recipient = ctx.snap.agent_key.as_deref().unwrap_or(ctx.holder);
     let directive_source = ctx.journal_entries.iter().find(|e| {
-        let key = match e.kind.as_str() {
-            "task.created" | "task.updated" => "directive",
-            "task.input" => "text",
-            _ => return false,
-        };
-        e.data
-            .get(key)
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
+        appsdk_table_engine::find_rule(DIRECTIVE_SOURCE_FIELD_TABLE, |r| {
+            cmp::eq(r.entry_kind, e.kind.as_str())
+        })
+        .ok()
+        .flatten()
+        .and_then(|rule| e.data.get(rule.field_key).and_then(Value::as_str))
+        .is_some_and(|s| logic::not(s.trim().is_empty()))
     });
     let is_live_input_directive = directive_source
         .filter(|e| {
-            e.kind == "task.input"
-                && e.data.get("text").and_then(Value::as_str) == Some(ctx.snap.directive.as_str())
+            logic::and(
+                cmp::eq(e.kind.as_str(), "task.input"),
+                cmp::eq(
+                    e.data.get("text").and_then(Value::as_str),
+                    Some(ctx.snap.directive.as_str()),
+                ),
+            )
         })
         .map(task_input_spec)
         .transpose()
         .map_err(|e| e.to_string())?
         .is_some_and(|spec| spec.live_delivery);
 
-    let directive = if is_live_input_directive {
-        String::new()
-    } else if directive_source.is_some_and(|e| {
-        let key = if e.kind == "task.input" {
-            "text"
-        } else {
-            "directive"
-        };
-        e.data.get(key).and_then(Value::as_str) == Some(ctx.snap.directive.as_str())
-            && legacy_mail_wake_pure(e, ctx.snap.directive.trim(), recipient, ctx.mail_history)
-    }) {
-        ctx.policy.legacy_wake_notice.to_owned()
-    } else {
-        ctx.snap.directive.clone()
-    };
+    let is_legacy_wake_directive = logic::and(
+        logic::not(is_live_input_directive),
+        directive_source.is_some_and(|e| {
+            let key = mux::mux2(cmp::eq(e.kind.as_str(), "task.input"), "text", "directive");
+            logic::and(
+                cmp::eq(
+                    e.data.get(key).and_then(Value::as_str),
+                    Some(ctx.snap.directive.as_str()),
+                ),
+                legacy_mail_wake_pure(e, ctx.snap.directive.trim(), recipient, ctx.mail_history),
+            )
+        }),
+    );
+
+    let directive = mux::mux2_lazy(
+        is_live_input_directive,
+        (),
+        |_| String::new(),
+        |_| {
+            mux::mux2_lazy(
+                is_legacy_wake_directive,
+                ctx,
+                |c| c.policy.legacy_wake_notice.to_owned(),
+                |c| c.snap.directive.clone(),
+            )
+        },
+    );
 
     Ok(ResolvedTurnDirectivePort {
         has_candidate_tail: req.has_candidate_tail,
@@ -103,29 +311,39 @@ pub(super) fn format_folded_directive_with_goal_patches(
     patches: &[ha_types::GoalPatchEntry],
     through_seq: u64,
 ) -> String {
-    if through_seq == 0 || patches.is_empty() {
-        return base_directive.to_owned();
-    }
-    let mut selected: Vec<&ha_types::GoalPatchEntry> = patches
-        .iter()
-        .filter(|p| p.patch_seq <= through_seq)
-        .collect();
-    if selected.is_empty() {
-        return base_directive.to_owned();
-    }
-    selected.sort_by_key(|p| p.patch_seq);
-    let mut block = format!(
-        "<folded-goal-patches through-seq=\"{through_seq}\">\n以下补充/变更已合入本任务目标（与原目标冲突处以编号更大的补充为准）："
-    );
-    for p in selected {
-        block.push_str(&format!("\n- [Patch #{} @ {}] {}", p.patch_seq, p.ts, p.text));
-    }
-    block.push_str("\n</folded-goal-patches>");
-    if base_directive.trim().is_empty() {
-        block
-    } else {
-        format!("{base_directive}\n\n{block}")
-    }
+    let active = logic::and(cmp::gt(through_seq, 0), logic::not(patches.is_empty()));
+    mux::mux2_lazy(
+        active,
+        (),
+        |_| {
+            let mut selected: Vec<&ha_types::GoalPatchEntry> = patches
+                .iter()
+                .filter(|p| cmp::le(p.patch_seq, through_seq))
+                .collect();
+            mux::mux2_lazy(
+                selected.is_empty(),
+                &mut selected,
+                |_| base_directive.to_owned(),
+                |items| {
+                    items.sort_by_key(|p| p.patch_seq);
+                    let mut block = format!(
+                        "<folded-goal-patches through-seq=\"{through_seq}\">\n以下补充/变更已合入本任务目标（与原目标冲突处以编号更大的补充为准）："
+                    );
+                    for p in items.iter() {
+                        block.push_str(&format!("\n- [Patch #{} @ {}] {}", p.patch_seq, p.ts, p.text));
+                    }
+                    block.push_str("\n</folded-goal-patches>");
+                    mux::mux2_lazy(
+                        base_directive.trim().is_empty(),
+                        block,
+                        |b| b,
+                        |b| format!("{base_directive}\n\n{b}"),
+                    )
+                },
+            )
+        },
+        |_| base_directive.to_owned(),
+    )
 }
 
 fn compose_frozen_prefix_and_handoff(
@@ -135,23 +353,29 @@ fn compose_frozen_prefix_and_handoff(
     let (prefix_rules, _) = turn_sections();
     let mut layers = Layers::default();
     layers.put(Layer::System, ctx.static_system_prompt.clone(), vec![]);
-    if ctx.snap.subagent_role.is_none() {
-        if let Some(ref memory) = ctx.memory_prompt {
-            if let Some(message) = build_memory_reference_message(memory) {
-                layers.put(Layer::Memory, message, vec![]);
-            }
-        }
-        if let Some(ref persona) = ctx.persona_prompt {
-            layers.put(Layer::Persona, persona.clone(), vec![]);
-        }
-    }
-    let candidate_folded_seq = if !resolved.has_candidate_tail {
+    mux::mux2_lazy(
+        cmp::is_none(&ctx.snap.subagent_role),
+        (ctx, &mut layers),
+        |(c, ly)| {
+            c.memory_prompt
+                .as_deref()
+                .and_then(build_memory_reference_message)
+                .into_iter()
+                .for_each(|message| ly.put(Layer::Memory, message, vec![]));
+            c.persona_prompt
+                .as_ref()
+                .into_iter()
+                .for_each(|persona| ly.put(Layer::Persona, persona.clone(), vec![]));
+        },
+        |_| {},
+    );
+    let candidate_folded_seq = mux::mux2(
+        logic::not(resolved.has_candidate_tail),
         ctx.cached_live
             .as_ref()
-            .map_or(ctx.snap.active_goal_patch_seq, |c| c.folded_goal_patch_seq)
-    } else {
-        ctx.snap.active_goal_patch_seq
-    };
+            .map_or(ctx.snap.active_goal_patch_seq, |c| c.folded_goal_patch_seq),
+        ctx.snap.active_goal_patch_seq,
+    );
     let folded_directive = format_folded_directive_with_goal_patches(
         &resolved.directive,
         &ctx.snap.goal_patches,
@@ -172,38 +396,43 @@ fn compose_frozen_prefix_and_handoff(
     // which keeps the frozen prefix stable. A pressure fold can still commit a smaller boundary.
     let history_boundary = committed_boundary(&spine_owned, ctx.journal_entries)
         .max(spine_owned.len().saturating_sub(HISTORY.recent));
-    let (history, handoff) = if resolved.has_candidate_tail {
-        let current = ctx
-            .snap
-            .active_checkpoint_id
-            .as_deref()
-            .and_then(|aid| {
-                ctx.snap
-                    .checkpoints
-                    .iter()
-                    .find(|c| c.checkpoint_id == aid)
-            })
-            .or(ctx.snap.checkpoint.as_ref())
-            .ok_or_else(|| "prepared handoff missing checkpoint".to_string())?;
-        let (history, _) =
-            render_handoff_parts(&ctx.snap.checkpoints, current, ctx.journal_entries);
-        (history, Some(current.clone()))
-    } else {
-        let (h, c) = render_history_index_only(
-            &ctx.snap.checkpoints,
-            ctx.snap.active_checkpoint_id.as_deref(),
-            history_boundary,
-            ctx.journal_entries,
-        );
-        (h, c.cloned())
-    };
-    let has_handoff = handoff.is_some();
-    if let Some(message) = history {
-        layers.put(Layer::Checkpoints, message, vec![]);
-    }
+    let (history, handoff) = mux::mux2_lazy(
+        resolved.has_candidate_tail,
+        ctx,
+        |c| -> Result<(Option<String>, Option<CheckpointData>), String> {
+            let current = c
+                .snap
+                .active_checkpoint_id
+                .as_deref()
+                .and_then(|aid| {
+                    c.snap
+                        .checkpoints
+                        .iter()
+                        .find(|ck| cmp::eq(ck.checkpoint_id.as_str(), aid))
+                })
+                .or(c.snap.checkpoint.as_ref())
+                .ok_or_else(|| "prepared handoff missing checkpoint".to_string())?;
+            let (hist, _) =
+                render_handoff_parts(&c.snap.checkpoints, current, c.journal_entries);
+            Ok((hist, Some(current.clone())))
+        },
+        |c| {
+            let (h, ck) = render_history_index_only(
+                &c.snap.checkpoints,
+                c.snap.active_checkpoint_id.as_deref(),
+                history_boundary,
+                c.journal_entries,
+            );
+            Ok((h, ck.cloned()))
+        },
+    )?;
+    let has_handoff = cmp::is_some(&handoff);
+    history
+        .into_iter()
+        .for_each(|message| layers.put(Layer::Checkpoints, message, vec![]));
     let directive_msg_idx = prefix_rules
         .iter()
-        .take_while(|r| r.layer != Layer::Directive)
+        .take_while(|r| cmp::ne(r.layer, Layer::Directive))
         .filter(|r| layers.contains(r.layer))
         .count();
     let messages = layers.compose(prefix_rules, vec![]);
@@ -255,12 +484,9 @@ const _: () = {
     let mut i = 0;
     while i < DYNAMIC_TAIL_WRAPPERS.len() {
         let b = DYNAMIC_TAIL_WRAPPERS[i].as_bytes();
-        if b.len() == b"<project-swarm-concurrency".len() && b[1] == b'p' {
-            found_concurrency = true;
-        }
-        if b.len() == b"<step-clock-anchor>".len() && b[1] == b's' && b[2] == b't' {
-            found_clock = true;
-        }
+        found_concurrency |= (b.len() == b"<project-swarm-concurrency".len()) & (b[1] == b'p');
+        found_clock |=
+            (b.len() == b"<step-clock-anchor>".len()) & (b[1] == b's') & (b[2] == b't');
         i += 1;
     }
     assert!(found_concurrency && found_clock);
@@ -268,7 +494,8 @@ const _: () = {
 
 fn is_dynamic_tail_wrapper(content: &str) -> bool {
     appsdk_table_engine::find_rule(DYNAMIC_TAIL_WRAPPERS, |prefix| content.starts_with(*prefix))
-        .expect("unique table rule")
+        .ok()
+        .flatten()
         .is_some()
 }
 
@@ -276,31 +503,28 @@ pub(super) fn detect_locked_base_prefix_len(
     messages: &[ModelMessage],
     inbox: Option<&InboxNotices>,
 ) -> Option<usize> {
-    if messages.first().map(|m| m.role) != Some(MessageRole::System) {
-        return None;
-    }
-    let (prefix_rules, _) = turn_sections();
-    let max_prefix_len = messages.len().min(prefix_rules.len());
-    let mut len = 1usize;
-    while len < max_prefix_len {
-        let msg = &messages[len];
-        if msg.role != MessageRole::User {
-            break;
-        }
-        if let Some(inbox) = inbox {
-            if inbox.leading.contains(&len)
-                || inbox.rebuilt_positions.contains(&len)
-                || inbox.directed_positions.contains(&len)
-            {
-                break;
-            }
-        }
-        if is_dynamic_tail_wrapper(&msg.content) {
-            break;
-        }
-        len += 1;
-    }
-    Some(len)
+    cmp::eq(messages.first().map(|m| m.role), Some(MessageRole::System)).then(|| {
+        let (prefix_rules, _) = turn_sections();
+        let max_prefix_len = messages.len().min(prefix_rules.len());
+        let extra = (1..max_prefix_len)
+            .take_while(|&idx| {
+                let msg = &messages[idx];
+                let in_inbox = inbox.is_some_and(|ib| {
+                    logic::or3(
+                        ib.leading.contains(&idx),
+                        ib.rebuilt_positions.contains(&idx),
+                        ib.directed_positions.contains(&idx),
+                    )
+                });
+                logic::and3(
+                    cmp::eq(msg.role, MessageRole::User),
+                    logic::not(in_inbox),
+                    logic::not(is_dynamic_tail_wrapper(&msg.content)),
+                )
+            })
+            .count();
+        1 + extra
+    })
 }
 
 fn reconcile_cached_live_resume_prefix(
@@ -311,27 +535,38 @@ fn reconcile_cached_live_resume_prefix(
     let mut live = Vec::new();
     let mut resumed_live = false;
 
-    if !prefix.has_candidate_tail {
-        if let Some(mut cached) = ctx.cached_live.clone() {
+    ctx.cached_live
+        .clone()
+        .filter(|_| logic::not(prefix.has_candidate_tail))
+        .into_iter()
+        .try_for_each(|cached| -> Result<(), String> {
             let owner = crate::fsm::effective_runtime_slot(ctx.snap);
-            let shared_main = crate::fsm::lookup_role_policy_for_key(
-                owner,
-                ctx.snap.subagent_role,
-                ctx.snap.is_design_member(),
-            )
-            .is_control_plane_slot
-                && ctx.snap.parent_task_id.is_none();
+            let shared_main = logic::and(
+                crate::fsm::lookup_role_policy_for_key(
+                    owner,
+                    ctx.snap.subagent_role,
+                    ctx.snap.is_design_member(),
+                )
+                .is_control_plane_slot,
+                cmp::is_none(&ctx.snap.parent_task_id),
+            );
             let seen = cached.seen_journal_len;
             let journal_len_at_start = ctx.journal_entries.len();
-            let valid = cached.holder == ctx.holder
-                && cached.role == ctx.role
-                && cached.workspace_cwd == ctx.snap.workspace_cwd
-                && !cached.messages.is_empty()
-                && seen <= journal_len_at_start
-                && !(prefix.layout.has_handoff
-                    && ctx.journal_entries[seen..]
-                        .iter()
-                        .any(|e| e.kind == "checkpoint"));
+            let seen_in_bounds = cmp::le(seen, journal_len_at_start);
+            let has_unseen_checkpoint = logic::and(
+                seen_in_bounds,
+                ctx.journal_entries.get(seen..).is_some_and(|tail| {
+                    tail.iter().any(|e| cmp::eq(e.kind.as_str(), "checkpoint"))
+                }),
+            );
+            let valid = logic::all(&[
+                cmp::eq(cached.holder.as_str(), ctx.holder),
+                cmp::eq(cached.role, ctx.role),
+                cmp::eq(&cached.workspace_cwd, &ctx.snap.workspace_cwd),
+                logic::not(cached.messages.is_empty()),
+                seen_in_bounds,
+                logic::not(logic::and(prefix.layout.has_handoff, has_unseen_checkpoint)),
+            ]);
             let completed = ctx
                 .journal_entries
                 .iter()
@@ -342,27 +577,27 @@ fn reconcile_cached_live_resume_prefix(
                 .map_err(|e| e.to_string())?
                 .unwrap_or(false);
             let exact_prefix_match = cached.messages.starts_with(&prefix.messages);
-            let has_inbox = cached.inbox.is_some();
-            let same_system = cached.messages.first() == prefix.messages.first();
-            let lock_strategy = appsdk_table_engine::find_rule(WARM_PREFIX_LOCK_POLICY_TABLE, |r| {
-                r.exact_prefix_match == exact_prefix_match
-                    && r.shared_main.is_none_or(|v| v == shared_main)
-                    && r.has_inbox.is_none_or(|v| v == has_inbox)
-                    && r.same_system.is_none_or(|v| v == same_system)
+            let has_inbox = cmp::is_some(&cached.inbox);
+            let same_system = cmp::eq(cached.messages.first(), prefix.messages.first());
+            let lock_strategy = lut::lookup_unique(WARM_PREFIX_LOCK_POLICY_TABLE, |r| {
+                logic::and4(
+                    cmp::eq(r.exact_prefix_match, exact_prefix_match),
+                    lut::cell_eq(r.shared_main, shared_main),
+                    lut::cell_eq(r.has_inbox, has_inbox),
+                    lut::cell_eq(r.same_system, same_system),
+                )
             })
-            .map_err(|code| code.to_string())?
-            .ok_or_else(|| "missing warm prefix lock policy rule".to_string())?
+            .map_err(str::to_string)?
             .strategy;
-            let locked_prefix_len = match lock_strategy {
-                WarmPrefixLockStrategy::ExactPrefix => Some(prefix.messages.len()),
-                WarmPrefixLockStrategy::DetectLockedBase => {
-                    detect_locked_base_prefix_len(&cached.messages, cached.inbox.as_ref())
-                }
-                WarmPrefixLockStrategy::NoMatch => None,
-            };
-            let prefix_matches = locked_prefix_len.is_some();
+            let lock_exec = lut::lookup_unique(WARM_PREFIX_LOCK_EXEC_TABLE, |r| {
+                cmp::eq(r.strategy, lock_strategy)
+            })
+            .map_err(str::to_string)?;
+            let locked_prefix_len =
+                (lock_exec.eval_fn)(prefix.messages.len(), &cached.messages, cached.inbox.as_ref());
+            let prefix_matches = cmp::is_some(&locked_prefix_len);
 
-            match resume_for_session(
+            let resume_mode = resume_for_session(
                 valid,
                 shared_main,
                 ctx.snap.status,
@@ -370,85 +605,65 @@ fn reconcile_cached_live_resume_prefix(
                 ctx.snap.archived,
                 completed,
                 prefix_matches,
-            ) {
-                Resume::Continue => {
-                    let split_at = locked_prefix_len.expect("Continue requires locked_prefix_len");
-                    journal_scan_start = seen;
-                    resumed_live = true;
-                    prefix.layout.seen_goal_patch_seq = cached.seen_goal_patch_seq;
-                    prefix.layout.folded_goal_patch_seq = cached.folded_goal_patch_seq;
-                    live = cached.messages.split_off(split_at);
-                    prefix.messages = cached.messages;
-                    prefix.layout.frozen_len = split_at;
-                }
-                Resume::Refresh => {
-                    let first_assistant = cached
-                        .messages
-                        .iter()
-                        .position(|m| m.role == MessageRole::Assistant)
-                        .unwrap_or(cached.messages.len());
-                    if let Some(inbox) = &mut cached.inbox {
-                        let mut directed = Vec::new();
-                        inbox.leading.retain_mut(|position| {
-                            let Some(notice) = cached.messages[..first_assistant].get(*position)
-                            else {
-                                return false;
-                            };
-                            if notice.role != MessageRole::User {
-                                return false;
-                            }
-                            let next = prefix.messages.len() + live.len();
-                            if inbox.directed_positions.contains(position) {
-                                directed.push(next);
-                            }
-                            *position = next;
-                            live.push(notice.clone());
-                            true
-                        });
-                        for (index, message) in
-                            cached.messages.into_iter().enumerate().skip(first_assistant)
-                        {
-                            if inbox.rebuilt_positions.contains(&index) {
-                                continue;
-                            }
-                            if inbox.directed_positions.contains(&index) {
-                                directed.push(prefix.messages.len() + live.len());
-                            }
-                            live.push(message);
-                        }
-                        inbox.directed_positions = directed;
-                        inbox.rebuilt_positions.clear();
-                    } else {
-                        live.extend(cached.messages.into_iter().skip(first_assistant));
-                    }
-                }
-                Resume::Rebuild => {}
-            }
-            if let Some(inbox) = cached.inbox {
-                if !live.is_empty() {
-                    prefix.layout.inbox.merge_live(inbox);
-                }
-            } else {
-                live.retain(|msg| !legacy_inbox_notice_pure(msg));
-            }
-            sanitize_tool_call_pairing(&mut live);
-        }
-    }
-
-    if !resumed_live && prefix.layout.folded_goal_patch_seq < ctx.snap.active_goal_patch_seq {
-        if let Some(dir_msg) = prefix.messages.get_mut(prefix.directive_msg_idx) {
-            dir_msg.content = format_folded_directive_with_goal_patches(
-                &prefix.raw_base_directive,
-                &ctx.snap.goal_patches,
-                ctx.snap.active_goal_patch_seq,
             );
-        }
-        prefix.layout.folded_goal_patch_seq = ctx.snap.active_goal_patch_seq;
-        prefix.layout.seen_goal_patch_seq = ctx.snap.active_goal_patch_seq;
-    }
+            let resume_rule = lut::lookup_unique(CACHED_RESUME_RECONCILE_TABLE, |r| {
+                cmp::eq(r.resume_mode, resume_mode)
+            })
+            .map_err(str::to_string)?;
+            let (next_scan_start, mut next_live, next_resumed, remaining_inbox) =
+                (resume_rule.apply_fn)(&mut prefix, cached, locked_prefix_len, seen);
+
+            let has_remaining_inbox = cmp::is_some(&remaining_inbox);
+            mux::mux2_lazy(
+                has_remaining_inbox,
+                (remaining_inbox, &mut next_live, &mut prefix.layout.inbox),
+                |(inbox_opt, lv, layout_inbox)| {
+                    let non_empty_live = logic::not(lv.is_empty());
+                    inbox_opt
+                        .filter(|_| non_empty_live)
+                        .into_iter()
+                        .for_each(|inbox| layout_inbox.merge_live(inbox));
+                },
+                |(_, lv, _)| {
+                    lv.retain(|msg| logic::not(legacy_inbox_notice_pure(msg)));
+                },
+            );
+            sanitize_tool_call_pairing(&mut next_live);
+            journal_scan_start = next_scan_start;
+            live = next_live;
+            resumed_live = next_resumed;
+            Ok(())
+        })?;
+
+    let needs_cold_goal_patch_fold = logic::and(
+        logic::not(resumed_live),
+        cmp::lt(
+            prefix.layout.folded_goal_patch_seq,
+            ctx.snap.active_goal_patch_seq,
+        ),
+    );
+    mux::mux2_lazy(
+        needs_cold_goal_patch_fold,
+        (&mut prefix, ctx),
+        |(pf, c)| {
+            pf.messages
+                .get_mut(pf.directive_msg_idx)
+                .into_iter()
+                .for_each(|dir_msg| {
+                    dir_msg.content = format_folded_directive_with_goal_patches(
+                        &pf.raw_base_directive,
+                        &c.snap.goal_patches,
+                        c.snap.active_goal_patch_seq,
+                    );
+                });
+            pf.layout.folded_goal_patch_seq = c.snap.active_goal_patch_seq;
+            pf.layout.seen_goal_patch_seq = c.snap.active_goal_patch_seq;
+        },
+        |_| {},
+    );
 
     let handoff_tail_load = prefix.handoff.map(|ckpt| {
-        let restore_tail = !live.iter().any(|m| m.role == MessageRole::Assistant);
+        let restore_tail = logic::not(live.iter().any(|m| cmp::eq(m.role, MessageRole::Assistant)));
         (ckpt, restore_tail)
     });
 
