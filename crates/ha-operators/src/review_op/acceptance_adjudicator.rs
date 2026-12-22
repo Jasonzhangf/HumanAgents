@@ -1,3 +1,7 @@
+// @chip:circuit-pure
+
+#[allow(unused_imports)]
+use crate::z3k_ops::*;
 use super::*;
 
 /// **Single Authoritative Zero-IO Pure Engineering Delivery Acceptance Operator** (Contract 3).
@@ -10,6 +14,7 @@ use super::*;
 pub fn adjudicate_engineering_delivery_acceptance(
     facts: &EngineeringDeliveryAcceptanceFacts<'_>,
 ) -> EngineeringDeliveryAcceptanceVerdict {
+    let verdict = (|| -> Result<EngineeringDeliveryAcceptanceVerdict, (EngineeringAcceptanceFailureKind, String)> {
     let l0_exempt = facts.review_tier == ReviewTier::L0MechanicalExempt
         && facts.dispatch_review_policy != DispatchReviewPolicy::RequiredAlways;
     let requires_review_now = facts.requires_engineering_review && !l0_exempt;
@@ -24,16 +29,18 @@ pub fn adjudicate_engineering_delivery_acceptance(
         )
     });
     let (is_self_signed, target_matches, verdict_is_ok, version_fresh, report_valid) =
-        match (&facts.latest_receipt, receipt_outcome) {
-            (Some(rf), Some(out)) => (
-                out.is_self_signed,
-                out.target_matches,
-                out.is_approved_verdict,
-                !out.is_stale_version,
-                rf.report_fact.is_valid(),
-            ),
-            _ => (false, true, false, false, false),
-        };
+        facts.latest_receipt.as_ref().zip(receipt_outcome).map_or(
+            (false, true, false, false, false),
+            |(rf, out)| {
+                (
+                    out.is_self_signed,
+                    out.target_matches,
+                    out.is_approved_verdict,
+                    !out.is_stale_version,
+                    rf.report_fact.is_valid(),
+                )
+            },
+        );
     let receipt_proves_verified =
         has_receipt && !is_self_signed && target_matches && verdict_is_ok && version_fresh && report_valid;
     let delegated_proves_verified = delegated_state == DelegatedChildrenState::AllPassed;
@@ -46,15 +53,10 @@ pub fn adjudicate_engineering_delivery_acceptance(
     // Only a verified review receipt (or an all-passed delegated engineering subtree) may promote a
     // settlement to `VerifiedDelivered`. A missing `deliveryOutcome` is NEVER promoted: the caller must
     // declare the structured result, so table row 3 (`has_delivery_outcome=false`) stays reachable.
-    let effective_delivery_outcome = if is_interactive_settlement
+    let effective_delivery_outcome = mux2_lazy(is_interactive_settlement
         && facts.delivery_outcome != Some(DeliveryOutcome::Rejected)
         && requires_review_now
-        && (receipt_proves_verified || delegated_proves_verified)
-    {
-        Some(DeliveryOutcome::VerifiedDelivered)
-    } else {
-        facts.delivery_outcome
-    };
+        && (receipt_proves_verified || delegated_proves_verified), || { Some(DeliveryOutcome::VerifiedDelivered) }, || { facts.delivery_outcome });
 
     let has_delivery_outcome = effective_delivery_outcome.is_some();
     let outcome_resolves_delivery =
@@ -84,17 +86,19 @@ pub fn adjudicate_engineering_delivery_acceptance(
     ) && !facts.has_code_or_file_changes
         && delegated_state == DelegatedChildrenState::NotApplicable
         && facts.dispatch_review_policy != DispatchReviewPolicy::RequiredAlways;
-    let latest_valid_verdict = match (&facts.latest_receipt, receipt_outcome) {
-        (Some(_), Some(out)) if !out.is_self_signed && out.target_matches => {
-            if out.is_approved_verdict {
-                LatestReviewVerdict::Ok
-            } else {
-                LatestReviewVerdict::Rejected
-            }
-        }
-        _ => LatestReviewVerdict::None,
-    };
-    let breaker_tripped = match evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
+    let latest_valid_verdict = facts
+        .latest_receipt
+        .as_ref()
+        .and_then(|_| receipt_outcome)
+        .filter(|out| !out.is_self_signed && out.target_matches)
+        .map_or(LatestReviewVerdict::None, |out| {
+            mux2_lazy(
+                out.is_approved_verdict,
+                || LatestReviewVerdict::Ok,
+                || LatestReviewVerdict::Rejected,
+            )
+        });
+    let breaker_action = evaluate_review_circuit_breaker(ReviewCircuitBreakerFacts {
         surface: ReviewCircuitBreakerSurface::DeliveryAcceptance,
         current_delivery_version: facts.current_delivery_version,
         latest_reviewed_delivery_version: facts
@@ -106,23 +110,19 @@ pub fn adjudicate_engineering_delivery_acceptance(
         requires_engineering_review: requires_review_now,
         subject_to_breaker: true,
         has_valid_escalation_recipient: false,
-    }) {
-        Ok(ReviewCircuitBreakerAction::DenyDeliveryAcceptance) => true,
-        Ok(_) => false,
-        Err(reason) => {
-            return EngineeringDeliveryAcceptanceVerdict::Deny {
-                kind: EngineeringAcceptanceFailureKind::DecisionTableMismatch,
-                reason,
-            };
-        }
-    };
+    })
+    .map_err(|reason| (EngineeringAcceptanceFailureKind::DecisionTableMismatch, reason))?;
+    let breaker_tripped = matches!(
+        breaker_action,
+        ReviewCircuitBreakerAction::DenyDeliveryAcceptance
+    );
 
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
     let m_del =
         |opt: Option<DelegatedChildrenState>, actual: DelegatedChildrenState| {
             opt.is_none_or(|v| v == actual)
         };
-    let matched = match decide(
+    let mut plans = decide(
         ENGINEERING_DELIVERY_ACCEPTANCE_TABLE,
         Mode::Ordered,
         |r| {
@@ -145,60 +145,66 @@ pub fn adjudicate_engineering_delivery_acceptance(
                 && m(r.report_valid, report_valid)
         },
         |r| Ok(r.plan),
-    ) {
-        Ok(mut plans) => match plans.pop() {
-            Some(plan) => plan,
-            None => {
-                return EngineeringDeliveryAcceptanceVerdict::Deny {
-                    kind: EngineeringAcceptanceFailureKind::DecisionTableMismatch,
-                    reason: "[决策表拒绝] ENGINEERING_DELIVERY_ACCEPTANCE_TABLE returned empty plan; settlement was refused.".to_string(),
-                };
-            }
-        },
-        Err(code) => {
-            return EngineeringDeliveryAcceptanceVerdict::Deny {
-                kind: EngineeringAcceptanceFailureKind::DecisionTableMismatch,
-                reason: format!("[决策表拒绝] ENGINEERING_DELIVERY_ACCEPTANCE_TABLE 决策失败（{code}）；拒绝结算。"),
-            };
-        }
-    };
+    )
+    .map_err(|code| {
+        (
+            EngineeringAcceptanceFailureKind::DecisionTableMismatch,
+            format!("[决策表拒绝] ENGINEERING_DELIVERY_ACCEPTANCE_TABLE 决策失败（{code}）；拒绝结算。"),
+        )
+    })?;
+    let matched = plans.pop().ok_or_else(|| {
+        (
+            EngineeringAcceptanceFailureKind::DecisionTableMismatch,
+            "[决策表拒绝] ENGINEERING_DELIVERY_ACCEPTANCE_TABLE returned empty plan; settlement was refused.".to_string(),
+        )
+    })?;
 
-    match matched {
-        AcceptancePlan::AllowOwnOrExempt => EngineeringDeliveryAcceptanceVerdict::Allow {
-            verified_receipt: if requires_review_now {
-                facts.latest_receipt.as_ref().map(|rf| rf.receipt.clone())
-            } else {
-                None
-            },
-        },
-        AcceptancePlan::AllowDelegatedChildren => match &facts.delegated_children {
-            DelegatedChildrenAcceptanceFact::AllPassed { verified_receipt } => {
-                EngineeringDeliveryAcceptanceVerdict::Allow {
-                    verified_receipt: verified_receipt.clone(),
-                }
-            }
-            _ => EngineeringDeliveryAcceptanceVerdict::Deny {
-                kind: EngineeringAcceptanceFailureKind::DecisionTableMismatch,
-                reason: "[决策表拒绝] delegated children acceptance fact disappeared.".to_string(),
-            },
-        },
-        AcceptancePlan::DenyDelegatedChildren => match &facts.delegated_children {
-            DelegatedChildrenAcceptanceFact::Failed { kind, reason } => {
-                EngineeringDeliveryAcceptanceVerdict::Deny {
-                    kind: *kind,
-                    reason: reason.clone(),
-                }
-            }
-            _ => EngineeringDeliveryAcceptanceVerdict::Deny {
-                kind: EngineeringAcceptanceFailureKind::DecisionTableMismatch,
-                reason: "[决策表拒绝] delegated children failure fact disappeared.".to_string(),
-            },
-        },
-        AcceptancePlan::Deny(kind) => {
-            let reason = format_acceptance_denial_message(kind, facts);
-            EngineeringDeliveryAcceptanceVerdict::Deny { kind, reason }
-        }
-    }
+    let mut verdict = EngineeringDeliveryAcceptanceVerdict::Deny {
+        kind: EngineeringAcceptanceFailureKind::DecisionTableMismatch,
+        reason: "[决策表拒绝] acceptance plan could not be materialized.".to_string(),
+    };
+    when(matches!(matched, AcceptancePlan::AllowOwnOrExempt), || {
+        verdict = EngineeringDeliveryAcceptanceVerdict::Allow {
+            verified_receipt: mux2_lazy(
+                requires_review_now,
+                || facts.latest_receipt.as_ref().map(|rf| rf.receipt.clone()),
+                || None,
+            ),
+        };
+    });
+    when(matches!(matched, AcceptancePlan::AllowDelegatedChildren), || {
+        let DelegatedChildrenAcceptanceFact::AllPassed { verified_receipt } =
+            &facts.delegated_children
+        else {
+            return;
+        };
+        verdict = EngineeringDeliveryAcceptanceVerdict::Allow {
+            verified_receipt: verified_receipt.clone(),
+        };
+    });
+    when(matches!(matched, AcceptancePlan::DenyDelegatedChildren), || {
+        let DelegatedChildrenAcceptanceFact::Failed { kind, reason } =
+            &facts.delegated_children
+        else {
+            return;
+        };
+        verdict = EngineeringDeliveryAcceptanceVerdict::Deny {
+            kind: *kind,
+            reason: reason.clone(),
+        };
+    });
+    when(matches!(matched, AcceptancePlan::Deny(_)), || {
+        let AcceptancePlan::Deny(kind) = matched else {
+            return;
+        };
+        verdict = EngineeringDeliveryAcceptanceVerdict::Deny {
+            kind,
+            reason: format_acceptance_denial_message(kind, facts),
+        };
+    });
+    Ok(verdict)
+    })();
+    verdict.unwrap_or_else(|(kind, reason)| EngineeringDeliveryAcceptanceVerdict::Deny { kind, reason })
 }
 
 /// Validates the evidence carried by a completed cross-machine engineering return.
@@ -212,11 +218,9 @@ pub fn adjudicate_remote_engineering_delivery(
     receipt: Option<&ReviewReceipt>,
 ) -> Result<ReviewReceipt, String> {
     let admission = crate::fsm::classify_ticket_dispatch_kind(kind)?;
-    if !admission.requires_review {
-        return Err(format!(
+    let Some(()) = (!(!admission.requires_review)).then_some(()) else { return Err(format!(
             "remote engineering proof is not valid for lightweight Ticket kind `{kind}`"
-        ));
-    }
+        )); };
     let outcome = delivery_outcome
         .ok_or_else(|| "engineering return is missing its delivery outcome".to_string())?;
     let proof = proof.ok_or_else(|| {
@@ -224,34 +228,35 @@ pub fn adjudicate_remote_engineering_delivery(
     })?;
     let receipt =
         receipt.ok_or_else(|| "engineering return is missing ReviewReceipt".to_string())?;
-    if receipt.reviewer_agent_key.trim().is_empty()
-        || ha_types::project_id_from_agent_key(&receipt.reviewer_agent_key) != project_id
-    {
-        return Err("remote ReviewReceipt reviewer is outside the delegated project".into());
-    }
-    let report_fact = if proof.review_report_path.trim().is_empty()
+    let Some(()) = (!(receipt.reviewer_agent_key.trim().is_empty()
+        || ha_types::project_id_from_agent_key(&receipt.reviewer_agent_key) != project_id)).then_some(()) else { return Err("remote ReviewReceipt reviewer is outside the delegated project".into()); };
+    let report_path_missing = proof.review_report_path.trim().is_empty()
         || !proof
             .review_report_path
             .to_ascii_lowercase()
-            .ends_with(".md")
-    {
-        ReviewReportFileFact::MissingPath
-    } else if receipt.report_path.as_deref() != Some(proof.review_report_path.as_str()) {
-        ReviewReportFileFact::PathMismatch {
+            .ends_with(".md");
+    let report_path_mismatch =
+        receipt.report_path.as_deref() != Some(proof.review_report_path.as_str());
+    let report_too_short = proof.review_report_bytes < MIN_REVIEW_REPORT_BYTES;
+    let mut report_fact = ReviewReportFileFact::Valid {
+        path: proof.review_report_path.clone(),
+        bytes: proof.review_report_bytes,
+    };
+    when(report_too_short, || {
+        report_fact = ReviewReportFileFact::TooShort {
+            path: proof.review_report_path.clone(),
+            bytes: proof.review_report_bytes,
+        };
+    });
+    when(report_path_mismatch, || {
+        report_fact = ReviewReportFileFact::PathMismatch {
             path: proof.review_report_path.clone(),
             receipt_path: receipt.report_path.clone().unwrap_or_default(),
-        }
-    } else if proof.review_report_bytes < MIN_REVIEW_REPORT_BYTES {
-        ReviewReportFileFact::TooShort {
-            path: proof.review_report_path.clone(),
-            bytes: proof.review_report_bytes,
-        }
-    } else {
-        ReviewReportFileFact::Valid {
-            path: proof.review_report_path.clone(),
-            bytes: proof.review_report_bytes,
-        }
-    };
+        };
+    });
+    when(report_path_missing, || {
+        report_fact = ReviewReportFileFact::MissingPath;
+    });
     let verdict = adjudicate_engineering_delivery_acceptance(&EngineeringDeliveryAcceptanceFacts {
         consumer: AcceptanceConsumer::TicketResolve,
         subject_label: "跨机器工程 Ticket",
@@ -270,13 +275,12 @@ pub fn adjudicate_remote_engineering_delivery(
         }),
         delegated_children: DelegatedChildrenAcceptanceFact::NotApplicable,
     });
-    match verdict {
-        EngineeringDeliveryAcceptanceVerdict::Allow {
-            verified_receipt: Some(receipt),
-        } => Ok(receipt),
-        EngineeringDeliveryAcceptanceVerdict::Allow {
-            verified_receipt: None,
-        } => Err("engineering return acceptance produced no verified ReviewReceipt".into()),
-        EngineeringDeliveryAcceptanceVerdict::Deny { reason, .. } => Err(reason),
-    }
+    let EngineeringDeliveryAcceptanceVerdict::Allow { verified_receipt } = verdict else {
+        let EngineeringDeliveryAcceptanceVerdict::Deny { reason, .. } = verdict else {
+            return Err("engineering return acceptance produced no verdict".into());
+        };
+        return Err(reason);
+    };
+    verified_receipt
+        .ok_or_else(|| "engineering return acceptance produced no verified ReviewReceipt".into())
 }

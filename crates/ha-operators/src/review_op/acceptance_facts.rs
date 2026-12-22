@@ -1,3 +1,7 @@
+// @chip:circuit-pure
+
+#[allow(unused_imports)]
+use crate::z3k_ops::*;
 use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,142 +53,199 @@ pub enum EngineeringAcceptanceFailureKind {
 pub fn engineering_failure_kind_to_review_acceptance(
     kind: EngineeringAcceptanceFailureKind,
 ) -> ReviewAcceptanceFailureKind {
-    match kind {
-        EngineeringAcceptanceFailureKind::MissingReviewGateFacts => {
-            ReviewAcceptanceFailureKind::MissingReviewGateFacts
-        }
-        EngineeringAcceptanceFailureKind::DecisionTableMismatch => {
-            ReviewAcceptanceFailureKind::DecisionTableMismatch
-        }
-        EngineeringAcceptanceFailureKind::LiveChildrenInFlight => {
-            ReviewAcceptanceFailureKind::LiveChildrenInFlight
-        }
-        EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve => {
-            ReviewAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve
-        }
-        EngineeringAcceptanceFailureKind::MissingReceipt => {
-            ReviewAcceptanceFailureKind::MissingReceipt
-        }
-        EngineeringAcceptanceFailureKind::SelfSignedReceipt => {
-            ReviewAcceptanceFailureKind::SelfSignedReceipt
-        }
-        EngineeringAcceptanceFailureKind::MismatchedReviewedTask => {
-            ReviewAcceptanceFailureKind::MismatchedReviewedTask
-        }
-        EngineeringAcceptanceFailureKind::CircuitBreakerTripped => {
-            ReviewAcceptanceFailureKind::CircuitBreakerTripped
-        }
-        EngineeringAcceptanceFailureKind::LatestVerdictRejected => {
-            ReviewAcceptanceFailureKind::LatestVerdictRejected
-        }
-        EngineeringAcceptanceFailureKind::StaleDeliveryVersion => {
-            ReviewAcceptanceFailureKind::StaleDeliveryVersion
-        }
-        EngineeringAcceptanceFailureKind::InvalidReportFile => {
-            ReviewAcceptanceFailureKind::InvalidReportFile
-        }
-    }
+    let mut mapped = ReviewAcceptanceFailureKind::MissingReviewGateFacts;
+    when(kind == EngineeringAcceptanceFailureKind::DecisionTableMismatch, || {
+        mapped = ReviewAcceptanceFailureKind::DecisionTableMismatch;
+    });
+    when(kind == EngineeringAcceptanceFailureKind::LiveChildrenInFlight, || {
+        mapped = ReviewAcceptanceFailureKind::LiveChildrenInFlight;
+    });
+    when(kind == EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve, || {
+        mapped = ReviewAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve;
+    });
+    when(kind == EngineeringAcceptanceFailureKind::MissingReceipt, || {
+        mapped = ReviewAcceptanceFailureKind::MissingReceipt;
+    });
+    when(kind == EngineeringAcceptanceFailureKind::SelfSignedReceipt, || {
+        mapped = ReviewAcceptanceFailureKind::SelfSignedReceipt;
+    });
+    when(kind == EngineeringAcceptanceFailureKind::MismatchedReviewedTask, || {
+        mapped = ReviewAcceptanceFailureKind::MismatchedReviewedTask;
+    });
+    when(kind == EngineeringAcceptanceFailureKind::CircuitBreakerTripped, || {
+        mapped = ReviewAcceptanceFailureKind::CircuitBreakerTripped;
+    });
+    when(kind == EngineeringAcceptanceFailureKind::LatestVerdictRejected, || {
+        mapped = ReviewAcceptanceFailureKind::LatestVerdictRejected;
+    });
+    when(kind == EngineeringAcceptanceFailureKind::StaleDeliveryVersion, || {
+        mapped = ReviewAcceptanceFailureKind::StaleDeliveryVersion;
+    });
+    when(kind == EngineeringAcceptanceFailureKind::InvalidReportFile, || {
+        mapped = ReviewAcceptanceFailureKind::InvalidReportFile;
+    });
+    mapped
 }
 
 /// Canonical ReviewAcceptanceFailureKind -> EngineeringAcceptanceFailureKind mapping.
 pub fn review_acceptance_failure_kind_to_engineering(
     kind: ReviewAcceptanceFailureKind,
 ) -> EngineeringAcceptanceFailureKind {
-    match kind {
-        ReviewAcceptanceFailureKind::MissingReviewGateFacts => {
-            EngineeringAcceptanceFailureKind::MissingReviewGateFacts
-        }
-        ReviewAcceptanceFailureKind::DecisionTableMismatch => {
-            EngineeringAcceptanceFailureKind::DecisionTableMismatch
-        }
-        ReviewAcceptanceFailureKind::LiveChildrenInFlight => {
-            EngineeringAcceptanceFailureKind::LiveChildrenInFlight
-        }
-        ReviewAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve => {
-            EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve
-        }
-        ReviewAcceptanceFailureKind::MissingReceipt => {
-            EngineeringAcceptanceFailureKind::MissingReceipt
-        }
-        ReviewAcceptanceFailureKind::SelfSignedReceipt => {
-            EngineeringAcceptanceFailureKind::SelfSignedReceipt
-        }
-        ReviewAcceptanceFailureKind::MismatchedReviewedTask => {
-            EngineeringAcceptanceFailureKind::MismatchedReviewedTask
-        }
-        ReviewAcceptanceFailureKind::CircuitBreakerTripped => {
-            EngineeringAcceptanceFailureKind::CircuitBreakerTripped
-        }
-        ReviewAcceptanceFailureKind::LatestVerdictRejected => {
-            EngineeringAcceptanceFailureKind::LatestVerdictRejected
-        }
-        ReviewAcceptanceFailureKind::StaleDeliveryVersion => {
-            EngineeringAcceptanceFailureKind::StaleDeliveryVersion
-        }
-        ReviewAcceptanceFailureKind::InvalidReportFile => {
-            EngineeringAcceptanceFailureKind::InvalidReportFile
-        }
-    }
+    let mut mapped = EngineeringAcceptanceFailureKind::MissingReviewGateFacts;
+    when(kind == ReviewAcceptanceFailureKind::DecisionTableMismatch, || {
+        mapped = EngineeringAcceptanceFailureKind::DecisionTableMismatch;
+    });
+    when(kind == ReviewAcceptanceFailureKind::LiveChildrenInFlight, || {
+        mapped = EngineeringAcceptanceFailureKind::LiveChildrenInFlight;
+    });
+    when(kind == ReviewAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve, || {
+        mapped = EngineeringAcceptanceFailureKind::NonDeliveryOutcomeCannotResolve;
+    });
+    when(kind == ReviewAcceptanceFailureKind::MissingReceipt, || {
+        mapped = EngineeringAcceptanceFailureKind::MissingReceipt;
+    });
+    when(kind == ReviewAcceptanceFailureKind::SelfSignedReceipt, || {
+        mapped = EngineeringAcceptanceFailureKind::SelfSignedReceipt;
+    });
+    when(kind == ReviewAcceptanceFailureKind::MismatchedReviewedTask, || {
+        mapped = EngineeringAcceptanceFailureKind::MismatchedReviewedTask;
+    });
+    when(kind == ReviewAcceptanceFailureKind::CircuitBreakerTripped, || {
+        mapped = EngineeringAcceptanceFailureKind::CircuitBreakerTripped;
+    });
+    when(kind == ReviewAcceptanceFailureKind::LatestVerdictRejected, || {
+        mapped = EngineeringAcceptanceFailureKind::LatestVerdictRejected;
+    });
+    when(kind == ReviewAcceptanceFailureKind::StaleDeliveryVersion, || {
+        mapped = EngineeringAcceptanceFailureKind::StaleDeliveryVersion;
+    });
+    when(kind == ReviewAcceptanceFailureKind::InvalidReportFile, || {
+        mapped = EngineeringAcceptanceFailureKind::InvalidReportFile;
+    });
+    mapped
 }
 
 /// Canonical CloseTurnReportFileFact -> ReviewReportFileFact mapping.
-pub fn close_turn_report_file_fact_to_review(fact: CloseTurnReportFileFact) -> ReviewReportFileFact {
-    match fact {
-        CloseTurnReportFileFact::Valid { path, bytes } => {
-            ReviewReportFileFact::Valid { path, bytes }
-        }
-        CloseTurnReportFileFact::MissingPath => ReviewReportFileFact::MissingPath,
-        CloseTurnReportFileFact::NotMarkdown { path } => ReviewReportFileFact::NotMarkdown { path },
-        CloseTurnReportFileFact::PathMismatch { path, receipt_path } => {
-            ReviewReportFileFact::PathMismatch { path, receipt_path }
-        }
-        CloseTurnReportFileFact::FileMissing { path } => ReviewReportFileFact::FileMissing { path },
-        CloseTurnReportFileFact::TooShort { path, bytes } => {
-            ReviewReportFileFact::TooShort { path, bytes }
-        }
-        CloseTurnReportFileFact::ReadError { path, error } => {
-            ReviewReportFileFact::ReadError { path, error }
-        }
-    }
+pub fn close_turn_report_file_fact_to_review(
+    fact: CloseTurnReportFileFact,
+) -> ReviewReportFileFact {
+    let mut mapped = ReviewReportFileFact::MissingPath;
+    when(matches!(fact, CloseTurnReportFileFact::Valid { .. }), || {
+        let CloseTurnReportFileFact::Valid { path, bytes } = fact.clone() else {
+            return;
+        };
+        mapped = ReviewReportFileFact::Valid { path, bytes };
+    });
+    when(matches!(fact, CloseTurnReportFileFact::NotMarkdown { .. }), || {
+        let CloseTurnReportFileFact::NotMarkdown { path } = fact.clone() else {
+            return;
+        };
+        mapped = ReviewReportFileFact::NotMarkdown { path };
+    });
+    when(matches!(fact, CloseTurnReportFileFact::PathMismatch { .. }), || {
+        let CloseTurnReportFileFact::PathMismatch { path, receipt_path } = fact.clone() else {
+            return;
+        };
+        mapped = ReviewReportFileFact::PathMismatch { path, receipt_path };
+    });
+    when(matches!(fact, CloseTurnReportFileFact::FileMissing { .. }), || {
+        let CloseTurnReportFileFact::FileMissing { path } = fact.clone() else {
+            return;
+        };
+        mapped = ReviewReportFileFact::FileMissing { path };
+    });
+    when(matches!(fact, CloseTurnReportFileFact::TooShort { .. }), || {
+        let CloseTurnReportFileFact::TooShort { path, bytes } = fact.clone() else {
+            return;
+        };
+        mapped = ReviewReportFileFact::TooShort { path, bytes };
+    });
+    when(matches!(fact, CloseTurnReportFileFact::ReadError { .. }), || {
+        let CloseTurnReportFileFact::ReadError { path, error } = fact.clone() else {
+            return;
+        };
+        mapped = ReviewReportFileFact::ReadError { path, error };
+    });
+    mapped
 }
 
 /// Canonical ReviewReportFileFact -> CloseTurnReportFileFact mapping.
-pub fn review_report_file_fact_to_close_turn(fact: ReviewReportFileFact) -> CloseTurnReportFileFact {
-    match fact {
-        ReviewReportFileFact::Valid { path, bytes } => {
-            CloseTurnReportFileFact::Valid { path, bytes }
-        }
-        ReviewReportFileFact::MissingPath => CloseTurnReportFileFact::MissingPath,
-        ReviewReportFileFact::NotMarkdown { path } => CloseTurnReportFileFact::NotMarkdown { path },
-        ReviewReportFileFact::PathMismatch { path, receipt_path } => {
-            CloseTurnReportFileFact::PathMismatch { path, receipt_path }
-        }
-        ReviewReportFileFact::FileMissing { path } => CloseTurnReportFileFact::FileMissing { path },
-        ReviewReportFileFact::TooShort { path, bytes } => {
-            CloseTurnReportFileFact::TooShort { path, bytes }
-        }
-        ReviewReportFileFact::ReadError { path, error } => {
-            CloseTurnReportFileFact::ReadError { path, error }
-        }
-    }
+pub fn review_report_file_fact_to_close_turn(
+    fact: ReviewReportFileFact,
+) -> CloseTurnReportFileFact {
+    let mut mapped = CloseTurnReportFileFact::MissingPath;
+    when(matches!(fact, ReviewReportFileFact::Valid { .. }), || {
+        let ReviewReportFileFact::Valid { path, bytes } = fact.clone() else {
+            return;
+        };
+        mapped = CloseTurnReportFileFact::Valid { path, bytes };
+    });
+    when(matches!(fact, ReviewReportFileFact::NotMarkdown { .. }), || {
+        let ReviewReportFileFact::NotMarkdown { path } = fact.clone() else {
+            return;
+        };
+        mapped = CloseTurnReportFileFact::NotMarkdown { path };
+    });
+    when(matches!(fact, ReviewReportFileFact::PathMismatch { .. }), || {
+        let ReviewReportFileFact::PathMismatch { path, receipt_path } = fact.clone() else {
+            return;
+        };
+        mapped = CloseTurnReportFileFact::PathMismatch { path, receipt_path };
+    });
+    when(matches!(fact, ReviewReportFileFact::FileMissing { .. }), || {
+        let ReviewReportFileFact::FileMissing { path } = fact.clone() else {
+            return;
+        };
+        mapped = CloseTurnReportFileFact::FileMissing { path };
+    });
+    when(matches!(fact, ReviewReportFileFact::TooShort { .. }), || {
+        let ReviewReportFileFact::TooShort { path, bytes } = fact.clone() else {
+            return;
+        };
+        mapped = CloseTurnReportFileFact::TooShort { path, bytes };
+    });
+    when(matches!(fact, ReviewReportFileFact::ReadError { .. }), || {
+        let ReviewReportFileFact::ReadError { path, error } = fact.clone() else {
+            return;
+        };
+        mapped = CloseTurnReportFileFact::ReadError { path, error };
+    });
+    mapped
 }
 
 /// Canonical CloseTurnDelegatedChildrenFact -> DelegatedChildrenAcceptanceFact mapping.
 pub fn close_turn_delegated_children_fact_to_review(
     fact: ha_types::CloseTurnDelegatedChildrenFact,
 ) -> DelegatedChildrenAcceptanceFact {
-    match fact {
-        ha_types::CloseTurnDelegatedChildrenFact::NotApplicable => {
-            DelegatedChildrenAcceptanceFact::NotApplicable
-        }
-        ha_types::CloseTurnDelegatedChildrenFact::AllPassed { verified_receipt } => {
-            DelegatedChildrenAcceptanceFact::AllPassed { verified_receipt }
-        }
-        ha_types::CloseTurnDelegatedChildrenFact::Failed { kind, reason } => {
-            DelegatedChildrenAcceptanceFact::Failed {
+    let mut mapped = DelegatedChildrenAcceptanceFact::NotApplicable;
+    when(
+        matches!(
+            fact,
+            ha_types::CloseTurnDelegatedChildrenFact::AllPassed { .. }
+        ),
+        || {
+            let ha_types::CloseTurnDelegatedChildrenFact::AllPassed { verified_receipt } =
+                fact.clone()
+            else {
+                return;
+            };
+            mapped = DelegatedChildrenAcceptanceFact::AllPassed { verified_receipt };
+        },
+    );
+    when(
+        matches!(
+            fact,
+            ha_types::CloseTurnDelegatedChildrenFact::Failed { .. }
+        ),
+        || {
+            let ha_types::CloseTurnDelegatedChildrenFact::Failed { kind, reason } = fact else {
+                return;
+            };
+            mapped = DelegatedChildrenAcceptanceFact::Failed {
                 kind: review_acceptance_failure_kind_to_engineering(kind),
                 reason,
-            }
-        }
-    }
+            };
+        },
+    );
+    mapped
 }

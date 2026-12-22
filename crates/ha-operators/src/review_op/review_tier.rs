@@ -1,3 +1,7 @@
+// @chip:circuit-pure
+
+#[allow(unused_imports)]
+use crate::z3k_ops::*;
 use super::*;
 
 pub(crate) fn normalize_review_path(path: &str) -> String {
@@ -53,16 +57,21 @@ pub const REVIEW_SURFACE_PATH_PATTERN_TABLE: &[ReviewSurfacePathPatternRule] = &
 /// security/permission boundaries, cross-machine/OTA protocols, or build/lock manifests.
 pub fn path_is_high_risk_review_surface(path: &str) -> bool {
     let norm = normalize_review_path(path).to_ascii_lowercase();
-    if norm.is_empty() {
-        return false;
-    }
+    let Some(()) = (!(norm.is_empty())).then_some(()) else { return false; };
     let file_name = norm.rsplit('/').next().unwrap_or(norm.as_str());
-    find_rule(REVIEW_SURFACE_PATH_PATTERN_TABLE, |rule| match rule.match_kind {
-        ReviewSurfacePathMatchKind::PathSubstring => norm.contains(rule.pattern),
-        ReviewSurfacePathMatchKind::ExactFileName => file_name == rule.pattern,
-        ReviewSurfacePathMatchKind::FileNameSuffix => file_name.ends_with(rule.pattern),
-        ReviewSurfacePathMatchKind::ExcludedDocsFileName
-        | ReviewSurfacePathMatchKind::AllowedDocsExtension => false,
+    find_rule(REVIEW_SURFACE_PATH_PATTERN_TABLE, |rule| {
+        (matches!(
+            rule.match_kind,
+            ReviewSurfacePathMatchKind::PathSubstring
+        ) && norm.contains(rule.pattern))
+            || (matches!(
+                rule.match_kind,
+                ReviewSurfacePathMatchKind::ExactFileName
+            ) && file_name == rule.pattern)
+            || (matches!(
+                rule.match_kind,
+                ReviewSurfacePathMatchKind::FileNameSuffix
+            ) && file_name.ends_with(rule.pattern))
     })
     .ok()
     .flatten()
@@ -71,23 +80,16 @@ pub fn path_is_high_risk_review_surface(path: &str) -> bool {
 
 /// Returns `true` when `path` is a non-high-risk documentation or minor configuration file.
 pub fn path_is_docs_or_minor_config(path: &str) -> bool {
-    if path_is_high_risk_review_surface(path) {
-        return false;
-    }
+    let Some(()) = (!(path_is_high_risk_review_surface(path))).then_some(()) else { return false; };
     let norm = normalize_review_path(path).to_ascii_lowercase();
-    if norm.is_empty() {
-        return false;
-    }
+    let Some(()) = (!(norm.is_empty())).then_some(()) else { return false; };
     let file_name = norm.rsplit('/').next().unwrap_or(norm.as_str());
-    if find_rule(REVIEW_SURFACE_PATH_PATTERN_TABLE, |rule| {
+    let Some(()) = (!(find_rule(REVIEW_SURFACE_PATH_PATTERN_TABLE, |rule| {
         rule.match_kind == ReviewSurfacePathMatchKind::ExcludedDocsFileName
             && file_name == rule.pattern
     })
     .expect("REVIEW_SURFACE_PATH_PATTERN_TABLE must be conflict free")
-    .is_some()
-    {
-        return false;
-    }
+    .is_some())).then_some(()) else { return false; };
     let Some((_, ext)) = file_name.rsplit_once('.') else {
         return false;
     };
@@ -123,9 +125,7 @@ pub fn classify_review_tier_from_paths(
     let mut unique = std::collections::BTreeSet::new();
     for p in paths {
         let norm = normalize_review_path(p);
-        if !norm.is_empty() {
-            unique.insert(norm);
-        }
+        when(!norm.is_empty(), || { unique.insert(norm); });
     }
     let has_recorded_paths = !unique.is_empty();
     let touches_high_risk_surface = unique.iter().any(|p| path_is_high_risk_review_surface(p));
@@ -152,9 +152,7 @@ where
     let mut out = Vec::new();
     let mut push = |raw: &str| {
         let norm = normalize_review_path(raw);
-        if !norm.is_empty() && seen.insert(norm.clone()) {
-            out.push(norm);
-        }
+        when(!norm.is_empty() && seen.insert(norm.clone()), || { out.push(norm); });
     };
     for snap in std::iter::once(task).chain(
         children
@@ -164,27 +162,19 @@ where
         let mut snap_has_file_changes = false;
         for path in &snap.changed_files {
             let norm = normalize_review_path(path);
-            if !norm.is_empty() {
-                snap_has_file_changes = true;
-                push(&norm);
-            }
+            when(!norm.is_empty(), || { snap_has_file_changes = true;
+                push(&norm); });
         }
         for ckpt in snap.checkpoint.iter().chain(snap.checkpoints.iter()) {
-            if let Some(compressed) = ckpt.compressed.as_ref() {
-                for fc in &compressed.file_changes {
+            on_some(ckpt.compressed.as_ref(), |compressed| { for fc in &compressed.file_changes {
                     let norm = normalize_review_path(&fc.path);
-                    if !norm.is_empty() {
-                        snap_has_file_changes = true;
-                        push(&norm);
-                    }
-                }
-            }
+                    when(!norm.is_empty(), || { snap_has_file_changes = true;
+                        push(&norm); });
+                } });
         }
-        if !snap_has_file_changes {
-            for scope_path in &snap.write_scope {
+        when(!snap_has_file_changes, || { for scope_path in &snap.write_scope {
                 push(scope_path);
-            }
-        }
+            } });
     }
     out
 }
