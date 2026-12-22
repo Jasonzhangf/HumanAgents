@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! Pure Table-Driven Turn Tool Policy Projection (Zero Secondary `TOOL_POLICY_TABLE`).
 //!
 //! Projects role, subagent, and design-agent tool schemas and runtime call authorization
@@ -85,7 +86,11 @@ pub fn resolve_tool_surface(
         (Role::Patrol, Profile::StandardRole, Mask::PATROL),
         (Role::Memory, Profile::StandardRole, Mask::MEMORY),
         (Role::AuditorRole, Profile::StandardRole, Mask::AUDITOR),
-        (Role::TechMasterRole, Profile::StandardRole, Mask::TECH_MASTER),
+        (
+            Role::TechMasterRole,
+            Profile::StandardRole,
+            Mask::TECH_MASTER,
+        ),
         (Role::Worker, Profile::StandardRole, Mask::SUB_WORKER),
         (
             Role::TechMasterSubagent,
@@ -254,9 +259,9 @@ pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPoli
 /// BEFORE role budget, authorization, and sandbox gates run. Rejects malformed envelopes,
 /// empty targets, recursive `tool.call`, and non-object `arguments`.
 pub fn unwrap_meta_tool_call(call: &ToolCall) -> Result<ToolCall, ToolResult> {
-    if call.name != "tool.call" {
+    let Some(()) = (call.name == "tool.call").then_some(()) else {
         return Ok(call.clone());
-    }
+    };
     let target = call
         .arguments
         .get("name")
@@ -264,22 +269,21 @@ pub fn unwrap_meta_tool_call(call: &ToolCall) -> Result<ToolCall, ToolResult> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| denied_result(call, "tool.call requires a non-empty string `name`"))?;
-    if target == "tool.call" {
+    let Some(()) = (target != "tool.call").then_some(()) else {
         return Err(denied_result(call, "recursive `tool.call` is forbidden"));
-    }
-    let arguments = match call.arguments.get("arguments") {
-        None | Some(serde_json::Value::Null) => std::collections::BTreeMap::new(),
-        Some(serde_json::Value::Object(obj)) => obj
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-        Some(_) => {
-            return Err(denied_result(
-                call,
-                "tool.call `arguments` must be a JSON object when provided",
-            ));
-        }
     };
+    let raw_arguments = call.arguments.get("arguments");
+    let malformed = raw_arguments.is_some_and(|value| !value.is_null() && !value.is_object());
+    let Some(()) = (!malformed).then_some(()) else {
+        return Err(denied_result(
+            call,
+            "tool.call `arguments` must be a JSON object when provided",
+        ));
+    };
+    let arguments = raw_arguments
+        .and_then(serde_json::Value::as_object)
+        .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default();
     Ok(ToolCall {
         call_id: call.call_id.clone(),
         name: target.to_string(),
@@ -310,7 +314,7 @@ pub fn authorize_turn_tool_calls(
                 file_writer: bool,
                 touches_high_risk: bool,
             }
-            #[derive(Clone, Copy)]
+            #[derive(Clone, Copy, PartialEq, Eq)]
             enum Action {
                 Scope,
                 BusyRouterDenyWrite,
@@ -359,7 +363,7 @@ pub fn authorize_turn_tool_calls(
                 touches_high_risk: file_writer
                     && crate::review_op::path_is_high_risk_review_surface(target),
             };
-            let denial = match appsdk_table_engine::decide(
+            let action = appsdk_table_engine::decide(
                 &(AUTH).iter().collect::<Vec<_>>(),
                 appsdk_table_engine::Mode::Ordered,
                 |__r| {
@@ -371,38 +375,57 @@ pub fn authorize_turn_tool_calls(
             .ok()
             .and_then(|__v| __v.into_iter().next())
             .expect("tool authorization")
-            .1
-            {
-                Action::Allow => return (idx, TurnToolAuthDecision::Allowed(call.clone())),
-                Action::Scope => format_agent_error(
-                    AgentErrorCode::DesignWriteScopeDenied,
-                    &format!(
-                        "工具 `{}` 尝试写入非授权路径；仅允许写入设计文档 {:?}",
-                        call.name, write_scope
-                    ),
-                ),
-                Action::BusyRouterDenyWrite => format_agent_error(
-                    AgentErrorCode::RoleToolNotAllowed,
-                    &format!(
-                        "并发路由门控拒绝：当前项目已有在途后台任务执行中，交互 Agent 禁止直接调用 `{}` 改写工作区文件以防阻塞并发交互或与后台任务产生写冲突；请通过 `swarm.spawn`（省略 role）将修改需求交给隐式编排 Agent（`<projectId>:implicit`）并行处理，并立即 `turn.end` 释放前台。",
-                        call.name
-                    ),
-                ),
-                Action::HighRiskSurface => format_agent_error(
-                    AgentErrorCode::RoleToolNotAllowed,
-                    &format!(
-                        "高风险面直改门控拒绝：目标路径 `{target}` 触及芯片/规则表/存储/安全权限/OTA/构建清单等 L2 高风险面，交互 Agent 禁止原地直改；请建档并通过 `swarm.spawn` 移交 `<projectId>:implicit` 走完整验证与独立 Reviewer 流程。"
-                    ),
-                ),
-                Action::Role => format_agent_error(
-                    AgentErrorCode::RoleToolNotAllowed,
-                    &format!(
-                        "工具白名单拒绝：当前角色不允许调用 `{}`；当前可用工具示例：{:?}",
-                        call.name,
-                        &policy.allowed_names[..policy.allowed_names.len().min(16)]
-                    ),
-                ),
+            .1;
+            let Some(()) = (!(action == Action::Allow)).then_some(()) else {
+                return (idx, TurnToolAuthDecision::Allowed(call.clone()));
             };
+            let denial = (action == Action::Allow)
+                .then(String::new)
+                .or_else(|| {
+                    (action == Action::Scope).then(|| {
+                        format_agent_error(
+                            AgentErrorCode::DesignWriteScopeDenied,
+                            &format!(
+                                "工具 `{}` 尝试写入非授权路径；仅允许写入设计文档 {:?}",
+                                call.name, write_scope
+                            ),
+                        )
+                    })
+                })
+                .or_else(|| {
+                    (action == Action::BusyRouterDenyWrite).then(|| {
+                        format_agent_error(
+                            AgentErrorCode::RoleToolNotAllowed,
+                            &format!(
+                                "并发路由门控拒绝：当前项目已有在途后台任务执行中，交互 Agent 禁止直接调用 `{}` 改写工作区文件以防阻塞并发交互或与后台任务产生写冲突；请通过 `swarm.spawn`（省略 role）将修改需求交给隐式编排 Agent（`<projectId>:implicit`）并行处理，并立即 `turn.end` 释放前台。",
+                                call.name
+                            ),
+                        )
+                    })
+                })
+                .or_else(|| {
+                    (action == Action::HighRiskSurface).then(|| {
+                        format_agent_error(
+                            AgentErrorCode::RoleToolNotAllowed,
+                            &format!(
+                                "高风险面直改门控拒绝：目标路径 `{target}` 触及芯片/规则表/存储/安全权限/OTA/构建清单等 L2 高风险面，交互 Agent 禁止原地直改；请建档并通过 `swarm.spawn` 移交 `<projectId>:implicit` 走完整验证与独立 Reviewer 流程。"
+                            ),
+                        )
+                    })
+                })
+                .or_else(|| {
+                    (action == Action::Role).then(|| {
+                        format_agent_error(
+                            AgentErrorCode::RoleToolNotAllowed,
+                            &format!(
+                                "工具白名单拒绝：当前角色不允许调用 `{}`；当前可用工具示例：{:?}",
+                                call.name,
+                                &policy.allowed_names[..policy.allowed_names.len().min(16)]
+                            ),
+                        )
+                    })
+                })
+                .unwrap_or_default();
             (idx, TurnToolAuthDecision::Denied(denied_result(call, &denial)))
         })
         .collect()
@@ -692,21 +715,34 @@ mod tests {
         assert!(!implicit_tools
             .iter()
             .any(|t| t.name == "user.reply" || t.name == "task.close"));
-        let implicit_turn_end = implicit_tools.iter().find(|t| t.name == "turn.end").unwrap();
-        let implicit_te_props = implicit_turn_end.parameters["properties"].as_object().unwrap();
+        let implicit_turn_end = implicit_tools
+            .iter()
+            .find(|t| t.name == "turn.end")
+            .unwrap();
+        let implicit_te_props = implicit_turn_end.parameters["properties"]
+            .as_object()
+            .unwrap();
         assert!(!implicit_te_props.contains_key("userSummary"));
         assert!(!implicit_te_props.contains_key("verdict"));
         assert!(!implicit_te_props.contains_key("reportPath"));
 
-        let reviewer_turn_end = reviewer.tools.iter().find(|t| t.name == "turn.end").unwrap();
-        let reviewer_te_props = reviewer_turn_end.parameters["properties"].as_object().unwrap();
+        let reviewer_turn_end = reviewer
+            .tools
+            .iter()
+            .find(|t| t.name == "turn.end")
+            .unwrap();
+        let reviewer_te_props = reviewer_turn_end.parameters["properties"]
+            .as_object()
+            .unwrap();
         assert!(reviewer_te_props.contains_key("verdict"));
         assert!(reviewer_te_props.contains_key("reportPath"));
         assert!(!reviewer_te_props.contains_key("userSummary"));
 
         // Global CEO remains strictly read-only coordinator (no write_file / edit_file)
         let ceo_tools = resolve_role_tool_definitions(ConsoleAgentRole::Ceo, None);
-        assert!(!ceo_tools.iter().any(|t| t.name == "write_file" || t.name == "edit_file"));
+        assert!(!ceo_tools
+            .iter()
+            .any(|t| t.name == "write_file" || t.name == "edit_file"));
 
         for mgr_role in [ConsoleAgentRole::Explicit, ConsoleAgentRole::Ceo] {
             let mgr_tools = resolve_role_tool_definitions(mgr_role, None);
@@ -722,18 +758,90 @@ mod tests {
 
     #[test]
     fn layer1_tool_budget_and_meta_tool_unwrap_enforced() {
-        let cases: &[(RoleSurfaceMask, ConsoleAgentRole, Option<SubagentRole>, bool, &[String])] = &[
-            (RoleSurfaceMask::CEO, ConsoleAgentRole::Ceo, None, false, &[]),
-            (RoleSurfaceMask::EXPLICIT, ConsoleAgentRole::Explicit, None, false, &[]),
-            (RoleSurfaceMask::PATROL, ConsoleAgentRole::Patrol, None, false, &[]),
-            (RoleSurfaceMask::IMPLICIT, ConsoleAgentRole::Implicit, None, false, &[]),
-            (RoleSurfaceMask::MEMORY, ConsoleAgentRole::Memory, None, false, &[]),
-            (RoleSurfaceMask::AUDITOR, ConsoleAgentRole::Auditor, None, false, &[]),
-            (RoleSurfaceMask::TECH_MASTER, ConsoleAgentRole::TechMaster, None, false, &[]),
-            (RoleSurfaceMask::SUB_REVIEWER, ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer), false, &[]),
-            (RoleSurfaceMask::SUB_AUDITOR, ConsoleAgentRole::Implicit, Some(SubagentRole::Auditor), false, &[]),
-            (RoleSurfaceMask::SUB_WORKER, ConsoleAgentRole::Implicit, Some(SubagentRole::Worker), false, &[]),
-            (RoleSurfaceMask::SUB_TECH_MASTER, ConsoleAgentRole::Implicit, Some(SubagentRole::TechMaster), false, &[]),
+        let cases: &[(
+            RoleSurfaceMask,
+            ConsoleAgentRole,
+            Option<SubagentRole>,
+            bool,
+            &[String],
+        )] = &[
+            (
+                RoleSurfaceMask::CEO,
+                ConsoleAgentRole::Ceo,
+                None,
+                false,
+                &[],
+            ),
+            (
+                RoleSurfaceMask::EXPLICIT,
+                ConsoleAgentRole::Explicit,
+                None,
+                false,
+                &[],
+            ),
+            (
+                RoleSurfaceMask::PATROL,
+                ConsoleAgentRole::Patrol,
+                None,
+                false,
+                &[],
+            ),
+            (
+                RoleSurfaceMask::IMPLICIT,
+                ConsoleAgentRole::Implicit,
+                None,
+                false,
+                &[],
+            ),
+            (
+                RoleSurfaceMask::MEMORY,
+                ConsoleAgentRole::Memory,
+                None,
+                false,
+                &[],
+            ),
+            (
+                RoleSurfaceMask::AUDITOR,
+                ConsoleAgentRole::Auditor,
+                None,
+                false,
+                &[],
+            ),
+            (
+                RoleSurfaceMask::TECH_MASTER,
+                ConsoleAgentRole::TechMaster,
+                None,
+                false,
+                &[],
+            ),
+            (
+                RoleSurfaceMask::SUB_REVIEWER,
+                ConsoleAgentRole::Implicit,
+                Some(SubagentRole::Reviewer),
+                false,
+                &[],
+            ),
+            (
+                RoleSurfaceMask::SUB_AUDITOR,
+                ConsoleAgentRole::Implicit,
+                Some(SubagentRole::Auditor),
+                false,
+                &[],
+            ),
+            (
+                RoleSurfaceMask::SUB_WORKER,
+                ConsoleAgentRole::Implicit,
+                Some(SubagentRole::Worker),
+                false,
+                &[],
+            ),
+            (
+                RoleSurfaceMask::SUB_TECH_MASTER,
+                ConsoleAgentRole::Implicit,
+                Some(SubagentRole::TechMaster),
+                false,
+                &[],
+            ),
         ];
         let scope = vec!["docs/design.md".to_string()];
 
@@ -812,7 +920,10 @@ mod tests {
         })
         .expect("valid tool.call unwraps");
         assert_eq!(unwrapped.name, "edit_file");
-        assert_eq!(unwrapped.arguments.get("path"), Some(&json!("docs/ui/app.js")));
+        assert_eq!(
+            unwrapped.arguments.get("path"),
+            Some(&json!("docs/ui/app.js"))
+        );
 
         let explicit_busy = resolve_turn_tool_policy(&TurnToolPolicyInput {
             role: ConsoleAgentRole::Explicit,

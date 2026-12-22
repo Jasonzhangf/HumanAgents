@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -41,10 +42,8 @@ pub fn requirements_doc_candidate_count() -> u8 {
 }
 
 pub fn requirements_doc_candidate(priority: u8) -> Option<&'static RequirementsDocCandidateRow> {
-    appsdk_table_engine::find_rule(REQUIREMENTS_DOC_CANDIDATE_TABLE, |r| {
-        r.priority == priority
-    })
-    .expect("REQUIREMENTS_DOC_CANDIDATE_TABLE must have unique priorities")
+    appsdk_table_engine::find_rule(REQUIREMENTS_DOC_CANDIDATE_TABLE, |r| r.priority == priority)
+        .expect("REQUIREMENTS_DOC_CANDIDATE_TABLE must have unique priorities")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,86 +116,131 @@ fn non_empty_trimmed(val: Option<&Value>) -> Option<String> {
         .map(ToString::to_string)
 }
 
+fn eval_first_requirement_field(val: &Value, key: &'static str) -> Option<String> {
+    val.get("requirements")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|item| non_empty_trimmed(item.get(key)))
+}
+
+fn eval_active_change_result_first_line(val: &Value) -> Option<String> {
+    val.get("changes")
+        .and_then(Value::as_array)
+        .and_then(|changes| {
+            changes
+                .iter()
+                .rev()
+                .filter_map(|chg| chg.get("result"))
+                .find(|res| {
+                    res.get("status")
+                        .and_then(Value::as_str)
+                        .map(|s| s.eq_ignore_ascii_case("active"))
+                        .unwrap_or(false)
+                })
+                .and_then(|res| res.get("text").and_then(Value::as_str))
+                .and_then(|txt| {
+                    txt.lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty())
+                        .map(|l| l.chars().take(120).collect::<String>())
+                })
+        })
+}
+
+fn eval_active_change_result_field(val: &Value, key: &'static str) -> Option<String> {
+    val.get("changes")
+        .and_then(Value::as_array)
+        .and_then(|changes| {
+            changes
+                .iter()
+                .rev()
+                .filter_map(|chg| chg.get("result"))
+                .find(|res| {
+                    res.get("status")
+                        .and_then(Value::as_str)
+                        .map(|s| s.eq_ignore_ascii_case("active"))
+                        .unwrap_or(false)
+                })
+                .and_then(|res| non_empty_trimmed(res.get(key)))
+        })
+}
+
+fn eval_latest_change_request_project_id(val: &Value) -> Option<String> {
+    val.get("changes")
+        .and_then(Value::as_array)
+        .and_then(|changes| {
+            changes
+                .iter()
+                .rev()
+                .filter_map(|chg| {
+                    chg.get("request")
+                        .and_then(|req| req.get("project_id"))
+                        .and_then(Value::as_str)
+                })
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+                .map(ToString::to_string)
+        })
+}
+
+fn eval_requirements_json_extractor_tail(
+    val: &Value,
+    kind: RequirementsJsonExtractorKind,
+) -> Option<String> {
+    let RequirementsJsonExtractorKind::FirstRequirementField(key) = kind else {
+        return eval_requirements_json_extractor_active_first_line(val, kind);
+    };
+    eval_first_requirement_field(val, key)
+}
+
+fn eval_requirements_json_extractor_active_first_line(
+    val: &Value,
+    kind: RequirementsJsonExtractorKind,
+) -> Option<String> {
+    let RequirementsJsonExtractorKind::ActiveChangeResultFirstLine = kind else {
+        return eval_requirements_json_extractor_active_field(val, kind);
+    };
+    eval_active_change_result_first_line(val)
+}
+
+fn eval_requirements_json_extractor_active_field(
+    val: &Value,
+    kind: RequirementsJsonExtractorKind,
+) -> Option<String> {
+    let RequirementsJsonExtractorKind::ActiveChangeResultField(key) = kind else {
+        return eval_requirements_json_extractor_latest(val, kind);
+    };
+    eval_active_change_result_field(val, key)
+}
+
+fn eval_requirements_json_extractor_latest(
+    val: &Value,
+    kind: RequirementsJsonExtractorKind,
+) -> Option<String> {
+    let RequirementsJsonExtractorKind::LatestChangeRequestProjectId = kind else {
+        return None;
+    };
+    eval_latest_change_request_project_id(val)
+}
+
 fn eval_json_goal_extractor(val: &Value, kind: RequirementsJsonExtractorKind) -> Option<String> {
-    match kind {
-        RequirementsJsonExtractorKind::RootField(key) => non_empty_trimmed(val.get(key)),
-        RequirementsJsonExtractorKind::FirstRequirementField(key) => val
-            .get("requirements")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-            .and_then(|item| non_empty_trimmed(item.get(key))),
-        RequirementsJsonExtractorKind::ActiveChangeResultFirstLine => val
-            .get("changes")
-            .and_then(Value::as_array)
-            .and_then(|changes| {
-                changes
-                    .iter()
-                    .rev()
-                    .filter_map(|chg| chg.get("result"))
-                    .find(|res| {
-                        res.get("status")
-                            .and_then(Value::as_str)
-                            .map(|s| s.eq_ignore_ascii_case("active"))
-                            .unwrap_or(false)
-                    })
-                    .and_then(|res| res.get("text").and_then(Value::as_str))
-                    .and_then(|txt| {
-                        txt.lines()
-                            .map(str::trim)
-                            .find(|l| !l.is_empty())
-                            .map(|l| l.chars().take(120).collect::<String>())
-                    })
-            }),
-        RequirementsJsonExtractorKind::ActiveChangeResultField(key) => val
-            .get("changes")
-            .and_then(Value::as_array)
-            .and_then(|changes| {
-                changes
-                    .iter()
-                    .rev()
-                    .filter_map(|chg| chg.get("result"))
-                    .find(|res| {
-                        res.get("status")
-                            .and_then(Value::as_str)
-                            .map(|s| s.eq_ignore_ascii_case("active"))
-                            .unwrap_or(false)
-                    })
-                    .and_then(|res| non_empty_trimmed(res.get(key)))
-            }),
-        RequirementsJsonExtractorKind::LatestChangeRequestProjectId => val
-            .get("changes")
-            .and_then(Value::as_array)
-            .and_then(|changes| {
-                changes
-                    .iter()
-                    .rev()
-                    .filter_map(|chg| {
-                        chg.get("request")
-                            .and_then(|req| req.get("project_id"))
-                            .and_then(Value::as_str)
-                    })
-                    .map(str::trim)
-                    .find(|s| !s.is_empty())
-                    .map(ToString::to_string)
-            }),
-    }
+    let RequirementsJsonExtractorKind::RootField(key) = kind else {
+        return eval_requirements_json_extractor_tail(val, kind);
+    };
+    non_empty_trimmed(val.get(key))
 }
 
 pub(crate) fn extract_requirements_goal_from_json(raw: &str) -> Option<String> {
     let val = serde_json::from_str::<Value>(raw).ok()?;
-    for priority in 1..=REQUIREMENTS_GOAL_JSON_FIELD_PRIORITY_TABLE.len() as u8 {
-        if let Some(row) = appsdk_table_engine::find_rule(
-            REQUIREMENTS_GOAL_JSON_FIELD_PRIORITY_TABLE,
-            |r| r.priority == priority,
-        )
-        .expect("REQUIREMENTS_GOAL_JSON_FIELD_PRIORITY_TABLE must have unique priorities")
-        {
-            if let Some(found) = eval_json_goal_extractor(&val, row.extractor) {
-                return Some(found);
-            }
-        }
-    }
-    None
+    (1..=REQUIREMENTS_GOAL_JSON_FIELD_PRIORITY_TABLE.len() as u8).fold(None, |found, priority| {
+        found.or_else(|| {
+            appsdk_table_engine::find_rule(REQUIREMENTS_GOAL_JSON_FIELD_PRIORITY_TABLE, |r| {
+                r.priority == priority
+            })
+            .expect("REQUIREMENTS_GOAL_JSON_FIELD_PRIORITY_TABLE must have unique priorities")
+            .and_then(|row| eval_json_goal_extractor(&val, row.extractor))
+        })
+    })
 }
 
 pub(crate) fn extract_requirements_goal_from_markdown(raw: &str) -> Option<String> {
@@ -212,8 +256,7 @@ pub fn extract_requirements_goal_from_doc(
     format: RequirementsDocFormat,
     raw: &str,
 ) -> Option<String> {
-    match format {
-        RequirementsDocFormat::AppSdkJson => extract_requirements_goal_from_json(raw),
-        RequirementsDocFormat::MarkdownHeading => extract_requirements_goal_from_markdown(raw),
-    }
+    (format == RequirementsDocFormat::AppSdkJson)
+        .then(|| extract_requirements_goal_from_json(raw))
+        .unwrap_or_else(|| extract_requirements_goal_from_markdown(raw))
 }
