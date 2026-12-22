@@ -4,6 +4,8 @@
 //! including Startup Inference Gate resolution, Older Chat History pagination, Session Fork/Rerun/Stop,
 //! and full Task Detail + Auditor/Stall/Approval actions.
 
+// @chip:circuit-pure
+
 use crate::icons::{lookup_icon_glyph, render_icon_svg, resolve_task_cartoon_role_rule, DotSemantic, IconId};
 use crate::micro_chips::{
     render_chip_btn, render_chip_btn_strip, render_dot_label, render_empty_group_notice,
@@ -21,6 +23,7 @@ use crate::ops::{
     UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::operators::mux;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::store::{
     ActiveIntakeEntry, ApprovalInboxItem, AskUserCard, ConversationTurnEntry,
@@ -76,10 +79,197 @@ pub struct StreamCanvasViewModel<'a> {
 
 fn clean_role_tab_label(raw_name: &str, raw_role: &str) -> String {
     let name = raw_name.trim();
-    if !name.is_empty() && !name.contains(':') && !name.starts_with("proj-") {
-        name.to_string()
-    } else {
-        resolve_role_display_label(raw_role).to_string()
+    let clean = !name.is_empty() && !name.contains(':') && !name.starts_with("proj-");
+    mux::mux2_owned(
+        clean,
+        name.to_string(),
+        resolve_role_display_label(raw_role).to_string(),
+    )
+}
+
+struct StreamSceneProjection<'a> {
+    header_title: String,
+    header_subtitle: String,
+    ceo_global_active_tasks: Vec<&'a TaskSnapshot>,
+    project_active_tasks: Vec<&'a TaskSnapshot>,
+    project_history_count: usize,
+    role_tabs: Vec<RoleTabView>,
+    drill_task: Option<&'a TaskSnapshot>,
+    drill_detail: Option<&'a TaskDetailView>,
+    drill_role_label: String,
+    drill_owner_agent_key: Option<String>,
+    drill_owner_label: String,
+    drill_project_id: Option<String>,
+    drill_project_name: String,
+}
+
+fn project_ceo_scene<'a>(
+    store: &'a UiV2AppStore,
+    all_tasks: &[&'a TaskSnapshot],
+) -> StreamSceneProjection<'a> {
+    StreamSceneProjection {
+        header_title: "CEO 全局总控".to_string(),
+        header_subtitle: format!(
+            "CEO 独立会话 · {} · {}",
+            store.provider_model.active_provider, store.provider_model.active_model
+        ),
+        ceo_global_active_tasks: all_tasks
+            .iter()
+            .copied()
+            .filter(|t| {
+                is_task_currently_active(t) && store.task_belongs_to_active_session_lane(t)
+            })
+            .collect(),
+        project_active_tasks: Vec::new(),
+        project_history_count: 0,
+        role_tabs: Vec::new(),
+        drill_task: None,
+        drill_detail: None,
+        drill_role_label: String::new(),
+        drill_owner_agent_key: None,
+        drill_owner_label: String::new(),
+        drill_project_id: None,
+        drill_project_name: String::new(),
+    }
+}
+
+fn project_project_scene<'a>(
+    store: &'a UiV2AppStore,
+    all_tasks: &[&'a TaskSnapshot],
+) -> StreamSceneProjection<'a> {
+    let proj = store.active_project();
+    let proj_name = store.project_display_name(
+        (!store.active_project_id.is_empty()).then_some(store.active_project_id.as_str()),
+        Some(store.active_agent_key.as_str()),
+    );
+    let agents = proj
+        .map(|p| p.agents.as_slice())
+        .filter(|v| !v.is_empty())
+        .unwrap_or(store.global_agents.as_slice());
+    let role_label = store.role_display_for_agent(&store.active_agent_key);
+
+    let proj_all_active: Vec<&TaskSnapshot> = all_tasks
+        .iter()
+        .copied()
+        .filter(|t| {
+            let belongs_proj = mux::mux2_lazy(
+                store.active_project_id.is_empty(),
+                *t,
+                |_| t.agent_key.as_deref() == Some(store.active_agent_key.as_str()),
+                |t| store.task_belongs_to_project(t, &store.active_project_id),
+            );
+            belongs_proj && is_task_currently_active(t)
+        })
+        .collect();
+    let lane_tasks: Vec<&TaskSnapshot> = all_tasks
+        .iter()
+        .copied()
+        .filter(|t| store.task_belongs_to_active_session_lane(t))
+        .collect();
+    let project_active_tasks: Vec<&TaskSnapshot> = lane_tasks
+        .iter()
+        .copied()
+        .filter(|t| is_task_currently_active(t))
+        .collect();
+    let project_history_count = lane_tasks
+        .iter()
+        .filter(|t| !is_task_currently_active(t))
+        .count();
+
+    let role_tabs: Vec<RoleTabView> = agents
+        .iter()
+        .filter_map(|ag| {
+            let has_attn = proj_all_active.iter().any(|t| {
+                t.agent_key.as_deref() == Some(ag.key.as_str())
+                    && classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention
+            });
+            let has_any_active = proj_all_active
+                .iter()
+                .any(|t| t.agent_key.as_deref() == Some(ag.key.as_str()));
+            let has_working = proj_all_active.iter().any(|t| {
+                t.agent_key.as_deref() == Some(ag.key.as_str())
+                    && store.is_task_actually_working(t)
+            });
+            let is_active = ag.key == store.active_agent_key;
+            let keep = is_role_always_visible(&ag.role) || is_active || has_any_active;
+            keep.then(|| RoleTabView {
+                key: ag.key.clone(),
+                label: clean_role_tab_label(&ag.name, &ag.role),
+                dot_cls: mux::mux2(
+                    has_attn,
+                    Some("alert"),
+                    mux::mux2(has_working, Some("live"), None),
+                ),
+                is_active,
+            })
+        })
+        .collect();
+
+    StreamSceneProjection {
+        header_title: proj_name,
+        header_subtitle: format!(
+            "{role_label} · {} · {}",
+            store.provider_model.active_provider, store.provider_model.active_model
+        ),
+        ceo_global_active_tasks: Vec::new(),
+        project_active_tasks,
+        project_history_count,
+        role_tabs,
+        drill_task: None,
+        drill_detail: None,
+        drill_role_label: String::new(),
+        drill_owner_agent_key: None,
+        drill_owner_label: String::new(),
+        drill_project_id: None,
+        drill_project_name: String::new(),
+    }
+}
+
+fn project_drill_scene<'a>(store: &'a UiV2AppStore) -> StreamSceneProjection<'a> {
+    let tid = store.active_drill_task_id.as_deref().unwrap_or("subagent");
+    let drill_task = store.sse_store.get_task(tid);
+    let drill_detail = store.task_details.get(tid);
+    let t_title = drill_detail
+        .map(|d| d.title.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| drill_task.map(|t| t.title.as_str()))
+        .unwrap_or("任务执行详情");
+    let drill_owner_agent_key = drill_detail
+        .and_then(|d| d.agent_key.as_deref())
+        .or_else(|| drill_task.and_then(|t| t.agent_key.as_deref()))
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let drill_project_id = drill_detail
+        .and_then(|d| d.project_id.as_deref())
+        .or_else(|| drill_task.and_then(|t| t.project_id.as_deref()))
+        .filter(|s| !s.trim().is_empty() && *s != "global")
+        .map(str::to_string);
+    let drill_project_name = store.project_display_name(
+        drill_project_id.as_deref(),
+        drill_owner_agent_key.as_deref(),
+    );
+    let drill_role_label = drill_owner_agent_key
+        .as_deref()
+        .map(|ak| store.role_display_for_agent(ak))
+        .unwrap_or_else(|| "执行任务".to_string());
+    let drill_owner_label = drill_owner_agent_key
+        .as_deref()
+        .map(|ak| store.session_display_label(ak))
+        .unwrap_or_else(|| "所属会话".to_string());
+    StreamSceneProjection {
+        header_title: format!("任务执行详情与轨迹 · {t_title}"),
+        header_subtitle: format!("{drill_project_name} · {drill_role_label}"),
+        ceo_global_active_tasks: Vec::new(),
+        project_active_tasks: Vec::new(),
+        project_history_count: 0,
+        role_tabs: Vec::new(),
+        drill_task,
+        drill_detail,
+        drill_role_label,
+        drill_owner_agent_key,
+        drill_owner_label,
+        drill_project_id,
+        drill_project_name,
     }
 }
 
@@ -88,142 +278,34 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
     let all_tasks: Vec<&TaskSnapshot> = store.sse_store.tasks().values().collect();
     let scene_approvals = store.active_scene_approvals();
 
-    let mut ceo_global_active_tasks: Vec<&TaskSnapshot> = Vec::new();
-    let mut project_active_tasks: Vec<&TaskSnapshot> = Vec::new();
-    let mut project_history_count = 0usize;
-    let mut role_tabs: Vec<RoleTabView> = Vec::new();
-    let mut drill_task: Option<&TaskSnapshot> = None;
-    let mut drill_detail: Option<&TaskDetailView> = None;
-    let mut drill_role_label = String::new();
-    let mut drill_owner_agent_key: Option<String> = None;
-    let mut drill_owner_label = String::new();
-    let mut drill_project_id: Option<String> = None;
-    let mut drill_project_name = String::new();
-
-    let (header_title, header_subtitle) = match store.scene {
-        PrimaryScene::CeoOriginHome => {
-            ceo_global_active_tasks = all_tasks
-                .iter()
-                .copied()
-                .filter(|t| is_task_currently_active(t) && store.task_belongs_to_active_session_lane(t))
-                .collect();
-
+    let scene_proj = mux::priority_mux_lazy(
+        (store.scene, store, all_tasks.as_slice()),
+        [
+            (store.scene == PrimaryScene::CeoOriginHome, |(_, store, tasks)| {
+                project_ceo_scene(store, tasks)
+            }),
             (
-                "CEO 全局总控".to_string(),
-                format!(
-                    "CEO 独立会话 · {} · {}",
-                    store.provider_model.active_provider, store.provider_model.active_model
-                ),
-            )
-        }
-        PrimaryScene::ProjectExplicitSession => {
-            let proj = store.active_project();
-            let proj_name = store.project_display_name(
-                (!store.active_project_id.is_empty()).then_some(store.active_project_id.as_str()),
-                Some(store.active_agent_key.as_str()),
-            );
-            let agents = proj
-                .map(|p| p.agents.as_slice())
-                .filter(|v| !v.is_empty())
-                .unwrap_or(store.global_agents.as_slice());
-            let role_label = store.role_display_for_agent(&store.active_agent_key);
-
-            let mut proj_all_active: Vec<&TaskSnapshot> = Vec::new();
-            for t in &all_tasks {
-                let belongs_proj = if !store.active_project_id.is_empty() {
-                    store.task_belongs_to_project(t, &store.active_project_id)
-                } else {
-                    t.agent_key.as_deref() == Some(store.active_agent_key.as_str())
-                };
-                if belongs_proj && is_task_currently_active(t) {
-                    proj_all_active.push(*t);
-                }
-                if !store.task_belongs_to_active_session_lane(t) {
-                    continue;
-                }
-                if is_task_currently_active(t) {
-                    project_active_tasks.push(*t);
-                } else {
-                    project_history_count += 1;
-                }
-            }
-
-            for ag in agents {
-                let has_attn = proj_all_active.iter().any(|t| {
-                    t.agent_key.as_deref() == Some(ag.key.as_str())
-                        && classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention
-                });
-                let has_any_active = proj_all_active
-                    .iter()
-                    .any(|t| t.agent_key.as_deref() == Some(ag.key.as_str()));
-                let has_working = proj_all_active.iter().any(|t| {
-                    t.agent_key.as_deref() == Some(ag.key.as_str())
-                        && store.is_task_actually_working(t)
-                });
-                let is_active = ag.key == store.active_agent_key;
-                if is_role_always_visible(&ag.role) || is_active || has_any_active {
-                    let dot_cls = if has_attn {
-                        Some("alert")
-                    } else if has_working {
-                        Some("live")
-                    } else {
-                        None
-                    };
-                    role_tabs.push(RoleTabView {
-                        key: ag.key.clone(),
-                        label: clean_role_tab_label(&ag.name, &ag.role),
-                        dot_cls,
-                        is_active,
-                    });
-                }
-            }
-
-            (
-                proj_name,
-                format!(
-                    "{role_label} · {} · {}",
-                    store.provider_model.active_provider, store.provider_model.active_model
-                ),
-            )
-        }
-        PrimaryScene::ImplicitReadonlyDrill => {
-            let tid = store.active_drill_task_id.as_deref().unwrap_or("subagent");
-            drill_task = store.sse_store.get_task(tid);
-            drill_detail = store.task_details.get(tid);
-            let t_title = drill_detail
-                .map(|d| d.title.as_str())
-                .filter(|s| !s.is_empty())
-                .or_else(|| drill_task.map(|t| t.title.as_str()))
-                .unwrap_or("任务执行详情");
-            drill_owner_agent_key = drill_detail
-                .and_then(|d| d.agent_key.as_deref())
-                .or_else(|| drill_task.and_then(|t| t.agent_key.as_deref()))
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_string);
-            drill_project_id = drill_detail
-                .and_then(|d| d.project_id.as_deref())
-                .or_else(|| drill_task.and_then(|t| t.project_id.as_deref()))
-                .filter(|s| !s.trim().is_empty() && *s != "global")
-                .map(str::to_string);
-            drill_project_name = store.project_display_name(
-                drill_project_id.as_deref(),
-                drill_owner_agent_key.as_deref(),
-            );
-            drill_role_label = drill_owner_agent_key
-                .as_deref()
-                .map(|ak| store.role_display_for_agent(ak))
-                .unwrap_or_else(|| "执行任务".to_string());
-            drill_owner_label = drill_owner_agent_key
-                .as_deref()
-                .map(|ak| store.session_display_label(ak))
-                .unwrap_or_else(|| "所属会话".to_string());
-
-            (
-                format!("任务执行详情与轨迹 · {t_title}"),
-                format!("{drill_project_name} · {drill_role_label}"),
-            )
-        }
-    };
+                store.scene == PrimaryScene::ProjectExplicitSession,
+                |(_, store, tasks)| project_project_scene(store, tasks),
+            ),
+        ],
+        |(_, store, _)| project_drill_scene(store),
+    );
+    let StreamSceneProjection {
+        header_title,
+        header_subtitle,
+        ceo_global_active_tasks,
+        project_active_tasks,
+        project_history_count,
+        role_tabs,
+        drill_task,
+        drill_detail,
+        drill_role_label,
+        drill_owner_agent_key,
+        drill_owner_label,
+        drill_project_id,
+        drill_project_name,
+    } = scene_proj;
 
     let session_has_live_task = all_tasks.iter().any(|t| {
         t.status.is_live()
@@ -299,71 +381,173 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
 
 fn render_ask_user_card(turn_id: &str, ask: &AskUserCard) -> String {
     let tid = escape_html(turn_id);
-    if let Some(chosen) = &ask.resolved_choice {
-        return format!(
-            r#"<div class="ask-user-box" style="margin-top:10px;padding:11px 13px;border-radius:12px;background:#161616;border:1px solid rgba(255,255,255,0.10);">{}<div style="font-size:12.5px;color:#d6d6d6;margin-top:4px;">已确认选择：<strong>{}</strong></div></div>"#,
-            render_dot_label(DotSemantic::Normal, "关键决策已拍板", true),
-            escape_html(chosen)
-        );
-    }
-    let mut opts = String::new();
-    for opt in &ask.options {
-        let clean = escape_html(opt);
-        opts.push_str(&format!(
-            r#"<button type="button" class="mini-pill-action" data-ask-turn="{tid}" data-ask-choice="{clean}" style="background:#222222;color:#ffffff;">{clean}</button>"#
-        ));
-    }
-    format!(
-        r#"<div class="ask-user-box" style="margin-top:10px;padding:12px 14px;border-radius:14px;background:#161616;border:1px solid rgba(255,255,255,0.16);"><div style="margin-bottom:6px;">{}</div><div style="font-size:13.5px;color:#ffffff;font-weight:600;margin-bottom:10px;">{}</div><div style="display:flex;flex-wrap:wrap;gap:8px;">{opts}</div></div>"#,
-        render_dot_label(DotSemantic::Abnormal, "需要您拍板确认 (ask.user)", true),
-        escape_html(&ask.question)
+    mux::mux_opt_lazy(
+        ask.resolved_choice.as_ref(),
+        |chosen| {
+            format!(
+                r#"<div class="ask-user-box" style="margin-top:10px;padding:11px 13px;border-radius:12px;background:#161616;border:1px solid rgba(255,255,255,0.10);">{}<div style="font-size:12.5px;color:#d6d6d6;margin-top:4px;">已确认选择：<strong>{}</strong></div></div>"#,
+                render_dot_label(DotSemantic::Normal, "关键决策已拍板", true),
+                escape_html(chosen)
+            )
+        },
+        || {
+            let mut opts = String::new();
+            for opt in &ask.options {
+                let clean = escape_html(opt);
+                opts.push_str(&format!(
+                    r#"<button type="button" class="mini-pill-action" data-ask-turn="{tid}" data-ask-choice="{clean}" style="background:#222222;color:#ffffff;">{clean}</button>"#
+                ));
+            }
+            format!(
+                r#"<div class="ask-user-box" style="margin-top:10px;padding:12px 14px;border-radius:14px;background:#161616;border:1px solid rgba(255,255,255,0.16);"><div style="margin-bottom:6px;">{}</div><div style="font-size:13.5px;color:#ffffff;font-weight:600;margin-bottom:10px;">{}</div><div style="display:flex;flex-wrap:wrap;gap:8px;">{opts}</div></div>"#,
+                render_dot_label(DotSemantic::Abnormal, "需要您拍板确认 (ask.user)", true),
+                escape_html(&ask.question)
+            )
+        },
     )
 }
 
 fn fmt_compact_tokens_int(tokens: u64) -> String {
-    if tokens >= 1_000_000 {
-        let tenths = tokens / 100_000;
-        format!("{}.{}M tok", tenths / 10, tenths % 10)
-    } else if tokens >= 1_000 {
-        let tenths = tokens / 100;
-        format!("{}.{}K tok", tenths / 10, tenths % 10)
-    } else {
-        format!("{tokens} tok")
-    }
+    mux::mux2_lazy(
+        tokens >= 1_000_000,
+        tokens,
+        |tokens| {
+            let tenths = tokens / 100_000;
+            format!("{}.{}M tok", tenths / 10, tenths % 10)
+        },
+        |tokens| {
+            mux::mux2_lazy(
+                tokens >= 1_000,
+                tokens,
+                |tokens| {
+                    let tenths = tokens / 100;
+                    format!("{}.{}K tok", tenths / 10, tenths % 10)
+                },
+                |tokens| format!("{tokens} tok"),
+            )
+        },
+    )
 }
 
 fn fmt_cache_pct_int(cached: u64, input: u64) -> Option<String> {
-    if input == 0 {
-        return None;
-    }
-    let tenths = cached.saturating_mul(1000) / input;
-    let clamped = tenths.min(1000);
-    if clamped % 10 == 0 {
-        Some(format!("{}%", clamped / 10))
-    } else {
-        Some(format!("{}.{}%", clamped / 10, clamped % 10))
-    }
+    mux::mux2_lazy(
+        input == 0,
+        input,
+        |_| None,
+        |input| {
+            let tenths = cached.saturating_mul(1000) / input;
+            let clamped = tenths.min(1000);
+            Some(mux::mux2_owned(
+                clamped % 10 == 0,
+                format!("{}%", clamped / 10),
+                format!("{}.{}%", clamped / 10, clamped % 10),
+            ))
+        },
+    )
 }
 
 fn intake_stage_label(stage: &str) -> &'static str {
-    match stage.trim() {
-        "retrying" => "正在重试路由",
-        "dispatching" | "executing" => "正在接入执行",
-        "queued" => "正在排队等待槽位",
-        _ => "正在解析并路由",
-    }
+    let stage = stage.trim();
+    mux::mux2(
+        stage == "retrying",
+        "正在重试路由",
+        mux::mux2(
+            stage == "dispatching" || stage == "executing",
+            "正在接入执行",
+            mux::mux2(stage == "queued", "正在排队等待槽位", "正在解析并路由"),
+        ),
+    )
 }
 
 fn render_live_step_glyph(icon_kind: &str) -> &'static str {
-    match icon_kind {
-        "terminal" => "›_",
-        "file-read" => "▤",
-        "file-edit" => "✎",
-        "search" => "⌕",
-        "thinking" => "◌",
-        "status" => "·",
-        _ => "◦",
-    }
+    mux::mux2(
+        icon_kind == "terminal",
+        "›_",
+        mux::mux2(
+            icon_kind == "file-read",
+            "▤",
+            mux::mux2(
+                icon_kind == "file-edit",
+                "✎",
+                mux::mux2(
+                    icon_kind == "search",
+                    "⌕",
+                    mux::mux2(
+                        icon_kind == "thinking",
+                        "◌",
+                        mux::mux2(icon_kind == "status", "·", "◦"),
+                    ),
+                ),
+            ),
+        ),
+    )
+}
+
+fn render_live_turn_step_html(step: &crate::store::LiveJournalStep) -> String {
+    let glyph = render_live_step_glyph(&step.icon_kind);
+    let st_cls = mux::mux2(
+        step.status == "fail",
+        " is-fail",
+        mux::mux2(step.status == "running", " is-running", ""),
+    );
+    let ts_html = mux::mux2_lazy(
+        step.ts.is_empty(),
+        &step.ts,
+        |_| String::new(),
+        |ts| format!(r#"<span class="v2-live-step-ts">{}</span>"#, escape_html(ts)),
+    );
+    mux::mux2_lazy(
+        step.detail.trim().is_empty(),
+        step,
+        |step| {
+            format!(
+                r#"<div class="v2-live-step-row{st_cls}"><span class="v2-live-step-glyph" aria-hidden="true">{glyph}</span><span class="v2-live-step-title">{}</span>{ts_html}</div>"#,
+                escape_html(&step.title)
+            )
+        },
+        |step| {
+            format!(
+                r#"<details class="v2-live-step-item{st_cls}"><summary class="v2-live-step-row"><span class="v2-live-step-glyph" aria-hidden="true">{glyph}</span><span class="v2-live-step-title">{}</span>{ts_html}</summary><pre class="v2-live-step-detail">{}</pre></details>"#,
+                escape_html(&step.title),
+                escape_html(&step.detail)
+            )
+        },
+    )
+}
+
+fn render_live_detail_body(d: &TaskDetailView, is_open: bool) -> String {
+    let mut out = String::new();
+    out.push_str(&mux::mux2_lazy(
+        d.live_prose.trim().is_empty(),
+        &d.live_prose,
+        |_| String::new(),
+        |prose| {
+            format!(
+                r#"<div class="v2-live-prose md-prose">{}</div>"#,
+                render_safe_markdown_html(prose)
+            )
+        },
+    ));
+    out.push_str(&mux::mux2_lazy(
+        d.live_steps.is_empty(),
+        &d.live_steps,
+        |_| String::new(),
+        |steps| {
+            let steps_slice = mux::mux2_lazy(
+                is_open,
+                steps.as_slice(),
+                |steps| steps,
+                |steps| &steps[steps.len().saturating_sub(2)..],
+            );
+            let mut block = String::from(r#"<div class="v2-live-step-list">"#);
+            for step in steps_slice {
+                block.push_str(&render_live_turn_step_html(step));
+            }
+            block.push_str("</div>");
+            block
+        },
+    ));
+    out
 }
 
 fn render_live_turn_block_html(
@@ -397,43 +581,69 @@ fn render_live_turn_block_html(
         .unwrap_or("");
 
     let mut meta_parts: Vec<String> = Vec::new();
-    if !started_at.is_empty() {
-        meta_parts.push(format!(
-            r#"<span class="v2-live-meta-item" data-live-started-at="{}" data-live-timer-fmt="zh">处理中…</span>"#,
-            escape_html(started_at)
-        ));
-    }
-    if !last_activity_at.is_empty() {
-        meta_parts.push(format!(
-            r#"<span class="v2-live-meta-item" data-live-activity-at="{}" data-live-activity-prefix="最近活动 ">最近活动 刚刚</span>"#,
-            escape_html(last_activity_at)
-        ));
-    }
-    if let Some(t) = tele {
-        if t.step_count > 0 {
-            meta_parts.push(format!(r#"<span class="v2-live-meta-item">共 {} 步</span>"#, t.step_count));
-        }
-        if t.model_calls > 0 {
-            meta_parts.push(format!(r#"<span class="v2-live-meta-item">调用 {} 次</span>"#, t.model_calls));
-        }
-        if t.total_tokens > 0 {
-            meta_parts.push(format!(
-                r#"<span class="v2-live-meta-item">{}</span>"#,
-                escape_html(&fmt_compact_tokens_int(t.total_tokens))
+    meta_parts.push(mux::mux2_lazy(
+        started_at.is_empty(),
+        started_at,
+        |_| String::new(),
+        |started_at| {
+            format!(
+                r#"<span class="v2-live-meta-item" data-live-started-at="{}" data-live-timer-fmt="zh">处理中…</span>"#,
+                escape_html(started_at)
+            )
+        },
+    ));
+    meta_parts.push(mux::mux2_lazy(
+        last_activity_at.is_empty(),
+        last_activity_at,
+        |_| String::new(),
+        |last_activity_at| {
+            format!(
+                r#"<span class="v2-live-meta-item" data-live-activity-at="{}" data-live-activity-prefix="最近活动 ">最近活动 刚刚</span>"#,
+                escape_html(last_activity_at)
+            )
+        },
+    ));
+    meta_parts.push(mux::mux_opt_lazy(
+        tele,
+        |t| {
+            let mut parts = Vec::new();
+            parts.push(mux::mux2_lazy(t.step_count > 0, t.step_count, |n| format!(r#"<span class="v2-live-meta-item">共 {n} 步</span>"#), |_| String::new()));
+            parts.push(mux::mux2_lazy(t.model_calls > 0, t.model_calls, |n| format!(r#"<span class="v2-live-meta-item">调用 {n} 次</span>"#), |_| String::new()));
+            parts.push(mux::mux2_lazy(t.total_tokens > 0, t.total_tokens, |tokens| {
+                    format!(
+                        r#"<span class="v2-live-meta-item">{}</span>"#,
+                        escape_html(&fmt_compact_tokens_int(tokens))
+                    )
+                }, |_| String::new()));
+            parts.push(mux::mux_opt_lazy(
+                fmt_cache_pct_int(t.cached_input_tokens, t.input_tokens),
+                |pct| format!(r#"<span class="v2-live-meta-item">缓存 {pct}</span>"#),
+                String::new,
             ));
-        }
-        if let Some(pct) = fmt_cache_pct_int(t.cached_input_tokens, t.input_tokens) {
-            meta_parts.push(format!(
-                r#"<span class="v2-live-meta-item">缓存 {pct}</span>"#
+            parts.push(mux::mux2_lazy(
+                t.model.is_empty(),
+                &t.model,
+                |_| String::new(),
+                |model| {
+                    format!(
+                        r#"<span class="v2-live-meta-item v2-live-model">{}</span>"#,
+                        escape_html(model)
+                    )
+                },
             ));
-        }
-        if !t.model.is_empty() {
-            meta_parts.push(format!(
-                r#"<span class="v2-live-meta-item v2-live-model">{}</span>"#,
-                escape_html(&t.model)
-            ));
-        }
-    }
+            parts
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join(r#"<span class="v2-live-sep">·</span>"#)
+        },
+        String::new,
+    ));
+    let meta_html = meta_parts
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(r#"<span class="v2-live-sep">·</span>"#);
 
     let headline = detail
         .map(|d| d.latest_headline.as_str())
@@ -448,76 +658,31 @@ fn render_live_turn_block_html(
         })
         .unwrap_or_else(|| task_status_short_label(task));
 
-    let dot_cls = if is_abnormal {
-        "v2-live-breathe-dot is-alert"
-    } else if is_running {
-        "v2-live-breathe-dot"
-    } else {
-        "v2-live-breathe-dot is-idle"
-    };
-    let headline_cls = if is_running {
-        "v2-live-headline is-active"
-    } else {
-        "v2-live-headline"
-    };
-    let chevron = if is_open { "▾" } else { "▸" };
+    let dot_cls = mux::mux2(
+        is_abnormal,
+        "v2-live-breathe-dot is-alert",
+        mux::mux2(is_running, "v2-live-breathe-dot", "v2-live-breathe-dot is-idle"),
+    );
+    let headline_cls = mux::mux2(is_running, "v2-live-headline is-active", "v2-live-headline");
+    let chevron = mux::mux2(is_open, "▾", "▸");
 
     let mut out = format!(r#"<div class="v2-live-turn-box" data-live-task-id="{tid}">"#);
-    if !meta_parts.is_empty() {
-        out.push_str(&format!(
-            r#"<div class="v2-live-telemetry-row">{}</div>"#,
-            meta_parts.join(r#"<span class="v2-live-sep">·</span>"#)
-        ));
-    }
+    out.push_str(&mux::mux2_lazy(
+        meta_html.is_empty(),
+        &meta_html,
+        |_| String::new(),
+        |meta_html| format!(r#"<div class="v2-live-telemetry-row">{meta_html}</div>"#),
+    ));
     out.push_str(&format!(
         r#"<div class="v2-live-head-row"><button type="button" class="v2-live-headline-btn" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="{dot_cls}" aria-hidden="true"></span><span class="{headline_cls}">{}</span><span class="v2-live-chevron" aria-hidden="true">{chevron}</span></button><button type="button" class="v2-live-drill-link" data-drill-task="{tid}">查看轨迹 ›</button></div>"#,
         escape_html(&fold_key),
         escape_html(headline)
     ));
-
-    if let Some(d) = detail {
-        if !d.live_prose.trim().is_empty() {
-            out.push_str(&format!(
-                r#"<div class="v2-live-prose md-prose">{}</div>"#,
-                render_safe_markdown_html(&d.live_prose)
-            ));
-        }
-        if !d.live_steps.is_empty() {
-            let steps_slice: &[crate::store::LiveJournalStep] = if is_open {
-                &d.live_steps
-            } else {
-                let start = d.live_steps.len().saturating_sub(2);
-                &d.live_steps[start..]
-            };
-            out.push_str(r#"<div class="v2-live-step-list">"#);
-            for step in steps_slice {
-                let glyph = render_live_step_glyph(&step.icon_kind);
-                let st_cls = match step.status.as_str() {
-                    "fail" => " is-fail",
-                    "running" => " is-running",
-                    _ => "",
-                };
-                let ts_html = if step.ts.is_empty() {
-                    String::new()
-                } else {
-                    format!(r#"<span class="v2-live-step-ts">{}</span>"#, escape_html(&step.ts))
-                };
-                if step.detail.trim().is_empty() {
-                    out.push_str(&format!(
-                        r#"<div class="v2-live-step-row{st_cls}"><span class="v2-live-step-glyph" aria-hidden="true">{glyph}</span><span class="v2-live-step-title">{}</span>{ts_html}</div>"#,
-                        escape_html(&step.title)
-                    ));
-                } else {
-                    out.push_str(&format!(
-                        r#"<details class="v2-live-step-item{st_cls}"><summary class="v2-live-step-row"><span class="v2-live-step-glyph" aria-hidden="true">{glyph}</span><span class="v2-live-step-title">{}</span>{ts_html}</summary><pre class="v2-live-step-detail">{}</pre></details>"#,
-                        escape_html(&step.title),
-                        escape_html(&step.detail)
-                    ));
-                }
-            }
-            out.push_str("</div>");
-        }
-    }
+    out.push_str(&mux::mux_opt_lazy(
+        detail,
+        |d| render_live_detail_body(d, is_open),
+        String::new,
+    ));
     out.push_str("</div>");
     out
 }
@@ -765,13 +930,15 @@ pub fn resolve_compact_card_child_badge(
     .flatten()
     .map(|r| r.kind)
     .unwrap_or(CompactChildBadgeKind::Hidden);
-    match kind {
-        CompactChildBadgeKind::Hidden => None,
-        CompactChildBadgeKind::DispatchedWithRunning => {
-            Some(format!("派发 {total_children} · 运行 {running_children}"))
-        }
-        CompactChildBadgeKind::DispatchedIdle => Some(format!("派发 {total_children}")),
-    }
+    mux::mux2_owned(
+        kind == CompactChildBadgeKind::Hidden,
+        None,
+        mux::mux2_owned(
+            kind == CompactChildBadgeKind::DispatchedWithRunning,
+            Some(format!("派发 {total_children} · 运行 {running_children}")),
+            Some(format!("派发 {total_children}")),
+        ),
+    )
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -852,19 +1019,12 @@ fn is_task_descendant_of(
     ancestor_id: &str,
     parent_map: &std::collections::BTreeMap<&str, Option<&str>>,
 ) -> bool {
-    let mut cur = parent_map.get(candidate_id).copied().flatten();
-    let mut steps = 0usize;
-    while let Some(pid) = cur {
-        if pid == ancestor_id {
-            return true;
-        }
-        steps += 1;
-        if steps > 16 {
-            return false;
-        }
-        cur = parent_map.get(pid).copied().flatten();
-    }
-    false
+    std::iter::successors(
+        parent_map.get(candidate_id).copied().flatten(),
+        |pid| parent_map.get(*pid).copied().flatten(),
+    )
+    .take(17)
+    .any(|pid| pid == ancestor_id)
 }
 
 fn match_direct_child_of_first(
@@ -969,13 +1129,10 @@ fn pick_companion_for_first<'a>(
     matched.into_iter().next()
 }
 
-pub(crate) fn select_compact_live_task_cards<'a>(
+fn select_compact_live_task_cards_nonempty<'a>(
     tasks: &[&'a TaskSnapshot],
     runtime_map: &std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
 ) -> (Vec<&'a TaskSnapshot>, usize) {
-    if tasks.is_empty() {
-        return (Vec::new(), 0);
-    }
     let mut sorted: Vec<&'a TaskSnapshot> = tasks.to_vec();
     sorted.sort_by(|a, b| {
         let rank = |t: &'a TaskSnapshot| {
@@ -993,21 +1150,41 @@ pub(crate) fn select_compact_live_task_cards<'a>(
         };
         rank(a).cmp(&rank(b))
     });
-    if sorted.len() == 1 {
-        return (sorted, 0);
-    }
-    let parent_map = build_parent_map(&sorted);
-    let first = sorted[0];
-    let rest = &sorted[1..];
-    let overflow = sorted.len().saturating_sub(2);
-    let Some((second, kind)) = pick_companion_for_first(first, rest, &parent_map) else {
-        return (vec![first], overflow);
-    };
-    let pair = match kind {
-        CompactCompanionKind::ParentOfFirst => vec![second, first],
-        _ => vec![first, second],
-    };
-    (pair, overflow)
+    mux::mux2_lazy(
+        sorted.len() == 1,
+        sorted,
+        |sorted| (sorted, 0),
+        |sorted| {
+            let parent_map = build_parent_map(&sorted);
+            let first = sorted[0];
+            let rest = &sorted[1..];
+            let overflow = sorted.len().saturating_sub(2);
+            mux::mux_opt_lazy(
+                pick_companion_for_first(first, rest, &parent_map),
+                |(second, kind)| {
+                    let pair = mux::mux2_owned(
+                        kind == CompactCompanionKind::ParentOfFirst,
+                        vec![second, first],
+                        vec![first, second],
+                    );
+                    (pair, overflow)
+                },
+                || (vec![first], overflow),
+            )
+        },
+    )
+}
+
+pub(crate) fn select_compact_live_task_cards<'a>(
+    tasks: &[&'a TaskSnapshot],
+    runtime_map: &std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
+) -> (Vec<&'a TaskSnapshot>, usize) {
+    mux::mux2_lazy(
+        tasks.is_empty(),
+        (),
+        |_| (Vec::new(), 0),
+        |_| select_compact_live_task_cards_nonempty(tasks, runtime_map),
+    )
 }
 
 fn compact_single_line(raw: &str) -> String {
@@ -1049,20 +1226,22 @@ fn compute_live_descendant_counts(
     parent_map: &std::collections::BTreeMap<&str, Option<&str>>,
     runtime_map: &std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
 ) -> (usize, usize) {
-    let mut total = 0usize;
-    let mut running = 0usize;
-    for t in tasks {
-        if t.task_id == parent_id {
-            continue;
-        }
-        if is_task_descendant_of(t.task_id.as_str(), parent_id, parent_map) {
-            total += 1;
+    let descendants: Vec<&TaskSnapshot> = tasks
+        .iter()
+        .copied()
+        .filter(|t| {
+            t.task_id != parent_id
+                && is_task_descendant_of(t.task_id.as_str(), parent_id, parent_map)
+        })
+        .collect();
+    let total = descendants.len();
+    let running = descendants
+        .iter()
+        .filter(|t| {
             let rt = runtime_map.get(&t.task_id).copied();
-            if task_effective_dot_css_class(t, rt) == "live" {
-                running += 1;
-            }
-        }
-    }
+            task_effective_dot_css_class(t, rt) == "live"
+        })
+        .count();
     (total, running)
 }
 
@@ -1091,21 +1270,31 @@ fn render_single_compact_card_button(
     let tid = escape_html(&task.task_id);
     let title = escape_html(&compact_single_line(&task.title));
     let prog_esc = escape_html(&progress);
-    let parent_attr = match parent_task_id {
-        Some(pid) => format!(r#" data-parent-task-id="{}""#, escape_html(pid)),
-        None => String::new(),
-    };
-    let child_badge_html = match resolve_compact_card_child_badge(dispatched_total, dispatched_running) {
-        Some(text) => format!(
-            r#"<span class="v2-task-child-count">{}</span>"#,
-            escape_html(&text)
-        ),
-        None => String::new(),
-    };
-    let child_attrs = match dispatched_total {
-        0 => String::new(),
-        n => format!(r#" data-dispatched-children="{n}" data-running-children="{dispatched_running}""#),
-    };
+    let parent_attr = mux::mux_opt_lazy(
+        parent_task_id,
+        |pid| format!(r#" data-parent-task-id="{}""#, escape_html(pid)),
+        String::new,
+    );
+    let child_badge_html = mux::mux_opt_lazy(
+        resolve_compact_card_child_badge(dispatched_total, dispatched_running),
+        |text| {
+            format!(
+                r#"<span class="v2-task-child-count">{}</span>"#,
+                escape_html(&text)
+            )
+        },
+        String::new,
+    );
+    let child_attrs = mux::mux2_lazy(
+        dispatched_total == 0,
+        dispatched_total,
+        |_| String::new(),
+        |n| {
+            format!(
+                r#" data-dispatched-children="{n}" data-running-children="{dispatched_running}""#
+            )
+        },
+    );
     let html = format!(
         r#"<button type="button" class="v2-task-mini-card {}{}" data-drill-task="{tid}" data-tree-depth="{tree_depth}"{parent_attr}{child_attrs}><span class="v2-task-avatar {}" data-role-icon="{icon_key}" aria-hidden="true">{}</span><span class="v2-task-mini-body"><span class="v2-task-mini-top"><span class="v2-task-role-chip {}">{}</span><span class="v2-task-mini-title">{title}</span>{child_badge_html}<span class="v2-task-mini-status{}"><span class="dot {dot_cls}"></span><span>{}</span></span></span><span class="v2-task-ticker{scroll_cls}"><span class="v2-task-ticker-track">{prog_esc}</span></span></span></button>"#,
         role_rule.css_mod,
@@ -1127,290 +1316,404 @@ fn render_compact_task_cards_html(
     detail_map: &std::collections::BTreeMap<String, TaskDetailView>,
 ) -> String {
     let (picked, overflow) = select_compact_live_task_cards(tasks, runtime_map);
-    if picked.is_empty() {
-        return String::new();
-    }
-    let parent_map = build_parent_map(tasks);
-    let first = picked[0];
-    let second_opt = picked.get(1).copied();
-    let second_is_child = second_opt.is_some_and(|s| {
-        is_task_descendant_of(s.task_id.as_str(), first.task_id.as_str(), &parent_map)
-    });
-    let (first_total, first_running) =
-        compute_live_descendant_counts(first.task_id.as_str(), tasks, &parent_map, runtime_map);
-    let overflow_under_first = overflow > 0
-        && tasks.iter().any(|t| {
-            t.task_id != first.task_id
-                && second_opt.is_none_or(|s| t.task_id != s.task_id)
-                && is_task_descendant_of(t.task_id.as_str(), first.task_id.as_str(), &parent_map)
-        });
-    let has_visible_children = second_is_child || overflow_under_first;
-    let root_node = resolve_compact_card_tree_node(false, has_visible_children, false);
-
-    let (first_btn, _) = render_single_compact_card_button(
-        first,
-        root_node.depth,
-        None,
-        first_total,
-        first_running,
-        runtime_map,
-        tele_map,
-        detail_map,
-    );
-
-    let mut out = String::from(
-        r#"<div class="v2-task-mini-grid v2-task-mini-tree" data-live-task-cards="1">"#,
-    );
-    out.push_str(&format!(r#"<div class="{}">{first_btn}"#, root_node.node_cls));
-
-    if has_visible_children {
-        out.push_str(r#"<div class="v2-task-tree-children">"#);
-        if let Some(second) = second_opt.filter(|_| second_is_child) {
-            let (sec_total, sec_running) = compute_live_descendant_counts(
-                second.task_id.as_str(),
+    mux::mux2_lazy(
+        picked.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            let parent_map = build_parent_map(tasks);
+            let first = picked[0];
+            let second_opt = picked.get(1).copied();
+            let second_is_child = second_opt.is_some_and(|s| {
+                is_task_descendant_of(s.task_id.as_str(), first.task_id.as_str(), &parent_map)
+            });
+            let (first_total, first_running) = compute_live_descendant_counts(
+                first.task_id.as_str(),
                 tasks,
                 &parent_map,
                 runtime_map,
             );
-            let child_node = resolve_compact_card_tree_node(true, false, !overflow_under_first);
-            let (sec_btn, sec_edge) = render_single_compact_card_button(
-                second,
-                child_node.depth,
-                Some(first.task_id.as_str()),
-                sec_total,
-                sec_running,
+            let overflow_under_first = overflow > 0
+                && tasks.iter().any(|t| {
+                    t.task_id != first.task_id
+                        && second_opt.is_none_or(|s| t.task_id != s.task_id)
+                        && is_task_descendant_of(
+                            t.task_id.as_str(),
+                            first.task_id.as_str(),
+                            &parent_map,
+                        )
+                });
+            let has_visible_children = second_is_child || overflow_under_first;
+            let root_node = resolve_compact_card_tree_node(false, has_visible_children, false);
+
+            let (first_btn, _) = render_single_compact_card_button(
+                first,
+                root_node.depth,
+                None,
+                first_total,
+                first_running,
                 runtime_map,
                 tele_map,
                 detail_map,
             );
-            out.push_str(&format!(
-                r#"<div class="{} {sec_edge}">{sec_btn}</div>"#,
-                child_node.node_cls
-            ));
-        }
-        if overflow_under_first {
-            out.push_str(&format!(
-                r#"<div class="v2-task-tree-branch v2-task-tree-more is-last edge-wait"><button type="button" class="text-link-mini" data-goto-panel="board">+ {overflow} 个进行中任务 · 查看全部 ›</button></div>"#
-            ));
-        }
-        out.push_str("</div>");
-    }
-    out.push_str("</div>");
 
-    if let Some(second) = second_opt.filter(|_| !second_is_child) {
-        let (sec_total, sec_running) = compute_live_descendant_counts(
-            second.task_id.as_str(),
-            tasks,
-            &parent_map,
-            runtime_map,
+            let mut out = String::from(
+                r#"<div class="v2-task-mini-grid v2-task-mini-tree" data-live-task-cards="1">"#,
+            );
+            out.push_str(&format!(r#"<div class="{}">{first_btn}"#, root_node.node_cls));
+
+            out.push_str(&mux::mux2_lazy(
+                has_visible_children,
+                (),
+                |_| {
+                    let mut children = String::from(r#"<div class="v2-task-tree-children">"#);
+                    children.push_str(&mux::mux_opt_lazy(
+                        second_opt.filter(|_| second_is_child),
+                        |second| {
+                            let (sec_total, sec_running) = compute_live_descendant_counts(
+                                second.task_id.as_str(),
+                                tasks,
+                                &parent_map,
+                                runtime_map,
+                            );
+                            let child_node =
+                                resolve_compact_card_tree_node(true, false, !overflow_under_first);
+                            let (sec_btn, sec_edge) = render_single_compact_card_button(
+                                second,
+                                child_node.depth,
+                                Some(first.task_id.as_str()),
+                                sec_total,
+                                sec_running,
+                                runtime_map,
+                                tele_map,
+                                detail_map,
+                            );
+                            format!(
+                                r#"<div class="{} {sec_edge}">{sec_btn}</div>"#,
+                                child_node.node_cls
+                            )
+                        },
+                        String::new,
+                    ));
+                    children.push_str(&mux::mux2_lazy(
+                        overflow_under_first,
+                        overflow,
+                        |overflow| {
+                            format!(
+                                r#"<div class="v2-task-tree-branch v2-task-tree-more is-last edge-wait"><button type="button" class="text-link-mini" data-goto-panel="board">+ {overflow} 个进行中任务 · 查看全部 ›</button></div>"#
+                            )
+                        },
+                        |_| String::new(),
+                    ));
+                    children.push_str("</div>");
+                    children
+                },
+                |_| String::new(),
+            ));
+            out.push_str(&mux::mux_opt_lazy(
+                second_opt.filter(|_| !second_is_child),
+                |second| {
+                    let (sec_total, sec_running) = compute_live_descendant_counts(
+                        second.task_id.as_str(),
+                        tasks,
+                        &parent_map,
+                        runtime_map,
+                    );
+                    let sec_root_node = resolve_compact_card_tree_node(false, false, false);
+                    let (sec_btn, _) = render_single_compact_card_button(
+                        second,
+                        sec_root_node.depth,
+                        None,
+                        sec_total,
+                        sec_running,
+                        runtime_map,
+                        tele_map,
+                        detail_map,
+                    );
+                    format!(
+                        r#"<div class="{}">{sec_btn}</div>"#,
+                        sec_root_node.node_cls
+                    )
+                },
+                String::new,
+            ));
+            out.push_str("</div>");
+            out.push_str(&mux::mux2_lazy(overflow > 0 && !overflow_under_first, overflow, |overflow| {
+                    format!(
+                        r#"<div class="v2-task-mini-more"><button type="button" class="text-link-mini" data-goto-panel="board">+ {overflow} 个进行中任务 · 查看全部 ›</button></div>"#
+                    )
+                }, |_| String::new()));
+            out
+        },
+    )
+}
+
+fn render_intake_rows(vm: &StreamCanvasViewModel<'_>) -> String {
+    let mut out = String::new();
+    for intake in &vm.session_active_intakes {
+        let label = intake_stage_label(&intake.stage);
+        let attempt_html = mux::mux2_lazy(intake.attempt > 1, intake.attempt, |attempt| format!(r#"<span class="v2-live-meta-item">第 {attempt} 次尝试</span>"#), |_| String::new());
+        let timer_html = mux::mux2_lazy(
+            intake.started_at.is_empty(),
+            &intake.started_at,
+            |_| String::new(),
+            |started_at| {
+                format!(
+                    r#"<span class="v2-live-meta-item" data-live-started-at="{}">0s</span>"#,
+                    escape_html(started_at)
+                )
+            },
         );
-        let sec_root_node = resolve_compact_card_tree_node(false, false, false);
-        let (sec_btn, _) = render_single_compact_card_button(
-            second,
-            sec_root_node.depth,
-            None,
-            sec_total,
-            sec_running,
-            runtime_map,
-            tele_map,
-            detail_map,
+        let preview_html = mux::mux2_lazy(
+            intake.preview_text.is_empty(),
+            &intake.preview_text,
+            |_| String::new(),
+            |preview_text| {
+                format!(
+                    r#"<div class="v2-live-intake-preview">{}</div>"#,
+                    escape_html(preview_text)
+                )
+            },
+        );
+        let err_html = mux::mux_opt_lazy(
+            intake.error.as_ref().filter(|e| !e.trim().is_empty()),
+            |e| format!(r#"<div class="v2-live-intake-err">{}</div>"#, escape_html(e)),
+            String::new,
         );
         out.push_str(&format!(
-            r#"<div class="{}">{sec_btn}</div>"#,
-            sec_root_node.node_cls
-        ));
-    }
-
-    out.push_str("</div>");
-    if overflow > 0 && !overflow_under_first {
-        out.push_str(&format!(
-            r#"<div class="v2-task-mini-more"><button type="button" class="text-link-mini" data-goto-panel="board">+ {overflow} 个进行中任务 · 查看全部 ›</button></div>"#
+            r#"<div class="v2-live-intake-row" data-intake-id="{}"><div class="v2-live-head-row"><span class="v2-live-head-left"><span class="v2-live-breathe-dot" aria-hidden="true"></span><span class="v2-live-headline is-active">{label}</span>{attempt_html}</span><span class="v2-live-head-right">{timer_html}<button type="button" class="v2-live-stop-link" data-bop="intake:{}:stop">停止</button></span></div>{preview_html}{err_html}</div>"#,
+            escape_html(&intake.request_id),
+            escape_html(&intake.request_id)
         ));
     }
     out
+}
+
+fn render_pending_submission_row(vm: &StreamCanvasViewModel<'_>) -> String {
+    mux::mux_opt_lazy(
+        vm.pending_submission,
+        |pend| {
+            format!(
+                r#"<div class="v2-live-intake-row"><div class="v2-live-head-row"><span class="v2-live-head-left"><span class="v2-live-breathe-dot" aria-hidden="true"></span><span class="v2-live-headline is-active">正在解析并路由</span></span><span class="v2-live-head-right"><button type="button" class="v2-live-stop-link" data-bop="runtime:{}:stop_agent">停止</button></span></div><div class="v2-live-intake-preview">{}</div></div>"#,
+                escape_html(vm.active_agent_key),
+                escape_html(&pend.text)
+            )
+        },
+        String::new,
+    )
 }
 
 fn render_bottom_live_run_zone(vm: &StreamCanvasViewModel<'_>) -> String {
-    let active_tasks: &[&TaskSnapshot] = if vm.scene == PrimaryScene::CeoOriginHome {
-        &vm.ceo_global_active_tasks
-    } else {
-        &vm.project_active_tasks
-    };
+    let active_tasks: &[&TaskSnapshot] = mux::mux2(
+        vm.scene == PrimaryScene::CeoOriginHome,
+        vm.ceo_global_active_tasks.as_slice(),
+        vm.project_active_tasks.as_slice(),
+    );
     let has_content = vm.pending_submission.is_some()
         || !vm.session_active_intakes.is_empty()
         || !active_tasks.is_empty();
-    if !has_content {
-        return String::new();
-    }
-    let mut out = String::from(r#"<section class="v2-live-zone" aria-label="实时运行状态">"#);
-
-    if !vm.session_active_intakes.is_empty() {
-        for intake in &vm.session_active_intakes {
-            let label = intake_stage_label(&intake.stage);
-            let attempt_html = if intake.attempt > 1 {
-                format!(r#"<span class="v2-live-meta-item">第 {} 次尝试</span>"#, intake.attempt)
-            } else {
-                String::new()
-            };
-            let timer_html = if !intake.started_at.is_empty() {
-                format!(
-                    r#"<span class="v2-live-meta-item" data-live-started-at="{}">0s</span>"#,
-                    escape_html(&intake.started_at)
-                )
-            } else {
-                String::new()
-            };
-            let preview_html = if !intake.preview_text.is_empty() {
-                format!(
-                    r#"<div class="v2-live-intake-preview">{}</div>"#,
-                    escape_html(&intake.preview_text)
-                )
-            } else {
-                String::new()
-            };
-            let err_html = match &intake.error {
-                Some(e) if !e.trim().is_empty() => {
-                    format!(r#"<div class="v2-live-intake-err">{}</div>"#, escape_html(e))
-                }
-                _ => String::new(),
-            };
-            out.push_str(&format!(
-                r#"<div class="v2-live-intake-row" data-intake-id="{}"><div class="v2-live-head-row"><span class="v2-live-head-left"><span class="v2-live-breathe-dot" aria-hidden="true"></span><span class="v2-live-headline is-active">{label}</span>{attempt_html}</span><span class="v2-live-head-right">{timer_html}<button type="button" class="v2-live-stop-link" data-bop="intake:{}:stop">停止</button></span></div>{preview_html}{err_html}</div>"#,
-                escape_html(&intake.request_id),
-                escape_html(&intake.request_id)
+    mux::mux2_lazy(has_content, (), |_| {
+            let mut out = String::from(r#"<section class="v2-live-zone" aria-label="实时运行状态">"#);
+            out.push_str(&mux::mux2_lazy(
+                vm.session_active_intakes.is_empty(),
+                (),
+                |_| render_pending_submission_row(vm),
+                |_| render_intake_rows(vm),
             ));
-        }
-    } else if let Some(pend) = vm.pending_submission {
+            out.push_str(&mux::mux2_lazy(
+                active_tasks.is_empty(),
+                (),
+                |_| String::new(),
+                |_| {
+                    render_compact_task_cards_html(
+                        active_tasks,
+                        vm.task_runtime_status,
+                        vm.task_live_telemetry,
+                        vm.task_details,
+                    )
+                },
+            ));
+            out.push_str("</section>");
+            out
+        }, |_| String::new())
+}
+
+fn render_drill_task_header_block(
+    task: &TaskSnapshot,
+    vm: &StreamCanvasViewModel<'_>,
+) -> String {
+    let dot_cls = task_dot_css_class(task);
+    let status_lbl = task_status_short_label(task);
+    let mut out = format!(
+        r#"<div class="chain-box">{}</div><div class="group-box" style="padding:12px 14px;margin-bottom:10px;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="display:inline-flex;align-items:center;gap:7px;min-width:0;"><span class="dot {dot_cls}"></span><span class="role-tag">{}</span><strong style="color:#ffffff;font-size:13.5px;">{}</strong></span><span class="node-state">{}</span></div></div>"#,
+        render_execution_chain_svg(task, &vm.drill_role_label),
+        escape_html(&vm.drill_role_label),
+        escape_html(&task.title),
+        escape_html(status_lbl),
+    );
+    out.push_str(&render_live_turn_block_html(
+        task,
+        vm.task_live_telemetry.get(&task.task_id),
+        vm.drill_detail,
+        vm.folds,
+    ));
+    for rcpt in &task.review_receipts {
         out.push_str(&format!(
-            r#"<div class="v2-live-intake-row"><div class="v2-live-head-row"><span class="v2-live-head-left"><span class="v2-live-breathe-dot" aria-hidden="true"></span><span class="v2-live-headline is-active">正在解析并路由</span></span><span class="v2-live-head-right"><button type="button" class="v2-live-stop-link" data-bop="runtime:{}:stop_agent">停止</button></span></div><div class="v2-live-intake-preview">{}</div></div>"#,
-            escape_html(vm.active_agent_key),
-            escape_html(&pend.text)
+            r#"<div class="group-box" style="margin-top:10px;padding:12px 14px;"><div style="font-size:12px;color:#a0a0a0;">ReviewReceipt · {}</div><div style="font-size:13.5px;color:#ffffff;margin-top:4px;">{}</div></div>"#,
+            escape_html(&rcpt.verdict),
+            escape_html(&rcpt.summary)
         ));
     }
-
-    if !active_tasks.is_empty() {
-        out.push_str(&render_compact_task_cards_html(
-            active_tasks,
-            vm.task_runtime_status,
-            vm.task_live_telemetry,
-            vm.task_details,
-        ));
-    }
-
-    out.push_str("</section>");
     out
 }
 
-fn render_drill_detail_view(vm: &StreamCanvasViewModel<'_>, out: &mut String) {
-    let tid_raw = vm.drill_task_id.unwrap_or("");
-    let tid_esc = escape_html(tid_raw);
-    out.push_str(r#"<div data-drill-view="1">"#);
+fn render_drill_action_buttons(vm: &StreamCanvasViewModel<'_>, tid_raw: &str) -> String {
+    let is_arch = vm
+        .drill_detail
+        .map(|d| d.archived)
+        .or_else(|| vm.drill_task.map(|t| t.archived))
+        .unwrap_or(false);
+    let (arch_act, arch_lbl) = mux::mux2(is_arch, ("unarchive", "取消归档"), ("archive", "归档任务"));
+    let needs_ap = vm
+        .drill_detail
+        .is_some_and(|d| d.pending_approval || d.waiting_question.is_some())
+        || vm.drill_task.is_some_and(|t| t.waiting_question.is_some());
+    let mut drill_btns = Vec::with_capacity(5);
+    drill_btns.extend(mux::mux2_owned(
+        needs_ap,
+        vec![
+            ChipBtn::task_act("批准放行", "approve", tid_raw, true),
+            ChipBtn::task_act("驳回请求", "reject", tid_raw, false),
+        ],
+        Vec::new(),
+    ));
+    drill_btns.push(ChipBtn::task_act("发起深度审计 (Auditor)", "audit", tid_raw, false));
+    drill_btns.push(ChipBtn::task_act("停滞诊断", "inspect_stall", tid_raw, false));
+    drill_btns.push(ChipBtn::task_act(arch_lbl, arch_act, tid_raw, false));
+    render_chip_btn_strip(&drill_btns)
+}
 
-    if let Some(task) = vm.drill_task {
-        let dot_cls = task_dot_css_class(task);
-        let status_lbl = task_status_short_label(task);
-        out.push_str(&format!(
-            r#"<div class="chain-box">{}</div><div class="group-box" style="padding:12px 14px;margin-bottom:10px;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="display:inline-flex;align-items:center;gap:7px;min-width:0;"><span class="dot {dot_cls}"></span><span class="role-tag">{}</span><strong style="color:#ffffff;font-size:13.5px;">{}</strong></span><span class="node-state">{}</span></div></div>"#,
-            render_execution_chain_svg(task, &vm.drill_role_label),
-            escape_html(&vm.drill_role_label),
-            escape_html(&task.title),
-            escape_html(status_lbl),
-        ));
-        out.push_str(&render_live_turn_block_html(
-            task,
-            vm.task_live_telemetry.get(&task.task_id),
-            vm.drill_detail,
-            vm.folds,
-        ));
-        for rcpt in &task.review_receipts {
-            out.push_str(&format!(
-                r#"<div class="group-box" style="margin-top:10px;padding:12px 14px;"><div style="font-size:12px;color:#a0a0a0;">ReviewReceipt · {}</div><div style="font-size:13.5px;color:#ffffff;margin-top:4px;">{}</div></div>"#,
-                escape_html(&rcpt.verdict),
-                escape_html(&rcpt.summary)
-            ));
-        }
-    }
-
-    if !tid_raw.is_empty() {
-        let is_arch = vm.drill_detail.map(|d| d.archived).or_else(|| vm.drill_task.map(|t| t.archived)).unwrap_or(false);
-        let (arch_act, arch_lbl) = if is_arch { ("unarchive", "取消归档") } else { ("archive", "归档任务") };
-        let needs_ap = vm.drill_detail.is_some_and(|d| d.pending_approval || d.waiting_question.is_some())
-            || vm.drill_task.is_some_and(|t| t.waiting_question.is_some());
-        let mut drill_btns = Vec::with_capacity(5);
-        if needs_ap {
-            drill_btns.push(ChipBtn::task_act("批准放行", "approve", tid_raw, true));
-            drill_btns.push(ChipBtn::task_act("驳回请求", "reject", tid_raw, false));
-        }
-        drill_btns.push(ChipBtn::task_act("发起深度审计 (Auditor)", "audit", tid_raw, false));
-        drill_btns.push(ChipBtn::task_act("停滞诊断", "inspect_stall", tid_raw, false));
-        drill_btns.push(ChipBtn::task_act(arch_lbl, arch_act, tid_raw, false));
-        out.push_str(&render_chip_btn_strip(&drill_btns));
-    }
-
-    if let Some(detail) = vm.drill_detail {
-        if detail.loading {
-            out.push_str(&render_empty_group_notice("正在向守护进程拉取完整任务指令、执行产出与工具轨迹..."));
-            return;
-        }
-        if !detail.directive.trim().is_empty() {
-            out.push_str(&render_sec_label("任务原始指令 (Directive)", &detail.status_label));
-            out.push_str(&format!(
-                r#"<div class="group-box" style="padding:12px 14px;font-size:13.5px;color:#eaeaea;line-height:1.6;">{}</div>"#,
-                render_safe_markdown_html(&detail.directive)
-            ));
-        }
-        if let Some(ref err) = detail.error_text {
-            out.push_str(&format!(
+fn render_drill_detail_sections(
+    detail: &TaskDetailView,
+    vm: &StreamCanvasViewModel<'_>,
+) -> String {
+    let mut out = String::new();
+    out.push_str(&mux::mux2_lazy(
+        detail.directive.trim().is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            format!(
+                r#"{}{}"#,
+                render_sec_label("任务原始指令 (Directive)", &detail.status_label),
+                format!(
+                    r#"<div class="group-box" style="padding:12px 14px;font-size:13.5px;color:#eaeaea;line-height:1.6;">{}</div>"#,
+                    render_safe_markdown_html(&detail.directive)
+                )
+            )
+        },
+    ));
+    out.push_str(&mux::mux_opt_lazy(
+        detail.error_text.as_ref(),
+        |err| {
+            format!(
                 r#"<div class="group-box" style="padding:12px 14px;border-color:rgba(239,68,68,0.4);">{}<div style="font-size:13px;color:#ffffff;margin-top:6px;">{}</div></div>"#,
                 render_dot_label(DotSemantic::Abnormal, "执行异常详情", true),
                 escape_html(err)
-            ));
-        }
-        if let Some(ref wq) = detail.waiting_question {
+            )
+        },
+        String::new,
+    ));
+    out.push_str(&mux::mux_opt_lazy(
+        detail.waiting_question.as_ref(),
+        |wq| {
             let tid_turn = format!("task-{}", detail.task_id);
             let card = AskUserCard {
                 question: wq.clone(),
                 options: vec!["确认继续".to_string()],
                 resolved_choice: None,
             };
-            out.push_str(&render_ask_user_card(&tid_turn, &card));
-        }
-        if !detail.plan_steps.is_empty() {
-            out.push_str(&render_sec_label("计划步骤 (Plan)", "Steps"));
+            render_ask_user_card(&tid_turn, &card)
+        },
+        String::new,
+    ));
+    out.push_str(&mux::mux2_lazy(
+        detail.plan_steps.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
             let rows: Vec<PlanarGroupRow> = detail
                 .plan_steps
                 .iter()
                 .map(|(st, step)| {
-                    let dot = if st == "completed" || st == "done" {
-                        DotSemantic::Normal
-                    } else if st == "failed" {
-                        DotSemantic::Abnormal
-                    } else {
-                        DotSemantic::None
-                    };
+                    let dot = mux::mux2(
+                        st == "completed" || st == "done",
+                        DotSemantic::Normal,
+                        mux::mux2(st == "failed", DotSemantic::Abnormal, DotSemantic::None),
+                    );
                     PlanarGroupRow::static_kv(step.clone(), st.clone(), dot)
                 })
                 .collect();
-            out.push_str(&render_planar_group_box(&rows));
-        }
-        if !detail.journal_traces.is_empty() {
-            out.push_str(&render_sec_label("工具调用轨迹 (Tool Calls)", "Trace"));
-            out.push_str(&render_tool_trace_fold(&format!("drill_trace:{}", detail.task_id), vm.folds, &detail.journal_traces));
-        }
-        if !detail.output_markdown.trim().is_empty() {
-            out.push_str(&render_sec_label("完整执行产出 / 结论 (Output)", "Markdown"));
-            out.push_str(&format!(
-                r#"<div class="group-box md-prose" style="padding:14px 16px;color:#eaeaea;font-size:14px;line-height:1.68;">{}</div>"#,
-                render_safe_markdown_html(&detail.output_markdown)
-            ));
-        }
-        if !detail.changed_files.is_empty() {
-            out.push_str(&render_sec_label("变更文件清单", "Files"));
-            let rows: Vec<PlanarGroupRow> = detail.changed_files.iter().map(|p| PlanarGroupRow::static_kv(p.clone(), "已修改", DotSemantic::Normal)).collect();
-            out.push_str(&render_planar_group_box(&rows));
-        }
-        if !detail.journal_events.is_empty() {
-            out.push_str(&render_sec_label("运行事件时间线 (Journal)", "Timeline"));
+            format!(
+                r#"{}{}"#,
+                render_sec_label("计划步骤 (Plan)", "Steps"),
+                render_planar_group_box(&rows)
+            )
+        },
+    ));
+    out.push_str(&mux::mux2_lazy(
+        detail.journal_traces.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            format!(
+                r#"{}{}"#,
+                render_sec_label("工具调用轨迹 (Tool Calls)", "Trace"),
+                render_tool_trace_fold(
+                    &format!("drill_trace:{}", detail.task_id),
+                    vm.folds,
+                    &detail.journal_traces
+                )
+            )
+        },
+    ));
+    out.push_str(&mux::mux2_lazy(
+        detail.output_markdown.trim().is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            format!(
+                r#"{}{}"#,
+                render_sec_label("完整执行产出 / 结论 (Output)", "Markdown"),
+                format!(
+                    r#"<div class="group-box md-prose" style="padding:14px 16px;color:#eaeaea;font-size:14px;line-height:1.68;">{}</div>"#,
+                    render_safe_markdown_html(&detail.output_markdown)
+                )
+            )
+        },
+    ));
+    out.push_str(&mux::mux2_lazy(
+        detail.changed_files.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            let rows: Vec<PlanarGroupRow> = detail
+                .changed_files
+                .iter()
+                .map(|p| PlanarGroupRow::static_kv(p.clone(), "已修改", DotSemantic::Normal))
+                .collect();
+            format!(
+                r#"{}{}"#,
+                render_sec_label("变更文件清单", "Files"),
+                render_planar_group_box(&rows)
+            )
+        },
+    ));
+    out.push_str(&mux::mux2_lazy(
+        detail.journal_events.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
             let rows: Vec<PlanarGroupRow> = detail
                 .journal_events
                 .iter()
@@ -1418,204 +1721,241 @@ fn render_drill_detail_view(vm: &StreamCanvasViewModel<'_>, out: &mut String) {
                 .take(25)
                 .map(|(k, sum)| PlanarGroupRow::static_kv(sum.clone(), k.clone(), DotSemantic::None))
                 .collect();
-            out.push_str(&render_planar_group_box(&rows));
-        }
-    } else if vm.drill_task.is_none() {
-        out.push_str(&format!(
-            r#"<div class="group-box" style="padding:14px;color:#a0a0a0;">未找到任务 `{tid_esc}` 的本地快照，可点击右上角刷新同步最新状态。</div>"#
-        ));
-    }
-    out.push_str("</div>");
+            format!(
+                r#"{}{}"#,
+                render_sec_label("运行事件时间线 (Journal)", "Timeline"),
+                render_planar_group_box(&rows)
+            )
+        },
+    ));
+    out
 }
 
-fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
-    let mut out = String::with_capacity(8600);
-    out.push_str(r#"<main class="ha-stream-canvas" id="ha-stream-scroll"><div class="stream-inner-wrap" style="max-width:820px;margin:0 auto;">"#);
-
-    match vm.scene {
-        PrimaryScene::CeoOriginHome => {
-            let stop_btn = if vm.session_has_live_task {
-                format!(
-                    r#"<button type="button" class="chip-btn is-danger" data-bop="runtime:{}:stop_agent" style="margin-left:auto;flex-shrink:0;">{}<span>停止</span></button>"#,
-                    escape_html(vm.active_agent_key),
-                    render_icon_svg(IconId::ToolGuard, 12, DotSemantic::Abnormal)
+fn render_drill_detail_view(vm: &StreamCanvasViewModel<'_>) -> String {
+    let tid_raw = vm.drill_task_id.unwrap_or("");
+    let tid_esc = escape_html(tid_raw);
+    let mut head = String::from(r#"<div data-drill-view="1">"#);
+    head.push_str(&mux::mux_opt_lazy(
+        vm.drill_task,
+        |task| render_drill_task_header_block(task, vm),
+        String::new,
+    ));
+    head.push_str(&mux::mux2_lazy(
+        tid_raw.is_empty(),
+        (),
+        |_| String::new(),
+        |_| render_drill_action_buttons(vm, tid_raw),
+    ));
+    let body = mux::mux_opt_lazy(
+        vm.drill_detail,
+        |detail| {
+            mux::mux2_lazy(
+                detail.loading,
+                detail,
+                |_| render_empty_group_notice("正在向守护进程拉取完整任务指令、执行产出与工具轨迹..."),
+                |detail| format!("{}</div>", render_drill_detail_sections(detail, vm)),
+            )
+        },
+        || {
+            format!(
+                r#"{}</div>"#,
+                mux::mux2_owned(
+                    vm.drill_task.is_none(),
+                    format!(
+                        r#"<div class="group-box" style="padding:14px;color:#a0a0a0;">未找到任务 `{tid_esc}` 的本地快照，可点击右上角刷新同步最新状态。</div>"#
+                    ),
+                    String::new(),
                 )
-            } else {
-                String::new()
-            };
-            out.push_str(&format!(
-                r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><div style="display:inline-flex;align-items:center;gap:10px;flex-shrink:0;"><button type="button" class="text-link" data-goto-panel="overview">总览 ›</button><button type="button" class="text-link" data-goto-panel="board">看板 ›</button><button type="button" class="text-link" data-goto-panel="history">任务历史 ›</button>{stop_btn}</div></div><div class="scene-sub">{}</div></header>"#,
-                escape_html(&vm.header_title),
-                escape_html(&vm.header_subtitle),
-            ));
-        }
-        PrimaryScene::ProjectExplicitSession => {
-            let mut role_strip_html = String::new();
-            if !vm.role_tabs.is_empty() || vm.session_has_live_task {
-                role_strip_html.push_str(r#"<div class="role-strip" role="tablist" aria-label="会话角色">"#);
-                for tab in &vm.role_tabs {
-                    let active_cls = if tab.is_active { " is-active" } else { "" };
-                    let dot_html = match tab.dot_cls {
-                        Some(dc) => format!(r#"<span class="dot {dc}"></span>"#),
-                        None => String::new(),
-                    };
-                    role_strip_html.push_str(&format!(
-                        r#"<button type="button" class="role-tab{active_cls}" data-select-session="{}">{dot_html}<span>{}</span></button>"#,
-                        escape_html(&tab.key),
-                        escape_html(&tab.label),
-                    ));
-                }
-                if vm.session_has_live_task {
-                    role_strip_html.push_str(&format!(
-                        r#"<button type="button" class="chip-btn is-danger" data-bop="runtime:{}:stop_agent" style="margin-left:auto;flex-shrink:0;">{}<span>停止</span></button>"#,
-                        escape_html(vm.active_agent_key),
-                        render_icon_svg(IconId::ToolGuard, 12, DotSemantic::Abnormal)
-                    ));
-                }
-                role_strip_html.push_str("</div>");
-            }
-            out.push_str(&format!(
-                r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><button type="button" class="text-link" data-goto-panel="board">看板 ›</button></div><div class="scene-sub">{}</div>{role_strip_html}</header>"#,
-                escape_html(&vm.header_title),
-                escape_html(&vm.header_subtitle),
-            ));
-        }
-        PrimaryScene::ImplicitReadonlyDrill => {
-            let owner_lbl = format!("进入所属会话（{}） ↗", vm.drill_owner_label);
-            let proj_lbl = format!("进入项目（{}） ↗", vm.drill_project_name);
-            let mut nav = vec![ChipBtn::attr("← 返回上一会话", "data-ui-act", "exit-drill", true)];
-            if let Some(ref ak) = vm.drill_owner_agent_key {
-                nav.push(ChipBtn::attr(&owner_lbl, "data-select-session", ak, false));
-            }
-            if let Some(ref pid) = vm.drill_project_id {
-                nav.push(ChipBtn::attr(&proj_lbl, "data-select-project", pid, false));
-            }
-            out.push_str(&format!(
-                r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div></div><div class="scene-sub">{}</div>{}</header>"#,
-                escape_html(&vm.header_title),
-                escape_html(&vm.header_subtitle),
-                render_chip_btn_strip(&nav),
-            ));
-        }
-    }
+            )
+        },
+    );
+    format!("{head}{body}")
+}
 
-    if vm.auth_issue.is_some() {
-        out.push_str(&format!(
-            r#"<section class="auth-self-heal-inline" style="margin-bottom:14px;">{}</section>"#,
-            render_endpoint_account_chip(vm.conn, vm.hosts, vm.auth_issue)
-        ));
-    }
+fn render_stop_agent_btn(vm: &StreamCanvasViewModel<'_>) -> String {
+    format!(
+        r#"<button type="button" class="chip-btn is-danger" data-bop="runtime:{}:stop_agent" style="margin-left:auto;flex-shrink:0;">{}<span>停止</span></button>"#,
+        escape_html(vm.active_agent_key),
+        render_icon_svg(IconId::ToolGuard, 12, DotSemantic::Abnormal)
+    )
+}
 
-    if let Some(gate_reason) = vm.startup_gate_reason {
-        out.push_str(&format!(
-            r#"<div class="group-box" style="margin-bottom:14px;padding:12px 14px;border-color:rgba(239,68,68,0.45);"><div style="margin-bottom:6px;">{}</div><div style="font-size:13px;color:#eaeaea;line-height:1.55;margin-bottom:10px;">{}</div><div style="display:flex;gap:8px;"><button type="button" class="mini-pill-action" data-bop="runtime:global:resolve_startup_gate" data-bop-arg1="true" style="background:#ffffff;color:#000000;font-weight:650;">继续恢复推理</button><button type="button" class="mini-pill-action" data-bop="runtime:global:resolve_startup_gate" data-bop-arg1="false">暂不推理（保持空闲）</button></div></div>"#,
-            render_dot_label(DotSemantic::Abnormal, "启动推理门禁（重启风暴保护）", true),
-            escape_html(gate_reason)
-        ));
-    }
+fn render_stream_head_ceo(vm: &StreamCanvasViewModel<'_>) -> String {
+    let stop_btn = mux::mux2_lazy(vm.session_has_live_task, (), |_| render_stop_agent_btn(vm), |_| String::new());
+    format!(
+        r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><div style="display:inline-flex;align-items:center;gap:10px;flex-shrink:0;"><button type="button" class="text-link" data-goto-panel="overview">总览 ›</button><button type="button" class="text-link" data-goto-panel="board">看板 ›</button><button type="button" class="text-link" data-goto-panel="history">任务历史 ›</button>{stop_btn}</div></div><div class="scene-sub">{}</div></header>"#,
+        escape_html(&vm.header_title),
+        escape_html(&vm.header_subtitle),
+    )
+}
 
-    if let Some(notice) = vm.status_notice {
-        out.push_str(&format!(
-            r#"<div class="context-notice-pill" style="margin-bottom:12px;padding:8px 12px;border-radius:10px;background:#161616;border:1px solid var(--line-1);">{}</div>"#,
-            render_dot_label(DotSemantic::Normal, notice, true)
-        ));
-    }
-
-    if vm.scene == PrimaryScene::ImplicitReadonlyDrill {
-        render_drill_detail_view(&vm, &mut out);
-    } else {
-        if vm.has_older_chat {
-            out.push_str(&format!(
-                r#"<div style="display:flex;justify-content:center;margin-bottom:14px;">{}</div>"#,
-                render_chip_btn(&ChipBtn::attr("↑ 加载更早历史对话", "data-ui-act", "load-older-chat", false))
-            ));
-        }
-
-        if vm.turns.is_empty() {
-            out.push_str(&render_empty_group_notice(if vm.live_hydrating {
-                "正在从守护进程加载真实会话历史..."
-            } else {
-                "当前会话暂无对话消息 · 在下方输入框发送指令即可直接与守护进程交互"
-            }));
-        }
-
-        for turn in vm.turns {
-            let tid = escape_html(&turn.turn_id);
-            out.push_str(&format!(
-                r#"<article class="stream-turn-block" data-turn-id="{tid}" style="margin-bottom:20px;"><div class="user-bubble-row" style="display:flex;justify-content:flex-end;margin-bottom:10px;"><div class="user-bubble" style="background:#1c1c1c;color:#ffffff;padding:10px 14px;border-radius:18px;max-width:86%;font-size:14px;line-height:1.5;">{}</div></div>"#,
-                escape_html(&turn.user_prompt)
-            ));
-
-            let fold_key = format!("trace:{}", turn.turn_id);
-            out.push_str(&render_tool_trace_fold(&fold_key, vm.folds, &turn.tool_traces));
-
-            if !turn.assistant_markdown.trim().is_empty() {
-                out.push_str(&format!(
-                    r#"<div class="ai-borderless-prose md-prose" style="margin-top:10px;color:#eaeaea;font-size:14px;line-height:1.65;">{}</div>"#,
-                    render_safe_markdown_html(&turn.assistant_markdown)
+fn render_stream_head_project(vm: &StreamCanvasViewModel<'_>) -> String {
+    let role_strip_html = mux::mux2_lazy(
+        vm.role_tabs.is_empty() && !vm.session_has_live_task,
+        (),
+        |_| String::new(),
+        |_| {
+            let mut role_strip_html =
+                String::from(r#"<div class="role-strip" role="tablist" aria-label="会话角色">"#);
+            for tab in &vm.role_tabs {
+                let active_cls = mux::mux2(tab.is_active, " is-active", "");
+                let dot_html = mux::mux_opt_lazy(
+                    tab.dot_cls,
+                    |dc| format!(r#"<span class="dot {dc}"></span>"#),
+                    String::new,
+                );
+                role_strip_html.push_str(&format!(
+                    r#"<button type="button" class="role-tab{active_cls}" data-select-session="{}">{dot_html}<span>{}</span></button>"#,
+                    escape_html(&tab.key),
+                    escape_html(&tab.label),
                 ));
             }
+            role_strip_html.push_str(&mux::mux2_lazy(vm.session_has_live_task, (), |_| render_stop_agent_btn(vm), |_| String::new()));
+            role_strip_html.push_str("</div>");
+            role_strip_html
+        },
+    );
+    format!(
+        r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div><button type="button" class="text-link" data-goto-panel="board">看板 ›</button></div><div class="scene-sub">{}</div>{role_strip_html}</header>"#,
+        escape_html(&vm.header_title),
+        escape_html(&vm.header_subtitle),
+    )
+}
 
-            if !turn.deliverables.is_empty() {
-                out.push_str(&format!(
-                    r#"<div class="turn-deliverable-zone" style="margin-top:10px;">{}</div>"#,
-                    render_present_deck_html(vm.daemon_base_url, &turn.deliverables)
-                ));
-            }
+fn render_stream_head_drill(vm: &StreamCanvasViewModel<'_>) -> String {
+    let owner_lbl = format!("进入所属会话（{}） ↗", vm.drill_owner_label);
+    let proj_lbl = format!("进入项目（{}） ↗", vm.drill_project_name);
+    let mut nav = vec![ChipBtn::attr("← 返回上一会话", "data-ui-act", "exit-drill", true)];
+    nav.extend(mux::mux_opt_lazy(
+        vm.drill_owner_agent_key.as_ref(),
+        |ak| vec![ChipBtn::attr(&owner_lbl, "data-select-session", ak, false)],
+        Vec::new,
+    ));
+    nav.extend(mux::mux_opt_lazy(
+        vm.drill_project_id.as_ref(),
+        |pid| vec![ChipBtn::attr(&proj_lbl, "data-select-project", pid, false)],
+        Vec::new,
+    ));
+    format!(
+        r#"<header class="scene-head"><div class="scene-title-row"><div class="scene-title">{}</div></div><div class="scene-sub">{}</div>{}</header>"#,
+        escape_html(&vm.header_title),
+        escape_html(&vm.header_subtitle),
+        render_chip_btn_strip(&nav),
+    )
+}
 
-            if let Some(ask) = &turn.pending_ask {
-                out.push_str(&render_ask_user_card(&turn.turn_id, ask));
-            }
+fn render_scene_head(vm: &StreamCanvasViewModel<'_>) -> String {
+    mux::priority_mux_lazy(
+        vm,
+        [
+            (vm.scene == PrimaryScene::CeoOriginHome, |vm| render_stream_head_ceo(vm)),
+            (
+                vm.scene == PrimaryScene::ProjectExplicitSession,
+                |vm| render_stream_head_project(vm),
+            ),
+        ],
+        |vm| render_stream_head_drill(vm),
+    )
+}
 
-            let fork_btn = match turn.seq {
-                Some(seq) => format!(
-                    r#"<button type="button" class="text-link-mini" data-bop="agent:{}:session_fork" data-bop-arg1="{seq}"><span>从此轮分叉</span></button>"#,
-                    escape_html(vm.active_agent_key)
-                ),
-                None => String::new(),
-            };
+fn render_turn_block(
+    vm: &StreamCanvasViewModel<'_>,
+    turn: &ConversationTurnEntry,
+) -> String {
+    let tid = escape_html(&turn.turn_id);
+    let mut out = format!(
+        r#"<article class="stream-turn-block" data-turn-id="{tid}" style="margin-bottom:20px;"><div class="user-bubble-row" style="display:flex;justify-content:flex-end;margin-bottom:10px;"><div class="user-bubble" style="background:#1c1c1c;color:#ffffff;padding:10px 14px;border-radius:18px;max-width:86%;font-size:14px;line-height:1.5;">{}</div></div>"#,
+        escape_html(&turn.user_prompt)
+    );
+    let fold_key = format!("trace:{}", turn.turn_id);
+    out.push_str(&render_tool_trace_fold(&fold_key, vm.folds, &turn.tool_traces));
+    out.push_str(&mux::mux2_lazy(
+        turn.assistant_markdown.trim().is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            format!(
+                r#"<div class="ai-borderless-prose md-prose" style="margin-top:10px;color:#eaeaea;font-size:14px;line-height:1.65;">{}</div>"#,
+                render_safe_markdown_html(&turn.assistant_markdown)
+            )
+        },
+    ));
+    out.push_str(&mux::mux2_lazy(
+        turn.deliverables.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            format!(
+                r#"<div class="turn-deliverable-zone" style="margin-top:10px;">{}</div>"#,
+                render_present_deck_html(vm.daemon_base_url, &turn.deliverables)
+            )
+        },
+    ));
+    out.push_str(&mux::mux_opt_lazy(
+        turn.pending_ask.as_ref(),
+        |ask| render_ask_user_card(&turn.turn_id, ask),
+        String::new,
+    ));
+    let fork_btn = mux::mux_opt_lazy(
+        turn.seq,
+        |seq| {
+            format!(
+                r#"<button type="button" class="text-link-mini" data-bop="agent:{}:session_fork" data-bop-arg1="{seq}"><span>从此轮分叉</span></button>"#,
+                escape_html(vm.active_agent_key)
+            )
+        },
+        String::new,
+    );
+    out.push_str(&format!(
+        r#"<div class="turn-micro-actions" style="display:flex;gap:12px;margin-top:8px;"><button type="button" class="text-link-mini" data-rerun-turn="{tid}">{}<span>从此轮重跑</span></button>{fork_btn}<button type="button" class="text-link-mini" data-copy-turn="{tid}">{}<span>复制结论</span></button></div></article>"#,
+        render_icon_svg(IconId::ActRerun, 13, DotSemantic::None),
+        render_icon_svg(IconId::ActCopy, 13, DotSemantic::None),
+    ));
+    out
+}
 
-            out.push_str(&format!(
-                r#"<div class="turn-micro-actions" style="display:flex;gap:12px;margin-top:8px;"><button type="button" class="text-link-mini" data-rerun-turn="{tid}">{}<span>从此轮重跑</span></button>{fork_btn}<button type="button" class="text-link-mini" data-copy-turn="{tid}">{}<span>复制结论</span></button></div></article>"#,
-                render_icon_svg(IconId::ActRerun, 13, DotSemantic::None),
-                render_icon_svg(IconId::ActCopy, 13, DotSemantic::None),
-            ));
-        }
-
-        if !vm.scene_approvals.is_empty() {
-            let heading = if vm.scene == PrimaryScene::ProjectExplicitSession {
-                "当前项目待人工审批"
-            } else {
-                "CEO 发起的待人工审批"
-            };
+fn render_scene_approvals(vm: &StreamCanvasViewModel<'_>) -> String {
+    mux::mux2_lazy(
+        vm.scene_approvals.is_empty(),
+        (),
+        |_| String::new(),
+        |_| {
+            let heading = mux::mux2(
+                vm.scene == PrimaryScene::ProjectExplicitSession,
+                "当前项目待人工审批",
+                "CEO 发起的待人工审批",
+            );
             let right_lbl = render_dot_label(
                 DotSemantic::Abnormal,
                 &format!("{} 项待裁决", vm.scene_approvals.len()),
                 true,
             );
-            out.push_str(&format!(
+            let mut out = format!(
                 r#"<section id="ha-inline-scene-approvals" aria-label="{heading}" style="margin:12px 0 14px;display:flex;flex-direction:column;gap:10px;">{}"#,
                 render_sec_label_raw(heading, &right_lbl)
-            ));
+            );
             for ap in &vm.scene_approvals {
                 let tid_esc = escape_html(&ap.id);
                 let ticket_esc = escape_html(&ap.ticket_id);
                 let tag_esc = escape_html(&ap.kind_tag);
                 let hint_esc = escape_html(&ap.reviewer_hint);
                 let title_esc = escape_html(&ap.title);
-                let reason_text = if ap.reason.trim().is_empty() {
-                    &ap.title
-                } else {
-                    &ap.reason
-                };
+                let reason_text = mux::mux2(
+                    ap.reason.trim().is_empty(),
+                    ap.title.as_str(),
+                    ap.reason.as_str(),
+                );
                 let reason_esc = escape_html(reason_text);
-                let reason_block = if reason_text.trim() != ap.title.trim() {
-                    format!(
-                        r#"<div style="font-size:12.5px;color:#d6d6d6;line-height:1.55;white-space:pre-wrap;margin-top:6px;">{reason_esc}</div>"#
-                    )
-                } else {
-                    String::new()
-                };
+                let reason_block = mux::mux2_lazy(
+                    reason_text.trim() == ap.title.trim(),
+                    (),
+                    |_| String::new(),
+                    |_| {
+                        format!(
+                            r#"<div style="font-size:12.5px;color:#d6d6d6;line-height:1.55;white-space:pre-wrap;margin-top:6px;">{reason_esc}</div>"#
+                        )
+                    },
+                );
                 let mut opts_html = String::new();
                 for opt in &ap.options {
                     let opt_esc = escape_html(opt);
@@ -1623,47 +1963,114 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
                         r#"<button type="button" class="mini-pill-action" data-bop="task:{tid_esc}:approve" data-bop-arg1="{opt_esc}" style="background:#222222;color:#ffffff;border:1px solid rgba(255,255,255,0.16);">{opt_esc}</button>"#
                     ));
                 }
-                let opts_row = if opts_html.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        r#"<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">{opts_html}</div>"#
-                    )
-                };
-                let approve_btn = render_chip_btn(&ChipBtn::task_act("批准放行", "approve", &ap.id, true));
-                let reject_btn = render_chip_btn(&ChipBtn::task_act("驳回", "reject", &ap.id, false));
+                let opts_row = mux::mux2_lazy(
+                    opts_html.is_empty(),
+                    (),
+                    |_| String::new(),
+                    |_| {
+                        format!(
+                            r#"<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">{opts_html}</div>"#
+                        )
+                    },
+                );
+                let approve_btn =
+                    render_chip_btn(&ChipBtn::task_act("批准放行", "approve", &ap.id, true));
+                let reject_btn =
+                    render_chip_btn(&ChipBtn::task_act("驳回", "reject", &ap.id, false));
                 out.push_str(&format!(
                     r#"<article class="group-box" data-inline-approval-task="{tid_esc}" style="padding:12px 14px;border:1px solid rgba(255,255,255,0.14);background:#121212;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:#a0a0a0;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="status-micro-dot is-abnormal"></span><span style="color:#ffffff;font-weight:600;">{tag_esc}</span><span>{hint_esc}</span></span><span>{ticket_esc}</span></div><div style="font-size:13.5px;color:#ffffff;font-weight:600;margin-top:6px;">{title_esc}</div>{reason_block}{opts_row}<div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;">{approve_btn}{reject_btn}<button type="button" class="text-link-mini" data-drill-task="{tid_esc}">查看任务详情 ›</button></div></article>"#
                 ));
             }
             out.push_str("</section>");
-        }
+            out
+        },
+    )
+}
 
-        for qp in vm.queued_prompts {
-            let qid = escape_html(&qp.id);
-            out.push_str(&format!(
-                r#"<article class="stream-turn-block is-queued" data-queued-turn="{qid}" style="margin-bottom:16px;"><div class="user-bubble-row" style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;"><span class="v2-queued-tag">排队待发</span><div class="user-bubble is-queued">{}</div></div></article>"#,
-                escape_html(&qp.text)
-            ));
-        }
-
-        out.push_str(&render_bottom_live_run_zone(&vm));
-
-        if vm.scene == PrimaryScene::ProjectExplicitSession && vm.project_history_count > 0 {
-            out.push_str(&render_history_footer_link(&format!("已完成任务已收拢（{} 项）", vm.project_history_count)));
-        }
+fn render_chat_body(vm: &StreamCanvasViewModel<'_>) -> String {
+    let mut out = String::new();
+    out.push_str(&mux::mux2_lazy(vm.has_older_chat, (), |_| {
+            format!(
+                r#"<div style="display:flex;justify-content:center;margin-bottom:14px;">{}</div>"#,
+                render_chip_btn(&ChipBtn::attr("↑ 加载更早历史对话", "data-ui-act", "load-older-chat", false))
+            )
+        }, |_| String::new()));
+    out.push_str(&mux::mux2_lazy(vm.turns.is_empty(), (), |_| {
+            render_empty_group_notice(mux::mux2(
+                vm.live_hydrating,
+                "正在从守护进程加载真实会话历史...",
+                "当前会话暂无对话消息 · 在下方输入框发送指令即可直接与守护进程交互",
+            ))
+        }, |_| String::new()));
+    for turn in vm.turns {
+        out.push_str(&render_turn_block(vm, turn));
     }
+    out.push_str(&render_scene_approvals(vm));
+    for qp in vm.queued_prompts {
+        let qid = escape_html(&qp.id);
+        out.push_str(&format!(
+            r#"<article class="stream-turn-block is-queued" data-queued-turn="{qid}" style="margin-bottom:16px;"><div class="user-bubble-row" style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;"><span class="v2-queued-tag">排队待发</span><div class="user-bubble is-queued">{}</div></div></article>"#,
+            escape_html(&qp.text)
+        ));
+    }
+    out.push_str(&render_bottom_live_run_zone(vm));
+    out.push_str(&mux::mux2_lazy(vm.scene == PrimaryScene::ProjectExplicitSession && vm.project_history_count > 0, (), |_| {
+            render_history_footer_link(&format!(
+                "已完成任务已收拢（{} 项）",
+                vm.project_history_count
+            ))
+        }, |_| String::new()));
+    out
+}
 
-    let jump_cls = if vm.show_scroll_jump_pill {
-        "scroll-jump-pill is-visible"
-    } else {
-        "scroll-jump-pill"
-    };
-    let unread_suffix = if vm.unread_below_count > 0 {
-        format!(" ({} 条新进展)", vm.unread_below_count)
-    } else {
-        String::new()
-    };
+fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
+    let mut out = String::with_capacity(8600);
+    out.push_str(r#"<main class="ha-stream-canvas" id="ha-stream-scroll"><div class="stream-inner-wrap" style="max-width:820px;margin:0 auto;">"#);
+    out.push_str(&render_scene_head(&vm));
+
+    out.push_str(&mux::mux2_lazy(vm.auth_issue.is_some(), (), |_| {
+            format!(
+                r#"<section class="auth-self-heal-inline" style="margin-bottom:14px;">{}</section>"#,
+                render_endpoint_account_chip(vm.conn, vm.hosts, vm.auth_issue)
+            )
+        }, |_| String::new()));
+
+    out.push_str(&mux::mux_opt_lazy(
+        vm.startup_gate_reason,
+        |gate_reason| {
+            format!(
+                r#"<div class="group-box" style="margin-bottom:14px;padding:12px 14px;border-color:rgba(239,68,68,0.45);"><div style="margin-bottom:6px;">{}</div><div style="font-size:13px;color:#eaeaea;line-height:1.55;margin-bottom:10px;">{}</div><div style="display:flex;gap:8px;"><button type="button" class="mini-pill-action" data-bop="runtime:global:resolve_startup_gate" data-bop-arg1="true" style="background:#ffffff;color:#000000;font-weight:650;">继续恢复推理</button><button type="button" class="mini-pill-action" data-bop="runtime:global:resolve_startup_gate" data-bop-arg1="false">暂不推理（保持空闲）</button></div></div>"#,
+                render_dot_label(DotSemantic::Abnormal, "启动推理门禁（重启风暴保护）", true),
+                escape_html(gate_reason)
+            )
+        },
+        String::new,
+    ));
+
+    out.push_str(&mux::mux_opt_lazy(
+        vm.status_notice,
+        |notice| {
+            format!(
+                r#"<div class="context-notice-pill" style="margin-bottom:12px;padding:8px 12px;border-radius:10px;background:#161616;border:1px solid var(--line-1);">{}</div>"#,
+                render_dot_label(DotSemantic::Normal, notice, true)
+            )
+        },
+        String::new,
+    ));
+
+    out.push_str(&mux::mux2_lazy(
+        vm.scene == PrimaryScene::ImplicitReadonlyDrill,
+        &vm,
+        |vm| render_drill_detail_view(vm),
+        |vm| render_chat_body(vm),
+    ));
+
+    let jump_cls = mux::mux2(
+        vm.show_scroll_jump_pill,
+        "scroll-jump-pill is-visible",
+        "scroll-jump-pill",
+    );
+    let unread_suffix = mux::mux2_lazy(vm.unread_below_count > 0, vm.unread_below_count, |n| format!(" ({n} 条新进展)"), |_| String::new());
     out.push_str(&format!(
         r#"<button type="button" id="ha-scroll-jump-pill" class="{jump_cls}" data-ui-act="jump-bottom">↓ 回到底部{}</button></div></main>"#,
         escape_html(&unread_suffix)

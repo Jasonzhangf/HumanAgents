@@ -9,6 +9,8 @@
 //!   nested monochrome active task trees (`render_live_task_tree_html`), and `任务历史` link;
 //! - Compact 4-item global footer (`记忆`, `算力`, `巡检`, `工作区`) plus quick utility actions.
 
+// @chip:circuit-pure
+
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::{
     render_count_pill, render_empty_group_notice, render_icon_whisper_pill,
@@ -23,6 +25,7 @@ use crate::ops::{
 };
 use crate::store::{AgentSessionEntry, UiV2AppStore};
 use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::operators::mux;
 use ha_types::TaskSnapshot;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
@@ -72,14 +75,18 @@ pub struct SpaceIndexViewModel {
 }
 
 fn friendly_role_label(ag: &AgentSessionEntry) -> String {
-    if let Some(row) = resolve_role_display_row(&ag.role) {
-        return row.display_label.to_string();
-    }
-    let name = ag.name.trim();
-    if !name.is_empty() {
-        return name.to_string();
-    }
-    resolve_role_display_label(&ag.role).to_string()
+    mux::mux_opt_lazy(
+        resolve_role_display_row(&ag.role),
+        |row| row.display_label.to_string(),
+        || {
+            let name = ag.name.trim();
+            mux::mux2_owned(
+                !name.is_empty(),
+                name.to_string(),
+                resolve_role_display_label(&ag.role).to_string(),
+            )
+        },
+    )
 }
 
 fn role_sort_rank(role: &str) -> u8 {
@@ -95,35 +102,33 @@ fn role_has_alert(tasks: &[&TaskSnapshot]) -> bool {
 }
 
 fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, String> {
-    let handle = if store.conn.account_handle.is_empty() {
-        "本机"
-    } else {
-        store.conn.account_handle.as_str()
-    };
+    let handle = mux::mux2(
+        store.conn.account_handle.is_empty(),
+        "本机",
+        store.conn.account_handle.as_str(),
+    );
     let account_pill_label = format!("{} · {}", store.conn.profile.label(), handle);
     let is_ceo_active = store.scene == PrimaryScene::CeoOriginHome
         && store.active_agent_key == store.ceo_agent_key;
     let ceo_dot = store.ceo_pulse_dot();
     let pending_cnt = store.ceo_pending_approval_count();
-    let ceo_dot_cls = match ceo_dot {
-        DotSemantic::Abnormal => "alert",
-        DotSemantic::Normal => "live",
-        DotSemantic::None => "idle",
-    };
-    let ceo_state_cls = if ceo_dot == DotSemantic::Abnormal {
-        " is-alert"
-    } else if ceo_dot == DotSemantic::Normal && !is_ceo_active {
-        " is-live"
-    } else {
-        ""
-    };
-    let ceo_state_text = if is_ceo_active {
-        "当前".to_string()
-    } else if pending_cnt > 0 {
-        format!("{pending_cnt} 待审")
-    } else {
-        "进入".to_string()
-    };
+    let ceo_dot_cls = mux::mux2(
+        ceo_dot == DotSemantic::Abnormal,
+        "alert",
+        mux::mux2(ceo_dot == DotSemantic::Normal, "live", "idle"),
+    );
+    let ceo_state_cls = mux::mux2(
+        ceo_dot == DotSemantic::Abnormal,
+        " is-alert",
+        mux::mux2(ceo_dot == DotSemantic::Normal && !is_ceo_active, " is-live", ""),
+    );
+    let ceo_state_text = mux::priority_mux_owned(
+        [
+            (is_ceo_active, "当前".to_string()),
+            (pending_cnt > 0, format!("{pending_cnt} 待审")),
+        ],
+        "进入".to_string(),
+    );
 
     let all_active_tasks: Vec<&TaskSnapshot> = store
         .sse_store
@@ -132,44 +137,52 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         .filter(|t| is_task_currently_active(t))
         .collect();
 
-    let mut extra_global_agents = Vec::new();
-    for ag in &store.global_agents {
-        if ag.key == store.ceo_agent_key {
-            continue;
-        }
-        let owned: Vec<&TaskSnapshot> = all_active_tasks
-            .iter()
-            .copied()
-            .filter(|t| t.agent_key.as_deref() == Some(ag.key.as_str()))
-            .collect();
-        let is_active = ag.key == store.active_agent_key;
-        if owned.is_empty() && !is_active {
-            continue;
-        }
-        let has_alert = role_has_alert(&owned);
-        let (edge_cls, state_cls, status_text_static) = resolve_space_role_header_state(
-            !owned.is_empty(),
-            is_active,
-            store.is_agent_slot_busy(&ag.key),
-            has_alert,
-        );
-        let status_text = status_text_static.to_string();
-        let nested_task_tree_html = if owned.is_empty() {
-            String::new()
-        } else {
-            let tree = build_task_tree_nodes(&owned);
-            render_live_task_tree_html_with_runtime(&tree, true, &store.task_runtime_status)
-        };
-        extra_global_agents.push(SpaceRoleTreeNodeVm {
-            key: ag.key.clone(),
-            label: friendly_role_label(ag),
-            is_active,
-            edge_cls,
-            state_cls,
-            status_text,
-            nested_task_tree_html,
-        });
-    }
+    let extra_global_agents: Vec<SpaceRoleTreeNodeVm> = store
+        .global_agents
+        .iter()
+        .filter(|ag| ag.key != store.ceo_agent_key)
+        .filter_map(|ag| {
+            let owned: Vec<&TaskSnapshot> = all_active_tasks
+                .iter()
+                .copied()
+                .filter(|t| t.agent_key.as_deref() == Some(ag.key.as_str()))
+                .collect();
+            let is_active = ag.key == store.active_agent_key;
+            let keep = !owned.is_empty() || is_active;
+            keep.then(|| {
+                let has_alert = role_has_alert(&owned);
+                let (edge_cls, state_cls, status_text_static) = resolve_space_role_header_state(
+                    !owned.is_empty(),
+                    is_active,
+                    store.is_agent_slot_busy(&ag.key),
+                    has_alert,
+                );
+                let status_text = status_text_static.to_string();
+                let nested_task_tree_html = mux::mux2_lazy(
+                    owned.is_empty(),
+                    &owned,
+                    |_| String::new(),
+                    |owned| {
+                        let tree = build_task_tree_nodes(owned);
+                        render_live_task_tree_html_with_runtime(
+                            &tree,
+                            true,
+                            &store.task_runtime_status,
+                        )
+                    },
+                );
+                SpaceRoleTreeNodeVm {
+                    key: ag.key.clone(),
+                    label: friendly_role_label(ag),
+                    is_active,
+                    edge_cls,
+                    state_cls,
+                    status_text,
+                    nested_task_tree_html,
+                }
+            })
+        })
+        .collect();
 
     let mut projects = Vec::with_capacity(store.projects.len());
     for proj in &store.projects {
@@ -198,57 +211,70 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         sorted_agents.sort_by_key(|a| role_sort_rank(&a.role));
 
         let mut assigned_task_ids = Vec::new();
-        let mut roles = Vec::new();
-        for ag in sorted_agents {
-            let owned: Vec<&TaskSnapshot> = proj_active_tasks
-                .iter()
-                .copied()
-                .filter(|t| t.agent_key.as_deref() == Some(ag.key.as_str()))
-                .collect();
-            let is_cur_role = ag.key == store.active_agent_key;
-            let always_visible = is_role_always_visible(&ag.role);
-            if !always_visible && owned.is_empty() && !is_cur_role {
-                continue;
-            }
-            for t in &owned {
-                assigned_task_ids.push(t.task_id.as_str());
-            }
-            let role_alert = role_has_alert(&owned);
-            let (edge_cls, role_state_cls, status_text_static) = resolve_space_role_header_state(
-                !owned.is_empty(),
-                is_cur_role,
-                store.is_agent_slot_busy(&ag.key),
-                role_alert,
-            );
-            let status_text = status_text_static.to_string();
-            let nested_task_tree_html = if owned.is_empty() {
-                String::new()
-            } else {
-                let tree = build_task_tree_nodes(&owned);
-                render_live_task_tree_html_with_runtime(&tree, true, &store.task_runtime_status)
-            };
-            roles.push(SpaceRoleTreeNodeVm {
-                key: ag.key.clone(),
-                label: friendly_role_label(ag),
-                is_active: is_cur_role,
-                edge_cls,
-                state_cls: role_state_cls,
-                status_text,
-                nested_task_tree_html,
-            });
-        }
+        let roles: Vec<SpaceRoleTreeNodeVm> = sorted_agents
+            .into_iter()
+            .filter_map(|ag| {
+                let owned: Vec<&TaskSnapshot> = proj_active_tasks
+                    .iter()
+                    .copied()
+                    .filter(|t| t.agent_key.as_deref() == Some(ag.key.as_str()))
+                    .collect();
+                let is_cur_role = ag.key == store.active_agent_key;
+                let always_visible = is_role_always_visible(&ag.role);
+                let keep = always_visible || !owned.is_empty() || is_cur_role;
+                keep.then(|| {
+                    for t in &owned {
+                        assigned_task_ids.push(t.task_id.as_str());
+                    }
+                    let role_alert = role_has_alert(&owned);
+                    let (edge_cls, role_state_cls, status_text_static) =
+                        resolve_space_role_header_state(
+                            !owned.is_empty(),
+                            is_cur_role,
+                            store.is_agent_slot_busy(&ag.key),
+                            role_alert,
+                        );
+                    let status_text = status_text_static.to_string();
+                    let nested_task_tree_html = mux::mux2_lazy(
+                        owned.is_empty(),
+                        &owned,
+                        |_| String::new(),
+                        |owned| {
+                            let tree = build_task_tree_nodes(owned);
+                            render_live_task_tree_html_with_runtime(
+                                &tree,
+                                true,
+                                &store.task_runtime_status,
+                            )
+                        },
+                    );
+                    SpaceRoleTreeNodeVm {
+                        key: ag.key.clone(),
+                        label: friendly_role_label(ag),
+                        is_active: is_cur_role,
+                        edge_cls,
+                        state_cls: role_state_cls,
+                        status_text,
+                        nested_task_tree_html,
+                    }
+                })
+            })
+            .collect();
 
         let orphan_tasks: Vec<&TaskSnapshot> = proj_active_tasks
             .iter()
             .copied()
             .filter(|t| !assigned_task_ids.contains(&t.task_id.as_str()))
             .collect();
-        let orphan_task_tree_html = if orphan_tasks.is_empty() {
-            String::new()
-        } else {
-            let tree = build_task_tree_nodes(&orphan_tasks);
-            render_live_task_tree_html_with_runtime(&tree, true, &store.task_runtime_status)
-        };
+        let orphan_task_tree_html = mux::mux2_lazy(
+            orphan_tasks.is_empty(),
+            &orphan_tasks,
+            |_| String::new(),
+            |orphan_tasks| {
+                let tree = build_task_tree_nodes(orphan_tasks);
+                render_live_task_tree_html_with_runtime(&tree, true, &store.task_runtime_status)
+            },
+        );
 
         projects.push(SpaceProjectTreeNodeVm {
             id: proj.id.clone(),
@@ -288,16 +314,19 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
 }
 
 fn emit_role_branch_html(out: &mut String, role: &SpaceRoleTreeNodeVm) {
-    let active_cls = if role.is_active { " is-active" } else { "" };
-    let state_html = if role.status_text.is_empty() {
-        String::new()
-    } else {
-        format!(
-            r#"<span class="node-state{}">{}</span>"#,
-            role.state_cls,
-            escape_html(&role.status_text)
-        )
-    };
+    let active_cls = mux::mux2(role.is_active, " is-active", "");
+    let state_html = mux::mux2_lazy(
+        role.status_text.is_empty(),
+        role,
+        |_| String::new(),
+        |role| {
+            format!(
+                r#"<span class="node-state{}">{}</span>"#,
+                role.state_cls,
+                escape_html(&role.status_text)
+            )
+        },
+    );
     out.push_str(&format!(
         r#"<div class="tree-branch {}"><button type="button" class="rail-role-btn{active_cls}" data-select-session="{}"><span>{}</span>{state_html}</button>{}</div>"#,
         role.edge_cls,
@@ -314,11 +343,11 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         &vm.account_pill_label,
         Some(("data-route", "nav.settings.client")),
     );
-    let brake_pill = if vm.global_paused {
-        render_count_pill("已急停 · 恢复", DotSemantic::Abnormal)
-    } else {
-        render_count_pill("正常 · 急停", DotSemantic::Normal)
-    };
+    let brake_pill = mux::mux2_owned(
+        vm.global_paused,
+        render_count_pill("已急停 · 恢复", DotSemantic::Abnormal),
+        render_count_pill("正常 · 急停", DotSemantic::Normal),
+    );
 
     let mut out = String::with_capacity(4800);
     out.push_str(&format!(
@@ -326,7 +355,7 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
     ));
 
     out.push_str(r#"<div class="rail-section-label"><span>全局总控</span></div>"#);
-    let ceo_head_cls = if vm.is_ceo_active { " is-active" } else { "" };
+    let ceo_head_cls = mux::mux2(vm.is_ceo_active, " is-active", "");
     out.push_str(&format!(
         r#"<div class="rail-proj-wrap"><div class="rail-proj-head{ceo_head_cls}"><button type="button" class="rail-proj-left" data-select-session="{}"><span class="dot {}"></span><span class="rail-proj-title">CEO 全局总控</span></button><span class="node-state{}">{}</span></div><div class="tree-children">"#,
         escape_html(&vm.ceo_agent_key),
@@ -344,56 +373,75 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
     out.push_str(
         r#"<div class="rail-section-label"><span>项目空间</span><span>按状态排序</span></div>"#,
     );
-    if vm.projects.is_empty() {
-        out.push_str(&render_empty_group_notice(if vm.live_hydrating {
-            "正在同步守护进程真实工作区与项目..."
-        } else {
-            "当前暂无已注册项目 · 点击下方「工作区」添加"
-        }));
-    } else {
-        for proj in &vm.projects {
-            let head_cls = if proj.is_selected { " is-active" } else { "" };
-            let caret = if proj.is_expanded { "▾" } else { "▸" };
-            let fold_key = format!("space_proj:{}", proj.id);
-            let esc_id = escape_html(&proj.id);
-            let esc_name = escape_html(&proj.name);
-            let proj_state_html = if proj.state_text.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    r#"<span class="node-state{}">{}</span>"#,
-                    proj.state_cls,
-                    escape_html(&proj.state_text)
-                )
-            };
-            out.push_str(&format!(
-                r#"<div class="rail-proj-wrap"><div class="rail-proj-head{head_cls}"><span class="rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="rail-proj-left" data-select-project="{esc_id}"><span class="dot {}"></span><span class="rail-proj-title">{esc_name}</span></button></span>{proj_state_html}</div>"#,
-                escape_html(&fold_key),
-                proj.is_expanded,
-                proj.dot_cls
-            ));
-            if proj.is_expanded {
-                out.push_str(r#"<div class="tree-children">"#);
-                for role in &proj.roles {
-                    emit_role_branch_html(&mut out, role);
-                }
-                if !proj.orphan_task_tree_html.is_empty() {
-                    out.push_str(&proj.orphan_task_tree_html);
-                }
-                out.push_str(
-                    r#"<div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="history"><span>任务历史</span><span>›</span></button></div></div>"#,
+    out.push_str(&mux::mux2_lazy(
+        vm.projects.is_empty(),
+        (&vm.projects, vm.live_hydrating),
+        |(_, live_hydrating)| {
+            render_empty_group_notice(mux::mux2(
+                live_hydrating,
+                "正在同步守护进程真实工作区与项目...",
+                "当前暂无已注册项目 · 点击下方「工作区」添加",
+            ))
+        },
+        |(projects, _)| {
+            let mut projects_html = String::new();
+            for proj in projects {
+                let head_cls = mux::mux2(proj.is_selected, " is-active", "");
+                let caret = mux::mux2(proj.is_expanded, "▾", "▸");
+                let fold_key = format!("space_proj:{}", proj.id);
+                let esc_id = escape_html(&proj.id);
+                let esc_name = escape_html(&proj.name);
+                let proj_state_html = mux::mux2_lazy(
+                    proj.state_text.is_empty(),
+                    proj,
+                    |_| String::new(),
+                    |proj| {
+                        format!(
+                            r#"<span class="node-state{}">{}</span>"#,
+                            proj.state_cls,
+                            escape_html(&proj.state_text)
+                        )
+                    },
                 );
+                projects_html.push_str(&format!(
+                    r#"<div class="rail-proj-wrap"><div class="rail-proj-head{head_cls}"><span class="rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="rail-proj-left" data-select-project="{esc_id}"><span class="dot {}"></span><span class="rail-proj-title">{esc_name}</span></button></span>{proj_state_html}</div>"#,
+                    escape_html(&fold_key),
+                    proj.is_expanded,
+                    proj.dot_cls
+                ));
+                projects_html.push_str(&mux::mux2_lazy(
+                    proj.is_expanded,
+                    proj,
+                    |proj| {
+                        let mut children = String::from(r#"<div class="tree-children">"#);
+                        for role in &proj.roles {
+                            emit_role_branch_html(&mut children, role);
+                        }
+                        children.push_str(&mux::mux2_owned(
+                            proj.orphan_task_tree_html.is_empty(),
+                            String::new(),
+                            proj.orphan_task_tree_html.clone(),
+                        ));
+                        children.push_str(
+                            r#"<div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="history"><span>任务历史</span><span>›</span></button></div></div>"#,
+                        );
+                        children
+                    },
+                    |_| String::new(),
+                ));
+                projects_html.push_str("</div>");
             }
-            out.push_str("</div>");
-        }
-    }
+            projects_html
+        },
+    ));
     out.push_str("</div>");
 
-    let mem_hint = if vm.memory_pending_count > 0 {
-        format!("记忆 ({})", vm.memory_pending_count)
-    } else {
-        "记忆".to_string()
-    };
+    let mem_hint = mux::mux2_lazy(
+        vm.memory_pending_count > 0,
+        vm.memory_pending_count,
+        |n| format!("记忆 ({n})"),
+        |_| "记忆".to_string(),
+    );
     let stats_hint = format!("算力 · {}", vm.online_hosts_count);
     let v1_href = escape_html(&vm.v1_switch_href);
     out.push_str(&format!(
@@ -404,11 +452,7 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         render_icon_svg(
             IconId::SysGear,
             15,
-            if vm.is_ceo_home {
-                DotSemantic::None
-            } else {
-                DotSemantic::Normal
-            }
+            mux::mux2(vm.is_ceo_home, DotSemantic::None, DotSemantic::Normal)
         ),
     ));
     Ok(out)

@@ -6,6 +6,8 @@
 //! 2. Longitudinal 3-layer Checkpoint tree (`L3 -> L2 -> L1`) preserving abandoned-branch lessons;
 //! 3. Layered `262K` Prompt Context Inspection (`System`, `Tools`, `Checkpoints`, `Live Turn` + 9-layer detail).
 
+// @chip:circuit-pure
+
 use crate::icons::{DotSemantic, IconId};
 use crate::micro_chips::{
     render_batch_triage_list, render_count_pill, render_planar_group_box, render_sec_label_raw,
@@ -16,6 +18,7 @@ use crate::ops::{
     UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::operators::mux;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::store::UiV2AppStore;
 
@@ -39,11 +42,11 @@ fn project_ceo_pulse_vm(store: &UiV2AppStore) -> Result<CeoPulseViewModel<'_>, S
     let mut triage_rows = Vec::with_capacity(scoped.len());
     let mut jump_rows = Vec::with_capacity(scoped.len());
     for it in &scoped {
-        let proj_name = if !it.project_name.trim().is_empty() {
-            it.project_name.clone()
-        } else {
-            store.project_display_name(Some(&it.project_id), None)
-        };
+        let proj_name = mux::mux2_owned(
+            !it.project_name.trim().is_empty(),
+            it.project_name.clone(),
+            store.project_display_name(Some(&it.project_id), None),
+        );
         triage_rows.push(TriageItemRow {
             id: it.id.clone(),
             tag_prefix: it.kind_tag.clone(),
@@ -62,51 +65,64 @@ fn project_ceo_pulse_vm(store: &UiV2AppStore) -> Result<CeoPulseViewModel<'_>, S
         ));
     }
 
-    let mut other_project_rows = Vec::new();
-    if store.scene == PrimaryScene::CeoOriginHome {
-        let mut by_proj: std::collections::BTreeMap<String, (String, usize)> =
-            std::collections::BTreeMap::new();
-        for it in store.non_ceo_project_approvals() {
-            let pname = if !it.project_name.trim().is_empty() {
-                it.project_name.clone()
-            } else {
-                store.project_display_name(Some(&it.project_id), None)
-            };
-            let entry = by_proj.entry(it.project_id.clone()).or_insert((pname, 0));
-            entry.1 = entry.1.saturating_add(1);
-        }
-        for (pid, (pname, cnt)) in by_proj {
-            other_project_rows.push(PlanarGroupRow::interactive(
-                Some((IconId::ToolAudit, DotSemantic::Abnormal)),
-                pname,
-                Some(format!("{cnt} 项归属原项目待审批")),
-                "前往原项目处理 ›",
-                "data-select-project",
-                pid,
-            ));
-        }
-    }
+    let other_project_rows = mux::mux2_lazy(
+        store.scene == PrimaryScene::CeoOriginHome,
+        store,
+        |store| {
+            let mut by_proj: std::collections::BTreeMap<String, (String, usize)> =
+                std::collections::BTreeMap::new();
+            for it in store.non_ceo_project_approvals() {
+                let pname = mux::mux2_owned(
+                    !it.project_name.trim().is_empty(),
+                    it.project_name.clone(),
+                    store.project_display_name(Some(&it.project_id), None),
+                );
+                let entry = by_proj.entry(it.project_id.clone()).or_insert((pname, 0));
+                entry.1 = entry.1.saturating_add(1);
+            }
+            by_proj
+                .into_iter()
+                .map(|(pid, (pname, cnt))| {
+                    PlanarGroupRow::interactive(
+                        Some((IconId::ToolAudit, DotSemantic::Abnormal)),
+                        pname,
+                        Some(format!("{cnt} 项归属原项目待审批")),
+                        "前往原项目处理 ›",
+                        "data-select-project",
+                        pid,
+                    )
+                })
+                .collect()
+        },
+        |_| Vec::new(),
+    );
 
-    let (section_heading, empty_ok_message) = if store.scene == PrimaryScene::ProjectExplicitSession
-    {
-        let pname = store.project_display_name(Some(&store.active_project_id), None);
-        (
-            format!("当前项目待审批（{pname}）"),
-            "当前项目暂无待人工拍板事项".to_string(),
-        )
-    } else {
-        (
-            "全局总控自身待审批".to_string(),
-            "全局总控自身暂无待拍板事项".to_string(),
-        )
-    };
-    let pulse_dot = if !triage_rows.is_empty() {
-        DotSemantic::Abnormal
-    } else if store.scene == PrimaryScene::ProjectExplicitSession {
-        DotSemantic::Normal
-    } else {
-        store.ceo_pulse_dot()
-    };
+    let (section_heading, empty_ok_message) = mux::mux2_lazy(
+        store.scene == PrimaryScene::ProjectExplicitSession,
+        store,
+        |store| {
+            let pname = store.project_display_name(Some(&store.active_project_id), None);
+            (
+                format!("当前项目待审批（{pname}）"),
+                "当前项目暂无待人工拍板事项".to_string(),
+            )
+        },
+        |_| {
+            (
+                "全局总控自身待审批".to_string(),
+                "全局总控自身暂无待拍板事项".to_string(),
+            )
+        },
+    );
+    let pulse_dot = mux::mux2(
+        !triage_rows.is_empty(),
+        DotSemantic::Abnormal,
+        mux::mux2(
+            store.scene == PrimaryScene::ProjectExplicitSession,
+            DotSemantic::Normal,
+            store.ceo_pulse_dot(),
+        ),
+    );
 
     Ok(CeoPulseViewModel {
         scene: store.scene,
@@ -126,11 +142,12 @@ fn project_ceo_pulse_vm(store: &UiV2AppStore) -> Result<CeoPulseViewModel<'_>, S
 
 fn emit_ceo_pulse_html(vm: CeoPulseViewModel<'_>) -> Result<String, String> {
     let mut out = String::with_capacity(4400);
-    let badge = if vm.triage_rows.is_empty() {
-        render_count_pill("0 待审 · 全绿", DotSemantic::Normal)
-    } else {
-        render_count_pill(&format!("{} 待拍板", vm.triage_rows.len()), vm.pulse_dot)
-    };
+    let badge = mux::mux2_lazy(
+        vm.triage_rows.is_empty(),
+        vm.triage_rows.len(),
+        |_| render_count_pill("0 待审 · 全绿", DotSemantic::Normal),
+        |len| render_count_pill(&format!("{len} 待拍板"), vm.pulse_dot),
+    );
     out.push_str(&render_sec_label_raw(&vm.section_heading, &badge));
 
     let cfg = BatchTriageConfig {
@@ -142,18 +159,27 @@ fn emit_ceo_pulse_html(vm: CeoPulseViewModel<'_>) -> Result<String, String> {
     };
     out.push_str(&render_batch_triage_list(&cfg, vm.selection, &vm.triage_rows));
 
-    if !vm.jump_rows.is_empty() {
-        out.push_str(&render_planar_group_box(&vm.jump_rows));
-    }
+    out.push_str(&mux::mux2_lazy(
+        vm.jump_rows.is_empty(),
+        &vm.jump_rows,
+        |_| String::new(),
+        |rows| render_planar_group_box(rows),
+    ));
 
-    if vm.scene == PrimaryScene::CeoOriginHome && !vm.other_project_rows.is_empty() {
-        out.push_str(&render_sec_label_spaced(
-            "各项目待审批汇总投影（归属原项目）",
-            "只读投影",
-            14,
-        ));
-        out.push_str(&render_planar_group_box(&vm.other_project_rows));
-    }
+    out.push_str(&mux::mux2_lazy(
+        vm.scene == PrimaryScene::CeoOriginHome && !vm.other_project_rows.is_empty(),
+        &vm.other_project_rows,
+        |rows| {
+            let mut section = render_sec_label_spaced(
+                "各项目待审批汇总投影（归属原项目）",
+                "只读投影",
+                14,
+            );
+            section.push_str(&render_planar_group_box(rows));
+            section
+        },
+        |_| String::new(),
+    ));
 
     let used_tenths = u64::from(vm.context_used_tokens) / 100;
     let limit_k = vm.context_limit_tokens / 1000;
