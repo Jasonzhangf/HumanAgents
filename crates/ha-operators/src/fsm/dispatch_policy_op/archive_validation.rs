@@ -1,3 +1,6 @@
+// @chip:circuit-pure
+#[allow(unused_imports)]
+use crate::z3k_ops::*;
 use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,14 +24,15 @@ pub fn validate_dispatch_archive_facts(
     resolved_facts: &[DispatchBugFact],
     missing_bug_ids: &[String],
 ) -> Result<Vec<String>, String> {
-    if let Some(missing) = missing_bug_ids.first() {
+    let Some(()) = missing_bug_ids.is_empty().then_some(()) else {
+        let missing = missing_bug_ids.first().expect("missing_bug_ids non-empty");
         return Err(format_agent_error(
             AgentErrorCode::ResourceNotFound,
             &format!(
                 "派发契约拒绝：bugIds 中的业务档案 `{missing}` 不存在（严禁静默丢弃无效单号）。请先用 bug.search 核实或 bug.create 建档。"
             ),
         ));
-    }
+    };
 
     let canon_target = canonical_project_id(target_project_id);
     let target_is_global = is_global_project(canon_target);
@@ -37,7 +41,9 @@ pub fn validate_dispatch_archive_facts(
     for fact in resolved_facts {
         let canon_bug_proj = canonical_project_id(&fact.project_id);
         let bug_is_global = is_global_project(canon_bug_proj);
-        if target_is_global != bug_is_global || (!target_is_global && canon_bug_proj != canon_target) {
+        let project_mismatch = target_is_global != bug_is_global
+            || (!target_is_global && canon_bug_proj != canon_target);
+        let Some(()) = (!project_mismatch).then_some(()) else {
             return Err(format_agent_error(
                 AgentErrorCode::InvalidInput,
                 &format!(
@@ -45,8 +51,8 @@ pub fn validate_dispatch_archive_facts(
                     fact.bug_id, fact.project_id
                 ),
             ));
-        }
-        if fact.is_closed_like {
+        };
+        let Some(()) = (!fact.is_closed_like).then_some(()) else {
             return Err(format_agent_error(
                 AgentErrorCode::InvalidInput,
                 &format!(
@@ -54,19 +60,39 @@ pub fn validate_dispatch_archive_facts(
                     fact.bug_id
                 ),
             ));
-        }
-        if !validated_ids.iter().any(|x| x.eq_ignore_ascii_case(&fact.bug_id)) {
-            validated_ids.push(fact.bug_id.clone());
-        }
+        };
+        when(
+            !validated_ids.iter().any(|x| x.eq_ignore_ascii_case(&fact.bug_id)),
+            || validated_ids.push(fact.bug_id.clone()),
+        );
     }
 
-    if admission.archive_requirement.requires_archive() && validated_ids.is_empty() {
-        let need_desc = match admission.archive_requirement {
-            ArchiveRequirement::ActiveBug => "同项目有效未关闭的 Bug（BUG-...）",
-            ArchiveRequirement::ActiveFeature => "同项目有效未关闭的 Feature（FEAT-...）",
-            ArchiveRequirement::ActiveBugOrFeature => "同项目有效未关闭的 Bug 或 Feature（BUG-... / FEAT-...）",
-            ArchiveRequirement::None => unreachable!(),
-        };
+    let missing_required_archive =
+        admission.archive_requirement.requires_archive() && validated_ids.is_empty();
+    let Some(()) = (!missing_required_archive).then_some(()) else {
+        let need_desc = mux2_lazy(
+            matches!(admission.archive_requirement, ArchiveRequirement::ActiveBug),
+            || "同项目有效未关闭的 Bug（BUG-...）",
+            || {
+                mux2_lazy(
+                    matches!(
+                        admission.archive_requirement,
+                        ArchiveRequirement::ActiveFeature
+                    ),
+                    || "同项目有效未关闭的 Feature（FEAT-...）",
+                    || {
+                        mux2_lazy(
+                            matches!(
+                                admission.archive_requirement,
+                                ArchiveRequirement::ActiveBugOrFeature
+                            ),
+                            || "同项目有效未关闭的 Bug 或 Feature（BUG-... / FEAT-...）",
+                            || unreachable!("requires_archive implies non-None archive requirement"),
+                        )
+                    },
+                )
+            },
+        );
         return Err(format_agent_error(
             AgentErrorCode::InvalidInput,
             &format!(
@@ -74,7 +100,7 @@ pub fn validate_dispatch_archive_facts(
                 admission.wire_name
             ),
         ));
-    }
+    };
 
     Ok(validated_ids)
 }
