@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S7 Watchdog Anomaly & Settlement Repair Planner (`S7_WATCHDOG_ANOMALY_REPAIR_PLAN`):
 //! pure, single-pass 4-stage `#[appsdk_chip_compiler::compile_chips(typed)]` `CompositeChip`
 //! circuit folding all runtime watchdog repair phases (including `DEAD_NODE_DISPOSITION_TABLE`
