@@ -2310,6 +2310,47 @@ export const UiJournalStreamFoldChip = bindTypedChips('UiJournalStreamFoldChip',
   resolveStepDisplayMeta: resolveLiveStepDisplayMeta,
   deriveLiveSummary: deriveLiveStepSummaryPure,});
 
+/**
+ * @table:ui object=SessionCompactDockVisibility kind=session_dock_visibility module=session_stream_chips
+ * Complete disjoint partition governing compact task dock vs Board jump bar visibility.
+ */
+export const SESSION_COMPACT_DOCK_VISIBILITY_TABLE = [
+  {
+    id: 'compact_dock',
+    renderCompactDock: true,
+    renderBoardJumpBar: false,
+    when: ({ hasCompactCards }) => Boolean(hasCompactCards),
+  },
+  {
+    id: 'board_jump_bar',
+    renderCompactDock: false,
+    renderBoardJumpBar: true,
+    when: ({ hasCompactCards, showBoardJumpBar, hasBoardJumpParts }) =>
+      !hasCompactCards && Boolean(showBoardJumpBar) && Boolean(hasBoardJumpParts),
+  },
+  {
+    id: 'none',
+    renderCompactDock: false,
+    renderBoardJumpBar: false,
+    when: ({ hasCompactCards, showBoardJumpBar, hasBoardJumpParts }) =>
+      !hasCompactCards && (!showBoardJumpBar || !hasBoardJumpParts),
+  },
+];
+
+export function resolveSessionCompactDockVisibility({
+  hasCompactCards = false,
+  showBoardJumpBar = false,
+  hasBoardJumpParts = false,
+} = {}) {
+  const matched = SESSION_COMPACT_DOCK_VISIBILITY_TABLE.filter((row) =>
+    row.when({ hasCompactCards, showBoardJumpBar, hasBoardJumpParts }),
+  );
+  if (matched.length !== 1) {
+    throw new Error(`SESSION_COMPACT_DOCK_VISIBILITY_TABLE partition violation (matches=${matched.length})`);
+  }
+  return matched[0];
+}
+
 // cold: &UiProjectionPolicyTable
 export const UiSessionLiveZoneAndTimelineChip = bindTypedChips('UiSessionLiveZoneAndTimelineChip', 'ui_input', 'ui_output', [chip('ValidateUiSessionLiveZoneAndTimelineChip', 'ui_input', 'ui_mid', 'Pure', 'evaluateSessionTimelineAndLiveZonePlan'), chip('ProjectUiSessionLiveZoneAndTimelineChip', 'ui_mid', 'ui_output', 'Pure', 'evaluateSessionTimelineAndLiveZonePlan')], {
   id: 'UiSessionLiveZoneAndTimelineChip',

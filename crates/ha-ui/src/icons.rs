@@ -423,61 +423,99 @@ pub enum TaskCartoonRoleKind {
 
 #[derive(Debug, Clone, Copy)]
 pub struct TaskCartoonRoleRule {
+    pub subagent_role: Option<ha_types::SubagentRole>,
+    pub is_tech_master_agent: Option<bool>,
     pub kind: TaskCartoonRoleKind,
     pub icon: IconId,
     pub badge_label: &'static str,
     pub css_mod: &'static str,
+    pub role_rank_tier: u8,
+    pub is_worker_slot_candidate: bool,
 }
 
 // @table:decisions object=TaskCartoonRole kind=role_avatar_display module=icons
-const TASK_CARTOON_ROLE_TABLE: &[TaskCartoonRoleRule] = &[
+pub const TASK_CARTOON_ROLE_TABLE: &[TaskCartoonRoleRule] = &[
     TaskCartoonRoleRule {
-        kind: TaskCartoonRoleKind::Lead,
-        icon: IconId::AgentLead,
-        badge_label: "Lead",
-        css_mod: "is-lead",
-    },
-    TaskCartoonRoleRule {
+        subagent_role: Some(ha_types::SubagentRole::Worker),
+        is_tech_master_agent: None,
         kind: TaskCartoonRoleKind::Worker,
         icon: IconId::AgentWorker,
         badge_label: "Worker",
         css_mod: "is-worker",
+        role_rank_tier: 1,
+        is_worker_slot_candidate: true,
     },
     TaskCartoonRoleRule {
+        subagent_role: Some(ha_types::SubagentRole::Reviewer),
+        is_tech_master_agent: None,
         kind: TaskCartoonRoleKind::Reviewer,
         icon: IconId::AgentReviewer,
         badge_label: "审查",
         css_mod: "is-reviewer",
+        role_rank_tier: 1,
+        is_worker_slot_candidate: true,
     },
     TaskCartoonRoleRule {
+        subagent_role: Some(ha_types::SubagentRole::Auditor),
+        is_tech_master_agent: None,
+        kind: TaskCartoonRoleKind::Reviewer,
+        icon: IconId::AgentReviewer,
+        badge_label: "审查",
+        css_mod: "is-reviewer",
+        role_rank_tier: 1,
+        is_worker_slot_candidate: true,
+    },
+    TaskCartoonRoleRule {
+        subagent_role: Some(ha_types::SubagentRole::TechMaster),
+        is_tech_master_agent: None,
         kind: TaskCartoonRoleKind::TechMaster,
         icon: IconId::AgentTechMaster,
         badge_label: "大师",
         css_mod: "is-lead",
+        role_rank_tier: 0,
+        is_worker_slot_candidate: false,
+    },
+    TaskCartoonRoleRule {
+        subagent_role: None,
+        is_tech_master_agent: Some(true),
+        kind: TaskCartoonRoleKind::TechMaster,
+        icon: IconId::AgentTechMaster,
+        badge_label: "大师",
+        css_mod: "is-lead",
+        role_rank_tier: 0,
+        is_worker_slot_candidate: false,
+    },
+    TaskCartoonRoleRule {
+        subagent_role: None,
+        is_tech_master_agent: Some(false),
+        kind: TaskCartoonRoleKind::Lead,
+        icon: IconId::AgentLead,
+        badge_label: "Lead",
+        css_mod: "is-lead",
+        role_rank_tier: 0,
+        is_worker_slot_candidate: false,
     },
 ];
 
+/// Resolves a `TaskSnapshot` directly through `TASK_CARTOON_ROLE_TABLE` with zero pre-table match.
+pub fn resolve_task_cartoon_role_rule(snap: &ha_types::TaskSnapshot) -> &'static TaskCartoonRoleRule {
+    let is_tech_master_agent = snap
+        .agent_key
+        .as_deref()
+        .is_some_and(|k| k.ends_with(":tech_master"));
+    appsdk_table_engine::find_rule(TASK_CARTOON_ROLE_TABLE, |r| {
+        r.subagent_role == snap.subagent_role
+            && r.is_tech_master_agent
+                .is_none_or(|v| v == is_tech_master_agent)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(&TASK_CARTOON_ROLE_TABLE[5])
+}
+
 /// Resolves a `TaskSnapshot` to its built-in monochrome cartoon avatar icon, short badge label, and CSS modifier.
 pub fn resolve_task_cartoon_role(snap: &ha_types::TaskSnapshot) -> (IconId, &'static str, &'static str) {
-    let kind = match snap.subagent_role {
-        Some(ha_types::SubagentRole::Worker) => TaskCartoonRoleKind::Worker,
-        Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor) => {
-            TaskCartoonRoleKind::Reviewer
-        }
-        Some(ha_types::SubagentRole::TechMaster) => TaskCartoonRoleKind::TechMaster,
-        None if snap
-            .agent_key
-            .as_deref()
-            .is_some_and(|k| k.ends_with(":tech_master")) =>
-        {
-            TaskCartoonRoleKind::TechMaster
-        }
-        None => TaskCartoonRoleKind::Lead,
-    };
-    let row = appsdk_table_engine::find_rule(TASK_CARTOON_ROLE_TABLE, |r| r.kind == kind)
-        .ok()
-        .flatten()
-        .unwrap_or(&TASK_CARTOON_ROLE_TABLE[0]);
+    let row = resolve_task_cartoon_role_rule(snap);
     (row.icon, row.badge_label, row.css_mod)
 }
 

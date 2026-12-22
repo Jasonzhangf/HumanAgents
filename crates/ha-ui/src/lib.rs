@@ -8,6 +8,21 @@ pub(crate) mod ops;
 pub(crate) mod store;
 pub mod wasm_abi;
 
+pub use chips::borderless_stream_chip::{
+    resolve_compact_card_child_badge, resolve_compact_card_scroll_class,
+    resolve_compact_card_status_visual, resolve_compact_card_tree_node,
+    CompactCardChildBadgeRule, CompactCardProgressSourceRule, CompactCardScrollRule,
+    CompactCardStatusVisualRule, CompactCardTreeNodeRule, CompactChildBadgeKind,
+    COMPACT_CARD_CHILD_BADGE_TABLE, COMPACT_CARD_PROGRESS_SOURCE_TABLE,
+    COMPACT_CARD_SCROLL_CLASS_TABLE, COMPACT_CARD_SCROLL_MIN_CHARS,
+    COMPACT_CARD_STATUS_VISUAL_TABLE, COMPACT_CARD_TREE_NODE_TABLE,
+};
+pub use chips::composer_inject_chip::{
+    resolve_v2_submit_mode, V2SubmitModeResolutionRule, V2_SUBMIT_MODE_RESOLUTION_TABLE,
+};
+pub use icons::{
+    resolve_task_cartoon_role_rule, TaskCartoonRoleRule, TASK_CARTOON_ROLE_TABLE,
+};
 pub use micro_chips::{
     ui_v2_action_bar_card_chip, ui_v2_section_fold_chip, ActionBarCardReq, ChipBtn,
     EntityCardSpec, InlineSubmitRowSpec, SectionFoldReq,

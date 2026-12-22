@@ -257,6 +257,9 @@ fn session_bottom_zone_renders_two_compact_cartoon_cards_with_scrolling_ticker_a
 
     let c3 = render_surface("c3");
     assert!(c3.contains("v2-task-mini-grid"), "Bottom zone must render v2-task-mini-grid");
+    assert!(c3.contains("v2-task-mini-tree"), "Bottom zone must render vertical registry tree");
+    assert!(c3.contains("v2-task-tree-children"), "Tree must render indented children container");
+    assert!(c3.contains("v2-task-tree-branch"), "Tree must render connector branch");
     assert_eq!(
         c3.matches("v2-task-mini-card").count(),
         2,
@@ -264,6 +267,19 @@ fn session_bottom_zone_renders_two_compact_cartoon_cards_with_scrolling_ticker_a
     );
     assert!(c3.contains(r#"data-drill-task="rn-lead-1""#), "Must include clickable Lead card");
     assert!(c3.contains(r#"data-drill-task="rn-worker-1""#), "Must include clickable Worker card");
+    assert!(c3.contains(r#"data-tree-depth="0""#), "Lead card must be rendered at depth 0");
+    assert!(c3.contains(r#"data-tree-depth="1""#), "Worker card must be rendered at depth 1");
+    assert!(
+        c3.contains(r#"data-parent-task-id="rn-lead-1""#),
+        "Worker card must record parent task id"
+    );
+    assert!(
+        c3.contains(r#"data-dispatched-children="2""#)
+            && c3.contains(r#"data-running-children="1""#),
+        "Lead card must report total and running dispatched child worker counts"
+    );
+    assert!(c3.contains("派发 2 · 运行 1"), "Lead card must display dispatched child badge");
+    assert!(c3.contains("edge-live"), "Running child branch must carry edge-live connector class");
     assert!(c3.contains(r#"data-role-icon="agent_lead""#), "Lead card must render built-in cartoon lead icon");
     assert!(c3.contains(r#"data-role-icon="agent_worker""#), "Worker card must render built-in cartoon worker icon");
     assert!(c3.contains("v2-task-ticker") && c3.contains("v2-task-ticker-track"), "Cards must render single-line scrolling ticker");
@@ -408,4 +424,150 @@ fn v2_composer_renders_mutually_exclusive_queue_steer_button_and_lazy_tail_windo
         older_url.contains("limit=15"),
         "load_older_chat must use bounded chunk limit=15, got {older_url}"
     );
+}
+
+#[test]
+fn v2_compact_card_and_composer_tables_form_complete_disjoint_partitions() {
+    use ha_types::{SubagentRole, TaskSnapshot};
+    use ha_ui::{
+        resolve_compact_card_child_badge, resolve_compact_card_scroll_class,
+        resolve_compact_card_status_visual, resolve_compact_card_tree_node,
+        resolve_task_cartoon_role_rule, resolve_v2_submit_mode,
+        COMPACT_CARD_CHILD_BADGE_TABLE, COMPACT_CARD_PROGRESS_SOURCE_TABLE,
+        COMPACT_CARD_SCROLL_CLASS_TABLE, COMPACT_CARD_STATUS_VISUAL_TABLE,
+        COMPACT_CARD_TREE_NODE_TABLE, TASK_CARTOON_ROLE_TABLE,
+        V2_SUBMIT_MODE_RESOLUTION_TABLE,
+    };
+
+    // 1. TASK_CARTOON_ROLE_TABLE covers every Option<SubagentRole> x is_tech_master_agent.
+    let roles = [
+        None,
+        Some(SubagentRole::Worker),
+        Some(SubagentRole::Reviewer),
+        Some(SubagentRole::Auditor),
+        Some(SubagentRole::TechMaster),
+    ];
+    for role in roles {
+        for is_tm in [false, true] {
+            let matched_count = TASK_CARTOON_ROLE_TABLE
+                .iter()
+                .filter(|r| {
+                    r.subagent_role == role && r.is_tech_master_agent.is_none_or(|v| v == is_tm)
+                })
+                .count();
+            assert_eq!(
+                matched_count, 1,
+                "TASK_CARTOON_ROLE_TABLE must match exactly 1 row for role={role:?} is_tm={is_tm}"
+            );
+            let snap: TaskSnapshot = serde_json::from_value(json!({
+                "taskId": "t-role-test",
+                "title": "role test",
+                "directive": "verify role rule",
+                "ownerEpoch": 1,
+                "status": "running",
+                "createdAt": "2026-12-21T00:00:00Z",
+                "updatedAt": "2026-12-21T00:00:00Z",
+                "subagentRole": role,
+                "agentKey": if is_tm { "proj-a:tech_master" } else { "proj-a:implicit" }
+            }))
+            .expect("valid TaskSnapshot json");
+            let resolved = resolve_task_cartoon_role_rule(&snap);
+            assert_eq!(resolved.subagent_role, role);
+        }
+    }
+
+    // 2. COMPACT_CARD_STATUS_VISUAL_TABLE covers all 8 (is_attention, is_alert_dot, is_live_dot) triples.
+    for is_attn in [false, true] {
+        for is_alert in [false, true] {
+            for is_live in [false, true] {
+                let matched_count = COMPACT_CARD_STATUS_VISUAL_TABLE
+                    .iter()
+                    .filter(|r| {
+                        r.is_attention.is_none_or(|v| v == is_attn)
+                            && r.is_alert_dot.is_none_or(|v| v == is_alert)
+                            && r.is_live_dot.is_none_or(|v| v == is_live)
+                    })
+                    .count();
+                assert_eq!(
+                    matched_count, 1,
+                    "COMPACT_CARD_STATUS_VISUAL_TABLE must match exactly 1 row for attn={is_attn} alert={is_alert} live={is_live}"
+                );
+            }
+        }
+    }
+    assert_eq!(resolve_compact_card_status_visual(true, "idle").priority_tier, 0);
+    assert_eq!(resolve_compact_card_status_visual(false, "alert").priority_tier, 0);
+    assert_eq!(resolve_compact_card_status_visual(false, "live").priority_tier, 1);
+    assert_eq!(resolve_compact_card_status_visual(false, "idle").priority_tier, 2);
+    assert!(resolve_compact_card_status_visual(false, "live").always_scroll);
+    assert!(!resolve_compact_card_status_visual(false, "idle").always_scroll);
+
+    // 3. Scroll class table covers both booleans.
+    assert_eq!(COMPACT_CARD_SCROLL_CLASS_TABLE.len(), 2);
+    assert_eq!(resolve_compact_card_scroll_class(true), " is-scrolling");
+    assert_eq!(resolve_compact_card_scroll_class(false), "");
+
+    // 4. Progress source table has ordered extractors ending in fallback_status.
+    assert_eq!(COMPACT_CARD_PROGRESS_SOURCE_TABLE.len(), 8);
+    assert_eq!(COMPACT_CARD_PROGRESS_SOURCE_TABLE[0].id, "live_step_title");
+    assert_eq!(
+        COMPACT_CARD_PROGRESS_SOURCE_TABLE.last().unwrap().id,
+        "fallback_status"
+    );
+
+    // 5. V2_SUBMIT_MODE_RESOLUTION_TABLE covers all explicit_mode x default_busy_mode combinations.
+    assert_eq!(V2_SUBMIT_MODE_RESOLUTION_TABLE.len(), 4);
+    for explicit in [None, Some(""), Some("steer"), Some("queue"), Some("other")] {
+        for default_mode in ["steer", "queue", "other"] {
+            let expected = match explicit {
+                Some("steer") => "steer",
+                Some("queue") => "queue",
+                _ if default_mode == "queue" => "queue",
+                _ => "steer",
+            };
+            assert_eq!(
+                resolve_v2_submit_mode(explicit, default_mode),
+                expected,
+                "explicit={explicit:?} default={default_mode}"
+            );
+        }
+    }
+
+    // 6. COMPACT_CARD_CHILD_BADGE_TABLE covers all (has_children x has_running) combinations.
+    assert_eq!(COMPACT_CARD_CHILD_BADGE_TABLE.len(), 3);
+    for has_children in [false, true] {
+        for has_running in [false, true] {
+            let hits = COMPACT_CARD_CHILD_BADGE_TABLE
+                .iter()
+                .filter(|r| {
+                    r.has_children.is_none_or(|v| v == has_children)
+                        && r.has_running_children.is_none_or(|v| v == has_running)
+                })
+                .count();
+            assert_eq!(hits, 1, "child badge table must match 1 row for {has_children}/{has_running}");
+        }
+    }
+    assert!(resolve_compact_card_child_badge(0, 0).is_none());
+    assert_eq!(resolve_compact_card_child_badge(2, 1).as_deref(), Some("派发 2 · 运行 1"));
+    assert_eq!(resolve_compact_card_child_badge(2, 0).as_deref(), Some("派发 2"));
+
+    // 7. COMPACT_CARD_TREE_NODE_TABLE covers all (is_child x has_visible_children x is_last_branch).
+    for is_child in [false, true] {
+        for has_vis in [false, true] {
+            for is_last in [false, true] {
+                let hits = COMPACT_CARD_TREE_NODE_TABLE
+                    .iter()
+                    .filter(|r| {
+                        r.is_child.is_none_or(|v| v == is_child)
+                            && r.has_visible_children.is_none_or(|v| v == has_vis)
+                            && r.is_last_branch.is_none_or(|v| v == is_last)
+                    })
+                    .count();
+                assert_eq!(hits, 1, "tree node table must match 1 row for {is_child}/{has_vis}/{is_last}");
+            }
+        }
+    }
+    assert_eq!(resolve_compact_card_tree_node(false, true, false).depth, 0);
+    assert_eq!(resolve_compact_card_tree_node(true, false, true).depth, 1);
+    assert!(resolve_compact_card_tree_node(true, false, true).node_cls.contains("is-last"));
 }

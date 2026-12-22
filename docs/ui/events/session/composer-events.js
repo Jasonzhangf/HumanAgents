@@ -24,6 +24,7 @@ import {
   isImageFileLike,
   planComposerSubmit,
   resolveBusyInputSecondaryAction,
+  resolveComposerSubmitErrorPrefix,
   validateImageDataUrl,
 } from '../../operators/composer-submit-chips.js';
 import { takeNativeInboundItem } from '../../api/bridge.js';
@@ -777,11 +778,7 @@ export function createComposerEvents(ctx) {
           });
         }
       }
-      const errPrefix = trigger === 'queue'
-        ? '排队请求发送失败'
-        : trigger === 'steer'
-          ? 'Steer 请求发送失败'
-          : '请求发送失败';
+      const errPrefix = resolveComposerSubmitErrorPrefix(trigger);
       const errMsg = `${errPrefix}（已保留原输入，可修改后重试）：${err?.message || '未知错误'}`;
       showComposerError(errMsg);
       state.messages.push({ data: { role: 'system', content: errMsg } });

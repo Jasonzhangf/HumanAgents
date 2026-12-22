@@ -20,34 +20,94 @@ use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
 #[derive(Debug, Clone, Copy)]
 struct V2BusySecondaryRule {
-    mode: &'static str,
+    is_queue_mode: bool,
     act: &'static str,
     label: &'static str,
     title: &'static str,
+    send_title: &'static str,
 }
 
 // @table:decisions object=UiV2BusyInputSecondary kind=composer_alt_action module=composer_inject_chip
 const V2_BUSY_SECONDARY_ACTION_TABLE: &[V2BusySecondaryRule] = &[
     V2BusySecondaryRule {
-        mode: "steer",
+        is_queue_mode: false,
         act: "submit-prompt-queue",
         label: "Q",
         title: "当前默认 Steer 转向；点击改为排队 (Queue)",
+        send_title: "发送（默认转向 Steer）",
     },
     V2BusySecondaryRule {
-        mode: "queue",
+        is_queue_mode: true,
         act: "submit-prompt-steer",
         label: "Steer",
         title: "当前默认排队；点击改为立即转向 (Steer)",
+        send_title: "发送（默认排队 Q）",
     },
 ];
 
 fn lookup_v2_busy_secondary_action(busy_input_mode: &str) -> &'static V2BusySecondaryRule {
-    let key = if busy_input_mode == "queue" { "queue" } else { "steer" };
-    appsdk_table_engine::find_rule(V2_BUSY_SECONDARY_ACTION_TABLE, |r| r.mode == key)
-        .ok()
-        .flatten()
-        .unwrap_or(&V2_BUSY_SECONDARY_ACTION_TABLE[0])
+    let is_queue_mode = busy_input_mode == "queue";
+    appsdk_table_engine::find_rule(V2_BUSY_SECONDARY_ACTION_TABLE, |r| {
+        r.is_queue_mode == is_queue_mode
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(&V2_BUSY_SECONDARY_ACTION_TABLE[0])
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct V2SubmitModeResolutionRule {
+    pub explicit_mode: Option<&'static str>,
+    pub explicit_is_other: bool,
+    pub default_is_queue: Option<bool>,
+    pub effective_mode: &'static str,
+}
+
+// @table:decisions object=UiV2SubmitMode kind=submit_mode_resolution module=composer_inject_chip
+pub const V2_SUBMIT_MODE_RESOLUTION_TABLE: &[V2SubmitModeResolutionRule] = &[
+    V2SubmitModeResolutionRule {
+        explicit_mode: Some("steer"),
+        explicit_is_other: false,
+        default_is_queue: None,
+        effective_mode: "steer",
+    },
+    V2SubmitModeResolutionRule {
+        explicit_mode: Some("queue"),
+        explicit_is_other: false,
+        default_is_queue: None,
+        effective_mode: "queue",
+    },
+    V2SubmitModeResolutionRule {
+        explicit_mode: None,
+        explicit_is_other: true,
+        default_is_queue: Some(true),
+        effective_mode: "queue",
+    },
+    V2SubmitModeResolutionRule {
+        explicit_mode: None,
+        explicit_is_other: true,
+        default_is_queue: Some(false),
+        effective_mode: "steer",
+    },
+];
+
+pub fn resolve_v2_submit_mode(explicit_mode: Option<&str>, default_busy_mode: &str) -> &'static str {
+    let is_explicit_steer = explicit_mode == Some("steer");
+    let is_explicit_queue = explicit_mode == Some("queue");
+    let is_other = !is_explicit_steer && !is_explicit_queue;
+    let default_is_queue = default_busy_mode == "queue";
+    appsdk_table_engine::find_rule(V2_SUBMIT_MODE_RESOLUTION_TABLE, |r| {
+        let match_explicit = match r.explicit_mode {
+            Some("steer") => is_explicit_steer,
+            Some("queue") => is_explicit_queue,
+            _ => r.explicit_is_other && is_other,
+        };
+        match_explicit && r.default_is_queue.is_none_or(|v| v == default_is_queue)
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.effective_mode)
+    .unwrap_or("steer")
 }
 
 pub struct ComposerDockViewModel<'a> {
@@ -208,11 +268,7 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
             )
         };
         let alt = lookup_v2_busy_secondary_action(vm.busy_input_mode);
-        let send_title = if vm.busy_input_mode == "queue" {
-            "发送（默认排队 Q）"
-        } else {
-            "发送（默认转向 Steer）"
-        };
+        let send_title = alt.send_title;
         out.push_str(&format!(
             r#"<div class="composer-pill-bar" style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:24px;background:#161616;border:1px solid rgba(255,255,255,0.11);"><button type="button" class="corner-circle-btn" data-route="nav.composer_inject" title="{}" aria-label="展开多模态、按需 MCP 与模型注入">＋</button><input type="text" id="ha-composer-input" class="composer-text-input" value="{}" placeholder="{}" autocomplete="off" style="flex:1;min-width:0;background:transparent;border:none;color:#ffffff;font-size:14px;outline:none;" /><button type="button" class="corner-circle-btn" data-ui-act="toggle-voice" aria-label="语音输入">{}</button><button type="button" class="composer-alt-mode-btn" data-ui-act="{}" title="{}" aria-label="{}">{}</button><button type="button" class="corner-circle-btn is-send" data-ui-act="submit-prompt" title="{}" style="background:#ffffff;color:#000000;font-weight:700;" aria-label="发送">↑</button></div>"#,
             escape_html(&inject_title),

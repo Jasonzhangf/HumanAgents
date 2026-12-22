@@ -4,7 +4,7 @@
 //! including Startup Inference Gate resolution, Older Chat History pagination, Session Fork/Rerun/Stop,
 //! and full Task Detail + Auditor/Stall/Approval actions.
 
-use crate::icons::{lookup_icon_glyph, render_icon_svg, resolve_task_cartoon_role, DotSemantic, IconId};
+use crate::icons::{lookup_icon_glyph, render_icon_svg, resolve_task_cartoon_role_rule, DotSemantic, IconId};
 use crate::micro_chips::{
     render_chip_btn, render_chip_btn_strip, render_dot_label, render_empty_group_notice,
     render_endpoint_account_chip, render_execution_chain_svg,
@@ -522,7 +522,454 @@ fn render_live_turn_block_html(
     out
 }
 
-fn select_compact_live_task_cards<'a>(
+#[derive(Debug, Clone, Copy)]
+pub struct CompactCardStatusVisualRule {
+    pub is_attention: Option<bool>,
+    pub is_alert_dot: Option<bool>,
+    pub is_live_dot: Option<bool>,
+    pub state_mod: &'static str,
+    pub dot_sem: DotSemantic,
+    pub edge_cls: &'static str,
+    pub always_scroll: bool,
+    pub priority_tier: u8,
+}
+
+// @table:decisions object=UiV2CompactCardStatus kind=compact_card_visual module=borderless_stream_chip
+pub const COMPACT_CARD_STATUS_VISUAL_TABLE: &[CompactCardStatusVisualRule] = &[
+    CompactCardStatusVisualRule {
+        is_attention: Some(true),
+        is_alert_dot: None,
+        is_live_dot: None,
+        state_mod: " is-alert",
+        dot_sem: DotSemantic::Abnormal,
+        edge_cls: "edge-alert",
+        always_scroll: false,
+        priority_tier: 0,
+    },
+    CompactCardStatusVisualRule {
+        is_attention: Some(false),
+        is_alert_dot: Some(true),
+        is_live_dot: None,
+        state_mod: " is-alert",
+        dot_sem: DotSemantic::Abnormal,
+        edge_cls: "edge-alert",
+        always_scroll: false,
+        priority_tier: 0,
+    },
+    CompactCardStatusVisualRule {
+        is_attention: Some(false),
+        is_alert_dot: Some(false),
+        is_live_dot: Some(true),
+        state_mod: " is-live",
+        dot_sem: DotSemantic::Normal,
+        edge_cls: "edge-live",
+        always_scroll: true,
+        priority_tier: 1,
+    },
+    CompactCardStatusVisualRule {
+        is_attention: Some(false),
+        is_alert_dot: Some(false),
+        is_live_dot: Some(false),
+        state_mod: "",
+        dot_sem: DotSemantic::None,
+        edge_cls: "edge-wait",
+        always_scroll: false,
+        priority_tier: 2,
+    },
+];
+
+pub fn resolve_compact_card_status_visual(
+    is_attention: bool,
+    dot_cls: &str,
+) -> &'static CompactCardStatusVisualRule {
+    let is_alert_dot = dot_cls == "alert";
+    let is_live_dot = dot_cls == "live";
+    appsdk_table_engine::find_rule(COMPACT_CARD_STATUS_VISUAL_TABLE, |r| {
+        r.is_attention.is_none_or(|v| v == is_attention)
+            && r.is_alert_dot.is_none_or(|v| v == is_alert_dot)
+            && r.is_live_dot.is_none_or(|v| v == is_live_dot)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(&COMPACT_CARD_STATUS_VISUAL_TABLE[3])
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CompactCardScrollRule {
+    pub should_scroll: bool,
+    pub css_mod: &'static str,
+}
+
+pub const COMPACT_CARD_SCROLL_MIN_CHARS: usize = 16;
+
+// @table:decisions object=UiV2CompactCardScroll kind=compact_card_scroll module=borderless_stream_chip
+pub const COMPACT_CARD_SCROLL_CLASS_TABLE: &[CompactCardScrollRule] = &[
+    CompactCardScrollRule {
+        should_scroll: true,
+        css_mod: " is-scrolling",
+    },
+    CompactCardScrollRule {
+        should_scroll: false,
+        css_mod: "",
+    },
+];
+
+pub fn resolve_compact_card_scroll_class(should_scroll: bool) -> &'static str {
+    appsdk_table_engine::find_rule(COMPACT_CARD_SCROLL_CLASS_TABLE, |r| {
+        r.should_scroll == should_scroll
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.css_mod)
+    .unwrap_or("")
+}
+
+pub struct CompactCardProgressContext<'a> {
+    pub task: &'a TaskSnapshot,
+    pub tele: Option<&'a TaskLiveTelemetry>,
+    pub detail: Option<&'a TaskDetailView>,
+    pub fallback_status: &'a str,
+}
+
+#[derive(Clone, Copy)]
+pub struct CompactCardProgressSourceRule {
+    pub id: &'static str,
+    pub extract: for<'a> fn(&CompactCardProgressContext<'a>) -> Option<&'a str>,
+}
+
+fn non_empty_trimmed(s: &str) -> Option<&str> {
+    let t = s.trim();
+    (!t.is_empty()).then_some(t)
+}
+
+fn extract_live_step_title<'a>(c: &CompactCardProgressContext<'a>) -> Option<&'a str> {
+    c.detail
+        .and_then(|d| d.live_steps.last())
+        .and_then(|s| non_empty_trimmed(&s.title))
+}
+
+fn extract_latest_headline<'a>(c: &CompactCardProgressContext<'a>) -> Option<&'a str> {
+    c.detail
+        .and_then(|d| non_empty_trimmed(&d.latest_headline))
+        .filter(|s| *s != "继续处理任务中")
+}
+
+fn extract_live_prose_line<'a>(c: &CompactCardProgressContext<'a>) -> Option<&'a str> {
+    c.detail
+        .and_then(|d| d.live_prose.lines().find_map(non_empty_trimmed))
+}
+
+fn extract_tele_progress<'a>(c: &CompactCardProgressContext<'a>) -> Option<&'a str> {
+    c.tele.and_then(|t| non_empty_trimmed(&t.progress_note))
+}
+
+fn extract_task_progress<'a>(c: &CompactCardProgressContext<'a>) -> Option<&'a str> {
+    c.task.progress_note.as_deref().and_then(non_empty_trimmed)
+}
+
+fn extract_tele_stage<'a>(c: &CompactCardProgressContext<'a>) -> Option<&'a str> {
+    c.tele.and_then(|t| non_empty_trimmed(&t.semantic_stage))
+}
+
+fn extract_waiting_question<'a>(c: &CompactCardProgressContext<'a>) -> Option<&'a str> {
+    c.task
+        .waiting_question
+        .as_deref()
+        .and_then(non_empty_trimmed)
+}
+
+fn extract_fallback_status<'a>(c: &CompactCardProgressContext<'a>) -> Option<&'a str> {
+    Some(c.fallback_status)
+}
+
+// @table:decisions object=UiV2CompactCardProgressSource kind=progress_source_order module=borderless_stream_chip
+pub const COMPACT_CARD_PROGRESS_SOURCE_TABLE: &[CompactCardProgressSourceRule] = &[
+    CompactCardProgressSourceRule {
+        id: "live_step_title",
+        extract: extract_live_step_title,
+    },
+    CompactCardProgressSourceRule {
+        id: "latest_headline",
+        extract: extract_latest_headline,
+    },
+    CompactCardProgressSourceRule {
+        id: "live_prose_first_line",
+        extract: extract_live_prose_line,
+    },
+    CompactCardProgressSourceRule {
+        id: "telemetry_progress_note",
+        extract: extract_tele_progress,
+    },
+    CompactCardProgressSourceRule {
+        id: "task_progress_note",
+        extract: extract_task_progress,
+    },
+    CompactCardProgressSourceRule {
+        id: "telemetry_semantic_stage",
+        extract: extract_tele_stage,
+    },
+    CompactCardProgressSourceRule {
+        id: "task_waiting_question",
+        extract: extract_waiting_question,
+    },
+    CompactCardProgressSourceRule {
+        id: "fallback_status",
+        extract: extract_fallback_status,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactChildBadgeKind {
+    Hidden,
+    DispatchedWithRunning,
+    DispatchedIdle,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CompactCardChildBadgeRule {
+    pub has_children: Option<bool>,
+    pub has_running_children: Option<bool>,
+    pub kind: CompactChildBadgeKind,
+}
+
+// @table:decisions object=UiV2CompactCardChildBadge kind=compact_card_child_badge module=borderless_stream_chip
+pub const COMPACT_CARD_CHILD_BADGE_TABLE: &[CompactCardChildBadgeRule] = &[
+    CompactCardChildBadgeRule {
+        has_children: Some(false),
+        has_running_children: None,
+        kind: CompactChildBadgeKind::Hidden,
+    },
+    CompactCardChildBadgeRule {
+        has_children: Some(true),
+        has_running_children: Some(true),
+        kind: CompactChildBadgeKind::DispatchedWithRunning,
+    },
+    CompactCardChildBadgeRule {
+        has_children: Some(true),
+        has_running_children: Some(false),
+        kind: CompactChildBadgeKind::DispatchedIdle,
+    },
+];
+
+pub fn resolve_compact_card_child_badge(
+    total_children: usize,
+    running_children: usize,
+) -> Option<String> {
+    let has_children = total_children > 0;
+    let has_running = running_children > 0;
+    let kind = appsdk_table_engine::find_rule(COMPACT_CARD_CHILD_BADGE_TABLE, |r| {
+        r.has_children.is_none_or(|v| v == has_children)
+            && r.has_running_children.is_none_or(|v| v == has_running)
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.kind)
+    .unwrap_or(CompactChildBadgeKind::Hidden);
+    match kind {
+        CompactChildBadgeKind::Hidden => None,
+        CompactChildBadgeKind::DispatchedWithRunning => {
+            Some(format!("派发 {total_children} · 运行 {running_children}"))
+        }
+        CompactChildBadgeKind::DispatchedIdle => Some(format!("派发 {total_children}")),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CompactCardTreeNodeRule {
+    pub is_child: Option<bool>,
+    pub has_visible_children: Option<bool>,
+    pub is_last_branch: Option<bool>,
+    pub depth: u8,
+    pub node_cls: &'static str,
+}
+
+// @table:decisions object=UiV2CompactCardTreeNode kind=compact_card_tree_node module=borderless_stream_chip
+pub const COMPACT_CARD_TREE_NODE_TABLE: &[CompactCardTreeNodeRule] = &[
+    CompactCardTreeNodeRule {
+        is_child: Some(false),
+        has_visible_children: Some(true),
+        is_last_branch: None,
+        depth: 0,
+        node_cls: "v2-task-tree-node is-root has-children",
+    },
+    CompactCardTreeNodeRule {
+        is_child: Some(false),
+        has_visible_children: Some(false),
+        is_last_branch: None,
+        depth: 0,
+        node_cls: "v2-task-tree-node is-root",
+    },
+    CompactCardTreeNodeRule {
+        is_child: Some(true),
+        has_visible_children: None,
+        is_last_branch: Some(true),
+        depth: 1,
+        node_cls: "v2-task-tree-branch is-child is-last",
+    },
+    CompactCardTreeNodeRule {
+        is_child: Some(true),
+        has_visible_children: None,
+        is_last_branch: Some(false),
+        depth: 1,
+        node_cls: "v2-task-tree-branch is-child",
+    },
+];
+
+pub fn resolve_compact_card_tree_node(
+    is_child: bool,
+    has_visible_children: bool,
+    is_last_branch: bool,
+) -> &'static CompactCardTreeNodeRule {
+    appsdk_table_engine::find_rule(COMPACT_CARD_TREE_NODE_TABLE, |r| {
+        r.is_child.is_none_or(|v| v == is_child)
+            && r.has_visible_children
+                .is_none_or(|v| v == has_visible_children)
+            && r.is_last_branch.is_none_or(|v| v == is_last_branch)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(&COMPACT_CARD_TREE_NODE_TABLE[1])
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompactCompanionKind {
+    DirectChildOfFirst,
+    DescendantOfFirst,
+    ParentOfFirst,
+    DistinctWorkerSlot,
+    NextRanked,
+}
+
+#[derive(Clone, Copy)]
+struct CompactCardCompanionRule {
+    id: &'static str,
+    kind: CompactCompanionKind,
+    matches: fn(&TaskSnapshot, &TaskSnapshot, &std::collections::BTreeMap<&str, Option<&str>>) -> bool,
+}
+
+fn is_task_descendant_of(
+    candidate_id: &str,
+    ancestor_id: &str,
+    parent_map: &std::collections::BTreeMap<&str, Option<&str>>,
+) -> bool {
+    let mut cur = parent_map.get(candidate_id).copied().flatten();
+    let mut steps = 0usize;
+    while let Some(pid) = cur {
+        if pid == ancestor_id {
+            return true;
+        }
+        steps += 1;
+        if steps > 16 {
+            return false;
+        }
+        cur = parent_map.get(pid).copied().flatten();
+    }
+    false
+}
+
+fn match_direct_child_of_first(
+    first: &TaskSnapshot,
+    cand: &TaskSnapshot,
+    _parents: &std::collections::BTreeMap<&str, Option<&str>>,
+) -> bool {
+    cand.parent_task_id.as_deref() == Some(first.task_id.as_str())
+}
+
+fn match_descendant_of_first(
+    first: &TaskSnapshot,
+    cand: &TaskSnapshot,
+    parents: &std::collections::BTreeMap<&str, Option<&str>>,
+) -> bool {
+    is_task_descendant_of(cand.task_id.as_str(), first.task_id.as_str(), parents)
+}
+
+fn match_parent_of_first(
+    first: &TaskSnapshot,
+    cand: &TaskSnapshot,
+    parents: &std::collections::BTreeMap<&str, Option<&str>>,
+) -> bool {
+    is_task_descendant_of(first.task_id.as_str(), cand.task_id.as_str(), parents)
+}
+
+fn match_distinct_worker_slot(
+    _first: &TaskSnapshot,
+    cand: &TaskSnapshot,
+    _parents: &std::collections::BTreeMap<&str, Option<&str>>,
+) -> bool {
+    resolve_task_cartoon_role_rule(cand).is_worker_slot_candidate
+}
+
+fn match_next_ranked(
+    _first: &TaskSnapshot,
+    _cand: &TaskSnapshot,
+    _parents: &std::collections::BTreeMap<&str, Option<&str>>,
+) -> bool {
+    true
+}
+
+// @table:decisions object=UiV2CompactCardCompanion kind=compact_card_companion module=borderless_stream_chip
+const COMPACT_CARD_COMPANION_RULE_TABLE: &[CompactCardCompanionRule] = &[
+    CompactCardCompanionRule {
+        id: "direct_child_of_first",
+        kind: CompactCompanionKind::DirectChildOfFirst,
+        matches: match_direct_child_of_first,
+    },
+    CompactCardCompanionRule {
+        id: "descendant_of_first",
+        kind: CompactCompanionKind::DescendantOfFirst,
+        matches: match_descendant_of_first,
+    },
+    CompactCardCompanionRule {
+        id: "parent_of_first",
+        kind: CompactCompanionKind::ParentOfFirst,
+        matches: match_parent_of_first,
+    },
+    CompactCardCompanionRule {
+        id: "distinct_worker_slot",
+        kind: CompactCompanionKind::DistinctWorkerSlot,
+        matches: match_distinct_worker_slot,
+    },
+    CompactCardCompanionRule {
+        id: "next_ranked",
+        kind: CompactCompanionKind::NextRanked,
+        matches: match_next_ranked,
+    },
+];
+
+fn build_parent_map<'a>(
+    tasks: &[&'a TaskSnapshot],
+) -> std::collections::BTreeMap<&'a str, Option<&'a str>> {
+    let mut map = std::collections::BTreeMap::new();
+    for t in tasks {
+        map.insert(t.task_id.as_str(), t.parent_task_id.as_deref());
+    }
+    map
+}
+
+fn pick_companion_for_first<'a>(
+    first: &'a TaskSnapshot,
+    rest: &[&'a TaskSnapshot],
+    parent_map: &std::collections::BTreeMap<&str, Option<&str>>,
+) -> Option<(&'a TaskSnapshot, CompactCompanionKind)> {
+    let refs: Vec<&CompactCardCompanionRule> = COMPACT_CARD_COMPANION_RULE_TABLE.iter().collect();
+    let matched = appsdk_table_engine::decide(
+        &refs,
+        appsdk_table_engine::Mode::Ordered,
+        |r| rest.iter().any(|cand| (r.matches)(first, cand, parent_map)),
+        |r| {
+            let picked = rest
+                .iter()
+                .copied()
+                .find(|cand| (r.matches)(first, cand, parent_map))
+                .ok_or("NO_COMPANION_CANDIDATE")?;
+            Ok((picked, r.kind))
+        },
+    )
+    .ok()?;
+    matched.into_iter().next()
+}
+
+pub(crate) fn select_compact_live_task_cards<'a>(
     tasks: &[&'a TaskSnapshot],
     runtime_map: &std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
 ) -> (Vec<&'a TaskSnapshot>, usize) {
@@ -532,31 +979,35 @@ fn select_compact_live_task_cards<'a>(
     let mut sorted: Vec<&'a TaskSnapshot> = tasks.to_vec();
     sorted.sort_by(|a, b| {
         let rank = |t: &'a TaskSnapshot| {
-            let attn = classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention;
+            let is_attn = classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention;
             let rt = runtime_map.get(&t.task_id).copied();
-            let working = task_effective_dot_css_class(t, rt) == "live";
-            let is_lead = t.subagent_role.is_none();
+            let dot_cls = task_effective_dot_css_class(t, rt);
+            let status_rule = resolve_compact_card_status_visual(is_attn, dot_cls);
+            let role_rule = resolve_task_cartoon_role_rule(t);
             (
-                u8::from(!attn),
-                u8::from(!working),
-                u8::from(!is_lead),
+                status_rule.priority_tier,
+                role_rule.role_rank_tier,
                 std::cmp::Reverse(t.updated_at.as_str()),
                 t.task_id.as_str(),
             )
         };
         rank(a).cmp(&rank(b))
     });
-    if sorted.len() <= 2 {
+    if sorted.len() == 1 {
         return (sorted, 0);
     }
+    let parent_map = build_parent_map(&sorted);
     let first = sorted[0];
-    let second = sorted
-        .iter()
-        .copied()
-        .find(|t| t.task_id != first.task_id && t.subagent_role.is_some())
-        .unwrap_or(sorted[1]);
-    let overflow = sorted.len() - 2;
-    (vec![first, second], overflow)
+    let rest = &sorted[1..];
+    let overflow = sorted.len().saturating_sub(2);
+    let Some((second, kind)) = pick_companion_for_first(first, rest, &parent_map) else {
+        return (vec![first], overflow);
+    };
+    let pair = match kind {
+        CompactCompanionKind::ParentOfFirst => vec![second, first],
+        _ => vec![first, second],
+    };
+    (pair, overflow)
 }
 
 fn compact_single_line(raw: &str) -> String {
@@ -572,25 +1023,101 @@ fn resolve_card_progress_line(
     detail: Option<&TaskDetailView>,
     fallback_status: &str,
 ) -> String {
-    let candidate = detail
-        .and_then(|d| d.live_steps.last().map(|s| s.title.as_str()))
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            detail
-                .map(|d| d.latest_headline.as_str())
-                .filter(|s| !s.trim().is_empty() && s.trim() != "继续处理任务中")
-        })
-        .or_else(|| {
-            detail
-                .and_then(|d| d.live_prose.lines().find(|l| !l.trim().is_empty()))
-                .filter(|s| !s.trim().is_empty())
-        })
-        .or_else(|| tele.map(|t| t.progress_note.as_str()).filter(|s| !s.trim().is_empty()))
-        .or_else(|| task.progress_note.as_deref().filter(|s| !s.trim().is_empty()))
-        .or_else(|| tele.map(|t| t.semantic_stage.as_str()).filter(|s| !s.trim().is_empty()))
-        .or_else(|| task.waiting_question.as_deref().filter(|s| !s.trim().is_empty()))
-        .unwrap_or(fallback_status);
+    let ctx = CompactCardProgressContext {
+        task,
+        tele,
+        detail,
+        fallback_status,
+    };
+    let refs: Vec<&CompactCardProgressSourceRule> =
+        COMPACT_CARD_PROGRESS_SOURCE_TABLE.iter().collect();
+    let candidate = appsdk_table_engine::decide(
+        &refs,
+        appsdk_table_engine::Mode::Ordered,
+        |r| (r.extract)(&ctx).is_some(),
+        |r| (r.extract)(&ctx).ok_or("EMPTY_PROGRESS_SOURCE"),
+    )
+    .ok()
+    .and_then(|v| v.into_iter().next())
+    .unwrap_or(fallback_status);
     compact_single_line(candidate)
+}
+
+fn compute_live_descendant_counts(
+    parent_id: &str,
+    tasks: &[&TaskSnapshot],
+    parent_map: &std::collections::BTreeMap<&str, Option<&str>>,
+    runtime_map: &std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
+) -> (usize, usize) {
+    let mut total = 0usize;
+    let mut running = 0usize;
+    for t in tasks {
+        if t.task_id == parent_id {
+            continue;
+        }
+        if is_task_descendant_of(t.task_id.as_str(), parent_id, parent_map) {
+            total += 1;
+            let rt = runtime_map.get(&t.task_id).copied();
+            if task_effective_dot_css_class(t, rt) == "live" {
+                running += 1;
+            }
+        }
+    }
+    (total, running)
+}
+
+fn render_single_compact_card_button(
+    task: &TaskSnapshot,
+    tree_depth: u8,
+    parent_task_id: Option<&str>,
+    dispatched_total: usize,
+    dispatched_running: usize,
+    runtime_map: &std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
+    tele_map: &std::collections::BTreeMap<String, TaskLiveTelemetry>,
+    detail_map: &std::collections::BTreeMap<String, TaskDetailView>,
+) -> (String, &'static str) {
+    let is_attn = classify_task_timeline_bucket(task) == TaskTimelineBucket::Attention;
+    let rt = runtime_map.get(&task.task_id).copied();
+    let dot_cls = task_effective_dot_css_class(task, rt);
+    let status_lbl = task_effective_status_short_label(task, rt);
+    let visual = resolve_compact_card_status_visual(is_attn, dot_cls);
+    let role_rule = resolve_task_cartoon_role_rule(task);
+    let icon_key = lookup_icon_glyph(role_rule.icon).key;
+    let tele = tele_map.get(&task.task_id);
+    let detail = detail_map.get(&task.task_id);
+    let progress = resolve_card_progress_line(task, tele, detail, status_lbl);
+    let should_scroll = visual.always_scroll || progress.chars().count() > COMPACT_CARD_SCROLL_MIN_CHARS;
+    let scroll_cls = resolve_compact_card_scroll_class(should_scroll);
+    let tid = escape_html(&task.task_id);
+    let title = escape_html(&compact_single_line(&task.title));
+    let prog_esc = escape_html(&progress);
+    let parent_attr = match parent_task_id {
+        Some(pid) => format!(r#" data-parent-task-id="{}""#, escape_html(pid)),
+        None => String::new(),
+    };
+    let child_badge_html = match resolve_compact_card_child_badge(dispatched_total, dispatched_running) {
+        Some(text) => format!(
+            r#"<span class="v2-task-child-count">{}</span>"#,
+            escape_html(&text)
+        ),
+        None => String::new(),
+    };
+    let child_attrs = match dispatched_total {
+        0 => String::new(),
+        n => format!(r#" data-dispatched-children="{n}" data-running-children="{dispatched_running}""#),
+    };
+    let html = format!(
+        r#"<button type="button" class="v2-task-mini-card {}{}" data-drill-task="{tid}" data-tree-depth="{tree_depth}"{parent_attr}{child_attrs}><span class="v2-task-avatar {}" data-role-icon="{icon_key}" aria-hidden="true">{}</span><span class="v2-task-mini-body"><span class="v2-task-mini-top"><span class="v2-task-role-chip {}">{}</span><span class="v2-task-mini-title">{title}</span>{child_badge_html}<span class="v2-task-mini-status{}"><span class="dot {dot_cls}"></span><span>{}</span></span></span><span class="v2-task-ticker{scroll_cls}"><span class="v2-task-ticker-track">{prog_esc}</span></span></span></button>"#,
+        role_rule.css_mod,
+        visual.state_mod,
+        role_rule.css_mod,
+        render_icon_svg(role_rule.icon, 20, visual.dot_sem),
+        role_rule.css_mod,
+        escape_html(role_rule.badge_label),
+        visual.state_mod,
+        escape_html(status_lbl),
+    );
+    (html, visual.edge_cls)
 }
 
 fn render_compact_task_cards_html(
@@ -603,49 +1130,99 @@ fn render_compact_task_cards_html(
     if picked.is_empty() {
         return String::new();
     }
-    let mut out = String::from(r#"<div class="v2-task-mini-grid" data-live-task-cards="1">"#);
-    for task in picked {
-        let rt = runtime_map.get(&task.task_id).copied();
-        let dot_cls = task_effective_dot_css_class(task, rt);
-        let status_lbl = task_effective_status_short_label(task, rt);
-        let is_working = dot_cls == "live";
-        let is_alert = dot_cls == "alert";
-        let state_mod = if is_alert {
-            " is-alert"
-        } else if is_working {
-            " is-live"
-        } else {
-            ""
-        };
-        let (icon_id, role_label, role_mod) = resolve_task_cartoon_role(task);
-        let icon_key = lookup_icon_glyph(icon_id).key;
-        let dot_sem = if is_alert {
-            DotSemantic::Abnormal
-        } else if is_working {
-            DotSemantic::Normal
-        } else {
-            DotSemantic::None
-        };
-        let tele = tele_map.get(&task.task_id);
-        let detail = detail_map.get(&task.task_id);
-        let progress = resolve_card_progress_line(task, tele, detail, status_lbl);
-        let scroll_cls = if is_working || progress.chars().count() > 16 {
-            " is-scrolling"
-        } else {
-            ""
-        };
-        let tid = escape_html(&task.task_id);
-        let title = escape_html(&compact_single_line(&task.title));
-        let prog_esc = escape_html(&progress);
-        out.push_str(&format!(
-            r#"<button type="button" class="v2-task-mini-card {role_mod}{state_mod}" data-drill-task="{tid}"><span class="v2-task-avatar {role_mod}" data-role-icon="{icon_key}" aria-hidden="true">{}</span><span class="v2-task-mini-body"><span class="v2-task-mini-top"><span class="v2-task-role-chip {role_mod}">{}</span><span class="v2-task-mini-title">{title}</span><span class="v2-task-mini-status{state_mod}"><span class="dot {dot_cls}"></span><span>{}</span></span></span><span class="v2-task-ticker{scroll_cls}"><span class="v2-task-ticker-track">{prog_esc}</span></span></span></button>"#,
-            render_icon_svg(icon_id, 20, dot_sem),
-            escape_html(role_label),
-            escape_html(status_lbl),
-        ));
+    let parent_map = build_parent_map(tasks);
+    let first = picked[0];
+    let second_opt = picked.get(1).copied();
+    let second_is_child = second_opt.is_some_and(|s| {
+        is_task_descendant_of(s.task_id.as_str(), first.task_id.as_str(), &parent_map)
+    });
+    let (first_total, first_running) =
+        compute_live_descendant_counts(first.task_id.as_str(), tasks, &parent_map, runtime_map);
+    let overflow_under_first = overflow > 0
+        && tasks.iter().any(|t| {
+            t.task_id != first.task_id
+                && second_opt.is_none_or(|s| t.task_id != s.task_id)
+                && is_task_descendant_of(t.task_id.as_str(), first.task_id.as_str(), &parent_map)
+        });
+    let has_visible_children = second_is_child || overflow_under_first;
+    let root_node = resolve_compact_card_tree_node(false, has_visible_children, false);
+
+    let (first_btn, _) = render_single_compact_card_button(
+        first,
+        root_node.depth,
+        None,
+        first_total,
+        first_running,
+        runtime_map,
+        tele_map,
+        detail_map,
+    );
+
+    let mut out = String::from(
+        r#"<div class="v2-task-mini-grid v2-task-mini-tree" data-live-task-cards="1">"#,
+    );
+    out.push_str(&format!(r#"<div class="{}">{first_btn}"#, root_node.node_cls));
+
+    if has_visible_children {
+        out.push_str(r#"<div class="v2-task-tree-children">"#);
+        if let Some(second) = second_opt.filter(|_| second_is_child) {
+            let (sec_total, sec_running) = compute_live_descendant_counts(
+                second.task_id.as_str(),
+                tasks,
+                &parent_map,
+                runtime_map,
+            );
+            let child_node = resolve_compact_card_tree_node(true, false, !overflow_under_first);
+            let (sec_btn, sec_edge) = render_single_compact_card_button(
+                second,
+                child_node.depth,
+                Some(first.task_id.as_str()),
+                sec_total,
+                sec_running,
+                runtime_map,
+                tele_map,
+                detail_map,
+            );
+            out.push_str(&format!(
+                r#"<div class="{} {sec_edge}">{sec_btn}</div>"#,
+                child_node.node_cls
+            ));
+        }
+        if overflow_under_first {
+            out.push_str(&format!(
+                r#"<div class="v2-task-tree-branch v2-task-tree-more is-last edge-wait"><button type="button" class="text-link-mini" data-goto-panel="board">+ {overflow} 个进行中任务 · 查看全部 ›</button></div>"#
+            ));
+        }
+        out.push_str("</div>");
     }
     out.push_str("</div>");
-    if overflow > 0 {
+
+    if let Some(second) = second_opt.filter(|_| !second_is_child) {
+        let (sec_total, sec_running) = compute_live_descendant_counts(
+            second.task_id.as_str(),
+            tasks,
+            &parent_map,
+            runtime_map,
+        );
+        let sec_root_node = resolve_compact_card_tree_node(false, false, false);
+        let (sec_btn, _) = render_single_compact_card_button(
+            second,
+            sec_root_node.depth,
+            None,
+            sec_total,
+            sec_running,
+            runtime_map,
+            tele_map,
+            detail_map,
+        );
+        out.push_str(&format!(
+            r#"<div class="{}">{sec_btn}</div>"#,
+            sec_root_node.node_cls
+        ));
+    }
+
+    out.push_str("</div>");
+    if overflow > 0 && !overflow_under_first {
         out.push_str(&format!(
             r#"<div class="v2-task-mini-more"><button type="button" class="text-link-mini" data-goto-panel="board">+ {overflow} 个进行中任务 · 查看全部 ›</button></div>"#
         ));

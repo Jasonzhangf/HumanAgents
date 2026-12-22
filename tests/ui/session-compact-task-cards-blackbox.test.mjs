@@ -4,9 +4,21 @@ import path from 'node:path';
 import test from 'node:test';
 import './hydrate-ui-schema.mjs';
 import {
+  COMPACT_TASK_CARD_STATUS_TABLE,
+  COMPACT_TASK_CARTOON_ROLE_RULE_TABLE,
   COMPACT_TASK_CARTOON_ROLE_TABLE,
+  COMPACT_TASK_CHILD_BADGE_TABLE,
+  COMPACT_TASK_COMPANION_RULE_TABLE,
+  COMPACT_TASK_PROGRESS_SOURCE_TABLE,
+  COMPACT_TASK_SLOT_POLICY_TABLE,
+  COMPACT_TASK_TICKER_CLASS_TABLE,
+  COMPACT_TASK_TREE_NODE_TABLE,
   renderCompactSessionTaskCardsHtml,
 } from '../../docs/ui/components/live-delegated-feed.js';
+import {
+  SESSION_COMPACT_DOCK_VISIBILITY_TABLE,
+  resolveSessionCompactDockVisibility,
+} from '../../docs/ui/operators/session-stream-chips.js';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const nowIso = new Date().toISOString();
@@ -60,11 +72,21 @@ test('renderCompactSessionTaskCardsHtml caps inline cards at 2 (Lead + Worker) w
   });
 
   assert.match(html, /v1-task-mini-grid/);
+  assert.match(html, /v1-task-mini-tree/);
+  assert.match(html, /v1-task-tree-children/);
+  assert.match(html, /v1-task-tree-branch/);
+  assert.match(html, /edge-live/);
   assert.equal((html.match(/class="v1-task-mini-card /g) || []).length, 2, 'must render at most 2 compact cards');
   assert.match(html, /data-enter-task="lead-1"/);
   assert.match(html, /data-compact-task-card="lead-1"/);
+  assert.match(html, /data-tree-depth="0"/);
+  assert.match(html, /data-dispatched-children="2"/);
+  assert.match(html, /data-running-children="1"/);
+  assert.match(html, /派发 2 · 运行 1/);
   assert.match(html, /data-enter-task="worker-1"/);
   assert.match(html, /data-compact-task-card="worker-1"/);
+  assert.match(html, /data-tree-depth="1"/);
+  assert.match(html, /data-parent-task-id="lead-1"/);
   assert.match(html, /data-cartoon-role="lead"/);
   assert.match(html, /data-cartoon-role="worker"/);
   assert.match(html, /v1-task-ticker/);
@@ -90,7 +112,124 @@ test('V1 message-list renders compact bottom dock instead of bulky live-delegate
   assert.ok(eventsSrc.includes("button[data-compact-task-card]"), 'task-action-events must handle clicking compact task card to jump to Board');
 
   const css = fs.readFileSync(path.join(ROOT, 'docs/ui/styles.css'), 'utf8');
-  for (const cls of ['.v1-task-mini-grid', '.v1-task-mini-card', '.v1-task-ticker', '@keyframes v1-ticker-scroll']) {
+  for (const cls of [
+    '.v1-task-mini-grid',
+    '.v1-task-mini-tree',
+    '.v1-task-tree-children',
+    '.v1-task-tree-branch',
+    '.v1-task-child-count',
+    '.v1-task-mini-card',
+    '.v1-task-ticker',
+    '@keyframes v1-ticker-scroll',
+  ]) {
     assert.ok(css.includes(cls), `docs/ui/styles.css must define ${cls}`);
   }
+});
+
+test('V1 compact task cards and dock visibility are driven by complete disjoint declarative tables', () => {
+  assert.equal(COMPACT_TASK_SLOT_POLICY_TABLE.maxCards, 2);
+  assert.equal(COMPACT_TASK_SLOT_POLICY_TABLE.scrollMinChars, 16);
+  assert.equal(COMPACT_TASK_SLOT_POLICY_TABLE.preferDistinctWorkerSlot, true);
+
+  // Role rule table: every (subagentRole x isTechMasterAgent) matches exactly 1 rule.
+  for (const subagentRole of ['', 'worker', 'reviewer', 'auditor', 'tech_master', 'planner']) {
+    for (const isTechMasterAgent of [false, true]) {
+      const hits = COMPACT_TASK_CARTOON_ROLE_RULE_TABLE.filter((r) =>
+        r.when({ role: subagentRole, isTechMasterAgent }),
+      );
+      assert.equal(
+        hits.length,
+        1,
+        `COMPACT_TASK_CARTOON_ROLE_RULE_TABLE must match exactly 1 row for role=${subagentRole} tm=${isTechMasterAgent}`,
+      );
+    }
+  }
+
+  // Status table: every (isProblem x isBusy) matches exactly 1 rule.
+  for (const isProblem of [false, true]) {
+    for (const isBusy of [false, true]) {
+      const hits = COMPACT_TASK_CARD_STATUS_TABLE.filter((r) => r.when({ isProblem, isBusy }));
+      assert.equal(
+        hits.length,
+        1,
+        `COMPACT_TASK_CARD_STATUS_TABLE must match exactly 1 row for isProblem=${isProblem} isBusy=${isBusy}`,
+      );
+    }
+  }
+
+  // Ticker class table: both booleans match exactly 1 rule.
+  for (const scrolling of [false, true]) {
+    const hits = COMPACT_TASK_TICKER_CLASS_TABLE.filter((r) => r.when({ scrolling }));
+    assert.equal(hits.length, 1);
+  }
+
+  // Progress source table: ordered extractors ending in fallback_status.
+  assert.equal(COMPACT_TASK_PROGRESS_SOURCE_TABLE.length, 8);
+  assert.equal(COMPACT_TASK_PROGRESS_SOURCE_TABLE[0].id, 'current_tool');
+  assert.equal(COMPACT_TASK_PROGRESS_SOURCE_TABLE.at(-1).id, 'fallback_status');
+
+  // Companion rule table: ordered pairing rules ending in next_ranked.
+  assert.equal(COMPACT_TASK_COMPANION_RULE_TABLE.length, 5);
+  assert.equal(COMPACT_TASK_COMPANION_RULE_TABLE[0].id, 'direct_child_of_first');
+  assert.equal(COMPACT_TASK_COMPANION_RULE_TABLE.at(-1).id, 'next_ranked');
+
+  // Child badge table: complete disjoint partition over (hasChildren x hasRunningChildren).
+  assert.equal(COMPACT_TASK_CHILD_BADGE_TABLE.length, 3);
+  for (const hasChildren of [false, true]) {
+    for (const hasRunningChildren of [false, true]) {
+      const hits = COMPACT_TASK_CHILD_BADGE_TABLE.filter((r) =>
+        r.when({ hasChildren, hasRunningChildren }),
+      );
+      assert.equal(hits.length, 1);
+    }
+  }
+
+  // Tree node table: complete disjoint partition over (isChild x hasVisibleChildren x isLastBranch).
+  for (const isChild of [false, true]) {
+    for (const hasVisibleChildren of [false, true]) {
+      for (const isLastBranch of [false, true]) {
+        const hits = COMPACT_TASK_TREE_NODE_TABLE.filter((r) =>
+          r.when({ isChild, hasVisibleChildren, isLastBranch }),
+        );
+        assert.equal(hits.length, 1);
+      }
+    }
+  }
+
+  // Dock visibility table: all 8 boolean triples match exactly 1 rule.
+  for (const hasCompactCards of [false, true]) {
+    for (const showBoardJumpBar of [false, true]) {
+      for (const hasBoardJumpParts of [false, true]) {
+        const hits = SESSION_COMPACT_DOCK_VISIBILITY_TABLE.filter((r) =>
+          r.when({ hasCompactCards, showBoardJumpBar, hasBoardJumpParts }),
+        );
+        assert.equal(hits.length, 1);
+        const res = resolveSessionCompactDockVisibility({
+          hasCompactCards,
+          showBoardJumpBar,
+          hasBoardJumpParts,
+        });
+        assert.equal(res.renderCompactDock, hasCompactCards);
+        assert.equal(res.renderBoardJumpBar, !hasCompactCards && showBoardJumpBar && hasBoardJumpParts);
+      }
+    }
+  }
+
+  // Static invariant: no hand-written role/status if-else chains in compact card renderers.
+  const feedSrc = fs.readFileSync(path.join(ROOT, 'docs/ui/components/live-delegated-feed.js'), 'utf8');
+  const roleFnStart = feedSrc.indexOf('function resolveCompactTaskCartoonRole(');
+  const roleFnEnd = feedSrc.indexOf('function compactSingleLineText(');
+  const roleFnBody = feedSrc.slice(roleFnStart, roleFnEnd);
+  assert.ok(!roleFnBody.includes('if ('), 'resolveCompactTaskCartoonRole must not contain hand-written if statements');
+
+  const renderFnStart = feedSrc.indexOf('export function renderCompactSessionTaskCardsHtml(');
+  const renderFnBody = feedSrc.slice(renderFnStart);
+  assert.ok(!renderFnBody.includes("isProblem ? ' is-alert'"), 'renderCompactSessionTaskCardsHtml must not hand-write status ternary');
+  assert.ok(!renderFnBody.includes("isProblem ? '异常'"), 'renderCompactSessionTaskCardsHtml must not hand-write status label ternary');
+  assert.ok(renderFnBody.includes('COMPACT_TASK_TREE_NODE_TABLE'), 'renderCompactSessionTaskCardsHtml must evaluate COMPACT_TASK_TREE_NODE_TABLE');
+
+  const statusFnStart = feedSrc.indexOf('function resolveCompactTaskStatusVisual(');
+  const statusFnEnd = feedSrc.indexOf('function compactSingleLineText(');
+  const statusFnBody = feedSrc.slice(statusFnStart, statusFnEnd);
+  assert.ok(statusFnBody.includes('COMPACT_TASK_CARD_STATUS_TABLE'), 'resolveCompactTaskStatusVisual must evaluate COMPACT_TASK_CARD_STATUS_TABLE');
 });

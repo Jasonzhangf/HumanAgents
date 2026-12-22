@@ -2493,12 +2493,10 @@ impl UiV2AppStore {
                         command: clean.to_string(),
                     });
                 }
-                let effective_mode = match mode.as_deref() {
-                    Some("steer") => "steer",
-                    Some("queue") => "queue",
-                    _ if self.busy_input_mode == "queue" => "queue",
-                    _ => "steer",
-                };
+                let effective_mode = crate::chips::composer_inject_chip::resolve_v2_submit_mode(
+                    mode.as_deref(),
+                    &self.busy_input_mode,
+                );
                 let tref = self.target_task_ref.take();
                 let imgs = std::mem::take(&mut self.pending_images);
                 let base_text = if clean.is_empty() {
