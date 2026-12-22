@@ -3,6 +3,7 @@
 //! exports under `~/.humanagent/overrides/`.
 
 use crate::cluster::now_epoch_ms;
+use crate::runtime_helpers::{format_version_id, truncate_tail};
 use crate::{CreateTrustLevel, KernelRuntime};
 use ha_operators::fsm::{
     aggregate_telemetry_records, evaluate_hot_override_fallback, evaluate_hot_override_transition,
@@ -45,46 +46,6 @@ pub struct HotOverrideStageInput {
     pub tests: Option<BTreeMap<String, String>>,
     pub reason: String,
     pub allow_builtin_fallback: Option<bool>,
-}
-
-fn format_version_id(seq: u64) -> String {
-    format!("v{seq:04}")
-}
-
-fn truncate_tail(bytes: &[u8], max_bytes: usize) -> String {
-    let slice = if bytes.len() > max_bytes {
-        &bytes[bytes.len() - max_bytes..]
-    } else {
-        bytes
-    };
-    String::from_utf8_lossy(slice).to_string()
-}
-
-fn copy_dir_files(src: &Path, dst: &Path) -> Result<(), String> {
-    if !src.is_dir() {
-        return Ok(());
-    }
-    fs::create_dir_all(dst)
-        .map_err(|e| format!("failed to create dir {}: {e}", dst.display()))?;
-    for entry in fs::read_dir(src)
-        .map_err(|e| format!("failed to read dir {}: {e}", src.display()))?
-    {
-        let entry = entry.map_err(|e| format!("failed to read dir entry: {e}"))?;
-        let path = entry.path();
-        let target = dst.join(entry.file_name());
-        if path.is_dir() {
-            copy_dir_files(&path, &target)?;
-        } else if path.is_file() {
-            fs::copy(&path, &target).map_err(|e| {
-                format!(
-                    "failed to copy {} -> {}: {e}",
-                    path.display(),
-                    target.display()
-                )
-            })?;
-        }
-    }
-    Ok(())
 }
 
 fn clear_active_files_preserving_versions(dir: &Path) -> Result<(), String> {
@@ -1145,7 +1106,15 @@ impl KernelRuntime {
             .or_insert_with(|| HotOverrideEntryState::new(kind, id.to_string(), now));
         let prev_active = entry.active_version.clone();
         clear_active_files_preserving_versions(&asset_dir)?;
-        copy_dir_files(&version_dir, &asset_dir)?;
+        ha_types::atomic_fs::copy_dir_recursive(&version_dir, &asset_dir, true, true)
+            .map(|_| ())
+            .map_err(|e| {
+                format!(
+                    "failed to copy dir {} -> {}: {e}",
+                    version_dir.display(),
+                    asset_dir.display()
+                )
+            })?;
         if let Some(prev) = prev_active.filter(|p| p != version) {
             entry.last_known_good_version = Some(prev);
         }
@@ -1201,7 +1170,15 @@ impl KernelRuntime {
         // Atomically promote verified snapshot into the active slot.
         let prev_active = entry.active_version.clone();
         clear_active_files_preserving_versions(&asset_dir)?;
-        copy_dir_files(&version_dir, &asset_dir)?;
+        ha_types::atomic_fs::copy_dir_recursive(&version_dir, &asset_dir, true, true)
+            .map(|_| ())
+            .map_err(|e| {
+                format!(
+                    "failed to copy dir {} -> {}: {e}",
+                    version_dir.display(),
+                    asset_dir.display()
+                )
+            })?;
 
         if let Some(prev) = prev_active {
             entry.last_known_good_version = Some(prev);
@@ -1456,7 +1433,15 @@ impl KernelRuntime {
                 if !ver_dir.is_dir() {
                     return Err(format!("rollback target version `{tv}` not found for `{key}`"));
                 }
-                copy_dir_files(&ver_dir, &asset_dir)?;
+                ha_types::atomic_fs::copy_dir_recursive(&ver_dir, &asset_dir, true, true)
+                    .map(|_| ())
+                    .map_err(|e| {
+                        format!(
+                            "failed to copy dir {} -> {}: {e}",
+                            ver_dir.display(),
+                            asset_dir.display()
+                        )
+                    })?;
                 entry.enabled = true;
                 entry.active_version = Some(tv.clone());
                 entry.status =

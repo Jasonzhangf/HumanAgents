@@ -56,5 +56,5 @@ fn l0_shell_ablation_registry_and_wakeup_behavior_preserved() {
             },
         )
         .expect("wakeup circuit with typed cold context");
-    let _ = admitted;
+    drop(admitted);
 }

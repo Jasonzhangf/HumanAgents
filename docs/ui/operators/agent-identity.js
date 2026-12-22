@@ -51,14 +51,6 @@ export function hydrateAgentIdentityFromSchema(schema) {
   return hydrated;
 }
 
-export function isAgentIdentityHydrated() {
-  return hydrated;
-}
-
-export function getAgentRoleIdentityMap() {
-  return AGENT_ROLE_IDENTITY_MAP;
-}
-
 export function isGlobalProjectId(projectId) {
   const pid = String(projectId || '').trim();
   if (!pid) return false;
@@ -153,10 +145,6 @@ export function isPinnedModelRole(agentOrRole) {
   return Boolean(lookupAgentRoleMeta(agentOrRole)?.pinnedModel);
 }
 
-export function isControlPlaneRole(agentOrRole) {
-  return Boolean(lookupAgentRoleMeta(agentOrRole)?.isControlPlane);
-}
-
 export function isProjectHubRole(agentOrRole) {
   return Boolean(lookupAgentRoleMeta(agentOrRole)?.isProjectHub);
 }
@@ -167,10 +155,6 @@ export function isInternalBgRole(agentOrRole) {
 
 export function isInternalBgRoleKey(agentKey) {
   return Boolean(parseAgentKeyIdentity(agentKey).row?.isInternalBg);
-}
-
-export function isGlobalBgSingletonRole(agentOrRole) {
-  return Boolean(lookupAgentRoleMeta(agentOrRole)?.isGlobalBgSingleton);
 }
 
 export function isMultiInstanceGroupRole(agentOrRole) {
@@ -195,10 +179,6 @@ export function isAuditorRole(agentOrRole) {
 
 export function isTechMasterRole(agentOrRole) {
   return resolveRoleKeyOf(agentOrRole) === 'tech_master';
-}
-
-export function isReviewerRole(agentOrRole) {
-  return resolveRoleKeyOf(agentOrRole) === 'reviewer';
 }
 
 export function isMemoryRole(agentOrRole) {

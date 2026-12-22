@@ -3,6 +3,33 @@
 
 use super::*;
 
+/// Shared suffix truncation for bounded stdout/stderr tails.
+pub(crate) fn truncate_tail(bytes: &[u8], max_bytes: usize) -> String {
+    let slice = if bytes.len() > max_bytes {
+        &bytes[bytes.len() - max_bytes..]
+    } else {
+        bytes
+    };
+    String::from_utf8_lossy(slice).to_string()
+}
+
+/// Shared version identifier formatting for override and evolution snapshots.
+pub(crate) fn format_version_id(seq: u64) -> String {
+    format!("v{seq:04}")
+}
+
+/// Validates a `YYYY-MM-DD` storage date slug.
+pub(crate) fn is_valid_date_slug(date: &str) -> bool {
+    let bytes = date.as_bytes();
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+}
+
 /// Detects host total physical memory in MiB without spawning any subprocesses.
 pub fn detect_host_memory_mb() -> u64 {
     crate::platform::total_memory_mb()

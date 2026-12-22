@@ -188,14 +188,6 @@ pub fn invalid(message: impl Into<String>) -> RetryError {
     }
 }
 
-pub fn incomplete(message: impl Into<String>) -> RetryError {
-    RetryError {
-        code: "provider.incomplete".to_string(),
-        message: message.into(),
-        retryable: true,
-    }
-}
-
 fn provider_error(code: &'static str, message: impl Into<String>, retryable: bool) -> RetryError {
     RetryError {
         code: code.to_string(),

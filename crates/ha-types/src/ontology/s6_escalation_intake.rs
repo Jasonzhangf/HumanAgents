@@ -1,16 +1,8 @@
 //! Strongly-typed L2 Execution domain ports for Subject `S6_ESCALATION_INTAKE`
 //! (Approvals escalation triage and agent priority inbox intake).
 
-use super::ProjectScopeId;
+use super::{non_empty, ProjectScopeId};
 use crate::{CanonicalAgentKey, InboxCategory, InboxPriority, PendingApproval, TaskSnapshot};
-
-fn non_empty(raw: &str, what: &str) -> Result<String, String> {
-    let value = raw.trim();
-    if value.is_empty() {
-        return Err(format!("{what} must not be empty"));
-    }
-    Ok(value.to_string())
-}
 
 /// Strongly-typed reference to one Task target entering S6 escalation triage.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

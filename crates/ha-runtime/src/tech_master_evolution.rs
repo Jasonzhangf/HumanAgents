@@ -10,6 +10,7 @@
 //! - Strict role isolation helpers consumed exclusively by TechMaster context assembly & tools.
 //! - Trace attribution (`task.evolution_version`) and read-only HTTP/tool projections.
 
+use crate::runtime_helpers::{format_version_id, is_valid_date_slug, truncate_tail};
 use crate::{CreateTrustLevel, KernelRuntime};
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
 use ha_operators::fsm::{
@@ -49,17 +50,6 @@ pub fn is_tech_master_role(
     role == ConsoleAgentRole::TechMaster || subagent_role == Some(SubagentRole::TechMaster)
 }
 
-fn is_valid_date_slug(date: &str) -> bool {
-    let bytes = date.as_bytes();
-    bytes.len() == 10
-        && bytes[4] == b'-'
-        && bytes[7] == b'-'
-        && bytes
-            .iter()
-            .enumerate()
-            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
-}
-
 fn is_safe_version_id(version: &str) -> bool {
     if version == TECH_MASTER_BASE_VERSION {
         return true;
@@ -88,24 +78,11 @@ fn extract_skill_description(skill_md: &str) -> String {
     "TechMaster evolved skill".to_string()
 }
 
-fn truncate_tail(bytes: &[u8], max_bytes: usize) -> String {
-    let slice = if bytes.len() > max_bytes {
-        &bytes[bytes.len() - max_bytes..]
-    } else {
-        bytes
-    };
-    String::from_utf8_lossy(slice).to_string()
-}
-
 fn format_beijing_date_and_hour(now_utc: DateTime<Utc>) -> (String, u32) {
     let offset = ha_operators::patrol_op::resolve_timezone_offset("Asia/Shanghai", now_utc)
         .unwrap_or_else(|_| chrono::FixedOffset::east_opt(8 * 3600).expect("UTC+8 valid"));
     let local = now_utc.with_timezone(&offset);
     (local.format("%Y-%m-%d").to_string(), local.hour())
-}
-
-fn format_version_id(seq: u64) -> String {
-    format!("v{seq:04}")
 }
 
 fn collect_bundle_from_dir(dir: &Path) -> Result<EvolutionContentBundle, String> {

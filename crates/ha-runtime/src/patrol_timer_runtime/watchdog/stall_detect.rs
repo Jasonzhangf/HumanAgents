@@ -348,10 +348,6 @@ impl KernelRuntime {
         }
     }
 
-    pub fn detect_zombie_lifecycle_tasks(self: &Arc<Self>, threshold_secs: u64) -> Vec<String> {
-        self.detect_zombie_lifecycle_tasks_at(threshold_secs, chrono::Utc::now())
-    }
-
     pub fn detect_zombie_lifecycle_tasks_at(
         self: &Arc<Self>,
         threshold_secs: u64,

@@ -949,17 +949,6 @@ export function formatShortClockTime(ts) {
   }
 }
 
-export function formatLocaleDateTime(iso, fallback = '—') {
-  if (!iso) return fallback;
-  const d = iso instanceof Date ? iso : new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
-  try {
-    return d.toLocaleString();
-  } catch {
-    return String(iso);
-  }
-}
-
 export function filterTimelineMessages(messages, focusedTask, { isInternal, isBlank } = {}) {
   const base = (messages || []).filter((m) => {
     if (typeof isInternal === 'function' && isInternal(m)) return false;

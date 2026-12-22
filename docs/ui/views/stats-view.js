@@ -6,7 +6,7 @@
 import { apiClient } from '../api/client.js';
 import { state } from '../state/store.js';
 import { esc } from '../operators/task-tree.js';
-import { resolveHealthReportMeta, resolveCircuitStatusMeta, fmtBytesGB, renderGaugeBar as gaugeBar } from '../operators/op-table.js';
+import { resolveHealthReportMeta, resolveCircuitStatusMeta, fmtBytesGB, fmtPct, renderGaugeBar as gaugeBar } from '../operators/op-table.js';
 import {
   STATS_TIME_RANGE_OPTIONS_TABLE,
   formatExecDuration,
@@ -178,11 +178,6 @@ function fmtNum(n) {
 
 function fmtExact(n) {
   return Number(n || 0).toLocaleString('en-US');
-}
-
-function fmtPct(v) {
-  const num = Number(v || 0);
-  return `${Number.isFinite(num) ? num.toFixed(1) : '0.0'}%`;
 }
 
 function buildQueryParams() {

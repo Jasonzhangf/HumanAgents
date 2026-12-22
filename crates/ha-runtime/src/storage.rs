@@ -1,4 +1,5 @@
 use crate::KernelRuntime;
+use crate::runtime_helpers::is_valid_date_slug;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -71,17 +72,6 @@ impl<'a> StorageLayout<'a> {
             "AGENTS.md",
         ]
     }
-}
-
-fn is_valid_date_slug(date: &str) -> bool {
-    let bytes = date.as_bytes();
-    bytes.len() == 10
-        && bytes[4] == b'-'
-        && bytes[7] == b'-'
-        && bytes
-            .iter()
-            .enumerate()
-            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize, String> {

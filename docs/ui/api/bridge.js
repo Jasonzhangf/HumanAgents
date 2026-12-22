@@ -147,7 +147,7 @@ export function takeNativeInboundItem() {
   }
 }
 
-function isLoopbackHost(hostname) {
+export function isLoopbackHost(hostname) {
   const h = String(hostname || '').trim().toLowerCase();
   return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
 }

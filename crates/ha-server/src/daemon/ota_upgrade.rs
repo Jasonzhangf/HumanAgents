@@ -313,24 +313,6 @@ fn stage_and_activate_release_inner(
     }))
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dst)
-        .map_err(|e| format!("failed to create dir {}: {e}", dst.display()))?;
-    let entries = std::fs::read_dir(src)
-        .map_err(|e| format!("failed to read dir {}: {e}", src.display()))?;
-    for ent in entries.flatten() {
-        let from = ent.path();
-        let to = dst.join(ent.file_name());
-        if from.is_dir() {
-            copy_dir_recursive(&from, &to)?;
-        } else if from.is_file() {
-            std::fs::copy(&from, &to)
-                .map_err(|e| format!("failed to copy {} -> {}: {e}", from.display(), to.display()))?;
-        }
-    }
-    Ok(())
-}
-
 /// Detects the active default network transport so background OTA downloads only run on
 /// unmetered WiFi / wired LAN connections (never cellular/metered tethering).
 pub fn detect_network_transport() -> NetworkTransportKind {
@@ -506,7 +488,15 @@ pub fn stage_pending_release(
 
     let staged_ui_dir = if let Some(ui_src) = source_ui_dir.filter(|p| p.is_dir()) {
         let ui_dst = stage_dir.join("ui");
-        copy_dir_recursive(ui_src, &ui_dst)?;
+        ha_types::atomic_fs::copy_dir_recursive(ui_src, &ui_dst, true, true)
+            .map(|_| ())
+            .map_err(|e| {
+                format!(
+                    "failed to copy dir {} -> {}: {e}",
+                    ui_src.display(),
+                    ui_dst.display()
+                )
+            })?;
         Some(ui_dst.display().to_string())
     } else {
         None
@@ -601,7 +591,15 @@ pub fn apply_pending_release(
                     eprintln!("[ha-server][daemon] remove_dir_all {} failed: {err}", tmp_ui.display());
                 }
             }
-            copy_dir_recursive(src_ui, &tmp_ui)?;
+            ha_types::atomic_fs::copy_dir_recursive(src_ui, &tmp_ui, true, true)
+                .map(|_| ())
+                .map_err(|e| {
+                    format!(
+                        "failed to copy dir {} -> {}: {e}",
+                        src_ui.display(),
+                        tmp_ui.display()
+                    )
+                })?;
             let old_ui = ui_root.with_extension(format!("ota-old.{}", std::process::id()));
             if let Err(err) = std::fs::remove_dir_all(&old_ui) {
                 if err.kind() != std::io::ErrorKind::NotFound {

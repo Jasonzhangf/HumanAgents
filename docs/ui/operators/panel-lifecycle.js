@@ -22,7 +22,3 @@ export function createIntervalLoopController() {
     },
   };
 }
-
-export function createPanelCurrentGuard(activePanel, expectedPanel) {
-  return () => activePanel() === expectedPanel;
-}

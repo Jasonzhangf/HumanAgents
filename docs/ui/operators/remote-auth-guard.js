@@ -7,6 +7,7 @@
  * so the user immediately knows the page is NOT frozen — it is waiting on authorization.
  */
 
+import { isLoopbackHost } from '../api/bridge.js';
 import { esc, renderModalShellHtml } from './op-table.js';
 
 export const REMOTE_AUTH_ISSUE_TABLE = {
@@ -39,11 +40,6 @@ export const REMOTE_AUTH_ISSUE_TABLE = {
     canSetToken: true,
   },
 };
-
-function isLoopbackHost(hostname) {
-  const h = String(hostname || '').trim().toLowerCase();
-  return !h || h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]';
-}
 
 export function isRemoteTargetUrl(url, pageOrigin = '') {
   const rawUrl = String(url || '').trim();

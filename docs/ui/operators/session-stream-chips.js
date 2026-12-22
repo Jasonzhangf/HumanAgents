@@ -1,4 +1,5 @@
 import { bindTypedChips, chip } from './typed-chip.js';
+import { formatCompactTokenCount } from './task-stats-format.js';
 import {
   findProjectHubAgent,
   isCeoRole,
@@ -1272,13 +1273,6 @@ function compactShellToolBadge(resolved, rawName, noiseTableOverride = null) {
   if (meaningful.length === 1) return meaningful[0];
   if (meaningful.length === 2) return `${meaningful[0]} · ${meaningful[1]}`;
   return `${meaningful[0]} · ${meaningful[1]} (+${chain.length - 2})`;
-}
-
-function formatCompactTokenCount(n) {
-  const num = Number(n || 0);
-  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
-  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
-  return String(num);
 }
 
 function resolveStreamAlertReasonLabel(entry, reasonTable) {

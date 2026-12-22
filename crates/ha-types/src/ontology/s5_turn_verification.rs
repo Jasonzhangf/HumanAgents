@@ -9,20 +9,13 @@
 //! - Zero-IO turn context & inbox presentation cursor read-models (`InboxNotices`,
 //!   `TurnCheckpointTail`, `CachedLiveTurnContext`, `ReusableAgySessionSnapshot`)
 
+use super::non_empty;
 use crate::{
     ConsoleAgentRole, DeliveryOutcome, JournalEntry, KernelError, ModelMessage, ReviewReceipt,
     SandboxConfig, ToolCall, ToolResult,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-
-fn non_empty(raw: &str, what: &str) -> Result<String, String> {
-    let value = raw.trim();
-    if value.is_empty() {
-        return Err(format!("{what} must not be empty"));
-    }
-    Ok(value.to_string())
-}
 
 /// Journal event kind recording confirmed presentation of inbox/task-input cursors.
 pub const INBOX_PRESENTED: &str = "task.inbox_presented";
