@@ -9,7 +9,6 @@ export {
   mergePoolModelsIntoProviders,
   getModelsForProvider,
   resolveProjectProviderOverride,
-  rebuildComposerModelOptions,
   setComposerOverrideSaveInFlight,
   setComposerOverrideSavePromise,
   waitForComposerOverrideSave,
