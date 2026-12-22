@@ -78,6 +78,9 @@ impl RoleSurfaceMask {
     pub const MCP_EXECUTORS: Self = Self(
         Self::ALL.0 & !(Self::CEO.0 | Self::EXPLICIT.0 | Self::IMPLICIT.0 | Self::MEMORY.0),
     );
+    pub const CUA_EXECUTORS: Self = Self(
+        Self::SUB_WORKER.0 | Self::TECH_MASTER.0 | Self::SUB_TECH_MASTER.0,
+    );
 
     pub const fn or(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -1166,6 +1169,20 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         &[req("prompt", Str, ""), opt("referenceImages", StrArray, ""), opt("size", Str, ""), opt("aspectRatio", Str, ""), opt("quality", StrEnum(&["low", "medium", "high", "auto"]), ""), opt("transparentBackground", Bool, ""), opt("outputPath", Str, ""), opt("providerId", Str, ""), opt("model", Str, ""), opt("deliverToMobile", Bool, "")])
         .with_group(G::Workspace).with_hot(R::IMPLICIT.or(R::SUB_WORKER))
         .with_l2("Saves magic-byte verified image to ~/Downloads/humanagent-images (configurable), returns lightweight metadata (zero base64 in history), auto-pushes to mobile via ZTerm (pass deliverToMobile=false for intermediate drafts), and displays inline on desktop/mobile UI. Inspect once via read_image(path)."),
+    // Built-in native macOS Computer Use (Layer-2 cold only; zero L1 tools[] bloat or MCP header pollution) (3)
+    kr_mut("cua.op", R::CUA_EXECUTORS, perm("cua_executors", "cua_host_app_guard", SRC),
+        "Execute one native macOS Computer Use op (call op=\"help\" for full op table).",
+        &[req("op", Str, "CUA op name (e.g. help, capabilities, list_apps, get_app, list_windows, ax_tree, invoke, click, type_text, press_key, paste, screenshot)"), opt("params", AnyObj, "Op parameters object")])
+        .with_group(G::Edge).with_hot(R::NONE)
+        .with_l2("Example: tool.call(name=\"cua.op\", arguments={\"op\":\"capabilities\"}). Screenshots save a PNG to screenshotPath for inspection via read_image."),
+    kr_mut("cua.batch", R::CUA_EXECUTORS, perm("cua_executors", "cua_host_app_guard", SRC),
+        "Execute ordered CUA ops in one session with automatic held-input cleanup on failure.",
+        &[req("ops", ObjArray(&[req("op", Str, "CUA op name"), opt("params", AnyObj, "Op parameters")]), "Ordered list of {op, params?} calls"), opt("stopOnError", Bool, "Stop on first error (default true)"), opt("releaseHeldOnError", Bool, "Release held keys/mouse on error (default true)")])
+        .with_group(G::Edge).with_hot(R::NONE),
+    kr_mut("cua.reset", R::CUA_EXECUTORS, perm("cua_executors", "cua_host_app_guard", SRC),
+        "Release all held CUA inputs (LIFO) and clear session app/AX bindings.",
+        &[])
+        .with_group(G::Edge).with_hot(R::NONE),
 
     // 9b. Lazy MCP Client Operations (Layer-2 Cold Only — Zero Dynamic Schema Churn in L1 tools[]) (5)
     kr_ro("mcp.list_servers", R::MCP_EXECUTORS, perm("mcp_executors", "mcp_read_guard", SRC),

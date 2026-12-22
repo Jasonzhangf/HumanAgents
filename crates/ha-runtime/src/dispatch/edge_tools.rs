@@ -491,3 +491,83 @@ pub(super) fn op_image_generate(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         ok_payload(res)
     })
 }
+
+fn ensure_cua_executor_role(ctx: &KernelToolCtx<'_>) -> Result<(), String> {
+    let role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
+    let (_, mask) = ha_operators::fsm::turn_tool_policy_op::resolve_tool_surface(
+        role,
+        ctx.snap.subagent_role,
+        ctx.snap.is_design_member(),
+        !ctx.snap.write_scope.is_empty(),
+    );
+    if !ha_config::RoleSurfaceMask::CUA_EXECUTORS.contains(mask) {
+        return Err(err_text(
+            AgentErrorCode::RoleToolNotAllowed,
+            "内置桌面操作工具（cua.*）仅向执行 Worker 与 TechMaster 开放。",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn op_cua_op(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        ensure_cua_executor_role(&ctx)?;
+        let op = ctx.args.trimmed("op").ok_or_else(|| {
+            err_text(AgentErrorCode::InvalidInput, "cua.op requires non-empty `op`")
+        })?;
+        let params = ctx
+            .args
+            .raw("params")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        if !params.is_object() {
+            return Err(err_text(
+                AgentErrorCode::InvalidInput,
+                "cua.op `params` must be a JSON object when provided",
+            ));
+        }
+        let args = json!({ "op": op, "params": params });
+        match ctx.rt.cua_bridge.call("cua_op", &args).await {
+            Ok((true, text)) => ok_text(text),
+            Ok((false, text)) => Err(err_text(AgentErrorCode::OperationFailed, &text)),
+            Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
+        }
+    })
+}
+
+pub(super) fn op_cua_batch(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        ensure_cua_executor_role(&ctx)?;
+        let ops = ctx
+            .args
+            .raw("ops")
+            .cloned()
+            .filter(Value::is_array)
+            .ok_or_else(|| {
+                err_text(AgentErrorCode::InvalidInput, "cua.batch requires array `ops`")
+            })?;
+        let stop_on_error = ctx.args.bool_or("stopOnError", true);
+        let release_held_on_error = ctx.args.bool_or("releaseHeldOnError", true);
+        let args = json!({
+            "ops": ops,
+            "stopOnError": stop_on_error,
+            "releaseHeldOnError": release_held_on_error,
+        });
+        match ctx.rt.cua_bridge.call("cua_batch", &args).await {
+            Ok((true, text)) => ok_text(text),
+            Ok((false, text)) => Err(err_text(AgentErrorCode::OperationFailed, &text)),
+            Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
+        }
+    })
+}
+
+pub(super) fn op_cua_reset(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
+    Box::pin(async move {
+        ensure_cua_executor_role(&ctx)?;
+        match ctx.rt.cua_bridge.call("cua_reset", &json!({})).await {
+            Ok((true, text)) => ok_text(text),
+            Ok((false, text)) => Err(err_text(AgentErrorCode::OperationFailed, &text)),
+            Err(err) => Err(err_text(AgentErrorCode::OperationFailed, &err)),
+        }
+    })
+}

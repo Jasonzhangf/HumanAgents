@@ -1,0 +1,79 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/feat-builtin-cua-tools-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1222-BUILTIN-CUA-TOOLS",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "appsdk/chip-change-receipt-builtin-cua-tools.json",
+    "crates/ha-config/skills/cua/",
+    "crates/ha-config/src/lib.rs",
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-config/src/prompt_table.rs",
+    "crates/ha-config/src/skills.rs",
+    "crates/ha-config/src/tool_display_table.rs",
+    "crates/ha-cua/src/engine.rs",
+    "crates/ha-cua/src/types.rs",
+    "crates/ha-operators/tests/builtin_cua_tools_whitebox.rs",
+    "crates/ha-runtime/src/cua_bridge.rs",
+    "crates/ha-runtime/src/dispatch/edge_tools.rs",
+    "crates/ha-runtime/src/dispatch/mod.rs",
+    "crates/ha-runtime/src/lib.rs",
+    "crates/ha-runtime/src/mcp/mod.rs",
+    "crates/ha-runtime/src/mcp/stdio.rs",
+    "crates/ha-runtime/tests/builtin_cua_tools_blackbox.rs",
+    "tests/fixtures/ui-schema.json"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-builtin-cua cargo test --offline -p ha-operators --test builtin_cua_tools_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest cua_tools_are_layer2_cold_edge_ops_with_display_rows ... FAILED\ntest cua_tools_and_skill_are_restricted_to_execution_roles_only ... FAILED\n\nfailures:\n\n---- cua_tools_are_layer2_cold_edge_ops_with_display_rows stdout ----\n\nthread 'cua_tools_are_layer2_cold_edge_ops_with_display_rows' (67432109) panicked at crates/ha-operators/tests/builtin_cua_tools_whitebox.rs:14:67:\nmissing contract for cua.op\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- cua_tools_and_skill_are_restricted_to_execution_roles_only stdout ----\n\nthread 'cua_tools_and_skill_are_restricted_to_execution_roles_only' (67432108) panicked at crates/ha-operators/tests/builtin_cua_tools_whitebox.rs:34:13:\nmask RoleSurfaceMask(512) must allow cua.op\n\n\nfailures:\n    cua_tools_and_skill_are_restricted_to_execution_roles_only\n    cua_tools_are_layer2_cold_edge_ops_with_display_rows\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/feat-builtin-cua-tools-20261222/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s\n     Running tests/builtin_cua_tools_whitebox.rs (/Volumes/extension/tmp/humanagent/target-builtin-cua/debug/deps/builtin_cua_tools_whitebox-06ae86caba03dfbd)\nerror: test failed, to rerun pass `-p ha-operators --test builtin_cua_tools_whitebox`\n",
+    "ran_at": "2026-12-22T14:08:33Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-builtin-cua cargo test --offline -p ha-runtime --test builtin_cua_tools_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest builtin_cua_tools_work_without_mcp_config_and_reuse_pooled_process ... FAILED\n\nfailures:\n\n---- builtin_cua_tools_work_without_mcp_config_and_reuse_pooled_process stdout ----\n\nthread 'builtin_cua_tools_work_without_mcp_config_and_reuse_pooled_process' (67432826) panicked at crates/ha-runtime/tests/builtin_cua_tools_blackbox.rs:312:36:\ncua.op must be registered in KERNEL_TOOL_DISPATCH_TABLE\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    builtin_cua_tools_work_without_mcp_config_and_reuse_pooled_process\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.27s\n\n",
+    "stderr_tail": "   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/feat-builtin-cua-tools-20261222/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.88s\n     Running tests/builtin_cua_tools_blackbox.rs (/Volumes/extension/tmp/humanagent/target-builtin-cua/debug/deps/builtin_cua_tools_blackbox-a9fd347fbf239e11)\nerror: test failed, to rerun pass `-p ha-runtime --test builtin_cua_tools_blackbox`\n",
+    "ran_at": "2026-12-22T14:08:37Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-builtin-cua cargo test --offline -p ha-operators --test builtin_cua_tools_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest cua_tools_are_layer2_cold_edge_ops_with_display_rows ... ok\ntest cua_tools_and_skill_are_restricted_to_execution_roles_only ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/builtin_cua_tools_whitebox.rs (/Volumes/extension/tmp/humanagent/target-builtin-cua/debug/deps/builtin_cua_tools_whitebox-06ae86caba03dfbd)\n",
+    "ran_at": "2026-12-22T14:12:04Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-builtin-cua cargo test --offline -p ha-runtime --test builtin_cua_tools_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest builtin_cua_tools_work_without_mcp_config_and_reuse_pooled_process ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.61s\n\n",
+    "stderr_tail": "   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/feat-builtin-cua-tools-20261222/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.84s\n     Running tests/builtin_cua_tools_blackbox.rs (/Volumes/extension/tmp/humanagent/target-builtin-cua/debug/deps/builtin_cua_tools_blackbox-a9fd347fbf239e11)\n",
+    "ran_at": "2026-12-22T14:12:07Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 643,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 221,
+    "sealed_refs": 8,
+    "indexed_files": 275,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T14:12:11Z",
+  "bug_bound_at": "2026-12-22T14:08:37Z",
+  "verified_at": "2026-12-22T14:12:11Z"
+}
