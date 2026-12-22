@@ -2,8 +2,7 @@
 //! Pure FSM Boot-Recovery Operator (`ha_operators::fsm::boot_fsm_op`).
 //! Boot and live queueing use the same task admission plan.
 
-#[allow(unused_imports)]
-use crate::z3k_ops::*;
+use ha_types::circuit_ops::{when, mux2_lazy};
 use super::task_fsm_op::{
     automatic_wake_op, effective_runtime_slot, task_waits_for_approval, AutomaticWake,
 };

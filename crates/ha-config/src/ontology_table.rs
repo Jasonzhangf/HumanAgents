@@ -72,28 +72,6 @@ pub struct RuntimeEventRow {
     pub source: &'static str,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct RuntimeResourceRow {
-    pub resource: &'static str,
-    pub owner: &'static str,
-    pub concurrency_rule: &'static str,
-    pub acquire_at: &'static str,
-    pub release_at: &'static str,
-    pub recovery: &'static str,
-    pub source: &'static str,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct RuntimeConfigKeyRow {
-    pub key: &'static str,
-    pub value_type: &'static str,
-    pub source_priority: &'static str,
-    pub default_val: &'static str,
-    pub hot_reload: bool,
-    pub sensitive: &'static str,
-    pub source: &'static str,
-}
-
 /// Object rows take their Subject row by value so `subject_id` and `layer` cannot drift apart.
 const fn obj(
     object: &'static str,
@@ -443,113 +421,6 @@ pub static RUNTIME_EVENTS_TABLE: &[RuntimeEventRow] = &[
     ev("daemon.lkg_promoted", "sse", "DaemonMain", "WebUI", "RefreshReleaseState", "once", "log_only", false, None, "crates/ha-server/src/main.rs"),
 ];
 
-// @table:decisions module=resources object=RuntimeResource
-pub static RUNTIME_RESOURCES_TABLE: &[RuntimeResourceRow] = &[
-    RuntimeResourceRow {
-        resource: "st.active",
-        owner: "Task",
-        concurrency_rule: "max_workers >= 2; explicit/ceo=1",
-        acquire_at: "drain_queue pop",
-        release_at: "ActiveTaskGuard drop / finalize_turn",
-        recovery: "boot clear stale lease",
-        source: "crates/ha-runtime/src/task_lifecycle/mod.rs",
-    },
-    RuntimeResourceRow {
-        resource: "st.abort_txs",
-        owner: "Turn",
-        concurrency_rule: "1 active cancel sender per taskId",
-        acquire_at: "run_task entry",
-        release_at: "finalize_turn / stop_task",
-        recovery: "drop on abort",
-        source: "crates/ha-runtime/src/turn_loop/finalize.rs",
-    },
-    RuntimeResourceRow {
-        resource: "writeScope",
-        owner: "Task",
-        concurrency_rule: "disjoint path mutex per workspace",
-        acquire_at: "drain_queue admission",
-        release_at: "task exit ActiveTaskGuard drop",
-        recovery: "reevaluate on terminal",
-        source: "crates/ha-runtime/src/task_lifecycle/mod.rs",
-    },
-    RuntimeResourceRow {
-        resource: "browser_session",
-        owner: "BrowserArbitrator",
-        concurrency_rule: "single in_flight_op_id per session",
-        acquire_at: "begin_agent_op",
-        release_at: "finish_agent_op / release_to_agent",
-        recovery: "unlock on idle",
-        source: "crates/ha-operators/src/browser_bridge_op.rs",
-    },
-];
-
-// @table:decisions module=resources object=RuntimeConfigKey
-pub static RUNTIME_CONFIG_KEYS_TABLE: &[RuntimeConfigKeyRow] = &[
-    RuntimeConfigKeyRow {
-        key: "data_root",
-        value_type: "PathBuf",
-        source_priority: "override > env > ~/.humanagent",
-        default_val: "~/.humanagent",
-        hot_reload: false,
-        sensitive: "no",
-        source: "crates/ha-config/src/schema.rs",
-    },
-    RuntimeConfigKeyRow {
-        key: "max_concurrency",
-        value_type: "usize",
-        source_priority: "config.toml > default(min 2)",
-        default_val: "4",
-        hot_reload: true,
-        sensitive: "no",
-        source: "crates/ha-config/src/schema.rs",
-    },
-    RuntimeConfigKeyRow {
-        key: "context_window_tokens",
-        value_type: "usize",
-        source_priority: "config.toml > default",
-        default_val: "262144",
-        hot_reload: true,
-        sensitive: "no",
-        source: "crates/ha-config/src/schema.rs",
-    },
-    RuntimeConfigKeyRow {
-        key: "compact_threshold_percent",
-        value_type: "usize",
-        source_priority: "config.toml > default",
-        default_val: "90",
-        hot_reload: true,
-        sensitive: "no",
-        source: "crates/ha-config/src/schema.rs",
-    },
-    RuntimeConfigKeyRow {
-        key: "checkpoint_interval_steps",
-        value_type: "usize",
-        source_priority: "config.toml > default",
-        default_val: "100",
-        hot_reload: true,
-        sensitive: "no",
-        source: "crates/ha-config/src/schema.rs",
-    },
-    RuntimeConfigKeyRow {
-        key: "compact_keep_recent_steps",
-        value_type: "usize",
-        source_priority: "config.toml > default",
-        default_val: "20",
-        hot_reload: false,
-        sensitive: "no",
-        source: "crates/ha-config/src/schema.rs",
-    },
-    RuntimeConfigKeyRow {
-        key: "provider_pool",
-        value_type: "BTreeMap<String, ProviderPoolEntry>",
-        source_priority: "config.toml + oauth_store",
-        default_val: "empty",
-        hot_reload: true,
-        sensitive: "api_key / oauth_token",
-        source: "crates/ha-config/src/schema.rs",
-    },
-];
-
 #[inline]
 pub fn lookup_runtime_event(wire_name: &str) -> Option<&'static RuntimeEventRow> {
     select_runtime_event(RUNTIME_EVENTS_TABLE, wire_name)
@@ -626,23 +497,6 @@ pub fn export_ontology_schema_json() -> Value {
             }))
             .collect::<Vec<_>>(),
     })
-}
-
-pub fn export_runtime_events_json() -> Value {
-    Value::Array(
-        RUNTIME_EVENTS_TABLE
-            .iter()
-            .map(|r| {
-                json!({
-                    "event": r.event,
-                    "mode": r.mode,
-                    "bumpsTasksVersion": r.bumps_tasks_version,
-                    "uiDeltaAction": r.ui_delta_action,
-                    "uiWindowEvent": lookup_runtime_window_event(r.event),
-                })
-            })
-            .collect(),
-    )
 }
 
 #[cfg(test)]

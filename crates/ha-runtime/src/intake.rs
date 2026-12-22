@@ -234,6 +234,43 @@ pub(crate) struct PreparedChatIntake {
     pub(crate) guard: Option<ActiveIntakeGuard>,
 }
 
+pub struct ChatReceiveRequest<'a> {
+    pub text: &'a str,
+    pub agent_key: Option<&'a str>,
+    pub session_id: Option<&'a str>,
+    pub task_id: Option<&'a str>,
+    pub images: Vec<ImageAttachment>,
+    pub provider_id: Option<&'a str>,
+    pub model_override: Option<&'a str>,
+    pub mode: Option<&'a str>,
+    pub delivery_event_id: Option<&'a str>,
+    pub selected_mcp_servers: Vec<String>,
+}
+
+pub(crate) struct PrepareChatIntakeRequest<'a> {
+    pub text: &'a str,
+    pub agent_key: Option<&'a str>,
+    pub session_id: Option<&'a str>,
+    pub task_id: Option<&'a str>,
+    pub images: Vec<ImageAttachment>,
+    pub provider_id: Option<&'a str>,
+    pub model_override: Option<&'a str>,
+    pub mode: Option<&'a str>,
+    pub delivery_event_id: Option<&'a str>,
+    pub cutoff: Option<(u64, &'a str)>,
+}
+
+struct RealIntakeRun<'a> {
+    agent_key: &'a str,
+    session_id: &'a str,
+    text: &'a str,
+    images: &'a [ImageAttachment],
+    cutoff: Option<(u64, &'a str)>,
+    guard: Option<&'a ActiveIntakeGuard>,
+    explicit_provider_id: Option<&'a str>,
+    explicit_model_override: Option<&'a str>,
+}
+
 impl KernelRuntime {
     pub(crate) fn intake_log_path(&self) -> PathBuf {
         self.config.data_root.join("intake-log.jsonl")
@@ -914,78 +951,41 @@ impl KernelRuntime {
         delivery_event_id: Option<&str>,
         selected_mcp_servers: Vec<String>,
     ) -> Result<Value, KernelError> {
-        self.receive_chat_with_model_mcp_and_delivery_id(
+        self.receive_chat_with_session(ChatReceiveRequest {
             text,
             agent_key,
+            session_id: None,
             task_id,
             images,
             provider_id,
-            None,
+            model_override: None,
             mode,
             delivery_event_id,
             selected_mcp_servers,
-        )
+        })
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn receive_chat_with_model_mcp_and_delivery_id(
-        self: &Arc<Self>,
-        text: &str,
-        agent_key: Option<&str>,
-        task_id: Option<&str>,
-        images: Vec<ImageAttachment>,
-        provider_id: Option<&str>,
-        model_override: Option<&str>,
-        mode: Option<&str>,
-        delivery_event_id: Option<&str>,
-        selected_mcp_servers: Vec<String>,
-    ) -> Result<Value, KernelError> {
-        self.receive_chat_with_session(
-            text,
-            agent_key,
-            None,
-            task_id,
-            images,
-            provider_id,
-            model_override,
-            mode,
-            delivery_event_id,
-            selected_mcp_servers,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub async fn receive_chat_with_session(
         self: &Arc<Self>,
-        text: &str,
-        agent_key: Option<&str>,
-        session_id: Option<&str>,
-        task_id: Option<&str>,
-        images: Vec<ImageAttachment>,
-        provider_id: Option<&str>,
-        model_override: Option<&str>,
-        mode: Option<&str>,
-        delivery_event_id: Option<&str>,
-        selected_mcp_servers: Vec<String>,
+        req: ChatReceiveRequest<'_>,
     ) -> Result<Value, KernelError> {
         let mut prepared = self
-            .prepare_chat_intake_in_session(
-                text,
-                agent_key,
-                session_id,
-                task_id,
-                images,
-                provider_id,
-                model_override,
-                mode,
-                delivery_event_id,
-                None,
-            )
+            .prepare_chat_intake_in_session(PrepareChatIntakeRequest {
+                text: req.text,
+                agent_key: req.agent_key,
+                session_id: req.session_id,
+                task_id: req.task_id,
+                images: req.images,
+                provider_id: req.provider_id,
+                model_override: req.model_override,
+                mode: req.mode,
+                delivery_event_id: req.delivery_event_id,
+                cutoff: None,
+            })
             .await?;
         prepared.selected_mcp_servers =
-            ha_operators::mcp_op::normalize_mcp_server_selection(&selected_mcp_servers);
+            ha_operators::mcp_op::normalize_mcp_server_selection(&req.selected_mcp_servers);
         self.execute_chat_intake(prepared).await
     }
 
@@ -1045,21 +1045,6 @@ impl KernelRuntime {
         updated.enabled_mcp_servers = merged;
         self.cache_task_snapshot(task_id, updated);
         Ok(())
-    }
-
-    pub async fn execute_session_slash_command(
-        self: &Arc<Self>,
-        agent_key: &str,
-        cmd: &ParsedSessionSlashCommand,
-        provider_id: Option<&str>,
-    ) -> Result<Value, KernelError> {
-        self.execute_session_slash_command_in_session(
-            agent_key,
-            ha_types::DEFAULT_MAIN_SESSION_ID,
-            cmd,
-            provider_id,
-        )
-        .await
     }
 
     pub async fn execute_session_slash_command_in_session(
@@ -1234,23 +1219,14 @@ impl KernelRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments, dead_code)]
-    pub(crate) async fn prepare_chat_intake(
+    pub(crate) async fn prepare_chat_intake_in_session(
         self: &Arc<Self>,
-        text: &str,
-        agent_key: Option<&str>,
-        task_id: Option<&str>,
-        images: Vec<ImageAttachment>,
-        provider_id: Option<&str>,
-        model_override: Option<&str>,
-        mode: Option<&str>,
-        delivery_event_id: Option<&str>,
-        cutoff: Option<(u64, &str)>,
+        req: PrepareChatIntakeRequest<'_>,
     ) -> Result<PreparedChatIntake, KernelError> {
-        self.prepare_chat_intake_in_session(
+        let PrepareChatIntakeRequest {
             text,
             agent_key,
-            None,
+            session_id,
             task_id,
             images,
             provider_id,
@@ -1258,24 +1234,7 @@ impl KernelRuntime {
             mode,
             delivery_event_id,
             cutoff,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn prepare_chat_intake_in_session(
-        self: &Arc<Self>,
-        text: &str,
-        agent_key: Option<&str>,
-        session_id: Option<&str>,
-        task_id: Option<&str>,
-        images: Vec<ImageAttachment>,
-        provider_id: Option<&str>,
-        model_override: Option<&str>,
-        mode: Option<&str>,
-        delivery_event_id: Option<&str>,
-        cutoff: Option<(u64, &str)>,
-    ) -> Result<PreparedChatIntake, KernelError> {
+        } = req;
         let chosen_model = model_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1463,16 +1422,16 @@ impl KernelRuntime {
                     evaluate_fake_intake_parse_result(text)
                 } else {
                     match self
-                        .run_real_intake_with_cutoff_in_session(
-                            &eff_agent,
-                            &eff_session_id,
+                        .run_real_intake_with_cutoff_in_session(RealIntakeRun {
+                            agent_key: &eff_agent,
+                            session_id: &eff_session_id,
                             text,
-                            &images,
+                            images: &images,
                             cutoff,
-                            Some(&guard),
-                            chosen_provider.as_deref(),
-                            chosen_model.as_deref(),
-                        )
+                            guard: Some(&guard),
+                            explicit_provider_id: chosen_provider.as_deref(),
+                            explicit_model_override: chosen_model.as_deref(),
+                        })
                         .await
                     {
                         Ok(res) => res,
@@ -1588,14 +1547,16 @@ impl KernelRuntime {
                     });
                 if !already_projected {
                     if let Err(err) = self.append_chat_with_delivery_id_and_provider_in_session(
-                        "user",
-                        &text,
-                        Some(eff_agent),
-                        Some(&waiting_tid),
-                        &images,
-                        delivery_event_id.as_deref(),
-                        chosen_provider.as_deref(),
-                        Some(&eff_session_id),
+                        crate::projection::ChatAppendInSession {
+                            role: "user",
+                            content: &text,
+                            agent_key: Some(eff_agent),
+                            task_id: Some(&waiting_tid),
+                            images: &images,
+                            delivery_event_id: delivery_event_id.as_deref(),
+                            provider_id: chosen_provider.as_deref(),
+                            session_id: Some(&eff_session_id),
+                        },
                     ) {
                         if let Some(g) = guard.take() {
                             g.fail(&err.to_string());
@@ -1648,15 +1609,15 @@ impl KernelRuntime {
                 }
             }
             PreparedIntakeAction::Enqueue { task_id } => {
-                match self.enqueue_user_prompt_with_session_and_mcp(
-                    eff_agent,
-                    Some(&eff_session_id),
-                    &text,
+                match self.enqueue_user_prompt_with_session_and_mcp(crate::workspace::EnqueuePromptRequest {
+                    agent_key: eff_agent,
+                    session_id: Some(&eff_session_id),
+                    text: &text,
                     images,
-                    chosen_provider.as_deref(),
-                    task_id.as_deref(),
+                    provider_id: chosen_provider.as_deref(),
+                    task_id: task_id.as_deref(),
                     selected_mcp_servers,
-                ) {
+                }) {
                     Ok(item) => {
                         let mut res = json!({
                             "sessionId": eff_session_id,
@@ -1679,14 +1640,16 @@ impl KernelRuntime {
             PreparedIntakeAction::Settlement(admitted) => {
                 let plan = *admitted.0;
                 if let Err(err) = self.append_chat_with_delivery_id_and_provider_in_session(
-                    "user",
-                    &text,
-                    Some(&plan.eff_agent_key),
-                    plan.user_chat_task_id.as_deref(),
-                    &images,
-                    delivery_event_id.as_deref(),
-                    chosen_provider.as_deref(),
-                    Some(&eff_session_id),
+                    crate::projection::ChatAppendInSession {
+                        role: "user",
+                        content: &text,
+                        agent_key: Some(&plan.eff_agent_key),
+                        task_id: plan.user_chat_task_id.as_deref(),
+                        images: &images,
+                        delivery_event_id: delivery_event_id.as_deref(),
+                        provider_id: chosen_provider.as_deref(),
+                        session_id: Some(&eff_session_id),
+                    },
                 ) {
                     if let Some(g) = guard.take() {
                         g.fail(&err.to_string());
@@ -1707,14 +1670,16 @@ impl KernelRuntime {
                         auto_project_name,
                     } => {
                         if let Err(err) = self.append_chat_with_delivery_id_and_provider_in_session(
-                            "assistant",
-                            &answer,
-                            Some(&plan.eff_agent_key),
-                            None,
-                            &[],
-                            None,
-                            None,
-                            Some(&eff_session_id),
+                            crate::projection::ChatAppendInSession {
+                                role: "assistant",
+                                content: &answer,
+                                agent_key: Some(&plan.eff_agent_key),
+                                task_id: None,
+                                images: &[],
+                                delivery_event_id: None,
+                                provider_id: None,
+                                session_id: Some(&eff_session_id),
+                            },
                         ) {
                             if let Some(g) = guard.take() {
                                 g.fail(&err.to_string());
@@ -1841,14 +1806,16 @@ impl KernelRuntime {
                         let question = approval.reason.clone();
                         if approval.requires_human {
                             if let Err(err) = self.append_chat_with_delivery_id_and_provider_in_session(
-                                "assistant",
-                                &question,
-                                Some(&plan.eff_agent_key),
-                                Some(&tid),
-                                &[],
-                                None,
-                                None,
-                                Some(&eff_session_id),
+                                crate::projection::ChatAppendInSession {
+                                    role: "assistant",
+                                    content: &question,
+                                    agent_key: Some(&plan.eff_agent_key),
+                                    task_id: Some(&tid),
+                                    images: &[],
+                                    delivery_event_id: None,
+                                    provider_id: None,
+                                    session_id: Some(&eff_session_id),
+                                },
                             ) {
                                 if let Some(g) = guard.take() {
                                     g.fail(&err.to_string());
@@ -2063,18 +2030,20 @@ impl KernelRuntime {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn run_real_intake_with_cutoff_in_session(
         &self,
-        agent_key: &str,
-        session_id: &str,
-        text: &str,
-        images: &[ImageAttachment],
-        cutoff: Option<(u64, &str)>,
-        guard: Option<&ActiveIntakeGuard>,
-        explicit_provider_id: Option<&str>,
-        explicit_model_override: Option<&str>,
+        run: RealIntakeRun<'_>,
     ) -> Result<IntakeParseResult, KernelError> {
+        let RealIntakeRun {
+            agent_key,
+            session_id,
+            text,
+            images,
+            cutoff,
+            guard,
+            explicit_provider_id,
+            explicit_model_override,
+        } = run;
         let eff_sid = ha_types::normalize_session_id(Some(session_id));
         let static_sys = build_intake_system_prompt(agent_key);
         let dynamic_ref = self.build_intake_context_reference_with_cutoff_in_session(

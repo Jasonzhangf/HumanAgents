@@ -1,8 +1,7 @@
 // @chip:circuit-pure
 //! Pure FSM Operator for Provider Circuit Breaker (`CircuitState`: `Unknown | Healthy | Degraded | Open | HalfOpen`).
 
-#[allow(unused_imports)]
-use crate::z3k_ops::*;
+use ha_types::circuit_ops::{when, mux2_lazy};
 use super::table_engine::ontology_guard_allow;
 use crate::provider_health_op::CircuitState;
 use ha_config::ha_ontology;

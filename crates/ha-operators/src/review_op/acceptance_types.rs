@@ -1,7 +1,6 @@
 // @chip:circuit-pure
 
-#[allow(unused_imports)]
-use crate::z3k_ops::*;
+use ha_types::circuit_ops::{when, mux2_lazy};
 use super::*;
 
 // ---------------------------------------------------------------------------

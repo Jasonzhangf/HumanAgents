@@ -830,41 +830,6 @@ impl BrowserBackendKind {
     }
 }
 
-#[derive(Clone, Copy)]
-struct BrowserBackendSelectionRule {
-    has_valid_cdp_port: Option<bool>,
-    ego_available: Option<bool>,
-    backend: BrowserBackendKind,
-}
-
-// @table:decisions object=BrowserBackendSelection module=browser_bridge_op
-const BROWSER_BACKEND_SELECTION_TABLE: &[BrowserBackendSelectionRule] = &[
-    BrowserBackendSelectionRule {
-        has_valid_cdp_port: Some(true),
-        ego_available: None,
-        backend: BrowserBackendKind::ChromeCdp,
-    },
-    BrowserBackendSelectionRule {
-        has_valid_cdp_port: Some(false),
-        ego_available: Some(true),
-        backend: BrowserBackendKind::EgoBrowser,
-    },
-    BrowserBackendSelectionRule {
-        has_valid_cdp_port: Some(false),
-        ego_available: Some(false),
-        backend: BrowserBackendKind::ChromeCdp,
-    },
-];
-
-pub fn select_browser_backend(has_valid_cdp_port: bool, ego_available: bool) -> BrowserBackendKind {
-    let opt_eq = |rule_val: Option<bool>, fact_val: bool| rule_val.is_none_or(|v| v == fact_val);
-    let rule = appsdk_table_engine::find_rule(BROWSER_BACKEND_SELECTION_TABLE, |r| {
-        opt_eq(r.has_valid_cdp_port, has_valid_cdp_port) && opt_eq(r.ego_available, ego_available)
-    })
-    .expect("BROWSER_BACKEND_SELECTION_TABLE unique")
-    .expect("BROWSER_BACKEND_SELECTION_TABLE total");
-    rule.backend
-}
 
 #[derive(Clone, Copy)]
 struct BrowserStreamTargetMatchRule {

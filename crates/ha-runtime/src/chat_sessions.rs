@@ -9,7 +9,7 @@
 
 use crate::KernelRuntime;
 use ha_types::{
-    atomic_fs::atomic_write_str, effective_session_slot_key, is_main_session_id,
+    atomic_fs::atomic_write_str_creating_parent, effective_session_slot_key, is_main_session_id,
     lookup_chat_session_role_policy_by_key, normalize_session_id, project_id_from_agent_key,
     validate_session_id, ChatSessionDefaultEntryMode, ChatSessionRecord, KernelError,
     DEFAULT_MAIN_SESSION_ID,
@@ -80,12 +80,9 @@ pub(crate) fn load_chat_session_ledger(data_root: &Path) -> ChatSessionLedger {
 
 fn save_chat_session_ledger(data_root: &Path, ledger: &ChatSessionLedger) -> Result<(), KernelError> {
     let path = ledger_path(data_root);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(KernelError::Io)?;
-    }
     let body = serde_json::to_string_pretty(ledger)
         .map_err(|e| KernelError::Invalid(format!("serialize chat-sessions.json failed: {e}")))?;
-    atomic_write_str(&path, &body)
+    atomic_write_str_creating_parent(&path, &body)
         .map_err(|e| KernelError::Io(std::io::Error::other(format!("save chat-sessions.json failed: {e}"))))
 }
 

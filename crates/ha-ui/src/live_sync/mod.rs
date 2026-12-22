@@ -86,7 +86,6 @@ pub(crate) const SESSION_OLDER_CHUNK_LIMIT: usize = 15;
 pub(crate) const SESSION_MAX_MEMORY_TURNS: usize = 40;
 
 mod actions;
-mod z3j_ops;
 mod bootstrap;
 mod generic_ops;
 mod hydrate;

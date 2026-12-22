@@ -138,7 +138,7 @@ async fn ceo_keeps_unique_main_supports_side_subsessions_and_new_resets_current(
     );
 
     srv.abort();
-    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::remove_dir_all(&dir).expect("remove test data dir");
 }
 
 #[tokio::test]
@@ -253,7 +253,7 @@ async fn explicit_and_tech_master_support_multi_session_retention_and_last_activ
     }
 
     srv.abort();
-    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::remove_dir_all(&dir).expect("remove test data dir");
 }
 
 #[tokio::test]
@@ -333,5 +333,5 @@ async fn legacy_chat_journal_hydrates_as_main_and_sub_session_conclusion_routes_
     assert!(!main_hist["messages"].to_string().contains("子规划专属指令"));
 
     srv.abort();
-    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::remove_dir_all(&dir).expect("remove test data dir");
 }

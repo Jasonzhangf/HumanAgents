@@ -2055,10 +2055,6 @@ pub fn lookup_tool_group_by_code(code: &str) -> Option<&'static ToolGroupRow> {
     select(TOOL_GROUP_TABLE, |r| r.code.eq_ignore_ascii_case(target))
 }
 
-pub fn lookup_role_tool_budget_ceiling(mask: RoleSurfaceMask) -> Option<usize> {
-    select(ROLE_TOOL_SURFACE_BUDGET_TABLE, |r| r.mask == mask).map(|r| r.max_l1_tokens)
-}
-
 #[cfg(test)]
 mod routecodex_selection_tests {
     use super::*;

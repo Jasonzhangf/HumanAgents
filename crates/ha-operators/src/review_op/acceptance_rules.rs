@@ -1,7 +1,5 @@
 // @chip:circuit-pure
 
-#[allow(unused_imports)]
-use crate::z3k_ops::*;
 use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

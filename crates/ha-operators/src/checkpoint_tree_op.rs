@@ -134,10 +134,6 @@ pub struct CheckpointLoadAdmissionRequest {
     pub reclaim_children: bool,
 }
 
-pub struct CheckpointLoadAdmissionContext<'a> {
-    pub target_checkpoint_id: &'a str,
-}
-
 #[derive(Clone, Copy)]
 pub struct CheckpointLoadAdmissionRule {
     pub id: &'static str,

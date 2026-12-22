@@ -5,7 +5,7 @@
 
 use ha_operators::fsm::{
     evaluate_project_swarm_concurrency_policy, evaluate_swarm_role_and_target_admission,
-    RequestedSwarmRole, SwarmTopologyRoute,
+    SwarmTopologyRoute,
 };
 use ha_operators::subjects::s4_swarm_spawn::{
     s4_swarm_task_spawn, AdmittedSwarmSpawnPlan, SwarmSpawnContext, SwarmTaskSpawnRequest,
@@ -119,7 +119,6 @@ fn tech_master_direct_may_fan_out_subagents_and_leaf_tech_master_cannot_recurse(
         "tech_master direct subagents must stay inside proj-a:tech_master"
     );
 
-    let _ = RequestedSwarmRole::Lead;
 }
 
 #[test]

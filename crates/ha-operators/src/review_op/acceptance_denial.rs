@@ -1,7 +1,6 @@
 // @chip:circuit-pure
 
-#[allow(unused_imports)]
-use crate::z3k_ops::*;
+use ha_types::circuit_ops::when;
 use super::*;
 
 pub(crate) fn format_acceptance_denial_message(

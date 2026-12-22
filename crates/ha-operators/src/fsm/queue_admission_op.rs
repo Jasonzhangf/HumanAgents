@@ -1,8 +1,7 @@
 // @chip:circuit-pure
 //! Static queue admission rules shared by task lifecycle scheduling.
 
-#[allow(unused_imports)]
-use crate::z3k_ops::*;
+use ha_types::circuit_ops::{when, mux2_lazy};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueAdmissionDecision {
     Wait,

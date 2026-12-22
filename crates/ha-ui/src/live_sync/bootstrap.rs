@@ -1,6 +1,6 @@
 // @chip:circuit-pure
 use super::*;
-use super::z3j_ops::*;
+use ha_types::circuit_ops::{when, on_some, on_ok, mux2_lazy, mux_opt_lazy, json_escape_char};
 
 pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.workspaces.clear();

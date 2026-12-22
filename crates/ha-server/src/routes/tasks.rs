@@ -809,7 +809,7 @@ pub async fn get_chat_history(
         };
         let timeline_cutoff_ts = folded.timeline_cutoff_ts.clone();
         if !raw_tasks.is_empty() {
-            let _ = rt.retain_tasks_for_chat_timeline_in_session(
+            let _timeline_cutoff = rt.retain_tasks_for_chat_timeline_in_session(
                 Some(&eff_agent_key),
                 Some(&resolved_session_id),
                 &mut raw_tasks,
@@ -1070,18 +1070,18 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
     super::json_ok_or_bad_request(
         run_detached_kernel_call(async move {
             let res = rt
-                .receive_chat_with_session(
-                    &text,
-                    agent_key.as_deref(),
-                    session_id.as_deref(),
-                    task_id.as_deref(),
+                .receive_chat_with_session(ha_runtime::ChatReceiveRequest {
+                    text: &text,
+                    agent_key: agent_key.as_deref(),
+                    session_id: session_id.as_deref(),
+                    task_id: task_id.as_deref(),
                     images,
-                    provider_id.as_deref(),
-                    model_override.as_deref(),
-                    mode.as_deref(),
-                    delivery_id.as_deref(),
+                    provider_id: provider_id.as_deref(),
+                    model_override: model_override.as_deref(),
+                    mode: mode.as_deref(),
+                    delivery_event_id: delivery_id.as_deref(),
                     selected_mcp_servers,
-                )
+                })
                 .await;
             if res.is_ok() {
                 rt.record_successful_request();

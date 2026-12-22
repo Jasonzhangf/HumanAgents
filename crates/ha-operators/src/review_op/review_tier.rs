@@ -1,7 +1,6 @@
 // @chip:circuit-pure
 
-#[allow(unused_imports)]
-use crate::z3k_ops::*;
+use ha_types::circuit_ops::{when, on_some};
 use super::*;
 
 pub(crate) fn normalize_review_path(path: &str) -> String {

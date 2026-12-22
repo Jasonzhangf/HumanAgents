@@ -9,7 +9,7 @@ use ha_operators::fsm::{
     validate_hot_tool_manifest, validate_override_slug, validate_relative_override_path,
     DryRunBinding, HotOverrideEntryState, HotOverrideFallbackDecision, HotOverrideKind,
     HotOverrideOp, HotOverrideRegistryState, HotOverrideStatus, HotToolManifest,
-    OverrideTelemetryRecord, PromptOverrideMode, TargetAuditVerdict, WatchedEvolutionTarget,
+    OverrideTelemetryRecord, PromptOverrideMode, TargetAuditVerdict, TelemetryThresholds, WatchedEvolutionTarget,
     WatchedTargetsConfig, DEFAULT_CIRCUIT_BREAKER_THRESHOLD, DEFAULT_WATCH_MIN_SAMPLES,
     DEFAULT_WATCH_TARGET_SUCCESS_RATE_PCT, MAX_HOT_OVERRIDE_CONTENT_BYTES,
     MAX_HOT_OVERRIDE_TEST_BYTES,
@@ -1557,10 +1557,12 @@ impl KernelRuntime {
             kind,
             id,
             since_ms,
-            DEFAULT_WATCH_MIN_SAMPLES,
-            DEFAULT_WATCH_TARGET_SUCCESS_RATE_PCT,
-            entry.is_some_and(|e| e.status == HotOverrideStatus::CircuitBroken),
-            10,
+            TelemetryThresholds {
+                min_samples: DEFAULT_WATCH_MIN_SAMPLES,
+                target_success_rate_pct: DEFAULT_WATCH_TARGET_SUCCESS_RATE_PCT,
+                circuit_broken: entry.is_some_and(|e| e.status == HotOverrideStatus::CircuitBroken),
+                max_failure_samples: 10,
+            },
         );
         Ok(json!({
             "ok": true,
@@ -1623,10 +1625,12 @@ impl KernelRuntime {
                     k,
                     target_id,
                     since_ms,
-                    min_s,
-                    target_pct,
-                    cb,
-                    limit.clamp(1, 50),
+                    TelemetryThresholds {
+                        min_samples: min_s,
+                        target_success_rate_pct: target_pct,
+                        circuit_broken: cb,
+                        max_failure_samples: limit.clamp(1, 50),
+                    },
                 );
                 Ok(json!({ "ok": true, "summary": summary }))
             }
@@ -1654,10 +1658,12 @@ impl KernelRuntime {
                         wt.kind,
                         &wt.id,
                         since_ms,
-                        wt.min_samples,
-                        wt.target_success_rate_pct,
-                        cb,
-                        10,
+                        TelemetryThresholds {
+                            min_samples: wt.min_samples,
+                            target_success_rate_pct: wt.target_success_rate_pct,
+                            circuit_broken: cb,
+                            max_failure_samples: 10,
+                        },
                     );
                     verdicts.push(TargetAuditVerdict {
                         kind: wt.kind,

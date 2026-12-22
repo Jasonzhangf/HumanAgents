@@ -8,7 +8,7 @@
 // @chip:circuit-pure
 
 use crate::{
-    is_global_project, lookup_agent_role_identity_by_key, ConsoleAgentRole, SubagentRole,
+    lookup_agent_role_identity_by_key, ConsoleAgentRole, SubagentRole,
     TaskSnapshot, TaskStage, TaskStatus, DEFAULT_CEO_AGENT_KEY,
 };
 use pipeline_runtime::operators::mux;
@@ -221,12 +221,6 @@ pub fn actor_project_attribution<'a>(
         let (proj, _) = trimmed.split_once(':')?;
         (!proj.is_empty() && !is_global(proj)).then_some(proj)
     })
-}
-
-pub fn actor_project_attribution_default<'a>(
-    keys: impl IntoIterator<Item = Option<&'a str>>,
-) -> Option<&'a str> {
-    actor_project_attribution(keys, is_global_project)
 }
 
 // ============================================================================

@@ -30,67 +30,6 @@ pub enum PromptToolCategory {
     TechMasterDirect,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ToolCategoryPromptLink {
-    pub category: PromptToolCategory,
-    pub tool_summary: &'static str,
-    pub linked_items: &'static [&'static str],
-}
-
-/// @table:decisions object=Prompt kind=tool_category module=config
-/// Maps each tool category to its representative tools and the prompt items that govern it.
-pub const PROMPT_TOOL_CATEGORY_TABLE: &[ToolCategoryPromptLink] = &[
-    ToolCategoryPromptLink {
-        category: PromptToolCategory::CodeIntelRead,
-        tool_summary: "code.search, code.symbols, code.calls, code.value_flow, code.query, read_file",
-        linked_items: &["tools_intel_read"],
-    },
-    ToolCategoryPromptLink {
-        category: PromptToolCategory::WorkspaceWrite,
-        tool_summary: "write_file, edit_file, exec_command",
-        linked_items: &["tools_workspace_write"],
-    },
-    ToolCategoryPromptLink {
-        category: PromptToolCategory::HumanChannel,
-        tool_summary: "task.set_title, ask.user, user.present (alias present: items/files -> html_file|html|markdown_file|markdown|image|table|mermaid|file|link), user.reply (alias user.update), qqbot.send, browser.takeover, vault.request_credential",
-        linked_items: &["user_relation_explicit_ceo"],
-    },
-    ToolCategoryPromptLink {
-        category: PromptToolCategory::AgentEscalation,
-        tool_summary: "ask.agent, swarm.send (comm.send), swarm.list (board.read), swarm.read (task.inspect), permission.request, turn.end",
-        linked_items: &["user_relation_isolated", "problem_leaf"],
-    },
-    ToolCategoryPromptLink {
-        category: PromptToolCategory::TicketBoardManage,
-        tool_summary: "swarm.list (board.read, scope.status), swarm.read (task.inspect), checkpoint.tree, checkpoint.read, ticket.*, bug.*, task.accept, task.reject, task.close, approval.*, inbox.*",
-        linked_items: &["ticket_manage_issuer", "board_triage_issuer"],
-    },
-    ToolCategoryPromptLink {
-        category: PromptToolCategory::SubagentOrchestration,
-        tool_summary: "swarm.spawn (task.create), swarm.send (comm.send), swarm.list (board.read), swarm.read (task.inspect), plan.update, task.accept, task.reject, approval.approve, approval.reject",
-        linked_items: &["ticket_execute_implicit", "board_monitor_implicit", "problem_implicit"],
-    },
-    ToolCategoryPromptLink {
-        category: PromptToolCategory::PatrolOps,
-        tool_summary: "patrol.*",
-        linked_items: &["role_patrol"],
-    },
-    ToolCategoryPromptLink {
-        category: PromptToolCategory::MemoryOps,
-        tool_summary: "memory.propose_approval",
-        linked_items: &["role_memory"],
-    },
-    ToolCategoryPromptLink {
-        category: PromptToolCategory::ReviewAuditOps,
-        tool_summary: "review.write_report, swarm.list, swarm.read, turn.end",
-        linked_items: &["role_reviewer"],
-    },
-    ToolCategoryPromptLink {
-        category: PromptToolCategory::TechMasterDirect,
-        tool_summary: "task.close, ask.user, browser.takeover, session.list, remote.*, browser.*, checkpoint.*, web.*",
-        linked_items: &["user_relation_tech_master", "problem_tech_master", "role_tech_master"],
-    },
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PromptItemDef {
