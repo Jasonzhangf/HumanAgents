@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::{logic, mux};
 
 /// Read-only context supplied to `S4SwarmTaskSpawn`.
 pub struct SwarmSpawnContext<'a> {
@@ -59,6 +61,44 @@ pub enum ResolvedSwarmRouteBody {
 #[derive(Debug, Clone)]
 pub struct ResolvedSwarmRoutePort(pub Box<ResolvedSwarmRouteBody>);
 
+fn cross_project_route_parts(route: &SwarmTopologyRoute) -> Option<(&str, &str)> {
+    let SwarmTopologyRoute::CrossProjectToTargetExplicit {
+        target_project_id,
+        target_explicit_key,
+    } = route
+    else {
+        return None;
+    };
+    Some((target_project_id.as_str(), target_explicit_key.as_str()))
+}
+
+fn handoff_route_parts(route: &SwarmTopologyRoute) -> Option<(&str, &str)> {
+    let SwarmTopologyRoute::SameProjectHandoffToImplicitLeader {
+        project_id,
+        implicit_leader_key,
+    } = route
+    else {
+        return None;
+    };
+    Some((project_id.as_str(), implicit_leader_key.as_str()))
+}
+
+fn spawn_route_parts(route: &SwarmTopologyRoute) -> Option<(&str, &str, SubagentRole)> {
+    let SwarmTopologyRoute::SameProjectSpawnSubagent {
+        project_id,
+        assignee_agent_key,
+        subagent_role,
+    } = route
+    else {
+        return None;
+    };
+    Some((
+        project_id.as_str(),
+        assignee_agent_key.as_str(),
+        *subagent_role,
+    ))
+}
+
 /// Step 1 (`s4_swarm_task_spawn`): resolves swarm role/target topology, cross-project registration,
 /// and `deliveryEventId` idempotent replay short-circuit.
 pub(super) fn resolve_swarm_route_and_replay(
@@ -81,64 +121,80 @@ pub(super) fn resolve_swarm_route_and_replay(
         raw_requested_role,
     )?;
 
-    let (is_cross_project, dispatch_proj, assignee_agent_key, parsed_subagent_role) = match &route {
-        SwarmTopologyRoute::CrossProjectToTargetExplicit {
-            target_project_id,
-            target_explicit_key,
-        } => {
-            if !is_global_project(target_project_id) && !(ctx.project_exists)(target_project_id) {
+    let cross = cross_project_route_parts(&route).map(
+        |(target_project_id, target_explicit_key)| -> Result<
+            (bool, String, String, Option<SubagentRole>),
+            String,
+        > {
+            let missing_target = logic::and(
+                logic::not(is_global_project(target_project_id)),
+                logic::not((ctx.project_exists)(target_project_id)),
+            );
+            let Some(()) = logic::not(missing_target).then_some(()) else {
                 return Err(format_agent_error(
                     AgentErrorCode::ResourceNotFound,
                     &format!(
                         "目标项目不存在：{target_project_id}，拒绝跨项目派发（请先通过 swarm.list 核对已注册项目）。"
                     ),
                 ));
-            }
-            (
+            };
+            Ok((
                 true,
-                target_project_id.clone(),
-                target_explicit_key.clone(),
+                target_project_id.to_string(),
+                target_explicit_key.to_string(),
                 None,
-            )
-        }
-        SwarmTopologyRoute::SameProjectHandoffToImplicitLeader {
-            project_id,
-            implicit_leader_key,
-        } => (false, project_id.clone(), implicit_leader_key.clone(), None),
-        SwarmTopologyRoute::SameProjectSpawnSubagent {
-            project_id,
-            assignee_agent_key,
-            subagent_role,
-        } => (
+            ))
+        },
+    );
+    let handoff = handoff_route_parts(&route).map(|(project_id, implicit_leader_key)| {
+        (
             false,
-            project_id.clone(),
-            assignee_agent_key.clone(),
-            Some(*subagent_role),
-        ),
-    };
+            project_id.to_string(),
+            implicit_leader_key.to_string(),
+            None,
+        )
+    });
+    let spawn = spawn_route_parts(&route).map(|(project_id, assignee_agent_key, subagent_role)| {
+        (
+            false,
+            project_id.to_string(),
+            assignee_agent_key.to_string(),
+            Some(subagent_role),
+        )
+    });
+    let (is_cross_project, dispatch_proj, assignee_agent_key, parsed_subagent_role) =
+        cross.transpose()?.or(handoff).or(spawn).ok_or_else(|| {
+            format_agent_error(AgentErrorCode::InvalidInput, "unknown swarm topology route")
+        })?;
 
-    let target_proj_id = if is_global_project(&dispatch_proj) {
-        ctx.caller_snap
-            .project_id
-            .clone()
-            .filter(|p| !is_cross_project && !p.trim().is_empty())
-            .or_else(|| Some(DEFAULT_GLOBAL_PROJECT_ID.to_string()))
-    } else {
-        Some(dispatch_proj.clone())
-    };
+    let global_target_proj = ctx
+        .caller_snap
+        .project_id
+        .clone()
+        .filter(|p| {
+            logic::and(
+                logic::not(is_cross_project),
+                logic::not(p.trim().is_empty()),
+            )
+        })
+        .or_else(|| Some(DEFAULT_GLOBAL_PROJECT_ID.to_string()));
+    let target_proj_id = mux::mux2_owned(
+        is_global_project(&dispatch_proj),
+        global_target_proj,
+        Some(dispatch_proj.clone()),
+    );
 
     let explicit_delivery_id = args
         .alias_trimmed(&["deliveryEventId", "deliveryId", "eventId"])
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
-    if let Some(ref eid) = explicit_delivery_id {
+    let replay = explicit_delivery_id.as_ref().and_then(|eid| {
         let expected_subagent_parent = parsed_subagent_role.map(|_| {
             args.alias_trimmed(&["parentTaskId", "parent_task_id"])
                 .unwrap_or(ctx.caller_task_id)
         });
-        let replay = ctx
-            .tasks
+        ctx.tasks
             .values()
             .filter(|t| {
                 !t.archived
@@ -153,33 +209,32 @@ pub(super) fn resolve_swarm_route_and_replay(
                         .unwrap_or(true)
                     && t.consumed_delivery_ids.iter().any(|x| x == eid)
             })
-            .max_by(|a, b| a.updated_at.cmp(&b.updated_at));
-        if let Some(existing) = replay {
-            return Ok(ResolvedSwarmRoutePort(Box::new(
-                ResolvedSwarmRouteBody::ReplayExisting {
-                    existing_task_id: existing.task_id.clone(),
-                    swarm_role_label: swarm_role_label_for(existing.subagent_role),
-                    next_action_hint: dispatch_next_action_hint(ConsoleAgentRole::from_agent_key(
-                        ctx.holder,
-                    )),
-                },
-            )));
-        }
-    }
-
+            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+    });
+    let Some(existing) = replay else {
+        return Ok(ResolvedSwarmRoutePort(Box::new(
+            ResolvedSwarmRouteBody::Proceed {
+                arguments: req.arguments,
+                candidate_task_id: req.candidate_task_id,
+                title,
+                effective_directive,
+                route,
+                is_cross_project,
+                dispatch_proj,
+                assignee_agent_key,
+                parsed_subagent_role,
+                target_proj_id,
+                explicit_delivery_id,
+            },
+        )));
+    };
     Ok(ResolvedSwarmRoutePort(Box::new(
-        ResolvedSwarmRouteBody::Proceed {
-            arguments: req.arguments,
-            candidate_task_id: req.candidate_task_id,
-            title,
-            effective_directive,
-            route,
-            is_cross_project,
-            dispatch_proj,
-            assignee_agent_key,
-            parsed_subagent_role,
-            target_proj_id,
-            explicit_delivery_id,
+        ResolvedSwarmRouteBody::ReplayExisting {
+            existing_task_id: existing.task_id.clone(),
+            swarm_role_label: swarm_role_label_for(existing.subagent_role),
+            next_action_hint: dispatch_next_action_hint(ConsoleAgentRole::from_agent_key(
+                ctx.holder,
+            )),
         },
     )))
 }

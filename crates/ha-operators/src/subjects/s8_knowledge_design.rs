@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S8 Knowledge & Design (`S8_KNOWLEDGE_DESIGN`, layer `L3Peripheral`):
 //! pure compile-time-typed `CompositeChip` pipelines.
 //!
@@ -12,17 +13,18 @@
 //! `evaluate_design_transition`) and `appsdk_table_engine::find_rule` tables.
 //! Zero IO, zero `std::fs`, and zero wall-clock/RNG side effects.
 
-use appsdk_chip_compiler::compile_chips;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use crate::fsm::{
     evaluate_design_transition, evaluate_memory_approval_transition, DesignOp, MemoryApprovalOp,
 };
 use crate::memory_lifecycle_op::is_meta_reflection_proposal;
+use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     AdmittedDesignTransition, AdmittedMemorySettlement, DesignSessionRef, DesignSessionStatus,
     MemoryApprovalStatus, MemoryEntry, MemorySettlementRef, MemorySettlementTarget,
     MemoryTargetScope, ProjectScopeId,
 };
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic, mux};
 
 // ---------------------------------------------------------------------------
 // 1. S8MemorySettlementChip:
@@ -118,47 +120,55 @@ pub const DEFAULT_S8_MEMORY_SETTLEMENT_POLICY_TABLE: S8MemorySettlementPolicyTab
         ledger_rules: MEMORY_SETTLEMENT_LEDGER_TABLE,
     };
 
+fn resolve_memory_next_status(
+    policy: &S8MemorySettlementPolicyTable,
+    memory: &MemorySettlementRef,
+    req: &MemorySettlementRequest,
+) -> Result<MemoryApprovalStatus, String> {
+    let Some(entry) = req.entry.as_ref() else {
+        let disallowed = logic::and3(
+            policy.require_human_for_missing_entry_approval,
+            req.approved,
+            logic::not(req.is_human_actor),
+        );
+        let Some(()) = logic::not(disallowed).then_some(()) else {
+            return Err(
+                "[MemoryApprovalFSM 拒绝] 记忆/Skill 提案批准仅限人类终审，独立 Reviewer 或后台 Agent 禁止自动放行落盘。"
+                    .to_string(),
+            );
+        };
+        return Ok(mux::mux2(
+            req.approved,
+            MemoryApprovalStatus::Approved,
+            MemoryApprovalStatus::Removed,
+        ));
+    };
+    let Some(()) = cmp::eq(entry.id.trim(), memory.memory_id()).then_some(()) else {
+        return Err(format!(
+            "memory entry id mismatch: expected `{}`, got `{}`",
+            memory.memory_id(),
+            entry.id.trim()
+        ));
+    };
+    let op = mux::mux2(
+        req.approved,
+        MemoryApprovalOp::HumanApprove,
+        MemoryApprovalOp::HumanReject,
+    );
+    evaluate_memory_approval_transition(entry, op, req.is_human_actor)
+}
+
 /// Step 1 (`s8_memory_settlement`): parses `MemorySettlementRef` and validates the transition
 /// via `evaluate_memory_approval_transition` (human-only approval enforcement).
 fn validate_memory_approval_transition(
     policy: &S8MemorySettlementPolicyTable,
     req: MemorySettlementRequest,
 ) -> Result<ValidatedMemorySettlement, String> {
-    let project = ProjectScopeId::parse_optional(
-        req.entry.as_ref().and_then(|e| e.project_id.as_deref()),
-    );
+    let project =
+        ProjectScopeId::parse_optional(req.entry.as_ref().and_then(|e| e.project_id.as_deref()));
     let memory = MemorySettlementRef::new(&req.memory_id, project)?;
 
-    let next_status = match req.entry.as_ref() {
-        Some(entry) => {
-            if entry.id.trim() != memory.memory_id() {
-                return Err(format!(
-                    "memory entry id mismatch: expected `{}`, got `{}`",
-                    memory.memory_id(),
-                    entry.id.trim()
-                ));
-            }
-            let op = if req.approved {
-                MemoryApprovalOp::HumanApprove
-            } else {
-                MemoryApprovalOp::HumanReject
-            };
-            evaluate_memory_approval_transition(entry, op, req.is_human_actor)?
-        }
-        None => {
-            if policy.require_human_for_missing_entry_approval && req.approved && !req.is_human_actor {
-                return Err(
-                    "[MemoryApprovalFSM 拒绝] 记忆/Skill 提案批准仅限人类终审，独立 Reviewer 或后台 Agent 禁止自动放行落盘。"
-                        .to_string(),
-                );
-            }
-            if req.approved {
-                MemoryApprovalStatus::Approved
-            } else {
-                MemoryApprovalStatus::Removed
-            }
-        }
-    };
+    let next_status = resolve_memory_next_status(policy, &memory, &req)?;
 
     Ok(ValidatedMemorySettlement {
         memory,
@@ -188,9 +198,10 @@ fn resolve_memory_settlement_plan(
     .map_err(str::to_string)?
     .ok_or_else(|| "MEMORY_SETTLEMENT_TARGET_TABLE missing rule".to_string())?;
 
-    let is_meta_reflection = validated.entry.as_ref().is_some_and(|e| {
-        is_meta_reflection_proposal(None, e.is_meta_reflection, &e.title)
-    });
+    let is_meta_reflection = validated
+        .entry
+        .as_ref()
+        .is_some_and(|e| is_meta_reflection_proposal(None, e.is_meta_reflection, &e.title));
 
     let ledger_rule = appsdk_table_engine::find_rule(policy.ledger_rules, |r| {
         r.approved == validated.approved && m_opt(r.is_meta_reflection, is_meta_reflection)
@@ -213,7 +224,8 @@ fn resolve_memory_settlement_plan(
 /// Single authoritative S8 memory approval settlement chip.
 #[compile_chips(typed)]
 pub fn s8_memory_settlement(
-) -> impl CompositeChip<S8MemorySettlementPolicyTable, MemorySettlementRequest, AdmittedMemorySettlement, > {
+) -> impl CompositeChip<S8MemorySettlementPolicyTable, MemorySettlementRequest, AdmittedMemorySettlement>
+{
     StaticChain::bind_chips(
         "S8MemorySettlement",
         "memory_settlement_request",
@@ -313,11 +325,8 @@ fn adjudicate_design_transition(
     policy: &S8DesignAdmissionPolicyTable,
     validated: ValidatedDesignScope,
 ) -> Result<AdmittedDesignTransition, String> {
-    let to = evaluate_design_transition(
-        validated.current_status,
-        validated.op,
-        validated.has_draft,
-    )?;
+    let to =
+        evaluate_design_transition(validated.current_status, validated.op, validated.has_draft)?;
     let next_is_approved = to == DesignSessionStatus::Approved;
     let event_rule = appsdk_table_engine::find_rule(policy.event_rules, |r| {
         r.next_is_approved == next_is_approved
@@ -338,7 +347,8 @@ fn adjudicate_design_transition(
 /// Single authoritative S8 collaborative design admission chip.
 #[compile_chips(typed)]
 pub fn s8_design_admission(
-) -> impl CompositeChip<S8DesignAdmissionPolicyTable, DesignAdmissionRequest, AdmittedDesignTransition, > {
+) -> impl CompositeChip<S8DesignAdmissionPolicyTable, DesignAdmissionRequest, AdmittedDesignTransition>
+{
     StaticChain::bind_chips(
         "S8DesignAdmission",
         "design_admission_request",
