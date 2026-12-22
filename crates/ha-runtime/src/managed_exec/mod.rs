@@ -20,14 +20,12 @@ use ha_operators::fsm::{
     ManagedExecDeliveryAction, ManagedExecDeliveryFacts, DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS,
 };
 use ha_operators::subjects::s5_tool_sandbox::{AdmittedToolAction, AdmittedToolSemanticMeta};
-use ha_operators::tool_ops::shell_snapshot::{self, ShellSnapshotMode};
 use ha_operators::tool_ops::{
     stop_process_group, DEFAULT_SHELL_TIMEOUT_MS, MAX_SHELL_PIPE_CAPTURE_BYTES,
 };
 use ha_types::{
-    file_changes_prove_delivery, DeliveryPolicyVersion, FileChangeRecord, ManagedExecJobRecord,
-    ManagedExecKind, ManagedExecStatus, ManagedExecWakePolicy, SandboxConfig, TaskStage,
-    TaskStatus, ToolCall, ToolResult, ToolSemantic,
+    FileChangeRecord, ManagedExecJobRecord, ManagedExecKind, ManagedExecStatus,
+    ManagedExecWakePolicy, SandboxConfig, TaskStage, TaskStatus, ToolCall, ToolResult, ToolSemantic,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};

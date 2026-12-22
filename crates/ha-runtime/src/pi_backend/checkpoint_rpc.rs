@@ -6,15 +6,14 @@ use super::controller_ext::{
     build_pi_kernel_tool_descriptors, ensure_pi_step_controller_extension,
 };
 use super::{
-    extract_pi_tool_result_preview, stop_failure_error, unregistered_changes_note,
-    unsettled_difference_error, PiRequest, CANCELLED_REASON,
+    extract_pi_tool_result_preview, stop_failure_error, unsettled_difference_error, PiRequest,
+    CANCELLED_REASON, SNAPSHOT_DISABLED_NOTE,
 };
 use crate::turn_loop::context::{RotationResult, StepBudgetPlan, TurnLayout};
 use crate::KernelRuntime;
 use ha_operators::subjects::s5_tool_sandbox::{
     s5_tool_sandbox_plan, AdmittedToolExecution, ToolSandboxContext, ToolSandboxRequest,
 };
-use ha_operators::tool_ops::WorkspaceSnapshot;
 use ha_types::{
     ConsoleAgentRole, FileChangeRecord, KernelError, MessageRole, ModelEndpointConfig,
     ModelMessage, ModelRequest, SandboxConfig, SandboxMode, TaskSnapshot, ToolCall, ToolDefinition,
@@ -48,7 +47,6 @@ struct RpcControllerState {
     provider_id: String,
     effective_model: String,
     effective_sandbox: SandboxConfig,
-    before_snapshot: WorkspaceSnapshot,
     tools: Vec<ToolDefinition>,
     messages: Vec<ModelMessage>,
     layout: TurnLayout,
@@ -301,7 +299,7 @@ impl KernelRuntime {
                     .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                     .unwrap_or_default();
 
-                let (task_id, holder, role, cwd, effective_sandbox, before_snapshot, kernel_name_opt) = {
+                let (task_id, holder, role, cwd, effective_sandbox, kernel_name_opt) = {
                     let st = state.lock().await;
                     let resolved_opt = st.wire_to_kernel_tool.get(&wire_name).cloned();
                     (
@@ -310,7 +308,6 @@ impl KernelRuntime {
                         st.role,
                         st.cwd.clone(),
                         st.effective_sandbox.clone(),
-                        st.before_snapshot.clone(),
                         resolved_opt,
                     )
                 };
@@ -368,27 +365,7 @@ impl KernelRuntime {
                     return;
                 }
                 let effective_kernel_name = call.name.clone();
-                let diff_res = if effective_kernel_name == "turn.end" {
-                    ha_operators::tool_ops::snapshot_workspace(&cwd, &effective_sandbox).and_then(
-                        |after| ha_operators::tool_ops::diff_snapshots(&before_snapshot, &after),
-                    )
-                    .map(Some)
-                } else {
-                    Ok(None)
-                };
-                let changes = match diff_res {
-                    Ok(Some(c)) => c,
-                    Ok(None) => Vec::new(),
-                    Err(e) => {
-                        let resp = json!({
-                            "ok": false,
-                            "output": format!("工作区文件差异采集失败：{e}"),
-                            "shouldStop": false,
-                        });
-                        let _ = write_http_json_response(&mut stream, "200 OK", &resp).await;
-                        return;
-                    }
-                };
+                let changes: Vec<FileChangeRecord> = Vec::new();
                 let target_is_self = call
                     .arguments
                     .get("taskId")
@@ -816,23 +793,7 @@ impl KernelRuntime {
                     cache_key: None,
                     session_id: None,
                 };
-                let changes_snapshot = match ha_operators::tool_ops::snapshot_workspace(
-                    &st.cwd,
-                    &st.effective_sandbox,
-                )
-                .and_then(|after| {
-                    ha_operators::tool_ops::diff_snapshots(&st.before_snapshot, &after)
-                }) {
-                    Ok(c) => c,
-                    Err(err) => {
-                        let reason = format!("Checkpoint 轮转前工作区差异采集失败：{err}");
-                        st.controller_abort_reason = Some(reason.clone());
-                        return json!({
-                            "abort": true,
-                            "reason": reason,
-                        });
-                    }
-                };
+                let changes_snapshot: Vec<FileChangeRecord> = Vec::new();
                 let role_snapshot = st.role;
                 let endpoint_snapshot = st.endpoint.clone();
                 let tools_snapshot = st.tools.clone();
@@ -959,8 +920,7 @@ impl KernelRuntime {
     ) -> Result<(PiTurnOutput, u64), KernelError> {
         let cwd = &request.cwd;
         let role = ConsoleAgentRole::from_agent_key(holder);
-        let (effective_sandbox, before_snapshot) =
-            self.prepare_ext_cli_workspace_snapshot(snap, holder, cwd)?;
+        let effective_sandbox = self.prepare_ext_cli_sandbox(snap, holder, cwd)?;
 
         let controller_ext_path = ensure_pi_step_controller_extension(&self.config.data_root)
             .map_err(KernelError::Invalid)?;
@@ -1020,7 +980,6 @@ impl KernelRuntime {
             provider_id: provider_id.to_string(),
             effective_model: endpoint.model.clone(),
             effective_sandbox: effective_sandbox.clone(),
-            before_snapshot: before_snapshot.clone(),
             tools: request.tools.clone(),
             messages: request.mirrored_messages.clone(),
             layout: request.layout.clone(),
@@ -1247,11 +1206,9 @@ impl KernelRuntime {
             Ok(Err(e)) => {
                 let _ = ctrl_stop_tx.send(true);
                 ctrl_task.abort();
-                let observed = ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox)
-                    .and_then(|after| ha_operators::tool_ops::diff_snapshots(&before_snapshot, &after));
                 return Err(unsettled_difference_error(
                     &format!("等待 Pi RPC 退出失败：{e}"),
-                    &unregistered_changes_note(&observed),
+                    SNAPSHOT_DISABLED_NOTE,
                 ));
             }
             Err(_) => {
@@ -1281,11 +1238,6 @@ impl KernelRuntime {
         let last_assistant_text = st_guard.last_assistant_text.clone();
         drop(st_guard);
 
-        let observe = || {
-            ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox)
-                .and_then(|after| ha_operators::tool_ops::diff_snapshots(&before_snapshot, &after))
-        };
-        let observed = observe();
         let action = ha_operators::subjects::s5_turn_settlement::s5_pi_rpc_turn_settlement()
             .run(
                 &ha_operators::subjects::s5_turn_settlement::S5PiRpcTurnSettlementPolicyTable,
@@ -1294,7 +1246,7 @@ impl KernelRuntime {
                     has_controller_abort_reason: controller_abort_reason.is_some()
                         || result_error.is_some(),
                     process_failed_exit: !terminal_outcome_committed && !status.success(),
-                    diff_ok: observed.is_ok(),
+                    diff_ok: true,
                     saw_settled,
                     has_last_text: !last_assistant_text.trim().is_empty(),
                     has_streamed_text: !streamed_text.trim().is_empty(),
@@ -1302,15 +1254,14 @@ impl KernelRuntime {
             )
             .expect("s5_pi_rpc_turn_settlement must decide every Pi RPC settlement state");
         use ha_operators::subjects::s5_turn_settlement::PiRpcTurnSettlementAction as PiAction;
-        let observed_note = |observed: &Result<Vec<_>, String>| unregistered_changes_note(observed);
-        let changes = match action {
+        match action {
             PiAction::FailAbort => {
                 let reason = controller_abort_reason
                     .or(result_error)
                     .unwrap_or_else(|| CANCELLED_REASON.to_string());
                 return Err(unsettled_difference_error(
                     &reason,
-                    &observed_note(&observed),
+                    SNAPSHOT_DISABLED_NOTE,
                 ));
             }
             PiAction::FailProcess => {
@@ -1325,34 +1276,21 @@ impl KernelRuntime {
                 };
                 return Err(unsettled_difference_error(
                     &reason,
-                    &observed_note(&observed),
+                    SNAPSHOT_DISABLED_NOTE,
                 ));
             }
             PiAction::FailDiff => {
-                let detail = match &observed {
-                    Err(e) => format!("observation failed: {e}"),
-                    Ok(_) => "observation failed".to_string(),
-                };
                 return Err(unsettled_difference_error(
                     "Pi RPC 轮次已完成，但差异采集失败",
-                    &detail,
+                    SNAPSHOT_DISABLED_NOTE,
                 ));
             }
-            _ => match observed {
-                Ok(changes) => changes,
-                Err(e) => {
-                    return Err(unsettled_difference_error(
-                        "Pi RPC 轮次已完成，但差异采集失败",
-                        &format!("observation failed: {e}"),
-                    ))
-                }
-            },
-        };
-        let unregistered = format!("{} changed path(s) left unregistered", changes.len());
+            _ => {}
+        }
         if matches!(action, PiAction::FailMissingSettled) {
             return Err(unsettled_difference_error(
                 "Pi RPC 输出流缺少 agent_settled 结束事件",
-                &unregistered,
+                SNAPSHOT_DISABLED_NOTE,
             ));
         }
 
@@ -1363,7 +1301,7 @@ impl KernelRuntime {
             PiAction::FailNoText => {
                 return Err(unsettled_difference_error(
                     "Pi RPC 未返回有效正文结果",
-                    &unregistered,
+                    SNAPSHOT_DISABLED_NOTE,
                 ))
             }
             _ => unreachable!("failure and committed-fallback-like actions are handled above"),
@@ -1374,7 +1312,7 @@ impl KernelRuntime {
                 response_text,
                 session_id,
                 effective_model,
-                file_changes: changes,
+                file_changes: Vec::new(),
                 terminal_outcome_committed,
             },
             last_context_tokens,

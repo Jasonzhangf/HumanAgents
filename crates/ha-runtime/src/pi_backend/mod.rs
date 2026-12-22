@@ -14,7 +14,7 @@ use ha_types::{
 use crate::ext_cli_common::{
     create_unlinked_stdin_stdio, ext_cli_stop_failure_error, spawn_stderr_collector, TempPathGuard,
 };
-pub(super) use crate::ext_cli_common::{unregistered_changes_note, unsettled_difference_error};
+pub(super) use crate::ext_cli_common::{unsettled_difference_error, SNAPSHOT_DISABLED_NOTE};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Stdio;

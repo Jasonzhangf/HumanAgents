@@ -1,9 +1,8 @@
-//! Shared external-CLI turn lifecycle, session-scope, workspace-snapshot, usage-ledger,
+//! Shared external-CLI turn lifecycle, session-scope, sandbox-scope validation, usage-ledger,
 //! unlinked-stdin, stderr-drain, and RAII cleanup helpers shared across `agy_backend` and `pi_backend`.
 
 use crate::KernelRuntime;
-use ha_operators::tool_ops::WorkspaceSnapshot;
-use ha_types::{FileChangeRecord, KernelError, SandboxConfig, TaskSnapshot};
+use ha_types::{KernelError, SandboxConfig, TaskSnapshot};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{Seek, SeekFrom, Write};
@@ -148,17 +147,10 @@ pub(crate) fn spawn_stderr_collector(
     })
 }
 
+pub(crate) const SNAPSHOT_DISABLED_NOTE: &str = "未执行工作区快照";
+
 pub(crate) fn unsettled_difference_error(reason: &str, note: &str) -> KernelError {
     KernelError::Invalid(format!("{reason}；文件差异不确定，未登记（{note}）"))
-}
-
-pub(crate) fn unregistered_changes_note(
-    observed: &Result<Vec<FileChangeRecord>, String>,
-) -> String {
-    match observed {
-        Ok(changes) => format!("{} changed path(s) left unregistered", changes.len()),
-        Err(e) => format!("observation failed: {e}"),
-    }
 }
 
 pub(crate) fn ext_cli_stop_failure_error(
@@ -227,12 +219,12 @@ impl KernelRuntime {
         }
     }
 
-    pub(crate) fn prepare_ext_cli_workspace_snapshot(
+    pub(crate) fn prepare_ext_cli_sandbox(
         &self,
         snap: &TaskSnapshot,
         holder: &str,
         cwd: &Path,
-    ) -> Result<(SandboxConfig, WorkspaceSnapshot), KernelError> {
+    ) -> Result<SandboxConfig, KernelError> {
         let effective_sandbox = self
             .resolve_effective_permission_view(
                 snap.agent_key.as_deref().or(Some(holder)),
@@ -244,10 +236,9 @@ impl KernelRuntime {
                 &snap.approved_extra_paths,
             )
             .effective_sandbox;
-        let before_snapshot =
-            ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox)
-                .map_err(KernelError::Invalid)?;
-        Ok((effective_sandbox, before_snapshot))
+        ha_operators::tool_ops::validate_write_scope(cwd, &effective_sandbox)
+            .map_err(KernelError::Invalid)?;
+        Ok(effective_sandbox)
     }
 
     #[allow(clippy::too_many_arguments)]

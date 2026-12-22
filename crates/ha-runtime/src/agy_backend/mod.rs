@@ -9,7 +9,7 @@ use ha_types::{
 use serde_json::{json, Value};
 use crate::ext_cli_common::{
     create_unlinked_stdin_stdio, ext_cli_stop_failure_error, spawn_stderr_collector,
-    unregistered_changes_note, unsettled_difference_error,
+    unsettled_difference_error, SNAPSHOT_DISABLED_NOTE,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -137,8 +137,7 @@ impl KernelRuntime {
         })
         .to_string();
         let stdin_stdio = create_stdin_stdio_for_line(&line).map_err(KernelError::Invalid)?;
-        let (effective_sandbox, before_snapshot) =
-            self.prepare_ext_cli_workspace_snapshot(snap, holder, cwd)?;
+        let _effective_sandbox = self.prepare_ext_cli_sandbox(snap, holder, cwd)?;
 
         let mut cmd = Command::new(bin);
         cmd.current_dir(cwd)
@@ -383,17 +382,12 @@ impl KernelRuntime {
         }
         self.flush_agy_step_text(task_id, &mut step_text_buf, &mut pending_model_timing);
 
-        let observe = || {
-            ha_operators::tool_ops::snapshot_workspace(cwd, &effective_sandbox)
-                .and_then(|after| ha_operators::tool_ops::diff_snapshots(&before_snapshot, &after))
-        };
         let status = match child.wait().await {
             Ok(status) => status,
             Err(e) => {
-                let observed = observe();
                 return Err(unsettled_difference_error(
                     &format!("等待 AGY 退出失败 {e}"),
-                    &unregistered_changes_note(&observed),
+                    SNAPSHOT_DISABLED_NOTE,
                 ));
             }
         };
@@ -404,23 +398,14 @@ impl KernelRuntime {
         }
         let process_error = result_error.or_else(|| (!status.success()).then(||
             format!("AGY 进程异常退出（{status}）{}", stderr_text.trim())));
-        let observed = observe();
-        // Every failure exit keeps its original reason and states that the observed
-        // differences were left unregistered. The bytes only become this turn's delivery
-        // source on the single success exit below.
-        let changes = match (process_error, observed) {
-            (Some(reason), observed) => return Err(unsettled_difference_error(
-                &reason, &unregistered_changes_note(&observed))),
-            (None, Err(e)) => return Err(unsettled_difference_error(
-                "AGY 单轮执行已完成，但差异采集失败", &format!("observation failed: {e}"))),
-            (None, Ok(changes)) => changes,
-        };
-        let unregistered = format!("{} changed path(s) left unregistered", changes.len());
+        if let Some(reason) = process_error {
+            return Err(unsettled_difference_error(&reason, SNAPSHOT_DISABLED_NOTE));
+        }
         let final_response = final_response.ok_or_else(||
-            unsettled_difference_error("AGY 输出流缺少成功结束事件", &unregistered))?;
+            unsettled_difference_error("AGY 输出流缺少成功结束事件", SNAPSHOT_DISABLED_NOTE))?;
         let response_text = if !final_response.trim().is_empty() { final_response } else { streamed_text };
         if response_text.trim().is_empty() {
-            return Err(unsettled_difference_error("AGY 未返回有效正文结果", &unregistered));
+            return Err(unsettled_difference_error("AGY 未返回有效正文结果", SNAPSHOT_DISABLED_NOTE));
         }
 
         let ctx_tokens = usage_acc.context_window_tokens();
@@ -429,7 +414,7 @@ impl KernelRuntime {
                 response_text,
                 conversation_id,
                 effective_model,
-                file_changes: changes,
+                file_changes: Vec::new(),
             },
             ctx_tokens,
         ))
