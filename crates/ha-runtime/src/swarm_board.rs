@@ -3,7 +3,7 @@ use ha_operators::project_center_op::{
     evaluate_swarm_board_wake, evaluate_swarm_model_switch, is_board_interrupt_kind,
     SwarmBoardWakeAction, SwarmBoardWakeFacts, SwarmModelSwitchAction, SwarmModelSwitchFacts,
 };
-use ha_types::{KernelError, SubagentRole, TaskSnapshot, TaskStage, TaskStatus};
+use ha_types::{KernelError, TaskSnapshot, TaskStage, TaskStatus};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -78,17 +78,8 @@ pub(crate) fn parse_board_screenshots(text: &str) -> Vec<Value> {
 }
 
 fn role_tag_for_member(t: &TaskSnapshot, root_task_id: &str) -> &'static str {
-    if t.task_id == root_task_id {
-        "leader"
-    } else {
-        match t.subagent_role {
-            Some(SubagentRole::Worker) => "worker",
-            Some(SubagentRole::Reviewer) => "reviewer",
-            Some(SubagentRole::Auditor) => "auditor",
-            Some(SubagentRole::TechMaster) => "tech_master",
-            None => "lead",
-        }
-    }
+    let tag = ha_operators::runtime_policy_tables::swarm_member_role_tag(t.subagent_role);
+    if t.task_id == root_task_id { "leader" } else { tag }
 }
 
 fn task_matches_mention_list(t: &TaskSnapshot, root_task_id: &str, mentions: &[String]) -> bool {

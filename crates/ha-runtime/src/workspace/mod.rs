@@ -2,7 +2,7 @@
 //! `registry` loads and projects registry state; `sync` handles project synchronization.
 //! Bridges runtime state to files under the configured data root; configuration parsing
 //! remains in `ha-config` and journal-backed task state remains in `ha-store`.
-use crate::{AgentNode, KernelRuntime, ProjectNode, WorkspaceNode, WorkspaceRegistry};
+use crate::{KernelRuntime, ProjectNode, WorkspaceNode, WorkspaceRegistry};
 use ha_config::KernelRuntimeConfig;
 use ha_types::{
     AgentRuntimeStatus, KernelError, ProjectConcurrencyConfig, SandboxMode,

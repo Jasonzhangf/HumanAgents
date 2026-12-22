@@ -841,7 +841,10 @@ impl KernelRuntime {
             let st = self.state.read().unwrap_or_else(|e| e.into_inner());
             let mut oauth_map = HashMap::new();
             for e in st.provider_pool.values() {
-                if e.enabled && e.kind == "codex-oauth" {
+                if e.enabled
+                    && ha_operators::runtime_policy_tables::resolve_provider_discovery_kind(&e.kind)
+                        == ha_operators::runtime_policy_tables::ProviderDiscoveryKind::CodexOAuth
+                {
                     oauth_map.insert(e.id.clone(), self.codex_oauth_status(&e.id).authorized);
                 }
             }

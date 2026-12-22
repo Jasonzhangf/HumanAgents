@@ -2,7 +2,9 @@
 //! Runtime modules keep only IO/state binding and look up decisions here.
 
 use appsdk_table_engine::find_rule;
+use ha_types::{AgentNode, AgentRuntimeStatus, ConsoleAgentRole, SubagentRole};
 use crate::cluster_op::ClusterNodeRole;
+use crate::fsm::AgentSessionTaskScopeMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClusterLeaseTickAction {
@@ -113,4 +115,509 @@ pub fn ext_cli_session_policy(has_transient_prompt: bool) -> ExtCliSessionPolicy
         .expect("EXT_CLI_SESSION_POLICY_TABLE rules must be disjoint")
         .expect("EXT_CLI_SESSION_POLICY_TABLE must be exhaustive")
         .1
+}
+
+// ---------------------------------------------------------------------------
+// Workspace registry default agents, legacy naming and forbidden-role tables.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentSeedScope {
+    Global,
+    Project,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DefaultAgentSeedRow {
+    pub scope: AgentSeedScope,
+    pub role: &'static str,
+    pub project_role: Option<ConsoleAgentRole>,
+    pub singleton_key: Option<&'static str>,
+    pub name: &'static str,
+    pub report_channel: &'static str,
+    pub ensure_missing: bool,
+}
+
+// @table:decisions object=DefaultAgentSeed module=workspace_registry
+pub const DEFAULT_AGENT_SEED_TABLE: &[DefaultAgentSeedRow] = &[
+    DefaultAgentSeedRow {
+        scope: AgentSeedScope::Global,
+        role: "ceo",
+        project_role: Some(ConsoleAgentRole::Ceo),
+        singleton_key: None,
+        name: "CEO",
+        report_channel: "全局控制台",
+        ensure_missing: false,
+    },
+    DefaultAgentSeedRow {
+        scope: AgentSeedScope::Global,
+        role: "implicit",
+        project_role: Some(ConsoleAgentRole::Implicit),
+        singleton_key: None,
+        name: "后台编排",
+        report_channel: "CEO 内部执行队列",
+        ensure_missing: true,
+    },
+    DefaultAgentSeedRow {
+        scope: AgentSeedScope::Global,
+        role: "auditor",
+        project_role: Some(ConsoleAgentRole::Auditor),
+        singleton_key: None,
+        name: "深度审计 Auditor",
+        report_channel: "独立审计会话",
+        ensure_missing: true,
+    },
+    DefaultAgentSeedRow {
+        scope: AgentSeedScope::Global,
+        role: "tech_master",
+        project_role: Some(ConsoleAgentRole::TechMaster),
+        singleton_key: None,
+        name: "技术大师 TechMaster",
+        report_channel: "独立技术攻坚会话",
+        ensure_missing: true,
+    },
+    DefaultAgentSeedRow {
+        scope: AgentSeedScope::Global,
+        role: "patrol",
+        project_role: None,
+        singleton_key: Some(ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY),
+        name: "全局巡检 Agent",
+        report_channel: "全局双轨巡检通道",
+        ensure_missing: true,
+    },
+    DefaultAgentSeedRow {
+        scope: AgentSeedScope::Global,
+        role: "memory",
+        project_role: None,
+        singleton_key: Some(ha_types::DEFAULT_GLOBAL_MEMORY_AGENT_KEY),
+        name: "记忆 Agent",
+        report_channel: "全局串行记忆队列",
+        ensure_missing: true,
+    },
+    DefaultAgentSeedRow {
+        scope: AgentSeedScope::Project,
+        role: "explicit",
+        project_role: Some(ConsoleAgentRole::Explicit),
+        singleton_key: None,
+        name: "交互 Agent",
+        report_channel: "工作区主会话",
+        ensure_missing: false,
+    },
+    DefaultAgentSeedRow {
+        scope: AgentSeedScope::Project,
+        role: "implicit",
+        project_role: Some(ConsoleAgentRole::Implicit),
+        singleton_key: None,
+        name: "后台编排",
+        report_channel: "内部执行队列",
+        ensure_missing: false,
+    },
+    DefaultAgentSeedRow {
+        scope: AgentSeedScope::Project,
+        role: "auditor",
+        project_role: Some(ConsoleAgentRole::Auditor),
+        singleton_key: None,
+        name: "深度审计 Auditor",
+        report_channel: "独立审计会话",
+        ensure_missing: true,
+    },
+    DefaultAgentSeedRow {
+        scope: AgentSeedScope::Project,
+        role: "tech_master",
+        project_role: Some(ConsoleAgentRole::TechMaster),
+        singleton_key: None,
+        name: "技术大师 TechMaster",
+        report_channel: "独立技术攻坚会话",
+        ensure_missing: true,
+    },
+];
+
+impl DefaultAgentSeedRow {
+    pub fn agent_key(&self, project_id: &str) -> String {
+        match self.project_role {
+            Some(role) => ha_types::agent_key_for_project(project_id, role),
+            None => self.singleton_key.unwrap_or_default().to_string(),
+        }
+    }
+
+    pub fn to_agent_node(&self, project_id: &str) -> AgentNode {
+        AgentNode {
+            key: self.agent_key(project_id),
+            role: self.role.into(),
+            name: self.name.into(),
+            live: true,
+            runtime_status: Some(AgentRuntimeStatus::Idle),
+            live_task_count: 0,
+            report_channel: self.report_channel.into(),
+        }
+    }
+}
+
+struct LegacyAgentNameAliasRow {
+    role: &'static str,
+    legacy_name: &'static str,
+    canonical_name: &'static str,
+}
+
+// @table:decisions object=LegacyAgentNameAlias module=workspace_registry
+const LEGACY_AGENT_NAME_ALIAS_TABLE: &[LegacyAgentNameAliasRow] = &[
+    LegacyAgentNameAliasRow { role: "explicit", legacy_name: "显式 Agent", canonical_name: "交互 Agent" },
+    LegacyAgentNameAliasRow { role: "implicit", legacy_name: "隐式 Agent", canonical_name: "后台编排" },
+    LegacyAgentNameAliasRow { role: "implicit", legacy_name: "隐式编排 Agent", canonical_name: "后台编排" },
+    LegacyAgentNameAliasRow { role: "implicit", legacy_name: "隐式编排", canonical_name: "后台编排" },
+    LegacyAgentNameAliasRow { role: "implicit", legacy_name: "隐式 Leader", canonical_name: "后台编排" },
+    LegacyAgentNameAliasRow { role: "auditor", legacy_name: "Auditor", canonical_name: "深度审计 Auditor" },
+];
+
+// @table:decisions object=LegacyGlobalProjectName module=workspace_registry
+const LEGACY_GLOBAL_PROJECT_NAME_TABLE: &[(&str, &str)] = &[
+    ("全局 MVP 总控", ha_types::DEFAULT_GLOBAL_PROJECT_NAME),
+    ("全局总控", ha_types::DEFAULT_GLOBAL_PROJECT_NAME),
+];
+
+const LEGACY_GLOBAL_MIGRATION_ROLE_TABLE: &[&str] = &["ceo", "implicit", "memory", "patrol"];
+
+const PROJECT_FORBIDDEN_AGENT_ROLE_TABLE: &[&str] = &["memory", "patrol"];
+
+pub fn default_agent_nodes_for_project(project_id: &str, is_global: bool) -> Vec<AgentNode> {
+    let scope = if is_global { AgentSeedScope::Global } else { AgentSeedScope::Project };
+    DEFAULT_AGENT_SEED_TABLE
+        .iter()
+        .filter(|row| row.scope == scope)
+        .map(|row| row.to_agent_node(project_id))
+        .collect()
+}
+
+pub fn reconcile_default_agents(
+    agents: &mut Vec<AgentNode>,
+    project_id: &str,
+    is_global: bool,
+) -> bool {
+    let mut changed = false;
+    if !is_global {
+        let before = agents.len();
+        agents.retain(|a| {
+            !PROJECT_FORBIDDEN_AGENT_ROLE_TABLE.contains(&a.role.as_str())
+                && !ha_types::is_global_bg_singleton_agent_key(&a.key)
+        });
+        if agents.len() != before {
+            changed = true;
+        }
+    }
+    let scope = if is_global { AgentSeedScope::Global } else { AgentSeedScope::Project };
+    for seed in DEFAULT_AGENT_SEED_TABLE.iter().filter(|row| row.scope == scope) {
+        let key = seed.agent_key(project_id);
+        if let Some(existing) = agents.iter_mut().find(|a| a.key == key || a.role == seed.role) {
+            if let Some(alias) = find_rule(LEGACY_AGENT_NAME_ALIAS_TABLE, |row| {
+                row.role == seed.role && row.legacy_name == existing.name
+            })
+            .expect("LEGACY_AGENT_NAME_ALIAS_TABLE must be conflict-free")
+            {
+                existing.name = alias.canonical_name.into();
+                changed = true;
+            }
+        } else if seed.ensure_missing {
+            agents.push(seed.to_agent_node(project_id));
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub fn canonical_global_project_name(name: &str) -> Option<&'static str> {
+    find_rule(LEGACY_GLOBAL_PROJECT_NAME_TABLE, |row| row.0 == name)
+        .expect("LEGACY_GLOBAL_PROJECT_NAME_TABLE must be conflict-free")
+        .map(|row| row.1)
+}
+
+pub fn legacy_global_migration_role_suffixes() -> &'static [&'static str] {
+    LEGACY_GLOBAL_MIGRATION_ROLE_TABLE
+}
+
+// ---------------------------------------------------------------------------
+// Chat session default/placeholder title table.
+// ---------------------------------------------------------------------------
+
+// @table:decisions object=ChatSessionDefaultTitle module=chat_sessions
+const CHAT_SESSION_DEFAULT_TITLE_TABLE: &[(Option<bool>, Option<bool>, &str)] = &[
+    (Some(true), None, "主会话"),
+    (Some(false), Some(true), "子会话"),
+    (Some(false), Some(false), "新会话"),
+];
+
+pub fn default_chat_session_title(is_main: bool, is_sub_session: bool) -> &'static str {
+    let refs = CHAT_SESSION_DEFAULT_TITLE_TABLE.iter().collect::<Vec<_>>();
+    let row = appsdk_table_engine::decide(
+        &refs,
+        appsdk_table_engine::Mode::Ordered,
+        |(main, sub, _)| {
+            main.map_or(true, |v| v == is_main) && sub.map_or(true, |v| v == is_sub_session)
+        },
+        |row| Ok(*row),
+    )
+    .expect("CHAT_SESSION_DEFAULT_TITLE_TABLE evaluation failed")
+    .into_iter()
+    .next()
+    .expect("CHAT_SESSION_DEFAULT_TITLE_TABLE covers every session kind");
+    row.2
+}
+
+const CHAT_SESSION_PLACEHOLDER_TITLE_TABLE: &[&str] = &["", "主会话", "子会话", "新会话", "默认会话"];
+
+pub fn is_placeholder_chat_session_title(title: &str) -> bool {
+    CHAT_SESSION_PLACEHOLDER_TITLE_TABLE.contains(&title.trim())
+}
+
+// ---------------------------------------------------------------------------
+// Swarm board member role tag table.
+// ---------------------------------------------------------------------------
+
+// @table:decisions object=SwarmMemberRoleTag module=swarm_board
+const SWARM_MEMBER_ROLE_TAG_TABLE: &[(Option<SubagentRole>, &str)] = &[
+    (Some(SubagentRole::Worker), "worker"),
+    (Some(SubagentRole::Reviewer), "reviewer"),
+    (Some(SubagentRole::Auditor), "auditor"),
+    (Some(SubagentRole::TechMaster), "tech_master"),
+    (None, "lead"),
+];
+
+pub fn swarm_member_role_tag(subagent_role: Option<SubagentRole>) -> &'static str {
+    find_rule(SWARM_MEMBER_ROLE_TAG_TABLE, |(role, _)| *role == subagent_role)
+        .expect("SWARM_MEMBER_ROLE_TAG_TABLE must be conflict-free")
+        .expect("SWARM_MEMBER_ROLE_TAG_TABLE covers every subagent role")
+        .1
+}
+
+// ---------------------------------------------------------------------------
+// Embedded ego-browser operation and human-input script tables.
+// ---------------------------------------------------------------------------
+
+struct EgoBrowserOpScriptRow {
+    op: &'static str,
+    needs_page: bool,
+    body: &'static str,
+}
+
+// @table:decisions object=EgoBrowserOpScript module=browser_bridge
+const EGO_BROWSER_OP_SCRIPT_TABLE: &[EgoBrowserOpScriptRow] = &[
+    EgoBrowserOpScriptRow {
+        op: "close",
+        needs_page: false,
+        body: r#"if (page) { await page.close(); } await task.finish({ keep: [] }); return { close: true };"#,
+    },
+    EgoBrowserOpScriptRow {
+        op: "open",
+        needs_page: true,
+        body: r#"if (targetUrl) { await page.goto(targetUrl, { timeout: timeoutMs }); } return { snapshot: await page.snapshot() };"#,
+    },
+    EgoBrowserOpScriptRow {
+        op: "navigate",
+        needs_page: true,
+        body: r#"if (targetUrl) { await page.goto(targetUrl, { timeout: timeoutMs }); } return { snapshot: await page.snapshot() };"#,
+    },
+    EgoBrowserOpScriptRow {
+        op: "snapshot",
+        needs_page: true,
+        body: r#"return { snapshot: await page.snapshot() };"#,
+    },
+    EgoBrowserOpScriptRow {
+        op: "click",
+        needs_page: true,
+        body: r#"if (!selector) throw new Error("click requires selector"); await page.click(selector, { timeout: timeoutMs }); return { snapshot: await page.snapshot() };"#,
+    },
+    EgoBrowserOpScriptRow {
+        op: "fill",
+        needs_page: true,
+        body: r#"if (!selector) throw new Error("fill requires selector"); await page.fill(selector, fillText ?? "", { timeout: timeoutMs }); return { snapshot: await page.snapshot() };"#,
+    },
+    EgoBrowserOpScriptRow {
+        op: "extract",
+        needs_page: true,
+        body: r#"if (evalScript) { const res = await page.evaluate(evalScript); return { text: typeof res === "string" ? res : JSON.stringify(res) }; } return { text: await page.evaluate(() => document.body ? document.body.innerText.slice(0, 16000) : "") };"#,
+    },
+    EgoBrowserOpScriptRow {
+        op: "screenshot",
+        needs_page: true,
+        body: r#"if (shotPath) { await page.screenshot({ path: shotPath }); return { screenshotPath: shotPath }; } await page.screenshot(); return {};"#,
+    },
+    EgoBrowserOpScriptRow {
+        op: "wait",
+        needs_page: true,
+        body: r#"if (selector) { await page.waitForSelector(selector, { timeout: timeoutMs }); } else if (targetUrl) { await page.waitForURL(targetUrl, { timeout: timeoutMs }); } else { await page.waitForTimeout(Math.min(timeoutMs, 10000)); } return { snapshot: await page.snapshot() };"#,
+    },
+];
+
+pub fn build_ego_handlers_js() -> String {
+    EGO_BROWSER_OP_SCRIPT_TABLE
+        .iter()
+        .map(|row| {
+            format!(
+                "  {:?}: {{ needsPage: {}, run: async (ctx) => {{ const {{ page, task, targetUrl, selector, fillText, evalScript, timeoutMs, shotPath }} = ctx; {} }} }},",
+                row.op, row.needs_page, row.body
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+struct BrowserHumanInputScriptRow {
+    kind: &'static str,
+    body: &'static str,
+}
+
+// @table:decisions object=BrowserHumanInputScript module=browser_bridge
+const BROWSER_HUMAN_INPUT_SCRIPT_TABLE: &[BrowserHumanInputScriptRow] = &[
+    BrowserHumanInputScriptRow {
+        kind: "click",
+        body: r#"await page.mouse.click(ev.x, ev.y, { button: ev.button || "left", clickCount: ev.clickCount || 1 });"#,
+    },
+    BrowserHumanInputScriptRow {
+        kind: "move",
+        body: r#"await page.mouse.move(ev.x, ev.y);"#,
+    },
+    BrowserHumanInputScriptRow {
+        kind: "wheel",
+        body: r#"await page.mouse.move(ev.x, ev.y); await page.mouse.wheel(ev.deltaX || 0, ev.deltaY || 0);"#,
+    },
+    BrowserHumanInputScriptRow {
+        kind: "insert_text",
+        body: r#"await page.keyboard.insertText(ev.text || "");"#,
+    },
+    BrowserHumanInputScriptRow {
+        kind: "key",
+        body: r#"await page.keyboard.press(ev.key || "Enter");"#,
+    },
+    BrowserHumanInputScriptRow {
+        kind: "navigate",
+        body: r#"await page.goto(ev.url, { timeout: 20000 });"#,
+    },
+    BrowserHumanInputScriptRow {
+        kind: "back",
+        body: r#"await page.evaluate(() => history.back());"#,
+    },
+    BrowserHumanInputScriptRow {
+        kind: "forward",
+        body: r#"await page.evaluate(() => history.forward());"#,
+    },
+    BrowserHumanInputScriptRow {
+        kind: "reload",
+        body: r#"await page.reload({ timeout: 20000 });"#,
+    },
+];
+
+pub fn build_human_input_handlers_js() -> String {
+    BROWSER_HUMAN_INPUT_SCRIPT_TABLE
+        .iter()
+        .map(|row| format!("  {:?}: async (page, ev) => {{ {} }},", row.kind, row.body))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// ---------------------------------------------------------------------------
+// Agent task project-scope policy table.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentTaskProjectScopePolicy {
+    GlobalProject,
+    None,
+    ProjectFromKey,
+    KeyPrefix,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AgentTaskProjectScopeRule {
+    role: Option<ConsoleAgentRole>,
+    mode: Option<AgentSessionTaskScopeMode>,
+    policy: AgentTaskProjectScopePolicy,
+}
+
+// @table:decisions object=AgentTaskProjectScope module=workspace_tables
+const AGENT_TASK_PROJECT_SCOPE_TABLE: &[AgentTaskProjectScopeRule] = &[
+    AgentTaskProjectScopeRule {
+        role: Some(ConsoleAgentRole::Ceo),
+        mode: None,
+        policy: AgentTaskProjectScopePolicy::GlobalProject,
+    },
+    AgentTaskProjectScopeRule {
+        role: Some(ConsoleAgentRole::Memory),
+        mode: None,
+        policy: AgentTaskProjectScopePolicy::None,
+    },
+    AgentTaskProjectScopeRule {
+        role: Some(ConsoleAgentRole::Patrol),
+        mode: None,
+        policy: AgentTaskProjectScopePolicy::None,
+    },
+    AgentTaskProjectScopeRule {
+        role: None,
+        mode: Some(AgentSessionTaskScopeMode::ProjectHub),
+        policy: AgentTaskProjectScopePolicy::ProjectFromKey,
+    },
+    AgentTaskProjectScopeRule {
+        role: None,
+        mode: None,
+        policy: AgentTaskProjectScopePolicy::KeyPrefix,
+    },
+];
+
+pub fn resolve_agent_task_scoped_project(
+    agent_key: &str,
+    mode: AgentSessionTaskScopeMode,
+) -> Option<String> {
+    let role = ConsoleAgentRole::from_agent_key(agent_key);
+    let policy = appsdk_table_engine::decide(
+        AGENT_TASK_PROJECT_SCOPE_TABLE,
+        appsdk_table_engine::Mode::Ordered,
+        |r| {
+            r.role.is_none_or(|expected| expected == role)
+                && r.mode.is_none_or(|expected| expected == mode)
+        },
+        |r| Ok(r.policy),
+    )
+    .expect("AGENT_TASK_PROJECT_SCOPE_TABLE evaluation failed")
+    .into_iter()
+    .next()
+    .expect("AGENT_TASK_PROJECT_SCOPE_TABLE is total");
+    match policy {
+        AgentTaskProjectScopePolicy::GlobalProject => Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()),
+        AgentTaskProjectScopePolicy::None => None,
+        AgentTaskProjectScopePolicy::ProjectFromKey => Some(ha_types::project_id_from_agent_key(agent_key).to_string()),
+        AgentTaskProjectScopePolicy::KeyPrefix => agent_key.split_once(':').map(|(p, _)| p.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Provider discovery/probe/quota kind classification table.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderDiscoveryKind {
+    CodexOAuth,
+    Agy,
+    Pi,
+    Http,
+}
+
+struct ProviderDiscoveryKindRule {
+    aliases: &'static [&'static str],
+    kind: ProviderDiscoveryKind,
+}
+
+// @table:decisions object=ProviderDiscoveryKind module=provider_discovery
+const PROVIDER_DISCOVERY_KIND_TABLE: &[ProviderDiscoveryKindRule] = &[
+    ProviderDiscoveryKindRule { aliases: &["codex-oauth", "codex"], kind: ProviderDiscoveryKind::CodexOAuth },
+    ProviderDiscoveryKindRule { aliases: &["agy"], kind: ProviderDiscoveryKind::Agy },
+    ProviderDiscoveryKindRule { aliases: &["pi"], kind: ProviderDiscoveryKind::Pi },
+    ProviderDiscoveryKindRule { aliases: &["http"], kind: ProviderDiscoveryKind::Http },
+];
+
+pub fn resolve_provider_discovery_kind(raw: &str) -> ProviderDiscoveryKind {
+    let normalized = raw.trim().to_ascii_lowercase();
+    find_rule(PROVIDER_DISCOVERY_KIND_TABLE, |rule| {
+        rule.aliases.iter().any(|alias| *alias == normalized)
+    })
+    .expect("PROVIDER_DISCOVERY_KIND_TABLE aliases must be unique")
+    .map(|rule| rule.kind)
+    .unwrap_or(ProviderDiscoveryKind::Http)
 }

@@ -112,7 +112,7 @@ pub(crate) fn rehydrate_boot_inbox_items(
     let mut inbox_requeued_orphan_claims = 0usize;
     let mut dirty = false;
     for it in items.iter_mut() {
-        if !matches!(it.status, InboxItemStatus::Queued | InboxItemStatus::Claimed) {
+        if !ha_operators::fsm::is_inbox_active(it.status) {
             continue;
         }
         let ref_task_terminal = it
@@ -137,37 +137,35 @@ pub(crate) fn rehydrate_boot_inbox_items(
             }
             continue;
         }
-        if it.status == InboxItemStatus::Claimed {
-            let claimer_alive = it
-                .claimed_by_task_id
-                .as_deref()
-                .map(|cid| {
-                    live_or_resuming_task_ids.contains(cid)
-                        || resuming_task_ids.contains(cid)
-                        || paused_ids.contains(cid)
-                })
-                .unwrap_or(false);
-            let ref_task_alive = it
-                .ref_task_id
-                .as_deref()
-                .map(|tid| {
-                    live_or_resuming_task_ids.contains(tid)
-                        || resuming_task_ids.contains(tid)
-                        || paused_ids.contains(tid)
-                })
-                .unwrap_or(false);
-            if !claimer_alive && !ref_task_alive {
-                if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
-                    it.status,
-                    ha_operators::fsm::InboxOp::Release,
-                ) {
-                    it.status = next_st;
-                    it.claimed_by_task_id = None;
-                    it.claimed_at = None;
-                    it.updated_at = now.to_string();
-                    inbox_requeued_orphan_claims += 1;
-                    dirty = true;
-                }
+        let claimer_alive = it
+            .claimed_by_task_id
+            .as_deref()
+            .map(|cid| {
+                live_or_resuming_task_ids.contains(cid)
+                    || resuming_task_ids.contains(cid)
+                    || paused_ids.contains(cid)
+            })
+            .unwrap_or(false);
+        let ref_task_alive = it
+            .ref_task_id
+            .as_deref()
+            .map(|tid| {
+                live_or_resuming_task_ids.contains(tid)
+                    || resuming_task_ids.contains(tid)
+                    || paused_ids.contains(tid)
+            })
+            .unwrap_or(false);
+        if ha_operators::fsm::should_reclaim_stale_claimed(it.status, claimer_alive || ref_task_alive) {
+            if let Ok(next_st) = ha_operators::fsm::evaluate_inbox_transition(
+                it.status,
+                ha_operators::fsm::InboxOp::Release,
+            ) {
+                it.status = next_st;
+                it.claimed_by_task_id = None;
+                it.claimed_at = None;
+                it.updated_at = now.to_string();
+                inbox_requeued_orphan_claims += 1;
+                dirty = true;
             }
         }
     }
@@ -308,11 +306,7 @@ impl KernelRuntime {
                         .map(|ak| it.target_agent_key == ak)
                         .unwrap_or(true)
                         && category.map(|c| it.category == c).unwrap_or(true)
-                        && (include_done
-                            || matches!(
-                                it.status,
-                                InboxItemStatus::Queued | InboxItemStatus::Claimed
-                            ))
+                        && (include_done || ha_operators::fsm::is_inbox_active(it.status))
                 })
                 .cloned()
                 .collect()
@@ -368,7 +362,7 @@ impl KernelRuntime {
                     it.claimed_at = Some(now.clone());
                     it.updated_at = now.clone();
                     claimed.push(it.clone());
-                } else if it.status == InboxItemStatus::Claimed {
+                } else if ha_operators::fsm::is_inbox_active(it.status) {
                     claimed.push(it.clone());
                 }
             }

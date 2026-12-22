@@ -187,7 +187,7 @@ pub struct ClusterState {
     pub pending_outbox: Vec<PendingClusterOutboxItem>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClusterEnvelopeKind {
     NodeOnline,
@@ -332,6 +332,160 @@ pub fn evaluate_lease_timeout(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ClusterEnvelopeKindPolicyRow {
+    kind: ClusterEnvelopeKind,
+    is_leadership: bool,
+}
+
+// @table:decisions object=ClusterEnvelopeKindPolicy module=cluster_op
+const CLUSTER_ENVELOPE_KIND_POLICY_TABLE: &[ClusterEnvelopeKindPolicyRow] = &[
+    ClusterEnvelopeKindPolicyRow { kind: ClusterEnvelopeKind::NodeOnline, is_leadership: false },
+    ClusterEnvelopeKindPolicyRow { kind: ClusterEnvelopeKind::CeoHeartbeat, is_leadership: true },
+    ClusterEnvelopeKindPolicyRow { kind: ClusterEnvelopeKind::CeoElect, is_leadership: true },
+    ClusterEnvelopeKindPolicyRow { kind: ClusterEnvelopeKind::CeoHandover, is_leadership: true },
+    ClusterEnvelopeKindPolicyRow { kind: ClusterEnvelopeKind::InfraSyncSnapshot, is_leadership: false },
+];
+
+fn is_leadership_envelope_kind(kind: ClusterEnvelopeKind) -> bool {
+    appsdk_table_engine::find_rule(CLUSTER_ENVELOPE_KIND_POLICY_TABLE, |r| r.kind == kind)
+        .expect("CLUSTER_ENVELOPE_KIND_POLICY_TABLE must be conflict-free")
+        .expect("CLUSTER_ENVELOPE_KIND_POLICY_TABLE covers every ClusterEnvelopeKind")
+        .is_leadership
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClusterEpochRelation {
+    Less,
+    Equal,
+    Greater,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClusterLeadershipApplyAction {
+    None,
+    RejectStaleEpoch,
+    ApplyRemoteCeoFsm,
+    AdoptSameEpochCeo,
+    TieBreakDemoteFsm,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ClusterLeadershipDecisionRow {
+    is_leadership: bool,
+    epoch_relation: Option<ClusterEpochRelation>,
+    peer_claims_ceo: Option<bool>,
+    local_role: Option<ClusterNodeRole>,
+    incoming_node_higher: Option<bool>,
+    action: ClusterLeadershipApplyAction,
+}
+
+// @table:decisions object=ClusterLeadershipDecision module=cluster_op
+const CLUSTER_LEADERSHIP_DECISION_TABLE: &[ClusterLeadershipDecisionRow] = &[
+    ClusterLeadershipDecisionRow {
+        is_leadership: false,
+        epoch_relation: None,
+        peer_claims_ceo: None,
+        local_role: None,
+        incoming_node_higher: None,
+        action: ClusterLeadershipApplyAction::None,
+    },
+    ClusterLeadershipDecisionRow {
+        is_leadership: true,
+        epoch_relation: Some(ClusterEpochRelation::Less),
+        peer_claims_ceo: None,
+        local_role: None,
+        incoming_node_higher: None,
+        action: ClusterLeadershipApplyAction::RejectStaleEpoch,
+    },
+    ClusterLeadershipDecisionRow {
+        is_leadership: true,
+        epoch_relation: None,
+        peer_claims_ceo: Some(false),
+        local_role: None,
+        incoming_node_higher: None,
+        action: ClusterLeadershipApplyAction::None,
+    },
+    ClusterLeadershipDecisionRow {
+        is_leadership: true,
+        epoch_relation: Some(ClusterEpochRelation::Greater),
+        peer_claims_ceo: Some(true),
+        local_role: None,
+        incoming_node_higher: None,
+        action: ClusterLeadershipApplyAction::ApplyRemoteCeoFsm,
+    },
+    ClusterLeadershipDecisionRow {
+        is_leadership: true,
+        epoch_relation: Some(ClusterEpochRelation::Equal),
+        peer_claims_ceo: Some(true),
+        local_role: Some(ClusterNodeRole::LocalPresident),
+        incoming_node_higher: None,
+        action: ClusterLeadershipApplyAction::AdoptSameEpochCeo,
+    },
+    ClusterLeadershipDecisionRow {
+        is_leadership: true,
+        epoch_relation: Some(ClusterEpochRelation::Equal),
+        peer_claims_ceo: Some(true),
+        local_role: Some(ClusterNodeRole::ActiveCeo),
+        incoming_node_higher: Some(true),
+        action: ClusterLeadershipApplyAction::TieBreakDemoteFsm,
+    },
+    ClusterLeadershipDecisionRow {
+        is_leadership: true,
+        epoch_relation: Some(ClusterEpochRelation::Equal),
+        peer_claims_ceo: Some(true),
+        local_role: Some(ClusterNodeRole::ActiveCeo),
+        incoming_node_higher: Some(false),
+        action: ClusterLeadershipApplyAction::None,
+    },
+];
+
+fn resolve_cluster_leadership_action(
+    env: &ClusterEnvelope,
+    state: &ClusterState,
+    is_leadership: bool,
+) -> ClusterLeadershipApplyAction {
+    let epoch_relation = match env.lease_epoch.cmp(&state.lease_epoch) {
+        std::cmp::Ordering::Less => ClusterEpochRelation::Less,
+        std::cmp::Ordering::Equal => ClusterEpochRelation::Equal,
+        std::cmp::Ordering::Greater => ClusterEpochRelation::Greater,
+    };
+    let peer_claims_ceo = env.role.unwrap_or(ClusterNodeRole::ActiveCeo) == ClusterNodeRole::ActiveCeo;
+    let incoming_node_higher = env.from_node_id > state.local_node_id;
+    let refs = CLUSTER_LEADERSHIP_DECISION_TABLE.iter().collect::<Vec<_>>();
+    appsdk_table_engine::decide(
+        &refs,
+        appsdk_table_engine::Mode::Ordered,
+        |r| {
+            r.is_leadership == is_leadership
+                && r.epoch_relation.map_or(true, |v| v == epoch_relation)
+                && r.peer_claims_ceo.map_or(true, |v| v == peer_claims_ceo)
+                && r.local_role.map_or(true, |v| v == state.role)
+                && r.incoming_node_higher.map_or(true, |v| v == incoming_node_higher)
+        },
+        |r| Ok(*r),
+    )
+    .expect("CLUSTER_LEADERSHIP_DECISION_TABLE evaluation failed")
+    .into_iter()
+    .next()
+    .expect("CLUSTER_LEADERSHIP_DECISION_TABLE is total")
+    .action
+}
+
+fn cluster_node_to_fsm_role(role: ClusterNodeRole) -> crate::fsm::ClusterRoleState {
+    match role {
+        ClusterNodeRole::ActiveCeo => crate::fsm::ClusterRoleState::ActiveCeo,
+        ClusterNodeRole::LocalPresident => crate::fsm::ClusterRoleState::LocalPresident,
+    }
+}
+
+fn cluster_fsm_role_to_node(role: crate::fsm::ClusterRoleState) -> ClusterNodeRole {
+    match role {
+        crate::fsm::ClusterRoleState::ActiveCeo => ClusterNodeRole::ActiveCeo,
+        crate::fsm::ClusterRoleState::LocalPresident => ClusterNodeRole::LocalPresident,
+    }
+}
+
 /// Applies an incoming `ha.infra.sync.v1` envelope deterministically:
 /// - Rejects stale-epoch leadership/handover/heartbeat messages from split-brain old CEOs.
 /// - Immediately demotes a local `ActiveCeo` to `LocalPresident` when a higher `lease_epoch`
@@ -347,13 +501,7 @@ pub fn apply_cluster_envelope(
         return EnvelopeApplyOutcome::IgnoredSelf;
     }
 
-    let is_leadership_msg = matches!(
-        env.kind,
-        ClusterEnvelopeKind::CeoHeartbeat
-            | ClusterEnvelopeKind::CeoElect
-            | ClusterEnvelopeKind::CeoHandover
-    );
-
+    let is_leadership_msg = is_leadership_envelope_kind(env.kind);
     if is_leadership_msg && !is_valid_epoch(env.lease_epoch, state.lease_epoch) {
         return EnvelopeApplyOutcome::RejectedStaleEpoch {
             current_epoch: state.lease_epoch,
@@ -362,14 +510,16 @@ pub fn apply_cluster_envelope(
     }
 
     let mut demoted_to_president = false;
-    if is_leadership_msg {
-        let peer_claims_ceo = env.role.unwrap_or(ClusterNodeRole::ActiveCeo)
-            == ClusterNodeRole::ActiveCeo;
-        if peer_claims_ceo {
-            let current_role = match state.role {
-                ClusterNodeRole::ActiveCeo => crate::fsm::ClusterRoleState::ActiveCeo,
-                ClusterNodeRole::LocalPresident => crate::fsm::ClusterRoleState::LocalPresident,
+    match resolve_cluster_leadership_action(env, state, is_leadership_msg) {
+        ClusterLeadershipApplyAction::None => {}
+        ClusterLeadershipApplyAction::RejectStaleEpoch => {
+            return EnvelopeApplyOutcome::RejectedStaleEpoch {
+                current_epoch: state.lease_epoch,
+                incoming_epoch: env.lease_epoch,
             };
+        }
+        ClusterLeadershipApplyAction::ApplyRemoteCeoFsm => {
+            let current_role = cluster_node_to_fsm_role(state.role);
             let decision = crate::fsm::evaluate_cluster_lease_transition(
                 current_role,
                 state.lease_epoch,
@@ -378,41 +528,30 @@ pub fn apply_cluster_envelope(
                 },
             );
             if decision.changed {
-                if state.role == ClusterNodeRole::ActiveCeo
-                    && decision.next_role == crate::fsm::ClusterRoleState::LocalPresident
-                {
-                    demoted_to_president = true;
-                }
-                state.role = match decision.next_role {
-                    crate::fsm::ClusterRoleState::ActiveCeo => ClusterNodeRole::ActiveCeo,
-                    crate::fsm::ClusterRoleState::LocalPresident => ClusterNodeRole::LocalPresident,
-                };
+                demoted_to_president = state.role == ClusterNodeRole::ActiveCeo
+                    && decision.next_role == crate::fsm::ClusterRoleState::LocalPresident;
+                state.role = cluster_fsm_role_to_node(decision.next_role);
                 state.lease_epoch = decision.next_epoch;
                 state.active_ceo_node_id = Some(env.from_node_id.clone());
                 state.last_ceo_heartbeat_ms = now_ms;
-            } else if env.lease_epoch == state.lease_epoch
-                && state.role == ClusterNodeRole::LocalPresident
-            {
-                state.active_ceo_node_id = Some(env.from_node_id.clone());
-                state.last_ceo_heartbeat_ms = now_ms;
-            } else if env.lease_epoch == state.lease_epoch
-                && state.role == ClusterNodeRole::ActiveCeo
-                && env.from_node_id > state.local_node_id
-            {
-                // Deterministic tie-break on equal epoch: higher node_id wins, lower demotes via FSM
-                let demote = crate::fsm::evaluate_cluster_lease_transition(
-                    current_role,
-                    state.lease_epoch,
-                    crate::fsm::ClusterLeaseEvent::ManualDemote,
-                );
-                demoted_to_president = demote.changed;
-                state.role = match demote.next_role {
-                    crate::fsm::ClusterRoleState::ActiveCeo => ClusterNodeRole::ActiveCeo,
-                    crate::fsm::ClusterRoleState::LocalPresident => ClusterNodeRole::LocalPresident,
-                };
-                state.active_ceo_node_id = Some(env.from_node_id.clone());
-                state.last_ceo_heartbeat_ms = now_ms;
             }
+        }
+        ClusterLeadershipApplyAction::AdoptSameEpochCeo => {
+            state.active_ceo_node_id = Some(env.from_node_id.clone());
+            state.last_ceo_heartbeat_ms = now_ms;
+        }
+        ClusterLeadershipApplyAction::TieBreakDemoteFsm => {
+            let current_role = cluster_node_to_fsm_role(state.role);
+            let demote = crate::fsm::evaluate_cluster_lease_transition(
+                current_role,
+                state.lease_epoch,
+                crate::fsm::ClusterLeaseEvent::ManualDemote,
+            );
+            demoted_to_president = demote.changed;
+            state.role = cluster_fsm_role_to_node(demote.next_role);
+            state.lease_epoch = demote.next_epoch;
+            state.active_ceo_node_id = Some(env.from_node_id.clone());
+            state.last_ceo_heartbeat_ms = now_ms;
         }
     }
 

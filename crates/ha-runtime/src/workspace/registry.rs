@@ -385,104 +385,27 @@ impl KernelRuntime {
     }
 }
 
+fn migrate_legacy_global_chat_and_agent_files(cfg: &KernelRuntimeConfig) {
+    for role_suffix in ha_operators::runtime_policy_tables::legacy_global_migration_role_suffixes() {
+        let old_chat = cfg.data_root.join("chat").join(format!("{}_{role_suffix}.jsonl", ha_types::LEGACY_GLOBAL_PROJECT_ID));
+        let new_chat = cfg.data_root.join("chat").join(format!("{DEFAULT_GLOBAL_PROJECT_ID}_{role_suffix}.jsonl"));
+        if old_chat.exists() && !new_chat.exists() {
+            if let Err(err) = std::fs::rename(&old_chat, &new_chat) {
+                eprintln!("[ha-runtime][workspace] migrate legacy chat {} -> {} failed: {err}", old_chat.display(), new_chat.display());
+            }
+        }
+        let old_agent_dir = cfg.data_root.join("agents").join(format!("{}_{role_suffix}", ha_types::LEGACY_GLOBAL_PROJECT_ID));
+        let new_agent_dir = cfg.data_root.join("agents").join(format!("{DEFAULT_GLOBAL_PROJECT_ID}_{role_suffix}"));
+        if old_agent_dir.exists() && !new_agent_dir.exists() {
+            if let Err(err) = std::fs::rename(&old_agent_dir, &new_agent_dir) {
+                eprintln!("[ha-runtime][workspace] migrate legacy agent dir {} -> {} failed: {err}", old_agent_dir.display(), new_agent_dir.display());
+            }
+        }
+    }
+}
+
 pub(crate) fn make_project(id: &str, name: &str, cwd: &str, is_global: bool) -> ProjectNode {
-    let agents = if is_global {
-        vec![
-            AgentNode {
-                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Ceo),
-                role: "ceo".into(),
-                name: "CEO".into(),
-                live: true,
-                runtime_status: Some(AgentRuntimeStatus::Idle),
-                live_task_count: 0,
-                report_channel: "全局控制台".into(),
-            },
-            AgentNode {
-                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Implicit),
-                role: "implicit".into(),
-                name: "后台编排".into(),
-                live: true,
-                runtime_status: Some(AgentRuntimeStatus::Idle),
-                live_task_count: 0,
-                report_channel: "CEO 内部执行队列".into(),
-            },
-            AgentNode {
-                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Auditor),
-                role: "auditor".into(),
-                name: "深度审计 Auditor".into(),
-                live: true,
-                runtime_status: Some(AgentRuntimeStatus::Idle),
-                live_task_count: 0,
-                report_channel: "独立审计会话".into(),
-            },
-            AgentNode {
-                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::TechMaster),
-                role: "tech_master".into(),
-                name: "技术大师 TechMaster".into(),
-                live: true,
-                runtime_status: Some(AgentRuntimeStatus::Idle),
-                live_task_count: 0,
-                report_channel: "独立技术攻坚会话".into(),
-            },
-            AgentNode {
-                key: ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.into(),
-                role: "patrol".into(),
-                name: "全局巡检 Agent".into(),
-                live: true,
-                runtime_status: Some(AgentRuntimeStatus::Idle),
-                live_task_count: 0,
-                report_channel: "全局双轨巡检通道".into(),
-            },
-            AgentNode {
-                key: ha_types::DEFAULT_GLOBAL_MEMORY_AGENT_KEY.into(),
-                role: "memory".into(),
-                name: "记忆 Agent".into(),
-                live: true,
-                runtime_status: Some(AgentRuntimeStatus::Idle),
-                live_task_count: 0,
-                report_channel: "全局串行记忆队列".into(),
-            },
-        ]
-    } else {
-        vec![
-            AgentNode {
-                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Explicit),
-                role: "explicit".into(),
-                name: "交互 Agent".into(),
-                live: true,
-                runtime_status: Some(AgentRuntimeStatus::Idle),
-                live_task_count: 0,
-                report_channel: "工作区主会话".into(),
-            },
-            AgentNode {
-                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Implicit),
-                role: "implicit".into(),
-                name: "后台编排".into(),
-                live: true,
-                runtime_status: Some(AgentRuntimeStatus::Idle),
-                live_task_count: 0,
-                report_channel: "内部执行队列".into(),
-            },
-            AgentNode {
-                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::Auditor),
-                role: "auditor".into(),
-                name: "深度审计 Auditor".into(),
-                live: true,
-                runtime_status: Some(AgentRuntimeStatus::Idle),
-                live_task_count: 0,
-                report_channel: "独立审计会话".into(),
-            },
-            AgentNode {
-                key: ha_types::agent_key_for_project(id, ha_types::ConsoleAgentRole::TechMaster),
-                role: "tech_master".into(),
-                name: "技术大师 TechMaster".into(),
-                live: true,
-                runtime_status: Some(AgentRuntimeStatus::Idle),
-                live_task_count: 0,
-                report_channel: "独立技术攻坚会话".into(),
-            },
-        ]
-    };
+    let agents = ha_operators::runtime_policy_tables::default_agent_nodes_for_project(id, is_global);
     ProjectNode {
         id: id.into(),
         name: name.into(),
@@ -535,163 +458,20 @@ pub(crate) fn load_or_init_workspaces(cfg: &KernelRuntimeConfig) -> WorkspaceReg
                                 a.key = format!("{DEFAULT_GLOBAL_PROJECT_ID}:{rest}");
                             }
                         }
-                        // Smoothly migrate legacy global chat & agent files on disk if target does not exist.
-                        for role_suffix in ["ceo", "implicit", "memory", "patrol"] {
-                            let old_chat = cfg.data_root.join("chat").join(format!("{}_{role_suffix}.jsonl", ha_types::LEGACY_GLOBAL_PROJECT_ID));
-                            let new_chat = cfg.data_root.join("chat").join(format!("{DEFAULT_GLOBAL_PROJECT_ID}_{role_suffix}.jsonl"));
-                            if old_chat.exists() && !new_chat.exists() {
-                                if let Err(err) = std::fs::rename(&old_chat, &new_chat) {
-                                    eprintln!("[ha-runtime][workspace] migrate legacy chat {} -> {} failed: {err}", old_chat.display(), new_chat.display());
-                                }
-                            }
-                            let old_agent_dir = cfg.data_root.join("agents").join(format!("{}_{role_suffix}", ha_types::LEGACY_GLOBAL_PROJECT_ID));
-                            let new_agent_dir = cfg.data_root.join("agents").join(format!("{DEFAULT_GLOBAL_PROJECT_ID}_{role_suffix}"));
-                            if old_agent_dir.exists() && !new_agent_dir.exists() {
-                                if let Err(err) = std::fs::rename(&old_agent_dir, &new_agent_dir) {
-                                    eprintln!("[ha-runtime][workspace] migrate legacy agent dir {} -> {} failed: {err}", old_agent_dir.display(), new_agent_dir.display());
-                                }
-                            }
-                        }
+                        migrate_legacy_global_chat_and_agent_files(cfg);
                         migrated = true;
                     }
-                    if p.name == "全局 MVP 总控" || p.name == "全局总控" {
-                        p.name = ha_types::DEFAULT_GLOBAL_PROJECT_NAME.into();
+                    if let Some(canonical_name) = ha_operators::runtime_policy_tables::canonical_global_project_name(&p.name) {
+                        p.name = canonical_name.into();
                         migrated = true;
                     }
-                    let imp_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Implicit);
-                    if let Some(existing_imp) = p.agents.iter_mut().find(|a| a.key == imp_key || a.role == "implicit") {
-                        if matches!(
-                            existing_imp.name.as_str(),
-                            "隐式 Agent" | "隐式编排 Agent" | "隐式编排" | "隐式 Leader"
-                        ) {
-                            existing_imp.name = "后台编排".into();
-                            migrated = true;
-                        }
-                    } else {
-                        p.agents.push(AgentNode {
-                            key: imp_key,
-                            role: "implicit".into(),
-                            name: "后台编排".into(),
-                            live: true,
-                            runtime_status: Some(AgentRuntimeStatus::Idle),
-                            live_task_count: 0,
-                            report_channel: "CEO 内部执行队列".into(),
-                        });
-                        migrated = true;
-                    }
-                    let aud_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Auditor);
-                    if let Some(existing) = p.agents.iter_mut().find(|a| a.key == aud_key || a.role == "auditor") {
-                        if existing.name == "Auditor" {
-                            existing.name = "深度审计 Auditor".into();
-                            migrated = true;
-                        }
-                    } else {
-                        p.agents.push(AgentNode {
-                            key: aud_key,
-                            role: "auditor".into(),
-                            name: "深度审计 Auditor".into(),
-                            live: true,
-                            runtime_status: Some(AgentRuntimeStatus::Idle),
-                            live_task_count: 0,
-                            report_channel: "独立审计会话".into(),
-                        });
-                        migrated = true;
-                    }
-                    let tm_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::TechMaster);
-                    if !p.agents.iter().any(|a| a.key == tm_key || a.role == "tech_master") {
-                        p.agents.push(AgentNode {
-                            key: tm_key,
-                            role: "tech_master".into(),
-                            name: "技术大师 TechMaster".into(),
-                            live: true,
-                            runtime_status: Some(AgentRuntimeStatus::Idle),
-                            live_task_count: 0,
-                            report_channel: "独立技术攻坚会话".into(),
-                        });
-                        migrated = true;
-                    }
-                    if !p.agents.iter().any(|a| a.key == ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY || a.role == "patrol") {
-                        p.agents.push(AgentNode {
-                            key: ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY.into(),
-                            role: "patrol".into(),
-                            name: "全局巡检 Agent".into(),
-                            live: true,
-                            runtime_status: Some(AgentRuntimeStatus::Idle),
-                            live_task_count: 0,
-                            report_channel: "全局双轨巡检通道".into(),
-                        });
-                        migrated = true;
-                    }
-                    if !p.agents.iter().any(|a| a.key == ha_types::DEFAULT_GLOBAL_MEMORY_AGENT_KEY || a.role == "memory") {
-                        p.agents.push(AgentNode {
-                            key: ha_types::DEFAULT_GLOBAL_MEMORY_AGENT_KEY.into(),
-                            role: "memory".into(),
-                            name: "记忆 Agent".into(),
-                            live: true,
-                            runtime_status: Some(AgentRuntimeStatus::Idle),
-                            live_task_count: 0,
-                            report_channel: "全局串行记忆队列".into(),
-                        });
+                    if ha_operators::runtime_policy_tables::reconcile_default_agents(&mut p.agents, &p.id, true) {
                         migrated = true;
                     }
                 }
                 for ws in &mut reg.workspaces {
                     for p in &mut ws.projects {
-                        let before_len = p.agents.len();
-                        p.agents.retain(|a| {
-                            a.role != "memory"
-                                && a.role != "patrol"
-                                && !ha_types::is_global_bg_singleton_agent_key(&a.key)
-                        });
-                        if p.agents.len() != before_len {
-                            migrated = true;
-                        }
-                        let exp_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Explicit);
-                        if let Some(existing_exp) = p.agents.iter_mut().find(|a| a.key == exp_key || a.role == "explicit") {
-                            if existing_exp.name == "显式 Agent" {
-                                existing_exp.name = "交互 Agent".into();
-                                migrated = true;
-                            }
-                        }
-                        let imp_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Implicit);
-                        if let Some(existing_imp) = p.agents.iter_mut().find(|a| a.key == imp_key || a.role == "implicit") {
-                            if matches!(
-                                existing_imp.name.as_str(),
-                                "隐式 Agent" | "隐式编排 Agent" | "隐式编排" | "隐式 Leader"
-                            ) {
-                                existing_imp.name = "后台编排".into();
-                                migrated = true;
-                            }
-                        }
-                        let aud_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::Auditor);
-                        if let Some(existing) = p.agents.iter_mut().find(|a| a.key == aud_key || a.role == "auditor") {
-                            if existing.name == "Auditor" {
-                                existing.name = "深度审计 Auditor".into();
-                                migrated = true;
-                            }
-                        } else {
-                            p.agents.push(AgentNode {
-                                key: aud_key,
-                                role: "auditor".into(),
-                                name: "深度审计 Auditor".into(),
-                                live: true,
-                                runtime_status: Some(AgentRuntimeStatus::Idle),
-                                live_task_count: 0,
-                                report_channel: "独立审计会话".into(),
-                            });
-                            migrated = true;
-                        }
-                        let tm_key = ha_types::agent_key_for_project(&p.id, ha_types::ConsoleAgentRole::TechMaster);
-                        if !p.agents.iter().any(|a| a.key == tm_key || a.role == "tech_master") {
-                            p.agents.push(AgentNode {
-                                key: tm_key,
-                                role: "tech_master".into(),
-                                name: "技术大师 TechMaster".into(),
-                                live: true,
-                                runtime_status: Some(AgentRuntimeStatus::Idle),
-                                live_task_count: 0,
-                                report_channel: "独立技术攻坚会话".into(),
-                            });
+                        if ha_operators::runtime_policy_tables::reconcile_default_agents(&mut p.agents, &p.id, false) {
                             migrated = true;
                         }
                     }

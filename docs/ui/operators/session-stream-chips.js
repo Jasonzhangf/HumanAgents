@@ -165,6 +165,63 @@ export const UI_DISPATCH_SOURCE_RULE_TABLE = {
 };
 
 /**
+ * @table:ui object=UiMessageChannelRule kind=ui_message_channel_rule module=session_stream_chips
+ */
+export const UI_MESSAGE_CHANNEL_RULE_TABLE = [
+  {
+    id: 'assistant',
+    match: ({ role }) => role === 'assistant',
+    resolve: ({ m, selfLabel }) => ({
+      side: 'left',
+      channel: m?.data?.isTaskConclusion ? '任务结论' : '回复',
+      actor: selfLabel,
+      isBugCenter: false,
+    }),
+  },
+  {
+    id: 'bug_center',
+    match: ({ rawChannel, content }) => (
+      rawChannel.includes('bug')
+      || rawChannel.includes('auto-dispatch')
+      || content.startsWith('[批量 Bug 派发清单')
+      || content.includes('来自 Bug 中心')
+    ),
+    resolve: ({ rawChannel, dispatchRules }) => ({
+      side: 'right',
+      channel: rawChannel.includes('auto-dispatch') ? dispatchRules.bugAutoLabel : dispatchRules.bugManualLabel,
+      actor: 'Bug 中心',
+      isBugCenter: true,
+    }),
+  },
+  {
+    id: 'user',
+    match: ({ role }) => role === 'user',
+    resolve: ({ rawChannel, content, dispatchRules, userChannelRules }) => {
+      const matched = userChannelRules.find((r) => (
+        (r.channelKeywords || []).some((kw) => rawChannel.includes(kw))
+        || (r.contentPrefixes || []).some((pf) => content.startsWith(pf))
+      ));
+      return {
+        side: 'right',
+        channel: matched ? matched.label : dispatchRules.defaultUserChannelLabel,
+        actor: '外部输入',
+        isBugCenter: false,
+      };
+    },
+  },
+  {
+    id: 'cross_ticket',
+    match: ({ content }) => content.startsWith('[跨项目 Ticket'),
+    resolve: () => ({ side: 'right', channel: '跨项目 Ticket', actor: '外部回执', isBugCenter: false }),
+  },
+  {
+    id: 'system',
+    match: () => true,
+    resolve: ({ selfLabel }) => ({ side: 'left', channel: '系统', actor: selfLabel, isBugCenter: false }),
+  },
+];
+
+/**
  * @table:ui object=UiConclusionOutcomeMeta kind=ui_conclusion_outcome_meta module=session_stream_chips
  */
 export const UI_CONCLUSION_OUTCOME_META_TABLE = {
@@ -500,50 +557,16 @@ function classifyTaskDispatchSourcePure(t, isImplicitView = false, ruleTableOver
 function resolveMessageChannelMetaPure(m, role, selection = {}, tablesOverride = null) {
   const userChannelRules = tablesOverride?.UI_USER_CHANNEL_RULE_TABLE || UI_USER_CHANNEL_RULE_TABLE;
   const dispatchRules = tablesOverride?.UI_DISPATCH_SOURCE_RULE_TABLE || UI_DISPATCH_SOURCE_RULE_TABLE;
+  const channelRules = tablesOverride?.UI_MESSAGE_CHANNEL_RULE_TABLE || UI_MESSAGE_CHANNEL_RULE_TABLE;
   const { proj, agent } = selection;
   const wsName = proj?.name ? String(proj.name).replace(/\s*项目$/, '') : '';
   const selfName = agent?.name || (isCeoRole(agent) ? 'CEO' : '当前 Agent');
   const selfLabel = wsName && !isCeoRole(agent) ? `${wsName} · ${selfName}` : selfName;
   const rawChannel = String(m?.data?.channel || m?.data?.sourceChannel || m?.data?.source || '').trim().toLowerCase();
   const content = String(m?.data?.content || '');
-
-  if (role === 'assistant') {
-    return {
-      side: 'left',
-      channel: m?.data?.isTaskConclusion ? '任务结论' : '回复',
-      actor: selfLabel,
-      isBugCenter: false,
-    };
-  }
-  if (
-    rawChannel.includes('bug')
-    || rawChannel.includes('auto-dispatch')
-    || content.startsWith('[批量 Bug 派发清单')
-    || content.includes('来自 Bug 中心')
-  ) {
-    return {
-      side: 'right',
-      channel: rawChannel.includes('auto-dispatch') ? dispatchRules.bugAutoLabel : dispatchRules.bugManualLabel,
-      actor: 'Bug 中心',
-      isBugCenter: true,
-    };
-  }
-  if (role === 'user') {
-    const matched = userChannelRules.find((r) => (
-      (r.channelKeywords || []).some((kw) => rawChannel.includes(kw))
-      || (r.contentPrefixes || []).some((pf) => content.startsWith(pf))
-    ));
-    return {
-      side: 'right',
-      channel: matched ? matched.label : dispatchRules.defaultUserChannelLabel,
-      actor: '外部输入',
-      isBugCenter: false,
-    };
-  }
-  if (content.startsWith('[跨项目 Ticket')) {
-    return { side: 'right', channel: '跨项目 Ticket', actor: '外部回执', isBugCenter: false };
-  }
-  return { side: 'left', channel: '系统', actor: selfLabel, isBugCenter: false };
+  const ctx = { m, role, rawChannel, content, dispatchRules, userChannelRules, selfLabel };
+  const rule = channelRules.find((candidate) => candidate.match(ctx));
+  return rule.resolve(ctx);
 }
 
 function buildHistoryDeliveryPreview(content, policyOverride = null) {
