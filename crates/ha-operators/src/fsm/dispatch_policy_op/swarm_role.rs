@@ -1,3 +1,6 @@
+// @chip:circuit-pure
+#[allow(unused_imports)]
+use crate::z3k_ops::*;
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,19 +18,29 @@ pub fn parse_swarm_spawn_role_strict(
     let Some(trimmed) = raw_role.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    match trimmed.to_ascii_lowercase().as_str() {
-        "lead" => Ok(Some(RequestedSwarmRole::Lead)),
-        "worker" => Ok(Some(RequestedSwarmRole::Subagent(SubagentRole::Worker))),
-        "reviewer" => Ok(Some(RequestedSwarmRole::Subagent(SubagentRole::Reviewer))),
-        "auditor" => Ok(Some(RequestedSwarmRole::Subagent(SubagentRole::Auditor))),
-        "tech_master" => Ok(Some(RequestedSwarmRole::Subagent(SubagentRole::TechMaster))),
-        other => Err(format_agent_error(
+    let lowered = trimmed.to_ascii_lowercase();
+    let mut parsed = None;
+    when(lowered == "lead", || parsed = Some(RequestedSwarmRole::Lead));
+    when(lowered == "worker", || {
+        parsed = Some(RequestedSwarmRole::Subagent(SubagentRole::Worker));
+    });
+    when(lowered == "reviewer", || {
+        parsed = Some(RequestedSwarmRole::Subagent(SubagentRole::Reviewer));
+    });
+    when(lowered == "auditor", || {
+        parsed = Some(RequestedSwarmRole::Subagent(SubagentRole::Auditor));
+    });
+    when(lowered == "tech_master", || {
+        parsed = Some(RequestedSwarmRole::Subagent(SubagentRole::TechMaster));
+    });
+    parsed.map(Some).ok_or_else(|| {
+        format_agent_error(
             AgentErrorCode::InvalidInput,
             &format!(
-                "派发准入拒绝：非法或已废止的 Swarm 角色 `{other}`（仅允许 `lead` / `worker` / `reviewer` / `auditor` / `tech_master`，禁止同义词静默回退）。"
+                "派发准入拒绝：非法或已废止的 Swarm 角色 `{lowered}`（仅允许 `lead` / `worker` / `reviewer` / `auditor` / `tech_master`，禁止同义词静默回退）。"
             ),
-        )),
-    }
+        )
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,23 +219,35 @@ pub fn evaluate_swarm_role_and_target_admission(
         .map(|s| canonical_project_id(s).to_string())
         .unwrap_or_else(|| caller_canonical.project_id.clone());
 
-    let target_canonical = match explicit_to_agent_key.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw_to) => Some(parse_canonical_agent_key(raw_to).map_err(|e| {
-            format_agent_error(
-                AgentErrorCode::InvalidInput,
-                &format!("目标 toAgentKey `{raw_to}` 非法：{e}"),
-            )
-        })?),
-        None => None,
+    let target_canonical = mux_opt_lazy(
+        explicit_to_agent_key.map(str::trim).filter(|s| !s.is_empty()),
+        |raw_to| {
+            parse_canonical_agent_key(raw_to)
+                .map(Some)
+                .map_err(|e| {
+                    format_agent_error(
+                        AgentErrorCode::InvalidInput,
+                        &format!("目标 toAgentKey `{raw_to}` 非法：{e}"),
+                    )
+                })
+        },
+        || Ok(None),
+    )?;
+
+    let bad_ceo_target = target_canonical
+        .as_ref()
+        .is_some_and(|tc| tc.role == ConsoleAgentRole::Ceo && !tc.is_global);
+    let Some(()) = (!bad_ceo_target).then_some(()) else {
+        let tc = target_canonical.as_ref().expect("checked CEO target");
+        return Err(format_agent_error(
+            AgentErrorCode::InvalidInput,
+            &format!(
+                "非法目标 `{}`：CEO 仅存在于全局作用域 {}。",
+                tc.canonical,
+                ha_types::DEFAULT_CEO_AGENT_KEY
+            ),
+        ));
     };
-    if let Some(ref tc) = target_canonical {
-        if tc.role == ConsoleAgentRole::Ceo && !tc.is_global {
-            return Err(format_agent_error(
-                AgentErrorCode::InvalidInput,
-                &format!("非法目标 `{}`：CEO 仅存在于全局作用域 {}。", tc.canonical, ha_types::DEFAULT_CEO_AGENT_KEY),
-            ));
-        }
-    }
 
     let target_proj_norm = target_canonical
         .as_ref()
@@ -230,55 +255,68 @@ pub fn evaluate_swarm_role_and_target_admission(
         .unwrap_or_else(|| caller_proj_norm.clone());
     let is_cross_project = !target_proj_norm.is_empty() && target_proj_norm != caller_proj_norm;
 
-    if is_cross_project {
-        if let Some(ref tc) = target_canonical {
+    let Some(()) = (!is_cross_project).then_some(()) else {
+        let external_inbound_denied = target_canonical.as_ref().is_some_and(|tc| {
             let target_scope = lookup_role_scope_and_tool(resolve_role_profile_id(
                 tc.role,
                 None,
                 false,
                 false,
             ));
-            if !target_scope.external_inbound_allowed {
-                let expected_exp = default_explicit_agent_for_project(&target_proj_norm);
-                return Err(format_agent_error(
-                    AgentErrorCode::CrossProjectAccessDenied,
-                    &format!(
-                        "跨项目封装红线：外部禁止直接访问或派发其他项目的内部角色（{}），跨项目委托只能发往目标项目显式入口（{expected_exp}）。",
-                        tc.canonical
-                    ),
-                ));
-            }
-        }
-        if caller_profile == RoleProfileId::Implicit {
+            !target_scope.external_inbound_allowed
+        });
+        let Some(()) = (!external_inbound_denied).then_some(()) else {
+            let tc = target_canonical.as_ref().expect("checked denied target");
+            let expected_exp = default_explicit_agent_for_project(&target_proj_norm);
+            return Err(format_agent_error(
+                AgentErrorCode::CrossProjectAccessDenied,
+                &format!(
+                    "跨项目封装红线：外部禁止直接访问或派发其他项目的内部角色（{}），跨项目委托只能发往目标项目显式入口（{expected_exp}）。",
+                    tc.canonical
+                ),
+            ));
+        };
+        let Some(()) = (caller_profile != RoleProfileId::Implicit).then_some(()) else {
             return Err(format_agent_error(
                 AgentErrorCode::CrossProjectAccessDenied,
                 "跨项目封装红线（跨项目元任务递归拦截）：Implicit Swarm Leader 仅负责本项目内部执行编排，禁止跨项目派发；跨项目诉求请交回 Explicit / CEO 委托。",
             ));
-        }
-        if matches!(requested_role, Some(RequestedSwarmRole::Subagent(_))) {
+        };
+        let delegated_subagent = matches!(requested_role, Some(RequestedSwarmRole::Subagent(_)));
+        let Some(()) = (!delegated_subagent).then_some(()) else {
             return Err(format_agent_error(
                 AgentErrorCode::CrossProjectAccessDenied,
                 "跨项目封装红线：跨项目委托只能交由目标项目 Explicit 接单分诊，禁止跨项目直接指定内部 worker / reviewer / auditor 子角色。",
             ));
-        }
+        };
         return Ok(SwarmTopologyRoute::CrossProjectToTargetExplicit {
             target_explicit_key: default_explicit_agent_for_project(&target_proj_norm),
             target_project_id: target_proj_norm,
         });
-    }
+    };
 
     // Same-project routing:
-    let effective_proj = if target_proj_norm.is_empty() {
-        DEFAULT_GLOBAL_PROJECT_ID.to_string()
-    } else {
-        target_proj_norm
-    };
-    let caller_class = match caller_profile {
-        RoleProfileId::Explicit | RoleProfileId::Ceo => SameProjectSwarmCallerClass::ExplicitOrCeo,
-        RoleProfileId::Implicit => SameProjectSwarmCallerClass::Implicit,
-        RoleProfileId::TechMasterRole => SameProjectSwarmCallerClass::TechMasterDirect,
-        _ => SameProjectSwarmCallerClass::Other,
-    };
+    let effective_proj = mux2_lazy(
+        target_proj_norm.is_empty(),
+        || DEFAULT_GLOBAL_PROJECT_ID.to_string(),
+        || target_proj_norm,
+    );
+    let mut caller_class = SameProjectSwarmCallerClass::Other;
+    when(
+        matches!(
+            caller_profile,
+            RoleProfileId::Explicit | RoleProfileId::Ceo
+        ),
+        || caller_class = SameProjectSwarmCallerClass::ExplicitOrCeo,
+    );
+    when(
+        matches!(caller_profile, RoleProfileId::Implicit),
+        || caller_class = SameProjectSwarmCallerClass::Implicit,
+    );
+    when(
+        matches!(caller_profile, RoleProfileId::TechMasterRole),
+        || caller_class = SameProjectSwarmCallerClass::TechMasterDirect,
+    );
     let rule = appsdk_table_engine::find_rule(SAME_PROJECT_SWARM_ROLE_ADMISSION_TABLE, |r| {
         r.caller_class == caller_class
             && r.requested_role
@@ -297,65 +335,128 @@ pub fn evaluate_swarm_role_and_target_admission(
         )
     })?;
 
-    match rule.verdict {
-        SameProjectSwarmRoleVerdict::HandoffToImplicitLeader => {
-            if let Some(ref tc) = target_canonical {
-                if !matches!(
+    let mut outcome: Result<SwarmTopologyRoute, String> =
+        Err("SAME_PROJECT_SWARM_ROLE_ADMISSION_TABLE produced unhandled verdict".to_string());
+    when(
+        matches!(
+            rule.verdict,
+            SameProjectSwarmRoleVerdict::HandoffToImplicitLeader
+        ),
+        || {
+            let invalid_handoff_target = target_canonical.as_ref().is_some_and(|tc| {
+                !matches!(
                     tc.role,
                     ConsoleAgentRole::Implicit
                         | ConsoleAgentRole::Explicit
                         | ConsoleAgentRole::Ceo
-                ) {
-                    return Err(format_agent_error(
+                )
+            });
+            let leader_key = default_implicit_agent_for_project(&effective_proj);
+            let invalid_target_error = target_canonical
+                .as_ref()
+                .filter(|tc| {
+                    !matches!(
+                        tc.role,
+                        ConsoleAgentRole::Implicit
+                            | ConsoleAgentRole::Explicit
+                            | ConsoleAgentRole::Ceo
+                    )
+                })
+                .map(|tc| {
+                    format_agent_error(
                         AgentErrorCode::RoleToolNotAllowed,
                         &format!(
-                            "同项目移交目标非法：Explicit / CEO 同项目执行移交只能面向本项目唯一 Swarm Leader（{}），禁止投递给 `{}`。",
-                            default_implicit_agent_for_project(&effective_proj),
+                            "同项目移交目标非法：Explicit / CEO 同项目执行移交只能面向本项目唯一 Swarm Leader（{leader_key}），禁止投递给 `{}`。",
                             tc.canonical
                         ),
-                    ));
-                }
-            }
-            Ok(SwarmTopologyRoute::SameProjectHandoffToImplicitLeader {
-                implicit_leader_key: default_implicit_agent_for_project(&effective_proj),
-                project_id: effective_proj,
-            })
-        }
-        SameProjectSwarmRoleVerdict::RejectExplicitSubagentReviewRole => Err(format_agent_error(
-            AgentErrorCode::InvalidInput,
-            "同项目派发拒绝：Explicit / CEO 禁止直接指定内部只读角色 `reviewer` / `auditor`（严禁静默降级为新的 Lead，避免同一任务出现多个 Lead）。请使用 `swarm.send(taskId=\"<原Lead任务ID>\", ...)` 指示原任务的 Implicit Lead 内部派生独立 `reviewer` 并绑定交付版本签发 ReviewReceipt。",
-        )),
-        SameProjectSwarmRoleVerdict::RejectImplicitNestedLead => Err(format_agent_error(
-            AgentErrorCode::InvalidInput,
-            "Swarm 拓扑深度限制：Implicit 已是当前工程任务唯一 Swarm Leader，严禁嵌套派生下级 `lead`（禁止 Lead -> Lead 套娃）；请直接派生 `worker` / `reviewer` / `auditor` / `tech_master` 子任务。",
-        )),
-        SameProjectSwarmRoleVerdict::SpawnSubagent(sub_role) => {
-            let target_role = if caller_class == SameProjectSwarmCallerClass::TechMasterDirect {
-                ConsoleAgentRole::TechMaster
-            } else {
-                ConsoleAgentRole::Implicit
+                    )
+                });
+            outcome = mux2_lazy(
+                invalid_handoff_target,
+                || Err(invalid_target_error.expect("invalid target checked")),
+                || {
+                    Ok(SwarmTopologyRoute::SameProjectHandoffToImplicitLeader {
+                        implicit_leader_key: leader_key,
+                        project_id: effective_proj.clone(),
+                    })
+                },
+            );
+        },
+    );
+    when(
+        matches!(
+            rule.verdict,
+            SameProjectSwarmRoleVerdict::RejectExplicitSubagentReviewRole
+        ),
+        || {
+            outcome = Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                "同项目派发拒绝：Explicit / CEO 禁止直接指定内部只读角色 `reviewer` / `auditor`（严禁静默降级为新的 Lead，避免同一任务出现多个 Lead）。请使用 `swarm.send(taskId=\"<原Lead任务ID>\", ...)` 指示原任务的 Implicit Lead 内部派生独立 `reviewer` 并绑定交付版本签发 ReviewReceipt。",
+            ));
+        },
+    );
+    when(
+        matches!(
+            rule.verdict,
+            SameProjectSwarmRoleVerdict::RejectImplicitNestedLead
+        ),
+        || {
+            outcome = Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                "Swarm 拓扑深度限制：Implicit 已是当前工程任务唯一 Swarm Leader，严禁嵌套派生下级 `lead`（禁止 Lead -> Lead 套娃）；请直接派生 `worker` / `reviewer` / `auditor` / `tech_master` 子任务。",
+            ));
+        },
+    );
+    when(
+        matches!(
+            rule.verdict,
+            SameProjectSwarmRoleVerdict::SpawnSubagent(_)
+        ),
+        || {
+            let SameProjectSwarmRoleVerdict::SpawnSubagent(sub_role) = rule.verdict else {
+                return;
             };
+            let target_role = mux2_lazy(
+                caller_class == SameProjectSwarmCallerClass::TechMasterDirect,
+                || ConsoleAgentRole::TechMaster,
+                || ConsoleAgentRole::Implicit,
+            );
             let target_agent_key = agent_key_for_project(&effective_proj, target_role);
-            if let Some(ref tc) = target_canonical {
-                if tc.role != target_role {
-                    return Err(format_agent_error(
+            let mismatch_error = target_canonical
+                .as_ref()
+                .filter(|tc| tc.role != target_role)
+                .map(|tc| {
+                    format_agent_error(
                         AgentErrorCode::RoleToolNotAllowed,
                         &format!(
                             "内部子任务只能在 `{target_agent_key}` 执行域内运行，禁止通过 swarm.spawn 反向派发给 `{}`（如需向上汇报或跨项目请求请通过 turn.end / ask.agent）。",
                             tc.canonical
                         ),
-                    ));
-                }
-            }
-            Ok(SwarmTopologyRoute::SameProjectSpawnSubagent {
-                assignee_agent_key: target_agent_key,
-                project_id: effective_proj,
-                subagent_role: sub_role,
-            })
-        }
-        SameProjectSwarmRoleVerdict::RejectCallerRoleNotAllowed => Err(format_agent_error(
-            AgentErrorCode::RoleToolNotAllowed,
-            "当前角色无权调用 swarm.spawn / task.create 派生子任务，请由主流程完成。",
-        )),
-    }
+                    )
+                });
+            outcome = mismatch_error.map_or_else(
+                || {
+                    Ok(SwarmTopologyRoute::SameProjectSpawnSubagent {
+                        assignee_agent_key: target_agent_key,
+                        project_id: effective_proj,
+                        subagent_role: sub_role,
+                    })
+                },
+                Err,
+            );
+        },
+    );
+    when(
+        matches!(
+            rule.verdict,
+            SameProjectSwarmRoleVerdict::RejectCallerRoleNotAllowed
+        ),
+        || {
+            outcome = Err(format_agent_error(
+                AgentErrorCode::RoleToolNotAllowed,
+                "当前角色无权调用 swarm.spawn / task.create 派生子任务，请由主流程完成。",
+            ));
+        },
+    );
+    outcome
 }

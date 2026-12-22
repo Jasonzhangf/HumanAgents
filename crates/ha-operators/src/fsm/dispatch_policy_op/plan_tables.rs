@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

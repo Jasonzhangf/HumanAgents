@@ -1,3 +1,6 @@
+// @chip:circuit-pure
+#[allow(unused_imports)]
+use crate::z3k_ops::*;
 use super::*;
 
 pub enum SwarmRedelivery<'a> {
@@ -13,27 +16,48 @@ pub fn resolve_swarm_redelivery<'a>(
     id: &str,
     status: TaskStatus,
 ) -> Result<SwarmRedelivery<'a>, String> {
-    let index = events.iter().rposition(|e| {
-        e.kind == "task.input" && e.data.get("deliveryEventId").and_then(|v| v.as_str()) == Some(id)
-    }).ok_or_else(|| format!("未找到已接收事件 {id} 的任务输入记录"))?;
+    let index = events
+        .iter()
+        .rposition(|e| {
+            e.kind == "task.input"
+                && e.data.get("deliveryEventId").and_then(|v| v.as_str()) == Some(id)
+        })
+        .ok_or_else(|| format!("未找到已接收事件 {id} 的任务输入记录"))?;
     let after = &events[index + 1..];
-    if after.iter().any(|e| matches!(e.kind.as_str(),
-        "task.queued" | "task.started" | "task.closed" | "task.finished" | "task.stopped"))
-    {
-        return Ok(SwarmRedelivery::Received);
-    }
-    let steer = events[..index].iter().rev().any(|e| {
-        e.kind == "task.updated" && e.data.get("steerDeliveryEventId").and_then(|v| v.as_str()) == Some(id)
+    let superseded = after.iter().any(|e| {
+        matches!(
+            e.kind.as_str(),
+            "task.queued" | "task.started" | "task.closed" | "task.finished" | "task.stopped"
+        )
     });
-    match (steer, status) {
-        (true, _) => Ok(SwarmRedelivery::FinishSteer {
-            directive: events[index].data.get("text").and_then(|v| v.as_str())
-                .ok_or_else(|| format!("转向事件 {id} 缺少原始输入"))?,
-            handed_off: after.iter().any(|e| e.kind == "task.handoff"),
-        }),
-        (false, TaskStatus::Created) => Ok(SwarmRedelivery::EnsureQueued),
-        _ => Ok(SwarmRedelivery::Received),
-    }
+    let Some(()) = (!superseded).then_some(()) else {
+        return Ok(SwarmRedelivery::Received);
+    };
+    let steer = events[..index].iter().rev().any(|e| {
+        e.kind == "task.updated"
+            && e.data.get("steerDeliveryEventId").and_then(|v| v.as_str()) == Some(id)
+    });
+    mux2_lazy(
+        steer,
+        || {
+            let directive = events[index]
+                .data
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| format!("转向事件 {id} 缺少原始输入"))?;
+            Ok(SwarmRedelivery::FinishSteer {
+                directive,
+                handed_off: after.iter().any(|e| e.kind == "task.handoff"),
+            })
+        },
+        || {
+            Ok(mux2_lazy(
+                status == TaskStatus::Created,
+                || SwarmRedelivery::EnsureQueued,
+                || SwarmRedelivery::Received,
+            ))
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +99,9 @@ pub fn validate_swarm_send_task_scope(
             .as_deref()
             .is_some_and(|p| canonical_project_id(p) != caller.project_id);
     let route = crate::fsm::evaluate_comm_send_route(cross_project, receiver.role, false);
-    if route.disposition == crate::fsm::CommSendTargetDisposition::DenyCrossProjectImplicit {
+    let denied = route.disposition
+        == crate::fsm::CommSendTargetDisposition::DenyCrossProjectImplicit;
+    let Some(()) = (!denied).then_some(()) else {
         return Err(format_agent_error(
             AgentErrorCode::CrossProjectAccessDenied,
             &format!(
@@ -83,7 +109,7 @@ pub fn validate_swarm_send_task_scope(
                 target.task_id
             ),
         ));
-    }
+    };
     Ok(())
 }
 
@@ -118,81 +144,101 @@ pub fn evaluate_swarm_send_task_admission(
         || target_snap.parent_task_id.as_deref() == Some(caller_task_id)
         || target_snap.creator_id.as_deref() == Some(caller_holder);
 
-    if target_snap.archived && !is_manager {
+    let Some(()) = (!(target_snap.archived && !is_manager)).then_some(()) else {
         return Err(format_agent_error(
             AgentErrorCode::TaskTerminalMutationForbidden,
-            &format!("任务 {} 已归档，当前角色无权向已归档任务写入指令或唤醒。", target_snap.task_id),
+            &format!(
+                "任务 {} 已归档，当前角色无权向已归档任务写入指令或唤醒。",
+                target_snap.task_id
+            ),
         ));
-    }
+    };
 
     let is_closed_stage = target_snap.stage == Some(TaskStage::Closed);
     let is_idle_yielded = !target_snap.archived
         && !is_closed_stage
         && target_snap.status == TaskStatus::Succeeded;
 
-    if is_closed_stage && target_snap.status == TaskStatus::Succeeded {
+    let Some(()) = (!(is_closed_stage && target_snap.status == TaskStatus::Succeeded)).then_some(())
+    else {
         return Err(format_agent_error(
             AgentErrorCode::TaskTerminalMutationForbidden,
-            &format!("任务 {} 已正式验收结案（ClosedSucceeded），禁止追加输入或重开。", target_snap.task_id),
+            &format!(
+                "任务 {} 已正式验收结案（ClosedSucceeded），禁止追加输入或重开。",
+                target_snap.task_id
+            ),
         ));
-    }
+    };
 
-    if (is_closed_stage || matches!(target_snap.status, TaskStatus::Failed | TaskStatus::Stopped))
-        && !is_manager
-    {
+    let terminal_status = is_closed_stage
+        || matches!(target_snap.status, TaskStatus::Failed | TaskStatus::Stopped);
+    let Some(()) = (!(terminal_status && !is_manager)).then_some(()) else {
         return Err(format_agent_error(
             AgentErrorCode::TaskTerminalMutationForbidden,
-            &format!("已关闭或终态任务不可由非负责人恢复或改写：{}", target_snap.task_id),
+            &format!(
+                "已关闭或终态任务不可由非负责人恢复或改写：{}",
+                target_snap.task_id
+            ),
         ));
-    }
+    };
 
     let mode_norm = delivery_mode.map(|s| s.trim().to_ascii_lowercase());
-    if matches!(target_snap.status, TaskStatus::Running | TaskStatus::Waiting)
-        && target_snap.task_id != caller_task_id
-    {
-        if !has_non_empty_message {
+    let active_other_target = matches!(
+        target_snap.status,
+        TaskStatus::Running | TaskStatus::Waiting
+    ) && target_snap.task_id != caller_task_id;
+    let Some(()) = (!active_other_target).then_some(()) else {
+        let Some(()) = has_non_empty_message.then_some(()) else {
             return Err(format_agent_error(
                 AgentErrorCode::InvalidInput,
                 "swarm.send 向运行中/等待中 taskId 发送转向或排队指令时必须提供非空 message。",
             ));
-        }
-        if mode_norm.as_deref() == Some("queue") {
-            if target_snap.status == TaskStatus::Waiting
-                && target_snap.pending_approval.is_some()
-            {
-                return Err(format_agent_error(
-                    AgentErrorCode::InvalidInput,
-                    &format!(
-                        "任务 {} 当前正在等待明确审批/提问回复，禁止以 queue 模式直接覆写 task.input 清空待决问题。",
-                        target_snap.task_id
-                    ),
-                ));
-            }
-            return Ok(SwarmSendTaskAction::QueueBehindActiveTurn);
-        }
-        return Ok(SwarmSendTaskAction::SteerRunning);
-    }
+        };
+        let Some(()) = (mode_norm.as_deref() == Some("queue")).then_some(()) else {
+            return Ok(SwarmSendTaskAction::SteerRunning);
+        };
+        let queue_would_wipe_approval = target_snap.status == TaskStatus::Waiting
+            && target_snap.pending_approval.is_some();
+        let Some(()) = (!queue_would_wipe_approval).then_some(()) else {
+            return Err(format_agent_error(
+                AgentErrorCode::InvalidInput,
+                &format!(
+                    "任务 {} 当前正在等待明确审批/提问回复，禁止以 queue 模式直接覆写 task.input 清空待决问题。",
+                    target_snap.task_id
+                ),
+            ));
+        };
+        return Ok(SwarmSendTaskAction::QueueBehindActiveTurn);
+    };
 
-    if matches!(target_snap.status, TaskStatus::Created | TaskStatus::Queued) && !is_closed_stage && !target_snap.archived {
+    let appendable = matches!(
+        target_snap.status,
+        TaskStatus::Created | TaskStatus::Queued
+    ) && !is_closed_stage
+        && !target_snap.archived;
+    let Some(()) = (!appendable).then_some(()) else {
         return Ok(SwarmSendTaskAction::AppendAndEnsureQueued);
-    }
+    };
 
-    if !wake {
-        if is_closed_stage || target_snap.archived {
+    let Some(()) = wake.then_some(()) else {
+        let Some(()) = (!(is_closed_stage || target_snap.archived)).then_some(()) else {
             return Err(format_agent_error(
                 AgentErrorCode::TaskTerminalMutationForbidden,
-                &format!("已关闭或已归档任务 {} 在 wake=false 时禁止写入未消费 task.input。", target_snap.task_id),
+                &format!(
+                    "已关闭或已归档任务 {} 在 wake=false 时禁止写入未消费 task.input。",
+                    target_snap.task_id
+                ),
             ));
-        }
+        };
         return Ok(SwarmSendTaskAction::RecordInputOnly);
-    }
+    };
 
-    if is_idle_yielded {
+    let Some(()) = (!is_idle_yielded).then_some(()) else {
         return Ok(SwarmSendTaskAction::ReopenIdleYielded);
-    }
-    if is_closed_stage || matches!(target_snap.status, TaskStatus::Failed | TaskStatus::Stopped) {
+    };
+    let Some(()) = (!terminal_status).then_some(()) else {
         return Ok(SwarmSendTaskAction::ReopenTerminalByManager);
-    }
+    };
     Ok(SwarmSendTaskAction::ResumeLive)
 }
 
@@ -206,13 +252,9 @@ pub fn build_collab_delivery_event_id(
     event_seq_or_id: &str,
 ) -> String {
     let ch = channel.trim();
-    let snd = if sender.trim().is_empty() { "-" } else { sender.trim() };
-    let src = if source_id.trim().is_empty() { "-" } else { source_id.trim() };
-    let eid = if event_seq_or_id.trim().is_empty() {
-        "0"
-    } else {
-        event_seq_or_id.trim()
-    };
+    let snd = mux2_lazy(sender.trim().is_empty(), || "-", || sender.trim());
+    let src = mux2_lazy(source_id.trim().is_empty(), || "-", || source_id.trim());
+    let eid = mux2_lazy(event_seq_or_id.trim().is_empty(), || "0", || event_seq_or_id.trim());
     format!("ev:{ch}:{snd}:{src}:{eid}")
 }
 
@@ -229,9 +271,9 @@ pub fn resolve_collab_delivery_event_id(
     _dispatch_purpose: Option<&DispatchPurpose>,
 ) -> Option<String> {
     let id = explicit_delivery_id.map(str::trim).filter(|s| !s.is_empty())?;
-    if id.starts_with("ev:") || id.starts_with("event:") {
-        Some(id.to_string())
-    } else {
-        Some(format!("event:{id}"))
-    }
+    mux2_lazy(
+        id.starts_with("ev:") || id.starts_with("event:"),
+        || Some(id.to_string()),
+        || Some(format!("event:{id}")),
+    )
 }
