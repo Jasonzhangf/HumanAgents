@@ -1,5 +1,7 @@
+// @chip:circuit-pure
 use crate::codec_transport::{emit_encode_error, execute_encoded_http_sse, SseFrameSignal};
 use ha_types::{ModelEvent, ModelRequest, ProviderProtocol};
+use pipeline_runtime::operators::cmp;
 use reqwest::Client;
 use serde_json::Value;
 
@@ -9,14 +11,13 @@ pub(crate) async fn anthropic_codec_op(
     client: &Client,
     req: &ModelRequest,
     first_response: crate::first_response_timeout_op::FirstResponseSignal,
-    on_event: impl FnMut(ModelEvent),
+    mut on_event: impl FnMut(ModelEvent),
 ) {
-    let encoded = match crate::wasm_chips::wire_encode::encode_wire_request_wasm(req, None, None) {
-        Ok(e) => e,
-        Err(err) => {
-            emit_encode_error(err, on_event);
-            return;
-        }
+    let Some(encoded) = crate::wasm_chips::wire_encode::encode_wire_request_wasm(req, None, None)
+        .map_err(|err| emit_encode_error(err, &mut on_event))
+        .ok()
+    else {
+        return;
     };
     execute_encoded_http_sse(
         client,
@@ -40,33 +41,39 @@ fn classify_anthropic_sse_frame(raw: &str) -> SseFrameSignal {
 }
 
 fn raw_anthropic_event_is_first_response(event: &Value) -> bool {
-    match event.get("type").and_then(Value::as_str) {
-        Some("content_block_start") => event
-            .get("content_block")
-            .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
-            .is_some_and(|block| {
-                block.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty())
-                    && block.get("name").and_then(Value::as_str).is_some_and(|name| !name.is_empty())
-            }),
-        Some("content_block_delta") => event
-            .get("delta")
-            .is_some_and(|delta| match delta.get("type").and_then(Value::as_str) {
-                Some("text_delta") => delta
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .is_some_and(|text| !text.trim().is_empty()),
-                Some("thinking_delta") => delta
-                    .get("thinking")
-                    .and_then(Value::as_str)
-                    .is_some_and(|text| !text.trim().is_empty()),
-                Some("input_json_delta") => delta
-                    .get("partial_json")
-                    .and_then(Value::as_str)
-                    .is_some_and(|text| !text.trim().is_empty()),
-                _ => false,
-            }),
-        _ => false,
-    }
+    let event_type = event.get("type").and_then(Value::as_str);
+    let tool_use_start = cmp::eq(event_type, Some("content_block_start"))
+        .then(|| {
+            event
+                .get("content_block")
+                .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+                .is_some_and(|block| {
+                    block
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !id.is_empty())
+                        && block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .is_some_and(|name| !name.is_empty())
+                })
+        })
+        .unwrap_or(false);
+    let delta_payload = |delta: &Value| {
+        let delta_type = delta.get("type").and_then(Value::as_str);
+        let payload_key = cmp::eq(delta_type, Some("text_delta"))
+            .then_some("text")
+            .or_else(|| cmp::eq(delta_type, Some("thinking_delta")).then_some("thinking"))
+            .or_else(|| cmp::eq(delta_type, Some("input_json_delta")).then_some("partial_json"));
+        payload_key
+            .and_then(|key| delta.get(key))
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
+    };
+    let content_delta = cmp::eq(event_type, Some("content_block_delta"))
+        .then(|| event.get("delta").is_some_and(delta_payload))
+        .unwrap_or(false);
+    tool_use_start || content_delta
 }
 
 #[cfg(test)]
@@ -88,10 +95,19 @@ mod codec_anthropic_http_error_tests {
                 assert_ne!(n, 0, "request ended before body");
                 request.extend_from_slice(&chunk[..n]);
                 if let Some(end) = request.windows(4).position(|p| p == b"\r\n\r\n") {
-                    let header = std::str::from_utf8(&request[..end]).unwrap().to_ascii_lowercase();
-                    let size: usize = header.lines().find_map(|line| line.strip_prefix("content-length:"))
-                        .unwrap().trim().parse().unwrap();
-                    if request.len() >= end + 4 + size { break; }
+                    let header = std::str::from_utf8(&request[..end])
+                        .unwrap()
+                        .to_ascii_lowercase();
+                    let size: usize = header
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .unwrap()
+                        .trim()
+                        .parse()
+                        .unwrap();
+                    if request.len() >= end + 4 + size {
+                        break;
+                    }
                 }
             }
             let response = format!(
@@ -122,7 +138,10 @@ mod codec_anthropic_http_error_tests {
         let client = Client::builder().no_proxy().build().unwrap();
         let mut events = Vec::new();
         crate::invoke_model_codec(&client, &req, |event| events.push(event)).await;
-        tokio::time::timeout(std::time::Duration::from_secs(5), server).await.unwrap().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(events.len(), 1);
         events.pop().unwrap()
     }

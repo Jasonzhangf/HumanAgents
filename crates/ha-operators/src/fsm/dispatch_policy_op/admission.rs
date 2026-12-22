@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,8 +67,11 @@ pub const DISPATCH_PURPOSE_POLICY_TABLE: &[DispatchPurposePolicyRow] = &[
     },
 ];
 
-pub fn lookup_dispatch_purpose_policy(kind: DispatchPurposeKind) -> &'static DispatchPurposePolicyRow {
-    appsdk_table_engine::find_rule(DISPATCH_PURPOSE_POLICY_TABLE, |r| r.kind == kind).expect("unique table rule")
+pub fn lookup_dispatch_purpose_policy(
+    kind: DispatchPurposeKind,
+) -> &'static DispatchPurposePolicyRow {
+    appsdk_table_engine::find_rule(DISPATCH_PURPOSE_POLICY_TABLE, |r| r.kind == kind)
+        .expect("unique table rule")
         .expect("DISPATCH_PURPOSE_POLICY_TABLE must cover all DispatchPurposeKind variants")
 }
 
@@ -107,8 +111,11 @@ pub const SUBAGENT_ROLE_DISPATCH_TABLE: &[SubagentRoleDispatchRow] = &[
     },
 ];
 
-pub fn lookup_subagent_role_dispatch(role: SubagentRole) -> Option<&'static SubagentRoleDispatchRow> {
-    appsdk_table_engine::find_rule(SUBAGENT_ROLE_DISPATCH_TABLE, |r| r.role == role).expect("unique table rule")
+pub fn lookup_subagent_role_dispatch(
+    role: SubagentRole,
+) -> Option<&'static SubagentRoleDispatchRow> {
+    appsdk_table_engine::find_rule(SUBAGENT_ROLE_DISPATCH_TABLE, |r| r.role == role)
+        .expect("unique table rule")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -126,17 +133,18 @@ pub enum CanonicalDispatchKind {
 
 impl CanonicalDispatchKind {
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Simple => "simple",
-            Self::Fast => "fast",
-            Self::Search => "search",
-            Self::Discussion => "discussion",
-            Self::Bug => "bug",
-            Self::Debug => "debug",
-            Self::Feature => "feature",
-            Self::Dev => "dev",
-            Self::Work => "work",
-        }
+        const NAMES: [&str; 9] = [
+            "simple",
+            "fast",
+            "search",
+            "discussion",
+            "bug",
+            "debug",
+            "feature",
+            "dev",
+            "work",
+        ];
+        NAMES[self as usize]
     }
 }
 
@@ -154,15 +162,14 @@ pub enum ArchiveRequirement {
 
 impl ArchiveRequirement {
     pub const fn requires_archive(self) -> bool {
-        !matches!(self, Self::None)
+        const REQUIRES: [bool; 4] = [false, true, true, true];
+        REQUIRES[self as usize]
     }
 
     pub const fn expected_single_bug_kind(self) -> Option<BugKind> {
-        match self {
-            Self::ActiveBug => Some(BugKind::Bug),
-            Self::ActiveFeature => Some(BugKind::Feature),
-            Self::None | Self::ActiveBugOrFeature => None,
-        }
+        const EXPECTED: [Option<BugKind>; 4] =
+            [None, Some(BugKind::Bug), Some(BugKind::Feature), None];
+        EXPECTED[self as usize]
     }
 }
 
@@ -369,10 +376,7 @@ pub fn lookup_admission_by_task_kind(task_kind: TaskKind) -> &'static SwarmDispa
 
 /// Canonical fast/simple gate-tier lookup via `GATE_TIER_TABLE` (legacy synonyms ablated).
 pub fn resolve_gate_tier_task_kind(raw_gate_tier: Option<&str>) -> Option<TaskKind> {
-    let key = raw_gate_tier?.trim();
-    if key.is_empty() {
-        return None;
-    }
+    let key = raw_gate_tier.map(str::trim).filter(|key| !key.is_empty())?;
     let norm = key.to_ascii_lowercase();
     appsdk_table_engine::find_rule(GATE_TIER_TABLE, |row| row.wire_tier == norm)
         .ok()
