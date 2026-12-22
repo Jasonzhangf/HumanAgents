@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S1 Workspace Governance: adjudicates `policy.manage` and `workspace.create`.
 //!
 //! - `s1_policy_governance()` = `ValidateScope -> AdjudicatePolicyAuthority -> BuildPolicyAction`.
@@ -6,7 +7,9 @@
 //! Both circuits are compile-time verified and ordered by `#[appsdk_chip_compiler::compile_chips(typed)]`.
 //! Read-only `inspect` is not a mutation and does not enter `s1_policy_governance()`.
 
-use crate::fsm::{authorize_policy_table_mutation, format_agent_error, AgentErrorCode, PolicyMutationScope};
+use crate::fsm::{
+    authorize_policy_table_mutation, format_agent_error, AgentErrorCode, PolicyMutationScope,
+};
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     AdmittedWorkspaceCreate, AuthorizedPolicyPlan, AuthorizedPolicyScope, PolicyActionKind,
@@ -14,6 +17,7 @@ use ha_types::{
     WorkspaceCreateRequest,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicyScopeKind {
@@ -63,16 +67,26 @@ fn validate_scope(
                 &format!("policy.manage: 未知 scope `{wire}`（仅支持 global / project）"),
             )
         })?;
-    let scope = match kind {
-        PolicyScopeKind::Global => PolicyScope::Global,
-        PolicyScopeKind::Project => PolicyScope::Project(request.target_project.clone().ok_or_else(|| {
-            format_agent_error(
-                AgentErrorCode::InvalidInput,
-                "policy.manage(scope=project) 必须指定有效的 projectId",
-            )
-        })?),
+    let PolicyScopeKind::Project = kind else {
+        return Ok(ValidatedPolicyScope {
+            request,
+            scope: PolicyScope::Global,
+        });
     };
+    let scope = PolicyScope::Project(request.target_project.clone().ok_or_else(|| {
+        format_agent_error(
+            AgentErrorCode::InvalidInput,
+            "policy.manage(scope=project) 必须指定有效的 projectId",
+        )
+    })?);
     Ok(ValidatedPolicyScope { request, scope })
+}
+
+fn policy_mutation_scope(scope: &PolicyScope) -> PolicyMutationScope<'_> {
+    let PolicyScope::Project(pid) = scope else {
+        return PolicyMutationScope::Global;
+    };
+    PolicyMutationScope::Project(pid.as_str())
 }
 
 /// Grants the scope only if the actor's role authority covers it.
@@ -81,10 +95,7 @@ fn adjudicate_policy_authority(
     validated: ValidatedPolicyScope,
 ) -> Result<AuthorizedPolicyScope, String> {
     let ValidatedPolicyScope { request, scope } = validated;
-    let target = match &scope {
-        PolicyScope::Global => PolicyMutationScope::Global,
-        PolicyScope::Project(pid) => PolicyMutationScope::Project(pid.as_str()),
-    };
+    let target = policy_mutation_scope(&scope);
     authorize_policy_table_mutation(
         request.actor_role,
         request.actor_project.as_ref().map(|p| p.as_str()),
@@ -212,7 +223,7 @@ fn authorize_workspace_role(
     _policy: &S1WorkspaceCreatePolicyTable,
     request: WorkspaceCreateRequest,
 ) -> Result<ValidatedWorkspaceRole, String> {
-    if !request.can_manage_global_workspace {
+    let Some(()) = request.can_manage_global_workspace.then_some(()) else {
         return Err(format_agent_error(
             AgentErrorCode::RoleToolNotAllowed,
             &format!(
@@ -220,7 +231,7 @@ fn authorize_workspace_role(
                 request.ceo_agent_key
             ),
         ));
-    }
+    };
     Ok(ValidatedWorkspaceRole { request })
 }
 
@@ -231,52 +242,62 @@ fn validate_workspace_path_spec(
 ) -> Result<AdmittedWorkspaceCreate, String> {
     let req = validated.request;
     let raw_cwd = req.raw_cwd.trim().to_string();
-    if raw_cwd.is_empty() {
+    let Some(()) = logic::not(raw_cwd.is_empty()).then_some(()) else {
         return Err(format_agent_error(
             AgentErrorCode::InvalidInput,
             "workspace.create 必须提供非空 cwd 目录路径。",
         ));
-    }
-    let mut need_mkdir_local = false;
-    if req.machine_id.is_none() {
-        if policy.forbid_inside_data_root && req.is_inside_data_root {
-            return Err(format_agent_error(
-                AgentErrorCode::SandboxPathOutsideWorkspace,
-                &format!(
-                    "拒绝注册：路径「{raw_cwd}」位于 HumanAgent 内部运行态目录（{}）下，严禁将 task-notes/memory/tasks 等内部存储目录注册为用户工作区或项目。请直接读写文件，不要调用 workspace.create。",
-                    req.data_root_display
-                ),
-            ));
-        }
-        let m_opt = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-        let rule = appsdk_table_engine::find_rule(policy.local_path_rules, |r| {
-            r.path_exists == req.path_exists
-                && m_opt(r.path_is_dir, req.path_is_dir)
-                && m_opt(r.create_if_missing, req.create_if_missing)
-        })
-        .map_err(str::to_string)?
-        .ok_or_else(|| "S1_LOCAL_WORKSPACE_PATH_TABLE missing rule".to_string())?;
-        match rule.action {
-            LocalWorkspacePathAction::AdmitExistingDir => {}
-            LocalWorkspacePathAction::AdmitAndMkdirLocal => {
-                need_mkdir_local = true;
-            }
-            LocalWorkspacePathAction::RejectMissingDir => {
+    };
+    let need_mkdir_local = req
+        .machine_id
+        .is_none()
+        .then(|| -> Result<bool, String> {
+            let inside_data_root = logic::and(
+                policy.forbid_inside_data_root,
+                req.is_inside_data_root,
+            );
+            let Some(()) = logic::not(inside_data_root).then_some(()) else {
+                return Err(format_agent_error(
+                    AgentErrorCode::SandboxPathOutsideWorkspace,
+                    &format!(
+                        "拒绝注册：路径「{raw_cwd}」位于 HumanAgent 内部运行态目录（{}）下，严禁将 task-notes/memory/tasks 等内部存储目录注册为用户工作区或项目。请直接读写文件，不要调用 workspace.create。",
+                        req.data_root_display
+                    ),
+                ));
+            };
+            let m_opt = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+            let rule = appsdk_table_engine::find_rule(policy.local_path_rules, |r| {
+                r.path_exists == req.path_exists
+                    && m_opt(r.path_is_dir, req.path_is_dir)
+                    && m_opt(r.create_if_missing, req.create_if_missing)
+            })
+            .map_err(str::to_string)?
+            .ok_or_else(|| "S1_LOCAL_WORKSPACE_PATH_TABLE missing rule".to_string())?;
+            let Some(()) = cmp::ne(rule.action, LocalWorkspacePathAction::RejectMissingDir)
+                .then_some(())
+            else {
                 return Err(format_agent_error(
                     AgentErrorCode::ResourceNotFound,
                     &format!(
                         "本地目录不存在：{raw_cwd}（如需自动建目录，请传 createIfMissing=true）"
                     ),
                 ));
-            }
-            LocalWorkspacePathAction::RejectNotADirectory => {
+            };
+            let Some(()) = cmp::ne(rule.action, LocalWorkspacePathAction::RejectNotADirectory)
+                .then_some(())
+            else {
                 return Err(format_agent_error(
                     AgentErrorCode::InvalidInput,
                     &format!("指定路径不是目录：{raw_cwd}"),
                 ));
-            }
-        }
-    }
+            };
+            Ok(cmp::eq(
+                rule.action,
+                LocalWorkspacePathAction::AdmitAndMkdirLocal,
+            ))
+        })
+        .transpose()?
+        .unwrap_or(false);
     Ok(AdmittedWorkspaceCreate {
         raw_cwd,
         name: req.name.trim().to_string(),
@@ -294,7 +315,8 @@ fn validate_workspace_path_spec(
 /// Compile-time wired S1 workspace creation admission chip (`S1WorkspaceCreate`).
 #[compile_chips(typed)]
 pub fn s1_workspace_create(
-) -> impl CompositeChip<S1WorkspaceCreatePolicyTable, WorkspaceCreateRequest, AdmittedWorkspaceCreate> {
+) -> impl CompositeChip<S1WorkspaceCreatePolicyTable, WorkspaceCreateRequest, AdmittedWorkspaceCreate>
+{
     StaticChain::bind_chips(
         "S1WorkspaceCreate",
         "workspace_create_request",
@@ -323,7 +345,13 @@ mod tests {
     use super::*;
     use ha_types::{ConsoleAgentRole, ProjectScopeId};
 
-    fn request(role: ConsoleAgentRole, own: Option<&str>, scope: &str, target: Option<&str>, action: &str) -> PolicyMutationRequest {
+    fn request(
+        role: ConsoleAgentRole,
+        own: Option<&str>,
+        scope: &str,
+        target: Option<&str>,
+        action: &str,
+    ) -> PolicyMutationRequest {
         PolicyMutationRequest::new(role, own, scope, target, action)
     }
 
@@ -331,7 +359,14 @@ mod tests {
     fn inspect_lists_three_wired_steps_in_order() {
         let insp = s1_policy_governance().inspect();
         let names: Vec<_> = insp.execution.iter().map(|s| s.chip.as_str()).collect();
-        assert_eq!(names, ["ValidateScope", "AdjudicatePolicyAuthority", "BuildPolicyAction"]);
+        assert_eq!(
+            names,
+            [
+                "ValidateScope",
+                "AdjudicatePolicyAuthority",
+                "BuildPolicyAction"
+            ]
+        );
         pipeline_runtime::graph_topology(&insp.graph).unwrap();
         assert_eq!(insp.graph.id, "S1PolicyGovernance");
     }
@@ -339,18 +374,48 @@ mod tests {
     #[test]
     fn explicit_agent_gets_plan_for_own_project_only() {
         let plan = s1_policy_governance()
-            .run(&DEFAULT_S1_POLICY_GOVERNANCE_TABLE, request(ConsoleAgentRole::Explicit, Some("p1"), "project", Some("p1"), "update_policy"))
+            .run(
+                &DEFAULT_S1_POLICY_GOVERNANCE_TABLE,
+                request(
+                    ConsoleAgentRole::Explicit,
+                    Some("p1"),
+                    "project",
+                    Some("p1"),
+                    "update_policy",
+                ),
+            )
             .unwrap();
         assert_eq!(plan.action, PolicyActionKind::UpdatePolicy);
-        assert_eq!(plan.scope, PolicyScope::Project(ProjectScopeId::parse("p1").unwrap()));
+        assert_eq!(
+            plan.scope,
+            PolicyScope::Project(ProjectScopeId::parse("p1").unwrap())
+        );
 
         let foreign = s1_policy_governance()
-            .run(&DEFAULT_S1_POLICY_GOVERNANCE_TABLE, request(ConsoleAgentRole::Explicit, Some("p1"), "project", Some("p2"), "update_policy"))
+            .run(
+                &DEFAULT_S1_POLICY_GOVERNANCE_TABLE,
+                request(
+                    ConsoleAgentRole::Explicit,
+                    Some("p1"),
+                    "project",
+                    Some("p2"),
+                    "update_policy",
+                ),
+            )
             .unwrap_err();
         assert!(foreign.contains("越权拒绝"), "{foreign}");
 
         let global = s1_policy_governance()
-            .run(&DEFAULT_S1_POLICY_GOVERNANCE_TABLE, request(ConsoleAgentRole::Explicit, Some("p1"), "global", Some("p1"), "update_policy"))
+            .run(
+                &DEFAULT_S1_POLICY_GOVERNANCE_TABLE,
+                request(
+                    ConsoleAgentRole::Explicit,
+                    Some("p1"),
+                    "global",
+                    Some("p1"),
+                    "update_policy",
+                ),
+            )
             .unwrap_err();
         assert!(global.contains("无权修改全局策略表"), "{global}");
     }
@@ -358,25 +423,55 @@ mod tests {
     #[test]
     fn ceo_may_mutate_global_and_unknown_inputs_fail_closed() {
         let plan = s1_policy_governance()
-            .run(&DEFAULT_S1_POLICY_GOVERNANCE_TABLE, request(ConsoleAgentRole::Ceo, None, "global", None, "add_allowed_path"))
+            .run(
+                &DEFAULT_S1_POLICY_GOVERNANCE_TABLE,
+                request(
+                    ConsoleAgentRole::Ceo,
+                    None,
+                    "global",
+                    None,
+                    "add_allowed_path",
+                ),
+            )
             .unwrap();
         assert_eq!(plan.scope, PolicyScope::Global);
         assert_eq!(plan.action, PolicyActionKind::AddAllowedPath);
 
         let bad_scope = s1_policy_governance()
-            .run(&DEFAULT_S1_POLICY_GOVERNANCE_TABLE, request(ConsoleAgentRole::Ceo, None, "galaxy", None, "update_policy"))
+            .run(
+                &DEFAULT_S1_POLICY_GOVERNANCE_TABLE,
+                request(ConsoleAgentRole::Ceo, None, "galaxy", None, "update_policy"),
+            )
             .unwrap_err();
         assert!(bad_scope.contains("未知 scope `galaxy`"), "{bad_scope}");
 
         let missing_pid = s1_policy_governance()
-            .run(&DEFAULT_S1_POLICY_GOVERNANCE_TABLE, request(ConsoleAgentRole::Ceo, None, "project", Some("  "), "update_policy"))
+            .run(
+                &DEFAULT_S1_POLICY_GOVERNANCE_TABLE,
+                request(
+                    ConsoleAgentRole::Ceo,
+                    None,
+                    "project",
+                    Some("  "),
+                    "update_policy",
+                ),
+            )
             .unwrap_err();
-        assert!(missing_pid.contains("必须指定有效的 projectId"), "{missing_pid}");
+        assert!(
+            missing_pid.contains("必须指定有效的 projectId"),
+            "{missing_pid}"
+        );
 
         let bad_action = s1_policy_governance()
-            .run(&DEFAULT_S1_POLICY_GOVERNANCE_TABLE, request(ConsoleAgentRole::Ceo, None, "global", None, "drop_all"))
+            .run(
+                &DEFAULT_S1_POLICY_GOVERNANCE_TABLE,
+                request(ConsoleAgentRole::Ceo, None, "global", None, "drop_all"),
+            )
             .unwrap_err();
-        assert!(bad_action.contains("未知 action `drop_all`"), "{bad_action}");
+        assert!(
+            bad_action.contains("未知 action `drop_all`"),
+            "{bad_action}"
+        );
     }
 
     #[test]
@@ -384,7 +479,16 @@ mod tests {
         // An unknown action would fail in BuildPolicyAction; the authority error proves
         // the chain stopped at AdjudicatePolicyAuthority.
         let err = s1_policy_governance()
-            .run(&DEFAULT_S1_POLICY_GOVERNANCE_TABLE, request(ConsoleAgentRole::Implicit, Some("p1"), "project", Some("p1"), "drop_all"))
+            .run(
+                &DEFAULT_S1_POLICY_GOVERNANCE_TABLE,
+                request(
+                    ConsoleAgentRole::Implicit,
+                    Some("p1"),
+                    "project",
+                    Some("p1"),
+                    "drop_all",
+                ),
+            )
             .unwrap_err();
         assert!(err.contains("无动态修改权限策略表的权限"), "{err}");
     }
@@ -393,7 +497,10 @@ mod tests {
     fn workspace_create_chip_wiring_and_admission_guards() {
         let insp = s1_workspace_create().inspect();
         assert_eq!(
-            insp.execution.iter().map(|s| s.chip.as_str()).collect::<Vec<_>>(),
+            insp.execution
+                .iter()
+                .map(|s| s.chip.as_str())
+                .collect::<Vec<_>>(),
             ["AuthorizeWorkspaceRole", "ValidateWorkspacePathSpec"]
         );
         pipeline_runtime::graph_topology(&insp.graph).unwrap();
@@ -414,25 +521,56 @@ mod tests {
             path_is_dir: true,
         };
 
-        assert!(s1_workspace_create().run(&DEFAULT_S1_WORKSPACE_CREATE_POLICY_TABLE, base.clone()).is_ok());
+        assert!(s1_workspace_create()
+            .run(&DEFAULT_S1_WORKSPACE_CREATE_POLICY_TABLE, base.clone())
+            .is_ok());
 
         let non_ceo = s1_workspace_create()
-            .run(&DEFAULT_S1_WORKSPACE_CREATE_POLICY_TABLE, WorkspaceCreateRequest { can_manage_global_workspace: false, raw_cwd: "".into(), ..base.clone() })
+            .run(
+                &DEFAULT_S1_WORKSPACE_CREATE_POLICY_TABLE,
+                WorkspaceCreateRequest {
+                    can_manage_global_workspace: false,
+                    raw_cwd: "".into(),
+                    ..base.clone()
+                },
+            )
             .unwrap_err();
         assert!(non_ceo.contains("仅本地 CEO"), "{non_ceo}");
 
         let inside_root = s1_workspace_create()
-            .run(&DEFAULT_S1_WORKSPACE_CREATE_POLICY_TABLE, WorkspaceCreateRequest { is_inside_data_root: true, ..base.clone() })
+            .run(
+                &DEFAULT_S1_WORKSPACE_CREATE_POLICY_TABLE,
+                WorkspaceCreateRequest {
+                    is_inside_data_root: true,
+                    ..base.clone()
+                },
+            )
             .unwrap_err();
         assert!(inside_root.contains("内部运行态目录"), "{inside_root}");
 
         let mkdir_plan = s1_workspace_create()
-            .run(&DEFAULT_S1_WORKSPACE_CREATE_POLICY_TABLE, WorkspaceCreateRequest { path_exists: false, path_is_dir: false, create_if_missing: true, ..base.clone() })
+            .run(
+                &DEFAULT_S1_WORKSPACE_CREATE_POLICY_TABLE,
+                WorkspaceCreateRequest {
+                    path_exists: false,
+                    path_is_dir: false,
+                    create_if_missing: true,
+                    ..base.clone()
+                },
+            )
             .unwrap();
         assert!(mkdir_plan.need_mkdir_local);
 
         let missing_dir = s1_workspace_create()
-            .run(&DEFAULT_S1_WORKSPACE_CREATE_POLICY_TABLE, WorkspaceCreateRequest { path_exists: false, path_is_dir: false, create_if_missing: false, ..base.clone() })
+            .run(
+                &DEFAULT_S1_WORKSPACE_CREATE_POLICY_TABLE,
+                WorkspaceCreateRequest {
+                    path_exists: false,
+                    path_is_dir: false,
+                    create_if_missing: false,
+                    ..base.clone()
+                },
+            )
             .unwrap_err();
         assert!(missing_dir.contains("本地目录不存在"), "{missing_dir}");
 
@@ -446,7 +584,13 @@ mod tests {
         assert!(s1_policy_governance()
             .run(
                 &restricted_policy,
-                request(ConsoleAgentRole::Ceo, None, "global", None, "add_allowed_path"),
+                request(
+                    ConsoleAgentRole::Ceo,
+                    None,
+                    "global",
+                    None,
+                    "add_allowed_path"
+                ),
             )
             .is_err());
         let relaxed_ws_policy = S1WorkspaceCreatePolicyTable {
@@ -456,7 +600,10 @@ mod tests {
         assert!(s1_workspace_create()
             .run(
                 &relaxed_ws_policy,
-                WorkspaceCreateRequest { is_inside_data_root: true, ..base },
+                WorkspaceCreateRequest {
+                    is_inside_data_root: true,
+                    ..base
+                },
             )
             .is_ok());
     }
