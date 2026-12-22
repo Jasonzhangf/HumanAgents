@@ -791,6 +791,13 @@ export function createTaskActionEvents(ctx, { autoGrowChatInput }) {
       if (!panelKind) return false;
       void openPanel(panelKind);
     }],
+    ['button[data-compact-task-card]', (btn) => {
+      const tid = btn.getAttribute('data-compact-task-card') || btn.getAttribute('data-enter-task');
+      if (!tid) return false;
+      const rootId = btn.getAttribute('data-root-task-id') || tid;
+      applyUiNavTransition(state, 'switch_center_tab', { panelKind: 'board', rootTaskId: rootId, mobilePane: 'center' });
+      void openPanel('board');
+    }],
     ['[data-open-doc-path]', (btn, e) => {
       e.preventDefault();
       e.stopPropagation();
