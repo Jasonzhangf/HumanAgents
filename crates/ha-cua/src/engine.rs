@@ -12,9 +12,12 @@ use crate::types::{
     CuaError, CuaErrorCode, HeldInputKind, MouseButton, OpOutput, OpRequest, ProcessIdentity,
     WindowBounds, WindowInfo,
 };
+use base64::{engine::general_purpose::STANDARD as BASE64_STD, Engine as _};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 struct AppBinding {
     process: ProcessIdentity,
@@ -762,7 +765,16 @@ impl<B: PlatformBackend> CuaEngine<B> {
         if let Some(binding) = self.bindings.get_mut(handle) {
             binding.observed_windows.insert(wid, after.bounds);
         }
-        Ok(OpOutput::screenshot(payload))
+        let shot_path = persist_screenshot_png(
+            &self.config.home_dir,
+            wid,
+            opt_str(params, "outputPath"),
+            &payload.data_base64,
+        )?;
+        Ok(OpOutput::screenshot_with_path(
+            payload,
+            Some(shot_path.display().to_string()),
+        ))
     }
 
     fn op_set_grant(&mut self, params: &Value, state: AppGrantState) -> Result<OpOutput, CuaError> {
@@ -893,4 +905,80 @@ fn parse_modifiers(params: &Value) -> Result<u64, CuaError> {
         mask |= spec.flag_mask;
     }
     Ok(mask)
+}
+
+fn persist_screenshot_png(
+    home_dir: &std::path::Path,
+    wid: u32,
+    output_path: Option<String>,
+    data_base64: &str,
+) -> Result<PathBuf, CuaError> {
+    let shot_path = if let Some(custom) = output_path {
+        PathBuf::from(custom)
+    } else {
+        let epoch_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        home_dir
+            .join("screenshots")
+            .join(format!("shot-{wid}-{epoch_ms}.png"))
+    };
+    if let Some(parent) = shot_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            CuaError::new(
+                CuaErrorCode::InternalError,
+                format!("Failed to create screenshot dir {}: {e}", parent.display()),
+            )
+        })?;
+    }
+    let png_bytes = BASE64_STD.decode(data_base64).map_err(|e| {
+        CuaError::new(
+            CuaErrorCode::InternalError,
+            format!("Failed to decode screenshot PNG base64: {e}"),
+        )
+    })?;
+    std::fs::write(&shot_path, png_bytes).map_err(|e| {
+        CuaError::new(
+            CuaErrorCode::InternalError,
+            format!("Failed to write screenshot {}: {e}", shot_path.display()),
+        )
+    })?;
+    Ok(shot_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::ScreenshotPayload;
+
+    #[test]
+    fn persist_screenshot_writes_png_and_sets_screenshot_path() {
+        let root = PathBuf::from(format!(
+            "/Volumes/extension/tmp/humanagent/ha-cua-shot-test-{}",
+            std::process::id()
+        ));
+        if root.exists() {
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        let sample = b"\x89PNG\r\n\x1a\n";
+        let b64 = BASE64_STD.encode(sample);
+        let path = persist_screenshot_png(&root, 42, None, &b64).expect("persist screenshot");
+        assert!(path.starts_with(root.join("screenshots")));
+        assert_eq!(std::fs::read(&path).expect("read png"), sample);
+
+        let payload = ScreenshotPayload {
+            mime_type: "image/png".to_string(),
+            data_base64: b64,
+            pixel_width: 1,
+            pixel_height: 1,
+            window_id: 42,
+            bounds: WindowBounds { x: 0.0, y: 0.0, width: 1.0, height: 1.0 },
+            coordinate_space: "window_points".to_string(),
+        };
+        let out = OpOutput::screenshot_with_path(payload, Some(path.display().to_string()));
+        assert_eq!(out.data["screenshotPath"].as_str(), Some(path.to_string_lossy().as_ref()));
+        assert!(out.screenshot.is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

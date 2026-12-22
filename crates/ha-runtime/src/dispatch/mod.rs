@@ -223,6 +223,10 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("file.hub", "ClusterNodeState", None, "zterm_file_hub_guard", async_tool!(edge_tools::op_file_hub)),
     kt_op("file.sync", "ClusterNodeState", None, "zterm_sync_guard", async_tool!(edge_tools::op_file_sync)),
     kt_op("image.generate", "Workspace", None, "provider_image_gen_guard", async_tool!(edge_tools::op_image_generate)),
+    // Built-in native macOS Computer Use (Layer-2 cold only; zero L1 tools[] bloat or MCP header pollution) (3)
+    kt_op("cua.op", "Workspace", None, "cua_host_app_guard", async_tool!(edge_tools::op_cua_op)),
+    kt_op("cua.batch", "Workspace", None, "cua_host_app_guard", async_tool!(edge_tools::op_cua_batch)),
+    kt_op("cua.reset", "Workspace", None, "cua_host_app_guard", async_tool!(edge_tools::op_cua_reset)),
     // Lazy MCP client capabilities (Layer-2 cold only; zero dynamic schemas in L1 tools[]) (5)
     kt_op("mcp.list_servers", "Workspace", None, "mcp_read_guard", async_tool!(mcp_tools::op_mcp_list_servers)),
     kt_op("mcp.list_tools", "Workspace", None, "mcp_read_guard", async_tool!(mcp_tools::op_mcp_list_tools)),

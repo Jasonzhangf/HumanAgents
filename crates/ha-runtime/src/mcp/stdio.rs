@@ -22,7 +22,7 @@ struct StdioIo {
     stdout: BufReader<ChildStdout>,
 }
 
-pub(super) struct StdioMcpTransport {
+pub(crate) struct StdioMcpTransport {
     server_name: String,
     child: Mutex<Child>,
     io: Mutex<StdioIo>,
@@ -32,7 +32,7 @@ pub(super) struct StdioMcpTransport {
 }
 
 impl StdioMcpTransport {
-    pub(super) async fn connect(server_name: &str, cfg: &McpServerConfig) -> Result<Self, String> {
+    pub(crate) async fn connect(server_name: &str, cfg: &McpServerConfig) -> Result<Self, String> {
         let cmd_str = cfg
             .command
             .as_deref()
@@ -128,11 +128,11 @@ impl StdioMcpTransport {
         Ok(transport)
     }
 
-    pub(super) fn alloc_id(&self) -> u64 {
+    pub(crate) fn alloc_id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub(super) async fn is_alive(&self) -> bool {
+    pub(crate) async fn is_alive(&self) -> bool {
         let mut child = self.child.lock().await;
         matches!(child.try_wait(), Ok(None))
     }
@@ -166,7 +166,7 @@ impl StdioMcpTransport {
         Ok(())
     }
 
-    pub(super) async fn send_request(&self, id: u64, payload: &Value) -> Result<Value, String> {
+    pub(crate) async fn send_request(&self, id: u64, payload: &Value) -> Result<Value, String> {
         self.send_request_with_timeout(id, payload, self.default_timeout)
             .await
     }

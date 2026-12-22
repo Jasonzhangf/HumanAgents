@@ -336,7 +336,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_leaf",
             "role_worker",
         ],
-        routed_skills: &["internal-tools", "multi-machine-ota", "web-search", "image-generation", "zterm-file-delivery", "mcp"],
+        routed_skills: &["internal-tools", "multi-machine-ota", "web-search", "image-generation", "zterm-file-delivery", "mcp", "cua"],
     },
     PromptRoleSpec {
         role_id: "reviewer",
@@ -388,6 +388,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "web-search",
             "zterm-file-delivery",
             "mcp",
+            "cua",
         ],
     },
 ];

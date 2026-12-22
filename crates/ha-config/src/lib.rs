@@ -61,7 +61,11 @@ mod tests {
     #[test]
     fn builtin_skills_have_valid_frontmatter_and_no_legacy_gp_mvp() {
         let entries = builtin_skill_entries();
-        assert_eq!(entries.len(), 15);
+        assert_eq!(entries.len(), 16);
+        assert!(
+            entries.iter().any(|(name, _)| *name == "cua"),
+            "builtin skills must bundle `cua`"
+        );
         assert!(
             entries.iter().any(|(name, _)| *name == "hot-override-evolution"),
             "builtin skills must bundle `hot-override-evolution`"
@@ -667,6 +671,8 @@ model = "claude-sonnet-4-6"
         assert!(worker_tools.contains(&"image.generate"));
         assert!(worker_tools.contains(&"file.deliver"));
         assert!(worker_tools.contains(&"mcp.list_servers") && worker_tools.contains(&"mcp.call"));
+        assert!(worker_tools.contains(&"cua.op") && worker_tools.contains(&"cua.batch") && worker_tools.contains(&"cua.reset"));
+        assert!(!ceo_tools.contains(&"cua.op") && !exp_tools.contains(&"cua.op") && !imp_tools.contains(&"cua.op"));
         assert!(!worker_tools.contains(&"bug.create") && !worker_tools.contains(&"bug.update"));
         let worker_hot = model_exposed_tools(RoleSurfaceMask::SUB_WORKER);
         assert!(worker_hot.contains(&"image.generate"));
@@ -675,7 +681,7 @@ model = "claude-sonnet-4-6"
         assert!(!reviewer_hot.contains(&"file.deliver"));
         assert_eq!(
             routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
-            Some(&["internal-tools", "multi-machine-ota", "web-search", "image-generation", "zterm-file-delivery", "mcp"][..])
+            Some(&["internal-tools", "multi-machine-ota", "web-search", "image-generation", "zterm-file-delivery", "mcp", "cua"][..])
         );
         for (role, sub) in [
             (ha_types::ConsoleAgentRole::Ceo, None),
@@ -778,6 +784,7 @@ model = "claude-sonnet-4-6"
             "binary-reverse-engineering",
             "web-search",
             "mcp",
+            "cua",
         ] {
             assert!(routed.contains(&skill), "tech_master must route `{skill}`");
         }

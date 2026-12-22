@@ -329,8 +329,8 @@ impl OpOutput {
         }
     }
 
-    pub fn screenshot(payload: ScreenshotPayload) -> Self {
-        let meta = serde_json::json!({
+    pub fn screenshot_with_path(payload: ScreenshotPayload, screenshot_path: Option<String>) -> Self {
+        let mut meta = serde_json::json!({
             "windowId": payload.window_id,
             "pixelWidth": payload.pixel_width,
             "pixelHeight": payload.pixel_height,
@@ -338,10 +338,17 @@ impl OpOutput {
             "coordinateSpace": payload.coordinate_space,
             "mimeType": payload.mime_type,
         });
+        if let (Some(path), Some(obj)) = (screenshot_path, meta.as_object_mut()) {
+            obj.insert("screenshotPath".to_string(), Value::String(path));
+        }
         Self {
             data: meta,
             screenshot: Some(payload),
         }
+    }
+
+    pub fn screenshot(payload: ScreenshotPayload) -> Self {
+        Self::screenshot_with_path(payload, None)
     }
 }
 

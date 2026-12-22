@@ -6,7 +6,7 @@
 //! - All secret `env` / `headers` values are redacted from `McpServerRuntimeStatus`.
 
 mod http;
-mod stdio;
+pub(crate) mod stdio;
 
 use ha_config::load_effective_mcp_servers;
 use ha_operators::mcp_op::{

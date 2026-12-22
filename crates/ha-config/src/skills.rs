@@ -12,6 +12,7 @@ pub(super) fn user_home() -> PathBuf {
 /// User-managed global skills are outside HumanAgent's distribution boundary.
 pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
     &[
+        ("cua", BUILTIN_SKILL_CUA),
         (
             "fsm-operator-architecture",
             BUILTIN_SKILL_FSM_OPERATOR_ARCHITECTURE,
@@ -206,6 +207,7 @@ const COMPILED_PROMPT_REVIEWER: &str =
 const COMPILED_PROMPT_TECH_MASTER: &str =
     include_str!(concat!(env!("OUT_DIR"), "/compiled_prompts/tech_master.md"));
 
+const BUILTIN_SKILL_CUA: &str = include_str!("../skills/cua/SKILL.md");
 const BUILTIN_SKILL_FSM_OPERATOR_ARCHITECTURE: &str =
     include_str!("../skills/fsm-operator-architecture/SKILL.md");
 const BUILTIN_SKILL_HUMANAGENT_CLI: &str = include_str!("../skills/humanagent-cli/SKILL.md");
