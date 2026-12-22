@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -18,14 +19,15 @@ pub enum GraphTreeGlobalStatus {
 
 impl GraphTreeGlobalStatus {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::CriticalBlocked => "critical_blocked",
-            Self::WaitingDependency => "waiting_dependency",
-            Self::InReview => "in_review",
-            Self::Executing => "executing",
-            Self::Completed => "completed",
-            Self::Stopped => "stopped",
-        }
+        const NAMES: [&str; 6] = [
+            "critical_blocked",
+            "waiting_dependency",
+            "in_review",
+            "executing",
+            "completed",
+            "stopped",
+        ];
+        NAMES[self as usize]
     }
 }
 
@@ -142,7 +144,12 @@ pub fn evaluate_graph_tree_global_status(
             && opt_eq(r.all_succeeded, facts.all_succeeded)
     })
     .map_err(|code| format!("GRAPH_TREE_GLOBAL_STATUS_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("GRAPH_TREE_GLOBAL_STATUS_TABLE missing rule for {:?}", facts))?;
+    .ok_or_else(|| {
+        format!(
+            "GRAPH_TREE_GLOBAL_STATUS_TABLE missing rule for {:?}",
+            facts
+        )
+    })?;
     Ok(row.decision)
 }
 
@@ -157,12 +164,13 @@ pub enum GraphLocalDepStatus {
 
 impl GraphLocalDepStatus {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::NoDependencies => "no_dependencies",
-            Self::BlockedDeadUpstream => "blocked_dead_upstream",
-            Self::WaitingUpstream => "waiting_upstream",
-            Self::AllSatisfied => "all_satisfied",
-        }
+        const NAMES: [&str; 4] = [
+            "no_dependencies",
+            "blocked_dead_upstream",
+            "waiting_upstream",
+            "all_satisfied",
+        ];
+        NAMES[self as usize]
     }
 }
 
@@ -260,16 +268,17 @@ pub enum GraphSocketState {
 
 impl GraphSocketState {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::CriticalDead => "critical_dead",
-            Self::CriticalWaiting => "critical_waiting",
-            Self::CriticalActive => "critical_active",
-            Self::DepDead => "dep_dead",
-            Self::DepWaiting => "dep_waiting",
-            Self::DepSatisfied => "dep_satisfied",
-            Self::TreeLink => "tree_link",
-        }
+        const NAMES: [&str; 8] = [
+            "none",
+            "critical_dead",
+            "critical_waiting",
+            "critical_active",
+            "dep_dead",
+            "dep_waiting",
+            "dep_satisfied",
+            "tree_link",
+        ];
+        NAMES[self as usize]
     }
 }
 
@@ -461,7 +470,12 @@ pub(crate) fn evaluate_downstream_awaits_upstream(
             )
     })
     .map_err(|code| format!("DOWNSTREAM_AWAITS_UPSTREAM_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("DOWNSTREAM_AWAITS_UPSTREAM_TABLE missing rule for {:?}", facts))?;
+    .ok_or_else(|| {
+        format!(
+            "DOWNSTREAM_AWAITS_UPSTREAM_TABLE missing rule for {:?}",
+            facts
+        )
+    })?;
     Ok(row.awaits)
 }
 
@@ -475,31 +489,32 @@ pub fn has_terminated_ancestor(
 ) -> bool {
     let mut visited = HashSet::new();
     let mut cur_parent = s.parent_task_id.as_deref();
+    let mut found = false;
     while let Some(pid) = cur_parent.map(str::trim).filter(|id| !id.is_empty()) {
-        if !visited.insert(pid.to_string()) {
+        let Some(()) = visited.insert(pid.to_string()).then_some(()) else {
             break;
-        }
+        };
         let Some(parent) = snaps_by_id.get(pid) else {
             break;
         };
-        if parent.archived
+        found = found
+            || parent.archived
             || parent.stage == Some(TaskStage::Closed)
-            || crate::shared_chips::shared_task_lifecycle_flags(parent.status).is_failed_or_cancelled
-        {
-            return true;
-        }
-        cur_parent = parent.parent_task_id.as_deref();
+            || crate::shared_chips::shared_task_lifecycle_flags(parent.status)
+                .is_failed_or_cancelled;
+        cur_parent = (!found).then(|| parent.parent_task_id.as_deref()).flatten();
     }
-    false
+    found
 }
 
 /// Single-owner classifier for task failure error codes caused by an unrecoverable or failed
 /// upstream dependency producer.
 pub fn is_upstream_dependency_failure_error_code(code: &str) -> bool {
-    matches!(
-        code,
-        "upstream_dependency_unrecoverable_no_producer" | "upstream_dependency_failed"
-    )
+    [
+        "upstream_dependency_unrecoverable_no_producer",
+        "upstream_dependency_failed",
+    ]
+    .contains(&code)
 }
 
 fn build_downstream_awaits_facts(

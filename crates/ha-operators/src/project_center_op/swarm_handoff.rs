@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::{cmp, mux};
 
 // ---------------------------------------------------------------------------
 // 5. Hybrid Swarm Board Peer Handoff Table (`HYBRID_BOARD_HANDOFF_TABLE`)
@@ -14,11 +16,10 @@ pub enum HybridHandoffActorRole {
 
 impl HybridHandoffActorRole {
     pub fn from_subagent_role(role: Option<SubagentRole>) -> Self {
-        match role {
-            Some(SubagentRole::Worker) => Self::Worker,
-            Some(SubagentRole::Reviewer) => Self::Reviewer,
-            _ => Self::Other,
-        }
+        cmp::eq(role, Some(SubagentRole::Worker))
+            .then_some(Self::Worker)
+            .or_else(|| cmp::eq(role, Some(SubagentRole::Reviewer)).then_some(Self::Reviewer))
+            .unwrap_or(Self::Other)
     }
 }
 
@@ -32,11 +33,14 @@ pub enum HybridReviewVerdict {
 
 impl HybridReviewVerdict {
     pub fn from_opt(verdict: Option<&str>) -> Self {
-        match verdict.map(str::trim) {
-            Some(v) if v.eq_ignore_ascii_case("ok") => Self::Ok,
-            Some(v) if v.eq_ignore_ascii_case("rejected") => Self::Rejected,
-            _ => Self::None,
-        }
+        let trimmed = verdict.map(str::trim);
+        let is_ok = trimmed.is_some_and(|v| v.eq_ignore_ascii_case("ok"));
+        let is_rejected = trimmed.is_some_and(|v| v.eq_ignore_ascii_case("rejected"));
+        mux::mux2(
+            is_ok,
+            Self::Ok,
+            mux::mux2(is_rejected, Self::Rejected, Self::None),
+        )
     }
 }
 
@@ -49,10 +53,8 @@ pub enum HybridBoardHandoffAction {
 
 impl HybridBoardHandoffAction {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::NotApplicable => "not_applicable",
-            Self::WakeLeader => "wake_leader",
-        }
+        const NAMES: [&str; 2] = ["not_applicable", "wake_leader"];
+        NAMES[self as usize]
     }
 }
 
@@ -132,4 +134,3 @@ pub fn evaluate_hybrid_board_handoff(
 ) -> Result<HybridBoardHandoffAction, String> {
     evaluate_hybrid_board_handoff_with_table(facts, HYBRID_BOARD_HANDOFF_TABLE)
 }
-

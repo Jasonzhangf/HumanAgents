@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! Shared pure operators for CLI-backed execution backends (`agy`, `pi`).
 //! All discrete rule tables are evaluated via `appsdk_table_engine` (`appsdk_table_engine`).
 
@@ -46,12 +47,22 @@ pub fn should_use_agent_cli_session_scope(
 ) -> bool {
     let is_user_facing = crate::stats_op::is_user_facing_role(role);
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    appsdk_table_engine::decide(&(CLI_SESSION_SCOPE_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let r = *__r; {
-        m(r.is_design_agent, is_design_agent)
-            && m(r.has_parent_task, has_parent_task)
-            && m(r.has_subagent_role, has_subagent_role)
-            && m(r.is_user_facing_role, is_user_facing)
-    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
+    appsdk_table_engine::decide(
+        &(CLI_SESSION_SCOPE_TABLE).iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| {
+            let r = *__r;
+            {
+                m(r.is_design_agent, is_design_agent)
+                    && m(r.has_parent_task, has_parent_task)
+                    && m(r.has_subagent_role, has_subagent_role)
+                    && m(r.is_user_facing_role, is_user_facing)
+            }
+        },
+        |__r| Ok(*__r),
+    )
+    .ok()
+    .and_then(|__v| __v.into_iter().next())
     .expect("CLI session scope includes a catch-all row")
     .use_agent_scope
 }
@@ -60,18 +71,13 @@ pub fn parse_cli_endpoint_marker(scheme: &str, url: &str) -> Option<(String, Opt
     let prefix = format!("{scheme}://");
     let rest = url.trim().strip_prefix(&prefix)?;
     let (mode_raw, qs) = rest.split_once('?').unwrap_or((rest, ""));
-    let prompt_mode = if mode_raw.eq_ignore_ascii_case("native") {
-        "native".to_string()
-    } else {
-        "humanagent".to_string()
-    };
+    let prompt_mode = mode_raw
+        .eq_ignore_ascii_case("native")
+        .then(|| "native".to_string())
+        .unwrap_or_else(|| "humanagent".to_string());
     let effort = qs.split('&').find_map(|pair| {
         let (k, v) = pair.split_once('=')?;
-        if k == "effort" && !v.trim().is_empty() {
-            Some(v.trim().to_string())
-        } else {
-            None
-        }
+        (k == "effort" && !v.trim().is_empty()).then(|| v.trim().to_string())
     });
     Some((prompt_mode, effort))
 }
@@ -121,24 +127,38 @@ pub fn classify_cli_error_message(
     ];
     let lower = msg.to_ascii_lowercase();
     let matches_row = |row: &CliErrorMarkerRow| {
-        if row.case_insensitive_ascii {
-            lower.contains(row.pattern)
-        } else {
-            msg.contains(row.pattern)
-        }
+        row.case_insensitive_ascii
+            .then(|| lower.contains(row.pattern))
+            .unwrap_or_else(|| msg.contains(row.pattern))
     };
-    let has_marker = appsdk_table_engine::decide(&(backend_markers).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| (matches_row)(__r), |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).is_some()
-        || appsdk_table_engine::decide(&(SHARED_CLI_NON_RETRYABLE_ERROR_MARKER_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| (matches_row)(__r), |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next()).is_some();
+    let has_marker = appsdk_table_engine::decide(
+        &(backend_markers).iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| (matches_row)(__r),
+        |__r| Ok(*__r),
+    )
+    .ok()
+    .and_then(|__v| __v.into_iter().next())
+    .is_some()
+        || appsdk_table_engine::decide(
+            &(SHARED_CLI_NON_RETRYABLE_ERROR_MARKER_TABLE)
+                .iter()
+                .collect::<Vec<_>>(),
+            appsdk_table_engine::Mode::Ordered,
+            |__r| (matches_row)(__r),
+            |__r| Ok(*__r),
+        )
+        .ok()
+        .and_then(|__v| __v.into_iter().next())
+        .is_some();
     let &(_, _, use_non_retryable, retryable) =
-        appsdk_table_engine::find_rule(DISPOSITION_TABLE, |r| r.0 == aborted && r.1 == has_marker).expect("unique table rule")
+        appsdk_table_engine::find_rule(DISPOSITION_TABLE, |r| r.0 == aborted && r.1 == has_marker)
+            .expect("unique table rule")
             .expect("one CLI error disposition per abort and marker state");
-    let code = if aborted {
-        "task.aborted"
-    } else if use_non_retryable {
-        non_retryable_code
-    } else {
-        transient_code
-    };
+    let code = aborted
+        .then_some("task.aborted")
+        .or_else(|| use_non_retryable.then_some(non_retryable_code))
+        .unwrap_or(transient_code);
     RetryError {
         code: code.into(),
         message: msg.into(),
