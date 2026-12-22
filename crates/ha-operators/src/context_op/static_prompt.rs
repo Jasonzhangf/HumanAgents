@@ -1,3 +1,5 @@
+// @chip:circuit-pure
+use pipeline_runtime::operators::mux;
 use super::*;
 
 /// Pure frozen static system prompt composer following strict KV-cache prefix layering:
@@ -65,13 +67,16 @@ pub(crate) fn resolve_local_browser_env_chip<'a>(
     table: &WorkspaceInstructionPolicyTable,
     mut port: RoleWorkspaceBreakdownPort<'a>,
 ) -> Result<ResolvedRoleInstructionPort<'a>, String> {
-    if port.inject_local_browser_env {
-        let resolved = resolve_local_browser_strategy_with_table(
-            &table.browser_strategy_table,
-            port.local_browser_caps,
-        )?;
-        port.breakdown.local_browser_env = Some(resolved.rendered_section);
-    }
+    let resolved_section: Option<String> = mux::mux2_lazy(
+        port.inject_local_browser_env,
+        (&table.browser_strategy_table, port.local_browser_caps),
+        |(strategy_table, caps)| {
+            resolve_local_browser_strategy_with_table(strategy_table, caps)
+                .map(|resolved| Some(resolved.rendered_section))
+        },
+        |_| Ok(None),
+    )?;
+    port.breakdown.local_browser_env = resolved_section;
     Ok(ResolvedRoleInstructionPort {
         role_prompt: port.role_prompt,
         breakdown: port.breakdown,
@@ -82,71 +87,81 @@ pub(crate) fn render_static_system_prompt_blocks<'a>(
     _table: &WorkspaceInstructionPolicyTable,
     resolved: ResolvedRoleInstructionPort<'a>,
 ) -> Result<String, String> {
-    let bd = resolved.breakdown;
+    let WorkspaceInstructionsBreakdown {
+        agents_md,
+        skills,
+        local_browser_env,
+        ..
+    } = resolved.breakdown;
     let role_prompt = resolved.role_prompt;
-    let mut global_parts: Vec<String> = Vec::new();
-    let mut project_parts: Vec<String> = Vec::new();
-
-    let mut injected_precedence = false;
     let precedence_block = "## Workspace Instructions Precedence\nBuilt-in role boundaries above strictly override appended AGENTS.md rules below.";
-    for a in &bd.agents_md {
-        let block = format!("## {}\n{}", a.scope, a.content);
-        if a.scope == "Project AGENTS.md" {
-            if !injected_precedence {
-                project_parts.push(precedence_block.to_string());
-                injected_precedence = true;
-            }
-            project_parts.push(block);
-        } else {
-            if !injected_precedence {
-                global_parts.push(precedence_block.to_string());
-                injected_precedence = true;
-            }
-            global_parts.push(block);
-        }
-    }
+    let has_agents = !agents_md.is_empty();
+    let first_is_project = agents_md
+        .first()
+        .is_some_and(|a| a.scope.as_str() == "Project AGENTS.md");
+    let global_blocks = agents_md
+        .iter()
+        .filter(|a| a.scope.as_str() != "Project AGENTS.md")
+        .map(|a| format!("## {}\n{}", a.scope, a.content));
+    let project_blocks = agents_md
+        .iter()
+        .filter(|a| a.scope.as_str() == "Project AGENTS.md")
+        .map(|a| format!("## {}\n{}", a.scope, a.content));
+    let mut global_parts: Vec<String> = mux::gate_opt(
+        has_agents && !first_is_project,
+        precedence_block.to_string(),
+    )
+    .into_iter()
+    .chain(global_blocks)
+    .collect();
+    let mut project_parts: Vec<String> = mux::gate_opt(
+        has_agents && first_is_project,
+        precedence_block.to_string(),
+    )
+    .into_iter()
+    .chain(project_blocks)
+    .collect();
 
-    let global_skills: Vec<String> = bd
-        .skills
+    let global_skills: Vec<String> = skills
         .iter()
         .filter(|s| !matches!(s.scope.as_str(), "workspace" | "project_override"))
         .map(|s| format!("- {}: {} — `{}`", s.name, s.description, s.path))
         .collect();
-    if !global_skills.is_empty() {
-        global_parts.push(format!(
+    global_parts.extend(mux::gate_opt(
+        !global_skills.is_empty(),
+        format!(
             "## Available Skills (load via read_file only when the current step needs them)\n{}",
             global_skills.join("\n")
-        ));
-    }
-    if let Some(browser_env) = bd.local_browser_env.filter(|s| !s.trim().is_empty()) {
-        global_parts.push(browser_env);
-    }
+        ),
+    ));
+    global_parts.extend(local_browser_env.filter(|s| !s.trim().is_empty()));
 
-    let workspace_skills: Vec<String> = bd
-        .skills
+    let workspace_skills: Vec<String> = skills
         .iter()
         .filter(|s| matches!(s.scope.as_str(), "workspace" | "project_override"))
         .map(|s| format!("- {}: {} — `{}`", s.name, s.description, s.path))
         .collect();
-    if !workspace_skills.is_empty() {
-        project_parts.push(format!("## Workspace Skills\n{}", workspace_skills.join("\n")));
-    }
+    project_parts.extend(mux::gate_opt(
+        !workspace_skills.is_empty(),
+        format!("## Workspace Skills\n{}", workspace_skills.join("\n")),
+    ));
 
     // Strict default-OFF KV-cache invariant: MCP servers are NEVER injected into static
     // system_prompt. Users explicitly opt in per command via `<enabled-mcp-servers>` in the
     // append-only turn input so toggling MCP plugins mid-session never invalidates BP1/BP2.
 
-    let mut parts: Vec<String> = Vec::new();
     let role_trimmed = role_prompt.trim();
-    if !role_trimmed.is_empty() {
-        parts.push(role_trimmed.to_string());
-    }
-    if !global_parts.is_empty() {
-        parts.push(global_parts.join("\n\n"));
-    }
-    if !project_parts.is_empty() {
-        parts.push(project_parts.join("\n\n"));
-    }
+    let mut parts: Vec<String> = mux::gate_opt(!role_trimmed.is_empty(), role_trimmed.to_string())
+        .into_iter()
+        .collect();
+    parts.extend(mux::gate_opt(
+        !global_parts.is_empty(),
+        global_parts.join("\n\n"),
+    ));
+    parts.extend(mux::gate_opt(
+        !project_parts.is_empty(),
+        project_parts.join("\n\n"),
+    ));
     Ok(parts.join("\n\n"))
 }
 

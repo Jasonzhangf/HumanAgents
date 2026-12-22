@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! S4 Swarm Task Spawn Planning (`S4_SWARM_TASK_SPAWN`):
 //! pure, zero-IO 4-stage `#[appsdk_chip_compiler::compile_chips(typed)]` `CompositeChip` circuit.
 //!
