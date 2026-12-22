@@ -6,6 +6,7 @@
 use super::table_engine::{
     declare_ontology_transitions, ontology_evaluate_transition, TransitionRule,
 };
+use appsdk_table_engine::find_rule;
 use pipeline_runtime::operators::parse_gate;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -27,33 +28,63 @@ pub enum TransportRouteKind {
     Relay,
 }
 
+struct TransportRouteKindRule {
+    kind: TransportRouteKind,
+    wire: &'static str,
+    display_label: &'static str,
+    aliases: &'static [&'static str],
+}
+
+// @table:decisions object=TransportRouteKind module=connection_route_fsm
+const TRANSPORT_ROUTE_KIND_TABLE: &[TransportRouteKindRule] = &[
+    TransportRouteKindRule {
+        kind: TransportRouteKind::Lan,
+        wire: "lan",
+        display_label: "LAN 直连",
+        aliases: &["lan", "lan_direct"],
+    },
+    TransportRouteKindRule {
+        kind: TransportRouteKind::Tailscale,
+        wire: "tailscale",
+        display_label: "Tailscale",
+        aliases: &["tailscale", "ts"],
+    },
+    TransportRouteKindRule {
+        kind: TransportRouteKind::UdpPunch,
+        wire: "udp-punch",
+        display_label: "UDP 打洞",
+        aliases: &["udp", "udp_punch", "udppunch", "p2p"],
+    },
+    TransportRouteKindRule {
+        kind: TransportRouteKind::Relay,
+        wire: "relay",
+        display_label: "Relay 中继",
+        aliases: &["relay", "zterm_relay", "zterm_tunnel"],
+    },
+];
+
+fn transport_route_kind_rule(kind: TransportRouteKind) -> &'static TransportRouteKindRule {
+    find_rule(TRANSPORT_ROUTE_KIND_TABLE, |rule| rule.kind == kind)
+        .expect("TRANSPORT_ROUTE_KIND_TABLE rules must be disjoint")
+        .expect("TRANSPORT_ROUTE_KIND_TABLE covers every transport route kind")
+}
+
 impl TransportRouteKind {
     pub fn as_wire_header(self) -> &'static str {
-        match self {
-            Self::Lan => "lan",
-            Self::Tailscale => "tailscale",
-            Self::UdpPunch => "udp-punch",
-            Self::Relay => "relay",
-        }
+        transport_route_kind_rule(self).wire
     }
 
     pub fn display_label(self) -> &'static str {
-        match self {
-            Self::Lan => "LAN 直连",
-            Self::Tailscale => "Tailscale",
-            Self::UdpPunch => "UDP 打洞",
-            Self::Relay => "Relay 中继",
-        }
+        transport_route_kind_rule(self).display_label
     }
 
     pub fn parse_loose(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
-            "lan" | "lan_direct" => Some(Self::Lan),
-            "tailscale" | "ts" => Some(Self::Tailscale),
-            "udp" | "udp_punch" | "udppunch" | "p2p" => Some(Self::UdpPunch),
-            "relay" | "zterm_relay" | "zterm_tunnel" => Some(Self::Relay),
-            _ => None,
-        }
+        let normalized = raw.trim().to_ascii_lowercase().replace('-', "_");
+        find_rule(TRANSPORT_ROUTE_KIND_TABLE, |rule| {
+            rule.aliases.iter().any(|alias| *alias == normalized)
+        })
+        .expect("TRANSPORT_ROUTE_KIND_TABLE aliases must be unique")
+        .map(|rule| rule.kind)
     }
 }
 
@@ -65,12 +96,41 @@ pub enum RouteSelectionMode {
     Manual,
 }
 
+struct RouteSelectionModeRule {
+    mode: RouteSelectionMode,
+    wire: &'static str,
+    aliases: &'static [&'static str],
+}
+
+// @table:decisions object=RouteSelectionMode module=connection_route_fsm
+const ROUTE_SELECTION_MODE_TABLE: &[RouteSelectionModeRule] = &[
+    RouteSelectionModeRule {
+        mode: RouteSelectionMode::Auto,
+        wire: "auto",
+        aliases: &["auto"],
+    },
+    RouteSelectionModeRule {
+        mode: RouteSelectionMode::Manual,
+        wire: "manual",
+        aliases: &["manual"],
+    },
+];
+
 impl RouteSelectionMode {
     pub fn as_wire_header(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Manual => "manual",
-        }
+        find_rule(ROUTE_SELECTION_MODE_TABLE, |rule| rule.mode == self)
+            .expect("ROUTE_SELECTION_MODE_TABLE rules must be disjoint")
+            .expect("ROUTE_SELECTION_MODE_TABLE covers every route selection mode")
+            .wire
+    }
+
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        let normalized = raw.trim().to_ascii_lowercase();
+        find_rule(ROUTE_SELECTION_MODE_TABLE, |rule| {
+            rule.aliases.iter().any(|alias| *alias == normalized)
+        })
+        .expect("ROUTE_SELECTION_MODE_TABLE aliases must be unique")
+        .map(|rule| rule.mode)
     }
 }
 

@@ -270,3 +270,21 @@ pub fn resolve_daemon_permission_activation(
     appsdk_table_engine::find_rule(DAEMON_PERMISSION_ACTIVATION_TABLE, |row| row.id == id)
         .expect("DAEMON_PERMISSION_ACTIVATION_TABLE rules must be disjoint")
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DaemonAutoPermissionDirSpec {
+    pub subdir: &'static str,
+    pub mode: u32,
+}
+
+// @table:decisions object=DaemonAutoPermissionDir module=daemon_permission_op
+const DAEMON_AUTO_PERMISSION_DIR_TABLE: &[DaemonAutoPermissionDirSpec] = &[
+    DaemonAutoPermissionDirSpec { subdir: "releases", mode: 0o755 },
+    DaemonAutoPermissionDirSpec { subdir: "logs", mode: 0o755 },
+    DaemonAutoPermissionDirSpec { subdir: "tasks", mode: 0o755 },
+    DaemonAutoPermissionDirSpec { subdir: "workspace", mode: 0o755 },
+    DaemonAutoPermissionDirSpec { subdir: "security", mode: 0o700 },
+];
+
+pub fn daemon_auto_permission_dirs() -> &'static [DaemonAutoPermissionDirSpec] {
+    DAEMON_AUTO_PERMISSION_DIR_TABLE
+}
