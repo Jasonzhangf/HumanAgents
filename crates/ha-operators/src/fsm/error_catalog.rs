@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! Single-source table-driven Agent interception & permission error catalog (declarative error catalog).
 //! Every permission denial, write-scope rejection, FSM guard, and cross-object gate formats its
 //! message through `format_agent_error` so the Agent always receives an exact error code, root
@@ -225,17 +226,21 @@ pub fn lookup_agent_error(code: AgentErrorCode) -> &'static AgentErrorSpec {
 pub fn format_agent_error(code: AgentErrorCode, detail: &str) -> String {
     let spec = lookup_agent_error(code);
     let d = detail.trim();
-    if d.is_empty() {
+    let without_detail = || {
         format!(
             "[错误码 {} · {}] {} | 允许的下一步：{}",
             spec.code_str, spec.title, spec.why, spec.next_step
         )
-    } else {
+    };
+    let with_detail = || {
         format!(
             "[错误码 {} · {}] {}（详情：{}）| 允许的下一步：{}",
             spec.code_str, spec.title, spec.why, d, spec.next_step
         )
-    }
+    };
+    d.is_empty()
+        .then(without_detail)
+        .unwrap_or_else(with_detail)
 }
 
 #[cfg(test)]
@@ -247,7 +252,11 @@ mod tests {
     fn error_catalog_covers_all_codes_with_unique_ids_and_nonempty_guidance() {
         let mut seen = HashSet::new();
         for spec in AGENT_ERROR_CATALOG {
-            assert!(seen.insert(spec.code_str), "duplicate code {}", spec.code_str);
+            assert!(
+                seen.insert(spec.code_str),
+                "duplicate code {}",
+                spec.code_str
+            );
             assert!(!spec.title.trim().is_empty());
             assert!(!spec.why.trim().is_empty());
             assert!(!spec.next_step.trim().is_empty());

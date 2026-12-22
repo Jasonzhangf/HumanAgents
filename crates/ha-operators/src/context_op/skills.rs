@@ -1,3 +1,5 @@
+// @chip:circuit-pure
+use pipeline_runtime::operators::{cmp, logic};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillScopeKind {
     Workspace,
@@ -172,15 +174,28 @@ pub fn evaluate_skill_scope_admission(
 /// HumanAgent's native internal subagent orchestration (`task.create` with `subagentRole`)
 /// is available, so Implicit never shells out to external orchestrators.
 pub fn is_external_orchestration_skill(name: &str) -> bool {
-    matches!(
-        name.trim().to_ascii_lowercase().as_str(),
-        "codex-orchestrator"
-            | "dsh-create"
-            | "collab"
-            | "codex-communication-interface"
-            | "agy"
-            | "swarm_pane"
-            | "swarm_monitor"
-            | "run-workflow"
-    )
+    let normalized = name.trim().to_ascii_lowercase();
+    let known = logic::or(
+        logic::or(
+            logic::or(
+                cmp::eq(normalized.as_str(), "codex-orchestrator"),
+                cmp::eq(normalized.as_str(), "dsh-create"),
+            ),
+            logic::or(
+                cmp::eq(normalized.as_str(), "collab"),
+                cmp::eq(normalized.as_str(), "codex-communication-interface"),
+            ),
+        ),
+        logic::or(
+            logic::or(
+                cmp::eq(normalized.as_str(), "agy"),
+                cmp::eq(normalized.as_str(), "swarm_pane"),
+            ),
+            logic::or(
+                cmp::eq(normalized.as_str(), "swarm_monitor"),
+                cmp::eq(normalized.as_str(), "run-workflow"),
+            ),
+        ),
+    );
+    known
 }
