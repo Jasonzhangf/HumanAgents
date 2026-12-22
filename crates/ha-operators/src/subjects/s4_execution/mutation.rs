@@ -1,5 +1,6 @@
+// @chip:circuit-pure
 use super::*;
-
+use pipeline_runtime::operators::{cmp, logic};
 
 // ---------------------------------------------------------------------------
 // 3. S4_TASK_MUTATION
@@ -55,15 +56,16 @@ fn validate_task_mutation_target<'a>(
         ProjectScopeId::parse_optional(snap.project_id.as_deref()),
     )?;
     let aligned_directive = req.directive.map(|d| {
-        if d.contains("[原始需求锚点 · Origin Anchor") {
-            d.to_string()
-        } else if let Some(anchor) = ctx.origin_anchor {
-            format!(
-                "{anchor}\n【目标更新对齐校验】本次目标更新必须严格对齐上方「原始需求锚点」，不得偏离或擅自膨胀原始用户需求/Ticket 边界。\n\n---\n{d}"
-            )
-        } else {
-            d.to_string()
-        }
+        logic::not(d.contains("[原始需求锚点 · Origin Anchor"))
+            .then(|| {
+                ctx.origin_anchor.map(|anchor| {
+                    format!(
+                        "{anchor}\n【目标更新对齐校验】本次目标更新必须严格对齐上方「原始需求锚点」，不得偏离或擅自膨胀原始用户需求/Ticket 边界。\n\n---\n{d}"
+                    )
+                })
+            })
+            .flatten()
+            .unwrap_or_else(|| d.to_string())
     });
     let delivery_mode = ctx
         .delivery_mode
@@ -142,92 +144,113 @@ fn plan_running_delivery_or_patch<'a>(
             &format!("unknown task: {}", validated.task.task_id()),
         ));
     };
-    let is_currently_running = matches!(snap.status, TaskStatus::Running | TaskStatus::Waiting);
+    let is_currently_running = logic::or(
+        cmp::eq(snap.status, TaskStatus::Running),
+        cmp::eq(snap.status, TaskStatus::Waiting),
+    );
     let is_cross_task = snap.task_id != ctx.caller_task_id;
     let is_queue_mode = validated.delivery_mode.as_deref() == Some("queue");
     let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let delivery_mode = appsdk_table_engine::find_rule(TASK_MUTATION_DELIVERY_DECISION_TABLE, |r| {
-        m(r.is_currently_running, is_currently_running)
-            && m(r.is_cross_task, is_cross_task)
-            && m(r.has_aligned_directive, validated.aligned_directive.is_some())
-            && m(r.is_queue_mode, is_queue_mode)
-    })
-    .expect("TASK_MUTATION_DELIVERY_DECISION_TABLE rules must be disjoint")
-    .expect("TASK_MUTATION_DELIVERY_DECISION_TABLE must be exhaustive")
-    .mode;
+    let delivery_mode =
+        appsdk_table_engine::find_rule(TASK_MUTATION_DELIVERY_DECISION_TABLE, |r| {
+            m(r.is_currently_running, is_currently_running)
+                && m(r.is_cross_task, is_cross_task)
+                && m(
+                    r.has_aligned_directive,
+                    validated.aligned_directive.is_some(),
+                )
+                && m(r.is_queue_mode, is_queue_mode)
+        })
+        .expect("TASK_MUTATION_DELIVERY_DECISION_TABLE rules must be disjoint")
+        .expect("TASK_MUTATION_DELIVERY_DECISION_TABLE must be exhaustive")
+        .mode;
 
-    match delivery_mode {
-        TaskMutationMode::QueueFollowup => {
-            let dir_text = validated.aligned_directive.as_deref().unwrap_or("");
-            let raw_for_title = validated.raw_directive.as_deref().unwrap_or(dir_text);
-            let followup_title = validated
-                .title
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| {
-                    let clean_line = raw_for_title
-                        .lines()
-                        .map(str::trim)
-                        .find(|l| !l.is_empty() && !l.starts_with("[原始需求锚点"))
-                        .unwrap_or(raw_for_title);
-                    format!(
-                        "后续排队：{}",
-                        clean_line.chars().take(48).collect::<String>()
-                    )
-                });
-            return Ok(AdmittedTaskMutation {
-                task: validated.task,
-                mode: TaskMutationMode::QueueFollowup,
-                aligned_directive: validated.aligned_directive,
-                title: validated.title,
-                progress_note: validated.progress_note,
-                followup_title: Some(followup_title),
-                dedupe_followup_task_id: ctx.existing_queued_followup_id.map(ToString::to_string),
-                patch_stage: None,
-                unarchive_before_patch: false,
-                reopen_before_patch: false,
-                edited_in_queue: false,
+    let Some(()) = cmp::ne(delivery_mode, TaskMutationMode::QueueFollowup).then_some(()) else {
+        let dir_text = validated.aligned_directive.as_deref().unwrap_or("");
+        let raw_for_title = validated.raw_directive.as_deref().unwrap_or(dir_text);
+        let followup_title = validated
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| {
+                let clean_line = raw_for_title
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty() && !l.starts_with("[原始需求锚点"))
+                    .unwrap_or(raw_for_title);
+                format!(
+                    "后续排队：{}",
+                    clean_line.chars().take(48).collect::<String>()
+                )
             });
-        }
-        TaskMutationMode::SteerActive => {
-            return Ok(AdmittedTaskMutation {
-                task: validated.task,
-                mode: TaskMutationMode::SteerActive,
-                aligned_directive: validated.aligned_directive,
-                title: validated.title,
-                progress_note: validated.progress_note,
-                followup_title: None,
-                dedupe_followup_task_id: None,
-                patch_stage: None,
-                unarchive_before_patch: false,
-                reopen_before_patch: false,
-                edited_in_queue: false,
-            });
-        }
-        TaskMutationMode::PatchInPlace => {}
-    }
+        return Ok(AdmittedTaskMutation {
+            task: validated.task,
+            mode: TaskMutationMode::QueueFollowup,
+            aligned_directive: validated.aligned_directive,
+            title: validated.title,
+            progress_note: validated.progress_note,
+            followup_title: Some(followup_title),
+            dedupe_followup_task_id: ctx.existing_queued_followup_id.map(ToString::to_string),
+            patch_stage: None,
+            unarchive_before_patch: false,
+            reopen_before_patch: false,
+            edited_in_queue: false,
+        });
+    };
+    let Some(()) = cmp::ne(delivery_mode, TaskMutationMode::SteerActive).then_some(()) else {
+        return Ok(AdmittedTaskMutation {
+            task: validated.task,
+            mode: TaskMutationMode::SteerActive,
+            aligned_directive: validated.aligned_directive,
+            title: validated.title,
+            progress_note: validated.progress_note,
+            followup_title: None,
+            dedupe_followup_task_id: None,
+            patch_stage: None,
+            unarchive_before_patch: false,
+            reopen_before_patch: false,
+            edited_in_queue: false,
+        });
+    };
 
-    let edited_in_queue = matches!(snap.status, TaskStatus::Queued | TaskStatus::Created);
-    let mut patch_stage = None;
-    let mut unarchive_before_patch = false;
-    let mut reopen_before_patch = false;
-    if let Some(ref raw_stage) = validated.stage {
-        let is_manager =
-            lookup_role_policy_for_key(ctx.caller_agent_key, None, false)
-                .can_force_reopen_or_resume;
-        match evaluate_task_stage_update(snap, raw_stage) {
-            Ok(Some(stage_str)) => patch_stage = Some(stage_str),
-            Ok(None) => {}
-            Err(_) if is_manager => {
-                unarchive_before_patch = snap.archived;
-                reopen_before_patch = true;
-                patch_stage = Some(raw_stage.to_ascii_lowercase());
-            }
-            Err(msg) => return Err(msg),
-        }
-    }
+    let edited_in_queue = logic::or(
+        cmp::eq(snap.status, TaskStatus::Queued),
+        cmp::eq(snap.status, TaskStatus::Created),
+    );
+    let stage_plan = validated
+        .stage
+        .as_ref()
+        .map(
+            |raw_stage| -> Result<(Option<String>, bool, bool), String> {
+                let is_manager = lookup_role_policy_for_key(ctx.caller_agent_key, None, false)
+                    .can_force_reopen_or_resume;
+                let evaluated = evaluate_task_stage_update(snap, raw_stage);
+                'stage: {
+                    let Ok(outcome) = evaluated else {
+                        let Err(msg) = evaluated else {
+                            return Err("task stage update evaluation missing".to_string());
+                        };
+                        let Some(()) = is_manager.then_some(()) else {
+                            return Err(msg);
+                        };
+                        break 'stage Ok((
+                            Some(raw_stage.to_ascii_lowercase()),
+                            snap.archived,
+                            true,
+                        ));
+                    };
+                    let Some(stage_str) = outcome else {
+                        break 'stage Ok((None, false, false));
+                    };
+                    break 'stage Ok((Some(stage_str), false, false));
+                }
+            },
+        )
+        .transpose()?;
+    let (patch_stage, unarchive_before_patch, reopen_before_patch) =
+        stage_plan.unwrap_or((None, false, false));
 
     Ok(AdmittedTaskMutation {
         task: validated.task,
