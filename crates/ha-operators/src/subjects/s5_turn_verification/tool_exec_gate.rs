@@ -1,4 +1,6 @@
+// @chip:circuit-pure
 use super::*;
+use pipeline_runtime::operators::{logic, mux};
 
 // ---------------------------------------------------------------------------
 // 1. S5ToolExecGateChip:
@@ -58,15 +60,18 @@ fn assemble_effective_sandbox(
     let mut effective_sandbox = *req.base_sandbox;
     // Preserve explicit `role` override if caller passed a role differing from `snap.agent_key`,
     // without overriding `SandboxMode` to `Unrestricted` (keeps Turbo safety_guard & .ssh locks active).
-    if policy.honor_unrestricted_workspace_prompt_exempt
-        && resolve_effective_role_sandbox_unrestricted_for_project(
+    let honor_unrestricted = logic::and(
+        policy.honor_unrestricted_workspace_prompt_exempt,
+        resolve_effective_role_sandbox_unrestricted_for_project(
             req.role,
             req.project_id.as_ref().map(ProjectScopeId::as_str),
             &req.policy_overrides,
-        )
-    {
-        effective_sandbox.workspace_path_prompt_exempt = true;
-    }
+        ),
+    );
+    effective_sandbox.workspace_path_prompt_exempt = logic::or(
+        effective_sandbox.workspace_path_prompt_exempt,
+        honor_unrestricted,
+    );
     Ok(AssembledSandboxContext {
         turn_step: req.turn_step,
         effective_sandbox,
@@ -81,15 +86,18 @@ fn filter_authorized_tool_calls(
     _policy: &S5ToolExecGatePolicyTable,
     ctx: AssembledSandboxContext,
 ) -> Result<FilteredToolCalls, String> {
-    let decisions =
-        authorize_turn_tool_calls(&ctx.tool_calls, &ctx.tool_policy, &ctx.write_scope);
+    let decisions = authorize_turn_tool_calls(&ctx.tool_calls, &ctx.tool_policy, &ctx.write_scope);
     let mut authorized_calls = Vec::with_capacity(decisions.len());
     let mut denied_results = Vec::new();
     for (idx, decision) in decisions {
-        match decision {
-            TurnToolAuthDecision::Allowed(call) => authorized_calls.push((idx, call)),
-            TurnToolAuthDecision::Denied(tr) => denied_results.push((idx, tr)),
-        }
+        let TurnToolAuthDecision::Denied(tr) = decision else {
+            let TurnToolAuthDecision::Allowed(call) = decision else {
+                continue;
+            };
+            authorized_calls.push((idx, call));
+            continue;
+        };
+        denied_results.push((idx, tr));
     }
     Ok(FilteredToolCalls {
         turn_step: ctx.turn_step,
@@ -105,11 +113,15 @@ fn plan_tool_batch_execution_step(
     filtered: FilteredToolCalls,
 ) -> Result<AdmittedToolBatch, String> {
     let planned_mode = plan_tool_batch_execution(&filtered.authorized_calls)?;
-    let mode = if policy.force_sequential_execution && !filtered.authorized_calls.is_empty() {
-        ha_types::ToolBatchExecutionMode::Sequential
-    } else {
-        planned_mode
-    };
+    let force_sequential = logic::and(
+        policy.force_sequential_execution,
+        logic::not(filtered.authorized_calls.is_empty()),
+    );
+    let mode = mux::mux2(
+        force_sequential,
+        ha_types::ToolBatchExecutionMode::Sequential,
+        planned_mode,
+    );
     Ok(AdmittedToolBatch {
         turn_step: filtered.turn_step,
         effective_sandbox: filtered.effective_sandbox,
