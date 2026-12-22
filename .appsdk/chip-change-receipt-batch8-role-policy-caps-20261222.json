@@ -1,0 +1,68 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch8-role-policy-caps-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-ROLE-POLICY-CAPS-BATCH8",
+  "root_cause_layer": "permission",
+  "covered_files": [
+    "appsdk/chip-change-receipt-batch8-role-policy-caps-20261222.json",
+    "crates/ha-operators/src/fsm/approval_policy_op.rs",
+    "crates/ha-operators/src/fsm/mod.rs",
+    "crates/ha-operators/src/intake_op.rs",
+    "crates/ha-operators/tests/batch8_role_policy_caps_whitebox.rs",
+    "crates/ha-runtime/src/dispatch/patrol_timer.rs",
+    "crates/ha-runtime/tests/batch8_role_policy_capabilities_blackbox.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch8_role_policy_caps_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "ase_role`, `subagent_role`, `execution_scope`, `external_inbound_allowed` ... and 15 others\n\nerror[E0609]: no field `chat_surface_allowed` on type `RoleScopeAndToolRule`\n  --> crates/ha-operators/tests/batch8_role_policy_caps_whitebox.rs:40:33\n   |\n40 |         .filter(|row| row.scope.chat_surface_allowed)\n   |                                 ^^^^^^^^^^^^^^^^^^^^ unknown field\n   |\n   = note: available fields are: `profile`, `base_role`, `subagent_role`, `execution_scope`, `external_inbound_allowed` ... and 15 others\n\nerror[E0609]: no field `can_manage_all_patrol_jobs` on type `RoleScopeAndToolRule`\n  --> crates/ha-operators/tests/batch8_role_policy_caps_whitebox.rs:55:33\n   |\n55 |         .filter(|row| row.scope.can_manage_all_patrol_jobs)\n   |                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^ unknown field\n   |\n   = note: available fields are: `profile`, `base_role`, `subagent_role`, `execution_scope`, `external_inbound_allowed` ... and 15 others\n\nSome errors have detailed explanations: E0432, E0609.\nFor more information about an error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"batch8_role_policy_caps_whitebox\") due to 7 previous errors\n",
+    "ran_at": "2026-12-22T14:12:32Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test batch8_role_policy_capabilities_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "and_patrol_capabilities_are_projected_from_role_policy_table ... FAILED\ntest batch8_patrol_role_keeps_global_patrol_list_and_update_access ... FAILED\n\nfailures:\n\n---- batch8_chat_entry_and_patrol_capabilities_are_projected_from_role_policy_table stdout ----\n\nthread 'batch8_chat_entry_and_patrol_capabilities_are_projected_from_role_policy_table' (67511536) panicked at crates/ha-runtime/tests/batch8_role_policy_capabilities_blackbox.rs:51:9:\nassertion `left == right` failed: role ceo chatSurfaceAllowed mismatch\n  left: None\n right: Some(Bool(true))\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- batch8_patrol_role_keeps_global_patrol_list_and_update_access stdout ----\n\nthread 'batch8_patrol_role_keeps_global_patrol_list_and_update_access' (67511537) panicked at crates/ha-runtime/tests/batch8_role_policy_capabilities_blackbox.rs:230:5:\nproject explicit must not update foreign-scope patrol job\n\n\nfailures:\n    batch8_chat_entry_and_patrol_capabilities_are_projected_from_role_policy_table\n    batch8_patrol_role_keeps_global_patrol_list_and_update_access\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/batch8-role-policy-caps-20261222/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/batch8-role-policy-caps-20261222/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 35.23s\n     Running tests/batch8_role_policy_capabilities_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch8_role_policy_capabilities_blackbox-4c287fe0505ec9ef)\nerror: test failed, to rerun pass `-p ha-runtime --test batch8_role_policy_capabilities_blackbox`\n",
+    "ran_at": "2026-12-22T14:13:10Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch8_role_policy_caps_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest batch8_chat_and_patrol_capabilities_are_owned_by_role_policy_table ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/batch8_role_policy_caps_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch8_role_policy_caps_whitebox-c6a2158f8106669a)\n",
+    "ran_at": "2026-12-22T14:21:06Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test batch8_role_policy_capabilities_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest batch8_chat_entry_and_patrol_capabilities_are_projected_from_role_policy_table ... ok\ntest batch8_patrol_role_keeps_global_patrol_list_and_update_access ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s\n\n",
+    "stderr_tail": "   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/batch8-role-policy-caps-20261222/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.99s\n     Running tests/batch8_role_policy_capabilities_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch8_role_policy_capabilities_blackbox-4c287fe0505ec9ef)\n",
+    "ran_at": "2026-12-22T14:21:10Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 642,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 221,
+    "sealed_refs": 8,
+    "indexed_files": 275,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T14:21:12Z",
+  "bug_bound_at": "2026-12-22T14:13:17Z",
+  "verified_at": "2026-12-22T14:21:12Z"
+}

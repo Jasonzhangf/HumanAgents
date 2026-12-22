@@ -192,12 +192,9 @@ pub(super) fn op_patrol_create(ctx: &KernelToolCtx<'_>) -> Result<String, String
 }
 
 pub(super) fn op_patrol_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let caller_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
     let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
     let caller_pid = ctx.caller_project_id();
-    let pid = if caller_policy.can_manage_global_workspace
-        || caller_role == ha_types::ConsoleAgentRole::Patrol
-    {
+    let pid = if caller_policy.can_manage_all_patrol_jobs {
         ctx.args.str("projectId")
     } else {
         Some(caller_pid)
@@ -214,11 +211,9 @@ pub(super) fn op_patrol_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
 pub(super) fn op_patrol_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let jid = ctx.args.str_or("jobId", "");
     let existing_job = ctx.rt.get_patrol_job(jid);
-    let caller_role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
     let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
     let caller_pid = ctx.caller_project_id();
-    let can_manage_any_patrol =
-        caller_policy.can_manage_global_workspace || caller_role == ha_types::ConsoleAgentRole::Patrol;
+    let can_manage_any_patrol = caller_policy.can_manage_all_patrol_jobs;
     if !can_manage_any_patrol {
         if let Some(ej) = existing_job.as_ref().filter(|j| {
             j.project_id != caller_pid && !j.target_project_ids.iter().any(|t| t == caller_pid)

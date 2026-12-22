@@ -47,7 +47,7 @@ pub mod turn_tool_policy_op;
 pub use approval_policy_op::{
     authorize_approval_resolution, authorize_approval_resolution_with_role,
     evaluate_session_task_visibility,
-    export_approval_authority_matrix_json, is_external_inbound_role_allowed,
+    export_approval_authority_matrix_json, is_chat_surface_allowed, is_external_inbound_role_allowed,
     is_role_workspace_sandbox_unrestricted, lookup_approval_kind_event, lookup_approval_policy,
     lookup_role_policy, lookup_role_policy_for_key, lookup_role_scope_and_tool,
     lookup_sandbox_mode_policy, lookup_scope_visibility, lookup_swarm_role_policy,
