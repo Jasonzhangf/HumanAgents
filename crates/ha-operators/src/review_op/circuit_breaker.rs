@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 use super::*;
 
 /// Consumer surface querying the unified review circuit-breaker table (`MAX_REVIEW_REJECT_ROUNDS = 10`).
@@ -179,37 +180,44 @@ pub fn summarize_valid_review_round(
             target.unwrap_or(""),
             rec.reviewed_delivery_version.unwrap_or(0),
         );
-        if target.is_some_and(|_| outcome.is_self_signed) {
+        let Some(()) = (!target.is_some_and(|_| outcome.is_self_signed)).then_some(()) else {
             continue;
-        }
+        };
         let has_explicit_target = rec
             .reviewed_task_id
             .as_deref()
             .map(str::trim)
             .is_some_and(|s| !s.is_empty());
-        if target.is_some() && has_explicit_target && !outcome.target_matches {
+        let Some(()) =
+            (!(target.is_some() && has_explicit_target && !outcome.target_matches)).then_some(())
+        else {
             continue;
-        }
-        if outcome.is_approved_verdict {
-            let supersedes_rejections = match (rec.reviewed_delivery_version, max_rejected_version)
-            {
-                (Some(ok_ver), Some(rej_ver)) => ok_ver >= rej_ver,
-                _ => true,
-            };
-            if supersedes_rejections {
-                latest_valid_verdict = LatestReviewVerdict::Ok;
+        };
+        outcome
+            .is_approved_verdict
+            .then(|| {
+                let supersedes_rejections = rec
+                    .reviewed_delivery_version
+                    .zip(max_rejected_version)
+                    .is_none_or(|(ok_ver, rej_ver)| ok_ver >= rej_ver);
+                supersedes_rejections.then(|| {
+                    latest_valid_verdict = LatestReviewVerdict::Ok;
+                    latest_reviewed_delivery_version = rec.reviewed_delivery_version;
+                    valid_rejection_count = 0;
+                    max_rejected_version = None;
+                });
+            })
+            .unwrap_or_default();
+        (!outcome.is_approved_verdict)
+            .then(|| {
+                latest_valid_verdict = LatestReviewVerdict::Rejected;
                 latest_reviewed_delivery_version = rec.reviewed_delivery_version;
-                valid_rejection_count = 0;
-                max_rejected_version = None;
-            }
-        } else {
-            latest_valid_verdict = LatestReviewVerdict::Rejected;
-            latest_reviewed_delivery_version = rec.reviewed_delivery_version;
-            valid_rejection_count = valid_rejection_count.saturating_add(1);
-            if let Some(v) = rec.reviewed_delivery_version {
-                max_rejected_version = Some(max_rejected_version.map_or(v, |cur| cur.max(v)));
-            }
-        }
+                valid_rejection_count = valid_rejection_count.saturating_add(1);
+                rec.reviewed_delivery_version.into_iter().for_each(|v| {
+                    max_rejected_version = Some(max_rejected_version.map_or(v, |cur| cur.max(v)));
+                });
+            })
+            .unwrap_or_default();
     }
 
     ReviewRoundSummary {
@@ -255,13 +263,20 @@ pub fn evaluate_review_circuit_breaker(
                      actual: ReviewCircuitBreakerSurface| {
         opt.is_none_or(|v| v == actual)
     };
-    let m_verdict =
-        |opt: Option<LatestReviewVerdict>, actual: LatestReviewVerdict| opt.is_none_or(|v| v == actual);
-    let _ = (facts.current_delivery_version, facts.latest_reviewed_delivery_version);
+    let m_verdict = |opt: Option<LatestReviewVerdict>, actual: LatestReviewVerdict| {
+        opt.is_none_or(|v| v == actual)
+    };
+    let _ = (
+        facts.current_delivery_version,
+        facts.latest_reviewed_delivery_version,
+    );
 
     let row = find_rule(REVIEW_CIRCUIT_BREAKER_TABLE, |r| {
         m_surface(r.surface, facts.surface)
-            && m_bool(r.requires_engineering_review, facts.requires_engineering_review)
+            && m_bool(
+                r.requires_engineering_review,
+                facts.requires_engineering_review,
+            )
             && m_bool(r.subject_to_breaker, facts.subject_to_breaker)
             && m_verdict(r.latest_verdict, facts.latest_valid_verdict)
             && m_bool(r.rejection_limit_reached, rejection_limit_reached)
@@ -290,37 +305,48 @@ pub fn format_review_circuit_breaker_error(
     action: ReviewCircuitBreakerAction,
     valid_rejection_count: usize,
 ) -> String {
-    match action {
-        ReviewCircuitBreakerAction::BlockSubtaskAndEscalate => format_agent_error(
-            AgentErrorCode::OperationFailed,
-            &format!(
-                "审查打回次数熔断（当前轮次已累计 {valid_rejection_count} 轮，已达 {} 轮上限）：禁止继续自动重派子任务自旋。请立即调用 turn.end(outcome=\"failed\", summary=\"...\") 或 ask.agent(question=\"...\") 交回上级裁决。",
-                MAX_REVIEW_REJECT_ROUNDS
-            ),
-        ),
-        ReviewCircuitBreakerAction::BlockSubtaskNoRecipient => format_agent_error(
-            AgentErrorCode::OperationFailed,
-            &format!(
-                "审查打回次数熔断（当前轮次已累计 {valid_rejection_count} 轮，已达 {} 轮上限）且当前任务缺少有效上级交回接收方：禁止继续自动重派子任务自旋，亦不得伪造人类审批；请显式处理失败或由具备权限的入口发起人工确认。",
-                MAX_REVIEW_REJECT_ROUNDS
-            ),
-        ),
-        ReviewCircuitBreakerAction::DenyTurnEndNoRecipient => format_agent_error(
-            AgentErrorCode::OperationFailed,
-            &format!(
-                "审查打回次数熔断（当前轮次已累计 {valid_rejection_count} 轮，已达 {} 轮上限），但当前任务缺少有效上级交回接收方，无法通过 turn.end 自动上交；请显式关闭失败或联系有效上级处理。",
-                MAX_REVIEW_REJECT_ROUNDS
-            ),
-        ),
-        ReviewCircuitBreakerAction::DenyDeliveryAcceptance => format_agent_error(
-            AgentErrorCode::ErpReviewReceiptMissing,
-            &format!(
-                "审查打回次数熔断（当前轮次已累计 {valid_rejection_count} 轮，已达 {} 轮上限），拒绝通过交付验收。",
-                MAX_REVIEW_REJECT_ROUNDS
-            ),
-        ),
-        ReviewCircuitBreakerAction::Allow | ReviewCircuitBreakerAction::EscalateTurnEndAsFailed => {
-            String::new()
-        }
-    }
+    (action == ReviewCircuitBreakerAction::BlockSubtaskAndEscalate)
+        .then(|| {
+            format_agent_error(
+                AgentErrorCode::OperationFailed,
+                &format!(
+                    "审查打回次数熔断（当前轮次已累计 {valid_rejection_count} 轮，已达 {} 轮上限）：禁止继续自动重派子任务自旋。请立即调用 turn.end(outcome=\"failed\", summary=\"...\") 或 ask.agent(question=\"...\") 交回上级裁决。",
+                    MAX_REVIEW_REJECT_ROUNDS
+                ),
+            )
+        })
+        .or_else(|| {
+            (action == ReviewCircuitBreakerAction::BlockSubtaskNoRecipient).then(|| {
+                format_agent_error(
+                    AgentErrorCode::OperationFailed,
+                    &format!(
+                        "审查打回次数熔断（当前轮次已累计 {valid_rejection_count} 轮，已达 {} 轮上限）且当前任务缺少有效上级交回接收方：禁止继续自动重派子任务自旋，亦不得伪造人类审批；请显式处理失败或由具备权限的入口发起人工确认。",
+                        MAX_REVIEW_REJECT_ROUNDS
+                    ),
+                )
+            })
+        })
+        .or_else(|| {
+            (action == ReviewCircuitBreakerAction::DenyTurnEndNoRecipient).then(|| {
+                format_agent_error(
+                    AgentErrorCode::OperationFailed,
+                    &format!(
+                        "审查打回次数熔断（当前轮次已累计 {valid_rejection_count} 轮，已达 {} 轮上限），但当前任务缺少有效上级交回接收方，无法通过 turn.end 自动上交；请显式关闭失败或联系有效上级处理。",
+                        MAX_REVIEW_REJECT_ROUNDS
+                    ),
+                )
+            })
+        })
+        .or_else(|| {
+            (action == ReviewCircuitBreakerAction::DenyDeliveryAcceptance).then(|| {
+                format_agent_error(
+                    AgentErrorCode::ErpReviewReceiptMissing,
+                    &format!(
+                        "审查打回次数熔断（当前轮次已累计 {valid_rejection_count} 轮，已达 {} 轮上限），拒绝通过交付验收。",
+                        MAX_REVIEW_REJECT_ROUNDS
+                    ),
+                )
+            })
+        })
+        .unwrap_or_default()
 }
