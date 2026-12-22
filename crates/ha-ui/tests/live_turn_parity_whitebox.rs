@@ -138,16 +138,35 @@ fn v2_live_turn_zone_persists_after_submit_and_renders_telemetry_journal_and_ste
     let live_html = render_surface("c3");
     assert!(live_html.contains("正在重试路由"));
     assert!(live_html.contains("第 2 次尝试"));
-    assert!(live_html.contains("data-live-started-at=\"2026-12-20T08:30:05Z\""));
-    assert!(live_html.contains("data-live-activity-at=\"2026-12-20T08:31:10Z\""));
-    assert!(live_html.contains("共 8 步"));
-    assert!(live_html.contains("调用 3 次"));
-    assert!(live_html.contains("12.0K tok"));
-    assert!(live_html.contains("缓存 85%"));
-    assert!(live_html.contains("gpt-5.4"));
+    assert!(live_html.contains("v2-task-mini-card"));
+    assert!(live_html.contains(r#"data-drill-task="task-live-1""#));
+    assert!(live_html.contains("v2-task-ticker"));
     assert!(live_html.contains("zterm.exec · curl -s https://example.com"));
-    assert!(live_html.contains("节点 1 已返回结果，继续聚合。"));
     assert!(!live_html.to_ascii_lowercase().contains("#3b82f6"));
+
+    // Clicking the compact card drills into full live telemetry, prose, and steps.
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "drill_task",
+            "task_id": "task-live-1"
+        }
+    }));
+    let drill_html = render_surface("c3");
+    assert!(drill_html.contains("data-live-started-at=\"2026-12-20T08:30:05Z\""));
+    assert!(drill_html.contains("data-live-activity-at=\"2026-12-20T08:31:10Z\""));
+    assert!(drill_html.contains("共 8 步"));
+    assert!(drill_html.contains("调用 3 次"));
+    assert!(drill_html.contains("12.0K tok"));
+    assert!(drill_html.contains("缓存 85%"));
+    assert!(drill_html.contains("gpt-5.4"));
+    assert!(drill_html.contains("zterm.exec · curl -s https://example.com"));
+    assert!(drill_html.contains("节点 1 已返回结果，继续聚合。"));
+    assert!(!drill_html.to_ascii_lowercase().contains("#3b82f6"));
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "exit_drill" }
+    }));
 
     // 5. SSE tool.started triggers live_journal:{tid} refresh; intake.updated completed clears intake inline.
     let tool_sse = call(json!({

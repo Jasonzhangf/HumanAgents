@@ -32,9 +32,7 @@ export const UI_EFFECT_TABLE = {
     swallowError: false,
     run: async (p) => {
       const res = await apiClient.sendChat(p);
-      if (res?.decision?.kind === 'slash_command') {
-        apiClient.invalidateChatCache?.(p.agentKey);
-      }
+      apiClient.invalidateChatCache?.(p.agentKey);
       return res;
     },
   },

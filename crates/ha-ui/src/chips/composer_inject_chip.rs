@@ -18,6 +18,38 @@ use crate::store::{QueuedPromptEntry, TargetTaskRef, UiV2AppStore};
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 
+#[derive(Debug, Clone, Copy)]
+struct V2BusySecondaryRule {
+    mode: &'static str,
+    act: &'static str,
+    label: &'static str,
+    title: &'static str,
+}
+
+// @table:decisions object=UiV2BusyInputSecondary kind=composer_alt_action module=composer_inject_chip
+const V2_BUSY_SECONDARY_ACTION_TABLE: &[V2BusySecondaryRule] = &[
+    V2BusySecondaryRule {
+        mode: "steer",
+        act: "submit-prompt-queue",
+        label: "Q",
+        title: "当前默认 Steer 转向；点击改为排队 (Queue)",
+    },
+    V2BusySecondaryRule {
+        mode: "queue",
+        act: "submit-prompt-steer",
+        label: "Steer",
+        title: "当前默认排队；点击改为立即转向 (Steer)",
+    },
+];
+
+fn lookup_v2_busy_secondary_action(busy_input_mode: &str) -> &'static V2BusySecondaryRule {
+    let key = if busy_input_mode == "queue" { "queue" } else { "steer" };
+    appsdk_table_engine::find_rule(V2_BUSY_SECONDARY_ACTION_TABLE, |r| r.mode == key)
+        .ok()
+        .flatten()
+        .unwrap_or(&V2_BUSY_SECONDARY_ACTION_TABLE[0])
+}
+
 pub struct ComposerDockViewModel<'a> {
     pub scene: PrimaryScene,
     pub active_session_label: String,
@@ -33,6 +65,7 @@ pub struct ComposerDockViewModel<'a> {
     pub selected_mcp_servers: &'a [String],
     pub target_ref: Option<&'a TargetTaskRef>,
     pub context_pct: u64,
+    pub busy_input_mode: &'a str,
 }
 
 fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>, String> {
@@ -84,6 +117,7 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
         selected_mcp_servers: &store.selected_mcp_servers,
         target_ref: store.target_task_ref.as_ref(),
         context_pct,
+        busy_input_mode: &store.busy_input_mode,
     })
 }
 
@@ -173,12 +207,23 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
                 vm.context_pct
             )
         };
+        let alt = lookup_v2_busy_secondary_action(vm.busy_input_mode);
+        let send_title = if vm.busy_input_mode == "queue" {
+            "发送（默认排队 Q）"
+        } else {
+            "发送（默认转向 Steer）"
+        };
         out.push_str(&format!(
-            r#"<div class="composer-pill-bar" style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:24px;background:#161616;border:1px solid rgba(255,255,255,0.11);"><button type="button" class="corner-circle-btn" data-route="nav.composer_inject" title="{}" aria-label="展开多模态、按需 MCP 与模型注入">＋</button><input type="text" id="ha-composer-input" class="composer-text-input" value="{}" placeholder="{}" autocomplete="off" style="flex:1;min-width:0;background:transparent;border:none;color:#ffffff;font-size:14px;outline:none;" /><button type="button" class="corner-circle-btn" data-ui-act="toggle-voice" aria-label="语音输入">{}</button><button type="button" class="corner-circle-btn is-send" data-ui-act="submit-prompt" style="background:#ffffff;color:#000000;font-weight:700;" aria-label="发送">↑</button></div>"#,
+            r#"<div class="composer-pill-bar" style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:24px;background:#161616;border:1px solid rgba(255,255,255,0.11);"><button type="button" class="corner-circle-btn" data-route="nav.composer_inject" title="{}" aria-label="展开多模态、按需 MCP 与模型注入">＋</button><input type="text" id="ha-composer-input" class="composer-text-input" value="{}" placeholder="{}" autocomplete="off" style="flex:1;min-width:0;background:transparent;border:none;color:#ffffff;font-size:14px;outline:none;" /><button type="button" class="corner-circle-btn" data-ui-act="toggle-voice" aria-label="语音输入">{}</button><button type="button" class="composer-alt-mode-btn" data-ui-act="{}" title="{}" aria-label="{}">{}</button><button type="button" class="corner-circle-btn is-send" data-ui-act="submit-prompt" title="{}" style="background:#ffffff;color:#000000;font-weight:700;" aria-label="发送">↑</button></div>"#,
             escape_html(&inject_title),
             escape_html(vm.draft),
             escape_html(&placeholder),
-            render_icon_svg(IconId::VoiceWave, 16, voice_dot)
+            render_icon_svg(IconId::VoiceWave, 16, voice_dot),
+            alt.act,
+            escape_html(alt.title),
+            escape_html(alt.title),
+            alt.label,
+            escape_html(send_title),
         ));
     }
 

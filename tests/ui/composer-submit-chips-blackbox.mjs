@@ -1,14 +1,19 @@
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
-import { hydrateUiSchemaFromBackend } from '../../docs/ui/operators/op-table.js';
+import {
+  SESSION_HISTORY_WINDOW_POLICY,
+  hydrateUiSchemaFromBackend,
+} from '../../docs/ui/operators/op-table.js';
 import assert from 'node:assert/strict';
 
 import {
+  BUSY_INPUT_SECONDARY_ACTION_TABLE,
   COMPOSER_ATTACHMENT_POLICY_TABLE,
   COMPOSER_SUBMIT_ROUTE_TABLE,
   evaluateAttachmentCandidate,
   isImageFileLike,
   planComposerSubmit,
+  resolveBusyInputSecondaryAction,
   validateImageDataUrl,
 } from '../../docs/ui/operators/composer-submit-chips.js';
 
@@ -139,7 +144,7 @@ test('composer-submit-chips: submit trigger handles normal queue/steer, rerun im
   assert.equal(normalQueue.payload.taskId, 'task-busy-1');
   assert.equal(normalQueue.payload.images.length, 1);
 
-  const normalDefaultClassify = planComposerSubmit({
+  const normalDefaultSteer = planComposerSubmit({
     trigger: 'submit',
     rawInput: '补充：它有一个后台模式',
     images: [],
@@ -147,9 +152,33 @@ test('composer-submit-chips: submit trigger handles normal queue/steer, rerun im
     busyInputMode: 'steer',
     focusedLiveTaskId: 'task-busy-1',
   });
-  assert.equal(normalDefaultClassify.action, 'send');
-  assert.equal(normalDefaultClassify.payload.mode, 'classify');
-  assert.equal(normalDefaultClassify.payload.taskId, 'task-busy-1');
+  assert.equal(normalDefaultSteer.action, 'send');
+  assert.equal(normalDefaultSteer.payload.mode, 'steer');
+  assert.equal(normalDefaultSteer.payload.taskId, 'task-busy-1');
+
+  const altQueueTrigger = planComposerSubmit({
+    trigger: 'queue',
+    rawInput: '先排队稍后处理',
+    images: [],
+    agent: explicitAgent,
+    busyInputMode: 'steer',
+    focusedLiveTaskId: 'task-busy-1',
+  });
+  assert.equal(altQueueTrigger.action, 'send');
+  assert.equal(altQueueTrigger.payload.mode, 'queue');
+
+  const secWhenSteer = resolveBusyInputSecondaryAction('steer');
+  assert.equal(secWhenSteer.secondaryTrigger, 'queue');
+  assert.equal(secWhenSteer.secondaryMode, 'queue');
+  assert.ok(BUSY_INPUT_SECONDARY_ACTION_TABLE.steer.secondaryLabel.includes('Q'));
+
+  const secWhenQueue = resolveBusyInputSecondaryAction('queue');
+  assert.equal(secWhenQueue.secondaryTrigger, 'steer');
+  assert.equal(secWhenQueue.secondaryMode, 'steer');
+  assert.ok(BUSY_INPUT_SECONDARY_ACTION_TABLE.queue.secondaryLabel.includes('Steer'));
+
+  assert.ok(SESSION_HISTORY_WINDOW_POLICY.initialTailLimit <= 15);
+  assert.equal(SESSION_HISTORY_WINDOW_POLICY.autoPrependBatches, 0);
 
   const explicitSteer = planComposerSubmit({
     trigger: 'steer',
@@ -190,3 +219,17 @@ test('composer-submit-chips: submit trigger handles normal queue/steer, rerun im
   assert.equal(rerunInherited.payload.images.length, 1);
 });
 
+
+test('V1 immediate chronological user display does not suppress pending bubble via active intake and invalidates chat cache on send', async () => {
+  const streamChipsSrc = await readFile(new URL('../../docs/ui/operators/session-stream-chips.js', import.meta.url), 'utf8');
+  assert.ok(
+    !streamChipsSrc.includes("matchingIntakesAll.some((it) => String(it.text || '').trim() === pendingText.trim())"),
+    'alreadyPersisted must not hide user input just because an active intake exists',
+  );
+  const effectSrc = await readFile(new URL('../../docs/ui/operators/ui-effect-table.js', import.meta.url), 'utf8');
+  const sendSection = effectSrc.slice(effectSrc.indexOf("'chat.send'"), effectSrc.indexOf("'chat.queue_delete'"));
+  assert.ok(
+    sendSection.includes('invalidateChatCache') && !sendSection.includes("decision?.kind === 'slash_command'"),
+    'chat.send must unconditionally invalidate chat cache on success',
+  );
+});

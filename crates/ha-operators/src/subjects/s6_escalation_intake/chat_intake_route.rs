@@ -254,16 +254,34 @@ fn adjudicate_non_slash_dispatch(
     validated: ValidatedChatIntake,
     preemption: ChatPreemptionDisposition,
 ) -> Result<AdmittedChatIntakeRoute, String> {
+    let live_own_slot_tid = ctx
+        .agent_live_tasks
+        .iter()
+        .find(|t| {
+            effective_runtime_slot(t) == validated.agent.canonical.as_str()
+                && t.status.is_live()
+                && can_steer(&validated.agent, t)
+        })
+        .map(|t| t.task_id.clone());
+
+    let queue_busy = logic::or(
+        cmp::eq(preemption, ChatPreemptionDisposition::SerializeWait),
+        logic::and(
+            logic::not(cmp::eq(
+                preemption,
+                ChatPreemptionDisposition::PreemptActiveBackground,
+            )),
+            live_own_slot_tid.is_some(),
+        ),
+    );
+
     let route = mux::mux2_lazy(
         validated.is_replay_cutoff,
         (),
         |_| Ok(ChatRoute::Classify),
         |_| {
-            chat_route(
-                validated.mode.as_deref(),
-                cmp::eq(preemption, ChatPreemptionDisposition::SerializeWait),
-            )
-            .map_err(|e| KernelError::from(e).to_string())
+            chat_route(validated.mode.as_deref(), queue_busy)
+                .map_err(|e| KernelError::from(e).to_string())
         },
     )?;
 
@@ -380,16 +398,6 @@ fn adjudicate_non_slash_dispatch(
         },
     ];
 
-    let live_own_slot_tid = ctx
-        .agent_live_tasks
-        .iter()
-        .find(|t| {
-            effective_runtime_slot(t) == validated.agent.canonical.as_str()
-                && t.status.is_live()
-                && can_steer(&validated.agent, t)
-        })
-        .map(|t| t.task_id.clone());
-
     let busy_dispatch_rule = appsdk_table_engine::find_rule(CHAT_INTAKE_BUSY_DISPATCH_TABLE, |r| {
         r.is_replay_cutoff.is_none_or(|v| v == validated.is_replay_cutoff)
             && r.route_is_steer.is_none_or(|v| v == (route == ChatRoute::Steer))
@@ -447,12 +455,10 @@ fn adjudicate_non_slash_dispatch(
         mode: UnsteeredIntakeMode,
     }
 
-    // Project Interaction Agent (`!can_route_cross_project`) skips the auxiliary Intake LLM
-    // round-trip in 0ms (`DirectLocalDispatch`) ONLY when zero live steerable tasks sit on its
-    // own control-plane slot. Whenever `>= 1` live steerable own-slot task exists, route through
-    // `ClassifyViaAuxiliaryModel` so user input is classified as supplement/amendment vs a new
-    // independent requirement instead of blindly creating a second task. CEO
-    // (`can_route_cross_project = true`) still classifies cross-project requests via model.
+    // Deterministic Queue/Steer routing: all real-provider (`is_fake_provider = false`)
+    // unsteered requests go straight to `DirectLocalDispatch` instead of calling an
+    // auxiliary intake LLM that can fail with InvalidDecision. Fake-provider tests
+    // retain `ClassifyViaAuxiliaryModel` to exercise intake settlement deterministically.
     // @table:decisions object=ChatIntake kind=unsteered_fastpath_routing module=s6_escalation_intake
     const CHAT_INTAKE_UNSTEERED_ROUTE_TABLE: &[UnsteeredIntakeRouteRule] = &[
         UnsteeredIntakeRouteRule {
@@ -465,22 +471,8 @@ fn adjudicate_non_slash_dispatch(
         UnsteeredIntakeRouteRule {
             is_replay_cutoff: None,
             is_fake_provider: Some(false),
-            can_route_cross_project: Some(true),
+            can_route_cross_project: None,
             has_active_own_slot_task: None,
-            mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
-        },
-        UnsteeredIntakeRouteRule {
-            is_replay_cutoff: None,
-            is_fake_provider: Some(false),
-            can_route_cross_project: Some(false),
-            has_active_own_slot_task: Some(true),
-            mode: UnsteeredIntakeMode::ClassifyViaAuxiliaryModel,
-        },
-        UnsteeredIntakeRouteRule {
-            is_replay_cutoff: None,
-            is_fake_provider: Some(false),
-            can_route_cross_project: Some(false),
-            has_active_own_slot_task: Some(false),
             mode: UnsteeredIntakeMode::DirectLocalDispatch,
         },
     ];

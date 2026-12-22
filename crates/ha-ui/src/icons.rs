@@ -100,6 +100,12 @@ pub enum IconId {
     ActCopy,
     ActShare,
     DelivMd,
+
+    // 5. Cartoon Role Avatars (monochrome neutral only)
+    AgentLead,
+    AgentWorker,
+    AgentReviewer,
+    AgentTechMaster,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -380,7 +386,100 @@ pub static HA_ICON_TABLE: &[IconGlyphRow] = &[
         label: "Markdown 文档",
         svg_inner: r##"<rect x="2.2" y="4" width="15.6" height="12" rx="2.6" fill="#242424" stroke="#ffffff" stroke-width="1.5"/><path d="M5.2 12.6V7.4l2.3 2.7 2.3-2.7v5.2M13.6 7.4v5.2m0 0l-1.7-1.8m1.7 1.8l1.7-1.8" stroke="#ffffff" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>"##,
     },
+    // 5. Cartoon Role Avatars (strictly neutral monochrome hex)
+    IconGlyphRow {
+        id: IconId::AgentLead,
+        key: "agent_lead",
+        label: "Lead 指挥官",
+        svg_inner: r##"<path d="M5.4 5.8L7.2 3l2.8 1.9L12.8 3l1.8 2.8" fill="#d4d4d4" stroke="#ffffff" stroke-width="1.15" stroke-linejoin="round"/><rect x="3.5" y="6.2" width="13" height="10.4" rx="4.4" fill="#262626" stroke="#ffffff" stroke-width="1.45"/><rect x="5.7" y="8.6" width="8.6" height="5.4" rx="2.5" fill="#141414" stroke="#9e9e9e" stroke-width="0.9"/><circle cx="8" cy="11.1" r="1.15" fill="#ffffff"/><circle cx="12" cy="11.1" r="1.15" fill="#ffffff"/><path d="M8.5 13.1c.9.7 2.1.7 3 0" stroke="#d4d4d4" stroke-width="1.05" stroke-linecap="round"/>"##,
+    },
+    IconGlyphRow {
+        id: IconId::AgentWorker,
+        key: "agent_worker",
+        label: "Worker 执行手",
+        svg_inner: r##"<path d="M4.2 8.2a5.8 5.2 0 0 1 11.6 0H4.2z" fill="#d4d4d4" stroke="#ffffff" stroke-width="1.2" stroke-linejoin="round"/><rect x="3.1" y="7.8" width="13.8" height="1.7" rx="0.85" fill="#ffffff"/><circle cx="10" cy="5.2" r="1.15" fill="#262626" stroke="#ffffff" stroke-width="0.9"/><rect x="4" y="9.4" width="12" height="7.6" rx="3.4" fill="#262626" stroke="#ffffff" stroke-width="1.35"/><circle cx="2.5" cy="13.2" r="1.1" fill="#9e9e9e"/><circle cx="17.5" cy="13.2" r="1.1" fill="#9e9e9e"/><circle cx="7.9" cy="12.7" r="1.1" fill="#ffffff"/><circle cx="12.1" cy="12.7" r="1.1" fill="#ffffff"/><path d="M8.2 14.9h3.6" stroke="#d4d4d4" stroke-width="1.15" stroke-linecap="round"/>"##,
+    },
+    IconGlyphRow {
+        id: IconId::AgentReviewer,
+        key: "agent_reviewer",
+        label: "Reviewer 审查员",
+        svg_inner: r##"<path d="M4.5 6.4L3.8 3.6l2.9 1.6M15.5 6.4l.7-2.8-2.9 1.6" stroke="#d4d4d4" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/><rect x="3.4" y="5.6" width="13.2" height="11.2" rx="4.6" fill="#262626" stroke="#ffffff" stroke-width="1.4"/><circle cx="7.5" cy="10.8" r="2.35" fill="#141414" stroke="#ffffff" stroke-width="1.2"/><circle cx="12.5" cy="10.8" r="2.35" fill="#141414" stroke="#ffffff" stroke-width="1.2"/><path d="M9.8 10.8h.4" stroke="#ffffff" stroke-width="1.2"/><circle cx="7.5" cy="10.8" r="0.85" fill="#ffffff"/><circle cx="12.5" cy="10.8" r="0.85" fill="#ffffff"/><path d="M9 14.2l1 .9 1-.9" stroke="#d4d4d4" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"/>"##,
+    },
+    IconGlyphRow {
+        id: IconId::AgentTechMaster,
+        key: "agent_tech_master",
+        label: "技术大师",
+        svg_inner: r##"<path d="M10 2.4l1.1 2.2 2.2 1.1-2.2 1.1L10 9l-1.1-2.2L6.7 5.7l2.2-1.1L10 2.4z" fill="#ffffff"/><rect x="3.6" y="7.6" width="12.8" height="9.4" rx="4" fill="#262626" stroke="#ffffff" stroke-width="1.4"/><rect x="5.8" y="10.4" width="8.4" height="3.2" rx="1.6" fill="#141414" stroke="#cccccc" stroke-width="1"/><circle cx="8.1" cy="12" r="0.95" fill="#ffffff"/><circle cx="11.9" cy="12" r="0.95" fill="#ffffff"/><path d="M8.5 15.2h3" stroke="#9e9e9e" stroke-width="1.1" stroke-linecap="round"/>"##,
+    },
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskCartoonRoleKind {
+    Lead,
+    Worker,
+    Reviewer,
+    TechMaster,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TaskCartoonRoleRule {
+    pub kind: TaskCartoonRoleKind,
+    pub icon: IconId,
+    pub badge_label: &'static str,
+    pub css_mod: &'static str,
+}
+
+// @table:decisions object=TaskCartoonRole kind=role_avatar_display module=icons
+const TASK_CARTOON_ROLE_TABLE: &[TaskCartoonRoleRule] = &[
+    TaskCartoonRoleRule {
+        kind: TaskCartoonRoleKind::Lead,
+        icon: IconId::AgentLead,
+        badge_label: "Lead",
+        css_mod: "is-lead",
+    },
+    TaskCartoonRoleRule {
+        kind: TaskCartoonRoleKind::Worker,
+        icon: IconId::AgentWorker,
+        badge_label: "Worker",
+        css_mod: "is-worker",
+    },
+    TaskCartoonRoleRule {
+        kind: TaskCartoonRoleKind::Reviewer,
+        icon: IconId::AgentReviewer,
+        badge_label: "审查",
+        css_mod: "is-reviewer",
+    },
+    TaskCartoonRoleRule {
+        kind: TaskCartoonRoleKind::TechMaster,
+        icon: IconId::AgentTechMaster,
+        badge_label: "大师",
+        css_mod: "is-lead",
+    },
+];
+
+/// Resolves a `TaskSnapshot` to its built-in monochrome cartoon avatar icon, short badge label, and CSS modifier.
+pub fn resolve_task_cartoon_role(snap: &ha_types::TaskSnapshot) -> (IconId, &'static str, &'static str) {
+    let kind = match snap.subagent_role {
+        Some(ha_types::SubagentRole::Worker) => TaskCartoonRoleKind::Worker,
+        Some(ha_types::SubagentRole::Reviewer | ha_types::SubagentRole::Auditor) => {
+            TaskCartoonRoleKind::Reviewer
+        }
+        Some(ha_types::SubagentRole::TechMaster) => TaskCartoonRoleKind::TechMaster,
+        None if snap
+            .agent_key
+            .as_deref()
+            .is_some_and(|k| k.ends_with(":tech_master")) =>
+        {
+            TaskCartoonRoleKind::TechMaster
+        }
+        None => TaskCartoonRoleKind::Lead,
+    };
+    let row = appsdk_table_engine::find_rule(TASK_CARTOON_ROLE_TABLE, |r| r.kind == kind)
+        .ok()
+        .flatten()
+        .unwrap_or(&TASK_CARTOON_ROLE_TABLE[0]);
+    (row.icon, row.badge_label, row.css_mod)
+}
 
 #[derive(Debug, Clone, Copy)]
 struct ToolPrefixIconRule {

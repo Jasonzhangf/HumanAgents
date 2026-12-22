@@ -23,6 +23,7 @@ import {
 } from './runtime-sync-chips.js';
 import { MAIN_TAB_PANELS } from '../state/store.js';
 import { isAbortError } from '../api/client.js';
+import { SESSION_HISTORY_WINDOW_POLICY } from './op-table.js';
 import { isSystemPermissionGranted, isTaskRuntimeBusy } from './op-table.js';
 import { commitUiStateDelta } from './ui-state-dag.js';
 import { formatElapsed, formatElapsedChinese } from './checkpoint-view.js';
@@ -151,8 +152,26 @@ export function createRuntimeSyncController({
       sessionBoundaryTs: chatRes.sessionBoundaryTs || null,
     });
     if (commitPlan.action === 'commit_chat_delta') {
+      const incoming = Array.isArray(chatRes.messages) ? chatRes.messages.slice() : [];
+      const nowMs = Date.now();
+      const recentServerUsers = incoming
+        .filter((m) => m?.data?.role === 'user')
+        .slice(-5)
+        .map((m) => String(m?.data?.content || '').trim());
+      const queuedTexts = (state.queuedPrompts || [])
+        .filter((q) => !q?.agentKey || q.agentKey === agentKey)
+        .map((q) => String(q?.text || '').trim());
+      const pendingOptimistics = (state.messages || []).filter((m) => {
+        if (!m?._optimistic || m._optimisticAgentKey !== agentKey) return false;
+        if (nowMs - Number(m._optimisticAt || 0) >= 30000) return false;
+        const txt = String(m?.data?.content || '').trim();
+        return txt && !recentServerUsers.includes(txt) && !queuedTexts.includes(txt);
+      });
+      const mergedMessages = pendingOptimistics.length > 0
+        ? [...incoming, ...pendingOptimistics]
+        : incoming;
       const res = commitUiStateDelta(state, 'chat_delta', {
-        messages: chatRes.messages || [],
+        messages: mergedMessages,
         tasks: chatRes.tasks || [],
       });
       state.hydratedChatAgentKey = agentKey;
@@ -287,7 +306,7 @@ export function createRuntimeSyncController({
       const loadSpec = resolveActiveModuleLoadSpec({ viewMode: state.viewMode, activePanel: state.activePanel });
       const [chatRes, queueRes] = await Promise.all([
         (needsChat && loadSpec.fetchChatHistory)
-          ? apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60, limit: 30 }).catch(() => null)
+          ? apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit }).catch(() => null)
           : Promise.resolve(null),
         needsQueue
           ? apiClient.getChatQueue(guard.agentKey).catch(() => null)
@@ -455,7 +474,7 @@ export function createRuntimeSyncController({
       }
 
       if (plan.loadVisibleChat && guard.agentKey) {
-        const chatRes = await apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60, limit: 30 }).catch(() => null);
+        const chatRes = await apiClient.getChatHistory(guard.agentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit }).catch(() => null);
         if (!isNavGuardCurrent(state, guard, { checkAgent: true })) return;
         commitHydratedChatResponse(guard.agentKey, chatRes, dirty);
       }
@@ -809,7 +828,7 @@ export function createRuntimeSyncController({
         [wsRes, chatRes, queueRes, liveRes, snapRes] = await Promise.all([
           apiClient.getWorkspaces(),
           tierPlan.loadChatInTier1
-            ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60, limit: 30 }).catch(() => null)
+            ? apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit }).catch(() => null)
             : Promise.resolve(null),
           tierPlan.loadChatInTier1
             ? apiClient.getChatQueue(fetchedAgentKey).catch(() => null)
@@ -835,7 +854,7 @@ export function createRuntimeSyncController({
         fetchedAgentKey = state.agentKey || null;
         if (tierPlan.loadChatAfterDiscovery && fetchedAgentKey) {
           [chatRes, queueRes] = await Promise.all([
-            apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60, limit: 30 }).catch(() => null),
+            apiClient.getChatHistory(fetchedAgentKey, { activeTasksOnly: true, taskLimit: 60, limit: SESSION_HISTORY_WINDOW_POLICY.initialTailLimit }).catch(() => null),
             apiClient.getChatQueue(fetchedAgentKey).catch(() => null),
           ]);
         }

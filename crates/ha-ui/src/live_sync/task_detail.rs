@@ -404,7 +404,25 @@ pub(crate) fn hydrate_chat_send_ack(store: &mut UiV2AppStore, val: &Value) {
             recompute_project_task_counts(store);
         }
     }
-    if ack_tid.is_some() || val.get("queuedItem").is_some() {
+    let decision_kind = val
+        .get("decision")
+        .and_then(|d| d.get("kind"))
+        .and_then(Value::as_str);
+    if let Some(qi) = val.get("queuedItem") {
+        let qid = str_or(qi, "id", "itemId").unwrap_or("queued").to_string();
+        let qtext = str_or(qi, "text", "input").unwrap_or("").to_string();
+        if !qtext.is_empty() && !store.queued_prompt_items.iter().any(|it| it.id == qid) {
+            store.queued_prompt_items.push(QueuedPromptEntry {
+                id: qid,
+                text: qtext.clone(),
+            });
+            store.queued_prompts.push(qtext);
+        }
+    }
+    if ack_tid.is_some()
+        || val.get("queuedItem").is_some()
+        || matches!(decision_kind, Some("answer" | "queued"))
+    {
         store.pending_submission = None;
     }
     if store.live_sync_enabled {
@@ -525,11 +543,10 @@ pub(crate) fn hydrate_chat_history(
             .chat_oldest_seq
             .insert(agent_key.to_string(), if prepend_older { min_seq.min(prev_min) } else { min_seq });
     }
-    let has_more = val
+    let mut has_more = val
         .get("hasMoreBefore")
         .and_then(Value::as_bool)
-        .unwrap_or(min_seq != u64::MAX && min_seq > 1 && msgs.len() >= 40);
-    store.chat_has_more.insert(agent_key.to_string(), has_more);
+        .unwrap_or(min_seq != u64::MAX && min_seq > 1 && msgs.len() >= SESSION_INITIAL_TAIL_LIMIT);
 
     if prepend_older {
         let mut combined = turns;
@@ -540,8 +557,17 @@ pub(crate) fn hydrate_chat_history(
                 }
             }
         }
+        if combined.len() > SESSION_MAX_MEMORY_TURNS {
+            let drop_n = combined.len() - SESSION_MAX_MEMORY_TURNS;
+            combined.drain(0..drop_n);
+            has_more = true;
+            if let Some(new_min) = combined.iter().filter_map(|t| t.seq).next() {
+                store.chat_oldest_seq.insert(agent_key.to_string(), new_min);
+            }
+        }
         turns = combined;
     }
+    store.chat_has_more.insert(agent_key.to_string(), has_more);
 
     if let Some(tasks_arr) = val.get("tasks").and_then(Value::as_array) {
         let mut hydrated_snaps = Vec::new();
@@ -602,13 +628,55 @@ pub(crate) fn hydrate_chat_history(
         recompute_project_task_counts(store);
     }
 
-    if let Some(ref pend) = store.pending_submission {
-        if pend.agent_key == agent_key
-            && turns
-                .last()
-                .is_some_and(|t| !t.assistant_markdown.trim().is_empty())
-        {
-            store.pending_submission = None;
+    if let Some(pend) = store.pending_submission.clone() {
+        if pend.agent_key == agent_key {
+            fn strip_img_prefix(s: &str) -> &str {
+                if let Some(rest) = s.strip_prefix("[附图 ") {
+                    rest.split_once("] ").map(|(_, tail)| tail).unwrap_or(s)
+                } else {
+                    s
+                }
+            }
+            let pend_clean = strip_img_prefix(pend.text.trim()).trim();
+            let matched_turn = turns.iter().rev().take(3).find(|t| {
+                let tc = strip_img_prefix(t.user_prompt.trim()).trim();
+                tc == pend_clean
+            });
+            match matched_turn {
+                Some(mt)
+                    if !mt.assistant_markdown.trim().is_empty() || mt.pending_ask.is_some() =>
+                {
+                    store.pending_submission = None;
+                }
+                Some(_) => {}
+                None => {
+                    let preserved = store
+                        .session_turns
+                        .get(agent_key)
+                        .and_then(|existing| {
+                            existing
+                                .iter()
+                                .rev()
+                                .find(|t| t.turn_id.starts_with("turn-user-") && t.user_prompt.trim() == pend.text.trim())
+                                .cloned()
+                        })
+                        .unwrap_or_else(|| ConversationTurnEntry {
+                            turn_id: format!("turn-user-{}", turns.len() + 1),
+                            seq: None,
+                            user_prompt: pend.text.clone(),
+                            tool_traces: vec![ToolTraceItem {
+                                tool_name: "session.send".to_string(),
+                                target_summary: agent_key.to_string(),
+                                dot: DotSemantic::Normal,
+                                status_text: "已发送".to_string(),
+                            }],
+                            assistant_markdown: String::new(),
+                            deliverables: Vec::new(),
+                            pending_ask: None,
+                        });
+                    turns.push(preserved);
+                }
+            }
         }
     }
 

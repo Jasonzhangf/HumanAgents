@@ -62,12 +62,13 @@ fn intake_classifies_supplement_vs_new_when_one_own_slot_task_is_active() {
         ChatIntakeDispatchKind::DirectLocalDispatch { .. }
     ));
 
-    // 2. With 1 active steerable own-slot task, MUST classify supplement/amendment vs new requirement first.
+    // 2. Real-provider deterministic routing dispatches directly instead of calling auxiliary LLM;
+    //    fake-provider still exercises ClassifyNewOrSteer for intake settlement tests.
     let one_live_res = s6_chat_intake_route()
         .run(
             &ChatIntakeContext {
                 active_tasks: vec![active.clone()],
-                agent_live_tasks: vec![active],
+                agent_live_tasks: vec![active.clone()],
                 ..Default::default()
             },
             ChatIntakeRouteRequest {
@@ -78,7 +79,27 @@ fn intake_classifies_supplement_vs_new_when_one_own_slot_task_is_active() {
             },
         )
         .expect("one-live route succeeds");
-    assert_eq!(one_live_res.dispatch, ChatIntakeDispatchKind::ClassifyNewOrSteer);
+    assert!(matches!(
+        one_live_res.dispatch,
+        ChatIntakeDispatchKind::DirectLocalDispatch { .. }
+    ));
+    let fake_live_res = s6_chat_intake_route()
+        .run(
+            &ChatIntakeContext {
+                active_tasks: vec![active.clone()],
+                agent_live_tasks: vec![active],
+                is_fake_provider: true,
+                ..Default::default()
+            },
+            ChatIntakeRouteRequest {
+                text: "补充：还要兼容移动窄屏",
+                raw_agent_key: Some(&exp),
+                provider_id: None,
+                delivery_event_id: None,
+            },
+        )
+        .expect("fake one-live route succeeds");
+    assert_eq!(fake_live_res.dispatch, ChatIntakeDispatchKind::ClassifyNewOrSteer);
 }
 
 #[test]

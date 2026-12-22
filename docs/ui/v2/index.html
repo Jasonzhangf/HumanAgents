@@ -15,6 +15,7 @@
     const DAEMON_URL_KEY = 'ha.daemonBaseUrl';
     const DAEMON_TOKEN_KEY = 'ha.daemonToken';
     const SSE_GET_DEBOUNCE_MS = 220;
+    const SSE_CHAT_THROTTLE_MS = 120;
     const rootEl = document.getElementById('ha-ui-v2-root');
     const imgInputEl = document.getElementById('ha-image-file-input');
     const enc = new TextEncoder();
@@ -22,11 +23,16 @@
     let wasmExports = null;
     let activeSse = null;
     let activeSseUrl = '';
+    let sseReconnectTimer = 0;
+    let streamStickyBottom = true;
     let forcePinBottomNext = false;
+    let olderChatLoading = false;
+    let pendingPrependAnchor = null;
     const SCROLL_SETTLE_MS = 700;
     const scrollState = {
       touching: { drawer: false, stream: false, left: false },
       lastScrollAt: { drawer: 0, stream: 0, left: 0 },
+      programmaticScrollUntil: { drawer: 0, stream: 0, left: 0 },
       lastHtml: {
         leftClass: '',
         leftHtml: '',
@@ -76,9 +82,15 @@
       }, SCROLL_SETTLE_MS);
     }
 
+    function setProgrammaticScrollTop(el, top, slot) {
+      if (!el) return;
+      if (slot) scrollState.programmaticScrollUntil[slot] = Date.now() + 140;
+      el.scrollTop = top;
+    }
+
     function restoreScrollTopAfterSwap(el, targetTop, slot, scrollTsBeforeSwap) {
       if (!el) return;
-      el.scrollTop = targetTop;
+      setProgrammaticScrollTop(el, targetTop, slot);
       const raf = typeof window.requestAnimationFrame === 'function'
         ? window.requestAnimationFrame
         : (fn) => setTimeout(fn, 16);
@@ -86,7 +98,7 @@
         if (!el.isConnected) return;
         if (scrollState.touching[slot]) return;
         if (scrollState.lastScrollAt[slot] !== scrollTsBeforeSwap) return;
-        el.scrollTop = targetTop;
+        setProgrammaticScrollTop(el, targetTop, slot);
       });
     }
 
@@ -118,11 +130,14 @@
       }, { passive: true, capture: true });
       rootEl.addEventListener('scroll', (ev) => {
         const slot = slotForEventTarget(ev.target);
+        if (slot && Date.now() < (scrollState.programmaticScrollUntil[slot] || 0)) return;
         if (slot) scrollState.lastScrollAt[slot] = Date.now();
       }, { passive: true, capture: true });
     }
     bindRootScrollGuards();
     const sseGetTimers = new Map();
+    const sseGetPendingEffects = new Map();
+    const sseGetLastDispatchedAt = new Map();
     const inFlightGets = new Set();
     const queuedFollowupGets = new Map();
 
@@ -283,9 +298,7 @@
       const prevLeft = document.getElementById('ha-left-space-slot');
       const streamTop = prevStream ? prevStream.scrollTop : 0;
       const inDrillView = Boolean(prevStream && prevStream.querySelector('[data-drill-view]'));
-      const wasAtBottom = forcePinBottomNext || (!inDrillView && (prevStream
-        ? (prevStream.scrollHeight - prevStream.scrollTop - prevStream.clientHeight < 64)
-        : true));
+      const wasAtBottom = forcePinBottomNext || (!inDrillView && streamStickyBottom);
       forcePinBottomNext = false;
       const drawerTop = prevDrawerBody ? prevDrawerBody.scrollTop : 0;
       const leftTop = prevLeft ? prevLeft.scrollTop : 0;
@@ -358,8 +371,14 @@
               curStream.innerHTML = nextStreamHtml;
               scrollState.lastHtml.streamHtml = nextStreamHtml;
               const nextIsDrill = Boolean(curStream.querySelector('[data-drill-view]'));
-              if (wasAtBottom && !nextIsDrill) {
-                curStream.scrollTop = curStream.scrollHeight;
+              if (pendingPrependAnchor && !nextIsDrill) {
+                const { prevScrollHeight, prevScrollTop } = pendingPrependAnchor;
+                pendingPrependAnchor = null;
+                olderChatLoading = false;
+                const nextTop = prevScrollTop + Math.max(0, curStream.scrollHeight - prevScrollHeight);
+                setProgrammaticScrollTop(curStream, nextTop, 'stream');
+              } else if (wasAtBottom && !nextIsDrill) {
+                setProgrammaticScrollTop(curStream, curStream.scrollHeight, 'stream');
               } else {
                 restoreScrollTopAfterSwap(curStream, streamTop, 'stream', streamScrollTsBefore);
               }
@@ -512,26 +531,47 @@
       }
     }
 
-    function scheduleHttpEffect(effect, debounceGet = false) {
+    function scheduleHttpEffect(effect, throttleGet = false) {
       if (!effect || !effect.request) return;
       const method = String(effect.request.method || 'GET').toUpperCase();
       const tag = String(effect.tag || '');
-      if (method !== 'GET' || !debounceGet || !tag) {
+      if (method !== 'GET' || !throttleGet || !tag) {
         if (tag && sseGetTimers.has(tag)) {
           clearTimeout(sseGetTimers.get(tag));
           sseGetTimers.delete(tag);
         }
+        if (tag) {
+          sseGetPendingEffects.delete(tag);
+          sseGetLastDispatchedAt.set(tag, Date.now());
+        }
         void runHttpEffect(effect);
         return;
       }
-      if (sseGetTimers.has(tag)) {
-        clearTimeout(sseGetTimers.get(tag));
-      }
-      const timerId = setTimeout(() => {
-        sseGetTimers.delete(tag);
+      const windowMs = (tag.startsWith('chat:') || tag.startsWith('chat_queue:'))
+        ? SSE_CHAT_THROTTLE_MS
+        : SSE_GET_DEBOUNCE_MS;
+      const now = Date.now();
+      const last = sseGetLastDispatchedAt.get(tag) || 0;
+      const elapsed = now - last;
+      if (!sseGetTimers.has(tag) && elapsed >= windowMs) {
+        sseGetLastDispatchedAt.set(tag, now);
         void runHttpEffect(effect);
-      }, SSE_GET_DEBOUNCE_MS);
-      sseGetTimers.set(tag, timerId);
+        return;
+      }
+      sseGetPendingEffects.set(tag, effect);
+      if (!sseGetTimers.has(tag)) {
+        const waitMs = Math.max(20, windowMs - elapsed);
+        const timerId = setTimeout(() => {
+          sseGetTimers.delete(tag);
+          const latest = sseGetPendingEffects.get(tag);
+          sseGetPendingEffects.delete(tag);
+          if (latest) {
+            sseGetLastDispatchedAt.set(tag, Date.now());
+            void runHttpEffect(latest);
+          }
+        }, waitMs);
+        sseGetTimers.set(tag, timerId);
+      }
     }
 
     function ensureSseConnected(sseUrl) {
@@ -540,7 +580,7 @@
       const fullUrl = tok && !sseUrl.includes('token=')
         ? `${sseUrl}${sseUrl.includes('?') ? '&' : '?'}token=${encodeURIComponent(tok)}`
         : sseUrl;
-      if (activeSse && activeSseUrl === fullUrl) return;
+      if (activeSse && activeSse.readyState !== 2 && activeSseUrl === fullUrl) return;
       if (activeSse) {
         try { activeSse.close(); } catch {}
         activeSse = null;
@@ -564,8 +604,32 @@
         es.addEventListener('snapshot', onFrame('snapshot'));
         es.addEventListener('update', onFrame('update'));
         es.onmessage = onFrame('message');
+        es.onerror = () => {
+          if (es.readyState === 2 && activeSse === es) {
+            activeSse = null;
+            if (!sseReconnectTimer) {
+              sseReconnectTimer = setTimeout(() => {
+                sseReconnectTimer = 0;
+                if (activeSseUrl) ensureSseConnected(activeSseUrl);
+                dispatchAction({ act: 'refresh_live_state' }, true);
+              }, 1500);
+            }
+          }
+        };
       } catch {}
     }
+
+    function handleForegroundResync() {
+      if (document.visibilityState === 'hidden') return;
+      if (activeSseUrl && (!activeSse || activeSse.readyState === 2)) {
+        ensureSseConnected(activeSseUrl);
+      }
+      if (wasmExports) {
+        dispatchAction({ act: 'refresh_live_state' }, true);
+      }
+    }
+    document.addEventListener('visibilitychange', handleForegroundResync);
+    window.addEventListener('online', handleForegroundResync);
 
     function processWasmResponse(res, debounceGets = false, isUserAction = true) {
       if (!res || !res.ok || !res.payload) return res;
@@ -602,8 +666,20 @@
     }
 
     function dispatchAction(action, includeShell = true) {
-      if (action && action.act === 'submit_prompt') {
+      if (
+        action
+        && (
+          action.act === 'submit_prompt'
+          || action.act === 'select_project'
+          || action.act === 'select_session'
+          || action.act === 'jump_to_bottom'
+        )
+      ) {
+        streamStickyBottom = true;
         forcePinBottomNext = true;
+      }
+      if (action && action.act === 'ingest_http_response' && String(action.tag || '').startsWith('chat_older:')) {
+        olderChatLoading = false;
       }
       const isBackgroundSse = Boolean(action && action.act === 'ingest_sse_event');
       const isBackgroundAction = Boolean(
@@ -642,6 +718,9 @@
       if (!streamEl || streamEl.dataset.scrollBound === '1') return;
       streamEl.dataset.scrollBound = '1';
       streamEl.addEventListener('scroll', () => {
+        if (Date.now() < (scrollState.programmaticScrollUntil.stream || 0)) return;
+        const dist = streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight;
+        streamStickyBottom = dist <= 48;
         const res = callWasm({
           cmd: 'dispatch_action',
           action: {
@@ -653,6 +732,19 @@
           include_shell_html: false,
         });
         processWasmResponse(res, false);
+        if (
+          !streamStickyBottom
+          && streamEl.scrollTop <= 120
+          && !olderChatLoading
+          && streamEl.querySelector('button[data-ui-act="load-older-chat"]')
+        ) {
+          olderChatLoading = true;
+          pendingPrependAnchor = {
+            prevScrollHeight: streamEl.scrollHeight,
+            prevScrollTop: streamEl.scrollTop,
+          };
+          dispatchAction({ act: 'load_older_chat' }, true);
+        }
       }, { passive: true });
     }
 
@@ -1112,11 +1204,20 @@
             bearer_token: rawTok,
           });
         }
-        if (ds.uiAct === 'submit-prompt') {
+        if (ds.uiAct === 'submit-prompt' || ds.uiAct === 'submit-prompt-queue' || ds.uiAct === 'submit-prompt-steer') {
           const inp = document.getElementById('ha-composer-input');
           const text = inp ? inp.value : '';
           if (inp) inp.value = '';
-          return void dispatchAction({ act: 'submit_prompt', text });
+          const explicitMode = ds.uiAct === 'submit-prompt-queue'
+            ? 'queue'
+            : ds.uiAct === 'submit-prompt-steer'
+              ? 'steer'
+              : null;
+          return void dispatchAction({
+            act: 'submit_prompt',
+            text,
+            ...(explicitMode ? { mode: explicitMode } : {}),
+          });
         }
         if (ds.uiAct === 'create-workspace') {
           const name = valOf('input-ws-name');

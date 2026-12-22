@@ -3,6 +3,7 @@
  * Delegates view routing to OVERVIEW_VIEW_ROUTE_TABLE / UI_VIEW_SHELL_TABLE and sync to runtime-sync.js.
  */
 
+import { resolveBusyInputSecondaryAction } from './operators/composer-submit-chips.js';
 import {
   abortInFlightNavigationReads,
   apiClient,
@@ -166,8 +167,18 @@ function renderView() {
   els.toggleRuntimeBtn.classList.add('hidden');
   const shell = syncSplitShellVisibility(els);
   const isUserInputAllowed = Boolean(shell?.showComposer);
-  const hasRunning = isUserInputAllowed && state.tasks.some((t) => isTaskActiveRun(t) || isTaskWaiting(t));
-  document.getElementById('steer-btn')?.classList.toggle('hidden', !hasRunning);
+  const secondaryAction = resolveBusyInputSecondaryAction(state.busyInputMode);
+  const steerBtn = document.getElementById('steer-btn');
+  if (steerBtn) {
+    steerBtn.classList.toggle('hidden', !isUserInputAllowed);
+    steerBtn.textContent = secondaryAction.secondaryLabel;
+    steerBtn.title = secondaryAction.secondaryTitle;
+    steerBtn.dataset.altSubmitTrigger = secondaryAction.secondaryTrigger;
+  }
+  const sendBtn = document.getElementById('send-btn');
+  if (sendBtn) {
+    sendBtn.title = secondaryAction.sendTitle;
+  }
   const busyBtn = document.getElementById('busy-input-mode-btn');
   if (busyBtn) {
     const isSteer = state.busyInputMode === 'steer';

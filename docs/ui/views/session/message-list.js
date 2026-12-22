@@ -1149,6 +1149,22 @@ export function renderChat(agent, { chatFeedEl, activeTasksEl }) {
       sessionScrollEl._userScrolled = false;
       syncScrollBottomBtn();
       if (
+        state.sessionStickyBottom
+        && !state.selectedTaskId
+        && state.agentKey
+        && Array.isArray(state.messages)
+        && state.messages.length > SESSION_HISTORY_WINDOW_POLICY.maxPinnedWindowMessages
+      ) {
+        const trimmed = state.messages.slice(-SESSION_HISTORY_WINDOW_POLICY.maxPinnedWindowMessages);
+        state.messages = trimmed;
+        const meta = state.chatHistoryMetaByAgent?.get?.(state.agentKey);
+        if (meta) {
+          meta.hasMoreBefore = true;
+          const firstSeq = Number(trimmed[0]?.seq || 0);
+          if (firstSeq > 0) meta.oldestSeq = firstSeq;
+        }
+      }
+      if (
         !state.sessionStickyBottom
         && !state.selectedTaskId
         && sessionScrollEl.scrollTop <= SESSION_HISTORY_WINDOW_POLICY.scrollTopTriggerPx

@@ -23,6 +23,7 @@ import {
   evaluateFileAttachmentCandidate,
   isImageFileLike,
   planComposerSubmit,
+  resolveBusyInputSecondaryAction,
   validateImageDataUrl,
 } from '../../operators/composer-submit-chips.js';
 import { takeNativeInboundItem } from '../../api/bridge.js';
@@ -649,9 +650,28 @@ export function createComposerEvents(ctx) {
     renderPendingImages();
     autoGrowChatInput();
 
+    let optimisticId = null;
     if (plan.pendingText) {
       state.pendingIntakeStartedAt = Date.now();
       state.pendingText = plan.pendingText;
+      if (plan.action === 'send' && !plan.isSlash) {
+        state.sessionStickyBottom = true;
+        state.sessionStickToBottom = true;
+        optimisticId = `opt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        if (!Array.isArray(state.messages)) state.messages = [];
+        state.messages.push({
+          ts: new Date().toISOString(),
+          _optimistic: true,
+          _optimisticId: optimisticId,
+          _optimisticAt: Date.now(),
+          _optimisticAgentKey: agent.key,
+          data: {
+            role: 'user',
+            content: plan.pendingText,
+            ...(imagesToSend.length > 0 ? { images: imagesToSend } : {}),
+          },
+        });
+      }
     } else {
       state.pendingIntakeStartedAt = null;
       state.pendingText = null;
@@ -714,6 +734,9 @@ export function createComposerEvents(ctx) {
         if (typeof ctx?.refreshAll === 'function') await ctx.refreshAll();
       }
       if (sendRes?.queuedItem?.id) {
+        if (optimisticId && Array.isArray(state.messages)) {
+          state.messages = state.messages.filter((m) => m?._optimisticId !== optimisticId);
+        }
         const list = Array.isArray(state.queuedPrompts) ? state.queuedPrompts.slice() : [];
         if (!list.some((q) => q.id === sendRes.queuedItem.id)) {
           list.push(sendRes.queuedItem);
@@ -722,6 +745,9 @@ export function createComposerEvents(ctx) {
         renderChat(agent);
       }
     } catch (err) {
+      if (optimisticId && Array.isArray(state.messages)) {
+        state.messages = state.messages.filter((m) => m?._optimisticId !== optimisticId);
+      }
       if (savedTargetRef) {
         state.composerTargetRef = savedTargetRef;
         renderComposerTargetRef();
@@ -751,7 +777,12 @@ export function createComposerEvents(ctx) {
           });
         }
       }
-      const errMsg = `${trigger === 'steer' ? 'Steer 请求发送失败' : '请求发送失败'}（已保留原输入，可修改后重试）：${err?.message || '未知错误'}`;
+      const errPrefix = trigger === 'queue'
+        ? '排队请求发送失败'
+        : trigger === 'steer'
+          ? 'Steer 请求发送失败'
+          : '请求发送失败';
+      const errMsg = `${errPrefix}（已保留原输入，可修改后重试）：${err?.message || '未知错误'}`;
       showComposerError(errMsg);
       state.messages.push({ data: { role: 'system', content: errMsg } });
     } finally {
@@ -764,7 +795,8 @@ export function createComposerEvents(ctx) {
   }
 
   document.getElementById('steer-btn')?.addEventListener('click', () => {
-    void submitComposer('steer');
+    const trigger = resolveBusyInputSecondaryAction(state.busyInputMode).secondaryTrigger;
+    void submitComposer(trigger);
   });
 
   chatForm?.addEventListener('submit', (e) => {
