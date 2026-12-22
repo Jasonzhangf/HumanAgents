@@ -1,6 +1,6 @@
 use ha_operators::subjects::s4_swarm_spawn::s4_swarm_task_spawn;
 use ha_operators::subjects::s6_escalation_intake::{
-    evaluate_chat_preemption_for_agent, s6_chat_intake_route,
+    evaluate_chat_preemption_for_session_iter, s6_chat_intake_route,
 };
 use ha_operators::subjects::s7_watchdog_repair_plan::{
     s7_watchdog_anomaly_repair_plan, WatchdogRepairContext, WatchdogRepairPlanRequest,
@@ -131,7 +131,7 @@ fn z2l_chat_preemption_and_topology_preserved() {
     .unwrap();
     bg.last_input_is_human_origin = false;
     assert_eq!(
-        evaluate_chat_preemption_for_agent(&exp, &[bg]),
+        evaluate_chat_preemption_for_session_iter(&exp, None, &[bg]),
         ChatPreemptionDisposition::PreemptActiveBackground
     );
     assert_eq!(s7_watchdog_anomaly_repair_plan().inspect().graph.id, "S7WatchdogAnomalyRepairPlan");

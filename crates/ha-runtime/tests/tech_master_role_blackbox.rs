@@ -4,7 +4,7 @@ use ha_operators::fsm::{
     SwarmTopologyRoute,
 };
 use ha_operators::intake_op::chat_agent;
-use ha_operators::status_projection_op::AGENT_ROLE_UI_META_TABLE;
+use ha_operators::status_projection_op::export_ui_status_schema_json;
 use ha_runtime::KernelRuntime;
 use ha_types::{ConsoleAgentRole, SubagentRole};
 use serde_json::{json, Value};
@@ -125,14 +125,13 @@ fn tech_master_canonical_identity_intake_swarm_role_and_ui_meta() {
         }
     );
 
-    let ui_row = appsdk_table_engine::find_rule(AGENT_ROLE_UI_META_TABLE, |r| {
-        r.key == "tech_master"
-    })
-    .unwrap()
-    .expect("AGENT_ROLE_UI_META_TABLE must declare tech_master");
-    assert!(ui_row.is_user_facing);
-    assert!(ui_row.is_user_facing_session);
-    assert!(!ui_row.pinned_model);
+    let schema = export_ui_status_schema_json();
+    let tech_master = schema["agentRoles"]["tech_master"]
+        .as_object()
+        .expect("agentRoles.tech_master must be exported in the public UI schema");
+    assert_eq!(tech_master["isUserFacing"], json!(true));
+    assert_eq!(tech_master["isUserFacingSession"], json!(true));
+    assert_eq!(tech_master["pinnedModel"], json!(false));
 }
 
 #[tokio::test]

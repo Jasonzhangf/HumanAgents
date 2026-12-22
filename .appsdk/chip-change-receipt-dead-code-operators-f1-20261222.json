@@ -1,0 +1,74 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/dead-code-operators-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1222-DEAD-CODE-OPERATORS-F1",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "appsdk/chip-change-receipt-dead-code-operators-f1-20261222.json",
+    "crates/ha-config/src/skills.rs",
+    "crates/ha-operators/src/shared_chips.rs",
+    "crates/ha-operators/src/status_projection_op.rs",
+    "crates/ha-operators/src/subjects/s11_session_live_projection.rs",
+    "crates/ha-operators/src/subjects/s6_escalation_intake/chat_intake_route.rs",
+    "crates/ha-operators/tests/dead_code_operators_f1_audit_whitebox.rs",
+    "crates/ha-operators/tests/z1_shared_chips_zero_branch_whitebox.rs",
+    "crates/ha-operators/tests/z2l_swarm_watchdog_intake_zero_branch_whitebox.rs",
+    "crates/ha-operators/tests/z3e_session_memory_zero_branch_whitebox.rs",
+    "crates/ha-runtime/tests/ontology_gates.rs",
+    "crates/ha-runtime/tests/tech_master_role_blackbox.rs",
+    "tests/release/dead-code-operators-f1.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test dead_code_operators_f1_audit_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest f1_dead_code_wrappers_and_legacy_table_removed ... FAILED\n\nfailures:\n\n---- f1_dead_code_wrappers_and_legacy_table_removed stdout ----\n\nthread 'f1_dead_code_wrappers_and_legacy_table_removed' (63391250) panicked at crates/ha-operators/tests/dead_code_operators_f1_audit_whitebox.rs:42:13:\n../ha-config/src/skills.rs still retains removed dead symbol: role_system_prompt\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    f1_dead_code_wrappers_and_legacy_table_removed\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Blocking waiting for file lock on build directory\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.11s\n     Running tests/dead_code_operators_f1_audit_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/dead_code_operators_f1_audit_whitebox-e5129eaf6afccbbd)\nerror: test failed, to rerun pass `-p ha-operators --test dead_code_operators_f1_audit_whitebox`\n",
+    "ran_at": "2026-12-22T09:49:45Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/dead-code-operators-f1.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "TAP version 13\n# Subtest: F1: netlist stays strict/registry/reuse clean and F1 dead wrappers/legacy table are removed\nnot ok 1 - F1: netlist stays strict/registry/reuse clean and F1 dead wrappers/legacy table are removed\n  ---\n  duration_ms: 4510.506333\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/dead-code-operators-20261222/tests/release/dead-code-operators-f1.test.mjs:39:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    crates/ha-config/src/skills.rs still retains removed dead symbol: role_system_prompt\n    \n    true !== false\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: false\n  actual: true\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/dead-code-operators-20261222/tests/release/dead-code-operators-f1.test.mjs:65:14)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4597.024083\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T09:49:49Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test dead_code_operators_f1_audit_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest f1_dead_code_wrappers_and_legacy_table_removed ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s\n     Running tests/dead_code_operators_f1_audit_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/dead_code_operators_f1_audit_whitebox-e5129eaf6afccbbd)\n",
+    "ran_at": "2026-12-22T10:00:00Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/dead-code-operators-f1.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: F1: netlist stays strict/registry/reuse clean and F1 dead wrappers/legacy table are removed\nok 1 - F1: netlist stays strict/registry/reuse clean and F1 dead wrappers/legacy table are removed\n  ---\n  duration_ms: 4361.623958\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4445.793083\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-22T10:00:05Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 641,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 221,
+    "sealed_refs": 8,
+    "indexed_files": 274,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-22T10:00:08Z",
+  "bug_bound_at": "2026-12-22T09:50:07Z",
+  "verified_at": "2026-12-22T10:00:08Z"
+}

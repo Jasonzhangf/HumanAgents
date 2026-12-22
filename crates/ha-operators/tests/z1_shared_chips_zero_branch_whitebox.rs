@@ -1,12 +1,12 @@
 use ha_operators::shared_chips::{
-    actor_project_attribution_chip, eval_shared_time_window, evaluate_timer_fire_admission_via_chip,
+    actor_project_attribution_chip, eval_shared_time_window, s4_timer_wake_settlement_chip,
     is_ready_dependency_dependent_candidate, s5_tool_batch_budget_and_file_change_chip,
     shared_actor_role_chip, shared_bound_file_changes_for_persistence,
     shared_evaluate_review_receipt_with_policy, shared_fsm_transition_chip,
     shared_main_session_classifier_chip, shared_project_scope_chip, shared_review_receipt_chip,
     shared_task_card_projection_chip, shared_task_lifecycle_chip, shared_time_window_chip,
     task_ancestry_walker_chip, ActorProjectAttributionRequest, AncestryCloseMode,
-    S4DependencySelectorRequest, S4TimerWakeRequest, S5ToolBatchBudgetRequest,
+    S4_WAKE_POLICY_TABLE, S4DependencySelectorRequest, S4TimerWakeRequest, S5ToolBatchBudgetRequest,
     S5ToolBatchPolicyTable, SharedActorRoleRequest, SharedChipPolicyTable,
     SharedFsmTransitionPolicy, SharedFsmTransitionRequest, SharedProjectScopeRequest,
     SharedReviewReceiptPolicyTable, SharedReviewReceiptRequest, SharedReviewVersionPolicy,
@@ -313,14 +313,18 @@ fn whitebox_z1_all_13_shared_chips_circuits_preserve_exact_semantics() {
     assert_eq!(bounded[1].diff, None);
 
     // Circuit 5 & 6: S4TimerWakeSettlementChip & S4DependencyDependentsSelectorChip
-    assert!(evaluate_timer_fire_admission_via_chip(S4TimerWakeRequest {
-        timer_present: true,
-        target_inactive_or_delivered: true,
-        agent_paused: false,
-        agent_busy: false,
-        idle_debounce_satisfied: true,
-    })
-    .is_ok());
+    assert!(s4_timer_wake_settlement_chip()
+        .run(
+            &S4_WAKE_POLICY_TABLE,
+            S4TimerWakeRequest {
+                timer_present: true,
+                target_inactive_or_delivered: true,
+                agent_paused: false,
+                agent_busy: false,
+                idle_debounce_satisfied: true,
+            },
+        )
+        .is_ok());
     assert!(is_ready_dependency_dependent_candidate(S4DependencySelectorRequest {
         archived: false,
         status: TaskStatus::Created,
