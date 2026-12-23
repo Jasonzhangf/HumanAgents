@@ -1,8 +1,5 @@
 use ha_operators::subjects::s6_escalation_intake::s6_approval_resolution_plan;
-use ha_operators::subjects::s7_patrol_telemetry::{
-    plan_patrol_runner_key, s7_patrol_ingest, s7_watchdog_sweep, WatchdogSweepRequest,
-    DEFAULT_S7_WATCHDOG_SWEEP_POLICY_TABLE,
-};
+use ha_operators::subjects::s7_patrol_telemetry::{plan_patrol_runner_key, s7_patrol_ingest};
 use pipeline_runtime::ontology::CompositeChip;
 
 fn source(rel: &str) -> String {
@@ -39,15 +36,10 @@ fn z2n_patrol_and_runner_paths_preserved() {
 }
 
 #[test]
-fn z2n_chip_topologies_and_sweep_plan_preserved() {
-    assert_eq!(s7_watchdog_sweep().inspect().graph.id, "S7WatchdogSweep");
+fn z2n_chip_topologies_preserved() {
     assert_eq!(s7_patrol_ingest().inspect().graph.id, "S7PatrolIngest");
     assert_eq!(
         s6_approval_resolution_plan().inspect().graph.id,
         "S6ApprovalResolutionPlan"
     );
-    let admitted = s7_watchdog_sweep()
-        .run(&DEFAULT_S7_WATCHDOG_SWEEP_POLICY_TABLE, WatchdogSweepRequest::default())
-        .expect("watchdog sweep plan");
-    assert!(!admitted.phase_plan.phases().is_empty());
 }

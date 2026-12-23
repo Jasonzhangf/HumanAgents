@@ -1,6 +1,6 @@
 # Schematic Circuit Netlist
 
-- Repo: .
+- Repo: `/Volumes/extension/worktrees/humanagent/ablate-dead-watchdog-20261223`  |  Circuits: 141  |  Chips: 304  |  Objects: 32  |  Transitions: 299  |  Permissions: 233  |  Sealed refs: 8  |  Topology errors: 0
 
 ## Circuit Schematic Table
 
@@ -92,10 +92,8 @@
 | `S6InboxIntake` | InboxIntakeAdjudication | `S6InboxIntakePolicyTable` | inbox_intake_request -> `ValidateInboxTarget`(validated_inbox_target) -> `AdjudicateInboxIntake`(admitted_inbox_intake) | Pure | - | `crates/ha-operators/src/subjects/s6_escalation_intake/inbox_intake.rs:235` |
 | `S6IntakeSettlement` | IntakeFakeClassify, IntakeRepairTrigger, IntakeSettlementRoute, SessionSlashPlan | `IntakeSettlementContext<'a>` | intake_settlement_request -> `AuthorizeIntakeSettlement`(authorized_intake_settlement) -> `BuildIntakeSettlementPlan`(admitted_intake_settlement) | Pure | - | `crates/ha-operators/src/subjects/s6_escalation_intake/s6_intake_settlement.rs:1231` |
 | `S7BootRecoveryPlan` | - | `BootRecoveryContext<'a>` | boot_recovery_plan_request -> `ValidateBootRecoveryRequest`(validated_boot_recovery_request) -> `PlanBootRecovery`(admitted_boot_recovery_plan) | Pure | - | `crates/ha-operators/src/subjects/s7_boot_recovery_plan.rs:73` |
-| `S7WatchdogSweep` | Patrol, PatrolIngestDisposition, WatchdogSweepPhasePolicy | `S7WatchdogSweepPolicyTable` | watchdog_sweep_request -> `ValidateWatchdogSweepScope`(validated_watchdog_sweep_scope) -> `PlanAnomalySweepPhases`(admitted_watchdog_sweep) | Pure | - | `crates/ha-operators/src/subjects/s7_patrol_telemetry.rs:194` |
-| `S7PatrolIngest` | Patrol, PatrolIngestDisposition, WatchdogSweepPhasePolicy | `S7PatrolIngestPolicyTable` | patrol_event_ingest_request -> `ValidatePatrolEventInput`(validated_patrol_event_input) -> `AdjudicatePatrolSilenceAndDiff`(admitted_patrol_event) | Pure | - | `crates/ha-operators/src/subjects/s7_patrol_telemetry.rs:494` |
-| `S7ActiveStallSweepPlan` | ExplicitHubLifecycleWake, ZombieCoordOpRoute, ZombieNonBlockedActionHandler | `ActiveStallSweepContext<'a>` | stall_sweep_req -> `L0ThresholdFold`(eligible_samples) -> `AdjudicateStallRestartCandidates`(stall_restart_plans) | Pure | - | `crates/ha-operators/src/subjects/s7_stall_deadlock_plan.rs:410` |
-| `S7ZombieAndSwarmDeadlockPlan` | ExplicitHubLifecycleWake, ZombieCoordOpRoute, ZombieNonBlockedActionHandler | `ZombieDeadlockContext<'a>` | zombie_deadlock_req -> `FoldBlockedZombieCoordPlans`(after_blocked_coord) -> `FoldNonBlockedZombieRecoveryPlans`(after_non_blocked_recovery) -> `FoldSwarmRootDeadlockPlans`(zombie_deadlock_plan) | Pure | - | `crates/ha-operators/src/subjects/s7_stall_deadlock_plan.rs:1532` |
+| `S7PatrolIngest` | Patrol, PatrolIngestDisposition | `S7PatrolIngestPolicyTable` | patrol_event_ingest_request -> `ValidatePatrolEventInput`(validated_patrol_event_input) -> `AdjudicatePatrolSilenceAndDiff`(admitted_patrol_event) | Pure | - | `crates/ha-operators/src/subjects/s7_patrol_telemetry.rs:305` |
+| `S7ActiveStallSweepPlan` | - | `ActiveStallSweepContext<'a>` | stall_sweep_req -> `L0ThresholdFold`(eligible_samples) -> `AdjudicateStallRestartCandidates`(stall_restart_plans) | Pure | - | `crates/ha-operators/src/subjects/s7_stall_deadlock_plan.rs:400` |
 | `S7UsageTelemetryAggregation` | - | `UsageTelemetryPlanContext<'a>` | usage_telemetry_plan_request -> `FoldDimensionalUsageBuckets`(folded_usage_dimensions) -> `DetectCacheBaselineAndBucketAnomalies`(unattributed_anomaly_bundle) -> `AttributeCacheDropRootCauses`(usage_stats_report) | Pure | - | `crates/ha-operators/src/subjects/s7_telemetry/s7_usage_telemetry_plan.rs:1333` |
 | `S8MemorySettlement` | DesignAdmissionEvent, MemorySettlementLedger, MemorySettlementTarget | `S8MemorySettlementPolicyTable` | memory_settlement_request -> `ValidateMemoryApprovalTransition`(validated_memory_settlement) -> `ResolveMemorySettlementPlan`(admitted_memory_settlement) | Pure | - | `crates/ha-operators/src/subjects/s8_knowledge_design/mod.rs:235` |
 | `S8DesignAdmission` | DesignAdmissionEvent, MemorySettlementLedger, MemorySettlementTarget | `S8DesignAdmissionPolicyTable` | design_admission_request -> `ValidateDesignScope`(validated_design_scope) -> `AdjudicateDesignTransition`(admitted_design_transition) | Pure | - | `crates/ha-operators/src/subjects/s8_knowledge_design/mod.rs:358` |
@@ -138,9 +136,9 @@
 | `UiTicketsLedgerChip` | - | `UiProjectionPolicyTable` | ui_input -> `ValidateUiTicketsLedgerChip`(ui_mid) -> `ProjectUiTicketsLedgerChip`(ui_output) | Pure | - | `docs/ui/operators/inspector-panel-chips.js:1156` |
 | `UiBugsLedgerChip` | - | `UiProjectionPolicyTable` | ui_input -> `ValidateUiBugsLedgerChip`(ui_mid) -> `ProjectUiBugsLedgerChip`(ui_output) | Pure | - | `docs/ui/operators/inspector-panel-chips.js:1169` |
 | `UiProjectCenterDataChip` | - | `UiProjectionPolicyTable` | ui_input -> `ValidateUiProjectCenterDataChip`(ui_mid) -> `ProjectUiProjectCenterDataChip`(ui_output) | Pure | - | `docs/ui/operators/inspector-panel-chips.js:1185` |
-| `UiBootTierPlanChip` | - | `UiProjectionPolicyTable` | ui_input -> `ValidateUiBootTierPlanChip`(ui_mid) -> `ProjectUiBootTierPlanChip`(ui_output) | Pure | - | `docs/ui/operators/runtime-sync-chips.js:1019` |
-| `UiSseIntakeChip` | - | `UiProjectionPolicyTable` | ui_input -> `ValidateUiSseIntakeChip`(ui_mid) -> `ProjectUiSseIntakeChip`(ui_output) | Pure | - | `docs/ui/operators/runtime-sync-chips.js:1039` |
-| `UiSseFlushBatchChip` | - | `UiProjectionPolicyTable` | ui_input -> `ValidateUiSseFlushBatchChip`(ui_mid) -> `ProjectUiSseFlushBatchChip`(ui_output) | Pure | - | `docs/ui/operators/runtime-sync-chips.js:1053` |
+| `UiBootTierPlanChip` | - | `UiProjectionPolicyTable` | ui_input -> `ValidateUiBootTierPlanChip`(ui_mid) -> `ProjectUiBootTierPlanChip`(ui_output) | Pure | - | `docs/ui/operators/runtime-sync-chips.js:1028` |
+| `UiSseIntakeChip` | - | `UiProjectionPolicyTable` | ui_input -> `ValidateUiSseIntakeChip`(ui_mid) -> `ProjectUiSseIntakeChip`(ui_output) | Pure | - | `docs/ui/operators/runtime-sync-chips.js:1048` |
+| `UiSseFlushBatchChip` | - | `UiProjectionPolicyTable` | ui_input -> `ValidateUiSseFlushBatchChip`(ui_mid) -> `ProjectUiSseFlushBatchChip`(ui_output) | Pure | - | `docs/ui/operators/runtime-sync-chips.js:1062` |
 | `UiSessionChannelAndDispatchChip` | - | `UiProjectionPolicyTable` | ui_input -> `ValidateUiSessionChannelAndDispatchChip`(ui_mid) -> `ProjectUiSessionChannelAndDispatchChip`(ui_output) | Pure | - | `docs/ui/operators/session-stream-chips.js:2286` |
 | `UiTaskPillAndTopDockChip` | - | `UiProjectionPolicyTable` | ui_input -> `ValidateUiTaskPillAndTopDockChip`(ui_mid) -> `ProjectUiTaskPillAndTopDockChip`(ui_output) | Pure | - | `docs/ui/operators/session-stream-chips.js:2313` |
 | `UiJournalStreamFoldChip` | - | `UiProjectionPolicyTable` | ui_input -> `ValidateUiJournalStreamFoldChip`(ui_mid) -> `ProjectUiJournalStreamFoldChip`(ui_output) | Pure | - | `docs/ui/operators/session-stream-chips.js:2327` |
@@ -152,4 +150,4 @@
 
 ## Registry & Reuse Metrics
 
-- Registered chips: 149 (L0: 2, L1: 26, L2: 121)  |  Reused step fns: 3  |  1-chip shells: 0  |  Empty cold `()`: 0  |  Circuit-pure files: 156  |  Zero-branch errors: 0
+- Registered chips: 147 (L0: 2, L1: 26, L2: 119)  |  Reused step fns: 3  |  1-chip shells: 0  |  Empty cold `()`: 0  |  Circuit-pure files: 155  |  Zero-branch errors: 0

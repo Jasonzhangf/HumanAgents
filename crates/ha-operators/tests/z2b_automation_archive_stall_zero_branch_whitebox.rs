@@ -1,7 +1,7 @@
 //! Whitebox behavioral regression tests for Z2 Batch 2 `@chip:circuit-pure` decision circuits:
 //! - `S2BugAutoDispatchPlan` & `S2AuditTaskPlan` (`s2_bug_automation.rs`)
 //! - `S4TaskCloseSettlementPlan` & `S2StorageRetentionSweepPlan` (`s4_archive_dag_settlement.rs`)
-//! - `S7ActiveStallSweepPlan` & `S7ZombieAndSwarmDeadlockPlan` (`s7_stall_deadlock_plan.rs`)
+//! - `S7ActiveStallSweepPlan` (`s7_stall_deadlock_plan.rs`)
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -22,11 +22,10 @@ use ha_operators::subjects::s4_archive_dag_settlement::{
     TaskCloseSettlementRequest, DEFAULT_STORAGE_RETENTION_POLICY_TABLE,
 };
 use ha_operators::subjects::s7_stall_deadlock_plan::{
-    finalize_stall_progress_fold, fold_stall_progress_entry, format_coalesced_hub_notices,
-    plan_stall_inspection_report, s7_active_stall_sweep_plan, s7_zombie_and_swarm_deadlock_plan,
-    select_running_stall_pre_candidates, ActiveStallSweepContext, ActiveStallSweepRequest,
-    StallInspectionReportInput, StallJournalProgressFold, StallProbeSample, ZombieDeadlockContext,
-    ZombieDeadlockPlanRequest, DEFAULT_ZOMBIE_DEADLOCK_POLICY_TABLE,
+    finalize_stall_progress_fold, fold_stall_progress_entry, plan_stall_inspection_report,
+    s7_active_stall_sweep_plan, select_running_stall_pre_candidates, ActiveStallSweepContext,
+    ActiveStallSweepRequest, StallInspectionReportInput, StallJournalProgressFold, StallProbeSample,
+    DEFAULT_ZOMBIE_DEADLOCK_POLICY_TABLE,
 };
 use ha_types::{
     BugRecord, BugStatus, DeliveryOutcome, JournalEntry, PlanStep, PlanStepStatus, SubagentRole,
@@ -347,15 +346,6 @@ fn z2b_s7_stall_deadlock_plan_preserves_fold_report_and_both_watchdog_circuits()
     assert_eq!(rep.target_agent, "proj-z2b:explicit");
     assert!(rep.subject.contains("2m05s"));
 
-    assert_eq!(format_coalesced_hub_notices(vec![]), None);
-    assert_eq!(
-        format_coalesced_hub_notices(vec!["one".into()]),
-        Some("one".into())
-    );
-    assert!(format_coalesced_hub_notices(vec!["a".into(), "b".into()])
-        .unwrap()
-        .contains("共合并 2 项"));
-
     let running_task = make_task("t-run", "proj-z2b:implicit", TaskStatus::Running, "2026-12-21T12:00:00Z");
     let tasks = HashMap::from([("t-run".into(), Arc::new(running_task))]);
     let active = HashSet::from(["t-run".to_string()]);
@@ -382,31 +372,4 @@ fn z2b_s7_stall_deadlock_plan_preserves_fold_report_and_both_watchdog_circuits()
     assert_eq!(sweep.len(), 1);
     assert_eq!(sweep[0].task_id, "t-run");
 
-    let empty_set = HashSet::new();
-    let empty_map = HashMap::new();
-    let resolve_hub = |_: &TaskSnapshot| "proj-z2b:explicit".to_string();
-    let z_out = s7_zombie_and_swarm_deadlock_plan()
-        .run(
-            &ZombieDeadlockContext {
-                tasks: &tasks,
-                active: &active,
-                queue: &[],
-                patrol_woken_parents: &empty_map,
-                startup_gate_paused: false,
-                paused_projects: &empty_set,
-                paused_agents: &empty_set,
-                paused_task_ids: &empty_set,
-                resolve_explicit_hub: &resolve_hub,
-                policy: &DEFAULT_ZOMBIE_DEADLOCK_POLICY_TABLE,
-            },
-            ZombieDeadlockPlanRequest {
-                now_epoch_secs: now.timestamp(),
-                zombie_threshold_secs: 60,
-                swarm_leader_min_idle_secs: 60,
-                human_wait_ceo_timeout_secs: 300,
-                human_wait_ceo_second_timeout_secs: 300,
-            },
-        )
-        .unwrap();
-    assert!(z_out.converge_failed.is_empty());
 }

@@ -214,7 +214,6 @@ mod tests {
         let _ = crate::fsm::turn_fsm_op::turn_transitions();
         let _ = crate::fsm::design_fsm_op::design_round_transitions();
         let _ = crate::fsm::error_fsm_op::error_transitions();
-        let _ = crate::fsm::ticket_holder_watchdog_op::ticket_holder_watchdog_transitions();
         let _ = crate::fsm::circuit_fsm_op::circuit_transitions();
     }
 }

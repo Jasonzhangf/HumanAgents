@@ -8,10 +8,6 @@ const Z3K4_TARGETS: &[(&str, &str)] = &[
     ("cluster_lease_fsm_op.rs", include_str!("cluster_lease_fsm_op.rs")),
     ("queue_admission_op.rs", include_str!("queue_admission_op.rs")),
     ("runtime_policy_dag.rs", include_str!("runtime_policy_dag.rs")),
-    (
-        "ticket_holder_watchdog_op.rs",
-        include_str!("ticket_holder_watchdog_op.rs"),
-    ),
 ];
 
 fn production_prefix(src: &str) -> &str {
@@ -77,32 +73,8 @@ fn z3k4_cluster_lease_epoch_fence_and_promotion_preserved() {
 }
 
 #[test]
-fn z3k4_watchdog_and_queue_admission_preserve_priorities() {
+fn z3k4_queue_admission_preserves_priorities() {
     use queue_admission_op::*;
-    use ticket_holder_watchdog_op::*;
-
-    let mut facts = TicketHolderWatchdogFacts {
-        age_secs: 120,
-        holder_is_busy: false,
-        holder_is_paused: false,
-        has_provider_error: false,
-        provider_error_already_reported: false,
-        wake_count: 0,
-        secs_since_last_wake: None,
-    };
-    assert_eq!(
-        evaluate_ticket_holder_watchdog(&facts),
-        Some(TicketHolderWatchdogOp::WakeHolder)
-    );
-    facts.age_secs = 20;
-    assert_eq!(evaluate_ticket_holder_watchdog(&facts), None);
-    facts.holder_is_paused = true;
-    facts.holder_is_busy = true;
-    facts.has_provider_error = true;
-    assert_eq!(
-        classify_ticket_holder_watchdog_state(&facts),
-        TicketHolderWatchdogState::Unknown
-    );
 
     assert_eq!(
         evaluate_queue_admission(QueueAdmissionFacts {

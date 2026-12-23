@@ -1,0 +1,75 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/ablate-dead-watchdog-20261223",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1223-ABLATE-DEAD-WATCHDOG-RESIDUE",
+  "root_cause_layer": "circuit_wiring",
+  "covered_files": [
+    "crates/ha-config/src/chip_registry.rs",
+    "crates/ha-operators/src/fsm/mod.rs",
+    "crates/ha-operators/src/fsm/stall_watchdog_op.rs",
+    "crates/ha-operators/src/fsm/table_engine.rs",
+    "crates/ha-operators/src/fsm/ticket_holder_watchdog_op.rs",
+    "crates/ha-operators/src/fsm/z3k_zero_branch_whitebox.rs",
+    "crates/ha-operators/src/subjects/mod.rs",
+    "crates/ha-operators/src/subjects/s7_patrol_telemetry.rs",
+    "crates/ha-operators/src/subjects/s7_stall_deadlock_plan.rs",
+    "crates/ha-operators/tests/ceo_escalation_boundary_whitebox.rs",
+    "crates/ha-operators/tests/z2b_automation_archive_stall_zero_branch_whitebox.rs",
+    "crates/ha-operators/tests/z2n_patrol_approval_sandbox_breaker_zero_branch_whitebox.rs",
+    "docs/chip-diagrams.md",
+    "docs/chip-netlist.md"
+  ],
+  "whitebox_repro": {
+    "cmd": "false",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T13:45:18Z"
+  },
+  "blackbox_repro": {
+    "cmd": "false",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T13:45:18Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test --offline -p ha-operators --lib fsm::stall_watchdog_op::tests",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest fsm::stall_watchdog_op::tests::retained_stall_and_boot_hydration_tables_drive_expected_decisions ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 536 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.14s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/ha_operators-532f99a2f2cfff73)\n",
+    "ran_at": "2026-12-23T13:45:18Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test --offline -p ha-runtime --test s7_patrol_telemetry_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest global_singleton_patrol_memory_dual_track_script_recurring_timer_and_ceo_legacy_triage ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s\n\n",
+    "stderr_tail": "       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 2 warnings\nwarning: unused imports: `CommitCheckpointInput` and `commit_checkpoint`\n  --> crates/ha-runtime/tests/s7_patrol_telemetry_blackbox.rs:11:35\n   |\n11 | use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};\n   |                                   ^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^\n   |\n   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default\n\nwarning: unused import: `default_implicit_agent_for_project`\n  --> crates/ha-runtime/tests/s7_patrol_telemetry_blackbox.rs:15:41\n   |\n15 |     default_explicit_agent_for_project, default_implicit_agent_for_project, DEFAULT_CEO_AGENT_KEY,\n   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (test \"s7_patrol_telemetry_blackbox\") generated 2 warnings (run `cargo fix --test \"s7_patrol_telemetry_blackbox\" -p ha-runtime` to apply 2 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/s7_patrol_telemetry_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/s7_patrol_telemetry_blackbox-c7755a9b20821a6f)\n",
+    "ran_at": "2026-12-23T13:45:19Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 649,
+    "circuits": 141,
+    "chips": 304,
+    "registered_chips": 147,
+    "circuit_pure_files": 155,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 299,
+    "permissions": 233,
+    "sealed_refs": 8,
+    "indexed_files": 278,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T13:45:21Z",
+  "bug_bound_at": "2026-12-23T13:45:18Z",
+  "verified_at": "2026-12-23T13:45:21Z"
+}

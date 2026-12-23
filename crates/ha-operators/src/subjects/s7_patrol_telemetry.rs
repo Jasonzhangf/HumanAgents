@@ -1,15 +1,11 @@
 // @chip:circuit-pure
-//! S7 Patrol & Telemetry (`WatchdogSweep` + `PatrolEvent` ingestion):
-//! pure compile-time-typed `CompositeChip` pipelines.
+//! S7 Patrol Event ingestion: pure compile-time-typed `CompositeChip` pipeline.
 //!
-//! Two chips cover the S7 subject:
-//! - `S7_WATCHDOG_SWEEP`: `ValidateWatchdogSweepScope -> PlanAnomalySweepPhases`
-//!   -> `AdmittedWatchdogSweep`
-//! - `S7_PATROL_INGEST`: `ValidatePatrolEventInput -> AdjudicatePatrolSilenceAndDiff`
-//!   -> `AdmittedPatrolEvent`
+//! `S7_PATROL_INGEST`: `ValidatePatrolEventInput -> AdjudicatePatrolSilenceAndDiff`
+//! -> `AdmittedPatrolEvent`.
 //!
 //! All discrete decisions delegate to `appsdk_table_engine::find_rule` and the existing
-//! patrol/watchdog operator tables (`evaluate_patrol_event_transition`, `evaluate_patrol_trigger`,
+//! patrol operator tables (`evaluate_patrol_event_transition`, `evaluate_patrol_trigger`,
 //! `clamp_silence_secs`, `compute_fingerprint`, `parse_severity`). Zero IO, zero wall-clock/RNG
 //! side effects.
 
@@ -23,196 +19,11 @@ use crate::patrol_pool_op::{
 };
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
-    AdmittedPatrolEvent, AdmittedWatchdogSweep, InboxPriority, PatrolIngestDecision,
-    PatrolSweepRef, ProjectScopeId, WatchdogSweepPhase, WatchdogSweepPhasePlan,
+    AdmittedPatrolEvent, InboxPriority, PatrolIngestDecision, PatrolSweepRef, ProjectScopeId,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{cmp, logic, mux};
 use serde_json::Value;
-
-// ---------------------------------------------------------------------------
-// 1. S7WatchdogSweepChip:
-//    ValidateWatchdogSweepScope -> PlanAnomalySweepPhases -> AdmittedWatchdogSweep
-// ---------------------------------------------------------------------------
-
-/// Raw request entering `S7_WATCHDOG_SWEEP`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WatchdogSweepRequest {
-    pub sweep_id: String,
-    pub project_id: Option<String>,
-    pub include_ticket_holders: bool,
-    pub persist_on_changes: bool,
-}
-
-impl Default for WatchdogSweepRequest {
-    fn default() -> Self {
-        Self {
-            sweep_id: "watchdog-anomaly-sweep".to_string(),
-            project_id: None,
-            include_ticket_holders: true,
-            persist_on_changes: true,
-        }
-    }
-}
-
-/// Port emitted after validating sweep identity and optional project scope.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ValidatedWatchdogSweepScope {
-    pub sweep: PatrolSweepRef,
-    pub include_ticket_holders: bool,
-    pub persist_on_changes: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WatchdogSweepPolicyRule {
-    pub has_project_scope: bool,
-    pub include_ticket_holders: bool,
-    pub reconcile_global_ledgers: bool,
-    pub sweep_orphans: bool,
-    pub alert_abnormal_children: bool,
-    pub wake_settled_child_waves: bool,
-    pub wake_ready_for_review_owners: bool,
-    pub sweep_unattended_ticket_holders: bool,
-}
-
-// @table:decisions module=s7_patrol_telemetry object=WatchdogSweepPhasePolicy
-pub const WATCHDOG_SWEEP_PHASE_POLICY_TABLE: &[WatchdogSweepPolicyRule] = &[
-    WatchdogSweepPolicyRule {
-        has_project_scope: false,
-        include_ticket_holders: true,
-        reconcile_global_ledgers: true,
-        sweep_orphans: true,
-        alert_abnormal_children: true,
-        wake_settled_child_waves: true,
-        wake_ready_for_review_owners: true,
-        sweep_unattended_ticket_holders: true,
-    },
-    WatchdogSweepPolicyRule {
-        has_project_scope: false,
-        include_ticket_holders: false,
-        reconcile_global_ledgers: true,
-        sweep_orphans: true,
-        alert_abnormal_children: true,
-        wake_settled_child_waves: true,
-        wake_ready_for_review_owners: true,
-        sweep_unattended_ticket_holders: false,
-    },
-    WatchdogSweepPolicyRule {
-        has_project_scope: true,
-        include_ticket_holders: true,
-        reconcile_global_ledgers: true,
-        sweep_orphans: true,
-        alert_abnormal_children: true,
-        wake_settled_child_waves: true,
-        wake_ready_for_review_owners: true,
-        sweep_unattended_ticket_holders: true,
-    },
-    WatchdogSweepPolicyRule {
-        has_project_scope: true,
-        include_ticket_holders: false,
-        reconcile_global_ledgers: true,
-        sweep_orphans: true,
-        alert_abnormal_children: true,
-        wake_settled_child_waves: true,
-        wake_ready_for_review_owners: true,
-        sweep_unattended_ticket_holders: false,
-    },
-];
-
-/// Cold policy table injected into `s7_watchdog_sweep` via `&S7WatchdogSweepPolicyTable`.
-#[derive(Debug, Clone, Copy)]
-pub struct S7WatchdogSweepPolicyTable {
-    pub phase_rules: &'static [WatchdogSweepPolicyRule],
-}
-
-pub const DEFAULT_S7_WATCHDOG_SWEEP_POLICY_TABLE: S7WatchdogSweepPolicyTable =
-    S7WatchdogSweepPolicyTable {
-        phase_rules: WATCHDOG_SWEEP_PHASE_POLICY_TABLE,
-    };
-
-/// Step 1 (`s7_watchdog_sweep`): validates non-empty sweep identity and optional project scope.
-fn validate_watchdog_sweep_scope(
-    _policy: &S7WatchdogSweepPolicyTable,
-    req: WatchdogSweepRequest,
-) -> Result<ValidatedWatchdogSweepScope, String> {
-    let project = ProjectScopeId::parse_optional(req.project_id.as_deref());
-    let sweep = PatrolSweepRef::new(&req.sweep_id, project)?;
-    Ok(ValidatedWatchdogSweepScope {
-        sweep,
-        include_ticket_holders: req.include_ticket_holders,
-        persist_on_changes: req.persist_on_changes,
-    })
-}
-
-/// Step 2 (`s7_watchdog_sweep`): selects the ordered 5-phase anomaly sweep plan via
-/// `policy.phase_rules` (`appsdk_table_engine::find_rule`).
-fn plan_anomaly_sweep_phases(
-    policy: &S7WatchdogSweepPolicyTable,
-    validated: ValidatedWatchdogSweepScope,
-) -> Result<AdmittedWatchdogSweep, String> {
-    let has_project_scope = validated.sweep.project().is_some();
-    let rule = appsdk_table_engine::find_rule(policy.phase_rules, |r| {
-        r.has_project_scope == has_project_scope
-            && r.include_ticket_holders == validated.include_ticket_holders
-    })
-    .map_err(str::to_string)?
-    .ok_or_else(|| "WATCHDOG_SWEEP_PHASE_POLICY_TABLE missing rule".to_string())?;
-
-    let mut phases = Vec::with_capacity(7);
-    rule.reconcile_global_ledgers
-        .then(|| phases.push(WatchdogSweepPhase::ReconcileGlobalLedgers))
-        .unwrap_or(());
-    rule.sweep_orphans
-        .then(|| phases.push(WatchdogSweepPhase::SweepMissingLivePoolOrphans))
-        .unwrap_or(());
-    rule.alert_abnormal_children
-        .then(|| phases.push(WatchdogSweepPhase::AlertAbnormalChildrenImmediate))
-        .unwrap_or(());
-    rule.wake_settled_child_waves
-        .then(|| phases.push(WatchdogSweepPhase::WakeSettledChildWaves))
-        .unwrap_or(());
-    rule.wake_ready_for_review_owners
-        .then(|| phases.push(WatchdogSweepPhase::WakeReadyForReviewOwners))
-        .unwrap_or(());
-    rule.sweep_unattended_ticket_holders
-        .then(|| phases.push(WatchdogSweepPhase::SweepUnattendedTicketHolders))
-        .unwrap_or(());
-    phases.push(WatchdogSweepPhase::PersistAndFinalizeSweep);
-
-    let phase_plan = WatchdogSweepPhasePlan::new(phases, validated.persist_on_changes)?;
-    Ok(AdmittedWatchdogSweep {
-        sweep: validated.sweep,
-        phase_plan,
-        include_ticket_holders: validated.include_ticket_holders,
-    })
-}
-
-/// Single authoritative S7 watchdog 5-phase sweep planner chip.
-#[compile_chips(typed)]
-pub fn s7_watchdog_sweep(
-) -> impl CompositeChip<S7WatchdogSweepPolicyTable, WatchdogSweepRequest, AdmittedWatchdogSweep> {
-    StaticChain::bind_chips(
-        "S7WatchdogSweep",
-        "watchdog_sweep_request",
-        "admitted_watchdog_sweep",
-        [
-            Chip::new(
-                "ValidateWatchdogSweepScope",
-                "watchdog_sweep_request",
-                "validated_watchdog_sweep_scope",
-                Effect::Pure,
-                validate_watchdog_sweep_scope,
-            ),
-            Chip::new(
-                "PlanAnomalySweepPhases",
-                "validated_watchdog_sweep_scope",
-                "admitted_watchdog_sweep",
-                Effect::Pure,
-                plan_anomaly_sweep_phases,
-            ),
-        ],
-    )
-}
 
 // ---------------------------------------------------------------------------
 // 2. S7PatrolIngestChip:
@@ -547,20 +358,7 @@ mod tests {
     }
 
     #[test]
-    fn inspect_and_port_wiring_match_for_all_s7_chips() {
-        let sweep = s7_watchdog_sweep();
-        let sweep_insp = sweep.inspect();
-        assert_eq!(
-            sweep_insp
-                .execution
-                .iter()
-                .map(|s| s.chip.as_str())
-                .collect::<Vec<_>>(),
-            ["ValidateWatchdogSweepScope", "PlanAnomalySweepPhases"]
-        );
-        pipeline_runtime::graph_topology(&sweep_insp.graph).unwrap();
-        assert_eq!(sweep_insp.graph.id, "S7WatchdogSweep");
-
+    fn inspect_and_port_wiring_match_for_patrol_ingest_chip() {
         let ingest = s7_patrol_ingest();
         let ingest_insp = ingest.inspect();
         assert_eq!(
@@ -573,64 +371,6 @@ mod tests {
         );
         pipeline_runtime::graph_topology(&ingest_insp.graph).unwrap();
         assert_eq!(ingest_insp.graph.id, "S7PatrolIngest");
-    }
-
-    #[test]
-    fn watchdog_sweep_validates_scope_and_plans_exact_phase_order() {
-        let err = s7_watchdog_sweep()
-            .run(
-                &DEFAULT_S7_WATCHDOG_SWEEP_POLICY_TABLE,
-                WatchdogSweepRequest {
-                    sweep_id: "   ".into(),
-                    project_id: None,
-                    include_ticket_holders: true,
-                    persist_on_changes: true,
-                },
-            )
-            .unwrap_err();
-        assert!(err.contains("sweepId"), "{err}");
-
-        let full = s7_watchdog_sweep()
-            .run(
-                &DEFAULT_S7_WATCHDOG_SWEEP_POLICY_TABLE,
-                WatchdogSweepRequest::default(),
-            )
-            .unwrap();
-        assert_eq!(
-            full.phase_plan.phases(),
-            &[
-                WatchdogSweepPhase::ReconcileGlobalLedgers,
-                WatchdogSweepPhase::SweepMissingLivePoolOrphans,
-                WatchdogSweepPhase::AlertAbnormalChildrenImmediate,
-                WatchdogSweepPhase::WakeSettledChildWaves,
-                WatchdogSweepPhase::WakeReadyForReviewOwners,
-                WatchdogSweepPhase::SweepUnattendedTicketHolders,
-                WatchdogSweepPhase::PersistAndFinalizeSweep,
-            ]
-        );
-
-        let scoped_no_tickets = s7_watchdog_sweep()
-            .run(
-                &DEFAULT_S7_WATCHDOG_SWEEP_POLICY_TABLE,
-                WatchdogSweepRequest {
-                    sweep_id: "proj-sweep".into(),
-                    project_id: Some(" proj-a ".into()),
-                    include_ticket_holders: false,
-                    persist_on_changes: true,
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            scoped_no_tickets
-                .sweep
-                .project()
-                .map(ProjectScopeId::as_str),
-            Some("proj-a")
-        );
-        assert!(!scoped_no_tickets
-            .phase_plan
-            .phases()
-            .contains(&WatchdogSweepPhase::SweepUnattendedTicketHolders));
     }
 
     #[test]

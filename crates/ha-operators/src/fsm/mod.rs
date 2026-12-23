@@ -41,7 +41,6 @@ pub mod table_engine;
 pub mod task_fsm_op;
 pub mod tech_master_evolution_fsm_op;
 pub mod ticket_fsm_op;
-pub mod ticket_holder_watchdog_op;
 pub mod turn_fsm_op;
 pub mod turn_tool_policy_op;
 
@@ -235,37 +234,14 @@ pub use plan_step_fsm_op::{
     reconcile_plan_step_on_task_terminal, PlanStepOp,
 };
 pub use stall_watchdog_op::{
-    evaluate_abnormal_child_alert, evaluate_boot_review_wakeup_hydration,
-    evaluate_child_wave_continuation_item, evaluate_child_wave_settlement,
-    evaluate_orphan_live_pool_anomaly, evaluate_review_owner_human_wait_scope,
-    evaluate_review_wakeup_candidate, evaluate_review_wakeup_retry_policy,
-    evaluate_stall_candidate_eligibility, evaluate_stall_watchdog_step,
-    evaluate_watchdog_orphan_child_prune, evaluate_zombie_coord_step,
-    evaluate_zombie_non_blocked_recovery, format_review_wakeup_marker,
-    is_child_status_settled_for_wave, is_execution_activity_event,
-    is_parent_eligible_for_child_wave_wakeup, is_stall_progress_event,
-    merge_review_wakeup_markers, parse_review_wakeup_marker, AbnormalChildAlertAction,
-    AbnormalChildAlertFacts, AbnormalChildAlertRule, BootReviewWakeupHydrationAction,
-    BootReviewWakeupHydrationFacts, BootReviewWakeupHydrationRule,
-    ChildWaveContinuationItemAction, ChildWaveContinuationItemFacts, ChildWaveContinuationItemRule,
-    ChildWaveSettlementAction, ChildWaveSettlementFacts, ChildWaveSettlementRule,
-    OrphanLivePoolAction, OrphanLivePoolFacts, OrphanLivePoolRule,
-    ReviewOwnerHumanWaitRelation, ReviewOwnerHumanWaitScopeFacts, ReviewOwnerHumanWaitScopeRule,
-    ReviewWakeupAttemptBucket, ReviewWakeupCandidateAction, ReviewWakeupCandidateFacts,
-    ReviewWakeupCandidateRule, ReviewWakeupRetryAction, ReviewWakeupRetryFacts,
-    ReviewWakeupRetryRule, StallCandidateDisposition, StallCandidateFacts, StallCandidateRule,
-    StallProgressEventRule, StallWatchdogOp, StallWatchdogState, TaskExecutionActivityEventRule,
-    WatchdogOrphanChildPruneAction, WatchdogOrphanChildPruneFacts, WatchdogOrphanChildPruneRule,
-    ZombieCoordFacts, ZombieCoordOp, ZombieCoordState, ZombieNonBlockedAction,
-    ZombieNonBlockedFacts, ZombieNonBlockedRule, ABNORMAL_CHILD_ALERT_TABLE,
-    ANOMALY_WAVE_FRESHNESS_SECS, BOOT_REVIEW_WAKEUP_HYDRATION_TABLE,
-    CHILD_WAVE_CONTINUATION_ITEM_TABLE, CHILD_WAVE_SETTLEMENT_TABLE, MAX_REVIEW_WAKEUP_ATTEMPTS,
-    ORPHAN_LIVE_POOL_ANOMALY_TABLE, REVIEW_OWNER_HUMAN_WAIT_SCOPE_TABLE,
-    REVIEW_WAKEUP_CANDIDATE_TABLE, REVIEW_WAKEUP_RETRY_COOLDOWN_SECS,
-    REVIEW_WAKEUP_RETRY_POLICY_TABLE, STALL_CANDIDATE_ELIGIBILITY_TABLE,
+    evaluate_boot_review_wakeup_hydration, evaluate_stall_candidate_eligibility,
+    evaluate_stall_watchdog_step, format_review_wakeup_marker, is_execution_activity_event,
+    is_stall_progress_event, merge_review_wakeup_markers, parse_review_wakeup_marker,
+    BootReviewWakeupHydrationAction, BootReviewWakeupHydrationFacts, BootReviewWakeupHydrationRule,
+    StallCandidateDisposition, StallCandidateFacts, StallCandidateRule, StallProgressEventRule,
+    StallWatchdogOp, StallWatchdogState, TaskExecutionActivityEventRule,
+    BOOT_REVIEW_WAKEUP_HYDRATION_TABLE, STALL_CANDIDATE_ELIGIBILITY_TABLE,
     STALL_PROGRESS_EVENT_TABLE, TASK_EXECUTION_ACTIVITY_EVENT_TABLE,
-    WATCHDOG_ORPHAN_CHILD_PRUNE_TABLE, ZOMBIE_COORD_MAX_WAKES,
-    ZOMBIE_NON_BLOCKED_RECOVERY_TABLE,
 };
 pub use runtime_policy_dag::{
     authorize_policy_table_mutation, export_effective_policy_table_json,
@@ -329,12 +305,6 @@ pub use ticket_fsm_op::{
     classify_ticket_linked_task_fact, TicketLinkedTaskFact, TicketOp, TicketProjection, TicketReconcileAction, TicketReconcileFacts,
     TicketReconcileRule, TicketResolveGuardContext, TICKET_BINDING_POLICY_TABLE,
     TICKET_RECONCILE_TABLE,
-};
-pub use ticket_holder_watchdog_op::{
-    classify_ticket_holder_watchdog_state, evaluate_ticket_holder_watchdog, format_holder_wake_marker, parse_holder_wake_marker,
-    TicketHolderWatchdogFacts, TicketHolderWatchdogOp, TicketHolderWatchdogState,
-    HOLDER_WATCHDOG_GRACE_SECS, HOLDER_WATCHDOG_MAX_AGE_SECS, HOLDER_WATCHDOG_MAX_WAKES,
-    HOLDER_WATCHDOG_WAKE_COOLDOWN_SECS,
 };
 pub use turn_fsm_op::{
     check_anti_spin_breaker, classify_turn_error_kind,

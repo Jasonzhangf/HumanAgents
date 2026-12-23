@@ -289,14 +289,6 @@ stateDiagram-v2
     M_TechMasterEvolution_S_Verifying --> M_TechMasterEvolution_S_RolledBack: "TechMasterEvolution.SelfRollback"
     M_TechMasterEvolution_S_Verifying --> M_TechMasterEvolution_S_RolledBack: "TechMasterEvolution.VerifyTimeout"
     M_TechMasterEvolution_S_Confirmed --> M_TechMasterEvolution_S_RolledBack: "TechMasterEvolution.SelfRollback"
-    [*] --> M_TicketHolder_S_IdleUnattended
-    [*] --> M_TicketHolder_S_ProviderErrorBlocked
-    [*] --> M_TicketHolder_S_Unknown
-    M_TicketHolder_S_IdleUnattended --> M_TicketHolder_S_HolderBusy: "TicketHolder.WakeHolder"
-    M_TicketHolder_S_ProviderErrorBlocked --> M_TicketHolder_S_ProviderErrorReported: "TicketHolder.ReportProviderErrorToCeo"
-    M_TicketHolder_S_Unknown --> M_TicketHolder_S_ProviderErrorReported: "TicketHolder.ReportUnknownState"
-    M_TicketHolder_S_HolderBusy --> [*]
-    M_TicketHolder_S_ProviderErrorReported --> [*]
     [*] --> M_TurnLoop_S_Preparing
     [*] --> M_TurnLoop_S_Unknown
     M_TurnLoop_S_CallingModel --> M_TurnLoop_S_ExecutingTools: "TurnLoop.ExecuteTools"
@@ -1169,15 +1161,6 @@ flowchart LR
         CIRC_S7BootRecoveryPlan_ValidateBootRecoveryRequest -->|"validated_boot_recovery_request"| CIRC_S7BootRecoveryPlan_PlanBootRecovery
         CIRC_S7BootRecoveryPlan_PlanBootRecovery -->|"admitted_boot_recovery_plan"| CIRC_S7BootRecoveryPlan_OUT_admitted_boot_recovery_plan
     end
-    subgraph CIRC_S7WatchdogSweep["S7WatchdogSweep (cold: S7WatchdogSweepPolicyTable)"]
-        CIRC_S7WatchdogSweep_IN_watchdog_sweep_request(["watchdog_sweep_request"])
-        CIRC_S7WatchdogSweep_ValidateWatchdogSweepScope["ValidateWatchdogSweepScope [Pure]"]
-        CIRC_S7WatchdogSweep_PlanAnomalySweepPhases["PlanAnomalySweepPhases [Pure]"]
-        CIRC_S7WatchdogSweep_OUT_admitted_watchdog_sweep(["admitted_watchdog_sweep"])
-        CIRC_S7WatchdogSweep_IN_watchdog_sweep_request -->|"watchdog_sweep_request"| CIRC_S7WatchdogSweep_ValidateWatchdogSweepScope
-        CIRC_S7WatchdogSweep_ValidateWatchdogSweepScope -->|"validated_watchdog_sweep_scope"| CIRC_S7WatchdogSweep_PlanAnomalySweepPhases
-        CIRC_S7WatchdogSweep_PlanAnomalySweepPhases -->|"admitted_watchdog_sweep"| CIRC_S7WatchdogSweep_OUT_admitted_watchdog_sweep
-    end
     subgraph CIRC_S7PatrolIngest["S7PatrolIngest (cold: S7PatrolIngestPolicyTable)"]
         CIRC_S7PatrolIngest_IN_patrol_event_ingest_request(["patrol_event_ingest_request"])
         CIRC_S7PatrolIngest_ValidatePatrolEventInput["ValidatePatrolEventInput [Pure]"]
@@ -1195,17 +1178,6 @@ flowchart LR
         CIRC_S7ActiveStallSweepPlan_IN_stall_sweep_req -->|"stall_sweep_req"| CIRC_S7ActiveStallSweepPlan_L0ThresholdFold
         CIRC_S7ActiveStallSweepPlan_L0ThresholdFold -->|"eligible_samples"| CIRC_S7ActiveStallSweepPlan_AdjudicateStallRestartCandidates
         CIRC_S7ActiveStallSweepPlan_AdjudicateStallRestartCandidates -->|"stall_restart_plans"| CIRC_S7ActiveStallSweepPlan_OUT_stall_restart_plans
-    end
-    subgraph CIRC_S7ZombieAndSwarmDeadlockPlan["S7ZombieAndSwarmDeadlockPlan (cold: ZombieDeadlockContext<'a>)"]
-        CIRC_S7ZombieAndSwarmDeadlockPlan_IN_zombie_deadlock_req(["zombie_deadlock_req"])
-        CIRC_S7ZombieAndSwarmDeadlockPlan_FoldBlockedZombieCoordPlans["FoldBlockedZombieCoordPlans [Pure]"]
-        CIRC_S7ZombieAndSwarmDeadlockPlan_FoldNonBlockedZombieRecoveryPl["FoldNonBlockedZombieRecoveryPlans [Pure]"]
-        CIRC_S7ZombieAndSwarmDeadlockPlan_FoldSwarmRootDeadlockPlans["FoldSwarmRootDeadlockPlans [Pure]"]
-        CIRC_S7ZombieAndSwarmDeadlockPlan_OUT_zombie_deadlock_plan(["zombie_deadlock_plan"])
-        CIRC_S7ZombieAndSwarmDeadlockPlan_IN_zombie_deadlock_req -->|"zombie_deadlock_req"| CIRC_S7ZombieAndSwarmDeadlockPlan_FoldBlockedZombieCoordPlans
-        CIRC_S7ZombieAndSwarmDeadlockPlan_FoldBlockedZombieCoordPlans -->|"after_blocked_coord"| CIRC_S7ZombieAndSwarmDeadlockPlan_FoldNonBlockedZombieRecoveryPl
-        CIRC_S7ZombieAndSwarmDeadlockPlan_FoldNonBlockedZombieRecoveryPl -->|"after_non_blocked_recovery"| CIRC_S7ZombieAndSwarmDeadlockPlan_FoldSwarmRootDeadlockPlans
-        CIRC_S7ZombieAndSwarmDeadlockPlan_FoldSwarmRootDeadlockPlans -->|"zombie_deadlock_plan"| CIRC_S7ZombieAndSwarmDeadlockPlan_OUT_zombie_deadlock_plan
     end
     subgraph CIRC_S7UsageTelemetryAggregation["S7UsageTelemetryAggregation (cold: UsageTelemetryPlanContext<'a>)"]
         CIRC_S7UsageTelemetryAggregation_IN_usage_telemetry_plan_request(["usage_telemetry_plan_request"])
@@ -1894,10 +1866,8 @@ flowchart TD
     FLOW_C_S6InboxIntake["Circuit: S6InboxIntake"]
     FLOW_C_S6IntakeSettlement["Circuit: S6IntakeSettlement"]
     FLOW_C_S7BootRecoveryPlan["Circuit: S7BootRecoveryPlan"]
-    FLOW_C_S7WatchdogSweep["Circuit: S7WatchdogSweep"]
     FLOW_C_S7PatrolIngest["Circuit: S7PatrolIngest"]
     FLOW_C_S7ActiveStallSweepPlan["Circuit: S7ActiveStallSweepPlan"]
-    FLOW_C_S7ZombieAndSwarmDeadlockPlan["Circuit: S7ZombieAndSwarmDeadlockPlan"]
     FLOW_C_S7UsageTelemetryAggregation["Circuit: S7UsageTelemetryAggregation"]
     FLOW_C_S8MemorySettlement["Circuit: S8MemorySettlement"]
     FLOW_C_S8DesignAdmission["Circuit: S8DesignAdmission"]

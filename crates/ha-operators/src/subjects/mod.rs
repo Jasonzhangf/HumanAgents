@@ -174,10 +174,8 @@ pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
     compiled_chip("s6_approval_resolution_plan", "s6_escalation_intake"),
     compiled_chip("s6_intake_settlement", "s6_intake_settlement"),
     // s7: patrol, stall, usage telemetry & watchdog (6)
-    compiled_chip("s7_watchdog_sweep", "s7_patrol_telemetry"),
     compiled_chip("s7_patrol_ingest", "s7_patrol_telemetry"),
     compiled_chip("s7_active_stall_sweep_plan", "s7_stall_deadlock_plan"),
-    compiled_chip("s7_zombie_and_swarm_deadlock_plan", "s7_stall_deadlock_plan"),
     compiled_chip("s7_usage_telemetry_aggregation", "s7_usage_telemetry_plan"),
     compiled_chip("s7_boot_recovery_plan", "s7_boot_recovery_plan"),
     // s8: design lifecycle, knowledge & memory approval (6)
@@ -255,7 +253,6 @@ const _: () = {
     assert!(core::mem::size_of::<s5_close_turn_execution_plan::TurnEndPostCommitRequest>() <= 64, "TurnEndPostCommitRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s5_close_turn_execution_plan::DelegatedOutcomeNoticeRequest>() <= 64, "DelegatedOutcomeNoticeRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s7_stall_deadlock_plan::ActiveStallSweepRequest>() <= 64, "ActiveStallSweepRequest exceeds 64B hot-port ceiling");
-    assert!(core::mem::size_of::<s7_stall_deadlock_plan::ZombieDeadlockPlanRequest>() <= 64, "ZombieDeadlockPlanRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s7_usage_telemetry_plan::UsageTelemetryPlanRequest>() <= 64, "UsageTelemetryPlanRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s4_archive_dag_settlement::TaskCloseSettlementRequest>() <= 64, "TaskCloseSettlementRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s4_archive_dag_settlement::StorageRetentionSweepRequest>() <= 64, "StorageRetentionSweepRequest exceeds 64B hot-port ceiling");
@@ -305,7 +302,6 @@ const _: () = {
     assert!(core::mem::size_of::<ha_types::DeadUpstreamAuditProjectionRequest>() <= 64, "DeadUpstreamAuditProjectionRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<ha_types::DeadUpstreamCleanupHandoffRequest>() <= 64, "DeadUpstreamCleanupHandoffRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s6_escalation_intake::ApprovalResolutionRequest>() <= 64, "ApprovalResolutionRequest exceeds 64B hot-port ceiling");
-    assert!(core::mem::size_of::<s7_patrol_telemetry::WatchdogSweepRequest>() <= 64, "WatchdogSweepRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s8_knowledge_design::DesignAdmissionRequest>() <= 64, "DesignAdmissionRequest exceeds 64B hot-port ceiling");
 };
 pub use s6_escalation_intake::s6_intake_settlement;
