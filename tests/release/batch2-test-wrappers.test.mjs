@@ -21,7 +21,7 @@ const SOURCE_ASSERTIONS = [
   ['crates/ha-operators/src/subjects/s4_swarm_spawn/policy.rs', 'pub fn expand_swarm_spawn_shards_with_policy(', true],
   ['crates/ha-operators/src/tool_ops/mod.rs', 'pub async fn run_tool_operator(', false],
   ['crates/ha-operators/src/tool_ops/mod.rs', 'pub async fn run_tool_operator_with_cancel(', true],
-  ['crates/ha-operators/src/user_reply_op.rs', 'pub fn format_user_reply_markdown(', false],
+  ['crates/ha-operators/src/subjects/s6_escalation_intake/user_reply_op.rs', 'pub fn format_user_reply_markdown(', false],
   ['crates/ha-operators/src/wasm_chips/budget.rs', 'pub fn decide_checkpoint_rotation_wasm(', false],
   ['crates/ha-runtime/src/intake.rs', 'pub fn route_to_project_explicit(', false],
   ['crates/ha-runtime/src/managed_exec/runtime_jobs.rs', 'pub fn set_exec_sync_grace_ms(', false],

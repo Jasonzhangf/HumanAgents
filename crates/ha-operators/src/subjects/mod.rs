@@ -69,7 +69,6 @@ pub mod s5_turn_context_plan;
 pub mod s5_turn_settlement;
 pub mod s5_turn_verification;
 pub mod s6_escalation_intake;
-pub mod s6_intake_settlement;
 pub mod s7_boot_recovery_plan;
 pub mod s7_patrol_telemetry;
 pub mod s7_stall_deadlock_plan;
@@ -316,3 +315,4 @@ const _: () = {
     assert!(core::mem::size_of::<s7_patrol_telemetry::WatchdogSweepRequest>() <= 64, "WatchdogSweepRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s8_knowledge_design::DesignAdmissionRequest>() <= 64, "DesignAdmissionRequest exceeds 64B hot-port ceiling");
 };
+pub use s6_escalation_intake::s6_intake_settlement;

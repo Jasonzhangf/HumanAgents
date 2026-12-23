@@ -21,7 +21,7 @@ test("batch 24: workspace diff status mapping is table-driven", () => {
 
 test("batch 24: session/chat slash command mapping is table-driven", () => {
   const intakeOp = readFileSync(
-    path.join(repoRoot, "crates/ha-operators/src/intake_op.rs"),
+    path.join(repoRoot, "crates/ha-operators/src/subjects/s6_escalation_intake/intake_op.rs"),
     "utf8",
   );
   assert.match(intakeOp, /@table:decisions .*object=SessionSlashCommand/);

@@ -12,6 +12,12 @@
 //! `normalize_approval_options`, `is_inbox_active`) and `appsdk_table_engine::find_rule` tables.
 //! Zero IO, zero wall-clock/RNG side effects, and zero fabricated default options or approvals.
 
+pub mod s6_intake_settlement;
+pub mod escalation_op;
+pub mod intake_op;
+pub mod user_reply_op;
+
+
 use crate::escalation_op::{normalize_approval_options, resolve_escalation_approver_decision};
 use crate::fsm::{
     enabled_task_operations, evaluate_control_plane_preemption,
