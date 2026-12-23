@@ -424,6 +424,32 @@ pub fn validate_macos_codesign_verify_output(codesign_dv_output: &str) -> Result
     Ok(())
 }
 
+pub const MACOS_DAEMON_JIT_ENTITLEMENTS_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+</dict>
+</plist>
+"#;
+
+pub fn render_macos_daemon_jit_entitlements_plist() -> &'static str {
+    MACOS_DAEMON_JIT_ENTITLEMENTS_PLIST
+}
+
+pub fn validate_macos_daemon_entitlements_output(entitlements_output: &str) -> Result<(), String> {
+    let lower = entitlements_output.to_ascii_lowercase();
+    if !lower.contains("com.apple.security.cs.allow-jit") {
+        return Err(
+            "校验失败：Hardened Runtime 守护进程缺少 com.apple.security.cs.allow-jit 权限，wasmtime JIT 将触发 SIGKILL (CODESIGNING Invalid Page)。".to_string(),
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,5 +486,15 @@ mod tests {
         )
         .is_ok());
         assert!(validate_macos_codesign_verify_output("Identifier=ai.humanagent.daemon").is_err());
+    }
+
+    #[test]
+    fn daemon_jit_entitlements_plist_contains_and_validates_allow_jit() {
+        let plist = render_macos_daemon_jit_entitlements_plist();
+        assert!(plist.contains("com.apple.security.cs.allow-jit"));
+        assert!(plist.contains("com.apple.security.cs.allow-unsigned-executable-memory"));
+        assert!(validate_macos_daemon_entitlements_output(plist).is_ok());
+        assert!(validate_macos_daemon_entitlements_output("").is_err());
+        assert!(validate_macos_daemon_entitlements_output("<dict></dict>").is_err());
     }
 }

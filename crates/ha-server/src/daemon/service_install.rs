@@ -180,6 +180,17 @@ pub fn ensure_macos_app_bundle(src_bin: &Path) -> Result<PathBuf, String> {
         &find_stdout,
     )?;
 
+    let entitlements_dir = home_dir().join(".humanagent");
+    std::fs::create_dir_all(&entitlements_dir)
+        .map_err(|e| format!("failed to create {}: {e}", entitlements_dir.display()))?;
+    let entitlements_path = entitlements_dir.join("daemon-entitlements.plist");
+    std::fs::write(
+        &entitlements_path,
+        ha_operators::daemon_permission_op::render_macos_daemon_jit_entitlements_plist(),
+    )
+    .map_err(|e| format!("failed to write {}: {e}", entitlements_path.display()))?;
+    let entitlements_path_str = entitlements_path.display().to_string();
+
     let app_dir_str = app_dir.display().to_string();
     let keychain_str = keychain_path.display().to_string();
     let mut sign_cmd = Command::new("/usr/bin/codesign");
@@ -190,6 +201,8 @@ pub fn ensure_macos_app_bundle(src_bin: &Path) -> Result<PathBuf, String> {
         &sign_identity,
         "--options",
         "runtime",
+        "--entitlements",
+        &entitlements_path_str,
         "--timestamp=none",
         "--identifier",
         LAUNCHD_LABEL,
@@ -231,6 +244,17 @@ pub fn ensure_macos_app_bundle(src_bin: &Path) -> Result<PathBuf, String> {
         String::from_utf8_lossy(&dv_out.stderr)
     );
     ha_operators::daemon_permission_op::validate_macos_codesign_verify_output(&dv_combined)?;
+
+    let ent_out = Command::new("/usr/bin/codesign")
+        .args(["-d", "--entitlements", ":-", &app_dir_str])
+        .output()
+        .map_err(|e| format!("failed to inspect entitlements for {}: {e}", app_dir.display()))?;
+    let ent_combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&ent_out.stdout),
+        String::from_utf8_lossy(&ent_out.stderr)
+    );
+    ha_operators::daemon_permission_op::validate_macos_daemon_entitlements_output(&ent_combined)?;
     Ok(dest_bin)
 }
 
