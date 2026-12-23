@@ -86,6 +86,7 @@ HumanAgent 是独立的长程器官式 Harness。它拥有器官、任务、指�
 
 - 默认流程是标准交付，视为已授权，不需要逐项申请：候选提交 -> merge 到 main ->
   通过 `scripts/stage-ota-release.sh`（或 `humanagent-rs daemon stage` / `POST /api/daemon/update/stage`）暂存最新二进制与前端资源包 -> push `origin/main`。
+- macOS 签名、编译与安装唯一固定入口：本机 HumanAgent（Mac 原生客户端 `/Applications/HumanAgent.app`、CUA 辅助应用 `~/.humanagent/cua/app/HumanAgent CUA.app`、Daemon OTA `~/Applications/HumanAgent.app`）一律执行 `scripts/install-macos-signed.sh [--target all|mac-app|cua|daemon-ota]`；严禁使用 ad-hoc（`codesign -s -`）签名或手拼安装命令，所有脚本共享 `scripts/lib/macos-codesign.sh` 与 `ha-operators` 的 `resolve_macos_signing_identity` 策略并校验非 ad-hoc 证书链。
 - 非暴力重启（OTA 暂存优先）红线：日常开发、构建与多版本发布一律走 OTA 暂存（`releases/pending/`），由用户在顶部点击「重启更新 →」自主决定重启时机，严禁直接用命令行暴力执行 `humanagent-rs daemon restart` 打断正在运行的长程推理；多版本连续发布时自动覆盖保留最新版本；WiFi/有线环境下后台自动下载最新版本并通知前端就绪，移动网络不自动后台下载。仅在用户明确要求立即重启、当前服务不可用或首次安装引导时允许命令行直接重启。
 - 进入该流程的前提不变：改动在独占 Git worktree（存量任务在其原
   worktree）完成，适用 focused tests 与独立 review 通过，merge 后 main 保持可验证状态。

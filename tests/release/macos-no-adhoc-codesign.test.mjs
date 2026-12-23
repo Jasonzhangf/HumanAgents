@@ -74,3 +74,33 @@ test('service_install.rs never uses ad-hoc codesign and enforces strict verifica
     'service_install.rs must run codesign --verify --strict --deep',
   );
 });
+
+test('install-macos-signed.sh is the single fixed workflow and forbids ad-hoc', () => {
+  const script = path.join(ROOT, 'scripts/install-macos-signed.sh');
+  assert.equal(fs.existsSync(script), true, 'scripts/install-macos-signed.sh must exist');
+  const st = fs.statSync(script);
+  assert.equal((st.mode & 0o111) !== 0, true, 'scripts/install-macos-signed.sh must be executable');
+
+  const content = fs.readFileSync(script, 'utf8');
+  assert.equal(
+    content.includes('macos-codesign.sh'),
+    true,
+    'install-macos-signed.sh must source scripts/lib/macos-codesign.sh',
+  );
+
+  const resFlag = spawnSync('bash', [script, '--identity', '-'], { encoding: 'utf8' });
+  assert.notEqual(resFlag.status, 0, 'install-macos-signed.sh must reject --identity -');
+
+  const resEnv = spawnSync('bash', [script], {
+    env: { ...process.env, HUMANAGENT_MAC_SIGN_IDENTITY: '-' },
+    encoding: 'utf8',
+  });
+  assert.notEqual(resEnv.status, 0, 'install-macos-signed.sh must reject HUMANAGENT_MAC_SIGN_IDENTITY=-');
+
+  const agentsMd = fs.readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8');
+  assert.equal(
+    agentsMd.includes('scripts/install-macos-signed.sh'),
+    true,
+    'AGENTS.md must document scripts/install-macos-signed.sh as the fixed macOS signed workflow',
+  );
+});
