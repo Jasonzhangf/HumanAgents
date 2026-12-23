@@ -431,6 +431,56 @@ pub fn path_matches_write_scope(path: &str, write_scope: &[String]) -> bool {
     pipeline_runtime::operators::parse_gate::path_within_prefixes(path, write_scope, true)
 }
 
+struct WorkspaceDiffStatusRule {
+    kind: pipeline_runtime::operators::fold::KeyedDiffKind,
+    current_deleted: Option<bool>,
+    status: &'static str,
+}
+
+// @table:decisions object=WorkspaceDiffStatusRule module=checkpoint_tree_op
+const WORKSPACE_DIFF_STATUS_TABLE: &[WorkspaceDiffStatusRule] = &[
+    WorkspaceDiffStatusRule {
+        kind: pipeline_runtime::operators::fold::KeyedDiffKind::Removed,
+        current_deleted: None,
+        status: "R",
+    },
+    WorkspaceDiffStatusRule {
+        kind: pipeline_runtime::operators::fold::KeyedDiffKind::Added,
+        current_deleted: Some(false),
+        status: "A",
+    },
+    WorkspaceDiffStatusRule {
+        kind: pipeline_runtime::operators::fold::KeyedDiffKind::Added,
+        current_deleted: Some(true),
+        status: "D",
+    },
+    WorkspaceDiffStatusRule {
+        kind: pipeline_runtime::operators::fold::KeyedDiffKind::Modified,
+        current_deleted: Some(false),
+        status: "M",
+    },
+    WorkspaceDiffStatusRule {
+        kind: pipeline_runtime::operators::fold::KeyedDiffKind::Modified,
+        current_deleted: Some(true),
+        status: "D",
+    },
+];
+
+pub fn workspace_diff_status_for(
+    kind: pipeline_runtime::operators::fold::KeyedDiffKind,
+    current_deleted: bool,
+) -> &'static str {
+    appsdk_table_engine::find_rule(WORKSPACE_DIFF_STATUS_TABLE, |rule| {
+        rule.kind == kind
+            && rule
+                .current_deleted
+                .is_none_or(|deleted| deleted == current_deleted)
+    })
+    .expect("WORKSPACE_DIFF_STATUS_TABLE must match every diff kind/deleted combination uniquely")
+    .expect("WORKSPACE_DIFF_STATUS_TABLE covers every keyed diff kind")
+    .status
+}
+
 pub fn diff_workspace_fingerprints(
     saved: Option<&WorkspaceFingerprint>,
     current: &WorkspaceFingerprint,
@@ -462,21 +512,11 @@ pub fn diff_workspace_fingerprints(
     let mut in_scope_changes = Vec::new();
     let mut other_workspace_changes = Vec::new();
     for entry in diffs {
-        let status = match entry.kind {
-            pipeline_runtime::operators::fold::KeyedDiffKind::Removed => "R",
-            pipeline_runtime::operators::fold::KeyedDiffKind::Added => current
-                .dirty_files
-                .get(&entry.key)
-                .is_some_and(|cur| cur.status.starts_with('D'))
-                .then_some("D")
-                .unwrap_or("A"),
-            pipeline_runtime::operators::fold::KeyedDiffKind::Modified => current
-                .dirty_files
-                .get(&entry.key)
-                .is_some_and(|cur| cur.status.starts_with('D'))
-                .then_some("D")
-                .unwrap_or("M"),
-        };
+        let current_deleted = current
+            .dirty_files
+            .get(&entry.key)
+            .is_some_and(|cur| cur.status.starts_with('D'));
+        let status = workspace_diff_status_for(entry.kind, current_deleted);
         let line = WorkspaceDiffLine {
             status,
             path: entry.key.clone(),

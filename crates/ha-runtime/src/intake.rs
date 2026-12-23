@@ -1,7 +1,6 @@
 use crate::{ActiveIntakeRecord, CreateTrustLevel, KernelRuntime};
 use ha_operators::intake_op::{
     self, ExplicitIntakeDecision, IntakeFailure, IntakeParseResult, ParsedSessionSlashCommand,
-    SessionSlashCommandKind,
 };
 use ha_operators::retry_op::RetryError;
 use ha_operators::subjects::s6_intake_settlement::{
@@ -1038,12 +1037,8 @@ impl KernelRuntime {
         _provider_id: Option<&str>,
     ) -> Result<Value, KernelError> {
         let eff_sid = ha_types::normalize_session_id(Some(session_id));
-        let kind = match cmd.kind {
-            SessionSlashCommandKind::Compact => ChatSlashCommandKind::Compact,
-            SessionSlashCommandKind::Clear => ChatSlashCommandKind::Clear,
-            SessionSlashCommandKind::New => ChatSlashCommandKind::New,
-            SessionSlashCommandKind::Side => ChatSlashCommandKind::Side,
-        };
+        let kind = ha_operators::intake_op::session_slash_command_rule_for_session(cmd.kind)
+            .chat_kind;
         let chat_history = self.read_chat_history_for_session(Some(agent_key), Some(&eff_sid));
         let all_tasks: Vec<TaskSnapshot> = self
             .list_tasks(None)
@@ -1496,12 +1491,9 @@ impl KernelRuntime {
         match action {
             PreparedIntakeAction::Deduped(val) => Ok(val),
             PreparedIntakeAction::SlashCommand { kind, args } => {
-                let (slash_kind, command) = match kind {
-                    ChatSlashCommandKind::Compact => (SessionSlashCommandKind::Compact, "compact"),
-                    ChatSlashCommandKind::Clear => (SessionSlashCommandKind::Clear, "clear"),
-                    ChatSlashCommandKind::New => (SessionSlashCommandKind::New, "new"),
-                    ChatSlashCommandKind::Side => (SessionSlashCommandKind::Side, "side"),
-                };
+                let slash_rule =
+                    ha_operators::intake_op::session_slash_command_rule_for_chat(kind);
+                let (slash_kind, command) = (slash_rule.kind, slash_rule.command);
                 self.execute_session_slash_command_in_session(
                     eff_agent,
                     &eff_session_id,

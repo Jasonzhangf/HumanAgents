@@ -13,8 +13,9 @@ use ha_operators::qqbot_op::{
     classify_ws_frame_opcode, decide_qq_outbound_delivery_plan, decide_ws_close_recovery,
     evaluate_qq_pairing_bind_decision, format_qq_targets_reply, lookup_qq_media_upload_kind,
     parse_qq_leading_bracket_header, parse_qq_slash_command, qq_reconnect_delay_ms,
+    qqbot_slash_command_for_kind,
     resolve_qq_attachment_ext, sanitize_qq_path_segment, QqDispatchEventKind, QqGatewayOpcodeKind,
-    QqOutboundDeliveryPlan, QqPairingBindAction, QqResolvedRoute, QqSlashCommandKind,
+    QqOutboundDeliveryPlan, QqPairingBindAction, QqResolvedRoute,
     QqWorkspaceRouteView, QqWsFrameKind, QQ_FULL_INTENTS, QQ_HELP_TEXT, QQ_OP_HEARTBEAT,
     QQ_OP_IDENTIFY, QQ_OP_RESUME,
 };
@@ -1136,11 +1137,7 @@ async fn handle_slash_command(
     let Some(kind) = parse_qq_slash_command(content) else {
         return false;
     };
-    let cmd = match kind {
-        QqSlashCommandKind::ListTargets => QqbotSlashCommand::ListTargets,
-        QqSlashCommandKind::Status => QqbotSlashCommand::Status,
-        QqSlashCommandKind::Help => QqbotSlashCommand::Help,
-    };
+    let cmd = qqbot_slash_command_for_kind(kind);
     let reply = rt.format_qqbot_slash_reply(cmd).await;
     if let Err(e) = native_send_text(&rt.client, creds, state_dir, "c2c", sender_id, &reply, Some(msg_id)).await {
         eprintln!("[qqbot-rust] slash reply send failed: {e}");
