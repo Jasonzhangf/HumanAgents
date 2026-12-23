@@ -1,0 +1,74 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch28-absorb-appsdk-media-diff-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-SHARED-APPSDK-MEDIA-DIFF-BATCH28",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/ha-operators/src/checkpoint_tree_op.rs",
+    "crates/ha-operators/src/media_op.rs",
+    "crates/ha-operators/tests/batch19_watchdog_media_bugkind_whitebox.rs",
+    "crates/ha-operators/tests/batch24_diff_and_slash_mapping_whitebox.rs",
+    "crates/ha-operators/tests/batch28_shared_appsdk_media_diff_whitebox.rs",
+    "crates/ha-runtime/src/dispatch/edge_tools.rs",
+    "crates/ha-runtime/src/turn_loop/context.rs",
+    "tests/release/batch19-watchdog-media-bugkind-tables.test.mjs",
+    "tests/release/batch24-diff-and-slash-mapping-tables.test.mjs",
+    "tests/release/batch28-absorb-appsdk-media-diff.test.mjs",
+    "tests/release/z3d-absorb-appsdk-v0-1-0032-operators.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch28_shared_appsdk_media_diff_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "`\n\nerror[E0425]: cannot find function `keyed_diff_status_letter` in module `fold`\n  --> crates/ha-operators/tests/batch28_shared_appsdk_media_diff_whitebox.rs:14:22\n   |\n14 |     assert_eq!(fold::keyed_diff_status_letter(fold::KeyedDiffKind::Modified, true), Ok(\"D\"));\n   |                      ^^^^^^^^^^^^^^^^^^^^^^^^ not found in `fold`\n\nerror[E0425]: cannot find function `keyed_diff_status_letter` in module `fold`\n  --> crates/ha-operators/tests/batch28_shared_appsdk_media_diff_whitebox.rs:15:22\n   |\n15 |     assert_eq!(fold::keyed_diff_status_letter(fold::KeyedDiffKind::Removed, false), Ok(\"R\"));\n   |                      ^^^^^^^^^^^^^^^^^^^^^^^^ not found in `fold`\n\nerror[E0425]: cannot find function `keyed_diff_status_letter` in module `fold`\n  --> crates/ha-operators/tests/batch28_shared_appsdk_media_diff_whitebox.rs:16:22\n   |\n16 |     assert_eq!(fold::keyed_diff_status_letter(fold::KeyedDiffKind::Removed, true), Ok(\"R\"));\n   |                      ^^^^^^^^^^^^^^^^^^^^^^^^ not found in `fold`\n\nFor more information about this error, try `rustc --explain E0425`.\nerror: could not compile `ha-operators` (test \"batch28_shared_appsdk_media_diff_whitebox\") due to 9 previous errors\n",
+    "ran_at": "2026-12-23T02:34:18Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/batch28-absorb-appsdk-media-diff.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "        let normalized = raw\n            .trim()\n            .trim_start_matches('.')\n            .to_ascii_lowercase();\n        find_rule(IMAGE_MIME_BY_EXT_TABLE, |rule| rule.ext == normalized)\n            .expect(\"IMAGE_MIME_BY_EXT_TABLE extensions must be unique\")\n            .map(|rule| rule.mime)\n    }\n    \n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/batch28-absorb-appsdk-media-diff-20261222/tests/release/batch28-absorb-appsdk-media-diff.test.mjs:21:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n    Test.postRun (node:internal/test_runner/test:1173:19)\n    Test.run (node:internal/test_runner/test:1101:12)\n    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)\n  ...\n# Subtest: batch 28: strict table audit remains at zero errors/warnings\nok 3 - batch 28: strict table audit remains at zero errors/warnings\n  ---\n  duration_ms: 2283.276375\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 1\n# fail 2\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2364.905292\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T02:34:20Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch28_shared_appsdk_media_diff_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest appsdk_shared_media_and_diff_operators_are_available ... ok\ntest internal_media_module_and_checkpoint_diff_delegate_to_appsdk ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/batch28_shared_appsdk_media_diff_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch28_shared_appsdk_media_diff_whitebox-9c340c05ebe8572c)\n",
+    "ran_at": "2026-12-23T02:35:53Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/batch28-absorb-appsdk-media-diff.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 28: HumanAgent pins AppSDK v0.1.0033 shared media/diff operators\nok 1 - batch 28: HumanAgent pins AppSDK v0.1.0033 shared media/diff operators\n  ---\n  duration_ms: 0.83125\n  type: 'test'\n  ...\n# Subtest: batch 28: internal media MIME and diff status consumers use shared AppSDK operators\nok 2 - batch 28: internal media MIME and diff status consumers use shared AppSDK operators\n  ---\n  duration_ms: 0.507167\n  type: 'test'\n  ...\n# Subtest: batch 28: strict table audit remains at zero errors/warnings\nok 3 - batch 28: strict table audit remains at zero errors/warnings\n  ---\n  duration_ms: 2256.067417\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2343.511958\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T02:35:56Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 646,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T02:35:59Z",
+  "bug_bound_at": "2026-12-23T02:34:26Z",
+  "verified_at": "2026-12-23T02:35:59Z"
+}

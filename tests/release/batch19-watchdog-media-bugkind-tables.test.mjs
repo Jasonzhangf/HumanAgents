@@ -30,9 +30,9 @@ test("batch 19: image extension mime mapping is shared table-driven", () => {
     path.join(repoRoot, "crates/ha-operators/src/media_op.rs"),
     "utf8",
   );
-  assert.match(media, /@table:decisions object=ImageMimeExtRule/);
-  assert.match(media, /IMAGE_MIME_BY_EXT_TABLE/);
-  assert.match(media, /pub fn image_mime_for_ext\(/);
+  assert.match(media, /pipeline_runtime::operators::parse_gate::image_mime_for_ext/);
+  assert.doesNotMatch(media, /IMAGE_MIME_BY_EXT_TABLE/);
+  assert.doesNotMatch(media, /@table:decisions/);
 
   const lib = readFileSync(
     path.join(repoRoot, "crates/ha-operators/src/lib.rs"),
@@ -44,14 +44,14 @@ test("batch 19: image extension mime mapping is shared table-driven", () => {
     path.join(repoRoot, "crates/ha-runtime/src/dispatch/edge_tools.rs"),
     "utf8",
   );
-  assert.match(edge, /image_mime_for_ext\(&ext\)/);
+  assert.match(edge, /pipeline_runtime::operators::parse_gate::image_mime_for_ext\(&ext\)/);
   assert.doesNotMatch(edge, /"jpg" \| "jpeg" => "image\/jpeg"/);
 
   const context = readFileSync(
     path.join(repoRoot, "crates/ha-runtime/src/turn_loop/context.rs"),
     "utf8",
   );
-  assert.match(context, /image_mime_for_ext\(&ext\)/);
+  assert.match(context, /pipeline_runtime::operators::parse_gate::image_mime_for_ext\(&ext\)/);
   assert.doesNotMatch(context, /"png" => "image\/png"/);
 });
 

@@ -335,7 +335,7 @@ pub(crate) fn load_local_image_attachment(
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
-    let mime_type = ha_operators::media_op::image_mime_for_ext(&ext).ok_or_else(|| {
+    let mime_type = pipeline_runtime::operators::parse_gate::image_mime_for_ext(&ext).ok_or_else(|| {
         format!(
             "不支持的图片格式 '.{ext}'（支持 png/jpg/jpeg/webp/gif）：{}",
             canonical.display()

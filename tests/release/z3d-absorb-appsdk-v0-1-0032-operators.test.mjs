@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
-const APPSDK_REV = 'a4a1333a4bc91a554e15b3fa838bc01d2b37b4e5';
+const APPSDK_REV = '4985ac6c2c6f74d959a81a63914fefacba28cf42';
 const TOUCHED_CHIP_FILES = [
   'crates/ha-operators/src/fsm/table_engine.rs',
   'crates/ha-operators/src/shared_chips.rs',
@@ -17,12 +17,12 @@ const TOUCHED_CHIP_FILES = [
   'crates/ha-operators/src/ota_op.rs',
 ];
 
-test('Z3D: HumanAgent pins AppSDK v0.1.0032 and absorbed operator delegations stay netlist-clean', () => {
+test('Z3D: HumanAgent pins AppSDK v0.1.0033 and absorbed operator delegations stay netlist-clean', () => {
   const cargoToml = fs.readFileSync(path.join(ROOT, 'Cargo.toml'), 'utf8');
   const runtimeMatch = cargoToml.match(/pipeline_runtime\s*=\s*\{[^}]*rev\s*=\s*"([0-9a-f]{40})"/);
   const compilerMatch = cargoToml.match(/appsdk-chip-compiler\s*=\s*\{[^}]*rev\s*=\s*"([0-9a-f]{40})"/);
-  assert.equal(runtimeMatch?.[1], APPSDK_REV, 'pipeline_runtime must pin AppSDK v0.1.0032');
-  assert.equal(compilerMatch?.[1], APPSDK_REV, 'appsdk-chip-compiler must pin AppSDK v0.1.0032');
+  assert.equal(runtimeMatch?.[1], APPSDK_REV, 'pipeline_runtime must pin AppSDK v0.1.0033');
+  assert.equal(compilerMatch?.[1], APPSDK_REV, 'appsdk-chip-compiler must pin AppSDK v0.1.0033');
 
   const defaultBin = path.join(os.homedir(), '.local', 'bin', 'chip-netlist');
   const bundledBin = path.join(ROOT, 'scripts', 'tools', 'chip-netlist.py');
