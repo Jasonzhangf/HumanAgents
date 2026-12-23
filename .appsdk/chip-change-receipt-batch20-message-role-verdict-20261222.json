@@ -1,0 +1,68 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch20-message-role-verdict-tables-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-MESSAGE-ROLE-VERDICT-TABLES-BATCH20",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-operators/src/runtime_policy_tables.rs",
+    "crates/ha-operators/src/stream_fold_op.rs",
+    "crates/ha-operators/tests/batch20_message_role_and_verdict_whitebox.rs",
+    "crates/ha-runtime/src/agy_backend/stream_parse.rs",
+    "crates/ha-runtime/src/pi_backend/mod.rs",
+    "crates/ha-runtime/src/turn_loop/context.rs",
+    "tests/release/batch20-message-role-and-verdict-tables.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch20_message_role_and_verdict_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/batch20-message-role-verdict-tables-20261222/crates/ha-operators)\nerror[E0432]: unresolved imports `ha_operators::runtime_policy_tables::message_role_agy_tag`, `ha_operators::runtime_policy_tables::message_role_prompt_tag`, `ha_operators::runtime_policy_tables::parse_delegated_review_verdict_token`\n --> crates/ha-operators/tests/batch20_message_role_and_verdict_whitebox.rs:2:5\n  |\n2 |     message_role_agy_tag, message_role_prompt_tag, parse_delegated_review_verdict_token,\n  |     ^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `parse_delegated_review_verdict_token` in `runtime_policy_tables`\n  |     |                     |\n  |     |                     no `message_role_prompt_tag` in `runtime_policy_tables`\n  |     no `message_role_agy_tag` in `runtime_policy_tables`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"batch20_message_role_and_verdict_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-23T00:59:40Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/batch20-message-role-and-verdict-tables.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "ic HumanTimeoutEscalationStageRule {\n        find_rule(HUMAN_TIMEOUT_ESCALATION_STAGE_TABLE, |rule| rule.stage == stage)\n            .expect(\"HUMAN_TIMEOUT_ESCALATION_STAGE_TABLE stages must be unique\")\n            .expect(\"HUMAN_TIMEOUT_ESCALATION_STAGE_TABLE covers every escalation stage\")\n    }\n    \n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/batch20-message-role-verdict-tables-20261222/tests/release/batch20-message-role-and-verdict-tables.test.mjs:47:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n    Test.postRun (node:internal/test_runner/test:1173:19)\n    Test.run (node:internal/test_runner/test:1101:12)\n    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)\n  ...\n# Subtest: batch 20: strict table audit remains at zero errors/warnings\nok 3 - batch 20: strict table audit remains at zero errors/warnings\n  ---\n  duration_ms: 2219.987208\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 1\n# fail 2\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2306.018084\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T00:59:43Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch20_message_role_and_verdict_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest batch20_delegated_review_verdict_tokens_are_table_driven ... ok\ntest batch20_message_role_prompt_tags_and_agy_tags_are_table_driven ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/batch20_message_role_and_verdict_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch20_message_role_and_verdict_whitebox-4018540a63cc1adb)\n",
+    "ran_at": "2026-12-23T01:04:15Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/batch20-message-role-and-verdict-tables.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 20: message role prompt and agy tags are table-driven\nok 1 - batch 20: message role prompt and agy tags are table-driven\n  ---\n  duration_ms: 1.076708\n  type: 'test'\n  ...\n# Subtest: batch 20: delegated review verdict token mapping is table-driven\nok 2 - batch 20: delegated review verdict token mapping is table-driven\n  ---\n  duration_ms: 0.32475\n  type: 'test'\n  ...\n# Subtest: batch 20: strict table audit remains at zero errors/warnings\nok 3 - batch 20: strict table audit remains at zero errors/warnings\n  ---\n  duration_ms: 2215.322333\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2292.973458\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T01:04:17Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 646,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T01:04:20Z",
+  "bug_bound_at": "2026-12-23T00:59:43Z",
+  "verified_at": "2026-12-23T01:04:20Z"
+}
