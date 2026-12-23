@@ -1,0 +1,64 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch29-hot-override-policy-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-HOT-OVERRIDE-POLICY-TABLES-BATCH29",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-operators/src/fsm/hot_override_fsm_op.rs",
+    "crates/ha-operators/src/runtime_policy_tables.rs",
+    "crates/ha-runtime/src/hot_override.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch29_hot_override_policy_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "inDiffSource,\n5 +     parse_hot_override_kind, HotOverrideArtifactFormat, HotOverrideBuiltinDiffSource,\n  |\n\nerror[E0599]: no variant, associated function, or constant named `parse` found for enum `PromptOverrideMode` in the current scope\n  --> crates/ha-operators/tests/batch29_hot_override_policy_whitebox.rs:33:36\n   |\n33 |     assert_eq!(PromptOverrideMode::parse(\"overlay\"), Some(PromptOverrideMode::Overlay));\n   |                                    ^^^^^ variant, associated function, or constant not found in `PromptOverrideMode`\n\nerror[E0599]: no variant, associated function, or constant named `parse` found for enum `PromptOverrideMode` in the current scope\n  --> crates/ha-operators/tests/batch29_hot_override_policy_whitebox.rs:34:36\n   |\n34 |     assert_eq!(PromptOverrideMode::parse(\"replace\"), Some(PromptOverrideMode::Replace));\n   |                                    ^^^^^ variant, associated function, or constant not found in `PromptOverrideMode`\n\nSome errors have detailed explanations: E0432, E0599.\nFor more information about an error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"batch29_hot_override_policy_whitebox\") due to 4 previous errors\n",
+    "ran_at": "2026-12-23T02:49:19Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/batch29-hot-override-policy-tables.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "tionStatus) -> &'static str {\n        appsdk_table_engine::find_rule(EVOLUTION_STATUS_LABEL_TABLE, |rule| rule.status == status)\n            .expect(\"EVOLUTION_STATUS_LABEL_TABLE statuses must be unique\")\n            .expect(\"EVOLUTION_STATUS_LABEL_TABLE covers every evolution status\")\n            .label\n    }\n    \n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/batch29-hot-override-policy-20261222/tests/release/batch29-hot-override-policy-tables.test.mjs:39:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n    Test.postRun (node:internal/test_runner/test:1173:19)\n    Test.run (node:internal/test_runner/test:1101:12)\n    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)\n  ...\n# Subtest: batch 29: strict table audit remains at zero errors/warnings\nok 3 - batch 29: strict table audit remains at zero errors/warnings\n  ---\n  duration_ms: 2208.143667\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 1\n# fail 2\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2289.278375\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T02:49:21Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch29_hot_override_policy_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest hot_override_kind_policy_rows_cover_every_kind ... ok\ntest prompt_override_mode_parse_is_table_driven ... ok\ntest hot_override_runtime_uses_policy_tables_without_inline_kind_matches ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/batch29_hot_override_policy_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch29_hot_override_policy_whitebox-ea67049f9cd3b482)\n",
+    "ran_at": "2026-12-23T02:50:27Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/batch29-hot-override-policy-tables.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 29: hot override kind policy table owns validation, artifact format, and builtin diff source\nok 1 - batch 29: hot override kind policy table owns validation, artifact format, and builtin diff source\n  ---\n  duration_ms: 1.292167\n  type: 'test'\n  ...\n# Subtest: batch 29: prompt override mode parsing is table-driven\nok 2 - batch 29: prompt override mode parsing is table-driven\n  ---\n  duration_ms: 0.424792\n  type: 'test'\n  ...\n# Subtest: batch 29: strict table audit remains at zero errors/warnings\nok 3 - batch 29: strict table audit remains at zero errors/warnings\n  ---\n  duration_ms: 2220.55975\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2302.278917\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T02:50:29Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 646,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 281,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T02:50:32Z",
+  "bug_bound_at": "2026-12-23T02:49:27Z",
+  "verified_at": "2026-12-23T02:50:32Z"
+}

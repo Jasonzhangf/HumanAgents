@@ -12,7 +12,7 @@ use crate::browser_bridge_op::{
 };
 use crate::fsm::{
     AgentSessionTaskScopeMode, ClusterRoleState, CrossMachineTicketOp, EvolutionStatus,
-    HotOverrideKind,
+    HotOverrideKind, PromptOverrideMode,
 };
 use crate::subjects::s9_edge_channels::{BrowserControlPlanMode, BrowserTakeoverPlanAction};
 use crate::subjects::s7_stall_deadlock_plan::HumanTimeoutEscalationStage;
@@ -925,6 +925,19 @@ pub fn parse_delegated_review_verdict_token(raw: &str) -> Option<&'static str> {
         .map(|rule| rule.verdict)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotOverrideArtifactFormat {
+    Text,
+    JsonManifest,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotOverrideBuiltinDiffSource {
+    SkillFile,
+    RolePrompt,
+    None,
+}
+
 struct HotOverrideKindRule {
     kind: HotOverrideKind,
     wire: &'static str,
@@ -932,6 +945,10 @@ struct HotOverrideKindRule {
     active_filename: &'static str,
     source_hint: &'static str,
     aliases: &'static [&'static str],
+    requires_content: bool,
+    requires_manifest: bool,
+    artifact_format: HotOverrideArtifactFormat,
+    builtin_diff_source: HotOverrideBuiltinDiffSource,
 }
 
 // @table:decisions object=HotOverrideKindRule module=runtime_policy_tables
@@ -943,6 +960,10 @@ const HOT_OVERRIDE_KIND_TABLE: &[HotOverrideKindRule] = &[
         active_filename: "SKILL.md",
         source_hint: "crates/ha-config/skills/{id}/SKILL.md",
         aliases: &["skill", "skills"],
+        requires_content: true,
+        requires_manifest: false,
+        artifact_format: HotOverrideArtifactFormat::Text,
+        builtin_diff_source: HotOverrideBuiltinDiffSource::SkillFile,
     },
     HotOverrideKindRule {
         kind: HotOverrideKind::Prompt,
@@ -951,6 +972,10 @@ const HOT_OVERRIDE_KIND_TABLE: &[HotOverrideKindRule] = &[
         active_filename: "prompt.md",
         source_hint: "crates/ha-config/prompts/items/role_{id}.md",
         aliases: &["prompt", "prompts"],
+        requires_content: true,
+        requires_manifest: false,
+        artifact_format: HotOverrideArtifactFormat::Text,
+        builtin_diff_source: HotOverrideBuiltinDiffSource::RolePrompt,
     },
     HotOverrideKindRule {
         kind: HotOverrideKind::Tool,
@@ -959,6 +984,10 @@ const HOT_OVERRIDE_KIND_TABLE: &[HotOverrideKindRule] = &[
         active_filename: "manifest.json",
         source_hint: "crates/ha-runtime/src/dispatch/ (handler for `{id}`)",
         aliases: &["tool", "tools"],
+        requires_content: false,
+        requires_manifest: true,
+        artifact_format: HotOverrideArtifactFormat::JsonManifest,
+        builtin_diff_source: HotOverrideBuiltinDiffSource::None,
     },
 ];
 
@@ -978,6 +1007,39 @@ pub fn hot_override_kind_dir_name(kind: HotOverrideKind) -> &'static str {
 
 pub fn hot_override_kind_active_filename(kind: HotOverrideKind) -> &'static str {
     hot_override_kind_rule(kind).active_filename
+}
+
+pub fn hot_override_kind_requires_content(kind: HotOverrideKind) -> bool {
+    hot_override_kind_rule(kind).requires_content
+}
+
+pub fn hot_override_kind_requires_manifest(kind: HotOverrideKind) -> bool {
+    hot_override_kind_rule(kind).requires_manifest
+}
+
+pub fn hot_override_kind_artifact_format(kind: HotOverrideKind) -> HotOverrideArtifactFormat {
+    hot_override_kind_rule(kind).artifact_format
+}
+
+pub fn hot_override_kind_builtin_diff_source(kind: HotOverrideKind) -> HotOverrideBuiltinDiffSource {
+    hot_override_kind_rule(kind).builtin_diff_source
+}
+
+struct PromptOverrideModeRule {
+    alias: &'static str,
+    mode: PromptOverrideMode,
+}
+
+// @table:protocols object=PromptOverrideModeRule module=runtime_policy_tables
+const PROMPT_OVERRIDE_MODE_TABLE: &[PromptOverrideModeRule] = &[
+    PromptOverrideModeRule { alias: "overlay", mode: PromptOverrideMode::Overlay },
+    PromptOverrideModeRule { alias: "replace", mode: PromptOverrideMode::Replace },
+];
+
+pub fn parse_prompt_override_mode(raw: &str) -> Option<PromptOverrideMode> {
+    find_rule(PROMPT_OVERRIDE_MODE_TABLE, |rule| rule.alias == raw)
+        .expect("PROMPT_OVERRIDE_MODE_TABLE aliases must be unique")
+            .map(|rule| rule.mode)
 }
 
 pub fn hot_override_builtin_source_hint(kind: HotOverrideKind, id: &str) -> String {
