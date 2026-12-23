@@ -395,7 +395,7 @@ export function renderComposerQueueBar(agent) {
   bar.innerHTML = `<div class="queue-bar-head"><span>待派发队列（${items.length}）</span><div class="queue-bar-head-actions">${mergeBtnHtml}</div></div><div class="queue-bar-list">${rowsHtml}</div>`;
 }
 
-const DEFAULT_CHAT_PLACEHOLDER = '输入消息或 /compact /clear /new...（Enter 发送，Shift+Enter 换行）';
+const DEFAULT_CHAT_PLACEHOLDER = '输入消息，/ 内置命令，$ 调用 Skill...（Enter 发送，Shift+Enter 换行）';
 
 export function buildAskExplicitDraft(ref) {
   const title = String(ref?.title || ref?.taskId || '当前任务').trim();

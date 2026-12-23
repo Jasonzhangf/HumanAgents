@@ -1,6 +1,8 @@
 ---
 name: fsm-operator-architecture
 description: "用 AppSDK Table Engine 设计、接入和排查表驱动 FSM、行为算子及前端操作投影。"
+disable-model-invocation: false
+user-invocable: true
 ---
 
 # Table-Driven FSM Operator Architecture

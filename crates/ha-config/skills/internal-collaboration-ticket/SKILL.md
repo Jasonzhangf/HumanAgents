@@ -1,6 +1,8 @@
 ---
 name: internal-collaboration-ticket
 description: HumanAgent 业务档案（Bug/Feature）、跨项目协作 Ticket、执行 Task 与结项 ReviewReceipt 验收规范。
+disable-model-invocation: false
+user-invocable: true
 ---
 
 # HumanAgent 协作、任务与交付验收规范

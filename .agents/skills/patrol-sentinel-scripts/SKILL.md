@@ -1,6 +1,8 @@
 ---
 name: patrol-sentinel-scripts
 description: 后台巡检创建模板、增量执行闭环、软性升级规则与自更新规范（覆盖 Event Pool + Comparator 防风暴红线、创建巡检 4 段标准模板、每次例行 4 处固定自更新清单）。
+disable-model-invocation: true
+user-invocable: true
 ---
 
 # 巡检系统创建模板、增量执行与自更新规范

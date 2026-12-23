@@ -1,6 +1,8 @@
 ---
 name: image-generation
 description: 使用内置工具 image.generate 进行文生图、参考图编辑与视觉自检；仅负责图片创作，文件传手机与同步见 zterm-file-delivery。
+disable-model-invocation: false
+user-invocable: true
 ---
 
 # Image Generation Skill

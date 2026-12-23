@@ -1,6 +1,8 @@
 ---
 name: hot-override-evolution
 description: 热加载覆盖（Skill / Prompt / Tool）、KV-Cache 命中纪律、影子 Worker Dry-Run 演练、轨迹遥测审计、熔断回退与毕业回流源码的完整标准操作手册（SOP）。
+disable-model-invocation: false
+user-invocable: true
 ---
 
 # Hot-Override & Shadow Dry-Run Evolution Playbook

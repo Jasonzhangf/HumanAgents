@@ -1,6 +1,8 @@
 ---
 name: skill-creator
 description: Create, structure, validate, and evolve standard SKILL.md skills for reusable workflows, domain playbooks, and tool usage guides.
+disable-model-invocation: true
+user-invocable: true
 ---
 
 # Skill Creator
@@ -23,8 +25,8 @@ Use this skill when a reusable multi-step capability, domain playbook, or operat
 
 ## Optional Frontmatter Invocation Flags
 
-- `disable-model-invocation: true|false` (default `false`; aliases: `user-triggered-only`, inverse `allow-implicit-invocation`): When `true`, the skill is never injected into the model's static system prompt and only loads on demand when the user triggers `/<name>` or `$<name>`.
-- `user-invocable: true|false` (default `true`): Controls whether the skill appears in the UI `/` slash-command menu and can be triggered by the user directly.
+- `disable-model-invocation: true|false` (default `false`; aliases: `user-triggered-only`, inverse `allow-implicit-invocation`): When `true`, the skill is never injected into the model's static system prompt and only loads on demand when the user triggers `$<name>` (`/` is reserved for built-in session commands).
+- `user-invocable: true|false` (default `true`): Controls whether the skill appears in the UI `$` skill menu and can be triggered by the user directly.
 
 ## Authoring Rules
 

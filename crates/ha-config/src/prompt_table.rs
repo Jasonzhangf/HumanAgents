@@ -216,7 +216,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_explicit_ceo",
             "role_ceo",
         ],
-        routed_skills: &["in-your-own-words", "grill-me", "internal-collaboration-ticket", "internal-tools", "multi-machine-ota", "patrol-sentinel-scripts", "web-search", "image-generation", "zterm-file-delivery"],
+        routed_skills: &["in-your-own-words", "grill-me", "internal-collaboration-ticket", "internal-tools", "web-search", "image-generation", "zterm-file-delivery"],
     },
     PromptRoleSpec {
         role_id: "explicit",
@@ -240,7 +240,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_explicit_ceo",
             "role_explicit",
         ],
-        routed_skills: &["in-your-own-words", "grill-me", "internal-collaboration-ticket", "internal-tools", "multi-machine-ota", "patrol-sentinel-scripts", "web-search", "image-generation", "zterm-file-delivery"],
+        routed_skills: &["in-your-own-words", "grill-me", "internal-collaboration-ticket", "internal-tools", "web-search", "image-generation", "zterm-file-delivery"],
     },
     PromptRoleSpec {
         role_id: "implicit",
@@ -262,7 +262,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_implicit",
             "role_implicit",
         ],
-        routed_skills: &["internal-collaboration-ticket", "internal-tools", "multi-machine-ota", "web-search", "image-generation", "zterm-file-delivery"],
+        routed_skills: &["internal-collaboration-ticket", "internal-tools", "fsm-operator-architecture", "web-search"],
     },
     PromptRoleSpec {
         role_id: "memory",
@@ -300,7 +300,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_leaf",
             "role_patrol",
         ],
-        routed_skills: &["patrol-sentinel-scripts", "internal-tools", "multi-machine-ota", "web-search", "mcp"],
+        routed_skills: &["patrol-sentinel-scripts", "internal-tools", "web-search", "mcp"],
     },
     PromptRoleSpec {
         role_id: "auditor",
@@ -336,7 +336,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_leaf",
             "role_worker",
         ],
-        routed_skills: &["internal-tools", "multi-machine-ota", "web-search", "image-generation", "zterm-file-delivery", "mcp", "cua"],
+        routed_skills: &["internal-tools", "fsm-operator-architecture", "web-search", "mcp", "cua"],
     },
     PromptRoleSpec {
         role_id: "reviewer",
@@ -354,7 +354,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_leaf",
             "role_reviewer",
         ],
-        routed_skills: &["internal-collaboration-ticket", "internal-tools", "mcp"],
+        routed_skills: &["internal-collaboration-ticket", "internal-tools", "fsm-operator-architecture", "mcp"],
     },
     PromptRoleSpec {
         role_id: "tech_master",
@@ -377,6 +377,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
         routed_skills: &[
             "tech-master-workbench",
             "hot-override-evolution",
+            "fsm-operator-architecture",
             "reverse-engineer-anything",
             "craft-anything",
             "reverse-workbench",
@@ -384,9 +385,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "ghidra-cli",
             "binary-reverse-engineering",
             "internal-tools",
-            "multi-machine-ota",
             "web-search",
-            "zterm-file-delivery",
             "mcp",
             "cua",
         ],

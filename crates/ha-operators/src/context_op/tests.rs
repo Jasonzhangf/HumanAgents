@@ -1075,7 +1075,8 @@
             &raw.all_skills,
             &[
                 "看 /Volumes/extension/code/humanagent 这个路径",
-                "请用 /manual-only-skill 帮我检查一下",
+                "斜杠 /manual-only-skill 不再触发 skill",
+                "请用 $manual-only-skill 帮我检查一下",
                 "也可以用 $manual-only-skill，再试试 /compact",
             ],
         );
@@ -1091,5 +1092,25 @@
             disable_model_invocation: true,
             user_invocable: false,
         }];
-        assert!(extract_user_triggered_skills(&non_invocable, &["/hidden-bg"]).is_empty());
+        assert!(extract_user_triggered_skills(&non_invocable, &["$hidden-bg"]).is_empty());
+    }
+
+    #[test]
+    fn dollar_only_skill_trigger_ignores_slash_and_matches_dollar_skills() {
+        let skills = vec![SkillSummaryItem {
+            name: "manual-only-skill".into(),
+            scope: "workspace".into(),
+            description: "manual".into(),
+            path: "/tmp/manual-only-skill/SKILL.md".into(),
+            tokens: 4,
+            disable_model_invocation: true,
+            user_invocable: true,
+        }];
+        assert!(
+            extract_user_triggered_skills(&skills, &["/manual-only-skill 帮我检查"]).is_empty(),
+            "slash prefix must be reserved for built-in commands and never trigger skills"
+        );
+        let matched = extract_user_triggered_skills(&skills, &["帮我用 $manual-only-skill 检查一下"]);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].name, "manual-only-skill");
     }

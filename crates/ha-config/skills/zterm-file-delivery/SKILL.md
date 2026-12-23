@@ -1,6 +1,8 @@
 ---
 name: zterm-file-delivery
 description: 通过 ZTerm 内置工具向手机/桌面终端投递文件、管理共享 File Hub（T2S）与执行目录增量同步；生图创作见 image-generation。
+disable-model-invocation: false
+user-invocable: true
 ---
 
 # ZTerm File Delivery & Sync Skill

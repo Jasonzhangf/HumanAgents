@@ -1,6 +1,8 @@
 ---
 name: remote-headless-install
 description: 在远程 Linux / macOS / OpenWrt 节点上一键安装并部署 HumanAgent 无头版（Headless Daemon）的专属技能：自动识别远端架构、分发二进制（不打包 UI）、以 `--headless` 与 Tailscale IP 接入 Active CEO 集群，并衔接 `provider-config-orchestrator` 完成 Provider 配置与探针验通。
+disable-model-invocation: true
+user-invocable: true
 ---
 
 # Remote Headless Install（远程节点无头版安装与入群技能）

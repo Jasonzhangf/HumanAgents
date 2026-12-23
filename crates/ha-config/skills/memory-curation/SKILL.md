@@ -1,6 +1,8 @@
 ---
 name: memory-curation
 description: 记忆审计 Agent 的高价值抽象准入、Ontology 与用户习惯画像复盘、以及通过审批增量进化 Skill 规则的规范。
+disable-model-invocation: false
+user-invocable: false
 ---
 
 # Memory Curation Skill

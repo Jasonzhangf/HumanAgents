@@ -1,6 +1,8 @@
 ---
 name: qqbot-channel
 description: "HumanAgent 原生 QQ Bot 双向通信通道（零 Collab）：作为等价用户输入通道，支持哪里入哪里出、[machine.project] 寻址、/list 斜杠命令、引用回复路由、30 秒合并收发，以及所有交互 Agent 与 CEO 反向投递文本、图片和附件。"
+disable-model-invocation: false
+user-invocable: false
 ---
 
 # QQ Bot 双向通信通道（HumanAgent 原生集成）

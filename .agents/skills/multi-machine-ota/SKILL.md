@@ -1,6 +1,8 @@
 ---
 name: multi-machine-ota
 description: HumanAgent 多机操作、远端建项目与全局聚合巡检、ZTerm 远端 Shell 执行、本地密码保险箱提权及集群静默 OTA 升级的唯一标准入口。禁止先用 shell 翻文件或查 CLI 探路，直接调用内置工具一步到位。
+disable-model-invocation: true
+user-invocable: true
 ---
 
 # Multi-Machine Operations & OTA Skill（multi-machine-ota）

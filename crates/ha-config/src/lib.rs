@@ -92,6 +92,14 @@ mod tests {
                 "builtin skill `{name}` missing YAML frontmatter"
             );
             assert!(
+                content.contains("disable-model-invocation:"),
+                "builtin skill `{name}` must explicitly declare disable-model-invocation"
+            );
+            assert!(
+                content.contains("user-invocable:"),
+                "builtin skill `{name}` must explicitly declare user-invocable"
+            );
+            assert!(
                 content.contains(&format!("name: {name}")),
                 "builtin skill `{name}` frontmatter name mismatch"
             );
@@ -699,7 +707,33 @@ model = "claude-sonnet-4-6"
         assert!(!reviewer_hot.contains(&"file.deliver"));
         assert_eq!(
             routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
-            Some(&["internal-tools", "multi-machine-ota", "web-search", "image-generation", "zterm-file-delivery", "mcp", "cua"][..])
+            Some(&["internal-tools", "fsm-operator-architecture", "web-search", "mcp", "cua"][..])
+        );
+        assert!(
+            routed_skills_for_agent(ha_types::ConsoleAgentRole::Patrol, None)
+                .unwrap()
+                .contains(&"patrol-sentinel-scripts")
+        );
+        for (role, sub) in [
+            (ha_types::ConsoleAgentRole::Ceo, None),
+            (ha_types::ConsoleAgentRole::Explicit, None),
+            (ha_types::ConsoleAgentRole::Implicit, None),
+            (ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
+            (ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer)),
+            (ha_types::ConsoleAgentRole::Auditor, None),
+            (ha_types::ConsoleAgentRole::Memory, None),
+            (ha_types::ConsoleAgentRole::TechMaster, None),
+        ] {
+            let routed = routed_skills_for_agent(role, sub).unwrap();
+            assert!(
+                !routed.contains(&"patrol-sentinel-scripts"),
+                "non-patrol role=({role:?}, {sub:?}) must not route `patrol-sentinel-scripts`"
+            );
+        }
+        assert!(
+            routed_skills_for_agent(ha_types::ConsoleAgentRole::TechMaster, None)
+                .unwrap()
+                .contains(&"hot-override-evolution")
         );
         for (role, sub) in [
             (ha_types::ConsoleAgentRole::Ceo, None),
@@ -707,40 +741,35 @@ model = "claude-sonnet-4-6"
             (ha_types::ConsoleAgentRole::Implicit, None),
             (ha_types::ConsoleAgentRole::Patrol, None),
             (ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
-            (ha_types::ConsoleAgentRole::TechMaster, None),
-        ] {
-            let routed = routed_skills_for_agent(role, sub).unwrap();
-            assert!(
-                routed.contains(&"multi-machine-ota"),
-                "role=({role:?}, {sub:?}) must route `multi-machine-ota`"
-            );
-        }
-        for (role, sub) in [
             (ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer)),
             (ha_types::ConsoleAgentRole::Auditor, None),
             (ha_types::ConsoleAgentRole::Memory, None),
         ] {
             let routed = routed_skills_for_agent(role, sub).unwrap();
             assert!(
-                !routed.contains(&"multi-machine-ota"),
-                "readonly role=({role:?}, {sub:?}) must not route `multi-machine-ota`"
+                !routed.contains(&"hot-override-evolution"),
+                "non-tech-master role=({role:?}, {sub:?}) must not route `hot-override-evolution`"
             );
         }
         for (role, sub) in [
             (ha_types::ConsoleAgentRole::Ceo, None),
             (ha_types::ConsoleAgentRole::Explicit, None),
-            (ha_types::ConsoleAgentRole::Implicit, None),
-            (ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
         ] {
             let routed = routed_skills_for_agent(role, sub).unwrap();
             assert!(routed.contains(&"image-generation"));
             assert!(routed.contains(&"zterm-file-delivery"));
         }
-        let rev_routed =
-            routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer))
-                .unwrap();
-        assert!(!rev_routed.contains(&"image-generation"));
-        assert!(!rev_routed.contains(&"zterm-file-delivery"));
+        for (role, sub) in [
+            (ha_types::ConsoleAgentRole::Implicit, None),
+            (ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
+            (ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer)),
+            (ha_types::ConsoleAgentRole::TechMaster, None),
+        ] {
+            let routed = routed_skills_for_agent(role, sub).unwrap();
+            assert!(!routed.contains(&"image-generation"));
+            assert!(!routed.contains(&"zterm-file-delivery"));
+            assert!(routed.contains(&"fsm-operator-architecture"));
+        }
         for role in [
             ha_types::ConsoleAgentRole::Ceo,
             ha_types::ConsoleAgentRole::Explicit,

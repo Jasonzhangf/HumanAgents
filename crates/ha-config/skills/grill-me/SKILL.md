@@ -1,6 +1,6 @@
 ---
 name: grill-me
-description: 当用户说不清楚自己需求、目标模糊或方案未成型时使用（也可由用户通过 /grill-me 触发）：按决策树逐轮给出带推荐做法与原因的选项追问，达成共识并敲定清晰方案后再派发执行。
+description: 当用户说不清楚自己需求、目标模糊或方案未成型时使用（也可由用户通过 $grill-me 触发）：按决策树逐轮给出带推荐做法与原因的选项追问，达成共识并敲定清晰方案后再派发执行。
 disable-model-invocation: false
 user-invocable: true
 ---

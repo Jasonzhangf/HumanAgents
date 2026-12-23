@@ -1,6 +1,8 @@
 ---
 name: humanagent-mvp-ontology
 description: HumanAgent MVP 已批准三轴 Ontology 规则与可执行门禁声明（由 appsdk guide compile 编译验证）。
+disable-model-invocation: true
+user-invocable: true
 ---
 
 # HumanAgent MVP Ontology Gate

@@ -56,19 +56,35 @@ function resolveCurrentSkillScope() {
   return { projectId, workspaceCwd, key: `${projectId}::${workspaceCwd}` };
 }
 
-function getSlashCommandsForCurrentAgent() {
-  const builtins = resolveSlashCommandsForAgent(state.agentKey);
-  const builtinNames = new Set(builtins.map((b) => b.cmd.toLowerCase()));
-  const dynamicSkills = cachedSkillItems
+function getBuiltinSlashCommandsForCurrentAgent() {
+  return resolveSlashCommandsForAgent(state.agentKey);
+}
+
+function getDollarSkillCommands() {
+  return cachedSkillItems
     .filter((s) => s && s.name && s.userInvocable !== false)
     .map((s) => ({
-      cmd: `/${s.name}`,
+      cmd: `$${s.name}`,
       desc: `[${SKILL_SCOPE_LABELS[s.scope] || '技能'}] ${s.description || ''}`.trim(),
       acceptsArgs: true,
       isSkill: true,
-    }))
-    .filter((s) => !builtinNames.has(s.cmd.toLowerCase()));
-  return [...builtins, ...dynamicSkills];
+    }));
+}
+
+function detectActiveDollarTrigger(inputEl) {
+  if (!inputEl) return null;
+  const value = String(inputEl.value || '');
+  const caret = typeof inputEl.selectionStart === 'number' ? inputEl.selectionStart : value.length;
+  const before = value.slice(0, caret);
+  const m = /(^|\s)(\$[^\s/]*)$/.exec(before);
+  if (!m) return null;
+  const token = m[2];
+  return {
+    token,
+    query: token.slice(1).toLowerCase(),
+    replaceStart: caret - token.length,
+    replaceEnd: caret,
+  };
 }
 
 export function createComposerEvents(ctx) {
@@ -91,8 +107,7 @@ export function createComposerEvents(ctx) {
       if (res?.ok && Array.isArray(res.skills)) {
         cachedSkillsKey = scope.key;
         cachedSkillItems = res.skills;
-        const raw = String(chatInput?.value || '').trimStart();
-        if (raw.startsWith('/') && !/\s/.test(raw)) renderSlashMenu();
+        if (detectActiveDollarTrigger(chatInput)) renderSlashMenu();
       }
     } finally {
       if (pendingSkillsKey === scope.key) pendingSkillsKey = '';
@@ -111,18 +126,27 @@ export function createComposerEvents(ctx) {
   function renderSlashMenu() {
     if (!slashMenuEl || !chatInput) return;
     const raw = String(chatInput.value || '').trimStart();
-    if (!raw.startsWith('/') || /\s/.test(raw) || raw.slice(1).includes('/')) {
+    const dollar = detectActiveDollarTrigger(chatInput);
+    if (dollar) {
+      void ensureSkillsLoaded();
+      const all = getDollarSkillCommands();
+      const q = dollar.query;
+      const prefix = all.filter((item) => item.cmd.slice(1).toLowerCase().startsWith(q));
+      const substr = q.length > 0
+        ? all.filter((item) => !item.cmd.slice(1).toLowerCase().startsWith(q) && item.cmd.slice(1).toLowerCase().includes(q))
+        : [];
+      slashMatches = [...prefix, ...substr].map((item) => ({
+        ...item,
+        replaceStart: dollar.replaceStart,
+        replaceEnd: dollar.replaceEnd,
+      }));
+    } else if (raw.startsWith('/') && !/\s/.test(raw) && !raw.slice(1).includes('/')) {
+      const q = raw.toLowerCase();
+      slashMatches = getBuiltinSlashCommandsForCurrentAgent().filter((item) => item.cmd.toLowerCase().startsWith(q));
+    } else {
       hideSlashMenu();
       return;
     }
-    void ensureSkillsLoaded();
-    const q = raw.toLowerCase();
-    const all = getSlashCommandsForCurrentAgent();
-    const prefix = all.filter((item) => item.cmd.toLowerCase().startsWith(q));
-    const substr = q.length > 1
-      ? all.filter((item) => !item.cmd.toLowerCase().startsWith(q) && item.cmd.toLowerCase().includes(q))
-      : [];
-    slashMatches = [...prefix, ...substr];
     if (slashMatches.length === 0) {
       hideSlashMenu();
       return;
@@ -139,6 +163,19 @@ export function createComposerEvents(ctx) {
 
   function applySlashSelection(item, submitDirect = false) {
     if (!item || !chatInput) return;
+    if (item.isSkill && typeof item.replaceStart === 'number' && typeof item.replaceEnd === 'number') {
+      const value = String(chatInput.value || '');
+      const inserted = `${item.cmd} `;
+      chatInput.value = value.slice(0, item.replaceStart) + inserted + value.slice(item.replaceEnd);
+      const nextCaret = item.replaceStart + inserted.length;
+      if (typeof chatInput.setSelectionRange === 'function') {
+        chatInput.setSelectionRange(nextCaret, nextCaret);
+      }
+      autoGrowChatInput();
+      hideSlashMenu();
+      chatInput.focus();
+      return;
+    }
     chatInput.value = item.acceptsArgs && !submitDirect ? `${item.cmd} ` : item.cmd;
     autoGrowChatInput();
     hideSlashMenu();
@@ -155,7 +192,8 @@ export function createComposerEvents(ctx) {
     const btn = e.target.closest('button[data-slash-cmd]');
     if (!btn) return;
     const cmd = btn.getAttribute('data-slash-cmd');
-    const item = getSlashCommandsForCurrentAgent().find((entry) => entry.cmd === cmd);
+    const item = slashMatches.find((entry) => entry.cmd === cmd)
+      || getBuiltinSlashCommandsForCurrentAgent().find((entry) => entry.cmd === cmd);
     if (item) applySlashSelection(item, false);
   });
 

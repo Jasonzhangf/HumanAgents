@@ -2364,3 +2364,43 @@ async fn blackbox_skills_api_lists_global_and_project_skills_and_honors_invocati
     drop(rt);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn blackbox_dollar_skill_role_routing_and_builtin_flags() {
+    use ha_config::{builtin_skill_entries, routed_skills_for_agent};
+    use ha_types::{ConsoleAgentRole, SubagentRole};
+
+    let ceo = routed_skills_for_agent(ConsoleAgentRole::Ceo, None).unwrap();
+    let exp = routed_skills_for_agent(ConsoleAgentRole::Explicit, None).unwrap();
+    let imp = routed_skills_for_agent(ConsoleAgentRole::Implicit, None).unwrap();
+    let patrol = routed_skills_for_agent(ConsoleAgentRole::Patrol, None).unwrap();
+    let worker = routed_skills_for_agent(ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)).unwrap();
+    let reviewer = routed_skills_for_agent(ConsoleAgentRole::Implicit, Some(SubagentRole::Reviewer)).unwrap();
+    let tm = routed_skills_for_agent(ConsoleAgentRole::TechMaster, None).unwrap();
+
+    assert!(tm.contains(&"hot-override-evolution"));
+    assert!(!ceo.contains(&"hot-override-evolution") && !exp.contains(&"hot-override-evolution") && !worker.contains(&"hot-override-evolution"));
+
+    assert!(patrol.contains(&"patrol-sentinel-scripts"));
+    assert!(!ceo.contains(&"patrol-sentinel-scripts") && !exp.contains(&"patrol-sentinel-scripts"));
+
+    for r in [imp, worker, reviewer, tm] {
+        assert!(r.contains(&"fsm-operator-architecture"));
+    }
+
+    assert!(ceo.contains(&"zterm-file-delivery") && exp.contains(&"zterm-file-delivery"));
+    assert!(ceo.contains(&"image-generation") && exp.contains(&"image-generation"));
+    for r in [imp, worker, reviewer, tm] {
+        assert!(!r.contains(&"zterm-file-delivery"), "zterm-file-delivery must stay on interactive agents only");
+        assert!(!r.contains(&"image-generation"), "image-generation must stay on interactive agents only");
+    }
+
+    let (_, ota_md) = builtin_skill_entries()
+        .iter()
+        .find(|(n, _)| *n == "multi-machine-ota")
+        .expect("multi-machine-ota built-in");
+    assert!(
+        ota_md.contains("disable-model-invocation: true"),
+        "multi-machine-ota must require explicit user $ activation"
+    );
+}

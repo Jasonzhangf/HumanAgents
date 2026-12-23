@@ -1,6 +1,8 @@
 ---
 name: internal-tools
 description: HumanAgent 内置工具速查（代码检索、单轨异步 Shell、检查点回溯、多机运维、任务与 Ticket 编排、spec_confirm 与轮次收口）。
+disable-model-invocation: false
+user-invocable: true
 ---
 
 # HumanAgent Internal Tools Guide

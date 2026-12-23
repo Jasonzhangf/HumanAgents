@@ -125,6 +125,7 @@ pub struct ComposerDockViewModel<'a> {
     pub active_scope_label: String,
     pub draft: &'a str,
     pub slash_menu_open: bool,
+    pub skill_menu_open: bool,
     pub voice_listening: bool,
     pub pending_image_count: usize,
     pub is_ceo_agent: bool,
@@ -191,6 +192,7 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
         active_scope_label,
         draft: &store.composer_draft,
         slash_menu_open: store.slash_menu_open,
+        skill_menu_open: store.skill_menu_open,
         voice_listening: store.voice_listening,
         pending_image_count: store.pending_images.len(),
         is_ceo_agent: store.is_ceo_agent_key(&store.active_agent_key),
@@ -251,7 +253,7 @@ fn emit_composer_input_bar(vm: &ComposerDockViewModel<'_>) -> String {
     let placeholder = mux::mux2_owned(
         vm.scene == PrimaryScene::CeoOriginHome,
         format!(
-            "向 {} 下达跨项目指令、粘贴截图或输入 /compact...",
+            "向 {} 下达跨项目指令、粘贴截图，/ 内置命令，$ 调用 Skill...",
             vm.active_session_label
         ),
         format!(
@@ -302,10 +304,12 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
             "全局",
         )
     };
-    let slash_query = vm
+    let skill_query = vm
         .draft
-        .trim_start()
-        .strip_prefix('/')
+        .rsplit_once(char::is_whitespace)
+        .map(|(_, tok)| tok)
+        .unwrap_or(vm.draft)
+        .strip_prefix('$')
         .unwrap_or("")
         .to_ascii_lowercase();
     let dynamic_skills_html: String = vm
@@ -313,11 +317,11 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
         .iter()
         .filter(|s| {
             s.user_invocable
-                && (slash_query.is_empty()
-                    || s.name.to_ascii_lowercase().contains(&slash_query))
+                && (skill_query.is_empty()
+                    || s.name.to_ascii_lowercase().contains(&skill_query))
         })
         .map(|s| {
-            let cmd = format!("/{}", s.name);
+            let cmd = format!("${}", s.name);
             let badge = skill_scope_label(&s.scope);
             format!(
                 r#"<button type="button" class="group-item" data-slash-cmd="{}"><strong>{}</strong><span style="font-size:11.5px;color:#a0a0a0;">[{}] {}</span></button>"#,
@@ -338,9 +342,16 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
         ),
     );
     let slash_popup_html = format!(
-        r#"<div class="slash-popup group-box" style="margin-bottom:8px;max-height:240px;overflow-y:auto;">{slash_builtins_html}{dynamic_skills_html}</div>"#
+        r#"<div class="slash-popup group-box" style="margin-bottom:8px;max-height:240px;overflow-y:auto;">{slash_builtins_html}</div>"#
     );
-    out.push_str(mux::mux2(vm.slash_menu_open, slash_popup_html.as_str(), ""));
+    let skill_popup_html = format!(
+        r#"<div class="slash-popup group-box" style="margin-bottom:8px;max-height:240px;overflow-y:auto;">{dynamic_skills_html}</div>"#
+    );
+    out.push_str(mux::mux2(
+        vm.skill_menu_open && !dynamic_skills_html.is_empty(),
+        skill_popup_html.as_str(),
+        mux::mux2(vm.slash_menu_open, slash_popup_html.as_str(), ""),
+    ));
 
     out.push_str(&render_selected_mcp_pills_bar(vm.selected_mcp_servers));
 

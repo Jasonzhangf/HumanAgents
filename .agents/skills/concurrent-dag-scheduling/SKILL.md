@@ -1,6 +1,8 @@
 ---
 name: concurrent-dag-scheduling
 description: HumanAgent 隐式 Leader 按任务清晰度匹配调查深度，优先 Layer 1 MVP 直派快路径，按真实依赖并发调度并完成按层独立审查。
+disable-model-invocation: true
+user-invocable: true
 ---
 
 # Concurrent DAG Scheduling

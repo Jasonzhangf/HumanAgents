@@ -1,6 +1,8 @@
 ---
 name: web-search
 description: 按三层零成本管线（结构化检索 gh/SearXNG/monid → 静态 Markdown 提取 r.jina.ai/本地解析 → 本机浏览器 nn-browser / ego-browser / 系统 Chrome / crawl4ai）执行联网搜索与网页正文提取；支持 ~/.humanagent/overrides/skills/web-search/ 热加载覆盖与轨迹遥测。
+disable-model-invocation: false
+user-invocable: true
 ---
 
 # Web Search（三层零成本检索与提取管线）

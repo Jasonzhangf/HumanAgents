@@ -1,6 +1,8 @@
 ---
 name: humanagent-cli
 description: 全局可用的 HumanAgent CLI（humanagent）消息投递、大文档引用派发、项目状态查询、历史读取与 Bug 管理。当需要从外部终端、脚本、CI 或其他 Agent 向 HumanAgent（CEO 或指定项目交互 Agent）发短指令、派发文档或查状态时立即使用。
+disable-model-invocation: true
+user-invocable: true
 ---
 
 # HumanAgent 全局 CLI 使用规范（humanagent-cli）

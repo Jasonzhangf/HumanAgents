@@ -1,6 +1,8 @@
 ---
 name: cua
 description: 本机 macOS 原生桌面应用自动化（仅在任务明确需要操作桌面 App、窗口、键鼠或截图时按需使用 cua.op / cua.batch / cua.reset）。
+disable-model-invocation: false
+user-invocable: true
 ---
 
 # CUA（内置原生桌面操作工具）

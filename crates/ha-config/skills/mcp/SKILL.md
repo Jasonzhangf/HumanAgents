@@ -1,6 +1,8 @@
 ---
 name: mcp
 description: 按需发现和调用已配置的 MCP 服务工具与资源（保持 KV-cache 稳定，禁止预载全量 schema）。
+disable-model-invocation: false
+user-invocable: true
 ---
 
 # MCP（按需发现与调用）

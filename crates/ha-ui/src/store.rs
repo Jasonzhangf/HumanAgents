@@ -871,6 +871,7 @@ pub struct UiV2AppStore {
     pub target_task_ref: Option<TargetTaskRef>,
     pub composer_draft: String,
     pub slash_menu_open: bool,
+    pub skill_menu_open: bool,
     pub voice_listening: bool,
     pub approval_items: Vec<ApprovalInboxItem>,
     pub checkpoints: Vec<CheckpointNodeEntry>,
@@ -1004,6 +1005,7 @@ impl UiV2AppStore {
             target_task_ref: None,
             composer_draft: String::new(),
             slash_menu_open: false,
+            skill_menu_open: false,
             voice_listening: false,
             approval_items: Vec::new(),
             checkpoints: Vec::new(),
@@ -1399,6 +1401,7 @@ impl UiV2AppStore {
             target_task_ref: None,
             composer_draft: String::new(),
             slash_menu_open: false,
+            skill_menu_open: false,
             voice_listening: false,
             approval_items,
             checkpoints,
@@ -2339,6 +2342,7 @@ impl UiV2AppStore {
             UiV2Action::CloseOverlays => {
                 self.drawer.close_overlays();
                 self.slash_menu_open = false;
+                self.skill_menu_open = false;
             }
             UiV2Action::ToggleDrawerFullscreen => {
                 self.drawer.drawer_fullscreen = !self.drawer.drawer_fullscreen;
@@ -2629,19 +2633,39 @@ impl UiV2AppStore {
             }
             UiV2Action::ComposerInput { text } => {
                 let trimmed = text.trim_start();
-                let open = trimmed.starts_with('/')
+                self.slash_menu_open = trimmed.starts_with('/')
                     && !trimmed.chars().any(char::is_whitespace)
                     && !trimmed[1..].contains('/');
-                self.slash_menu_open = open;
-                if open && self.slash_skills.is_empty() {
+                let trailing_tok = text
+                    .rsplit_once(char::is_whitespace)
+                    .map(|(_, tok)| tok)
+                    .unwrap_or(text.as_str());
+                let skill_open = trailing_tok.starts_with('$') && !trailing_tok[1..].contains('/');
+                self.skill_menu_open = skill_open;
+                if skill_open && self.slash_skills.is_empty() {
                     live_sync::queue_skills_hydration(self);
                 }
                 self.composer_draft = text;
             }
             UiV2Action::ExecuteSlash { command } => {
                 self.slash_menu_open = false;
-                self.composer_draft.clear();
+                self.skill_menu_open = false;
                 let trimmed = command.trim();
+                if trimmed.starts_with('$') && trimmed.len() > 1 && !trimmed[1..].contains('/') {
+                    let prefix = self
+                        .composer_draft
+                        .rfind(char::is_whitespace)
+                        .map(|idx| &self.composer_draft[..=idx])
+                        .unwrap_or("");
+                    let next_draft = format!("{prefix}{trimmed} ");
+                    self.composer_draft = next_draft.clone();
+                    patches.push(DomPatch::SetInputValue {
+                        selector: "#ha-composer-input".to_string(),
+                        value: next_draft,
+                    });
+                    return Ok(patches);
+                }
+                self.composer_draft.clear();
                 match trimmed {
                     "/compact" => {
                         if self.live_sync_enabled {
@@ -2680,15 +2704,6 @@ impl UiV2AppStore {
                         self.selected_mcp_servers.clear();
                         self.target_task_ref = None;
                         self.pending_images.clear();
-                    }
-                    other if other.starts_with('/') && other.len() > 1 && !other[1..].contains('/') => {
-                        let filled = format!("{other} ");
-                        self.composer_draft = filled.clone();
-                        patches.push(DomPatch::SetInputValue {
-                            selector: "#ha-composer-input".to_string(),
-                            value: filled,
-                        });
-                        return Ok(patches);
                     }
                     other => return Err(format!("未知 Slash 指令 `{other}`")),
                 }
@@ -2846,6 +2861,7 @@ impl UiV2AppStore {
                 }
                 self.composer_draft.clear();
                 self.slash_menu_open = false;
+                self.skill_menu_open = false;
                 let _decision = self.scroll_anchor.jump_to_bottom();
                 patches.push(DomPatch::SetInputValue {
                     selector: "#ha-composer-input".to_string(),
@@ -3450,26 +3466,36 @@ mod tests {
 
         store
             .apply_action(UiV2Action::ComposerInput {
-                text: "/grill".into(),
+                text: "/".into(),
             })
             .unwrap();
-        assert!(store.slash_menu_open);
+        assert!(store.slash_menu_open && !store.skill_menu_open);
+        let slash_html = crate::chips::composer_inject_chip::render_composer_dock_chip(&store).unwrap();
+        assert!(slash_html.contains("/compact"), "slash popup must list built-in /compact");
+        assert!(!slash_html.contains("grill-me"), "slash popup must not mix skills");
+
+        store
+            .apply_action(UiV2Action::ComposerInput {
+                text: "帮我用 $grill".into(),
+            })
+            .unwrap();
+        assert!(!store.slash_menu_open && store.skill_menu_open);
         let html = crate::chips::composer_inject_chip::render_composer_dock_chip(&store).unwrap();
-        assert!(html.contains("/grill-me"), "slash popup must list /grill-me");
-        assert!(!html.contains("/proj-check"), "query /grill must filter out /proj-check");
-        assert!(!html.contains("/hidden-bg"), "non-invocable skill must be hidden");
+        assert!(html.contains("$grill-me"), "dollar popup must list $grill-me");
+        assert!(!html.contains("$proj-check"), "query $grill must filter out $proj-check");
+        assert!(!html.contains("$hidden-bg"), "non-invocable skill must be hidden");
 
         let patches = store
             .apply_action(UiV2Action::ExecuteSlash {
-                command: "/grill-me".into(),
+                command: "$grill-me".into(),
             })
             .unwrap();
-        assert_eq!(store.composer_draft, "/grill-me ");
-        assert!(!store.slash_menu_open);
+        assert_eq!(store.composer_draft, "帮我用 $grill-me ");
+        assert!(!store.skill_menu_open);
         assert!(patches.iter().any(|p| matches!(
             p,
             DomPatch::SetInputValue { selector, value }
-            if selector == "#ha-composer-input" && value == "/grill-me "
+            if selector == "#ha-composer-input" && value == "帮我用 $grill-me "
         )));
     }
 }

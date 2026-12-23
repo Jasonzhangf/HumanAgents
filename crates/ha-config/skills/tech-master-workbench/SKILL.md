@@ -1,6 +1,8 @@
 ---
 name: tech-master-workbench
 description: 技术大师（TechMaster）内置总路由 Skill：按目标产物格式路由 REA、Craft Anything、Ghidra CLI、APK 逆向、二进制/动态插桩与本地 reverse-workbench，并执行证据优先的 Crack Anything 闭环。
+disable-model-invocation: false
+user-invocable: true
 ---
 
 # Tech Master Workbench

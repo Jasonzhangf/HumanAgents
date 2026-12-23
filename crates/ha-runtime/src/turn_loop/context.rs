@@ -678,16 +678,17 @@ impl KernelRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let raw_skills_scan = self.load_cached_workspace_instructions_scan(effective_cwd);
-        let read_triggered_skills_block =
-            |texts: &[&str], skip: &[&str]| -> Option<String> {
+        let load_skills_block =
+            |text: &str, seen: &mut std::collections::HashSet<String>| -> Option<String> {
                 let matched = ha_operators::context_op::extract_user_triggered_skills(
                     &raw_skills_scan.all_skills,
-                    texts,
+                    &[text],
                 );
                 let mut loaded: Vec<(&ha_operators::context_op::SkillSummaryItem, String)> =
                     Vec::new();
                 for skill in matched {
-                    if skip.iter().any(|n| n.eq_ignore_ascii_case(&skill.name)) {
+                    let key = skill.name.to_ascii_lowercase();
+                    if !seen.insert(key) {
                         continue;
                     }
                     let Ok(raw_body) = std::fs::read_to_string(&skill.path) else {
@@ -704,23 +705,10 @@ impl KernelRuntime {
                     loaded.iter().map(|(s, b)| (*s, b.as_str())).collect();
                 ha_operators::context_op::format_user_triggered_skills_block(&refs)
             };
-        let directive_triggered_names: Vec<String> = ha_operators::context_op::extract_user_triggered_skills(
-            &raw_skills_scan.all_skills,
-            &[snap.directive.as_str()],
-        )
-        .into_iter()
-        .map(|s| s.name.clone())
-        .collect();
-        let directive_skills_header: Option<String> = if !snap.directive.contains("<user-triggered-skills>") {
-            read_triggered_skills_block(&[snap.directive.as_str()], &[])
-        } else {
-            None
-        };
 
         let staged_snap_owned = if !snap.images.is_empty()
             || subagent_boot_briefing.is_some()
             || default_mcp_header.is_some()
-            || directive_skills_header.is_some()
         {
             let mut next = snap.clone();
             if !snap.images.is_empty() {
@@ -745,12 +733,6 @@ impl KernelRuntime {
                     next.directive.push_str("\n\n");
                 }
                 next.directive.push_str(&mcp_hdr);
-            }
-            if let Some(skills_hdr) = directive_skills_header {
-                if !next.directive.is_empty() {
-                    next.directive.push_str("\n\n");
-                }
-                next.directive.push_str(&skills_hdr);
             }
             Some(next)
         } else {
@@ -863,37 +845,39 @@ impl KernelRuntime {
             initial_images.extend(hydrated);
         }
 
-        let human_input_texts: Vec<String> = journal_entries
-            .iter()
-            .filter(|e| {
-                e.kind == "task.input"
-                    && e.data
-                        .get("isHumanOrigin")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false)
-            })
-            .filter_map(|e| e.data.get("text").and_then(Value::as_str).map(ToString::to_string))
-            .collect();
-        let human_input_refs: Vec<&str> = human_input_texts.iter().map(String::as_str).collect();
-        let skip_refs: Vec<&str> = directive_triggered_names.iter().map(String::as_str).collect();
-        let input_skills_block = if human_input_refs.is_empty() {
-            None
-        } else {
-            read_triggered_skills_block(&human_input_refs, &skip_refs)
-        };
+        // Append-only KV-cache-safe `$skill` injection: attach `<user-triggered-skills>` directly
+        // to the first User message mentioning each skill so earlier BP1/BP2/BP3/BP4 bytes never move.
+        let mut loaded_skills: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for msg in &mut assembled.messages {
+            if msg.role != MessageRole::User {
+                continue;
+            }
+            if msg.content.contains("<user-triggered-skills>") {
+                let mut rest = msg.content.as_str();
+                while let Some(idx) = rest.find("<skill name=\"") {
+                    rest = &rest[idx + "<skill name=\"".len()..];
+                    if let Some(end) = rest.find('"') {
+                        loaded_skills.insert(rest[..end].to_ascii_lowercase());
+                        rest = &rest[end + 1..];
+                    } else {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if let Some(block) = load_skills_block(&msg.content, &mut loaded_skills) {
+                if !msg.content.is_empty() {
+                    msg.content.push_str("\n\n");
+                }
+                msg.content.push_str(&block);
+            }
+        }
 
         let initial_prompt = if !initial_images.is_empty() {
-            let mut text = "[用户随消息附带的图片附件（标准多模态编码直传，仅本次请求附带一次，后续轮次以路径占位保留；如需再次查看可调用 read_image）]".to_string();
-            if let Some(block) = input_skills_block {
-                text.push_str("\n\n");
-                text.push_str(&block);
-            }
             Some(ha_operators::context_op::layers::TransientPrompt::Images {
-                text,
+                text: "[用户随消息附带的图片附件（标准多模态编码直传，仅本次请求附带一次，后续轮次以路径占位保留；如需再次查看可调用 read_image）]".to_string(),
                 images: initial_images,
             })
-        } else if let Some(block) = input_skills_block {
-            Some(ha_operators::context_op::layers::TransientPrompt::UserTriggeredSkills(block))
         } else {
             None
         };
@@ -935,7 +919,48 @@ impl KernelRuntime {
             let source_raw = entry.data.get("source").and_then(Value::as_str);
             let delivery_id_raw = entry.data.get("deliveryEventId").and_then(Value::as_str);
             let payload = match classify_board_delivery(source_raw, delivery_id_raw) {
-                None => PreloadedSwarmPayload::PlainText(text_fn()?.to_owned()),
+                None => {
+                    let mut text = text_fn()?.to_owned();
+                    let is_human = entry
+                        .data
+                        .get("isHumanOrigin")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if is_human && !text.contains("<user-triggered-skills>") && text.contains('$') {
+                        let task_cwd = self
+                            .read_state()
+                            .tasks
+                            .get(task_id)
+                            .and_then(|s| s.workspace_cwd.clone())
+                            .filter(|s| !s.trim().is_empty());
+                        let scan = self.load_cached_workspace_instructions_scan(task_cwd.as_deref());
+                        let matched = ha_operators::context_op::extract_user_triggered_skills(
+                            &scan.all_skills,
+                            &[text.as_str()],
+                        );
+                        let mut loaded: Vec<(&ha_operators::context_op::SkillSummaryItem, String)> =
+                            Vec::new();
+                        for skill in matched {
+                            if let Ok(raw_body) = std::fs::read_to_string(&skill.path) {
+                                let body = if raw_body.chars().count() > 16_384 {
+                                    raw_body.chars().take(16_384).collect::<String>()
+                                } else {
+                                    raw_body
+                                };
+                                loaded.push((skill, body));
+                            }
+                        }
+                        let refs: Vec<(&ha_operators::context_op::SkillSummaryItem, &str)> =
+                            loaded.iter().map(|(s, b)| (*s, b.as_str())).collect();
+                        if let Some(block) =
+                            ha_operators::context_op::format_user_triggered_skills_block(&refs)
+                        {
+                            text.push_str("\n\n");
+                            text.push_str(&block);
+                        }
+                    }
+                    PreloadedSwarmPayload::PlainText(text)
+                }
                 Some(ParsedBoardDelivery::Single { recipient, root, seq }) => {
                     let content = if source_raw == Some(SWARM_BOARD_INPUT) {
                         text_fn()?.to_owned()
@@ -1787,7 +1812,34 @@ mod image_staging_tests {
             .create_task(
                 ha_operators::task_ops::TaskCreateInput {
                     title: "Triggered".into(),
-                    directive: "/manual-check 帮我查一下".into(),
+                    directive: "$manual-check 帮我查一下".into(),
+                    project_id: Some(pid.clone()),
+                    creator_id: Some("user".into()),
+                    agent_key: Some(explicit_key.clone()),
+                    initial_owner: Some(explicit_key.clone()),
+                    workspace_cwd: Some(ws_root.display().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let (trig_msgs, _, trig_prompt) = rt
+            .assemble_turn_context(&triggered.task_id, &triggered, &explicit_key, ConsoleAgentRole::Explicit)
+            .unwrap();
+        assert!(
+            trig_msgs.iter().any(|m| m.content.contains("<user-triggered-skills>") && m.content.contains("MANUAL_SKILL_SENTINEL_XYZ")),
+            "triggered turn must inject <user-triggered-skills> body"
+        );
+        assert!(trig_prompt.is_none(), "skill injection must be append-only, not TransientPrompt");
+
+        // Multi-turn KV-cache safety: Turn 1 BP1/BP2/BP3 bytes stay identical when Turn 2 triggers $manual-check.
+        let slash_non_trig = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "SlashNotSkill".into(),
+                    directive: "/manual-check 第一轮问题".into(),
                     project_id: Some(pid),
                     creator_id: Some("user".into()),
                     agent_key: Some(explicit_key.clone()),
@@ -1800,13 +1852,26 @@ mod image_staging_tests {
             )
             .unwrap()
             .snapshot;
-        let (trig_msgs, _, _) = rt
-            .assemble_turn_context(&triggered.task_id, &triggered, &explicit_key, ConsoleAgentRole::Explicit)
+        let (before_msgs, _, _) = rt
+            .assemble_turn_context(&slash_non_trig.task_id, &slash_non_trig, &explicit_key, ConsoleAgentRole::Explicit)
             .unwrap();
-        assert!(
-            trig_msgs.iter().any(|m| m.content.contains("<user-triggered-skills>") && m.content.contains("MANUAL_SKILL_SENTINEL_XYZ")),
-            "triggered turn must inject <user-triggered-skills> body"
-        );
+        assert!(before_msgs.iter().all(|m| !m.content.contains("MANUAL_SKILL_SENTINEL_XYZ")));
+
+        rt.record_task_input(&slash_non_trig.task_id, "$manual-check 第二轮检查", "user_chat", None, &[], true)
+            .unwrap();
+        rt.record_task_input(&slash_non_trig.task_id, "$manual-check 第三轮重复提及", "user_chat", None, &[], true)
+            .unwrap();
+        let (after_msgs, _, after_prompt) = rt
+            .assemble_turn_context(&slash_non_trig.task_id, &slash_non_trig, &explicit_key, ConsoleAgentRole::Explicit)
+            .unwrap();
+        assert!(after_prompt.is_none());
+        assert_eq!(before_msgs[0].content, after_msgs[0].content, "BP1/BP2 system prompt must stay byte-identical");
+        assert_eq!(before_msgs[1].content, after_msgs[1].content, "BP3 first user turn must stay byte-identical");
+        let injected_count = after_msgs
+            .iter()
+            .filter(|m| m.content.contains("MANUAL_SKILL_SENTINEL_XYZ"))
+            .count();
+        assert_eq!(injected_count, 1, "skill body must be injected once on first mentioning turn only");
 
         drop(rt);
         let _ = std::fs::remove_dir_all(&root);

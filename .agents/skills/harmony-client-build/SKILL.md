@@ -1,6 +1,8 @@
 ---
 name: harmony-client-build
 description: 在 macOS 本机使用 DevEco Studio 编译、签名、校验、归档并安装 HumanAgent 鸿蒙客户端（clients/harmony / ai.humanagent.mobile）。修改 clients/harmony/、打包 .hap 或通过 hdc 部署鸿蒙真机时使用。
+disable-model-invocation: true
+user-invocable: true
 ---
 
 # HarmonyOS Client Build & Deploy（HumanAgent）

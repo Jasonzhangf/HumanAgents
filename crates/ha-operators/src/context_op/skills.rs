@@ -260,19 +260,6 @@ const FRONTMATTER_BOOL_LITERAL_TABLE: &[FrontmatterBoolLiteralRow] = &[
     FrontmatterBoolLiteralRow { raw: "false", value: false },
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BuiltinSlashCommandNameRow {
-    name: &'static str,
-}
-
-// @table:decisions object=BuiltinSlashCommandName module=context_op
-const BUILTIN_SLASH_COMMAND_NAME_TABLE: &[BuiltinSlashCommandNameRow] = &[
-    BuiltinSlashCommandNameRow { name: "new" },
-    BuiltinSlashCommandNameRow { name: "clear" },
-    BuiltinSlashCommandNameRow { name: "compact" },
-    BuiltinSlashCommandNameRow { name: "side" },
-];
-
 fn parse_frontmatter_bool(raw: &str) -> Option<bool> {
     let norm = raw.trim().trim_matches('"').trim_matches('\'').to_ascii_lowercase();
     appsdk_table_engine::find_rule(FRONTMATTER_BOOL_LITERAL_TABLE, |r| r.raw == norm)
@@ -336,9 +323,7 @@ pub fn parse_skill_frontmatter_metadata(raw: &str) -> SkillFrontmatterMeta {
 
 fn normalize_skill_trigger_token(token: &str) -> Option<String> {
     let trimmed = token.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '"' | '\'' | '`'));
-    let after_prefix = trimmed
-        .strip_prefix('/')
-        .or_else(|| trimmed.strip_prefix('$'))?;
+    let after_prefix = trimmed.strip_prefix('$')?;
     let cleaned = after_prefix.trim_end_matches(|c: char| {
         matches!(c, ',' | '.' | ':' | ';' | '!' | '?' | '，' | '。' | '：' | '；' | '！' | '？' | '、')
     });
@@ -346,12 +331,7 @@ fn normalize_skill_trigger_token(token: &str) -> Option<String> {
         logic::not(cleaned.is_empty()),
         logic::not(cleaned.contains('/')),
     );
-    let lower = cleaned.to_ascii_lowercase();
-    let is_builtin = appsdk_table_engine::find_rule(BUILTIN_SLASH_COMMAND_NAME_TABLE, |r| r.name == lower)
-        .ok()
-        .flatten()
-        .is_some();
-    logic::and(valid, logic::not(is_builtin)).then_some(lower)
+    valid.then(|| cleaned.to_ascii_lowercase())
 }
 
 pub fn extract_user_triggered_skills<'a>(

@@ -1,6 +1,8 @@
 ---
 name: provider-config-orchestrator
 description: 内置 Provider 统一配置技能：配置本机与远程节点（Remote Agent）的 Provider 池、角色路由、使用策略（协议/模型/思考档位/备用切换/探针验证），并强制执行跨机 Tailscale IP 路由规则避免内网不通。
+disable-model-invocation: true
+user-invocable: true
 ---
 
 # Provider Config Orchestrator（本地与远程 Agent Provider 统一配置指南）

@@ -1,6 +1,8 @@
 ---
 name: user-presentation
 description: 交互 Agent 与 CEO 的用户交互温度、无界会话排版、跨端文件深链接卡片、富交付渲染（Table / Mermaid / MD 页内渲染 / HTML 桌面弹窗与手机浏览器分流）与右侧纵向 Checkpoint 记录规范。
+disable-model-invocation: false
+user-invocable: false
 ---
 
 # 交互 Agent 用户呈现与沟通规范（温暖平视 + 富交付渲染 + 跨端深链接）

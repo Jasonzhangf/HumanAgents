@@ -1,6 +1,8 @@
 ---
 name: ceo-explicit-routing
 description: CEO 与显式 Agent 的接单、项目核查与跨项目 Ticket 路由规范。
+disable-model-invocation: true
+user-invocable: true
 ---
 
 # CEO & Explicit Routing Skill
