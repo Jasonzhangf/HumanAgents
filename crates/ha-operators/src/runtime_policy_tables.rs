@@ -2,6 +2,7 @@
 //! Runtime modules keep only IO/state binding and look up decisions here.
 
 use appsdk_table_engine::find_rule;
+use pipeline_runtime::operators::parse_gate;
 use ha_types::{
     AgentNode, AgentRuntimeStatus, ConsoleAgentRole, ManagedExecKind, ManagedExecStatus, MessageRole,
     PatrolScheduleKind, SubagentRole,
@@ -1072,27 +1073,6 @@ const PROMPT_OVERRIDE_RENDER_TABLE: &[PromptOverrideRenderRule] = &[
     },
 ];
 
-fn expand_template_placeholders(template: &str, values: &[(&str, &str)]) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut rest = template;
-    while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
-        let after_open = &rest[open + 1..];
-        if let Some(close) = after_open.find('}') {
-            let key = &after_open[..close];
-            if let Some((_, value)) = values.iter().find(|(name, _)| *name == key) {
-                out.push_str(value);
-                rest = &after_open[close + 1..];
-                continue;
-            }
-        }
-        out.push('{');
-        rest = after_open;
-    }
-    out.push_str(rest);
-    out
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn render_prompt_override_prompt(
     mode: PromptOverrideMode,
@@ -1109,7 +1089,7 @@ pub fn render_prompt_override_prompt(
     .expect("PROMPT_OVERRIDE_RENDER_TABLE rows must be unique")
     .expect("PROMPT_OVERRIDE_RENDER_TABLE covers every prompt override mode")
     .template;
-    expand_template_placeholders(
+    parse_gate::render_template(
         template,
         &[
             ("base_prompt", base_prompt),
@@ -1119,10 +1099,12 @@ pub fn render_prompt_override_prompt(
             ("header", header),
         ],
     )
+    .expect("static prompt override placeholder keys are unique")
 }
 
 pub fn hot_override_builtin_source_hint(kind: HotOverrideKind, id: &str) -> String {
-    hot_override_kind_rule(kind).source_hint.replace("{id}", id)
+    parse_gate::render_template(hot_override_kind_rule(kind).source_hint, &[("id", id)])
+        .expect("static hot override source hint placeholder keys are unique")
 }
 
 pub fn parse_hot_override_kind(raw: &str) -> Option<HotOverrideKind> {
@@ -1265,7 +1247,8 @@ pub fn managed_exec_kind_label(kind: ManagedExecKind, device: Option<&str>) -> S
     .expect("MANAGED_EXEC_KIND_LABEL_TABLE kinds must be unique")
     .expect("MANAGED_EXEC_KIND_LABEL_TABLE covers every managed exec kind")
     .template;
-    template.replace("{device}", device.unwrap_or("unknown"))
+    parse_gate::render_template(template, &[("device", device.unwrap_or("unknown"))])
+        .expect("static managed exec label placeholder keys are unique")
 }
 
 struct EvolutionStatusLabelRule {

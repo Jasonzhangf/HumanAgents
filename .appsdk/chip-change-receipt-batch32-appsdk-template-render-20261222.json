@@ -1,0 +1,70 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch32-appsdk-template-render-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-APPSDK-TEMPLATE-RENDER-BATCH32",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/ha-operators/src/fsm/task_fsm_op.rs",
+    "crates/ha-operators/src/runtime_policy_tables.rs",
+    "crates/ha-operators/tests/batch32_appsdk_template_render_whitebox.rs",
+    "crates/ha-server/src/daemon/service_install.rs",
+    "tests/release/batch28-absorb-appsdk-media-diff.test.mjs",
+    "tests/release/batch32-appsdk-template-render.test.mjs",
+    "tests/release/z3d-absorb-appsdk-v0-1-0032-operators.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch32_appsdk_template_render_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "nder-20261222/crates/ha-compile-gate)\n   Compiling ha-types v0.1.0 (/Volumes/extension/worktrees/humanagent/batch32-appsdk-template-render-20261222/crates/ha-types)\n   Compiling ha-config v0.1.0 (/Volumes/extension/worktrees/humanagent/batch32-appsdk-template-render-20261222/crates/ha-config)\n   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/batch32-appsdk-template-render-20261222/crates/ha-operators)\n   Compiling ha-store v0.1.0 (/Volumes/extension/worktrees/humanagent/batch32-appsdk-template-render-20261222/crates/ha-store)\nerror[E0432]: unresolved import `pipeline_runtime::operators::parse_gate::render_template`\n --> crates/ha-operators/tests/batch32_appsdk_template_render_whitebox.rs:1:5\n  |\n1 | use pipeline_runtime::operators::parse_gate::render_template;\n  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^---------------\n  |                                              |\n  |                                              no `render_template` in `ontology::operators::parse_gate`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"batch32_appsdk_template_render_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-23T03:53:44Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/batch32-appsdk-template-render.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "utionStatus) -> &'static str {\n        appsdk_table_engine::find_rule(EVOLUTION_STATUS_LABEL_TABLE, |rule| rule.status == status)\n            .expect(\"EVOLUTION_STATUS_LABEL_TABLE statuses must be unique\")\n            .expect(\"EVOLUTION_STATUS_LABEL_TABLE covers every evolution status\")\n            .label\n    }\n    \n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/batch32-appsdk-template-render-20261222/tests/release/batch32-appsdk-template-render.test.mjs:24:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n    Test.postRun (node:internal/test_runner/test:1173:19)\n    Test.run (node:internal/test_runner/test:1101:12)\n    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)\n  ...\n# Subtest: batch 32: strict table audit remains at zero errors/warnings\nok 3 - batch 32: strict table audit remains at zero errors/warnings\n  ---\n  duration_ms: 2261.360458\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 1\n# fail 2\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2343.207584\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T03:53:46Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch32_appsdk_template_render_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest appsdk_template_renderer_is_pinned_and_single_pass ... ok\ntest server_daemon_permission_message_delegates_to_appsdk_renderer ... ok\ntest humanagent_template_expansions_delegate_to_appsdk_renderer ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/batch32_appsdk_template_render_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch32_appsdk_template_render_whitebox-d52086822b90630a)\n",
+    "ran_at": "2026-12-23T03:54:40Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/batch32-appsdk-template-render.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 32: HumanAgent consumes AppSDK v0.1.0039 render_template\nok 1 - batch 32: HumanAgent consumes AppSDK v0.1.0039 render_template\n  ---\n  duration_ms: 0.963375\n  type: 'test'\n  ...\n# Subtest: batch 32: template expansion call sites use shared render_template\nok 2 - batch 32: template expansion call sites use shared render_template\n  ---\n  duration_ms: 0.505709\n  type: 'test'\n  ...\n# Subtest: batch 32: strict table audit remains at zero errors/warnings\nok 3 - batch 32: strict table audit remains at zero errors/warnings\n  ---\n  duration_ms: 2214.017125\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2292.521208\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T03:54:43Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 646,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 282,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T03:54:45Z",
+  "bug_bound_at": "2026-12-23T03:53:58Z",
+  "verified_at": "2026-12-23T03:54:45Z"
+}

@@ -7,11 +7,11 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
-test("batch 28: HumanAgent pins AppSDK v0.1.0033 shared media/diff operators", () => {
+test("batch 28: HumanAgent pins AppSDK v0.1.0039 shared media/diff operators", () => {
   const cargo = readFileSync(path.join(repoRoot, "Cargo.toml"), "utf8");
-  assert.match(cargo, /rev = "4985ac6c2c6f74d959a81a63914fefacba28cf42"/);
+  assert.match(cargo, /rev = "ad940f9e7dd670c61e4a10014283d3390d2f5737"/);
   const lock = readFileSync(path.join(repoRoot, "Cargo.lock"), "utf8");
-  assert.match(lock, /#4985ac6c2c6f74d959a81a63914fefacba28cf42/);
+  assert.match(lock, /#ad940f9e7dd670c61e4a10014283d3390d2f5737/);
   assert.doesNotMatch(cargo, /a4a1333a4bc91a554e15b3fa838bc01d2b37b4e5/);
   assert.doesNotMatch(lock, /a4a1333a4bc91a554e15b3fa838bc01d2b37b4e5/);
 });

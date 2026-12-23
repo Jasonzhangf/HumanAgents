@@ -461,7 +461,11 @@ pub fn activate_daemon_permission(data_root: &Path, id: &str) -> Result<Value, S
         }
     }
 
-    let message = spec.message_template.replace("{target}", &reveal_target);
+    let message = pipeline_runtime::operators::parse_gate::render_template(
+        spec.message_template,
+        &[("target", &reveal_target)],
+    )
+    .map_err(|err| format!("invalid daemon permission message template: {err}"))?;
     Ok(json!({
         "ok": true,
         "id": id,
