@@ -1,0 +1,74 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/remove-artificial-request-budgets-20261223",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1223-REMOVE-ARTIFICIAL-REQUEST-BUDGETS",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "appsdk/chip-change-receipt-remove-artificial-request-budgets-20261223.json",
+    "crates/ha-config/prompts/items/role_ceo.md",
+    "crates/ha-config/prompts/items/role_explicit.md",
+    "crates/ha-config/prompts/items/role_reviewer.md",
+    "crates/ha-config/prompts/items/user_relation_explicit_ceo.md",
+    "crates/ha-config/src/lib.rs",
+    "crates/ha-config/src/role_budget_table.rs",
+    "crates/ha-config/src/schema.rs",
+    "crates/ha-config/tests/prompt_kernel_and_role_budget_tables.rs",
+    "crates/ha-operators/src/tool_ops/vdag_op.rs",
+    "crates/ha-operators/tests/no_artificial_request_budgets_whitebox.rs",
+    "crates/ha-runtime/src/turn_loop/tool_exec.rs",
+    "tests/release/no-artificial-request-budgets.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "RUSTUP_HOME=/Users/fanzhang/.rustup CARGO_HOME=/Users/fanzhang/.cargo /Users/fanzhang/.cargo/bin/cargo test --offline -p ha-operators --test no_artificial_request_budgets_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest runtime_enforces_only_standard_context_and_max_token_limits_without_artificial_request_caps ... FAILED\n\nfailures:\n\n---- runtime_enforces_only_standard_context_and_max_token_limits_without_artificial_request_caps stdout ----\n\nthread 'runtime_enforces_only_standard_context_and_max_token_limits_without_artificial_request_caps' (82376156) panicked at crates/ha-operators/tests/no_artificial_request_budgets_whitebox.rs:15:9:\nassertion `left == right` failed: role `reviewer` must not impose artificial max_tool_calls request cap\n  left: 10\n right: 18446744073709551615\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    runtime_enforces_only_standard_context_and_max_token_limits_without_artificial_request_caps\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "warning: unused imports: `CheckpointData`, `ConsoleAgentRole`, `ModelMessage`, and `SubagentRole`\n --> crates/ha-operators/src/context_op/mod.rs:2:16\n  |\n2 | use ha_types::{CheckpointData, ConsoleAgentRole, ModelMessage, SubagentRole};\n  |                ^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^  ^^^^^^^^^^^^\n  |\n  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-operators` (lib) generated 1 warning (run `cargo fix --lib -p ha-operators` to apply 1 suggestion)\n   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/remove-artificial-request-budgets-20261223/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.66s\n     Running tests/no_artificial_request_budgets_whitebox.rs (target/debug/deps/no_artificial_request_budgets_whitebox-4f8b5c51a5a79ff7)\nerror: test failed, to rerun pass `-p ha-operators --test no_artificial_request_budgets_whitebox`\n",
+    "ran_at": "2026-12-23T12:18:39Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/no-artificial-request-budgets.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": " and prompts contain zero artificial request budget caps while keeping context and max_tokens limits\nnot ok 1 - runtime config, tool loop, and prompts contain zero artificial request budget caps while keeping context and max_tokens limits\n  ---\n  duration_ms: 1.145\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/remove-artificial-request-budgets-20261223/tests/release/no-artificial-request-budgets.test.mjs:10:1'\n  failureType: 'testCodeFailure'\n  error: 'ROLE_TURN_BUDGET_POLICY_TABLE must not enforce Hard artificial request/call truncation'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/remove-artificial-request-budgets-20261223/tests/release/no-artificial-request-budgets.test.mjs:15:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 88.533167\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T12:18:39Z"
+  },
+  "whitebox_green": {
+    "cmd": "RUSTUP_HOME=/Users/fanzhang/.rustup CARGO_HOME=/Users/fanzhang/.cargo /Users/fanzhang/.cargo/bin/cargo test --offline -p ha-operators --test no_artificial_request_budgets_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest runtime_enforces_only_standard_context_and_max_token_limits_without_artificial_request_caps ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s\n\n",
+    "stderr_tail": "warning: unused imports: `CheckpointData`, `ConsoleAgentRole`, `ModelMessage`, and `SubagentRole`\n --> crates/ha-operators/src/context_op/mod.rs:2:16\n  |\n2 | use ha_types::{CheckpointData, ConsoleAgentRole, ModelMessage, SubagentRole};\n  |                ^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^  ^^^^^^^^^^^^\n  |\n  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-operators` (lib) generated 1 warning (run `cargo fix --lib -p ha-operators` to apply 1 suggestion)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s\n     Running tests/no_artificial_request_budgets_whitebox.rs (target/debug/deps/no_artificial_request_budgets_whitebox-4f8b5c51a5a79ff7)\n",
+    "ran_at": "2026-12-23T12:24:07Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/no-artificial-request-budgets.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: runtime config, tool loop, and prompts contain zero artificial request budget caps while keeping context and max_tokens limits\nok 1 - runtime config, tool loop, and prompts contain zero artificial request budget caps while keeping context and max_tokens limits\n  ---\n  duration_ms: 1.195333\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 81.125667\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T12:24:07Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 647,
+    "circuits": 143,
+    "chips": 309,
+    "registered_chips": 149,
+    "circuit_pure_files": 156,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 233,
+    "sealed_refs": 8,
+    "indexed_files": 279,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T12:24:10Z",
+  "bug_bound_at": "2026-12-23T12:18:39Z",
+  "verified_at": "2026-12-23T12:24:10Z"
+}

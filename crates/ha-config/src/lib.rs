@@ -374,7 +374,7 @@ mod tests {
         let zero = load("[execution]\ncompact_keep_recent_steps = 0\n");
         let custom = load("[execution]\ncompactKeepRecentSteps = 7\ncheckpointIntervalSteps = 30\n");
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(defaults["checkpointIntervalSteps"], 100);
+        assert_eq!(defaults["checkpointIntervalSteps"], 0);
         assert_eq!(defaults["compactThresholdPercent"], 90);
         assert_eq!(defaults["compactKeepRecentSteps"], 20);
         assert_eq!(zero["compactKeepRecentSteps"], 0);

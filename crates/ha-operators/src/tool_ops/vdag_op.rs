@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const MAX_VDAG_NODES: usize = 16;
+pub const MAX_VDAG_NODES: usize = usize::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HighDensityOpLoweringRow {
@@ -370,12 +370,6 @@ impl VdagStepRecord {
 pub fn plan_vdag_topological_waves(nodes: &[VdagNodeSpec]) -> Result<Vec<Vec<usize>>, String> {
     if nodes.is_empty() {
         return Err("vdag.exec requires a non-empty `nodes` array".to_string());
-    }
-    if nodes.len() > MAX_VDAG_NODES {
-        return Err(format!(
-            "vdag.exec supports at most {MAX_VDAG_NODES} nodes per single-turn graph (got {})",
-            nodes.len()
-        ));
     }
 
     let mut id_to_idx: BTreeMap<&str, usize> = BTreeMap::new();

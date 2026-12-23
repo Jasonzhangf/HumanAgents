@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 pub const DEFAULT_CONTEXT_WINDOW_TOKENS: usize = 262_144;
 pub const DEFAULT_COMPACT_THRESHOLD_PERCENT: usize = 90;
-pub const DEFAULT_CHECKPOINT_INTERVAL_STEPS: usize = 100;
+pub const DEFAULT_CHECKPOINT_INTERVAL_STEPS: usize = 0;
 pub const DEFAULT_COMPACT_KEEP_RECENT_STEPS: usize = 20;
 pub const DEFAULT_GLOBAL_MAX_CONCURRENCY: usize = 32;
 pub const DEFAULT_PROJECT_HIGH_CONCURRENCY: bool = true;

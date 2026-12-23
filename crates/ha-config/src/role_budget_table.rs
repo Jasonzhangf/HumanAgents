@@ -1,12 +1,14 @@
-//! Single authoritative role turn-budget policy table shared by the kernel tool gate
-//! and compile-time prompt rendering in `ha-config/build.rs`.
+//! Single authoritative role turn-scope policy table shared by compile-time prompt rendering.
+//!
+//! Runtime execution imposes ZERO artificial request or tool-call count ceilings (`max_tool_calls = usize::MAX`);
+//! model execution is bounded strictly by standard context window limits and `max_tokens`.
 
-/// Enforcement mode for a role turn budget row.
+/// Enforcement mode for a role turn policy row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoleBudgetEnforcement {
-    /// Kernel truncates/denies tool calls above `max_tool_calls`.
+    /// Legacy variant retained for type compatibility; never used to artificially truncate requests.
     Hard,
-    /// Kernel records the over-budget event and keeps the prompt guidance.
+    /// Non-blocking scope guidance only (zero runtime request/tool-call truncation).
     Soft,
 }
 
@@ -29,30 +31,30 @@ pub const ROLE_TURN_BUDGET_POLICY_TABLE: &[RoleTurnBudgetPolicyRule] = &[
         role: "reviewer",
         subagent_role: Some("reviewer"),
         task_kind: None,
-        max_tool_calls: 10,
+        max_tool_calls: usize::MAX,
         max_changed_files: 0,
-        soft_warn_at: 8,
-        enforcement: RoleBudgetEnforcement::Hard,
-        prompt_token: Some("{{ROLE_BUDGET_REVIEWER_MAX_TOOL_CALLS}}"),
+        soft_warn_at: usize::MAX,
+        enforcement: RoleBudgetEnforcement::Soft,
+        prompt_token: None,
     },
     RoleTurnBudgetPolicyRule {
         role: "explicit",
         subagent_role: None,
         task_kind: Some("qa"),
-        max_tool_calls: 3,
+        max_tool_calls: usize::MAX,
         max_changed_files: 0,
-        soft_warn_at: 2,
-        enforcement: RoleBudgetEnforcement::Hard,
-        prompt_token: Some("{{ROLE_BUDGET_EXPLICIT_QA_MAX_TOOL_CALLS}}"),
+        soft_warn_at: usize::MAX,
+        enforcement: RoleBudgetEnforcement::Soft,
+        prompt_token: None,
     },
     RoleTurnBudgetPolicyRule {
         role: "explicit",
         subagent_role: None,
         task_kind: Some("micro_edit"),
-        max_tool_calls: 3,
+        max_tool_calls: usize::MAX,
         max_changed_files: 2,
-        soft_warn_at: 2,
-        enforcement: RoleBudgetEnforcement::Hard,
+        soft_warn_at: usize::MAX,
+        enforcement: RoleBudgetEnforcement::Soft,
         prompt_token: Some("{{ROLE_BUDGET_EXPLICIT_MICRO_EDIT_MAX_FILES}}"),
     },
     RoleTurnBudgetPolicyRule {
@@ -67,7 +69,7 @@ pub const ROLE_TURN_BUDGET_POLICY_TABLE: &[RoleTurnBudgetPolicyRule] = &[
     },
 ];
 
-/// Look up the most specific matching role budget row for the runtime tool gate.
+/// Look up the most specific matching role policy row.
 pub fn lookup_role_turn_budget(
     role: &str,
     subagent_role: Option<&str>,
@@ -97,13 +99,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reviewer_and_explicit_budgets_are_pinned_to_prompt_tokens() {
+    fn role_turn_budget_imposes_zero_artificial_request_caps() {
         let reviewer = lookup_role_turn_budget("reviewer", Some("reviewer"), None);
-        assert_eq!(reviewer.max_tool_calls, 10);
-        assert_eq!(reviewer.prompt_token, Some("{{ROLE_BUDGET_REVIEWER_MAX_TOOL_CALLS}}"));
+        assert_eq!(reviewer.max_tool_calls, usize::MAX);
+        assert_eq!(reviewer.enforcement, RoleBudgetEnforcement::Soft);
         let qa = lookup_role_turn_budget("explicit", None, Some("qa"));
-        assert_eq!(qa.max_tool_calls, 3);
+        assert_eq!(qa.max_tool_calls, usize::MAX);
+        assert_eq!(qa.enforcement, RoleBudgetEnforcement::Soft);
         let edit = lookup_role_turn_budget("explicit", None, Some("micro_edit"));
+        assert_eq!(edit.max_tool_calls, usize::MAX);
         assert_eq!(edit.max_changed_files, 2);
+        assert_eq!(edit.enforcement, RoleBudgetEnforcement::Soft);
     }
 }
