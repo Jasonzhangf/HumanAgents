@@ -7,9 +7,9 @@ import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const TARGETS = [
-  'crates/ha-operators/src/project_center_op/dead_upstream.rs',
-  'crates/ha-operators/src/project_center_op/overview_priority.rs',
-  'crates/ha-operators/src/project_center_op/swarm_wake.rs',
+  'crates/ha-operators/src/subjects/s11_project_center/project_center_op/dead_upstream.rs',
+  'crates/ha-operators/src/subjects/s11_project_center/project_center_op/overview_priority.rs',
+  'crates/ha-operators/src/subjects/s11_project_center/project_center_op/swarm_wake.rs',
   'crates/ha-operators/src/fsm/memory_approval_fsm_op.rs',
 ];
 

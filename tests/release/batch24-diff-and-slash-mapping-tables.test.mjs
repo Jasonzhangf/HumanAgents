@@ -9,7 +9,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 
 test("batch 24: workspace diff status mapping is table-driven", () => {
   const checkpoint = readFileSync(
-    path.join(repoRoot, "crates/ha-operators/src/checkpoint_tree_op.rs"),
+    path.join(repoRoot, "crates/ha-operators/src/subjects/s5_turn_context_plan/checkpoint_tree_op.rs"),
     "utf8",
   );
   assert.match(checkpoint, /keyed_diff_status_letter\(\s*entry\.kind,\s*current_deleted,?\s*\)/s);
@@ -21,7 +21,7 @@ test("batch 24: workspace diff status mapping is table-driven", () => {
 
 test("batch 24: session/chat slash command mapping is table-driven", () => {
   const intakeOp = readFileSync(
-    path.join(repoRoot, "crates/ha-operators/src/intake_op.rs"),
+    path.join(repoRoot, "crates/ha-operators/src/subjects/s6_escalation_intake/intake_op.rs"),
     "utf8",
   );
   assert.match(intakeOp, /@table:decisions .*object=SessionSlashCommand/);
@@ -49,7 +49,7 @@ test("batch 24: QQ slash command mapping is table-driven", () => {
   assert.match(qqbotOp, /pub fn qqbot_slash_command_for_kind\(/);
 
   const qqbot = readFileSync(
-    path.join(repoRoot, "crates/ha-runtime/src/qqbot.rs"),
+    path.join(repoRoot, "crates/ha-plugins/src/qqbot.rs"),
     "utf8",
   );
   assert.match(qqbot, /qqbot_slash_command_for_kind\(kind\)/);

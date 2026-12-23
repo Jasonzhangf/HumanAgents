@@ -1,4 +1,5 @@
-use super::*;
+use crate::subjects::s5_turn_context_plan::context_op::*;
+use crate::context_op_browser_probe::*;
 
 /// Single-source-of-truth scanner for global/project `AGENTS.md` and `skills/*/SKILL.md`
 /// used by both model prompt assembly (`load_workspace_instructions`) and `/api/debug/context`.

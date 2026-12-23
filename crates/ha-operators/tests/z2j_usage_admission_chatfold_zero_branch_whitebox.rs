@@ -18,9 +18,9 @@ fn source(rel: &str) -> String {
 #[test]
 fn z2j_target_files_declare_circuit_pure_headers() {
     for rel in [
-        "src/subjects/s7_usage_telemetry_plan.rs",
+        "src/subjects/s7_telemetry/s7_usage_telemetry_plan.rs",
         "src/subjects/s4_execution/create_admission.rs",
-        "src/subjects/s11_runtime_projection_plan/chat_fold.rs",
+        "src/subjects/s11_projection/s11_runtime_projection_plan/chat_fold.rs",
     ] {
         assert!(
             source(rel).lines().next().unwrap_or("") == "// @chip:circuit-pure",

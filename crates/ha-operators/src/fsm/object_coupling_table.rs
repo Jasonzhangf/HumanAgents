@@ -948,6 +948,7 @@ pub enum AnomalyEscalationFallback {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnomalyEscalationFallbackRule {
     pub has_valid_creator: Option<bool>,
+    pub parent_cannot_wake: Option<bool>,
     pub is_anomaly_bucket: Option<bool>,
     pub holder_is_target_explicit: Option<bool>,
     pub fallback: AnomalyEscalationFallback,
@@ -957,18 +958,28 @@ pub struct AnomalyEscalationFallbackRule {
 pub const ANOMALY_ESCALATION_FALLBACK_TABLE: &[AnomalyEscalationFallbackRule] = &[
     AnomalyEscalationFallbackRule {
         has_valid_creator: Some(true),
+        parent_cannot_wake: None,
         is_anomaly_bucket: None,
         holder_is_target_explicit: None,
         fallback: AnomalyEscalationFallback::UseCreator,
     },
     AnomalyEscalationFallbackRule {
         has_valid_creator: Some(false),
+        parent_cannot_wake: Some(true),
+        is_anomaly_bucket: None,
+        holder_is_target_explicit: None,
+        fallback: AnomalyEscalationFallback::EscalateProjectExplicit,
+    },
+    AnomalyEscalationFallbackRule {
+        has_valid_creator: Some(false),
+        parent_cannot_wake: None,
         is_anomaly_bucket: Some(true),
         holder_is_target_explicit: Some(false),
         fallback: AnomalyEscalationFallback::EscalateProjectExplicit,
     },
     AnomalyEscalationFallbackRule {
         has_valid_creator: None,
+        parent_cannot_wake: None,
         is_anomaly_bucket: None,
         holder_is_target_explicit: None,
         fallback: AnomalyEscalationFallback::None,
@@ -977,6 +988,7 @@ pub const ANOMALY_ESCALATION_FALLBACK_TABLE: &[AnomalyEscalationFallbackRule] = 
 
 pub fn resolve_anomaly_escalation_fallback(
     has_valid_creator: bool,
+    parent_cannot_wake: bool,
     is_anomaly_bucket: bool,
     holder_is_target_explicit: bool,
 ) -> AnomalyEscalationFallback {
@@ -986,6 +998,7 @@ pub fn resolve_anomaly_escalation_fallback(
         |__r| {
             let r = *__r;
             matches_opt(r.has_valid_creator, has_valid_creator)
+                && matches_opt(r.parent_cannot_wake, parent_cannot_wake)
                 && matches_opt(r.is_anomaly_bucket, is_anomaly_bucket)
                 && matches_opt(r.holder_is_target_explicit, holder_is_target_explicit)
         },

@@ -57,8 +57,8 @@ fn z2a_target_files_declare_circuit_pure_header_and_zero_sdk_ops_drift() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     for rel in [
         "src/subjects/s4_execution/close_turn.rs",
-        "src/subjects/s8_design_lifecycle.rs",
-        "src/subjects/s5_terminal_review_plan.rs",
+        "src/subjects/s8_knowledge_design/s8_design_lifecycle.rs",
+        "src/subjects/s5_turn_verification/s5_terminal_review_plan.rs",
     ] {
         let src = std::fs::read_to_string(manifest_dir.join(rel)).expect(rel);
         assert!(

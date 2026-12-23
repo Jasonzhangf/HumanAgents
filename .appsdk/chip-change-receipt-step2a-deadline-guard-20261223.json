@@ -1,0 +1,66 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/step2-watchdog-ablation-20261223",
+  "phase": "verified_green",
+  "bug_id": "BUG-STEP2A-WATCHDOG-RESCUE-TO-DEADLINE-GUARD",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-config/src/chip_registry.rs",
+    "crates/ha-config/src/env_tuning_table.rs",
+    "crates/ha-operators/src/fsm/deadline_guard_op.rs",
+    "crates/ha-operators/src/fsm/object_coupling_table.rs",
+    "crates/ha-operators/src/subjects/s7_patrol_telemetry.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "bash -lc 'test -f crates/ha-operators/src/fsm/deadline_guard_op.rs'",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T10:02:08Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/step2a-deterministic-deadline-guard.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "Could not find 'tests/release/step2a-deterministic-deadline-guard.test.mjs'\n",
+    "ran_at": "2026-12-23T10:02:08Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators deadline_guard --lib && CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --lib task_lifecycle::tests::step2a_tail_child_settles_flushes_pending_coalesced_parent_wake && CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime --test step2a_liveness_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest fsm::deadline_guard_op::tests::deadline_guard_actions_are_bounded_and_fail_closed ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 546 filtered out; finished in 0.00s\n\n\nrunning 1 test\ntest task_lifecycle::tests::step2a_tail_child_settles_flushes_pending_coalesced_parent_wake ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.05s\n\n\nrunning 5 tests\ntest handoff_ready_for_review_directly_wakes_target_owner ... ok\ntest cross_project_ticket_creation_wakes_receiver_without_watchdog ... ok\ntest stop_task_wakes_dependent_to_visible_failed_state ... ok\ntest parent_closed_child_completion_escalates_to_project_explicit ... ok\ntest terminal_close_wakes_created_waiting_dag_dependent ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s\n\n",
+    "stderr_tail": "t/debug/deps/ha_runtime-d98688a56045b1c2)\nwarning: associated function `is_provider_circuit_open_in_state` is never used\n   --> crates/ha-runtime/src/provider_health.rs:390:19\n    |\n116 | impl KernelRuntime {\n    | ------------------ associated function in this implementation\n...\n390 |     pub(crate) fn is_provider_circuit_open_in_state(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: methods `record_task_input` and `wake_task_with_input_with_source` are never used\n   --> crates/ha-runtime/src/task_lifecycle/transitions.rs:223:19\n    |\n 31 | impl KernelRuntime {\n    | ------------------ methods in this implementation\n...\n223 |     pub(crate) fn record_task_input(\n    |                   ^^^^^^^^^^^^^^^^^\n...\n365 |     pub(crate) fn wake_task_with_input_with_source(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 2 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/step2a_liveness_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/step2a_liveness_blackbox-067b8c8ab27367bb)\n",
+    "ran_at": "2026-12-23T10:32:45Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/step2a-deterministic-deadline-guard.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "Subtest: step 2A: watchdog loop is deadline-only with no background rescue sweeps\nok 1 - step 2A: watchdog loop is deadline-only with no background rescue sweeps\n  ---\n  duration_ms: 1.1935\n  type: 'test'\n  ...\n# Subtest: step 2A: deadline policy is finite table-driven with no rescue action\nok 2 - step 2A: deadline policy is finite table-driven with no rescue action\n  ---\n  duration_ms: 0.438959\n  type: 'test'\n  ...\n# Subtest: step 2A: ReadyForReview continuation is event-driven at settle and handoff\nok 3 - step 2A: ReadyForReview continuation is event-driven at settle and handoff\n  ---\n  duration_ms: 0.746667\n  type: 'test'\n  ...\n# Subtest: step 2A: background rescue engines are physically removed and only explicit diagnostics remain\nok 4 - step 2A: background rescue engines are physically removed and only explicit diagnostics remain\n  ---\n  duration_ms: 0.626209\n  type: 'test'\n  ...\n# Subtest: step 2A: five forward liveness edges are welded without watchdog\nok 5 - step 2A: five forward liveness edges are welded without watchdog\n  ---\n  duration_ms: 2.134083\n  type: 'test'\n  ...\n1..5\n# tests 5\n# suites 0\n# pass 5\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 83.956209\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T10:32:45Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 639,
+    "circuits": 143,
+    "chips": 309,
+    "registered_chips": 149,
+    "circuit_pure_files": 156,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 225,
+    "sealed_refs": 8,
+    "indexed_files": 278,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T10:32:48Z",
+  "bug_bound_at": "2026-12-23T10:02:12Z",
+  "verified_at": "2026-12-23T10:32:48Z"
+}

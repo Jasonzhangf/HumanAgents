@@ -14,7 +14,7 @@ fn source(rel: &str) -> String {
 #[test]
 fn z2q_target_files_declare_circuit_pure_headers() {
     for rel in [
-        "src/subjects/s11_runtime_projection_plan/task_tree.rs",
+        "src/subjects/s11_projection/s11_runtime_projection_plan/task_tree.rs",
         "src/subjects/s5_turn_verification/stream_step_route.rs",
         "src/subjects/s5_turn_verification/checkpoint_rotation.rs",
         "src/subjects/s2_archive.rs",

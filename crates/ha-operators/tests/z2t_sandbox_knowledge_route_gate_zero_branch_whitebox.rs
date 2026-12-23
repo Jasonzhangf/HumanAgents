@@ -16,8 +16,8 @@ fn source(rel: &str) -> String {
 #[test]
 fn z2t_target_files_declare_circuit_pure_headers() {
     for rel in [
-        "src/subjects/s8_knowledge_design.rs",
-        "src/subjects/s4_swarm_spawn/route_replay.rs",
+        "src/subjects/s8_knowledge_design/mod.rs",
+        "src/subjects/s4_execution/s4_swarm_spawn/route_replay.rs",
         "src/subjects/s5_turn_verification/tool_exec_gate.rs",
         "src/subjects/s5_tool_sandbox/chip.rs",
     ] {

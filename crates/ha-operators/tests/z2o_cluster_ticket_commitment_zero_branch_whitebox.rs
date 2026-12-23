@@ -17,9 +17,9 @@ fn source(rel: &str) -> String {
 fn z2o_target_files_declare_circuit_pure_headers() {
     for rel in [
         "src/subjects/s3_cluster_ticket_sync.rs",
-        "src/subjects/s4_swarm_spawn/classification_archive.rs",
+        "src/subjects/s4_execution/s4_swarm_spawn/classification_archive.rs",
         "src/subjects/s3_commitment.rs",
-        "src/subjects/s11_runtime_projection_plan/read_model.rs",
+        "src/subjects/s11_projection/s11_runtime_projection_plan/read_model.rs",
     ] {
         assert!(
             source(rel).lines().next().unwrap_or("") == "// @chip:circuit-pure",

@@ -6,7 +6,7 @@
 
 const CLI_FLAG_TABLE: &str = include_str!("../../ha-config/src/cli_flag_table.rs");
 const CLI_CLIENT: &str = include_str!("../../ha-server/src/cli_client.rs");
-const STREAM_FOLD_OP: &str = include_str!("../../ha-operators/src/stream_fold_op.rs");
+const STREAM_FOLD_OP: &str = include_str!("../../ha-operators/src/subjects/s5_turn_settlement/stream_fold_op.rs");
 const PI_CLI_OP: &str = include_str!("../../ha-operators/src/pi_cli_op.rs");
 const CLI_BACKEND_OP: &str = include_str!("../../ha-operators/src/cli_backend_op.rs");
 const AGY_CLI_ARGS: &str = include_str!("../../ha-plugins/src/agy_backend/cli_args.rs");

@@ -45,7 +45,7 @@ fn z2z_target_files_declare_circuit_pure_headers() {
         "src/codec_openai_chat.rs",
         "src/inbox_op.rs",
         "src/patrol_pool_op.rs",
-        "src/project_center_op/urgent_guidance.rs",
+        "src/subjects/s11_project_center/project_center_op/urgent_guidance.rs",
     ] {
         assert!(
             source(rel).lines().next().unwrap_or("") == "// @chip:circuit-pure",

@@ -12,6 +12,9 @@
 //! `IndexedProjectTopology` is memoized once via `OnceLock`, eliminating multi-pass full-table
 //! clones and scans across `Overview`, `Board`, `Members`, and `Graph`.
 
+pub mod project_center_op;
+pub mod s11_graph_semantic_plan;
+
 use ha_types::circuit_ops::{when, on_some, mux2_lazy, mux_opt_lazy};
 
 use crate::shared_chips::{

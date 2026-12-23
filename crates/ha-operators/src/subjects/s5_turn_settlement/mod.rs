@@ -10,6 +10,11 @@
 //! 2. `S5HybridPeerHandoffSettlement`:
 //!    `ResolveHybridPeerHandoffTarget -> BuildHybridPeerHandoffSettlementPlan`
 
+pub mod s5_close_turn_execution_plan;
+pub mod s5_stream_step_adjudicator;
+pub mod stream_fold_op;
+
+
 use crate::escalation_op::{resolve_lineage_return_target, LineageReturnCandidates};
 use crate::fsm::{
     format_agent_error, lookup_admission_by_wire_kind, ticket_kind_requires_review, AgentErrorCode,

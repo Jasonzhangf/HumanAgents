@@ -34,7 +34,7 @@ const CONTAINS = [
   ['crates/ha-operators/src/fsm/design_fsm_op.rs', 'DESIGN_SESSION_DENY_REASON_ROWS'],
   ['crates/ha-operators/src/fsm/design_fsm_op.rs', 'DESIGN_ROUND_DENY_REASON_ROWS'],
   ['crates/ha-operators/src/fsm/design_fsm_op.rs', 'DESIGN_STATUS_STATE_ROWS'],
-  ['crates/ha-operators/src/subjects/s8_design_lifecycle.rs', 'should_apply_transition'],
+  ['crates/ha-operators/src/subjects/s8_knowledge_design/s8_design_lifecycle.rs', 'should_apply_transition'],
 ];
 
 test('batch 9: design FSM guards are table-derived and netlist stays strict clean', () => {

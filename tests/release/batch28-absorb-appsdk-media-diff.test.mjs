@@ -23,7 +23,7 @@ test("batch 28: internal media MIME and diff status consumers use shared AppSDK 
   assert.doesNotMatch(media, /@table:decisions/);
 
   const checkpoint = readFileSync(
-    path.join(repoRoot, "crates/ha-operators/src/checkpoint_tree_op.rs"),
+    path.join(repoRoot, "crates/ha-operators/src/subjects/s5_turn_context_plan/checkpoint_tree_op.rs"),
     "utf8",
   );
   assert.match(checkpoint, /keyed_diff_status_letter\(\s*entry\.kind,\s*current_deleted,?\s*\)/s);

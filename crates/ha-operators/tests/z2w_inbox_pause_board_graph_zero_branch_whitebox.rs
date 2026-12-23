@@ -18,8 +18,8 @@ fn z2w_target_files_declare_circuit_pure_headers() {
     for rel in [
         "src/fsm/inbox_fsm_op.rs",
         "src/fsm/pause_fsm_op.rs",
-        "src/project_center_op/board_column.rs",
-        "src/project_center_op/graph_visual.rs",
+        "src/subjects/s11_project_center/project_center_op/board_column.rs",
+        "src/subjects/s11_project_center/project_center_op/graph_visual.rs",
     ] {
         assert!(
             source(rel).lines().next().unwrap_or("") == "// @chip:circuit-pure",

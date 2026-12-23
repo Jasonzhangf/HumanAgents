@@ -32,10 +32,10 @@ fn source_has_circuit_pure_header(rel: &str) -> bool {
 #[test]
 fn z3e_target_files_declare_circuit_pure_headers() {
     assert!(source_has_circuit_pure_header(
-        "crates/ha-operators/src/subjects/s11_session_live_projection.rs"
+        "crates/ha-operators/src/subjects/s11_projection/s11_session_live_projection.rs"
     ));
     assert!(source_has_circuit_pure_header(
-        "crates/ha-operators/src/subjects/s8_memory_approval_plan.rs"
+        "crates/ha-operators/src/subjects/s8_knowledge_design/s8_memory_approval_plan.rs"
     ));
 }
 

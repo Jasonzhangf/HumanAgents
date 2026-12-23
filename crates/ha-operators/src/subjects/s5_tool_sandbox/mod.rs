@@ -8,6 +8,9 @@
 //! Pipeline topology (`S5ToolSandboxPlan`):
 //! `ClassifyToolSurface -> AttributeReadonlyAndCapability -> EnforceWorkspaceAndSafetyBoundary -> SynthesizeToolExecutionPlan`
 
+pub mod tool_action_tables;
+
+
 use crate::tool_ops::{
     classify_shell_tool_category, detect_dangerous_file_write_with_workspace,
     detect_dangerous_shell_command_with_config, parse_shell_tool_call, plan_readonly_exec,

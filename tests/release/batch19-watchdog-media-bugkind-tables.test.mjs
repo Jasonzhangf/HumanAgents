@@ -17,11 +17,11 @@ test("batch 19: watchdog human timeout escalation stage metadata is table-driven
   assert.match(policies, /pub fn human_timeout_escalation_stage_rule\(/);
 
   const stall = readFileSync(
-    path.join(repoRoot, "crates/ha-runtime/src/patrol_timer_runtime/watchdog/stall_detect.rs"),
+    path.join(repoRoot, "crates/ha-runtime/src/patrol_timer_runtime/watchdog/deadline_guard.rs"),
     "utf8",
   );
-  assert.match(stall, /human_timeout_escalation_stage_rule\(esc\.stage\)/);
-  assert.doesNotMatch(stall, /match esc\.stage/);
+  assert.match(stall, /human_timeout_escalation_stage_rule\(stage\)/);
+  assert.doesNotMatch(stall, /match stage/);
   assert.doesNotMatch(stall, /"first_principle_check"\s*,/);
 });
 

@@ -24,9 +24,9 @@ fn source(rel: &str) -> String {
 #[test]
 fn z2k_target_files_declare_circuit_pure_headers() {
     for rel in [
-        "src/subjects/s6_intake_settlement.rs",
-        "src/subjects/s5_close_turn_execution_plan.rs",
-        "src/subjects/s5_turn_settlement.rs",
+        "src/subjects/s6_escalation_intake/s6_intake_settlement.rs",
+        "src/subjects/s5_turn_settlement/s5_close_turn_execution_plan.rs",
+        "src/subjects/s5_turn_settlement/mod.rs",
     ] {
         assert!(
             source(rel).lines().next().unwrap_or("") == "// @chip:circuit-pure",

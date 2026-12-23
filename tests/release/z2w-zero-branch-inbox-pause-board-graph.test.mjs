@@ -9,8 +9,8 @@ const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const TARGETS = [
   'crates/ha-operators/src/fsm/inbox_fsm_op.rs',
   'crates/ha-operators/src/fsm/pause_fsm_op.rs',
-  'crates/ha-operators/src/project_center_op/board_column.rs',
-  'crates/ha-operators/src/project_center_op/graph_visual.rs',
+  'crates/ha-operators/src/subjects/s11_project_center/project_center_op/board_column.rs',
+  'crates/ha-operators/src/subjects/s11_project_center/project_center_op/graph_visual.rs',
 ];
 
 test('Z2W: inbox fsm, pause fsm, board column and graph visual pass @chip:circuit-pure --enforce-zero-branch', () => {

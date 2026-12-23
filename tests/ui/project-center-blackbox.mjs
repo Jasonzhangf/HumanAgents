@@ -199,7 +199,7 @@ const SAMPLE_CENTER = {
           businessStatus: 'completed',
           runtimeStatus: 'released',
           currentProgress: '已交付并验收',
-          writeScope: ['crates/ha-operators/src/project_center_op.rs'],
+          writeScope: ['crates/ha-operators/src/subjects/s11_project_center/project_center_op.rs'],
           dependsOn: [],
           dependents: ['task-root-1'],
           deliveryOutcome: 'verified_delivered',

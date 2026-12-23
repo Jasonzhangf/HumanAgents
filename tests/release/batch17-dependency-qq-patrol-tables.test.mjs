@@ -9,7 +9,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 
 test("batch 17: dependency requirement aliases are table-driven", () => {
   const models = readFileSync(
-    path.join(repoRoot, "crates/ha-operators/src/dag_sched_op/dependency_models.rs"),
+    path.join(repoRoot, "crates/ha-operators/src/subjects/s4_execution/dag_sched_op/dependency_models.rs"),
     "utf8",
   );
   assert.match(models, /@table:decisions object=DependencyRequirementAlias/);
@@ -32,7 +32,7 @@ test("batch 17: QQ target scope and patrol weekday labels are table-driven", () 
   assert.match(qq, /pub fn normalize_qq_target_scope\(/);
 
   const qqRuntime = readFileSync(
-    path.join(repoRoot, "crates/ha-runtime/src/qqbot.rs"),
+    path.join(repoRoot, "crates/ha-plugins/src/qqbot.rs"),
     "utf8",
   );
   assert.match(qqRuntime, /normalize_qq_target_scope\(/);

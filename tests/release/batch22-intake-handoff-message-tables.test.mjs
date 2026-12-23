@@ -9,7 +9,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 
 test("batch 22: intake failure messages are table-driven", () => {
   const intake = readFileSync(
-    path.join(repoRoot, "crates/ha-operators/src/intake_op.rs"),
+    path.join(repoRoot, "crates/ha-operators/src/subjects/s6_escalation_intake/intake_op.rs"),
     "utf8",
   );
   assert.match(intake, /@table:decisions object=IntakeFailureMessageRule/);

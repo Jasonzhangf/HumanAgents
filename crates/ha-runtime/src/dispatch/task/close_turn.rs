@@ -98,7 +98,7 @@ impl crate::KernelRuntime {
     }
 
     pub(crate) fn commit_admitted_close(
-        &self,
+        self: &std::sync::Arc<Self>,
         snap: &ha_types::TaskSnapshot,
         actor: &str,
         outcome: &str,
@@ -112,6 +112,12 @@ impl crate::KernelRuntime {
         self.reconcile_plan_steps_on_terminal(tid, outcome);
         self.cascade_close_reviewed_children(tid, outcome);
         self.broadcast_update("task.updated", build_task_closed_broadcast_json_pure(tid, outcome));
+        if let Err(err) = self.wake_dependency_dependents(tid) {
+            eprintln!("[close] wake_dependency_dependents failed for {tid}: {err}");
+        }
+        if let Some(pid) = snap.parent_task_id.as_deref() {
+            self.flush_parent_coalesced_wake_if_last_child(pid);
+        }
         Ok(())
     }
 }

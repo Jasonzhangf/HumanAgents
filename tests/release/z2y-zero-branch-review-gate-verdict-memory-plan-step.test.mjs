@@ -7,8 +7,8 @@ import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const TARGETS = [
-  'crates/ha-operators/src/review_op/gate.rs',
-  'crates/ha-operators/src/review_op/ownership_verdict.rs',
+  'crates/ha-operators/src/subjects/s5_turn_verification/review_op/gate.rs',
+  'crates/ha-operators/src/subjects/s5_turn_verification/review_op/ownership_verdict.rs',
   'crates/ha-operators/src/fsm/memory_reconcile_fsm_op.rs',
   'crates/ha-operators/src/fsm/plan_step_fsm_op.rs',
 ];

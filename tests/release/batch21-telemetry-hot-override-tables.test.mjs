@@ -9,7 +9,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 
 test("batch 21: telemetry role class mapping is table-driven", () => {
   const telemetry = readFileSync(
-    path.join(repoRoot, "crates/ha-operators/src/context_op/telemetry.rs"),
+    path.join(repoRoot, "crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/telemetry.rs"),
     "utf8",
   );
   assert.match(telemetry, /@table:decisions object=TelemetryRoleClassRule/);

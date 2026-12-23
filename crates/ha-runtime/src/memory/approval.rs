@@ -274,32 +274,8 @@ impl KernelRuntime {
                     drop(rt_mem.activate_memory_agent_for_closed_task(&closed_clone, &outcome_clone));
                 });
             }
-            if self
-                .post_close_anomaly_sweep_scheduled
-                .compare_exchange(
-                    false,
-                    true,
-                    std::sync::atomic::Ordering::AcqRel,
-                    std::sync::atomic::Ordering::Acquire,
-                )
-                .is_ok()
-            {
-                let rt_sweep = std::sync::Arc::clone(self);
-                handle.spawn_blocking(move || {
-                    rt_sweep
-                        .post_close_anomaly_sweep_scheduled
-                        .store(false, std::sync::atomic::Ordering::Release);
-                    if !rt_sweep.config.data_root.exists() {
-                        return;
-                    }
-                    drop(rt_sweep.inspect_task_anomalies());
-                });
-            }
-        } else {
-            if should_schedule_mem {
-                drop(self.activate_memory_agent_for_closed_task(&closed, &outcome));
-            }
-            drop(self.inspect_task_anomalies());
+        } else if should_schedule_mem {
+            drop(self.activate_memory_agent_for_closed_task(&closed, &outcome));
         }
     }
 

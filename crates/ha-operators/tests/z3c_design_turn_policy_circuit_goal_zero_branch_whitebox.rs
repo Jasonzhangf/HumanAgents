@@ -51,8 +51,8 @@ fn z3c_target_files_declare_circuit_pure_headers() {
     for rel in [
         "src/fsm/design_fsm_op.rs",
         "src/fsm/turn_tool_policy_op.rs",
-        "src/review_op/circuit_breaker.rs",
-        "src/project_center_op/requirements_goal.rs",
+        "src/subjects/s5_turn_verification/review_op/circuit_breaker.rs",
+        "src/subjects/s11_project_center/project_center_op/requirements_goal.rs",
     ] {
         assert!(
             source(rel).lines().next().unwrap_or("") == "// @chip:circuit-pure",

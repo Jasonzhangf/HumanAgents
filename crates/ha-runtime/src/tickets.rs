@@ -833,6 +833,17 @@ impl KernelRuntime {
         Ok(())
     }
 
+    fn ticket_has_active_linked_task(&self, rec: &TicketRecord) -> bool {
+        rec.linked_task_id
+            .as_deref()
+            .and_then(|tid| self.get_task(tid))
+            .is_some_and(|task| {
+                !task.snapshot.archived
+                    && task.snapshot.stage != Some(ha_types::TaskStage::Closed)
+                    && !task.snapshot.status.is_terminal()
+            })
+    }
+
     pub(crate) fn update_structured_ticket_by_ref(
         &self,
         ticket: &TicketCommitmentRef,
@@ -1497,7 +1508,10 @@ pub fn create_ticket_via_chip(
                     .collect::<Result<_, _>>()
                     .map_err(KernelError::Invalid)?;
                 rt.link_bugs_to_ticket_and_advance(&bug_refs, &ticket_ref, from_agent_key)?;
-                if !suppress_explicit_wakeup {
+                if !suppress_explicit_wakeup
+                    && existing.from_agent_key != existing.assignee_agent_key
+                    && !rt.ticket_has_active_linked_task(&existing)
+                {
                     rt.wake_structured_ticket_receiver(&existing, &ticket_ref)?;
                 }
             }
@@ -1688,7 +1702,10 @@ pub fn create_ticket_via_chip(
                     }
                 }
             }
-            if is_cross_project && !suppress_explicit_wakeup {
+            let should_wake_receiver = !suppress_explicit_wakeup
+                && existing_tkt.from_agent_key != existing_tkt.assignee_agent_key
+                && !rt.ticket_has_active_linked_task(&existing_tkt);
+            if is_cross_project && should_wake_receiver {
                 let target_explicit =
                     default_explicit_agent_for_project(plan.dispatch.project.as_str());
                 let target_cwd = rt.find_project_cwd(plan.dispatch.project.as_str());
@@ -1719,6 +1736,8 @@ pub fn create_ticket_via_chip(
                     true,
                     CreateTrustLevel::Internal,
                 )?;
+            } else if should_wake_receiver {
+                rt.wake_structured_ticket_receiver(&existing_tkt, &ticket_ref)?;
             }
             Ok(TicketCreationResult::Reused(existing_tkt))
         }
@@ -1742,7 +1761,7 @@ pub fn create_ticket_via_chip(
                 &plan.dispatch.from_agent_key,
             )?;
 
-            if is_cross_project && !suppress_explicit_wakeup {
+            if !suppress_explicit_wakeup && rec.from_agent_key != rec.assignee_agent_key {
                 rt.wake_structured_ticket_receiver(&rec, &ticket_ref)?;
             }
 

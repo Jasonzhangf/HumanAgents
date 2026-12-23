@@ -76,7 +76,7 @@ fn z2i_target_files_declare_circuit_pure_headers() {
     for rel in [
         "src/subjects/s11_project_center/overview.rs",
         "src/subjects/s11_project_center/graph.rs",
-        "src/subjects/s11_runtime_projection_plan/callchain.rs",
+        "src/subjects/s11_projection/s11_runtime_projection_plan/callchain.rs",
     ] {
         assert!(
             source(rel).lines().next().unwrap_or("") == "// @chip:circuit-pure",

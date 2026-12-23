@@ -58,33 +58,23 @@ pub mod s2_bug_automation;
 pub mod s3_cluster_ticket_sync;
 pub mod s3_commitment;
 pub mod s3_in_flight_ticket_ids;
-pub mod s4_archive_dag_settlement;
 pub mod s4_execution;
-pub mod s4_swarm_spawn;
-pub mod s5_close_turn_execution_plan;
-pub mod s5_stream_step_adjudicator;
-pub mod s5_terminal_review_plan;
 pub mod s5_tool_sandbox;
 pub mod s5_turn_context_plan;
 pub mod s5_turn_settlement;
 pub mod s5_turn_verification;
 pub mod s6_escalation_intake;
-pub mod s6_intake_settlement;
 pub mod s7_boot_recovery_plan;
 pub mod s7_patrol_telemetry;
 pub mod s7_stall_deadlock_plan;
-pub mod s7_usage_telemetry_plan;
-pub mod s7_watchdog_repair_plan;
-pub mod s8_design_lifecycle;
+pub mod s7_telemetry;
 pub mod s8_knowledge_design;
-pub mod s8_memory_approval_plan;
 pub mod s9_edge_channels;
 pub mod s10_provider_routing;
-pub mod s11_graph_semantic_plan;
 pub mod s11_project_center;
 pub mod s11_projection;
-pub mod s11_runtime_projection_plan;
-pub mod s11_session_live_projection;
+pub use s11_project_center::s11_graph_semantic_plan;
+pub use s11_projection::{s11_runtime_projection_plan, s11_session_live_projection};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChipKind {
@@ -189,7 +179,6 @@ pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
     compiled_chip("s7_active_stall_sweep_plan", "s7_stall_deadlock_plan"),
     compiled_chip("s7_zombie_and_swarm_deadlock_plan", "s7_stall_deadlock_plan"),
     compiled_chip("s7_usage_telemetry_aggregation", "s7_usage_telemetry_plan"),
-    compiled_chip("s7_watchdog_anomaly_repair_plan", "s7_watchdog_repair_plan"),
     compiled_chip("s7_boot_recovery_plan", "s7_boot_recovery_plan"),
     // s8: design lifecycle, knowledge & memory approval (6)
     compiled_chip("s8_design_deliverable_plan", "s8_design_lifecycle"),
@@ -265,7 +254,6 @@ const _: () = {
     assert!(core::mem::size_of::<s5_close_turn_execution_plan::TurnEndJournalMutationRequest>() <= 64, "TurnEndJournalMutationRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s5_close_turn_execution_plan::TurnEndPostCommitRequest>() <= 64, "TurnEndPostCommitRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s5_close_turn_execution_plan::DelegatedOutcomeNoticeRequest>() <= 64, "DelegatedOutcomeNoticeRequest exceeds 64B hot-port ceiling");
-    assert!(core::mem::size_of::<s7_watchdog_repair_plan::WatchdogRepairPlanRequest>() <= 64, "WatchdogRepairPlanRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s7_stall_deadlock_plan::ActiveStallSweepRequest>() <= 64, "ActiveStallSweepRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s7_stall_deadlock_plan::ZombieDeadlockPlanRequest>() <= 64, "ZombieDeadlockPlanRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s7_usage_telemetry_plan::UsageTelemetryPlanRequest>() <= 64, "UsageTelemetryPlanRequest exceeds 64B hot-port ceiling");
@@ -320,3 +308,12 @@ const _: () = {
     assert!(core::mem::size_of::<s7_patrol_telemetry::WatchdogSweepRequest>() <= 64, "WatchdogSweepRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s8_knowledge_design::DesignAdmissionRequest>() <= 64, "DesignAdmissionRequest exceeds 64B hot-port ceiling");
 };
+pub use s6_escalation_intake::s6_intake_settlement;
+pub use s5_turn_verification::s5_terminal_review_plan;
+pub use s4_execution::s4_swarm_spawn;
+pub use s4_execution::s4_archive_dag_settlement;
+pub use s5_turn_settlement::s5_close_turn_execution_plan;
+pub use s5_turn_settlement::s5_stream_step_adjudicator;
+pub use s8_knowledge_design::s8_design_lifecycle;
+pub use s8_knowledge_design::s8_memory_approval_plan;
+pub use s7_telemetry::s7_usage_telemetry_plan;

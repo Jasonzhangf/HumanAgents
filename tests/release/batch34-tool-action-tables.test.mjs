@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 test("batch 34: timer and file deliver actions route through tables", () => {
-  const tables = readFileSync(path.join(repoRoot, "crates/ha-operators/src/tool_action_tables.rs"), "utf8");
+  const tables = readFileSync(path.join(repoRoot, "crates/ha-operators/src/subjects/s5_tool_sandbox/tool_action_tables.rs"), "utf8");
   assert.match(tables, /@table:protocols object=TimerScheduleAction module=tool-action/);
   assert.match(tables, /@table:protocols object=FileDeliverAction module=tool-action/);
   assert.match(tables, /TIMER_SCHEDULE_ACTION_TABLE/);

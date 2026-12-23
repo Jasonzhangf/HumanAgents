@@ -24,8 +24,8 @@ fn source(rel: &str) -> String {
 #[test]
 fn z3b_target_files_declare_circuit_pure_headers() {
     for rel in [
-        "src/project_center_op/swarm_handoff.rs",
-        "src/project_center_op/graph_status.rs",
+        "src/subjects/s11_project_center/project_center_op/swarm_handoff.rs",
+        "src/subjects/s11_project_center/project_center_op/graph_status.rs",
         "src/fsm/edge_state_fsm_op.rs",
         "src/cli_backend_op.rs",
     ] {

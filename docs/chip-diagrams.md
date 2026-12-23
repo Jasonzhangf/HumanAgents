@@ -8,17 +8,6 @@ stateDiagram-v2
     M_HeldInputs_S_Holding --> M_HeldInputs_S_Holding: "HeldInputs.PopMoreUp"
     M_HeldInputs_S_Idle --> M_HeldInputs_S_Idle: "HeldInputs.ReleaseAll"
     M_HeldInputs_S_Holding --> M_HeldInputs_S_Idle: "HeldInputs.ReleaseAll"
-    [*] --> M_CheckpointCursor_S_Active
-    [*] --> M_CheckpointCursor_S_Unknown
-    M_CheckpointCursor_S_Active --> M_CheckpointCursor_S_Active: "CheckpointCursor.InspectTree"
-    M_CheckpointCursor_S_Active --> M_CheckpointCursor_S_Active: "CheckpointCursor.Save"
-    M_CheckpointCursor_S_Active --> M_CheckpointCursor_S_LoadAdmit: "CheckpointCursor.AdmitLoad"
-    M_CheckpointCursor_S_LoadAdmit --> M_CheckpointCursor_S_Active: "CheckpointCursor.Deny"
-    M_CheckpointCursor_S_LoadAdmit --> M_CheckpointCursor_S_ReclaimingChildren: "CheckpointCursor.ReclaimChildren"
-    M_CheckpointCursor_S_LoadAdmit --> M_CheckpointCursor_S_Reloading: "CheckpointCursor.CommitBranch"
-    M_CheckpointCursor_S_ReclaimingChildren --> M_CheckpointCursor_S_Active: "CheckpointCursor.Deny"
-    M_CheckpointCursor_S_ReclaimingChildren --> M_CheckpointCursor_S_Reloading: "CheckpointCursor.CommitBranch"
-    M_CheckpointCursor_S_Reloading --> M_CheckpointCursor_S_Active: "CheckpointCursor.CommitBranch"
     [*] --> M_CrossMachineTicket_S_Dispatched
     M_CrossMachineTicket_S_Dispatched --> M_CrossMachineTicket_S_Accepted: "CrossMachineTicket.Accept"
     M_CrossMachineTicket_S_Dispatched --> M_CrossMachineTicket_S_Completed: "CrossMachineTicket.Complete"
@@ -349,32 +338,23 @@ stateDiagram-v2
     M_TurnLoop_S_Aborted --> [*]
     M_TurnLoop_S_Done --> [*]
     M_TurnLoop_S_Failed --> [*]
+    [*] --> M_CheckpointCursor_S_Active
+    [*] --> M_CheckpointCursor_S_Unknown
+    M_CheckpointCursor_S_Active --> M_CheckpointCursor_S_Active: "CheckpointCursor.InspectTree"
+    M_CheckpointCursor_S_Active --> M_CheckpointCursor_S_Active: "CheckpointCursor.Save"
+    M_CheckpointCursor_S_Active --> M_CheckpointCursor_S_LoadAdmit: "CheckpointCursor.AdmitLoad"
+    M_CheckpointCursor_S_LoadAdmit --> M_CheckpointCursor_S_Active: "CheckpointCursor.Deny"
+    M_CheckpointCursor_S_LoadAdmit --> M_CheckpointCursor_S_ReclaimingChildren: "CheckpointCursor.ReclaimChildren"
+    M_CheckpointCursor_S_LoadAdmit --> M_CheckpointCursor_S_Reloading: "CheckpointCursor.CommitBranch"
+    M_CheckpointCursor_S_ReclaimingChildren --> M_CheckpointCursor_S_Active: "CheckpointCursor.Deny"
+    M_CheckpointCursor_S_ReclaimingChildren --> M_CheckpointCursor_S_Reloading: "CheckpointCursor.CommitBranch"
+    M_CheckpointCursor_S_Reloading --> M_CheckpointCursor_S_Active: "CheckpointCursor.CommitBranch"
 ```
 
 ## Execution Netlist Graph
 
 ```mermaid
 flowchart LR
-    subgraph CIRC_S5LocalBrowserStrategyPlan["S5LocalBrowserStrategyPlan (cold: LocalBrowserStrategyTable)"]
-        CIRC_S5LocalBrowserStrategyPlan_IN_local_browser_capabilities(["local_browser_capabilities"])
-        CIRC_S5LocalBrowserStrategyPlan_AdjudicateLocalBrowserStrategy["AdjudicateLocalBrowserStrategy [Pure]"]
-        CIRC_S5LocalBrowserStrategyPlan_RenderLocalBrowserEnvSection["RenderLocalBrowserEnvSection [Pure]"]
-        CIRC_S5LocalBrowserStrategyPlan_OUT_local_browser_strategy_resol(["local_browser_strategy_resolution"])
-        CIRC_S5LocalBrowserStrategyPlan_IN_local_browser_capabilities -->|"local_browser_capabilities"| CIRC_S5LocalBrowserStrategyPlan_AdjudicateLocalBrowserStrategy
-        CIRC_S5LocalBrowserStrategyPlan_AdjudicateLocalBrowserStrategy -->|"adjudicated_local_browser_port"| CIRC_S5LocalBrowserStrategyPlan_RenderLocalBrowserEnvSection
-        CIRC_S5LocalBrowserStrategyPlan_RenderLocalBrowserEnvSection -->|"local_browser_strategy_resolution"| CIRC_S5LocalBrowserStrategyPlan_OUT_local_browser_strategy_resol
-    end
-    subgraph CIRC_S5StaticSystemPromptPlan["S5StaticSystemPromptPlan (cold: WorkspaceInstructionPolicyTable)"]
-        CIRC_S5StaticSystemPromptPlan_IN_static_prompt_assemble_request(["static_prompt_assemble_request"])
-        CIRC_S5StaticSystemPromptPlan_SelectRoleWorkspaceBreakdown["SelectRoleWorkspaceBreakdown [Pure]"]
-        CIRC_S5StaticSystemPromptPlan_ResolveLocalBrowserEnv["ResolveLocalBrowserEnv [Pure]"]
-        CIRC_S5StaticSystemPromptPlan_RenderStaticSystemPromptBlocks["RenderStaticSystemPromptBlocks [Pure]"]
-        CIRC_S5StaticSystemPromptPlan_OUT_assembled_static_system_prompt(["assembled_static_system_prompt"])
-        CIRC_S5StaticSystemPromptPlan_IN_static_prompt_assemble_request -->|"static_prompt_assemble_request"| CIRC_S5StaticSystemPromptPlan_SelectRoleWorkspaceBreakdown
-        CIRC_S5StaticSystemPromptPlan_SelectRoleWorkspaceBreakdown -->|"role_workspace_breakdown_port"| CIRC_S5StaticSystemPromptPlan_ResolveLocalBrowserEnv
-        CIRC_S5StaticSystemPromptPlan_ResolveLocalBrowserEnv -->|"resolved_role_instruction_port"| CIRC_S5StaticSystemPromptPlan_RenderStaticSystemPromptBlocks
-        CIRC_S5StaticSystemPromptPlan_RenderStaticSystemPromptBlocks -->|"assembled_static_system_prompt"| CIRC_S5StaticSystemPromptPlan_OUT_assembled_static_system_prompt
-    end
     subgraph CIRC_SharedMainSessionClassifierChip["SharedMainSessionClassifierChip (cold: SharedChipPolicyTable)"]
         CIRC_SharedMainSessionClassifierChip_IN_task_snapshot_ref(["task_snapshot_ref"])
         CIRC_SharedMainSessionClassifierChip_ValidateSharedMainSessionCl["ValidateSharedMainSessionClassifierChip [Pure]"]
@@ -438,7 +418,7 @@ flowchart LR
         CIRC_SharedFsmTransitionChip_ValidateSharedFsmTransitionChip -->|"validated_fsm_transition"| CIRC_SharedFsmTransitionChip_SharedFsmTransitionChip
         CIRC_SharedFsmTransitionChip_SharedFsmTransitionChip -->|"fsm_next_state"| CIRC_SharedFsmTransitionChip_OUT_fsm_next_state
     end
-    subgraph CIRC_SharedTimeWindowChip["SharedTimeWindowChip (cold: ())"]
+    subgraph CIRC_SharedTimeWindowChip["SharedTimeWindowChip (cold: SharedTimeWindowPolicyTable)"]
         CIRC_SharedTimeWindowChip_IN_time_window_request(["time_window_request"])
         CIRC_SharedTimeWindowChip_ValidateSharedTimeWindowChip["ValidateSharedTimeWindowChip [Pure]"]
         CIRC_SharedTimeWindowChip_SharedTimeWindowChip["SharedTimeWindowChip [Pure]"]
@@ -456,7 +436,7 @@ flowchart LR
         CIRC_SharedActorRoleChip_ValidateSharedActorRoleChip -->|"validated_actor_role"| CIRC_SharedActorRoleChip_SharedActorRoleChip
         CIRC_SharedActorRoleChip_SharedActorRoleChip -->|"actor_role_identity"| CIRC_SharedActorRoleChip_OUT_actor_role_identity
     end
-    subgraph CIRC_SharedTaskLifecycleChip["SharedTaskLifecycleChip (cold: ())"]
+    subgraph CIRC_SharedTaskLifecycleChip["SharedTaskLifecycleChip (cold: TaskLifecyclePredicatePolicy)"]
         CIRC_SharedTaskLifecycleChip_IN_task_lifecycle_request(["task_lifecycle_request"])
         CIRC_SharedTaskLifecycleChip_ValidateSharedTaskLifecycleChip["ValidateSharedTaskLifecycleChip [Pure]"]
         CIRC_SharedTaskLifecycleChip_SharedTaskLifecycleChip["SharedTaskLifecycleChip [Pure]"]
@@ -474,7 +454,7 @@ flowchart LR
         CIRC_SharedProjectScopeChip_ValidateSharedProjectScopeChip -->|"validated_project_scope"| CIRC_SharedProjectScopeChip_SharedProjectScopeChip
         CIRC_SharedProjectScopeChip_SharedProjectScopeChip -->|"project_scope_outcome"| CIRC_SharedProjectScopeChip_OUT_project_scope_outcome
     end
-    subgraph CIRC_SharedReviewReceiptChip["SharedReviewReceiptChip (cold: ())"]
+    subgraph CIRC_SharedReviewReceiptChip["SharedReviewReceiptChip (cold: SharedReviewReceiptPolicyTable)"]
         CIRC_SharedReviewReceiptChip_IN_review_receipt_request(["review_receipt_request"])
         CIRC_SharedReviewReceiptChip_ValidateSharedReviewReceiptChip["ValidateSharedReviewReceiptChip [Pure]"]
         CIRC_SharedReviewReceiptChip_SharedReviewReceiptChip["SharedReviewReceiptChip [Pure]"]
@@ -483,7 +463,7 @@ flowchart LR
         CIRC_SharedReviewReceiptChip_ValidateSharedReviewReceiptChip -->|"validated_review_receipt"| CIRC_SharedReviewReceiptChip_SharedReviewReceiptChip
         CIRC_SharedReviewReceiptChip_SharedReviewReceiptChip -->|"review_receipt_outcome"| CIRC_SharedReviewReceiptChip_OUT_review_receipt_outcome
     end
-    subgraph CIRC_SharedTaskCardProjectionChip["SharedTaskCardProjectionChip (cold: ())"]
+    subgraph CIRC_SharedTaskCardProjectionChip["SharedTaskCardProjectionChip (cold: SharedChipPolicyTable)"]
         CIRC_SharedTaskCardProjectionChip_IN_task_card_projection_reques(["task_card_projection_request"])
         CIRC_SharedTaskCardProjectionChip_ValidateSharedTaskCardProjecti["ValidateSharedTaskCardProjectionChip [Pure]"]
         CIRC_SharedTaskCardProjectionChip_SharedTaskCardProjectionChip["SharedTaskCardProjectionChip [Pure]"]
@@ -518,33 +498,6 @@ flowchart LR
         CIRC_S10ProviderSelect_IN_provider_select_request -->|"provider_select_request"| CIRC_S10ProviderSelect_ValidateProviderSelectInput
         CIRC_S10ProviderSelect_ValidateProviderSelectInput -->|"validated_provider_select"| CIRC_S10ProviderSelect_ResolveProviderEndpointPlan
         CIRC_S10ProviderSelect_ResolveProviderEndpointPlan -->|"admitted_provider_select"| CIRC_S10ProviderSelect_OUT_admitted_provider_select
-    end
-    subgraph CIRC_S11UpstreamDepReadinessPlan["S11UpstreamDepReadinessPlan (cold: UpstreamDepReadinessContext<'a>)"]
-        CIRC_S11UpstreamDepReadinessPlan_IN_upstream_dep_readiness_reque(["upstream_dep_readiness_request"])
-        CIRC_S11UpstreamDepReadinessPlan_EvaluateUpstreamDependencyEdges["EvaluateUpstreamDependencyEdges [Pure]"]
-        CIRC_S11UpstreamDepReadinessPlan_SynthesizeDeadProducerRecovery["SynthesizeDeadProducerRecovery [Pure]"]
-        CIRC_S11UpstreamDepReadinessPlan_OUT_evaluated_task_upstream_dep(["evaluated_task_upstream_deps"])
-        CIRC_S11UpstreamDepReadinessPlan_IN_upstream_dep_readiness_reque -->|"upstream_dep_readiness_request"| CIRC_S11UpstreamDepReadinessPlan_EvaluateUpstreamDependencyEdges
-        CIRC_S11UpstreamDepReadinessPlan_EvaluateUpstreamDependencyEdges -->|"raw_evaluated_upstream_edges"| CIRC_S11UpstreamDepReadinessPlan_SynthesizeDeadProducerRecovery
-        CIRC_S11UpstreamDepReadinessPlan_SynthesizeDeadProducerRecovery -->|"evaluated_task_upstream_deps"| CIRC_S11UpstreamDepReadinessPlan_OUT_evaluated_task_upstream_dep
-    end
-    subgraph CIRC_S11GraphSemanticAbstractionPlan["S11GraphSemanticAbstractionPlan (cold: GraphSemanticAbstractionContext<'a>)"]
-        CIRC_S11GraphSemanticAbstractionPlan_IN_graph_semantic_abstracti(["graph_semantic_abstraction_request"])
-        CIRC_S11GraphSemanticAbstractionPlan_ExtractSemanticTitleAndReco["ExtractSemanticTitleAndRecordBadges [Pure]"]
-        CIRC_S11GraphSemanticAbstractionPlan_SynthesizeOneLineNodeSemant["SynthesizeOneLineNodeSemanticSummary [Pure]"]
-        CIRC_S11GraphSemanticAbstractionPlan_OUT_graph_semantic_abstract(["graph_semantic_abstraction_output"])
-        CIRC_S11GraphSemanticAbstractionPlan_IN_graph_semantic_abstracti -->|"graph_semantic_abstraction_request"| CIRC_S11GraphSemanticAbstractionPlan_ExtractSemanticTitleAndReco
-        CIRC_S11GraphSemanticAbstractionPlan_ExtractSemanticTitleAndReco -->|"extracted_title_and_badges"| CIRC_S11GraphSemanticAbstractionPlan_SynthesizeOneLineNodeSemant
-        CIRC_S11GraphSemanticAbstractionPlan_SynthesizeOneLineNodeSemant -->|"graph_semantic_abstraction_output"| CIRC_S11GraphSemanticAbstractionPlan_OUT_graph_semantic_abstract
-    end
-    subgraph CIRC_S11GraphCriticalPathPlan["S11GraphCriticalPathPlan (cold: GraphCriticalPathContext<'a>)"]
-        CIRC_S11GraphCriticalPathPlan_IN_graph_critical_path_request(["graph_critical_path_request"])
-        CIRC_S11GraphCriticalPathPlan_L0DagCascade["L0DagCascade [Pure]"]
-        CIRC_S11GraphCriticalPathPlan_RelaxLongestWeightedCriticalPath["RelaxLongestWeightedCriticalPath [Pure]"]
-        CIRC_S11GraphCriticalPathPlan_OUT_graph_critical_path_result(["graph_critical_path_result"])
-        CIRC_S11GraphCriticalPathPlan_IN_graph_critical_path_request -->|"graph_critical_path_request"| CIRC_S11GraphCriticalPathPlan_L0DagCascade
-        CIRC_S11GraphCriticalPathPlan_L0DagCascade -->|"topological_cycle_safe_order"| CIRC_S11GraphCriticalPathPlan_RelaxLongestWeightedCriticalPath
-        CIRC_S11GraphCriticalPathPlan_RelaxLongestWeightedCriticalPath -->|"graph_critical_path_result"| CIRC_S11GraphCriticalPathPlan_OUT_graph_critical_path_result
     end
     subgraph CIRC_S11ProjectBoard["S11ProjectBoard (cold: ProjectCenterReadContext)"]
         CIRC_S11ProjectBoard_IN_project_board_request(["project_board_request"])
@@ -581,6 +534,33 @@ flowchart LR
         CIRC_S11ProjectOverview_IN_project_overview_request -->|"project_overview_request"| CIRC_S11ProjectOverview_IndexProjectTaskTopology
         CIRC_S11ProjectOverview_IndexProjectTaskTopology -->|"indexed_overview_scope"| CIRC_S11ProjectOverview_AdjudicateOverviewAndDeliverables
         CIRC_S11ProjectOverview_AdjudicateOverviewAndDeliverables -->|"admitted_project_overview"| CIRC_S11ProjectOverview_OUT_admitted_project_overview
+    end
+    subgraph CIRC_S11UpstreamDepReadinessPlan["S11UpstreamDepReadinessPlan (cold: UpstreamDepReadinessContext<'a>)"]
+        CIRC_S11UpstreamDepReadinessPlan_IN_upstream_dep_readiness_reque(["upstream_dep_readiness_request"])
+        CIRC_S11UpstreamDepReadinessPlan_EvaluateUpstreamDependencyEdges["EvaluateUpstreamDependencyEdges [Pure]"]
+        CIRC_S11UpstreamDepReadinessPlan_SynthesizeDeadProducerRecovery["SynthesizeDeadProducerRecovery [Pure]"]
+        CIRC_S11UpstreamDepReadinessPlan_OUT_evaluated_task_upstream_dep(["evaluated_task_upstream_deps"])
+        CIRC_S11UpstreamDepReadinessPlan_IN_upstream_dep_readiness_reque -->|"upstream_dep_readiness_request"| CIRC_S11UpstreamDepReadinessPlan_EvaluateUpstreamDependencyEdges
+        CIRC_S11UpstreamDepReadinessPlan_EvaluateUpstreamDependencyEdges -->|"raw_evaluated_upstream_edges"| CIRC_S11UpstreamDepReadinessPlan_SynthesizeDeadProducerRecovery
+        CIRC_S11UpstreamDepReadinessPlan_SynthesizeDeadProducerRecovery -->|"evaluated_task_upstream_deps"| CIRC_S11UpstreamDepReadinessPlan_OUT_evaluated_task_upstream_dep
+    end
+    subgraph CIRC_S11GraphSemanticAbstractionPlan["S11GraphSemanticAbstractionPlan (cold: GraphSemanticAbstractionContext<'a>)"]
+        CIRC_S11GraphSemanticAbstractionPlan_IN_graph_semantic_abstracti(["graph_semantic_abstraction_request"])
+        CIRC_S11GraphSemanticAbstractionPlan_ExtractSemanticTitleAndReco["ExtractSemanticTitleAndRecordBadges [Pure]"]
+        CIRC_S11GraphSemanticAbstractionPlan_SynthesizeOneLineNodeSemant["SynthesizeOneLineNodeSemanticSummary [Pure]"]
+        CIRC_S11GraphSemanticAbstractionPlan_OUT_graph_semantic_abstract(["graph_semantic_abstraction_output"])
+        CIRC_S11GraphSemanticAbstractionPlan_IN_graph_semantic_abstracti -->|"graph_semantic_abstraction_request"| CIRC_S11GraphSemanticAbstractionPlan_ExtractSemanticTitleAndReco
+        CIRC_S11GraphSemanticAbstractionPlan_ExtractSemanticTitleAndReco -->|"extracted_title_and_badges"| CIRC_S11GraphSemanticAbstractionPlan_SynthesizeOneLineNodeSemant
+        CIRC_S11GraphSemanticAbstractionPlan_SynthesizeOneLineNodeSemant -->|"graph_semantic_abstraction_output"| CIRC_S11GraphSemanticAbstractionPlan_OUT_graph_semantic_abstract
+    end
+    subgraph CIRC_S11GraphCriticalPathPlan["S11GraphCriticalPathPlan (cold: GraphCriticalPathContext<'a>)"]
+        CIRC_S11GraphCriticalPathPlan_IN_graph_critical_path_request(["graph_critical_path_request"])
+        CIRC_S11GraphCriticalPathPlan_L0DagCascade["L0DagCascade [Pure]"]
+        CIRC_S11GraphCriticalPathPlan_RelaxLongestWeightedCriticalPath["RelaxLongestWeightedCriticalPath [Pure]"]
+        CIRC_S11GraphCriticalPathPlan_OUT_graph_critical_path_result(["graph_critical_path_result"])
+        CIRC_S11GraphCriticalPathPlan_IN_graph_critical_path_request -->|"graph_critical_path_request"| CIRC_S11GraphCriticalPathPlan_L0DagCascade
+        CIRC_S11GraphCriticalPathPlan_L0DagCascade -->|"topological_cycle_safe_order"| CIRC_S11GraphCriticalPathPlan_RelaxLongestWeightedCriticalPath
+        CIRC_S11GraphCriticalPathPlan_RelaxLongestWeightedCriticalPath -->|"graph_critical_path_result"| CIRC_S11GraphCriticalPathPlan_OUT_graph_critical_path_result
     end
     subgraph CIRC_S11BoardProjection["S11BoardProjection (cold: BoardProjectionContext)"]
         CIRC_S11BoardProjection_IN_board_projection_request(["board_projection_request"])
@@ -683,7 +663,7 @@ flowchart LR
         CIRC_S2BugCreate_ValidateBugCreateScope -->|"validated_bug_create"| CIRC_S2BugCreate_NormalizeBugCreate
         CIRC_S2BugCreate_NormalizeBugCreate -->|"admitted_bug_create"| CIRC_S2BugCreate_OUT_admitted_bug_create
     end
-    subgraph CIRC_S2BugTransition["S2BugTransition (cold: ())"]
+    subgraph CIRC_S2BugTransition["S2BugTransition (cold: S2BugPolicyTable)"]
         CIRC_S2BugTransition_IN_bug_transition_request(["bug_transition_request"])
         CIRC_S2BugTransition_L0FsmGuard["L0FsmGuard [Pure]"]
         CIRC_S2BugTransition_EvaluateBugFsmTransition["EvaluateBugFsmTransition [Pure]"]
@@ -692,7 +672,7 @@ flowchart LR
         CIRC_S2BugTransition_L0FsmGuard -->|"bug_close_checked"| CIRC_S2BugTransition_EvaluateBugFsmTransition
         CIRC_S2BugTransition_EvaluateBugFsmTransition -->|"admitted_bug_transition"| CIRC_S2BugTransition_OUT_admitted_bug_transition
     end
-    subgraph CIRC_S2BugDispatch["S2BugDispatch (cold: ())"]
+    subgraph CIRC_S2BugDispatch["S2BugDispatch (cold: S2BugPolicyTable)"]
         CIRC_S2BugDispatch_IN_bug_dispatch_request(["bug_dispatch_request"])
         CIRC_S2BugDispatch_CheckBugDispatchEnabled["CheckBugDispatchEnabled [Pure]"]
         CIRC_S2BugDispatch_AdmitBugDispatchKind["AdmitBugDispatchKind [Pure]"]
@@ -721,7 +701,7 @@ flowchart LR
         CIRC_S2AuditTaskPlan_ValidateAuditPlanTarget -->|"validated_audit_plan_target"| CIRC_S2AuditTaskPlan_SynthesizeAuditTaskCreateInput
         CIRC_S2AuditTaskPlan_SynthesizeAuditTaskCreateInput -->|"admitted_audit_task_plan"| CIRC_S2AuditTaskPlan_OUT_admitted_audit_task_plan
     end
-    subgraph CIRC_S3RemoteTicketRecoveryPlan["S3RemoteTicketRecoveryPlan (cold: ())"]
+    subgraph CIRC_S3RemoteTicketRecoveryPlan["S3RemoteTicketRecoveryPlan (cold: RemoteTicketRecoveryContext<'a>)"]
         CIRC_S3RemoteTicketRecoveryPlan_IN_remote_ticket_recovery_reques(["remote_ticket_recovery_request"])
         CIRC_S3RemoteTicketRecoveryPlan_ClassifyRecoverableInboundDirect["ClassifyRecoverableInboundDirection [Pure]"]
         CIRC_S3RemoteTicketRecoveryPlan_ResolveLocalTicketReturnPayload["ResolveLocalTicketReturnPayload [Pure]"]
@@ -730,7 +710,7 @@ flowchart LR
         CIRC_S3RemoteTicketRecoveryPlan_ClassifyRecoverableInboundDirect -->|"classified_recovery_direction"| CIRC_S3RemoteTicketRecoveryPlan_ResolveLocalTicketReturnPayload
         CIRC_S3RemoteTicketRecoveryPlan_ResolveLocalTicketReturnPayload -->|"remote_ticket_recovery_plan"| CIRC_S3RemoteTicketRecoveryPlan_OUT_remote_ticket_recovery_plan
     end
-    subgraph CIRC_S3IncomingTicketReportSettlementPlan["S3IncomingTicketReportSettlementPlan (cold: ())"]
+    subgraph CIRC_S3IncomingTicketReportSettlementPlan["S3IncomingTicketReportSettlementPlan (cold: IncomingTicketReportContext<'a>)"]
         CIRC_S3IncomingTicketReportSettlementPlan_IN_incoming_ticket_rep(["incoming_ticket_report_request"])
         CIRC_S3IncomingTicketReportSettlementPlan_ValidateOriginAndPrevi["ValidateOriginAndPreviewReportFsm [Pure]"]
         CIRC_S3IncomingTicketReportSettlementPlan_AdjudicatePreEvidenceT["AdjudicatePreEvidenceTicketAndOriginTask [Pure]"]
@@ -741,7 +721,7 @@ flowchart LR
         CIRC_S3IncomingTicketReportSettlementPlan_AdjudicatePreEvidenceT -->|"pre_evidence_adjudicated_report"| CIRC_S3IncomingTicketReportSettlementPlan_SynthesizeCeoReportNot
         CIRC_S3IncomingTicketReportSettlementPlan_SynthesizeCeoReportNot -->|"incoming_ticket_report_plan"| CIRC_S3IncomingTicketReportSettlementPlan_OUT_incoming_ticket_re
     end
-    subgraph CIRC_S9ProviderErrorIntakePlan["S9ProviderErrorIntakePlan (cold: ())"]
+    subgraph CIRC_S9ProviderErrorIntakePlan["S9ProviderErrorIntakePlan (cold: ProviderErrorIntakeContext<'a>)"]
         CIRC_S9ProviderErrorIntakePlan_IN_provider_error_intake_request(["provider_error_intake_request"])
         CIRC_S9ProviderErrorIntakePlan_L0IdempotencyGate["L0IdempotencyGate [Pure]"]
         CIRC_S9ProviderErrorIntakePlan_SynthesizeCeoProviderRepairDirect["SynthesizeCeoProviderRepairDirective [Pure]"]
@@ -788,29 +768,7 @@ flowchart LR
         CIRC_S3InFlightTicketIdsPlan_ClassifyInFlightTaskScopes -->|"in_flight_task_scopes"| CIRC_S3InFlightTicketIdsPlan_SelectInFlightTicketIds
         CIRC_S3InFlightTicketIdsPlan_SelectInFlightTicketIds -->|"in_flight_tickets_selection"| CIRC_S3InFlightTicketIdsPlan_OUT_in_flight_tickets_selection
     end
-    subgraph CIRC_S4TaskCloseSettlementPlan["S4TaskCloseSettlementPlan (cold: TaskCloseSettlementContext<'a>)"]
-        CIRC_S4TaskCloseSettlementPlan_IN_close_settlement_req(["close_settlement_req"])
-        CIRC_S4TaskCloseSettlementPlan_AdjudicateCloseAuthorityAndDescen["AdjudicateCloseAuthorityAndDescendants [Pure]"]
-        CIRC_S4TaskCloseSettlementPlan_ResolveCloseDeliveryAndProcessLab["ResolveCloseDeliveryAndProcessLabel [Pure]"]
-        CIRC_S4TaskCloseSettlementPlan_ReconcileCloseTerminalPlanSteps["ReconcileCloseTerminalPlanSteps [Pure]"]
-        CIRC_S4TaskCloseSettlementPlan_OUT_close_settlement_plan(["close_settlement_plan"])
-        CIRC_S4TaskCloseSettlementPlan_IN_close_settlement_req -->|"close_settlement_req"| CIRC_S4TaskCloseSettlementPlan_AdjudicateCloseAuthorityAndDescen
-        CIRC_S4TaskCloseSettlementPlan_AdjudicateCloseAuthorityAndDescen -->|"authorized_close"| CIRC_S4TaskCloseSettlementPlan_ResolveCloseDeliveryAndProcessLab
-        CIRC_S4TaskCloseSettlementPlan_ResolveCloseDeliveryAndProcessLab -->|"resolved_close_delivery"| CIRC_S4TaskCloseSettlementPlan_ReconcileCloseTerminalPlanSteps
-        CIRC_S4TaskCloseSettlementPlan_ReconcileCloseTerminalPlanSteps -->|"close_settlement_plan"| CIRC_S4TaskCloseSettlementPlan_OUT_close_settlement_plan
-    end
-    subgraph CIRC_S2StorageRetentionSweepPlan["S2StorageRetentionSweepPlan (cold: StorageRetentionContext<'a>)"]
-        CIRC_S2StorageRetentionSweepPlan_IN_retention_sweep_req(["retention_sweep_req"])
-        CIRC_S2StorageRetentionSweepPlan_SelectTier1AutoArchiveCandidate["SelectTier1AutoArchiveCandidates [Pure]"]
-        CIRC_S2StorageRetentionSweepPlan_AdjudicateTier2QuotaAndAlertPla["AdjudicateTier2QuotaAndAlertPlan [Pure]"]
-        CIRC_S2StorageRetentionSweepPlan_RankTier2HeavyBlobCandidates["RankTier2HeavyBlobCandidates [Pure]"]
-        CIRC_S2StorageRetentionSweepPlan_OUT_retention_sweep_plan(["retention_sweep_plan"])
-        CIRC_S2StorageRetentionSweepPlan_IN_retention_sweep_req -->|"retention_sweep_req"| CIRC_S2StorageRetentionSweepPlan_SelectTier1AutoArchiveCandidate
-        CIRC_S2StorageRetentionSweepPlan_SelectTier1AutoArchiveCandidate -->|"after_tier1_archive"| CIRC_S2StorageRetentionSweepPlan_AdjudicateTier2QuotaAndAlertPla
-        CIRC_S2StorageRetentionSweepPlan_AdjudicateTier2QuotaAndAlertPla -->|"after_tier2_quota"| CIRC_S2StorageRetentionSweepPlan_RankTier2HeavyBlobCandidates
-        CIRC_S2StorageRetentionSweepPlan_RankTier2HeavyBlobCandidates -->|"retention_sweep_plan"| CIRC_S2StorageRetentionSweepPlan_OUT_retention_sweep_plan
-    end
-    subgraph CIRC_S4TaskCloseTurn["S4TaskCloseTurn (cold: ())"]
+    subgraph CIRC_S4TaskCloseTurn["S4TaskCloseTurn (cold: CloseTurnContext)"]
         CIRC_S4TaskCloseTurn_IN_close_turn_request(["close_turn_request"])
         CIRC_S4TaskCloseTurn_ValidateCloseTurnOwnership["ValidateCloseTurnOwnership [Pure]"]
         CIRC_S4TaskCloseTurn_AdjudicateCloseTurnConservation["AdjudicateCloseTurnConservation [Pure]"]
@@ -832,7 +790,7 @@ flowchart LR
         CIRC_S4TaskCreateAdmission_NormalizeTaskIdentityAndLineage -->|"normalized_task_create"| CIRC_S4TaskCreateAdmission_AdjudicateWaitGraphAdmission
         CIRC_S4TaskCreateAdmission_AdjudicateWaitGraphAdmission -->|"admitted_task_create"| CIRC_S4TaskCreateAdmission_OUT_admitted_task_create
     end
-    subgraph CIRC_S4DeadUpstreamAuditDispatch["S4DeadUpstreamAuditDispatch (cold: ())"]
+    subgraph CIRC_S4DeadUpstreamAuditDispatch["S4DeadUpstreamAuditDispatch (cold: DeadUpstreamAuditDispatchContext<'a>)"]
         CIRC_S4DeadUpstreamAuditDispatch_IN_dead_upstream_audit_dispatch(["dead_upstream_audit_dispatch_request"])
         CIRC_S4DeadUpstreamAuditDispatch_ResolveDeadUpstreamAuditScope["ResolveDeadUpstreamAuditScope [Pure]"]
         CIRC_S4DeadUpstreamAuditDispatch_PlanDeadUpstreamAuditDispatch["PlanDeadUpstreamAuditDispatch [Pure]"]
@@ -859,14 +817,27 @@ flowchart LR
         CIRC_S4TaskMutation_ValidateTaskMutationTarget -->|"validated_task_mutation_target"| CIRC_S4TaskMutation_PlanRunningDeliveryOrPatch
         CIRC_S4TaskMutation_PlanRunningDeliveryOrPatch -->|"admitted_task_mutation"| CIRC_S4TaskMutation_OUT_admitted_task_mutation
     end
-    subgraph CIRC_S4TaskWakeup["S4TaskWakeup (cold: TaskWakeupContext<'a>)"]
-        CIRC_S4TaskWakeup_IN_task_wakeup_request(["task_wakeup_request"])
-        CIRC_S4TaskWakeup_L0IdempotencyGate["L0IdempotencyGate [Pure]"]
-        CIRC_S4TaskWakeup_PlanTaskWakeupRoute["PlanTaskWakeupRoute [Pure]"]
-        CIRC_S4TaskWakeup_OUT_admitted_task_wakeup(["admitted_task_wakeup"])
-        CIRC_S4TaskWakeup_IN_task_wakeup_request -->|"task_wakeup_request"| CIRC_S4TaskWakeup_L0IdempotencyGate
-        CIRC_S4TaskWakeup_L0IdempotencyGate -->|"wakeup_idempotency_checked"| CIRC_S4TaskWakeup_PlanTaskWakeupRoute
-        CIRC_S4TaskWakeup_PlanTaskWakeupRoute -->|"admitted_task_wakeup"| CIRC_S4TaskWakeup_OUT_admitted_task_wakeup
+    subgraph CIRC_S4TaskCloseSettlementPlan["S4TaskCloseSettlementPlan (cold: TaskCloseSettlementContext<'a>)"]
+        CIRC_S4TaskCloseSettlementPlan_IN_close_settlement_req(["close_settlement_req"])
+        CIRC_S4TaskCloseSettlementPlan_AdjudicateCloseAuthorityAndDescen["AdjudicateCloseAuthorityAndDescendants [Pure]"]
+        CIRC_S4TaskCloseSettlementPlan_ResolveCloseDeliveryAndProcessLab["ResolveCloseDeliveryAndProcessLabel [Pure]"]
+        CIRC_S4TaskCloseSettlementPlan_ReconcileCloseTerminalPlanSteps["ReconcileCloseTerminalPlanSteps [Pure]"]
+        CIRC_S4TaskCloseSettlementPlan_OUT_close_settlement_plan(["close_settlement_plan"])
+        CIRC_S4TaskCloseSettlementPlan_IN_close_settlement_req -->|"close_settlement_req"| CIRC_S4TaskCloseSettlementPlan_AdjudicateCloseAuthorityAndDescen
+        CIRC_S4TaskCloseSettlementPlan_AdjudicateCloseAuthorityAndDescen -->|"authorized_close"| CIRC_S4TaskCloseSettlementPlan_ResolveCloseDeliveryAndProcessLab
+        CIRC_S4TaskCloseSettlementPlan_ResolveCloseDeliveryAndProcessLab -->|"resolved_close_delivery"| CIRC_S4TaskCloseSettlementPlan_ReconcileCloseTerminalPlanSteps
+        CIRC_S4TaskCloseSettlementPlan_ReconcileCloseTerminalPlanSteps -->|"close_settlement_plan"| CIRC_S4TaskCloseSettlementPlan_OUT_close_settlement_plan
+    end
+    subgraph CIRC_S2StorageRetentionSweepPlan["S2StorageRetentionSweepPlan (cold: StorageRetentionContext<'a>)"]
+        CIRC_S2StorageRetentionSweepPlan_IN_retention_sweep_req(["retention_sweep_req"])
+        CIRC_S2StorageRetentionSweepPlan_SelectTier1AutoArchiveCandidate["SelectTier1AutoArchiveCandidates [Pure]"]
+        CIRC_S2StorageRetentionSweepPlan_AdjudicateTier2QuotaAndAlertPla["AdjudicateTier2QuotaAndAlertPlan [Pure]"]
+        CIRC_S2StorageRetentionSweepPlan_RankTier2HeavyBlobCandidates["RankTier2HeavyBlobCandidates [Pure]"]
+        CIRC_S2StorageRetentionSweepPlan_OUT_retention_sweep_plan(["retention_sweep_plan"])
+        CIRC_S2StorageRetentionSweepPlan_IN_retention_sweep_req -->|"retention_sweep_req"| CIRC_S2StorageRetentionSweepPlan_SelectTier1AutoArchiveCandidate
+        CIRC_S2StorageRetentionSweepPlan_SelectTier1AutoArchiveCandidate -->|"after_tier1_archive"| CIRC_S2StorageRetentionSweepPlan_AdjudicateTier2QuotaAndAlertPla
+        CIRC_S2StorageRetentionSweepPlan_AdjudicateTier2QuotaAndAlertPla -->|"after_tier2_quota"| CIRC_S2StorageRetentionSweepPlan_RankTier2HeavyBlobCandidates
+        CIRC_S2StorageRetentionSweepPlan_RankTier2HeavyBlobCandidates -->|"retention_sweep_plan"| CIRC_S2StorageRetentionSweepPlan_OUT_retention_sweep_plan
     end
     subgraph CIRC_S4SwarmTaskSpawn["S4SwarmTaskSpawn (cold: SwarmSpawnContext<'a>)"]
         CIRC_S4SwarmTaskSpawn_IN_swarm_task_spawn_request(["swarm_task_spawn_request"])
@@ -881,88 +852,14 @@ flowchart LR
         CIRC_S4SwarmTaskSpawn_EnforceBreakerLineageAndDirective -->|"enriched_swarm_directive"| CIRC_S4SwarmTaskSpawn_BuildAdmittedSwarmSpawnPlan
         CIRC_S4SwarmTaskSpawn_BuildAdmittedSwarmSpawnPlan -->|"admitted_swarm_spawn_plan"| CIRC_S4SwarmTaskSpawn_OUT_admitted_swarm_spawn_plan
     end
-    subgraph CIRC_S5DelegatedTurnFinishPlan["S5DelegatedTurnFinishPlan (cold: DelegatedTurnFinishContext<'a>)"]
-        CIRC_S5DelegatedTurnFinishPlan_IN_delegated_finish_req(["delegated_finish_req"])
-        CIRC_S5DelegatedTurnFinishPlan_DetectExplicitDelegatedReviewerVe["DetectExplicitDelegatedReviewerVerdict [Pure]"]
-        CIRC_S5DelegatedTurnFinishPlan_SynthesizeDelegatedCloseToolCalls["SynthesizeDelegatedCloseToolCalls [Pure]"]
-        CIRC_S5DelegatedTurnFinishPlan_OUT_admitted_delegated_finish_pla(["admitted_delegated_finish_plan"])
-        CIRC_S5DelegatedTurnFinishPlan_IN_delegated_finish_req -->|"delegated_finish_req"| CIRC_S5DelegatedTurnFinishPlan_DetectExplicitDelegatedReviewerVe
-        CIRC_S5DelegatedTurnFinishPlan_DetectExplicitDelegatedReviewerVe -->|"detected_verdict"| CIRC_S5DelegatedTurnFinishPlan_SynthesizeDelegatedCloseToolCalls
-        CIRC_S5DelegatedTurnFinishPlan_SynthesizeDelegatedCloseToolCalls -->|"admitted_delegated_finish_plan"| CIRC_S5DelegatedTurnFinishPlan_OUT_admitted_delegated_finish_pla
-    end
-    subgraph CIRC_S5TurnEndJournalMutationPlan["S5TurnEndJournalMutationPlan (cold: TurnEndJournalMutationContext<'a>)"]
-        CIRC_S5TurnEndJournalMutationPlan_IN_journal_mutation_req(["journal_mutation_req"])
-        CIRC_S5TurnEndJournalMutationPlan_ResolveRollbackOrPreCheckpoint["ResolveRollbackOrPreCheckpointUpdates [Pure]"]
-        CIRC_S5TurnEndJournalMutationPlan_BuildTurnEndCheckpointMutation["BuildTurnEndCheckpointMutationSpec [Pure]"]
-        CIRC_S5TurnEndJournalMutationPlan_OUT_admitted_journal_mutation_(["admitted_journal_mutation_plan"])
-        CIRC_S5TurnEndJournalMutationPlan_IN_journal_mutation_req -->|"journal_mutation_req"| CIRC_S5TurnEndJournalMutationPlan_ResolveRollbackOrPreCheckpoint
-        CIRC_S5TurnEndJournalMutationPlan_ResolveRollbackOrPreCheckpoint -->|"pre_checkpoint_updates"| CIRC_S5TurnEndJournalMutationPlan_BuildTurnEndCheckpointMutation
-        CIRC_S5TurnEndJournalMutationPlan_BuildTurnEndCheckpointMutation -->|"admitted_journal_mutation_plan"| CIRC_S5TurnEndJournalMutationPlan_OUT_admitted_journal_mutation_
-    end
-    subgraph CIRC_S5DelegatedOutcomeNoticePlan["S5DelegatedOutcomeNoticePlan (cold: DelegatedOutcomeNoticeContext<'a>)"]
-        CIRC_S5DelegatedOutcomeNoticePlan_IN_delegated_outcome_notice_re(["delegated_outcome_notice_req"])
-        CIRC_S5DelegatedOutcomeNoticePlan_AdjudicateDelegatedOutcomeNoti["AdjudicateDelegatedOutcomeNoticeKind [Pure]"]
-        CIRC_S5DelegatedOutcomeNoticePlan_FormatDelegatedOutcomeNotice["FormatDelegatedOutcomeNotice [Pure]"]
-        CIRC_S5DelegatedOutcomeNoticePlan_OUT_formatted_delegated_outcom(["formatted_delegated_outcome_notice"])
-        CIRC_S5DelegatedOutcomeNoticePlan_IN_delegated_outcome_notice_re -->|"delegated_outcome_notice_req"| CIRC_S5DelegatedOutcomeNoticePlan_AdjudicateDelegatedOutcomeNoti
-        CIRC_S5DelegatedOutcomeNoticePlan_AdjudicateDelegatedOutcomeNoti -->|"delegated_outcome_notice_kind"| CIRC_S5DelegatedOutcomeNoticePlan_FormatDelegatedOutcomeNotice
-        CIRC_S5DelegatedOutcomeNoticePlan_FormatDelegatedOutcomeNotice -->|"formatted_delegated_outcome_notice"| CIRC_S5DelegatedOutcomeNoticePlan_OUT_formatted_delegated_outcom
-    end
-    subgraph CIRC_S5TurnEndPostCommitPlan["S5TurnEndPostCommitPlan (cold: TurnEndPostCommitContext<'a>)"]
-        CIRC_S5TurnEndPostCommitPlan_IN_post_commit_req(["post_commit_req"])
-        CIRC_S5TurnEndPostCommitPlan_AdjudicatePostCommitEffectChoreogra["AdjudicatePostCommitEffectChoreography [Pure]"]
-        CIRC_S5TurnEndPostCommitPlan_SynthesizeBoardCatchupAndReviewOkNo["SynthesizeBoardCatchupAndReviewOkNotices [Pure]"]
-        CIRC_S5TurnEndPostCommitPlan_OUT_admitted_post_commit_plan(["admitted_post_commit_plan"])
-        CIRC_S5TurnEndPostCommitPlan_IN_post_commit_req -->|"post_commit_req"| CIRC_S5TurnEndPostCommitPlan_AdjudicatePostCommitEffectChoreogra
-        CIRC_S5TurnEndPostCommitPlan_AdjudicatePostCommitEffectChoreogra -->|"post_commit_choreography"| CIRC_S5TurnEndPostCommitPlan_SynthesizeBoardCatchupAndReviewOkNo
-        CIRC_S5TurnEndPostCommitPlan_SynthesizeBoardCatchupAndReviewOkNo -->|"admitted_post_commit_plan"| CIRC_S5TurnEndPostCommitPlan_OUT_admitted_post_commit_plan
-    end
-    subgraph CIRC_S5StreamStepOutputAdjudicator["S5StreamStepOutputAdjudicator (cold: StreamStepOutputContext<'a>)"]
-        CIRC_S5StreamStepOutputAdjudicator_IN_stream_step_output_request(["stream_step_output_request"])
-        CIRC_S5StreamStepOutputAdjudicator_NormalizeModelOutputTelemetry["NormalizeModelOutputTelemetry [Pure]"]
-        CIRC_S5StreamStepOutputAdjudicator_SynthesizePostDecisionOutputP["SynthesizePostDecisionOutputPlan [Pure]"]
-        CIRC_S5StreamStepOutputAdjudicator_OUT_stream_step_output_plan(["stream_step_output_plan"])
-        CIRC_S5StreamStepOutputAdjudicator_IN_stream_step_output_request -->|"stream_step_output_request"| CIRC_S5StreamStepOutputAdjudicator_NormalizeModelOutputTelemetry
-        CIRC_S5StreamStepOutputAdjudicator_NormalizeModelOutputTelemetry -->|"normalized_output_telemetry"| CIRC_S5StreamStepOutputAdjudicator_SynthesizePostDecisionOutputP
-        CIRC_S5StreamStepOutputAdjudicator_SynthesizePostDecisionOutputP -->|"stream_step_output_plan"| CIRC_S5StreamStepOutputAdjudicator_OUT_stream_step_output_plan
-    end
-    subgraph CIRC_S5StreamStepErrorAdjudicator["S5StreamStepErrorAdjudicator (cold: StreamStepErrorContext<'a>)"]
-        CIRC_S5StreamStepErrorAdjudicator_IN_stream_step_error_request(["stream_step_error_request"])
-        CIRC_S5StreamStepErrorAdjudicator_ClassifyAndResolveStreamErrorD["ClassifyAndResolveStreamErrorDecision [Pure]"]
-        CIRC_S5StreamStepErrorAdjudicator_SynthesizeStreamErrorSettlemen["SynthesizeStreamErrorSettlementPlan [Pure]"]
-        CIRC_S5StreamStepErrorAdjudicator_OUT_stream_step_error_plan(["stream_step_error_plan"])
-        CIRC_S5StreamStepErrorAdjudicator_IN_stream_step_error_request -->|"stream_step_error_request"| CIRC_S5StreamStepErrorAdjudicator_ClassifyAndResolveStreamErrorD
-        CIRC_S5StreamStepErrorAdjudicator_ClassifyAndResolveStreamErrorD -->|"resolved_stream_error_decision"| CIRC_S5StreamStepErrorAdjudicator_SynthesizeStreamErrorSettlemen
-        CIRC_S5StreamStepErrorAdjudicator_SynthesizeStreamErrorSettlemen -->|"stream_step_error_plan"| CIRC_S5StreamStepErrorAdjudicator_OUT_stream_step_error_plan
-    end
-    subgraph CIRC_S5ExplicitSessionConclusionPlan["S5ExplicitSessionConclusionPlan (cold: ExplicitConclusionPlanContext<'a>)"]
-        CIRC_S5ExplicitSessionConclusionPlan_IN_explicit_conclusion_plan(["explicit_conclusion_plan_request"])
-        CIRC_S5ExplicitSessionConclusionPlan_AdjudicateExplicitSessionCh["AdjudicateExplicitSessionChatPurity [Pure]"]
-        CIRC_S5ExplicitSessionConclusionPlan_SynthesizeExplicitConclusio["SynthesizeExplicitConclusionPayload [Pure]"]
-        CIRC_S5ExplicitSessionConclusionPlan_OUT_explicit_conclusion_pla(["explicit_conclusion_plan"])
-        CIRC_S5ExplicitSessionConclusionPlan_IN_explicit_conclusion_plan -->|"explicit_conclusion_plan_request"| CIRC_S5ExplicitSessionConclusionPlan_AdjudicateExplicitSessionCh
-        CIRC_S5ExplicitSessionConclusionPlan_AdjudicateExplicitSessionCh -->|"adjudicated_conclusion_purity"| CIRC_S5ExplicitSessionConclusionPlan_SynthesizeExplicitConclusio
-        CIRC_S5ExplicitSessionConclusionPlan_SynthesizeExplicitConclusio -->|"explicit_conclusion_plan"| CIRC_S5ExplicitSessionConclusionPlan_OUT_explicit_conclusion_pla
-    end
-    subgraph CIRC_S5TicketDeliveryAcceptancePlan["S5TicketDeliveryAcceptancePlan (cold: TicketAcceptancePlanContext<'a>)"]
-        CIRC_S5TicketDeliveryAcceptancePlan_IN_ticket_acceptance_plan_re(["ticket_acceptance_plan_request"])
-        CIRC_S5TicketDeliveryAcceptancePlan_ResolveTicketReviewPolicyAnd["ResolveTicketReviewPolicyAndOutcome [Pure]"]
-        CIRC_S5TicketDeliveryAcceptancePlan_VerifyTicketAuthoritativeRec["VerifyTicketAuthoritativeReceipts [Pure]"]
-        CIRC_S5TicketDeliveryAcceptancePlan_AdjudicateTicketEngineeringA["AdjudicateTicketEngineeringAcceptance [Pure]"]
-        CIRC_S5TicketDeliveryAcceptancePlan_OUT_engineering_delivery_acc(["engineering_delivery_acceptance_verdict"])
-        CIRC_S5TicketDeliveryAcceptancePlan_IN_ticket_acceptance_plan_re -->|"ticket_acceptance_plan_request"| CIRC_S5TicketDeliveryAcceptancePlan_ResolveTicketReviewPolicyAnd
-        CIRC_S5TicketDeliveryAcceptancePlan_ResolveTicketReviewPolicyAnd -->|"resolved_ticket_policy_and_outcome"| CIRC_S5TicketDeliveryAcceptancePlan_VerifyTicketAuthoritativeRec
-        CIRC_S5TicketDeliveryAcceptancePlan_VerifyTicketAuthoritativeRec -->|"verified_ticket_acceptance_input"| CIRC_S5TicketDeliveryAcceptancePlan_AdjudicateTicketEngineeringA
-        CIRC_S5TicketDeliveryAcceptancePlan_AdjudicateTicketEngineeringA -->|"engineering_delivery_acceptance_verdict"| CIRC_S5TicketDeliveryAcceptancePlan_OUT_engineering_delivery_acc
-    end
-    subgraph CIRC_S5CascadeCloseChildrenPlan["S5CascadeCloseChildrenPlan (cold: CascadeCloseContext<'a>)"]
-        CIRC_S5CascadeCloseChildrenPlan_IN_cascade_close_request(["cascade_close_request"])
-        CIRC_S5CascadeCloseChildrenPlan_L0DagCascade["L0DagCascade [Pure]"]
-        CIRC_S5CascadeCloseChildrenPlan_SimulateBottomUpCascadeSettlemen["SimulateBottomUpCascadeSettlement [Pure]"]
-        CIRC_S5CascadeCloseChildrenPlan_OUT_cascade_close_plan(["cascade_close_plan"])
-        CIRC_S5CascadeCloseChildrenPlan_IN_cascade_close_request -->|"cascade_close_request"| CIRC_S5CascadeCloseChildrenPlan_L0DagCascade
-        CIRC_S5CascadeCloseChildrenPlan_L0DagCascade -->|"deepest_first_descendants"| CIRC_S5CascadeCloseChildrenPlan_SimulateBottomUpCascadeSettlemen
-        CIRC_S5CascadeCloseChildrenPlan_SimulateBottomUpCascadeSettlemen -->|"cascade_close_plan"| CIRC_S5CascadeCloseChildrenPlan_OUT_cascade_close_plan
+    subgraph CIRC_S4TaskWakeup["S4TaskWakeup (cold: TaskWakeupContext<'a>)"]
+        CIRC_S4TaskWakeup_IN_task_wakeup_request(["task_wakeup_request"])
+        CIRC_S4TaskWakeup_L0IdempotencyGate["L0IdempotencyGate [Pure]"]
+        CIRC_S4TaskWakeup_PlanTaskWakeupRoute["PlanTaskWakeupRoute [Pure]"]
+        CIRC_S4TaskWakeup_OUT_admitted_task_wakeup(["admitted_task_wakeup"])
+        CIRC_S4TaskWakeup_IN_task_wakeup_request -->|"task_wakeup_request"| CIRC_S4TaskWakeup_L0IdempotencyGate
+        CIRC_S4TaskWakeup_L0IdempotencyGate -->|"wakeup_idempotency_checked"| CIRC_S4TaskWakeup_PlanTaskWakeupRoute
+        CIRC_S4TaskWakeup_PlanTaskWakeupRoute -->|"admitted_task_wakeup"| CIRC_S4TaskWakeup_OUT_admitted_task_wakeup
     end
     subgraph CIRC_S5ToolSandboxPlan["S5ToolSandboxPlan (cold: ToolSandboxContext)"]
         CIRC_S5ToolSandboxPlan_IN_tool_sandbox_request(["tool_sandbox_request"])
@@ -985,6 +882,26 @@ flowchart LR
         CIRC_S5AgyContextPreparationPlan_IN_agy_prep_req -->|"agy_prep_req"| CIRC_S5AgyContextPreparationPlan_AppendLiveSwarmInputsAndEvaluat
         CIRC_S5AgyContextPreparationPlan_AppendLiveSwarmInputsAndEvaluat -->|"agy_resume_eval"| CIRC_S5AgyContextPreparationPlan_RenderFullAgyPayloadAndFoldIfNe
         CIRC_S5AgyContextPreparationPlan_RenderFullAgyPayloadAndFoldIfNe -->|"admitted_agy_context"| CIRC_S5AgyContextPreparationPlan_OUT_admitted_agy_context
+    end
+    subgraph CIRC_S5LocalBrowserStrategyPlan["S5LocalBrowserStrategyPlan (cold: LocalBrowserStrategyTable)"]
+        CIRC_S5LocalBrowserStrategyPlan_IN_local_browser_capabilities(["local_browser_capabilities"])
+        CIRC_S5LocalBrowserStrategyPlan_AdjudicateLocalBrowserStrategy["AdjudicateLocalBrowserStrategy [Pure]"]
+        CIRC_S5LocalBrowserStrategyPlan_RenderLocalBrowserEnvSection["RenderLocalBrowserEnvSection [Pure]"]
+        CIRC_S5LocalBrowserStrategyPlan_OUT_local_browser_strategy_resol(["local_browser_strategy_resolution"])
+        CIRC_S5LocalBrowserStrategyPlan_IN_local_browser_capabilities -->|"local_browser_capabilities"| CIRC_S5LocalBrowserStrategyPlan_AdjudicateLocalBrowserStrategy
+        CIRC_S5LocalBrowserStrategyPlan_AdjudicateLocalBrowserStrategy -->|"adjudicated_local_browser_port"| CIRC_S5LocalBrowserStrategyPlan_RenderLocalBrowserEnvSection
+        CIRC_S5LocalBrowserStrategyPlan_RenderLocalBrowserEnvSection -->|"local_browser_strategy_resolution"| CIRC_S5LocalBrowserStrategyPlan_OUT_local_browser_strategy_resol
+    end
+    subgraph CIRC_S5StaticSystemPromptPlan["S5StaticSystemPromptPlan (cold: WorkspaceInstructionPolicyTable)"]
+        CIRC_S5StaticSystemPromptPlan_IN_static_prompt_assemble_request(["static_prompt_assemble_request"])
+        CIRC_S5StaticSystemPromptPlan_SelectRoleWorkspaceBreakdown["SelectRoleWorkspaceBreakdown [Pure]"]
+        CIRC_S5StaticSystemPromptPlan_ResolveLocalBrowserEnv["ResolveLocalBrowserEnv [Pure]"]
+        CIRC_S5StaticSystemPromptPlan_RenderStaticSystemPromptBlocks["RenderStaticSystemPromptBlocks [Pure]"]
+        CIRC_S5StaticSystemPromptPlan_OUT_assembled_static_system_prompt(["assembled_static_system_prompt"])
+        CIRC_S5StaticSystemPromptPlan_IN_static_prompt_assemble_request -->|"static_prompt_assemble_request"| CIRC_S5StaticSystemPromptPlan_SelectRoleWorkspaceBreakdown
+        CIRC_S5StaticSystemPromptPlan_SelectRoleWorkspaceBreakdown -->|"role_workspace_breakdown_port"| CIRC_S5StaticSystemPromptPlan_ResolveLocalBrowserEnv
+        CIRC_S5StaticSystemPromptPlan_ResolveLocalBrowserEnv -->|"resolved_role_instruction_port"| CIRC_S5StaticSystemPromptPlan_RenderStaticSystemPromptBlocks
+        CIRC_S5StaticSystemPromptPlan_RenderStaticSystemPromptBlocks -->|"assembled_static_system_prompt"| CIRC_S5StaticSystemPromptPlan_OUT_assembled_static_system_prompt
     end
     subgraph CIRC_S5TurnContextPrefixAndResumePlan["S5TurnContextPrefixAndResumePlan (cold: TurnContextPrefixContext<'a>)"]
         CIRC_S5TurnContextPrefixAndResumePlan_IN_prefix_req(["prefix_req"])
@@ -1055,7 +972,61 @@ flowchart LR
         CIRC_S5PiRpcTurnSettlement_ValidatePiRpcTurnSettlement -->|"validated_pi_rpc_turn_settlement"| CIRC_S5PiRpcTurnSettlement_SelectPiRpcTurnSettlementAction
         CIRC_S5PiRpcTurnSettlement_SelectPiRpcTurnSettlementAction -->|"pi_rpc_turn_settlement_action"| CIRC_S5PiRpcTurnSettlement_OUT_pi_rpc_turn_settlement_action
     end
-    subgraph CIRC_S5CheckpointRotationResponse["S5CheckpointRotationResponse (cold: ())"]
+    subgraph CIRC_S5DelegatedTurnFinishPlan["S5DelegatedTurnFinishPlan (cold: DelegatedTurnFinishContext<'a>)"]
+        CIRC_S5DelegatedTurnFinishPlan_IN_delegated_finish_req(["delegated_finish_req"])
+        CIRC_S5DelegatedTurnFinishPlan_DetectExplicitDelegatedReviewerVe["DetectExplicitDelegatedReviewerVerdict [Pure]"]
+        CIRC_S5DelegatedTurnFinishPlan_SynthesizeDelegatedCloseToolCalls["SynthesizeDelegatedCloseToolCalls [Pure]"]
+        CIRC_S5DelegatedTurnFinishPlan_OUT_admitted_delegated_finish_pla(["admitted_delegated_finish_plan"])
+        CIRC_S5DelegatedTurnFinishPlan_IN_delegated_finish_req -->|"delegated_finish_req"| CIRC_S5DelegatedTurnFinishPlan_DetectExplicitDelegatedReviewerVe
+        CIRC_S5DelegatedTurnFinishPlan_DetectExplicitDelegatedReviewerVe -->|"detected_verdict"| CIRC_S5DelegatedTurnFinishPlan_SynthesizeDelegatedCloseToolCalls
+        CIRC_S5DelegatedTurnFinishPlan_SynthesizeDelegatedCloseToolCalls -->|"admitted_delegated_finish_plan"| CIRC_S5DelegatedTurnFinishPlan_OUT_admitted_delegated_finish_pla
+    end
+    subgraph CIRC_S5TurnEndJournalMutationPlan["S5TurnEndJournalMutationPlan (cold: TurnEndJournalMutationContext<'a>)"]
+        CIRC_S5TurnEndJournalMutationPlan_IN_journal_mutation_req(["journal_mutation_req"])
+        CIRC_S5TurnEndJournalMutationPlan_ResolveRollbackOrPreCheckpoint["ResolveRollbackOrPreCheckpointUpdates [Pure]"]
+        CIRC_S5TurnEndJournalMutationPlan_BuildTurnEndCheckpointMutation["BuildTurnEndCheckpointMutationSpec [Pure]"]
+        CIRC_S5TurnEndJournalMutationPlan_OUT_admitted_journal_mutation_(["admitted_journal_mutation_plan"])
+        CIRC_S5TurnEndJournalMutationPlan_IN_journal_mutation_req -->|"journal_mutation_req"| CIRC_S5TurnEndJournalMutationPlan_ResolveRollbackOrPreCheckpoint
+        CIRC_S5TurnEndJournalMutationPlan_ResolveRollbackOrPreCheckpoint -->|"pre_checkpoint_updates"| CIRC_S5TurnEndJournalMutationPlan_BuildTurnEndCheckpointMutation
+        CIRC_S5TurnEndJournalMutationPlan_BuildTurnEndCheckpointMutation -->|"admitted_journal_mutation_plan"| CIRC_S5TurnEndJournalMutationPlan_OUT_admitted_journal_mutation_
+    end
+    subgraph CIRC_S5DelegatedOutcomeNoticePlan["S5DelegatedOutcomeNoticePlan (cold: DelegatedOutcomeNoticeContext<'a>)"]
+        CIRC_S5DelegatedOutcomeNoticePlan_IN_delegated_outcome_notice_re(["delegated_outcome_notice_req"])
+        CIRC_S5DelegatedOutcomeNoticePlan_AdjudicateDelegatedOutcomeNoti["AdjudicateDelegatedOutcomeNoticeKind [Pure]"]
+        CIRC_S5DelegatedOutcomeNoticePlan_FormatDelegatedOutcomeNotice["FormatDelegatedOutcomeNotice [Pure]"]
+        CIRC_S5DelegatedOutcomeNoticePlan_OUT_formatted_delegated_outcom(["formatted_delegated_outcome_notice"])
+        CIRC_S5DelegatedOutcomeNoticePlan_IN_delegated_outcome_notice_re -->|"delegated_outcome_notice_req"| CIRC_S5DelegatedOutcomeNoticePlan_AdjudicateDelegatedOutcomeNoti
+        CIRC_S5DelegatedOutcomeNoticePlan_AdjudicateDelegatedOutcomeNoti -->|"delegated_outcome_notice_kind"| CIRC_S5DelegatedOutcomeNoticePlan_FormatDelegatedOutcomeNotice
+        CIRC_S5DelegatedOutcomeNoticePlan_FormatDelegatedOutcomeNotice -->|"formatted_delegated_outcome_notice"| CIRC_S5DelegatedOutcomeNoticePlan_OUT_formatted_delegated_outcom
+    end
+    subgraph CIRC_S5TurnEndPostCommitPlan["S5TurnEndPostCommitPlan (cold: TurnEndPostCommitContext<'a>)"]
+        CIRC_S5TurnEndPostCommitPlan_IN_post_commit_req(["post_commit_req"])
+        CIRC_S5TurnEndPostCommitPlan_AdjudicatePostCommitEffectChoreogra["AdjudicatePostCommitEffectChoreography [Pure]"]
+        CIRC_S5TurnEndPostCommitPlan_SynthesizeBoardCatchupAndReviewOkNo["SynthesizeBoardCatchupAndReviewOkNotices [Pure]"]
+        CIRC_S5TurnEndPostCommitPlan_OUT_admitted_post_commit_plan(["admitted_post_commit_plan"])
+        CIRC_S5TurnEndPostCommitPlan_IN_post_commit_req -->|"post_commit_req"| CIRC_S5TurnEndPostCommitPlan_AdjudicatePostCommitEffectChoreogra
+        CIRC_S5TurnEndPostCommitPlan_AdjudicatePostCommitEffectChoreogra -->|"post_commit_choreography"| CIRC_S5TurnEndPostCommitPlan_SynthesizeBoardCatchupAndReviewOkNo
+        CIRC_S5TurnEndPostCommitPlan_SynthesizeBoardCatchupAndReviewOkNo -->|"admitted_post_commit_plan"| CIRC_S5TurnEndPostCommitPlan_OUT_admitted_post_commit_plan
+    end
+    subgraph CIRC_S5StreamStepOutputAdjudicator["S5StreamStepOutputAdjudicator (cold: StreamStepOutputContext<'a>)"]
+        CIRC_S5StreamStepOutputAdjudicator_IN_stream_step_output_request(["stream_step_output_request"])
+        CIRC_S5StreamStepOutputAdjudicator_NormalizeModelOutputTelemetry["NormalizeModelOutputTelemetry [Pure]"]
+        CIRC_S5StreamStepOutputAdjudicator_SynthesizePostDecisionOutputP["SynthesizePostDecisionOutputPlan [Pure]"]
+        CIRC_S5StreamStepOutputAdjudicator_OUT_stream_step_output_plan(["stream_step_output_plan"])
+        CIRC_S5StreamStepOutputAdjudicator_IN_stream_step_output_request -->|"stream_step_output_request"| CIRC_S5StreamStepOutputAdjudicator_NormalizeModelOutputTelemetry
+        CIRC_S5StreamStepOutputAdjudicator_NormalizeModelOutputTelemetry -->|"normalized_output_telemetry"| CIRC_S5StreamStepOutputAdjudicator_SynthesizePostDecisionOutputP
+        CIRC_S5StreamStepOutputAdjudicator_SynthesizePostDecisionOutputP -->|"stream_step_output_plan"| CIRC_S5StreamStepOutputAdjudicator_OUT_stream_step_output_plan
+    end
+    subgraph CIRC_S5StreamStepErrorAdjudicator["S5StreamStepErrorAdjudicator (cold: StreamStepErrorContext<'a>)"]
+        CIRC_S5StreamStepErrorAdjudicator_IN_stream_step_error_request(["stream_step_error_request"])
+        CIRC_S5StreamStepErrorAdjudicator_ClassifyAndResolveStreamErrorD["ClassifyAndResolveStreamErrorDecision [Pure]"]
+        CIRC_S5StreamStepErrorAdjudicator_SynthesizeStreamErrorSettlemen["SynthesizeStreamErrorSettlementPlan [Pure]"]
+        CIRC_S5StreamStepErrorAdjudicator_OUT_stream_step_error_plan(["stream_step_error_plan"])
+        CIRC_S5StreamStepErrorAdjudicator_IN_stream_step_error_request -->|"stream_step_error_request"| CIRC_S5StreamStepErrorAdjudicator_ClassifyAndResolveStreamErrorD
+        CIRC_S5StreamStepErrorAdjudicator_ClassifyAndResolveStreamErrorD -->|"resolved_stream_error_decision"| CIRC_S5StreamStepErrorAdjudicator_SynthesizeStreamErrorSettlemen
+        CIRC_S5StreamStepErrorAdjudicator_SynthesizeStreamErrorSettlemen -->|"stream_step_error_plan"| CIRC_S5StreamStepErrorAdjudicator_OUT_stream_step_error_plan
+    end
+    subgraph CIRC_S5CheckpointRotationResponse["S5CheckpointRotationResponse (cold: S5CheckpointRotationPolicyTable)"]
         CIRC_S5CheckpointRotationResponse_IN_checkpoint_rotation_respons(["checkpoint_rotation_response_request"])
         CIRC_S5CheckpointRotationResponse_EvaluateRotationResponseGuard["EvaluateRotationResponseGuard [Pure]"]
         CIRC_S5CheckpointRotationResponse_DecideCheckpointRotationAction["DecideCheckpointRotationAction [Pure]"]
@@ -1081,6 +1052,35 @@ flowchart LR
         CIRC_S5ReviewTierPlan_IN_review_tier_plan_request -->|"review_tier_plan_request"| CIRC_S5ReviewTierPlan_PlanReviewTier
         CIRC_S5ReviewTierPlan_PlanReviewTier -->|"planned_review_tier"| CIRC_S5ReviewTierPlan_EvaluateReviewDelegationGate
         CIRC_S5ReviewTierPlan_EvaluateReviewDelegationGate -->|"review_tier_plan_decision"| CIRC_S5ReviewTierPlan_OUT_review_tier_plan_decision
+    end
+    subgraph CIRC_S5ExplicitSessionConclusionPlan["S5ExplicitSessionConclusionPlan (cold: ExplicitConclusionPlanContext<'a>)"]
+        CIRC_S5ExplicitSessionConclusionPlan_IN_explicit_conclusion_plan(["explicit_conclusion_plan_request"])
+        CIRC_S5ExplicitSessionConclusionPlan_AdjudicateExplicitSessionCh["AdjudicateExplicitSessionChatPurity [Pure]"]
+        CIRC_S5ExplicitSessionConclusionPlan_SynthesizeExplicitConclusio["SynthesizeExplicitConclusionPayload [Pure]"]
+        CIRC_S5ExplicitSessionConclusionPlan_OUT_explicit_conclusion_pla(["explicit_conclusion_plan"])
+        CIRC_S5ExplicitSessionConclusionPlan_IN_explicit_conclusion_plan -->|"explicit_conclusion_plan_request"| CIRC_S5ExplicitSessionConclusionPlan_AdjudicateExplicitSessionCh
+        CIRC_S5ExplicitSessionConclusionPlan_AdjudicateExplicitSessionCh -->|"adjudicated_conclusion_purity"| CIRC_S5ExplicitSessionConclusionPlan_SynthesizeExplicitConclusio
+        CIRC_S5ExplicitSessionConclusionPlan_SynthesizeExplicitConclusio -->|"explicit_conclusion_plan"| CIRC_S5ExplicitSessionConclusionPlan_OUT_explicit_conclusion_pla
+    end
+    subgraph CIRC_S5TicketDeliveryAcceptancePlan["S5TicketDeliveryAcceptancePlan (cold: TicketAcceptancePlanContext<'a>)"]
+        CIRC_S5TicketDeliveryAcceptancePlan_IN_ticket_acceptance_plan_re(["ticket_acceptance_plan_request"])
+        CIRC_S5TicketDeliveryAcceptancePlan_ResolveTicketReviewPolicyAnd["ResolveTicketReviewPolicyAndOutcome [Pure]"]
+        CIRC_S5TicketDeliveryAcceptancePlan_VerifyTicketAuthoritativeRec["VerifyTicketAuthoritativeReceipts [Pure]"]
+        CIRC_S5TicketDeliveryAcceptancePlan_AdjudicateTicketEngineeringA["AdjudicateTicketEngineeringAcceptance [Pure]"]
+        CIRC_S5TicketDeliveryAcceptancePlan_OUT_engineering_delivery_acc(["engineering_delivery_acceptance_verdict"])
+        CIRC_S5TicketDeliveryAcceptancePlan_IN_ticket_acceptance_plan_re -->|"ticket_acceptance_plan_request"| CIRC_S5TicketDeliveryAcceptancePlan_ResolveTicketReviewPolicyAnd
+        CIRC_S5TicketDeliveryAcceptancePlan_ResolveTicketReviewPolicyAnd -->|"resolved_ticket_policy_and_outcome"| CIRC_S5TicketDeliveryAcceptancePlan_VerifyTicketAuthoritativeRec
+        CIRC_S5TicketDeliveryAcceptancePlan_VerifyTicketAuthoritativeRec -->|"verified_ticket_acceptance_input"| CIRC_S5TicketDeliveryAcceptancePlan_AdjudicateTicketEngineeringA
+        CIRC_S5TicketDeliveryAcceptancePlan_AdjudicateTicketEngineeringA -->|"engineering_delivery_acceptance_verdict"| CIRC_S5TicketDeliveryAcceptancePlan_OUT_engineering_delivery_acc
+    end
+    subgraph CIRC_S5CascadeCloseChildrenPlan["S5CascadeCloseChildrenPlan (cold: CascadeCloseContext<'a>)"]
+        CIRC_S5CascadeCloseChildrenPlan_IN_cascade_close_request(["cascade_close_request"])
+        CIRC_S5CascadeCloseChildrenPlan_L0DagCascade["L0DagCascade [Pure]"]
+        CIRC_S5CascadeCloseChildrenPlan_SimulateBottomUpCascadeSettlemen["SimulateBottomUpCascadeSettlement [Pure]"]
+        CIRC_S5CascadeCloseChildrenPlan_OUT_cascade_close_plan(["cascade_close_plan"])
+        CIRC_S5CascadeCloseChildrenPlan_IN_cascade_close_request -->|"cascade_close_request"| CIRC_S5CascadeCloseChildrenPlan_L0DagCascade
+        CIRC_S5CascadeCloseChildrenPlan_L0DagCascade -->|"deepest_first_descendants"| CIRC_S5CascadeCloseChildrenPlan_SimulateBottomUpCascadeSettlemen
+        CIRC_S5CascadeCloseChildrenPlan_SimulateBottomUpCascadeSettlemen -->|"cascade_close_plan"| CIRC_S5CascadeCloseChildrenPlan_OUT_cascade_close_plan
     end
     subgraph CIRC_S5StreamStepRoute["S5StreamStepRoute (cold: S5StreamStepRoutePolicyTable)"]
         CIRC_S5StreamStepRoute_IN_stream_step_route_request(["stream_step_route_request"])
@@ -1111,7 +1111,7 @@ flowchart LR
         CIRC_S5ToolExecGate_FilterAuthorizedToolCalls -->|"filtered_tool_calls"| CIRC_S5ToolExecGate_PlanToolBatchExecution
         CIRC_S5ToolExecGate_PlanToolBatchExecution -->|"admitted_tool_batch"| CIRC_S5ToolExecGate_OUT_admitted_tool_batch
     end
-    subgraph CIRC_S6ApprovalResolutionPlan["S6ApprovalResolutionPlan (cold: ())"]
+    subgraph CIRC_S6ApprovalResolutionPlan["S6ApprovalResolutionPlan (cold: S6ApprovalResolutionPolicyTable)"]
         CIRC_S6ApprovalResolutionPlan_IN_approval_resolution_request(["approval_resolution_request"])
         CIRC_S6ApprovalResolutionPlan_L0FsmGuard["L0FsmGuard [Pure]"]
         CIRC_S6ApprovalResolutionPlan_AdjudicateApprovalDisposition["AdjudicateApprovalDisposition [Pure]"]
@@ -1218,18 +1218,23 @@ flowchart LR
         CIRC_S7UsageTelemetryAggregation_DetectCacheBaselineAndBucketAno -->|"unattributed_anomaly_bundle"| CIRC_S7UsageTelemetryAggregation_AttributeCacheDropRootCauses
         CIRC_S7UsageTelemetryAggregation_AttributeCacheDropRootCauses -->|"usage_stats_report"| CIRC_S7UsageTelemetryAggregation_OUT_usage_stats_report
     end
-    subgraph CIRC_S7WatchdogAnomalyRepairPlan["S7WatchdogAnomalyRepairPlan (cold: WatchdogRepairContext<'a>)"]
-        CIRC_S7WatchdogAnomalyRepairPlan_IN_watchdog_repair_plan_request(["watchdog_repair_plan_request"])
-        CIRC_S7WatchdogAnomalyRepairPlan_FoldOrphanAndAbnormalChildAlert["FoldOrphanAndAbnormalChildAlerts [Pure]"]
-        CIRC_S7WatchdogAnomalyRepairPlan_FoldSettledChildWavePlans["FoldSettledChildWavePlans [Pure]"]
-        CIRC_S7WatchdogAnomalyRepairPlan_FoldReadyForReviewWakePlans["FoldReadyForReviewWakePlans [Pure]"]
-        CIRC_S7WatchdogAnomalyRepairPlan_FoldTicketHolderWatchdogPlans["FoldTicketHolderWatchdogPlans [Pure]"]
-        CIRC_S7WatchdogAnomalyRepairPlan_OUT_admitted_watchdog_repair_pl(["admitted_watchdog_repair_plan"])
-        CIRC_S7WatchdogAnomalyRepairPlan_IN_watchdog_repair_plan_request -->|"watchdog_repair_plan_request"| CIRC_S7WatchdogAnomalyRepairPlan_FoldOrphanAndAbnormalChildAlert
-        CIRC_S7WatchdogAnomalyRepairPlan_FoldOrphanAndAbnormalChildAlert -->|"watchdog_stage1_alerts"| CIRC_S7WatchdogAnomalyRepairPlan_FoldSettledChildWavePlans
-        CIRC_S7WatchdogAnomalyRepairPlan_FoldSettledChildWavePlans -->|"watchdog_stage2_waves"| CIRC_S7WatchdogAnomalyRepairPlan_FoldReadyForReviewWakePlans
-        CIRC_S7WatchdogAnomalyRepairPlan_FoldReadyForReviewWakePlans -->|"watchdog_stage3_reviews"| CIRC_S7WatchdogAnomalyRepairPlan_FoldTicketHolderWatchdogPlans
-        CIRC_S7WatchdogAnomalyRepairPlan_FoldTicketHolderWatchdogPlans -->|"admitted_watchdog_repair_plan"| CIRC_S7WatchdogAnomalyRepairPlan_OUT_admitted_watchdog_repair_pl
+    subgraph CIRC_S8MemorySettlement["S8MemorySettlement (cold: S8MemorySettlementPolicyTable)"]
+        CIRC_S8MemorySettlement_IN_memory_settlement_request(["memory_settlement_request"])
+        CIRC_S8MemorySettlement_ValidateMemoryApprovalTransition["ValidateMemoryApprovalTransition [Pure]"]
+        CIRC_S8MemorySettlement_ResolveMemorySettlementPlan["ResolveMemorySettlementPlan [Pure]"]
+        CIRC_S8MemorySettlement_OUT_admitted_memory_settlement(["admitted_memory_settlement"])
+        CIRC_S8MemorySettlement_IN_memory_settlement_request -->|"memory_settlement_request"| CIRC_S8MemorySettlement_ValidateMemoryApprovalTransition
+        CIRC_S8MemorySettlement_ValidateMemoryApprovalTransition -->|"validated_memory_settlement"| CIRC_S8MemorySettlement_ResolveMemorySettlementPlan
+        CIRC_S8MemorySettlement_ResolveMemorySettlementPlan -->|"admitted_memory_settlement"| CIRC_S8MemorySettlement_OUT_admitted_memory_settlement
+    end
+    subgraph CIRC_S8DesignAdmission["S8DesignAdmission (cold: S8DesignAdmissionPolicyTable)"]
+        CIRC_S8DesignAdmission_IN_design_admission_request(["design_admission_request"])
+        CIRC_S8DesignAdmission_ValidateDesignScope["ValidateDesignScope [Pure]"]
+        CIRC_S8DesignAdmission_AdjudicateDesignTransition["AdjudicateDesignTransition [Pure]"]
+        CIRC_S8DesignAdmission_OUT_admitted_design_transition(["admitted_design_transition"])
+        CIRC_S8DesignAdmission_IN_design_admission_request -->|"design_admission_request"| CIRC_S8DesignAdmission_ValidateDesignScope
+        CIRC_S8DesignAdmission_ValidateDesignScope -->|"validated_design_scope"| CIRC_S8DesignAdmission_AdjudicateDesignTransition
+        CIRC_S8DesignAdmission_AdjudicateDesignTransition -->|"admitted_design_transition"| CIRC_S8DesignAdmission_OUT_admitted_design_transition
     end
     subgraph CIRC_S8DesignDeliverablePlan["S8DesignDeliverablePlan (cold: DesignDeliverableContext<'a>)"]
         CIRC_S8DesignDeliverablePlan_IN_design_deliverable_plan_request(["design_deliverable_plan_request"])
@@ -1248,24 +1253,6 @@ flowchart LR
         CIRC_S8DesignRoundSettlement_IN_design_round_settlement_request -->|"design_round_settlement_request"| CIRC_S8DesignRoundSettlement_EvaluateDesignRoundReviews
         CIRC_S8DesignRoundSettlement_EvaluateDesignRoundReviews -->|"evaluated_design_round_reviews"| CIRC_S8DesignRoundSettlement_AdjudicateDesignRoundNextStep
         CIRC_S8DesignRoundSettlement_AdjudicateDesignRoundNextStep -->|"admitted_design_round_outcome"| CIRC_S8DesignRoundSettlement_OUT_admitted_design_round_outcome
-    end
-    subgraph CIRC_S8MemorySettlement["S8MemorySettlement (cold: S8MemorySettlementPolicyTable)"]
-        CIRC_S8MemorySettlement_IN_memory_settlement_request(["memory_settlement_request"])
-        CIRC_S8MemorySettlement_ValidateMemoryApprovalTransition["ValidateMemoryApprovalTransition [Pure]"]
-        CIRC_S8MemorySettlement_ResolveMemorySettlementPlan["ResolveMemorySettlementPlan [Pure]"]
-        CIRC_S8MemorySettlement_OUT_admitted_memory_settlement(["admitted_memory_settlement"])
-        CIRC_S8MemorySettlement_IN_memory_settlement_request -->|"memory_settlement_request"| CIRC_S8MemorySettlement_ValidateMemoryApprovalTransition
-        CIRC_S8MemorySettlement_ValidateMemoryApprovalTransition -->|"validated_memory_settlement"| CIRC_S8MemorySettlement_ResolveMemorySettlementPlan
-        CIRC_S8MemorySettlement_ResolveMemorySettlementPlan -->|"admitted_memory_settlement"| CIRC_S8MemorySettlement_OUT_admitted_memory_settlement
-    end
-    subgraph CIRC_S8DesignAdmission["S8DesignAdmission (cold: S8DesignAdmissionPolicyTable)"]
-        CIRC_S8DesignAdmission_IN_design_admission_request(["design_admission_request"])
-        CIRC_S8DesignAdmission_ValidateDesignScope["ValidateDesignScope [Pure]"]
-        CIRC_S8DesignAdmission_AdjudicateDesignTransition["AdjudicateDesignTransition [Pure]"]
-        CIRC_S8DesignAdmission_OUT_admitted_design_transition(["admitted_design_transition"])
-        CIRC_S8DesignAdmission_IN_design_admission_request -->|"design_admission_request"| CIRC_S8DesignAdmission_ValidateDesignScope
-        CIRC_S8DesignAdmission_ValidateDesignScope -->|"validated_design_scope"| CIRC_S8DesignAdmission_AdjudicateDesignTransition
-        CIRC_S8DesignAdmission_AdjudicateDesignTransition -->|"admitted_design_transition"| CIRC_S8DesignAdmission_OUT_admitted_design_transition
     end
     subgraph CIRC_S8MemoryCurationActivationPlan["S8MemoryCurationActivationPlan (cold: MemoryCurationActivationContext<'a>)"]
         CIRC_S8MemoryCurationActivationPlan_IN_memory_curation_activatio(["memory_curation_activation_request"])
@@ -1739,29 +1726,27 @@ flowchart TD
     OBJ_TechMasterEvolution[("TechMasterEvolution")]
     OBJ_HotOverrideAsset[("HotOverrideAsset")]
     OBJ_ConnectionRouteState[("ConnectionRouteState")]
-    OBJ_workspace_scopes_bug -->|"Workspace"| OBJ_scopes
-    OBJ_workspace_scopes_ticket -->|"Workspace"| OBJ_scopes
-    OBJ_autodispatch_throttles_bug -->|"AutoDispatchState"| OBJ_throttles
-    OBJ_bug_dispatches_ticket -->|"Bug"| OBJ_dispatches
-    OBJ_ticket_binds_task -->|"Ticket"| OBJ_binds
-    OBJ_task_tracks_bug -->|"Task"| OBJ_tracks
-    OBJ_task_evidences_review_receipt -->|"Task"| OBJ_evidences
-    OBJ_task_spawns_task -->|"Task"| OBJ_spawns
-    OBJ_task_executes_turn -->|"Task"| OBJ_executes
-    OBJ_task_requests_approval -->|"Task"| OBJ_requests
-    OBJ_pending_timer_wakes_task -->|"PendingTimer"| OBJ_wakes
-    OBJ_managed_exec_wakes_task -->|"ManagedExecJob"| OBJ_wakes
-    OBJ_watchdog_dedupes_task -->|"WatchdogWokenState"| OBJ_dedupes
-    OBJ_pause_gates_task -->|"PauseAndGateState"| OBJ_gates
-    OBJ_queued_prompt_flushes_to_task -->|"QueuedPrompt"| OBJ_flushes_to
-    OBJ_patrol_job_produces_event -->|"PatrolJob"| OBJ_produces
-    OBJ_patrol_event_enqueues_inbox -->|"PatrolEvent"| OBJ_enqueues
-    OBJ_inbox_item_wakes_task -->|"InboxItem"| OBJ_wakes
-    OBJ_design_session_produces_bug -->|"DesignSession"| OBJ_produces
-    OBJ_memory_entry_reconciles_bug -->|"MemoryEntry"| OBJ_reconciles
-    OBJ_cluster_node_routes_ticket -->|"ClusterNodeState"| OBJ_routes
-    FLOW_C_S5LocalBrowserStrategyPlan["Circuit: S5LocalBrowserStrategyPlan"]
-    FLOW_C_S5StaticSystemPromptPlan["Circuit: S5StaticSystemPromptPlan"]
+    OBJ_Workspace -->|"scopes"| OBJ_Bug
+    OBJ_Workspace -->|"scopes"| OBJ_Ticket
+    OBJ_AutoDispatchState -->|"throttles"| OBJ_Bug
+    OBJ_Bug -->|"dispatches"| OBJ_Ticket
+    OBJ_Ticket -->|"binds"| OBJ_Task
+    OBJ_Task -->|"tracks"| OBJ_Bug
+    OBJ_Task -->|"evidences"| OBJ_ReviewReceipt
+    OBJ_Task -->|"spawns"| OBJ_Task
+    OBJ_Task -->|"executes"| OBJ_Turn
+    OBJ_Task -->|"requests"| OBJ_Approval
+    OBJ_PendingTimer -->|"wakes"| OBJ_Task
+    OBJ_ManagedExecJob -->|"wakes"| OBJ_Task
+    OBJ_WatchdogWokenState -->|"dedupes"| OBJ_Task
+    OBJ_PauseAndGateState -->|"gates"| OBJ_Task
+    OBJ_QueuedPrompt -->|"flushes_to"| OBJ_Task
+    OBJ_PatrolJob -->|"produces"| OBJ_PatrolEvent
+    OBJ_PatrolEvent -->|"enqueues"| OBJ_InboxItem
+    OBJ_InboxItem -->|"wakes"| OBJ_Task
+    OBJ_DesignSession -->|"produces"| OBJ_Bug
+    OBJ_MemoryEntry -->|"reconciles"| OBJ_Bug
+    OBJ_ClusterNodeState -->|"routes"| OBJ_Ticket
     FLOW_C_SharedMainSessionClassifierChip["Circuit: SharedMainSessionClassifierChip"]
     FLOW_C_TaskAncestryWalkerChip["Circuit: TaskAncestryWalkerChip"]
     FLOW_C_TaskAncestryWalkerChip --> OBJ_Task
@@ -1785,13 +1770,13 @@ flowchart TD
     FLOW_C_S10ProviderCongestionFeedback["Circuit: S10ProviderCongestionFeedback"]
     FLOW_C_S10ProviderFailover["Circuit: S10ProviderFailover"]
     FLOW_C_S10ProviderSelect["Circuit: S10ProviderSelect"]
-    FLOW_C_S11UpstreamDepReadinessPlan["Circuit: S11UpstreamDepReadinessPlan"]
-    FLOW_C_S11GraphSemanticAbstractionPlan["Circuit: S11GraphSemanticAbstractionPlan"]
-    FLOW_C_S11GraphCriticalPathPlan["Circuit: S11GraphCriticalPathPlan"]
     FLOW_C_S11ProjectBoard["Circuit: S11ProjectBoard"]
     FLOW_C_S11ExecutionGraph["Circuit: S11ExecutionGraph"]
     FLOW_C_S11MemberDualStatus["Circuit: S11MemberDualStatus"]
     FLOW_C_S11ProjectOverview["Circuit: S11ProjectOverview"]
+    FLOW_C_S11UpstreamDepReadinessPlan["Circuit: S11UpstreamDepReadinessPlan"]
+    FLOW_C_S11GraphSemanticAbstractionPlan["Circuit: S11GraphSemanticAbstractionPlan"]
+    FLOW_C_S11GraphCriticalPathPlan["Circuit: S11GraphCriticalPathPlan"]
     FLOW_C_S11BoardProjection["Circuit: S11BoardProjection"]
     FLOW_C_S11BugViewProjection["Circuit: S11BugViewProjection"]
     FLOW_C_S11BugViewProjection --> OBJ_Bug
@@ -1829,9 +1814,6 @@ flowchart TD
     FLOW_C_S3TicketSettlement --> OBJ_Ticket
     FLOW_C_S3InFlightTicketIdsPlan["Circuit: S3InFlightTicketIdsPlan"]
     FLOW_C_S3InFlightTicketIdsPlan --> OBJ_Ticket
-    FLOW_C_S4TaskCloseSettlementPlan["Circuit: S4TaskCloseSettlementPlan"]
-    FLOW_C_S4TaskCloseSettlementPlan --> OBJ_Task
-    FLOW_C_S2StorageRetentionSweepPlan["Circuit: S2StorageRetentionSweepPlan"]
     FLOW_C_S4TaskCloseTurn["Circuit: S4TaskCloseTurn"]
     FLOW_C_S4TaskCloseTurn --> OBJ_Task
     FLOW_C_S4TaskCloseTurn --> OBJ_Turn
@@ -1841,27 +1823,20 @@ flowchart TD
     FLOW_C_S4DeadUpstreamCleanupHandoff["Circuit: S4DeadUpstreamCleanupHandoff"]
     FLOW_C_S4TaskMutation["Circuit: S4TaskMutation"]
     FLOW_C_S4TaskMutation --> OBJ_Task
-    FLOW_C_S4TaskWakeup["Circuit: S4TaskWakeup"]
-    FLOW_C_S4TaskWakeup --> OBJ_Task
+    FLOW_C_S4TaskCloseSettlementPlan["Circuit: S4TaskCloseSettlementPlan"]
+    FLOW_C_S4TaskCloseSettlementPlan --> OBJ_Task
+    FLOW_C_S2StorageRetentionSweepPlan["Circuit: S2StorageRetentionSweepPlan"]
     FLOW_C_S4SwarmTaskSpawn["Circuit: S4SwarmTaskSpawn"]
     FLOW_C_S4SwarmTaskSpawn --> OBJ_Task
-    FLOW_C_S5DelegatedTurnFinishPlan["Circuit: S5DelegatedTurnFinishPlan"]
-    FLOW_C_S5DelegatedTurnFinishPlan --> OBJ_Turn
-    FLOW_C_S5TurnEndJournalMutationPlan["Circuit: S5TurnEndJournalMutationPlan"]
-    FLOW_C_S5TurnEndJournalMutationPlan --> OBJ_Turn
-    FLOW_C_S5DelegatedOutcomeNoticePlan["Circuit: S5DelegatedOutcomeNoticePlan"]
-    FLOW_C_S5DelegatedOutcomeNoticePlan --> OBJ_Turn
-    FLOW_C_S5TurnEndPostCommitPlan["Circuit: S5TurnEndPostCommitPlan"]
-    FLOW_C_S5TurnEndPostCommitPlan --> OBJ_Turn
-    FLOW_C_S5StreamStepOutputAdjudicator["Circuit: S5StreamStepOutputAdjudicator"]
-    FLOW_C_S5StreamStepErrorAdjudicator["Circuit: S5StreamStepErrorAdjudicator"]
-    FLOW_C_S5ExplicitSessionConclusionPlan["Circuit: S5ExplicitSessionConclusionPlan"]
-    FLOW_C_S5TicketDeliveryAcceptancePlan["Circuit: S5TicketDeliveryAcceptancePlan"]
-    FLOW_C_S5TicketDeliveryAcceptancePlan --> OBJ_Ticket
-    FLOW_C_S5CascadeCloseChildrenPlan["Circuit: S5CascadeCloseChildrenPlan"]
+    FLOW_C_S4TaskWakeup["Circuit: S4TaskWakeup"]
+    FLOW_C_S4TaskWakeup --> OBJ_Task
     FLOW_C_S5ToolSandboxPlan["Circuit: S5ToolSandboxPlan"]
     FLOW_C_S5AgyContextPreparationPlan["Circuit: S5AgyContextPreparationPlan"]
     FLOW_C_S5AgyContextPreparationPlan --> OBJ_Turn
+    FLOW_C_S5LocalBrowserStrategyPlan["Circuit: S5LocalBrowserStrategyPlan"]
+    FLOW_C_S5LocalBrowserStrategyPlan --> OBJ_Turn
+    FLOW_C_S5StaticSystemPromptPlan["Circuit: S5StaticSystemPromptPlan"]
+    FLOW_C_S5StaticSystemPromptPlan --> OBJ_Turn
     FLOW_C_S5TurnContextPrefixAndResumePlan["Circuit: S5TurnContextPrefixAndResumePlan"]
     FLOW_C_S5TurnContextPrefixAndResumePlan --> OBJ_Turn
     FLOW_C_S5CheckpointRotationCommitPlan["Circuit: S5CheckpointRotationCommitPlan"]
@@ -1880,12 +1855,31 @@ flowchart TD
     FLOW_C_S5HybridPeerHandoffSettlement --> OBJ_Turn
     FLOW_C_S5PiRpcTurnSettlement["Circuit: S5PiRpcTurnSettlement"]
     FLOW_C_S5PiRpcTurnSettlement --> OBJ_Turn
+    FLOW_C_S5DelegatedTurnFinishPlan["Circuit: S5DelegatedTurnFinishPlan"]
+    FLOW_C_S5DelegatedTurnFinishPlan --> OBJ_Turn
+    FLOW_C_S5TurnEndJournalMutationPlan["Circuit: S5TurnEndJournalMutationPlan"]
+    FLOW_C_S5TurnEndJournalMutationPlan --> OBJ_Turn
+    FLOW_C_S5DelegatedOutcomeNoticePlan["Circuit: S5DelegatedOutcomeNoticePlan"]
+    FLOW_C_S5DelegatedOutcomeNoticePlan --> OBJ_Turn
+    FLOW_C_S5TurnEndPostCommitPlan["Circuit: S5TurnEndPostCommitPlan"]
+    FLOW_C_S5TurnEndPostCommitPlan --> OBJ_Turn
+    FLOW_C_S5StreamStepOutputAdjudicator["Circuit: S5StreamStepOutputAdjudicator"]
+    FLOW_C_S5StreamStepOutputAdjudicator --> OBJ_Turn
+    FLOW_C_S5StreamStepErrorAdjudicator["Circuit: S5StreamStepErrorAdjudicator"]
+    FLOW_C_S5StreamStepErrorAdjudicator --> OBJ_Turn
     FLOW_C_S5CheckpointRotationResponse["Circuit: S5CheckpointRotationResponse"]
     FLOW_C_S5CheckpointRotationResponse --> OBJ_Turn
     FLOW_C_S5ReviewAcceptance["Circuit: S5ReviewAcceptance"]
     FLOW_C_S5ReviewAcceptance --> OBJ_Turn
     FLOW_C_S5ReviewTierPlan["Circuit: S5ReviewTierPlan"]
     FLOW_C_S5ReviewTierPlan --> OBJ_Turn
+    FLOW_C_S5ExplicitSessionConclusionPlan["Circuit: S5ExplicitSessionConclusionPlan"]
+    FLOW_C_S5ExplicitSessionConclusionPlan --> OBJ_Turn
+    FLOW_C_S5TicketDeliveryAcceptancePlan["Circuit: S5TicketDeliveryAcceptancePlan"]
+    FLOW_C_S5TicketDeliveryAcceptancePlan --> OBJ_Ticket
+    FLOW_C_S5TicketDeliveryAcceptancePlan --> OBJ_Turn
+    FLOW_C_S5CascadeCloseChildrenPlan["Circuit: S5CascadeCloseChildrenPlan"]
+    FLOW_C_S5CascadeCloseChildrenPlan --> OBJ_Turn
     FLOW_C_S5StreamStepRoute["Circuit: S5StreamStepRoute"]
     FLOW_C_S5StreamStepRoute --> OBJ_Turn
     FLOW_C_S5TaskPathReviewTierPlan["Circuit: S5TaskPathReviewTierPlan"]
@@ -1905,11 +1899,10 @@ flowchart TD
     FLOW_C_S7ActiveStallSweepPlan["Circuit: S7ActiveStallSweepPlan"]
     FLOW_C_S7ZombieAndSwarmDeadlockPlan["Circuit: S7ZombieAndSwarmDeadlockPlan"]
     FLOW_C_S7UsageTelemetryAggregation["Circuit: S7UsageTelemetryAggregation"]
-    FLOW_C_S7WatchdogAnomalyRepairPlan["Circuit: S7WatchdogAnomalyRepairPlan"]
-    FLOW_C_S8DesignDeliverablePlan["Circuit: S8DesignDeliverablePlan"]
-    FLOW_C_S8DesignRoundSettlement["Circuit: S8DesignRoundSettlement"]
     FLOW_C_S8MemorySettlement["Circuit: S8MemorySettlement"]
     FLOW_C_S8DesignAdmission["Circuit: S8DesignAdmission"]
+    FLOW_C_S8DesignDeliverablePlan["Circuit: S8DesignDeliverablePlan"]
+    FLOW_C_S8DesignRoundSettlement["Circuit: S8DesignRoundSettlement"]
     FLOW_C_S8MemoryCurationActivationPlan["Circuit: S8MemoryCurationActivationPlan"]
     FLOW_C_S8MemoryCurationActivationPlan --> OBJ_Approval
     FLOW_C_S8PendingMemoryProjectionAndReviewPlan["Circuit: S8PendingMemoryProjectionAndReviewPlan"]
@@ -2257,6 +2250,11 @@ flowchart LR
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__checkpoint__
     PERM_any_kernel_tool__checkpoint__ -->|"allow"| TGT_checkpoint__
     ACT_any(["any"])
+    PERM_any_kernel_tool__cua__{"any:kernel_tool->cua.*"}
+    TGT_cua__[("cua.*")]
+    ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__cua__
+    PERM_any_kernel_tool__cua__ -->|"allow"| TGT_cua__
+    ACT_any(["any"])
     PERM_any_kernel_tool__comm__{"any:kernel_tool->comm.*"}
     TGT_comm__[("comm.*")]
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__comm__
@@ -2266,6 +2264,16 @@ flowchart LR
     TGT_exec__[("exec.*")]
     ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__exec__
     PERM_any_kernel_tool__exec__ -->|"allow"| TGT_exec__
+    ACT_any(["any"])
+    PERM_any_kernel_tool__file__{"any:kernel_tool->file.*"}
+    TGT_file__[("file.*")]
+    ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__file__
+    PERM_any_kernel_tool__file__ -->|"allow"| TGT_file__
+    ACT_any(["any"])
+    PERM_any_kernel_tool__image__{"any:kernel_tool->image.*"}
+    TGT_image__[("image.*")]
+    ACT_any -->|"kernel_tool"| PERM_any_kernel_tool__image__
+    PERM_any_kernel_tool__image__ -->|"allow"| TGT_image__
     ACT_any(["any"])
     PERM_any_kernel_tool__inbox__{"any:kernel_tool->inbox.*"}
     TGT_inbox__[("inbox.*")]
@@ -2586,6 +2594,11 @@ flowchart LR
     TGT__api_mcp_servers[("/api/mcp/servers")]
     ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_mcp_servers
     PERM_http_client_http_gateway___api_mcp_servers -->|"allow"| TGT__api_mcp_servers
+    ACT_http_client(["http_client"])
+    PERM_http_client_http_gateway___api_skills{"http_client:http_gateway->/api/skills"}
+    TGT__api_skills[("/api/skills")]
+    ACT_http_client -->|"http_gateway"| PERM_http_client_http_gateway___api_skills
+    PERM_http_client_http_gateway___api_skills -->|"allow"| TGT__api_skills
     ACT_http_client(["http_client"])
     PERM_http_client_http_gateway___api_mcp_servers__name_{"http_client:http_gateway->/api/mcp/servers/{name}"}
     TGT__api_mcp_servers__name_[("/api/mcp/servers/{name}")]
@@ -3095,7 +3108,10 @@ flowchart LR
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__cua__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__exec__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__file__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
+    PERM_any_kernel_tool__image__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__memory__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
     PERM_any_kernel_tool__node__ -->|allows| PCIRC_S5ToolBatchBudgetAndFileChangeChip
@@ -3154,7 +3170,10 @@ flowchart LR
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S11LiveToolStepPlan
+    PERM_any_kernel_tool__cua__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__exec__ -->|allows| PCIRC_S11LiveToolStepPlan
+    PERM_any_kernel_tool__file__ -->|allows| PCIRC_S11LiveToolStepPlan
+    PERM_any_kernel_tool__image__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__memory__ -->|allows| PCIRC_S11LiveToolStepPlan
     PERM_any_kernel_tool__node__ -->|allows| PCIRC_S11LiveToolStepPlan
@@ -3313,17 +3332,6 @@ flowchart LR
     PERM_cluster_peer_zterm_envelope__ticket_rejected -->|allows| PCIRC_S3InFlightTicketIdsPlan
     PERM_cluster_peer_zterm_envelope__ticket_resolved -->|allows| PCIRC_S3InFlightTicketIdsPlan
     PERM_human_http_api__ticket__ -->|allows| PCIRC_S3InFlightTicketIdsPlan
-    PCIRC_S4TaskCloseSettlementPlan["S4TaskCloseSettlementPlan (Pure)"]
-    PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4TaskCloseSettlementPlan
-    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4TaskCloseSettlementPlan
-    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_S4TaskCloseSettlementPlan
-    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_S4TaskCloseSettlementPlan
-    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_S4TaskCloseSettlementPlan
-    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_S4TaskCloseSettlementPlan
-    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S4TaskCloseSettlementPlan
-    PERM_human_http_api__task__ -->|allows| PCIRC_S4TaskCloseSettlementPlan
-    PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskCloseSettlementPlan
-    PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S4TaskCloseSettlementPlan
     PCIRC_S4TaskCloseTurn["S4TaskCloseTurn (Pure)"]
     PERM____deny -->|allows| PCIRC_S4TaskCloseTurn
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4TaskCloseTurn
@@ -3357,16 +3365,17 @@ flowchart LR
     PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S4TaskMutation
     PERM_human_http_api__task__ -->|allows| PCIRC_S4TaskMutation
     PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskMutation
-    PCIRC_S4TaskWakeup["S4TaskWakeup (Pure)"]
-    PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4TaskWakeup
-    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4TaskWakeup
-    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_S4TaskWakeup
-    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_S4TaskWakeup
-    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_S4TaskWakeup
-    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_S4TaskWakeup
-    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S4TaskWakeup
-    PERM_human_http_api__task__ -->|allows| PCIRC_S4TaskWakeup
-    PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskWakeup
+    PCIRC_S4TaskCloseSettlementPlan["S4TaskCloseSettlementPlan (Pure)"]
+    PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4TaskCloseSettlementPlan
+    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4TaskCloseSettlementPlan
+    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_S4TaskCloseSettlementPlan
+    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_S4TaskCloseSettlementPlan
+    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_S4TaskCloseSettlementPlan
+    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_S4TaskCloseSettlementPlan
+    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S4TaskCloseSettlementPlan
+    PERM_human_http_api__task__ -->|allows| PCIRC_S4TaskCloseSettlementPlan
+    PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskCloseSettlementPlan
+    PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S4TaskCloseSettlementPlan
     PCIRC_S4SwarmTaskSpawn["S4SwarmTaskSpawn (Pure)"]
     PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4SwarmTaskSpawn
     PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4SwarmTaskSpawn
@@ -3377,34 +3386,16 @@ flowchart LR
     PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S4SwarmTaskSpawn
     PERM_human_http_api__task__ -->|allows| PCIRC_S4SwarmTaskSpawn
     PERM_human_http_query__task__ -->|allows| PCIRC_S4SwarmTaskSpawn
-    PCIRC_S5DelegatedTurnFinishPlan["S5DelegatedTurnFinishPlan (Pure)"]
-    PERM____deny -->|allows| PCIRC_S5DelegatedTurnFinishPlan
-    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5DelegatedTurnFinishPlan
-    PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S5DelegatedTurnFinishPlan
-    PCIRC_S5TurnEndJournalMutationPlan["S5TurnEndJournalMutationPlan (Pure)"]
-    PERM____deny -->|allows| PCIRC_S5TurnEndJournalMutationPlan
-    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5TurnEndJournalMutationPlan
-    PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S5TurnEndJournalMutationPlan
-    PCIRC_S5DelegatedOutcomeNoticePlan["S5DelegatedOutcomeNoticePlan (Pure)"]
-    PERM____deny -->|allows| PCIRC_S5DelegatedOutcomeNoticePlan
-    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5DelegatedOutcomeNoticePlan
-    PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S5DelegatedOutcomeNoticePlan
-    PCIRC_S5TurnEndPostCommitPlan["S5TurnEndPostCommitPlan (Pure)"]
-    PERM____deny -->|allows| PCIRC_S5TurnEndPostCommitPlan
-    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5TurnEndPostCommitPlan
-    PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S5TurnEndPostCommitPlan
-    PCIRC_S5ExplicitSessionConclusionPlan["S5ExplicitSessionConclusionPlan (Pure)"]
-    PERM_law_acp_explicit_target_only_external_acp__acp -->|allows| PCIRC_S5ExplicitSessionConclusionPlan
-    PCIRC_S5TicketDeliveryAcceptancePlan["S5TicketDeliveryAcceptancePlan (Pure)"]
-    PERM_any_kernel_tool__ticket__ -->|allows| PCIRC_S5TicketDeliveryAcceptancePlan
-    PERM_cluster_peer_zterm_envelope__CLUSTER_TICKET_DISPATCH_PROTOC -->|allows| PCIRC_S5TicketDeliveryAcceptancePlan
-    PERM_cluster_peer_zterm_envelope__CLUSTER_TICKET_REPORT_PROTOCOL -->|allows| PCIRC_S5TicketDeliveryAcceptancePlan
-    PERM_cluster_peer_zterm_envelope__ticket_create -->|allows| PCIRC_S5TicketDeliveryAcceptancePlan
-    PERM_cluster_peer_zterm_envelope__ticket_rejected -->|allows| PCIRC_S5TicketDeliveryAcceptancePlan
-    PERM_cluster_peer_zterm_envelope__ticket_resolved -->|allows| PCIRC_S5TicketDeliveryAcceptancePlan
-    PERM_human_http_api__ticket__ -->|allows| PCIRC_S5TicketDeliveryAcceptancePlan
-    PCIRC_S5CascadeCloseChildrenPlan["S5CascadeCloseChildrenPlan (Pure)"]
-    PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S5CascadeCloseChildrenPlan
+    PCIRC_S4TaskWakeup["S4TaskWakeup (Pure)"]
+    PERM_any_kernel_tool__task__ -->|allows| PCIRC_S4TaskWakeup
+    PERM_external_acp_acp_jsonrpc__ha_tasks_list -->|allows| PCIRC_S4TaskWakeup
+    PERM_http_client_http_gateway___api_tasks -->|allows| PCIRC_S4TaskWakeup
+    PERM_http_client_http_gateway___api_tasks__id_ -->|allows| PCIRC_S4TaskWakeup
+    PERM_http_client_http_gateway___api_tasks__id__journal -->|allows| PCIRC_S4TaskWakeup
+    PERM_http_client_http_gateway___api_tasks__id__kernel_tool -->|allows| PCIRC_S4TaskWakeup
+    PERM_http_client_http_gateway___api_tasks__id__steer -->|allows| PCIRC_S4TaskWakeup
+    PERM_human_http_api__task__ -->|allows| PCIRC_S4TaskWakeup
+    PERM_human_http_query__task__ -->|allows| PCIRC_S4TaskWakeup
     PCIRC_S5ToolSandboxPlan["S5ToolSandboxPlan (Pure)"]
     PERM____deny -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S5ToolSandboxPlan
@@ -3414,7 +3405,10 @@ flowchart LR
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S5ToolSandboxPlan
+    PERM_any_kernel_tool__cua__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__exec__ -->|allows| PCIRC_S5ToolSandboxPlan
+    PERM_any_kernel_tool__file__ -->|allows| PCIRC_S5ToolSandboxPlan
+    PERM_any_kernel_tool__image__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__memory__ -->|allows| PCIRC_S5ToolSandboxPlan
     PERM_any_kernel_tool__node__ -->|allows| PCIRC_S5ToolSandboxPlan
@@ -3440,6 +3434,12 @@ flowchart LR
     PCIRC_S5AgyContextPreparationPlan["S5AgyContextPreparationPlan (Pure)"]
     PERM____deny -->|allows| PCIRC_S5AgyContextPreparationPlan
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5AgyContextPreparationPlan
+    PCIRC_S5LocalBrowserStrategyPlan["S5LocalBrowserStrategyPlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5LocalBrowserStrategyPlan
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5LocalBrowserStrategyPlan
+    PCIRC_S5StaticSystemPromptPlan["S5StaticSystemPromptPlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5StaticSystemPromptPlan
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5StaticSystemPromptPlan
     PCIRC_S5TurnContextPrefixAndResumePlan["S5TurnContextPrefixAndResumePlan (Pure)"]
     PERM____deny -->|allows| PCIRC_S5TurnContextPrefixAndResumePlan
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5TurnContextPrefixAndResumePlan
@@ -3479,6 +3479,28 @@ flowchart LR
     PCIRC_S5PiRpcTurnSettlement["S5PiRpcTurnSettlement (Pure)"]
     PERM____deny -->|allows| PCIRC_S5PiRpcTurnSettlement
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5PiRpcTurnSettlement
+    PCIRC_S5DelegatedTurnFinishPlan["S5DelegatedTurnFinishPlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5DelegatedTurnFinishPlan
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5DelegatedTurnFinishPlan
+    PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S5DelegatedTurnFinishPlan
+    PCIRC_S5TurnEndJournalMutationPlan["S5TurnEndJournalMutationPlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5TurnEndJournalMutationPlan
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5TurnEndJournalMutationPlan
+    PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S5TurnEndJournalMutationPlan
+    PCIRC_S5DelegatedOutcomeNoticePlan["S5DelegatedOutcomeNoticePlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5DelegatedOutcomeNoticePlan
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5DelegatedOutcomeNoticePlan
+    PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S5DelegatedOutcomeNoticePlan
+    PCIRC_S5TurnEndPostCommitPlan["S5TurnEndPostCommitPlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5TurnEndPostCommitPlan
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5TurnEndPostCommitPlan
+    PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S5TurnEndPostCommitPlan
+    PCIRC_S5StreamStepOutputAdjudicator["S5StreamStepOutputAdjudicator (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5StreamStepOutputAdjudicator
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5StreamStepOutputAdjudicator
+    PCIRC_S5StreamStepErrorAdjudicator["S5StreamStepErrorAdjudicator (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5StreamStepErrorAdjudicator
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5StreamStepErrorAdjudicator
     PCIRC_S5CheckpointRotationResponse["S5CheckpointRotationResponse (Pure)"]
     PERM____deny -->|allows| PCIRC_S5CheckpointRotationResponse
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5CheckpointRotationResponse
@@ -3488,6 +3510,24 @@ flowchart LR
     PCIRC_S5ReviewTierPlan["S5ReviewTierPlan (Pure)"]
     PERM____deny -->|allows| PCIRC_S5ReviewTierPlan
     PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5ReviewTierPlan
+    PCIRC_S5ExplicitSessionConclusionPlan["S5ExplicitSessionConclusionPlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5ExplicitSessionConclusionPlan
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5ExplicitSessionConclusionPlan
+    PERM_law_acp_explicit_target_only_external_acp__acp -->|allows| PCIRC_S5ExplicitSessionConclusionPlan
+    PCIRC_S5TicketDeliveryAcceptancePlan["S5TicketDeliveryAcceptancePlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5TicketDeliveryAcceptancePlan
+    PERM_any_kernel_tool__ticket__ -->|allows| PCIRC_S5TicketDeliveryAcceptancePlan
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5TicketDeliveryAcceptancePlan
+    PERM_cluster_peer_zterm_envelope__CLUSTER_TICKET_DISPATCH_PROTOC -->|allows| PCIRC_S5TicketDeliveryAcceptancePlan
+    PERM_cluster_peer_zterm_envelope__CLUSTER_TICKET_REPORT_PROTOCOL -->|allows| PCIRC_S5TicketDeliveryAcceptancePlan
+    PERM_cluster_peer_zterm_envelope__ticket_create -->|allows| PCIRC_S5TicketDeliveryAcceptancePlan
+    PERM_cluster_peer_zterm_envelope__ticket_rejected -->|allows| PCIRC_S5TicketDeliveryAcceptancePlan
+    PERM_cluster_peer_zterm_envelope__ticket_resolved -->|allows| PCIRC_S5TicketDeliveryAcceptancePlan
+    PERM_human_http_api__ticket__ -->|allows| PCIRC_S5TicketDeliveryAcceptancePlan
+    PCIRC_S5CascadeCloseChildrenPlan["S5CascadeCloseChildrenPlan (Pure)"]
+    PERM____deny -->|allows| PCIRC_S5CascadeCloseChildrenPlan
+    PERM_any_kernel_tool__turn__ -->|allows| PCIRC_S5CascadeCloseChildrenPlan
+    PERM_law_implicit_no_self_close_implicit__agent -->|allows| PCIRC_S5CascadeCloseChildrenPlan
     PCIRC_S5StreamStepRoute["S5StreamStepRoute (Pure)"]
     PERM____deny -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__approval__ -->|allows| PCIRC_S5StreamStepRoute
@@ -3497,7 +3537,10 @@ flowchart LR
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_any_kernel_tool__cua__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__exec__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_any_kernel_tool__file__ -->|allows| PCIRC_S5StreamStepRoute
+    PERM_any_kernel_tool__image__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__memory__ -->|allows| PCIRC_S5StreamStepRoute
     PERM_any_kernel_tool__node__ -->|allows| PCIRC_S5StreamStepRoute
@@ -3600,6 +3643,7 @@ flowchart LR
     PERM_http_client_http_gateway___api_query__resource___view_ -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_runtime_status -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_safety_guard -->|allows| PCIRC_S5StreamStepRoute
+    PERM_http_client_http_gateway___api_skills -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_state_snapshot -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_stats_usage -->|allows| PCIRC_S5StreamStepRoute
     PERM_http_client_http_gateway___api_system_metrics -->|allows| PCIRC_S5StreamStepRoute
@@ -3680,7 +3724,10 @@ flowchart LR
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__cua__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__exec__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__file__ -->|allows| PCIRC_S5ToolExecGate
+    PERM_any_kernel_tool__image__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__memory__ -->|allows| PCIRC_S5ToolExecGate
     PERM_any_kernel_tool__node__ -->|allows| PCIRC_S5ToolExecGate
@@ -3716,7 +3763,10 @@ flowchart LR
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_any_kernel_tool__cua__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__exec__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_any_kernel_tool__file__ -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_any_kernel_tool__image__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__memory__ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_any_kernel_tool__node__ -->|allows| PCIRC_S6ChatIntakeRoute
@@ -3819,6 +3869,7 @@ flowchart LR
     PERM_http_client_http_gateway___api_query__resource___view_ -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_runtime_status -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_safety_guard -->|allows| PCIRC_S6ChatIntakeRoute
+    PERM_http_client_http_gateway___api_skills -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_state_snapshot -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_stats_usage -->|allows| PCIRC_S6ChatIntakeRoute
     PERM_http_client_http_gateway___api_system_metrics -->|allows| PCIRC_S6ChatIntakeRoute
@@ -3900,7 +3951,10 @@ flowchart LR
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_any_kernel_tool__cua__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__exec__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_any_kernel_tool__file__ -->|allows| PCIRC_S9ClusterRoute
+    PERM_any_kernel_tool__image__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__memory__ -->|allows| PCIRC_S9ClusterRoute
     PERM_any_kernel_tool__node__ -->|allows| PCIRC_S9ClusterRoute
@@ -4003,6 +4057,7 @@ flowchart LR
     PERM_http_client_http_gateway___api_query__resource___view_ -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_runtime_status -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_safety_guard -->|allows| PCIRC_S9ClusterRoute
+    PERM_http_client_http_gateway___api_skills -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_state_snapshot -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_stats_usage -->|allows| PCIRC_S9ClusterRoute
     PERM_http_client_http_gateway___api_system_metrics -->|allows| PCIRC_S9ClusterRoute
@@ -4081,7 +4136,10 @@ flowchart LR
     PERM_any_kernel_tool__bug__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__checkpoint__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__comm__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__cua__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__exec__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__file__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
+    PERM_any_kernel_tool__image__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__inbox__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__memory__ -->|allows| PCIRC_UiV2ToolTraceFoldChip
     PERM_any_kernel_tool__node__ -->|allows| PCIRC_UiV2ToolTraceFoldChip

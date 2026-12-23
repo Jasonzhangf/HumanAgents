@@ -254,6 +254,63 @@ impl KernelRuntime {
         }
     }
 
+    /// Tail-child flush: when the last live child settles or enters ReadyForReview,
+    /// flush the parent's pending 60s notification coalesce window immediately.
+    pub(crate) fn flush_parent_coalesced_wake_if_last_child(
+        self: &Arc<Self>,
+        parent_task_id: &str,
+    ) {
+        let should_flush = {
+            let st = self.read_state();
+            st.pending_coalesced_wakes.contains_key(parent_task_id)
+                && !st.tasks.values().any(|child| {
+                    !child.archived
+                        && child.parent_task_id.as_deref() == Some(parent_task_id)
+                        && !matches!(
+                            child.stage,
+                            Some(TaskStage::Closed | TaskStage::ReadyForReview)
+                        )
+                        && !child.status.is_terminal()
+                })
+        };
+        if !should_flush {
+            return;
+        }
+        let enqueued = {
+            let mut st = self.write_state();
+            Self::cancel_coalesced_notification_wake_in_state(&mut st, parent_task_id);
+            let usable = st.tasks.get(parent_task_id).is_some_and(|p| {
+                !p.archived && p.stage != Some(TaskStage::Closed) && !p.status.is_terminal()
+            });
+            if !usable
+                || st.active.contains(parent_task_id)
+                || st.queue.iter().any(|q| q == parent_task_id)
+            {
+                false
+            } else {
+                st.last_notification_wake_at
+                    .insert(parent_task_id.to_string(), Instant::now());
+                st.pending_requeue.insert(parent_task_id.to_string());
+                match commit_queue_transition(self, &mut st, parent_task_id) {
+                    Ok(queued) => {
+                        if !queued {
+                            st.pending_requeue.remove(parent_task_id);
+                        }
+                        queued
+                    }
+                    Err(err) => {
+                        st.pending_requeue.remove(parent_task_id);
+                        self.report_admission_error(parent_task_id, StartFailure::Requeue, &err);
+                        false
+                    }
+                }
+            }
+        };
+        if enqueued {
+            self.drain_queue();
+        }
+    }
+
     pub(crate) fn schedule_coalesced_notification_wake(
         self: &Arc<Self>,
         task_id: &str,
@@ -348,6 +405,8 @@ impl KernelRuntime {
         if st.done_notifies.contains_key(task_id) || !st.active.insert(task_id.into()) {
             return Err(KernelError::Invalid(format!("task {task_id} already active")));
         }
+        st.active_started_at
+            .insert(task_id.to_string(), chrono::Utc::now());
         if let Some(ak) = st.tasks.get(task_id).and_then(|t| t.agent_key.clone()) {
             Self::mark_agent_busy_in_state(&mut st, &ak);
         }
@@ -670,6 +729,8 @@ impl KernelRuntime {
                         let (abort_tx, abort_rx) = watch::channel(false);
                         let done_notify = Arc::new(Notify::new());
                         st.active.insert(tid.clone());
+                        st.active_started_at
+                            .insert(tid.clone(), chrono::Utc::now());
                         st.abort_txs.insert(tid.clone(), abort_tx);
                         st.done_notifies.insert(tid.clone(), Arc::clone(&done_notify));
                         if let Some(ak) = st.tasks.get(&tid).and_then(|t| t.agent_key.clone()) {
@@ -875,10 +936,96 @@ impl KernelRuntime {
                 rt.run_task_with_abort(&tid, epoch, abort_rx).await;
                 drop(guard);
                 rt.notify_dag_reevaluation(&tid, "task_completed");
-                drop(rt.inspect_task_anomalies());
                 rt.drain_queue();
             });
         }
+    }
+}
+
+impl KernelRuntime {
+    /// Deterministic event-driven continuation when a task enters/wakes in
+    /// `ReadyForReview` with no open parent task. This replaces background
+    /// watchdog heuristics: the route is computed once from durable state and
+    /// delivered with a stable delivery event id (idempotent retries).
+    pub(crate) fn ensure_ready_for_review_continuation(self: &Arc<Self>, snap: &TaskSnapshot) {
+        if snap.archived
+            || snap.is_design_member()
+            || snap.stage == Some(TaskStage::Closed)
+            || snap.status != TaskStatus::ReadyForReview
+        {
+            return;
+        }
+        if self.has_live_children(&snap.task_id) {
+            return;
+        }
+        let parent_open = snap
+            .parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|pid| !pid.is_empty())
+            .map(|pid| {
+                self.read_state()
+                    .tasks
+                    .get(pid)
+                    .cloned()
+                    .or_else(|| self.store.rebuild_task_snapshot(pid))
+            })
+            .flatten()
+            .is_some_and(|parent| {
+                !parent.archived
+                    && parent.stage != Some(TaskStage::Closed)
+                    && !parent.status.is_terminal()
+            });
+        // A live parent is already woken by the delegated outcome notification
+        // table; only top-level / orphaned ReadyForReview needs explicit routing.
+        if parent_open {
+            return;
+        }
+        let raw_owner = snap
+            .current_owner
+            .as_deref()
+            .or(snap.agent_key.as_deref())
+            .map(str::trim)
+            .unwrap_or("");
+        let target_owner = if ha_types::is_user_facing_agent_key(raw_owner) {
+            raw_owner.to_string()
+        } else {
+            let hub = self.resolve_registered_explicit_hub(snap);
+            if hub.trim().is_empty() {
+                ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+            } else {
+                hub
+            }
+        };
+        if target_owner.trim().is_empty() {
+            return;
+        }
+        let event_id = format!("rfr:{}:{}", snap.task_id, snap.owner_epoch);
+        let summary = snap
+            .checkpoint
+            .as_ref()
+            .map(|c| c.summary.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("子执行已交回结果");
+        let notice = format!(
+            "[待验收回执 · 请立即核查并收口]\n任务「{}」（{}）已处于 ReadyForReview，父任务不存在或已终结，当前责任人：{}。\n最新交回摘要：{}\n\n请立即处理：\n1. 核查交付证据后调用 task.close(taskId=\"{}\", outcome=\"succeeded|failed\", summary=\"...\") 正式关闭；\n2. 若需继续返工，调用 task.resume 打回或重新派发执行任务；\n3. 若确需人类裁决，调用 ask.user(question=\"...\", options=[...])。",
+            snap.title, snap.task_id, raw_owner, summary, snap.task_id
+        );
+        let delivered = self.wake_idle_ticket_holder_for_delivery(
+            &target_owner,
+            snap.project_id.as_deref(),
+            "ready_for_review_handoff",
+            &notice,
+            Some(&event_id),
+        );
+        self.broadcast_update(
+            "task.updated",
+            json!({
+                "taskId": snap.task_id,
+                "readyForReviewContinuation": delivered,
+                "readyForReviewTarget": target_owner,
+            }),
+        );
     }
 }
 
@@ -1002,6 +1149,83 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn step2a_tail_child_settles_flushes_pending_coalesced_parent_wake() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-step2a-coalesce-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace_with_machine("CoalesceWs", dir.to_str().unwrap(), None, None);
+        let proj_id = ws.projects[0].id.clone();
+        let imp = ha_types::default_implicit_agent_for_project(&proj_id);
+        let parent = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "coalesce-parent".into(),
+                    directive: "wait children".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(imp.clone()),
+                    initial_owner: Some(imp.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let child = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "coalesce-child".into(),
+                    directive: "finish".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(parent.task_id.clone()),
+                    agent_key: Some(imp.clone()),
+                    initial_owner: Some(imp.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        {
+            let mut st = rt.write_state();
+            st.queue.clear();
+            st.active.clear();
+            st.pending_coalesced_wakes
+                .insert(parent.task_id.clone(), tokio::spawn(async {}).abort_handle());
+            if let Some(c) = st.tasks.get_mut(&child.task_id) {
+                c.stage = Some(TaskStage::Closed);
+                c.status = TaskStatus::Succeeded;
+            }
+        }
+        rt.flush_parent_coalesced_wake_if_last_child(&parent.task_id);
+        let st = rt.read_state();
+        assert!(
+            !st.pending_coalesced_wakes.contains_key(&parent.task_id),
+            "tail child must cancel the pending 60s coalesce timer"
+        );
+        let parent_now = st.tasks.get(&parent.task_id).cloned().unwrap();
+        assert!(
+            st.queue.iter().any(|q| q == &parent.task_id)
+                || st.active.contains(&parent.task_id)
+                || parent_now.status.is_terminal()
+                || parent_now.turn_count > 0,
+            "tail child must immediately enqueue parent instead of waiting for 60s timer"
+        );
+        drop(st);
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

@@ -67,7 +67,7 @@ impl KernelRuntime {
         if self.is_agent_busy(&active_sub.subscriber_agent) {
             return PatrolTickOutcome::DeferredBusy;
         }
-        let report = self.inspect_task_anomalies();
+        let report = self.diagnose_task_anomalies_readonly();
         let summary = format!(
             "[主动巡航订阅 {} 报告] 监控原因：{}；当前状态检查结果：{}",
             active_sub.subscription_id, active_sub.reason, report
