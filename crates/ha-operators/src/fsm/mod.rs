@@ -16,6 +16,7 @@ pub mod circuit_fsm_op;
 pub mod cluster_lease_fsm_op;
 pub mod connection_route_fsm_op;
 pub mod design_fsm_op;
+pub mod deadline_guard_op;
 pub mod dispatch_policy_op;
 pub mod edge_state_fsm_op;
 pub mod error_catalog;
@@ -100,6 +101,10 @@ pub use design_fsm_op::{
     design_session_allows_participant_update, enabled_design_operations,
     evaluate_design_round_transition, evaluate_design_transition, is_design_session_running,
     DesignOp, DesignRoundOp,
+};
+pub use deadline_guard_op::{
+    evaluate_deadline_guard, DeadlineGuardAction, DeadlineGuardFacts, DeadlineGuardKind,
+    DeadlineGuardRule, DEADLINE_GUARD_TABLE,
 };
 pub use dispatch_policy_op::{
     build_collab_delivery_event_id, dispatch_next_action_hint, evaluate_dispatch_kind_admission,

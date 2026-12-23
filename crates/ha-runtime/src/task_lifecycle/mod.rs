@@ -348,6 +348,8 @@ impl KernelRuntime {
         if st.done_notifies.contains_key(task_id) || !st.active.insert(task_id.into()) {
             return Err(KernelError::Invalid(format!("task {task_id} already active")));
         }
+        st.active_started_at
+            .insert(task_id.to_string(), chrono::Utc::now());
         if let Some(ak) = st.tasks.get(task_id).and_then(|t| t.agent_key.clone()) {
             Self::mark_agent_busy_in_state(&mut st, &ak);
         }
@@ -670,6 +672,8 @@ impl KernelRuntime {
                         let (abort_tx, abort_rx) = watch::channel(false);
                         let done_notify = Arc::new(Notify::new());
                         st.active.insert(tid.clone());
+                        st.active_started_at
+                            .insert(tid.clone(), chrono::Utc::now());
                         st.abort_txs.insert(tid.clone(), abort_tx);
                         st.done_notifies.insert(tid.clone(), Arc::clone(&done_notify));
                         if let Some(ak) = st.tasks.get(&tid).and_then(|t| t.agent_key.clone()) {
@@ -875,10 +879,96 @@ impl KernelRuntime {
                 rt.run_task_with_abort(&tid, epoch, abort_rx).await;
                 drop(guard);
                 rt.notify_dag_reevaluation(&tid, "task_completed");
-                drop(rt.inspect_task_anomalies());
                 rt.drain_queue();
             });
         }
+    }
+}
+
+impl KernelRuntime {
+    /// Deterministic event-driven continuation when a task enters/wakes in
+    /// `ReadyForReview` with no open parent task. This replaces background
+    /// watchdog heuristics: the route is computed once from durable state and
+    /// delivered with a stable delivery event id (idempotent retries).
+    pub(crate) fn ensure_ready_for_review_continuation(self: &Arc<Self>, snap: &TaskSnapshot) {
+        if snap.archived
+            || snap.is_design_member()
+            || snap.stage == Some(TaskStage::Closed)
+            || snap.status != TaskStatus::ReadyForReview
+        {
+            return;
+        }
+        if self.has_live_children(&snap.task_id) {
+            return;
+        }
+        let parent_open = snap
+            .parent_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|pid| !pid.is_empty())
+            .map(|pid| {
+                self.read_state()
+                    .tasks
+                    .get(pid)
+                    .cloned()
+                    .or_else(|| self.store.rebuild_task_snapshot(pid))
+            })
+            .flatten()
+            .is_some_and(|parent| {
+                !parent.archived
+                    && parent.stage != Some(TaskStage::Closed)
+                    && !parent.status.is_terminal()
+            });
+        // A live parent is already woken by the delegated outcome notification
+        // table; only top-level / orphaned ReadyForReview needs explicit routing.
+        if parent_open {
+            return;
+        }
+        let raw_owner = snap
+            .current_owner
+            .as_deref()
+            .or(snap.agent_key.as_deref())
+            .map(str::trim)
+            .unwrap_or("");
+        let target_owner = if ha_types::is_user_facing_agent_key(raw_owner) {
+            raw_owner.to_string()
+        } else {
+            let hub = self.resolve_registered_explicit_hub(snap);
+            if hub.trim().is_empty() {
+                ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+            } else {
+                hub
+            }
+        };
+        if target_owner.trim().is_empty() {
+            return;
+        }
+        let event_id = format!("rfr:{}:{}", snap.task_id, snap.owner_epoch);
+        let summary = snap
+            .checkpoint
+            .as_ref()
+            .map(|c| c.summary.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("子执行已交回结果");
+        let notice = format!(
+            "[待验收回执 · 请立即核查并收口]\n任务「{}」（{}）已处于 ReadyForReview，父任务不存在或已终结，当前责任人：{}。\n最新交回摘要：{}\n\n请立即处理：\n1. 核查交付证据后调用 task.close(taskId=\"{}\", outcome=\"succeeded|failed\", summary=\"...\") 正式关闭；\n2. 若需继续返工，调用 task.resume 打回或重新派发执行任务；\n3. 若确需人类裁决，调用 ask.user(question=\"...\", options=[...])。",
+            snap.title, snap.task_id, raw_owner, summary, snap.task_id
+        );
+        let delivered = self.wake_idle_ticket_holder_for_delivery(
+            &target_owner,
+            snap.project_id.as_deref(),
+            "ready_for_review_handoff",
+            &notice,
+            Some(&event_id),
+        );
+        self.broadcast_update(
+            "task.updated",
+            json!({
+                "taskId": snap.task_id,
+                "readyForReviewContinuation": delivered,
+                "readyForReviewTarget": target_owner,
+            }),
+        );
     }
 }
 

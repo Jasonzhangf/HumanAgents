@@ -1,0 +1,62 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/step2-watchdog-ablation-20261223",
+  "phase": "verified_green",
+  "bug_id": "BUG-STEP2A-WATCHDOG-RESCUE-TO-DEADLINE-GUARD",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-config/src/env_tuning_table.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "bash -lc 'test -f crates/ha-operators/src/fsm/deadline_guard_op.rs'",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T10:02:08Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/step2a-deterministic-deadline-guard.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "Could not find 'tests/release/step2a-deterministic-deadline-guard.test.mjs'\n",
+    "ran_at": "2026-12-23T10:02:08Z"
+  },
+  "whitebox_green": {
+    "cmd": "bash -lc 'CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators deadline_guard --lib && CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-runtime patrol_timer_runtime::watchdog::deadline_guard --lib'",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest fsm::deadline_guard_op::tests::deadline_guard_actions_are_bounded_and_fail_closed ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 551 filtered out; finished in 0.00s\n\n\nrunning 2 tests\ntest patrol_timer_runtime::watchdog::deadline_guard::tests::active_turn_hard_timeout_fails_fast_and_releases_slot ... ok\ntest patrol_timer_runtime::watchdog::deadline_guard::tests::ready_for_review_deadline_converges_to_closed_failed_not_success ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 32 filtered out; finished in 0.11s\n\n",
+    "stderr_tail": "3/crates/ha-config)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.26s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/ha_operators-1f720a761b1705c8)\n   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/step2-watchdog-ablation-20261223/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/step2-watchdog-ablation-20261223/crates/ha-runtime)\nwarning: variable does not need to be mutable\n   --> crates/ha-runtime/src/patrol_timer_runtime/watchdog/deadline_guard.rs:547:24\n    |\n547 |         let (abort_tx, mut abort_rx) = tokio::sync::watch::channel(false);\n    |                        ----^^^^^^^^\n    |                        |\n    |                        help: remove this `mut`\n    |\n    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `ha-runtime` (lib test) generated 1 warning (run `cargo fix --lib -p ha-runtime --tests` to apply 1 suggestion)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.02s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/ha_runtime-d98688a56045b1c2)\n",
+    "ran_at": "2026-12-23T10:02:41Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/step2a-deterministic-deadline-guard.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: step 2A: watchdog loop is deadline-only with no background rescue sweeps\nok 1 - step 2A: watchdog loop is deadline-only with no background rescue sweeps\n  ---\n  duration_ms: 0.814417\n  type: 'test'\n  ...\n# Subtest: step 2A: deadline policy is finite table-driven with no rescue action\nok 2 - step 2A: deadline policy is finite table-driven with no rescue action\n  ---\n  duration_ms: 0.201917\n  type: 'test'\n  ...\n# Subtest: step 2A: ReadyForReview continuation is event-driven at settle and handoff\nok 3 - step 2A: ReadyForReview continuation is event-driven at settle and handoff\n  ---\n  duration_ms: 0.260875\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 79.221834\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T10:02:41Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 649,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 225,
+    "sealed_refs": 8,
+    "indexed_files": 285,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T10:02:43Z",
+  "bug_bound_at": "2026-12-23T10:02:12Z",
+  "verified_at": "2026-12-23T10:02:43Z"
+}

@@ -137,6 +137,7 @@ pub struct PendingContextReset {
 pub(crate) struct RuntimeState {
     pub(crate) tasks: HashMap<String, TaskSnapshot>,
     pub(crate) active: HashSet<String>,
+    pub(crate) active_started_at: HashMap<String, chrono::DateTime<chrono::Utc>>,
     pub(crate) queue: VecDeque<String>,
     pub(crate) pending_requeue: HashSet<String>,
     pub(crate) last_notification_wake_at: HashMap<String, Instant>,
@@ -275,7 +276,6 @@ pub struct KernelRuntime {
     pub(crate) managed_exec_coalesce_window_ms: std::sync::atomic::AtomicU64,
     pub(crate) provider_gate_notify: Arc<tokio::sync::Notify>,
     pub(crate) congestion_clock_origin: std::sync::OnceLock<tokio::time::Instant>,
-    pub(crate) post_close_anomaly_sweep_scheduled: std::sync::atomic::AtomicBool,
 }
 
 impl KernelRuntime {
@@ -362,6 +362,7 @@ impl KernelRuntime {
             state: RwLock::new(RuntimeState {
                 tasks: HashMap::new(),
                 active: HashSet::new(),
+                active_started_at: HashMap::new(),
                 queue: VecDeque::new(),
                 pending_requeue: HashSet::new(),
                 last_notification_wake_at: HashMap::new(),
@@ -469,7 +470,6 @@ impl KernelRuntime {
             ),
             provider_gate_notify: Arc::new(tokio::sync::Notify::new()),
             congestion_clock_origin: std::sync::OnceLock::new(),
-            post_close_anomaly_sweep_scheduled: std::sync::atomic::AtomicBool::new(false),
         });
         runtime.load_and_recover(skip_recovery);
         if let Err(error) = runtime.recover_terminal_cross_machine_ticket_reports() {

@@ -5,6 +5,7 @@
 use super::*;
 
 mod anomaly_repair;
+mod deadline_guard;
 mod stall_detect;
 
 const WATCHDOG_WOKEN_STATE_FILE: &str = "watchdog-woken-state.json";
@@ -102,67 +103,15 @@ impl KernelRuntime {
         if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
-        let threshold_secs = ha_config::env_tuning_table::env_tuning_u64_or_default(
-            "HA_SUBAGENT_STALL_SECS",
-        );
-        let human_wait_ceo_timeout_secs = ha_config::env_tuning_table::env_tuning_u64_or_default(
-            "HA_HUMAN_WAIT_CEO_TIMEOUT_SECS",
-        );
-        let human_wait_ceo_second_timeout_secs =
-            ha_config::env_tuning_table::env_tuning_u64_or_default(
-                "HA_HUMAN_WAIT_CEO_SECOND_TIMEOUT_SECS",
-            );
         let rt = Arc::clone(self);
         tokio::spawn(async move {
-            // Fast initial post-boot pass (3s settle): reconcile dead-process ghost states only.
-            // Form-Driven Anti-Storm Law: NEVER run background `evaluate_project_automations()`
-            // on a periodic timer; task creation & bug dispatch are strictly form/API-triggered.
-            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            if !rt.read_state().startup_inference_gate.paused {
-                drop(rt.inspect_task_anomalies());
-            }
+            // Deterministic deadline guard only: enforce finite fail-fast
+            // deadlines and explicit human-wait escalation. No background
+            // stall guessing, orphan claiming, child-wave prompting, or
+            // automatic recovery prompts are scheduled here.
             loop {
-                let low_power = rt.power_mode_config().enabled;
-                let (has_active, has_live_non_closed) = {
-                    let st = rt.read_state();
-                    let active = !st.active.is_empty();
-                    let live = st.tasks.values().any(|t| {
-                        !t.archived
-                            && t.stage != Some(TaskStage::Closed)
-                            && !t.status.is_terminal()
-                    });
-                    (active, live)
-                };
-                let wait_secs = if !has_active && !has_live_non_closed {
-                    120
-                } else if low_power && !has_active {
-                    120
-                } else {
-                    30
-                };
-                tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
-                let (has_active, has_live_non_closed) = {
-                    let st = rt.read_state();
-                    let active = !st.active.is_empty();
-                    let live = st.tasks.values().any(|t| {
-                        !t.archived
-                            && t.stage != Some(TaskStage::Closed)
-                            && !t.status.is_terminal()
-                    });
-                    (active, live)
-                };
-                if has_active {
-                    drop(rt.detect_stalled_active_tasks(threshold_secs));
-                }
-                if has_active || has_live_non_closed {
-                    drop(rt.detect_zombie_lifecycle_tasks_at_with_human_timeouts(
-                        threshold_secs,
-                        human_wait_ceo_timeout_secs,
-                        human_wait_ceo_second_timeout_secs,
-                        chrono::Utc::now(),
-                    ));
-                    drop(rt.inspect_task_anomalies());
-                }
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                drop(rt.enforce_deterministic_deadlines_at(chrono::Utc::now()));
             }
         });
     }

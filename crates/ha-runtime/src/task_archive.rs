@@ -412,6 +412,7 @@ impl KernelRuntime {
             &[],
         );
 
+        let closed_for_notify: ha_types::TaskSnapshot;
         let (abort_tx, exec_txs, exec_changed) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             let live_children = Self::collect_live_descendant_ids_in_state(&st, task_id);
@@ -430,7 +431,8 @@ impl KernelRuntime {
                 note,
                 effective_delivery,
             )?;
-            st.tasks.insert(task_id.to_string(), closed);
+            st.tasks.insert(task_id.to_string(), closed.clone());
+            closed_for_notify = closed;
             st.queue.retain(|id| id != task_id);
             st.pending_requeue.remove(task_id);
             Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
@@ -464,8 +466,9 @@ impl KernelRuntime {
             json!({ "taskId": task_id, "closed": true, "outcome": normalized_outcome }),
         );
         self.notify_dag_reevaluation(task_id, "task_closed");
+        self.dispatch_table_driven_outcome_notification(&closed_for_notify);
+        self.ensure_ready_for_review_continuation(&closed_for_notify);
         self.drain_queue();
-        drop(self.inspect_task_anomalies());
         self.get_task(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))
     }

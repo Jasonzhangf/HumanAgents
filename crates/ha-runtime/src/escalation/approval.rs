@@ -515,6 +515,7 @@ impl KernelRuntime {
                         // receiver already dropped
                     }
                 }
+                let closed_for_notify = closed.clone();
                 self.cache_task_snapshot(task_id, closed);
                 let origin = match snap.pending_approval.as_ref() {
                     Some(a) => a.origin_initiator.clone(),
@@ -532,7 +533,8 @@ impl KernelRuntime {
                     json!({ "taskId": task_id, "decision": "rejected" }),
                 );
                 self.notify_dag_reevaluation(task_id, "approval_rejected");
-                self.inspect_task_anomalies();
+                self.dispatch_table_driven_outcome_notification(&closed_for_notify);
+                self.ensure_ready_for_review_continuation(&closed_for_notify);
                 self.drain_queue();
                 ApprovalOutcome::Rejected
             }
@@ -581,12 +583,12 @@ impl KernelRuntime {
                         .tasks
                         .insert(task_id.to_string(), closed.clone());
                     self.dispatch_table_driven_outcome_notification(&closed);
+                    self.ensure_ready_for_review_continuation(&closed);
                     self.broadcast_update(
                         "task.updated",
                         json!({ "taskId": task_id, "decision": "approved" }),
                     );
                     self.notify_dag_reevaluation(task_id, "approval_approved");
-                    self.inspect_task_anomalies();
                     self.drain_queue();
                 } else {
                     if let Some(rebuilt) = rebuilt {

@@ -435,7 +435,8 @@ pub(super) fn op_task_handoff(ctx: &KernelToolCtx<'_>) -> Result<String, String>
             ctx.rt.enqueue(tid).map_err(|e| e.to_string())?;
         }
     } else if stage == TaskStage::ReadyForReview {
-        drop(ctx.rt.inspect_task_anomalies());
+        ctx.rt.dispatch_table_driven_outcome_notification(&s);
+        ctx.rt.ensure_ready_for_review_continuation(&s);
     }
     ok_payload(s)
 }

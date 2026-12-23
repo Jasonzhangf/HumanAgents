@@ -156,6 +156,7 @@ impl KernelRuntime {
         {
             let mut st = self.write_state();
             st.active.remove(task_id);
+            st.active_started_at.remove(task_id);
             st.abort_txs.remove(task_id);
             if let Some(ak) = final_snap_for_notify
                 .as_ref()
@@ -210,6 +211,9 @@ impl KernelRuntime {
                 );
             }
             self.dispatch_table_driven_outcome_notification(&snap);
+            if snap.status == ha_types::TaskStatus::ReadyForReview {
+                self.ensure_ready_for_review_continuation(&snap);
+            }
         }
         self.broadcast_update("task.updated", json!({ "taskId": task_id }));
     }
