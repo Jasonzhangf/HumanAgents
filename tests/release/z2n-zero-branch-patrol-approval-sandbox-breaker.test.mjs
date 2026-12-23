@@ -8,7 +8,7 @@ import path from 'node:path';
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const TARGETS = [
   'crates/ha-operators/src/subjects/s5_tool_sandbox/surface.rs',
-  'crates/ha-operators/src/subjects/s4_swarm_spawn/breaker_lineage.rs',
+  'crates/ha-operators/src/subjects/s4_execution/s4_swarm_spawn/breaker_lineage.rs',
   'crates/ha-operators/src/subjects/s7_patrol_telemetry.rs',
   'crates/ha-operators/src/subjects/s6_escalation_intake/approval_resolution.rs',
 ];

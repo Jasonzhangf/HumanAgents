@@ -19,7 +19,6 @@ pub mod codec_responses;
 mod codec_transport;
 pub mod codex_oauth_op;
 pub mod daemon_permission_op;
-pub mod dag_sched_op;
 pub mod design_op;
 pub mod dispatch_log_op;
 pub mod error_sample_op;
@@ -44,6 +43,7 @@ pub mod retry_op;
 pub mod stats_op;
 pub mod stream_fold_op;
 pub mod subjects;
+pub use crate::subjects::s4_execution::dag_sched_op;
 pub use crate::subjects::s5_turn_verification::review_op;
 #[cfg(test)]
 mod review_op_z3k_whitebox;

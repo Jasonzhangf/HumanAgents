@@ -16,6 +16,11 @@
 //!
 //! All steps are 100% IO-free; persistence and scheduling execute in `ha-runtime`.
 
+pub mod s4_swarm_spawn;
+pub mod s4_archive_dag_settlement;
+pub mod dag_sched_op;
+
+
 use crate::dag_sched_op::validate_task_wait_graph_admission;
 use crate::fsm::dispatch_policy_op::resolve_collab_delivery_event_id;
 use crate::fsm::object_coupling_table::TurnEndEffect;

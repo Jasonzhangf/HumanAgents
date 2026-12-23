@@ -13,7 +13,7 @@ const Z2B_CIRCUIT_PURE_FILES = [
   'crates/ha-operators/src/subjects/s8_design_lifecycle.rs',
   'crates/ha-operators/src/subjects/s5_turn_verification/s5_terminal_review_plan.rs',
   'crates/ha-operators/src/subjects/s2_bug_automation.rs',
-  'crates/ha-operators/src/subjects/s4_archive_dag_settlement.rs',
+  'crates/ha-operators/src/subjects/s4_execution/s4_archive_dag_settlement.rs',
   'crates/ha-operators/src/subjects/s7_stall_deadlock_plan.rs',
 ];
 
@@ -50,7 +50,7 @@ test('Z2B: s2_bug_automation.rs, s4_archive_dag_settlement.rs, and s7_stall_dead
 
   const expectedCircuitCounts = [
     ['crates/ha-operators/src/subjects/s2_bug_automation.rs', 2],
-    ['crates/ha-operators/src/subjects/s4_archive_dag_settlement.rs', 2],
+    ['crates/ha-operators/src/subjects/s4_execution/s4_archive_dag_settlement.rs', 2],
     ['crates/ha-operators/src/subjects/s7_stall_deadlock_plan.rs', 2],
   ];
   for (const [file, expectedCount] of expectedCircuitCounts) {

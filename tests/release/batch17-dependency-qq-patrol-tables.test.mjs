@@ -9,7 +9,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 
 test("batch 17: dependency requirement aliases are table-driven", () => {
   const models = readFileSync(
-    path.join(repoRoot, "crates/ha-operators/src/dag_sched_op/dependency_models.rs"),
+    path.join(repoRoot, "crates/ha-operators/src/subjects/s4_execution/dag_sched_op/dependency_models.rs"),
     "utf8",
   );
   assert.match(models, /@table:decisions object=DependencyRequirementAlias/);

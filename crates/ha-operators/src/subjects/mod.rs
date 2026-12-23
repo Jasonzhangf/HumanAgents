@@ -58,9 +58,7 @@ pub mod s2_bug_automation;
 pub mod s3_cluster_ticket_sync;
 pub mod s3_commitment;
 pub mod s3_in_flight_ticket_ids;
-pub mod s4_archive_dag_settlement;
 pub mod s4_execution;
-pub mod s4_swarm_spawn;
 pub mod s5_close_turn_execution_plan;
 pub mod s5_stream_step_adjudicator;
 pub mod s5_tool_sandbox;
@@ -316,3 +314,5 @@ const _: () = {
 };
 pub use s6_escalation_intake::s6_intake_settlement;
 pub use s5_turn_verification::s5_terminal_review_plan;
+pub use s4_execution::s4_swarm_spawn;
+pub use s4_execution::s4_archive_dag_settlement;
