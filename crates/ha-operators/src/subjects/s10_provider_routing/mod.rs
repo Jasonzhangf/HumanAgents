@@ -10,6 +10,12 @@
 //! All discrete decisions compose `provider_routing_op`, `provider_health_op`, and
 //! `appsdk_table_engine::find_rule` tables. Zero IO and zero wall-clock/RNG side effects.
 
+pub mod provider_routing_op;
+pub mod provider_health_op;
+pub mod retry_op;
+pub(crate) mod first_response_timeout_op;
+
+
 use crate::codex_oauth_op::CODEX_DEFAULT_BASE_URL;
 use crate::fsm::ErrorKind;
 use crate::provider_health_op::{
