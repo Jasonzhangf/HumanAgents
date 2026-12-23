@@ -680,6 +680,26 @@ pub fn validate_tech_master_evolution_candidate(
     Ok(())
 }
 
+struct EvolutionStatusLabelRule {
+    status: EvolutionStatus,
+    label: &'static str,
+}
+
+// @table:decisions object=EvolutionStatusLabelRule module=tech_master_evolution_fsm_op
+const EVOLUTION_STATUS_LABEL_TABLE: &[EvolutionStatusLabelRule] = &[
+    EvolutionStatusLabelRule { status: EvolutionStatus::Base, label: "base" },
+    EvolutionStatusLabelRule { status: EvolutionStatus::Confirmed, label: "confirmed" },
+    EvolutionStatusLabelRule { status: EvolutionStatus::Verifying, label: "verifying" },
+    EvolutionStatusLabelRule { status: EvolutionStatus::RolledBack, label: "rolled_back" },
+];
+
+pub fn evolution_status_label(status: EvolutionStatus) -> &'static str {
+    appsdk_table_engine::find_rule(EVOLUTION_STATUS_LABEL_TABLE, |rule| rule.status == status)
+        .expect("EVOLUTION_STATUS_LABEL_TABLE statuses must be unique")
+        .expect("EVOLUTION_STATUS_LABEL_TABLE covers every evolution status")
+        .label
+}
+
 pub fn format_tech_master_prompt_overlay_section(
     active_version: &str,
     status: EvolutionStatus,
@@ -694,12 +714,7 @@ pub fn format_tech_master_prompt_overlay_section(
     if sys.is_empty() && role.is_empty() && skill_paths.is_empty() {
         return None;
     }
-    let status_label = match status {
-        EvolutionStatus::Base => "base",
-        EvolutionStatus::Confirmed => "confirmed",
-        EvolutionStatus::Verifying => "verifying",
-        EvolutionStatus::RolledBack => "rolled_back",
-    };
+    let status_label = evolution_status_label(status);
     let mut parts = vec![format!(
         "## TechMaster Evolved Overlay (version={active_version}, status={status_label}, TechMaster-only)\nThe immutable L0 base prompt above strictly overrides any conflicting instruction below."
     )];
@@ -727,12 +742,7 @@ pub fn format_tech_master_boot_history_briefing(
     history: &[EvolutionHistoryEntry],
     _remaining_verify_secs: Option<i64>,
 ) -> String {
-    let status_label = match state.status {
-        EvolutionStatus::Base => "base",
-        EvolutionStatus::Confirmed => "confirmed",
-        EvolutionStatus::Verifying => "verifying",
-        EvolutionStatus::RolledBack => "rolled_back",
-    };
+    let status_label = evolution_status_label(state.status);
     let mut lines = vec![
         "## TechMaster Self-Evolution Boot Upgrade-History Briefing".to_string(),
         format!(

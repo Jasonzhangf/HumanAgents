@@ -1,3 +1,4 @@
+use crate::runtime_policy_tables::{cluster_node_role_from_fsm, cluster_node_role_to_fsm};
 use crate::system_metrics_op::{PowerModeConfig, SystemMetricsSnapshot, ThrottleDecision};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -464,17 +465,11 @@ fn resolve_cluster_leadership_action(
 }
 
 fn cluster_node_to_fsm_role(role: ClusterNodeRole) -> crate::fsm::ClusterRoleState {
-    match role {
-        ClusterNodeRole::ActiveCeo => crate::fsm::ClusterRoleState::ActiveCeo,
-        ClusterNodeRole::LocalPresident => crate::fsm::ClusterRoleState::LocalPresident,
-    }
+    cluster_node_role_to_fsm(role)
 }
 
 fn cluster_fsm_role_to_node(role: crate::fsm::ClusterRoleState) -> ClusterNodeRole {
-    match role {
-        crate::fsm::ClusterRoleState::ActiveCeo => ClusterNodeRole::ActiveCeo,
-        crate::fsm::ClusterRoleState::LocalPresident => ClusterNodeRole::LocalPresident,
-    }
+    cluster_node_role_from_fsm(role)
 }
 
 /// Applies an incoming `ha.infra.sync.v1` envelope deterministically:
