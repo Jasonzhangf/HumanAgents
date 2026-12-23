@@ -17,6 +17,9 @@ use ha_operators::fsm::{
 };
 use ha_operators::runtime_policy_tables::{
     hot_override_builtin_source_hint, hot_override_kind_active_filename,
+    hot_override_kind_artifact_format, hot_override_kind_builtin_diff_source,
+    hot_override_kind_requires_content, hot_override_kind_requires_manifest,
+    HotOverrideArtifactFormat, HotOverrideBuiltinDiffSource,
 };
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{SubagentRole, ToolCall};
@@ -175,18 +178,18 @@ fn builtin_source_hint(kind: HotOverrideKind, id: &str) -> String {
 }
 
 fn read_builtin_content_for_diff(data_root: &Path, kind: HotOverrideKind, id: &str) -> Option<String> {
-    match kind {
-        HotOverrideKind::Skill => {
+    match hot_override_kind_builtin_diff_source(kind) {
+        HotOverrideBuiltinDiffSource::SkillFile => {
             let p = data_root.join("skills").join(id).join("SKILL.md");
             fs::read_to_string(p).ok()
         }
-        HotOverrideKind::Prompt => {
+        HotOverrideBuiltinDiffSource::RolePrompt => {
             let role_opt = ha_types::lookup_agent_role_identity_by_segment(id)
                 .and_then(|row| row.role)
                 .filter(|role| role.as_str() == id.trim());
             role_opt.map(|r| ha_config::prompt_profile(r, None).prompt.to_string())
         }
-        HotOverrideKind::Tool => None,
+        HotOverrideBuiltinDiffSource::None => None,
     }
 }
 
@@ -852,20 +855,23 @@ impl KernelRuntime {
         if let Some(ref m) = input.manifest {
             validate_hot_tool_manifest(m)?;
         }
-        match input.kind {
-            HotOverrideKind::Skill | HotOverrideKind::Prompt => {
-                if input.content.as_deref().map(str::trim).is_none_or(str::is_empty) {
-                    return Err(format!(
-                        "{} override requires non-empty `content`",
-                        input.kind.as_str()
-                    ));
-                }
-            }
-            HotOverrideKind::Tool => {
-                if input.manifest.is_none() {
-                    return Err("tool override requires `manifest`".to_string());
-                }
-            }
+        if hot_override_kind_requires_content(input.kind)
+            && input
+                .content
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+        {
+            return Err(format!(
+                "{} override requires non-empty `content`",
+                input.kind.as_str()
+            ));
+        }
+        if hot_override_kind_requires_manifest(input.kind) && input.manifest.is_none() {
+            return Err(format!(
+                "{} override requires `manifest`",
+                input.kind.as_str()
+            ));
         }
 
         let key = HotOverrideEntryState::asset_key(input.kind, &input.id);
@@ -883,26 +889,19 @@ impl KernelRuntime {
         fs::create_dir_all(&version_dir)
             .map_err(|e| format!("failed to create {}: {e}", version_dir.display()))?;
 
-        match input.kind {
-            HotOverrideKind::Skill => {
+        let artifact_filename = hot_override_kind_active_filename(input.kind);
+        let artifact_path = version_dir.join(artifact_filename);
+        match hot_override_kind_artifact_format(input.kind) {
+            HotOverrideArtifactFormat::Text => {
                 let body = input.content.as_deref().unwrap_or_default();
                 ha_types::atomic_fs::atomic_write_bytes_with_mode(
-                    &version_dir.join("SKILL.md"),
+                    &artifact_path,
                     body.as_bytes(),
                     None,
                 )
-                .map_err(|e| format!("failed to write SKILL.md: {e}"))?;
+                .map_err(|e| format!("failed to write {artifact_filename}: {e}"))?;
             }
-            HotOverrideKind::Prompt => {
-                let body = input.content.as_deref().unwrap_or_default();
-                ha_types::atomic_fs::atomic_write_bytes_with_mode(
-                    &version_dir.join("prompt.md"),
-                    body.as_bytes(),
-                    None,
-                )
-                .map_err(|e| format!("failed to write prompt.md: {e}"))?;
-            }
-            HotOverrideKind::Tool => {
+            HotOverrideArtifactFormat::JsonManifest => {
                 let mut m = input.manifest.clone().unwrap();
                 if let Some(fb) = input.allow_builtin_fallback {
                     m.allow_builtin_fallback = fb;
@@ -910,11 +909,11 @@ impl KernelRuntime {
                 let raw = serde_json::to_vec_pretty(&m)
                     .map_err(|e| format!("failed to encode manifest: {e}"))?;
                 ha_types::atomic_fs::atomic_write_bytes_with_mode(
-                    &version_dir.join("manifest.json"),
+                    &artifact_path,
                     &raw,
                     None,
                 )
-                .map_err(|e| format!("failed to write manifest.json: {e}"))?;
+                .map_err(|e| format!("failed to write {artifact_filename}: {e}"))?;
             }
         }
 
@@ -1723,11 +1722,7 @@ impl KernelRuntime {
             "stage_candidate" => {
                 let kind = parse_kind()?;
                 let id = resolve_id()?;
-                let mode = body.get("mode").and_then(Value::as_str).and_then(|s| match s {
-                    "overlay" => Some(PromptOverrideMode::Overlay),
-                    "replace" => Some(PromptOverrideMode::Replace),
-                    _ => None,
-                });
+                let mode = body.get("mode").and_then(Value::as_str).and_then(PromptOverrideMode::parse);
                 let content = body.get("content").and_then(Value::as_str).map(ToString::to_string);
                 let manifest = match body.get("manifest") {
                     Some(v) if !v.is_null() => Some(
@@ -1786,11 +1781,7 @@ impl KernelRuntime {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "action='activate' requires `version`".to_string())?;
-                let mode = body.get("mode").and_then(Value::as_str).and_then(|s| match s {
-                    "overlay" => Some(PromptOverrideMode::Overlay),
-                    "replace" => Some(PromptOverrideMode::Replace),
-                    _ => None,
-                });
+                let mode = body.get("mode").and_then(Value::as_str).and_then(PromptOverrideMode::parse);
                 let allow_builtin_fallback = body.get("allowBuiltinFallback").and_then(Value::as_bool);
                 let reason = body
                     .get("reason")
@@ -1807,11 +1798,7 @@ impl KernelRuntime {
                 let mode = body
                     .get("mode")
                     .and_then(Value::as_str)
-                    .and_then(|s| match s {
-                        "overlay" => Some(PromptOverrideMode::Overlay),
-                        "replace" => Some(PromptOverrideMode::Replace),
-                        _ => None,
-                    })
+                    .and_then(PromptOverrideMode::parse)
                     .unwrap_or(PromptOverrideMode::Overlay);
                 let allow_builtin_fallback = body
                     .get("allowBuiltinFallback")
@@ -1895,11 +1882,7 @@ impl KernelRuntime {
             "stage_and_activate" => {
                 let kind = parse_kind()?;
                 let id = resolve_id()?;
-                let mode = body.get("mode").and_then(Value::as_str).and_then(|s| match s {
-                    "overlay" => Some(PromptOverrideMode::Overlay),
-                    "replace" => Some(PromptOverrideMode::Replace),
-                    _ => None,
-                });
+                let mode = body.get("mode").and_then(Value::as_str).and_then(PromptOverrideMode::parse);
                 let content = body.get("content").and_then(Value::as_str).map(ToString::to_string);
                 let manifest = match body.get("manifest") {
                     Some(v) if !v.is_null() => Some(

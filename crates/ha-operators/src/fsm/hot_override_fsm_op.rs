@@ -48,6 +48,12 @@ pub enum PromptOverrideMode {
     Replace,
 }
 
+impl PromptOverrideMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        crate::runtime_policy_tables::parse_prompt_override_mode(raw)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HotOverrideStatus {
