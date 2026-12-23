@@ -14,7 +14,7 @@ test('changing a CI declaration changes the real selector plan', () => {
 
   try {
     const names = planAffectedCi(['crates/ha-runtime/src/lib.rs'], opts).map((step) => step.name);
-    assert.equal(names[0], 'test:rust(ha-runtime,ha-server)');
+    assert.equal(names[0], 'test:rust(ha-plugins,ha-runtime,ha-server)');
     assert.equal(names[1], 'quality-gates');
     assert.match(names[2], /^tableAudit:(strict|missing-tool)$/);
     assert.equal(names[3], 'chipDocsDrift');
@@ -83,7 +83,7 @@ test('the public CI selector keeps the runtime reverse-dependency checks', () =>
     'scripts/run-ci.mjs', '--dry-run', '--files', 'crates/ha-runtime/src/lib.rs',
   ], { encoding: 'utf8' });
 
-  assert.match(output, /test:rust\(ha-runtime,ha-server\)/);
+  assert.match(output, /test:rust\(ha-plugins,ha-runtime,ha-server\)/);
   assert.match(output, /test:gates/);
 });
 

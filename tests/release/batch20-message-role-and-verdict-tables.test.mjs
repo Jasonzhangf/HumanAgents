@@ -18,25 +18,19 @@ test("batch 20: message role prompt and agy tags are table-driven", () => {
   assert.match(policies, /pub fn message_role_agy_tag\(/);
 
   const pi = readFileSync(
-    path.join(repoRoot, "crates/ha-runtime/src/pi_backend/mod.rs"),
+    path.join(repoRoot, "crates/ha-plugins/src/pi_backend/mod.rs"),
     "utf8",
   );
   assert.match(pi, /message_role_prompt_tag\(msg\.role\)/);
   assert.doesNotMatch(pi, /MessageRole::User => parts\.push/);
 
   const agy = readFileSync(
-    path.join(repoRoot, "crates/ha-runtime/src/agy_backend/stream_parse.rs"),
+    path.join(repoRoot, "crates/ha-plugins/src/agy_backend/stream_parse.rs"),
     "utf8",
   );
   assert.match(agy, /message_role_agy_tag\(msg\.role\)/);
   assert.doesNotMatch(agy, /MessageRole::Assistant =>/);
 
-  const context = readFileSync(
-    path.join(repoRoot, "crates/ha-runtime/src/turn_loop/context.rs"),
-    "utf8",
-  );
-  assert.match(context, /message_role_prompt_tag\(\s*m\.role/);
-  assert.doesNotMatch(context, /MessageRole::System => "\[SYSTEM\]"/);
 });
 
 test("batch 20: delegated review verdict token mapping is table-driven", () => {

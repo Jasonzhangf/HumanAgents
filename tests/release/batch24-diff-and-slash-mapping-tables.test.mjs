@@ -49,7 +49,7 @@ test("batch 24: QQ slash command mapping is table-driven", () => {
   assert.match(qqbotOp, /pub fn qqbot_slash_command_for_kind\(/);
 
   const qqbot = readFileSync(
-    path.join(repoRoot, "crates/ha-runtime/src/qqbot.rs"),
+    path.join(repoRoot, "crates/ha-plugins/src/qqbot.rs"),
     "utf8",
   );
   assert.match(qqbot, /qqbot_slash_command_for_kind\(kind\)/);
