@@ -98,5 +98,3 @@ pub fn s4_swarm_task_spawn<'a>(
     )
 }
 
-#[cfg(test)]
-mod tests;

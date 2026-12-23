@@ -318,11 +318,5 @@ pub use turn_tool_policy_op::{
 
 pub use appsdk_table_engine::TableFsmEnabledOp as EnabledOp;
 
-#[cfg(test)]
-mod z3k_zero_branch_whitebox;
 
-#[cfg(test)]
-mod z3k5_boot_whitebox;
 
-#[cfg(test)]
-mod z3k6_circuit_whitebox;

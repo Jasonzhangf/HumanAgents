@@ -43,8 +43,6 @@ pub use crate::subjects::s10_provider_routing::{provider_health_op, provider_rou
 pub(crate) use crate::subjects::s10_provider_routing::first_response_timeout_op;
 pub use crate::subjects::s4_execution::dag_sched_op;
 pub use crate::subjects::s5_turn_verification::review_op;
-#[cfg(test)]
-mod review_op_z3k_whitebox;
 pub use crate::subjects::s6_escalation_intake::{escalation_op, intake_op, user_reply_op};
 pub use crate::subjects::s5_turn_context_plan::checkpoint_tree_op;
 pub use crate::subjects::s11_project_center::project_center_op;

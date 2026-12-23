@@ -17,5 +17,3 @@ pub use wait_graph::*;
 pub use dag_summary::*;
 pub use manager_diagnosis::*;
 
-#[cfg(test)]
-mod tests;

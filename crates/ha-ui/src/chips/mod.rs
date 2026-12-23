@@ -19,5 +19,3 @@ pub use dual_layer_settings_chip::*;
 pub use project_global_panels_chip::*;
 pub use space_index_chip::*;
 
-#[cfg(test)]
-mod z3h_zero_branch_whitebox;

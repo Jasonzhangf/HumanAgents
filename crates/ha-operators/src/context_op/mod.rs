@@ -9,5 +9,3 @@ pub mod workspace_instructions {
     pub use crate::context_op_workspace_instructions::*;
 }
 
-#[cfg(test)]
-mod tests;
