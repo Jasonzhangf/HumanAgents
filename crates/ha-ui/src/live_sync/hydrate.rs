@@ -426,10 +426,10 @@ pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
                 t,
                 task_rt.get(&t.task_id).copied(),
             ), || { running = running.saturating_add(1); });
-            when(matches!(
-                t.status,
-                TaskStatus::ReadyForReview | TaskStatus::Blocked | TaskStatus::Failed
-            ) || t.waiting_question.is_some(), || { alert_ids.insert(t.task_id.clone()); });
+            when(
+                crate::ops::classify_task_timeline_bucket(t) == crate::ops::TaskTimelineBucket::Attention,
+                || { alert_ids.insert(t.task_id.clone()); },
+            );
         }
         for ap in &store.approval_items {
             when(ap.project_id == proj.id
