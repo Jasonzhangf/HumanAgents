@@ -13,7 +13,7 @@ test("batch 41: AppSDK v0.1.0041 engine/lut operators are wired and local lookup
   assert.match(cargo, /pipeline_runtime = \{ git = "https:\/\/github\.com\/Jasonzhangf\/appsdk\.git", rev = "5fbcede8f4499fc5942e17e3045a2f1a61b88032" \}/);
   assert.match(cargo, /appsdk-chip-compiler = \{ git = "https:\/\/github\.com\/Jasonzhangf\/appsdk\.git", rev = "5fbcede8f4499fc5942e17e3045a2f1a61b88032" \}/);
 
-  const streamFold = read("crates/ha-operators/src/stream_fold_op.rs");
+  const streamFold = read("crates/ha-operators/src/subjects/s5_turn_settlement/stream_fold_op.rs");
   assert.doesNotMatch(streamFold, /fn lookup<T: Copy>/);
   assert.match(streamFold, /lut::lookup_value\(/);
 

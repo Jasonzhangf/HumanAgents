@@ -16,7 +16,7 @@ const SOURCE_ASSERTIONS = [
   ['crates/ha-server/src/cli_client.rs', 'fn read_multi_flag(', false],
   ['crates/ha-server/src/cli_client.rs', 'fn has_flag(', false],
   ['crates/ha-server/src/cli_client.rs', 'fn read_project_flag(', false],
-  ['crates/ha-operators/src/stream_fold_op.rs', 'pub fn should_use_agent_agy_session_scope(', false],
+  ['crates/ha-operators/src/subjects/s5_turn_settlement/stream_fold_op.rs', 'pub fn should_use_agent_agy_session_scope(', false],
   ['crates/ha-operators/src/pi_cli_op.rs', 'pub fn should_use_agent_pi_session_scope(', false],
   ['crates/ha-operators/src/cli_backend_op.rs', 'pub fn should_use_agent_cli_session_scope(', true],
   ['crates/ha-runtime/src/agy_backend/cli_args.rs', 'should_use_agent_agy_session_scope', false],

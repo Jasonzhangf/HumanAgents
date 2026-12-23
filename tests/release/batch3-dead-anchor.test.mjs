@@ -9,27 +9,27 @@ const ROOT = path.resolve(import.meta.dirname, '..', '..');
 
 const SOURCE_ASSERTIONS = [
   [
-    'crates/ha-operators/src/subjects/s5_stream_step_adjudicator.rs',
+    'crates/ha-operators/src/subjects/s5_turn_settlement/s5_stream_step_adjudicator.rs',
     'pub fn maybe_build_step_clock_anchor_message_pure(',
     false,
   ],
   [
-    'crates/ha-operators/src/subjects/s5_stream_step_adjudicator.rs',
+    'crates/ha-operators/src/subjects/s5_turn_settlement/s5_stream_step_adjudicator.rs',
     'step_clock_anchor_min_secs',
     false,
   ],
   [
-    'crates/ha-operators/src/subjects/s5_stream_step_adjudicator.rs',
+    'crates/ha-operators/src/subjects/s5_turn_settlement/s5_stream_step_adjudicator.rs',
     'build_step_clock_anchor',
     false,
   ],
   [
-    'crates/ha-operators/src/subjects/s5_stream_step_adjudicator.rs',
+    'crates/ha-operators/src/subjects/s5_turn_settlement/s5_stream_step_adjudicator.rs',
     'pub fn s5_stream_step_output_adjudicator',
     true,
   ],
   [
-    'crates/ha-operators/src/subjects/s5_stream_step_adjudicator.rs',
+    'crates/ha-operators/src/subjects/s5_turn_settlement/s5_stream_step_adjudicator.rs',
     'pub fn s5_stream_step_error_adjudicator',
     true,
   ],

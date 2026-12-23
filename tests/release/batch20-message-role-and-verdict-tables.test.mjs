@@ -49,7 +49,7 @@ test("batch 20: delegated review verdict token mapping is table-driven", () => {
   assert.match(policies, /pub fn parse_delegated_review_verdict_token\(/);
 
   const fold = readFileSync(
-    path.join(repoRoot, "crates/ha-operators/src/stream_fold_op.rs"),
+    path.join(repoRoot, "crates/ha-operators/src/subjects/s5_turn_settlement/stream_fold_op.rs"),
     "utf8",
   );
   assert.match(fold, /parse_delegated_review_verdict_token\(\s*&normalized_val/);

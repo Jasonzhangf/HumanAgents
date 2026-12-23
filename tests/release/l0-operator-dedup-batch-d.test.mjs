@@ -28,7 +28,7 @@ const COVERED = [
   'crates/ha-operators/src/subjects/s5_turn_verification/review_op/circuit_breaker.rs',
   'crates/ha-operators/src/subjects/s5_turn_verification/review_op/ownership_verdict.rs',
   'crates/ha-operators/src/stats_op.rs',
-  'crates/ha-operators/src/stream_fold_op.rs',
+  'crates/ha-operators/src/subjects/s5_turn_settlement/stream_fold_op.rs',
   'crates/ha-operators/src/task_ops.rs',
   'crates/ha-operators/src/zterm_bridge_op.rs',
   'crates/ha-server/src/routes/query_table.rs',
