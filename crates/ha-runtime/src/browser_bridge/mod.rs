@@ -11,7 +11,7 @@ use ha_operators::browser_bridge_op::{
     zterm_list_remote_window_targets, zterm_register_browser_bridge, zterm_send_browser_envelope,
     zterm_set_remote_window_input_gate, BrowserControlMode, BrowserFrameRequest,
     BrowserFrameResponse, BrowserHumanInputRequest, BrowserHumanInputResponse, BrowserOpKind,
-    BrowserOpRequest, BrowserOpResponse, BrowserSessionArbitrator, BrowserTakeoverIntentAction,
+    BrowserOpRequest, BrowserOpResponse, BrowserSessionArbitrator,
     BrowserTakeoverIntentBody, BrowserTakeoverRequestBody, BrowserTakeoverResumedBody, GateAction,
     RemoteWindowInputGateMode, BROWSER_BRIDGE_APP_ID, BROWSER_FRAME_REQ_TOPIC,
     BROWSER_FRAME_RESP_TOPIC, BROWSER_INPUT_REQ_TOPIC, BROWSER_INPUT_RESP_TOPIC,

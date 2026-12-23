@@ -6,9 +6,13 @@ use ha_types::{
     AgentNode, AgentRuntimeStatus, ConsoleAgentRole, MessageRole, PatrolScheduleKind, SubagentRole,
 };
 use crate::cluster_op::ClusterNodeRole;
+use crate::browser_bridge_op::{
+    BrowserControlMode, BrowserTakeoverIntentAction, GateAction, RemoteWindowInputGateMode,
+};
 use crate::fsm::{
     AgentSessionTaskScopeMode, ClusterRoleState, CrossMachineTicketOp, HotOverrideKind,
 };
+use crate::subjects::s9_edge_channels::{BrowserControlPlanMode, BrowserTakeoverPlanAction};
 use crate::subjects::s7_stall_deadlock_plan::HumanTimeoutEscalationStage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -969,4 +973,89 @@ pub fn parse_hot_override_kind(raw: &str) -> Option<HotOverrideKind> {
     })
     .expect("HOT_OVERRIDE_KIND_TABLE aliases must be unique")
     .map(|rule| rule.kind)
+}
+
+struct RemoteWindowInputGateModeRule {
+    action: GateAction,
+    mode: Option<RemoteWindowInputGateMode>,
+}
+
+// @table:decisions object=RemoteWindowInputGateModeRule module=runtime_policy_tables
+const REMOTE_WINDOW_INPUT_GATE_MODE_TABLE: &[RemoteWindowInputGateModeRule] = &[
+    RemoteWindowInputGateModeRule { action: GateAction::None, mode: None },
+    RemoteWindowInputGateModeRule {
+        action: GateAction::LockObserveOnly,
+        mode: Some(RemoteWindowInputGateMode::ObserveOnly),
+    },
+    RemoteWindowInputGateModeRule {
+        action: GateAction::UnlockOpen,
+        mode: Some(RemoteWindowInputGateMode::Open),
+    },
+];
+
+pub fn remote_window_input_gate_mode_for_action(
+    action: GateAction,
+) -> Option<RemoteWindowInputGateMode> {
+    find_rule(REMOTE_WINDOW_INPUT_GATE_MODE_TABLE, |rule| rule.action == action)
+        .expect("REMOTE_WINDOW_INPUT_GATE_MODE_TABLE actions must be unique")
+        .expect("REMOTE_WINDOW_INPUT_GATE_MODE_TABLE covers every gate action")
+        .mode
+}
+
+struct BrowserTakeoverPlanActionRule {
+    intent: BrowserTakeoverIntentAction,
+    plan_action: BrowserTakeoverPlanAction,
+}
+
+// @table:decisions object=BrowserTakeoverPlanActionRule module=runtime_policy_tables
+const BROWSER_TAKEOVER_PLAN_ACTION_TABLE: &[BrowserTakeoverPlanActionRule] = &[
+    BrowserTakeoverPlanActionRule {
+        intent: BrowserTakeoverIntentAction::RequestTakeover,
+        plan_action: BrowserTakeoverPlanAction::RequestTakeover,
+    },
+    BrowserTakeoverPlanActionRule {
+        intent: BrowserTakeoverIntentAction::ReleaseToAgent,
+        plan_action: BrowserTakeoverPlanAction::ReleaseToAgent,
+    },
+    BrowserTakeoverPlanActionRule {
+        intent: BrowserTakeoverIntentAction::Cancel,
+        plan_action: BrowserTakeoverPlanAction::Cancel,
+    },
+];
+
+pub fn browser_takeover_plan_action_for_intent(
+    intent: BrowserTakeoverIntentAction,
+) -> BrowserTakeoverPlanAction {
+    find_rule(BROWSER_TAKEOVER_PLAN_ACTION_TABLE, |rule| rule.intent == intent)
+        .expect("BROWSER_TAKEOVER_PLAN_ACTION_TABLE intents must be unique")
+        .expect("BROWSER_TAKEOVER_PLAN_ACTION_TABLE covers every takeover intent")
+        .plan_action
+}
+
+struct BrowserControlPlanModeRule {
+    mode: BrowserControlMode,
+    plan_mode: BrowserControlPlanMode,
+}
+
+// @table:decisions object=BrowserControlPlanModeRule module=runtime_policy_tables
+const BROWSER_CONTROL_PLAN_MODE_TABLE: &[BrowserControlPlanModeRule] = &[
+    BrowserControlPlanModeRule {
+        mode: BrowserControlMode::AgentActive,
+        plan_mode: BrowserControlPlanMode::AgentActive,
+    },
+    BrowserControlPlanModeRule {
+        mode: BrowserControlMode::HumanControl,
+        plan_mode: BrowserControlPlanMode::HumanControl,
+    },
+    BrowserControlPlanModeRule {
+        mode: BrowserControlMode::TakeoverPending,
+        plan_mode: BrowserControlPlanMode::TakeoverPending,
+    },
+];
+
+pub fn browser_control_plan_mode_for_mode(mode: BrowserControlMode) -> BrowserControlPlanMode {
+    find_rule(BROWSER_CONTROL_PLAN_MODE_TABLE, |rule| rule.mode == mode)
+        .expect("BROWSER_CONTROL_PLAN_MODE_TABLE modes must be unique")
+        .expect("BROWSER_CONTROL_PLAN_MODE_TABLE covers every browser control mode")
+        .plan_mode
 }
