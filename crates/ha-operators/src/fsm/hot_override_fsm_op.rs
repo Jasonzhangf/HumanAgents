@@ -28,28 +28,15 @@ pub enum HotOverrideKind {
 
 impl HotOverrideKind {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Skill => "skill",
-            Self::Prompt => "prompt",
-            Self::Tool => "tool",
-        }
+        crate::runtime_policy_tables::hot_override_kind_wire(self)
     }
 
     pub fn dir_name(self) -> &'static str {
-        match self {
-            Self::Skill => "skills",
-            Self::Prompt => "prompts",
-            Self::Tool => "tools",
-        }
+        crate::runtime_policy_tables::hot_override_kind_dir_name(self)
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "skill" | "skills" => Some(Self::Skill),
-            "prompt" | "prompts" => Some(Self::Prompt),
-            "tool" | "tools" => Some(Self::Tool),
-            _ => None,
-        }
+        crate::runtime_policy_tables::parse_hot_override_kind(raw)
     }
 }
 

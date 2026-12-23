@@ -6,7 +6,9 @@ use ha_types::{
     AgentNode, AgentRuntimeStatus, ConsoleAgentRole, MessageRole, PatrolScheduleKind, SubagentRole,
 };
 use crate::cluster_op::ClusterNodeRole;
-use crate::fsm::{AgentSessionTaskScopeMode, ClusterRoleState, CrossMachineTicketOp};
+use crate::fsm::{
+    AgentSessionTaskScopeMode, ClusterRoleState, CrossMachineTicketOp, HotOverrideKind,
+};
 use crate::subjects::s7_stall_deadlock_plan::HumanTimeoutEscalationStage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -915,4 +917,56 @@ pub fn parse_delegated_review_verdict_token(raw: &str) -> Option<&'static str> {
     find_rule(REVIEW_VERDICT_TOKEN_TABLE, |rule| rule.token == normalized)
         .expect("REVIEW_VERDICT_TOKEN_TABLE tokens must be unique")
         .map(|rule| rule.verdict)
+}
+
+struct HotOverrideKindRule {
+    kind: HotOverrideKind,
+    wire: &'static str,
+    dir_name: &'static str,
+    aliases: &'static [&'static str],
+}
+
+// @table:decisions object=HotOverrideKindRule module=runtime_policy_tables
+const HOT_OVERRIDE_KIND_TABLE: &[HotOverrideKindRule] = &[
+    HotOverrideKindRule {
+        kind: HotOverrideKind::Skill,
+        wire: "skill",
+        dir_name: "skills",
+        aliases: &["skill", "skills"],
+    },
+    HotOverrideKindRule {
+        kind: HotOverrideKind::Prompt,
+        wire: "prompt",
+        dir_name: "prompts",
+        aliases: &["prompt", "prompts"],
+    },
+    HotOverrideKindRule {
+        kind: HotOverrideKind::Tool,
+        wire: "tool",
+        dir_name: "tools",
+        aliases: &["tool", "tools"],
+    },
+];
+
+fn hot_override_kind_rule(kind: HotOverrideKind) -> &'static HotOverrideKindRule {
+    find_rule(HOT_OVERRIDE_KIND_TABLE, |rule| rule.kind == kind)
+        .expect("HOT_OVERRIDE_KIND_TABLE kinds must be unique")
+        .expect("HOT_OVERRIDE_KIND_TABLE covers every hot override kind")
+}
+
+pub fn hot_override_kind_wire(kind: HotOverrideKind) -> &'static str {
+    hot_override_kind_rule(kind).wire
+}
+
+pub fn hot_override_kind_dir_name(kind: HotOverrideKind) -> &'static str {
+    hot_override_kind_rule(kind).dir_name
+}
+
+pub fn parse_hot_override_kind(raw: &str) -> Option<HotOverrideKind> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    find_rule(HOT_OVERRIDE_KIND_TABLE, |rule| {
+        rule.aliases.iter().any(|alias| *alias == normalized)
+    })
+    .expect("HOT_OVERRIDE_KIND_TABLE aliases must be unique")
+    .map(|rule| rule.kind)
 }
