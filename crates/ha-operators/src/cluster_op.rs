@@ -272,20 +272,14 @@ pub fn promote_to_active_ceo(state: &mut ClusterState, now_ms: u64) -> u64 {
         .max()
         .unwrap_or(0);
     let base_epoch = state.lease_epoch.max(max_peer_epoch);
-    let current_role = match state.role {
-        ClusterNodeRole::ActiveCeo => crate::fsm::ClusterRoleState::ActiveCeo,
-        ClusterNodeRole::LocalPresident => crate::fsm::ClusterRoleState::LocalPresident,
-    };
+    let current_role = crate::runtime_policy_tables::cluster_node_role_to_fsm(state.role);
     let decision = crate::fsm::evaluate_cluster_lease_transition(
         current_role,
         base_epoch,
         crate::fsm::ClusterLeaseEvent::ManualPromote,
     );
     state.lease_epoch = decision.next_epoch;
-    state.role = match decision.next_role {
-        crate::fsm::ClusterRoleState::ActiveCeo => ClusterNodeRole::ActiveCeo,
-        crate::fsm::ClusterRoleState::LocalPresident => ClusterNodeRole::LocalPresident,
-    };
+    state.role = crate::runtime_policy_tables::cluster_node_role_from_fsm(decision.next_role);
     state.active_ceo_node_id = Some(state.local_node_id.clone());
     state.last_ceo_heartbeat_ms = now_ms;
     decision.next_epoch
@@ -305,10 +299,7 @@ pub fn evaluate_lease_timeout(
         .max()
         .unwrap_or(0);
     let base_epoch = state.lease_epoch.max(max_peer_epoch);
-    let current_role = match state.role {
-        ClusterNodeRole::ActiveCeo => crate::fsm::ClusterRoleState::ActiveCeo,
-        ClusterNodeRole::LocalPresident => crate::fsm::ClusterRoleState::LocalPresident,
-    };
+    let current_role = crate::runtime_policy_tables::cluster_node_role_to_fsm(state.role);
     let (eff_now, eff_last) = if state.active_ceo_node_id.is_none() {
         (ttl_ms, 0)
     } else {
@@ -761,15 +752,13 @@ pub fn apply_ticket_report(
             report.lease_epoch, state.lease_epoch
         ));
     }
-    let ticket_op = match report.status.trim().to_ascii_lowercase().as_str() {
-        "completed" => crate::fsm::CrossMachineTicketOp::Complete,
-        "blocked" | "pending" => crate::fsm::CrossMachineTicketOp::Block,
-        other => {
-            return Err(format!(
-                "invalid_report_status: expected 'completed' or 'blocked', got '{other}'"
-            ))
-        }
-    };
+    let normalized_status = report.status.trim().to_ascii_lowercase();
+    let ticket_op = crate::runtime_policy_tables::parse_cluster_ticket_report_op(&normalized_status)
+        .ok_or_else(|| {
+            format!(
+                "invalid_report_status: expected 'completed' or 'blocked', got '{normalized_status}'"
+            )
+        })?;
     if report.summary.trim().is_empty() {
         return Err("invalid_report_summary: summary must be non-empty".into());
     }
