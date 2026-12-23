@@ -1153,24 +1153,38 @@ impl KernelRuntime {
         let rt = self
             .load_scoped_zterm_runtime()
             .ok_or_else(|| "ZTerm daemon 不可用（未找到 daemon-runtime.json）".to_string())?;
-        match action.trim().to_ascii_lowercase().as_str() {
-            "config" => zterm_file_hub_config(&self.client, &rt).await,
-            "list" => zterm_file_hub_list(&self.client, &rt).await,
-            "put" | "upload" => {
-                let p = file_path.ok_or_else(|| "file.hub put requires `path`".to_string())?;
+        let route = ha_operators::tool_action_tables::resolve_zterm_file_hub_action(action)?;
+        if route.requires_path && file_path.is_none() {
+            return Err(route
+                .missing_error
+                .expect("file.hub action rows requiring path must declare missing_error")
+                .to_string());
+        }
+        if route.requires_item_id && item_id.is_none() {
+            return Err(route
+                .missing_error
+                .expect("file.hub action rows requiring itemId must declare missing_error")
+                .to_string());
+        }
+        match route.action {
+            ha_operators::tool_action_tables::ZtermFileHubAction::Config => {
+                zterm_file_hub_config(&self.client, &rt).await
+            }
+            ha_operators::tool_action_tables::ZtermFileHubAction::List => {
+                zterm_file_hub_list(&self.client, &rt).await
+            }
+            ha_operators::tool_action_tables::ZtermFileHubAction::Put => {
+                let p = file_path.expect("file.hub put table row requires path");
                 zterm_file_hub_put_file(&self.client, &rt, p, file_name, note).await
             }
-            "pull" | "download" => {
-                let id = item_id.ok_or_else(|| "file.hub pull requires `itemId`".to_string())?;
+            ha_operators::tool_action_tables::ZtermFileHubAction::Pull => {
+                let id = item_id.expect("file.hub pull table row requires itemId");
                 zterm_file_hub_pull(&self.client, &rt, id, dest_dir).await
             }
-            "delete" | "rm" | "remove" => {
-                let id = item_id.ok_or_else(|| "file.hub delete requires `itemId`".to_string())?;
+            ha_operators::tool_action_tables::ZtermFileHubAction::Delete => {
+                let id = item_id.expect("file.hub delete table row requires itemId");
                 zterm_file_hub_delete(&self.client, &rt, id).await
             }
-            other => Err(format!(
-                "不支持的 file.hub action: `{other}`（可选 config|list|put|pull|delete）"
-            )),
         }
     }
 
@@ -1183,53 +1197,37 @@ impl KernelRuntime {
         exclude: Option<&str>,
         preserve: Option<&str>,
     ) -> Result<Value, String> {
-        let act = action.trim().to_ascii_lowercase();
-        let mut args: Vec<String> = vec!["sync".to_string()];
-        match act.as_str() {
-            "publish" => {
-                let src = source
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "file.sync publish requires `source`".to_string())?;
-                let dst = target
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "file.sync publish requires `target`".to_string())?;
-                args.extend(["publish".into(), "--source".into(), src.into(), "--target".into(), dst.into()]);
-                if let Some(ch) = parse_gate::first_non_empty(&[channel.as_deref()]) {
-                    args.extend(["--name".into(), ch.into()]);
-                }
-                if let Some(ex) = parse_gate::first_non_empty(&[exclude.as_deref()]) {
-                    args.extend(["--exclude".into(), ex.into()]);
-                }
+        let route = ha_operators::tool_action_tables::resolve_zterm_sync_action(action)?;
+        let act = route.wire_action;
+        let mut args: Vec<String> = vec!["sync".into(), route.cli_subcommand.into()];
+        if let Some(flag) = route.source_flag {
+            let src = parse_gate::first_non_empty(&[source])
+                .ok_or_else(|| route.missing_source_error.expect("source-flag sync rows declare missing_source_error").to_string())?;
+            args.extend([flag.into(), src.into()]);
+        }
+        let target_raw = if route.target_fallback_source { target.or(source) } else { target };
+        let dst = parse_gate::first_non_empty(&[target_raw]);
+        if let Some(flag) = route.target_flag {
+            if route.requires_target {
+                let dst = dst.ok_or_else(|| route.missing_target_error.expect("required-target sync rows declare missing_target_error").to_string())?;
+                args.extend([flag.into(), dst.into()]);
+            } else if let Some(dst) = dst {
+                args.extend([flag.into(), dst.into()]);
             }
-            "pull" => {
-                let src = source
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "file.sync pull requires `source`".to_string())?;
-                let dst = target
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "file.sync pull requires `target` (`--dest`)".to_string())?;
-                args.extend(["pull".into(), "--source".into(), src.into(), "--dest".into(), dst.into()]);
-                if let Some(ch) = parse_gate::first_non_empty(&[channel.as_deref()]) {
-                    args.extend(["--name".into(), ch.into()]);
-                }
-                if let Some(pr) = parse_gate::first_non_empty(&[preserve.as_deref()]) {
-                    args.extend(["--preserve".into(), pr.into()]);
-                }
+        }
+        if let Some(flag) = route.channel_flag {
+            if let Some(ch) = parse_gate::first_non_empty(&[channel]) {
+                args.extend([flag.into(), ch.into()]);
             }
-            "status" => {
-                args.push("status".into());
-                if let Some(dst) = parse_gate::first_non_empty(&[target.or(source).as_deref()]) {
-                    args.extend(["--dest".into(), dst.into()]);
-                }
+        }
+        if let Some(flag) = route.exclude_flag {
+            if let Some(ex) = parse_gate::first_non_empty(&[exclude]) {
+                args.extend([flag.into(), ex.into()]);
             }
-            other => {
-                return Err(format!(
-                    "不支持的 file.sync action: `{other}`（可选 publish|pull|status）"
-                ));
+        }
+        if let Some(flag) = route.preserve_flag {
+            if let Some(pr) = parse_gate::first_non_empty(&[preserve]) {
+                args.extend([flag.into(), pr.into()]);
             }
         }
         args.push("--json".into());
