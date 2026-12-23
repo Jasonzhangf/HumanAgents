@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 use ha_operators::subjects::s11_runtime_projection_plan::{
     advance_task_real_progress_stats, build_chat_message_record,
@@ -17,6 +18,128 @@ use ha_types::DEFAULT_CEO_AGENT_KEY;
 use pipeline_runtime::ontology::CompositeChip;
 use std::path::PathBuf;
 use pipeline_runtime::operators::parse_gate;
+
+
+/// Pre-encoded per-task compact projection cache keyed by `(task_id, snapshot_version, live_stats_epoch)`.
+/// Avoids re-serializing hundreds of unchanged tasks on every `/api/tasks` poll.
+#[derive(Default)]
+pub struct TaskProjectionBytesCache {
+    entries: std::sync::Mutex<HashMap<String, CachedTaskProjectionBytes>>,
+}
+
+struct CachedTaskProjectionBytes {
+    snapshot_version: u64,
+    live_stats_epoch: u64,
+    bytes: bytes::Bytes,
+}
+
+/// Hash the cheap scalar projection inputs; never serialize the full snapshot.
+fn projection_snapshot_version(t: &ProjectedTask) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    t.snapshot.task_id.hash(&mut h);
+    t.snapshot.updated_at.hash(&mut h);
+    t.snapshot.owner_epoch.hash(&mut h);
+    t.snapshot.delivery_version.hash(&mut h);
+    t.snapshot.turn_count.hash(&mut h);
+    t.snapshot.title.hash(&mut h);
+    t.snapshot.current_owner.hash(&mut h);
+    t.snapshot.agent_key.hash(&mut h);
+    t.snapshot.project_id.hash(&mut h);
+    t.snapshot.parent_task_id.hash(&mut h);
+    t.snapshot.ticket_id.hash(&mut h);
+    t.snapshot.progress_note.hash(&mut h);
+    t.snapshot.directive.len().hash(&mut h);
+    t.snapshot.output.len().hash(&mut h);
+    t.snapshot.checkpoint.as_ref().map(|c| c.checkpoint_id.as_str()).hash(&mut h);
+    t.snapshot.pending_approval.is_some().hash(&mut h);
+    t.snapshot.archived.hash(&mut h);
+    format!("{:?}{:?}", t.snapshot.status, t.snapshot.stage).hash(&mut h);
+    format!("{:?}", t.runtime_status).hash(&mut h);
+    t.semantic_stage.hash(&mut h);
+    t.waiting_on_timer.hash(&mut h);
+    t.waiting_on_managed_exec.hash(&mut h);
+    t.running_managed_exec_count.hash(&mut h);
+    t.last_activity_at.hash(&mut h);
+    t.last_execution_at.hash(&mut h);
+    format!("{:?}", t.board_lane).hash(&mut h);
+    t.available_operations.len().hash(&mut h);
+    format!("{:?}", t.audit_advice).hash(&mut h);
+    t.target_path.hash(&mut h);
+    t.execution_phase.hash(&mut h);
+    format!("{:?}", t.tree_effective_status).hash(&mut h);
+    t.tree_descendant_count.hash(&mut h);
+    t.tree_live_descendant_count.hash(&mut h);
+    t.attributed_project_id.hash(&mut h);
+    t.attributed_agent_key.hash(&mut h);
+    format!("{:?}{:?}", t.stall_diagnosis, t.milestone).hash(&mut h);
+    h.finish()
+}
+
+fn projection_live_stats_epoch(t: &ProjectedTask) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let s = &t.live_stats;
+    s.provider_id.hash(&mut h);
+    s.model.hash(&mut h);
+    s.model_calls.hash(&mut h);
+    s.tool_calls.hash(&mut h);
+    s.input_tokens.hash(&mut h);
+    s.output_tokens.hash(&mut h);
+    s.cached_input_tokens.hash(&mut h);
+    s.total_tokens.hash(&mut h);
+    s.total_latency_ms.hash(&mut h);
+    s.duration_ms.hash(&mut h);
+    format!("{:?}", s).hash(&mut h);
+    h.finish()
+}
+
+impl KernelRuntime {
+    /// Serialize one compact list projection through the byte cache. Returned `Bytes` are
+    /// ref-counted and concatenated directly into list responses without re-encoding.
+    pub fn compact_task_projection_json_bytes(&self, mut t: ProjectedTask) -> bytes::Bytes {
+        let task_id = t.snapshot.task_id.clone();
+        let snapshot_version = projection_snapshot_version(&t);
+        let live_stats_epoch = projection_live_stats_epoch(&t);
+        if let Ok(cache) = self.projection_caches.task_projection_bytes_cache.entries.lock() {
+            if let Some(entry) = cache.get(&task_id) {
+                if entry.snapshot_version == snapshot_version
+                    && entry.live_stats_epoch == live_stats_epoch
+                {
+                    return entry.bytes.clone();
+                }
+            }
+        }
+        ha_operators::projection_op::compact_snapshot_for_list(&mut t.snapshot);
+        let value = serde_json::to_value(&t)
+            .map(|v| ha_operators::projection_op::enrich_task_projection_json(v, &t.snapshot))
+            .unwrap_or_else(|_| serde_json::json!({}));
+        let encoded = serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec());
+        let bytes = bytes::Bytes::from(encoded);
+        if let Ok(mut cache) = self.projection_caches.task_projection_bytes_cache.entries.lock() {
+            if cache.len() > 4096 {
+                cache.clear();
+            }
+            cache.insert(
+                task_id,
+                CachedTaskProjectionBytes {
+                    snapshot_version,
+                    live_stats_epoch,
+                    bytes: bytes.clone(),
+                },
+            );
+        }
+        bytes
+    }
+}
+
+/// Live subscription plus ordered reconnect catch-up resolved under the relay ring lock.
+pub struct SseResume {
+    pub rx: broadcast::Receiver<ha_types::SseFrame>,
+    pub replay: Vec<ha_types::SseFrame>,
+    pub latest_seq: u64,
+    pub gap: Option<ha_types::SseReplayGap>,
+}
 
 pub(crate) struct ChatAppendInSession<'a> {
     pub role: &'a str,
@@ -235,6 +358,7 @@ fn resolve_projected_execution_phase(
             .parent_task_id
             .as_deref()
             .and_then(|pid| st.tasks.get(pid))
+            .map(|v| v.as_ref())
             .is_some_and(has_rejected_review_receipt);
     let prior_sibling_rejected = is_worker
         && snap
@@ -283,23 +407,89 @@ impl KernelRuntime {
         Ok(entries)
     }
 
-    pub fn subscribe_events(&self) -> broadcast::Receiver<Value> {
+    pub fn subscribe_events(&self) -> broadcast::Receiver<ha_types::SseFrame> {
         self.relay_handles.event_tx.subscribe()
     }
 
-    pub fn broadcast_update(&self, kind: &str, payload: Value) {
-        debug_assert!(
-            ha_config::lookup_runtime_event(kind).is_some(),
-            "unregistered runtime event `{kind}` missing from ha_config::RUNTIME_EVENTS_TABLE"
-        );
+    pub fn sse_latest_seq(&self) -> u64 {
+        self.relay_handles
+            .replay_ring
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .latest_seq()
+    }
+
+    /// Emit one typed runtime event, pre-encoding its JSON payload exactly once into an immutable
+    /// `SseFrame` and appending it to the ordered replay ring before broadcasting.
+    pub fn broadcast_update_typed<T: Serialize>(
+        &self,
+        kind: &'static str,
+        scope: ha_types::EventScope,
+        payload: &T,
+    ) {
         if ha_config::should_event_bump_tasks_version(kind) {
             self.bump_tasks_version();
         }
-        if let Err(_no_receivers) = self
+        let mut ring = self
             .relay_handles
-            .event_tx
-            .send(json!({ "kind": kind, "data": payload }))
-        {
+            .replay_ring
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let seq = ring.allocate_seq();
+        let frame = match ha_types::SseFrame::encode(seq, kind, scope, payload) {
+            Ok(frame) => frame,
+            Err(err) => {
+                eprintln!("[sse] failed to encode `{kind}` event seq={seq}: {err}");
+                return;
+            }
+        };
+        ring.push(frame.clone());
+        let _ = self.relay_handles.event_tx.send(frame);
+    }
+
+    pub fn broadcast_update(&self, kind: &str, payload: Value) {
+        let row = ha_config::lookup_runtime_event(kind);
+        debug_assert!(
+            row.is_some(),
+            "unregistered runtime event `{kind}` missing from ha_config::RUNTIME_EVENTS_TABLE"
+        );
+        let static_kind = row.map(|r| r.event).unwrap_or("unknown");
+        let project_id = payload
+            .get("projectId")
+            .or_else(|| payload.get("project_id"))
+            .and_then(Value::as_str);
+        let agent_key = payload
+            .get("agentKey")
+            .or_else(|| payload.get("agent_key"))
+            .and_then(Value::as_str);
+        let scope = ha_types::EventScope::from_project_agent(project_id, agent_key);
+        self.broadcast_update_typed(static_kind, scope, &payload);
+    }
+
+    /// Subscribe to live frames and resolve ordered catch-up for a reconnect cursor.
+    ///
+    /// The subscription is opened before reading the ring: any frame that races into both
+    /// the ring and the broadcast receiver is deduplicated by sequence on the stream side.
+    pub fn resume_sse_frames(&self, since_seq: Option<u64>) -> SseResume {
+        let rx = self.subscribe_events();
+        let ring = self
+            .relay_handles
+            .replay_ring
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let latest_seq = ring.latest_seq();
+        let (replay, gap) = match since_seq {
+            None => (Vec::new(), None),
+            Some(since) => match ring.replay_since(since) {
+                ha_types::SseReplayOutcome::Replay { frames, .. } => (frames, None),
+                ha_types::SseReplayOutcome::Gap(gap) => (Vec::new(), Some(gap)),
+            },
+        };
+        SseResume {
+            rx,
+            replay,
+            latest_seq,
+            gap,
         }
     }
 
@@ -947,9 +1137,9 @@ impl KernelRuntime {
         };
         let effective_global_max = self.effective_max_concurrency().max(2);
         let available_slots = effective_global_max.saturating_sub(global_busy);
-        let scoped: HashMap<String, TaskSnapshot> = tasks
+        let scoped: HashMap<String, Arc<TaskSnapshot>> = tasks
             .iter()
-            .map(|t| (t.snapshot.task_id.clone(), t.snapshot.clone()))
+            .map(|t| (t.snapshot.task_id.clone(), Arc::new(t.snapshot.clone())))
             .collect();
         let scoped_active: HashSet<String> = active_snapshot
             .iter()
@@ -1699,7 +1889,7 @@ impl KernelRuntime {
                     }
                 }
                 let mut st = self.write_state();
-                st.tasks.insert(tid.clone(), rebuilt);
+                st.tasks.insert(tid.clone(), Arc::new(rebuilt));
                 st.active.remove(&tid);
                 st.queue.retain(|q| q != &tid);
                 st.pending_requeue.remove(&tid);
@@ -1961,11 +2151,11 @@ impl KernelRuntime {
             && !boot_check
             && target_pid.is_some_and(ha_types::is_global_project);
 
-        let normalize_snap_owner = |snap: &TaskSnapshot| -> TaskSnapshot {
-            let mut cloned = snap.clone();
+        let normalize_snap_owner = |snap: &Arc<TaskSnapshot>| -> TaskSnapshot {
+            let mut cloned = snap.as_ref().clone();
             let raw_pid = cloned.project_id.as_deref().map(str::trim).unwrap_or("");
             if raw_pid.is_empty() || ha_types::is_global_project(raw_pid) {
-                let owning_pid = Self::resolve_task_owning_project_in_state(&st, snap, None);
+                let owning_pid = Self::resolve_task_owning_project_in_state(&st, snap.as_ref(), None);
                 if !ha_types::is_global_project(&owning_pid) {
                     cloned.project_id = Some(owning_pid);
                 }

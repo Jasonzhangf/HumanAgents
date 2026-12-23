@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 
     use ha_types::SubagentRole;
@@ -97,7 +98,7 @@ use super::*;
         parent.task_kind = Some(TaskKind::Coding);
         parent.delivery_version = 7;
         let mut tasks_with_parent = HashMap::new();
-        tasks_with_parent.insert(parent.task_id.clone(), parent.clone());
+        tasks_with_parent.insert(parent.task_id.clone(), Arc::new(parent.clone()));
 
         let admitted = s4_task_create_admission()
             .run(
@@ -814,8 +815,8 @@ use super::*;
         down.depends_on = vec!["task-up-1".into()];
 
         let mut tasks = HashMap::from([
-            (up.task_id.clone(), up),
-            (down.task_id.clone(), down),
+            (up.task_id.clone(), Arc::new(up)),
+            (down.task_id.clone(), Arc::new(down)),
         ]);
 
         let active_ids = HashSet::new();
@@ -861,7 +862,7 @@ use super::*;
         audit.task_category = TaskCategory::DeepAudit;
         audit.directive = spawn_dir;
         audit.dispatch_purpose = Some(spawn_dp);
-        tasks.insert(audit.task_id.clone(), audit.clone());
+        tasks.insert(audit.task_id.clone(), Arc::new(audit.clone()));
 
         let dispatch_ctx2 = DeadUpstreamAuditDispatchContext {
             tasks: &tasks,
@@ -905,7 +906,7 @@ use super::*;
         audit.status = TaskStatus::Succeeded;
         audit.stage = Some(TaskStage::Closed);
         audit.output = "| task-up-1 | 可关闭清理 | 已失效 |".into();
-        tasks.insert("audit-chip-1".into(), audit);
+        tasks.insert("audit-chip-1".into(), Arc::new(audit.clone()));
 
         let handoff_ctx2 = DeadUpstreamCleanupHandoffContext {
             tasks: &tasks,
@@ -936,7 +937,7 @@ use super::*;
         cleanup.project_id = Some("p1".into());
         cleanup.agent_key = Some("p1:explicit".into());
         cleanup.dispatch_purpose = Some(cleanup_dp);
-        tasks.insert(cleanup.task_id.clone(), cleanup);
+        tasks.insert(cleanup.task_id.clone(), Arc::new(cleanup.clone()));
 
         let handoff_ctx3 = DeadUpstreamCleanupHandoffContext {
             tasks: &tasks,

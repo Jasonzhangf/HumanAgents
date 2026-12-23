@@ -30,7 +30,7 @@ impl KernelRuntime {
                     if eff.is_terminal() {
                         return None;
                     }
-                    let mut cloned = t.clone();
+                    let mut cloned = t.as_ref().clone();
                     cloned.status = eff;
                     Some(cloned)
                 })

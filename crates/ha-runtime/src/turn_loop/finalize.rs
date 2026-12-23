@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 use pipeline_runtime::ontology::CompositeChip;
 
@@ -103,7 +104,7 @@ impl KernelRuntime {
                     "succeeded",
                     Some(&summary),
                 )?;
-                self.write_state().tasks.insert(task_id.into(), closed);
+                self.write_state().tasks.insert(task_id.into(), Arc::new(closed));
             }
         }
         Ok(())
@@ -136,7 +137,7 @@ impl KernelRuntime {
             final_snap_for_notify = Some(to_store.clone());
             self.write_state()
                 .tasks
-                .insert(task_id.to_string(), to_store);
+                .insert(task_id.to_string(), Arc::new(to_store));
             self.bump_tasks_version();
             if ended_terminally && !retain_warm_main_ctx {
                 // Dedicated task ended terminally (or shared main session archived/Failed):
@@ -461,7 +462,7 @@ impl KernelRuntime {
                         .tasks
                         .get(pid)
                         .cloned()
-                        .or_else(|| self.store.rebuild_task_snapshot(pid))
+                        .or_else(|| self.store.rebuild_task_snapshot(pid).map(Arc::new))
                 });
                 if let Some(ref p) = parent_snap {
                     if snap
@@ -1237,7 +1238,7 @@ mod universal_dispatch_return_tests {
             )
             .unwrap();
         if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&waiting_exec) {
-            rt.write_state().tasks.insert(waiting_exec.clone(), rebuilt);
+            rt.write_state().tasks.insert(waiting_exec.clone(), Arc::new(rebuilt));
         }
         let approvals = rt.list_pending_approvals_for_agent(Some(&exp_key));
         assert!(

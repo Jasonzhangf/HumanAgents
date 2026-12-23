@@ -1,8 +1,9 @@
+use std::sync::Arc;
 // @chip:circuit-pure
 use super::*;
 use pipeline_runtime::operators::{cmp, logic, mux};
 pub struct CallChainStallPlanContext<'a> {
-    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub tasks: &'a HashMap<String, Arc<TaskSnapshot>>,
     pub active: &'a HashSet<String>,
     pub queue: &'a VecDeque<String>,
     pub stats_map: &'a HashMap<String, TaskLiveStats>,
@@ -507,7 +508,7 @@ fn diagnose_live_call_chain_stall(
                                 .is_none_or(|prev| lidle > prev.3),
                         );
                         let prev_leaf = stalled_leaf.take();
-                        let next_leaf = Some((leaf.clone(), leaf_eff, lts, lidle, path));
+                        let next_leaf = Some((leaf.as_ref().clone(), leaf_eff, lts, lidle, path));
                         stalled_leaf = mux::mux2_owned(replace, next_leaf, prev_leaf);
                     });
             }

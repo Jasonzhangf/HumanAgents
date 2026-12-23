@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 
 /// Runtime-side IO probe for a standalone Markdown review report.
@@ -127,7 +128,7 @@ impl KernelRuntime {
     }
 
     pub(crate) fn resolve_registered_explicit_hub_in_state(
-        tasks: &std::collections::HashMap<String, TaskSnapshot>,
+        tasks: &std::collections::HashMap<String, Arc<TaskSnapshot>>,
         tickets_by_id: &std::collections::HashMap<&str, &ha_types::TicketRecord>,
         registered_agents: &HashSet<String>,
         snap: &TaskSnapshot,
@@ -181,7 +182,7 @@ impl KernelRuntime {
     ) -> crate::projection::TaskConclusionMeta {
         let (task_title, task_outcome, delivery_outcome, conclusion_summary, delegated_steps) = {
             let st = self.read_state();
-            build_task_conclusion_fields(snap, st.tasks.values(), outcome, summary)
+            build_task_conclusion_fields(snap, st.tasks.values().map(|v| v.as_ref()), outcome, summary)
         };
         crate::projection::TaskConclusionMeta {
             task_title,
@@ -437,7 +438,7 @@ impl KernelRuntime {
         // Phase 3: short write-lock commit + broadcast
         {
             let mut st = self.write_state();
-            st.tasks.insert(parent_tid.into(), rebuilt_parent);
+            st.tasks.insert(parent_tid.into(), Arc::new(rebuilt_parent));
         }
         if !published {
             return Ok(());
@@ -484,7 +485,8 @@ impl KernelRuntime {
         let children = st
             .tasks
             .values()
-            .filter(|c| c.parent_task_id.as_deref() == Some(task.task_id.as_str()));
+            .filter(|c| c.parent_task_id.as_deref() == Some(task.task_id.as_str()))
+            .map(|c| c.as_ref());
         requires_review_for_children_pure(task, pending_edits, children)
     }
 
@@ -887,7 +889,7 @@ impl KernelRuntime {
         let ctx = TicketAcceptancePlanContext {
             rec,
             remote_receipt_project_id: remote_receipt_project_id.as_deref(),
-            local_linked_snap: local_linked_snap.as_ref(),
+            local_linked_snap: local_linked_snap.as_deref(),
             local_linked_has_live_kids,
             parent_confirmed_ticket_receipts: &parent_confirmed_ticket_receipts,
             preprobed_report_facts: &preprobed_report_facts,
@@ -1199,7 +1201,7 @@ impl KernelRuntime {
                     .store
                     .rebuild_task_snapshot(pid)
                     .ok_or_else(|| KernelError::UnknownTask(pid.clone()))?;
-                self.write_state().tasks.insert(pid.clone(), rebuilt_parent);
+                self.write_state().tasks.insert(pid.clone(), Arc::new(rebuilt_parent));
             }
             if let Some(pid) = parent_tid {
                 self.merge_child_changed_files_into_parent(pid, effective_snap)?;
@@ -1288,7 +1290,7 @@ impl KernelRuntime {
             let st = self.read_state();
             st.tasks.get(parent_id).cloned()
         }
-        .or_else(|| self.store.rebuild_task_snapshot(parent_id));
+        .or_else(|| self.store.rebuild_task_snapshot(parent_id).map(Arc::new));
         let Some(parent_snap) = parent_snap else {
             return Ok(());
         };
@@ -1318,7 +1320,7 @@ impl KernelRuntime {
         if let Some(rebuilt_parent) = self.store.rebuild_task_snapshot(parent_id) {
             self.write_state()
                 .tasks
-                .insert(parent_id.to_string(), rebuilt_parent);
+                .insert(parent_id.to_string(), Arc::new(rebuilt_parent));
         }
         Ok(())
     }
@@ -1487,7 +1489,7 @@ impl KernelRuntime {
                     );
                     cancelled_exec_txs.extend(exec_txs);
                     cancelled_any_exec |= exec_changed;
-                    st.tasks.insert(dir.child_task_id.clone(), closed);
+                    st.tasks.insert(dir.child_task_id.clone(), Arc::new(closed));
                 }
                 self.broadcast_update(
                     "task.updated",
@@ -1532,7 +1534,7 @@ impl KernelRuntime {
                 return;
             }
             let proj_id = st.tasks.get(trigger_task_id).and_then(|s| s.project_id.clone());
-            let scoped: HashMap<String, TaskSnapshot> = st
+            let scoped: HashMap<String, Arc<TaskSnapshot>> = st
                 .tasks
                 .iter()
                 .filter(|(_, t)| proj_id.is_none() || t.project_id == proj_id)

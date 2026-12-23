@@ -1201,14 +1201,14 @@ impl KernelRuntime {
                 .tasks
                 .get(cid)
                 .cloned()
-                .or_else(|| self.store.rebuild_task_snapshot(cid))
+                .or_else(|| self.store.rebuild_task_snapshot(cid).map(Arc::new))
         });
         let inherited_cwd = workspace_cwd
             .or_else(|| caller_snap.as_ref().and_then(|s| s.workspace_cwd.clone()));
         let project_id = {
             let st = self.read_state();
             if let Some(ref csnap) = caller_snap {
-                let mut probe = csnap.clone();
+                let mut probe = csnap.as_ref().clone();
                 if inherited_cwd.is_some() {
                     probe.workspace_cwd = inherited_cwd.clone();
                 }

@@ -15,6 +15,7 @@ ha-types = { path = "../ha-types" }
 ha-config = { path = "../ha-config" }
 ha-store = { path = "../ha-store" }
 ha-operators = { path = "../ha-operators", default-features = false }
+bytes.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
@@ -22,6 +23,7 @@ uuid.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 ring = "0.17"
+flate2.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

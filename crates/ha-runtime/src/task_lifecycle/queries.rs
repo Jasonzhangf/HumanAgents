@@ -90,7 +90,7 @@ impl KernelRuntime {
                         .map(str::trim)
                         .filter(|s| s.starts_with("task-"))
                 });
-            cur = next_id.and_then(|id| st.tasks.get(id));
+            cur = next_id.and_then(|id| st.tasks.get(id).map(|v| v.as_ref()));
         }
         None
     }
@@ -281,6 +281,7 @@ impl KernelRuntime {
                     let eff = Self::effective_task_status_in_state(&st, t);
                     Self::status_group_matches_effective(t, eff, group_lower.as_deref())
                 })
+                .map(|v| v.as_ref())
                 .collect();
             matched.sort_by(|a, b| {
                 b.updated_at
@@ -379,6 +380,7 @@ impl KernelRuntime {
                         proj_cwd,
                     )
                 })
+                .map(|v| v.as_ref())
                 .collect();
             refs.sort_by(|a, b| {
                 b.updated_at
@@ -419,6 +421,7 @@ impl KernelRuntime {
                         proj_cwd,
                     ) && Self::task_matches_agent_filter_in_state(&st, t, key_opt, scope_mode)
                 })
+                .map(|v| v.as_ref())
                 .collect();
             refs.sort_by(|a, b| {
                 b.updated_at
@@ -434,7 +437,7 @@ impl KernelRuntime {
 
     pub fn get_task(&self, task_id: &str) -> Option<ProjectedTask> {
         let snap = self.read_state().tasks.get(task_id).cloned()?;
-        Some(self.project_task_owned(snap))
+        Some(self.project_task_owned(snap.as_ref().clone()))
     }
 
     /// Full on-demand task projection for single-task detail endpoints (`GET /api/tasks/{id}`).
@@ -446,9 +449,9 @@ impl KernelRuntime {
             || cached.stage == Some(TaskStage::Closed)
             || cached.status.is_terminal();
         let full_snap = if is_cold {
-            self.store.rebuild_task_snapshot(task_id).unwrap_or(cached)
+            self.store.rebuild_task_snapshot(task_id).unwrap_or_else(|| cached.as_ref().clone())
         } else {
-            cached
+            cached.as_ref().clone()
         };
         Some(self.project_task_owned(full_snap))
     }

@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::{
     err_outcome, err_text, ok_payload, ok_text, BoxToolFuture, DispatchArgsExt, KernelToolCtx,
 };
@@ -241,9 +242,9 @@ fn load_full_task_snapshot(rt: &crate::KernelRuntime, tid: &str) -> Option<ha_ty
         || cached.stage == Some(TaskStage::Closed)
         || cached.status.is_terminal();
     if needs_disk_reload {
-        rt.store.rebuild_task_snapshot(tid).or(Some(cached))
+        rt.store.rebuild_task_snapshot(tid).or_else(|| Some(cached.as_ref().clone()))
     } else {
-        Some(cached)
+        Some(cached.as_ref().clone())
     }
 }
 
@@ -521,7 +522,7 @@ pub(super) fn op_checkpoint_save(ctx: &KernelToolCtx<'_>) -> Result<String, Stri
 
     if let Some(rebuilt) = ctx.rt.store.rebuild_task_snapshot(ctx.task_id) {
         let mut st = ctx.rt.write_state();
-        st.tasks.insert(ctx.task_id.to_string(), rebuilt);
+        st.tasks.insert(ctx.task_id.to_string(), Arc::new(rebuilt));
         st.pending_context_resets.insert(
             ctx.task_id.to_string(),
             crate::PendingContextReset {
@@ -849,7 +850,7 @@ pub(super) fn op_checkpoint_load(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 
         {
             let mut st = ctx.rt.write_state();
-            st.tasks.insert(ctx.task_id.to_string(), rebuilt);
+            st.tasks.insert(ctx.task_id.to_string(), Arc::new(rebuilt));
             let used = st
                 .checkpoint_loads_by_task
                 .entry(ctx.task_id.to_string())
@@ -992,7 +993,7 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                                 .map(ha_types::canonical_project_id)
                                 == caller_proj))
             })
-            .cloned()
+            .map(|v| v.as_ref().clone())
             .collect();
         drop(st);
         // Deterministic ordering: updated_at DESC, task_id ASC tie-breaker
@@ -1189,7 +1190,7 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             .tasks
             .values()
             .filter(|c| !c.archived && c.parent_task_id.as_deref() == Some(tid))
-            .cloned()
+            .map(|v| v.as_ref().clone())
             .collect();
         kids.sort_by(|a, b| {
             b.updated_at

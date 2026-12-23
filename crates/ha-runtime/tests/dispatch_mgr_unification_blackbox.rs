@@ -1065,7 +1065,7 @@ fn all_phase1_tables_explicitly_reject_rule_conflicts_via_appsdk_table_engine() 
     .unwrap();
     snap.status = TaskStatus::Succeeded;
     snap.stage = Some(TaskStage::Executing);
-    let tasks = HashMap::from([(snap.task_id.clone(), snap.clone())]);
+    let tasks = HashMap::from([(snap.task_id.clone(), Arc::new(snap.clone()))]);
     let wait_err = evaluate_dependency_wait_edge_with_tables(
         Some(&snap),
         DependencyRequirement::Verified,

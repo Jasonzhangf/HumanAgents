@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 use ha_types::{default_explicit_agent_for_project, default_implicit_agent_for_project, TaskKind};
 use serde_json::json;
@@ -95,7 +96,7 @@ fn s4_swarm_task_spawn_plans_worker_spawn_and_strips_readonly_write_scope() {
     caller.delivery_version = 4;
 
     let mut tasks = HashMap::new();
-    tasks.insert("lead-1".into(), caller.clone());
+    tasks.insert("lead-1".into(), Arc::new(caller.clone()));
 
     let ctx = SwarmSpawnContext {
         tasks: &tasks,
@@ -229,8 +230,8 @@ fn swarm_fanout_policy_gates_parallel_workers_and_shards_while_allowing_serial_c
     w1.subagent_role = Some(SubagentRole::Worker);
     w1.parent_task_id = Some("lead-1".into());
     let mut tasks = HashMap::new();
-    tasks.insert("lead-1".into(), caller.clone());
-    tasks.insert("w-1".into(), w1);
+    tasks.insert("lead-1".into(), Arc::new(caller.clone()));
+    tasks.insert("w-1".into(), Arc::new(w1.clone()));
 
     let ctx = SwarmSpawnContext {
         tasks: &tasks,
@@ -285,8 +286,11 @@ fn swarm_fanout_policy_gates_parallel_workers_and_shards_while_allowing_serial_c
 
     // Once w-1 is terminal (Succeeded), sequential follow-up worker w-3 (with dependsOn=["w-1"]) is allowed
     let mut tasks_after_done = tasks.clone();
-    tasks_after_done.get_mut("w-1").unwrap().status = TaskStatus::Succeeded;
-    tasks_after_done.get_mut("w-1").unwrap().stage = Some(TaskStage::Closed);
+    {
+        let w1 = Arc::make_mut(tasks_after_done.get_mut("w-1").unwrap());
+        w1.status = TaskStatus::Succeeded;
+        w1.stage = Some(TaskStage::Closed);
+    }
     let ctx_done = SwarmSpawnContext {
         tasks: &tasks_after_done,
         caller_snap: &caller,

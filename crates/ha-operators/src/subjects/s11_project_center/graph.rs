@@ -1,3 +1,4 @@
+use std::sync::Arc;
 // @chip:circuit-pure
 use super::*;
 use pipeline_runtime::operators::{cmp, logic, mux};
@@ -253,7 +254,7 @@ fn synthesize_full_graph(
             let dep_is_dead = !sat
                 && target_dead
                 && evaluate_dependency_wait_edge_in_scope(
-                    ctx.snaps_by_id.get(dep_id),
+                    ctx.snaps_by_id.get(dep_id).map(|v| v.as_ref()),
                     dep_req,
                     &ctx.snaps_by_id,
                 )
@@ -634,10 +635,10 @@ fn compute_ready_graph(
         .map(|&i| ctx.tasks[i].snapshot.task_id.clone())
         .collect();
 
-    let audit_tasks_map: HashMap<String, TaskSnapshot> = ctx
+    let audit_tasks_map: HashMap<String, Arc<TaskSnapshot>> = ctx
         .tasks
         .iter()
-        .map(|pt| (pt.snapshot.task_id.clone(), pt.snapshot.clone()))
+        .map(|pt| (pt.snapshot.task_id.clone(), Arc::new(pt.snapshot.clone())))
         .collect();
     let audit_view = s11_dead_upstream_audit_projection()
         .run(

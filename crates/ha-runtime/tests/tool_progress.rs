@@ -137,7 +137,10 @@ async fn journal_failure(phase: &str) {
             "exec_command",
             json!({"command":format!("touch '{}'", marker.display())}),
         ));
-        while events.recv().await.unwrap()["kind"] != "task.started" {}
+        while {
+            let frame = events.recv().await.unwrap();
+            serde_json::from_slice::<Value>(&frame.json_bytes).unwrap()["kind"] != "task.started"
+        } {}
         if phase == "tool.call" {
             let mut mode = fs::metadata(&journal).unwrap().permissions();
             mode.set_readonly(true);
@@ -145,7 +148,8 @@ async fn journal_failure(phase: &str) {
         }
         respond(&listener, &calls).await;
         loop {
-            let event = events.recv().await.unwrap();
+            let frame = events.recv().await.unwrap();
+            let event: Value = serde_json::from_slice(&frame.json_bytes).unwrap();
             if event["data"]["taskId"] != *id {
                 continue;
             }
@@ -233,7 +237,8 @@ async fn repeated_target_trips_across_steps_but_distinct_targets_continue() {
                         next = true;
                     }
                     event = events.recv() => {
-                        let event = event.unwrap();
+                        let frame = event.unwrap();
+                        let event: Value = serde_json::from_slice(&frame.json_bytes).unwrap();
                         if event["data"]["taskId"] == *id && event["kind"] == "task.updated" &&
                             !matches!(rt.get_task(id).unwrap().snapshot.status, ha_types::TaskStatus::Running) {
                             break;

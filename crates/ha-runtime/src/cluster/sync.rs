@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 use ha_operators::subjects::s3_cluster_ticket_sync::{
     adjudicate_post_evidence_ticket_resolution, build_cluster_ticket_dispatch_and_record,

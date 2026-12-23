@@ -1,3 +1,4 @@
+use std::sync::Arc;
 // @chip:circuit-pure
 use super::*;
 use pipeline_runtime::operators::{cmp, logic, mux};
@@ -12,7 +13,7 @@ pub struct SessionRollbackPlanContext<'a> {
     pub explicit_input: Option<&'a str>,
     pub explicit_provider_id: Option<&'a str>,
     pub explicit_images: &'a [ImageAttachment],
-    pub all_tasks: &'a HashMap<String, TaskSnapshot>,
+    pub all_tasks: &'a HashMap<String, Arc<TaskSnapshot>>,
     pub owned_tasks: &'a [(String, String, bool)],
 }
 
@@ -274,7 +275,7 @@ pub fn rewind_shared_main_journal_entries(
 }
 
 pub fn select_post_cutoff_child_archives(
-    all_tasks: &HashMap<String, TaskSnapshot>,
+    all_tasks: &HashMap<String, Arc<TaskSnapshot>>,
     agent_key: &str,
     cutoff_ts: &str,
     archived_task_ids: &HashSet<String>,

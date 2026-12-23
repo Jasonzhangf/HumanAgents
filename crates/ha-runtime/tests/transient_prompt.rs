@@ -265,7 +265,8 @@ async fn plain_exit(case: ExitCase) {
             nudge.write_all(http.as_bytes()).await.unwrap();
         }
         loop {
-            let e = events.recv().await.unwrap();
+            let frame = events.recv().await.unwrap();
+            let e: Value = serde_json::from_slice(&frame.json_bytes).unwrap();
             if e["kind"] != "task.updated" || e["data"]["taskId"] != id.as_str() { continue; }
             standby |= e["data"]["standbyWaitingChildren"] == true;
             let closed = !matches!(case, Shared)

@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 use ha_operators::checkpoint_op::{commit_checkpoint, CommitCheckpointInput};
 use ha_operators::fsm::{
@@ -143,7 +144,7 @@ impl KernelRuntime {
                 Ok((_entry, failed)) => {
                     let abort_tx = {
                         let mut st = self.write_state();
-                        st.tasks.insert(tid.clone(), failed.clone());
+                        st.tasks.insert(tid.clone(), Arc::new(failed.clone()));
                         st.queue.retain(|id| id != &tid);
                         st.pending_requeue.remove(&tid);
                         Self::cancel_coalesced_notification_wake_in_state(&mut st, &tid);
@@ -217,7 +218,7 @@ impl KernelRuntime {
                         escalation_stage: 0,
                     });
                     (action == DeadlineGuardAction::FailReadyForReviewTimeout)
-                        .then_some((t.clone(), elapsed as i64))
+                        .then_some((t.as_ref().clone(), elapsed as i64))
                 })
                 .collect()
         };
@@ -274,7 +275,7 @@ impl KernelRuntime {
                 Ok(closed) => {
                     {
                         let mut st = self.write_state();
-                        st.tasks.insert(tid.clone(), closed.clone());
+                        st.tasks.insert(tid.clone(), Arc::new(closed.clone()));
                         st.queue.retain(|id| id != &tid);
                         st.pending_requeue.remove(&tid);
                         Self::cancel_coalesced_notification_wake_in_state(&mut st, &tid);
@@ -373,7 +374,7 @@ impl KernelRuntime {
                     DeadlineGuardAction::FailInternalApprovalTimeout
                         | DeadlineGuardAction::FailOrphanedWaitTimeout
                 ) {
-                    out.push((snap.clone(), action, elapsed as i64));
+                    out.push((snap.as_ref().clone(), action, elapsed as i64));
                 }
             }
             out
@@ -430,7 +431,7 @@ impl KernelRuntime {
                 Ok(closed) => {
                     {
                         let mut st = self.write_state();
-                        st.tasks.insert(tid.clone(), closed.clone());
+                        st.tasks.insert(tid.clone(), Arc::new(closed.clone()));
                         st.queue.retain(|id| id != &tid);
                         st.pending_requeue.remove(&tid);
                         Self::cancel_coalesced_notification_wake_in_state(&mut st, &tid);
@@ -552,7 +553,7 @@ impl KernelRuntime {
                         | DeadlineGuardAction::EscalateHumanWaitSecond
                 ) {
                     out.push(HumanWaitCandidate {
-                        snap: snap.clone(),
+                        snap: snap.as_ref().clone(),
                         marker,
                         stage,
                         idle_secs,
@@ -637,7 +638,7 @@ impl KernelRuntime {
                         }
                         if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
                             snap = rebuilt.clone();
-                            self.write_state().tasks.insert(tid.clone(), rebuilt);
+                            self.write_state().tasks.insert(tid.clone(), Arc::new(rebuilt));
                         }
                     }
                 }

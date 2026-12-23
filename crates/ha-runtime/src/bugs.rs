@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use crate::KernelRuntime;
 use ha_types::{
     BugArchiveRef, BugKind, BugRecord, BugStatus, KernelError, ProjectScopeId,
@@ -16,6 +17,40 @@ use ha_operators::subjects::s2_bug_automation::{
 };
 use pipeline_runtime::ontology::CompositeChip;
 use pipeline_runtime::operators::parse_gate;
+
+/// Canonical Bug ledger path under a data root (owner: bugs module).
+pub(crate) fn bugs_ledger_path(root: &std::path::Path) -> PathBuf {
+    root.join("bugs.jsonl")
+}
+
+/// Owner-only ledger read for maintenance tools (compaction/export).
+pub(crate) fn read_bugs_ledger_lines(root: &std::path::Path) -> Result<Vec<String>, String> {
+    let path = bugs_ledger_path(root);
+    let file = match std::fs::File::open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("open {}: {e}", path.display())),
+    };
+    let mut lines = Vec::new();
+    for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
+        let line = line.map_err(|e| format!("read {}: {e}", path.display()))?;
+        if !line.trim().is_empty() {
+            lines.push(line);
+        }
+    }
+    Ok(lines)
+}
+
+/// Owner-only atomic ledger replace (`*.compact.tmp` + fsync + rename).
+pub(crate) fn replace_bugs_ledger_atomic(root: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    let path = bugs_ledger_path(root);
+    let tmp = PathBuf::from(format!("{}.compact.tmp", path.display()));
+    let mut file = std::fs::File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
+    std::io::Write::write_all(&mut file, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    file.sync_all().map_err(|e| format!("fsync {}: {e}", tmp.display()))?;
+    drop(file);
+    std::fs::rename(&tmp, &path).map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), path.display()))
+}
 
 impl KernelRuntime {
     fn bugs_journal_path(&self) -> PathBuf {
@@ -652,12 +687,12 @@ impl KernelRuntime {
                     .tasks
                     .get(&tid)
                     .cloned()
-                    .or_else(|| self.store.rebuild_task_snapshot(&tid))
+                    .or_else(|| self.store.rebuild_task_snapshot(&tid).map(Arc::new))
                 else {
                     break;
                 };
                 cur_id = snap.parent_task_id.clone();
-                ancestry.push(snap);
+                ancestry.push(snap.as_ref().clone());
             }
         }
         let ticket_idx = self.load_ticket_ledger_index();

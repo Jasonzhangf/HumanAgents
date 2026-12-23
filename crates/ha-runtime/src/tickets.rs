@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use crate::CreateTrustLevel;
 use crate::KernelRuntime;
 use ha_operators::task_ops::TaskCreateInput;
@@ -9,12 +10,45 @@ use ha_types::{
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 pub use ha_operators::fsm::{
     apply_ticket_journal_entry, fold_ticket_journal, TicketProjection,
 };
 use pipeline_runtime::operators::parse_gate;
+
+/// Canonical Ticket ledger path under a data root (owner: tickets module).
+pub(crate) fn tickets_ledger_path(root: &std::path::Path) -> PathBuf {
+    root.join("tickets.jsonl")
+}
+
+/// Owner-only ledger read for maintenance tools (compaction/export).
+pub(crate) fn read_tickets_ledger_lines(root: &std::path::Path) -> Result<Vec<String>, String> {
+    let path = tickets_ledger_path(root);
+    let file = match std::fs::File::open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("open {}: {e}", path.display())),
+    };
+    let mut lines = Vec::new();
+    for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
+        let line = line.map_err(|e| format!("read {}: {e}", path.display()))?;
+        if !line.trim().is_empty() {
+            lines.push(line);
+        }
+    }
+    Ok(lines)
+}
+
+/// Owner-only atomic ledger replace (`*.compact.tmp` + fsync + rename).
+pub(crate) fn replace_tickets_ledger_atomic(root: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    let path = tickets_ledger_path(root);
+    let tmp = PathBuf::from(format!("{}.compact.tmp", path.display()));
+    let mut file = std::fs::File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
+    std::io::Write::write_all(&mut file, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    file.sync_all().map_err(|e| format!("fsync {}: {e}", tmp.display()))?;
+    drop(file);
+    std::fs::rename(&tmp, &path).map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), path.display()))
+}
 
 impl KernelRuntime {
     #[allow(clippy::too_many_arguments)]
@@ -1099,7 +1133,7 @@ impl KernelRuntime {
                 let is_shared_main_session = if snap.current_owner.as_deref() == Some("user")
                     && eff_status != TaskStatus::Waiting
                 {
-                    let mut norm = snap.clone();
+                    let mut norm = snap.as_ref().clone();
                     norm.status = eff_status;
                     ha_operators::subjects::s11_runtime_projection_plan::normalize_non_waiting_task_owner(&mut norm);
                     Self::is_shared_main_session_task(&norm)
@@ -1409,6 +1443,7 @@ mod s3_commitment_impl {
 //! rules execute through `ha_operators::subjects::s3_commitment::{S3_TICKET_DISPATCH,
 //! S3_TICKET_SETTLEMENT}`.
 
+use std::sync::Arc;
 use crate::CreateTrustLevel;
 use crate::KernelRuntime;
 use ha_operators::fsm::ticket_fsm_op::{
@@ -1435,7 +1470,6 @@ use ha_types::{
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
 
 fn collect_bug_facts(
     rt: &KernelRuntime,

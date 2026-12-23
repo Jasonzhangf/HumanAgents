@@ -3,6 +3,7 @@
 //!
 //! Zero filesystem or network IO; zero Envelope/Observation wrapper types.
 
+use std::sync::Arc;
 use super::{non_empty, ProjectScopeId};
 use crate::{
     AgentRuntimeStatus, BugKind, BugRecord, ConsoleAgentRole, JournalEntry, SubagentRole,
@@ -441,7 +442,7 @@ pub struct AdmittedBugViewProjection {
 
 /// Cold read-only runtime state injected into `S11_DEAD_UPSTREAM_AUDIT_PROJECTION` via `&Context`.
 pub struct DeadUpstreamAuditProjectionContext<'a> {
-    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub tasks: &'a HashMap<String, Arc<TaskSnapshot>>,
     pub active_ids: &'a HashSet<String>,
 }
 

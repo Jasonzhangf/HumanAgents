@@ -8,4 +8,5 @@ appsdk-table-engine.workspace = true
 pipeline_runtime.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+bytes.workspace = true
 thiserror.workspace = true

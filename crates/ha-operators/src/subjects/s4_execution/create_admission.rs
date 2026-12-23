@@ -1,3 +1,4 @@
+use std::sync::Arc;
 // @chip:circuit-pure
 use super::*;
 use pipeline_runtime::operators::{cmp, logic, mux};
@@ -88,7 +89,7 @@ fn assert_external_target_field(field: &str, raw_target: &str) -> Result<(), Ker
 
 /// Step 1 of `s4_task_create_admission`: enforces `CreateTrustLevel::External` role boundaries.
 fn validate_inbound_trust(
-    _: &HashMap<String, TaskSnapshot>,
+    _: &HashMap<String, Arc<TaskSnapshot>>,
     req: TaskCreateAdmissionRequest,
 ) -> Result<Result<ValidatedTaskCreateTrust, KernelError>, String> {
     let is_external = cmp::eq(req.trust, TaskCreateTrust::External);
@@ -312,7 +313,7 @@ fn normalize_task_identity_core(
 /// Step 2 of `s4_task_create_admission`: captures Reviewer delivery version, assigns candidate
 /// `taskId`, expands bare `:role` keys, validates Ticket/Task kind coupling, and enforces write scope.
 fn normalize_task_identity_and_lineage(
-    _: &HashMap<String, TaskSnapshot>,
+    _: &HashMap<String, Arc<TaskSnapshot>>,
     validated_res: Result<ValidatedTaskCreateTrust, KernelError>,
 ) -> Result<Result<NormalizedTaskCreate, KernelError>, String> {
     validated_res.map_or_else(
@@ -324,7 +325,7 @@ fn normalize_task_identity_and_lineage(
 /// Step 3 of `s4_task_create_admission`: adjudicates unified Wait-For graph cycles, closed-parent
 /// lineage rejection, and session reuse vs replay vs fresh creation.
 fn adjudicate_wait_graph_admission(
-    existing_tasks: &HashMap<String, TaskSnapshot>,
+    existing_tasks: &HashMap<String, Arc<TaskSnapshot>>,
     normalized_res: Result<NormalizedTaskCreate, KernelError>,
 ) -> Result<Result<AdmittedTaskCreate, KernelError>, String> {
     normalized_res.map_or_else(
@@ -395,14 +396,14 @@ fn adjudicate_wait_graph_admission(
 }
 
 fn control_plane_reuse_route(
-    existing_tasks: &HashMap<String, TaskSnapshot>,
+    existing_tasks: &HashMap<String, Arc<TaskSnapshot>>,
     inp: &TaskCreateInput,
     target_key: &str,
     target_proj: Option<&str>,
     pending_cross_ticket: bool,
 ) -> Result<Option<TaskCreateRoute>, KernelError> {
     let target_sid = ha_types::normalize_session_id(inp.session_id.as_deref());
-    let is_for_target = |t: &&TaskSnapshot| {
+    let is_for_target = |t: &&Arc<TaskSnapshot>| {
         !t.archived
             && !t.is_design_member()
             && !t.is_memory_background()
@@ -461,13 +462,13 @@ fn control_plane_reuse_route(
 }
 
 fn implicit_reuse_route(
-    existing_tasks: &HashMap<String, TaskSnapshot>,
+    existing_tasks: &HashMap<String, Arc<TaskSnapshot>>,
     inp: &TaskCreateInput,
     target_key: &str,
     target_proj: Option<&str>,
     bound_ticket: Option<&BoundTicketFacts>,
 ) -> Result<Option<TaskCreateRoute>, KernelError> {
-    let same_implicit = |t: &&TaskSnapshot| {
+    let same_implicit = |t: &&Arc<TaskSnapshot>| {
         !t.archived
             && t.subagent_role.is_none()
             && t.agent_key.as_deref() == Some(target_key)
@@ -543,7 +544,7 @@ fn implicit_reuse_route(
 }
 
 fn auto_dispatch_reuse_route(
-    existing_tasks: &HashMap<String, TaskSnapshot>,
+    existing_tasks: &HashMap<String, Arc<TaskSnapshot>>,
     inp: &TaskCreateInput,
     auto_dispatch: bool,
     pending_cross_ticket: bool,
@@ -619,7 +620,7 @@ fn auto_dispatch_reuse_route(
 }
 
 fn replay_route(
-    existing_tasks: &HashMap<String, TaskSnapshot>,
+    existing_tasks: &HashMap<String, Arc<TaskSnapshot>>,
     inp: &TaskCreateInput,
 ) -> Result<Option<TaskCreateRoute>, KernelError> {
     let delivery_eid = inp
@@ -672,7 +673,7 @@ fn replay_route(
 }
 
 fn resolve_task_create_route(
-    existing_tasks: &HashMap<String, TaskSnapshot>,
+    existing_tasks: &HashMap<String, Arc<TaskSnapshot>>,
     inp: &TaskCreateInput,
     auto_dispatch: bool,
     pending_cross_ticket: bool,
@@ -696,7 +697,7 @@ fn resolve_task_create_route(
 
 /// Compile-time wired S4 Task create admission chip (`S4TaskCreateAdmission`).
 #[compile_chips(typed)]
-pub fn s4_task_create_admission() -> impl CompositeChip<HashMap<String, TaskSnapshot>, TaskCreateAdmissionRequest, Result<AdmittedTaskCreate, KernelError>, > {
+pub fn s4_task_create_admission() -> impl CompositeChip<HashMap<String, Arc<TaskSnapshot>>, TaskCreateAdmissionRequest, Result<AdmittedTaskCreate, KernelError>, > {
     StaticChain::bind_chips(
         "S4TaskCreateAdmission",
         "task_create_request",

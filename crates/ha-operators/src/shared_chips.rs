@@ -3,6 +3,7 @@
 //! Consolidated from duplicated Subject-local loops and governed under `@chip:circuit-pure`
 //! using `pipeline_runtime::operators` + `@table:decisions`.
 
+use std::sync::Arc;
 use appsdk_chip_compiler::compile_chips;
 use ha_types::TaskSnapshot;
 pub use ha_types::{
@@ -75,7 +76,7 @@ pub enum AncestryCloseMode {
 
 #[derive(Debug, Clone, Copy)]
 pub struct TaskAncestryWalkerRequest<'a> {
-    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub tasks: &'a HashMap<String, Arc<TaskSnapshot>>,
     pub task_id: &'a str,
     pub snapshot: Option<&'a TaskSnapshot>,
     pub max_hops: usize,
@@ -98,7 +99,7 @@ fn ancestry_walk(
     r: TaskAncestryWalkerRequest<'_>,
 ) -> Result<TaskAncestryWalkerOutput, String> {
     let root_id = task_ancestry_root(r.tasks, r.task_id, r.max_hops);
-    let snap_opt = r.snapshot.or_else(|| r.tasks.get(r.task_id));
+    let snap_opt = r.snapshot.or_else(|| r.tasks.get(r.task_id).map(|v| v.as_ref()));
     let (all_closed, depth) = snap_opt.map_or((false, 0), |snap| {
         task_ancestry_all_closed_with_depth(r.tasks, snap, |t| {
             mux::mux2(

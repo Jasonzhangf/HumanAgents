@@ -233,7 +233,7 @@ impl KernelRuntime {
                         },
                     )
                 })
-                .cloned()
+                .map(|v| v.as_ref().clone())
                 .collect()
         };
         let mut out = self.project_tasks_batch(snaps);
@@ -269,7 +269,7 @@ impl KernelRuntime {
                     if !matches!(eff, TaskStatus::Blocked | TaskStatus::Waiting) {
                         return None;
                     }
-                    let mut cloned = t.clone();
+                    let mut cloned = t.as_ref().clone();
                     cloned.status = eff;
                     Self::is_human_approval_required(&cloned).then_some(cloned)
                 })
@@ -737,7 +737,7 @@ impl KernelRuntime {
             );
         }
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(&snap.task_id) {
-            self.write_state().tasks.insert(snap.task_id.clone(), rebuilt);
+            self.write_state().tasks.insert(snap.task_id.clone(), Arc::new(rebuilt));
         }
         self.broadcast_update(
             "approval.audit.completed",

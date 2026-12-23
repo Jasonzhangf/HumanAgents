@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 
 
@@ -58,9 +59,9 @@ use super::*;
         parent.parent_task_id = Some("t-root".into());
         let mut sibling = make_task("t-sibling", TaskStatus::Queued, Some(TaskStage::Executing));
         sibling.parent_task_id = Some("t-parent".into());
-        tasks.insert(root.task_id.clone(), root);
-        tasks.insert(parent.task_id.clone(), parent);
-        tasks.insert(sibling.task_id.clone(), sibling);
+        tasks.insert(root.task_id.clone(), Arc::new(root.clone()));
+        tasks.insert(parent.task_id.clone(), Arc::new(parent.clone()));
+        tasks.insert(sibling.task_id.clone(), Arc::new(sibling.clone()));
 
         // Direct child -> parent cycle rejected
         assert!(validate_task_wait_graph_admission(
@@ -111,7 +112,7 @@ use super::*;
         stopped_disjoint.write_scope = vec!["src/b.rs".into()];
 
         for t in [parent_done, orphan_child, top_rfr, stale_run, downstream, stopped_conflict, stopped_disjoint] {
-            tasks.insert(t.task_id.clone(), t);
+            tasks.insert(t.task_id.clone(), Arc::new(t.clone()));
         }
 
         let diag = diagnose_manager_scope(&tasks, &HashSet::new(), &HashSet::new(), 3);
@@ -147,8 +148,8 @@ use super::*;
         );
         downstream.depends_on = vec![upstream.task_id.clone()];
         let mut tasks = HashMap::new();
-        tasks.insert(upstream.task_id.clone(), upstream.clone());
-        tasks.insert(downstream.task_id.clone(), downstream.clone());
+        tasks.insert(upstream.task_id.clone(), Arc::new(upstream.clone()));
+        tasks.insert(downstream.task_id.clone(), Arc::new(downstream.clone()));
         let submitted = summarize_dag_state(&tasks, &HashSet::new());
         assert!(!submitted.ready_ids.contains(&downstream.task_id));
         assert!(!submitted.blocked_by_failure.iter().any(|b| b.task_id == downstream.task_id));
@@ -165,7 +166,7 @@ use super::*;
 
         upstream.status = TaskStatus::Succeeded;
         upstream.stage = Some(TaskStage::Closed);
-        tasks.insert(upstream.task_id.clone(), upstream);
+        tasks.insert(upstream.task_id.clone(), Arc::new(upstream.clone()));
         let accepted = summarize_dag_state(&tasks, &HashSet::new());
         assert!(accepted.ready_ids.contains(&downstream.task_id));
         let diagnosis_after_acceptance =
@@ -190,12 +191,12 @@ use super::*;
         downstream.depends_on = vec![prerequisite.task_id.clone()];
         downstream.dependency_requirements.insert(prerequisite.task_id.clone(), ha_types::DependencyRequirement::Accepted);
         let mut tasks = HashMap::from([
-            (prerequisite.task_id.clone(), prerequisite.clone()),
-            (downstream.task_id.clone(), downstream.clone()),
+            (prerequisite.task_id.clone(), Arc::new(prerequisite.clone())),
+            (downstream.task_id.clone(), Arc::new(downstream.clone())),
         ]);
         assert!(!summarize_dag_state(&tasks, &HashSet::new()).ready_ids.contains(&downstream.task_id));
         downstream.dependency_requirements.insert(prerequisite.task_id.clone(), ha_types::DependencyRequirement::Submitted);
-        tasks.insert(downstream.task_id.clone(), downstream.clone());
+        tasks.insert(downstream.task_id.clone(), Arc::new(downstream.clone()));
         assert!(summarize_dag_state(&tasks, &HashSet::new()).ready_ids.contains(&downstream.task_id));
 
         prerequisite.status = TaskStatus::Succeeded;
@@ -206,13 +207,13 @@ use super::*;
         assert_eq!(dependency_edge_readiness(&prerequisite, ha_types::DependencyRequirement::Accepted), DependencyReadiness::Satisfied);
         assert_eq!(dependency_edge_readiness(&prerequisite, ha_types::DependencyRequirement::Verified), DependencyReadiness::Waiting);
         downstream.dependency_requirements.insert(prerequisite.task_id.clone(), ha_types::DependencyRequirement::Accepted);
-        tasks.insert(prerequisite.task_id.clone(), prerequisite.clone());
-        tasks.insert(downstream.task_id.clone(), downstream.clone());
+        tasks.insert(prerequisite.task_id.clone(), Arc::new(prerequisite.clone()));
+        tasks.insert(downstream.task_id.clone(), Arc::new(downstream.clone()));
         assert!(summarize_dag_state(&tasks, &HashSet::new()).ready_ids.contains(&downstream.task_id));
         downstream.dependency_requirements.insert(prerequisite.task_id.clone(), ha_types::DependencyRequirement::Verified);
         prerequisite.delivery_outcome = Some(ha_types::DeliveryOutcome::ExecutedPendingReview);
-        tasks.insert(prerequisite.task_id.clone(), prerequisite.clone());
-        tasks.insert(downstream.task_id.clone(), downstream.clone());
+        tasks.insert(prerequisite.task_id.clone(), Arc::new(prerequisite.clone()));
+        tasks.insert(downstream.task_id.clone(), Arc::new(downstream.clone()));
         assert!(!summarize_dag_state(&tasks, &HashSet::new()).ready_ids.contains(&downstream.task_id));
 
         prerequisite.stage = Some(TaskStage::Executing);
@@ -221,8 +222,8 @@ use super::*;
             "a submitted verified-delivery label is not formal closure evidence");
         prerequisite.stage = Some(TaskStage::Closed);
         assert_eq!(dependency_edge_readiness(&prerequisite, ha_types::DependencyRequirement::Verified), DependencyReadiness::Satisfied);
-        tasks.insert(prerequisite.task_id.clone(), prerequisite);
-        tasks.insert(downstream.task_id.clone(), downstream.clone());
+        tasks.insert(prerequisite.task_id.clone(), Arc::new(prerequisite.clone()));
+        tasks.insert(downstream.task_id.clone(), Arc::new(downstream.clone()));
         assert!(summarize_dag_state(&tasks, &HashSet::new()).ready_ids.contains(&downstream.task_id));
     }
 
@@ -320,9 +321,9 @@ use super::*;
         );
 
         let tasks = HashMap::from([
-            (upstream.task_id.clone(), upstream.clone()),
-            (reviewer.task_id.clone(), reviewer.clone()),
-            (downstream.task_id.clone(), downstream.clone()),
+            (upstream.task_id.clone(), Arc::new(upstream.clone())),
+            (reviewer.task_id.clone(), Arc::new(reviewer.clone())),
+            (downstream.task_id.clone(), Arc::new(downstream.clone())),
         ]);
 
         let plan = evaluate_dependency_wait_edge_in_scope(
@@ -392,8 +393,8 @@ use super::*;
         downstream.manager_id = Some("proj:explicit".into());
 
         let tasks = HashMap::from([
-            (upstream.task_id.clone(), upstream.clone()),
-            (downstream.task_id.clone(), downstream.clone()),
+            (upstream.task_id.clone(), Arc::new(upstream.clone())),
+            (downstream.task_id.clone(), Arc::new(downstream.clone())),
         ]);
 
         let plan = evaluate_dependency_wait_edge_in_scope(
@@ -441,7 +442,7 @@ use super::*;
             TaskStatus::Running,
             Some(TaskStage::Executing),
         );
-        let tasks = HashMap::from([(upstream.task_id.clone(), upstream.clone())]);
+        let tasks = HashMap::from([(upstream.task_id.clone(), Arc::new(upstream.clone()))]);
         let mut conflicting_edges = DEPENDENCY_WAIT_EDGE_TABLE.to_vec();
         conflicting_edges.push(DependencyWaitEdgeRule {
             requirement: Some(ha_types::DependencyRequirement::Verified),
@@ -472,9 +473,9 @@ use super::*;
         let running = make_task("t-running", TaskStatus::Running, Some(TaskStage::Executing));
         let done = make_task("t-done", TaskStatus::Succeeded, Some(TaskStage::Closed));
         let tasks = HashMap::from([
-            (failed.task_id.clone(), failed),
-            (running.task_id.clone(), running),
-            (done.task_id.clone(), done),
+            (failed.task_id.clone(), Arc::new(failed)),
+            (running.task_id.clone(), Arc::new(running)),
+            (done.task_id.clone(), Arc::new(done)),
         ]);
         let reqs = std::collections::BTreeMap::new();
         assert!(validate_dependency_edges_for_dispatch(&["t-done".into()], &reqs, &tasks).is_ok());
@@ -562,10 +563,10 @@ use super::*;
         q_c.depends_on = vec!["t-b".into()];
         let dead = make_task("t-dead", TaskStatus::Failed, Some(TaskStage::Closed));
         let tasks = HashMap::from([
-            ("t-a".into(), up_a),
-            ("t-b".into(), q_b),
-            ("t-c".into(), q_c),
-            ("t-dead".into(), dead),
+            ("t-a".into(), Arc::new(up_a)),
+            ("t-b".into(), Arc::new(q_b)),
+            ("t-c".into(), Arc::new(q_c)),
+            ("t-dead".into(), Arc::new(dead)),
         ]);
         let reqs = std::collections::BTreeMap::new();
         let req_upd = std::collections::BTreeMap::from([(

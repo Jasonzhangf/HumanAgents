@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 use ha_operators::subjects::s6_escalation_intake::{
     s6_approval_resolution_plan, AdmittedApprovalResolutionPlan, ApprovalExecutorHandoffPlan,
@@ -452,7 +453,7 @@ impl KernelRuntime {
                     wake_internal_approver,
                 } = *eff;
                 if let Some(rebuilt) = rebuilt {
-                    self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+                    self.write_state().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
                 }
                 if requires_human {
                     let notice = format!(
@@ -585,7 +586,7 @@ impl KernelRuntime {
                 if let Some(closed) = auto_completed_closed {
                     self.write_state()
                         .tasks
-                        .insert(task_id.to_string(), closed.clone());
+                        .insert(task_id.to_string(), Arc::new(closed.clone()));
                     self.dispatch_table_driven_outcome_notification(&closed);
                     self.ensure_ready_for_review_continuation(&closed);
                     self.broadcast_update(
@@ -600,7 +601,7 @@ impl KernelRuntime {
                     self.drain_queue();
                 } else {
                     if let Some(rebuilt) = rebuilt {
-                        self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+                        self.write_state().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
                     }
                     self.enqueue(task_id)?;
                     self.broadcast_update(

@@ -5,6 +5,7 @@
 //! board lanes, timeline buckets, role display table, task tree construction,
 //! semantic dot and action chips.
 
+use std::sync::Arc;
 // @chip:circuit-pure
 
 use crate::{
@@ -823,7 +824,7 @@ pub fn shared_task_in_project_scope(task: &TaskSnapshot, target_project_id: &str
 
 /// Walks `parent_task_id` chain up to `max_hops` with cycle protection and returns root `task_id`.
 pub fn task_ancestry_root(
-    tasks: &std::collections::HashMap<String, TaskSnapshot>,
+    tasks: &std::collections::HashMap<String, Arc<TaskSnapshot>>,
     task_id: &str,
     max_hops: usize,
 ) -> String {
@@ -855,7 +856,7 @@ pub fn task_ancestry_root(
 
 /// Walks `parent_task_id` chain up to `max_hops` with cycle protection and returns root `&TaskSnapshot`.
 pub fn task_ancestry_root_ref<'a>(
-    tasks: &'a std::collections::HashMap<String, TaskSnapshot>,
+    tasks: &'a std::collections::HashMap<String, Arc<TaskSnapshot>>,
     start: &'a TaskSnapshot,
     max_hops: usize,
 ) -> &'a TaskSnapshot {
@@ -878,7 +879,7 @@ pub fn task_ancestry_root_ref<'a>(
 
 /// Returns `true` iff `ancestor_id` appears in `task`'s `parent_task_id` chain within `max_hops`.
 pub fn task_has_ancestor(
-    tasks: &std::collections::HashMap<String, TaskSnapshot>,
+    tasks: &std::collections::HashMap<String, Arc<TaskSnapshot>>,
     task: &TaskSnapshot,
     ancestor_id: &str,
     max_hops: usize,
@@ -903,7 +904,7 @@ pub fn task_has_ancestor(
 
 /// Returns whether `snap` and all reachable ancestors satisfy `closed`, along with depth walked.
 pub fn task_ancestry_all_closed_with_depth(
-    tasks: &std::collections::HashMap<String, TaskSnapshot>,
+    tasks: &std::collections::HashMap<String, Arc<TaskSnapshot>>,
     snap: &TaskSnapshot,
     closed: impl Fn(&TaskSnapshot) -> bool,
 ) -> (bool, usize) {

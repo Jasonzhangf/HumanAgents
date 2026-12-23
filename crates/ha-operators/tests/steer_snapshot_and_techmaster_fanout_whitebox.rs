@@ -2,6 +2,7 @@
 //! - Flutter/OHOS/build cache exclusions in DELIVERY_PATH_RULES (Steer snapshot unblock)
 //! - TechMaster direct concurrent worker/reviewer/auditor fan-out admission & S4SwarmTaskSpawn
 //! (BUG-proj-787818a8-0155).
+use std::sync::Arc;
 
 use ha_operators::fsm::{
     evaluate_project_swarm_concurrency_policy, evaluate_swarm_role_and_target_admission,
@@ -140,7 +141,7 @@ fn s4_swarm_task_spawn_allows_tech_master_worker_without_bug_ids_or_task_kind() 
         "updatedAt": "2026-12-21T00:01:00Z"
     }))
     .unwrap();
-    let tasks = HashMap::from([(caller.task_id.clone(), caller.clone())]);
+    let tasks = HashMap::from([(caller.task_id.clone(), Arc::new(caller.clone()))]);
 
     let ctx = SwarmSpawnContext {
         tasks: &tasks,

@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 use pipeline_runtime::ontology::CompositeChip;
 
@@ -128,7 +129,7 @@ impl KernelRuntime {
                         )
                         .unwrap_or(false)
                         && ha_operators::dag_sched_op::evaluate_dependency_wait_edge_in_scope(
-                            upstream,
+                            upstream.map(|v| v.as_ref()),
                             task.dependency_requirements
                                 .get(task_id)
                                 .copied()
@@ -206,6 +207,7 @@ impl KernelRuntime {
         {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
             if let Some(t) = st.tasks.get_mut(task_id) {
+                let t = Arc::make_mut(t);
                 t.progress_note = Some(clipped.clone());
                 t.updated_at = chrono::Utc::now().to_rfc3339();
             }
@@ -355,7 +357,7 @@ impl KernelRuntime {
         }
         if clean_ev.is_some() {
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+                self.write_state().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
             }
         }
         Ok(Some(entry))
@@ -487,7 +489,7 @@ impl KernelRuntime {
             self.store.append(&jpath, "task.updated", upd)?;
         }
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+            self.write_state().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
         }
 
         if let ha_operators::fsm::NotificationWakeDecision::CoalesceUntil { delay_ms } =
@@ -1526,7 +1528,7 @@ impl KernelRuntime {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .tasks
-            .insert(task_id.to_string(), snapshot);
+            .insert(task_id.to_string(), Arc::new(snapshot));
     }
 
     /// Single authoritative task state commit funnel (`BUG-0017` / `BUG-0020`):
@@ -1615,7 +1617,7 @@ impl KernelRuntime {
             let mut s = st
                 .tasks
                 .get(task_id)
-                .cloned()
+                .map(|v| v.as_ref().clone())
                 .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
             s.status = Self::effective_task_status_in_state(&st, &s);
             s
@@ -1686,7 +1688,7 @@ impl KernelRuntime {
         let agent_key_opt = snapshot.agent_key.clone();
         let (abort_tx, timer_removed, exec_txs, exec_changed) = {
             let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
-            st.tasks.insert(task_id.to_string(), snapshot);
+            st.tasks.insert(task_id.to_string(), Arc::new(snapshot));
             st.queue.retain(|id| id != task_id);
             st.pending_requeue.remove(task_id);
             Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
@@ -1731,7 +1733,7 @@ impl KernelRuntime {
         let mut st = self.write_state();
         self.store.with_task_journal(task_id, |journal| {
             let snapshot = transition(journal)?;
-            st.tasks.insert(task_id.into(), snapshot);
+            st.tasks.insert(task_id.into(), Arc::new(snapshot));
             st.queue.retain(|id| id != task_id);
             st.pending_requeue.remove(task_id);
             Self::cancel_coalesced_notification_wake_in_state(&mut st, task_id);
@@ -1763,7 +1765,7 @@ fn wake_task_via_chip(
     let admitted = {
         let st = rt.read_state();
         let ctx = TaskWakeupContext {
-            snapshot: st.tasks.get(task_id),
+            snapshot: st.tasks.get(task_id).map(|v| v.as_ref()),
             is_active: st.active.contains(task_id),
             already_persisted_in_input,
             delivery_event_id: clean_ev,

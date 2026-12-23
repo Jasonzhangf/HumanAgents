@@ -1,5 +1,6 @@
 //! Boot recovery, startup restart-storm gate, and ticket-holder wakeup helpers.
 
+use std::sync::Arc;
 use super::*;
 
 pub(crate) const STARTUP_STORM_WINDOW_SECS: i64 = 300; // 5 minutes
@@ -467,7 +468,7 @@ impl KernelRuntime {
                     ha_operators::fsm::BootReviewWakeupHydrationAction::SeedFromPersistedMarker
                     | ha_operators::fsm::BootReviewWakeupHydrationAction::ClearOrNone => {}
                 }
-                st.tasks.insert(tid, snap);
+                st.tasks.insert(tid, Arc::new(snap));
             }
         }
 

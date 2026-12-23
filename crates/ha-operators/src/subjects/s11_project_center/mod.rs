@@ -12,6 +12,7 @@
 //! `IndexedProjectTopology` is memoized once via `OnceLock`, eliminating multi-pass full-table
 //! clones and scans across `Overview`, `Board`, `Members`, and `Graph`.
 
+use std::sync::Arc;
 pub mod project_center_op;
 pub mod s11_graph_semantic_plan;
 
@@ -448,7 +449,7 @@ pub struct ProjectCenterReadContext {
     pub active_set: HashSet<String>,
     pub agent_live_map: HashMap<String, bool>,
     pub tasks: Vec<ProjectCenterTaskEntry>,
-    pub snaps_by_id: HashMap<String, TaskSnapshot>,
+    pub snaps_by_id: HashMap<String, Arc<TaskSnapshot>>,
     pub design_sessions: Vec<DesignSession>,
     pub requirements_goal_probe: Option<(String, String)>,
     pub deliverables_by_task_id: HashMap<String, (Option<String>, bool)>,
@@ -480,9 +481,9 @@ impl ProjectCenterReadContext {
     ) -> Self {
         let default_explicit = mux2_lazy(is_global_project(&project_id), || { DEFAULT_CEO_AGENT_KEY.to_string() }, || { ha_types::default_explicit_agent_for_project(&project_id) });
         let default_implicit = mux2_lazy(is_global_project(&project_id), || { DEFAULT_CEO_AGENT_KEY.to_string() }, || { ha_types::default_implicit_agent_for_project(&project_id) });
-        let snaps_by_id: HashMap<String, TaskSnapshot> = tasks
+        let snaps_by_id: HashMap<String, Arc<TaskSnapshot>> = tasks
             .iter()
-            .map(|t| (t.snapshot.task_id.clone(), t.snapshot.clone()))
+            .map(|t| (t.snapshot.task_id.clone(), Arc::new(t.snapshot.clone())))
             .collect();
         Self {
             project_id,

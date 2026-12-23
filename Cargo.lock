@@ -779,7 +779,9 @@ name = "ha-runtime"
 version = "0.1.0"
 dependencies = [
  "appsdk-table-engine",
+ "bytes",
  "chrono",
+ "flate2",
  "ha-compile-gate",
  "ha-config",
  "ha-operators",
@@ -800,6 +802,7 @@ version = "0.1.0"
 dependencies = [
  "appsdk-table-engine",
  "axum",
+ "bytes",
  "chrono",
  "futures-util",
  "ha-compile-gate",
@@ -838,6 +841,7 @@ name = "ha-types"
 version = "0.1.0"
 dependencies = [
  "appsdk-table-engine",
+ "bytes",
  "pipeline_runtime",
  "serde",
  "serde_json",

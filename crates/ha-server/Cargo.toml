@@ -22,6 +22,7 @@ ha-runtime = { path = "../ha-runtime", default-features = false }
 ha-plugins = { path = "../ha-plugins", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
+bytes.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
 futures-util.workspace = true

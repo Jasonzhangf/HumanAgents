@@ -2,6 +2,7 @@
 //! Failure mode: dependency metadata or manager acceptance intent may be lost between dispatch,
 //! Journal rebuild, and queue admission. This suite uses `handle_kernel_tool` and inspects the
 //! persisted task projection plus the runnable DAG view.
+use std::sync::Arc;
 
 use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::fsm::{authorize_turn_tool_calls, resolve_turn_tool_policy, TurnToolAuthDecision, TurnToolPolicyInput};
@@ -222,10 +223,10 @@ async fn manager_acceptance_intent_persists_and_unsatisfied_dependency_waits() {
         "submitted edge must release when the worker's return is durably submitted");
     assert_eq!(rt.get_task(&verified_dependent.task_id).unwrap().snapshot.status, TaskStatus::Queued,
         "verified edge must stay blocked after submission");
-    let task_map: std::collections::HashMap<String, ha_types::TaskSnapshot> = rt
+    let task_map: std::collections::HashMap<String, Arc<ha_types::TaskSnapshot>> = rt
         .list_tasks(Some(&project_id))
         .into_iter()
-        .map(|task| (task.snapshot.task_id.clone(), task.snapshot))
+        .map(|task| (task.snapshot.task_id.clone(), Arc::new(task.snapshot)))
         .collect();
     assert!(
         !ha_operators::dag_sched_op::summarize_dag_state(&task_map, &HashSet::new(),)

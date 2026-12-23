@@ -9,6 +9,7 @@ mod boot_recovery;
 pub mod bugs;
 mod checkpoint_mgmt;
 pub mod chat_sessions;
+pub mod compactor;
 pub mod cluster;
 pub mod codex_oauth;
 mod escalation;
@@ -70,7 +71,8 @@ use ha_operators::task_ops::{
 use ha_store::JsonlStore;
 use ha_types::{
     AgentRuntimeStatus, ConsoleAgentRole, ImageAttachment, KernelError, ProjectConcurrencyConfig,
-    SandboxMode, TaskSnapshot, TaskStage, TaskStatus,
+    SandboxMode, SseFrame, SseReplayRing, TaskSnapshot, TaskStage, TaskStatus,
+    SSE_REPLAY_RING_CAPACITY,
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -135,7 +137,7 @@ pub struct PendingContextReset {
 }
 
 pub(crate) struct RuntimeState {
-    pub(crate) tasks: HashMap<String, TaskSnapshot>,
+    pub(crate) tasks: HashMap<String, Arc<TaskSnapshot>>,
     pub(crate) active: HashSet<String>,
     pub(crate) active_started_at: HashMap<String, chrono::DateTime<chrono::Utc>>,
     pub(crate) queue: VecDeque<String>,
@@ -205,6 +207,7 @@ pub(crate) type CandidateEndpointsCacheEntry = (Instant, Option<String>, u16, Ve
 /// Subject S11 read-model caches owned by `KernelRuntime`.
 pub(crate) struct ProjectionCaches {
     pub(crate) chat_cache: RwLock<HashMap<PathBuf, ChatCacheEntry>>,
+    pub(crate) task_projection_bytes_cache: projection::TaskProjectionBytesCache,
     pub(crate) deliverable_cache: RwLock<HashMap<String, projection::DeliverableMemoEntry>>,
     pub(crate) candidate_endpoints_cache: RwLock<Option<CandidateEndpointsCacheEntry>>,
     pub(crate) workspace_instructions_cache:
@@ -213,7 +216,8 @@ pub(crate) struct ProjectionCaches {
 
 /// Event & stream relay handles owned by `KernelRuntime`.
 pub(crate) struct RelayHandles {
-    pub(crate) event_tx: broadcast::Sender<Value>,
+    pub(crate) event_tx: broadcast::Sender<SseFrame>,
+    pub(crate) replay_ring: std::sync::Mutex<SseReplayRing>,
 }
 
 /// Monotonic runtime counters owned by `KernelRuntime`.
@@ -424,11 +428,15 @@ impl KernelRuntime {
             }),
             projection_caches: ProjectionCaches {
                 chat_cache: RwLock::new(HashMap::new()),
+                task_projection_bytes_cache: projection::TaskProjectionBytesCache::default(),
                 deliverable_cache: RwLock::new(HashMap::new()),
                 candidate_endpoints_cache: RwLock::new(None),
                 workspace_instructions_cache: RwLock::new(HashMap::new()),
             },
-            relay_handles: RelayHandles { event_tx },
+            relay_handles: RelayHandles {
+                event_tx,
+                replay_ring: std::sync::Mutex::new(SseReplayRing::new(SSE_REPLAY_RING_CAPACITY)),
+            },
             counters: RuntimeCounters {
                 successful_requests: std::sync::atomic::AtomicU64::new(0),
                 tasks_version: std::sync::atomic::AtomicU64::new(1),

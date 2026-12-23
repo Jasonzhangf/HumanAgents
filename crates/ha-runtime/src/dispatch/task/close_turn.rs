@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::{err_text, ok_payload, DispatchArgsExt, KernelToolCtx};
 use ha_operators::{
     checkpoint_op::commit_checkpoint_with_task_status,
@@ -66,7 +67,7 @@ impl crate::KernelRuntime {
             })?;
             finalize_delegated_reviewer_turn_end_args_pure(&mut finish_plan.base_turn_end_args, step.verdict, &report_out)?;
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&snap.task_id) {
-                self.write_state().tasks.insert(snap.task_id.clone(), rebuilt.clone());
+                self.write_state().tasks.insert(snap.task_id.clone(), Arc::new(rebuilt.clone()));
                 latest_snap = rebuilt;
             }
         }
@@ -312,7 +313,7 @@ pub(super) fn op_turn_end(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 _ => true,
             };
             if should_insert {
-                st.tasks.insert(ctx.task_id.into(), next_snap);
+                st.tasks.insert(ctx.task_id.into(), Arc::new(next_snap));
             }
         }
     }

@@ -12,6 +12,7 @@
 //! 2. `S8PendingMemoryProjectionAndReviewPlan`:
 //!    `FilterPendingHumanApprovableMemories -> ProjectPendingMemoryViews`
 
+use std::sync::Arc;
 use crate::context_op::build_persona_and_user_reference_message;
 use crate::fsm::{
     enabled_memory_approval_operations, evaluate_memory_curation_trigger,
@@ -570,7 +571,7 @@ pub struct MemoryCurationActivationContext<'a> {
     pub policy: &'a MemoryApprovalPolicyTable,
     pub closed: &'a TaskSnapshot,
     pub outcome: &'a str,
-    pub existing_tasks: &'a HashMap<String, TaskSnapshot>,
+    pub existing_tasks: &'a HashMap<String, Arc<TaskSnapshot>>,
     pub resolved_cwd: Option<&'a str>,
     pub user_signals: &'a [String],
     pub erp_friction_signals: &'a [String],

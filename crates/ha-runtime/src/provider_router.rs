@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 use ha_types::{CompressedCheckpoint, FileChangeRecord};
 use ha_operators::subjects::s10_provider_routing::fallback_provider_meta_for_protocol;
@@ -324,7 +325,7 @@ impl KernelRuntime {
             self.store
                 .append(&self.store.journal_path(&tid), "task.model_switched", data)?;
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
-                self.write_state().tasks.insert(tid.clone(), rebuilt.clone());
+                self.write_state().tasks.insert(tid.clone(), Arc::new(rebuilt.clone()));
                 self.bump_tasks_version();
                 self.broadcast_update(
                     "task.model_switched",
@@ -734,7 +735,7 @@ impl KernelRuntime {
                     );
                 }
                 if let Some(rebuilt_p) = self.store.rebuild_task_snapshot(parent_tid) {
-                    self.write_state().tasks.insert(parent_tid.clone(), rebuilt_p);
+                    self.write_state().tasks.insert(parent_tid.clone(), Arc::new(rebuilt_p));
                 }
                 let parent_active = {
                     let mut st = self.write_state();

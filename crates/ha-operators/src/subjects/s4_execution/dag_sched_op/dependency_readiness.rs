@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -92,7 +93,7 @@ pub fn dependency_edge_readiness(
 pub fn evaluate_dependency_wait_edge_with_tables(
     prerequisite: Option<&TaskSnapshot>,
     requirement: ha_types::DependencyRequirement,
-    existing: &HashMap<String, TaskSnapshot>,
+    existing: &HashMap<String, Arc<TaskSnapshot>>,
     producer_rules: &[UpstreamProducerAvailabilityRule],
     edge_rules: &[DependencyWaitEdgeRule],
 ) -> Result<DependencyWaitEdgePlan, String> {
@@ -174,7 +175,7 @@ pub fn evaluate_dependency_wait_edge_with_tables(
 pub fn evaluate_dependency_wait_edge_in_scope(
     prerequisite: Option<&TaskSnapshot>,
     requirement: ha_types::DependencyRequirement,
-    existing: &HashMap<String, TaskSnapshot>,
+    existing: &HashMap<String, Arc<TaskSnapshot>>,
 ) -> Result<DependencyWaitEdgePlan, String> {
     evaluate_dependency_wait_edge_with_tables(
         prerequisite,
@@ -220,7 +221,7 @@ pub fn resolve_dependency_recovery_owner(
 /// Evaluates whether `task` is an eligible queued/created downstream dependent ready to wake
 /// after `upstream_task_id` changes state, backed by `S4DependencyDependentsSelectorChip`.
 pub fn is_ready_dependency_dependent_candidate(
-    tasks: &HashMap<String, TaskSnapshot>,
+    tasks: &HashMap<String, Arc<TaskSnapshot>>,
     upstream_task_id: &str,
     task: &TaskSnapshot,
     paused: bool,
@@ -248,7 +249,7 @@ pub fn is_ready_dependency_dependent_candidate(
         return false;
     }
     evaluate_dependency_wait_edge_in_scope(
-        tasks.get(upstream_task_id),
+        tasks.get(upstream_task_id).map(|v| v.as_ref()),
         task.dependency_requirements
             .get(upstream_task_id)
             .copied()

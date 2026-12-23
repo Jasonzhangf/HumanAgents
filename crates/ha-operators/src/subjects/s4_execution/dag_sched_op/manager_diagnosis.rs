@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,7 +57,7 @@ pub struct ManagerScopeDiagnosis {
 /// 3. Rank runnable/resumable tasks by DAG bottleneck score and FIFO order.
 /// 4. Select runnable tasks up to `available_slots`; path suggestions do not imply dependencies.
 pub fn diagnose_manager_scope(
-    tasks: &HashMap<String, TaskSnapshot>,
+    tasks: &HashMap<String, Arc<TaskSnapshot>>,
     active_ids: &HashSet<String>,
     queued_ids: &HashSet<String>,
     available_slots: usize,
@@ -161,9 +162,9 @@ pub fn diagnose_manager_scope(
             .filter_map(|d| {
                 let req = snap.dependency_requirements.get(d).copied().unwrap_or_default();
                 let dep_opt = tasks.get(d);
-                let plan = evaluate_dependency_wait_edge_in_scope(dep_opt, req, tasks).ok()?;
+                let plan = evaluate_dependency_wait_edge_in_scope(dep_opt.map(|v| v.as_ref()), req, tasks).ok()?;
                 if plan.readiness == DependencyReadiness::Failed {
-                    let owner = resolve_dependency_recovery_owner(dep_opt, snap)
+                    let owner = resolve_dependency_recovery_owner(dep_opt.map(|v| v.as_ref()), snap)
                         .map(|(_, k)| k)
                         .unwrap_or_else(|_| ha_types::DEFAULT_CEO_AGENT_KEY.to_string());
                     Some((d.clone(), plan.wait_reason, owner))
@@ -219,13 +220,13 @@ pub fn diagnose_manager_scope(
         if is_runnable_status && !is_active {
             let deps_ok = snap.depends_on.iter().all(|d| {
                 let req = snap.dependency_requirements.get(d).copied().unwrap_or_default();
-                evaluate_dependency_wait_edge_in_scope(tasks.get(d), req, tasks)
+                evaluate_dependency_wait_edge_in_scope(tasks.get(d).map(|v| v.as_ref()), req, tasks)
                     .map(|plan| plan.readiness == DependencyReadiness::Satisfied)
                     .unwrap_or(false)
             });
             if deps_ok {
                 let score = bottleneck_score(&snap.task_id, tasks);
-                runnable_candidates.push((score, snap.created_at.clone(), snap.clone()));
+                runnable_candidates.push((score, snap.created_at.clone(), snap.as_ref().clone()));
             }
         }
     }

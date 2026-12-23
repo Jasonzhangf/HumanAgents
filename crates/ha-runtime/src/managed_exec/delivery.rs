@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 
 impl KernelRuntime {
@@ -132,7 +133,7 @@ impl KernelRuntime {
 
         let base_snap = match cached_snap {
             Some(s) => Some(s),
-            None => self.store.rebuild_task_snapshot(task_id),
+            None => self.store.rebuild_task_snapshot(task_id).map(Arc::new),
         };
         let task_terminal_or_archived = base_snap.as_ref().is_none_or(|s| {
             s.archived || s.stage == Some(TaskStage::Closed) || s.status.is_terminal()
@@ -312,7 +313,7 @@ impl KernelRuntime {
                                             }
                                         }
                                         Ok(None) => {
-                                            st.tasks.insert(task_id.to_string(), fresh_after_input);
+                                            st.tasks.insert(task_id.to_string(), Arc::new(fresh_after_input));
                                         }
                                         Err(err) => {
                                             eprintln!(
@@ -322,14 +323,14 @@ impl KernelRuntime {
                                         }
                                     }
                                 } else {
-                                    st.tasks.insert(task_id.to_string(), fresh_after_input);
+                                    st.tasks.insert(task_id.to_string(), Arc::new(fresh_after_input));
                                 }
                             } else {
                                 let prev_waiting = st
                                     .tasks
                                     .get(task_id)
                                     .is_some_and(|s| s.status == TaskStatus::Waiting);
-                                st.tasks.insert(task_id.to_string(), fresh_after_input);
+                                st.tasks.insert(task_id.to_string(), Arc::new(fresh_after_input));
                                 if now_active
                                     || (action == ManagedExecDeliveryAction::DeliverMidturnInput
                                         && prev_waiting)

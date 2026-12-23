@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use crate::KernelRuntime;
 use ha_operators::context_op::build_history_window;
 use serde_json::{json, Value};
@@ -31,7 +32,7 @@ impl KernelRuntime {
         self.store
             .append(&self.store.journal_path(task_id), "checkpoint.edited", m)?;
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+            self.write_state().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
         }
         self.broadcast_update(
             "task.updated",
@@ -55,7 +56,7 @@ impl KernelRuntime {
         self.store
             .append(&self.store.journal_path(task_id), "checkpoint.removed", m)?;
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+            self.write_state().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
         }
         self.broadcast_update(
             "task.updated",

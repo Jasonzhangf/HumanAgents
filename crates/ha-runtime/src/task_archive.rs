@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use crate::{KernelRuntime, ProjectedTask};
 use ha_operators::subjects::s4_archive_dag_settlement::{
     build_evicted_task_summary_record, classify_heavy_task_blob_priority,
@@ -208,7 +209,7 @@ impl KernelRuntime {
             }
             let (exec_txs, exec_changed) = {
                 let mut st = self.write_state();
-                st.tasks.insert(task_id.to_string(), rebuilt);
+                st.tasks.insert(task_id.to_string(), Arc::new(rebuilt));
                 if archived {
                     Self::prune_terminal_task_maps_in_state(&mut st, task_id);
                     Self::cancel_managed_exec_for_task_in_state(
@@ -273,7 +274,7 @@ impl KernelRuntime {
         self.store
             .append(&self.store.journal_path(task_id), "task.plan_updated", data)?;
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+            self.write_state().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
         }
         self.broadcast_update("task.updated", json!({ "taskId": task_id, "planUpdated": true }));
         if any_done {
@@ -307,7 +308,7 @@ impl KernelRuntime {
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
                     .tasks
-                    .insert(task_id.to_string(), rebuilt);
+                    .insert(task_id.to_string(), Arc::new(rebuilt));
             }
         }
     }
@@ -431,7 +432,7 @@ impl KernelRuntime {
                 note,
                 effective_delivery,
             )?;
-            st.tasks.insert(task_id.to_string(), closed.clone());
+            st.tasks.insert(task_id.to_string(), Arc::new(closed.clone()));
             closed_for_notify = closed;
             st.queue.retain(|id| id != task_id);
             st.pending_requeue.remove(task_id);

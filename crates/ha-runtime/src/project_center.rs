@@ -346,7 +346,7 @@ impl KernelRuntime {
                     total_managed_projects,
                 )
             } else {
-                let mut matched_snaps: Vec<&TaskSnapshot> = matching.collect();
+                let mut matched_snaps: Vec<&TaskSnapshot> = matching.map(|v| v.as_ref()).collect();
                 matched_snaps.sort_by(|a, b| a.task_id.cmp(&b.task_id));
 
                 let hint_root_id = if need_board {

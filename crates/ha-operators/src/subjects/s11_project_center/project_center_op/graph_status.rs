@@ -1,3 +1,4 @@
+use std::sync::Arc;
 // @chip:circuit-pure
 use super::*;
 
@@ -485,7 +486,7 @@ pub(crate) fn evaluate_downstream_awaits_upstream(
 /// Leaders continue to surface live `dead_producer` alerts while coordinating.
 pub fn has_terminated_ancestor(
     s: &ha_types::TaskSnapshot,
-    snaps_by_id: &HashMap<String, ha_types::TaskSnapshot>,
+    snaps_by_id: &HashMap<String, Arc<ha_types::TaskSnapshot>>,
 ) -> bool {
     let mut visited = HashSet::new();
     let mut cur_parent = s.parent_task_id.as_deref();
@@ -538,7 +539,7 @@ fn build_downstream_awaits_facts(
 /// failed, or stopped ancestor tree no longer surface as live dead-producer bottlenecks.
 pub fn downstream_awaits_upstream_in_scope(
     s: &ha_types::TaskSnapshot,
-    snaps_by_id: &HashMap<String, ha_types::TaskSnapshot>,
+    snaps_by_id: &HashMap<String, Arc<ha_types::TaskSnapshot>>,
 ) -> bool {
     let anc_done = has_terminated_ancestor(s, snaps_by_id);
     evaluate_downstream_awaits_upstream(build_downstream_awaits_facts(s, anc_done)).unwrap_or(false)

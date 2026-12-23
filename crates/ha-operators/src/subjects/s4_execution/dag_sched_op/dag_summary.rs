@@ -1,7 +1,8 @@
+use std::sync::Arc;
 use super::*;
 
 /// Computes direct + transitive downstream dependent count for `task_id` (bottleneck priority weight).
-pub fn bottleneck_score(task_id: &str, tasks: &HashMap<String, TaskSnapshot>) -> usize {
+pub fn bottleneck_score(task_id: &str, tasks: &HashMap<String, Arc<TaskSnapshot>>) -> usize {
     let mut rev: HashMap<&str, Vec<&str>> = HashMap::new();
     for (id, snap) in tasks {
         if matches!(snap.status, TaskStatus::Succeeded) {
@@ -33,7 +34,7 @@ pub fn bottleneck_score(task_id: &str, tasks: &HashMap<String, TaskSnapshot>) ->
 
 /// Computes a lightweight DAG summary: ready tasks, active tasks, bottleneck rankings,
 /// and upstream dependency failures.
-pub fn summarize_dag_state(tasks: &HashMap<String, TaskSnapshot>, active_ids: &HashSet<String>) -> DagSummary {
+pub fn summarize_dag_state(tasks: &HashMap<String, Arc<TaskSnapshot>>, active_ids: &HashSet<String>) -> DagSummary {
     let mut ready_ids = Vec::new();
     let mut bottlenecks = Vec::new();
     let mut blocked_by_failure = Vec::new();
@@ -57,7 +58,7 @@ pub fn summarize_dag_state(tasks: &HashMap<String, TaskSnapshot>, active_ids: &H
                 .iter()
                 .filter(|d| {
                     let req = snap.dependency_requirements.get(*d).copied().unwrap_or_default();
-                    evaluate_dependency_wait_edge_in_scope(tasks.get(*d), req, tasks)
+                    evaluate_dependency_wait_edge_in_scope(tasks.get(*d).map(|v| v.as_ref()), req, tasks)
                         .map(|plan| plan.readiness == DependencyReadiness::Failed)
                         .unwrap_or(true)
                 })
@@ -73,7 +74,7 @@ pub fn summarize_dag_state(tasks: &HashMap<String, TaskSnapshot>, active_ids: &H
             }
             let deps_ok = snap.depends_on.iter().all(|d| {
                 let req = snap.dependency_requirements.get(d).copied().unwrap_or_default();
-                evaluate_dependency_wait_edge_in_scope(tasks.get(d), req, tasks)
+                evaluate_dependency_wait_edge_in_scope(tasks.get(d).map(|v| v.as_ref()), req, tasks)
                     .map(|plan| plan.readiness == DependencyReadiness::Satisfied)
                     .unwrap_or(false)
             });

@@ -595,7 +595,8 @@ async fn run(rt: &Arc<KernelRuntime>, id: &str) -> Vec<Value> {
     let mut events = vec![];
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let event = rx.recv().await.unwrap();
+            let frame = rx.recv().await.unwrap();
+            let event: Value = serde_json::from_slice(&frame.json_bytes).unwrap();
             if event["data"]["taskId"] != id {
                 continue;
             }
@@ -923,7 +924,8 @@ exec sleep 60
     // The reason is only broadcast once, so it is captured from the start of the turn.
     let (reason_tx, reason_rx) = tokio::sync::oneshot::channel::<String>();
     let collector = tokio::spawn(async move {
-        while let Ok(event) = events.recv().await {
+        while let Ok(frame) = events.recv().await {
+            let event: Value = serde_json::from_slice(&frame.json_bytes).unwrap();
             if event["kind"] == "task.state_anomaly"
                 && event["data"]["taskId"] == target
                 && event["data"]["reason"] == "task.aborted"

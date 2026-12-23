@@ -1098,7 +1098,7 @@ fn project_dead_upstream_audit_selection(
             (dp.kind == DispatchPurposeKind::DeadUpstreamAudit
                 && dp.target_id.as_deref() == Some(pid.as_str())
                 && !dp.scope_ids.is_empty())
-            .then(|| (s, dp.scope_ids.clone()))
+            .then(|| (s.as_ref(), dp.scope_ids.clone()))
         })
         .collect();
     let order = fold::filter_rank_indices(
@@ -1289,6 +1289,7 @@ use ha_types::SubagentRole;
 mod tests {
     use super::*;
     use ha_types::{BugKind, BugProjectDispatchGateInput, TicketRecord, TicketStatus};
+    use std::sync::Arc;
     use pipeline_runtime::ontology::CompositeChip;
 
     fn mk_task(id: &str, project_id: &str, status: TaskStatus) -> TaskSnapshot {
@@ -1584,7 +1585,7 @@ mod tests {
             scope_ids: vec!["task-ds-1".to_string()],
         });
         audit.output = "可关闭清理 task-up-1".to_string();
-        tasks.insert(audit.task_id.clone(), audit);
+        tasks.insert(audit.task_id.clone(), Arc::new(audit.clone()));
 
         let mut cleanup = mk_task("task-cln-1", "p1", TaskStatus::Running);
         cleanup.stage = Some(TaskStage::Executing);
@@ -1595,7 +1596,7 @@ mod tests {
             target_id: Some("p1".to_string()),
             scope_ids: vec!["task-ds-1".to_string()],
         });
-        tasks.insert(cleanup.task_id.clone(), cleanup);
+        tasks.insert(cleanup.task_id.clone(), Arc::new(cleanup.clone()));
 
         let active_ids = HashSet::from(["task-cln-1".to_string()]);
         let ctx = DeadUpstreamAuditProjectionContext {

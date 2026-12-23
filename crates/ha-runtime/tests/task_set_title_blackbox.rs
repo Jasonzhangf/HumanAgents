@@ -108,7 +108,8 @@ async fn task_set_title_updates_root_requirement_rejects_empty_and_forbids_non_m
     assert_eq!(rebuilt.title, "统一会话输入块与语义命名");
 
     let mut saw_task_updated = false;
-    while let Ok(ev) = rx.try_recv() {
+    while let Ok(frame) = rx.try_recv() {
+        let ev: Value = serde_json::from_slice(&frame.json_bytes).unwrap();
         if ev.get("kind").and_then(Value::as_str) == Some("task.updated")
             && ev.pointer("/data/taskId").and_then(Value::as_str) == Some(tid.as_str())
         {

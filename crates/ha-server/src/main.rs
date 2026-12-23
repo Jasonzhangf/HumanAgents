@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const CLI_USAGE: &str = "Usage: humanagent-rs <serve|acp|doctor|projects|status|send|history|bug <list|create|update|close|reopen>|bugs|daemon <install|status|restart|uninstall|releases|upgrade|rollback>> [--url URL] [--port N] [--project ID|NAME] [--message TEXT] [--stdin] [--wait] [--timeout SECS] [--limit N] [--json]";
+const CLI_USAGE: &str = "Usage: humanagent-rs <serve|acp|compact|doctor|projects|status|send|history|bug <list|create|update|close|reopen>|bugs|daemon <install|status|restart|uninstall|releases|upgrade|rollback>> [--url URL] [--port N] [--project ID|NAME] [--message TEXT] [--stdin] [--wait] [--timeout SECS] [--limit N] [--json]";
 
 fn read_arg(args: &[String], flag: &str) -> Option<String> {
     args.iter()
@@ -23,6 +23,7 @@ enum ServerCliAction {
     ClientProxy,
     ProbeTcc,
     DryrunCache,
+    Compact,
     Doctor,
     Daemon,
     Acp,
@@ -37,6 +38,7 @@ const SERVER_CLI_COMMAND_TABLE: &[(&[&str], ServerCliAction)] = &[
     ),
     (&["probe-tcc"], ServerCliAction::ProbeTcc),
     (&["dryrun-cache"], ServerCliAction::DryrunCache),
+    (&["compact"], ServerCliAction::Compact),
     (&["doctor"], ServerCliAction::Doctor),
     (&["daemon"], ServerCliAction::Daemon),
     (&["acp"], ServerCliAction::Acp),
@@ -512,6 +514,36 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
             }
         });
     }
+    {
+        let compact_data_root = cfg.data_root.clone();
+        tokio::spawn(async move {
+            // Low-peak daily maintenance: first pass after 6h, then every 24h.
+            tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+            loop {
+                let root = compact_data_root.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    ha_runtime::compactor::compact_data_root(&root, 7, None, false)
+                })
+                .await;
+                match result {
+                    Ok(Ok(report)) => {
+                        eprintln!(
+                            "[compactor] daily compaction finished: tasks_packed={} tickets {}=>{} bugs {}=>{} bytes_saved~{}",
+                            report.tasks_packed,
+                            report.tickets_before_lines,
+                            report.tickets_after_lines,
+                            report.bugs_before_lines,
+                            report.bugs_after_lines,
+                            report.bytes_saved_estimate
+                        );
+                    }
+                    Ok(Err(err)) => eprintln!("[compactor] daily compaction failed: {err}"),
+                    Err(err) => eprintln!("[compactor] daily compaction join failed: {err}"),
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(24 * 3600)).await;
+            }
+        });
+    }
     let qqbot_port = cfg.port;
     let effective_ui_root = if cfg.headless { None } else { Some(ui_root) };
     let app = build_router_with_options(Arc::clone(&runtime), effective_ui_root, Arc::new(AllowAllPolicy));
@@ -639,11 +671,32 @@ async fn async_main(args: Vec<String>) {
             println!("{}", ha_server::daemon::probe_tcc_in_current_process())
         }
         ServerCliAction::DryrunCache => run_dryrun_cache(&args),
-        action @ (ServerCliAction::Doctor
+        action @ (ServerCliAction::Compact
+        | ServerCliAction::Doctor
         | ServerCliAction::Daemon
         | ServerCliAction::Acp
         | ServerCliAction::Serve) => {
             let cfg = resolve_kernel_config(Some(ha_server::cli_client::parse_cli_config_overrides(&args)));
+            if action == ServerCliAction::Compact {
+                let root = read_arg(&args, "--data-root")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| cfg.data_root.clone());
+                let days = read_arg(&args, "--days")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(7);
+                let offload = read_arg(&args, "--offload-dir").map(PathBuf::from);
+                let dry_run = args.iter().any(|a| a == "--dry-run");
+                match ha_runtime::compactor::compact_data_root(&root, days, offload.as_deref(), dry_run) {
+                    Ok(report) => {
+                        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+                    }
+                    Err(err) => {
+                        eprintln!("compact error: {err}");
+                        std::process::exit(1);
+                    }
+                }
+                return;
+            }
             if action == ServerCliAction::Doctor {
                 println!("{}", serde_json::to_string_pretty(&cfg).unwrap_or_default());
                 return;

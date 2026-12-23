@@ -2,6 +2,7 @@
 //! - `S4TaskCloseTurn` (`close_turn.rs`)
 //! - `S8DesignDeliverablePlan` & `S8DesignRoundSettlement` (`s8_design_lifecycle.rs`)
 //! - `S5ExplicitSessionConclusionPlan`, `S5TicketDeliveryAcceptancePlan`, `S5CascadeCloseChildrenPlan` (`s5_terminal_review_plan.rs`)
+use std::sync::Arc;
 
 use ha_operators::fsm::DesignOp;
 use ha_operators::review_op::{
@@ -379,8 +380,8 @@ fn z2a_s5_terminal_review_plan_preserves_wire_tables_and_three_circuits() {
     child.parent_task_id = Some("t-root".into());
     child.stage = Some(TaskStage::ReadyForReview);
     let tasks = HashMap::from([
-        ("t-root".to_string(), root.clone()),
-        ("t-child".to_string(), child),
+        ("t-root".to_string(), Arc::new(root.clone())),
+        ("t-child".to_string(), Arc::new(child)),
     ]);
     let conclusion = s5_explicit_session_conclusion_plan()
         .run(

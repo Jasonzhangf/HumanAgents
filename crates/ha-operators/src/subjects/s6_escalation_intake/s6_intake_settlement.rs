@@ -10,6 +10,7 @@
 //! - Pure intake prompt assembly, context-reference folding, fake-provider classification,
 //!   1-round JSON repair trigger table, and timeout backoff calculation.
 
+use std::sync::Arc;
 use crate::context_op::layers::{INTAKE_CHARS, INTAKE_RECENT, INTAKE_TASKS};
 use crate::escalation_op::HUMAN_APPROVAL_BRIEF_FIELDS_TABLE;
 use crate::fsm::lookup_scope_visibility;
@@ -765,7 +766,7 @@ const INTAKE_REPAIR_TRIGGER_TABLE: &[IntakeRepairTriggerRule] = &[
 pub fn evaluate_intake_repair_need(
     agent: Option<&CanonicalAgentKey>,
     parsed: &IntakeParseResult,
-    tasks: &HashMap<String, TaskSnapshot>,
+    tasks: &HashMap<String, Arc<TaskSnapshot>>,
 ) -> Option<&'static str> {
     let is_invalid = cmp::eq(
         decision_rejected(&parsed.decision),
@@ -839,7 +840,7 @@ const INTAKE_SETTLEMENT_META_TABLE: &[IntakeSettlementMetaRule] = &[
 
 /// Read-only context supplied to `S6IntakeSettlement`.
 pub struct IntakeSettlementContext<'a> {
-    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub tasks: &'a HashMap<String, Arc<TaskSnapshot>>,
     pub project_cwds: &'a HashMap<String, String>,
     pub is_active_ceo_node: bool,
     pub is_fake_provider: bool,
@@ -968,7 +969,7 @@ fn authorize_intake_settlement(
     authorize_intake(
         &req.agent,
         &req.parsed.decision,
-        matched_task,
+        matched_task.map(|v| v.as_ref()),
         target_project_cwd.is_some(),
         ctx.is_active_ceo_node,
     )
@@ -1582,7 +1583,7 @@ mod tests {
         let mut tasks = HashMap::new();
         tasks.insert(
             "t-imp".into(),
-            sample_task("t-imp", "proj-a", &imp_key, TaskStatus::Running),
+            Arc::new(sample_task("t-imp", "proj-a", &imp_key, TaskStatus::Running)),
         );
         let mut cwds = HashMap::new();
         cwds.insert("proj-a".into(), "/tmp/proj-a".into());

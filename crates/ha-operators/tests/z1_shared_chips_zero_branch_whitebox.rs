@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use ha_operators::shared_chips::{
     actor_project_attribution_chip, eval_shared_time_window, s4_timer_wake_settlement_chip,
     s5_tool_batch_budget_and_file_change_chip,
@@ -160,8 +161,8 @@ fn whitebox_z1_all_13_shared_chips_circuits_preserve_exact_semantics() {
     child_snap.parent_task_id = Some("root".into());
     child_snap.stage = Some(TaskStage::Closed);
     let mut tasks = HashMap::new();
-    tasks.insert("root".into(), root_snap);
-    tasks.insert("child".into(), child_snap);
+    tasks.insert("root".into(), Arc::new(root_snap));
+    tasks.insert("child".into(), Arc::new(child_snap));
 
     let term_walk = task_ancestry_walker_chip()
         .run(
@@ -339,10 +340,10 @@ fn whitebox_z1_all_13_shared_chips_circuits_preserve_exact_semantics() {
         "task-up".into(),
         DependencyRequirement::LegacySuccess,
     )]);
-    let tasks: HashMap<String, TaskSnapshot> = HashMap::from([
-        ("task-up".into(), upstream),
-        ("task-dw-ready".into(), ready_downstream),
-        ("task-dw-running".into(), waiting_downstream),
+    let tasks: HashMap<String, Arc<TaskSnapshot>> = HashMap::from([
+        ("task-up".into(), Arc::new(upstream)),
+        ("task-dw-ready".into(), Arc::new(ready_downstream)),
+        ("task-dw-running".into(), Arc::new(waiting_downstream)),
     ]);
     assert!(is_ready_dependency_dependent_candidate(
         &tasks,

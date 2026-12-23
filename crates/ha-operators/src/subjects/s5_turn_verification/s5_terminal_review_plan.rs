@@ -14,6 +14,7 @@
 //! 3. `S5CascadeCloseChildrenPlan`:
 //!    `L0DagCascade -> SimulateBottomUpCascadeSettlement`
 
+use std::sync::Arc;
 use crate::dag_sched_op::{
     evaluate_parent_close_child_settlement, ParentCloseChildSettlementAction,
     ParentCloseChildSettlementFacts,
@@ -107,7 +108,7 @@ pub fn is_registered_agent_in_keys_pure(
 
 /// Walks `parent_task_id` chain up to `policy.root_chain_max_hops` hops (cycle-safe) to locate root task ID.
 pub fn resolve_root_task_id_pure(
-    tasks: &HashMap<String, TaskSnapshot>,
+    tasks: &HashMap<String, Arc<TaskSnapshot>>,
     task_id: &str,
     policy: &TerminalReviewPolicyTable,
 ) -> String {
@@ -324,7 +325,7 @@ fn is_task_running_or_queued_or_live(
 /// Transitive cycle-safe live non-closed descendant collector (`parentTaskId` BFS), optionally
 /// treating tasks in `simulated_closed` as already closed and dequeued.
 pub fn collect_live_descendant_ids_with_closed_pure(
-    tasks: &HashMap<String, TaskSnapshot>,
+    tasks: &HashMap<String, Arc<TaskSnapshot>>,
     active: &HashSet<String>,
     queue: &VecDeque<String>,
     simulated_closed: &HashSet<String>,
@@ -342,6 +343,7 @@ pub fn collect_live_descendant_ids_with_closed_pure(
                     cmp::eq(t.parent_task_id.as_deref(), Some(pid.as_str())),
                 )
             })
+            .map(|t| t.as_ref())
             .collect();
         for t in matching_children {
             let newly_visited = visited.insert(t.task_id.clone());
@@ -371,7 +373,7 @@ pub fn collect_live_descendant_ids_with_closed_pure(
 
 /// Transitive cycle-safe live non-closed descendant collector.
 pub fn collect_live_descendant_ids_pure(
-    tasks: &HashMap<String, TaskSnapshot>,
+    tasks: &HashMap<String, Arc<TaskSnapshot>>,
     active: &HashSet<String>,
     queue: &VecDeque<String>,
     parent_task_id: &str,
@@ -382,7 +384,7 @@ pub fn collect_live_descendant_ids_pure(
 
 /// Pure check whether an outgoing `TicketRecord` is still live given runtime task/queue state.
 pub fn is_outgoing_ticket_still_live_pure(
-    tasks: &HashMap<String, TaskSnapshot>,
+    tasks: &HashMap<String, Arc<TaskSnapshot>>,
     active: &HashSet<String>,
     queue: &VecDeque<String>,
     t: &TicketRecord,
@@ -403,7 +405,7 @@ pub fn is_outgoing_ticket_still_live_pure(
 
 /// Pure collector for live top-level peer tasks delegated by a shared main session task.
 pub fn collect_live_delegated_peer_ids_pure(
-    tasks: &HashMap<String, TaskSnapshot>,
+    tasks: &HashMap<String, Arc<TaskSnapshot>>,
     active: &HashSet<String>,
     queue: &VecDeque<String>,
     session: &TaskSnapshot,
@@ -456,7 +458,7 @@ pub struct ExplicitConclusionPlanRequest {
 /// Read-only context for `S5ExplicitSessionConclusionPlan`.
 pub struct ExplicitConclusionPlanContext<'a> {
     pub snap: &'a TaskSnapshot,
-    pub all_tasks: &'a HashMap<String, TaskSnapshot>,
+    pub all_tasks: &'a HashMap<String, Arc<TaskSnapshot>>,
     pub registered_agents: &'a HashSet<String>,
     pub origin_initiator_key: &'a str,
     pub explicit_outcome: Option<&'a str>,
@@ -493,7 +495,7 @@ pub fn resolve_default_conclusion_outcome(status: TaskStatus) -> &'static str {
 /// Checks whether `snap`'s parent task is currently live (blocking top-level session conclusion).
 pub fn is_parent_live_for_conclusion(
     snap: &TaskSnapshot,
-    all_tasks: &HashMap<String, TaskSnapshot>,
+    all_tasks: &HashMap<String, Arc<TaskSnapshot>>,
 ) -> bool {
     snap.parent_task_id
         .as_deref()
@@ -612,7 +614,7 @@ fn synthesize_explicit_conclusion_payload(
             let (task_title, task_outcome, delivery_outcome, conclusion_summary, delegated_steps) =
                 build_task_conclusion_fields(
                     ctx.snap,
-                    ctx.all_tasks.values(),
+                    ctx.all_tasks.values().map(|v| v.as_ref()),
                     outcome,
                     Some(ctx.summary),
                 );
@@ -967,7 +969,7 @@ pub struct CascadeCloseRequest {
 pub struct CascadeCloseContext<'a> {
     pub parent_task_id: &'a str,
     pub parent_outcome: &'a str,
-    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub tasks: &'a HashMap<String, Arc<TaskSnapshot>>,
     pub active: &'a HashSet<String>,
     pub queue: &'a VecDeque<String>,
 }
@@ -1126,6 +1128,7 @@ fn order_cascade_close_descendants(
                         cmp::eq(t.parent_task_id.as_deref(), Some(pid.as_str())),
                     )
                 })
+                .map(|t| t.as_ref())
                 .collect();
             for t in direct {
                 let newly_visited = visited.insert(t.task_id.clone());
@@ -1334,8 +1337,8 @@ mod tests {
         worker.subagent_role = Some(SubagentRole::Worker);
 
         let tasks = HashMap::from([
-            ("t-root".to_string(), root.clone()),
-            ("t-worker".to_string(), worker.clone()),
+            ("t-root".to_string(), Arc::new(root.clone())),
+            ("t-worker".to_string(), Arc::new(worker.clone())),
         ]);
         let reg = HashSet::from(["proj-a:explicit".to_string()]);
 
@@ -1413,9 +1416,9 @@ mod tests {
             TaskStatus::ReadyForReview,
         );
         let tasks = HashMap::from([
-            ("t-root".to_string(), root),
-            ("t-mid".to_string(), mid),
-            ("t-leaf".to_string(), leaf),
+            ("t-root".to_string(), Arc::new(root)),
+            ("t-mid".to_string(), Arc::new(mid)),
+            ("t-leaf".to_string(), Arc::new(leaf)),
         ]);
         let active = HashSet::new();
         let queue = VecDeque::new();
@@ -1470,10 +1473,10 @@ mod tests {
         unrelated_running.creator_id = Some("proj-a:explicit".into());
 
         let tasks = HashMap::from([
-            ("t-explicit".to_string(), root),
-            ("t-implicit-done".to_string(), detached_done),
-            ("t-subworker-done".to_string(), detached_sub),
-            ("t-parallel-running".to_string(), unrelated_running),
+            ("t-explicit".to_string(), Arc::new(root)),
+            ("t-implicit-done".to_string(), Arc::new(detached_done)),
+            ("t-subworker-done".to_string(), Arc::new(detached_sub)),
+            ("t-parallel-running".to_string(), Arc::new(unrelated_running)),
         ]);
         let active = HashSet::from(["t-parallel-running".to_string()]);
         let queue = VecDeque::new();
@@ -1498,7 +1501,7 @@ mod tests {
 
         let mut unreviewed_map = tasks.clone();
         if let Some(t) = unreviewed_map.get_mut("t-implicit-done") {
-            t.delivery_outcome = Some(DeliveryOutcome::ExecutedPendingReview);
+            Arc::make_mut(t).delivery_outcome = Some(DeliveryOutcome::ExecutedPendingReview);
         }
         let ctx_unreviewed = CascadeCloseContext {
             parent_task_id: "t-explicit",
@@ -1605,9 +1608,9 @@ mod tests {
         let t1 = sample_task("t1", Some("t0"), "proj:implicit", TaskStatus::Running);
         let t2 = sample_task("t2", Some("t1"), "proj:implicit", TaskStatus::Running);
         let tasks = HashMap::from([
-            ("t0".to_string(), t0),
-            ("t1".to_string(), t1),
-            ("t2".to_string(), t2),
+            ("t0".to_string(), Arc::new(t0)),
+            ("t1".to_string(), Arc::new(t1)),
+            ("t2".to_string(), Arc::new(t2)),
         ]);
         let custom = TerminalReviewPolicyTable {
             root_chain_max_hops: 1,

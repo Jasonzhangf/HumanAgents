@@ -1,4 +1,5 @@
 //! Dead-upstream audit dispatch (read-only Auditor task reuse/spawn).
+use std::sync::Arc;
 use super::*;
 
 fn dead_upstream_dispatch_response(

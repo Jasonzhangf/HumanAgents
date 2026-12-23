@@ -240,7 +240,7 @@ pub(super) fn enforce_breaker_lineage_and_directive(
                 ctx.caller_task_id,
                 reviewed_version,
                 &depends_on,
-                ctx.tasks.values(),
+                ctx.tasks.values().map(|v| v.as_ref()),
             );
             effective_directive.push_str(&format!("\n{evidence}"));
             Ok(())
