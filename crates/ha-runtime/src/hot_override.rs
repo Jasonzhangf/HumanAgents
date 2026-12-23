@@ -1581,10 +1581,31 @@ impl KernelRuntime {
         let reg = self.load_hot_override_registry()?;
         let watched = self.load_watched_evolution_targets()?;
 
-        match action {
-            "summary" => {
-                let k = kind.ok_or_else(|| "action='summary' requires `kind`".to_string())?;
-                let target_id = id.ok_or_else(|| "action='summary' requires `id`".to_string())?;
+        let route = ha_operators::tool_action_tables::resolve_hot_override_telemetry_action(action)?;
+        let required_kind = if route.requires_kind {
+            Some(kind.ok_or_else(|| {
+                route
+                    .missing_kind_error
+                    .expect("telemetry action rows requiring kind must declare missing_kind_error")
+                    .to_string()
+            })?)
+        } else {
+            None
+        };
+        let required_id = if route.requires_id {
+            Some(id.ok_or_else(|| {
+                route
+                    .missing_id_error
+                    .expect("telemetry action rows requiring id must declare missing_id_error")
+                    .to_string()
+            })?)
+        } else {
+            None
+        };
+        match route.action {
+            ha_operators::tool_action_tables::HotOverrideTelemetryAction::Summary => {
+                let k = required_kind.expect("telemetry summary row declares required kind");
+                let target_id = required_id.expect("telemetry summary row declares required id");
                 validate_override_slug(target_id)?;
                 let key = HotOverrideEntryState::asset_key(k, target_id);
                 let cb = reg
@@ -1610,7 +1631,7 @@ impl KernelRuntime {
                 );
                 Ok(json!({ "ok": true, "summary": summary }))
             }
-            "samples" => {
+            ha_operators::tool_action_tables::HotOverrideTelemetryAction::Samples => {
                 let mut filtered: Vec<&OverrideTelemetryRecord> = records
                     .iter()
                     .filter(|r| r.ts_ms >= since_ms)
@@ -1622,7 +1643,7 @@ impl KernelRuntime {
                 filtered.truncate(limit.clamp(1, 200));
                 Ok(json!({ "ok": true, "samples": filtered }))
             }
-            "audit_watched" => {
+            ha_operators::tool_action_tables::HotOverrideTelemetryAction::AuditWatched => {
                 let mut verdicts = Vec::new();
                 for wt in &watched.targets {
                     let key = HotOverrideEntryState::asset_key(wt.kind, &wt.id);
@@ -1657,7 +1678,6 @@ impl KernelRuntime {
                     "verdicts": verdicts,
                 }))
             }
-            other => Err(format!("unsupported telemetry action `{other}`")),
         }
     }
 
@@ -1702,11 +1722,26 @@ impl KernelRuntime {
             validate_override_slug(id)?;
             Ok(id.to_string())
         };
-        match action {
-            "list" => Ok(self.hot_override_status_json()),
-            "inspect" => {
-                let kind = parse_kind()?;
-                let id = resolve_id()?;
+        let route = ha_operators::tool_action_tables::resolve_hot_override_manage_action(action)?;
+        let resolved_kind = if route.requires_kind {
+            Some(parse_kind()?)
+        } else {
+            None
+        };
+        let resolved_id = if route.requires_id {
+            Some(resolve_id()?)
+        } else {
+            None
+        };
+        match route.action {
+            ha_operators::tool_action_tables::HotOverrideManageAction::List => {
+                Ok(self.hot_override_status_json())
+            }
+            ha_operators::tool_action_tables::HotOverrideManageAction::Inspect => {
+                let kind = resolved_kind.expect("manage action table row declares required kind");
+                let id = resolved_id
+                    .clone()
+                    .expect("manage action table row declares required id");
                 let reg = self.load_hot_override_registry()?;
                 let key = HotOverrideEntryState::asset_key(kind, &id);
                 let asset_dir = self.hot_override_asset_dir(kind, &id)?;
@@ -1721,9 +1756,11 @@ impl KernelRuntime {
                     "repoSourcePathHint": builtin_source_hint(kind, &id),
                 }))
             }
-            "stage_candidate" => {
-                let kind = parse_kind()?;
-                let id = resolve_id()?;
+            ha_operators::tool_action_tables::HotOverrideManageAction::StageCandidate => {
+                let kind = resolved_kind.expect("manage action table row declares required kind");
+                let id = resolved_id
+                    .clone()
+                    .expect("manage action table row declares required id");
                 let mode = body.get("mode").and_then(Value::as_str).and_then(PromptOverrideMode::parse);
                 let content = body.get("content").and_then(Value::as_str).map(ToString::to_string);
                 let manifest = match body.get("manifest") {
@@ -1774,9 +1811,11 @@ impl KernelRuntime {
                     allow_builtin_fallback,
                 })
             }
-            "activate" => {
-                let kind = parse_kind()?;
-                let id = resolve_id()?;
+            ha_operators::tool_action_tables::HotOverrideManageAction::Activate => {
+                let kind = resolved_kind.expect("manage action table row declares required kind");
+                let id = resolved_id
+                    .clone()
+                    .expect("manage action table row declares required id");
                 let ver = body
                     .get("version")
                     .and_then(Value::as_str)
@@ -1793,9 +1832,11 @@ impl KernelRuntime {
                     .unwrap_or("activate staged candidate");
                 self.activate_staged_hot_override(kind, &id, ver, mode, allow_builtin_fallback, reason)
             }
-            "dry_run" => {
-                let kind = parse_kind()?;
-                let id = resolve_id()?;
+            ha_operators::tool_action_tables::HotOverrideManageAction::DryRun => {
+                let kind = resolved_kind.expect("manage action table row declares required kind");
+                let id = resolved_id
+                    .clone()
+                    .expect("manage action table row declares required id");
                 let ver = body.get("version").and_then(Value::as_str);
                 let mode = body
                     .get("mode")
@@ -1881,9 +1922,11 @@ impl KernelRuntime {
                     workspace_cwd,
                 )
             }
-            "stage_and_activate" => {
-                let kind = parse_kind()?;
-                let id = resolve_id()?;
+            ha_operators::tool_action_tables::HotOverrideManageAction::StageAndActivate => {
+                let kind = resolved_kind.expect("manage action table row declares required kind");
+                let id = resolved_id
+                    .clone()
+                    .expect("manage action table row declares required id");
                 let mode = body.get("mode").and_then(Value::as_str).and_then(PromptOverrideMode::parse);
                 let content = body.get("content").and_then(Value::as_str).map(ToString::to_string);
                 let manifest = match body.get("manifest") {
@@ -1934,9 +1977,11 @@ impl KernelRuntime {
                     allow_builtin_fallback,
                 })
             }
-            "rollback" => {
-                let kind = parse_kind()?;
-                let id = resolve_id()?;
+            ha_operators::tool_action_tables::HotOverrideManageAction::Rollback => {
+                let kind = resolved_kind.expect("manage action table row declares required kind");
+                let id = resolved_id
+                    .clone()
+                    .expect("manage action table row declares required id");
                 let ver = body.get("version").and_then(Value::as_str);
                 let reason = body
                     .get("reason")
@@ -1944,18 +1989,22 @@ impl KernelRuntime {
                     .unwrap_or("manual rollback");
                 self.rollback_hot_override(kind, &id, ver, reason)
             }
-            "disable" => {
-                let kind = parse_kind()?;
-                let id = resolve_id()?;
+            ha_operators::tool_action_tables::HotOverrideManageAction::Disable => {
+                let kind = resolved_kind.expect("manage action table row declares required kind");
+                let id = resolved_id
+                    .clone()
+                    .expect("manage action table row declares required id");
                 let reason = body
                     .get("reason")
                     .and_then(Value::as_str)
                     .unwrap_or("manual disable");
                 self.disable_hot_override(kind, &id, reason)
             }
-            "watch_add" => {
-                let kind = parse_kind()?;
-                let id = resolve_id()?;
+            ha_operators::tool_action_tables::HotOverrideManageAction::WatchAdd => {
+                let kind = resolved_kind.expect("manage action table row declares required kind");
+                let id = resolved_id
+                    .clone()
+                    .expect("manage action table row declares required id");
                 let _guard = self
                     .hot_override_lock
                     .lock()
@@ -1984,9 +2033,11 @@ impl KernelRuntime {
                 self.save_watched_evolution_targets(&cfg)?;
                 Ok(json!({ "ok": true, "action": "watch_add", "watchedTargets": cfg.targets }))
             }
-            "watch_remove" => {
-                let kind = parse_kind()?;
-                let id = resolve_id()?;
+            ha_operators::tool_action_tables::HotOverrideManageAction::WatchRemove => {
+                let kind = resolved_kind.expect("manage action table row declares required kind");
+                let id = resolved_id
+                    .clone()
+                    .expect("manage action table row declares required id");
                 let _guard = self
                     .hot_override_lock
                     .lock()
@@ -1996,17 +2047,18 @@ impl KernelRuntime {
                 self.save_watched_evolution_targets(&cfg)?;
                 Ok(json!({ "ok": true, "action": "watch_remove", "watchedTargets": cfg.targets }))
             }
-            "watch_list" => {
+            ha_operators::tool_action_tables::HotOverrideManageAction::WatchList => {
                 let cfg = self.load_watched_evolution_targets()?;
                 Ok(json!({ "ok": true, "watchedTargets": cfg.targets }))
             }
-            "export_graduation" => {
-                let kind = parse_kind()?;
-                let id = resolve_id()?;
+            ha_operators::tool_action_tables::HotOverrideManageAction::ExportGraduation => {
+                let kind = resolved_kind.expect("manage action table row declares required kind");
+                let id = resolved_id
+                    .clone()
+                    .expect("manage action table row declares required id");
                 let since_hours = body.get("sinceHours").and_then(Value::as_u64).unwrap_or(24);
                 self.export_override_graduation_bundle(kind, &id, since_hours)
             }
-            other => Err(format!("unsupported hot_override action `{other}`")),
         }
     }
 }
