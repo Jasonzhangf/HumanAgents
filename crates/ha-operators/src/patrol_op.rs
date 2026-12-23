@@ -35,31 +35,61 @@ pub fn resolve_timezone_offset(tz_raw: &str, reference_utc: DateTime<Utc>) -> Re
             .ok_or_else(|| format!("timezone offset out of range: {tz}"));
     }
 
-    // Standard IANA zones (with approximate US/EU DST awareness for common zones)
-    let month = reference_utc.month();
-    let is_northern_dst = (4..=10).contains(&month);
-    let secs = match tz {
-        "Asia/Shanghai" | "Asia/Chongqing" | "Asia/Hong_Kong" | "Asia/Taipei" | "Asia/Singapore" | "PRC" => 8 * 3600,
-        "Asia/Tokyo" | "Asia/Seoul" => 9 * 3600,
-        "Asia/Bangkok" | "Asia/Jakarta" => 7 * 3600,
-        "Asia/Kolkata" => 5 * 3600 + 1800,
-        "Asia/Dubai" => 4 * 3600,
-        "Australia/Sydney" => if is_northern_dst { 10 * 3600 } else { 11 * 3600 },
-        "Europe/London" => if is_northern_dst { 3600 } else { 0 },
-        "Europe/Berlin" | "Europe/Paris" | "Europe/Amsterdam" | "Europe/Zurich" => {
-            if is_northern_dst { 2 * 3600 } else { 3600 }
-        }
-        "America/Los_Angeles" | "US/Pacific" => if is_northern_dst { -7 * 3600 } else { -8 * 3600 },
-        "America/Denver" | "US/Mountain" => if is_northern_dst { -6 * 3600 } else { -7 * 3600 },
-        "America/Chicago" | "US/Central" => if is_northern_dst { -5 * 3600 } else { -6 * 3600 },
-        "America/New_York" | "US/Eastern" => if is_northern_dst { -4 * 3600 } else { -5 * 3600 },
-        _ => {
-            return Err(format!(
+    let month = reference_utc.month() as u8;
+    let row = appsdk_table_engine::find_rule(TIMEZONE_OFFSET_TABLE, |row| row.name == tz)
+        .expect("TIMEZONE_OFFSET_TABLE names must be unique")
+        .ok_or_else(|| {
+            format!(
                 "unsupported timezone '{tz}' (use e.g. Asia/Shanghai, America/Los_Angeles, America/New_York, UTC, or +08:00)"
-            ));
-        }
-    };
+            )
+        })?;
+    let secs = timezone_offset_secs(row, month);
     FixedOffset::east_opt(secs).ok_or_else(|| format!("invalid timezone offset for {tz}"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimezoneOffsetRule {
+    pub name: &'static str,
+    pub standard_offset_secs: i32,
+    pub dst_offset_secs: i32,
+    pub dst_months: Option<(u8, u8)>,
+}
+
+// @table:protocols object=TimezoneOffset module=patrol_op
+pub const TIMEZONE_OFFSET_TABLE: &[TimezoneOffsetRule] = &[
+    TimezoneOffsetRule { name: "Asia/Shanghai", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
+    TimezoneOffsetRule { name: "Asia/Chongqing", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
+    TimezoneOffsetRule { name: "Asia/Hong_Kong", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
+    TimezoneOffsetRule { name: "Asia/Taipei", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
+    TimezoneOffsetRule { name: "Asia/Singapore", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
+    TimezoneOffsetRule { name: "PRC", standard_offset_secs: 8 * 3600, dst_offset_secs: 8 * 3600, dst_months: None },
+    TimezoneOffsetRule { name: "Asia/Tokyo", standard_offset_secs: 9 * 3600, dst_offset_secs: 9 * 3600, dst_months: None },
+    TimezoneOffsetRule { name: "Asia/Seoul", standard_offset_secs: 9 * 3600, dst_offset_secs: 9 * 3600, dst_months: None },
+    TimezoneOffsetRule { name: "Asia/Bangkok", standard_offset_secs: 7 * 3600, dst_offset_secs: 7 * 3600, dst_months: None },
+    TimezoneOffsetRule { name: "Asia/Jakarta", standard_offset_secs: 7 * 3600, dst_offset_secs: 7 * 3600, dst_months: None },
+    TimezoneOffsetRule { name: "Asia/Kolkata", standard_offset_secs: 5 * 3600 + 1800, dst_offset_secs: 5 * 3600 + 1800, dst_months: None },
+    TimezoneOffsetRule { name: "Asia/Dubai", standard_offset_secs: 4 * 3600, dst_offset_secs: 4 * 3600, dst_months: None },
+    TimezoneOffsetRule { name: "Australia/Sydney", standard_offset_secs: 11 * 3600, dst_offset_secs: 10 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { name: "Europe/London", standard_offset_secs: 0, dst_offset_secs: 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { name: "Europe/Berlin", standard_offset_secs: 3600, dst_offset_secs: 2 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { name: "Europe/Paris", standard_offset_secs: 3600, dst_offset_secs: 2 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { name: "Europe/Amsterdam", standard_offset_secs: 3600, dst_offset_secs: 2 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { name: "Europe/Zurich", standard_offset_secs: 3600, dst_offset_secs: 2 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { name: "America/Los_Angeles", standard_offset_secs: -8 * 3600, dst_offset_secs: -7 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { name: "US/Pacific", standard_offset_secs: -8 * 3600, dst_offset_secs: -7 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { name: "America/Denver", standard_offset_secs: -7 * 3600, dst_offset_secs: -6 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { name: "US/Mountain", standard_offset_secs: -7 * 3600, dst_offset_secs: -6 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { name: "America/Chicago", standard_offset_secs: -6 * 3600, dst_offset_secs: -5 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { name: "US/Central", standard_offset_secs: -6 * 3600, dst_offset_secs: -5 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { name: "America/New_York", standard_offset_secs: -5 * 3600, dst_offset_secs: -4 * 3600, dst_months: Some((4, 10)) },
+    TimezoneOffsetRule { name: "US/Eastern", standard_offset_secs: -5 * 3600, dst_offset_secs: -4 * 3600, dst_months: Some((4, 10)) },
+];
+
+fn timezone_offset_secs(rule: &TimezoneOffsetRule, month: u8) -> i32 {
+    match rule.dst_months {
+        Some((start, end)) if (start..=end).contains(&month) => rule.dst_offset_secs,
+        _ => rule.standard_offset_secs,
+    }
 }
 
 fn parse_fixed_offset_secs(raw: &str) -> Option<i32> {
