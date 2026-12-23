@@ -1,0 +1,64 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch30-code-intel-lang-tables-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-CODE-INTEL-LANG-TABLES-BATCH30",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-operators/src/code_intel/engine/symbols.rs",
+    "crates/ha-operators/tests/batch30_code_intel_lang_tables_whitebox.rs",
+    "tests/release/batch30-code-intel-lang-tables.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch30_code_intel_lang_tables_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest code_intel_lang_mapping_and_filter_are_table_driven ... FAILED\ntest code_intel_language_filter_preserves_extension_and_alias_behavior ... FAILED\n\nfailures:\n\n---- code_intel_lang_mapping_and_filter_are_table_driven stdout ----\n\nthread 'code_intel_lang_mapping_and_filter_are_table_driven' (75007182) panicked at crates/ha-operators/tests/batch30_code_intel_lang_tables_whitebox.rs:8:5:\nassertion failed: symbols.contains(\"@table:protocols object=CodeIntelLangSpec module=code_intel dir=spec\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- code_intel_language_filter_preserves_extension_and_alias_behavior stdout ----\n\nthread 'code_intel_language_filter_preserves_extension_and_alias_behavior' (75007183) panicked at crates/ha-operators/tests/batch30_code_intel_lang_tables_whitebox.rs:81:5:\nassertion `left == right` failed\n  left: Number(0)\n right: 1\n\n\nfailures:\n    code_intel_lang_mapping_and_filter_are_table_driven\n    code_intel_language_filter_preserves_extension_and_alias_behavior\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-compile-gate v0.1.0 (/Volumes/extension/worktrees/humanagent/batch30-code-intel-lang-tables-20261222/crates/ha-compile-gate)\n   Compiling ha-types v0.1.0 (/Volumes/extension/worktrees/humanagent/batch30-code-intel-lang-tables-20261222/crates/ha-types)\n   Compiling ha-config v0.1.0 (/Volumes/extension/worktrees/humanagent/batch30-code-intel-lang-tables-20261222/crates/ha-config)\n   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/batch30-code-intel-lang-tables-20261222/crates/ha-operators)\n   Compiling ha-store v0.1.0 (/Volumes/extension/worktrees/humanagent/batch30-code-intel-lang-tables-20261222/crates/ha-store)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 52.72s\n     Running tests/batch30_code_intel_lang_tables_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch30_code_intel_lang_tables_whitebox-6c011065deb6624a)\nerror: test failed, to rerun pass `-p ha-operators --test batch30_code_intel_lang_tables_whitebox`\n",
+    "ran_at": "2026-12-23T03:34:44Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/batch30-code-intel-lang-tables.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "hon => parse_python(&rel, &lines),\n                Lang::Cpp => parse_cpp(&rel, &lines),\n                Lang::Markdown => (parse_markdown_headings(&rel, &lines), Vec::new()),\n                Lang::Text => (Vec::new(), Vec::new()),\n            };\n            out.push(FileData {\n                rel_path: rel,\n                lang,\n                lines,\n                decls,\n                imports,\n            });\n        }\n        out\n    }\n    \n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/batch30-code-intel-lang-tables-20261222/tests/release/batch30-code-intel-lang-tables.test.mjs:15:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n# Subtest: batch 30: strict table audit remains at zero errors/warnings\nok 2 - batch 30: strict table audit remains at zero errors/warnings\n  ---\n  duration_ms: 2246.977916\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 1\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2325.878833\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T03:34:47Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch30_code_intel_lang_tables_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest code_intel_lang_mapping_and_filter_are_table_driven ... ok\ntest code_intel_language_filter_preserves_extension_and_alias_behavior ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s\n     Running tests/batch30_code_intel_lang_tables_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch30_code_intel_lang_tables_whitebox-6c011065deb6624a)\n",
+    "ran_at": "2026-12-23T03:35:29Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/batch30-code-intel-lang-tables.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 30: code-intel language extension and filter mappings are table-driven\nok 1 - batch 30: code-intel language extension and filter mappings are table-driven\n  ---\n  duration_ms: 0.769541\n  type: 'test'\n  ...\n# Subtest: batch 30: strict table audit remains at zero errors/warnings\nok 2 - batch 30: strict table audit remains at zero errors/warnings\n  ---\n  duration_ms: 2230.7\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2307.241584\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T03:35:31Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 646,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 282,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T03:35:34Z",
+  "bug_bound_at": "2026-12-23T03:34:56Z",
+  "verified_at": "2026-12-23T03:35:34Z"
+}
