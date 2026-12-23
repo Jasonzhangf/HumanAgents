@@ -641,6 +641,63 @@ pub fn parse_and_canonicalize_mcp_resources(result: &Value) -> Vec<McpResourceIn
     resources
 }
 
+fn format_mcp_text_content_block(block: &Value) -> Option<String> {
+    block
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+fn format_mcp_resource_content_block(block: &Value) -> Option<String> {
+    let res = block.get("resource")?;
+    let uri = res.get("uri").and_then(Value::as_str).unwrap_or("");
+    Some(
+        res.get("text")
+            .and_then(Value::as_str)
+            .map_or_else(|| format!("[resource {uri}]"), |txt| format!("[resource {uri}]\n{txt}")),
+    )
+}
+
+fn format_mcp_image_content_block(block: &Value) -> Option<String> {
+    let mime = block
+        .get("mimeType")
+        .and_then(Value::as_str)
+        .unwrap_or("image/*");
+    Some(format!("[image content: {mime}]"))
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct McpContentBlockFormatRule {
+    pub block_type: &'static str,
+    pub format: fn(&Value) -> Option<String>,
+}
+
+// @table:protocols object=McpContentBlockFormat module=mcp_op
+pub const MCP_CONTENT_BLOCK_TABLE: &[McpContentBlockFormatRule] = &[
+    McpContentBlockFormatRule {
+        block_type: "text",
+        format: format_mcp_text_content_block,
+    },
+    McpContentBlockFormatRule {
+        block_type: "resource",
+        format: format_mcp_resource_content_block,
+    },
+    McpContentBlockFormatRule {
+        block_type: "image",
+        format: format_mcp_image_content_block,
+    },
+];
+
+pub fn format_mcp_content_block(block: &Value) -> Option<String> {
+    let kind = block.get("type").and_then(Value::as_str).unwrap_or("text");
+    appsdk_table_engine::find_rule(MCP_CONTENT_BLOCK_TABLE, |row| row.block_type == kind)
+        .expect("MCP_CONTENT_BLOCK_TABLE block types must be unique")
+        .map_or_else(
+            || Some(format!("[{kind}] {}", canonicalize_json_value(block.clone()))),
+            |rule| (rule.format)(block),
+        )
+}
+
 pub fn format_mcp_tool_call_result(result: &Value, max_chars: usize) -> (bool, String) {
     let is_error = result
         .get("isError")
@@ -649,33 +706,8 @@ pub fn format_mcp_tool_call_result(result: &Value, max_chars: usize) -> (bool, S
     let mut parts: Vec<String> = Vec::new();
     if let Some(content) = result.get("content").and_then(Value::as_array) {
         for block in content {
-            let kind = block.get("type").and_then(Value::as_str).unwrap_or("text");
-            match kind {
-                "text" => {
-                    if let Some(txt) = block.get("text").and_then(Value::as_str) {
-                        parts.push(txt.to_string());
-                    }
-                }
-                "resource" => {
-                    if let Some(res) = block.get("resource") {
-                        let uri = res.get("uri").and_then(Value::as_str).unwrap_or("");
-                        if let Some(txt) = res.get("text").and_then(Value::as_str) {
-                            parts.push(format!("[resource {uri}]\n{txt}"));
-                        } else {
-                            parts.push(format!("[resource {uri}]"));
-                        }
-                    }
-                }
-                "image" => {
-                    let mime = block
-                        .get("mimeType")
-                        .and_then(Value::as_str)
-                        .unwrap_or("image/*");
-                    parts.push(format!("[image content: {mime}]"));
-                }
-                other => {
-                    parts.push(format!("[{other}] {}", canonicalize_json_value(block.clone())));
-                }
+            if let Some(text) = format_mcp_content_block(block) {
+                parts.push(text);
             }
         }
     } else if !result.is_null() {
