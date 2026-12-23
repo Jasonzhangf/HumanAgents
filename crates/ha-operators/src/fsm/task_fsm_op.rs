@@ -1243,7 +1243,11 @@ pub fn format_manager_handoff_deny_message(
     reason: ManagerHandoffDenyReason,
     task_id: &str,
 ) -> String {
-    manager_handoff_deny_message_template(reason).replace("{task_id}", task_id)
+    pipeline_runtime::operators::parse_gate::render_template(
+        manager_handoff_deny_message_template(reason),
+        &[("task_id", task_id)],
+    )
+    .expect("static manager handoff deny template placeholder keys are unique")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
