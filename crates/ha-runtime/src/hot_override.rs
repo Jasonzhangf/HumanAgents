@@ -19,7 +19,7 @@ use ha_operators::runtime_policy_tables::{
     hot_override_builtin_source_hint, hot_override_kind_active_filename,
     hot_override_kind_artifact_format, hot_override_kind_builtin_diff_source,
     hot_override_kind_requires_content, hot_override_kind_requires_manifest,
-    HotOverrideArtifactFormat, HotOverrideBuiltinDiffSource,
+    render_prompt_override_prompt, HotOverrideArtifactFormat, HotOverrideBuiltinDiffSource,
 };
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{SubagentRole, ToolCall};
@@ -521,14 +521,15 @@ impl KernelRuntime {
                                 let body = raw.trim();
                                 if !body.is_empty() {
                                     let ver = &binding.version;
-                                    let rendered = match binding.mode {
-                                        PromptOverrideMode::Overlay => format!(
-                                            "{base_prompt}\n\n<!-- ha:dry-run-prompt-override:{role_id}@{ver} -->\n## Dry-Run Prompt Override (`{role_id}@{ver}`)\n{body}"
-                                        ),
-                                        PromptOverrideMode::Replace => format!(
-                                            "{IMMUTABLE_REPLACE_PROMPT_HEADER}\n<!-- ha:dry-run-prompt-override-replace:{role_id}@{ver} -->\n{body}"
-                                        ),
-                                    };
+                                    let rendered = render_prompt_override_prompt(
+                                        binding.mode,
+                                        true,
+                                        &base_prompt,
+                                        role_id,
+                                        ver,
+                                        body,
+                                        IMMUTABLE_REPLACE_PROMPT_HEADER,
+                                    );
                                     return (rendered, format!("dry_run:{ver}"));
                                 }
                             }
@@ -606,14 +607,15 @@ impl KernelRuntime {
         }
         let body = file_content.unwrap();
         let src = format!("override:{ver}");
-        let rendered = match mode {
-            PromptOverrideMode::Overlay => format!(
-                "{base_prompt}\n\n<!-- ha:hot-prompt-override:{role_id}@{ver} -->\n## Hot-Loaded Prompt Override (`{role_id}@{ver}`)\n{body}"
-            ),
-            PromptOverrideMode::Replace => format!(
-                "{IMMUTABLE_REPLACE_PROMPT_HEADER}\n<!-- ha:hot-prompt-override-replace:{role_id}@{ver} -->\n{body}"
-            ),
-        };
+        let rendered = render_prompt_override_prompt(
+            mode,
+            false,
+            &base_prompt,
+            role_id,
+            &ver,
+            &body,
+            IMMUTABLE_REPLACE_PROMPT_HEADER,
+        );
         (rendered, src)
     }
 
