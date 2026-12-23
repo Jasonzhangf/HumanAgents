@@ -160,3 +160,29 @@ fn swarm_spawn_unified_schema_exposes_role_surface_params_for_every_role() {
         }
     }
 }
+
+#[test]
+fn builtin_prompts_enforce_core_first_and_no_defensive_programming() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let core = std::fs::read_to_string(manifest_dir.join("prompts/items/core_identity.md"))
+        .expect("read core_identity.md");
+    for required in [
+        "core objective first",
+        "no defensive programming",
+        "no defensive validation",
+        "low-probability edge cases",
+        "did not ask for",
+    ] {
+        assert!(
+            core.contains(required),
+            "core_identity.md must state `{required}`"
+        );
+    }
+
+    let reviewer = std::fs::read_to_string(manifest_dir.join("prompts/items/role_reviewer.md"))
+        .expect("read role_reviewer.md");
+    assert!(
+        reviewer.contains("never reject valid core deliveries over missing defensive programming"),
+        "role_reviewer.md must forbid rejecting core deliveries over missing defensive guards"
+    );
+}
