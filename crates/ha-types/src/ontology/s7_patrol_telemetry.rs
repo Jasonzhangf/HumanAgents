@@ -1,9 +1,8 @@
 //! Strongly-typed L3 Peripheral domain ports for Subject `S7_PATROL_TELEMETRY`
-//! (Watchdog anomaly sweep and external patrol event ingestion).
+//! (external patrol event ingestion).
 
 use super::{non_empty, ProjectScopeId};
 use crate::InboxPriority;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Strongly-typed reference to one patrol sweep or external patrol source scope.
@@ -28,65 +27,6 @@ impl PatrolSweepRef {
     pub fn project(&self) -> Option<&ProjectScopeId> {
         self.project.as_ref()
     }
-}
-
-/// Ordered execution phases of the 5-phase watchdog anomaly sweep.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WatchdogSweepPhase {
-    ReconcileGlobalLedgers,
-    SweepMissingLivePoolOrphans,
-    AlertAbnormalChildrenImmediate,
-    WakeSettledChildWaves,
-    WakeReadyForReviewOwners,
-    SweepUnattendedTicketHolders,
-    PersistAndFinalizeSweep,
-}
-
-/// Ordered phase execution plan produced by `S7_WATCHDOG_SWEEP`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WatchdogSweepPhasePlan {
-    phases: Vec<WatchdogSweepPhase>,
-    pub persist_on_changes: bool,
-}
-
-impl WatchdogSweepPhasePlan {
-    pub fn new(phases: Vec<WatchdogSweepPhase>, persist_on_changes: bool) -> Result<Self, String> {
-        if phases.is_empty() {
-            return Err("watchdog sweep phase plan must contain at least one phase".to_string());
-        }
-        Ok(Self {
-            phases,
-            persist_on_changes,
-        })
-    }
-
-    pub fn phases(&self) -> &[WatchdogSweepPhase] {
-        &self.phases
-    }
-    pub fn should_persist_woken_state(
-        &self,
-        anomaly_ids: &[String],
-        woken_parents: &[String],
-        woken_reviewers: &[String],
-        woken_orphan_tickets: &[String],
-        reported_provider_error_tickets: &[String],
-    ) -> bool {
-        self.persist_on_changes
-            && (!anomaly_ids.is_empty()
-                || !woken_parents.is_empty()
-                || !woken_reviewers.is_empty()
-                || !woken_orphan_tickets.is_empty()
-                || !reported_provider_error_tickets.is_empty())
-    }
-}
-
-/// Admitted watchdog anomaly sweep plan emitted by `S7_WATCHDOG_SWEEP`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdmittedWatchdogSweep {
-    pub sweep: PatrolSweepRef,
-    pub phase_plan: WatchdogSweepPhasePlan,
-    pub include_ticket_holders: bool,
 }
 
 /// Disposition decided by `S7_PATROL_INGEST` for an incoming external patrol event snapshot.

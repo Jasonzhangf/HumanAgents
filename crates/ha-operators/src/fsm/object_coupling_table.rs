@@ -3,8 +3,7 @@
 //! Individual object FSMs (`BugFSM`, `TicketFSM`, `TaskFSM`, `BoardLane`) govern single-object
 //! transitions. THIS table governs every cross-object coupling invariant so runtime guards,
 //! backend auto-close, and API diagnostics share ONE zero-IO source of truth:
-//! 1. `OBJECT_RELATION_TABLE` — ownership, cardinality, and unidirectional cascade direction.
-//! 2. `CROSS_OBJECT_EXIT_TABLE` — exhaustive conservation rules for `task.close`,
+//! 1. `CROSS_OBJECT_EXIT_TABLE` — exhaustive conservation rules for `task.close`,
 //!    `turn.end`, `bug.close`, and `backend_dispatch` auto-close.
 //!
 //! Never patch individual exit/close handlers with ad-hoc `if` branches: update the table row here.
@@ -103,19 +102,6 @@ pub const COMM_SEND_ROUTE_TABLE: &[CommSendRouteRule] = &[
     },
 ];
 
-pub fn evaluate_comm_send_route(
-    is_cross_project: bool,
-    target_role: ConsoleAgentRole,
-    auto_fix: bool,
-) -> &'static CommSendRouteRule {
-    evaluate_comm_send_route_with_caller(
-        is_cross_project,
-        ConsoleAgentRole::Explicit,
-        target_role,
-        auto_fix,
-    )
-}
-
 pub fn evaluate_comm_send_route_with_caller(
     is_cross_project: bool,
     caller_role: ConsoleAgentRole,
@@ -142,77 +128,6 @@ pub fn evaluate_comm_send_route_with_caller(
 }
 
 pub use ha_config::{ha_ontology, HA_OBJECT_RULES, HA_RELATION_RULES};
-
-/// Read-only projection row for `GET /api/system/coupling-table` backward compatibility.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ObjectRelationRule {
-    pub id: &'static str,
-    pub from_object: &'static str,
-    pub relation: &'static str,
-    pub to_object: &'static str,
-    pub cardinality: &'static str,
-    pub cascade_direction: &'static str,
-    pub invariant: &'static str,
-}
-
-/// @table:relations object=ObjectRelation module=cross_object_lifecycle
-pub const OBJECT_RELATION_TABLE: &[ObjectRelationRule] = &[
-    ObjectRelationRule {
-        id: "bug_spawns_ticket",
-        from_object: "Bug",
-        relation: "spawns",
-        to_object: "Ticket",
-        cardinality: "0..* -> 0..*",
-        cascade_direction: "Ticket -> Bug (reconcile)",
-        invariant: "Bug/Feature 仅负责业务档案（允许仅登记无 Ticket，或同项目免 Ticket 直接由 Task 承接）；存在活跃 Ticket 时禁止直接关闭 Bug",
-    },
-    ObjectRelationRule {
-        id: "task_tracks_bug",
-        from_object: "Task",
-        relation: "tracks_archive",
-        to_object: "Bug",
-        cardinality: "0..* -> 0..*",
-        cascade_direction: "Task -> Bug (verified delivery evidence)",
-        invariant: "无票工程任务直接通过 task.created 持久化 bugIds 关联业务档案，不依赖合成 Ticket 或最近 N 条日志扫描",
-    },
-    ObjectRelationRule {
-        id: "ticket_carried_by_task",
-        from_object: "Ticket",
-        relation: "carried_by",
-        to_object: "Task",
-        cardinality: "0..1 active / 0..* history",
-        cascade_direction: "Task -> Ticket (reconcile) & Ticket -> Task (exit conservation)",
-        invariant: "Ticket 仅表达独立协作承诺（允许尚未分配执行 Task 0..*，最多 0..1 当前活跃专职执行 Task）；无主入站票严禁静默丢单",
-    },
-    ObjectRelationRule {
-        id: "task_mints_review_receipt",
-        from_object: "Task",
-        relation: "mints_evidence",
-        to_object: "ReviewReceipt",
-        cardinality: "1 -> 0..*",
-        cascade_direction: "Reviewer Task -> Parent Task / Ticket (immutable evidence)",
-        invariant: "同项目独立审查直接使用独立 Reviewer Task + 不可变 ReviewReceipt + .md 报告，不创建内部 Review Ticket",
-    },
-    ObjectRelationRule {
-        id: "task_projects_to_board_lane",
-        from_object: "Task",
-        relation: "projects_to",
-        to_object: "BoardLane",
-        cardinality: "N -> 1",
-        cascade_direction: "Task -> Board (read-only)",
-        invariant: "Board 仅做派生投影，永不直接写状态",
-    },
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CrossObjectExitAction {
-    TaskCloseSucceeded,
-    TurnEndSucceeded,
-    BugCloseOrResolve,
-    BackendAutoClose,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -646,43 +561,6 @@ pub const COMM_SEND_PARENT_POLICY_TABLE: &[CommSendParentPolicy] = &[
 pub fn evaluate_comm_send_parent_policy(sender_role: ConsoleAgentRole) -> CommSendParentPolicy {
     *appsdk_table_engine::find_rule(COMM_SEND_PARENT_POLICY_TABLE, |r| r.role == sender_role).expect("unique table rule")
         .expect("one parent policy per role")
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReviewWakeupRouteAction {
-    EnqueueTaskDirectly,
-    WakeTargetOwnerRuntime,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct ReviewWakeupRouteRule {
-    pub holder_matches_owner: bool,
-    pub action: ReviewWakeupRouteAction,
-}
-
-/// @table:decisions object=ReviewWakeupRouting module=cross_object_lifecycle
-/// Prevents waking an `:implicit` child task with an `:explicit` acceptance prompt when
-/// `effective_execution_holder(task) != target_owner` (which would re-enter `:implicit` and
-/// loop on `TASK_CLOSE_FORBIDDEN`).
-pub const REVIEW_WAKEUP_ROUTING_TABLE: &[ReviewWakeupRouteRule] = &[
-    ReviewWakeupRouteRule {
-        holder_matches_owner: true,
-        action: ReviewWakeupRouteAction::EnqueueTaskDirectly,
-    },
-    ReviewWakeupRouteRule {
-        holder_matches_owner: false,
-        action: ReviewWakeupRouteAction::WakeTargetOwnerRuntime,
-    },
-];
-
-pub fn evaluate_review_wakeup_route(
-    task_runtime_holder: &str,
-    target_owner: &str,
-) -> ReviewWakeupRouteAction {
-    let holder_matches_owner = task_runtime_holder.trim() == target_owner.trim();
-    appsdk_table_engine::find_rule(REVIEW_WAKEUP_ROUTING_TABLE, |r| r.holder_matches_owner == holder_matches_owner).expect("unique table rule")
-        .expect("complete review wakeup routes").action
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1426,23 +1304,23 @@ mod tests {
 
     #[test]
     fn comm_send_route_table_covers_cross_project_and_auto_fix_deterministically() {
-        let deny = evaluate_comm_send_route(true, ConsoleAgentRole::Implicit, false);
+        let deny = evaluate_comm_send_route_with_caller(true, ConsoleAgentRole::Explicit, ConsoleAgentRole::Implicit, false);
         assert_eq!(deny.disposition, CommSendTargetDisposition::DenyCrossProjectImplicit);
         assert_eq!(deny.error_code, Some(crate::fsm::AgentErrorCode::CrossProjectAccessDenied));
 
-        let cross_exp = evaluate_comm_send_route(true, ConsoleAgentRole::Explicit, false);
+        let cross_exp = evaluate_comm_send_route_with_caller(true, ConsoleAgentRole::Explicit, ConsoleAgentRole::Explicit, false);
         assert_eq!(cross_exp.disposition, CommSendTargetDisposition::RouteToTargetExplicit);
         assert!(cross_exp.coalesce_single_runtime);
 
-        let auto_fix = evaluate_comm_send_route(false, ConsoleAgentRole::Explicit, true);
+        let auto_fix = evaluate_comm_send_route_with_caller(false, ConsoleAgentRole::Explicit, ConsoleAgentRole::Explicit, true);
         assert_eq!(auto_fix.disposition, CommSendTargetDisposition::DeliverDirect);
         assert!(auto_fix.coalesce_single_runtime);
 
-        let local_exp = evaluate_comm_send_route(false, ConsoleAgentRole::Explicit, false);
+        let local_exp = evaluate_comm_send_route_with_caller(false, ConsoleAgentRole::Explicit, ConsoleAgentRole::Explicit, false);
         assert_eq!(local_exp.disposition, CommSendTargetDisposition::DeliverDirect);
         assert!(local_exp.coalesce_single_runtime);
 
-        let local_imp = evaluate_comm_send_route(false, ConsoleAgentRole::Implicit, false);
+        let local_imp = evaluate_comm_send_route_with_caller(false, ConsoleAgentRole::Explicit, ConsoleAgentRole::Implicit, false);
         assert_eq!(local_imp.disposition, CommSendTargetDisposition::DeliverDirect);
         assert!(!local_imp.coalesce_single_runtime);
     }
@@ -1695,20 +1573,6 @@ mod tests {
             Ownership::load(HA_OBJECT_RULES, HA_RELATION_RULES, "Task", "executes").unwrap_err(),
             "ONTOLOGY_RELATION_MISSING"
         );
-        for proj_rel in OBJECT_RELATION_TABLE {
-            let target = if proj_rel.to_object == "BoardLane" {
-                "Board"
-            } else {
-                proj_rel.to_object
-            };
-            assert!(
-                ontology.relation(proj_rel.from_object, proj_rel.relation, target).is_ok(),
-                "coupling projection ({}, {}, {}) missing from ha_ontology()",
-                proj_rel.from_object,
-                proj_rel.relation,
-                target
-            );
-        }
     }
 }
 
@@ -2760,69 +2624,6 @@ pub fn evaluate_task_conclusion_chat_dedupe(
     .action
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct ReviewWakeupCommitFacts {
-    pub route_action: ReviewWakeupRouteAction,
-    pub delivery_succeeded: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReviewWakeupCommitDecision {
-    pub mark_woken_and_record_journal: bool,
-    pub needs_drain_queue: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReviewWakeupCommitPolicyRule {
-    pub route_action: Option<ReviewWakeupRouteAction>,
-    pub delivery_succeeded: bool,
-    pub decision: ReviewWakeupCommitDecision,
-}
-
-/// @table:decisions object=ReviewWakeupCommitPolicy module=cross_object_lifecycle
-/// Ensures `patrol_woken_parents` and `task.review_wakeup` are ONLY recorded when delivery actually
-/// succeeded, and mandates `drain_queue()` when `WakeTargetOwnerRuntime` queued work.
-pub const REVIEW_WAKEUP_COMMIT_POLICY_TABLE: &[ReviewWakeupCommitPolicyRule] = &[
-    ReviewWakeupCommitPolicyRule {
-        route_action: Some(ReviewWakeupRouteAction::EnqueueTaskDirectly),
-        delivery_succeeded: true,
-        decision: ReviewWakeupCommitDecision {
-            mark_woken_and_record_journal: true,
-            needs_drain_queue: false,
-        },
-    },
-    ReviewWakeupCommitPolicyRule {
-        route_action: Some(ReviewWakeupRouteAction::WakeTargetOwnerRuntime),
-        delivery_succeeded: true,
-        decision: ReviewWakeupCommitDecision {
-            mark_woken_and_record_journal: true,
-            needs_drain_queue: true,
-        },
-    },
-    ReviewWakeupCommitPolicyRule {
-        route_action: None,
-        delivery_succeeded: false,
-        decision: ReviewWakeupCommitDecision {
-            mark_woken_and_record_journal: false,
-            needs_drain_queue: false,
-        },
-    },
-];
-
-pub fn evaluate_review_wakeup_commit_policy(
-    facts: ReviewWakeupCommitFacts,
-) -> ReviewWakeupCommitDecision {
-    appsdk_table_engine::find_rule(REVIEW_WAKEUP_COMMIT_POLICY_TABLE, |r| {
-        r.delivery_succeeded == facts.delivery_succeeded
-            && r.route_action.is_none_or(|a| a == facts.route_action)
-    })
-    .expect("REVIEW_WAKEUP_COMMIT_POLICY_TABLE rules must be disjoint")
-    .expect("REVIEW_WAKEUP_COMMIT_POLICY_TABLE must be exhaustive")
-    .decision
-}
-
 #[cfg(test)]
 mod task_conclusion_dedupe_and_commit_table_tests {
     use super::*;
@@ -2884,45 +2685,6 @@ mod task_conclusion_dedupe_and_commit_table_tests {
             }),
             TaskConclusionChatDedupeAction::SkipDuplicate
         );
-    }
-
-    #[test]
-    fn review_wakeup_commit_policy_covers_all_routes_and_outcomes() {
-        assert_eq!(
-            evaluate_review_wakeup_commit_policy(ReviewWakeupCommitFacts {
-                route_action: ReviewWakeupRouteAction::EnqueueTaskDirectly,
-                delivery_succeeded: true,
-            }),
-            ReviewWakeupCommitDecision {
-                mark_woken_and_record_journal: true,
-                needs_drain_queue: false,
-            }
-        );
-        assert_eq!(
-            evaluate_review_wakeup_commit_policy(ReviewWakeupCommitFacts {
-                route_action: ReviewWakeupRouteAction::WakeTargetOwnerRuntime,
-                delivery_succeeded: true,
-            }),
-            ReviewWakeupCommitDecision {
-                mark_woken_and_record_journal: true,
-                needs_drain_queue: true,
-            }
-        );
-        for route_action in [
-            ReviewWakeupRouteAction::EnqueueTaskDirectly,
-            ReviewWakeupRouteAction::WakeTargetOwnerRuntime,
-        ] {
-            assert_eq!(
-                evaluate_review_wakeup_commit_policy(ReviewWakeupCommitFacts {
-                    route_action,
-                    delivery_succeeded: false,
-                }),
-                ReviewWakeupCommitDecision {
-                    mark_woken_and_record_journal: false,
-                    needs_drain_queue: false,
-                }
-            );
-        }
     }
 
     #[test]

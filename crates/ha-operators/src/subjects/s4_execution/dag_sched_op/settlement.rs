@@ -522,7 +522,6 @@ pub fn evaluate_dead_node_disposition(
 
 /// Grace period (seconds) before an orphan terminal root task without live children or
 /// downstream dependents is automatically closed to prevent stale alert accumulation.
-pub const ORPHAN_ROOT_TERMINAL_GRACE_SECS: i64 = 2 * 3600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OrphanTerminalCleanupFacts {

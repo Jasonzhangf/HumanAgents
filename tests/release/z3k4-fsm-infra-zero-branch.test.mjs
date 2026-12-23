@@ -11,7 +11,6 @@ const Z3K4_TARGETS = [
   'crates/ha-operators/src/fsm/cluster_lease_fsm_op.rs',
   'crates/ha-operators/src/fsm/queue_admission_op.rs',
   'crates/ha-operators/src/fsm/runtime_policy_dag.rs',
-  'crates/ha-operators/src/fsm/ticket_holder_watchdog_op.rs',
 ];
 
 test('Z3K-4: fsm infra circuits are @chip:circuit-pure zero-branch', () => {
