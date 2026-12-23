@@ -328,18 +328,19 @@ mod tests {
                 "surface {mask:?} must authorize `plan.update`"
             );
             assert!(
-                model_exposed_tools(mask).contains(&"plan.update"),
-                "surface {mask:?} must expose `plan.update` to model"
+                model_exposed_tools(mask).contains(&"task.op"),
+                "surface {mask:?} must expose `task.op` to model"
             );
         }
-        // task.set_title must be model-exposed strictly to Interaction Agents (Ceo | Explicit)
+        // task.set_title must be authorized strictly to user-facing Agents (Ceo | Explicit | TechMaster)
         for mgr_mask in [
             crate::op_contract_table::RoleSurfaceMask::CEO,
             crate::op_contract_table::RoleSurfaceMask::EXPLICIT,
         ] {
             assert!(
-                model_exposed_tools(mgr_mask).contains(&"task.set_title"),
-                "surface {mgr_mask:?} must expose `task.set_title` to model"
+                crate::tools::authorized_tools_for_mask(mgr_mask).contains(&"task.set_title")
+                    && model_exposed_tools(mgr_mask).contains(&"user.op"),
+                "surface {mgr_mask:?} must authorize `task.set_title` and expose `user.op`"
             );
         }
         for non_mgr_mask in [
@@ -351,8 +352,8 @@ mod tests {
             crate::op_contract_table::RoleSurfaceMask::AUDITOR,
         ] {
             assert!(
-                !model_exposed_tools(non_mgr_mask).contains(&"task.set_title"),
-                "surface {non_mgr_mask:?} must NOT expose `task.set_title` to model"
+                !crate::tools::authorized_tools_for_mask(non_mgr_mask).contains(&"task.set_title"),
+                "surface {non_mgr_mask:?} must NOT authorize `task.set_title`"
             );
         }
     }
@@ -701,10 +702,10 @@ model = "claude-sonnet-4-6"
         assert!(!ceo_tools.contains(&"cua.op") && !exp_tools.contains(&"cua.op") && !imp_tools.contains(&"cua.op"));
         assert!(!worker_tools.contains(&"bug.create") && !worker_tools.contains(&"bug.update"));
         let worker_hot = model_exposed_tools(RoleSurfaceMask::SUB_WORKER);
-        assert!(worker_hot.contains(&"image.generate"));
-        let reviewer_hot = model_exposed_tools(RoleSurfaceMask::SUB_REVIEWER);
-        assert!(!reviewer_hot.contains(&"image.generate"));
-        assert!(!reviewer_hot.contains(&"file.deliver"));
+        assert!(worker_hot.contains(&"edge.op"));
+        let reviewer_auth = authorized_tools_for_mask(RoleSurfaceMask::SUB_REVIEWER);
+        assert!(!reviewer_auth.contains(&"image.generate"));
+        assert!(!reviewer_auth.contains(&"file.deliver"));
         assert_eq!(
             routed_skills_for_agent(ha_types::ConsoleAgentRole::Implicit, Some(SubagentRole::Worker)),
             Some(&["internal-tools", "fsm-operator-architecture", "web-search", "mcp", "cua"][..])
@@ -1111,8 +1112,8 @@ model = "claude-sonnet-4-6"
             ] {
                 assert!(
                     authorized_tools_for_mask(allowed).contains(&mut_tool)
-                        && model_exposed_tools(allowed).contains(&mut_tool),
-                    "{mut_tool} must be exposed to {allowed:?}"
+                        && model_exposed_tools(allowed).contains(&"checkpoint.op"),
+                    "{mut_tool} must be authorized and exposed via `checkpoint.op` to {allowed:?}"
                 );
             }
         }

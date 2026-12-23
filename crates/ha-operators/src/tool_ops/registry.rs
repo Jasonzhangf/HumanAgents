@@ -62,7 +62,7 @@ pub fn core_tool_definitions_for_role(role: ConsoleAgentRole) -> Vec<ToolDefinit
 }
 
 pub fn is_pure_readonly_tool(name: &str) -> bool {
-    ["file.read", "list_dir", "find_by_name", "grep_search"].contains(&name)
+    ["file.read", "fs.read_batch", "list_dir", "find_by_name", "grep_search"].contains(&name)
         || lookup_op_contract(name)
             .map(|r| r.exec_class == OpExecClass::PureReadonly)
             .unwrap_or(false)

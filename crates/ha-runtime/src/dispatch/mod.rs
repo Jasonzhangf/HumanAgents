@@ -156,6 +156,7 @@ pub const KERNEL_TOOL_DISPATCH_TABLE: &[Operation<KernelToolCall, KernelToolOutc
     kt_op("task.close", "Task", None, "no_live_subtasks", sync_tool!(task_close_turn::op_task_close)),
     kt_op("review.write_report", "ReviewReceipt", Some(("Task", "evidences", "downward")), "review_md_contract", sync_tool!(task_close_turn::op_review_write_report)),
     kt_op("turn.end", "Turn", Some(("Task", "executes", "downward")), "turn_end_authority_conservation", sync_tool!(task_close_turn::op_turn_end)),
+    kt_op("vdag.exec", "Turn", Some(("Task", "executes", "downward")), "turn_end_authority_conservation", async_tool!(KernelRuntime::op_vdag_exec_entry)),
     // Ticket & Bug ERP (9)
     kt_op("ticket.create", "Ticket", Some(("Workspace", "scopes", "downward")), "project_scoped", async_tool!(ticket_bug::op_ticket_create)),
     kt_op("ticket.list", "Ticket", None, "readonly_query", sync_tool!(ticket_bug::op_ticket_list)),
@@ -261,6 +262,17 @@ impl KernelRuntime {
         call: &ToolCall,
         turn_file_changes: &[FileChangeRecord],
     ) -> Option<ToolResult> {
+        let effective_call: std::borrow::Cow<'_, ToolCall> = if call.name == "tool.call"
+            || ha_operators::tool_ops::vdag_op::is_high_density_mux_operator(&call.name)
+        {
+            match ha_operators::fsm::turn_tool_policy_op::unwrap_meta_tool_call(call) {
+                Ok(unwrapped) => std::borrow::Cow::Owned(unwrapped),
+                Err(denied) => return Some(denied),
+            }
+        } else {
+            std::borrow::Cow::Borrowed(call)
+        };
+        let call = effective_call.as_ref();
         let bound = kernel_tool_catalog().resolve(call.name.as_str())?;
         if let Err(msg) = ha_config::validate_kernel_tool_args(&call.name, &call.arguments) {
             let hint = ha_config::lookup_op_contract(&call.name)

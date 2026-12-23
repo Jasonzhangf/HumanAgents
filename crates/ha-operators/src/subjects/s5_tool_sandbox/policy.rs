@@ -56,6 +56,14 @@ pub const TOOL_SURFACE_ROUTE_TABLE: &[ToolSurfaceRouteRule] = &[
         wire_name: "code.query",
         surface: ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Query),
     },
+    ToolSurfaceRouteRule { wire_name: "fs.op", surface: ToolSurfaceKind::ReadFile },
+    ToolSurfaceRouteRule {
+        wire_name: "code.op",
+        surface: ToolSurfaceKind::CodeIntel(CodeIntelToolKind::Query),
+    },
+    ToolSurfaceRouteRule { wire_name: "fs.read_batch", surface: ToolSurfaceKind::ReadFile },
+    ToolSurfaceRouteRule { wire_name: "fs.multi_edit", surface: ToolSurfaceKind::EditFile },
+    ToolSurfaceRouteRule { wire_name: "fs.regex_replace", surface: ToolSurfaceKind::EditFile },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

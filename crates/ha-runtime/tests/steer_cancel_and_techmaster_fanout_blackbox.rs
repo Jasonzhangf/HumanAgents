@@ -51,8 +51,8 @@ fn tech_master_exposes_swarm_spawn_while_leaf_sub_tech_master_does_not() {
         "TOOLS_TECH_MASTER must expose swarm.spawn for parallel worker fan-out"
     );
     assert!(
-        MODEL_TOOLS_TECH_MASTER.contains(&"swarm.spawn"),
-        "MODEL_TOOLS_TECH_MASTER must expose swarm.spawn hot in model tool list"
+        MODEL_TOOLS_TECH_MASTER.contains(&"swarm.op"),
+        "MODEL_TOOLS_TECH_MASTER must expose swarm.op hot in model tool list"
     );
     assert!(
         !TOOLS_SUB_TECH_MASTER.contains(&"swarm.spawn"),

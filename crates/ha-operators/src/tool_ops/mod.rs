@@ -2,12 +2,15 @@
 //! Admission, ReadOnly literal `argv` planning, capability attribution, workspace path sandboxing,
 //! and OS Seatbelt profile synthesis run through the pure `S5ToolSandboxPlan` `CompositeChip`;
 //! this module acts purely as the thin host I/O actuator for `AdmittedToolExecution`.
+pub mod fs_batch;
 pub(crate) mod fs_sandbox;
 pub(crate) mod readonly_plan;
 mod registry;
 mod safety_guard;
 pub(crate) mod shell_semantic;
 pub mod shell_snapshot;
+pub mod vdag_op;
+pub use fs_batch::{execute_fs_native_batch_tool, is_fs_native_batch_tool};
 
 use crate::subjects::s5_tool_sandbox::{
     s5_tool_sandbox_plan, AdmittedToolAction, AdmittedToolExecution, ToolSandboxContext,
@@ -331,6 +334,9 @@ pub async fn run_tool_operator_with_cancel(
     abort_rx: Option<watch::Receiver<bool>>,
     shell_timeout_ms: Option<u64>,
 ) -> ToolResult {
+    if fs_batch::is_fs_native_batch_tool(&call.name) {
+        return fs_batch::execute_fs_native_batch_tool(ctx, call);
+    }
     let canonical_workspace_repo = std::fs::canonicalize(ctx.workspace_root)
         .unwrap_or_else(|_| ctx.workspace_root.to_path_buf())
         .display()

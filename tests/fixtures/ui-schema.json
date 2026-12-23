@@ -937,10 +937,10 @@
       "acpMethods": 10,
       "events": 79,
       "httpUiOps": 122,
-      "modelTools": 104,
-      "operations": 222,
-      "permissions": 169,
-      "toolDisplay": 106
+      "modelTools": 120,
+      "operations": 238,
+      "permissions": 181,
+      "toolDisplay": 122
     },
     "events": [
       {
@@ -2141,6 +2141,10 @@
         "path": "/api/mcp/servers"
       },
       {
+        "guard": "auth_middleware_readonly",
+        "path": "/api/skills"
+      },
+      {
         "guard": "human_only_law",
         "path": "/api/mcp/servers/{name}"
       },
@@ -2673,7 +2677,7 @@
           "backend": "kernel_runtime",
           "description": "Approve blocked or waiting child task.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "note": {
@@ -2713,7 +2717,7 @@
           "backend": "kernel_runtime",
           "description": "Escalate pending approval to human decision.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "note": {
@@ -2753,7 +2757,7 @@
           "backend": "kernel_runtime",
           "description": "Reject child task approval and close task.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "note": {
@@ -2838,7 +2842,7 @@
           "backend": "kernel_runtime",
           "description": "Ask upstream issuer for clarification or decision.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "options": {
@@ -2881,7 +2885,7 @@
           "backend": "kernel_runtime",
           "description": "Ask user.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "acceptanceCriteria": {
@@ -2965,7 +2969,7 @@
           "backend": "kernel_runtime",
           "description": "List machines with browser-bridge capability and sessions.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "purpose": {
@@ -2997,7 +3001,7 @@
           "backend": "kernel_runtime",
           "description": "Execute atomic browser op (open/navigate/snapshot/click/fill/extract/screenshot/wait/close/status).",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "cdpPort": {
@@ -3081,7 +3085,7 @@
           "backend": "kernel_runtime",
           "description": "Hand over browser session to human via ZTerm takeover page.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "device": {
@@ -3175,7 +3179,7 @@
           "backend": "kernel_runtime",
           "description": "Record a Bug or Feature in project ledger.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "description": {
@@ -3346,7 +3350,7 @@
           "backend": "kernel_runtime",
           "description": "Reopen resolved/closed Bug or Feature with new evidence.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "bugId": {
@@ -3427,7 +3431,7 @@
           "backend": "kernel_runtime",
           "description": "Search local Bug & Feature ledger.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "includeClosed": {
@@ -3502,7 +3506,7 @@
           "backend": "kernel_runtime",
           "description": "Update Bug/Feature status, resolution, or link ticket.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "bugId": {
@@ -3667,7 +3671,7 @@
           "backend": "kernel_runtime",
           "description": "Edit checkpoint title (<=50 chars), summary, or detail.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "checkpointId": {
@@ -3714,7 +3718,7 @@
           "backend": "kernel_runtime",
           "description": "Rewind reasoning spine to an earlier Active checkpoint.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "checkpointId": {
@@ -3759,12 +3763,71 @@
         "acp": [],
         "aliases": [],
         "httpUi": [],
+        "id": "checkpoint.op",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Checkpoint spine.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "save",
+                  "load",
+                  "read",
+                  "tree",
+                  "search",
+                  "edit",
+                  "prune"
+                ],
+                "type": "string"
+              },
+              "checkpointId": {
+                "type": "string"
+              },
+              "conclusion": {
+                "type": "string"
+              },
+              "params": {
+                "type": "object"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "scoped_read",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 5119,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
         "id": "checkpoint.prune",
         "modelTool": {
           "backend": "kernel_runtime",
           "description": "Remove checkpoints by IDs, keyword, or date (dryRun=true first).",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "before": {
@@ -3811,7 +3874,7 @@
           "backend": "kernel_runtime",
           "description": "Read saved checkpoints, abandoned branches, or live-turn traces.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "checkpointId": {
@@ -3864,7 +3927,7 @@
           "backend": "kernel_runtime",
           "description": "Save verified reasoning milestone and compact live context.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "conclusion": {
@@ -3916,7 +3979,7 @@
           "backend": "kernel_runtime",
           "description": "Search and sort checkpoints by keyword or date.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "before": {
@@ -3963,7 +4026,7 @@
           "backend": "kernel_runtime",
           "description": "Inspect checkpoint tree: spine, abandoned branches, and load budget.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "taskId": {
@@ -4016,7 +4079,7 @@
           "backend": "workspace_tool_op",
           "description": "Call-graph / DAG tracer returning known and unresolved edges.",
           "execClass": "pure_readonly",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "direction": {
@@ -4058,12 +4121,72 @@
         "acp": [],
         "aliases": [],
         "httpUi": [],
+        "id": "code.op",
+        "modelTool": {
+          "backend": "workspace_tool_op",
+          "description": "Code AST & search.",
+          "execClass": "pure_readonly",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "query",
+                  "search",
+                  "symbols",
+                  "calls",
+                  "value_flow"
+                ],
+                "type": "string"
+              },
+              "file": {
+                "type": "string"
+              },
+              "limit": {
+                "type": "number"
+              },
+              "params": {
+                "type": "object"
+              },
+              "query": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string"
+              },
+              "symbol": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "readonly_code_intel",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 8191,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
         "id": "code.query",
         "modelTool": {
           "backend": "workspace_tool_op",
           "description": "1-shot code lookup: declarations, refs, callers/callees, value-flow, text.",
           "execClass": "pure_readonly",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "file": {
@@ -4110,7 +4233,7 @@
           "backend": "workspace_tool_op",
           "description": "Search text and files.",
           "execClass": "pure_readonly",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "limit": {
@@ -4151,7 +4274,7 @@
           "backend": "workspace_tool_op",
           "description": "Symbol declarations, imports, and cross-file references.",
           "execClass": "pure_readonly",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "file": {
@@ -4195,7 +4318,7 @@
           "backend": "workspace_tool_op",
           "description": "Value-flow tracer (write, mutate, param, return, read).",
           "execClass": "pure_readonly",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "anchorFile": {
@@ -4239,7 +4362,7 @@
           "backend": "kernel_runtime",
           "description": "Read messages from other agents.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "includeRead": {
@@ -4387,7 +4510,7 @@
           "backend": "kernel_runtime",
           "description": "Execute ordered CUA ops in one session with automatic held-input cleanup on failure.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "ops": {
@@ -4447,7 +4570,7 @@
           "backend": "kernel_runtime",
           "description": "Execute one native macOS Computer Use op (call op=\"help\" for full op table).",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "op": {
@@ -4487,7 +4610,7 @@
           "backend": "kernel_runtime",
           "description": "Release all held CUA inputs (LIFO) and clear session app/AX bindings.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {},
             "type": "object"
@@ -4808,12 +4931,97 @@
         "acp": [],
         "aliases": [],
         "httpUi": [],
+        "id": "edge.op",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Edge, MCP, CUA & tool_help.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "tool_help",
+                  "browser_nodes",
+                  "browser_op",
+                  "browser_takeover",
+                  "file_deliver",
+                  "file_hub",
+                  "file_sync",
+                  "image_generate",
+                  "cua_op",
+                  "cua_batch",
+                  "cua_reset",
+                  "mcp_servers",
+                  "mcp_tools",
+                  "mcp_call",
+                  "mcp_resources",
+                  "mcp_read",
+                  "qq_send",
+                  "workspace_create",
+                  "policy_manage",
+                  "node_upgrade",
+                  "vault_request",
+                  "evo_inspect",
+                  "evo_stage",
+                  "evo_transition",
+                  "evo_retrospective",
+                  "override_manage",
+                  "override_telemetry"
+                ],
+                "type": "string"
+              },
+              "group": {
+                "type": "string"
+              },
+              "names": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "op": {
+                "type": "string"
+              },
+              "params": {
+                "type": "object"
+              },
+              "server": {
+                "type": "string"
+              },
+              "tool": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "readonly_query",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 8191,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
         "id": "edit_file",
         "modelTool": {
           "backend": "workspace_tool_op",
           "description": "Replace exact text in file.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "newText": {
@@ -4855,12 +5063,74 @@
         "acp": [],
         "aliases": [],
         "httpUi": [],
+        "id": "escalate.op",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Escalation, approval & inbox.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "ask_agent",
+                  "request_permission",
+                  "approve",
+                  "reject",
+                  "escalate",
+                  "inbox",
+                  "comm_inbox"
+                ],
+                "type": "string"
+              },
+              "options": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "params": {
+                "type": "object"
+              },
+              "question": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "taskId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "readonly_query",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 5119,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
         "id": "exec.cancel",
         "modelTool": {
           "backend": "kernel_runtime",
           "description": "Cancel a running async shell/remote exec job.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "jobId": {
@@ -4895,16 +5165,126 @@
         "acp": [],
         "aliases": [],
         "httpUi": [],
-        "id": "exec.status",
+        "id": "exec.op",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Snapshot detached async shell/remote exec jobs (next turn only).",
-          "execClass": "read_query",
+          "description": "Shell & async job.",
+          "execClass": "mutating",
           "exposeToModel": true,
           "params": {
             "properties": {
+              "action": {
+                "enum": [
+                  "run",
+                  "remote_run",
+                  "status",
+                  "cancel",
+                  "set_timeout",
+                  "machines"
+                ],
+                "type": "string"
+              },
+              "command": {
+                "type": "string"
+              },
+              "device": {
+                "type": "string"
+              },
               "jobId": {
-                "description": "Optional jobId; omit to list all.",
+                "type": "string"
+              },
+              "managed": {
+                "type": "boolean"
+              },
+              "params": {
+                "type": "object"
+              },
+              "timeoutSecs": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "sandbox_and_safety_guard",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 5103,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "exec.set_timeout",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Adjust timeout (5..3600s) on a running managed exec job without restarting it.",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "jobId": {
+                "description": "Running managed exec jobId.",
+                "type": "string"
+              },
+              "timeoutSecs": {
+                "description": "New total timeout seconds from job start (5..3600).",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "jobId",
+              "timeoutSecs"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "live_task_only",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 5103,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "exec.status",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Snapshot detached async shell/remote exec jobs (same-project read visibility).",
+          "execClass": "read_query",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "jobId": {
+                "description": "Optional jobId (readable by any task in the same project); omit to list.",
+                "type": "string"
+              },
+              "scope": {
+                "description": "Optional scope when jobId is omitted: 'task' (default) or 'project'.",
+                "enum": [
+                  "task",
+                  "project"
+                ],
                 "type": "string"
               },
               "tailLines": {
@@ -4935,9 +5315,9 @@
         "id": "exec_command",
         "modelTool": {
           "backend": "workspace_tool_op",
-          "description": "Run shell (>5s detaches).",
+          "description": "Run shell (>5s detaches; default timeout 600s, max 3600s).",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "command": {
@@ -4950,9 +5330,11 @@
                 "type": "string"
               },
               "timeoutMs": {
+                "description": "Optional timeout in ms (never truncates a larger timeoutSecs).",
                 "type": "integer"
               },
               "timeoutSecs": {
+                "description": "Total timeout seconds (5..3600, default 600).",
                 "type": "integer"
               },
               "wakePolicy": {
@@ -4991,7 +5373,7 @@
           "backend": "kernel_runtime",
           "description": "Deliver file/image to mobile/desktop via ZTerm.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "action": {
@@ -5041,7 +5423,7 @@
           "backend": "kernel_runtime",
           "description": "Interact with ZTerm shared File Hub (T2S NAS): config, list, put, pull, or delete.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "action": {
@@ -5103,7 +5485,7 @@
           "backend": "kernel_runtime",
           "description": "Incremental folder sync via `zterm sync` (publish/pull/status --json).",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "action": {
@@ -5157,6 +5539,164 @@
       {
         "acp": [],
         "aliases": [],
+        "httpUi": [],
+        "id": "fs.multi_edit",
+        "modelTool": {
+          "backend": "workspace_tool_op",
+          "description": "Apply exact text replacements atomically across one or more workspace files.",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "edits": {
+                "items": {
+                  "properties": {
+                    "newText": {
+                      "type": "string"
+                    },
+                    "oldText": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "oldText",
+                    "newText"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "path": {
+                "type": "string"
+              },
+              "purpose": {
+                "description": "Short purpose.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "edits"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "exec_agents",
+            "additionalActors": [],
+            "guard": "sandbox_write_scope",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 5710,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "fs.op",
+        "modelTool": {
+          "backend": "workspace_tool_op",
+          "description": "File & batch op.",
+          "execClass": "pure_readonly",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "read",
+                  "read_batch",
+                  "read_image",
+                  "write",
+                  "edit",
+                  "multi_edit",
+                  "regex_replace"
+                ],
+                "type": "string"
+              },
+              "content": {
+                "type": "string"
+              },
+              "edits": {
+                "items": {
+                  "properties": {
+                    "newText": {
+                      "type": "string"
+                    },
+                    "oldText": {
+                      "type": "string"
+                    },
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "oldText",
+                    "newText"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "endLine": {
+                "type": "integer"
+              },
+              "newText": {
+                "type": "string"
+              },
+              "oldText": {
+                "type": "string"
+              },
+              "params": {
+                "type": "object"
+              },
+              "path": {
+                "type": "string"
+              },
+              "paths": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "pattern": {
+                "type": "string"
+              },
+              "replacement": {
+                "type": "string"
+              },
+              "startLine": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "sandbox_read",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 8191,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
         "httpUi": [
           {
             "guard": "human_ui_only",
@@ -5182,6 +5722,106 @@
         "modelTool": null,
         "surfaces": [
           "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "fs.read_batch",
+        "modelTool": {
+          "backend": "workspace_tool_op",
+          "description": "Read multiple workspace text files in one zero-subprocess batch.",
+          "execClass": "pure_readonly",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "endLine": {
+                "type": "integer"
+              },
+              "paths": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "purpose": {
+                "description": "Short purpose.",
+                "type": "string"
+              },
+              "startLine": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "paths"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "sandbox_read",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 8191,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "fs.regex_replace",
+        "modelTool": {
+          "backend": "workspace_tool_op",
+          "description": "Run in-process Rust regex replacement across one or more workspace files without shell/python.",
+          "execClass": "mutating",
+          "exposeToModel": false,
+          "params": {
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "paths": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "pattern": {
+                "type": "string"
+              },
+              "purpose": {
+                "description": "Short purpose.",
+                "type": "string"
+              },
+              "replacement": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "pattern",
+              "replacement"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "exec_agents",
+            "additionalActors": [],
+            "guard": "sandbox_write_scope",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 5710,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
         ]
       },
       {
@@ -5401,7 +6041,7 @@
           "backend": "kernel_runtime",
           "description": "Generate or edit an image via image_gen route.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "aspectRatio": {
@@ -5551,7 +6191,7 @@
           "backend": "kernel_runtime",
           "description": "Read priority inbox details and item IDs on demand.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "category": {
@@ -5609,12 +6249,80 @@
         "acp": [],
         "aliases": [],
         "httpUi": [],
+        "id": "ledger.op",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Bug, ticket & memory ledger.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "bug_search",
+                  "bug_create",
+                  "bug_reopen",
+                  "bug_update",
+                  "ticket_create",
+                  "ticket_update",
+                  "ticket_resolve",
+                  "ticket_reject",
+                  "memory_commit",
+                  "memory_propose"
+                ],
+                "type": "string"
+              },
+              "bugId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "params": {
+                "type": "object"
+              },
+              "query": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "ticketId": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "readonly_query",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 5119,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
         "id": "mcp.call",
         "modelTool": {
           "backend": "kernel_runtime",
           "description": "Invoke a tool on a configured MCP server.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "arguments": {
@@ -5659,7 +6367,7 @@
           "backend": "kernel_runtime",
           "description": "List resources exposed by an MCP server.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "server": {
@@ -5695,7 +6403,7 @@
           "backend": "kernel_runtime",
           "description": "List configured MCP servers and session status.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {},
             "type": "object"
@@ -5723,7 +6431,7 @@
           "backend": "kernel_runtime",
           "description": "List tools exposed by an MCP server (lazy connect).",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "refresh": {
@@ -5763,7 +6471,7 @@
           "backend": "kernel_runtime",
           "description": "Read a resource URI from an MCP server.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "server": {
@@ -5824,7 +6532,7 @@
           "backend": "kernel_runtime",
           "description": "Commit factual observation or patrol delta into Layer-1 stream memory.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "content": {
@@ -5886,7 +6594,7 @@
           "backend": "kernel_runtime",
           "description": "Propose curated memory, conflict resolution, or Skill update for approval.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "conflict": {
@@ -6088,7 +6796,7 @@
           "backend": "kernel_runtime",
           "description": "Trigger remote OTA upgrade on one or all silent cluster nodes.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "downloadUrl": {
@@ -6154,7 +6862,7 @@
           "backend": "kernel_runtime",
           "description": "Create global persistent periodic Patrol Job (CEO only).",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "activeSweepEveryNRounds": {
@@ -6278,7 +6986,7 @@
           "backend": "kernel_runtime",
           "description": "Delete a persistent patrol job (CEO only).",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "jobId": {
@@ -6314,7 +7022,7 @@
           "backend": "kernel_runtime",
           "description": "List configured global persistent patrol jobs.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "projectId": {
@@ -6346,7 +7054,7 @@
           "backend": "kernel_runtime",
           "description": "Extend silence/cooldown window for a noisy patrol source (min 300s).",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "durationSecs": {
@@ -6391,7 +7099,7 @@
           "backend": "kernel_runtime",
           "description": "Inspect active patrol subscriptions and framework anomalies.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {},
             "type": "object"
@@ -6419,7 +7127,7 @@
           "backend": "kernel_runtime",
           "description": "Subscribe to periodic patrol reports for dispatched tasks.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "intervalSecs": {
@@ -6472,7 +7180,7 @@
           "backend": "kernel_runtime",
           "description": "Execute a configured patrol job once on demand.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "jobId": {
@@ -6508,7 +7216,7 @@
           "backend": "kernel_runtime",
           "description": "Cancel an active patrol subscription.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "subscriptionId": {
@@ -6553,7 +7261,7 @@
           "backend": "kernel_runtime",
           "description": "Update global patrol job config, script, delta state, or playbook.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "actionItems": {
@@ -6742,7 +7450,7 @@
           "backend": "kernel_runtime",
           "description": "Escalate permission block to upstream issuer.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "reason": {
@@ -6778,7 +7486,7 @@
           "backend": "kernel_runtime",
           "description": "Update live sub-step checklist and optional UI focus phrase.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "focus": {
@@ -6847,7 +7555,7 @@
           "backend": "kernel_runtime",
           "description": "Inspect or update permission policy and allowed paths.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "action": {
@@ -7494,7 +8202,7 @@
           "backend": "kernel_runtime",
           "description": "Send text, image, or file to paired QQ user.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "fileName": {
@@ -7540,7 +8248,7 @@
           "backend": "workspace_tool_op",
           "description": "Read text file.",
           "execClass": "pure_readonly",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "path": {
@@ -7579,7 +8287,7 @@
           "backend": "workspace_tool_op",
           "description": "Read local image once.",
           "execClass": "pure_readonly",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "path": {
@@ -7616,9 +8324,9 @@
         "id": "remote.exec",
         "modelTool": {
           "backend": "kernel_runtime",
-          "description": "Run remote shell command via ZTerm (auto-detaches >5s).",
+          "description": "Run remote shell command via ZTerm (auto-detaches >5s; default timeout 600s, max 3600s).",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "command": {
@@ -7646,7 +8354,7 @@
                 "type": "string"
               },
               "timeoutSec": {
-                "description": "Default 60 (managed 600, max 3600)",
+                "description": "Total timeout seconds (5..3600, default 600)",
                 "type": "integer"
               },
               "ttl": {
@@ -7695,7 +8403,7 @@
           "backend": "kernel_runtime",
           "description": "List connected ZTerm daemon machines and cluster peers.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "purpose": {
@@ -7727,7 +8435,7 @@
           "backend": "kernel_runtime",
           "description": "Write standalone Reviewer Markdown report and return reportPath.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "content": {
@@ -7959,6 +8667,78 @@
         "modelTool": null,
         "surfaces": [
           "httpUi"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "schedule.op",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Timers & patrol.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "timer",
+                  "patrol_status",
+                  "patrol_subscribe",
+                  "patrol_unsubscribe",
+                  "patrol_create",
+                  "patrol_list",
+                  "patrol_update",
+                  "patrol_silence",
+                  "patrol_delete",
+                  "patrol_trigger"
+                ],
+                "type": "string"
+              },
+              "delaySecs": {
+                "type": "integer"
+              },
+              "jobId": {
+                "type": "string"
+              },
+              "params": {
+                "type": "object"
+              },
+              "scheduleKind": {
+                "enum": [
+                  "once",
+                  "interval",
+                  "daily"
+                ],
+                "type": "string"
+              },
+              "subAction": {
+                "enum": [
+                  "schedule",
+                  "list",
+                  "cancel"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "bounded_timer",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 15,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
         ]
       },
       {
@@ -8218,7 +8998,7 @@
           "backend": "kernel_runtime",
           "description": "Read shared Swarm Board stream and member roster.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "includeRoster": {
@@ -8269,7 +9049,7 @@
           "backend": "kernel_runtime",
           "description": "List tasks.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "includeHistory": {
@@ -8313,7 +9093,7 @@
           "backend": "kernel_runtime",
           "description": "Switch a non-running task's providerId / model.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "model": {
@@ -8358,6 +9138,181 @@
       },
       {
         "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "swarm.op",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Swarm & board.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "spawn",
+                  "send",
+                  "list",
+                  "read",
+                  "post",
+                  "board",
+                  "model",
+                  "rewire",
+                  "stop"
+                ],
+                "type": "string"
+              },
+              "deliveryMode": {
+                "enum": [
+                  "parallel",
+                  "queue",
+                  "steer"
+                ],
+                "type": "string"
+              },
+              "dependsOn": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "directive": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "params": {
+                "type": "object"
+              },
+              "role": {
+                "enum": [
+                  "",
+                  "lead",
+                  "worker",
+                  "reviewer",
+                  "auditor"
+                ],
+                "type": "string"
+              },
+              "shards": {
+                "items": {
+                  "properties": {
+                    "bugIds": {
+                      "description": "Optional Bug/Feature IDs for this shard.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "dependsOn": {
+                      "description": "Optional upstream taskIds gating this shard.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "directive": {
+                      "description": "Shard-specific objective, files, and acceptance criteria.",
+                      "type": "string"
+                    },
+                    "modelOverride": {
+                      "description": "Optional model override for this shard.",
+                      "type": "string"
+                    },
+                    "providerId": {
+                      "description": "Optional providerId override for this shard.",
+                      "type": "string"
+                    },
+                    "title": {
+                      "description": "Shard task title.",
+                      "type": "string"
+                    },
+                    "workspaceCwd": {
+                      "description": "Shared root task worktree for this shard. Inherit it when already bound.",
+                      "type": "string"
+                    },
+                    "writeScope": {
+                      "description": "Optional suggested file/directory paths owned by this shard.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "title",
+                    "directive"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "subagentRole": {
+                "enum": [
+                  "",
+                  "lead",
+                  "worker",
+                  "reviewer",
+                  "auditor"
+                ],
+                "type": "string"
+              },
+              "taskId": {
+                "type": "string"
+              },
+              "taskKind": {
+                "enum": [
+                  "simple",
+                  "fast",
+                  "search",
+                  "discussion",
+                  "bug",
+                  "debug",
+                  "feature",
+                  "dev",
+                  "work",
+                  "coding"
+                ],
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "workspaceCwd": {
+                "type": "string"
+              },
+              "writeScope": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "explicit_coalesce_only",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 5119,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
         "aliases": [
           "board.post"
         ],
@@ -8367,7 +9322,7 @@
           "backend": "kernel_runtime",
           "description": "Post timestamped message to Swarm Board with mentions.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "kind": {
@@ -8424,7 +9379,7 @@
           "backend": "kernel_runtime",
           "description": "Read task.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "checkpointId": {
@@ -8468,7 +9423,7 @@
           "backend": "kernel_runtime",
           "description": "Mutate dependencies or directive of a queued/waiting/blocked task.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "addDependsOn": {
@@ -8546,7 +9501,7 @@
           "backend": "kernel_runtime",
           "description": "Steer/message.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "autoFix": {
@@ -8611,7 +9566,7 @@
           "backend": "kernel_runtime",
           "description": "Spawn task.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "afterTaskId": {
@@ -8800,7 +9755,7 @@
           "backend": "kernel_runtime",
           "description": "Stop an obsolete child task (last resort after steer/rewire).",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "cascadeQueuedDependents": {
@@ -8899,7 +9854,7 @@
           "backend": "kernel_runtime",
           "description": "Accept the current submitted child task result (internal Manager decision).",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "deliveryEventId": {
@@ -9181,32 +10136,14 @@
           "backend": "kernel_runtime",
           "description": "Close task.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
-              "deliveryOutcome": {
-                "enum": [
-                  "investigated_only",
-                  "plan_proposed",
-                  "executed_pending_review",
-                  "verified_delivered",
-                  "rejected",
-                  "handed_off"
-                ],
-                "type": "string"
-              },
-              "nextStep": {
-                "type": "string"
-              },
               "outcome": {
-                "type": "string"
-              },
-              "stopReason": {
                 "enum": [
-                  "completed",
-                  "blocked",
-                  "failed",
-                  "cancelled"
+                  "succeeded",
+                  "stopped",
+                  "failed"
                 ],
                 "type": "string"
               },
@@ -9319,12 +10256,111 @@
         "acp": [],
         "aliases": [],
         "httpUi": [],
+        "id": "task.op",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Task, plan, review & close.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "set_title",
+                  "plan",
+                  "accept",
+                  "reject",
+                  "write_review",
+                  "close"
+                ],
+                "type": "string"
+              },
+              "content": {
+                "type": "string"
+              },
+              "outcome": {
+                "enum": [
+                  "succeeded",
+                  "stopped",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "type": "object"
+              },
+              "steps": {
+                "items": {
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "pending",
+                        "in_progress",
+                        "done",
+                        "edited",
+                        "removed",
+                        "failed",
+                        "skipped"
+                      ],
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "title",
+                    "status"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "taskId": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "userReply": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "live_task_only",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 8191,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
+        "httpUi": [],
         "id": "task.reject",
         "modelTool": {
           "backend": "kernel_runtime",
           "description": "Reject the current submitted task result and resume that task.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "deliveryEventId": {
@@ -9463,7 +10499,7 @@
           "backend": "kernel_runtime",
           "description": "Set title.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "sessionTitle": {
@@ -9635,7 +10671,7 @@
           "backend": "kernel_runtime",
           "description": "Inspect TechMaster evolution state, upgrade history, version diff, attributed traces, or daily retrospectives.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "action": {
@@ -9702,7 +10738,7 @@
           "backend": "kernel_runtime",
           "description": "Persist daily 02:00 CST retrospective summary under retrospectives/YYYY-MM-DD.md and log it in upgrade_history.jsonl.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "actionsTaken": {
@@ -9750,7 +10786,7 @@
           "backend": "kernel_runtime",
           "description": "Stage a new immutable TechMaster evolution candidate (prompt overlays, exclusive skills, and mandatory verification tests).",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "allowTestRemovalReason": {
@@ -9812,7 +10848,7 @@
           "backend": "kernel_runtime",
           "description": "Promote a tested candidate (starts 30m verify window), confirm a live upgrade with evidence, or roll back.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "action": {
@@ -9873,7 +10909,7 @@
           "backend": "kernel_runtime",
           "description": "Manage hot-loaded overrides for skills, prompts, and tools under ~/.humanagent/overrides/, watched evolution targets, dry-run shadow workers, and source graduation exports.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "action": {
@@ -9998,7 +11034,7 @@
           "backend": "kernel_runtime",
           "description": "Inspect trajectory telemetry summaries, failure samples, watched-target audits, and dry-run shadow worker reports.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "action": {
@@ -10093,7 +11129,7 @@
           "backend": "kernel_runtime",
           "description": "Create cross-principal collaboration Ticket.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "assigneeAgentKey": {
@@ -10217,7 +11253,7 @@
           "backend": "kernel_runtime",
           "description": "Return and reject ticket with mandatory reason.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "reason": {
@@ -10283,7 +11319,7 @@
           "backend": "kernel_runtime",
           "description": "Resolve ticket with summary and verified ReviewReceipt.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "deliveryOutcome": {
@@ -10385,7 +11421,7 @@
           "backend": "kernel_runtime",
           "description": "Update ticket status, linkedTaskId, or append note.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "linkedTaskId": {
@@ -10438,7 +11474,7 @@
           "backend": "kernel_runtime",
           "description": "Schedule one-shot or recurring project timer (or list/cancel).",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "action": {
@@ -10536,7 +11572,7 @@
           "backend": "kernel_runtime",
           "description": "Call cold tool.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "arguments": {
@@ -10574,7 +11610,7 @@
           "backend": "kernel_runtime",
           "description": "Get tool schemas.",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "group": {
@@ -10707,7 +11743,7 @@
           "backend": "kernel_runtime",
           "description": "Read local user habits and approval principles markdown (~/.humanagent/memory/USER.md).",
           "execClass": "read_query",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {},
             "type": "object"
@@ -10735,7 +11771,7 @@
           "backend": "kernel_runtime",
           "description": "Persist standing user habits, approval principles, or project-specific authorization rules into local USER.md.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "content": {
@@ -10776,6 +11812,73 @@
       },
       {
         "acp": [],
+        "aliases": [],
+        "httpUi": [],
+        "id": "user.op",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "User UI, present & ask.",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "reply",
+                  "present",
+                  "ask",
+                  "habits_read",
+                  "habits_save"
+                ],
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "mode": {
+                "enum": [
+                  "approval_blocker",
+                  "spec_confirm"
+                ],
+                "type": "string"
+              },
+              "options": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "params": {
+                "type": "object"
+              },
+              "question": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "explicit",
+            "additionalActors": [],
+            "guard": "same_channel_reply",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 99,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
         "aliases": [
           "present"
         ],
@@ -10785,7 +11888,7 @@
           "backend": "kernel_runtime",
           "description": "Present artifacts.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "files": {
@@ -10897,7 +12000,7 @@
           "backend": "kernel_runtime",
           "description": "Post update.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "files": {
@@ -11006,7 +12109,7 @@
           "backend": "kernel_runtime",
           "description": "Prompt UI Password Vault dialog for missing machine credential.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "credentialKind": {
@@ -11098,6 +12201,74 @@
       {
         "acp": [],
         "aliases": [],
+        "httpUi": [],
+        "id": "vdag.exec",
+        "modelTool": {
+          "backend": "kernel_runtime",
+          "description": "Single-turn tool micro-DAG (`$id.field` / `{{id.field}}`).",
+          "execClass": "mutating",
+          "exposeToModel": true,
+          "params": {
+            "properties": {
+              "failFast": {
+                "type": "boolean"
+              },
+              "nodes": {
+                "items": {
+                  "properties": {
+                    "args": {
+                      "type": "object"
+                    },
+                    "continueOnError": {
+                      "type": "boolean"
+                    },
+                    "dependsOn": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "tool": {
+                      "type": "string"
+                    },
+                    "when": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "tool"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "nodes"
+            ],
+            "type": "object"
+          },
+          "permission": {
+            "actor": "all_agents",
+            "additionalActors": [],
+            "guard": "turn_end_authority_conservation",
+            "source": "crates/ha-config/src/op_contract_table.rs:1"
+          },
+          "requiresActiveCeoNode": false,
+          "roleMask": 8191,
+          "turnExit": "continue"
+        },
+        "surfaces": [
+          "model"
+        ]
+      },
+      {
+        "acp": [],
+        "aliases": [],
         "httpUi": [
           {
             "guard": "cwd_required",
@@ -11142,7 +12313,7 @@
           "backend": "kernel_runtime",
           "description": "Register new workspace, initial project, and Explicit Agent (CEO only).",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "createIfMissing": {
@@ -11274,7 +12445,7 @@
           "backend": "workspace_tool_op",
           "description": "Write workspace file.",
           "execClass": "mutating",
-          "exposeToModel": true,
+          "exposeToModel": false,
           "params": {
             "properties": {
               "content": {
@@ -11835,7 +13006,35 @@
         "channel": "kernel_tool",
         "effect": "allow",
         "guard": "operation_contract_permission",
+        "target": "code.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
+        "target": "cua.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
         "target": "comm.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
+        "target": "edge.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
+        "target": "escalate.*"
       },
       {
         "actor": "any",
@@ -11849,7 +13048,42 @@
         "channel": "kernel_tool",
         "effect": "allow",
         "guard": "operation_contract_permission",
+        "target": "file.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
+        "target": "fs.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
+        "target": "image.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
         "target": "inbox.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
+        "target": "ledger.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
+        "target": "mcp.*"
       },
       {
         "actor": "any",
@@ -11913,6 +13147,13 @@
         "effect": "allow",
         "guard": "operation_contract_permission",
         "target": "review.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
+        "target": "schedule.*"
       },
       {
         "actor": "any",
@@ -11990,6 +13231,13 @@
         "effect": "allow",
         "guard": "operation_contract_permission",
         "target": "vault.*"
+      },
+      {
+        "actor": "any",
+        "channel": "kernel_tool",
+        "effect": "allow",
+        "guard": "operation_contract_permission",
+        "target": "vdag.*"
       },
       {
         "actor": "any",
@@ -12291,6 +13539,13 @@
         "effect": "allow",
         "guard": "auth_middleware_readonly",
         "target": "/api/mcp/servers"
+      },
+      {
+        "actor": "http_client",
+        "channel": "http_gateway",
+        "effect": "allow",
+        "guard": "auth_middleware_readonly",
+        "target": "/api/skills"
       },
       {
         "actor": "http_client",
@@ -12990,6 +14245,12 @@
       },
       {
         "fileIoKind": "",
+        "label": "调整命令超时",
+        "name": "exec.set_timeout",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
         "label": "设置定时唤醒",
         "name": "timer.schedule",
         "summaryKind": ""
@@ -13274,6 +14535,96 @@
         "fileIoKind": "",
         "label": "按需调用工具",
         "name": "tool.call",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "文件批处理",
+        "name": "fs.op",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "read",
+        "label": "批量读取文件",
+        "name": "fs.read_batch",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "edit",
+        "label": "批量编辑文件",
+        "name": "fs.multi_edit",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "edit",
+        "label": "正则批量替换",
+        "name": "fs.regex_replace",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "代码分析",
+        "name": "code.op",
+        "summaryKind": "search_query"
+      },
+      {
+        "fileIoKind": "",
+        "label": "命令与作业",
+        "name": "exec.op",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "集群编排",
+        "name": "swarm.op",
+        "summaryKind": "task_generic"
+      },
+      {
+        "fileIoKind": "",
+        "label": "任务生命周期",
+        "name": "task.op",
+        "summaryKind": "task_generic"
+      },
+      {
+        "fileIoKind": "",
+        "label": "用户交互",
+        "name": "user.op",
+        "summaryKind": "user_reply"
+      },
+      {
+        "fileIoKind": "",
+        "label": "协同与审批",
+        "name": "escalate.op",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "检查点管理",
+        "name": "checkpoint.op",
+        "summaryKind": "task_ref"
+      },
+      {
+        "fileIoKind": "",
+        "label": "缺陷与账本",
+        "name": "ledger.op",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "定时与巡检",
+        "name": "schedule.op",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "边缘与扩展",
+        "name": "edge.op",
+        "summaryKind": ""
+      },
+      {
+        "fileIoKind": "",
+        "label": "单轮微 DAG 流水线",
+        "name": "vdag.exec",
         "summaryKind": ""
       },
       {
