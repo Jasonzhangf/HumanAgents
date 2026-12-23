@@ -2,9 +2,7 @@
 //! `KernelRuntime` composes lifecycle, dispatch, turn, recovery, and edge modules.
 //! Domain contracts, pure operators, and journal storage remain in their own crates;
 //! edge adapters reach orchestration through `KernelRuntime`.
-mod agy_backend;
-mod ext_cli_common;
-mod pi_backend;
+pub mod plugins;
 use std::path::PathBuf;
 mod boot_graph;
 mod boot_recovery;
@@ -12,7 +10,6 @@ pub mod bugs;
 mod checkpoint_mgmt;
 pub mod chat_sessions;
 pub mod cluster;
-pub mod qqbot;
 pub mod codex_oauth;
 mod escalation;
 mod image_gen;
@@ -131,10 +128,10 @@ pub(crate) struct LiveTurnContext {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct PendingContextReset {
-    pub(crate) reason: &'static str,
-    pub(crate) target_checkpoint_id: String,
-    pub(crate) reminder_message: Option<String>,
+pub struct PendingContextReset {
+    pub reason: &'static str,
+    pub target_checkpoint_id: String,
+    pub reminder_message: Option<String>,
 }
 
 pub(crate) struct RuntimeState {
@@ -231,6 +228,7 @@ pub struct KernelRuntime {
     pub mcp_manager: Arc<mcp::McpClientManager>,
     pub cua_bridge: Arc<cua_bridge::CuaBridgeManager>,
     pub connection_routes: Arc<cluster::transport::ConnectionRouteRuntime>,
+    pub(crate) plugins: plugins::RuntimePluginRegistry,
     pub(crate) state: RwLock<RuntimeState>,
     // Grouped internal sub-structs (`S11` projection caches, relay handles, runtime counters)
     pub(crate) projection_caches: ProjectionCaches,
@@ -360,6 +358,7 @@ impl KernelRuntime {
             mcp_manager,
             cua_bridge,
             connection_routes,
+            plugins: plugins::RuntimePluginRegistry::new(),
             state: RwLock::new(RuntimeState {
                 tasks: HashMap::new(),
                 active: HashSet::new(),

@@ -750,7 +750,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ha-runtime"
+name = "ha-plugins"
 version = "0.1.0"
 dependencies = [
  "appsdk-table-engine",
@@ -758,6 +758,7 @@ dependencies = [
  "ha-compile-gate",
  "ha-config",
  "ha-operators",
+ "ha-runtime",
  "ha-store",
  "ha-types",
  "pipeline_runtime",
@@ -774,6 +775,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ha-runtime"
+version = "0.1.0"
+dependencies = [
+ "appsdk-table-engine",
+ "chrono",
+ "ha-compile-gate",
+ "ha-config",
+ "ha-operators",
+ "ha-store",
+ "ha-types",
+ "pipeline_runtime",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "ha-server"
 version = "0.1.0"
 dependencies = [
@@ -784,6 +805,7 @@ dependencies = [
  "ha-compile-gate",
  "ha-config",
  "ha-operators",
+ "ha-plugins",
  "ha-runtime",
  "ha-types",
  "mimalloc",

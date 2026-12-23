@@ -194,17 +194,40 @@ impl KernelRuntime {
                 prompt_mode,
                 effort,
             } => {
-                self.invoke_agy_single_turn(
-                    req,
-                    &prompt_mode,
-                    effort.as_deref(),
-                    abort_rx,
-                    on_text_delta,
-                )
-                .await
+                let plugin = self.cli_backend_plugin("agy").ok_or_else(|| RetryError {
+                    code: "provider.plugin_not_loaded".into(),
+                    message: "AGY CLI 插件未加载".into(),
+                    retryable: false,
+                })?;
+                plugin
+                    .invoke_single_turn(
+                        self,
+                        req,
+                        &prompt_mode,
+                        effort.as_deref(),
+                        abort_rx,
+                        on_text_delta,
+                    )
+                    .await
             }
-            SingleTurnTransportRoute::PiCli { .. } => {
-                self.invoke_pi_single_turn(req, abort_rx, on_text_delta)
+            SingleTurnTransportRoute::PiCli {
+                prompt_mode,
+                effort,
+            } => {
+                let plugin = self.cli_backend_plugin("pi").ok_or_else(|| RetryError {
+                    code: "provider.plugin_not_loaded".into(),
+                    message: "Pi CLI 插件未加载".into(),
+                    retryable: false,
+                })?;
+                plugin
+                    .invoke_single_turn(
+                        self,
+                        req,
+                        &prompt_mode,
+                        effort.as_deref(),
+                        abort_rx,
+                        on_text_delta,
+                    )
                     .await
             }
             SingleTurnTransportRoute::HttpCodec => match retry_budget {

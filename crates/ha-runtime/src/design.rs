@@ -436,15 +436,15 @@ impl KernelRuntime {
             }
             let holder = format!("design:{}:{}", session.design_id, impact.participant_id);
             if impact.reset_agy_session {
-                agy_backend::clear_agy_session(
-                    &self.config.data_root,
-                    agy_backend::AgySessionScope::Agent(&holder),
+                self.clear_cli_backend_session(
+                    "agy",
+                    crate::plugins::CliSessionClearScope::Agent(&holder),
                 );
             }
             if impact.reset_pi_session {
-                pi_backend::clear_pi_session(
-                    &self.config.data_root,
-                    pi_backend::PiSessionScope::Agent(&holder),
+                self.clear_cli_backend_session(
+                    "pi",
+                    crate::plugins::CliSessionClearScope::Agent(&holder),
                 );
             }
         }

@@ -291,7 +291,7 @@ fn compose_single_turn_agy_prompt(
             None
         } else {
             has_staged = true;
-            crate::turn_loop::context::stage_agy_message_images(
+            ha_runtime::plugins::stage_agy_message_images(
                 data_root,
                 staging_scope_id,
                 idx,
@@ -332,8 +332,27 @@ fn compose_single_turn_agy_prompt(
     Ok((parts.join("\n\n"), guard))
 }
 
-impl crate::KernelRuntime {
-    pub(crate) async fn invoke_agy_single_turn(
+pub(crate) trait AgySingleTurnHostExt {
+    async fn invoke_agy_single_turn(
+        &self,
+        req: &ModelRequest,
+        prompt_mode: &str,
+        effort: Option<&str>,
+        abort_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
+        on_text_delta: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<(String, Option<ModelUsage>), RetryError>;
+    async fn invoke_agy_single_turn_with_bin(
+        &self,
+        bin: &Path,
+        req: &ModelRequest,
+        effort: Option<&str>,
+        abort_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
+        on_text_delta: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<(String, Option<ModelUsage>), RetryError>;
+}
+
+impl AgySingleTurnHostExt for ha_runtime::KernelRuntime {
+    async fn invoke_agy_single_turn(
         &self,
         req: &ModelRequest,
         _prompt_mode: &str,
@@ -353,7 +372,7 @@ impl crate::KernelRuntime {
             .await
     }
 
-    pub(crate) async fn invoke_agy_single_turn_with_bin(
+    async fn invoke_agy_single_turn_with_bin(
         &self,
         bin: &Path,
         req: &ModelRequest,

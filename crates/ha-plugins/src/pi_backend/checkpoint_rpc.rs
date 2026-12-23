@@ -9,8 +9,9 @@ use super::{
     extract_pi_tool_result_preview, stop_failure_error, unsettled_difference_error, PiRequest,
     CANCELLED_REASON, SNAPSHOT_DISABLED_NOTE,
 };
-use crate::turn_loop::context::{RotationResult, StepBudgetPlan, TurnLayout};
-use crate::KernelRuntime;
+use ha_runtime::plugins::{RotationResult, StepBudgetPlan, TurnLayout};
+use super::PiHostExt;
+use ha_runtime::KernelRuntime;
 use ha_operators::subjects::s5_tool_sandbox::{
     s5_tool_sandbox_plan, AdmittedToolExecution, ToolSandboxContext, ToolSandboxRequest,
 };
@@ -29,7 +30,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
 use tokio::sync::{watch, Mutex};
 
-use crate::ext_cli_common::{spawn_stderr_collector, TempPathGuard};
+use crate::ext_cli_common::{spawn_stderr_collector, ExtCliHostExt, TempPathGuard};
 
 #[derive(Debug, Clone)]
 struct StepEntryAnchor {
@@ -37,7 +38,7 @@ struct StepEntryAnchor {
     tool_result_entry_ids: Vec<String>,
 }
 
-struct RpcControllerState {
+pub(super) struct RpcControllerState {
     task_id: String,
     holder: String,
     cwd: PathBuf,
@@ -225,7 +226,45 @@ async fn read_http_post_json(
     Ok((path, token, body))
 }
 
-impl KernelRuntime {
+pub(super) trait PiCheckpointRpcHostExt {
+    #[allow(clippy::too_many_arguments)]
+    async fn handle_pi_ctrl_http(
+        self: Arc<Self>,
+        stream: TcpStream,
+        expected_token: String,
+        state: Arc<Mutex<RpcControllerState>>,
+        abort_rx: watch::Receiver<bool>,
+    );
+    async fn execute_pi_workspace_tool(
+        &self,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        cwd: &Path,
+        sandbox: &SandboxConfig,
+        call: &ToolCall,
+    ) -> Option<ha_types::ToolResult>;
+    async fn handle_pi_step_end(
+        self: &Arc<Self>,
+        state: &Arc<Mutex<RpcControllerState>>,
+        abort_rx: &watch::Receiver<bool>,
+        body: &Value,
+    ) -> Value;
+    #[allow(clippy::too_many_arguments)]
+    async fn run_pi_checkpoint_rpc_turn(
+        self: &Arc<Self>,
+        bin: &Path,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &str,
+        provider_id: &str,
+        endpoint: &ModelEndpointConfig,
+        effort: Option<&str>,
+        request: &PiRequest,
+        abort_rx: &mut watch::Receiver<bool>,
+    ) -> Result<(PiTurnOutput, u64), KernelError>;
+}
+
+impl PiCheckpointRpcHostExt for KernelRuntime {
     #[allow(clippy::too_many_arguments)]
     async fn handle_pi_ctrl_http(
         self: Arc<Self>,
@@ -349,7 +388,7 @@ impl KernelRuntime {
                         return;
                     }
                 };
-                let tool_policy = self.turn_tool_policy(role, Some(&latest_snap));
+                let tool_policy = self.turn_tool_policy_for_plugin(role, Some(&latest_snap));
                 let auth = ha_operators::fsm::turn_tool_policy_op::authorize_turn_tool_calls(
                     std::slice::from_ref(&call),
                     &tool_policy,
@@ -409,7 +448,7 @@ impl KernelRuntime {
                         {
                             if let Some(sem) = ws_res.semantic.as_ref() {
                                 let mut st = state.lock().await;
-                                crate::turn_loop::tool_exec::merge_bounded_turn_file_changes(
+                                ha_runtime::plugins::merge_bounded_turn_file_changes(
                                     &mut st.turn_file_changes,
                                     &sem.file_changes,
                                 );
@@ -460,7 +499,7 @@ impl KernelRuntime {
             .unwrap_or_else(|| cwd.to_path_buf());
         if call.name == "read_image" {
             return Some(
-                crate::turn_loop::tool_exec::exec_read_image_tool(
+                ha_runtime::plugins::exec_read_image_tool(
                     &ws_root,
                     &self.config.data_root,
                     task_id,
@@ -580,7 +619,7 @@ impl KernelRuntime {
                 st.controller_abort_reason = Some(reason.clone());
                 return json!({ "abort": true, "reason": reason });
             };
-            let (cat, work_role) = crate::stats::classify_task_agent_and_role(&holder, &snap);
+            let (cat, work_role) = ha_runtime::stats::classify_task_agent_and_role(&holder, &snap);
             let proj = ha_types::project_id_from_agent_key(&holder);
             let stat_proj = if !proj.is_empty()
                 && !ha_types::is_global_project(proj)
@@ -633,7 +672,7 @@ impl KernelRuntime {
             st.controller_abort_reason = Some(reason.clone());
             return json!({ "abort": true, "reason": reason });
         };
-        if Self::is_task_inference_paused_in_state(&self.read_state(), &latest_snap) {
+        if self.is_task_inference_paused(&latest_snap) {
             let reason = "任务推理已被暂停".to_string();
             st.controller_abort_reason = Some(reason.clone());
             return json!({ "abort": true, "reason": reason });
@@ -654,7 +693,7 @@ impl KernelRuntime {
             return json!({ "abort": false, "entries": [], "continue": false });
         }
 
-        if let Some(reset) = self.take_pending_context_reset(&task_id) {
+        if let Some(reset) = self.take_pending_context_reset_for_plugin(&task_id) {
             let scope = crate::pi_backend::cli_args::resolve_pi_session_scope(
                 &holder,
                 &task_id,
@@ -662,7 +701,7 @@ impl KernelRuntime {
                 latest_snap.subagent_role,
             );
             crate::pi_backend::cli_args::clear_pi_session(&self.config.data_root, scope);
-            match self.rebuild_context_after_checkpoint_branch(
+            match self.rebuild_context_after_checkpoint_branch_for_plugin(
                 &task_id,
                 &holder,
                 st.role,
@@ -735,7 +774,7 @@ impl KernelRuntime {
         };
         let keep = self.config.compact_keep_recent_steps;
         let mut layout_clone = st.layout.clone();
-        let plan = match self.prepare_step_context_budget(
+        let plan = match self.prepare_step_context_budget_for_plugin(
             &task_id,
             &latest_snap,
             &mut layout_clone,
@@ -828,7 +867,7 @@ impl KernelRuntime {
 
                 let mut published = None;
                 for _ in 0..4 {
-                    match self.commit_rotated_checkpoint_and_rebuild_context(
+                    match self.commit_rotated_checkpoint_and_rebuild_context_for_plugin(
                         &task_id,
                         &latest_snap,
                         &holder,
@@ -906,7 +945,7 @@ impl KernelRuntime {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn run_pi_checkpoint_rpc_turn(
+    async fn run_pi_checkpoint_rpc_turn(
         self: &Arc<Self>,
         bin: &Path,
         task_id: &str,

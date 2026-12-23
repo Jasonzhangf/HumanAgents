@@ -528,7 +528,10 @@ impl KernelRuntime {
         size: Option<&str>,
         aspect_ratio: Option<&str>,
     ) -> Result<Vec<DecodedGeneratedImage>, String> {
-        let bin = crate::agy_backend::resolve_agy_binary()?;
+        let bin = self
+            .cli_backend_plugin("agy")
+            .ok_or_else(|| "AGY CLI 插件未加载".to_string())?
+            .resolve_binary_path()?;
         let stage_dir = temp_staging_root().join(format!("imagegen-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&stage_dir)
             .map_err(|e| format!("创建 AGY 生图临时目录失败 {}: {e}", stage_dir.display()))?;

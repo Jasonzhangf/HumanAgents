@@ -5,7 +5,9 @@ use super::{
     create_stdin_stdio_for_text, stop_failure_error, unsettled_difference_error, PiRequest,
     CANCELLED_REASON, SNAPSHOT_DISABLED_NOTE,
 };
-use crate::KernelRuntime;
+use super::PiHostExt;
+use crate::ext_cli_common::ExtCliHostExt;
+use ha_runtime::KernelRuntime;
 use ha_types::{KernelError, TaskSnapshot};
 use serde_json::{json, Value};
 use std::process::Stdio;
@@ -13,9 +15,25 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-impl KernelRuntime {
+pub(super) trait PiNativeJsonHostExt {
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn run_pi_native_json_turn(
+    async fn run_pi_native_json_turn(
+        self: &Arc<Self>,
+        bin: &std::path::Path,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &str,
+        provider_id: &str,
+        model: &str,
+        effort: Option<&str>,
+        request: &PiRequest,
+        abort_rx: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(PiTurnOutput, u64), KernelError>;
+}
+
+impl PiNativeJsonHostExt for KernelRuntime {
+    #[allow(clippy::too_many_arguments)]
+    async fn run_pi_native_json_turn(
         self: &Arc<Self>,
         bin: &std::path::Path,
         task_id: &str,

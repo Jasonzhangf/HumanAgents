@@ -108,14 +108,7 @@ impl KernelRuntime {
                 eprintln!("[retention] remove_file {} failed: {err}", ckpt_idx.display());
             }
         }
-        crate::pi_backend::clear_pi_session(
-            &self.config.data_root,
-            crate::pi_backend::PiSessionScope::Task(task_id),
-        );
-        crate::agy_backend::clear_agy_session(
-            &self.config.data_root,
-            crate::agy_backend::AgySessionScope::Task(task_id),
-        );
+        self.clear_all_cli_backend_sessions(crate::plugins::CliSessionClearScope::Task(task_id));
     }
 
     fn prune_shared_main_stale_checkpoint_tails(

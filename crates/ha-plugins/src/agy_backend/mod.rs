@@ -2,12 +2,12 @@
 //! `run_agy_turn` coordinates `cli_args` construction and `stream_parse` decoding.
 //! Adapts the external process to runtime task and journal semantics; AGY conversation
 //! identifiers remain backend details rather than HumanAgent task identities.
-use crate::KernelRuntime;
+use ha_runtime::KernelRuntime;
 use ha_types::{
     KernelError, SandboxMode, TaskSnapshot,
 };
 use serde_json::{json, Value};
-use crate::ext_cli_common::{
+use crate::ext_cli_common::{ExtCliHostExt, 
     create_unlinked_stdin_stdio, ext_cli_stop_failure_error, spawn_stderr_collector,
     unsettled_difference_error, SNAPSHOT_DISABLED_NOTE,
 };
@@ -44,7 +44,47 @@ pub(crate) struct AgyRequest {
 }
 
 
-impl KernelRuntime {
+pub(crate) trait AgyHostExt {
+    fn flush_agy_step_text(
+        &self,
+        task_id: &str,
+        buf: &mut String,
+        pending_model_timing: &mut Option<Value>,
+    );
+    #[allow(clippy::too_many_arguments)]
+    async fn run_agy_turn(
+        self: &Arc<Self>,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &str,
+        provider_id: &str,
+        model: &str,
+        prompt_mode: &str,
+        effort: Option<&str>,
+        request: &AgyRequest,
+        abort_rx: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<AgyTurnOutput, KernelError>;
+    #[allow(clippy::too_many_arguments)]
+    async fn run_agy_turn_once(
+        self: &Arc<Self>,
+        bin: &std::path::Path,
+        cwd: &std::path::Path,
+        task_id: &str,
+        snap: &TaskSnapshot,
+        holder: &str,
+        provider_id: &str,
+        model: &str,
+        effort: Option<&str>,
+        is_readonly_role: bool,
+        is_turbo: bool,
+        prompt_mode: &str,
+        resume_conversation_id: Option<&str>,
+        prompt_payload: &str,
+        abort_rx: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(AgyTurnOutput, u64), KernelError>;
+}
+
+impl AgyHostExt for KernelRuntime {
     fn flush_agy_step_text(
         &self,
         task_id: &str,
@@ -55,7 +95,7 @@ impl KernelRuntime {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn run_agy_turn(
+    async fn run_agy_turn(
         self: &Arc<Self>,
         task_id: &str,
         snap: &TaskSnapshot,
@@ -68,7 +108,7 @@ impl KernelRuntime {
         abort_rx: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<AgyTurnOutput, KernelError> {
         let bin = resolve_agy_binary().map_err(KernelError::Invalid)?;
-        let is_turbo = self.read_state().sandbox_mode == SandboxMode::Turbo;
+        let is_turbo = self.current_sandbox_mode() == SandboxMode::Turbo;
         let conversation = request.resume.as_ref().map(|r| r.conversation_id.as_str());
         let (out, context_tokens) = self.run_agy_turn_once(
             &bin, &request.cwd, task_id, snap, holder, provider_id, model, effort,
@@ -421,3 +461,349 @@ impl KernelRuntime {
     }
 }
 
+
+
+pub struct AgyCliBackendPlugin;
+
+impl ha_runtime::plugins::CliInferenceBackendPlugin for AgyCliBackendPlugin {
+    fn id(&self) -> &'static str {
+        "agy"
+    }
+
+    fn parse_endpoint_marker(&self, base_url: &str) -> Option<(String, Option<String>)> {
+        parse_agy_endpoint_marker(base_url)
+    }
+
+    fn resolve_binary_path(&self) -> Result<PathBuf, String> {
+        resolve_agy_binary()
+    }
+
+    fn clear_session(
+        &self,
+        data_root: &std::path::Path,
+        scope: ha_runtime::plugins::CliSessionClearScope<'_>,
+    ) {
+        let mapped = match scope {
+            ha_runtime::plugins::CliSessionClearScope::Agent(a) => AgySessionScope::Agent(a),
+            ha_runtime::plugins::CliSessionClearScope::Task(t) => AgySessionScope::Task(t),
+        };
+        clear_agy_session(data_root, mapped);
+    }
+
+    fn list_models(&self) -> ha_runtime::plugins::PluginFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(list_agy_models())
+    }
+
+    fn fetch_usage<'a>(
+        &'a self,
+        target_model: Option<&'a str>,
+    ) -> ha_runtime::plugins::PluginFuture<'a, Result<Value, String>> {
+        Box::pin(fetch_agy_usage(target_model))
+    }
+
+    fn probe_model<'a>(
+        &'a self,
+        model: &'a str,
+        effort: Option<&'a str>,
+    ) -> ha_runtime::plugins::PluginFuture<'a, Result<(String, u64), String>> {
+        Box::pin(probe_agy_model(model, effort))
+    }
+
+    fn invoke_single_turn<'a>(
+        &'a self,
+        rt: &'a KernelRuntime,
+        req: &'a ha_types::ModelRequest,
+        prompt_mode: &'a str,
+        effort: Option<&'a str>,
+        abort_rx: Option<&'a mut tokio::sync::watch::Receiver<bool>>,
+        on_text_delta: &'a mut (dyn FnMut(&str) + Send),
+    ) -> ha_runtime::plugins::PluginFuture<
+        'a,
+        Result<(String, Option<ha_types::ModelUsage>), ha_operators::retry_op::RetryError>,
+    > {
+        Box::pin(rt.invoke_agy_single_turn(req, prompt_mode, effort, abort_rx, on_text_delta))
+    }
+
+    fn prepare_turn_context<'a>(
+        &'a self,
+        rt: &'a KernelRuntime,
+        args: ha_runtime::plugins::CliContextPrepArgs<'a>,
+    ) -> Result<ha_runtime::plugins::PreparedCliRequest, ha_operators::retry_op::RetryError> {
+        use ha_operators::context_op::budget::Budget;
+        use ha_operators::subjects::s5_turn_context_plan::{
+            context_retry_error as context_error, resolve_agy_role_readonly_pure,
+            s5_agy_context_preparation_plan, AdmittedAgyContextOutcome, AgyContextPrepContext,
+            AgyContextPrepRequest,
+        };
+        use ha_types::ReusableAgySessionSnapshot;
+        use pipeline_runtime::ontology::CompositeChip;
+
+        let ha_runtime::plugins::CliContextPrepArgs {
+            task_id,
+            snap,
+            holder,
+            provider,
+            endpoint,
+            mode,
+            layout,
+            messages,
+            prompt,
+            ..
+        } = args;
+
+        let cwd = snap
+            .workspace_cwd
+            .as_ref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| rt.config.agent_cwd.clone());
+        let cwd_name = cwd.display().to_string();
+        let readonly = resolve_agy_role_readonly_pure(
+            holder,
+            snap.subagent_role,
+            snap.is_design_member(),
+            !snap.write_scope.is_empty(),
+        );
+        let custom = rt.provider_custom_system_prompt(provider);
+        let session_path =
+            match agy_session_policy(prompt.is_some() || layout.resume_message().is_some()) {
+                AgySessionPolicy::Reusable => {
+                    let scope = resolve_agy_session_scope(
+                        holder,
+                        task_id,
+                        snap.parent_task_id.is_some(),
+                        snap.subagent_role,
+                    );
+                    Some(agy_session_path(&rt.config.data_root, scope))
+                }
+                AgySessionPolicy::Isolated => None,
+            };
+        let budget = Budget::new_with_threshold(
+            rt.config.context_window_tokens,
+            rt.config.compact_threshold_percent,
+            endpoint,
+            &[],
+        );
+        let session = session_path
+            .as_deref()
+            .map(|path| {
+                load_reusable_agy_session(path, &endpoint.model, mode, &cwd_name, provider, readonly)
+            })
+            .transpose()
+            .map_err(|err| {
+                context_error("context.agy_session", format!("无法读取 AGY 会话记录：{err}"))
+            })?
+            .flatten()
+            .map(|rec| ReusableAgySessionSnapshot {
+                conversation_id: rec.conversation_id,
+                model: rec.model,
+                prompt_mode: rec.prompt_mode,
+                cwd: rec.cwd,
+                cumulative_tokens: rec.cumulative_tokens,
+                turn_count: rec.turn_count,
+                updated_at: rec.updated_at,
+                last_task_id: rec.last_task_id,
+                provider_id: rec.provider_id,
+                readonly: rec.readonly,
+            });
+        let (preloaded_inputs, tail_last_seq) = rt
+            .preload_pending_swarm_inputs_for_plugin(task_id, layout)
+            .map_err(|err| context_error("context.input_source", err.to_string()))?;
+        let initial_image_notes: Vec<Option<String>> = messages
+            .iter()
+            .enumerate()
+            .map(|(idx, m)| {
+                ha_runtime::plugins::stage_agy_message_images(
+                    &rt.config.data_root,
+                    task_id,
+                    idx,
+                    &m.images,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let reminder = prompt.map(|p| p.message());
+
+        let agy_ctx = AgyContextPrepContext {
+            task_id,
+            snap,
+            holder,
+            mode,
+            cwd_name: &cwd_name,
+            custom_system_prompt: custom.as_deref(),
+            budget: &budget,
+            initial_layout: layout,
+            initial_messages: messages,
+            initial_image_notes: &initial_image_notes,
+            reminder: reminder.as_ref(),
+            reusable_session: session,
+            preloaded_inputs: &preloaded_inputs,
+            tail_last_seq,
+        };
+        let outcome = s5_agy_context_preparation_plan()
+            .run(
+                &agy_ctx,
+                AgyContextPrepRequest {
+                    port: rt.config.port,
+                    is_native_mode: mode == "native",
+                    readonly,
+                },
+            )
+            .map_err(|err| context_error("context.budget", err))?;
+
+        match outcome {
+            AdmittedAgyContextOutcome::Rejected { code, message } => {
+                Err(context_error(code, message))
+            }
+            AdmittedAgyContextOutcome::Admitted {
+                layout: next_layout,
+                messages: next_messages,
+                payload,
+                resume_session,
+                fold_receipt,
+            } => {
+                *layout = next_layout;
+                *messages = next_messages;
+                if let Some(receipt) = fold_receipt {
+                    rt.persist_fold_receipt_for_plugin(task_id, receipt)?;
+                }
+                let resume = resume_session.map(|rec| AgySessionRecord {
+                    conversation_id: rec.conversation_id,
+                    model: rec.model,
+                    prompt_mode: rec.prompt_mode,
+                    cwd: rec.cwd,
+                    cumulative_tokens: rec.cumulative_tokens,
+                    turn_count: rec.turn_count,
+                    updated_at: rec.updated_at,
+                    last_task_id: rec.last_task_id,
+                    provider_id: rec.provider_id,
+                    readonly: rec.readonly,
+                });
+                Ok(Box::new(AgyRequest {
+                    cwd,
+                    readonly,
+                    payload,
+                    session_path,
+                    resume,
+                }))
+            }
+        }
+    }
+
+    fn run_stream_branch<'a>(
+        &'a self,
+        rt: &'a Arc<KernelRuntime>,
+        args: ha_runtime::plugins::CliStreamBranchArgs<'a>,
+    ) -> ha_runtime::plugins::PluginFuture<
+        'a,
+        std::ops::ControlFlow<(), ha_operators::retry_op::RetryError>,
+    > {
+        Box::pin(async move {
+            use ha_operators::retry_op::RetryError;
+            use std::ops::ControlFlow;
+            let ha_runtime::plugins::CliStreamBranchArgs {
+                task_id,
+                snap,
+                holder,
+                endpoint,
+                resolved_provider_id,
+                turn_file_changes,
+                prepared_request,
+                prompt_mode: agy_prompt_mode,
+                effort: agy_effort,
+                abort_rx,
+            } = args;
+            let Some(request) = prepared_request.downcast_ref::<AgyRequest>() else {
+                return ControlFlow::Continue(RetryError {
+                    code: "agy.invalid_request".into(),
+                    message: "AGY prepared request type mismatch".into(),
+                    retryable: false,
+                });
+            };
+            let agy_started = std::time::Instant::now();
+            let agy_exec_res = rt
+                .run_agy_turn(
+                    task_id,
+                    snap,
+                    holder,
+                    resolved_provider_id,
+                    &endpoint.model,
+                    &agy_prompt_mode,
+                    agy_effort.as_deref(),
+                    request,
+                    abort_rx,
+                )
+                .await
+                .map_err(|err| classify_agy_error(&err, *abort_rx.borrow()));
+            let file_changes = match agy_exec_res {
+                Ok(ref agy_out) if !*abort_rx.borrow() => agy_out.file_changes.clone(),
+                _ => Vec::new(),
+            };
+            if *abort_rx.borrow() {
+                let mut cancelled = agy_exec_res.err().unwrap_or_else(|| RetryError {
+                    code: "task.aborted".into(),
+                    message: "任务已取消".into(),
+                    retryable: false,
+                });
+                cancelled.retryable = false;
+                cancelled.code = "task.aborted".into();
+                rt.broadcast_update(
+                    "task.state_anomaly",
+                    json!({
+                        "taskId": task_id,
+                        "reason": cancelled.code,
+                        "message": cancelled.message,
+                        "retryable": false,
+                    }),
+                );
+                return ControlFlow::Continue(cancelled);
+            }
+            ha_runtime::plugins::merge_bounded_turn_file_changes(turn_file_changes, &file_changes);
+            match agy_exec_res {
+                Ok(agy_out) => {
+                    rt.record_provider_outcome(
+                        resolved_provider_id,
+                        true,
+                        agy_started.elapsed().as_millis() as u64,
+                        Some(&endpoint.model),
+                        None,
+                    );
+                    let Some(latest_snap) = rt.store.rebuild_task_snapshot(task_id) else {
+                        rt.report_cli_turn_failure(
+                            task_id,
+                            "agy.turn_failed",
+                            &ha_types::KernelError::UnknownTask(task_id.into()).to_string(),
+                        );
+                        return ControlFlow::Break(());
+                    };
+                    if let Some(reset) = rt.take_pending_context_reset_for_plugin(task_id) {
+                        let scope = resolve_agy_session_scope(
+                            holder,
+                            task_id,
+                            latest_snap.parent_task_id.is_some(),
+                            latest_snap.subagent_role,
+                        );
+                        clear_agy_session(&rt.config.data_root, scope);
+                        rt.commit_cli_checkpoint_reset_requeue(
+                            task_id,
+                            &latest_snap,
+                            reset,
+                            "AGY",
+                        );
+                        return ControlFlow::Break(());
+                    }
+                    rt.settle_completed_cli_turn_output(
+                        task_id,
+                        snap,
+                        &latest_snap,
+                        holder,
+                        &agy_out.response_text,
+                        &format!("AGY ({agy_prompt_mode}) 单轮执行完成"),
+                        turn_file_changes,
+                    );
+                    ControlFlow::Break(())
+                }
+                Err(err) => ControlFlow::Continue(err),
+            }
+        })
+    }
+}

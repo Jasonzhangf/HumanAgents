@@ -14,7 +14,7 @@ use ha_config::{resolve_kernel_config, ConfigOverrides};
 use ha_operators::cluster_op::{
     ClusterEnvelope, ClusterEnvelopeKind, ClusterNodeRole, CLUSTER_PROTOCOL_VERSION,
 };
-use ha_runtime::qqbot::{QqbotInboundAttachment, QqbotInboundPayload};
+use ha_plugins::qqbot::{QqbotInboundAttachment, QqbotInboundPayload};
 use ha_runtime::KernelRuntime;
 use ha_types::{
     default_explicit_agent_for_project, ClusterTransportPlan, DEFAULT_CEO_AGENT_KEY,
@@ -65,6 +65,26 @@ async fn s9_qqbot_inbound_dispatches_slash_local_quote_image_and_rejects_invalid
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, true);
+    assert!(rt.registered_cli_backend_ids().is_empty());
+    assert!(rt.registered_edge_gateway_ids().is_empty());
+    assert_eq!(rt.qqbot_status().await["pluginLoaded"], false);
+
+    ha_plugins::install_default_plugins(&rt);
+    assert_eq!(rt.registered_cli_backend_ids(), vec!["agy", "pi"]);
+    assert_eq!(rt.registered_edge_gateway_ids(), vec!["qqbot"]);
+    assert_eq!(rt.qqbot_status().await["pluginLoaded"], true);
+    assert_eq!(
+        rt.cli_backend_plugin("agy")
+            .unwrap()
+            .parse_endpoint_marker("agy://humanagent?effort=high"),
+        Some(("humanagent".into(), Some("high".into())))
+    );
+    assert_eq!(
+        rt.cli_backend_plugin("pi")
+            .unwrap()
+            .parse_endpoint_marker("pi://native?effort=medium"),
+        Some(("native".into(), Some("medium".into())))
+    );
     let ws = rt.create_workspace_with_machine("s9-proj", ws_dir.to_str().unwrap(), None, None);
     let proj_id = ws.projects[0].id.clone();
     rt.pause_project(&proj_id).await;
@@ -215,6 +235,7 @@ async fn s9_qqbot_inbound_forwards_remote_project_over_http_via_s9_cluster_route
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, true);
+    ha_plugins::install_default_plugins(&rt);
     let _ws_remote = rt.create_workspace_with_machine(
         "net-patrol",
         "/root/net-patrol",
@@ -282,6 +303,7 @@ fn s9_cluster_route_adjudicates_peers_outbox_and_rejects_self_routing() {
         ..Default::default()
     }));
     let rt = KernelRuntime::new(cfg, true);
+    ha_plugins::install_default_plugins(&rt);
 
     rt.receive_cluster_envelope(ClusterEnvelope {
         protocol: CLUSTER_PROTOCOL_VERSION.into(),
