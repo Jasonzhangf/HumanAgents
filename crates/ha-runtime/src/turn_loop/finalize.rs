@@ -387,20 +387,37 @@ impl KernelRuntime {
         match action {
             ha_operators::fsm::TaskOutcomeNotifyAction::None => {}
             ha_operators::fsm::TaskOutcomeNotifyAction::WakeParentToReport => {
-                // Successful delivery uses its checkpoint identity. A failure that was durably
-                // recorded before checkpoint creation uses the failed Journal sequence instead.
-                let failure_event_id = (bucket
-                    == ha_operators::fsm::TaskOutcomeStatusBucket::Failed)
-                    .then(|| {
-                        self.store
-                            .replay(&self.store.journal_path(&snap.task_id))
-                            .into_iter()
-                            .rev()
-                            .find(|event| event.kind == "task.failed")
-                            .map(|event| format!("{}:task.failed:{}", snap.task_id, event.seq))
-                    })
-                    .flatten();
-                let delivery_event_id = failure_event_id.or_else(|| {
+                // `escalate_task_blocked_internal` already persisted the approval and woke its
+                // `current_approver` (typically `<project>:explicit`). Do not double-wake or log
+                // a spurious missing-checkpoint error here.
+                if bucket == ha_operators::fsm::TaskOutcomeStatusBucket::Blocked
+                    && snap.pending_approval.is_some()
+                {
+                    return;
+                }
+                // Successful delivery uses its checkpoint identity. Failures/blocks/stops that
+                // occurred before checkpoint creation use the matching durable Journal sequence.
+                let journal_delivery_id =
+                    ha_operators::fsm::resolve_outcome_delivery_journal_kind(bucket)
+                        .and_then(|kind| {
+                            let entries = self.store.replay(&self.store.journal_path(&snap.task_id));
+                            entries
+                                .iter()
+                                .rev()
+                                .find(|event| event.kind == kind)
+                                .or_else(|| {
+                                    (bucket == ha_operators::fsm::TaskOutcomeStatusBucket::Stopped)
+                                        .then(|| {
+                                            entries
+                                                .iter()
+                                                .rev()
+                                                .find(|event| event.kind == "task.handoff")
+                                        })
+                                        .flatten()
+                                })
+                                .map(|event| format!("{}:{}:{}", snap.task_id, event.kind, event.seq))
+                        });
+                let delivery_event_id = journal_delivery_id.or_else(|| {
                     snap.checkpoint
                         .as_ref()
                         .map(|checkpoint| checkpoint.checkpoint_id.clone())
@@ -554,25 +571,71 @@ impl KernelRuntime {
                         });
                 }
                 if !woken && !parent_has_delivery {
-                    if let Some(creator) = snap
+                    let valid_creator = snap
                         .creator_id
                         .as_deref()
                         .map(str::trim)
-                        .filter(|c| is_valid_dispatcher_agent_key(c, holder))
+                        .filter(|c| is_valid_dispatcher_agent_key(c, holder));
+                    let project_id = snap
+                        .project_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty())
+                        .unwrap_or_else(|| ha_types::project_id_from_agent_key(holder));
+                    let target_explicit = if project_id.is_empty()
+                        || ha_types::is_global_project(project_id)
                     {
-                        let delivered = self.wake_idle_ticket_holder_for_delivery(
-                            creator,
-                            snap.project_id.as_deref(),
-                            "delegated_task_outcome",
-                            &notice,
-                            Some(&delivery_event_id),
-                        );
-                        if !delivered {
-                            eprintln!(
-                                "ERROR: no active delivery route for task outcome {} to creator {} (delivery {}); child journal retains the result",
-                                snap.task_id, creator, delivery_event_id
+                        DEFAULT_CEO_AGENT_KEY.to_string()
+                    } else {
+                        ha_types::default_explicit_agent_for_project(project_id)
+                    };
+                    let is_anomaly_bucket = matches!(
+                        bucket,
+                        ha_operators::fsm::TaskOutcomeStatusBucket::Failed
+                            | ha_operators::fsm::TaskOutcomeStatusBucket::Blocked
+                    );
+                    let fallback = ha_operators::fsm::resolve_anomaly_escalation_fallback(
+                        valid_creator.is_some(),
+                        is_anomaly_bucket,
+                        holder == target_explicit,
+                    );
+                    match fallback {
+                        ha_operators::fsm::AnomalyEscalationFallback::UseCreator => {
+                            let creator = valid_creator.expect("valid creator when UseCreator");
+                            let delivered = self.wake_idle_ticket_holder_for_delivery(
+                                creator,
+                                snap.project_id.as_deref(),
+                                "delegated_task_outcome",
+                                &notice,
+                                Some(&delivery_event_id),
                             );
+                            if !delivered {
+                                eprintln!(
+                                    "ERROR: no active delivery route for task outcome {} to creator {} (delivery {}); child journal retains the result",
+                                    snap.task_id, creator, delivery_event_id
+                                );
+                            }
                         }
+                        ha_operators::fsm::AnomalyEscalationFallback::EscalateProjectExplicit => {
+                            let escalation_notice = format!(
+                                "[后台异常升级 · 请交互 Agent 处置并交代用户]\n后台任务「{}」（`{}`）状态为「{}」，且无活跃父任务接手处理。\n详情：{detail}\n\n请交互 Agent（`{target_explicit}`）接管研判，决定重试/改派或向用户明确说明。",
+                                snap.title, snap.task_id, status_label
+                            );
+                            let delivered = self.wake_idle_ticket_holder_for_delivery(
+                                &target_explicit,
+                                snap.project_id.as_deref(),
+                                "anomaly_escalation_to_explicit",
+                                &escalation_notice,
+                                Some(&delivery_event_id),
+                            );
+                            if !delivered {
+                                eprintln!(
+                                    "ERROR: no active delivery route for anomaly escalation {} to explicit {} (delivery {}); task journal retains the result",
+                                    snap.task_id, target_explicit, delivery_event_id
+                                );
+                            }
+                        }
+                        ha_operators::fsm::AnomalyEscalationFallback::None => {}
                     }
                 }
             }
@@ -709,6 +772,10 @@ mod universal_dispatch_return_tests {
             ..Default::default()
         }));
         (KernelRuntime::new(cfg, true), dir)
+    }
+
+    fn cleanup_test_dir(dir: &std::path::Path) {
+        let _cleanup = std::fs::remove_dir_all(dir);
     }
 
     fn append_done_checkpoint(rt: &Arc<KernelRuntime>, tid: &str, ckpt_id: &str) -> TaskSnapshot {
@@ -869,6 +936,230 @@ mod universal_dispatch_return_tests {
                         == Some(ckpt_solo.as_str())
             }));
 
-        let _cleanup = std::fs::remove_dir_all(&dir);
+        cleanup_test_dir(&dir);
+    }
+
+    #[tokio::test]
+    async fn finalize_derives_journal_delivery_id_skips_approval_double_wake_and_escalates_orphans_to_explicit() {
+        let (rt, dir) = make_rt("anomaly-escalation");
+        let ws = rt.create_workspace_with_machine("Anomaly WS", &dir.display().to_string(), None, None);
+        let proj_id = ws.projects[0].id.clone();
+        rt.pause_project(&proj_id).await;
+        let exp_key = format!("{proj_id}:explicit");
+        let imp_key = format!("{proj_id}:implicit");
+
+        // Explicit main session anchor.
+        let exp_task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Explicit main".into(),
+                    directive: "serve user".into(),
+                    project_id: Some(proj_id.clone()),
+                    initial_owner: Some(exp_key.clone()),
+                    agent_key: Some(exp_key.clone()),
+                    manager_id: Some(exp_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+
+        // 1. Delegated task stopped WITHOUT checkpoint still derives task.stopped delivery ID and wakes parent.
+        let imp_parent = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Lead parent".into(),
+                    directive: "lead".into(),
+                    project_id: Some(proj_id.clone()),
+                    initial_owner: Some(imp_key.clone()),
+                    agent_key: Some(imp_key.clone()),
+                    creator_id: Some(exp_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+        let stopped_child = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Stopped child no ckpt".into(),
+                    directive: "work".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(imp_parent.clone()),
+                    initial_owner: Some(imp_key.clone()),
+                    agent_key: Some(imp_key.clone()),
+                    creator_id: Some(imp_key.clone()),
+                    subagent_role: Some(SubagentRole::Worker),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+        let stop_entry = rt
+            .store
+            .append(
+                &rt.store.journal_path(&stopped_child),
+                "task.stopped",
+                [("reason".into(), json!("manual stop"))].into(),
+            )
+            .unwrap();
+        let mut stopped_snap = rt.store.rebuild_task_snapshot(&stopped_child).unwrap();
+        stopped_snap.status = TaskStatus::Stopped;
+        stopped_snap.checkpoint = None;
+        rt.dispatch_table_driven_outcome_notification(&stopped_snap);
+        let expected_stop_id = format!("{stopped_child}:task.stopped:{}", stop_entry.seq);
+        assert!(rt
+            .store
+            .replay(&rt.store.journal_path(&imp_parent))
+            .iter()
+            .any(|e| {
+                e.kind == "task.input"
+                    && e.data.get("deliveryEventId").and_then(Value::as_str)
+                        == Some(expected_stop_id.as_str())
+            }));
+
+        // 2. Blocked with pending_approval skips duplicate wakeup in finalize.
+        let blocked_child = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Blocked child approval".into(),
+                    directive: "work".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(imp_parent.clone()),
+                    initial_owner: Some(imp_key.clone()),
+                    agent_key: Some(imp_key.clone()),
+                    creator_id: Some(imp_key.clone()),
+                    subagent_role: Some(SubagentRole::Worker),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+        let blk_entry = rt
+            .store
+            .append(
+                &rt.store.journal_path(&blocked_child),
+                "task.blocked",
+                [
+                    ("reason".into(), json!("needs approval")),
+                    (
+                        "approval".into(),
+                        json!({
+                            "approvalId": "apr-test-1",
+                            "kind": "feedback",
+                            "reason": "needs approval",
+                            "requestedBy": imp_key,
+                            "originInitiator": exp_key,
+                            "currentApprover": exp_key,
+                            "escalationChain": [imp_key, exp_key],
+                            "createdAt": "2026-12-23T01:00:00Z",
+                            "requiresHuman": false
+                        }),
+                    ),
+                ]
+                .into(),
+            )
+            .unwrap();
+        let blocked_snap = rt.store.rebuild_task_snapshot(&blocked_child).unwrap();
+        let expected_blk_id = format!("{blocked_child}:task.blocked:{}", blk_entry.seq);
+        rt.dispatch_table_driven_outcome_notification(&blocked_snap);
+        assert!(!rt
+            .store
+            .replay(&rt.store.journal_path(&imp_parent))
+            .iter()
+            .any(|e| {
+                e.kind == "task.input"
+                    && e.data.get("deliveryEventId").and_then(Value::as_str)
+                        == Some(expected_blk_id.as_str())
+            }));
+
+        // 3. Non-delegated :implicit failure escalates to <project>:explicit.
+        let orphan_imp = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Orphan implicit lead".into(),
+                    directive: "lead".into(),
+                    project_id: Some(proj_id.clone()),
+                    initial_owner: Some(imp_key.clone()),
+                    agent_key: Some(imp_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+        let fail_entry = rt
+            .store
+            .append(
+                &rt.store.journal_path(&orphan_imp),
+                "task.failed",
+                [("message".into(), json!("admission crashed"))].into(),
+            )
+            .unwrap();
+        let orphan_snap = rt.store.rebuild_task_snapshot(&orphan_imp).unwrap();
+        let expected_fail_id = format!("{orphan_imp}:task.failed:{}", fail_entry.seq);
+        rt.dispatch_table_driven_outcome_notification(&orphan_snap);
+        assert!(rt
+            .store
+            .replay(&rt.store.journal_path(&exp_task))
+            .iter()
+            .any(|e| {
+                e.kind == "task.input"
+                    && e.data.get("deliveryEventId").and_then(Value::as_str)
+                        == Some(expected_fail_id.as_str())
+            }));
+
+        // 4. list_pending_approvals_for_agent excludes bare Waiting+Executing tasks.
+        let waiting_exec = rt
+            .create_task(
+                TaskCreateInput {
+                    title: "Waiting executing".into(),
+                    directive: "wait for child".into(),
+                    project_id: Some(proj_id.clone()),
+                    initial_owner: Some(imp_key.clone()),
+                    agent_key: Some(imp_key.clone()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot
+            .task_id;
+        rt.store
+            .append(
+                &rt.store.journal_path(&waiting_exec),
+                "task.updated",
+                [
+                    ("status".into(), json!("waiting")),
+                    ("stage".into(), json!("executing")),
+                ]
+                .into(),
+            )
+            .unwrap();
+        if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&waiting_exec) {
+            rt.write_state().tasks.insert(waiting_exec.clone(), rebuilt);
+        }
+        let approvals = rt.list_pending_approvals_for_agent(Some(&exp_key));
+        assert!(
+            !approvals.iter().any(|p| p.snapshot.task_id == waiting_exec),
+            "bare Waiting+Executing task must not leak into approvals"
+        );
+
+        cleanup_test_dir(&dir);
     }
 }

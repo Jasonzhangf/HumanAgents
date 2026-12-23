@@ -176,7 +176,17 @@ impl KernelRuntime {
             st.tasks
                 .values()
                 .filter(|t| !t.archived && t.subagent_role != Some(ha_types::SubagentRole::Reviewer))
-                .filter(|t| matches!(Self::effective_task_status_in_state(&st, t), TaskStatus::Blocked | TaskStatus::Waiting))
+                .filter(|t| {
+                    let eff = Self::effective_task_status_in_state(&st, t);
+                    ha_operators::escalation_op::is_pending_approval_candidate(
+                        eff == TaskStatus::Blocked,
+                        eff == TaskStatus::Waiting,
+                        t.stage == Some(ha_types::TaskStage::WaitingUser),
+                        t.pending_approval.is_some(),
+                        t.pending_ask.is_some(),
+                        t.waiting_question.is_some(),
+                    )
+                })
                 .filter(|t| {
                     let root_tkt_id = t
                         .ticket_id

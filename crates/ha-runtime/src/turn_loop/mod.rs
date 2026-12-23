@@ -55,7 +55,7 @@ impl KernelRuntime {
     }
 
     fn admit_turn(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         epoch: u64,
         abort: &watch::Receiver<bool>,
@@ -149,15 +149,16 @@ impl KernelRuntime {
                     drop(st);
                     let fail_res = self.store.cas_task_transition(id, epoch, "task.failed", |_, _| data);
                     let mut st = self.write_state();
-                    match fail_res {
+                    let failed_snap = match fail_res {
                         Ok((_, failed)) => {
-                            st.tasks.insert(id.into(), failed);
+                            st.tasks.insert(id.into(), failed.clone());
                             st.recent_turn_starts.remove(id);
+                            failed
                         }
                         Err(write) => {
                             return Err((failure, KernelError::Invalid(format!("{err}; {write}"))));
                         }
-                    }
+                    };
                     drop(st);
                     self.broadcast_update("task.updated", json!({
                         "taskId": id, "status": "failed", "reason": code,
@@ -168,6 +169,7 @@ impl KernelRuntime {
                         false,
                         &err.to_string(),
                     );
+                    self.dispatch_table_driven_outcome_notification(&failed_snap);
                 } else if let Some(latest) = self.store.rebuild_task_snapshot(id) {
                     st.tasks.insert(id.into(), latest);
                     if live && has_new_input {

@@ -308,8 +308,10 @@ pub const TASK_STATUS_SHORT_LABEL_TABLE: &[TaskStatusShortLabelRule] = &[
     TaskStatusShortLabelRule { pending_approval: None, pending_ask: Some(true), status: None, waiting_question: None, runtime_key: None, label: "待你确认" },
     TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Waiting), waiting_question: Some(true), runtime_key: None, label: "待你确认" },
     TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::ReadyForReview), waiting_question: None, runtime_key: None, label: "待验收" },
-    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Blocked), waiting_question: None, runtime_key: None, label: "阻塞" },
-    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Failed), waiting_question: None, runtime_key: None, label: "失败" },
+    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Blocked), waiting_question: None, runtime_key: Some("busy"), label: "异常处理中" },
+    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Failed), waiting_question: None, runtime_key: Some("busy"), label: "异常处理中" },
+    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Blocked), waiting_question: None, runtime_key: None, label: "异常 · 未处理" },
+    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Failed), waiting_question: None, runtime_key: None, label: "异常 · 未处理" },
     TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Running), waiting_question: None, runtime_key: Some("idle"), label: "等待中" },
     TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Running), waiting_question: None, runtime_key: Some("offline"), label: "空闲" },
     TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Running), waiting_question: None, runtime_key: None, label: "运行中" },
@@ -322,9 +324,10 @@ pub const TASK_STATUS_SHORT_LABEL_TABLE: &[TaskStatusShortLabelRule] = &[
 
 fn runtime_status_key(runtime_status: Option<AgentRuntimeStatus>) -> &'static str {
     match runtime_status {
+        Some(AgentRuntimeStatus::Busy) => "busy",
         Some(AgentRuntimeStatus::Idle) => "idle",
         Some(AgentRuntimeStatus::Offline) => "offline",
-        Some(AgentRuntimeStatus::Busy) | None => "unknown",
+        None => "unknown",
     }
 }
 
@@ -467,8 +470,9 @@ mod tests {
 
     #[test]
     fn short_label_table_covers_overrides_and_runtime_variants() {
-        assert_eq!(TASK_STATUS_SHORT_LABEL_TABLE.len(), 14);
+        assert_eq!(TASK_STATUS_SHORT_LABEL_TABLE.len(), 16);
         assert!(TASK_STATUS_SHORT_LABEL_TABLE.iter().any(|row| row.label == "待审批"));
+        assert!(TASK_STATUS_SHORT_LABEL_TABLE.iter().any(|row| row.label == "异常处理中"));
         let ask = sample_task("waiting", true, false);
         assert_eq!(task_status_short_label(&ask), "待你确认");
         let running = sample_task("running", false, false);
