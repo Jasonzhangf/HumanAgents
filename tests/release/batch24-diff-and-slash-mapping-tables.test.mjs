@@ -9,7 +9,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 
 test("batch 24: workspace diff status mapping is table-driven", () => {
   const checkpoint = readFileSync(
-    path.join(repoRoot, "crates/ha-operators/src/checkpoint_tree_op.rs"),
+    path.join(repoRoot, "crates/ha-operators/src/subjects/s5_turn_context_plan/checkpoint_tree_op.rs"),
     "utf8",
   );
   assert.match(checkpoint, /keyed_diff_status_letter\(\s*entry\.kind,\s*current_deleted,?\s*\)/s);

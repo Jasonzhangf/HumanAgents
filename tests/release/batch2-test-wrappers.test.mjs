@@ -8,9 +8,9 @@ import path from 'node:path';
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 
 const SOURCE_ASSERTIONS = [
-  ['crates/ha-operators/src/context_op/budget.rs', 'pub fn for_window(', false],
-  ['crates/ha-operators/src/context_op/budget.rs', 'pub fn for_window_with_threshold(', true],
-  ['crates/ha-operators/src/context_op/telemetry.rs', 'pub const fn as_label(', false],
+  ['crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/budget.rs', 'pub fn for_window(', false],
+  ['crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/budget.rs', 'pub fn for_window_with_threshold(', true],
+  ['crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/telemetry.rs', 'pub const fn as_label(', false],
   ['crates/ha-operators/src/fsm/circuit_fsm_op.rs', 'pub fn circuit_cooldown_remaining_ms(', false],
   ['crates/ha-operators/src/fsm/stall_watchdog_op.rs', 'pub const fn internal_blocked(', false],
   ['crates/ha-operators/src/fsm/turn_fsm_op.rs', 'pub fn error_decision(', false],

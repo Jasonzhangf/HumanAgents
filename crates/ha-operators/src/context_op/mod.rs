@@ -1,28 +1,11 @@
-use ha_types::{CheckpointData, ConsoleAgentRole, ModelMessage, SubagentRole};
+//! Effectful workspace-instruction IO facade; pure context operators live under `subjects::s5_turn_context_plan::context_op`.
+pub use crate::subjects::s5_turn_context_plan::context_op::*;
+pub use crate::context_op_workspace_instructions::*;
+pub use crate::context_op_browser_probe::*;
 
-pub mod layers;
-pub mod budget;
-
-pub mod history;
-pub mod workspace_models;
-pub mod browser;
-pub mod browser_probe;
-pub mod skills;
-pub mod workspace_instructions;
-pub mod static_prompt;
-pub mod reference_messages;
-pub mod telemetry;
-pub mod compaction;
-pub use history::*;
-pub use workspace_models::*;
-pub use browser::*;
-pub use browser_probe::*;
-pub use skills::*;
-pub use workspace_instructions::*;
-pub use static_prompt::*;
-pub use reference_messages::*;
-pub use telemetry::*;
-pub use compaction::*;
+pub mod workspace_instructions {
+    pub use crate::context_op_workspace_instructions::*;
+}
 
 #[cfg(test)]
 mod tests;

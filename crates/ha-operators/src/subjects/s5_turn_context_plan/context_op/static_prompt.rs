@@ -223,7 +223,7 @@ pub fn assemble_static_system_prompt_for_role_id(
     workspace_cwd: Option<&str>,
     routed_skills: Option<&[&str]>,
 ) -> String {
-    let raw_scan = scan_workspace_instructions_from_disk(workspace_cwd);
+    let raw_scan = crate::context_op_workspace_instructions::scan_workspace_instructions_from_disk(workspace_cwd);
     assemble_static_system_prompt_from_scan(role_id, role_prompt, &raw_scan, routed_skills)
         .expect("S5StaticSystemPromptPlan is infallible over static policy rows")
 }

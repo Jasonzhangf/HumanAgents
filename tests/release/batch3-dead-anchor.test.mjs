@@ -34,12 +34,12 @@ const SOURCE_ASSERTIONS = [
     true,
   ],
   [
-    'crates/ha-operators/src/context_op/reference_messages.rs',
+    'crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/reference_messages.rs',
     'pub fn build_step_clock_anchor(',
     false,
   ],
   [
-    'crates/ha-operators/src/context_op/reference_messages.rs',
+    'crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/reference_messages.rs',
     'pub fn build_checkpoints_reference_message(',
     true,
   ],

@@ -3,11 +3,13 @@
 //! Builds on types, configuration, and code intelligence beneath runtime orchestration.
 //! Responses and Anthropic remain separate protocol implementations behind the dispatcher.
 pub mod code_intel;
+pub mod context_op;
+pub mod context_op_workspace_instructions;
+pub mod context_op_browser_probe;
 pub mod acp_op;
 pub mod browser_bridge_op;
 pub mod bug_op;
 pub mod checkpoint_op;
-pub mod checkpoint_tree_op;
 pub mod chrome_cdp_op;
 pub mod cli_backend_op;
 pub mod cluster_op;
@@ -16,7 +18,6 @@ pub mod codec_openai_chat;
 pub mod codec_responses;
 mod codec_transport;
 pub mod codex_oauth_op;
-pub mod context_op;
 pub mod daemon_permission_op;
 pub mod dag_sched_op;
 pub mod design_op;
@@ -46,6 +47,7 @@ pub mod review_op;
 pub mod stats_op;
 pub mod stream_fold_op;
 pub mod subjects;
+pub use crate::subjects::s5_turn_context_plan::checkpoint_tree_op;
 pub use crate::subjects::s11_project_center::project_center_op;
 pub use crate::subjects::s11_projection::{projection_op, status_projection_op};
 pub mod system_metrics_op;

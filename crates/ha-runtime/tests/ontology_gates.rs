@@ -6030,7 +6030,7 @@ fn gate_phase2_sealed_wasm_chips_single_source() {
     }
 
     for (rel_path, forbidden) in [
-        ("crates/ha-operators/src/context_op/mod.rs", "fn plan_live_step_split"),
+        ("crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/mod.rs", "fn plan_live_step_split"),
         ("crates/ha-operators/src/wasm_chips/sse_decode.rs", "fn decode_wire_tool_name_host"),
         ("crates/ha-operators/src/wasm_chips/sse_decode.rs", "fn classify_rejected_sse_stream"),
         ("crates/ha-operators/src/wasm_chips/sse_decode.rs", "fn decoded_to_model_events_with_chunks"),
