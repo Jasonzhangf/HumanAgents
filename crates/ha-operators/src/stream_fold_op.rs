@@ -6,14 +6,10 @@ use crate::cli_backend_op::{
 use crate::retry_op::RetryError;
 use ha_types::SubagentRole;
 use serde_json::{json, Value};
-use pipeline_runtime::operators::parse_gate;
+use pipeline_runtime::operators::{lut, parse_gate};
 
 pub const AGY_READONLY_SETTINGS_JSON: &str =
     r#"{"permissions":{"allow":["read_file(*)"],"deny":["write_file(*)","command(*)"]}}"#;
-
-fn lookup<T: Copy>(table: &[(&str, T)], key: &str) -> Option<T> {
-    appsdk_table_engine::find_rule(table, |(k, _)| *k == key).expect("unique table rule").map(|(_, v)| *v)
-}
 
 // ---------------------------------------------------------------------------
 // 3. AGY CLI Subprocess Policy, CLI Args, Prompt, Tool Step & Quota Tables
@@ -262,7 +258,7 @@ pub const AGY_JSONL_EVENT_TABLE: &[(&str, AgyJsonlEventKind)] = &[
 
 pub fn classify_agy_jsonl_event(v: &Value) -> Option<AgyJsonlEventKind> {
     let ev = v.get("event")?.as_str()?;
-    lookup(AGY_JSONL_EVENT_TABLE, ev)
+    lut::lookup_value(AGY_JSONL_EVENT_TABLE, &ev).expect("unique table rule")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -308,7 +304,7 @@ pub fn extract_agy_tool_step_event(su: &Value) -> Option<AgyToolStepEvent> {
         return None;
     }
     let state_raw = su.get("state").and_then(|v| v.as_str())?;
-    let state = lookup(AGY_TOOL_STEP_STATE_TABLE, state_raw)?;
+    let state = lut::lookup_value(AGY_TOOL_STEP_STATE_TABLE, &state_raw).expect("unique table rule")?;
     let step_index = su.get("step_index").and_then(|v| v.as_u64()).unwrap_or(0);
     let tool_info = su.get("tool_info");
     let tool_name = su

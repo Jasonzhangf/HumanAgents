@@ -108,10 +108,9 @@ pub fn resolve_effective_dispatch_pool_tier(
 }
 
 pub fn pool_health_tier_label(tier: ProviderPoolHealthTier) -> &'static str {
-    appsdk_table_engine::find_rule(POOL_HEALTH_TIER_LABEL_TABLE, |(t, _)| cmp::eq(*t, tier))
+    lut::lookup_value(POOL_HEALTH_TIER_LABEL_TABLE, &tier)
         .expect("POOL_HEALTH_TIER_LABEL_TABLE rules must be disjoint")
         .expect("POOL_HEALTH_TIER_LABEL_TABLE must be exhaustive")
-        .1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

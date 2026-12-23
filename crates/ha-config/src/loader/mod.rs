@@ -246,7 +246,7 @@ const KERNEL_SCALAR_CONFIG_TABLE: &[ScalarConfigSpec] = &[
         |s, v, _| if let Some(b) = val_as_bool(v, false) { s.default_project_berserk_mode = b; }, NO_OV),
     cfg_row(&[], &["sandbox"], &["mode"],
         |s, v, _| if let Some(m) = val_as_str(v) {
-            if let Some(&(_, mode)) = appsdk_table_engine::find_rule(SANDBOX_MODE_TABLE, |&(k, _)| k == m)
+            if let Some(mode) = pipeline_runtime::operators::lut::lookup_value(SANDBOX_MODE_TABLE, &m)
                 .expect("SANDBOX_MODE_TABLE must be conflict-free")
             { s.sandbox.mode = mode; }
         }, NO_OV),

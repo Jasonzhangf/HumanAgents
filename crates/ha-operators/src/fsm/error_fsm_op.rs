@@ -11,6 +11,7 @@
 use super::table_engine::{declare_ontology_transitions, ontology_enabled_operations, TransitionRule};
 use super::EnabledOp;
 use ha_types::ConsoleAgentRole;
+use pipeline_runtime::operators::lut;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_CONSECUTIVE_TOOL_FAILURES: u8 = 3;
@@ -203,9 +204,8 @@ pub fn classify_error_kind(code: &str, _message: &str) -> ErrorKind {
         ("agy.non_retryable", NonRetryableConfig),
     ];
     let status = code.strip_prefix("provider.").and_then(|s| s.parse::<u16>().ok());
-    appsdk_table_engine::find_rule(CODES, |(c, _)| *c == code)
+    lut::lookup_value(CODES, &code.as_str())
         .expect("unique table rule")
-        .map(|row| row.1)
         .unwrap_or_else(|| {
             let family = appsdk_table_engine::decide(
                 ERROR_FAMILY_TABLE,

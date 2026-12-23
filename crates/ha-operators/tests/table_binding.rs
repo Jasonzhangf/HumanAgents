@@ -1,7 +1,7 @@
-//! This consumer is compiled unchanged against both workspace bindings.
+//! This consumer validates the pinned AppSDK Table Engine v1 binding contract.
 use appsdk_table_engine::{
     authorize, decide, decide_json, eval_deny_guards, execute, find_rule, transition, Mode, Step,
-    TableFsmDriver, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec, TransitionRule,
+    TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec, TransitionRule,
 };
 use std::ops::ControlFlow;
 
@@ -103,7 +103,7 @@ static SPEC: TableFsmSpec<u8, u8, bool, u8> = TableFsmSpec {
 };
 
 #[test]
-fn driver_and_preview_have_the_same_guard_and_terminal_semantics() {
+fn spec_and_preview_have_the_same_guard_and_terminal_semantics() {
     assert_eq!(SPEC.evaluate(0, 1, &false), Err("blocked".into()));
     assert_eq!(SPEC.evaluate(0, 1, &true), Ok(1));
     assert_eq!(
@@ -113,23 +113,15 @@ fn driver_and_preview_have_the_same_guard_and_terminal_semantics() {
             TableFsmEnabledOp::allow(2)
         ]
     );
-    let mut d = TableFsmDriver::new(&SPEC, 0, false, Some(|_| Some("done")));
-    assert!(!*d.ctx());
-    assert_eq!(d.advance(1), Err("blocked".into()));
-    assert_eq!(d.state(), 0);
-    assert!(d.trace().is_empty());
-    assert_eq!(d.advance(2), Ok(2));
-    assert_eq!(d.trace(), &["done"]);
-    assert_eq!(d.advance(1), Err("finished".into()));
+    assert_eq!(SPEC.first_enabled_plan(0, &false), Some(2));
+    assert_eq!(SPEC.first_enabled_plan(0, &true), Some(1));
+    assert_eq!(SPEC.apply(0, &1), 1);
     assert_eq!(SPEC.evaluate(2, 1, &true), Err("finished".into()));
+    assert_eq!(SPEC.first_enabled_plan(2, &true), None);
     assert!(SPEC
         .enabled_operations(2, &true)
         .iter()
         .all(|op| !op.enabled));
-    let mut other = TableFsmDriver::new(&SPEC, 0, true, None);
-    other.mark_terminal(2);
-    assert_eq!(other.clone().state(), 2);
-    assert!(other.trace().is_empty());
     assert_eq!(
         serde_json::to_string(&TableFsmEnabledOp::allow(1)).unwrap(),
         r#"{"op":1,"enabled":true}"#

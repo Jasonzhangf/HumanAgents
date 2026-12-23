@@ -7,7 +7,7 @@
 use super::table_engine::{
     declare_ontology_transitions, ontology_evaluate_transition, TransitionRule,
 };
-use pipeline_runtime::operators::{cmp, logic, mux};
+use pipeline_runtime::operators::{cmp, logic, lut, mux};
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -72,9 +72,8 @@ impl MemoryReconcileRunState {
     }
 
     pub fn as_str(self) -> &'static str {
-        appsdk_table_engine::find_rule(RUN_STATE_STR_TABLE, |(st, _)| *st == self)
+        lut::lookup_value(RUN_STATE_STR_TABLE, &self)
             .expect("RUN_STATE_STR_TABLE must have unique states")
-            .map(|(_, label)| *label)
             .unwrap_or("unknown")
     }
 }
@@ -180,18 +179,16 @@ impl MemoryConflictState {
     }
 
     pub fn as_str(self) -> &'static str {
-        appsdk_table_engine::find_rule(CONFLICT_STATE_STR_TABLE, |(st, _)| *st == self)
+        lut::lookup_value(CONFLICT_STATE_STR_TABLE, &self)
             .expect("CONFLICT_STATE_STR_TABLE must have unique states")
-            .map(|(_, label)| *label)
             .unwrap_or("unknown")
     }
 }
 
 pub fn parse_memory_conflict_op(action: &str) -> Result<MemoryConflictOp, String> {
     let clean = action.trim();
-    appsdk_table_engine::find_rule(CONFLICT_ACTION_OP_TABLE, |(label, _)| *label == clean)
+    lut::lookup_value(CONFLICT_ACTION_OP_TABLE, &clean)
         .map_err(|code| format!("CONFLICT_ACTION_OP_TABLE error: {code}"))?
-        .map(|(_, op)| *op)
         .ok_or_else(|| {
             format!(
                 "unsupported reconcile action: {clean} (expected fix_code | update_memory | dismiss)"

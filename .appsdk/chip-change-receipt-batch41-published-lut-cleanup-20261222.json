@@ -1,0 +1,82 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch41-published-lut-cleanup-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-PUBLISHED-LUT-CLEANUP-BATCH41",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "appsdk/chip-change-receipt-batch41-published-lut-cleanup-20261222.json",
+    "crates/ha-config/src/loader/mod.rs",
+    "crates/ha-config/src/ontology_table.rs",
+    "crates/ha-operators/src/fsm/edge_state_fsm_op.rs",
+    "crates/ha-operators/src/fsm/error_fsm_op.rs",
+    "crates/ha-operators/src/fsm/memory_reconcile_fsm_op.rs",
+    "crates/ha-operators/src/memory_lifecycle_op.rs",
+    "crates/ha-operators/src/qqbot_op.rs",
+    "crates/ha-operators/src/review_op/ownership_verdict.rs",
+    "crates/ha-operators/src/stats_op.rs",
+    "crates/ha-operators/src/stream_fold_op.rs",
+    "crates/ha-operators/src/subjects/s1_governance.rs",
+    "crates/ha-operators/src/subjects/s2_bug_automation.rs",
+    "crates/ha-operators/tests/batch41_published_lut_cleanup_whitebox.rs",
+    "crates/ha-operators/tests/table_binding.rs",
+    "tests/release/batch28-absorb-appsdk-media-diff.test.mjs",
+    "tests/release/batch32-appsdk-template-render.test.mjs",
+    "tests/release/batch41-published-lut-cleanup.test.mjs",
+    "tests/release/z3d-absorb-appsdk-v0-1-0032-operators.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch41_published_lut_cleanup_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "t::lookup_key`, `pipeline_runtime::operators::lut::lookup_value`\n --> crates/ha-operators/tests/batch41_published_lut_cleanup_whitebox.rs:1:40\n  |\n1 | use pipeline_runtime::operators::lut::{contains_key, enabled_key, lookup_key, lookup_value};\n  |                                        ^^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^^^^ no `lookup_value` in `ontology::operators::lut`\n  |                                        |             |            |\n  |                                        |             |            no `lookup_key` in `ontology::operators::lut`\n  |                                        |             no `enabled_key` in `ontology::operators::lut`\n  |                                        no `contains_key` in `ontology::operators::lut`\n  |\nhelp: a similar name exists in the module\n  |\n1 - use pipeline_runtime::operators::lut::{contains_key, enabled_key, lookup_key, lookup_value};\n1 + use pipeline_runtime::operators::lut::{contains_key, enabled_key, lookup_key, lookup_unique};\n  |\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"batch41_published_lut_cleanup_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-23T05:49:32Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/batch41-published-lut-cleanup.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "t\"\n    \n    [profile.dev.package.serde]\n    opt-level = 3\n    \n    [profile.dev.package.serde_json]\n    opt-level = 3\n    \n    [profile.dev.package.wasmtime]\n    opt-level = 3\n    \n    [profile.dev.package.wasmtime-environ]\n    opt-level = 3\n    \n    [profile.dev.package.wasmtime-internal-core]\n    opt-level = 3\n    \n    [profile.dev.package.wasmtime-internal-cranelift]\n    opt-level = 3\n    \n    [profile.dev.package.cranelift-codegen]\n    opt-level = 3\n    \n    [profile.dev.package.cranelift-frontend]\n    opt-level = 3\n    \n    [profile.dev.package.regalloc2]\n    opt-level = 3\n    \n    [profile.dev.package.wasmparser]\n    opt-level = 3\n    \n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/batch41-published-lut-cleanup-20261222/tests/release/batch41-published-lut-cleanup.test.mjs:12:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 79.906042\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T05:49:32Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch41_published_lut_cleanup_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest published_fail_closed_lut_operators_are_available_and_fail_closed ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/batch41_published_lut_cleanup_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch41_published_lut_cleanup_whitebox-6f00c7b76bb0f4f5)\n",
+    "ran_at": "2026-12-23T05:55:19Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/batch41-published-lut-cleanup.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 41: AppSDK v0.1.0041 engine/lut operators are wired and local lookup duplicate removed\nok 1 - batch 41: AppSDK v0.1.0041 engine/lut operators are wired and local lookup duplicate removed\n  ---\n  duration_ms: 1.338917\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 82.115792\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T05:55:19Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 647,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 283,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T05:55:21Z",
+  "bug_bound_at": "2026-12-23T05:49:32Z",
+  "verified_at": "2026-12-23T05:55:21Z"
+}

@@ -6,9 +6,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const APPSDK_REV = "ad940f9e7dd670c61e4a10014283d3390d2f5737";
+const APPSDK_REV = "5fbcede8f4499fc5942e17e3045a2f1a61b88032";
 
-test("batch 32: HumanAgent consumes AppSDK v0.1.0039 render_template", () => {
+test("batch 32: HumanAgent consumes AppSDK v0.1.0041 render_template", () => {
   const cargo = readFileSync(path.join(repoRoot, "Cargo.toml"), "utf8");
   assert.match(cargo, new RegExp(`rev = "${APPSDK_REV}"`));
   const lock = readFileSync(path.join(repoRoot, "Cargo.lock"), "utf8");

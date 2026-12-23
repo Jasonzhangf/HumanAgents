@@ -4,7 +4,7 @@ use super::*;
 // ---------------------------------------------------------------------------
 // 4. Ownership Return Disposition & Verdict Synonym Tables
 // ---------------------------------------------------------------------------
-use pipeline_runtime::operators::parse_gate;
+use pipeline_runtime::operators::{lut, parse_gate};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnershipReturnDisposition {
@@ -138,11 +138,8 @@ const REVIEW_RECEIPT_OUTCOME_TABLE: &[(&str, bool)] =
     &[("succeeded", true), ("failed", false), ("stopped", false)];
 
 pub(crate) fn review_receipt_outcome_is_issuable(outcome: &str) -> Result<Option<bool>, String> {
-    appsdk_table_engine::find_rule(REVIEW_RECEIPT_OUTCOME_TABLE, |(candidate, _)| {
-        *candidate == outcome
-    })
-    .map(|row| row.map(|(_, issuable)| *issuable))
-    .map_err(str::to_owned)
+    lut::lookup_value(REVIEW_RECEIPT_OUTCOME_TABLE, &outcome)
+        .map_err(str::to_owned)
 }
 
 /// Resolves a structured verdict only for outcomes allowed by the receipt issuance table.

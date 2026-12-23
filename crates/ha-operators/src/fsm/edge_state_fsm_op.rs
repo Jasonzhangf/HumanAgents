@@ -11,7 +11,7 @@ use super::table_engine::{
     declare_ontology_transitions, ontology_evaluate_transition, TransitionRule,
 };
 use crate::browser_bridge_op::{BrowserControlMode, GateAction};
-use pipeline_runtime::operators::{cmp, mux};
+use pipeline_runtime::operators::{cmp, lut, mux};
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -346,9 +346,8 @@ impl BrowserArbitratorState {
     }
 
     pub fn control_mode(self) -> BrowserControlMode {
-        appsdk_table_engine::find_rule(BROWSER_STATE_MODE_TABLE, |(st, _)| *st == self)
+        lut::lookup_value(BROWSER_STATE_MODE_TABLE, &self)
             .expect("BROWSER_STATE_MODE_TABLE must have unique states")
-            .map(|(_, mode)| *mode)
             .unwrap_or(BrowserControlMode::AgentActive)
     }
 }

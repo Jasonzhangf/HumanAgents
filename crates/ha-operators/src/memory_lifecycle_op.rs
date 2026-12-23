@@ -4,6 +4,7 @@
 //! transformations for HumanAgent's two-layer memory system (`memory/{mod,approval,curation,reconcile,scan}.rs`).
 
 use crate::fsm::{evaluate_memory_approval_transition, MemoryApprovalOp};
+use pipeline_runtime::operators::lut;
 use ha_types::{
     ConsoleAgentRole, JournalEntry, MemoryEntry, MemoryReconcileConflict,
     MemoryReconcileRun, MemoryReviewAdvice, MemoryTargetScope, DEFAULT_GLOBAL_PROJECT_ID,
@@ -446,10 +447,7 @@ pub fn fold_pending_memory_journal(entries: Vec<JournalEntry>) -> PendingMemoryL
     let mut seen_tracked_removed = HashSet::new();
 
     for e in entries {
-        let Some((_, kind)) =
-            appsdk_table_engine::find_rule(PENDING_MEMORY_JOURNAL_EVENT_TABLE, |(k, _)| {
-                *k == e.kind.as_str()
-            })
+        let Some(kind) = lut::lookup_value(PENDING_MEMORY_JOURNAL_EVENT_TABLE, &e.kind.as_str())
             .expect("PENDING_MEMORY_JOURNAL_EVENT_TABLE must have unique kinds")
         else {
             continue;
@@ -528,10 +526,8 @@ pub fn extract_erp_friction_signal_from_entry(
     task_id: &str,
     entry: &JournalEntry,
 ) -> Option<(String, String)> {
-    let (_, kind) = appsdk_table_engine::find_rule(ERP_FRICTION_JOURNAL_RULE_TABLE, |(k, _)| {
-        *k == entry.kind.as_str()
-    })
-    .expect("ERP_FRICTION_JOURNAL_RULE_TABLE must have unique kinds")?;
+    let kind = lut::lookup_value(ERP_FRICTION_JOURNAL_RULE_TABLE, &entry.kind.as_str())
+        .expect("ERP_FRICTION_JOURNAL_RULE_TABLE must have unique kinds")?;
     match kind {
         ErpFrictionExtractorKind::FailedToolResult => {
             let ok_flag = entry
@@ -751,10 +747,7 @@ pub fn fold_reconcile_journal(
     let mut conflict_order: Vec<String> = Vec::new();
 
     for e in entries {
-        let Some((_, kind)) =
-            appsdk_table_engine::find_rule(RECONCILE_JOURNAL_EVENT_TABLE, |(k, _)| {
-                *k == e.kind.as_str()
-            })
+        let Some(kind) = lut::lookup_value(RECONCILE_JOURNAL_EVENT_TABLE, &e.kind.as_str())
             .expect("RECONCILE_JOURNAL_EVENT_TABLE must have unique kinds")
         else {
             continue;

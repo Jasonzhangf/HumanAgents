@@ -2,7 +2,7 @@ use chrono::{Datelike, Duration, NaiveDate, TimeZone, Utc};
 use ha_types::{ConsoleAgentRole, SubagentRole, TaskLiveStats};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use pipeline_runtime::operators::parse_gate;
+use pipeline_runtime::operators::{lut, parse_gate};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatsTimeRangeKind {
@@ -765,16 +765,14 @@ pub fn redact_key_identifier(
 }
 
 pub fn agent_category_label(cat: &str) -> &'static str {
-    appsdk_table_engine::find_rule(AGENT_CATEGORY_LABEL_TABLE, |(k, _)| *k == cat)
+    lut::lookup_value(AGENT_CATEGORY_LABEL_TABLE, &cat)
         .expect("AGENT_CATEGORY_LABEL_TABLE must have unique keys")
-        .map(|(_, label)| *label)
         .unwrap_or("其他 Agent")
 }
 
 pub fn work_role_label(role: &str) -> &'static str {
-    appsdk_table_engine::find_rule(WORK_ROLE_LABEL_TABLE, |(k, _)| *k == role)
+    lut::lookup_value(WORK_ROLE_LABEL_TABLE, &role)
         .expect("WORK_ROLE_LABEL_TABLE must have unique keys")
-        .map(|(_, label)| *label)
         .unwrap_or("其他工作")
 }
 

@@ -17,7 +17,7 @@ use ha_types::{
     WorkspaceCreateRequest,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use pipeline_runtime::operators::{cmp, logic};
+use pipeline_runtime::operators::{cmp, logic, lut};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicyScopeKind {
@@ -58,9 +58,8 @@ fn validate_scope(
     request: PolicyMutationRequest,
 ) -> Result<ValidatedPolicyScope, String> {
     let wire = request.requested_scope.as_str();
-    let kind = appsdk_table_engine::find_rule(policy.scope_rules, |(name, _)| *name == wire)
+    let kind = lut::lookup_value(policy.scope_rules, &wire)
         .map_err(str::to_string)?
-        .map(|(_, kind)| *kind)
         .ok_or_else(|| {
             format_agent_error(
                 AgentErrorCode::InvalidInput,
@@ -111,9 +110,8 @@ fn build_policy_action(
 ) -> Result<AuthorizedPolicyPlan, String> {
     let AuthorizedPolicyScope { request, scope } = authorized;
     let wire = request.action.as_str();
-    let action = appsdk_table_engine::find_rule(policy.action_rules, |(name, _)| *name == wire)
+    let action = lut::lookup_value(policy.action_rules, &wire)
         .map_err(str::to_string)?
-        .map(|(_, action)| *action)
         .ok_or_else(|| {
             format!(
                 "policy.manage: 未知 action `{wire}`（仅支持 inspect / update_policy / add_allowed_path / remove_allowed_path）"

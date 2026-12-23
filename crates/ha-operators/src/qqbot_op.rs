@@ -6,6 +6,7 @@
 //! `ha-runtime::qqbot`.
 
 use ha_types::{ConsoleAgentRole, QqbotSlashCommand, DEFAULT_CEO_AGENT_KEY};
+use pipeline_runtime::operators::lut;
 use serde_json::Value;
 use std::path::Path;
 
@@ -36,9 +37,8 @@ pub const QQ_WS_FRAME_OPCODE_TABLE: &[(u8, QqWsFrameKind)] = &[
 ];
 
 pub fn classify_ws_frame_opcode(opcode: u8) -> Option<QqWsFrameKind> {
-    appsdk_table_engine::find_rule(QQ_WS_FRAME_OPCODE_TABLE, |(code, _)| *code == opcode)
+    lut::lookup_value(QQ_WS_FRAME_OPCODE_TABLE, &opcode)
         .expect("QQ_WS_FRAME_OPCODE_TABLE must have unique opcodes")
-        .map(|(_, kind)| *kind)
 }
 
 // ---------------------------------------------------------------------------
@@ -121,9 +121,8 @@ pub const QQ_GATEWAY_OPCODE_TABLE: &[(u64, QqGatewayOpcodeKind)] = &[
 ];
 
 pub fn classify_qq_gateway_opcode(op: u64) -> Option<QqGatewayOpcodeKind> {
-    appsdk_table_engine::find_rule(QQ_GATEWAY_OPCODE_TABLE, |(code, _)| *code == op)
+    lut::lookup_value(QQ_GATEWAY_OPCODE_TABLE, &op)
         .expect("QQ_GATEWAY_OPCODE_TABLE must have unique opcodes")
-        .map(|(_, kind)| *kind)
 }
 
 // ---------------------------------------------------------------------------
@@ -145,9 +144,8 @@ pub const QQ_DISPATCH_EVENT_TABLE: &[(&str, QqDispatchEventKind)] = &[
 ];
 
 pub fn classify_qq_dispatch_event(t: &str) -> Option<QqDispatchEventKind> {
-    appsdk_table_engine::find_rule(QQ_DISPATCH_EVENT_TABLE, |(name, _)| *name == t)
+    lut::lookup_value(QQ_DISPATCH_EVENT_TABLE, &t)
         .expect("QQ_DISPATCH_EVENT_TABLE must have unique event names")
-        .map(|(_, kind)| *kind)
 }
 
 // ---------------------------------------------------------------------------
@@ -425,9 +423,8 @@ pub const QQ_ATTACHMENT_MIME_EXT_TABLE: &[(&str, &str)] = &[
 pub fn resolve_qq_attachment_ext(content_type: &str, filename: &str) -> &'static str {
     let ct = content_type.to_ascii_lowercase();
     let base_ct = ct.split(';').next().unwrap_or("").trim();
-    if let Some((_, ext)) =
-        appsdk_table_engine::find_rule(QQ_ATTACHMENT_MIME_EXT_TABLE, |(m, _)| *m == base_ct)
-            .expect("QQ_ATTACHMENT_MIME_EXT_TABLE must have unique MIME types")
+    if let Some(ext) = lut::lookup_value(QQ_ATTACHMENT_MIME_EXT_TABLE, &base_ct)
+        .expect("QQ_ATTACHMENT_MIME_EXT_TABLE must have unique MIME types")
     {
         return ext;
     }

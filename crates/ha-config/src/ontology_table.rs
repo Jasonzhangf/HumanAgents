@@ -452,8 +452,8 @@ pub static RUNTIME_WINDOW_EVENTS_TABLE: &[(&str, &str)] = &[
 
 #[inline]
 pub fn lookup_runtime_window_event(wire_name: &str) -> Option<&'static str> {
-    appsdk_table_engine::find_rule(RUNTIME_WINDOW_EVENTS_TABLE, |(ev_name, _)| *ev_name == wire_name).expect("unique table rule")
-        .map(|(_, win_ev)| *win_ev)
+    pipeline_runtime::operators::lut::lookup_value(RUNTIME_WINDOW_EVENTS_TABLE, &wire_name)
+        .expect("unique table rule")
 }
 
 /// Exports the 4-layer x 9-Subject ontology baseline plus every object's layer and Subject

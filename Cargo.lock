@@ -50,7 +50,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 [[package]]
 name = "appsdk-chip-compiler"
 version = "0.1.0"
-source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=ad940f9e7dd670c61e4a10014283d3390d2f5737#ad940f9e7dd670c61e4a10014283d3390d2f5737"
+source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=5fbcede8f4499fc5942e17e3045a2f1a61b88032#5fbcede8f4499fc5942e17e3045a2f1a61b88032"
 dependencies = [
  "pipeline_runtime",
  "quote",
@@ -60,7 +60,7 @@ dependencies = [
 [[package]]
 name = "appsdk-table-engine"
 version = "0.1.0"
-source = "git+https://github.com/Jasonzhangf/routecodex.git?rev=ae45194cbfd7a55b6878e9078e9730a4e0630902#ae45194cbfd7a55b6878e9078e9730a4e0630902"
+source = "git+https://github.com/Jasonzhangf/routecodex.git?rev=c1a255e95c34f57a87df61ed36e4897f766c4b09#c1a255e95c34f57a87df61ed36e4897f766c4b09"
 dependencies = [
  "serde",
  "serde_json",
@@ -1292,7 +1292,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 [[package]]
 name = "pipeline_runtime"
 version = "0.4.0"
-source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=ad940f9e7dd670c61e4a10014283d3390d2f5737#ad940f9e7dd670c61e4a10014283d3390d2f5737"
+source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=5fbcede8f4499fc5942e17e3045a2f1a61b88032#5fbcede8f4499fc5942e17e3045a2f1a61b88032"
 dependencies = [
  "appsdk-table-engine",
  "serde",
