@@ -78,8 +78,10 @@ pub(crate) fn parse_board_screenshots(text: &str) -> Vec<Value> {
 }
 
 fn role_tag_for_member(t: &TaskSnapshot, root_task_id: &str) -> &'static str {
-    let tag = ha_operators::runtime_policy_tables::swarm_member_role_tag(t.subagent_role);
-    if t.task_id == root_task_id { "leader" } else { tag }
+    if t.task_id == root_task_id {
+        return if t.is_tech_master_mode() { "tech_master" } else { "leader" };
+    }
+    ha_operators::runtime_policy_tables::swarm_member_role_tag(t.policy_subagent_role())
 }
 
 fn task_matches_mention_list(t: &TaskSnapshot, root_task_id: &str, mentions: &[String]) -> bool {

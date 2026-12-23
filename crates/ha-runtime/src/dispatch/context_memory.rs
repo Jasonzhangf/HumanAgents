@@ -20,7 +20,11 @@ pub(super) fn op_scope_status(ctx: &KernelToolCtx<'_>) -> Result<String, String>
 }
 
 pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let actor_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
+    let actor_policy = ha_operators::fsm::lookup_role_policy_for_key(
+        ctx.holder,
+        ctx.snap.policy_subagent_role(),
+        false,
+    );
     let actor_role = actor_policy.base_role;
     let actor_pid = ctx.snap.project_id.as_deref().or_else(|| {
         let p = ha_types::project_id_from_agent_key(ctx.holder);
@@ -42,7 +46,7 @@ pub(super) fn op_policy_manage(ctx: &KernelToolCtx<'_>) -> Result<String, String
             Some(ctx.holder),
             target_pid,
             ws_override,
-            ctx.snap.subagent_role,
+            ctx.snap.policy_subagent_role(),
             ctx.snap.is_design_member(),
             &ctx.snap.write_scope,
             &ctx.snap.approved_extra_paths,
@@ -901,7 +905,7 @@ fn classify_swarm_role_label(snap: &ha_types::TaskSnapshot) -> &'static str {
         .unwrap_or(ha_types::ConsoleAgentRole::Implicit);
     ha_operators::runtime_policy_tables::resolve_swarm_role_display_label(
         console_role,
-        snap.subagent_role,
+        snap.policy_subagent_role(),
     )
 }
 
@@ -909,6 +913,7 @@ fn compute_task_available_ops(
     rt: &crate::KernelRuntime,
     snap: &ha_types::TaskSnapshot,
     actor: &str,
+    actor_subagent_role: Option<ha_types::SubagentRole>,
 ) -> Vec<ha_operators::fsm::EnabledOp<ha_operators::fsm::TaskOp>> {
     let engineering_delivery_blocked_reason = rt.delivery_blocked_reason(snap);
     let state = rt.read_state();
@@ -925,7 +930,7 @@ fn compute_task_available_ops(
             && child.stage != Some(TaskStage::Closed)
             && !crate::KernelRuntime::effective_task_status_in_state(st, child).is_terminal()
     });
-    let holder_policy = ha_operators::fsm::lookup_role_policy_for_key(actor, None, false);
+    let holder_policy = ha_operators::fsm::lookup_role_policy_for_key(actor, actor_subagent_role, false);
     ha_operators::subjects::s11_runtime_projection_plan::compute_enabled_task_ops_pure(
         &eff_snap,
         is_paused,
@@ -1007,7 +1012,7 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             .iter()
             .take(limit)
             .map(|c| {
-                let ops = compute_task_available_ops(ctx.rt, c, ctx.holder);
+                let ops = compute_task_available_ops(ctx.rt, c, ctx.holder, ctx.snap.policy_subagent_role());
                 let st = ctx.rt.read_state();
                 let eff_status = crate::KernelRuntime::effective_task_status_in_state(&st, c);
                 let blocked_reason = c
@@ -1023,6 +1028,7 @@ pub(super) fn op_swarm_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                         "title": c.title,
                         "swarmRole": classify_swarm_role_label(c),
                         "subagentRole": c.subagent_role,
+                        "interactiveMode": c.interactive_mode,
                         "taskKind": c.task_kind,
                         "agentKey": c.agent_key,
                         "ticketId": c.ticket_id,
@@ -1179,7 +1185,7 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
                 crate::KernelRuntime::effective_task_status_in_state(&ctx.rt.read_state(), s);
             (
                 Some(status),
-                Some(compute_task_available_ops(ctx.rt, s, ctx.holder)),
+                Some(compute_task_available_ops(ctx.rt, s, ctx.holder, ctx.snap.policy_subagent_role())),
             )
         } else {
             (None, None)
@@ -1202,12 +1208,13 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
             .map(|c| {
                 let k_eff =
                     crate::KernelRuntime::effective_task_status_in_state(&ctx.rt.read_state(), c);
-                let k_ops = compute_task_available_ops(ctx.rt, c, ctx.holder);
+                let k_ops = compute_task_available_ops(ctx.rt, c, ctx.holder, ctx.snap.policy_subagent_role());
                 json!({
                     "taskId": c.task_id,
                     "title": c.title,
                     "swarmRole": classify_swarm_role_label(c),
                     "subagentRole": c.subagent_role,
+                    "interactiveMode": c.interactive_mode,
                     "status": k_eff,
                     "stage": c.stage,
                     "boardLane": ha_operators::fsm::classify_board_lane(c),
@@ -1297,8 +1304,12 @@ pub(super) fn op_swarm_read(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 pub(super) fn op_workspace_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
         let can_manage_global_workspace =
-            ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false)
-                .can_manage_global_workspace;
+            ha_operators::fsm::lookup_role_policy_for_key(
+                ctx.holder,
+                ctx.snap.policy_subagent_role(),
+                false,
+            )
+            .can_manage_global_workspace;
         let raw_cwd = ctx.args.opt_str_any(&["cwd", "rootPath"]).unwrap_or("");
         let name = ctx.args.trimmed_or("name", "");
         let project_name = ctx.args.trimmed("projectName").map(String::from);
@@ -1584,7 +1595,7 @@ pub(super) fn op_tool_help(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
     let (_, mask) = ha_operators::fsm::turn_tool_policy_op::resolve_tool_surface(
         role,
-        ctx.snap.subagent_role,
+        ctx.snap.policy_subagent_role(),
         ctx.snap.is_design_member(),
         !ctx.snap.write_scope.is_empty(),
     );

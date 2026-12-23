@@ -5032,6 +5032,7 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
         provider_id: None,
         task_id: None,
         selected_mcp_servers: vec![],
+        interactive_mode: None,
     });
     assert!(
         enq_err.is_err(),
@@ -5080,6 +5081,7 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
             provider_id: None,
             task_id: None,
             selected_mcp_servers: vec![],
+            interactive_mode: None,
         })
         .expect("enqueue_user_prompt succeeds when writable");
     let expected_ev_id = format!("event:user_fifo:{}", queued_item.id);
@@ -5172,6 +5174,7 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
             provider_id: None,
             task_id: None,
             selected_mcp_servers: vec![],
+            interactive_mode: None,
         })
         .unwrap();
     let conc_ev_id = format!("event:user_fifo:{}", conc_item.id);
@@ -5544,6 +5547,7 @@ async fn p1_fifo_chat_projection_does_not_ack_unpersisted_approval_reply() {
             provider_id: None,
             task_id: Some(&task_id),
             selected_mcp_servers: vec![],
+            interactive_mode: None,
         })
         .unwrap();
     let delivery_id = ha_runtime::KernelRuntime::user_fifo_delivery_event_id(&queued.id);
@@ -5568,6 +5572,7 @@ async fn p1_fifo_chat_projection_does_not_ack_unpersisted_approval_reply() {
             provider_id: None,
             task_id: Some(&second_id),
             selected_mcp_servers: vec![],
+            interactive_mode: None,
         })
         .unwrap();
     let second_delivery = ha_runtime::KernelRuntime::user_fifo_delivery_event_id(&second_queued.id);
@@ -5665,6 +5670,7 @@ async fn business_chat_projection_is_not_task_receipt_and_free_text_is_not_permi
             provider_id: None,
             task_id: Some(&tid),
             selected_mcp_servers: vec![],
+            interactive_mode: None,
         })
         .unwrap();
     let delivery = ha_runtime::KernelRuntime::user_fifo_delivery_event_id(&queued.id);
@@ -5699,6 +5705,7 @@ async fn business_fifo_projection_without_task_acceptance_cannot_ack() {
             provider_id: None,
             task_id: Some(&task.snapshot.task_id),
             selected_mcp_servers: vec![],
+            interactive_mode: None,
         })
         .unwrap();
     rt.store.append(&dir.join("chat/business_explicit.jsonl"), "chat.message", std::collections::BTreeMap::from([

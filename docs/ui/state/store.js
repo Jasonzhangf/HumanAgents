@@ -64,6 +64,7 @@ const UI_STORE_SCHEMA_TABLE = [
   { key: 'sessionFilterQuery', group: 'session', createDefault: () => '' },
   { key: 'expandedSessionAgents', group: 'session', createDefault: () => new Set() },
   { key: 'selectedMcpServers', group: 'session', createDefault: () => [] },
+  { key: 'techMasterModeByAgent', group: 'session', createDefault: () => new Map() },
   { key: 'mcpServersCatalog', group: 'session', createDefault: () => [] },
   { key: 'focusedTaskLoad', group: 'session', createDefault: () => null },
   { key: 'selectedSeq', group: 'session', createDefault: () => null },
@@ -181,6 +182,47 @@ export function createInitialUiStoreState() {
     initial[col.key] = col.createDefault();
   }
   return initial;
+}
+
+const TECH_MASTER_MODE_STORAGE_KEY = 'ha.techMasterModeByAgent';
+let techMasterModeStorageHydrated = false;
+
+function hydrateTechMasterModeStorage() {
+  if (techMasterModeStorageHydrated) return;
+  techMasterModeStorageHydrated = true;
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const raw = JSON.parse(localStorage.getItem(TECH_MASTER_MODE_STORAGE_KEY) || '{}');
+    if (raw && typeof raw === 'object') {
+      for (const [key, value] of Object.entries(raw)) {
+        if (value === 'tech_master' && key) state.techMasterModeByAgent.set(key, value);
+      }
+    }
+  } catch {
+    // Corrupt local preference is ignored and the toggle falls back to off.
+  }
+}
+
+export function isTechMasterModeEnabled(agentKey = '') {
+  hydrateTechMasterModeStorage();
+  const key = String(agentKey || '').trim();
+  return Boolean(key && state.techMasterModeByAgent.get(key) === 'tech_master');
+}
+
+export function setTechMasterModeEnabled(agentKey = '', enabled = false) {
+  hydrateTechMasterModeStorage();
+  const key = String(agentKey || '').trim();
+  if (!key) return false;
+  if (enabled) state.techMasterModeByAgent.set(key, 'tech_master');
+  else state.techMasterModeByAgent.delete(key);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(TECH_MASTER_MODE_STORAGE_KEY, JSON.stringify(Object.fromEntries(state.techMasterModeByAgent)));
+    } catch {
+      // Storage quota/privacy failures must not break composer submit.
+    }
+  }
+  return Boolean(enabled);
 }
 
 export const state = createInitialUiStoreState();

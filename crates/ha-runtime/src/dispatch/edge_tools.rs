@@ -500,7 +500,7 @@ fn ensure_cua_executor_role(ctx: &KernelToolCtx<'_>) -> Result<(), String> {
     let role = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
     let (_, mask) = ha_operators::fsm::turn_tool_policy_op::resolve_tool_surface(
         role,
-        ctx.snap.subagent_role,
+        ctx.snap.policy_subagent_role(),
         ctx.snap.is_design_member(),
         !ctx.snap.write_scope.is_empty(),
     );

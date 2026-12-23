@@ -525,6 +525,7 @@ pub enum UiV2Action {
     SubmitPrompt {
         text: String,
         mode: Option<String>,
+        agent_mode: Option<String>,
     },
     LoadOlderChat,
     MergeSteerQueue,
@@ -724,6 +725,12 @@ impl UiV2Action {
                 text: str_field("text"),
                 mode: v
                     .get("mode")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+                agent_mode: v
+                    .get("agent_mode")
                     .and_then(serde_json::Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
@@ -2669,7 +2676,7 @@ impl UiV2AppStore {
                 match trimmed {
                     "/compact" => {
                         if self.live_sync_enabled {
-                            live_sync::on_prompt_submitted(self, "/compact", None, &[], "steer");
+                            live_sync::on_prompt_submitted(self, "/compact", None, &[], "steer", None);
                             self.remote_flags.status_notice =
                                 Some("已向后端发送 /compact 上下文压缩指令".to_string());
                         } else {
@@ -2690,12 +2697,12 @@ impl UiV2AppStore {
                             self.session_turns.insert(slot_key, Vec::new());
                         }
                         if self.live_sync_enabled {
-                            live_sync::on_prompt_submitted(self, "/new", None, &[], "steer");
+                            live_sync::on_prompt_submitted(self, "/new", None, &[], "steer", None);
                         }
                     }
                     "/side" => {
                         if self.live_sync_enabled {
-                            live_sync::on_prompt_submitted(self, "/side", None, &[], "steer");
+                            live_sync::on_prompt_submitted(self, "/side", None, &[], "steer", None);
                         }
                     }
                     "/clear" => {
@@ -2773,7 +2780,7 @@ impl UiV2AppStore {
             UiV2Action::ClearImages => {
                 self.pending_images.clear();
             }
-            UiV2Action::SubmitPrompt { text, mode } => {
+            UiV2Action::SubmitPrompt { text, mode, agent_mode } => {
                 let clean = text.trim();
                 if clean.is_empty() && self.pending_images.is_empty() {
                     return Ok(patches);
@@ -2799,7 +2806,17 @@ impl UiV2AppStore {
                 } else {
                     base_text.to_string()
                 };
-                live_sync::on_prompt_submitted(self, &prompt_body, tref.as_ref(), &imgs, effective_mode);
+                let tech_master_mode = agent_mode.as_deref() == Some("tech_master")
+                    && (self.active_agent_key == "global:ceo"
+                        || self.active_agent_key.ends_with(":explicit"));
+                live_sync::on_prompt_submitted(
+                    self,
+                    &prompt_body,
+                    tref.as_ref(),
+                    &imgs,
+                    effective_mode,
+                    tech_master_mode.then_some("tech_master"),
+                );
                 let ak = self.active_agent_key.clone();
                 let slot_key = self.active_session_slot_key();
                 let next_idx = self
@@ -2888,6 +2905,7 @@ impl UiV2AppStore {
                     return self.apply_action(UiV2Action::SubmitPrompt {
                         text: format!("合并追加指示：{merged}"),
                         mode: Some("steer".to_string()),
+                        agent_mode: None,
                     });
                 }
             }
@@ -3296,6 +3314,7 @@ fn build_seed_snapshot(
         last_input_is_human_origin: false,
         last_board_seq: None,
         wake_on_board: None,
+        interactive_mode: None,
         changed_files: Vec::new(),
         latest_verification: None,
         prose_updates: Vec::new(),
@@ -3448,6 +3467,7 @@ mod tests {
             .apply_action(UiV2Action::SubmitPrompt {
                 text: "/compact".into(),
                 mode: None,
+                agent_mode: None,
             })
             .unwrap();
         assert_eq!(store.provider_model.context_used_tokens, 14_200);

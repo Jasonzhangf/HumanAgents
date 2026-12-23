@@ -286,8 +286,9 @@ pub fn role_routing_key_for_task_with_subagent(
             return rk;
         }
     }
-    if include_subagent {
-        if let Some(sub) = snap.subagent_role {
+    let routing_subagent = snap.policy_subagent_role();
+    if include_subagent || snap.is_tech_master_mode() {
+        if let Some(sub) = routing_subagent {
             return appsdk_table_engine::find_rule(SUBAGENT_ROLE_ROUTING_KEY_TABLE, |r| {
                 r.subagent_role == sub
             })

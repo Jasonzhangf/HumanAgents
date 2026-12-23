@@ -757,6 +757,12 @@ fn op_agent_session_rerun((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
         let sid = opt_trimmed(&body, "sessionId").map(ToString::to_string);
         let input = opt_str(&body, "input").unwrap_or("").to_string();
         let provider_id = opt_trimmed(&body, "providerId").map(ToString::to_string);
+        let interactive_mode = match ha_types::InteractiveMode::parse_wire(
+            opt_trimmed(&body, "agentMode").or_else(|| opt_trimmed(&body, "interactiveMode")),
+        ) {
+            Ok(mode) => mode,
+            Err(err) => return super::json_ok_or_bad_request::<String>(Err(err)),
+        };
         let images: Vec<ha_types::ImageAttachment> = match body.get("images") {
             Some(v) if !v.is_null() => match serde_json::from_value(v.clone()) {
                 Ok(imgs) => imgs,
@@ -778,6 +784,7 @@ fn op_agent_session_rerun((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
                     &input,
                     provider_id.as_deref(),
                     images,
+                    interactive_mode,
                 )
                 .await;
             if res.is_ok() {

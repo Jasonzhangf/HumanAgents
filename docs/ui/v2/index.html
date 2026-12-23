@@ -30,6 +30,8 @@
     let forcePinBottomNext = false;
     let olderChatLoading = false;
     let pendingPrependAnchor = null;
+    let currentActiveAgentKey = '';
+    const techMasterModeByAgent = new Map();
     const SCROLL_SETTLE_MS = 700;
     const scrollState = {
       touching: { drawer: false, stream: false, left: false },
@@ -413,6 +415,7 @@
             curPopup.innerHTML = nxtPopup.innerHTML;
           }
         }
+        ensureTechMasterToggle();
       }
 
       const curDrawer = document.getElementById('ha-active-drawer');
@@ -702,6 +705,10 @@
           badgeCount: Number(res.payload.pendingApprovals || 0),
         });
       }
+      if (typeof res.payload?.activeAgentKey === 'string' && res.payload.activeAgentKey) {
+        currentActiveAgentKey = res.payload.activeAgentKey;
+      }
+      ensureTechMasterToggle();
       if (typeof window.history?.replaceState === 'function' && typeof res.payload.activeAgentKey === 'string' && res.payload.activeAgentKey) {
         const ak = res.payload.activeAgentKey;
         const pid = (res.scene === 'ceo_origin_home' || ak === 'global:ceo' || !res.payload.activeProjectId)
@@ -719,6 +726,53 @@
         }
       }
       return res;
+    }
+
+    function isInteractiveAgentKeyForMode(ak) {
+      return ak === 'global:ceo' || String(ak || '').endsWith(':explicit');
+    }
+
+    function techMasterModeCheckedForActiveAgent() {
+      return Boolean(
+        isInteractiveAgentKeyForMode(currentActiveAgentKey)
+        && techMasterModeByAgent.get(currentActiveAgentKey),
+      );
+    }
+
+    function techMasterModeSubmitFields() {
+      return techMasterModeCheckedForActiveAgent() ? { agent_mode: 'tech_master' } : {};
+    }
+
+    function ensureTechMasterToggle() {
+      const bar = rootEl.querySelector('.composer-pill-bar');
+      if (!bar) return;
+      const existing = bar.querySelector('#ha-tech-master-toggle');
+      if (!isInteractiveAgentKeyForMode(currentActiveAgentKey)) {
+        if (existing) existing.remove();
+        return;
+      }
+      if (existing) {
+        const cb = existing.querySelector('input');
+        if (cb) cb.checked = Boolean(techMasterModeByAgent.get(currentActiveAgentKey));
+        return;
+      }
+      const label = document.createElement('label');
+      label.id = 'ha-tech-master-toggle';
+      label.title = '新建任务以 TechMaster 模式运行（不改变 Agent 身份）';
+      label.style.cssText = 'display:inline-flex;align-items:center;gap:4px;color:#d7d7d7;font-size:12px;white-space:nowrap;cursor:pointer;padding:0 4px;';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = Boolean(techMasterModeByAgent.get(currentActiveAgentKey));
+      cb.addEventListener('change', () => {
+        techMasterModeByAgent.set(currentActiveAgentKey, cb.checked);
+      });
+      const text = document.createElement('span');
+      text.textContent = '技术大师';
+      label.appendChild(cb);
+      label.appendChild(text);
+      const alt = bar.querySelector('.composer-alt-mode-btn');
+      if (alt) bar.insertBefore(label, alt);
+      else bar.appendChild(label);
     }
 
     function dispatchAction(action, includeShell = true) {
@@ -1377,6 +1431,7 @@
             act: 'submit_prompt',
             text,
             ...(explicitMode ? { mode: explicitMode } : {}),
+            ...techMasterModeSubmitFields(),
           });
         }
         if (ds.uiAct === 'create-workspace') {
@@ -1513,7 +1568,7 @@
         ev.preventDefault();
         const text = ev.target.value;
         ev.target.value = '';
-        dispatchAction({ act: 'submit_prompt', text }, true);
+        dispatchAction({ act: 'submit_prompt', text, ...techMasterModeSubmitFields() }, true);
       }
     });
 

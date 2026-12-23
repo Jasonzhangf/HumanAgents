@@ -251,3 +251,59 @@ test('composer-submit-chips: trigger and error prefix tables drive composer even
   assert.equal(resolveComposerSubmitErrorPrefix('submit'), '请求发送失败');
   assert.equal(resolveComposerSubmitErrorPrefix('unknown'), '请求发送失败');
 });
+
+test('composer-submit-chips: techMasterMode publishes agentMode only for ceo/explicit interactive agents', () => {
+  for (const agent of [explicitAgent, ceoAgent]) {
+    const normal = planComposerSubmit({
+      trigger: 'submit',
+      rawInput: '深入排查架构问题',
+      images: [],
+      agent,
+      techMasterMode: true,
+    });
+    assert.equal(normal.action, 'send');
+    assert.equal(normal.payload.agentMode, 'tech_master');
+
+    const queued = planComposerSubmit({
+      trigger: 'submit',
+      rawInput: '排队执行',
+      images: [],
+      agent,
+      busyInputMode: 'queue',
+      focusedLiveTaskId: 'task-busy-1',
+      techMasterMode: true,
+    });
+    assert.equal(queued.payload.mode, 'queue');
+    assert.equal(queued.payload.agentMode, 'tech_master');
+
+    const rerun = planComposerSubmit({
+      trigger: 'submit',
+      rawInput: '重跑',
+      images: [],
+      agent,
+      rerunFromSeq: 7,
+      rerunAgentKey: agent.key,
+      techMasterMode: true,
+    });
+    assert.equal(rerun.action, 'rerun');
+    assert.equal(rerun.payload.agentMode, 'tech_master');
+  }
+
+  const implicit = planComposerSubmit({
+    trigger: 'steer',
+    rawInput: 'hello',
+    images: [],
+    agent: { key: 'proj-1:implicit', role: 'implicit' },
+    techMasterMode: true,
+  });
+  assert.equal(implicit.action, 'ignore');
+
+  const unchecked = planComposerSubmit({
+    trigger: 'submit',
+    rawInput: '普通模式',
+    images: [],
+    agent: explicitAgent,
+    techMasterMode: false,
+  });
+  assert.equal('agentMode' in unchecked.payload, false);
+});

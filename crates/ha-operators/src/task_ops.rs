@@ -399,6 +399,7 @@ pub struct TaskCreateInput {
     pub session_id: Option<String>,
     pub workspace_cwd: Option<String>,
     pub subagent_role: Option<SubagentRole>,
+    pub interactive_mode: Option<ha_types::InteractiveMode>,
     pub task_kind: Option<ha_types::TaskKind>,
     pub task_category: Option<ha_types::TaskCategory>,
     pub memory_audit_source_task_ids: Vec<String>,
@@ -658,6 +659,11 @@ pub fn task_create_op(store: &dyn JournalSink, input: TaskCreateInput) -> Result
         if let Some(r) = input.subagent_role {
             if let Ok(v) = serde_json::to_value(r) {
                 m.insert("subagentRole".into(), v);
+            }
+        }
+        if let Some(mode) = input.interactive_mode {
+            if let Ok(v) = serde_json::to_value(mode) {
+                m.insert("interactiveMode".into(), v);
             }
         }
         if let Some(tk) = input.task_kind {

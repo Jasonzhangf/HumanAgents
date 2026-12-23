@@ -406,7 +406,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let target_role = ha_types::ConsoleAgentRole::from_agent_key(to);
         if target_role == ha_types::ConsoleAgentRole::Ceo
             && !ha_types::is_global_project(caller_proj)
-            && (ctx.snap.subagent_role.is_some()
+            && (ctx.snap.policy_subagent_role().is_some()
                 || !ha_operators::fsm::lookup_scope_visibility(caller_role).can_submit_to_ceo)
         {
             let explicit_key = if !caller_proj.is_empty() {
@@ -784,7 +784,7 @@ fn validate_and_resolve_presented_items(
 pub(super) fn op_user_present(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     if !ha_operators::fsm::lookup_role_policy_for_key(
         ctx.holder,
-        ctx.snap.subagent_role,
+        ctx.snap.policy_subagent_role(),
         ctx.snap.is_design_member(),
     )
     .can_emit_user_chat
@@ -911,7 +911,7 @@ pub(super) fn op_user_present(ctx: &KernelToolCtx<'_>) -> Result<String, String>
 pub(super) fn op_user_reply(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     if !ha_operators::fsm::lookup_role_policy_for_key(
         ctx.holder,
-        ctx.snap.subagent_role,
+        ctx.snap.policy_subagent_role(),
         ctx.snap.is_design_member(),
     )
     .can_emit_user_chat
@@ -1092,7 +1092,7 @@ pub(super) fn op_ask_user(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
 }
 
 pub(super) fn op_ask_agent(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
+    let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, ctx.snap.policy_subagent_role(), false);
     let is_remote_node = !ctx.rt.is_active_ceo_node();
     let is_from_remote_or_agent = ctx
         .snap

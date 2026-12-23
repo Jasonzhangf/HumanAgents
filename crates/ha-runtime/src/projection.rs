@@ -755,19 +755,11 @@ impl KernelRuntime {
                         && known_project_ids.contains(&owning_pid)
                     {
                         attributed_project_id = owning_pid.clone();
-                        let same_proj_tech = ha_types::agent_key_for_project(
-                            &owning_pid,
-                            ha_types::ConsoleAgentRole::TechMaster,
-                        );
                         let same_proj_explicit = ha_types::agent_key_for_project(
                             &owning_pid,
                             ha_types::ConsoleAgentRole::Explicit,
                         );
-                        if effective.subagent_role == Some(ha_types::SubagentRole::TechMaster)
-                            && known_agent_keys.contains(&same_proj_tech)
-                        {
-                            attributed_agent_key = same_proj_tech;
-                        } else if known_agent_keys.contains(&same_proj_explicit) {
+                        if known_agent_keys.contains(&same_proj_explicit) {
                             attributed_agent_key = same_proj_explicit;
                         }
                     }
@@ -1968,6 +1960,7 @@ impl KernelRuntime {
         input: &str,
         provider_id: Option<&str>,
         images: Vec<ImageAttachment>,
+        interactive_mode: Option<ha_types::InteractiveMode>,
     ) -> Result<Value, ha_types::KernelError> {
         let eff_sid = ha_types::normalize_session_id(session_id);
         let chat_path = self.chat_path_for_session(Some(agent_key), Some(&eff_sid));
@@ -2018,6 +2011,7 @@ impl KernelRuntime {
                 provider_id: pre_plan.inherited_provider.as_deref(),
                 model_override: None,
                 mode: None,
+                interactive_mode,
                 delivery_event_id: None,
                 cutoff: Some((seq, pre_plan.target_entry.ts.as_str())),
             })

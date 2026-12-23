@@ -855,6 +855,7 @@ pub struct IntakeSettlementRequestBody {
     pub chosen_provider: Option<String>,
     pub chosen_model: Option<String>,
     pub delivery_event_id: Option<String>,
+    pub interactive_mode: Option<ha_types::InteractiveMode>,
     pub parsed: IntakeParseResult,
 }
 
@@ -1022,7 +1023,7 @@ fn dispatch_intake_action(
                     let project_id = decision_route_project_id(&req.parsed.decision)
                         .cloned()
                         .unwrap_or_default();
-                    let (target_explicit, forwarded_user_chat, system_ack_chat, task_input) =
+                    let (target_explicit, forwarded_user_chat, system_ack_chat, mut task_input) =
                         plan_cross_project_explicit_dispatch(
                             eff_agent_key,
                             &project_id,
@@ -1033,6 +1034,7 @@ fn dispatch_intake_action(
                             req.chosen_model,
                         )
                         .map_err(|e| e.to_string())?;
+                    task_input.interactive_mode = req.interactive_mode;
                     Ok(IntakeSettlementAction::RouteProject {
                         target_project_id: project_id,
                         target_explicit_agent: target_explicit,
@@ -1059,6 +1061,7 @@ fn dispatch_intake_action(
                                 provider_id: req.chosen_provider,
                                 model_override: req.chosen_model,
                                 images: req.images,
+                                interactive_mode: req.interactive_mode,
                                 ..Default::default()
                             };
                             Ok(IntakeSettlementAction::RelayAskUser {
@@ -1087,6 +1090,7 @@ fn dispatch_intake_action(
                                         model_override: req.chosen_model,
                                         images: req.images,
                                         delivery_event_id: req.delivery_event_id,
+                                        interactive_mode: req.interactive_mode,
                                         ..Default::default()
                                     };
                                     Ok(IntakeSettlementAction::DispatchLocal { task_input })

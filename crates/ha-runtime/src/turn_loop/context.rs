@@ -423,7 +423,7 @@ impl KernelRuntime {
         };
         ha_operators::fsm::resolve_turn_tool_policy(&ha_operators::fsm::TurnToolPolicyInput {
             role,
-            subagent_role: task.and_then(|s| s.subagent_role),
+            subagent_role: task.and_then(|s| s.policy_subagent_role()),
             is_design_agent: task.is_some_and(|s| s.is_design_member()),
             write_scope: task.map_or(&[], |s| s.write_scope.as_slice()),
             is_active_ceo_node: self.is_active_ceo_node(),
@@ -534,7 +534,7 @@ impl KernelRuntime {
         latest_task: Option<&crate::ProjectedTask>,
     ) -> AgentDebugContextProjection {
         let role = ConsoleAgentRole::from_agent_key(agent_key);
-        let subagent_role = latest_task.and_then(|t| t.snapshot.subagent_role);
+        let subagent_role = latest_task.and_then(|t| t.snapshot.policy_subagent_role());
         let effective_cwd = latest_task
             .and_then(|t| t.snapshot.workspace_cwd.clone())
             .or_else(|| Some(self.config.agent_cwd.display().to_string()));
@@ -584,13 +584,14 @@ impl KernelRuntime {
         } else {
             Vec::new()
         };
+        let policy_subagent_role = snap.policy_subagent_role();
         let static_system_prompt = self.assemble_static_prompt_for_role_and_task_cached(
             role,
-            snap.subagent_role,
+            policy_subagent_role,
             snap.workspace_cwd.as_deref(),
             Some(task_id),
         );
-        let (mut memory_prompt, persona_prompt) = if snap.subagent_role.is_none() {
+        let (mut memory_prompt, persona_prompt) = if policy_subagent_role.is_none() {
             (
                 Some(self.build_scoped_core_memory_prompt(role, snap.project_id.as_deref())),
                 self.build_explicit_persona_and_user_prompt(role),
@@ -599,7 +600,7 @@ impl KernelRuntime {
             (None, None)
         };
         let mut subagent_boot_briefing: Option<String> = None;
-        if crate::tech_master_evolution::is_tech_master_role(role, snap.subagent_role) {
+        if crate::tech_master_evolution::is_tech_master_role(role, policy_subagent_role) {
             match self.build_tech_master_boot_briefing(chrono::Utc::now()) {
                 Ok((active_version, briefing)) => {
                     if let Err(err) = self.record_task_evolution_version_if_missing(
@@ -649,7 +650,7 @@ impl KernelRuntime {
 
         let mcp_policy = ha_operators::mcp_op::resolve_mcp_role_access_policy(
             role,
-            snap.subagent_role,
+            policy_subagent_role,
             snap.is_design_member(),
             !snap.write_scope.is_empty(),
         );
@@ -784,9 +785,9 @@ impl KernelRuntime {
                 .collect();
 
         let include_diag = !prefix_plan.resumed_live
-            && ha_config::prompt_profile(role, snap.subagent_role).manager_diagnosis;
+            && ha_config::prompt_profile(role, policy_subagent_role).manager_diagnosis;
         let manager_diag = include_diag.then(|| self.diagnose_project_scope(snap.project_id.as_deref()));
-        let project_swarm_policy = (snap.subagent_role.is_none()
+        let project_swarm_policy = (policy_subagent_role.is_none()
             && matches!(
                 role,
                 ConsoleAgentRole::Implicit | ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
@@ -1173,7 +1174,7 @@ impl KernelRuntime {
             .map_err(|err| context_error("context.assemble", format!("重建上下文失败：{err}")))?;
         let (_, inbox_mask) = ha_operators::fsm::turn_tool_policy_op::resolve_tool_surface(
             role,
-            snap.subagent_role,
+            snap.policy_subagent_role(),
             snap.is_design_member(),
             !snap.write_scope.is_empty(),
         );
@@ -1258,7 +1259,7 @@ impl KernelRuntime {
             .map_err(|err| context_error("context.assemble", format!("分支切换重建上下文失败：{err}")))?;
         let (_, inbox_mask) = ha_operators::fsm::turn_tool_policy_op::resolve_tool_surface(
             role,
-            candidate.subagent_role,
+            candidate.policy_subagent_role(),
             candidate.is_design_member(),
             !candidate.write_scope.is_empty(),
         );

@@ -56,7 +56,11 @@ async fn tech_master_evolution_http_queries_and_debug_context_isolation() {
         })
         .unwrap();
     let ver = staged["version"].as_str().unwrap();
-    rt.promote_tech_master_evolution(ver, chrono::Utc::now()).unwrap();
+    let promoted = rt.promote_tech_master_evolution(ver, chrono::Utc::now()).unwrap();
+    let verification_tid = promoted["verificationTaskId"]
+        .as_str()
+        .expect("verificationTaskId")
+        .to_string();
 
     let client = reqwest::Client::new();
 
@@ -102,8 +106,44 @@ async fn tech_master_evolution_http_queries_and_debug_context_isolation() {
         .expect("tm systemPrompt");
     assert!(tm_sys.contains(marker));
 
+    // The promoted verification task runs on global:ceo in TechMaster mode, so task-scoped
+    // debug context must expose the overlay for that task only.
+    let ceo_tm_ctx: Value = client
+        .get(format!(
+            "{base}/api/agents/global:ceo/debug-context?taskId={verification_tid}"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ceo_tm_sys = ceo_tm_ctx["view"]["staticSections"]["systemPrompt"]
+        .as_str()
+        .expect("ceo techmaster-mode systemPrompt");
+    assert!(ceo_tm_sys.contains(marker));
+
+    let normal = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "CEO normal debug context".into(),
+                directive: "normal ceo work".into(),
+                project_id: Some("global".into()),
+                agent_key: Some("global:ceo".into()),
+                initial_owner: Some("global:ceo".into()),
+                ..Default::default()
+            },
+            false,
+            ha_runtime::CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let normal_tid = normal.snapshot.task_id.clone();
     let ceo_ctx: Value = client
-        .get(format!("{base}/api/agents/global:ceo/debug-context"))
+        .get(format!(
+            "{base}/api/agents/global:ceo/debug-context?taskId={normal_tid}"
+        ))
         .send()
         .await
         .unwrap()

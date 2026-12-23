@@ -544,7 +544,7 @@ fn reconcile_cached_live_resume_prefix(
             let shared_main = logic::and(
                 crate::fsm::lookup_role_policy_for_key(
                     owner,
-                    ctx.snap.subagent_role,
+                    ctx.snap.policy_subagent_role(),
                     ctx.snap.is_design_member(),
                 )
                 .is_control_plane_slot,

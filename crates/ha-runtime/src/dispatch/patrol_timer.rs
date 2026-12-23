@@ -39,7 +39,7 @@ pub(super) fn op_timer_schedule(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
                     crate::patrol_jobs::parse_schedule_from_json(&ctx.args.to_value())?;
                 let caller_pid = ctx.caller_project_id();
                 let caller_policy =
-                    ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
+                    ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, ctx.snap.policy_subagent_role(), false);
                 let requested_pid = ctx.args.trimmed("projectId");
                 if !caller_policy.can_manage_global_workspace {
                     if let Some(req_pid) = requested_pid.filter(|p| *p != caller_pid) {
@@ -132,7 +132,7 @@ pub(super) fn op_patrol_unsubscribe(ctx: &KernelToolCtx<'_>) -> Result<String, S
 }
 
 pub(super) fn op_patrol_create(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
+    let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, ctx.snap.policy_subagent_role(), false);
     if !caller_policy.can_manage_global_workspace {
         return err_outcome(
             AgentErrorCode::CrossProjectAccessDenied,
@@ -188,7 +188,7 @@ pub(super) fn op_patrol_create(ctx: &KernelToolCtx<'_>) -> Result<String, String
 }
 
 pub(super) fn op_patrol_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
+    let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, ctx.snap.policy_subagent_role(), false);
     let caller_pid = ctx.caller_project_id();
     let pid = if caller_policy.can_manage_all_patrol_jobs {
         ctx.args.str("projectId")
@@ -207,7 +207,7 @@ pub(super) fn op_patrol_list(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
 pub(super) fn op_patrol_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     let jid = ctx.args.str_or("jobId", "");
     let existing_job = ctx.rt.get_patrol_job(jid);
-    let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
+    let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, ctx.snap.policy_subagent_role(), false);
     let caller_pid = ctx.caller_project_id();
     let can_manage_any_patrol = caller_policy.can_manage_all_patrol_jobs;
     if !can_manage_any_patrol {
@@ -298,7 +298,7 @@ pub(super) fn op_patrol_update(ctx: &KernelToolCtx<'_>) -> Result<String, String
 }
 
 pub(super) fn op_patrol_delete(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false);
+    let caller_policy = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, ctx.snap.policy_subagent_role(), false);
     if !caller_policy.can_manage_global_workspace {
         return err_outcome(
             AgentErrorCode::CrossProjectAccessDenied,

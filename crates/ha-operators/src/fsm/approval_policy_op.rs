@@ -814,12 +814,41 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
     },
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InteractiveModeRoleProfileRule {
+    pub role: ConsoleAgentRole,
+    pub subagent_role: SubagentRole,
+    pub profile: RoleProfileId,
+}
+
+// @table:decisions object=InteractiveModeRoleProfile module=approval_policy
+pub const INTERACTIVE_MODE_ROLE_PROFILE_TABLE: &[InteractiveModeRoleProfileRule] = &[
+    InteractiveModeRoleProfileRule {
+        role: ConsoleAgentRole::Ceo,
+        subagent_role: SubagentRole::TechMaster,
+        profile: RoleProfileId::TechMasterRole,
+    },
+    InteractiveModeRoleProfileRule {
+        role: ConsoleAgentRole::Explicit,
+        subagent_role: SubagentRole::TechMaster,
+        profile: RoleProfileId::TechMasterRole,
+    },
+];
+
 pub fn resolve_role_profile_id(
     role: ConsoleAgentRole,
     subagent_role: Option<SubagentRole>,
     is_design_agent: bool,
     has_write_scope: bool,
 ) -> RoleProfileId {
+    if let Some(row) = subagent_role.and_then(|sub| {
+        appsdk_table_engine::find_rule(INTERACTIVE_MODE_ROLE_PROFILE_TABLE, |row| {
+            row.role == role && row.subagent_role == sub
+        })
+        .expect("INTERACTIVE_MODE_ROLE_PROFILE_TABLE must be conflict free")
+    }) {
+        return row.profile;
+    }
     let effective_base_role = if role == ConsoleAgentRole::TechMaster && subagent_role.is_some() {
         ConsoleAgentRole::Implicit
     } else {

@@ -271,6 +271,7 @@ fn adjudicate_non_slash_dispatch(
         .find(|t| {
             ha_types::task_projection_core::effective_runtime_session_slot(t) == target_slot
                 && t.status.is_live()
+                && cmp::eq(t.interactive_mode, ctx.interactive_mode)
                 && can_steer(&validated.agent, t)
         })
         .map(|t| t.task_id.clone());

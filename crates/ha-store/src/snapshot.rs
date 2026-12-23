@@ -211,6 +211,7 @@ impl TaskSnapshotAcc {
                 closed_at: None,
                 requires_creator_close: false,
                 subagent_role: None,
+                interactive_mode: None,
                 task_kind: None,
                 task_category: ha_types::TaskCategory::Standard,
                 dispatch_purpose: None,
@@ -495,6 +496,12 @@ fn reduce_created(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
         d.get("subagentRole")
             .and_then(|v| serde_json::from_value::<SubagentRole>(v.clone()).ok()),
         |v| s.subagent_role = Some(v),
+    );
+    on_some(
+        d.get("interactiveMode")
+            .and_then(Value::as_str)
+            .and_then(ha_types::InteractiveMode::parse_loose),
+        |v| s.interactive_mode = Some(v),
     );
     on_some(
         d.get("taskKind")

@@ -461,7 +461,7 @@ impl KernelRuntime {
                             let slot = ha_operators::fsm::effective_runtime_slot(t);
                             let pol = ha_operators::fsm::lookup_role_policy_for_key(
                                 slot,
-                                t.subagent_role,
+                                t.policy_subagent_role(),
                                 t.is_design_member(),
                             );
                             if !pol.is_control_plane_slot && !is_control_plane_role(slot) {
@@ -513,7 +513,7 @@ impl KernelRuntime {
                         let eff_holder = ha_operators::fsm::effective_runtime_slot(snap);
                         let eff_policy = ha_operators::fsm::lookup_role_policy_for_key(
                             eff_holder,
-                            snap.subagent_role,
+                            snap.policy_subagent_role(),
                             snap.is_design_member(),
                         );
                         let is_control_plane = eff_policy.is_control_plane_slot;
@@ -1764,7 +1764,7 @@ pub fn admit_turn_end_via_chip(
     let is_shared_main_session = KernelRuntime::is_shared_main_session_task(expected_snap);
     let holder_turn_policy = lookup_role_policy_for_key(
         holder,
-        expected_snap.subagent_role,
+        expected_snap.policy_subagent_role(),
         expected_snap.is_design_member(),
     );
     let will_self_close =

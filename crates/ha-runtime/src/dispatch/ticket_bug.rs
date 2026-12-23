@@ -64,7 +64,7 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let effective_desc = ctx.args.str_or("description", "").to_string();
         if !ha_types::is_global_project(&caller_proj_early)
             && ha_types::is_global_project(&target_proj)
-            && (ctx.snap.subagent_role.is_some()
+            && (ctx.snap.policy_subagent_role().is_some()
                 || !ha_operators::fsm::lookup_scope_visibility(caller_role_early)
                     .can_submit_to_ceo)
         {
@@ -114,7 +114,7 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             let holder_dispatch_policy = ha_operators::fsm::lookup_task_dispatch_policy(
                 ha_operators::fsm::resolve_role_profile_id(
                     ha_types::ConsoleAgentRole::from_agent_key(ctx.holder),
-                    ctx.snap.subagent_role,
+                    ctx.snap.policy_subagent_role(),
                     ctx.snap.is_design_member(),
                     false,
                 ),

@@ -110,6 +110,57 @@ pub enum SubagentRole {
     TechMaster,
 }
 
+/// Interactive-agent mode selected by the user on the composer (e.g. TechMaster mode).
+/// This is a task-level policy switch on an existing interactive agent (`explicit`/`ceo`)
+/// and never changes the agent identity or turns the root task into a leaf subagent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractiveMode {
+    TechMaster,
+}
+
+impl InteractiveMode {
+    /// Whether this interactive mode is valid for the given agent role.
+    /// TechMaster mode is exclusive to interactive console agents (Ceo / Explicit).
+    pub fn supports_agent_role(self, role: crate::ConsoleAgentRole) -> bool {
+        match self {
+            Self::TechMaster => matches!(role, crate::ConsoleAgentRole::Ceo | crate::ConsoleAgentRole::Explicit),
+        }
+    }
+
+    /// Strict wire parser used by HTTP/queue boundaries. Empty input means "normal mode".
+    pub fn parse_wire(raw: Option<&str>) -> Result<Option<Self>, String> {
+        let Some(clean) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        match clean.to_ascii_lowercase().as_str() {
+            "tech_master" => Ok(Some(Self::TechMaster)),
+            other => Err(format!("invalid interactiveMode: {other}")),
+        }
+    }
+
+    /// Loose parser used by journal snapshot replay; unknown legacy values restore as normal.
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "tech_master" => Some(Self::TechMaster),
+            _ => None,
+        }
+    }
+}
+
+/// Resolves the policy subagent-role lens for a task without changing leaf-subagent semantics.
+/// An interactive TechMaster-mode task is still a root interactive task (`subagent_role == None`),
+/// but its prompt/tool surface/role policy/model routing use the TechMaster profile.
+pub fn policy_subagent_role_for(
+    interactive_mode: Option<InteractiveMode>,
+    subagent_role: Option<SubagentRole>,
+) -> Option<SubagentRole> {
+    match interactive_mode {
+        Some(InteractiveMode::TechMaster) => Some(SubagentRole::TechMaster),
+        None => subagent_role,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
@@ -681,6 +732,10 @@ pub struct TaskSnapshot {
     pub requires_creator_close: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_role: Option<SubagentRole>,
+    /// Interactive-agent execution mode selected by the user (e.g. TechMaster mode).
+    /// Kept separate from `subagent_role` so mode tasks remain root interactive tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interactive_mode: Option<InteractiveMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_kind: Option<TaskKind>,
     #[serde(default, skip_serializing_if = "TaskCategory::is_standard")]
@@ -882,6 +937,16 @@ pub struct ManagedExecJobRecord {
 }
 
 impl TaskSnapshot {
+    /// Policy lens used for prompt/tool surface/role policy/model routing.
+    /// Mode tasks keep `subagent_role == None` while selecting the TechMaster profile.
+    pub fn policy_subagent_role(&self) -> Option<SubagentRole> {
+        policy_subagent_role_for(self.interactive_mode, self.subagent_role)
+    }
+
+    pub fn is_tech_master_mode(&self) -> bool {
+        self.interactive_mode == Some(InteractiveMode::TechMaster)
+    }
+
     pub fn is_design_member(&self) -> bool {
         self.task_category == TaskCategory::DesignMember
             || self.agent_key.as_deref().is_some_and(is_design_agent_key)
@@ -946,7 +1011,7 @@ impl TaskSnapshot {
         if self.task_category != TaskCategory::Standard {
             return true;
         }
-        if self.is_design_member() || self.is_memory_background() {
+        if self.is_design_member() || self.is_memory_background() || self.is_tech_master_mode() {
             return true;
         }
         false

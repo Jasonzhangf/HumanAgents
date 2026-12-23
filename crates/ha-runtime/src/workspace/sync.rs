@@ -14,6 +14,7 @@ pub struct EnqueuePromptRequest<'a> {
     pub provider_id: Option<&'a str>,
     pub task_id: Option<&'a str>,
     pub selected_mcp_servers: Vec<String>,
+    pub interactive_mode: Option<ha_types::InteractiveMode>,
 }
 
 impl KernelRuntime {
@@ -961,6 +962,7 @@ impl KernelRuntime {
             provider_id,
             task_id,
             selected_mcp_servers,
+            interactive_mode,
         } = req;
         let now = chrono::Utc::now().to_rfc3339();
         let norm_sid = session_id
@@ -976,6 +978,7 @@ impl KernelRuntime {
             task_id: task_id.map(ToString::to_string),
             selected_mcp_servers: ha_operators::mcp_op::normalize_mcp_server_selection(&selected_mcp_servers),
             session_id: norm_sid.clone(),
+            interactive_mode,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -1101,6 +1104,7 @@ impl KernelRuntime {
             let mut merged_mcp = Vec::new();
             let mut provider_id = None;
             let mut task_id = None;
+            let mut interactive_mode = None;
             for it in &targets {
                 merged_images.extend(it.images.clone());
                 if it.provider_id.is_some() {
@@ -1108,6 +1112,9 @@ impl KernelRuntime {
                 }
                 if it.task_id.is_some() {
                     task_id = it.task_id.clone();
+                }
+                if it.interactive_mode.is_some() {
+                    interactive_mode = it.interactive_mode;
                 }
                 merged_mcp.extend(it.selected_mcp_servers.iter().cloned());
             }
@@ -1121,6 +1128,7 @@ impl KernelRuntime {
                 task_id,
                 selected_mcp_servers: ha_operators::mcp_op::normalize_mcp_server_selection(&merged_mcp),
                 session_id: targets.iter().find_map(|t| t.session_id.clone()),
+                interactive_mode,
                 created_at: targets[0].created_at.clone(),
                 updated_at: now,
             };

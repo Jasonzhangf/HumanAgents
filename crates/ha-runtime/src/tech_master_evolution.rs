@@ -41,7 +41,7 @@ use pipeline_runtime::operators::parse_gate;
 const TEST_TIMEOUT_SECS: u64 = 60;
 const TEST_OUTPUT_TAIL_BYTES: usize = 2_048;
 const WATCHDOG_POLL_SECS: u64 = 15;
-const TECH_MASTER_GLOBAL_AGENT_KEY: &str = "global:tech_master";
+const TECH_MASTER_GLOBAL_AGENT_KEY: &str = ha_types::DEFAULT_CEO_AGENT_KEY;
 
 pub fn is_tech_master_role(
     role: ConsoleAgentRole,
@@ -772,6 +772,7 @@ impl KernelRuntime {
                     project_id: Some("global".to_string()),
                     initial_owner: Some(TECH_MASTER_GLOBAL_AGENT_KEY.to_string()),
                     agent_key: Some(TECH_MASTER_GLOBAL_AGENT_KEY.to_string()),
+                    interactive_mode: Some(ha_types::InteractiveMode::TechMaster),
                     ..Default::default()
                 },
                 true,
@@ -1039,7 +1040,7 @@ impl KernelRuntime {
         tasks.sort_by(|a, b| b.snapshot.updated_at.cmp(&a.snapshot.updated_at));
         let mut items = Vec::new();
         for t in tasks {
-            let is_tm = t.snapshot.subagent_role == Some(SubagentRole::TechMaster)
+            let is_tm = t.snapshot.policy_subagent_role() == Some(SubagentRole::TechMaster)
                 || t.snapshot
                     .agent_key
                     .as_deref()
@@ -1307,6 +1308,7 @@ impl KernelRuntime {
                     project_id: Some("global".to_string()),
                     initial_owner: Some(TECH_MASTER_GLOBAL_AGENT_KEY.to_string()),
                     agent_key: Some(TECH_MASTER_GLOBAL_AGENT_KEY.to_string()),
+                    interactive_mode: Some(ha_types::InteractiveMode::TechMaster),
                     dispatch_purpose: Some(ha_types::DispatchPurpose {
                         kind: ha_types::DispatchPurposeKind::TechMasterRetrospective,
                         source_task_id: None,

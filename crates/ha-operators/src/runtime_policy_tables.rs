@@ -181,15 +181,6 @@ pub const DEFAULT_AGENT_SEED_TABLE: &[DefaultAgentSeedRow] = &[
     },
     DefaultAgentSeedRow {
         scope: AgentSeedScope::Global,
-        role: "tech_master",
-        project_role: Some(ConsoleAgentRole::TechMaster),
-        singleton_key: None,
-        name: "技术大师 TechMaster",
-        report_channel: "独立技术攻坚会话",
-        ensure_missing: true,
-    },
-    DefaultAgentSeedRow {
-        scope: AgentSeedScope::Global,
         role: "patrol",
         project_role: None,
         singleton_key: Some(ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY),
@@ -231,15 +222,6 @@ pub const DEFAULT_AGENT_SEED_TABLE: &[DefaultAgentSeedRow] = &[
         singleton_key: None,
         name: "深度审计 Auditor",
         report_channel: "独立审计会话",
-        ensure_missing: true,
-    },
-    DefaultAgentSeedRow {
-        scope: AgentSeedScope::Project,
-        role: "tech_master",
-        project_role: Some(ConsoleAgentRole::TechMaster),
-        singleton_key: None,
-        name: "技术大师 TechMaster",
-        report_channel: "独立技术攻坚会话",
         ensure_missing: true,
     },
 ];
@@ -291,6 +273,15 @@ const LEGACY_GLOBAL_MIGRATION_ROLE_TABLE: &[&str] = &["ceo", "implicit", "memory
 
 const PROJECT_FORBIDDEN_AGENT_ROLE_TABLE: &[&str] = &["memory", "patrol"];
 
+/// Retired standalone user-facing roles. TechMaster is no longer a standalone Agent;
+/// it is an interactive-agent mode toggled from the composer. Existing persisted rows
+/// are stripped during workspace reconciliation for both global and project scopes.
+pub const RETIRED_STANDALONE_AGENT_ROLE_TABLE: &[&str] = &["tech_master"];
+
+pub fn is_retired_standalone_agent_role(role: &str) -> bool {
+    RETIRED_STANDALONE_AGENT_ROLE_TABLE.contains(&role)
+}
+
 pub fn default_agent_nodes_for_project(project_id: &str, is_global: bool) -> Vec<AgentNode> {
     let scope = if is_global { AgentSeedScope::Global } else { AgentSeedScope::Project };
     DEFAULT_AGENT_SEED_TABLE
@@ -306,11 +297,13 @@ pub fn reconcile_default_agents(
     is_global: bool,
 ) -> bool {
     let mut changed = false;
-    if !is_global {
+    {
         let before = agents.len();
         agents.retain(|a| {
-            !PROJECT_FORBIDDEN_AGENT_ROLE_TABLE.contains(&a.role.as_str())
-                && !ha_types::is_global_bg_singleton_agent_key(&a.key)
+            !is_retired_standalone_agent_role(&a.role)
+                && (is_global
+                    || (!PROJECT_FORBIDDEN_AGENT_ROLE_TABLE.contains(&a.role.as_str())
+                        && !ha_types::is_global_bg_singleton_agent_key(&a.key)))
         });
         if agents.len() != before {
             changed = true;

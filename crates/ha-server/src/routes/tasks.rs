@@ -1135,6 +1135,8 @@ pub struct ChatBody {
     #[serde(default, alias = "modelOverride")]
     model_override: Option<String>,
     mode: Option<String>,
+    #[serde(default, alias = "interactiveMode")]
+    agent_mode: Option<String>,
     request_id: Option<String>,
     delivery_event_id: Option<String>,
     #[serde(default)]
@@ -1169,6 +1171,10 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
     let provider_id = body.provider_id;
     let model_override = body.model_override;
     let mode = body.mode;
+    let interactive_mode = match ha_types::InteractiveMode::parse_wire(body.agent_mode.as_deref()) {
+        Ok(mode) => mode,
+        Err(err) => return api_error(StatusCode::BAD_REQUEST, &err),
+    };
     let selected_mcp_servers = body.selected_mcp_servers;
     super::json_ok_or_bad_request(
         run_detached_kernel_call(async move {
@@ -1182,6 +1188,7 @@ pub async fn post_chat(State(st): State<AppState>, Json(body): Json<ChatBody>) -
                     provider_id: provider_id.as_deref(),
                     model_override: model_override.as_deref(),
                     mode: mode.as_deref(),
+                    interactive_mode,
                     delivery_event_id: delivery_id.as_deref(),
                     selected_mcp_servers,
                 })

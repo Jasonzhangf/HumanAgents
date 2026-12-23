@@ -1229,7 +1229,7 @@ fn admit_tool_exec_gate(
         snap.agent_key.as_deref().or(Some(holder)),
         snap.project_id.as_deref(),
         Some(ws_root),
-        snap.subagent_role,
+        snap.policy_subagent_role(),
         tool_policy.is_design_agent,
         &snap.write_scope,
         &snap.approved_extra_paths,
