@@ -13,35 +13,114 @@ pub(super) enum Lang {
     Text,
 }
 
+struct CodeIntelLangSpecRow {
+    lang: Lang,
+    is_code: bool,
+    extensions: &'static [&'static str],
+}
+
+// @table:protocols object=CodeIntelLangSpec module=code_intel dir=spec
+const CODE_INTEL_LANG_SPEC_TABLE: &[CodeIntelLangSpecRow] = &[
+    CodeIntelLangSpecRow {
+        lang: Lang::TsJs,
+        is_code: true,
+        extensions: &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"],
+    },
+    CodeIntelLangSpecRow {
+        lang: Lang::Rust,
+        is_code: true,
+        extensions: &["rs"],
+    },
+    CodeIntelLangSpecRow {
+        lang: Lang::Python,
+        is_code: true,
+        extensions: &["py", "pyi"],
+    },
+    CodeIntelLangSpecRow {
+        lang: Lang::Cpp,
+        is_code: true,
+        extensions: &["cpp", "cc", "cxx", "c++", "hpp", "hh", "hxx", "h", "c"],
+    },
+    CodeIntelLangSpecRow {
+        lang: Lang::Markdown,
+        is_code: false,
+        extensions: &["md", "mdx"],
+    },
+    CodeIntelLangSpecRow {
+        lang: Lang::Text,
+        is_code: false,
+        extensions: &[
+            "txt", "json", "toml", "yaml", "yml", "ini", "conf", "sh", "bash", "zsh", "sql",
+            "html", "css", "xml", "csv", "env",
+        ],
+    },
+];
+
+struct CodeIntelLangFilterRule {
+    alias: &'static str,
+    target_lang: Option<Lang>,
+    accepts_all: bool,
+    accepts_non_code: bool,
+}
+
+// @table:protocols object=CodeIntelLangFilterRule module=code_intel dir=spec
+const CODE_INTEL_LANG_FILTER_TABLE: &[CodeIntelLangFilterRule] = &[
+    CodeIntelLangFilterRule { alias: "", target_lang: None, accepts_all: true, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "all", target_lang: None, accepts_all: true, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "auto", target_lang: None, accepts_all: true, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "ts", target_lang: Some(Lang::TsJs), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "typescript", target_lang: Some(Lang::TsJs), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "js", target_lang: Some(Lang::TsJs), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "javascript", target_lang: Some(Lang::TsJs), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "tsjs", target_lang: Some(Lang::TsJs), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "rs", target_lang: Some(Lang::Rust), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "rust", target_lang: Some(Lang::Rust), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "py", target_lang: Some(Lang::Python), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "python", target_lang: Some(Lang::Python), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "cpp", target_lang: Some(Lang::Cpp), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "c++", target_lang: Some(Lang::Cpp), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "cc", target_lang: Some(Lang::Cpp), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "cxx", target_lang: Some(Lang::Cpp), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "c", target_lang: Some(Lang::Cpp), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "hpp", target_lang: Some(Lang::Cpp), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "h", target_lang: Some(Lang::Cpp), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "md", target_lang: Some(Lang::Markdown), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "markdown", target_lang: Some(Lang::Markdown), accepts_all: false, accepts_non_code: false },
+    CodeIntelLangFilterRule { alias: "text", target_lang: None, accepts_all: false, accepts_non_code: true },
+];
+
+fn code_intel_lang_spec(lang: Lang) -> &'static CodeIntelLangSpecRow {
+    appsdk_table_engine::find_rule(CODE_INTEL_LANG_SPEC_TABLE, |row| row.lang == lang)
+        .expect("CODE_INTEL_LANG_SPEC_TABLE languages must be unique")
+        .expect("CODE_INTEL_LANG_SPEC_TABLE covers every code-intel language")
+}
+
 impl Lang {
     pub(super) fn from_ext(ext: &str) -> Option<Self> {
-        match ext.to_ascii_lowercase().as_str() {
-            "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" => Some(Lang::TsJs),
-            "rs" => Some(Lang::Rust),
-            "py" | "pyi" => Some(Lang::Python),
-            "cpp" | "cc" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h" | "c" => Some(Lang::Cpp),
-            "md" | "mdx" => Some(Lang::Markdown),
-            "txt" | "json" | "toml" | "yaml" | "yml" | "ini" | "conf" | "sh" | "bash" | "zsh"
-            | "sql" | "html" | "css" | "xml" | "csv" | "env" => Some(Lang::Text),
-            _ => None,
-        }
+        let normalized = ext.to_ascii_lowercase();
+        appsdk_table_engine::find_rule(CODE_INTEL_LANG_SPEC_TABLE, |row| {
+            row.extensions.iter().any(|alias| *alias == normalized)
+        })
+        .expect("CODE_INTEL_LANG_SPEC_TABLE extensions must be unique across languages")
+        .map(|row| row.lang)
     }
 
     pub(super) fn is_code(self) -> bool {
-        matches!(self, Lang::TsJs | Lang::Rust | Lang::Python | Lang::Cpp)
+        code_intel_lang_spec(self).is_code
     }
 
     pub(super) fn matches_filter(self, filter: &str) -> bool {
-        match filter.to_ascii_lowercase().as_str() {
-            "" | "all" | "auto" => true,
-            "ts" | "typescript" | "js" | "javascript" | "tsjs" => self == Lang::TsJs,
-            "rs" | "rust" => self == Lang::Rust,
-            "py" | "python" => self == Lang::Python,
-            "cpp" | "c++" | "cc" | "cxx" | "c" | "hpp" | "h" => self == Lang::Cpp,
-            "md" | "markdown" => self == Lang::Markdown,
-            "text" => !self.is_code(),
-            _ => true,
-        }
+        let normalized = filter.to_ascii_lowercase();
+        appsdk_table_engine::find_rule(CODE_INTEL_LANG_FILTER_TABLE, |rule| {
+            rule.alias == normalized
+        })
+        .expect("CODE_INTEL_LANG_FILTER_TABLE aliases must be unique")
+        .map(|rule| {
+            rule.accepts_all
+                || (rule.accepts_non_code && !self.is_code())
+                || rule.target_lang == Some(self)
+        })
+        .unwrap_or(true)
     }
 }
 
