@@ -4,16 +4,16 @@
 //! references (only test callers) and whose behavior is covered through the real
 //! production entry points already present in each module.
 
-const CONTEXT_BUDGET: &str = include_str!("../../ha-operators/src/context_op/budget.rs");
-const CONTEXT_TELEMETRY: &str = include_str!("../../ha-operators/src/context_op/telemetry.rs");
+const CONTEXT_BUDGET: &str = include_str!("../../ha-operators/src/subjects/s5_turn_context_plan/context_op/budget.rs");
+const CONTEXT_TELEMETRY: &str = include_str!("../../ha-operators/src/subjects/s5_turn_context_plan/context_op/telemetry.rs");
 const CIRCUIT_FSM: &str = include_str!("../../ha-operators/src/fsm/circuit_fsm_op.rs");
 const STALL_WATCHDOG: &str = include_str!("../../ha-operators/src/fsm/stall_watchdog_op.rs");
 const TURN_FSM: &str = include_str!("../../ha-operators/src/fsm/turn_fsm_op.rs");
 const MCP_OP: &str = include_str!("../../ha-operators/src/mcp_op.rs");
-const STATS_OP: &str = include_str!("../../ha-operators/src/stats_op.rs");
-const S4_POLICY: &str = include_str!("../../ha-operators/src/subjects/s4_swarm_spawn/policy.rs");
+const STATS_OP: &str = include_str!("../../ha-operators/src/subjects/s7_telemetry/stats_op.rs");
+const S4_POLICY: &str = include_str!("../../ha-operators/src/subjects/s4_execution/s4_swarm_spawn/policy.rs");
 const TOOL_OPS: &str = include_str!("../../ha-operators/src/tool_ops/mod.rs");
-const USER_REPLY_OP: &str = include_str!("../../ha-operators/src/user_reply_op.rs");
+const USER_REPLY_OP: &str = include_str!("../../ha-operators/src/subjects/s6_escalation_intake/user_reply_op.rs");
 const WASM_BUDGET: &str = include_str!("../../ha-operators/src/wasm_chips/budget.rs");
 const INTAKE: &str = include_str!("../../ha-runtime/src/intake.rs");
 const RUNTIME_JOBS: &str = include_str!("../../ha-runtime/src/managed_exec/runtime_jobs.rs");

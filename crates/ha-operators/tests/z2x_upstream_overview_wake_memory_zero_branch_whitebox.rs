@@ -14,9 +14,9 @@ fn source(rel: &str) -> String {
 #[test]
 fn z2x_target_files_declare_circuit_pure_headers() {
     for rel in [
-        "src/project_center_op/dead_upstream.rs",
-        "src/project_center_op/overview_priority.rs",
-        "src/project_center_op/swarm_wake.rs",
+        "src/subjects/s11_project_center/project_center_op/dead_upstream.rs",
+        "src/subjects/s11_project_center/project_center_op/overview_priority.rs",
+        "src/subjects/s11_project_center/project_center_op/swarm_wake.rs",
         "src/fsm/memory_approval_fsm_op.rs",
     ] {
         assert!(

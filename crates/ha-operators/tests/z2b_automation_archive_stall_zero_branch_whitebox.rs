@@ -59,7 +59,7 @@ fn z2b_target_files_declare_circuit_pure_header() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     for rel in [
         "src/subjects/s2_bug_automation.rs",
-        "src/subjects/s4_archive_dag_settlement.rs",
+        "src/subjects/s4_execution/s4_archive_dag_settlement.rs",
         "src/subjects/s7_stall_deadlock_plan.rs",
     ] {
         let src = std::fs::read_to_string(manifest_dir.join(rel)).expect(rel);

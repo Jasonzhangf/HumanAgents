@@ -5,9 +5,9 @@
 //! the compiled S5 stream-step adjudicator chips and checkpoint reference messages.
 
 const S5_STREAM_STEP: &str =
-    include_str!("../../ha-operators/src/subjects/s5_stream_step_adjudicator.rs");
+    include_str!("../../ha-operators/src/subjects/s5_turn_settlement/s5_stream_step_adjudicator.rs");
 const REFERENCE_MESSAGES: &str =
-    include_str!("../../ha-operators/src/context_op/reference_messages.rs");
+    include_str!("../../ha-operators/src/subjects/s5_turn_context_plan/context_op/reference_messages.rs");
 
 #[test]
 fn batch3_dead_step_clock_anchor_chain_is_removed_and_s5_chips_remain() {

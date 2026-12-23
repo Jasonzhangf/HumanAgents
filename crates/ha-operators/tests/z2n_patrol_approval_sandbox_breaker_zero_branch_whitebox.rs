@@ -14,7 +14,7 @@ fn source(rel: &str) -> String {
 fn z2n_target_files_declare_circuit_pure_headers() {
     for rel in [
         "src/subjects/s5_tool_sandbox/surface.rs",
-        "src/subjects/s4_swarm_spawn/breaker_lineage.rs",
+        "src/subjects/s4_execution/s4_swarm_spawn/breaker_lineage.rs",
         "src/subjects/s7_patrol_telemetry.rs",
         "src/subjects/s6_escalation_intake/approval_resolution.rs",
     ] {

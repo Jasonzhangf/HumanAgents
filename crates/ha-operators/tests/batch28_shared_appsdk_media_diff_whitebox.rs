@@ -23,7 +23,7 @@ fn internal_media_module_and_checkpoint_diff_delegate_to_appsdk() {
     assert!(!media.contains("IMAGE_MIME_BY_EXT_TABLE"));
     assert!(!media.contains("@table:decisions"));
 
-    let checkpoint = include_str!("../src/checkpoint_tree_op.rs");
+    let checkpoint = include_str!("../src/subjects/s5_turn_context_plan/checkpoint_tree_op.rs");
     assert!(checkpoint.contains("keyed_diff_status_letter"));
     assert!(!checkpoint.contains("WORKSPACE_DIFF_STATUS_TABLE"));
     assert!(!checkpoint.contains("@table:decisions object=WorkspaceDiffStatusRule"));

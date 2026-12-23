@@ -21,7 +21,7 @@ fn f1_dead_code_wrappers_and_legacy_table_removed() {
             ],
         ),
         (
-            "src/status_projection_op.rs",
+            "src/subjects/s11_projection/status_projection_op.rs",
             &[
                 "AGENT_ROLE_UI_META_TABLE",
                 "AgentRoleUiMetaRow",
@@ -33,7 +33,7 @@ fn f1_dead_code_wrappers_and_legacy_table_removed() {
             &["fn evaluate_chat_preemption_for_agent("],
         ),
         (
-            "src/subjects/s11_session_live_projection.rs",
+            "src/subjects/s11_projection/s11_session_live_projection.rs",
             &["select_settled_prose_updates"],
         ),
     ];

@@ -41,8 +41,8 @@ fn mk_candidate() -> ProviderCandidateSpec {
 fn z2h_target_files_declare_circuit_pure_headers() {
     for rel in [
         "src/subjects/s10_provider_routing/select.rs",
-        "src/subjects/s11_graph_semantic_plan.rs",
-        "src/subjects/s11_projection.rs",
+        "src/subjects/s11_project_center/s11_graph_semantic_plan.rs",
+        "src/subjects/s11_projection/mod.rs",
     ] {
         assert!(
             source(rel).lines().next().unwrap_or("") == "// @chip:circuit-pure",

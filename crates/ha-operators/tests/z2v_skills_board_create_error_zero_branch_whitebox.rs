@@ -16,7 +16,7 @@ fn source(rel: &str) -> String {
 #[test]
 fn z2v_target_files_declare_circuit_pure_headers() {
     for rel in [
-        "src/context_op/skills.rs",
+        "src/subjects/s5_turn_context_plan/context_op/skills.rs",
         "src/fsm/board_fsm_op.rs",
         "src/fsm/dispatch_policy_op/task_create_plan.rs",
         "src/fsm/error_catalog.rs",

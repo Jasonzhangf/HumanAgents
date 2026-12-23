@@ -23,8 +23,8 @@ fn source(rel: &str) -> String {
 fn z2m_target_files_declare_circuit_pure_headers() {
     for rel in [
         "src/subjects/s5_turn_context_plan/helpers.rs",
-        "src/subjects/s5_stream_step_adjudicator.rs",
-        "src/subjects/s11_runtime_projection_plan/session_rollback.rs",
+        "src/subjects/s5_turn_settlement/s5_stream_step_adjudicator.rs",
+        "src/subjects/s11_projection/s11_runtime_projection_plan/session_rollback.rs",
         "src/subjects/s9_edge_channels.rs",
     ] {
         assert!(

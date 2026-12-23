@@ -21,5 +21,3 @@ pub use reference_messages::*;
 pub use telemetry::*;
 pub use compaction::*;
 
-#[cfg(test)]
-mod tests;
