@@ -7,6 +7,7 @@ members = [
   "crates/ha-store",
   "crates/ha-operators",
   "crates/ha-runtime",
+  "crates/ha-plugins",
   "crates/ha-server",
   "crates/ha-ui",
   "crates/ha-cua",

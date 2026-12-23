@@ -1302,7 +1302,7 @@ fn zterm_on_qqbot_send(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
 }
 
 fn zterm_on_qqbot_inbound(rt: &Arc<KernelRuntime>, _: &str, body: &Value) {
-    if let Ok(payload) = serde_json::from_value::<crate::qqbot::QqbotInboundPayload>(body.clone()) {
+    if let Ok(payload) = serde_json::from_value::<crate::plugins::QqbotInboundPayload>(body.clone()) {
         let rt_clone = Arc::clone(rt);
         tokio::spawn(async move {
             if let Err(err) = rt_clone.qqbot_receive_inbound(payload).await {

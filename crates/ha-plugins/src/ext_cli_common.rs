@@ -1,7 +1,7 @@
 //! Shared external-CLI turn lifecycle, session-scope, sandbox-scope validation, usage-ledger,
 //! unlinked-stdin, stderr-drain, and RAII cleanup helpers shared across `agy_backend` and `pi_backend`.
 
-use crate::KernelRuntime;
+use ha_runtime::KernelRuntime;
 use ha_types::{KernelError, SandboxConfig, TaskSnapshot};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -198,8 +198,39 @@ pub(crate) fn resolve_usage_ledger_project_id(holder: &str, snap: &TaskSnapshot)
     }
 }
 
-impl KernelRuntime {
-    pub(crate) fn flush_ext_cli_step_text(
+pub(crate) trait ExtCliHostExt {
+    fn flush_ext_cli_step_text(
+        &self,
+        backend_tag: &str,
+        task_id: &str,
+        buf: &mut String,
+        pending_model_timing: &mut Option<Value>,
+    );
+    fn prepare_ext_cli_sandbox(
+        &self,
+        snap: &TaskSnapshot,
+        holder: &str,
+        cwd: &Path,
+    ) -> Result<SandboxConfig, KernelError>;
+    #[allow(clippy::too_many_arguments)]
+    fn record_ext_cli_step_usage(
+        &self,
+        provider_id: &str,
+        key_id: &str,
+        effective_model: &str,
+        holder: &str,
+        snap: &TaskSnapshot,
+        task_id: &str,
+        input_tokens: u64,
+        output_tokens: u64,
+        cached_input_tokens: u64,
+        total_tokens: u64,
+        latency_ms: u64,
+    );
+}
+
+impl ExtCliHostExt for KernelRuntime {
+    fn flush_ext_cli_step_text(
         &self,
         backend_tag: &str,
         task_id: &str,
@@ -219,7 +250,7 @@ impl KernelRuntime {
         }
     }
 
-    pub(crate) fn prepare_ext_cli_sandbox(
+    fn prepare_ext_cli_sandbox(
         &self,
         snap: &TaskSnapshot,
         holder: &str,
@@ -242,7 +273,7 @@ impl KernelRuntime {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn record_ext_cli_step_usage(
+    fn record_ext_cli_step_usage(
         &self,
         provider_id: &str,
         key_id: &str,
@@ -256,7 +287,7 @@ impl KernelRuntime {
         total_tokens: u64,
         latency_ms: u64,
     ) {
-        let (agent_cat, work_role) = crate::stats::classify_task_agent_and_role(holder, snap);
+        let (agent_cat, work_role) = ha_runtime::stats::classify_task_agent_and_role(holder, snap);
         let project_id = resolve_usage_ledger_project_id(holder, snap);
         let now_utc = chrono::Utc::now();
         self.record_model_usage(&ha_operators::stats_op::UsageLedgerRecord {

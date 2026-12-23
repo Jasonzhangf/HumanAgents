@@ -78,13 +78,22 @@ impl KernelRuntime {
                 let mut rotated_this_step = false;
                 let mut saw_tool_calls = false;
 
+                let agy_plugin = self.cli_backend_plugin("agy");
+                let pi_plugin = self.cli_backend_plugin("pi");
+                let agy_marker = agy_plugin
+                    .as_ref()
+                    .and_then(|p| p.parse_endpoint_marker(&endpoint.base_url));
+                let pi_marker = pi_plugin
+                    .as_ref()
+                    .and_then(|p| p.parse_endpoint_marker(&endpoint.base_url));
+
                 let entry_route = route_stream_step(
                     task_id,
                     turn,
                     StreamStepStage::Entry {
-                        is_agy_backend: crate::agy_backend::parse_agy_endpoint_marker(&endpoint.base_url).is_some(),
+                        is_agy_backend: agy_marker.is_some(),
                         agy_prepared: agy_request.is_some(),
-                        is_pi_backend: crate::pi_backend::parse_pi_endpoint_marker(&endpoint.base_url).is_some(),
+                        is_pi_backend: pi_marker.is_some(),
                         pi_prepared: pi_request.is_some(),
                     },
                     *abort_rx.borrow(),
@@ -96,14 +105,26 @@ impl KernelRuntime {
                         ControlFlow::Break(())
                     }
                     StreamStepRoute::AgyBranch { needs_prepare } => {
+                        let plugin = agy_plugin.expect("AgyBranch route requires loaded AGY plugin");
                         let (agy_prompt_mode, agy_effort) =
-                            crate::agy_backend::parse_agy_endpoint_marker(&endpoint.base_url)
-                                .expect("AgyBranch route requires valid AGY endpoint marker");
+                            agy_marker.expect("AgyBranch route requires valid AGY endpoint marker");
                         if needs_prepare {
                             turn.transition(TurnOp::CompactContext)?;
-                            match self.prepare_agy_context(
-                                task_id, snap, holder, &resolved_provider_id, &endpoint,
-                                &agy_prompt_mode, layout, &mut messages, prompt.as_ref(),
+                            match plugin.prepare_turn_context(
+                                self,
+                                crate::plugins::CliContextPrepArgs {
+                                    task_id,
+                                    snap,
+                                    holder,
+                                    provider: &resolved_provider_id,
+                                    endpoint: &endpoint,
+                                    mode: &agy_prompt_mode,
+                                    role,
+                                    tools,
+                                    layout,
+                                    messages: &mut messages,
+                                    prompt: prompt.as_ref(),
+                                },
                             ) {
                                 Ok(input) => agy_request = Some(input),
                                 Err(reason) => {
@@ -113,16 +134,29 @@ impl KernelRuntime {
                             }
                         }
                         if let Some(req) = agy_request
-                            .as_ref()
+                            .as_deref()
                             .filter(|_| turn.phase != ha_operators::fsm::TurnLoopState::Failed)
                         {
                             turn.transition(TurnOp::CallModel)?;
                             let started = std::time::Instant::now();
-                            match self.run_agy_stream_branch(
-                                task_id, snap, holder, &endpoint, &resolved_provider_id,
-                                &mut turn_file_changes, req,
-                                agy_prompt_mode, agy_effort, abort_rx,
-                            ).await {
+                            match plugin
+                                .run_stream_branch(
+                                    self,
+                                    crate::plugins::CliStreamBranchArgs {
+                                        task_id,
+                                        snap,
+                                        holder,
+                                        endpoint: &endpoint,
+                                        resolved_provider_id: &resolved_provider_id,
+                                        turn_file_changes: &mut turn_file_changes,
+                                        prepared_request: req,
+                                        prompt_mode: agy_prompt_mode,
+                                        effort: agy_effort,
+                                        abort_rx,
+                                    },
+                                )
+                                .await
+                            {
                                 ControlFlow::Break(()) => {
                                     self.confirm_turn_resume(task_id, layout)?;
                                     self.confirm_inbox_notices(task_id, holder, &mut layout.inbox)
@@ -147,14 +181,26 @@ impl KernelRuntime {
                         }
                     }
                     StreamStepRoute::PiBranch { needs_prepare } => {
+                        let plugin = pi_plugin.expect("PiBranch route requires loaded Pi plugin");
                         let (pi_prompt_mode, pi_effort) =
-                            crate::pi_backend::parse_pi_endpoint_marker(&endpoint.base_url)
-                                .expect("PiBranch route requires valid Pi endpoint marker");
+                            pi_marker.expect("PiBranch route requires valid Pi endpoint marker");
                         if needs_prepare {
                             turn.transition(TurnOp::CompactContext)?;
-                            match self.prepare_pi_context(
-                                task_id, snap, holder, &resolved_provider_id, &endpoint,
-                                &pi_prompt_mode, role, tools, layout, &mut messages, prompt.as_ref(),
+                            match plugin.prepare_turn_context(
+                                self,
+                                crate::plugins::CliContextPrepArgs {
+                                    task_id,
+                                    snap,
+                                    holder,
+                                    provider: &resolved_provider_id,
+                                    endpoint: &endpoint,
+                                    mode: &pi_prompt_mode,
+                                    role,
+                                    tools,
+                                    layout,
+                                    messages: &mut messages,
+                                    prompt: prompt.as_ref(),
+                                },
                             ) {
                                 Ok(input) => pi_request = Some(input),
                                 Err(reason) => {
@@ -164,16 +210,29 @@ impl KernelRuntime {
                             }
                         }
                         if let Some(req) = pi_request
-                            .as_ref()
+                            .as_deref()
                             .filter(|_| turn.phase != ha_operators::fsm::TurnLoopState::Failed)
                         {
                             turn.transition(TurnOp::CallModel)?;
                             let started = std::time::Instant::now();
-                            match self.run_pi_stream_branch(
-                                task_id, snap, holder, &endpoint, &resolved_provider_id,
-                                &mut turn_file_changes, req,
-                                pi_prompt_mode, pi_effort, abort_rx,
-                            ).await {
+                            match plugin
+                                .run_stream_branch(
+                                    self,
+                                    crate::plugins::CliStreamBranchArgs {
+                                        task_id,
+                                        snap,
+                                        holder,
+                                        endpoint: &endpoint,
+                                        resolved_provider_id: &resolved_provider_id,
+                                        turn_file_changes: &mut turn_file_changes,
+                                        prepared_request: req,
+                                        prompt_mode: pi_prompt_mode,
+                                        effort: pi_effort,
+                                        abort_rx,
+                                    },
+                                )
+                                .await
+                            {
                                 ControlFlow::Break(()) => {
                                     self.confirm_turn_resume(task_id, layout)?;
                                     self.confirm_inbox_notices(task_id, holder, &mut layout.inbox)

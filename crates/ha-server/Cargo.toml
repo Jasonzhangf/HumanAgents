@@ -9,7 +9,7 @@ path = "src/main.rs"
 
 [features]
 default = ["wasm-jit"]
-wasm-jit = ["ha-operators/wasm-jit", "ha-runtime/wasm-jit"]
+wasm-jit = ["ha-operators/wasm-jit", "ha-runtime/wasm-jit", "ha-plugins/wasm-jit"]
 
 [dependencies]
 ha-compile-gate = { path = "../ha-compile-gate" }
@@ -19,6 +19,7 @@ ha-types = { path = "../ha-types" }
 ha-config = { path = "../ha-config" }
 ha-operators = { path = "../ha-operators", default-features = false }
 ha-runtime = { path = "../ha-runtime", default-features = false }
+ha-plugins = { path = "../ha-plugins", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

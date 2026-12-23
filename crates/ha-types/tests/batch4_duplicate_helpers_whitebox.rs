@@ -9,8 +9,8 @@ const CLI_CLIENT: &str = include_str!("../../ha-server/src/cli_client.rs");
 const STREAM_FOLD_OP: &str = include_str!("../../ha-operators/src/stream_fold_op.rs");
 const PI_CLI_OP: &str = include_str!("../../ha-operators/src/pi_cli_op.rs");
 const CLI_BACKEND_OP: &str = include_str!("../../ha-operators/src/cli_backend_op.rs");
-const AGY_CLI_ARGS: &str = include_str!("../../ha-runtime/src/agy_backend/cli_args.rs");
-const PI_CLI_ARGS: &str = include_str!("../../ha-runtime/src/pi_backend/cli_args.rs");
+const AGY_CLI_ARGS: &str = include_str!("../../ha-plugins/src/agy_backend/cli_args.rs");
+const PI_CLI_ARGS: &str = include_str!("../../ha-plugins/src/pi_backend/cli_args.rs");
 
 #[test]
 fn batch4_shared_cli_flags_and_session_scope_helpers_have_single_owners() {

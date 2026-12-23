@@ -1,6 +1,18 @@
 use super::*;
 
 impl KernelRuntime {
+    pub(crate) fn execute_turn_output_for_plugin(
+        self: &Arc<Self>,
+        snap: &TaskSnapshot,
+        holder: &str,
+        effect: ha_operators::fsm::object_coupling_table::OutputEffect,
+        text: &str,
+        process: &str,
+        changes: &[FileChangeRecord],
+    ) {
+        self.execute_turn_output(snap, holder, effect, text, process, changes);
+    }
+
     pub(super) fn execute_turn_output(
         self: &Arc<Self>,
         snap: &TaskSnapshot,
@@ -10,8 +22,8 @@ impl KernelRuntime {
         process: &str,
         changes: &[FileChangeRecord],
     ) {
-        use ha_operators::fsm::object_coupling_table::OutputEffect::*;
         use crate::review_gate::TurnFailureAuthority::{Checkpoint, Running};
+        use ha_operators::fsm::object_coupling_table::OutputEffect::*;
         let id = &snap.task_id;
         if effect == RecordOnly {
             return;
@@ -19,9 +31,12 @@ impl KernelRuntime {
         let authorized = match self.turn_return_snapshot(id, snap) {
             Ok(current) => current,
             Err(err) => {
-                self.broadcast_update("task.state_anomaly", json!({
-                    "taskId": id, "reason": "stale_turn", "message": err.to_string()
-                }));
+                self.broadcast_update(
+                    "task.state_anomaly",
+                    json!({
+                        "taskId": id, "reason": "stale_turn", "message": err.to_string()
+                    }),
+                );
                 return;
             }
         };
@@ -31,60 +46,98 @@ impl KernelRuntime {
                 Ok(false) => format!("{message}。原轮次已结束，保留当前状态。"),
                 Err(err) => format!("{message}。无法登记原轮次失败，原因是 {err}"),
             };
-            self.broadcast_update("task.state_anomaly", json!({
-                "taskId": id, "reason": code, "message": detail,
-            }));
+            self.broadcast_update(
+                "task.state_anomaly",
+                json!({
+                    "taskId": id, "reason": code, "message": detail,
+                }),
+            );
         };
         let summary: String = text.chars().take(240).collect();
         let close_actor = match effect {
             ReturnToCreator => {
                 if let Err(err) = self.finish_delegated_turn(
-                    &authorized, holder, &summary, text, process, changes,
+                    &authorized,
+                    holder,
+                    &summary,
+                    text,
+                    process,
+                    changes,
                 ) {
                     report(Running(&authorized), "turn.return_failed", &err);
                 }
                 return;
             }
             RequireExit { .. } => {
-                report(Running(&authorized), "missing_exit_contract", "输出缺少执行权接收方。");
+                report(
+                    Running(&authorized),
+                    "missing_exit_contract",
+                    "输出缺少执行权接收方。",
+                );
                 return;
             }
             CloseAsHolder => Some(holder),
             CloseAsCoordinator => Some("admin"),
             RecordOnly | WaitForDelegations { .. } | DisplayShared | WaitForTimer => None,
         };
-        let admission = close_actor.map(|_| self.admit_task_close(
-            &authorized, true, "succeeded", authorized.delivery_outcome, !changes.is_empty(),
-        )).transpose();
-        let outcome = if admission.is_ok() { "succeeded" } else { "failed" };
-        let result = self.store.with_task_journal(id, |journal| {
-            commit_checkpoint(journal, id, CommitCheckpointInput {
-                outcome: outcome.into(),
-                summary: summary.clone(),
-                turn_count: authorized.turn_count,
-                compressed: Some(CompressedCheckpoint {
-                    summary: summary.clone(),
-                    purpose: Some(authorized.title.clone()),
-                    process: Some(process.into()),
-                    result: Some(text.into()),
-                    key_facts: Vec::new(),
-                    artifacts: Vec::new(),
-                    file_changes: changes.to_vec(),
-                }),
-                recovery_state: None,
-            })?;
-            journal.rebuild_task_snapshot(id)
-                .ok_or_else(|| ha_types::KernelError::UnknownTask(id.clone()))
-        }).and_then(|result| result);
+        let admission = close_actor
+            .map(|_| {
+                self.admit_task_close(
+                    &authorized,
+                    true,
+                    "succeeded",
+                    authorized.delivery_outcome,
+                    !changes.is_empty(),
+                )
+            })
+            .transpose();
+        let outcome = if admission.is_ok() {
+            "succeeded"
+        } else {
+            "failed"
+        };
+        let result = self
+            .store
+            .with_task_journal(id, |journal| {
+                commit_checkpoint(
+                    journal,
+                    id,
+                    CommitCheckpointInput {
+                        outcome: outcome.into(),
+                        summary: summary.clone(),
+                        turn_count: authorized.turn_count,
+                        compressed: Some(CompressedCheckpoint {
+                            summary: summary.clone(),
+                            purpose: Some(authorized.title.clone()),
+                            process: Some(process.into()),
+                            result: Some(text.into()),
+                            key_facts: Vec::new(),
+                            artifacts: Vec::new(),
+                            file_changes: changes.to_vec(),
+                        }),
+                        recovery_state: None,
+                    },
+                )?;
+                journal
+                    .rebuild_task_snapshot(id)
+                    .ok_or_else(|| ha_types::KernelError::UnknownTask(id.clone()))
+            })
+            .and_then(|result| result);
         let committed = match result {
             Ok(value) => value,
             Err(err) => {
-                report(Running(&authorized), "checkpoint.write_failed", &err.to_string());
+                report(
+                    Running(&authorized),
+                    "checkpoint.write_failed",
+                    &err.to_string(),
+                );
                 return;
             }
         };
         if let Err(err) = self.store.ensure_hierarchical_checkpoint_index(
-            id, 0, self.config.context_window_tokens,
+            id,
+            0,
+            self.config.context_window_tokens,
         ) {
             eprintln!("checkpoint index {id}: {err}");
         }
@@ -103,256 +156,14 @@ impl KernelRuntime {
         }
         match effect {
             WaitForDelegations { .. } => self.broadcast_update(
-                "task.updated", json!({ "taskId": id, "standbyWaitingChildren": true }),
+                "task.updated",
+                json!({ "taskId": id, "standbyWaitingChildren": true }),
             ),
             WaitForTimer => self.broadcast_update(
-                "task.updated", json!({ "taskId": id, "waitingForTimer": true }),
+                "task.updated",
+                json!({ "taskId": id, "waitingForTimer": true }),
             ),
             _ => {}
         }
     }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn run_agy_stream_branch(
-        self: &Arc<Self>,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        endpoint: &ha_types::ModelEndpointConfig,
-        resolved_provider_id: &str,
-        turn_file_changes: &mut Vec<FileChangeRecord>,
-        request: &crate::agy_backend::AgyRequest,
-        agy_prompt_mode: String,
-        agy_effort: Option<String>,
-        abort_rx: &mut watch::Receiver<bool>,
-    ) -> std::ops::ControlFlow<(), RetryError> {
-        let agy_started = std::time::Instant::now();
-        let agy_exec_res = self
-            .run_agy_turn(
-                task_id,
-                snap,
-                holder,
-                resolved_provider_id,
-                &endpoint.model,
-                &agy_prompt_mode,
-                agy_effort.as_deref(),
-                request,
-                abort_rx,
-            )
-            .await
-            .map_err(|err| crate::agy_backend::classify_agy_error(&err, *abort_rx.borrow()));
-        // The single handover of this turn's settled file differences. A cancelled turn
-        // classifies as non-retryable abort and keeps the backend's original reason.
-        let file_changes = match agy_exec_res {
-            Ok(ref agy_out) if !*abort_rx.borrow() => agy_out.file_changes.clone(),
-            _ => Vec::new(),
-        };
-        if *abort_rx.borrow() {
-            let mut cancelled = agy_exec_res
-                .err()
-                .unwrap_or_else(|| RetryError {
-                    code: "task.aborted".into(),
-                    message: "任务已取消".into(),
-                    retryable: false,
-                });
-            cancelled.retryable = false;
-            cancelled.code = "task.aborted".into();
-            // Cancellation ends the turn here, so this is the last place the backend's own
-            // reason can reach the upper layer. A stop is not a task failure: report the
-            // reason without rewriting the status the stopper is about to settle.
-            self.broadcast_update("task.state_anomaly", json!({
-                "taskId": task_id,
-                "reason": cancelled.code,
-                "message": cancelled.message,
-                "retryable": false,
-            }));
-            return std::ops::ControlFlow::Continue(cancelled);
-        }
-        crate::turn_loop::tool_exec::merge_bounded_turn_file_changes(
-            turn_file_changes,
-            &file_changes,
-        );
-        match agy_exec_res {
-            Ok(agy_out) => {
-                self.record_provider_outcome(
-                    resolved_provider_id,
-                    true,
-                    agy_started.elapsed().as_millis() as u64,
-                    Some(&endpoint.model),
-                    None,
-                );
-                let Some(latest_snap) = self.store.rebuild_task_snapshot(task_id) else {
-                    self.report_turn_failure(
-                        task_id,
-                        "agy.turn_failed",
-                        &ha_types::KernelError::UnknownTask(task_id.into()).to_string(),
-                    );
-                    return std::ops::ControlFlow::Break(());
-                };
-                if let Some(reset) = self.take_pending_context_reset(task_id) {
-                    let scope = crate::agy_backend::resolve_agy_session_scope(
-                        holder,
-                        task_id,
-                        latest_snap.parent_task_id.is_some(),
-                        latest_snap.subagent_role,
-                    );
-                    crate::agy_backend::clear_agy_session(&self.config.data_root, scope);
-                    let continuation = reset.reminder_message.unwrap_or_else(|| {
-                        format!(
-                            "已保存存档点 `{}` 并重置 AGY 会话上下文，请从该存档点继续执行。",
-                            reset.target_checkpoint_id
-                        )
-                    });
-                    let delivery_id = format!(
-                        "{}:ckpt_reset:{}:{}",
-                        task_id, latest_snap.branch_epoch, reset.target_checkpoint_id
-                    );
-                    if !latest_snap
-                        .consumed_delivery_ids
-                        .iter()
-                        .any(|ev| ev == &delivery_id)
-                    {
-                        match crate::task_lifecycle::task_input_fields(
-                            &continuation,
-                            "checkpoint_branch_reset",
-                            false,
-                            Some(&delivery_id),
-                        ) {
-                            Ok((input_fields, _)) => {
-                                if let Err(err) = self.store.append(
-                                    &self.store.journal_path(task_id),
-                                    "task.input",
-                                    input_fields,
-                                ) {
-                                    eprintln!("[agy][checkpoint_branch_reset] append task.input failed task={task_id}: {err}");
-                                }
-                            }
-                            Err(err) => {
-                                eprintln!("[agy][checkpoint_branch_reset] task_input_fields failed task={task_id}: {err}");
-                            }
-                        }
-                    }
-                    if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                        let mut st = self.write_state();
-                        st.tasks.insert(task_id.to_string(), rebuilt);
-                        st.pending_requeue.insert(task_id.to_string());
-                    }
-                    return std::ops::ControlFlow::Break(());
-                }
-                use ha_operators::fsm::object_coupling_table::{OutputContract, OutputFacts};
-                let effect = OutputFacts::from_task(
-                    &latest_snap,
-                    holder,
-                    Self::is_shared_main_session_task(&latest_snap),
-                    self.has_inflight_delegations(task_id),
-                    self.has_pending_timer(task_id),
-                ).resolve(OutputContract::CompletedRun);
-                self.execute_turn_output(
-                    snap, holder, effect, &agy_out.response_text,
-                    &format!("AGY ({agy_prompt_mode}) 单轮执行完成"), turn_file_changes,
-                );
-                std::ops::ControlFlow::Break(())
-            }
-            Err(err) => std::ops::ControlFlow::Continue(err),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn run_pi_stream_branch(
-        self: &Arc<Self>,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        endpoint: &ha_types::ModelEndpointConfig,
-        resolved_provider_id: &str,
-        turn_file_changes: &mut Vec<FileChangeRecord>,
-        request: &crate::pi_backend::PiRequest,
-        pi_prompt_mode: String,
-        pi_effort: Option<String>,
-        abort_rx: &mut watch::Receiver<bool>,
-    ) -> std::ops::ControlFlow<(), RetryError> {
-        let pi_started = std::time::Instant::now();
-        let pi_exec_res = self
-            .run_pi_turn(
-                task_id,
-                snap,
-                holder,
-                resolved_provider_id,
-                endpoint,
-                &pi_prompt_mode,
-                pi_effort.as_deref(),
-                request,
-                abort_rx,
-            )
-            .await
-            .map_err(|err| crate::pi_backend::classify_pi_error(&err, *abort_rx.borrow()));
-        let file_changes = match pi_exec_res {
-            Ok(ref pi_out) if !*abort_rx.borrow() => pi_out.file_changes.clone(),
-            _ => Vec::new(),
-        };
-        if *abort_rx.borrow() {
-            let mut cancelled = pi_exec_res
-                .err()
-                .unwrap_or_else(|| RetryError {
-                    code: "task.aborted".into(),
-                    message: "任务已取消".into(),
-                    retryable: false,
-                });
-            cancelled.retryable = false;
-            cancelled.code = "task.aborted".into();
-            self.broadcast_update("task.state_anomaly", json!({
-                "taskId": task_id,
-                "reason": cancelled.code,
-                "message": cancelled.message,
-                "retryable": false,
-            }));
-            return std::ops::ControlFlow::Continue(cancelled);
-        }
-        crate::turn_loop::tool_exec::merge_bounded_turn_file_changes(
-            turn_file_changes,
-            &file_changes,
-        );
-        match pi_exec_res {
-            Ok(pi_out) => {
-                self.record_provider_outcome(
-                    resolved_provider_id,
-                    true,
-                    pi_started.elapsed().as_millis() as u64,
-                    Some(&endpoint.model),
-                    None,
-                );
-                if pi_out.terminal_outcome_committed {
-                    return std::ops::ControlFlow::Break(());
-                }
-                let Some(latest_snap) = self.store.rebuild_task_snapshot(task_id) else {
-                    self.report_turn_failure(
-                        task_id,
-                        "pi.turn_failed",
-                        &ha_types::KernelError::UnknownTask(task_id.into()).to_string(),
-                    );
-                    return std::ops::ControlFlow::Break(());
-                };
-                use ha_operators::fsm::object_coupling_table::{OutputContract, OutputFacts};
-                let effect = OutputFacts::from_task(
-                    &latest_snap,
-                    holder,
-                    Self::is_shared_main_session_task(&latest_snap),
-                    self.has_inflight_delegations(task_id),
-                    self.has_pending_timer(task_id),
-                )
-                .resolve(OutputContract::CompletedRun);
-                self.execute_turn_output(
-                    snap,
-                    holder,
-                    effect,
-                    &pi_out.response_text,
-                    &format!("Pi ({pi_prompt_mode}) 执行完成"),
-                    turn_file_changes,
-                );
-                std::ops::ControlFlow::Break(())
-            }
-            Err(err) => std::ops::ControlFlow::Continue(err),
-        }
-    }
 }
-

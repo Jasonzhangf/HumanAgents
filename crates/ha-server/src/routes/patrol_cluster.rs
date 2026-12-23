@@ -38,7 +38,7 @@ pub async fn post_cluster_provider_error(
 }
 
 pub async fn post_qqbot_inbound(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    match serde_json::from_value::<ha_runtime::qqbot::QqbotInboundPayload>(body) {
+    match serde_json::from_value::<ha_runtime::plugins::QqbotInboundPayload>(body) {
         Ok(payload) => json_ok_or_status(
             st.runtime.qqbot_receive_inbound(payload).await,
             StatusCode::INTERNAL_SERVER_ERROR,

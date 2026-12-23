@@ -6,7 +6,8 @@
 //! `bot-profiles.json`, `target.json`, `pairing.json`, `gateway-status.json`, `ref-index.json`,
 //! `send-receipts.jsonl`, `inbox.jsonl`, `attachments/`).
 
-use crate::KernelRuntime;
+use ha_runtime::KernelRuntime;
+pub use ha_runtime::plugins::{QqbotInboundAttachment, QqbotInboundPayload};
 use chrono::Utc;
 use ha_operators::qqbot_op::{
     build_qq_scope_endpoint, classify_qq_dispatch_event, classify_qq_gateway_opcode,
@@ -39,48 +40,6 @@ const API_BASE: &str = "https://api.sgroup.qq.com";
 const USER_AGENT: &str = "humanagent-rs-qqbot/0.1";
 const MAX_INBOUND_ATTACHMENT_BYTES: usize = 110 * 1024 * 1024;
 const MAX_UPLOAD_BYTES: u64 = 20 * 1024 * 1024;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QqbotInboundAttachment {
-    #[serde(default)]
-    pub path: String,
-    #[serde(default)]
-    pub filename: String,
-    #[serde(default)]
-    pub content_type: String,
-    #[serde(default)]
-    pub size: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QqbotInboundPayload {
-    #[serde(default)]
-    pub batch_id: Option<String>,
-    #[serde(default)]
-    pub sender_id: String,
-    #[serde(default)]
-    pub target_scope: String,
-    #[serde(default)]
-    pub target_id: String,
-    #[serde(default)]
-    pub text: String,
-    #[serde(default)]
-    pub attachments: Vec<QqbotInboundAttachment>,
-    #[serde(default)]
-    pub failed_attachments: Vec<Value>,
-    #[serde(default)]
-    pub message_ids: Vec<String>,
-    #[serde(default)]
-    pub newly_bound: bool,
-    #[serde(default)]
-    pub is_quote_reply: bool,
-    #[serde(default)]
-    pub quoted_address: Option<String>,
-    #[serde(default)]
-    pub quoted_text: Option<String>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QqbotRouteTarget {
@@ -1139,28 +1098,59 @@ async fn handle_slash_command(
     };
     let cmd = qqbot_slash_command_for_kind(kind);
     let reply = rt.format_qqbot_slash_reply(cmd).await;
-    if let Err(e) = native_send_text(&rt.client, creds, state_dir, "c2c", sender_id, &reply, Some(msg_id)).await {
+    if let Err(e) = native_send_text(rt.http_client(), creds, state_dir, "c2c", sender_id, &reply, Some(msg_id)).await {
         eprintln!("[qqbot-rust] slash reply send failed: {e}");
     }
     true
 }
 
-impl KernelRuntime {
-    pub fn qqbot_dir(&self) -> PathBuf {
+pub(crate) trait QqbotHostExt {
+    fn qqbot_dir(&self) -> PathBuf;
+    fn qqbot_state_dir(&self) -> PathBuf;
+    async fn plugin_qqbot_status(&self) -> Value;
+    async fn plugin_qqbot_start_qr_pair(&self) -> Result<Value, String>;
+    fn plugin_qqbot_cancel_qr_pair(&self) -> Value;
+    fn plugin_qqbot_generate_pair_code(&self) -> Result<Value, String>;
+    async fn plugin_qqbot_start_gateway(self: &Arc<Self>, daemon_port: u16) -> Result<Value, String>;
+    fn plugin_qqbot_stop_gateway(&self) -> Value;
+    async fn plugin_qqbot_select_bot(self: &Arc<Self>, app_id: &str, daemon_port: u16) -> Result<Value, String>;
+    async fn plugin_qqbot_remove_bot(self: &Arc<Self>, app_id: &str, daemon_port: u16) -> Result<Value, String>;
+    async fn plugin_qqbot_send(
+        &self,
+        text: Option<&str>,
+        image_path: Option<&str>,
+        file_path: Option<&str>,
+        file_name: Option<&str>,
+    ) -> Result<Value, String>;
+    fn qqbot_list_targets(&self) -> Value;
+    fn qqbot_route_views(&self) -> (String, Vec<QqWorkspaceRouteView>, Vec<String>);
+    async fn format_qqbot_slash_reply(&self, command: QqbotSlashCommand) -> String;
+    async fn plugin_qqbot_receive_inbound(
+        self: &Arc<Self>,
+        payload: QqbotInboundPayload,
+    ) -> Result<Value, KernelError>;
+    fn admit_qqbot_inbound(
+        &self,
+        payload: &QqbotInboundPayload,
+    ) -> Result<ha_types::AdmittedQqbotInbound, KernelError>;
+}
+
+impl QqbotHostExt for KernelRuntime {
+    fn qqbot_dir(&self) -> PathBuf {
         self.data_root().join("qqbot")
     }
 
-    pub fn qqbot_state_dir(&self) -> PathBuf {
+    fn qqbot_state_dir(&self) -> PathBuf {
         self.qqbot_dir().join("state")
     }
 
-    pub async fn qqbot_status(&self) -> Value {
+    async fn plugin_qqbot_status(&self) -> Value {
         let state_dir = self.qqbot_state_dir();
         let all_creds = load_all_credentials(&state_dir);
         let active_creds = load_active_credentials(&state_dir).ok();
         let mut bots = Vec::with_capacity(all_creds.len());
         for c in &all_creds {
-            let prof = resolve_bot_profile(&self.client, c, &state_dir, false).await;
+            let prof = resolve_bot_profile(self.http_client(), c, &state_dir, false).await;
             let masked = mask_id(&c.app_id);
             let is_active = active_creds
                 .as_ref()
@@ -1247,8 +1237,8 @@ impl KernelRuntime {
         })
     }
 
-    pub async fn qqbot_start_qr_pair(&self) -> Result<Value, String> {
-        let pair = self.qqbot_generate_pair_code()?;
+    async fn plugin_qqbot_start_qr_pair(&self) -> Result<Value, String> {
+        let pair = self.plugin_qqbot_generate_pair_code()?;
         Ok(json!({
             "ok": true,
             "engine": "rust-native",
@@ -1260,14 +1250,14 @@ impl KernelRuntime {
         }))
     }
 
-    pub fn qqbot_cancel_qr_pair(&self) -> Value {
+    fn plugin_qqbot_cancel_qr_pair(&self) -> Value {
         let state_dir = self.qqbot_state_dir();
         remove_file_if_exists(&state_dir.join("qr-session.json"));
         remove_file_if_exists(&state_dir.join("pairing.json"));
         json!({ "ok": true, "cancelled": true })
     }
 
-    pub fn qqbot_generate_pair_code(&self) -> Result<Value, String> {
+    fn plugin_qqbot_generate_pair_code(&self) -> Result<Value, String> {
         let state_dir = self.qqbot_state_dir();
         std::fs::create_dir_all(&state_dir)
             .map_err(|e| format!("failed to create qqbot state dir: {e}"))?;
@@ -1294,7 +1284,7 @@ impl KernelRuntime {
         }))
     }
 
-    pub async fn qqbot_start_gateway(self: &Arc<Self>, daemon_port: u16) -> Result<Value, String> {
+    async fn plugin_qqbot_start_gateway(self: &Arc<Self>, daemon_port: u16) -> Result<Value, String> {
         let state_dir = self.qqbot_state_dir();
         let creds = load_active_credentials(&state_dir)?;
         stop_gateway_inner(&state_dir);
@@ -1397,7 +1387,7 @@ impl KernelRuntime {
                                     quoted_address: None,
                                     quoted_text: None,
                                 };
-                                if let Err(e) = rt_flusher.qqbot_receive_inbound(payload).await {
+                                if let Err(e) = rt_flusher.plugin_qqbot_receive_inbound(payload).await {
                                     eprintln!("[qqbot-rust] batch flush inbound failed: {e}");
                                 }
                             }
@@ -1410,7 +1400,7 @@ impl KernelRuntime {
                 if *stop_rx.borrow() {
                     break;
                 }
-                let token = match get_access_token(&rt_clone.client, &creds, force_refresh_token)
+                let token = match get_access_token(rt_clone.http_client(), &creds, force_refresh_token)
                     .await
                 {
                     Ok(t) => {
@@ -1434,7 +1424,7 @@ impl KernelRuntime {
                     }
                 };
                 let gw_url = match api_request(
-                    &rt_clone.client,
+                    rt_clone.http_client(),
                     &creds,
                     reqwest::Method::GET,
                     "/gateway",
@@ -1692,7 +1682,7 @@ impl KernelRuntime {
                                                                 eprintln!("[qqbot-rust] write target.json failed: {e}");
                                                             }
                                                             remove_file_if_exists(&state_dir_clone.join("pairing.json"));
-                                                            if let Err(e) = native_send_text(&rt_clone.client, &creds, &state_dir_clone, "c2c", &sender_id, ack_text, Some(&msg_id)).await {
+                                                            if let Err(e) = native_send_text(rt_clone.http_client(), &creds, &state_dir_clone, "c2c", &sender_id, ack_text, Some(&msg_id)).await {
                                                                 eprintln!("[qqbot-rust] send pairing ack failed: {e}");
                                                             }
                                                             continue;
@@ -1722,7 +1712,7 @@ impl KernelRuntime {
                                                     let mut failed_atts = Vec::new();
                                                     if let Some(raw_atts) = d.get("attachments").and_then(|v| v.as_array()) {
                                                         for (i, att) in raw_atts.iter().enumerate() {
-                                                            match download_inbound_attachment(&rt_clone.client, att, &state_dir_clone, &sender_id, &msg_id, i + 1).await {
+                                                            match download_inbound_attachment(rt_clone.http_client(), att, &state_dir_clone, &sender_id, &msg_id, i + 1).await {
                                                                 Ok(ok) => saved_atts.push(ok),
                                                                 Err(err) => failed_atts.push(err),
                                                             }
@@ -1757,7 +1747,7 @@ impl KernelRuntime {
                                                         };
                                                         let rt_in = Arc::clone(&rt_clone);
                                                         tokio::spawn(async move {
-                                                            if let Err(e) = rt_in.qqbot_receive_inbound(payload).await {
+                                                            if let Err(e) = rt_in.plugin_qqbot_receive_inbound(payload).await {
                                                                 eprintln!("[qqbot-rust] quote inbound failed: {e}");
                                                             }
                                                         });
@@ -1843,7 +1833,7 @@ impl KernelRuntime {
                 break;
             }
         }
-        let status = self.qqbot_status().await;
+        let status = self.plugin_qqbot_status().await;
         Ok(json!({
             "ok": true,
             "engine": "rust-native",
@@ -1852,12 +1842,12 @@ impl KernelRuntime {
         }))
     }
 
-    pub fn qqbot_stop_gateway(&self) -> Value {
+    fn plugin_qqbot_stop_gateway(&self) -> Value {
         stop_gateway_inner(&self.qqbot_state_dir());
         json!({ "ok": true, "stopped": true, "engine": "rust-native" })
     }
 
-    pub async fn qqbot_select_bot(
+    async fn plugin_qqbot_select_bot(
         self: &Arc<Self>,
         app_id: &str,
         daemon_port: u16,
@@ -1873,21 +1863,21 @@ impl KernelRuntime {
             .find(|c| c.app_id == app_id)
             .ok_or_else(|| format!("bot appId not found: {}", mask_id(app_id)))?;
         write_active_app_id(&state_dir, Some(&found.app_id))?;
-        let prof = resolve_bot_profile(&self.client, &found, &state_dir, true).await;
+        let prof = resolve_bot_profile(self.http_client(), &found, &state_dir, true).await;
         let selected = json!({
             "ok": true,
             "activeAppId": found.app_id,
             "appIdMasked": mask_id(&found.app_id),
             "botName": prof.and_then(|p| p.bot_name),
         });
-        if let Err(e) = self.qqbot_start_gateway(daemon_port).await {
+        if let Err(e) = self.plugin_qqbot_start_gateway(daemon_port).await {
             eprintln!("[qqbot-rust] start gateway after select_bot failed: {e}");
         }
-        let status = self.qqbot_status().await;
+        let status = self.plugin_qqbot_status().await;
         Ok(json!({ "ok": true, "selected": selected, "status": status }))
     }
 
-    pub async fn qqbot_remove_bot(
+    async fn plugin_qqbot_remove_bot(
         self: &Arc<Self>,
         app_id: &str,
         daemon_port: u16,
@@ -1916,18 +1906,18 @@ impl KernelRuntime {
             "activeAppId": next_active,
         });
         if !remaining.is_empty() {
-            if let Err(e) = self.qqbot_start_gateway(daemon_port).await {
+            if let Err(e) = self.plugin_qqbot_start_gateway(daemon_port).await {
                 eprintln!("[qqbot-rust] start gateway after remove_bot failed: {e}");
             }
         } else {
-            self.qqbot_stop_gateway();
+            self.plugin_qqbot_stop_gateway();
         }
-        let status = self.qqbot_status().await;
+        let status = self.plugin_qqbot_status().await;
         Ok(json!({ "ok": true, "removed": removed, "status": status }))
     }
 
     /// Outbound QQ delivery routed via `QQ_OUTBOUND_DELIVERY_DECISION_TABLE`.
-    pub async fn qqbot_send(
+    async fn plugin_qqbot_send(
         &self,
         text: Option<&str>,
         image_path: Option<&str>,
@@ -1977,7 +1967,7 @@ impl KernelRuntime {
                     "fileName": file_name,
                 });
                 if let Ok(resp) = self
-                    .client
+                    .http_client()
                     .post(&url)
                     .timeout(std::time::Duration::from_secs(15))
                     .json(&http_payload)
@@ -2009,7 +1999,7 @@ impl KernelRuntime {
         match plan {
             QqOutboundDeliveryPlan::LocalSendImage => {
                 native_send_media(
-                    &self.client,
+                    self.http_client(),
                     &creds,
                     &state_dir,
                     &target.scope,
@@ -2023,7 +2013,7 @@ impl KernelRuntime {
             }
             QqOutboundDeliveryPlan::LocalSendFile => {
                 native_send_media(
-                    &self.client,
+                    self.http_client(),
                     &creds,
                     &state_dir,
                     &target.scope,
@@ -2038,7 +2028,7 @@ impl KernelRuntime {
             QqOutboundDeliveryPlan::LocalSendText | QqOutboundDeliveryPlan::RelayToActiveCeo => {
                 let content = text.map(str::trim).unwrap_or("");
                 native_send_text(
-                    &self.client,
+                    self.http_client(),
                     &creds,
                     &state_dir,
                     &target.scope,
@@ -2051,7 +2041,7 @@ impl KernelRuntime {
         }
     }
 
-    pub fn qqbot_list_targets(&self) -> Value {
+    fn qqbot_list_targets(&self) -> Value {
         let local_node = self.local_node_id();
         let reg = self.list_workspaces();
         let (active_tasks, peers) = {
@@ -2125,7 +2115,7 @@ impl KernelRuntime {
         })
     }
 
-    pub(crate) fn qqbot_route_views(&self) -> (String, Vec<QqWorkspaceRouteView>, Vec<String>) {
+    fn qqbot_route_views(&self) -> (String, Vec<QqWorkspaceRouteView>, Vec<String>) {
         let local_node = self.local_node_id();
         let reg = self.list_workspaces();
         let ws_views: Vec<QqWorkspaceRouteView> = reg
@@ -2149,13 +2139,13 @@ impl KernelRuntime {
         match command {
             QqbotSlashCommand::ListTargets => format_qq_targets_reply(&self.qqbot_list_targets()),
             QqbotSlashCommand::Status => {
-                let q = self.qqbot_status().await;
+                let q = self.plugin_qqbot_status().await;
                 format!(
                     "[CEO] HumanAgent 状态\n- 节点：{} (rust-native)\n- 当前机器人：{}\n- 网关状态：在线 (PID {})\n- 活跃任务数：{}",
                     self.local_node_id(),
                     q.get("botName").and_then(Value::as_str).unwrap_or("已绑定"),
                     std::process::id(),
-                    self.read_state().active.len()
+                    self.active_task_count()
                 )
             }
             QqbotSlashCommand::Help => QQ_HELP_TEXT.to_string(),
@@ -2163,7 +2153,7 @@ impl KernelRuntime {
     }
 
     /// Receives a coalesced inbound QQ Bot batch via `S9_QQBOT_INBOUND` and `S9_CLUSTER_ROUTE`.
-    pub async fn qqbot_receive_inbound(
+    async fn plugin_qqbot_receive_inbound(
         self: &Arc<Self>,
         payload: QqbotInboundPayload,
     ) -> Result<Value, KernelError> {
@@ -2171,7 +2161,7 @@ impl KernelRuntime {
         match admitted.route {
             QqbotDispatchRoute::SlashCommand { command, .. } => {
                 let reply = self.format_qqbot_slash_reply(command).await;
-                if let Err(e) = self.qqbot_send(Some(&reply), None, None, None).await {
+                if let Err(e) = self.plugin_qqbot_send(Some(&reply), None, None, None).await {
                     eprintln!("[qqbot-rust] slash reply qqbot_send failed: {e}");
                 }
                 self.broadcast_update(
@@ -2192,7 +2182,7 @@ impl KernelRuntime {
                 requested,
                 reply_text,
             } => {
-                if let Err(e) = self.qqbot_send(Some(&reply_text), None, None, None).await {
+                if let Err(e) = self.plugin_qqbot_send(Some(&reply_text), None, None, None).await {
                     eprintln!("[qqbot-rust] reject reply qqbot_send failed: {e}");
                 }
                 Ok(json!({
@@ -2219,7 +2209,7 @@ impl KernelRuntime {
                         zterm_delivery_mode,
                     } => {
                         if let Ok(resp) = self
-                            .client
+                            .http_client()
                             .post(http_url)
                             .timeout(std::time::Duration::from_secs(10))
                             .json(&fwd)
@@ -2317,7 +2307,7 @@ impl KernelRuntime {
     }
 
     /// Adjudicates one inbound QQ Bot payload through `S9_QQBOT_INBOUND`.
-    pub fn admit_qqbot_inbound(
+    fn admit_qqbot_inbound(
         &self,
         payload: &QqbotInboundPayload,
     ) -> Result<ha_types::AdmittedQqbotInbound, KernelError> {
@@ -2370,5 +2360,82 @@ impl KernelRuntime {
             )
             .map_err(KernelError::Invalid);
         res
+    }
+}
+
+
+pub struct QqbotEdgeGatewayPlugin;
+
+impl ha_runtime::plugins::EdgeGatewayPlugin for QqbotEdgeGatewayPlugin {
+    fn id(&self) -> &'static str {
+        "qqbot"
+    }
+
+    fn status<'a>(&'a self, rt: &'a KernelRuntime) -> ha_runtime::plugins::PluginFuture<'a, Value> {
+        Box::pin(rt.plugin_qqbot_status())
+    }
+
+    fn start_qr_pair<'a>(
+        &'a self,
+        rt: &'a KernelRuntime,
+    ) -> ha_runtime::plugins::PluginFuture<'a, Result<Value, String>> {
+        Box::pin(rt.plugin_qqbot_start_qr_pair())
+    }
+
+    fn cancel_qr_pair(&self, rt: &KernelRuntime) -> Value {
+        rt.plugin_qqbot_cancel_qr_pair()
+    }
+
+    fn generate_pair_code(&self, rt: &KernelRuntime) -> Result<Value, String> {
+        rt.plugin_qqbot_generate_pair_code()
+    }
+
+    fn start_gateway<'a>(
+        &'a self,
+        rt: &'a Arc<KernelRuntime>,
+        daemon_port: u16,
+    ) -> ha_runtime::plugins::PluginFuture<'a, Result<Value, String>> {
+        Box::pin(rt.plugin_qqbot_start_gateway(daemon_port))
+    }
+
+    fn stop_gateway(&self, rt: &KernelRuntime) -> Value {
+        rt.plugin_qqbot_stop_gateway()
+    }
+
+    fn select_bot<'a>(
+        &'a self,
+        rt: &'a Arc<KernelRuntime>,
+        app_id: &'a str,
+        daemon_port: u16,
+    ) -> ha_runtime::plugins::PluginFuture<'a, Result<Value, String>> {
+        Box::pin(rt.plugin_qqbot_select_bot(app_id, daemon_port))
+    }
+
+    fn remove_bot<'a>(
+        &'a self,
+        rt: &'a Arc<KernelRuntime>,
+        app_id: &'a str,
+        daemon_port: u16,
+    ) -> ha_runtime::plugins::PluginFuture<'a, Result<Value, String>> {
+        Box::pin(rt.plugin_qqbot_remove_bot(app_id, daemon_port))
+    }
+
+    fn send<'a>(
+        &'a self,
+        rt: &'a KernelRuntime,
+        text: Option<&'a str>,
+        image_path: Option<&'a str>,
+        file_path: Option<&'a str>,
+        file_name: Option<&'a str>,
+    ) -> ha_runtime::plugins::PluginFuture<'a, Result<Value, String>> {
+        Box::pin(rt.plugin_qqbot_send(text, image_path, file_path, file_name))
+    }
+
+    fn receive_inbound<'a>(
+        &'a self,
+        rt: &'a Arc<KernelRuntime>,
+        payload: QqbotInboundPayload,
+    ) -> ha_runtime::plugins::PluginFuture<'a, Result<Value, KernelError>> {
+        Box::pin(rt.plugin_qqbot_receive_inbound(payload))
     }
 }

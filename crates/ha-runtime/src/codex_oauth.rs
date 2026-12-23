@@ -473,7 +473,11 @@ impl KernelRuntime {
             }));
         }
         if kind == ha_operators::runtime_policy_tables::ProviderDiscoveryKind::Agy {
-            match crate::agy_backend::list_agy_models().await {
+            let res = match self.cli_backend_plugin("agy") {
+                Some(plugin) => plugin.list_models().await,
+                None => Err("AGY CLI 插件未加载".to_string()),
+            };
+            match res {
                 Ok(models) => {
                     let mut payload = json!({
                         "ok": true,
@@ -495,7 +499,11 @@ impl KernelRuntime {
             }
         }
         if kind == ha_operators::runtime_policy_tables::ProviderDiscoveryKind::Pi {
-            match crate::pi_backend::list_pi_models().await {
+            let res = match self.cli_backend_plugin("pi") {
+                Some(plugin) => plugin.list_models().await,
+                None => Err("Pi CLI 插件未加载".to_string()),
+            };
+            match res {
                 Ok(models) => {
                     let mut payload = json!({
                         "ok": true,
@@ -590,7 +598,11 @@ impl KernelRuntime {
             let target_model = entry
                 .as_ref()
                 .and_then(|e| e.model.as_deref().or_else(|| e.models.first().map(String::as_str)));
-            let mut usage = crate::agy_backend::fetch_agy_usage(target_model)
+            let plugin = self
+                .cli_backend_plugin("agy")
+                .ok_or_else(|| KernelError::Invalid("AGY CLI 插件未加载".into()))?;
+            let mut usage = plugin
+                .fetch_usage(target_model)
                 .await
                 .map_err(KernelError::Invalid)?;
             if let Some(obj) = usage.as_object_mut() {
@@ -725,7 +737,10 @@ impl KernelRuntime {
             let effort = stored_entry
                 .as_ref()
                 .and_then(|e| e.effort.as_deref());
-            match crate::agy_backend::probe_agy_model(model, effort).await {
+            let plugin = self
+                .cli_backend_plugin("agy")
+                .ok_or_else(|| KernelError::Invalid("AGY CLI 插件未加载".into()))?;
+            match plugin.probe_model(model, effort).await {
                 Ok((preview, latency_ms)) => {
                     return Ok(json!({
                         "ok": true,
@@ -748,7 +763,10 @@ impl KernelRuntime {
             let effort = stored_entry
                 .as_ref()
                 .and_then(|e| e.effort.as_deref());
-            match crate::pi_backend::probe_pi_model(model, effort).await {
+            let plugin = self
+                .cli_backend_plugin("pi")
+                .ok_or_else(|| KernelError::Invalid("Pi CLI 插件未加载".into()))?;
+            match plugin.probe_model(model, effort).await {
                 Ok((preview, latency_ms)) => {
                     return Ok(json!({
                         "ok": true,

@@ -6,12 +6,12 @@ use ha_operators::subjects::s5_turn_context_plan::{
     build_fold_commit_receipt_pure, collect_provider_escalation_child_ids,
     compute_next_seen_journal_len_pure, context_retry_error, decode_agy_image_attachments_pure,
     has_unconsumed_midturn_input_pure, journal_needs_legacy_mail_history,
-    prepare_rotated_checkpoint_draft_input_pure, resolve_agy_role_readonly_pure,
-    s5_agy_context_preparation_plan, s5_checkpoint_rotation_commit_plan,
+    prepare_rotated_checkpoint_draft_input_pure,
+    s5_checkpoint_rotation_commit_plan,
     s5_step_context_budget_plan, s5_turn_context_prefix_and_resume_plan,
-    s5_turn_context_tail_projection_plan, AdmittedAgyContextOutcome,
-    AdmittedCheckpointRotationDecision, AdmittedStepContextBudgetOutcome, AgyContextPrepContext,
-    AgyContextPrepRequest, CheckpointRotationCommitContext, CheckpointRotationCommitRequest,
+    s5_turn_context_tail_projection_plan,
+    AdmittedCheckpointRotationDecision, AdmittedStepContextBudgetOutcome,
+    CheckpointRotationCommitContext, CheckpointRotationCommitRequest,
     FoldCommitReceipt, PreloadedSwarmInputEntry, PreloadedSwarmPayload, StepContextBudgetContext,
     StepContextBudgetRequest, TurnContextPrefixContext, TurnContextPrefixRequest,
     TurnContextTailContext, TurnContextTailRequest, DEFAULT_TURN_CONTEXT_POLICY_TABLE,
@@ -19,7 +19,7 @@ use ha_operators::subjects::s5_turn_context_plan::{
 use ha_operators::subjects::s5_turn_verification::{
     classify_board_delivery, resolve_board_batch_since_cursor, ParsedBoardDelivery,
 };
-use ha_types::{CachedLiveTurnContext, ReusableAgySessionSnapshot, TurnCheckpointTail};
+use ha_types::{CachedLiveTurnContext, TurnCheckpointTail};
 use pipeline_runtime::ontology::CompositeChip;
 use std::collections::HashSet;
 
@@ -885,7 +885,7 @@ impl KernelRuntime {
         Ok((assembled.messages, assembled.layout, initial_prompt))
     }
 
-    fn preload_pending_swarm_inputs(
+    pub(crate) fn preload_pending_swarm_inputs(
         &self,
         task_id: &str,
         layout: &TurnLayout,
@@ -1035,363 +1035,11 @@ impl KernelRuntime {
         );
     }
 
-    fn persist_fold_receipt(&self, task_id: &str, receipt: FoldCommitReceipt) -> Result<(), RetryError> {
+    pub(crate) fn persist_fold_receipt(&self, task_id: &str, receipt: FoldCommitReceipt) -> Result<(), RetryError> {
         self.store
             .append(&self.store.journal_path(task_id), receipt.event_kind, receipt.payload)
             .map_err(|err| context_error("context.journal", format!("无法记录折叠边界 {err}")))?;
         Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn prepare_agy_context(
-        &self,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        provider: &str,
-        endpoint: &ha_types::ModelEndpointConfig,
-        mode: &str,
-        layout: &mut TurnLayout,
-        messages: &mut Vec<ModelMessage>,
-        prompt: Option<&ha_operators::context_op::layers::TransientPrompt>,
-    ) -> Result<crate::agy_backend::AgyRequest, RetryError> {
-        use crate::agy_backend::*;
-        let cwd = snap
-            .workspace_cwd
-            .as_ref()
-            .map(PathBuf::from)
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(|| self.config.agent_cwd.clone());
-        let cwd_name = cwd.display().to_string();
-        let readonly = resolve_agy_role_readonly_pure(
-            holder,
-            snap.subagent_role,
-            snap.is_design_member(),
-            !snap.write_scope.is_empty(),
-        );
-        let custom = self.read_state().provider_pool.get(provider).and_then(|e| e.custom_system_prompt.clone());
-        let session_path = match agy_session_policy(prompt.is_some() || layout.resume_message().is_some()) {
-            AgySessionPolicy::Reusable => {
-                let scope = resolve_agy_session_scope(holder, task_id, snap.parent_task_id.is_some(), snap.subagent_role);
-                Some(agy_session_path(&self.config.data_root, scope))
-            }
-            AgySessionPolicy::Isolated => None,
-        };
-        let budget = Budget::new_with_threshold(
-            self.config.context_window_tokens,
-            self.config.compact_threshold_percent,
-            endpoint,
-            &[],
-        );
-        let session = session_path
-            .as_deref()
-            .map(|path| load_reusable_agy_session(path, &endpoint.model, mode, &cwd_name, provider, readonly))
-            .transpose()
-            .map_err(|err| context_error("context.agy_session", format!("无法读取 AGY 会话记录：{err}")))?
-            .flatten()
-            .map(|rec| ReusableAgySessionSnapshot {
-                conversation_id: rec.conversation_id,
-                model: rec.model,
-                prompt_mode: rec.prompt_mode,
-                cwd: rec.cwd,
-                cumulative_tokens: rec.cumulative_tokens,
-                turn_count: rec.turn_count,
-                updated_at: rec.updated_at,
-                last_task_id: rec.last_task_id,
-                provider_id: rec.provider_id,
-                readonly: rec.readonly,
-            });
-        let (preloaded_inputs, tail_last_seq) = self
-            .preload_pending_swarm_inputs(task_id, layout)
-            .map_err(|err| context_error("context.input_source", err.to_string()))?;
-        let initial_image_notes: Vec<Option<String>> = messages
-            .iter()
-            .enumerate()
-            .map(|(idx, m)| stage_agy_message_images(&self.config.data_root, task_id, idx, &m.images))
-            .collect::<Result<Vec<_>, _>>()?;
-        let reminder = prompt.map(|p| p.message());
-
-        let agy_ctx = AgyContextPrepContext {
-                    task_id,
-                    snap,
-                    holder,
-                    mode,
-                    cwd_name: &cwd_name,
-                    custom_system_prompt: custom.as_deref(),
-                    budget: &budget,
-                    initial_layout: layout,
-                    initial_messages: messages,
-                    initial_image_notes: &initial_image_notes,
-                    reminder: reminder.as_ref(),
-                    reusable_session: session,
-                    preloaded_inputs: &preloaded_inputs,
-                    tail_last_seq,
-        };
-        let outcome = s5_agy_context_preparation_plan()
-            .run(&agy_ctx, AgyContextPrepRequest { port: self.config.port, is_native_mode: mode == "native", readonly })
-            .map_err(|err| context_error("context.budget", err))?;
-
-        match outcome {
-            AdmittedAgyContextOutcome::Rejected { code, message } => Err(context_error(code, message)),
-            AdmittedAgyContextOutcome::Admitted {
-                layout: next_layout,
-                messages: next_messages,
-                payload,
-                resume_session,
-                fold_receipt,
-            } => {
-                *layout = next_layout;
-                *messages = next_messages;
-                if let Some(receipt) = fold_receipt {
-                    self.persist_fold_receipt(task_id, receipt)?;
-                }
-                let resume = resume_session.map(|rec| AgySessionRecord {
-                    conversation_id: rec.conversation_id,
-                    model: rec.model,
-                    prompt_mode: rec.prompt_mode,
-                    cwd: rec.cwd,
-                    cumulative_tokens: rec.cumulative_tokens,
-                    turn_count: rec.turn_count,
-                    updated_at: rec.updated_at,
-                    last_task_id: rec.last_task_id,
-                    provider_id: rec.provider_id,
-                    readonly: rec.readonly,
-                });
-                Ok(AgyRequest { cwd, readonly, payload, session_path, resume })
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn prepare_pi_context(
-        &self,
-        task_id: &str,
-        snap: &TaskSnapshot,
-        holder: &str,
-        provider: &str,
-        endpoint: &ha_types::ModelEndpointConfig,
-        mode: &str,
-        _role: ConsoleAgentRole,
-        tools: &[ToolDefinition],
-        layout: &mut TurnLayout,
-        messages: &mut Vec<ModelMessage>,
-        prompt: Option<&ha_operators::context_op::layers::TransientPrompt>,
-    ) -> Result<crate::pi_backend::PiRequest, RetryError> {
-        use crate::pi_backend::*;
-        let cwd = snap
-            .workspace_cwd
-            .as_ref()
-            .map(PathBuf::from)
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(|| self.config.agent_cwd.clone());
-        let cwd_name = cwd.display().to_string();
-        let readonly = resolve_agy_role_readonly_pure(
-            holder,
-            snap.subagent_role,
-            snap.is_design_member(),
-            !snap.write_scope.is_empty(),
-        );
-        let custom = self
-            .read_state()
-            .provider_pool
-            .get(provider)
-            .and_then(|e| e.custom_system_prompt.clone());
-
-        let (meta_path, session_dir) =
-            match pi_session_policy(prompt.is_some() || layout.resume_message().is_some()) {
-                PiSessionPolicy::Reusable => {
-                    let scope = resolve_pi_session_scope(
-                        holder,
-                        task_id,
-                        snap.parent_task_id.is_some(),
-                        snap.subagent_role,
-                    );
-                    (
-                        Some(pi_session_meta_path(&self.config.data_root, scope)),
-                        Some(pi_session_dir(&self.config.data_root, scope)),
-                    )
-                }
-                PiSessionPolicy::Isolated => (None, None),
-            };
-
-        let reusable = meta_path
-            .as_deref()
-            .map(|p| {
-                load_reusable_pi_session(p, &endpoint.model, mode, &cwd_name, provider, readonly)
-            })
-            .transpose()
-            .map_err(|err| context_error("context.pi_session", format!("无法读取 Pi 会话记录：{err}")))?
-            .flatten();
-
-        let (preloaded_inputs, tail_last_seq) = self
-            .preload_pending_swarm_inputs(task_id, layout)
-            .map_err(|err| context_error("context.input_source", err.to_string()))?;
-        let initial_image_notes: Vec<Option<String>> = messages
-            .iter()
-            .enumerate()
-            .map(|(idx, m)| stage_agy_message_images(&self.config.data_root, task_id, idx, &m.images))
-            .collect::<Result<Vec<_>, _>>()?;
-        let reminder = prompt.map(|p| p.message());
-        let budget = Budget::new_with_threshold(
-            self.config.context_window_tokens,
-            self.config.compact_threshold_percent,
-            endpoint,
-            tools,
-        );
-
-        let reusable_snapshot = reusable.as_ref().map(|rec| ReusableAgySessionSnapshot {
-            conversation_id: rec.session_id.clone(),
-            model: rec.model.clone(),
-            prompt_mode: rec.prompt_mode.clone(),
-            cwd: rec.cwd.clone(),
-            cumulative_tokens: rec.cumulative_tokens,
-            turn_count: rec.turn_count,
-            updated_at: rec.updated_at.clone(),
-            last_task_id: rec.last_task_id.clone(),
-            provider_id: rec.provider_id.clone(),
-            readonly: rec.readonly,
-        });
-
-        let agy_ctx = AgyContextPrepContext {
-            task_id,
-            snap,
-            holder,
-            mode,
-            cwd_name: &cwd_name,
-            custom_system_prompt: custom.as_deref(),
-            budget: &budget,
-            initial_layout: layout,
-            initial_messages: messages,
-            initial_image_notes: &initial_image_notes,
-            reminder: reminder.as_ref(),
-            reusable_session: reusable_snapshot,
-            preloaded_inputs: &preloaded_inputs,
-            tail_last_seq,
-        };
-        let outcome = s5_agy_context_preparation_plan()
-            .run(
-                &agy_ctx,
-                AgyContextPrepRequest {
-                    port: self.config.port,
-                    is_native_mode: mode == "native",
-                    readonly,
-                },
-            )
-            .map_err(|err| context_error("context.budget", err))?;
-
-        match outcome {
-            AdmittedAgyContextOutcome::Rejected { code, message } => Err(context_error(code, message)),
-            AdmittedAgyContextOutcome::Admitted {
-                layout: next_layout,
-                messages: next_messages,
-                payload: _agy_payload,
-                resume_session,
-                fold_receipt,
-            } => {
-                *layout = next_layout.clone();
-                *messages = next_messages.clone();
-                if let Some(receipt) = fold_receipt {
-                    self.persist_fold_receipt(task_id, receipt)?;
-                }
-
-                let join_role = |is_system: bool| -> String {
-                    let resume_msg = if is_system { None } else { next_layout.resume_message() };
-                    let role_msgs: Vec<_> = next_messages
-                        .iter()
-                        .enumerate()
-                        .map(|(i, m)| (m, initial_image_notes.get(i).and_then(Option::as_deref)))
-                        .chain(resume_msg.into_iter().map(|m| (m, None)))
-                        .chain(reminder.as_ref().into_iter().map(|m| (m, None)))
-                        .filter(|(m, _)| (m.role == MessageRole::System) == is_system)
-                        .collect();
-                    let include_role_tag = !is_system && role_msgs.len() > 1;
-                    role_msgs
-                        .into_iter()
-                        .filter_map(|(m, note)| {
-                            let body = match note {
-                                Some(n) if !m.content.trim().is_empty() => {
-                                    format!("{}\n\n{n}", m.content)
-                                }
-                                Some(n) => n.to_string(),
-                                None => m.content.clone(),
-                            };
-                            if body.trim().is_empty() {
-                                return None;
-                            }
-                            if include_role_tag {
-                                let tag =
-                                    ha_operators::runtime_policy_tables::message_role_prompt_tag(
-                                        m.role,
-                                    );
-                                Some(format!("{tag}\n{body}"))
-                            } else {
-                                Some(body)
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n\n")
-                };
-
-                let mut system_prompt = join_role(true);
-                let mut user_prompt = if resume_session.is_some() {
-                    _agy_payload.clone()
-                } else {
-                    join_role(false)
-                };
-                if let Some(extra) = parse_gate::first_non_empty(&[custom.as_deref()]) {
-                    if mode == "native" && resume_session.is_none() {
-                        user_prompt = format!("[深度客制化提示词]\n{extra}\n\n{user_prompt}");
-                    } else if resume_session.is_none() {
-                        system_prompt = format!("{system_prompt}\n\n[深度客制化提示词]\n{extra}");
-                    }
-                }
-                if user_prompt.trim().is_empty() {
-                    user_prompt = next_layout.latest_instruction.clone();
-                }
-
-                let native_payload = if resume_session.is_some() {
-                    _agy_payload
-                } else {
-                    build_pi_prompt_payload(
-                        mode,
-                        snap.subagent_role,
-                        readonly,
-                        task_id,
-                        holder,
-                        &cwd_name,
-                        self.config.port,
-                        &system_prompt,
-                        &user_prompt,
-                    )
-                };
-
-                let session_id = reusable
-                    .as_ref()
-                    .filter(|_| resume_session.is_some())
-                    .map(|r| r.session_id.clone())
-                    .or_else(|| session_dir.as_ref().map(|_| task_id.to_string()));
-                let effective_resume = if resume_session.is_some() {
-                    reusable
-                } else {
-                    None
-                };
-
-                Ok(PiRequest {
-                    cwd,
-                    readonly,
-                    system_prompt,
-                    user_prompt,
-                    native_payload,
-                    tools: tools.to_vec(),
-                    mirrored_messages: next_messages,
-                    layout: next_layout,
-                    meta_path,
-                    session_dir,
-                    session_id,
-                    resume: effective_resume,
-                })
-            }
-        }
     }
 
     pub(crate) fn prepare_step_context_budget(
