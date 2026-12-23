@@ -39,30 +39,50 @@ pub fn next_bug_id(existing: &[BugRecord], project_id: &str, kind: &BugKind) -> 
     format!("{prefix}{:04}", max_seq + 1)
 }
 
+struct BugSeverityRule {
+    severity: &'static str,
+    rank: u8,
+    title_marker: &'static str,
+}
+
+// @table:decisions object=BugSeverity module=bug_op
+const BUG_SEVERITY_TABLE: &[BugSeverityRule] = &[
+    BugSeverityRule { severity: "p0", rank: 0, title_marker: "[P0]" },
+    BugSeverityRule { severity: "p1", rank: 1, title_marker: "[P1]" },
+    BugSeverityRule { severity: "p2", rank: 2, title_marker: "[P2]" },
+    BugSeverityRule { severity: "p3", rank: 3, title_marker: "[P3]" },
+];
+
 pub fn normalize_bug_severity(severity: Option<&str>, title: &str) -> String {
     if let Some(raw) = parse_gate::first_non_empty(&[severity.as_deref()]) {
         let low = raw.to_ascii_lowercase();
-        if matches!(low.as_str(), "p0" | "p1" | "p2" | "p3") {
-            return low;
+        if let Some(row) = appsdk_table_engine::find_rule(BUG_SEVERITY_TABLE, |rule| {
+            rule.severity == low.as_str()
+        })
+        .expect("BUG_SEVERITY_TABLE severities must be unique")
+        {
+            return row.severity.to_string();
         }
     }
     let upper = title.to_ascii_uppercase();
-    for (needle, norm) in [("[P0]", "p0"), ("[P1]", "p1"), ("[P2]", "p2"), ("[P3]", "p3")] {
-        if upper.contains(needle) {
-            return norm.to_string();
-        }
+    if let Some(row) = appsdk_table_engine::find_rule(BUG_SEVERITY_TABLE, |rule| {
+        upper.contains(rule.title_marker)
+    })
+    .expect("BUG_SEVERITY_TABLE title markers must be disjoint")
+    {
+        return row.severity.to_string();
     }
     "p2".to_string()
 }
 
 pub fn bug_severity_rank(severity: Option<&str>, title: &str) -> u8 {
-    match normalize_bug_severity(severity, title).as_str() {
-        "p0" => 0,
-        "p1" => 1,
-        "p2" => 2,
-        "p3" => 3,
-        _ => 4,
-    }
+    let normalized = normalize_bug_severity(severity, title);
+    appsdk_table_engine::find_rule(BUG_SEVERITY_TABLE, |rule| {
+        rule.severity == normalized.as_str()
+    })
+    .expect("BUG_SEVERITY_TABLE severities must be unique")
+    .map(|rule| rule.rank)
+    .unwrap_or(4)
 }
 
 pub fn apply_bug_journal_entry(by_id: &mut HashMap<String, BugRecord>, e: JournalEntry) {

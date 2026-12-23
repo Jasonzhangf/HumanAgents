@@ -4,7 +4,7 @@
 use appsdk_table_engine::find_rule;
 use ha_types::{AgentNode, AgentRuntimeStatus, ConsoleAgentRole, PatrolScheduleKind, SubagentRole};
 use crate::cluster_op::ClusterNodeRole;
-use crate::fsm::AgentSessionTaskScopeMode;
+use crate::fsm::{AgentSessionTaskScopeMode, ClusterRoleState, CrossMachineTicketOp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClusterLeaseTickAction {
@@ -737,6 +737,7 @@ pub fn parse_patrol_schedule_kind(raw: &str) -> PatrolScheduleKind {
 
 struct ClusterNodeRoleRule {
     role: ClusterNodeRole,
+    fsm_role: ClusterRoleState,
     wire: &'static str,
     aliases: &'static [&'static str],
 }
@@ -745,11 +746,13 @@ struct ClusterNodeRoleRule {
 const CLUSTER_NODE_ROLE_TABLE: &[ClusterNodeRoleRule] = &[
     ClusterNodeRoleRule {
         role: ClusterNodeRole::ActiveCeo,
+        fsm_role: ClusterRoleState::ActiveCeo,
         wire: "active_ceo",
         aliases: &["active_ceo"],
     },
     ClusterNodeRoleRule {
         role: ClusterNodeRole::LocalPresident,
+        fsm_role: ClusterRoleState::LocalPresident,
         wire: "local_president",
         aliases: &["local_president"],
     },
@@ -770,4 +773,48 @@ pub fn cluster_node_role_wire(role: ClusterNodeRole) -> &'static str {
         .expect("CLUSTER_NODE_ROLE_TABLE rules must be disjoint")
         .expect("CLUSTER_NODE_ROLE_TABLE covers every cluster node role")
         .wire
+}
+
+pub fn cluster_node_role_to_fsm(role: ClusterNodeRole) -> ClusterRoleState {
+    find_rule(CLUSTER_NODE_ROLE_TABLE, |rule| rule.role == role)
+        .expect("CLUSTER_NODE_ROLE_TABLE rules must be disjoint")
+        .expect("CLUSTER_NODE_ROLE_TABLE covers every cluster node role")
+        .fsm_role
+}
+
+pub fn cluster_node_role_from_fsm(fsm_role: ClusterRoleState) -> ClusterNodeRole {
+    find_rule(CLUSTER_NODE_ROLE_TABLE, |rule| rule.fsm_role == fsm_role)
+        .expect("CLUSTER_NODE_ROLE_TABLE fsm roles must be disjoint")
+        .expect("CLUSTER_NODE_ROLE_TABLE covers every cluster fsm role")
+        .role
+}
+
+struct ClusterTicketReportStatusRule {
+    alias: &'static str,
+    op: CrossMachineTicketOp,
+}
+
+// @table:decisions object=ClusterTicketReportStatus module=runtime_policy_tables
+const CLUSTER_TICKET_REPORT_STATUS_TABLE: &[ClusterTicketReportStatusRule] = &[
+    ClusterTicketReportStatusRule {
+        alias: "completed",
+        op: CrossMachineTicketOp::Complete,
+    },
+    ClusterTicketReportStatusRule {
+        alias: "blocked",
+        op: CrossMachineTicketOp::Block,
+    },
+    ClusterTicketReportStatusRule {
+        alias: "pending",
+        op: CrossMachineTicketOp::Block,
+    },
+];
+
+pub fn parse_cluster_ticket_report_op(raw: &str) -> Option<CrossMachineTicketOp> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    find_rule(CLUSTER_TICKET_REPORT_STATUS_TABLE, |rule| {
+        rule.alias == normalized
+    })
+    .expect("CLUSTER_TICKET_REPORT_STATUS_TABLE aliases must be unique")
+    .map(|rule| rule.op)
 }

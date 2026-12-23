@@ -1,0 +1,66 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch18-cluster-role-and-bug-severity-tables-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-CLUSTER-ROLE-FSM-AND-BUG-SEVERITY-TABLES-BATCH18",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-operators/src/bug_op.rs",
+    "crates/ha-operators/src/cluster_op.rs",
+    "crates/ha-operators/src/runtime_policy_tables.rs",
+    "crates/ha-operators/tests/batch18_cluster_and_bug_policy_whitebox.rs",
+    "tests/release/batch18-cluster-role-and-bug-severity-tables.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch18_cluster_and_bug_policy_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "et_report_op`\n --> crates/ha-operators/tests/batch18_cluster_and_bug_policy_whitebox.rs:5:5\n  |\n5 |     cluster_node_role_from_fsm, cluster_node_role_to_fsm, parse_cluster_ticket_report_op,\n  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `parse_cluster_ticket_report_op` in `runtime_policy_tables`\n  |     |                           |\n  |     |                           no `cluster_node_role_to_fsm` in `runtime_policy_tables`\n  |     no `cluster_node_role_from_fsm` in `runtime_policy_tables`\n  |\nhelp: a similar name exists in the module\n  |\n5 -     cluster_node_role_from_fsm, cluster_node_role_to_fsm, parse_cluster_ticket_report_op,\n5 +     cluster_node_role_wire, cluster_node_role_to_fsm, parse_cluster_ticket_report_op,\n  |\nhelp: a similar name exists in the module\n  |\n5 -     cluster_node_role_from_fsm, cluster_node_role_to_fsm, parse_cluster_ticket_report_op,\n5 +     cluster_node_role_from_fsm, cluster_node_role_wire, parse_cluster_ticket_report_op,\n  |\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"batch18_cluster_and_bug_policy_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-23T00:37:52Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/batch18-cluster-role-and-bug-severity-tables.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "es.push(format!(\"  最近证据/记录：{}\", tail.join(\" ; \")));\n            }\n            sections.push(lines.join(\"\\n\"));\n        }\n        if sections.is_empty() {\n            String::new()\n        } else {\n            format!(\"\\n\\n[关联 Bug/Feature 真源]\\n{}\", sections.join(\"\\n\"))\n        }\n    }\n    \n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/batch18-cluster-role-and-bug-severity-tables-20261222/tests/release/batch18-cluster-role-and-bug-severity-tables.test.mjs:37:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n    Test.postRun (node:internal/test_runner/test:1173:19)\n    Test.run (node:internal/test_runner/test:1101:12)\n    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)\n  ...\n# Subtest: batch 18: strict table audit remains at zero errors/warnings\nok 3 - batch 18: strict table audit remains at zero errors/warnings\n  ---\n  duration_ms: 2257.933916\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 1\n# fail 2\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2341.006709\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T00:37:54Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch18_cluster_and_bug_policy_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest batch18_cluster_node_role_fsm_conversion_is_table_driven ... ok\ntest batch18_cluster_ticket_report_status_aliases_are_table_driven ... ok\ntest batch18_bug_severity_normalization_and_rank_are_table_driven ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/batch18_cluster_and_bug_policy_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch18_cluster_and_bug_policy_whitebox-ea9f952870200f44)\n",
+    "ran_at": "2026-12-23T00:38:48Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/batch18-cluster-role-and-bug-severity-tables.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 18: cluster node role fsm conversion and ticket report aliases are table-driven\nok 1 - batch 18: cluster node role fsm conversion and ticket report aliases are table-driven\n  ---\n  duration_ms: 0.994291\n  type: 'test'\n  ...\n# Subtest: batch 18: bug severity normalization and rank are table-driven\nok 2 - batch 18: bug severity normalization and rank are table-driven\n  ---\n  duration_ms: 0.168041\n  type: 'test'\n  ...\n# Subtest: batch 18: strict table audit remains at zero errors/warnings\nok 3 - batch 18: strict table audit remains at zero errors/warnings\n  ---\n  duration_ms: 2251.794084\n  type: 'test'\n  ...\n1..3\n# tests 3\n# suites 0\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2339.296458\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T00:38:50Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 645,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 280,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T00:38:53Z",
+  "bug_bound_at": "2026-12-23T00:37:54Z",
+  "verified_at": "2026-12-23T00:38:53Z"
+}
