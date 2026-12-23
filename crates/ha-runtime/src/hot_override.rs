@@ -22,6 +22,7 @@ use ha_operators::runtime_policy_tables::{
     render_prompt_override_prompt, HotOverrideArtifactFormat, HotOverrideBuiltinDiffSource,
 };
 use ha_operators::task_ops::TaskCreateInput;
+use ha_operators::tool_action_tables::extract_skill_telemetry_slugs;
 use ha_types::{SubagentRole, ToolCall};
 use std::sync::Arc;
 use serde_json::{json, Value};
@@ -205,43 +206,6 @@ fn diff_summary(builtin: Option<&str>, active: Option<&str>) -> Value {
         "removedLines": removed,
         "changed": builtin != active,
     })
-}
-
-fn extract_skill_slug_from_read_path(raw_path: &str) -> Option<String> {
-    let norm = raw_path.replace('\\', "/");
-    let after = norm.split("/skills/").nth(1)?;
-    let mut parts = after.split('/');
-    let slug = parts.next()?.trim();
-    let file = parts.next()?.trim();
-    if file == "SKILL.md" && validate_override_slug(slug).is_ok() {
-        Some(slug.to_string())
-    } else {
-        None
-    }
-}
-
-fn extract_skill_slugs_from_command(cmd: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let lower = cmd.to_ascii_lowercase();
-    if lower.contains("nn-browser")
-        || lower.contains("ego-browser")
-        || lower.contains("r.jina.ai")
-        || lower.contains("searx")
-        || lower.contains("crawl4ai")
-        || lower.contains("gh search ")
-        || lower.contains("web-search")
-    {
-        out.push("web-search".to_string());
-    }
-    if let Some(after) = cmd.split("overrides/skills/").nth(1) {
-        if let Some(slug) = after.split(['/', ' ', '\'', '"', '\n']).next() {
-            let s = slug.trim();
-            if validate_override_slug(s).is_ok() && !out.iter().any(|x| x == s) {
-                out.push(s.to_string());
-            }
-        }
-    }
-    out
 }
 
 impl KernelRuntime {
@@ -432,23 +396,7 @@ impl KernelRuntime {
         task_id: &str,
         role: &str,
     ) {
-        let slugs: Vec<String> = match call.name.as_str() {
-            "read_file" => call
-                .arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .and_then(extract_skill_slug_from_read_path)
-                .into_iter()
-                .collect(),
-            "exec_command" => call
-                .arguments
-                .get("command")
-                .or_else(|| call.arguments.get("cmd"))
-                .and_then(Value::as_str)
-                .map(extract_skill_slugs_from_command)
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        };
+        let slugs = extract_skill_telemetry_slugs(&call.name, &call.arguments);
         if slugs.is_empty() {
             return;
         }

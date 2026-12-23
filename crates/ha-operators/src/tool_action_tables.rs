@@ -3,6 +3,9 @@
 
 use appsdk_table_engine::find_rule;
 use pipeline_runtime::operators::parse_gate;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use crate::fsm::validate_override_slug;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToolActionMetaRow {
@@ -544,4 +547,88 @@ pub fn resolve_tech_master_evolution_transition_action(
     })
     .expect("TECH_MASTER_EVOLUTION_TRANSITION_ACTION_TABLE wire actions must be unique")
     .ok_or_else(|| format!("unsupported action `{raw}`"))
+}
+
+fn extract_skill_slug_from_read_path(raw_path: &str) -> Vec<String> {
+    let norm = raw_path.replace('\\', "/");
+    let Some(after) = norm.split("/skills/").nth(1) else {
+        return Vec::new();
+    };
+    let mut parts = after.split('/');
+    let Some(slug) = parts.next().map(str::trim) else {
+        return Vec::new();
+    };
+    let Some(file) = parts.next().map(str::trim) else {
+        return Vec::new();
+    };
+    if file == "SKILL.md" && validate_override_slug(slug).is_ok() {
+        vec![slug.to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+fn extract_skill_slugs_from_command(cmd: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let lower = cmd.to_ascii_lowercase();
+    if lower.contains("nn-browser")
+        || lower.contains("ego-browser")
+        || lower.contains("r.jina.ai")
+        || lower.contains("searx")
+        || lower.contains("crawl4ai")
+        || lower.contains("gh search ")
+        || lower.contains("web-search")
+    {
+        out.push("web-search".to_string());
+    }
+    if let Some(after) = cmd.split("overrides/skills/").nth(1) {
+        if let Some(slug) = after.split(['/', ' ', '\'', '"', '\n']).next() {
+            let s = slug.trim();
+            if validate_override_slug(s).is_ok() && !out.iter().any(|x| x == s) {
+                out.push(s.to_string());
+            }
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SkillTelemetryToolRule {
+    pub tool_name: &'static str,
+    pub arg_keys: &'static [&'static str],
+    pub extract_slugs: fn(&str) -> Vec<String>,
+}
+
+// @table:protocols object=SkillTelemetryTool module=tool-action
+pub const SKILL_TELEMETRY_TOOL_TABLE: &[SkillTelemetryToolRule] = &[
+    SkillTelemetryToolRule {
+        tool_name: "read_file",
+        arg_keys: &["path"],
+        extract_slugs: extract_skill_slug_from_read_path,
+    },
+    SkillTelemetryToolRule {
+        tool_name: "exec_command",
+        arg_keys: &["command", "cmd"],
+        extract_slugs: extract_skill_slugs_from_command,
+    },
+];
+
+pub fn extract_skill_telemetry_slugs(
+    tool_name: &str,
+    arguments: &BTreeMap<String, Value>,
+) -> Vec<String> {
+    let Some(rule) = find_rule(SKILL_TELEMETRY_TOOL_TABLE, |row| row.tool_name == tool_name)
+        .expect("SKILL_TELEMETRY_TOOL_TABLE tool names must be unique")
+    else {
+        return Vec::new();
+    };
+    let Some(raw) = rule
+        .arg_keys
+        .iter()
+        .find_map(|key| arguments.get(*key))
+        .and_then(Value::as_str)
+    else {
+        return Vec::new();
+    };
+    (rule.extract_slugs)(raw)
 }
