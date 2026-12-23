@@ -1011,6 +1011,7 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
     hydrate_active_intakes(store, val);
     hydrate_projection_runtime_statuses(store, val);
 
+    let is_active_slice = val.get("tasks").is_none() && val.get("activeTasks").is_some();
     let arr_opt = val
         .get("tasks")
         .or_else(|| val.get("activeTasks"))
@@ -1029,7 +1030,12 @@ pub(crate) fn hydrate_runtime_and_tasks(store: &mut UiV2AppStore, val: &Value) {
     }
     store.task_runtime_status = next_task_rt;
     store.live_tasks_hydrated = true;
-    store.sse_store.replace_all_tasks(seq, parsed);
+    pipeline_runtime::operators::mux::mux2_lazy(
+        is_active_slice,
+        (parsed, &mut store.sse_store),
+        |(p, sse)| sse.reconcile_active_tasks(seq, p),
+        |(p, sse)| sse.replace_all_tasks(seq, p),
+    );
     recompute_project_task_counts(store);
     let pending_agent = store.pending_submission.as_ref().map(|p| p.agent_key.clone());
     on_some(pending_agent, |pending_ak| {

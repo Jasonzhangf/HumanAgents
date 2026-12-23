@@ -179,7 +179,9 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
       ${cwdHint}
       ${isExpanded ? `
       <div class="agent-stack">
-        ${p.agents.map((a) => {
+        ${(() => {
+          const renderedImplicitTaskIds = new Set();
+          const agentRowsHtml = p.agents.map((a) => {
           const isImplicit = isImplicitRole(a);
           const isAuditor = isAuditorRole(a);
           const isTechMaster = isTechMasterRole(a);
@@ -269,9 +271,21 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                 const needsAttention = isHumanApprovalRequired(rt) || isTaskBlocked(rt) || Boolean(reviewOwnerWait);
                 const dotCls = isRunning ? 'rt-dot live' : (needsAttention ? 'rt-dot waiting' : (isWaiting ? 'rt-dot standby' : 'rt-dot queued'));
                 const rtStatusText = reviewOwnerWait ? reviewOwnerWait.badgeText : resolveSidebarChildStatusLabel(rt);
+                if (isImplicit && rt?.taskId) renderedImplicitTaskIds.add(rt.taskId);
+                const liveTool = rt.liveStats?.currentTool;
+                const liveToolLine = liveTool && typeof liveTool === 'object'
+                  ? [String(liveTool.tool || liveTool.rawTool || '').trim(), String(liveTool.intent || liveTool.target || '').trim()].filter(Boolean).join(' · ')
+                  : '';
                 const briefRaw = reviewOwnerWait
                   ? reviewOwnerWait.hintText
-                  : String(rt.checkpoint?.summary || rt.directive || '').replace(/\s+/g, ' ').trim();
+                  : String(
+                    liveToolLine
+                      || rt.liveStats?.lastStepLabel
+                      || rt.progressNote
+                      || rt.checkpoint?.summary
+                      || rt.directive
+                      || '',
+                  ).replace(/\s+/g, ' ').trim();
                 const briefText = briefRaw.length > 26 ? `${briefRaw.slice(0, 26)}…` : briefRaw;
                 const roleChipHtml = renderRoleChipHtml(rt, { fallbackRole: 'lead' });
                 const jumpApprovalBtn = reviewOwnerWait
@@ -352,8 +366,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
             ${statusBadge}
             ${canControlLocal ? agentPauseBtn + agentStopBtn : ''}
           </div>${sessionSubListHtml}${nestedRts}`;
-        }).join('')}
-        ${(() => {
+        }).join('');
           const allProjTasks = (snap.projectTasks.get(p.id) || [])
             .filter((t) => {
               if (!t || t.archived) return false;
@@ -382,7 +395,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
           const reviewerGroup = renderPeerRoleGroup(
             'reviewer',
             getAgentRoleDisplayName('reviewer') || '独立 Reviewer',
-            (t) => t.subagentRole === 'reviewer',
+            (t) => t.subagentRole === 'reviewer' && !renderedImplicitTaskIds.has(t.taskId),
           );
           const hasAuditorAgent = (p.agents || []).some((a) => isAuditorRole(a));
           const auditorGroup = hasAuditorAgent
@@ -400,7 +413,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                 getAgentRoleDisplayName('tech_master') || '技术大师 TechMaster',
                 (t) => t.subagentRole === 'tech_master',
               );
-          return reviewerGroup + auditorGroup + techMasterGroup;
+          return agentRowsHtml + reviewerGroup + auditorGroup + techMasterGroup;
         })()}
         ${historyBtn}
         ${memApprovalBtn}
