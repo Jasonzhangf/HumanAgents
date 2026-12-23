@@ -12,9 +12,9 @@ const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const COVERED = [
   'crates/ha-config/src/skills.rs',
   'crates/ha-operators/src/shared_chips.rs',
-  'crates/ha-operators/src/status_projection_op.rs',
+  'crates/ha-operators/src/subjects/s11_projection/status_projection_op.rs',
   'crates/ha-operators/src/subjects/s6_escalation_intake/chat_intake_route.rs',
-  'crates/ha-operators/src/subjects/s11_session_live_projection.rs',
+  'crates/ha-operators/src/subjects/s11_projection/s11_session_live_projection.rs',
 ];
 
 // Removed test-only / duplicate-dead symbols, scoped to production sources.
@@ -24,7 +24,7 @@ const DEAD_SYMBOLS = {
     'evaluate_timer_fire_admission_via_chip',
     'is_ready_dependency_dependent_candidate',
   ],
-  'crates/ha-operators/src/status_projection_op.rs': [
+  'crates/ha-operators/src/subjects/s11_projection/status_projection_op.rs': [
     'AGENT_ROLE_UI_META_TABLE',
     'AgentRoleUiMetaRow',
     'agent_role_meta',
@@ -32,7 +32,7 @@ const DEAD_SYMBOLS = {
   'crates/ha-operators/src/subjects/s6_escalation_intake/chat_intake_route.rs': [
     'fn evaluate_chat_preemption_for_agent(',
   ],
-  'crates/ha-operators/src/subjects/s11_session_live_projection.rs': [
+  'crates/ha-operators/src/subjects/s11_projection/s11_session_live_projection.rs': [
     'select_settled_prose_updates',
   ],
 };

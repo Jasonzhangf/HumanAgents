@@ -855,7 +855,7 @@
       {
         "id": "S11_PROJECTION",
         "layer": "L3Peripheral",
-        "ownerModule": "crates/ha-operators/src/subjects/s11_projection.rs",
+        "ownerModule": "crates/ha-operators/src/subjects/s11_projection/mod.rs",
         "responsibility": "read-model projection for board lanes, project center summaries and bug views"
       }
     ]

@@ -164,7 +164,7 @@ const S9: OntologySubjectRow = subject("S9_EDGE_CHANNELS", OntologyLayer::L3Peri
 pub static ONTOLOGY_SUBJECTS_TABLE: &[OntologySubjectRow] = &[
     S1, S2, S3, S4, S5, S6, S7, S8, S9,
     subject("S10_PROVIDER_ROUTING", OntologyLayer::L0Base, "crates/ha-operators/src/subjects/s10_provider_routing/mod.rs", "provider pool selection, wire protocol routing, circuit-breaker and failover probe policy"),
-    subject("S11_PROJECTION", OntologyLayer::L3Peripheral, "crates/ha-operators/src/subjects/s11_projection.rs", "read-model projection for board lanes, project center summaries and bug views"),
+    subject("S11_PROJECTION", OntologyLayer::L3Peripheral, "crates/ha-operators/src/subjects/s11_projection/mod.rs", "read-model projection for board lanes, project center summaries and bug views"),
 ];
 
 // @table:objects module=objects object=OntologyObject

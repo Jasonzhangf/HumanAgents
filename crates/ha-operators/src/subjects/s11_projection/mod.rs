@@ -16,6 +16,12 @@
 //! `search_bugs_scored`, `bug_severity_rank`, and `appsdk_table_engine::find_rule`.
 //! Zero filesystem/network IO, zero wall-clock/RNG side effects, zero Envelope/Observation wrappers.
 
+pub mod projection_op;
+pub mod status_projection_op;
+pub mod s11_runtime_projection_plan;
+pub mod s11_session_live_projection;
+
+
 use crate::shared_chips::{
     shared_actor_role_identity, shared_task_in_project_scope, shared_task_lifecycle_flags,
 };

@@ -10,7 +10,7 @@ const TARGETS = [
   'crates/ha-operators/src/subjects/s3_cluster_ticket_sync.rs',
   'crates/ha-operators/src/subjects/s4_swarm_spawn/classification_archive.rs',
   'crates/ha-operators/src/subjects/s3_commitment.rs',
-  'crates/ha-operators/src/subjects/s11_runtime_projection_plan/read_model.rs',
+  'crates/ha-operators/src/subjects/s11_projection/s11_runtime_projection_plan/read_model.rs',
 ];
 
 test('Z2O: cluster ticket sync, classification archive, ticket commitment and read model pass @chip:circuit-pure --enforce-zero-branch', () => {

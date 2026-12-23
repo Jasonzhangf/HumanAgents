@@ -9,7 +9,7 @@ const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const TARGETS = [
   'crates/ha-operators/src/subjects/s11_project_center/overview.rs',
   'crates/ha-operators/src/subjects/s11_project_center/graph.rs',
-  'crates/ha-operators/src/subjects/s11_runtime_projection_plan/callchain.rs',
+  'crates/ha-operators/src/subjects/s11_projection/s11_runtime_projection_plan/callchain.rs',
 ];
 
 test('Z2I: project center overview/graph and callchain circuits pass @chip:circuit-pure --enforce-zero-branch', () => {

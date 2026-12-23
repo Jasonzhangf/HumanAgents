@@ -9,7 +9,7 @@ const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const TARGETS = [
   'crates/ha-operators/src/subjects/s10_provider_routing/select.rs',
   'crates/ha-operators/src/subjects/s11_project_center/s11_graph_semantic_plan.rs',
-  'crates/ha-operators/src/subjects/s11_projection.rs',
+  'crates/ha-operators/src/subjects/s11_projection/mod.rs',
 ];
 
 test('Z2H: provider select, s11 graph semantic and projection circuits pass @chip:circuit-pure --enforce-zero-branch', () => {

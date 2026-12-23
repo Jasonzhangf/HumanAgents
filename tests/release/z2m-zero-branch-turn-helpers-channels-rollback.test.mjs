@@ -9,7 +9,7 @@ const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const TARGETS = [
   'crates/ha-operators/src/subjects/s5_turn_context_plan/helpers.rs',
   'crates/ha-operators/src/subjects/s5_stream_step_adjudicator.rs',
-  'crates/ha-operators/src/subjects/s11_runtime_projection_plan/session_rollback.rs',
+  'crates/ha-operators/src/subjects/s11_projection/s11_runtime_projection_plan/session_rollback.rs',
   'crates/ha-operators/src/subjects/s9_edge_channels.rs',
 ];
 

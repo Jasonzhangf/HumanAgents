@@ -7,7 +7,7 @@ import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const TARGETS = [
-  'crates/ha-operators/src/subjects/s11_session_live_projection.rs',
+  'crates/ha-operators/src/subjects/s11_projection/s11_session_live_projection.rs',
   'crates/ha-operators/src/subjects/s8_memory_approval_plan.rs',
 ];
 
