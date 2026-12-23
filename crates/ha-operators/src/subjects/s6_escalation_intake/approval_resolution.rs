@@ -177,6 +177,7 @@ pub struct ApprovalResolutionRequestBody {
     pub channel: ha_types::ApprovalChannel,
     pub delivery_event_id: Option<String>,
     pub is_fake_provider: bool,
+    pub grant_write_scope: Vec<String>,
 }
 
 /// Compact 8-byte hot input port for `S6ApprovalResolutionPlan`.
@@ -233,6 +234,7 @@ pub enum AdmittedApprovalResolutionPlan {
         approve_source: &'static str,
         human_raw_note: Option<String>,
         granted_outside_path: Option<String>,
+        updated_write_scope: Option<Vec<String>>,
         resolved_event_data: std::collections::BTreeMap<String, serde_json::Value>,
         auto_complete_fake_summary: Option<String>,
         executor_handoff: Option<ApprovalExecutorHandoffPlan>,
@@ -382,6 +384,52 @@ fn synthesize_approval_execution_plan(
                         granted_outside_path.as_ref().map(|gp| {
                             am.insert("grantedPaths".into(), json!([gp]));
                         });
+                        let cleaned_grant_scope: Vec<String> = body
+                            .grant_write_scope
+                            .iter()
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty())
+                            .fold(Vec::new(), |mut acc, p| {
+                                acc.iter()
+                                    .any(|existing| existing == p)
+                                    .then_some(())
+                                    .is_none()
+                                    .then(|| acc.push(p.to_string()));
+                                acc
+                            });
+                        let updated_write_scope = logic::not(cleaned_grant_scope.is_empty())
+                            .then(|| -> Result<Vec<String>, String> {
+                                let holder = body
+                                    .snap
+                                    .agent_key
+                                    .as_deref()
+                                    .unwrap_or("");
+                                crate::fsm::validate_write_scope_authority(
+                                    holder,
+                                    body.snap.subagent_role,
+                                    body.snap.is_design_member(),
+                                    &cleaned_grant_scope,
+                                )?;
+                                Ok(body
+                                    .snap
+                                    .write_scope
+                                    .iter()
+                                    .cloned()
+                                    .chain(cleaned_grant_scope.iter().cloned())
+                                    .fold(Vec::new(), |mut acc, p| {
+                                        acc.iter()
+                                            .any(|existing| existing == &p)
+                                            .then_some(())
+                                            .is_none()
+                                            .then(|| acc.push(p));
+                                        acc
+                                    }))
+                            })
+                            .transpose()?;
+                        updated_write_scope.as_ref().map(|merged| {
+                            am.insert("grantedWriteScope".into(), json!(cleaned_grant_scope));
+                            am.insert("writeScope".into(), json!(merged));
+                        });
                         let is_human_channel =
                             cmp::eq(body.channel, ha_types::ApprovalChannel::Human);
                         let approve_source =
@@ -425,6 +473,7 @@ fn synthesize_approval_execution_plan(
                             approve_source,
                             human_raw_note,
                             granted_outside_path,
+                            updated_write_scope,
                             resolved_event_data: am,
                             auto_complete_fake_summary,
                             executor_handoff,

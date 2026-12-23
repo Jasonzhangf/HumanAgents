@@ -1569,6 +1569,7 @@ impl KernelRuntime {
                         images,
                         ha_types::ApprovalChannel::Human,
                         delivery_event_id.as_deref(),
+                        Vec::new(),
                     )
                     .await
                 {

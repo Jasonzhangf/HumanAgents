@@ -42,6 +42,14 @@ pub(super) fn op_approval_decision(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
     Box::pin(async move {
         let target_tid = ctx.args.str_or("taskId", ctx.task_id);
         let note = ctx.args.str("note");
+        let grant_write_scope = {
+            let primary = ctx.args.opt_str_vec("grantWriteScope");
+            if primary.is_empty() {
+                ctx.args.opt_str_vec("grant_write_scope")
+            } else {
+                primary
+            }
+        };
         let decision = match ctx.call.name.as_str() {
             "approval.approve" => "approve",
             "approval.reject" => "reject",
@@ -49,11 +57,12 @@ pub(super) fn op_approval_decision(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
         };
         match ctx
             .rt
-            .resolve_task_approval_decision(
+            .resolve_task_approval_decision_with_scope(
                 target_tid,
                 decision,
                 ctx.holder,
                 note,
+                grant_write_scope,
                 ha_types::ApprovalChannel::Agent,
             )
             .await
@@ -73,6 +82,9 @@ pub(super) fn op_approval_decision(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> 
                         .unwrap_or_else(|| ctx.holder.to_string()),
                     "task": resolution.task,
                 });
+                if decision == "approve" {
+                    receipt["writeScope"] = json!(resolution.task.snapshot.write_scope);
+                }
                 match outcome.refused_capability() {
                     Some(cap) => {
                         receipt["capability"] = json!(cap);

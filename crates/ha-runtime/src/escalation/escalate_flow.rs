@@ -385,6 +385,7 @@ impl KernelRuntime {
             }
             if let Err(err) = self.wake_manager_for_approval_triage(
                 &snap,
+                &admitted.approval.approval_id,
                 &admitted.current_approver,
                 &admitted.approval.requested_by,
                 &admitted.approval.reason,
@@ -422,6 +423,7 @@ impl KernelRuntime {
     pub(crate) fn wake_manager_for_approval_triage(
         self: &Arc<Self>,
         snap: &TaskSnapshot,
+        approval_id: &str,
         manager_key: &str,
         requested_by: &str,
         reason: &str,
@@ -434,7 +436,7 @@ impl KernelRuntime {
             mode_policy.non_critical_paths_writable,
         );
         let directive = format!(
-            "[下游请示 · 显式 Manager 自主裁决]\n下游 `{requested_by}` 对任务「{}」（`{}`）发起请示/审批：\n{reason}{opts_suffix}\n\n{mode_hint}\n\n可执行工具：\n- 批准并继续：`approval.approve(taskId=\"{}\", note=\"...\")`\n- 拒绝并关闭：`approval.reject(taskId=\"{}\", note=\"...\")`\n- 确实超权需人类拍板：`approval.escalate(taskId=\"{}\", note=\"...\")`",
+            "[下游请示 · 显式 Manager 自主裁决]\n下游 `{requested_by}` 对任务「{}」（`{}`）发起请示/审批：\n{reason}{opts_suffix}\n\n{mode_hint}\n\n可执行工具：\n- 批准并继续：`approval.approve(taskId=\"{}\", note=\"...\", grantWriteScope=[\"可选新增写域路径\"])`\n- 拒绝并关闭：`approval.reject(taskId=\"{}\", note=\"...\")`\n- 确实超权需人类拍板：`approval.escalate(taskId=\"{}\", note=\"...\")`",
             snap.title, snap.task_id, snap.task_id, snap.task_id, snap.task_id
         );
 
@@ -477,11 +479,13 @@ impl KernelRuntime {
             ref_task_id: Some(snap.task_id.clone()),
             ref_ticket_id: snap.ticket_id.clone(),
         })?;
-        if self.wake_idle_ticket_holder(
+        let delivery_event_id = format!("approval_triage:{}:{}", snap.task_id, approval_id);
+        if self.wake_idle_ticket_holder_for_delivery(
             &effective_manager_key,
             target_proj.as_deref(),
             &format!("approval_triage:{}", snap.task_id),
             &directive,
+            Some(&delivery_event_id),
         ) {
             self.drain_queue();
         }

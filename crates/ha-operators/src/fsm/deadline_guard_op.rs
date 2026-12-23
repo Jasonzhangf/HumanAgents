@@ -13,7 +13,9 @@ pub enum DeadlineGuardKind {
     ActiveTurn,
     HumanWait,
     ReadyForReview,
+    ReadyForReviewParentBusy,
     InternalApprovalWait,
+    RootInternalApprovalWait,
     OrphanedWait,
 }
 
@@ -26,6 +28,7 @@ pub enum DeadlineGuardAction {
     EscalateHumanWaitSecond,
     FailReadyForReviewTimeout,
     FailInternalApprovalTimeout,
+    EscalateInternalApprovalToHuman,
     FailOrphanedWaitTimeout,
 }
 
@@ -106,6 +109,13 @@ pub const DEADLINE_GUARD_TABLE: &[DeadlineGuardRule] = &[
         rationale: "待验收超时确定性失败收敛，绝不伪造成功",
     },
     DeadlineGuardRule {
+        kind: Some(DeadlineGuardKind::ReadyForReviewParentBusy),
+        threshold_reached: None,
+        escalation_stage: None,
+        action: DeadlineGuardAction::KeepWaiting,
+        rationale: "父任务仍在运行、排队或阻塞等待审批，不提前判死已交付待验收子任务",
+    },
+    DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::InternalApprovalWait),
         threshold_reached: Some(false),
         escalation_stage: None,
@@ -118,6 +128,20 @@ pub const DEADLINE_GUARD_TABLE: &[DeadlineGuardRule] = &[
         escalation_stage: None,
         action: DeadlineGuardAction::FailInternalApprovalTimeout,
         rationale: "内部审批等待超时，确定性失败并由父任务/发起者接手，不后台重发唤醒",
+    },
+    DeadlineGuardRule {
+        kind: Some(DeadlineGuardKind::RootInternalApprovalWait),
+        threshold_reached: Some(false),
+        escalation_stage: None,
+        action: DeadlineGuardAction::KeepWaiting,
+        rationale: "用户根任务内部协调等待未达硬超时阈值",
+    },
+    DeadlineGuardRule {
+        kind: Some(DeadlineGuardKind::RootInternalApprovalWait),
+        threshold_reached: Some(true),
+        escalation_stage: None,
+        action: DeadlineGuardAction::EscalateInternalApprovalToHuman,
+        rationale: "用户根任务内部协调超时，自动升级至人类审批收件箱，不静默判死",
     },
     DeadlineGuardRule {
         kind: Some(DeadlineGuardKind::OrphanedWait),

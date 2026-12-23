@@ -632,6 +632,7 @@ fn reduce_updated(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     on_some(str_vec_field(d, "bugIds"), |arr| {
         merge_unique_bug_ids(&mut s.bug_ids, arr)
     });
+    on_some(str_vec_field(d, "writeScope"), |arr| s.write_scope = arr);
     on_some(
         str_field(d, "canonicalDispatchKind").filter(|x| !x.trim().is_empty()),
         |ck| s.canonical_dispatch_kind = Some(ck),

@@ -977,7 +977,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_group(G::Approval).with_hot(R::NONE),
     kr_mut("approval.approve", R::MGR.or(R::IMPLICIT), perm("explicit", "human_channel_for_human_only", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
         "Approve blocked or waiting child task.",
-        &[req("taskId", Str, "Task ID."), opt("note", Str, "Note.")])
+        &[req("taskId", Str, "Task ID."), opt("note", Str, "Note."), opt("grantWriteScope", StrArray, "Optional additional file/directory paths to append to the target task's writeScope upon approval.")])
         .with_group(G::Approval).with_hot(R::NONE),
     kr_mut("approval.reject", R::MGR.or(R::IMPLICIT), perm("explicit", "preserves_contract_for_manager", "crates/ha-operators/src/fsm/task_fsm_op.rs:341"),
         "Reject child task approval and close task.",
