@@ -5,7 +5,7 @@
 //! target routing tables, outbound relay/media rules, and attachment MIME normalization for
 //! `ha-runtime::qqbot`.
 
-use ha_types::{ConsoleAgentRole, DEFAULT_CEO_AGENT_KEY};
+use ha_types::{ConsoleAgentRole, QqbotSlashCommand, DEFAULT_CEO_AGENT_KEY};
 use serde_json::Value;
 use std::path::Path;
 
@@ -296,6 +296,34 @@ pub enum QqSlashCommandKind {
     ListTargets,
     Status,
     Help,
+}
+
+struct QqSlashCommandMappingRule {
+    kind: QqSlashCommandKind,
+    command: QqbotSlashCommand,
+}
+
+// @table:decisions object=QqSlashCommandMappingRule module=qqbot_op
+const QQ_SLASH_COMMAND_MAPPING_TABLE: &[QqSlashCommandMappingRule] = &[
+    QqSlashCommandMappingRule {
+        kind: QqSlashCommandKind::ListTargets,
+        command: QqbotSlashCommand::ListTargets,
+    },
+    QqSlashCommandMappingRule {
+        kind: QqSlashCommandKind::Status,
+        command: QqbotSlashCommand::Status,
+    },
+    QqSlashCommandMappingRule {
+        kind: QqSlashCommandKind::Help,
+        command: QqbotSlashCommand::Help,
+    },
+];
+
+pub fn qqbot_slash_command_for_kind(kind: QqSlashCommandKind) -> QqbotSlashCommand {
+    appsdk_table_engine::find_rule(QQ_SLASH_COMMAND_MAPPING_TABLE, |rule| rule.kind == kind)
+        .expect("QQ_SLASH_COMMAND_MAPPING_TABLE kinds must be unique")
+        .expect("QQ_SLASH_COMMAND_MAPPING_TABLE covers every QQ slash command kind")
+        .command
 }
 
 pub const QQ_SLASH_COMMAND_SPEC_TABLE: &[(&[&str], QqSlashCommandKind)] = &[

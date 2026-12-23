@@ -1,5 +1,5 @@
 use crate::fsm::{self, ApprovalRouteTarget, ApprovalTrigger, TaskOp, TaskOpContext};
-use ha_types::{CanonicalAgentKey, KernelError, TaskSnapshot};
+use ha_types::{CanonicalAgentKey, ChatSlashCommandKind, KernelError, TaskSnapshot};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1001,6 +1001,8 @@ pub struct SessionSlashCommandRule {
     pub literal: &'static str,
     pub command: &'static str,
     pub kind: SessionSlashCommandKind,
+    #[serde(skip_serializing)]
+    pub chat_kind: ChatSlashCommandKind,
     pub description: &'static str,
 }
 
@@ -1010,27 +1012,47 @@ pub const SESSION_SLASH_COMMAND_TABLE: &[SessionSlashCommandRule] = &[
         literal: "/compact",
         command: "compact",
         kind: SessionSlashCommandKind::Compact,
+        chat_kind: ChatSlashCommandKind::Compact,
         description: "手动压缩当前会话记忆与上下文窗口",
     },
     SessionSlashCommandRule {
         literal: "/clear",
         command: "clear",
         kind: SessionSlashCommandKind::Clear,
+        chat_kind: ChatSlashCommandKind::Clear,
         description: "清空当前会话显示与活跃上下文",
     },
     SessionSlashCommandRule {
         literal: "/new",
         command: "new",
         kind: SessionSlashCommandKind::New,
+        chat_kind: ChatSlashCommandKind::New,
         description: "开启新会话（项目角色保留旧会话；CEO 归档并重置当前会话）",
     },
     SessionSlashCommandRule {
         literal: "/side",
         command: "side",
         kind: SessionSlashCommandKind::Side,
+        chat_kind: ChatSlashCommandKind::Side,
         description: "在 CEO 下开启独立子会话（主会话保留不变）",
     },
 ];
+
+pub fn session_slash_command_rule_for_session(
+    kind: SessionSlashCommandKind,
+) -> &'static SessionSlashCommandRule {
+    appsdk_table_engine::find_rule(SESSION_SLASH_COMMAND_TABLE, |rule| rule.kind == kind)
+        .expect("SESSION_SLASH_COMMAND_TABLE session kinds must be unique")
+        .expect("SESSION_SLASH_COMMAND_TABLE covers every session slash command kind")
+}
+
+pub fn session_slash_command_rule_for_chat(
+    kind: ChatSlashCommandKind,
+) -> &'static SessionSlashCommandRule {
+    appsdk_table_engine::find_rule(SESSION_SLASH_COMMAND_TABLE, |rule| rule.chat_kind == kind)
+        .expect("SESSION_SLASH_COMMAND_TABLE chat kinds must be unique")
+        .expect("SESSION_SLASH_COMMAND_TABLE covers every chat slash command kind")
+}
 
 pub fn parse_session_slash_command(input: &str) -> Option<ParsedSessionSlashCommand> {
     let trimmed = input.trim();
