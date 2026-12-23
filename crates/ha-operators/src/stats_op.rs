@@ -103,6 +103,67 @@ pub const STATS_TIME_RANGE_TABLE: &[StatsTimeRangeSpecRow] = &[
     },
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatsTimeRangeStartMode {
+    LookbackFromToday,
+    Epoch,
+    CustomRange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatsTimeRangeKindPolicyRow {
+    pub kind: StatsTimeRangeKind,
+    pub start_mode: StatsTimeRangeStartMode,
+    pub is_all_history: bool,
+    pub custom_short_bucket_unit: Option<&'static str>,
+    pub custom_short_bucket_max_span_hours: Option<i64>,
+}
+
+// @table:protocols object=StatsTimeRangeKindPolicy module=stats
+pub const STATS_TIME_RANGE_KIND_POLICY_TABLE: &[StatsTimeRangeKindPolicyRow] = &[
+    StatsTimeRangeKindPolicyRow {
+        kind: StatsTimeRangeKind::Today,
+        start_mode: StatsTimeRangeStartMode::LookbackFromToday,
+        is_all_history: false,
+        custom_short_bucket_unit: None,
+        custom_short_bucket_max_span_hours: None,
+    },
+    StatsTimeRangeKindPolicyRow {
+        kind: StatsTimeRangeKind::LastWeek,
+        start_mode: StatsTimeRangeStartMode::LookbackFromToday,
+        is_all_history: false,
+        custom_short_bucket_unit: None,
+        custom_short_bucket_max_span_hours: None,
+    },
+    StatsTimeRangeKindPolicyRow {
+        kind: StatsTimeRangeKind::Cycle30d,
+        start_mode: StatsTimeRangeStartMode::LookbackFromToday,
+        is_all_history: false,
+        custom_short_bucket_unit: None,
+        custom_short_bucket_max_span_hours: None,
+    },
+    StatsTimeRangeKindPolicyRow {
+        kind: StatsTimeRangeKind::HistoryAll,
+        start_mode: StatsTimeRangeStartMode::Epoch,
+        is_all_history: true,
+        custom_short_bucket_unit: None,
+        custom_short_bucket_max_span_hours: None,
+    },
+    StatsTimeRangeKindPolicyRow {
+        kind: StatsTimeRangeKind::Custom,
+        start_mode: StatsTimeRangeStartMode::CustomRange,
+        is_all_history: false,
+        custom_short_bucket_unit: Some("hour"),
+        custom_short_bucket_max_span_hours: Some(48),
+    },
+];
+
+pub fn lookup_stats_time_range_policy(kind: StatsTimeRangeKind) -> &'static StatsTimeRangeKindPolicyRow {
+    appsdk_table_engine::find_rule(STATS_TIME_RANGE_KIND_POLICY_TABLE, |row| row.kind == kind)
+        .expect("STATS_TIME_RANGE_KIND_POLICY_TABLE kinds must be unique")
+        .expect("STATS_TIME_RANGE_KIND_POLICY_TABLE must cover every stats time range kind")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedStatsTimeRange {
     pub canonical_key: &'static str,
@@ -138,24 +199,23 @@ pub fn resolve_stats_time_range(
         .expect("STATS_TIME_RANGE_TABLE must have unique aliases")
         .unwrap_or(&STATS_TIME_RANGE_TABLE[0]);
 
-    let (start_ms, end_ms, bucket_unit, is_all_history) = match spec.kind {
-        StatsTimeRangeKind::Today | StatsTimeRangeKind::LastWeek | StatsTimeRangeKind::Cycle30d => {
+    let policy = lookup_stats_time_range_policy(spec.kind);
+    let (start_ms, end_ms, bucket_unit) = match policy.start_mode {
+        StatsTimeRangeStartMode::LookbackFromToday => {
             let days = spec.lookback_days.unwrap_or(0);
             let start = today_start - Duration::days(days);
             (
                 start.timestamp_millis(),
                 now_utc.timestamp_millis(),
                 spec.default_bucket_unit.to_string(),
-                false,
             )
         }
-        StatsTimeRangeKind::HistoryAll => (
+        StatsTimeRangeStartMode::Epoch => (
             0,
             now_utc.timestamp_millis(),
             spec.default_bucket_unit.to_string(),
-            true,
         ),
-        StatsTimeRangeKind::Custom => {
+        StatsTimeRangeStartMode::CustomRange => {
             let start_dt = from
                 .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
                 .and_then(|d| d.and_hms_opt(0, 0, 0))
@@ -168,15 +228,24 @@ pub fn resolve_stats_time_range(
                 .map(|dt| dt + Duration::milliseconds(999))
                 .unwrap_or(now_local);
             let span_hours = (end_dt.timestamp_millis() - start_dt.timestamp_millis()) / 3_600_000;
-            let unit = if span_hours <= 48 { "hour" } else { "day" };
+            let max_short_hours = policy
+                .custom_short_bucket_max_span_hours
+                .expect("custom range policy declares short bucket threshold");
+            let unit = if span_hours <= max_short_hours {
+                policy
+                    .custom_short_bucket_unit
+                    .expect("custom range policy declares short bucket unit")
+            } else {
+                spec.default_bucket_unit
+            };
             (
                 start_dt.timestamp_millis(),
                 end_dt.timestamp_millis(),
                 unit.to_string(),
-                false,
             )
         }
     };
+    let is_all_history = policy.is_all_history;
 
     ResolvedStatsTimeRange {
         canonical_key: spec.canonical_key,

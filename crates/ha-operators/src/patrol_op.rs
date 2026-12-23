@@ -92,6 +92,57 @@ fn timezone_offset_secs(rule: &TimezoneOffsetRule, month: u8) -> i32 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PatrolScheduleKindPolicyRow {
+    pub kind: PatrolScheduleKind,
+    pub default_interval_minutes: Option<u64>,
+    pub interval_minutes_min: Option<u64>,
+    pub interval_minutes_max: Option<u64>,
+    pub hour_format_threshold_minutes: Option<u64>,
+    pub requires_time_of_day: bool,
+    pub default_time_of_day: Option<&'static str>,
+    pub missing_time_of_day_error: Option<&'static str>,
+    pub weekday_range: Option<(u8, u8)>,
+    pub weekday_error: Option<&'static str>,
+    pub default_timezone: Option<&'static str>,
+}
+
+// @table:protocols object=PatrolScheduleKindPolicy module=patrol_op
+pub const PATROL_SCHEDULE_KIND_POLICY_TABLE: &[PatrolScheduleKindPolicyRow] = &[
+    PatrolScheduleKindPolicyRow {
+        kind: PatrolScheduleKind::Interval,
+        default_interval_minutes: Some(30),
+        interval_minutes_min: Some(1),
+        interval_minutes_max: Some(43_200),
+        hour_format_threshold_minutes: Some(60),
+        requires_time_of_day: false,
+        default_time_of_day: None,
+        missing_time_of_day_error: None,
+        weekday_range: None,
+        weekday_error: None,
+        default_timezone: None,
+    },
+    PatrolScheduleKindPolicyRow {
+        kind: PatrolScheduleKind::Daily,
+        default_interval_minutes: None,
+        interval_minutes_min: None,
+        interval_minutes_max: None,
+        hour_format_threshold_minutes: None,
+        requires_time_of_day: true,
+        default_time_of_day: Some("09:00"),
+        missing_time_of_day_error: Some("daily schedule requires timeOfDay (HH:MM)"),
+        weekday_range: Some((1, 7)),
+        weekday_error: Some("weekdays values must be in 1..=7 (1=Mon .. 7=Sun)"),
+        default_timezone: Some("Asia/Shanghai"),
+    },
+];
+
+pub fn lookup_patrol_schedule_policy(kind: PatrolScheduleKind) -> &'static PatrolScheduleKindPolicyRow {
+    appsdk_table_engine::find_rule(PATROL_SCHEDULE_KIND_POLICY_TABLE, |row| row.kind == kind)
+        .expect("PATROL_SCHEDULE_KIND_POLICY_TABLE kinds must be unique")
+        .expect("PATROL_SCHEDULE_KIND_POLICY_TABLE must cover every schedule kind")
+}
+
 fn parse_fixed_offset_secs(raw: &str) -> Option<i32> {
     let s = raw.trim();
     let (sign, rest) = if let Some(r) = s.strip_prefix('+') {
@@ -132,22 +183,26 @@ pub fn parse_time_of_day(raw: &str) -> Result<NaiveTime, String> {
 
 pub fn validate_schedule(schedule: &PatrolSchedule, now_utc: DateTime<Utc>) -> Result<(), String> {
     resolve_timezone_offset(&schedule.timezone, now_utc)?;
-    match schedule.kind {
-        PatrolScheduleKind::Interval => {
-            let mins = schedule.interval_minutes.unwrap_or(0);
-            if mins == 0 || mins > 43_200 {
-                return Err("intervalMinutes must be between 1 and 43200 (30 days)".into());
-            }
+    let policy = lookup_patrol_schedule_policy(schedule.kind);
+    if let (Some(min), Some(max)) = (policy.interval_minutes_min, policy.interval_minutes_max) {
+        let mins = schedule.interval_minutes.unwrap_or(0);
+        if mins < min || mins > max {
+            return Err(format!("intervalMinutes must be between {min} and {max} (30 days)"));
         }
-        PatrolScheduleKind::Daily => {
-            let tod = schedule
-                .time_of_day
-                .as_deref()
-                .ok_or_else(|| "daily schedule requires timeOfDay (HH:MM)".to_string())?;
-            parse_time_of_day(tod)?;
-            if schedule.weekdays.iter().any(|&d| !(1..=7).contains(&d)) {
-                return Err("weekdays values must be in 1..=7 (1=Mon .. 7=Sun)".into());
-            }
+    }
+    if policy.requires_time_of_day {
+        let tod = schedule
+            .time_of_day
+            .as_deref()
+            .ok_or_else(|| policy.missing_time_of_day_error.expect("time-of-day policies declare missing_time_of_day_error").to_string())?;
+        parse_time_of_day(tod)?;
+    }
+    if let Some((min_day, max_day)) = policy.weekday_range {
+        if schedule.weekdays.iter().any(|&d| !(min_day..=max_day).contains(&d)) {
+            return Err(policy
+                .weekday_error
+                .expect("weekday policies declare weekday_error")
+                .to_string());
         }
     }
     Ok(())
@@ -159,14 +214,19 @@ pub fn compute_next_run_at(
     now_utc: DateTime<Utc>,
 ) -> Result<DateTime<Utc>, String> {
     validate_schedule(schedule, now_utc)?;
-    match schedule.kind {
-        PatrolScheduleKind::Interval => {
-            let mins = schedule.interval_minutes.unwrap_or(30).clamp(1, 43_200);
-            Ok(now_utc + Duration::minutes(mins as i64))
-        }
-        PatrolScheduleKind::Daily => {
-            let offset = resolve_timezone_offset(&schedule.timezone, now_utc)?;
-            let target_time = parse_time_of_day(schedule.time_of_day.as_deref().unwrap_or("09:00"))?;
+    let policy = lookup_patrol_schedule_policy(schedule.kind);
+    if let Some(default_mins) = policy.default_interval_minutes {
+        let min = policy.interval_minutes_min.expect("interval policies declare minimum");
+        let max = policy.interval_minutes_max.expect("interval policies declare maximum");
+        let mins = schedule.interval_minutes.unwrap_or(default_mins).clamp(min, max);
+        return Ok(now_utc + Duration::minutes(mins as i64));
+    }
+    let offset = resolve_timezone_offset(&schedule.timezone, now_utc)?;
+    let target_time = parse_time_of_day(schedule.time_of_day.as_deref().unwrap_or(
+        policy
+            .default_time_of_day
+            .expect("daily policies declare default_time_of_day"),
+    ))?;
             let now_local = now_utc.with_timezone(&offset);
             let mut date = now_local.date_naive();
             for _ in 0..8 {
@@ -187,8 +247,6 @@ pub fn compute_next_run_at(
                     .ok_or_else(|| "failed to advance calendar date".to_string())?;
             }
             Err("could not find next daily patrol trigger within 8 days".into())
-        }
-    }
 }
 
 struct PatrolWeekdayLabelRule {
@@ -214,33 +272,38 @@ pub fn patrol_weekday_label(day: u8) -> Option<&'static str> {
 }
 
 pub fn format_schedule_human(schedule: &PatrolSchedule) -> String {
-    match schedule.kind {
-        PatrolScheduleKind::Interval => {
-            let mins = schedule.interval_minutes.unwrap_or(30);
-            if mins.is_multiple_of(60) && mins >= 60 {
-                format!("每 {} 小时", mins / 60)
-            } else {
-                format!("每 {mins} 分钟")
-            }
+    let policy = lookup_patrol_schedule_policy(schedule.kind);
+    if let Some(default_mins) = policy.default_interval_minutes {
+        let mins = schedule.interval_minutes.unwrap_or(default_mins);
+        let hour_threshold = policy
+            .hour_format_threshold_minutes
+            .expect("interval policies declare hour_format_threshold_minutes");
+        if mins.is_multiple_of(60) && mins >= hour_threshold {
+            return format!("每 {} 小时", mins / 60);
         }
-        PatrolScheduleKind::Daily => {
-            let tod = schedule.time_of_day.as_deref().unwrap_or("09:00");
-            let tz = if schedule.timezone.trim().is_empty() {
-                "Asia/Shanghai"
-            } else {
-                schedule.timezone.trim()
-            };
-            if schedule.weekdays.is_empty() {
-                format!("每天 {tod} ({tz})")
-            } else {
-                let names: Vec<&str> = schedule
-                    .weekdays
-                    .iter()
-                    .filter_map(|d| patrol_weekday_label(*d))
-                    .collect();
-                format!("每周{} {tod} ({tz})", names.join("、"))
-            }
-        }
+        return format!("每 {mins} 分钟");
+    }
+    let tod = schedule.time_of_day.as_deref().unwrap_or(
+        policy
+            .default_time_of_day
+            .expect("daily policies declare default_time_of_day"),
+    );
+    let tz = if schedule.timezone.trim().is_empty() {
+        policy
+            .default_timezone
+            .expect("daily policies declare default_timezone")
+    } else {
+        schedule.timezone.trim()
+    };
+    if schedule.weekdays.is_empty() {
+        format!("每天 {tod} ({tz})")
+    } else {
+        let names: Vec<&str> = schedule
+            .weekdays
+            .iter()
+            .filter_map(|d| patrol_weekday_label(*d))
+            .collect();
+        format!("每周{} {tod} ({tz})", names.join("、"))
     }
 }
 

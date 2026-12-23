@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch36-schedule-stats-policy-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-SCHEDULE-STATS-POLICY-BATCH36",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "crates/ha-operators/src/patrol_op.rs",
+    "crates/ha-operators/src/stats_op.rs",
+    "crates/ha-operators/tests/batch36_schedule_stats_policy_whitebox.rs",
+    "tests/release/batch36-schedule-stats-policy.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch36_schedule_stats_policy_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/batch36-schedule-stats-policy-20261222/crates/ha-operators)\nerror[E0432]: unresolved import `ha_operators::patrol_op::lookup_patrol_schedule_policy`\n --> crates/ha-operators/tests/batch36_schedule_stats_policy_whitebox.rs:3:49\n  |\n3 |     compute_next_run_at, format_schedule_human, lookup_patrol_schedule_policy, validate_schedule,\n  |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `lookup_patrol_schedule_policy` in `patrol_op`\n\nerror[E0432]: unresolved import `ha_operators::stats_op::lookup_stats_time_range_policy`\n --> crates/ha-operators/tests/batch36_schedule_stats_policy_whitebox.rs:6:5\n  |\n6 |     lookup_stats_time_range_policy, resolve_stats_time_range, StatsTimeRangeKind,\n  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no `lookup_stats_time_range_policy` in `stats_op`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"batch36_schedule_stats_policy_whitebox\") due to 2 previous errors\n",
+    "ran_at": "2026-12-23T05:07:49Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/batch36-schedule-stats-policy.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "dule_respects_weekday_filter() {\n            // 2026-12-05 is Saturday (weekday=6)\n            let now = Utc.with_ymd_and_hms(2026, 12, 5, 0, 0, 0).unwrap();\n            let sched = PatrolSchedule {\n                kind: PatrolScheduleKind::Daily,\n                interval_minutes: None,\n                time_of_day: Some(\"09:00\".into()),\n                weekdays: vec![1], // Monday only\n                timezone: \"UTC\".into(),\n            };\n            let next = compute_next_run_at(&sched, now).unwrap();\n            // Monday is 2026-12-07\n            assert_eq!(next, Utc.with_ymd_and_hms(2026, 12, 7, 9, 0, 0).unwrap());\n        }\n    }\n    \n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/batch36-schedule-stats-policy-20261222/tests/release/batch36-schedule-stats-policy.test.mjs:11:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 80.524875\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T05:07:49Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch36_schedule_stats_policy_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest patrol_schedule_kind_policy_table_drives_validation_defaults_and_format ... ok\ntest stats_time_range_kind_policy_table_drives_window_and_bucket ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/batch36_schedule_stats_policy_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch36_schedule_stats_policy_whitebox-02ec363d569082dc)\n",
+    "ran_at": "2026-12-23T05:08:57Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/batch36-schedule-stats-policy.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 36: schedule kind and stats range policies are table-driven\nok 1 - batch 36: schedule kind and stats range policies are table-driven\n  ---\n  duration_ms: 0.928\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 80.446083\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T05:08:57Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 647,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 283,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T05:09:00Z",
+  "bug_bound_at": "2026-12-23T05:07:49Z",
+  "verified_at": "2026-12-23T05:09:00Z"
+}
