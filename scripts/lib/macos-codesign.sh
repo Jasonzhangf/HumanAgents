@@ -92,6 +92,7 @@ ha_codesign_macos_app() {
   local bundle_id="$2"
   local explicit_identity="${3:-}"
   local keychain="${4:-}"
+  local entitlements_path="${5:-}"
   if [[ -z "$keychain" ]]; then
     keychain="$(ha_default_macos_keychain)"
   fi
@@ -100,6 +101,9 @@ ha_codesign_macos_app() {
   sign_id="$(ha_resolve_macos_sign_identity "$explicit_identity" "$keychain")"
 
   local args=(--force --deep --sign "$sign_id" --options runtime --timestamp=none --identifier "$bundle_id")
+  if [[ -n "$entitlements_path" ]]; then
+    args+=(--entitlements "$entitlements_path")
+  fi
   if [[ -n "$keychain" && -f "$keychain" ]]; then
     args+=(--keychain "$keychain")
   fi
