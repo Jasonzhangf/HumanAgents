@@ -676,7 +676,7 @@
         assert_eq!(
             classify_review_tier_from_paths(&["crates/ha-runtime/src/inbox.rs".into()], false)
                 .unwrap(),
-            ReviewTier::L1ConsolidatedRoot
+            ReviewTier::L0MechanicalExempt
         );
         assert_eq!(
             classify_review_tier_from_paths(
@@ -689,7 +689,7 @@
                 true
             )
             .unwrap(),
-            ReviewTier::L1ConsolidatedRoot
+            ReviewTier::L0MechanicalExempt
         );
         assert_eq!(
             classify_review_tier_from_paths(
@@ -757,4 +757,39 @@
                 }
             ));
         }
+    }
+
+    #[test]
+    fn routine_non_high_risk_changes_are_l0_exempt_and_self_repair_fails_explicitly() {
+        assert_eq!(
+            classify_review_tier_from_paths(
+                &[
+                    "a.rs".into(),
+                    "b.rs".into(),
+                    "c.rs".into(),
+                    "d.rs".into(),
+                ],
+                false
+            )
+            .unwrap(),
+            ReviewTier::L0MechanicalExempt
+        );
+        assert_eq!(
+            classify_review_tier_from_paths(&["crates/ha-runtime/src/inbox.rs".into()], false)
+                .unwrap(),
+            ReviewTier::L0MechanicalExempt
+        );
+        assert_eq!(
+            classify_review_tier_from_paths(&["crates/ha-store/src/lib.rs".into()], true).unwrap(),
+            ReviewTier::L2MandatoryFull
+        );
+        assert_eq!(
+            crate::stream_fold_op::evaluate_delegated_turn_return_recovery(
+                crate::stream_fold_op::DelegatedTurnReturnRecoveryFacts {
+                    is_contract_error: true,
+                    prior_self_repair_count: 0,
+                }
+            ),
+            crate::stream_fold_op::DelegatedTurnReturnRecoveryAction::FailExplicitly
+        );
     }

@@ -1035,15 +1035,14 @@ async fn single_atomic_summary_card_blocks_child_user_reply_and_dedupes_turn_end
         )
         .await
         .unwrap();
-    assert!(!reject_child_reply.ok);
     assert!(
-        reject_child_reply.output.contains("HA-ERR-INPUT-002"),
-        "expected HA-ERR-INPUT-002, got: {}",
+        reject_child_reply.ok,
+        "child task.close with userReply must ignore userReply instead of rejecting: {}",
         reject_child_reply.output
     );
     assert!(
         rt.read_chat_history(Some(&explicit)).is_empty(),
-        "rejected child close must never write silent black-hole conclusion"
+        "child close must never publish userReply to explicit chat history"
     );
 
     // 2. Closing own root session with taskId="" emits strictly ONE conclusion card bound to the checkpoint.
@@ -1614,14 +1613,8 @@ async fn l0_mechanical_exempt_and_l2_mandatory_full_acceptance_blackbox() {
         Some(DeliveryOutcome::VerifiedDelivered),
     );
     assert!(
-        matches!(
-            l1_unverified_verdict,
-            EngineeringDeliveryAcceptanceVerdict::Deny {
-                kind: EngineeringAcceptanceFailureKind::MissingReceipt,
-                ..
-            }
-        ),
-        "L1 unverified code must require review: {l1_unverified_verdict:?}"
+        l1_unverified_verdict.is_allowed(),
+        "routine non-high-risk code must close without mandatory Reviewer: {l1_unverified_verdict:?}"
     );
 
     let l2_verdict = rt_rehydrated.evaluate_task_delivery_acceptance(
@@ -1904,5 +1897,171 @@ async fn idle_turn_end_with_inflight_delegation_emits_standby_user_summary_witho
             .iter()
             .all(|e| e.data.get("isTaskConclusion").and_then(Value::as_bool) != Some(true)),
         "inflight turn.end must NOT emit premature isTaskConclusion=true card: {root_msgs:?}"
+    );
+}
+
+#[tokio::test]
+async fn routine_non_high_risk_multi_file_edit_closes_without_reviewer_while_l2_still_requires_receipt() {
+    use ha_operators::review_op::{
+        AcceptanceConsumer, EngineeringAcceptanceFailureKind, EngineeringDeliveryAcceptanceVerdict,
+    };
+    use ha_types::DeliveryOutcome;
+
+    struct TestRoot(std::path::PathBuf);
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            drop(std::fs::remove_dir_all(&self.0));
+        }
+    }
+    let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent");
+    std::fs::create_dir_all(&base).unwrap();
+    let root = TestRoot(base.join(format!(
+        "ha-l0-routine-blackbox-{}",
+        uuid::Uuid::new_v4().simple()
+    )));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let rt = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.0.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        false,
+    );
+    let ws = rt.create_workspace_with_machine("routine-bb", &root.0.display().to_string(), None, None);
+    let proj_id = ws.projects[0].id.clone();
+    let explicit = ha_types::default_explicit_agent_for_project(&proj_id);
+    let implicit = ha_types::default_implicit_agent_for_project(&proj_id);
+
+    let create_eng_task = |title: &str, files: Vec<&str>, verified: bool| -> String {
+        let task = rt
+            .create_task(
+                TaskCreateInput {
+                    title: title.into(),
+                    directive: title.into(),
+                    project_id: Some(proj_id.clone()),
+                    creator_id: Some(explicit.clone()),
+                    agent_key: Some(implicit.clone()),
+                    initial_owner: Some(implicit.clone()),
+                    task_kind: Some(TaskKind::Coding),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let jp = rt.store.journal_path(&task.task_id);
+        rt.store
+            .append(
+                &jp,
+                "task.started",
+                BTreeMap::from([("owner".into(), json!(implicit))]),
+            )
+            .unwrap();
+        rt.store
+            .append(
+                &jp,
+                "tool.result",
+                BTreeMap::from([
+                    ("callId".into(), json!("c-edit")),
+                    ("name".into(), json!("edit_file")),
+                    ("ok".into(), json!(true)),
+                ]),
+            )
+            .unwrap();
+        if verified {
+            rt.store
+                .append(
+                    &jp,
+                    "tool.call",
+                    BTreeMap::from([
+                        ("callId".into(), json!("c-verify")),
+                        ("name".into(), json!("exec_command")),
+                        ("arguments".into(), json!({ "command": "cargo test -p ha-runtime" })),
+                    ]),
+                )
+                .unwrap();
+            rt.store
+                .append(
+                    &jp,
+                    "tool.result",
+                    BTreeMap::from([
+                        ("callId".into(), json!("c-verify")),
+                        ("name".into(), json!("exec_command")),
+                        ("ok".into(), json!(true)),
+                    ]),
+                )
+                .unwrap();
+        }
+        let fc_json: Vec<Value> = files
+            .into_iter()
+            .map(|p| json!({ "path": p, "added": 5, "removed": 1 }))
+            .collect();
+        rt.store
+            .append(
+                &jp,
+                "checkpoint",
+                BTreeMap::from([
+                    ("checkpointId".into(), json!(format!("ckpt-{}", task.task_id))),
+                    ("outcome".into(), json!("succeeded")),
+                    ("summary".into(), json!("done")),
+                    ("compressed".into(), json!({ "summary": "done", "fileChanges": fc_json })),
+                ]),
+            )
+            .unwrap();
+        rt.store
+            .append(
+                &jp,
+                "task.updated",
+                BTreeMap::from([
+                    ("deliveryVersion".into(), json!(1)),
+                    ("deliveryOutcome".into(), json!("verified_delivered")),
+                ]),
+            )
+            .unwrap();
+        task.task_id
+    };
+
+    let routine_tid = create_eng_task(
+        "Routine 4-file edit",
+        vec!["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"],
+        false,
+    );
+    let l2_tid = create_eng_task("L2 store edit", vec!["crates/ha-store/src/lib.rs"], true);
+
+    let rt_rehydrated = KernelRuntime::new(
+        resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(root.0.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        })),
+        false,
+    );
+
+    let routine_verdict = rt_rehydrated.evaluate_task_delivery_acceptance(
+        &routine_tid,
+        AcceptanceConsumer::TaskCloseSucceeded,
+        Some(DeliveryOutcome::VerifiedDelivered),
+    );
+    assert!(
+        routine_verdict.is_allowed(),
+        "routine non-high-risk 4-file edit must close without Reviewer: {routine_verdict:?}"
+    );
+
+    let l2_verdict = rt_rehydrated.evaluate_task_delivery_acceptance(
+        &l2_tid,
+        AcceptanceConsumer::TaskCloseSucceeded,
+        Some(DeliveryOutcome::VerifiedDelivered),
+    );
+    assert!(
+        matches!(
+            l2_verdict,
+            EngineeringDeliveryAcceptanceVerdict::Deny {
+                kind: EngineeringAcceptanceFailureKind::MissingReceipt,
+                ..
+            }
+        ),
+        "L2 high-risk file must still require ReviewReceipt: {l2_verdict:?}"
     );
 }

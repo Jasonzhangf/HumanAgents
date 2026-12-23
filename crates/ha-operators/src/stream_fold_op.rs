@@ -624,15 +624,9 @@ pub struct DelegatedTurnReturnRecoveryRule {
 }
 
 /// @table:decisions object=DelegatedTurnReturnRecovery module=stream_fold_op
-/// Resumes a delegated agent in-place (preserving conversation context) when it fails ONLY due
-/// to a missing/invalid submission contract (e.g., Reviewer omitted verdict/report) within the
-/// bounded `MAX_DELEGATED_SELF_REPAIR_ATTEMPTS` budget, avoiding costly full re-dispatches.
+/// Always fails explicitly on delegated turn-return contract errors instead of silently
+/// re-enqueueing the model for automatic self-repair loops.
 pub const DELEGATED_TURN_RETURN_RECOVERY_TABLE: &[DelegatedTurnReturnRecoveryRule] = &[
-    DelegatedTurnReturnRecoveryRule {
-        is_contract_error: Some(true),
-        within_repair_budget: Some(true),
-        action: DelegatedTurnReturnRecoveryAction::ResumeInPlaceWithRepairNudge,
-    },
     DelegatedTurnReturnRecoveryRule {
         is_contract_error: None,
         within_repair_budget: None,
@@ -770,14 +764,14 @@ mod tests {
                 is_contract_error: true,
                 prior_self_repair_count: 0,
             }),
-            DelegatedTurnReturnRecoveryAction::ResumeInPlaceWithRepairNudge
+            DelegatedTurnReturnRecoveryAction::FailExplicitly
         );
         assert_eq!(
             evaluate_delegated_turn_return_recovery(DelegatedTurnReturnRecoveryFacts {
                 is_contract_error: true,
                 prior_self_repair_count: MAX_DELEGATED_SELF_REPAIR_ATTEMPTS - 1,
             }),
-            DelegatedTurnReturnRecoveryAction::ResumeInPlaceWithRepairNudge
+            DelegatedTurnReturnRecoveryAction::FailExplicitly
         );
         assert_eq!(
             evaluate_delegated_turn_return_recovery(DelegatedTurnReturnRecoveryFacts {

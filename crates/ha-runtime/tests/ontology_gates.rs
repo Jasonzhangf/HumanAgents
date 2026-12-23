@@ -761,7 +761,7 @@ async fn gate_cross_project_explicit_encapsulation_and_ticket_lifecycle() {
                 initial_owner: Some(proj_b_implicit.clone()),
                 agent_key: Some(proj_b_implicit.clone()),
                 task_kind: Some(ha_types::TaskKind::Debug),
-                write_scope: vec!["src/lib.rs".into()],
+                write_scope: vec!["crates/ha-store/src/lib.rs".into()],
                 ..Default::default()
             },
             false,
@@ -1481,7 +1481,7 @@ async fn gate_ontology_anti_pingpong_circuit_breaker_and_ask_custom_option() {
             .unwrap();
         assert!(r.ok);
         if idx == 7 {
-            assert!(r.output.contains("managerAdvisory"), "repeated zero-progress bounces should emit non-blocking managerAdvisory, got: {}", r.output);
+            assert!(!r.output.contains("managerAdvisory"), "ablated unproductive handoff journal replay must not emit managerAdvisory, got: {}", r.output);
         }
     }
     let after_h7 = rt.get_task(&t.snapshot.task_id).unwrap().snapshot;
@@ -2409,7 +2409,7 @@ fn gate_implicit_role_contract_and_skill_filtering_follow_native_execution() {
         "swarm.spawn(role=\"worker\"",
         "same Git worktree",
         "Never force a serial single-pipe funnel",
-        "Keep required independent engineering review",
+        "Routine non-high-risk changes (`L0`) close directly after verification",
         "Mid-Flight Change Ladder",
         "swarm.rewire",
         "swarm.stop",
@@ -4504,7 +4504,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
                 initial_owner: Some(implicit_key.clone()),
                 agent_key: Some(implicit_key.clone()),
                 task_kind: Some(ha_types::TaskKind::Debug),
-                write_scope: vec!["src/lib.rs".into()],
+                write_scope: vec!["crates/ha-store/src/lib.rs".into()],
                 ..Default::default()
             },
             false,
@@ -4523,7 +4523,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
     );
 
     let fc = vec![ha_types::FileChangeRecord {
-        path: "src/lib.rs".into(),
+        path: "crates/ha-store/src/lib.rs".into(),
         added: 4,
         removed: 1,
         diff: None,
@@ -4533,7 +4533,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
         .create_task(
             TaskCreateInput {
                 title: "Worker round 1".into(),
-                directive: "Edit src/lib.rs".into(),
+                directive: "Edit crates/ha-store/src/lib.rs".into(),
                 project_id: Some(proj_id.clone()),
                 parent_task_id: Some(eng_task.task_id.clone()),
                 bug_ids: vec![bug.bug_id.clone()],
@@ -4541,7 +4541,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
                 initial_owner: Some(implicit_key.clone()),
                 agent_key: Some(implicit_key.clone()),
                 subagent_role: Some(ha_types::SubagentRole::Worker),
-                write_scope: vec!["src/lib.rs".into()],
+                write_scope: vec!["crates/ha-store/src/lib.rs".into()],
                 ..Default::default()
             },
             false,
@@ -4559,7 +4559,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
                 name: "turn.end".into(),
                 arguments: [
                     ("outcome".into(), serde_json::json!("succeeded")),
-                    ("summary".into(), serde_json::json!("Edited src/lib.rs v1")),
+                    ("summary".into(), serde_json::json!("Edited crates/ha-store/src/lib.rs v1")),
                 ]
                 .into_iter()
                 .collect(),
@@ -4621,7 +4621,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
                     ("title".into(), serde_json::json!("Review v1")),
                     (
                         "content".into(),
-                        serde_json::json!("# Independent Review v1\n\n- Checked `src/lib.rs`\n- Gate 1 Result Correctness: PASS (cargo test ok)\n- Gate 2 Plan Conformance: PASS\n- Verdict: ok\n"),
+                        serde_json::json!("# Independent Review v1\n\n- Checked `crates/ha-store/src/lib.rs`\n- Gate 1 Result Correctness: PASS (cargo test ok)\n- Gate 2 Plan Conformance: PASS\n- Verdict: ok\n"),
                     ),
                 ]
                 .into_iter()
@@ -4670,14 +4670,14 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
         .create_task(
             TaskCreateInput {
                 title: "Worker round 2".into(),
-                directive: "Edit src/lib.rs v2".into(),
+                directive: "Edit crates/ha-store/src/lib.rs v2".into(),
                 project_id: Some(proj_id.clone()),
                 parent_task_id: Some(eng_task.task_id.clone()),
                 creator_id: Some(implicit_key.clone()),
                 initial_owner: Some(implicit_key.clone()),
                 agent_key: Some(implicit_key.clone()),
                 subagent_role: Some(ha_types::SubagentRole::Worker),
-                write_scope: vec!["src/lib.rs".into()],
+                write_scope: vec!["crates/ha-store/src/lib.rs".into()],
                 ..Default::default()
             },
             false,
@@ -4695,7 +4695,7 @@ async fn gate_direction_b_ticketless_review_version_outcomes_fifo_and_chat_isola
                 name: "turn.end".into(),
                 arguments: [
                     ("outcome".into(), serde_json::json!("succeeded")),
-                    ("summary".into(), serde_json::json!("Edited src/lib.rs v2")),
+                    ("summary".into(), serde_json::json!("Edited crates/ha-store/src/lib.rs v2")),
                 ]
                 .into_iter()
                 .collect(),
@@ -4932,7 +4932,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
                 project_id: Some(bug.project_id.clone()),
                 task_kind: Some(ha_types::TaskKind::Debug),
                 canonical_dispatch_kind: Some("debug".into()),
-                write_scope: vec!["src/reopen_fix.rs".into()],
+                write_scope: vec!["crates/ha-store/src/reopen_fix.rs".into()],
                 creator_id: Some("user".into()),
                 agent_key: Some("gp-mvp:implicit".into()),
                 initial_owner: Some("gp-mvp:implicit".into()),
@@ -5007,7 +5007,7 @@ async fn gate_bug_reopen_clears_stale_resolution_and_zombie_reject_never_reverts
                 project_id: Some(bug.project_id.clone()),
                 task_kind: Some(ha_types::TaskKind::Debug),
                 canonical_dispatch_kind: Some("debug".into()),
-                write_scope: vec!["src/reopen_fix.rs".into()],
+                write_scope: vec!["crates/ha-store/src/reopen_fix.rs".into()],
                 creator_id: Some("user".into()),
                 agent_key: Some("gp-mvp:implicit".into()),
                 initial_owner: Some("gp-mvp:implicit".into()),
@@ -5778,7 +5778,7 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
                 initial_owner: Some(implicit_key.clone()),
                 agent_key: Some(implicit_key.clone()),
                 subagent_role: Some(ha_types::SubagentRole::Worker),
-                write_scope: vec!["src/lib.rs".into()],
+                write_scope: vec!["crates/ha-store/src/lib.rs".into()],
                 ..Default::default()
             },
             false,
@@ -5787,7 +5787,7 @@ async fn p1_deterministic_user_fifo_write_failure_restart_concurrent_flush_and_l
         .unwrap()
         .snapshot;
     let fc = vec![ha_types::FileChangeRecord {
-        path: "src/lib.rs".into(),
+        path: "crates/ha-store/src/lib.rs".into(),
         added: 2,
         removed: 0,
         diff: None,

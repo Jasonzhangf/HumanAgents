@@ -123,17 +123,46 @@ impl KernelRuntime {
             }
             loop {
                 let low_power = rt.power_mode_config().enabled;
-                let has_active = !rt.read_state().active.is_empty();
-                let wait_secs = if low_power && !has_active { 120 } else { 30 };
+                let (has_active, has_live_non_closed) = {
+                    let st = rt.read_state();
+                    let active = !st.active.is_empty();
+                    let live = st.tasks.values().any(|t| {
+                        !t.archived
+                            && t.stage != Some(TaskStage::Closed)
+                            && !t.status.is_terminal()
+                    });
+                    (active, live)
+                };
+                let wait_secs = if !has_active && !has_live_non_closed {
+                    120
+                } else if low_power && !has_active {
+                    120
+                } else {
+                    30
+                };
                 tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
-                drop(rt.detect_stalled_active_tasks(threshold_secs));
-                drop(rt.detect_zombie_lifecycle_tasks_at_with_human_timeouts(
-                    threshold_secs,
-                    human_wait_ceo_timeout_secs,
-                    human_wait_ceo_second_timeout_secs,
-                    chrono::Utc::now(),
-                ));
-                drop(rt.inspect_task_anomalies());
+                let (has_active, has_live_non_closed) = {
+                    let st = rt.read_state();
+                    let active = !st.active.is_empty();
+                    let live = st.tasks.values().any(|t| {
+                        !t.archived
+                            && t.stage != Some(TaskStage::Closed)
+                            && !t.status.is_terminal()
+                    });
+                    (active, live)
+                };
+                if has_active {
+                    drop(rt.detect_stalled_active_tasks(threshold_secs));
+                }
+                if has_active || has_live_non_closed {
+                    drop(rt.detect_zombie_lifecycle_tasks_at_with_human_timeouts(
+                        threshold_secs,
+                        human_wait_ceo_timeout_secs,
+                        human_wait_ceo_second_timeout_secs,
+                        chrono::Utc::now(),
+                    ));
+                    drop(rt.inspect_task_anomalies());
+                }
             }
         });
     }

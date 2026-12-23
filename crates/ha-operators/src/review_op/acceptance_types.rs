@@ -148,8 +148,8 @@ pub struct ReviewTierPolicyRule {
 
 // Single authoritative risk-based review tier classifier:
 // - High-risk surfaces (chips, rule tables, store, security/auth/permission, cross-machine/OTA, Cargo/build) -> L2MandatoryFull
-// - <= 3 non-high-risk docs/minor config OR mechanically verified code files -> L0MechanicalExempt
-// - Missing paths, >3 files, or unverified non-doc changes -> L1ConsolidatedRoot
+// - Routine non-high-risk changes with recorded paths -> L0MechanicalExempt (closes directly without mandatory Reviewer)
+// - Missing recorded paths -> L1ConsolidatedRoot
 // @table:decisions object=ReviewTierPolicy module=review_op
 pub const REVIEW_TIER_POLICY_TABLE: &[ReviewTierPolicyRule] = &[
     ReviewTierPolicyRule {
@@ -163,17 +163,9 @@ pub const REVIEW_TIER_POLICY_TABLE: &[ReviewTierPolicyRule] = &[
     ReviewTierPolicyRule {
         touches_high_risk_surface: Some(false),
         has_recorded_paths: Some(true),
-        is_docs_or_config_only: Some(true),
-        changed_file_count_le_3: Some(true),
+        is_docs_or_config_only: None,
+        changed_file_count_le_3: None,
         has_mechanical_verification: None,
-        tier: ReviewTier::L0MechanicalExempt,
-    },
-    ReviewTierPolicyRule {
-        touches_high_risk_surface: Some(false),
-        has_recorded_paths: Some(true),
-        is_docs_or_config_only: Some(false),
-        changed_file_count_le_3: Some(true),
-        has_mechanical_verification: Some(true),
         tier: ReviewTier::L0MechanicalExempt,
     },
     ReviewTierPolicyRule {
@@ -182,22 +174,6 @@ pub const REVIEW_TIER_POLICY_TABLE: &[ReviewTierPolicyRule] = &[
         is_docs_or_config_only: None,
         changed_file_count_le_3: None,
         has_mechanical_verification: None,
-        tier: ReviewTier::L1ConsolidatedRoot,
-    },
-    ReviewTierPolicyRule {
-        touches_high_risk_surface: Some(false),
-        has_recorded_paths: Some(true),
-        is_docs_or_config_only: None,
-        changed_file_count_le_3: Some(false),
-        has_mechanical_verification: None,
-        tier: ReviewTier::L1ConsolidatedRoot,
-    },
-    ReviewTierPolicyRule {
-        touches_high_risk_surface: Some(false),
-        has_recorded_paths: Some(true),
-        is_docs_or_config_only: Some(false),
-        changed_file_count_le_3: Some(true),
-        has_mechanical_verification: Some(false),
         tier: ReviewTier::L1ConsolidatedRoot,
     },
 ];

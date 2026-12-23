@@ -1,0 +1,74 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/refactor-ablate-review-gate-self-repair-watchdog-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1222-ABLATE-REVIEW-GATE-SELF-REPAIR-AND-HANDOFF-BLOAT",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "appsdk/chip-change-receipt-ablate-review-gate-self-repair-watchdog-20261222.json",
+    "crates/ha-config/prompts/items/role_implicit.md",
+    "crates/ha-operators/src/review_op/acceptance_types.rs",
+    "crates/ha-operators/src/review_op/tests.rs",
+    "crates/ha-operators/src/stream_fold_op.rs",
+    "crates/ha-operators/src/subjects/s5_close_turn_execution_plan.rs",
+    "crates/ha-runtime/src/dispatch/task/mutate.rs",
+    "crates/ha-runtime/src/patrol_timer_runtime/watchdog/mod.rs",
+    "crates/ha-runtime/src/review_gate.rs",
+    "crates/ha-runtime/src/turn_loop/finalize.rs",
+    "crates/ha-runtime/src/turn_loop/stream/backend_dispatch.rs",
+    "crates/ha-runtime/tests/ontology_gates.rs",
+    "crates/ha-runtime/tests/review_handoff_blackbox.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators --lib routine_non_high_risk_changes_are_l0_exempt_and_self_repair_fails_explicitly",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest review_op::tests::routine_non_high_risk_changes_are_l0_exempt_and_self_repair_fails_explicitly ... FAILED\n\nfailures:\n\n---- review_op::tests::routine_non_high_risk_changes_are_l0_exempt_and_self_repair_fails_explicitly stdout ----\n\nthread 'review_op::tests::routine_non_high_risk_changes_are_l0_exempt_and_self_repair_fails_explicitly' (78323927) panicked at crates/ha-operators/src/review_op/tests.rs:764:9:\nassertion `left == right` failed\n  left: L1ConsolidatedRoot\n right: L0MechanicalExempt\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    review_op::tests::routine_non_high_risk_changes_are_l0_exempt_and_self_repair_fails_explicitly\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 548 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-compile-gate v0.1.0 (/Volumes/extension/worktrees/humanagent/refactor-ablate-review-gate-self-repair-watchdog-20261222/crates/ha-compile-gate)\n   Compiling ha-types v0.1.0 (/Volumes/extension/worktrees/humanagent/refactor-ablate-review-gate-self-repair-watchdog-20261222/crates/ha-types)\n   Compiling ha-config v0.1.0 (/Volumes/extension/worktrees/humanagent/refactor-ablate-review-gate-self-repair-watchdog-20261222/crates/ha-config)\n   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/refactor-ablate-review-gate-self-repair-watchdog-20261222/crates/ha-operators)\n   Compiling ha-store v0.1.0 (/Volumes/extension/worktrees/humanagent/refactor-ablate-review-gate-self-repair-watchdog-20261222/crates/ha-store)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 43.94s\n     Running unittests src/lib.rs (/Volumes/Intel/cargo-target/debug/deps/ha_operators-1f720a761b1705c8)\nerror: test failed, to rerun pass `-p ha-operators --lib`\n",
+    "ran_at": "2026-12-23T07:23:52Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test review_handoff_blackbox routine_non_high_risk_multi_file_edit_closes_without_reviewer_while_l2_still_requires_receipt",
+    "exit_code": 101,
+    "stdout_tail": "kind: MissingReceipt, reason: \"[错误码 HA-ERR-GATE-006 · 结案验收门禁拒绝（缺失独立 Review 回执）] 代码/调试交付在结案出口（ticket.resolve / task.close）缺少独立只读 Reviewer 的 ReviewReceipt(verdict=\\\"ok\\\") 与独立 .md 审查报告路径（详情：[验收门禁拒绝] 当前阶段：待验收交付。`任务 `task-a684b120`` 属于需要独立审查的工程交付，缺失必填验收证据：`ReviewReceipt(verdict=\\\"ok\\\")` 与独立 `.md` 审查报告。\\n可选下一步：\\n1. 正常交付：由 Implicit 调用 `task.create(subagentRole=\\\"reviewer\\\", title=\\\"...\\\", directive=\\\"...\\\")`（无需创建内部 Review Ticket），由独立 Reviewer 调用 `review.write_report` 写入 `.md` 报告并 `turn.end(outcome=\\\"succeeded\\\", verdict=\\\"ok\\\", reportPath=\\\"...\\\", summary=\\\"...\\\")`；\\n2. 退回/作废：改用 `ticket.reject(reason=\\\"...\\\")` 或 `task.close(outcome=\\\"stopped\\\", summary=\\\"...\\\")`。\\n（详见内置 Skill `internal-collaboration-ticket`））| 允许的下一步：请先调用 swarm.spawn(role=\\\"reviewer\\\", ...) 派发独立只读 Reviewer 执行 review.write_report + turn.end(verdict=\\\"ok\\\", reportPath=\\\"...\\\") 生成回执；若已达 10 轮审查打回无法收敛，请调用 ticket.reject 或 ask.user 交由上游/人类裁决\" }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    routine_non_high_risk_multi_file_edit_closes_without_reviewer_while_l2_still_requires_receipt\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.06s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/refactor-ablate-review-gate-self-repair-watchdog-20261222/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/refactor-ablate-review-gate-self-repair-watchdog-20261222/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 33.38s\n     Running tests/review_handoff_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/review_handoff_blackbox-481e19d0d67a3b5d)\nerror: test failed, to rerun pass `-p ha-runtime --test review_handoff_blackbox`\n",
+    "ran_at": "2026-12-23T07:24:27Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators --lib routine_non_high_risk_changes_are_l0_exempt_and_self_repair_fails_explicitly",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest review_op::tests::routine_non_high_risk_changes_are_l0_exempt_and_self_repair_fails_explicitly ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 548 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s\n     Running unittests src/lib.rs (/Volumes/Intel/cargo-target/debug/deps/ha_operators-1f720a761b1705c8)\n",
+    "ran_at": "2026-12-23T07:28:55Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test review_handoff_blackbox routine_non_high_risk_multi_file_edit_closes_without_reviewer_while_l2_still_requires_receipt",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest routine_non_high_risk_multi_file_edit_closes_without_reviewer_while_l2_still_requires_receipt ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.05s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s\n     Running tests/review_handoff_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/review_handoff_blackbox-481e19d0d67a3b5d)\n",
+    "ran_at": "2026-12-23T07:28:55Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 647,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T07:28:58Z",
+  "bug_bound_at": "2026-12-23T07:24:27Z",
+  "verified_at": "2026-12-23T07:28:58Z"
+}

@@ -65,7 +65,7 @@ use ha_operators::subjects::s5_terminal_review_plan::{
     DEFAULT_TERMINAL_REVIEW_POLICY_TABLE,
 };
 use ha_operators::subjects::s5_turn_settlement::{
-    evaluate_ticket_delivery_outcome_pure, evaluate_unproductive_handoff_advisory_from_events,
+    evaluate_ticket_delivery_outcome_pure,
     resolve_ticket_wire_review_policy, s5_ownership_return_settlement,
     validate_resumed_review_return_event, AdmittedOwnershipReturnSettlement,
     OwnershipReturnContext, OwnershipReturnSettlementRequest,
@@ -1510,16 +1510,6 @@ impl KernelRuntime {
         if cancelled_any_exec {
             self.save_managed_exec_jobs();
         }
-    }
-
-    pub(crate) fn detect_unproductive_handoff_advisory(
-        &self,
-        task_id: &str,
-        from_owner: &str,
-        to_owner: &str,
-    ) -> Option<String> {
-        let entries = self.store.replay(&self.store.journal_path(task_id));
-        evaluate_unproductive_handoff_advisory_from_events(&entries, from_owner, to_owner)
     }
 
     pub(crate) fn project_exists(&self, project_id: &str) -> bool {

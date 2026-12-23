@@ -1035,7 +1035,7 @@ fn format_delegated_outcome_notice(
                         (),
                         |_| {
                             format!(
-                                "[子任务结果回报]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n交付结果：\n{}{}\n\n以上摘要、变更文件与验证回执已由内核内联，请直接决策下一步（如 L0 可直接收口、L1 等全部切片完再派 1 次汇总 Reviewer、L2 必派 Reviewer），无需重复调用 swarm.list / swarm.read / comm.inbox。",
+                                "[子任务结果回报]\n子任务「{}」（{}，执行方 {}）已进入「{}」状态。\n交付结果：\n{}{}\n\n以上摘要、变更文件与验证回执已由内核内联，请直接决策下一步（常规非高风险改动 L0 验证后直接收口，仅 L2 高风险改动或用户明确要求审查时才派 1 次独立 Reviewer），无需重复调用 swarm.list / swarm.read / comm.inbox。",
                                 ctx.task_title, ctx.task_id, ctx.holder, ctx.status_label, ctx.detail, inline_meta
                             )
                         },

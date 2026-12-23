@@ -186,7 +186,11 @@ impl KernelRuntime {
                     );
                 }
             }
-            self.maybe_handoff_dead_upstream_audit_cleanup(&snap);
+            if snap.dispatch_purpose.as_ref().is_some_and(|dp| {
+                dp.kind == ha_types::DispatchPurposeKind::DeadUpstreamAudit
+            }) {
+                self.maybe_handoff_dead_upstream_audit_cleanup(&snap);
+            }
             if snap.task_category == ha_types::TaskCategory::MemoryAudit
                 && snap.status == ha_types::TaskStatus::Succeeded
             {

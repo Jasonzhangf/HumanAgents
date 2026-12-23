@@ -1,104 +1,6 @@
 use super::*;
 
 impl KernelRuntime {
-    fn count_self_repair_submit_attempts(&self, task_id: &str) -> u32 {
-        self.store
-            .replay_fold(&self.store.journal_path(task_id), 0u32, |count, e| {
-                if e.kind == "task.input"
-                    && e.data.get("source").and_then(Value::as_str) == Some("self_repair_submit")
-                {
-                    *count = count.saturating_add(1);
-                }
-            })
-    }
-
-    fn try_resume_delegated_in_place_for_contract(
-        self: &Arc<Self>,
-        authorized: &TaskSnapshot,
-        err: &str,
-        text: &str,
-        process: &str,
-        changes: &[FileChangeRecord],
-    ) -> bool {
-        use ha_operators::stream_fold_op::{
-            build_delegated_repair_prompt, evaluate_delegated_turn_return_recovery,
-            is_delegated_contract_error, DelegatedTurnReturnRecoveryAction,
-            DelegatedTurnReturnRecoveryFacts, MAX_DELEGATED_SELF_REPAIR_ATTEMPTS,
-        };
-        let is_contract_error = is_delegated_contract_error(err);
-        let prior_self_repair_count = self.count_self_repair_submit_attempts(&authorized.task_id);
-        let action = evaluate_delegated_turn_return_recovery(DelegatedTurnReturnRecoveryFacts {
-            is_contract_error,
-            prior_self_repair_count,
-        });
-        if action != DelegatedTurnReturnRecoveryAction::ResumeInPlaceWithRepairNudge {
-            return false;
-        }
-        let id = &authorized.task_id;
-        let summary: String = text.chars().take(240).collect();
-        let next_attempt = prior_self_repair_count + 1;
-        let ckpt_res = self.store.with_task_journal(id, |journal| {
-            ha_operators::checkpoint_op::commit_checkpoint_with_task_status(
-                journal,
-                id,
-                CommitCheckpointInput {
-                    outcome: "succeeded".into(),
-                    summary: format!(
-                        "[契约补交续推 #{next_attempt}/{MAX_DELEGATED_SELF_REPAIR_ATTEMPTS}] {summary}"
-                    ),
-                    turn_count: authorized.turn_count,
-                    compressed: Some(CompressedCheckpoint {
-                        summary: summary.clone(),
-                        purpose: Some(authorized.title.clone()),
-                        process: Some(process.into()),
-                        result: Some(text.into()),
-                        key_facts: Vec::new(),
-                        artifacts: Vec::new(),
-                        file_changes: changes.to_vec(),
-                    }),
-                    recovery_state: None,
-                },
-                Some(ha_types::TaskStatus::Queued),
-            )
-        });
-        if let Err(e) = ckpt_res.and_then(|r| r) {
-            eprintln!("[backend_dispatch] failed intermediate checkpoint before self-repair {id}: {e}");
-            return false;
-        }
-        let repair_prompt =
-            build_delegated_repair_prompt(authorized.subagent_role, next_attempt, err);
-        if let Err(e) = self.record_task_input(
-            id,
-            &repair_prompt,
-            "self_repair_submit",
-            None,
-            &[],
-            false,
-        ) {
-            eprintln!("[backend_dispatch] failed recording self_repair_submit for {id}: {e}");
-            return false;
-        }
-        if let Some(rebuilt) = self.store.rebuild_task_snapshot(id) {
-            self.write_state().tasks.insert(id.clone(), rebuilt);
-        }
-        self.broadcast_update(
-            "task.updated",
-            json!({
-                "taskId": id,
-                "selfRepairRetry": true,
-                "selfRepairAttempt": next_attempt,
-            }),
-        );
-        if !self.defer_requeue_if_active(id) {
-            if let Err(err) = self.enqueue(id) {
-                eprintln!(
-                    "[ha-runtime][turn] failed to re-enqueue task {id} for self-repair retry: {err}"
-                );
-            }
-        }
-        true
-    }
-
     pub(super) fn execute_turn_output(
         self: &Arc<Self>,
         snap: &TaskSnapshot,
@@ -139,11 +41,7 @@ impl KernelRuntime {
                 if let Err(err) = self.finish_delegated_turn(
                     &authorized, holder, &summary, text, process, changes,
                 ) {
-                    if !self.try_resume_delegated_in_place_for_contract(
-                        &authorized, &err, text, process, changes,
-                    ) {
-                        report(Running(&authorized), "turn.return_failed", &err);
-                    }
+                    report(Running(&authorized), "turn.return_failed", &err);
                 }
                 return;
             }
