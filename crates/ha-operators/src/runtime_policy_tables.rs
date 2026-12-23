@@ -927,6 +927,8 @@ struct HotOverrideKindRule {
     kind: HotOverrideKind,
     wire: &'static str,
     dir_name: &'static str,
+    active_filename: &'static str,
+    source_hint: &'static str,
     aliases: &'static [&'static str],
 }
 
@@ -936,18 +938,24 @@ const HOT_OVERRIDE_KIND_TABLE: &[HotOverrideKindRule] = &[
         kind: HotOverrideKind::Skill,
         wire: "skill",
         dir_name: "skills",
+        active_filename: "SKILL.md",
+        source_hint: "crates/ha-config/skills/{id}/SKILL.md",
         aliases: &["skill", "skills"],
     },
     HotOverrideKindRule {
         kind: HotOverrideKind::Prompt,
         wire: "prompt",
         dir_name: "prompts",
+        active_filename: "prompt.md",
+        source_hint: "crates/ha-config/prompts/items/role_{id}.md",
         aliases: &["prompt", "prompts"],
     },
     HotOverrideKindRule {
         kind: HotOverrideKind::Tool,
         wire: "tool",
         dir_name: "tools",
+        active_filename: "manifest.json",
+        source_hint: "crates/ha-runtime/src/dispatch/ (handler for `{id}`)",
         aliases: &["tool", "tools"],
     },
 ];
@@ -964,6 +972,14 @@ pub fn hot_override_kind_wire(kind: HotOverrideKind) -> &'static str {
 
 pub fn hot_override_kind_dir_name(kind: HotOverrideKind) -> &'static str {
     hot_override_kind_rule(kind).dir_name
+}
+
+pub fn hot_override_kind_active_filename(kind: HotOverrideKind) -> &'static str {
+    hot_override_kind_rule(kind).active_filename
+}
+
+pub fn hot_override_builtin_source_hint(kind: HotOverrideKind, id: &str) -> String {
+    hot_override_kind_rule(kind).source_hint.replace("{id}", id)
 }
 
 pub fn parse_hot_override_kind(raw: &str) -> Option<HotOverrideKind> {

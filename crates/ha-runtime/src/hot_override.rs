@@ -15,6 +15,9 @@ use ha_operators::fsm::{
     DEFAULT_WATCH_TARGET_SUCCESS_RATE_PCT, MAX_HOT_OVERRIDE_CONTENT_BYTES,
     MAX_HOT_OVERRIDE_TEST_BYTES,
 };
+use ha_operators::runtime_policy_tables::{
+    hot_override_builtin_source_hint, hot_override_kind_active_filename,
+};
 use ha_operators::task_ops::TaskCreateInput;
 use ha_types::{SubagentRole, ToolCall};
 use std::sync::Arc;
@@ -168,11 +171,7 @@ fn run_script_with_timeout(
 }
 
 fn builtin_source_hint(kind: HotOverrideKind, id: &str) -> String {
-    match kind {
-        HotOverrideKind::Skill => format!("crates/ha-config/skills/{id}/SKILL.md"),
-        HotOverrideKind::Prompt => format!("crates/ha-config/prompts/items/role_{id}.md"),
-        HotOverrideKind::Tool => format!("crates/ha-runtime/src/dispatch/ (handler for `{id}`)"),
-    }
+    hot_override_builtin_source_hint(kind, id)
 }
 
 fn read_builtin_content_for_diff(data_root: &Path, kind: HotOverrideKind, id: &str) -> Option<String> {
@@ -1523,11 +1522,8 @@ impl KernelRuntime {
         let key = HotOverrideEntryState::asset_key(kind, id);
         let entry = reg.entries.get(&key);
         let asset_dir = self.hot_override_asset_dir(kind, id)?;
-        let active_content = match kind {
-            HotOverrideKind::Skill => fs::read_to_string(asset_dir.join("SKILL.md")).ok(),
-            HotOverrideKind::Prompt => fs::read_to_string(asset_dir.join("prompt.md")).ok(),
-            HotOverrideKind::Tool => fs::read_to_string(asset_dir.join("manifest.json")).ok(),
-        };
+        let active_content =
+            fs::read_to_string(asset_dir.join(hot_override_kind_active_filename(kind))).ok();
         let builtin_content = read_builtin_content_for_diff(self.config.data_root.as_path(), kind, id);
         let since_ms = now_epoch_ms().saturating_sub(since_hours.saturating_mul(3_600_000));
         let records = self.load_telemetry_records().unwrap_or_default();
@@ -1713,11 +1709,8 @@ impl KernelRuntime {
                 let reg = self.load_hot_override_registry()?;
                 let key = HotOverrideEntryState::asset_key(kind, &id);
                 let asset_dir = self.hot_override_asset_dir(kind, &id)?;
-                let content = match kind {
-                    HotOverrideKind::Skill => fs::read_to_string(asset_dir.join("SKILL.md")).ok(),
-                    HotOverrideKind::Prompt => fs::read_to_string(asset_dir.join("prompt.md")).ok(),
-                    HotOverrideKind::Tool => fs::read_to_string(asset_dir.join("manifest.json")).ok(),
-                };
+                let content =
+                    fs::read_to_string(asset_dir.join(hot_override_kind_active_filename(kind))).ok();
                 Ok(json!({
                     "ok": true,
                     "assetKey": key,
