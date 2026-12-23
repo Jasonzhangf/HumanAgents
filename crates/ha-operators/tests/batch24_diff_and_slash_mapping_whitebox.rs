@@ -1,20 +1,19 @@
-use ha_operators::checkpoint_tree_op::workspace_diff_status_for;
 use ha_operators::intake_op::{
     session_slash_command_rule_for_chat, session_slash_command_rule_for_session,
     SessionSlashCommandKind,
 };
 use ha_operators::qqbot_op::{qqbot_slash_command_for_kind, QqSlashCommandKind};
 use ha_types::{ChatSlashCommandKind, QqbotSlashCommand};
-use pipeline_runtime::operators::fold::KeyedDiffKind;
+use pipeline_runtime::operators::fold::{keyed_diff_status_letter, KeyedDiffKind};
 
 #[test]
 fn batch24_workspace_diff_status_mapping_is_table_driven() {
-    assert_eq!(workspace_diff_status_for(KeyedDiffKind::Removed, false), "R");
-    assert_eq!(workspace_diff_status_for(KeyedDiffKind::Removed, true), "R");
-    assert_eq!(workspace_diff_status_for(KeyedDiffKind::Added, false), "A");
-    assert_eq!(workspace_diff_status_for(KeyedDiffKind::Added, true), "D");
-    assert_eq!(workspace_diff_status_for(KeyedDiffKind::Modified, false), "M");
-    assert_eq!(workspace_diff_status_for(KeyedDiffKind::Modified, true), "D");
+    assert_eq!(keyed_diff_status_letter(KeyedDiffKind::Removed, false), Ok("R"));
+    assert_eq!(keyed_diff_status_letter(KeyedDiffKind::Removed, true), Ok("R"));
+    assert_eq!(keyed_diff_status_letter(KeyedDiffKind::Added, false), Ok("A"));
+    assert_eq!(keyed_diff_status_letter(KeyedDiffKind::Added, true), Ok("D"));
+    assert_eq!(keyed_diff_status_letter(KeyedDiffKind::Modified, false), Ok("M"));
+    assert_eq!(keyed_diff_status_letter(KeyedDiffKind::Modified, true), Ok("D"));
 }
 
 #[test]

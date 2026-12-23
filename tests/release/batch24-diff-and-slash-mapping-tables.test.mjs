@@ -12,10 +12,9 @@ test("batch 24: workspace diff status mapping is table-driven", () => {
     path.join(repoRoot, "crates/ha-operators/src/checkpoint_tree_op.rs"),
     "utf8",
   );
-  assert.match(checkpoint, /@table:decisions object=WorkspaceDiffStatusRule/);
-  assert.match(checkpoint, /WORKSPACE_DIFF_STATUS_TABLE/);
-  assert.match(checkpoint, /pub fn workspace_diff_status_for\(/);
-  assert.match(checkpoint, /workspace_diff_status_for\(entry\.kind, current_deleted\)/);
+  assert.match(checkpoint, /keyed_diff_status_letter\(\s*entry\.kind,\s*current_deleted,?\s*\)/s);
+  assert.doesNotMatch(checkpoint, /WORKSPACE_DIFF_STATUS_TABLE/);
+  assert.doesNotMatch(checkpoint, /@table:decisions object=WorkspaceDiffStatusRule/);
   assert.doesNotMatch(checkpoint, /KeyedDiffKind::Removed => "R"/);
   assert.doesNotMatch(checkpoint, /KeyedDiffKind::Added => current/);
 });
