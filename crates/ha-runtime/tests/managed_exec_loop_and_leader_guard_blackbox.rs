@@ -313,7 +313,8 @@ async fn turn_end_rejects_unread_managed_exec_feedback_and_parent_close_with_liv
             ]),
         )
         .expect("append inbox_presented");
-    rt.store
+    let exec_ev = rt
+        .store
         .append(
             &jpath,
             "task.input",
@@ -349,5 +350,45 @@ async fn turn_end_rejects_unread_managed_exec_feedback_and_parent_close_with_liv
         !end_res.ok,
         "turn.end must be rejected when unread managed_exec result arrived mid-step: {}",
         end_res.output
+    );
+
+    // Real runtime presentation receipt advances noticeSeq (leaving taskInputSeq=0) for live_delivery=false inputs.
+    rt.store
+        .append(
+            &jpath,
+            INBOX_PRESENTED,
+            BTreeMap::from([
+                ("holder".into(), json!(default_implicit_agent_for_project(&p1))),
+                ("taskInputSeq".into(), json!(0)),
+                ("noticeSeq".into(), json!(exec_ev.seq)),
+                ("commSeq".into(), json!(0)),
+                ("queued".into(), json!({})),
+            ]),
+        )
+        .expect("append inbox_presented advancing noticeSeq");
+
+    let worker_snap_after = rt.get_task(&worker_id).unwrap().snapshot;
+    let end_after_read = rt
+        .handle_kernel_tool(
+            &worker_id,
+            &worker_snap_after,
+            &worker_holder,
+            &mk_call(
+                "te-after-notice",
+                "turn.end",
+                BTreeMap::from([
+                    ("outcome".into(), json!("succeeded")),
+                    ("deliveryOutcome".into(), json!("executed_pending_review")),
+                    ("summary".into(), json!("已读取托管结果后正常交回")),
+                ]),
+            ),
+            &[],
+        )
+        .await
+        .expect("dispatch turn.end after noticeSeq presented");
+    assert!(
+        end_after_read.ok,
+        "turn.end must succeed after managed_exec result is presented via noticeSeq: {}",
+        end_after_read.output
     );
 }

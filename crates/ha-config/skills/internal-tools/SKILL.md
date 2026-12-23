@@ -13,7 +13,7 @@ description: HumanAgent 内置工具速查（代码检索、单轨异步 Shell�
 - `exec_command({ command, managed?, timeoutSecs?, wakePolicy? })`（`shell`）与 `remote.exec({ device, command, session?, cwd?, ttl?, useSudo?, timeoutSec?, managed?, wakePolicy?, purpose? })`：
   - 统一单轨引擎：`<= 5s` 内联同步返回；`> 5s`（或 `managed: true`）无损晋升后台 `ManagedExecJob` 返回 `jobId` 与生效/默认/最大超时（默认 `600s`，最大 `3600s`）。
   - 运行中可通过 `exec.set_timeout({ jobId, timeoutSecs })` 动态调整超时；超时中断回投后可通过 `exec.status({ jobId })`（同项目可见）查询状态与 `logTail` 闭环排查。
-  - 返回 `autoDetached: true` / `managed: true` 且无其他独立动作时，立刻 `turn.end(outcome="succeeded", ...)` 释放槽位等待中断唤醒；禁止同轮重复轮询 `exec.status` 或 `sleep`。
+  - 返回 `autoDetached: true` / `managed: true` 且无其他独立动作时，立刻 `turn.end(outcome="succeeded", deliveryOutcome="handed_off", summary="...")` 释放槽位等待中断唤醒（作业仍在跑时禁止传 `executed_pending_review`）；禁止同轮重复轮询 `exec.status` 或 `sleep`。
   - `wakePolicy="each"`（默认）有同任务兄弟命令在跑时启用 30s 合并窗，全部结束立刻唤醒；传 `wakePolicy="all"` 等整批完成。
 - 联网检索与浏览器：按需读取 `web-search` Skill（含本机探测策略与 `nn-browser` / `ego-browser` 用法）。
 
@@ -29,6 +29,7 @@ description: HumanAgent 内置工具速查（代码检索、单轨异步 Shell�
 - `file.deliver` / `file.hub` / `file.sync`（向手机/桌面投递文件、共享 File Hub、增量目录同步；详情见独立 `zterm-file-delivery` Skill）
 - `patrol.create` / `patrol.list` / `patrol.update` / `patrol.silence` / `patrol.delete` / `patrol.trigger`（仅 `global:patrol` 持久化巡检，与串行 `global:memory` 共享低优先后台槽位）
 - `browser.nodes()` / `browser.op(...)` / `browser.takeover(...)` / `vault.request_credential(...)`
+- 内置原生 macOS 桌面 CUA（`cua.op` / `cua.batch` / `cua.reset`）：归属冷工具组 `edge`，仅向执行 Worker 与 TechMaster 开放；Explicit / Implicit 自己不可见、不可直调，需要桌面感知、截图、AX 树查看或原生 GUI 操作时派发给 Worker 执行。
 
 ## 4. 任务、Ticket、Bug、定时与人类交互
 - `scope.status()` / `board.read()` / `session.list()` / `task.inspect({ taskId })` / `comm.send` / `comm.inbox`

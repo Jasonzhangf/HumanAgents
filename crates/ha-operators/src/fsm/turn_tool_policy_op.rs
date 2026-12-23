@@ -269,6 +269,11 @@ pub fn unwrap_meta_tool_call(call: &ToolCall) -> Result<ToolCall, ToolResult> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| denied_result(call, "tool.call requires a non-empty string `name`"))?;
+    let target = target
+        .split_once(':')
+        .filter(|(grp, rest)| !rest.is_empty() && ha_config::lookup_tool_group_by_code(grp).is_some())
+        .map(|(_, rest)| rest)
+        .unwrap_or(target);
     let Some(()) = (target != "tool.call").then_some(()) else {
         return Err(denied_result(call, "recursive `tool.call` is forbidden"));
     };
@@ -959,6 +964,50 @@ mod tests {
             call_id: "m4".into(),
             name: "tool.call".into(),
             arguments: bad_args,
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn unwrap_meta_tool_call_normalizes_known_tool_group_prefix() {
+        let mut ws_args = BTreeMap::new();
+        ws_args.insert("name".into(), json!("workspace:exec.status"));
+        ws_args.insert("arguments".into(), json!({ "jobId": "exec-1" }));
+        let unwrapped_ws = unwrap_meta_tool_call(&ToolCall {
+            call_id: "p1".into(),
+            name: "tool.call".into(),
+            arguments: ws_args,
+        })
+        .expect("workspace prefix should unwrap");
+        assert_eq!(unwrapped_ws.name, "exec.status");
+
+        let mut ap_args = BTreeMap::new();
+        ap_args.insert("name".into(), json!("approval:ask.agent"));
+        ap_args.insert("arguments".into(), json!({ "question": "ok?" }));
+        let unwrapped_ap = unwrap_meta_tool_call(&ToolCall {
+            call_id: "p2".into(),
+            name: "tool.call".into(),
+            arguments: ap_args,
+        })
+        .expect("approval prefix should unwrap");
+        assert_eq!(unwrapped_ap.name, "ask.agent");
+
+        let mut unknown_args = BTreeMap::new();
+        unknown_args.insert("name".into(), json!("bogus:foo"));
+        let unwrapped_unknown = unwrap_meta_tool_call(&ToolCall {
+            call_id: "p3".into(),
+            name: "tool.call".into(),
+            arguments: unknown_args,
+        })
+        .expect("unknown prefix stays unchanged for downstream denial");
+        assert_eq!(unwrapped_unknown.name, "bogus:foo");
+
+        let mut rec_args = BTreeMap::new();
+        rec_args.insert("name".into(), json!("tool.call"));
+        assert!(unwrap_meta_tool_call(&ToolCall {
+            call_id: "p4".into(),
+            name: "tool.call".into(),
+            arguments: rec_args,
         })
         .is_err());
     }

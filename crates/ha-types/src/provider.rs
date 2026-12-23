@@ -222,7 +222,7 @@ pub fn default_blocked_command_patterns() -> Vec<BlockedCommandPattern> {
             enabled: true,
         },
         BlockedCommandPattern {
-            pattern: r"\b(?:mkfs(?:\.[a-z0-9]+)?|wipefs|fdisk|parted|shred|shutdown|reboot|halt|poweroff)\b".into(),
+            pattern: r"(?:^|[;&|\n(`]\s*)(?:(?:sudo(?:\s+-[A-Za-z]+)*|env|command|exec)\s+)*(?:(?:/usr)?/s?bin/)?(?:mkfs(?:\.[a-z0-9]+)?|wipefs|fdisk|parted|shred|shutdown|reboot|halt|poweroff)(?:\s|$|[;&|)])".into(),
             label: "高危系统/磁盘格式化命令".into(),
             enabled: true,
         },

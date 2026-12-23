@@ -1460,7 +1460,10 @@ impl KernelRuntime {
                     },
                     Err(e) => {
                         eprintln!("[qqbot-rust] /gateway error: {e}");
-                        let d = qq_reconnect_delay_ms(reconnect_attempt);
+                        let d = ha_operators::qqbot_op::qq_gateway_error_delay_ms(
+                            reconnect_attempt,
+                            &e,
+                        );
                         reconnect_attempt += 1;
                         tokio::select! {
                             _ = stop_rx.changed() => break,

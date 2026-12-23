@@ -757,7 +757,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "Run shell (>5s detaches; default timeout 600s, max 3600s).",
         &[req("command", Str, ""), opt("purpose", Str, ""), opt("timeoutMs", Int, "Optional timeout in ms (never truncates a larger timeoutSecs)."), opt("timeoutSecs", Int, "Total timeout seconds (5..3600, default 600)."), opt("managed", Bool, ""), opt("wakePolicy", StrEnum(&["each", "all"]), "")])
         .with_group(G::Workspace).with_hot(R::ALL_NON_DESIGN.without(R::MEMORY))
-        .with_l2("Alias: shell. Commands >5s (or managed=true) losslessly auto-detach into ManagedExecJob and return jobId plus effective/default/max timeoutSecs. Adjust a running job live via exec.set_timeout(jobId, timeoutSecs). On timeout notification, call exec.status(jobId) to inspect status/logTail. Immediately call turn.end(outcome=\"succeeded\") to sleep until interrupt delivery wakes you (never spin-poll exec.status in the same turn)."),
+        .with_l2("Alias: shell. Commands >5s (or managed=true) losslessly auto-detach into ManagedExecJob and return jobId plus effective/default/max timeoutSecs. Adjust a running job live via exec.set_timeout(jobId, timeoutSecs). On timeout notification, call exec.status(jobId) to inspect status/logTail. Immediately call turn.end(outcome=\"succeeded\", deliveryOutcome=\"handed_off\") to sleep until interrupt delivery wakes you (never spin-poll exec.status in the same turn)."),
     ws_ro("code.search", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
         "Search text and files.",
         &[req("query", Str, ""), opt("scope", Str, ""), opt("limit", Num, "")])
@@ -803,12 +803,12 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_ro_alias("swarm.read", &["task.inspect"], R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
         "Read task.",
         &[opt("taskId", Str, ""), opt("checkpointId", Str, ""), opt("indexId", Str, ""), opt("ticketId", Str, ""), opt("includeTranscript", Bool, "")])
-        .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR).or(R::TECH_MASTER))
+        .with_group(G::Swarm).with_hot(R::MGR.or(R::IMPLICIT).or(R::AUDITOR).or(R::SUB_AUDITOR).or(R::TECH_MASTER).or(R::SUB_WORKER).or(R::SUB_REVIEWER))
         .with_l2("Alias: task.inspect. For checkpoint tree/history or saved live-turn traces, use checkpoint.tree / checkpoint.read."),
     kr_mut_alias("swarm.post", &["board.post"], R::ALL_NON_DESIGN, perm("all_agents", "explicit_coalesce_only", SRC),
         "Post timestamped message to Swarm Board with mentions.",
         &[req("text", Str, "Message text."), opt("kind", StrEnum(&["progress", "brief", "question", "handoff", "blocker", "note"]), "Message kind."), opt("mentions", StrArray, "Mentioned taskId or role targets.")])
-        .with_group(G::Swarm).with_hot(R::NONE)
+        .with_group(G::Swarm).with_hot(R::SUB_WORKER)
         .with_l2("Example: swarm.post(kind=\"progress\", text=\"@leader step 1 done\", mentions=[\"leader\"])."),
     kr_ro_alias("swarm.board", &["board.messages"], R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
         "Read shared Swarm Board stream and member roster.",
@@ -961,7 +961,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_exit("ask.agent", EndTurnAlways, R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR).without(R::TECH_MASTER), perm("implicit", "routes_to_creator_only", SRC),
         "Ask upstream issuer for clarification or decision.",
         &[req("question", Str, "Question text."), opt("options", StrArray, "Candidate options.")])
-        .with_group(G::Approval).with_hot(R::NONE)
+        .with_group(G::Approval).with_hot(R::SUB_WORKER.or(R::SUB_REVIEWER))
         .with_l2("Ends turn and routes strictly to creator_id. Example: ask.agent(question=\"Keep old API alias?\", options=[\"Keep\", \"Remove\"])."),
     kr_exit("permission.request", EndTurnAlways, R::IMPLICIT.or(R::SUB_WORKER).or(R::SUB_TECH_MASTER), perm("implicit", "routes_to_explicit_or_human", SRC),
         "Escalate permission block to upstream issuer.",
@@ -1044,7 +1044,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_ro("exec.status", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "scoped_read", SRC),
         "Snapshot detached async shell/remote exec jobs (same-project read visibility).",
         &[opt("jobId", Str, "Optional jobId (readable by any task in the same project); omit to list."), opt("scope", StrEnum(&["task", "project"]), "Optional scope when jobId is omitted: 'task' (default) or 'project'."), opt("tailLines", Int, "Trailing log lines (default 40, max 200).")])
-        .with_group(G::Workspace).with_hot(R::NONE)
+        .with_group(G::Workspace).with_hot(R::SUB_WORKER.or(R::IMPLICIT).or(R::TECH_MASTER).or(R::SUB_TECH_MASTER))
         .with_l2("Same-turn spin-polling on a Running job is rejected; terminal/timeout queries always succeed. Includes timeoutSecs, remainingSecs, defaultTimeoutSecs, maxTimeoutSecs, and logTail."),
     kr_mut("exec.cancel", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "live_task_only", SRC),
         "Cancel a running async shell/remote exec job.",

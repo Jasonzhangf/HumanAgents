@@ -675,4 +675,35 @@ mod tests {
             "python3 heredoc body must remain visible for path/safety inspection: {stripped}"
         );
     }
+
+    #[test]
+    fn dangerous_system_pattern_blocks_command_position_only_and_allows_halt_in_filenames_and_grep() {
+        for allowed in [
+            "ls runs/daily-signin-all-halt.json",
+            "grep -n \"halt|HALT\" runs/a.mjs",
+            "ls runs | grep -i halt",
+            "shasum -a 256 runs/foo-halt.json",
+            "echo \"do not reboot\"",
+        ] {
+            assert_eq!(
+                detect_dangerous_shell_command(allowed),
+                None,
+                "expected safe read-only command to be allowed: {allowed}"
+            );
+        }
+
+        for blocked in [
+            "halt",
+            "sudo halt -p",
+            "sudo -n shutdown -h now",
+            "echo ok && /sbin/reboot",
+            "foo; mkfs.ext4 /dev/sdb1",
+            "(poweroff)",
+        ] {
+            assert!(
+                detect_dangerous_shell_command(blocked).is_some(),
+                "expected dangerous system command to be blocked: {blocked}"
+            );
+        }
+    }
 }

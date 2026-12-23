@@ -1,0 +1,76 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/fix-managed-exec-guard-prompts-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1222-MANAGED-EXEC-DEADLOCK-GUARD-AND-TOOL-TIER",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "appsdk/chip-change-receipt-managed-exec-guard-prompts-20261222.json",
+    "crates/ha-config/prompts/items/role_explicit.md",
+    "crates/ha-config/prompts/items/role_implicit.md",
+    "crates/ha-config/prompts/items/role_worker.md",
+    "crates/ha-config/prompts/items/tools_workspace_write.md",
+    "crates/ha-config/skills/internal-tools/SKILL.md",
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-operators/src/fsm/managed_exec_fsm_op.rs",
+    "crates/ha-operators/src/fsm/turn_tool_policy_op.rs",
+    "crates/ha-operators/src/qqbot_op.rs",
+    "crates/ha-operators/src/tool_ops/safety_guard.rs",
+    "crates/ha-runtime/src/boot_recovery.rs",
+    "crates/ha-runtime/src/qqbot.rs",
+    "crates/ha-runtime/tests/managed_exec_loop_and_leader_guard_blackbox.rs",
+    "crates/ha-types/src/provider.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "cargo test -p ha-operators has_unread_managed_exec_input_clears_when_notice_seq_advances_past_managed_exec",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 1 test\ntest fsm::managed_exec_fsm_op::tests::has_unread_managed_exec_input_clears_when_notice_seq_advances_past_managed_exec ... FAILED\n\nfailures:\n\n---- fsm::managed_exec_fsm_op::tests::has_unread_managed_exec_input_clears_when_notice_seq_advances_past_managed_exec stdout ----\n\nthread 'fsm::managed_exec_fsm_op::tests::has_unread_managed_exec_input_clears_when_notice_seq_advances_past_managed_exec' (75772508) panicked at crates/ha-operators/src/fsm/managed_exec_fsm_op.rs:1052:9:\nmanaged_exec input delivered via noticeSeq=10 must no longer block turn.end\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    fsm::managed_exec_fsm_op::tests::has_unread_managed_exec_input_clears_when_notice_seq_advances_past_managed_exec\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 546 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-compile-gate v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-managed-exec-guard-prompts-20261222/crates/ha-compile-gate)\n   Compiling pipeline_runtime v0.4.0 (https://github.com/Jasonzhangf/appsdk.git?rev=ad940f9e7dd670c61e4a10014283d3390d2f5737#ad940f9e)\n   Compiling ha-config v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-managed-exec-guard-prompts-20261222/crates/ha-config)\n   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-managed-exec-guard-prompts-20261222/crates/ha-operators)\n   Compiling ha-types v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-managed-exec-guard-prompts-20261222/crates/ha-types)\n   Compiling appsdk-chip-compiler v0.1.0 (https://github.com/Jasonzhangf/appsdk.git?rev=ad940f9e7dd670c61e4a10014283d3390d2f5737#ad940f9e)\n   Compiling ha-store v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-managed-exec-guard-prompts-20261222/crates/ha-store)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 07s\n     Running unittests src/lib.rs (/Volumes/Intel/cargo-target/debug/deps/ha_operators-aa91d93f65ae7f13)\nerror: test failed, to rerun pass `-p ha-operators --lib`\n",
+    "ran_at": "2026-12-23T04:18:17Z"
+  },
+  "blackbox_repro": {
+    "cmd": "cargo test -p ha-runtime --test managed_exec_loop_and_leader_guard_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "\nrunning 2 tests\ntest turn_end_rejects_unread_managed_exec_feedback_and_parent_close_with_live_child ... FAILED\ntest project_scoped_exec_status_and_set_timeout_via_kernel_tools ... ok\n\nfailures:\n\n---- turn_end_rejects_unread_managed_exec_feedback_and_parent_close_with_live_child stdout ----\n\nthread 'turn_end_rejects_unread_managed_exec_feedback_and_parent_close_with_live_child' (75782649) panicked at crates/ha-runtime/tests/managed_exec_loop_and_leader_guard_blackbox.rs:389:5:\nturn.end must succeed after managed_exec result is presented via noticeSeq: [错误码 HA-ERR-INPUT-002 · 工具入参校验失败] 缺少必填字段、字段格式非法或当前状态下不允许该参数值（详情：后台托管命令刚投递了结果或超时反馈，模型尚未读取；禁止在本步直接 turn.end，请继续下一步读取刚到达的托管命令结果后再决定收口。）| 允许的下一步：核对工具参数说明与报错详情，修正参数后重试\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    turn_end_rejects_unread_managed_exec_feedback_and_parent_close_with_live_child\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-managed-exec-guard-prompts-20261222/crates/ha-operators)\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-managed-exec-guard-prompts-20261222/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 36.72s\n     Running tests/managed_exec_loop_and_leader_guard_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/managed_exec_loop_and_leader_guard_blackbox-60f7296c86564b38)\nerror: test failed, to rerun pass `-p ha-runtime --test managed_exec_loop_and_leader_guard_blackbox`\n",
+    "ran_at": "2026-12-23T04:18:55Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test -p ha-operators has_unread_managed_exec_input_clears_when_notice_seq_advances_past_managed_exec",
+    "exit_code": 0,
+    "stdout_tail": "; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "tel/cargo-target/debug/deps/z2y_review_gate_verdict_memory_plan_step_zero_branch_whitebox-b7415f7321b748c0)\n     Running tests/z2z_review_inbox_patrol_urgent_zero_branch_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/z2z_review_inbox_patrol_urgent_zero_branch_whitebox-1e98f8a1c3288f67)\n     Running tests/z3a_codec_anthropic_registry_admission_table_engine_zero_branch_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/z3a_codec_anthropic_registry_admission_table_engine_zero_branch_whitebox-5a7c10df38afa6ea)\n     Running tests/z3b_swarm_graph_edge_state_zero_branch_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/z3b_swarm_graph_edge_state_zero_branch_whitebox-ada7fdc4990cddc4)\n     Running tests/z3c_design_turn_policy_circuit_goal_zero_branch_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/z3c_design_turn_policy_circuit_goal_zero_branch_whitebox-9f50606ff9266e5b)\n     Running tests/z3e_session_memory_zero_branch_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/z3e_session_memory_zero_branch_whitebox-0b5e71b49078f154)\n     Running tests/z3f_context_op_zero_branch_whitebox.rs (/Volumes/Intel/cargo-target/debug/deps/z3f_context_op_zero_branch_whitebox-e8a3be23d9359858)\n",
+    "ran_at": "2026-12-23T04:31:31Z"
+  },
+  "blackbox_green": {
+    "cmd": "cargo test -p ha-runtime --test managed_exec_loop_and_leader_guard_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest turn_end_rejects_unread_managed_exec_feedback_and_parent_close_with_live_child ... ok\ntest project_scoped_exec_status_and_set_timeout_via_kernel_tools ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s\n     Running tests/managed_exec_loop_and_leader_guard_blackbox.rs (/Volumes/Intel/cargo-target/debug/deps/managed_exec_loop_and_leader_guard_blackbox-60f7296c86564b38)\n",
+    "ran_at": "2026-12-23T04:31:33Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 646,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 282,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T04:31:36Z",
+  "bug_bound_at": "2026-12-23T04:20:02Z",
+  "verified_at": "2026-12-23T04:31:36Z"
+}

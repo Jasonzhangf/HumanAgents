@@ -662,7 +662,8 @@ pub fn evaluate_turn_end_managed_exec_gate(
 }
 
 pub fn has_unread_managed_exec_input(entries: &[ha_types::JournalEntry]) -> bool {
-    let presented_seq = ha_types::committed_input_seq(entries);
+    let presented_seq =
+        ha_types::committed_input_seq(entries).max(ha_types::committed_notice_seq(entries));
     entries.iter().any(|e| {
         e.seq > presented_seq
             && e.kind == "task.input"
@@ -1011,5 +1012,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn has_unread_managed_exec_input_clears_when_notice_seq_advances_past_managed_exec() {
+        let entries_unread = vec![
+            ha_types::JournalEntry {
+                seq: 10,
+                ts: "2026-12-23T00:00:00Z".into(),
+                kind: "task.input".into(),
+                data: std::collections::BTreeMap::from([
+                    ("source".into(), serde_json::json!("managed_exec")),
+                    ("text".into(), serde_json::json!("exec finished")),
+                ]),
+            },
+            ha_types::JournalEntry {
+                seq: 11,
+                ts: "2026-12-23T00:00:01Z".into(),
+                kind: ha_types::INBOX_PRESENTED.into(),
+                data: std::collections::BTreeMap::from([
+                    ("taskInputSeq".into(), serde_json::json!(0)),
+                    ("noticeSeq".into(), serde_json::json!(9)),
+                ]),
+            },
+        ];
+        assert!(has_unread_managed_exec_input(&entries_unread));
+
+        let entries_read_via_notice = vec![
+            entries_unread[0].clone(),
+            ha_types::JournalEntry {
+                seq: 12,
+                ts: "2026-12-23T00:00:02Z".into(),
+                kind: ha_types::INBOX_PRESENTED.into(),
+                data: std::collections::BTreeMap::from([
+                    ("taskInputSeq".into(), serde_json::json!(0)),
+                    ("noticeSeq".into(), serde_json::json!(10)),
+                ]),
+            },
+        ];
+        assert!(
+            !has_unread_managed_exec_input(&entries_read_via_notice),
+            "managed_exec input delivered via noticeSeq=10 must no longer block turn.end"
+        );
     }
 }

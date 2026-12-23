@@ -155,10 +155,25 @@ pub fn classify_qq_dispatch_event(t: &str) -> Option<QqDispatchEventKind> {
 // ---------------------------------------------------------------------------
 
 pub const QQ_RECONNECT_BACKOFF_MS_TABLE: &[u64] = &[1000, 2000, 5000, 10000, 30000, 60000];
+pub const QQ_RATE_LIMIT_BACKOFF_MS_TABLE: &[u64] = &[60_000, 120_000, 300_000, 600_000, 900_000];
 
 pub fn qq_reconnect_delay_ms(attempt: usize) -> u64 {
     let idx = attempt.min(QQ_RECONNECT_BACKOFF_MS_TABLE.len().saturating_sub(1));
     QQ_RECONNECT_BACKOFF_MS_TABLE[idx]
+}
+
+pub fn qq_gateway_error_delay_ms(attempt: usize, err_msg: &str) -> u64 {
+    let lower = err_msg.to_ascii_lowercase();
+    let is_rate_limit = err_msg.contains("100017")
+        || err_msg.contains("频率限制")
+        || err_msg.contains("429")
+        || lower.contains("rate limit");
+    if is_rate_limit {
+        let idx = attempt.min(QQ_RATE_LIMIT_BACKOFF_MS_TABLE.len().saturating_sub(1));
+        QQ_RATE_LIMIT_BACKOFF_MS_TABLE[idx]
+    } else {
+        qq_reconnect_delay_ms(attempt)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -951,5 +966,18 @@ mod wave3_qqbot_cartesian_uniqueness_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn qq_gateway_error_delay_escalates_on_rate_limit_100017() {
+        let rl_err = r#"qqbot API /gateway HTTP 400 Bad Request: {"message":"接口调用超过频率限制","code":100017}"#;
+        assert_eq!(qq_gateway_error_delay_ms(0, rl_err), 60_000);
+        assert_eq!(qq_gateway_error_delay_ms(1, rl_err), 120_000);
+        assert_eq!(qq_gateway_error_delay_ms(4, rl_err), 900_000);
+        assert_eq!(qq_gateway_error_delay_ms(10, rl_err), 900_000);
+        assert_eq!(qq_gateway_error_delay_ms(0, "HTTP 429 Too Many Requests"), 60_000);
+        assert_eq!(qq_gateway_error_delay_ms(0, "rate limit exceeded"), 60_000);
+        assert_eq!(qq_gateway_error_delay_ms(0, "connection reset by peer"), 1_000);
+        assert_eq!(qq_gateway_error_delay_ms(2, "dns timeout"), 5_000);
     }
 }

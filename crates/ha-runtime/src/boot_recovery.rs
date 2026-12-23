@@ -723,7 +723,6 @@ impl KernelRuntime {
         wake_holders: &[PendingWakeHolder],
     ) -> bool {
         let mut enqueued_any = false;
-        let boot_run_id = uuid::Uuid::new_v4().simple().to_string();
         for wh in wake_holders {
             let mut lines = Vec::with_capacity(wh.items.len() + 2);
             lines.push(format!(
@@ -752,7 +751,10 @@ impl KernelRuntime {
             }
             lines.push("请基于当前持久化状态逐项核查后自主决定：继续执行（task.resume）、正式关闭（task.close）或向用户询问（ask.user）。".to_string());
             let wakeup_msg = lines.join("\n");
-            let boot_delivery_id = format!("boot-recovery:{}:{boot_run_id}", wh.holder);
+            let mut item_keys: Vec<&str> = wh.items.iter().map(|i| i.dedupe_key.as_str()).collect();
+            item_keys.sort_unstable();
+            item_keys.dedup();
+            let boot_delivery_id = format!("boot-recovery:{}:{}", wh.holder, item_keys.join(","));
             if self.wake_idle_ticket_holder_for_delivery(
                 &wh.holder,
                 wh.project_id.as_deref(),
