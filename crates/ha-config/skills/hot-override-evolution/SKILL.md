@@ -32,7 +32,7 @@ user-invocable: true
 
 ## 2. KV-Cache 命中硬规则
 
-- `Layer::System` 严格保持静态前缀顺序：`role_prompt -> global_parts (Available Skills) -> project_parts (Workspace Skills / Project AGENTS.md)`。
+- `Layer::System` 严格保持静态前缀顺序：`role_prompt -> global_parts (Global AGENTS.md / Available Skills) -> project_parts (Workspace Skills / Project AGENTS.md)`。
 - 严禁向 `Layer::System` 写入易变时间戳、相对倒计时（如 `Xs remaining`）或跨任务抖动状态。TechMaster 的升级历史简报只通过 `Layer::Memory`（独立角色）或 `Layer::Directive`（子任务）注入。
 - `hot_override` 归类为 `SkillScopeKind::Humanagent`，受角色 `routed_skills` 过滤；`project_override` 归类为 `SkillScopeKind::Workspace`，不污染全局前缀。
 - 每个 `SKILL.md` 与覆盖目录都记录 `(len, mtime_ns)`，热修改或回滚立即失效指令缓存，未修改时字节级完全一致。

@@ -95,10 +95,9 @@ pub(crate) fn render_static_system_prompt_blocks<'a>(
     } = resolved.breakdown;
     let role_prompt = resolved.role_prompt;
     let precedence_block = "## Workspace Instructions Precedence\nBuilt-in role boundaries above strictly override appended AGENTS.md rules below.";
-    let has_agents = !agents_md.is_empty();
-    let first_is_project = agents_md
-        .first()
-        .is_some_and(|a| a.scope.as_str() == "Project AGENTS.md");
+    let has_project_agents = agents_md
+        .iter()
+        .any(|a| a.scope.as_str() == "Project AGENTS.md");
     let global_blocks = agents_md
         .iter()
         .filter(|a| a.scope.as_str() != "Project AGENTS.md")
@@ -107,15 +106,9 @@ pub(crate) fn render_static_system_prompt_blocks<'a>(
         .iter()
         .filter(|a| a.scope.as_str() == "Project AGENTS.md")
         .map(|a| format!("## {}\n{}", a.scope, a.content));
-    let mut global_parts: Vec<String> = mux::gate_opt(
-        has_agents && !first_is_project,
-        precedence_block.to_string(),
-    )
-    .into_iter()
-    .chain(global_blocks)
-    .collect();
+    let mut global_parts: Vec<String> = global_blocks.collect();
     let mut project_parts: Vec<String> = mux::gate_opt(
-        has_agents && first_is_project,
+        has_project_agents,
         precedence_block.to_string(),
     )
     .into_iter()

@@ -20,10 +20,10 @@ pub struct RoleWorkspaceInstructionPolicyRow {
 pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPolicyRow] = &[
     RoleWorkspaceInstructionPolicyRow {
         role_id: "ceo",
-        inject_global_agents_md: false,
+        inject_global_agents_md: true,
         inject_project_agents_md: false,
         inject_local_browser_env: false,
-        agents_md_max_chars: 0,
+        agents_md_max_chars: 6_000,
         filter_global_skills_by_routed: true,
         max_skills: 10,
         inject_mcp_catalog: false,
@@ -31,10 +31,10 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "explicit",
-        inject_global_agents_md: false,
-        inject_project_agents_md: false,
+        inject_global_agents_md: true,
+        inject_project_agents_md: true,
         inject_local_browser_env: false,
-        agents_md_max_chars: 0,
+        agents_md_max_chars: 8_000,
         filter_global_skills_by_routed: true,
         max_skills: 10,
         inject_mcp_catalog: false,
@@ -42,10 +42,10 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "implicit",
-        inject_global_agents_md: false,
-        inject_project_agents_md: false,
+        inject_global_agents_md: true,
+        inject_project_agents_md: true,
         inject_local_browser_env: false,
-        agents_md_max_chars: 0,
+        agents_md_max_chars: 8_000,
         filter_global_skills_by_routed: true,
         max_skills: 8,
         inject_mcp_catalog: false,
@@ -53,10 +53,10 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "memory",
-        inject_global_agents_md: false,
+        inject_global_agents_md: true,
         inject_project_agents_md: false,
         inject_local_browser_env: false,
-        agents_md_max_chars: 0,
+        agents_md_max_chars: 6_000,
         filter_global_skills_by_routed: true,
         max_skills: 6,
         inject_mcp_catalog: false,
@@ -64,7 +64,7 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "patrol",
-        inject_global_agents_md: false,
+        inject_global_agents_md: true,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
         agents_md_max_chars: 6_000,
@@ -75,7 +75,7 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "auditor",
-        inject_global_agents_md: false,
+        inject_global_agents_md: true,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
         agents_md_max_chars: 16_000,
@@ -86,7 +86,7 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "reviewer",
-        inject_global_agents_md: false,
+        inject_global_agents_md: true,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
         agents_md_max_chars: 16_000,
@@ -97,7 +97,7 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "worker",
-        inject_global_agents_md: false,
+        inject_global_agents_md: true,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
         agents_md_max_chars: 16_000,
@@ -108,7 +108,7 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "tech_master",
-        inject_global_agents_md: false,
+        inject_global_agents_md: true,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
         agents_md_max_chars: 16_000,
@@ -119,7 +119,7 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
     },
     RoleWorkspaceInstructionPolicyRow {
         role_id: "",
-        inject_global_agents_md: false,
+        inject_global_agents_md: true,
         inject_project_agents_md: true,
         inject_local_browser_env: false,
         agents_md_max_chars: 16_000,
@@ -130,15 +130,17 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
     },
 ];
 
-// Compile-time invariant: no role may statically inject Global AGENTS.md or host browser env
-// into the byte-0 system prompt prefix.
+// Compile-time invariant: every role must inject Global AGENTS.md with a non-zero budget
+// and never statically inject host browser env into the byte-0 system prompt prefix.
 const _: () = {
     let mut i = 0;
     while i < ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE.len() {
         let row = &ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE[i];
         assert!(
-            !(row.inject_global_agents_md || row.inject_local_browser_env),
-            "ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE must keep inject_global_agents_md=false and inject_local_browser_env=false"
+            row.inject_global_agents_md
+                && row.agents_md_max_chars > 0
+                && !row.inject_local_browser_env,
+            "ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE must inject Global AGENTS.md (agents_md_max_chars > 0) and keep inject_local_browser_env=false"
         );
         i += 1;
     }
