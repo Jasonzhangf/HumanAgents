@@ -739,3 +739,195 @@ fn v2_compact_card_and_composer_tables_form_complete_disjoint_partitions() {
     assert_eq!(resolve_compact_card_tree_node(true, false, true).depth, 1);
     assert!(resolve_compact_card_tree_node(true, false, true).node_cls.contains("is-last"));
 }
+
+#[test]
+fn v2_left_rail_refreshes_state_snapshot_on_task_sse_and_reconciles_subagents_preserving_history() {
+    let boot = call(json!({
+        "cmd": "boot",
+        "viewport_width_px": 1280,
+        "live_sync": true
+    }));
+    assert_eq!(boot["ok"], true);
+
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "workspaces",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "globalProjects": [
+                    { "id": "global", "name": "全局总控", "agents": [{ "key": "global:ceo", "role": "ceo", "name": "CEO" }] }
+                ],
+                "workspaces": [{
+                    "id": "ws-rc",
+                    "name": "routecodex",
+                    "machineId": "local",
+                    "cwd": "/srv/routecodex",
+                    "projects": [{
+                        "id": "proj-rc",
+                        "name": "routecodex",
+                        "cwd": "/srv/routecodex",
+                        "agents": [
+                            { "key": "proj-rc:explicit", "role": "explicit", "name": "交互 Agent" },
+                            { "key": "proj-rc:implicit", "role": "implicit", "name": "后台编排" }
+                        ]
+                    }]
+                }]
+            }).to_string()
+        }
+    }));
+
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "tasksVersion": 10,
+                "tasks": [
+                    {
+                        "taskId": "rc-hist-1",
+                        "title": "已完成的审计历史任务",
+                        "status": "succeeded",
+                        "projectId": "proj-rc",
+                        "agentKey": "proj-rc:implicit",
+                        "updatedAt": "2026-12-22T00:00:00Z"
+                    },
+                    {
+                        "taskId": "rc-lead-1",
+                        "title": "并发审计主任务",
+                        "status": "running",
+                        "runtimeStatus": "busy",
+                        "projectId": "proj-rc",
+                        "agentKey": "proj-rc:implicit",
+                        "updatedAt": "2026-12-23T03:00:00Z"
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+
+    // 1. Bare task.created must queue state_snapshot.
+    let sse_bare = call(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "update",
+            "seq": 601,
+            "data_json": json!({
+                "kind": "task.created",
+                "taskId": "rc-w1"
+            }).to_string()
+        }
+    }));
+    let bare_tags = effect_tags(&sse_bare);
+    assert!(
+        bare_tags.contains(&"state_snapshot"),
+        "bare task.created must queue state_snapshot, got {bare_tags:?}"
+    );
+
+    // 2. Inline lifecycle transition (task.waiting when Lead yields for spawned workers) must queue state_snapshot.
+    let sse_inline = call(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_sse_event",
+            "event_name": "update",
+            "seq": 602,
+            "data_json": json!({
+                "kind": "task.waiting",
+                "task": {
+                    "taskId": "rc-lead-1",
+                    "title": "并发审计主任务",
+                    "status": "waiting",
+                    "runtimeStatus": "idle",
+                    "projectId": "proj-rc",
+                    "agentKey": "proj-rc:implicit",
+                    "updatedAt": "2026-12-23T03:01:00Z"
+                }
+            }).to_string()
+        }
+    }));
+    let inline_tags = effect_tags(&sse_inline);
+    assert!(
+        inline_tags.contains(&"state_snapshot"),
+        "inline task.waiting lifecycle transition must queue state_snapshot, got {inline_tags:?}"
+    );
+
+    // 3. Ingest state_snapshot with Lead + 7 concurrent running Workers.
+    let mut active_tasks = vec![json!({
+        "taskId": "rc-lead-1",
+        "title": "并发审计主任务",
+        "status": "waiting",
+        "runtimeStatus": "idle",
+        "projectId": "proj-rc",
+        "agentKey": "proj-rc:implicit",
+        "updatedAt": "2026-12-23T03:01:00Z"
+    })];
+    let mut active_ids = vec!["rc-lead-1".to_string()];
+    for i in 1..=7 {
+        let tid = format!("rc-w{i}");
+        active_ids.push(tid.clone());
+        active_tasks.push(json!({
+            "taskId": tid,
+            "parentTaskId": "rc-lead-1",
+            "subagentRole": "worker",
+            "title": format!("W{i}: 并发子审计"),
+            "status": "running",
+            "runtimeStatus": "busy",
+            "projectId": "proj-rc",
+            "agentKey": "proj-rc:implicit",
+            "updatedAt": format!("2026-12-23T03:0{i}:00Z")
+        }));
+    }
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "tasksVersion": 11,
+                "projection": {
+                    "agents": {
+                        "proj-rc:implicit": {
+                            "runtimeStatus": "busy",
+                            "liveCount": 7,
+                            "reasoningCount": 7,
+                            "waitingCount": 0,
+                            "activeTaskIds": active_ids
+                        }
+                    }
+                },
+                "activeTasks": active_tasks
+            }).to_string()
+        }
+    }));
+
+    // 4. Left rail (c2) must display Lead + ALL 7 concurrent Workers under 后台编排.
+    let c2 = render_surface("c2");
+    assert!(c2.contains("rc-lead-1"), "c2 must show Lead rc-lead-1");
+    for i in 1..=7 {
+        let tid = format!("rc-w{i}");
+        assert!(c2.contains(&tid), "c2 must show concurrent worker {tid}");
+    }
+
+    // 5. History panel (c6) must preserve rc-hist-1 across state_snapshot active-slice reconciliation.
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_project", "project_id": "proj-rc" }
+    }));
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "open_panel", "panel_tab": "history" }
+    }));
+    let c6 = render_surface("c6");
+    assert!(
+        c6.contains("已完成的审计历史任务"),
+        "state_snapshot active-slice reconciliation must NOT wipe terminal history task rc-hist-1"
+    );
+}

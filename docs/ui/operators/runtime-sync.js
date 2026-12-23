@@ -481,12 +481,39 @@ export function createRuntimeSyncController({
           if (r?.task?.taskId) patched.push(r.task);
           if (Number(r?.tasksVersion || 0) > maxVer) maxVer = Number(r.tasksVersion);
         }
-        if (patched.length > 0 || (snapRes?.ok && !snapRes.unchanged)) {
+        const mergedVer = Math.max(maxVer, Number(snapRes?.tasksVersion || 0));
+        if (snapRes?.ok && !snapRes.unchanged && Array.isArray(snapRes.activeTasks)) {
+          const snapCommit = commitUiStateDelta(state, 'state_snapshot', {
+            activeTasks: snapRes.activeTasks,
+            activeIntakes: Array.isArray(snapRes.activeIntakes) ? snapRes.activeIntakes : [],
+            projection: snapRes.projection || null,
+            tasksVersion: mergedVer,
+          });
+          for (const r of snapCommit.dirtyRegions) dirty.add(r);
+          if (patched.length > 0) {
+            const patchRes = commitUiStateDelta(state, 'task_patch', {
+              tasks: patched,
+              tasksVersion: mergedVer,
+            });
+            for (const r of patchRes.dirtyRegions) dirty.add(r);
+          }
+          const patchedIds = new Set(patched.map((t) => t.taskId));
+          const remainingEvicted = snapCommit.evictedTaskIds.filter((id) => !patchedIds.has(id));
+          if (remainingEvicted.length > 0) {
+            const hydrated = await hydrateEvictedTerminalTasks(remainingEvicted, guard);
+            if (!isNavGuardCurrent(state, guard)) return;
+            if (hydrated) {
+              dirty.add('sidebar');
+              dirty.add('main');
+              dirty.add('panel');
+            }
+          }
+        } else if (patched.length > 0 || (snapRes?.ok && !snapRes.unchanged)) {
           const res = commitUiStateDelta(state, 'task_patch', {
             tasks: patched,
             ...(Array.isArray(snapRes?.activeIntakes) ? { activeIntakes: snapRes.activeIntakes } : {}),
             projection: snapRes?.projection || null,
-            tasksVersion: Math.max(maxVer, Number(snapRes?.tasksVersion || 0)),
+            tasksVersion: mergedVer,
           });
           for (const r of res.dirtyRegions) dirty.add(r);
         }

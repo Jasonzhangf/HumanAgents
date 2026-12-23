@@ -93,12 +93,62 @@ impl SseDeltaStore {
             self.tasks.insert(snap.task_id.clone(), snap);
         }
     }
+
+    /// Reconciles the active task slice from `/api/state/snapshot` without wiping terminal history.
+    /// Upserts all incoming active snapshots and evicts only stale non-terminal entries absent from the slice.
+    pub fn reconcile_active_tasks<I>(&mut self, seq: Option<u64>, active_snapshots: I)
+    where
+        I: IntoIterator<Item = TaskSnapshot>,
+    {
+        if let Some(s) = seq {
+            if s > self.last_applied_seq {
+                self.last_applied_seq = s;
+            }
+        }
+        let incoming: Vec<TaskSnapshot> = active_snapshots.into_iter().collect();
+        let fresh_ids: std::collections::BTreeSet<String> =
+            incoming.iter().map(|s| s.task_id.clone()).collect();
+        for snap in incoming {
+            self.tasks.insert(snap.task_id.clone(), snap);
+        }
+        self.tasks
+            .retain(|id, t| fresh_ids.contains(id) || t.archived || t.status.is_terminal());
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reconcile_active_tasks_adds_subagents_evicts_stale_active_and_preserves_history() {
+        let mut store = SseDeltaStore::new();
+        let mk = |id: &str, status: &str| -> TaskSnapshot {
+            serde_json::from_value(json!({
+                "taskId": id,
+                "title": id,
+                "directive": "test",
+                "ownerEpoch": 1,
+                "status": status,
+                "createdAt": "2026-12-23T00:00:00Z",
+                "updatedAt": "2026-12-23T00:01:00Z"
+            }))
+            .unwrap()
+        };
+        store.replace_all_tasks(
+            Some(10),
+            [mk("hist-1", "succeeded"), mk("old-run", "running"), mk("lead-1", "running")],
+        );
+        store.reconcile_active_tasks(
+            Some(11),
+            [mk("lead-1", "waiting"), mk("worker-1", "running")],
+        );
+        assert!(store.get_task("hist-1").is_some(), "history task must be preserved");
+        assert!(store.get_task("old-run").is_none(), "stale active task must be evicted");
+        assert_eq!(store.get_task("lead-1").unwrap().status, ha_types::TaskStatus::Waiting);
+        assert!(store.get_task("worker-1").is_some(), "new subagent must be inserted");
+    }
 
     #[test]
     fn sse_delta_store_rejects_duplicate_seq_and_stale_owner_epoch() {

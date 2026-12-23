@@ -1,0 +1,73 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/sidebar-live-subagents-sync-20261223",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1223-SIDEBAR-LIVE-SUBAGENT-SYNC",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "appsdk/chip-change-receipt-sidebar-live-subagent-sync.json",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ha_ui.wasm",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ui-version.json",
+    "crates/ha-ui/src/live_sync/actions.rs",
+    "crates/ha-ui/src/live_sync/hydrate.rs",
+    "crates/ha-ui/src/ops/sse_delta_sync_op.rs",
+    "crates/ha-ui/tests/session_refresh_and_compact_cards_whitebox.rs",
+    "docs/ui/operators/runtime-sync.js",
+    "docs/ui/v2/ha_ui.wasm",
+    "docs/ui/v2/ui-version.json",
+    "docs/ui/views/sidebar-view.js",
+    "tests/ui/sidebar-live-subagents-sync-blackbox.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-sidebar-sync cargo test --offline -p ha-ui --test session_refresh_and_compact_cards_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "e_disjoint_partitions ... ok\ntest v2_left_rail_refreshes_state_snapshot_on_task_sse_and_reconciles_subagents_preserving_history ... FAILED\ntest v2_composer_renders_mutually_exclusive_queue_steer_button_and_lazy_tail_window ... ok\ntest session_refresh_preserves_optimistic_turn_and_queues_chat_on_intake_and_task_sse ... ok\ntest session_bottom_zone_renders_two_compact_cartoon_cards_with_scrolling_ticker_and_drill ... ok\ntest session_bottom_zone_renders_all_concurrent_subagents_in_registry_tree ... ok\n\nfailures:\n\n---- v2_left_rail_refreshes_state_snapshot_on_task_sse_and_reconciles_subagents_preserving_history stdout ----\n\nthread 'v2_left_rail_refreshes_state_snapshot_on_task_sse_and_reconciles_subagents_preserving_history' (75205564) panicked at crates/ha-ui/tests/session_refresh_and_compact_cards_whitebox.rs:828:5:\nbare task.created must queue state_snapshot, got [\"runtime_status\", \"chat:global:ceo\"]\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    v2_left_rail_refreshes_state_snapshot_on_task_sse_and_reconciles_subagents_preserving_history\n\ntest result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "eric_ops.rs:983:10\n    |\n983 |     when((resource == \"browser\" && op == \"takeover\"), || {\n    |          ^                                         ^\n    |\nhelp: remove these parentheses\n    |\n983 -     when((resource == \"browser\" && op == \"takeover\"), || {\n983 +     when(resource == \"browser\" && op == \"takeover\", || {\n    |\n\nwarning: unnecessary parentheses around function argument\n   --> crates/ha-ui/src/live_sync/generic_ops.rs:990:10\n    |\n990 |     when((resource == \"browser\" && op == \"frame\"), || {\n    |          ^                                      ^\n    |\nhelp: remove these parentheses\n    |\n990 -     when((resource == \"browser\" && op == \"frame\"), || {\n990 +     when(resource == \"browser\" && op == \"frame\", || {\n    |\n\nwarning: `ha-ui` (lib) generated 61 warnings (run `cargo fix --lib -p ha-ui` to apply 61 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.47s\n     Running tests/session_refresh_and_compact_cards_whitebox.rs (/Volumes/extension/tmp/humanagent/target-sidebar-sync/debug/deps/session_refresh_and_compact_cards_whitebox-22de96a6dab8df66)\nerror: test failed, to rerun pass `-p ha-ui --test session_refresh_and_compact_cards_whitebox`\n",
+    "ran_at": "2026-12-23T03:51:01Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/ui/sidebar-live-subagents-sync-blackbox.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": " sidebar-view deduplicates implicit reviewer subagents and renders live tool/step brief\n  ---\n  duration_ms: 1.213917\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/sidebar-live-subagents-sync-20261223/tests/ui/sidebar-live-subagents-sync-blackbox.test.mjs:169:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    implicit reviewer subagent must render EXACTLY ONCE (no duplicate peer group)\n    \n    0 !== 1\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 1\n  actual: 0\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/sidebar-live-subagents-sync-20261223/tests/ui/sidebar-live-subagents-sync-blackbox.test.mjs:240:12)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.processPendingSubtests (node:internal/test_runner/test:744:18)\n    Test.postRun (node:internal/test_runner/test:1173:19)\n    Test.run (node:internal/test_runner/test:1101:12)\n    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 0\n# fail 2\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 96.534917\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T03:51:02Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-sidebar-sync cargo test --offline -p ha-ui --test session_refresh_and_compact_cards_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 6 tests\ntest v2_compact_card_and_composer_tables_form_complete_disjoint_partitions ... ok\ntest v2_composer_renders_mutually_exclusive_queue_steer_button_and_lazy_tail_window ... ok\ntest session_refresh_preserves_optimistic_turn_and_queues_chat_on_intake_and_task_sse ... ok\ntest session_bottom_zone_renders_two_compact_cartoon_cards_with_scrolling_ticker_and_drill ... ok\ntest v2_left_rail_refreshes_state_snapshot_on_task_sse_and_reconciles_subagents_preserving_history ... ok\ntest session_bottom_zone_renders_all_concurrent_subagents_in_registry_tree ... ok\n\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "\nwarning: unnecessary parentheses around function argument\n   --> crates/ha-ui/src/live_sync/generic_ops.rs:983:10\n    |\n983 |     when((resource == \"browser\" && op == \"takeover\"), || {\n    |          ^                                         ^\n    |\nhelp: remove these parentheses\n    |\n983 -     when((resource == \"browser\" && op == \"takeover\"), || {\n983 +     when(resource == \"browser\" && op == \"takeover\", || {\n    |\n\nwarning: unnecessary parentheses around function argument\n   --> crates/ha-ui/src/live_sync/generic_ops.rs:990:10\n    |\n990 |     when((resource == \"browser\" && op == \"frame\"), || {\n    |          ^                                      ^\n    |\nhelp: remove these parentheses\n    |\n990 -     when((resource == \"browser\" && op == \"frame\"), || {\n990 +     when(resource == \"browser\" && op == \"frame\", || {\n    |\n\nwarning: `ha-ui` (lib) generated 61 warnings (run `cargo fix --lib -p ha-ui` to apply 61 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s\n     Running tests/session_refresh_and_compact_cards_whitebox.rs (/Volumes/extension/tmp/humanagent/target-sidebar-sync/debug/deps/session_refresh_and_compact_cards_whitebox-22de96a6dab8df66)\n",
+    "ran_at": "2026-12-23T03:56:09Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/ui/sidebar-live-subagents-sync-blackbox.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# (node:83048) ExperimentalWarning: The MockTimers API is an experimental feature and might change at any time\n# (Use `node --trace-warnings ...` to show where the warning was created)\n# Subtest: V1 runtime-sync reconciles snapRes.activeTasks during compact task SSE patch so left sidebar shows all concurrent subagents\nok 1 - V1 runtime-sync reconciles snapRes.activeTasks during compact task SSE patch so left sidebar shows all concurrent subagents\n  ---\n  duration_ms: 7.111791\n  type: 'test'\n  ...\n# Subtest: V1 sidebar-view deduplicates implicit reviewer subagents and renders live tool/step brief\nok 2 - V1 sidebar-view deduplicates implicit reviewer subagents and renders live tool/step brief\n  ---\n  duration_ms: 0.56425\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 99.52825\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T03:56:09Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 646,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 282,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T03:56:12Z",
+  "bug_bound_at": "2026-12-23T03:51:02Z",
+  "verified_at": "2026-12-23T03:56:12Z"
+}

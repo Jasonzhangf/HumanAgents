@@ -1042,6 +1042,11 @@ pub fn ingest_sse_event(
             });
             push_get_effect(
                 store,
+                "state_snapshot",
+                "api/state/snapshot?activeLimit=150",
+            );
+            push_get_effect(
+                store,
                 "runtime_status",
                 "api/runtime/status?includeTasks=true&limit=150",
             );
@@ -1105,6 +1110,26 @@ pub fn ingest_sse_event(
         });
         let is_task = !is_snapshot_event && !is_intake && !is_session_updated && !is_chat && kind.starts_with("task.");
         when(is_task, || {
+            when(
+                inline_task_id.is_none()
+                    || matches!(
+                        kind,
+                        "task.created"
+                            | "task.started"
+                            | "task.stopped"
+                            | "task.succeeded"
+                            | "task.failed"
+                            | "task.completed"
+                            | "task.waiting"
+                    ),
+                || {
+                    push_get_effect(
+                        store,
+                        "state_snapshot",
+                        "api/state/snapshot?activeLimit=150",
+                    );
+                },
+            );
             when(inline_task_id.is_none(), || {
                 push_get_effect(
                     store,
