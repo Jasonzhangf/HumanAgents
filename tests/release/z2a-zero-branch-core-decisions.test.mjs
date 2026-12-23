@@ -10,7 +10,7 @@ const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const Z2A_CIRCUIT_PURE_FILES = [
   'crates/ha-operators/src/shared_chips.rs',
   'crates/ha-operators/src/subjects/s4_execution/close_turn.rs',
-  'crates/ha-operators/src/subjects/s8_design_lifecycle.rs',
+  'crates/ha-operators/src/subjects/s8_knowledge_design/s8_design_lifecycle.rs',
   'crates/ha-operators/src/subjects/s5_turn_verification/s5_terminal_review_plan.rs',
 ];
 
@@ -47,7 +47,7 @@ test('Z2A: close_turn.rs, s8_design_lifecycle.rs, and s5_terminal_review_plan.rs
 
   const expectedCircuitCounts = [
     ['crates/ha-operators/src/subjects/s4_execution/close_turn.rs', 1],
-    ['crates/ha-operators/src/subjects/s8_design_lifecycle.rs', 2],
+    ['crates/ha-operators/src/subjects/s8_knowledge_design/s8_design_lifecycle.rs', 2],
     ['crates/ha-operators/src/subjects/s5_turn_verification/s5_terminal_review_plan.rs', 3],
   ];
   for (const [file, expectedCount] of expectedCircuitCounts) {

@@ -13,6 +13,12 @@
 //! `evaluate_design_transition`) and `appsdk_table_engine::find_rule` tables.
 //! Zero IO, zero `std::fs`, and zero wall-clock/RNG side effects.
 
+pub mod s8_design_lifecycle;
+pub mod s8_memory_approval_plan;
+pub mod design_op;
+pub mod memory_lifecycle_op;
+
+
 use crate::fsm::{
     evaluate_design_transition, evaluate_memory_approval_transition, DesignOp, MemoryApprovalOp,
 };

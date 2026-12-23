@@ -837,7 +837,7 @@
       {
         "id": "S8_KNOWLEDGE_DESIGN",
         "layer": "L3Peripheral",
-        "ownerModule": "crates/ha-operators/src/subjects/s8_knowledge_design.rs",
+        "ownerModule": "crates/ha-operators/src/subjects/s8_knowledge_design/mod.rs",
         "responsibility": "memory, design sessions and code/error knowledge"
       },
       {

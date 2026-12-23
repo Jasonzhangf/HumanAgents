@@ -8,7 +8,7 @@ import path from 'node:path';
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const TARGETS = [
   'crates/ha-operators/src/subjects/s11_projection/s11_session_live_projection.rs',
-  'crates/ha-operators/src/subjects/s8_memory_approval_plan.rs',
+  'crates/ha-operators/src/subjects/s8_knowledge_design/s8_memory_approval_plan.rs',
 ];
 
 test('Z3E: s11 session live projection and s8 memory approval are @chip:circuit-pure zero-branch circuits', () => {

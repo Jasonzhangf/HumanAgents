@@ -157,7 +157,7 @@ const S4: OntologySubjectRow = subject("S4_EXECUTION", OntologyLayer::L2Executio
 const S5: OntologySubjectRow = subject("S5_TURN_VERIFICATION", OntologyLayer::L2Execution, "crates/ha-operators/src/subjects/s5_turn_verification/mod.rs", "inference turns, tool steps and delivery review evidence");
 const S6: OntologySubjectRow = subject("S6_ESCALATION_INTAKE", OntologyLayer::L2Execution, "crates/ha-operators/src/subjects/s6_escalation_intake/mod.rs", "approvals, inbox intake and queued human/agent input");
 const S7: OntologySubjectRow = subject("S7_PATROL_TELEMETRY", OntologyLayer::L3Peripheral, "crates/ha-operators/src/subjects/s7_patrol_telemetry.rs", "patrol jobs, timers, watchdogs and system telemetry");
-const S8: OntologySubjectRow = subject("S8_KNOWLEDGE_DESIGN", OntologyLayer::L3Peripheral, "crates/ha-operators/src/subjects/s8_knowledge_design.rs", "memory, design sessions and code/error knowledge");
+const S8: OntologySubjectRow = subject("S8_KNOWLEDGE_DESIGN", OntologyLayer::L3Peripheral, "crates/ha-operators/src/subjects/s8_knowledge_design/mod.rs", "memory, design sessions and code/error knowledge");
 const S9: OntologySubjectRow = subject("S9_EDGE_CHANNELS", OntologyLayer::L3Peripheral, "crates/ha-operators/src/subjects/s9_edge_channels.rs", "cluster nodes, gateways, browser and remote edge channels");
 
 // @table:decisions module=objects object=OntologySubject
