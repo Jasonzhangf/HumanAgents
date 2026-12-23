@@ -440,6 +440,26 @@ pub const QQ_SCOPE_ENDPOINT_SPEC_TABLE: &[QqScopeBucketRow] = &[
     },
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QqTargetScopeRule {
+    pub raw: &'static str,
+    pub scope: &'static str,
+}
+
+// @table:decisions object=QqTargetScope module=qqbot_op
+const QQ_TARGET_SCOPE_TABLE: &[QqTargetScopeRule] = &[
+    QqTargetScopeRule { raw: "group", scope: "group" },
+    QqTargetScopeRule { raw: "c2c", scope: "c2c" },
+];
+
+pub fn normalize_qq_target_scope(raw: Option<&str>) -> &'static str {
+    let raw = raw.unwrap_or("");
+    appsdk_table_engine::find_rule(QQ_TARGET_SCOPE_TABLE, |rule| rule.raw == raw)
+        .expect("QQ_TARGET_SCOPE_TABLE raw values must be unique")
+        .map(|rule| rule.scope)
+        .unwrap_or("c2c")
+}
+
 pub fn build_qq_scope_endpoint(scope: &str, target_id: &str, resource: &str) -> String {
     let bucket = appsdk_table_engine::find_rule(QQ_SCOPE_ENDPOINT_SPEC_TABLE, |r| r.scope == scope)
         .expect("QQ_SCOPE_ENDPOINT_SPEC_TABLE must have unique scopes")

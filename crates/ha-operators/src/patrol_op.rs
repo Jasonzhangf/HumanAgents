@@ -161,6 +161,28 @@ pub fn compute_next_run_at(
     }
 }
 
+struct PatrolWeekdayLabelRule {
+    day: u8,
+    label: &'static str,
+}
+
+// @table:decisions object=PatrolWeekdayLabel module=patrol_op
+const PATROL_WEEKDAY_LABEL_TABLE: &[PatrolWeekdayLabelRule] = &[
+    PatrolWeekdayLabelRule { day: 1, label: "一" },
+    PatrolWeekdayLabelRule { day: 2, label: "二" },
+    PatrolWeekdayLabelRule { day: 3, label: "三" },
+    PatrolWeekdayLabelRule { day: 4, label: "四" },
+    PatrolWeekdayLabelRule { day: 5, label: "五" },
+    PatrolWeekdayLabelRule { day: 6, label: "六" },
+    PatrolWeekdayLabelRule { day: 7, label: "日" },
+];
+
+pub fn patrol_weekday_label(day: u8) -> Option<&'static str> {
+    appsdk_table_engine::find_rule(PATROL_WEEKDAY_LABEL_TABLE, |rule| rule.day == day)
+        .expect("PATROL_WEEKDAY_LABEL_TABLE days must be unique")
+        .map(|rule| rule.label)
+}
+
 pub fn format_schedule_human(schedule: &PatrolSchedule) -> String {
     match schedule.kind {
         PatrolScheduleKind::Interval => {
@@ -184,16 +206,7 @@ pub fn format_schedule_human(schedule: &PatrolSchedule) -> String {
                 let names: Vec<&str> = schedule
                     .weekdays
                     .iter()
-                    .filter_map(|d| match d {
-                        1 => Some("一"),
-                        2 => Some("二"),
-                        3 => Some("三"),
-                        4 => Some("四"),
-                        5 => Some("五"),
-                        6 => Some("六"),
-                        7 => Some("日"),
-                        _ => None,
-                    })
+                    .filter_map(|d| patrol_weekday_label(*d))
                     .collect();
                 format!("每周{} {tod} ({tz})", names.join("、"))
             }
