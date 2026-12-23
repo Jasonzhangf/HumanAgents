@@ -595,11 +595,9 @@ pub fn parse_explicit_delegated_review_verdict(text: &str) -> Option<(&'static s
         .trim_matches('*')
         .trim()
         .to_ascii_lowercase();
-    let verdict = match normalized_val.as_str() {
-        "ok" => "ok",
-        "rejected" => "rejected",
-        _ => return None,
-    };
+    let verdict = crate::runtime_policy_tables::parse_delegated_review_verdict_token(
+        &normalized_val,
+    )?;
     let rest: Vec<&str> = lines.collect();
     let body = rest.join("\n").trim().to_string();
     if body.chars().count() < 20 {

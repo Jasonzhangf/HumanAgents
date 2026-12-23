@@ -2,7 +2,9 @@
 //! Runtime modules keep only IO/state binding and look up decisions here.
 
 use appsdk_table_engine::find_rule;
-use ha_types::{AgentNode, AgentRuntimeStatus, ConsoleAgentRole, PatrolScheduleKind, SubagentRole};
+use ha_types::{
+    AgentNode, AgentRuntimeStatus, ConsoleAgentRole, MessageRole, PatrolScheduleKind, SubagentRole,
+};
 use crate::cluster_op::ClusterNodeRole;
 use crate::fsm::{AgentSessionTaskScopeMode, ClusterRoleState, CrossMachineTicketOp};
 use crate::subjects::s7_stall_deadlock_plan::HumanTimeoutEscalationStage;
@@ -850,4 +852,67 @@ pub fn human_timeout_escalation_stage_rule(
     find_rule(HUMAN_TIMEOUT_ESCALATION_STAGE_TABLE, |rule| rule.stage == stage)
         .expect("HUMAN_TIMEOUT_ESCALATION_STAGE_TABLE stages must be unique")
         .expect("HUMAN_TIMEOUT_ESCALATION_STAGE_TABLE covers every escalation stage")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MessageRolePromptTagRule {
+    pub role: MessageRole,
+    pub prompt_tag: &'static str,
+    pub agy_tag: Option<&'static str>,
+}
+
+// @table:decisions object=MessageRolePromptTagRule module=runtime_policy_tables
+const MESSAGE_ROLE_PROMPT_TAG_TABLE: &[MessageRolePromptTagRule] = &[
+    MessageRolePromptTagRule {
+        role: MessageRole::System,
+        prompt_tag: "[SYSTEM]",
+        agy_tag: None,
+    },
+    MessageRolePromptTagRule {
+        role: MessageRole::User,
+        prompt_tag: "[USER]",
+        agy_tag: None,
+    },
+    MessageRolePromptTagRule {
+        role: MessageRole::Assistant,
+        prompt_tag: "[ASSISTANT]",
+        agy_tag: Some("[Assistant]"),
+    },
+    MessageRolePromptTagRule {
+        role: MessageRole::Tool,
+        prompt_tag: "[TOOL]",
+        agy_tag: Some("[Tool]"),
+    },
+];
+
+fn message_role_prompt_tag_rule(role: MessageRole) -> &'static MessageRolePromptTagRule {
+    find_rule(MESSAGE_ROLE_PROMPT_TAG_TABLE, |rule| rule.role == role)
+        .expect("MESSAGE_ROLE_PROMPT_TAG_TABLE roles must be unique")
+        .expect("MESSAGE_ROLE_PROMPT_TAG_TABLE covers every message role")
+}
+
+pub fn message_role_prompt_tag(role: MessageRole) -> &'static str {
+    message_role_prompt_tag_rule(role).prompt_tag
+}
+
+pub fn message_role_agy_tag(role: MessageRole) -> Option<&'static str> {
+    message_role_prompt_tag_rule(role).agy_tag
+}
+
+struct ReviewVerdictTokenRule {
+    token: &'static str,
+    verdict: &'static str,
+}
+
+// @table:decisions object=ReviewVerdictTokenRule module=runtime_policy_tables
+const REVIEW_VERDICT_TOKEN_TABLE: &[ReviewVerdictTokenRule] = &[
+    ReviewVerdictTokenRule { token: "ok", verdict: "ok" },
+    ReviewVerdictTokenRule { token: "rejected", verdict: "rejected" },
+];
+
+pub fn parse_delegated_review_verdict_token(raw: &str) -> Option<&'static str> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    find_rule(REVIEW_VERDICT_TOKEN_TABLE, |rule| rule.token == normalized)
+        .expect("REVIEW_VERDICT_TOKEN_TABLE tokens must be unique")
+        .map(|rule| rule.verdict)
 }

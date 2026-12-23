@@ -181,12 +181,12 @@ impl KernelRuntime {
             if msg.content.trim().is_empty() {
                 continue;
             }
-            match msg.role {
-                MessageRole::System => sys_parts.push(msg.content.as_str()),
-                MessageRole::User => parts.push(format!("[USER]\n{}", msg.content)),
-                MessageRole::Assistant => parts.push(format!("[ASSISTANT]\n{}", msg.content)),
-                MessageRole::Tool => parts.push(format!("[TOOL]\n{}", msg.content)),
+            if msg.role == MessageRole::System {
+                sys_parts.push(msg.content.as_str());
+                continue;
             }
+            let tag = ha_operators::runtime_policy_tables::message_role_prompt_tag(msg.role);
+            parts.push(format!("{tag}\n{}", msg.content));
         }
         let sys_guard = if sys_parts.is_empty() {
             TempPathGuard::none()

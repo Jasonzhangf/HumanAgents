@@ -1216,12 +1216,10 @@ impl KernelRuntime {
                                 return None;
                             }
                             if include_role_tag {
-                                let tag = match m.role {
-                                    MessageRole::User => "[USER]",
-                                    MessageRole::Assistant => "[ASSISTANT]",
-                                    MessageRole::Tool => "[TOOL]",
-                                    MessageRole::System => "[SYSTEM]",
-                                };
+                                let tag =
+                                    ha_operators::runtime_policy_tables::message_role_prompt_tag(
+                                        m.role,
+                                    );
                                 Some(format!("{tag}\n{body}"))
                             } else {
                                 Some(body)

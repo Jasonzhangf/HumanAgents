@@ -4,7 +4,7 @@ pub use ha_operators::stream_fold_op::{
     classify_agy_error_message, classify_agy_jsonl_event, extract_agy_tool_step_event,
     parse_agy_endpoint_marker, parse_agy_usage_output, AgyJsonlEventKind,
 };
-use ha_types::{KernelError, MessageRole, ModelRequest, ModelUsage};
+use ha_types::{KernelError, ModelRequest, ModelUsage};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -299,29 +299,15 @@ fn compose_single_turn_agy_prompt(
             )?
         };
         let mut block = String::new();
-        match msg.role {
-            MessageRole::System => {
-                if !msg.content.trim().is_empty() {
-                    block.push_str(msg.content.trim());
-                }
+        let content = msg.content.trim();
+        if !content.is_empty() {
+            if let Some(tag) =
+                ha_operators::runtime_policy_tables::message_role_agy_tag(msg.role)
+            {
+                block.push_str(tag);
+                block.push('\n');
             }
-            MessageRole::User => {
-                if !msg.content.trim().is_empty() {
-                    block.push_str(msg.content.trim());
-                }
-            }
-            MessageRole::Assistant => {
-                if !msg.content.trim().is_empty() {
-                    block.push_str("[Assistant]\n");
-                    block.push_str(msg.content.trim());
-                }
-            }
-            MessageRole::Tool => {
-                if !msg.content.trim().is_empty() {
-                    block.push_str("[Tool]\n");
-                    block.push_str(msg.content.trim());
-                }
-            }
+            block.push_str(content);
         }
         if let Some(note) = img_note {
             if !block.is_empty() {
