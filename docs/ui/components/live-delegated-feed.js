@@ -591,9 +591,9 @@ function evalSingleMatchTable(tableName, table, facts) {
 
 // @table:ui object=CompactTaskSlotPolicy kind=compact_task_slot_policy module=live_delegated_feed
 export const COMPACT_TASK_SLOT_POLICY_TABLE = {
-  maxCards: 2,
+  maxCards: 16,
+  maxTreeDepth: 3,
   scrollMinChars: 16,
-  preferDistinctWorkerSlot: true,
 };
 
 // @table:ui object=CompactTaskCartoonRoleRule kind=compact_task_role_rule module=live_delegated_feed
@@ -739,35 +739,6 @@ function isCompactTaskDescendant(candidateId, ancestorId, parentMap) {
   return false;
 }
 
-// @table:ui object=CompactTaskCompanionRule kind=compact_task_companion_rule module=live_delegated_feed
-export const COMPACT_TASK_COMPANION_RULE_TABLE = [
-  {
-    id: 'direct_child_of_first',
-    parentFirst: false,
-    matches: (first, cand) => Boolean(cand?.parentTaskId) && cand.parentTaskId === first.taskId,
-  },
-  {
-    id: 'descendant_of_first',
-    parentFirst: false,
-    matches: (first, cand, parentMap) => isCompactTaskDescendant(cand.taskId, first.taskId, parentMap),
-  },
-  {
-    id: 'parent_of_first',
-    parentFirst: true,
-    matches: (first, cand, parentMap) => isCompactTaskDescendant(first.taskId, cand.taskId, parentMap),
-  },
-  {
-    id: 'distinct_worker_slot',
-    parentFirst: false,
-    matches: (_first, cand) => resolveCompactTaskCartoonRoleRule(cand).isWorkerSlotCandidate,
-  },
-  {
-    id: 'next_ranked',
-    parentFirst: false,
-    matches: () => true,
-  },
-];
-
 function formatToolEntryLine(obj) {
   if (!obj || typeof obj !== 'object') return '';
   return [String(obj.tool || obj.rawTool || '').trim(), String(obj.intent || obj.target || '').trim()]
@@ -878,16 +849,6 @@ function computeCompactDescendantCounts(parentId, candidates, parentMap) {
   return { total, running };
 }
 
-function pickCompactCompanion(first, rest, parentMap) {
-  const matchedRule = COMPACT_TASK_COMPANION_RULE_TABLE.find((rule) =>
-    rest.some((cand) => rule.matches(first, cand, parentMap)),
-  );
-  if (!matchedRule) return null;
-  const picked = rest.find((cand) => matchedRule.matches(first, cand, parentMap));
-  if (!picked) return null;
-  return { task: picked, parentFirst: matchedRule.parentFirst };
-}
-
 function renderSingleCompactCardHtml(task, {
   treeDepth,
   parentTaskId = '',
@@ -938,10 +899,10 @@ function renderSingleCompactCardHtml(task, {
 }
 
 /**
- * Compact 2-card registry-tree entry dock for Session streams.
- * Caps visible cards at 2 (`COMPACT_TASK_SLOT_POLICY_TABLE.maxCards`), renders parent-child
- * relationships with registry-style indentation and L-arm connector lines, and displays
- * dispatched child worker counts on parent cards. Clicking any card jumps to Board.
+ * Compact scrollable registry-tree entry dock for Session streams.
+ * Renders ALL active subagents hierarchically up to `COMPACT_TASK_SLOT_POLICY_TABLE.maxCards`
+ * (16) with registry-style indentation and L-arm connector lines, plus dispatched child worker
+ * counts on parent cards. Clicking any card jumps to Board.
  */
 export function renderCompactSessionTaskCardsHtml(delegatedTasks = [], allTasks = [], { proj = null } = {}) {
   const pool = new Map();
@@ -964,94 +925,107 @@ export function renderCompactSessionTaskCardsHtml(delegatedTasks = [], allTasks 
       p0: resolveCompactTaskStatusVisual(t).priority,
       p1: resolveCompactTaskCartoonRoleRule(t).roleRank,
       ts: String(resolveOwnTaskLastActivityAt(t) || t.updatedAt || t.createdAt || ''),
+      id: String(t.taskId || ''),
     });
     const ra = rank(a);
     const rb = rank(b);
-    return (ra.p0 - rb.p0) || (ra.p1 - rb.p1) || rb.ts.localeCompare(ra.ts);
+    return (ra.p0 - rb.p0) || (ra.p1 - rb.p1) || rb.ts.localeCompare(ra.ts) || ra.id.localeCompare(rb.id);
   });
 
   const parentMap = buildCompactParentMap(candidates);
-  const maxCards = COMPACT_TASK_SLOT_POLICY_TABLE.maxCards;
-  const companion = candidates.length > 1
-    ? pickCompactCompanion(candidates[0], candidates.slice(1), parentMap)
-    : null;
-  const picked = companion
-    ? (companion.parentFirst ? [companion.task, candidates[0]] : [candidates[0], companion.task])
-    : [candidates[0]];
-  const overflow = Math.max(0, candidates.length - maxCards);
-
-  const first = picked[0];
-  const second = picked[1] || null;
-  const secondIsChild = Boolean(second && isCompactTaskDescendant(second.taskId, first.taskId, parentMap));
-  const overflowUnderFirst = overflow > 0 && candidates.some(
-    (t) => t.taskId !== first.taskId
-      && (!second || t.taskId !== second.taskId)
-      && isCompactTaskDescendant(t.taskId, first.taskId, parentMap),
-  );
-  const hasVisibleChildren = secondIsChild || overflowUnderFirst;
-  const rootNode = evalSingleMatchTable(
-    'COMPACT_TASK_TREE_NODE_TABLE',
-    COMPACT_TASK_TREE_NODE_TABLE,
-    { isChild: false, hasVisibleChildren, isLastBranch: false },
-  );
-
-  const fallbackProjId = proj?.id || '';
-  const firstCounts = computeCompactDescendantCounts(first.taskId, candidates, parentMap);
-  const firstCard = renderSingleCompactCardHtml(first, {
-    treeDepth: rootNode.depth,
-    dispatchedTotal: firstCounts.total,
-    dispatchedRunning: firstCounts.running,
-    pool,
-    fallbackProjId,
-  });
-
-  let childrenHtml = '';
-  if (hasVisibleChildren) {
-    const branches = [];
-    if (secondIsChild && second) {
-      const secCounts = computeCompactDescendantCounts(second.taskId, candidates, parentMap);
-      const childNode = evalSingleMatchTable(
-        'COMPACT_TASK_TREE_NODE_TABLE',
-        COMPACT_TASK_TREE_NODE_TABLE,
-        { isChild: true, hasVisibleChildren: false, isLastBranch: !overflowUnderFirst },
-      );
-      const secCard = renderSingleCompactCardHtml(second, {
-        treeDepth: childNode.depth,
-        parentTaskId: first.taskId,
-        dispatchedTotal: secCounts.total,
-        dispatchedRunning: secCounts.running,
-        pool,
-        fallbackProjId,
-      });
-      branches.push(`<div class="${childNode.nodeClass} ${secCard.edgeClass}">${secCard.html}</div>`);
-    }
-    if (overflowUnderFirst) {
-      branches.push(`<div class="v1-task-tree-branch v1-task-tree-more is-last edge-wait"><button type="button" class="v1-task-mini-more-btn" data-open-panel="board">+ ${overflow} 个进行中任务 · 前往 Board 查看 ›</button></div>`);
-    }
-    childrenHtml = `<div class="v1-task-tree-children">${branches.join('')}</div>`;
+  const candidateById = new Map(candidates.map((t) => [t.taskId, t]));
+  const childrenByParent = new Map();
+  for (const t of candidates) {
+    const pid = t.parentTaskId && t.parentTaskId !== t.taskId && candidateById.has(t.parentTaskId)
+      ? t.parentTaskId
+      : '';
+    if (!pid) continue;
+    if (!childrenByParent.has(pid)) childrenByParent.set(pid, []);
+    childrenByParent.get(pid).push(t);
   }
 
-  let siblingHtml = '';
-  if (second && !secondIsChild) {
-    const secCounts = computeCompactDescendantCounts(second.taskId, candidates, parentMap);
-    const secRootNode = evalSingleMatchTable(
+  const maxCards = COMPACT_TASK_SLOT_POLICY_TABLE.maxCards;
+  const maxDepth = COMPACT_TASK_SLOT_POLICY_TABLE.maxTreeDepth;
+  const roots = candidates.filter((t) => !t.parentTaskId || t.parentTaskId === t.taskId || !candidateById.has(t.parentTaskId));
+  const orderedRoots = roots.length > 0 ? roots : [candidates[0]];
+
+  // Select up to `maxCards` nodes in root->children DFS order (cycle-guarded).
+  const picked = [];
+  const pickedIds = new Set();
+  const collectPicked = (node) => {
+    if (!node || pickedIds.has(node.taskId) || picked.length >= maxCards) return;
+    pickedIds.add(node.taskId);
+    picked.push(node);
+    const kids = childrenByParent.get(node.taskId) || [];
+    for (const kid of kids) {
+      collectPicked(kid);
+    }
+  };
+  for (const r of orderedRoots) {
+    collectPicked(r);
+  }
+  for (const c of candidates) {
+    collectPicked(c);
+  }
+
+  const overflow = Math.max(0, candidates.length - picked.length);
+  const firstRoot = orderedRoots[0];
+  const overflowUnderFirstRoot = overflow > 0 && candidates.some(
+    (t) => !pickedIds.has(t.taskId) && isCompactTaskDescendant(t.taskId, firstRoot.taskId, parentMap),
+  );
+
+  const visibleChildrenByParent = new Map();
+  for (const t of picked) {
+    const pid = t.parentTaskId && t.parentTaskId !== t.taskId && pickedIds.has(t.parentTaskId)
+      ? t.parentTaskId
+      : '';
+    if (!pid) continue;
+    if (!visibleChildrenByParent.has(pid)) visibleChildrenByParent.set(pid, []);
+    visibleChildrenByParent.get(pid).push(t);
+  }
+
+  const fallbackProjId = proj?.id || '';
+  const renderNode = (node, depth, parentTaskId, isLastBranch, appendOverflow) => {
+    const kids = visibleChildrenByParent.get(node.taskId) || [];
+    const hasVisibleChildren = kids.length > 0 || appendOverflow;
+    const nodeRule = evalSingleMatchTable(
       'COMPACT_TASK_TREE_NODE_TABLE',
       COMPACT_TASK_TREE_NODE_TABLE,
-      { isChild: false, hasVisibleChildren: false, isLastBranch: false },
+      { isChild: depth > 0, hasVisibleChildren, isLastBranch },
     );
-    const secCard = renderSingleCompactCardHtml(second, {
-      treeDepth: secRootNode.depth,
-      dispatchedTotal: secCounts.total,
-      dispatchedRunning: secCounts.running,
+    const counts = computeCompactDescendantCounts(node.taskId, candidates, parentMap);
+    const card = renderSingleCompactCardHtml(node, {
+      treeDepth: depth,
+      parentTaskId,
+      dispatchedTotal: counts.total,
+      dispatchedRunning: counts.running,
       pool,
       fallbackProjId,
     });
-    siblingHtml = `<div class="${secRootNode.nodeClass}">${secCard.html}</div>`;
-  }
+    let childrenHtml = '';
+    if (hasVisibleChildren) {
+      const nextDepth = Math.min(maxDepth, depth + 1);
+      const branches = kids.map((kid, idx) =>
+        renderNode(kid, nextDepth, node.taskId, !appendOverflow && idx === kids.length - 1, false),
+      );
+      if (appendOverflow) {
+        branches.push(`<div class="v1-task-tree-branch v1-task-tree-more is-last edge-wait"><button type="button" class="v1-task-mini-more-btn" data-open-panel="board">+ ${overflow} 个进行中任务 · 前往 Board 查看 ›</button></div>`);
+      }
+      childrenHtml = `<div class="v1-task-tree-children">${branches.join('')}</div>`;
+    }
+    if (depth > 0) {
+      return `<div class="${nodeRule.nodeClass} ${card.edgeClass}">${card.html}${childrenHtml}</div>`;
+    }
+    return `<div class="${nodeRule.nodeClass}">${card.html}${childrenHtml}</div>`;
+  };
 
-  const overflowHtml = overflow > 0 && !overflowUnderFirst
+  const renderedRoots = picked.filter((t) => !t.parentTaskId || t.parentTaskId === t.taskId || !pickedIds.has(t.parentTaskId));
+  const rootHtmls = renderedRoots.map((r) =>
+    renderNode(r, 0, '', false, overflowUnderFirstRoot && r.taskId === firstRoot.taskId),
+  );
+  const overflowHtml = overflow > 0 && !overflowUnderFirstRoot
     ? `<div class="v1-task-mini-more"><button type="button" class="v1-task-mini-more-btn" data-open-panel="board">+ ${overflow} 个进行中任务 · 前往 Board 查看 ›</button></div>`
     : '';
 
-  return `<div class="v1-task-mini-grid v1-task-mini-tree" data-compact-session-tasks="1"><div class="${rootNode.nodeClass}">${firstCard.html}${childrenHtml}</div>${siblingHtml}</div>${overflowHtml}`;
+  return `<div class="v1-task-mini-grid v1-task-mini-tree" data-compact-session-tasks="1">${rootHtmls.join('')}</div>${overflowHtml}`;
 }

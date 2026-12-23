@@ -1918,6 +1918,11 @@ button.group-item:hover {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  max-height: 248px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+  scrollbar-width: thin;
 }
 
 .v2-task-tree-node {

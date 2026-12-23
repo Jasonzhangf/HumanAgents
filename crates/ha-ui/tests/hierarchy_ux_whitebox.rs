@@ -608,15 +608,15 @@ fn hierarchy_surface3_project_session_separates_live_strip_from_history_and_hide
             && c3_html.contains("v2-task-mini-card")
             && c3_html.contains(r#"data-role-icon="agent_lead""#)
             && c3_html.contains(r#"data-role-icon="agent_worker""#),
-        "Project Session must render compact 2-card strip with cartoon Lead and Worker icons"
+        "Project Session must render compact task tree with cartoon Lead and Worker icons"
     );
     assert!(
         c3_html.contains(r#"data-drill-task="rn-root-live""#)
             && c3_html.contains(r#"data-drill-task="rn-worker-live""#)
             && c3_html.contains("v2-task-ticker")
-            && c3_html.contains("+ 1 个进行中任务")
+            && !c3_html.contains("个进行中任务")
             && !c3_html.contains("stream_live_strip"),
-        "Compact task cards must expose Lead/Worker drill targets, scrolling ticker, overflow count, and omit bulky stream_live_strip"
+        "Compact task cards must expose all live Lead/Worker drill targets, scrolling ticker, no premature overflow truncation, and omit bulky stream_live_strip"
     );
     assert!(
         !c3_html.contains("安装 sculta-3d 并落地配套 Skill"),

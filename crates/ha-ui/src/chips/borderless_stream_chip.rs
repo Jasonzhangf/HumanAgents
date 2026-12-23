@@ -1090,20 +1090,8 @@ pub fn resolve_compact_card_tree_node(
     .unwrap_or(&COMPACT_CARD_TREE_NODE_TABLE[1])
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CompactCompanionKind {
-    DirectChildOfFirst,
-    DescendantOfFirst,
-    ParentOfFirst,
-    DistinctWorkerSlot,
-    NextRanked,
-}
-
-#[derive(Clone, Copy)]
-struct CompactCardCompanionRule {
-    kind: CompactCompanionKind,
-    matches: fn(&TaskSnapshot, &TaskSnapshot, &std::collections::BTreeMap<&str, Option<&str>>) -> bool,
-}
+pub const COMPACT_CARD_MAX_VISIBLE: usize = 16;
+const COMPACT_CARD_MAX_TREE_DEPTH: u8 = 3;
 
 fn is_task_descendant_of(
     candidate_id: &str,
@@ -1118,101 +1106,63 @@ fn is_task_descendant_of(
     .any(|pid| pid == ancestor_id)
 }
 
-fn match_direct_child_of_first(
-    first: &TaskSnapshot,
-    cand: &TaskSnapshot,
-    _parents: &std::collections::BTreeMap<&str, Option<&str>>,
-) -> bool {
-    cand.parent_task_id.as_deref() == Some(first.task_id.as_str())
-}
-
-fn match_descendant_of_first(
-    first: &TaskSnapshot,
-    cand: &TaskSnapshot,
-    parents: &std::collections::BTreeMap<&str, Option<&str>>,
-) -> bool {
-    is_task_descendant_of(cand.task_id.as_str(), first.task_id.as_str(), parents)
-}
-
-fn match_parent_of_first(
-    first: &TaskSnapshot,
-    cand: &TaskSnapshot,
-    parents: &std::collections::BTreeMap<&str, Option<&str>>,
-) -> bool {
-    is_task_descendant_of(first.task_id.as_str(), cand.task_id.as_str(), parents)
-}
-
-fn match_distinct_worker_slot(
-    _first: &TaskSnapshot,
-    cand: &TaskSnapshot,
-    _parents: &std::collections::BTreeMap<&str, Option<&str>>,
-) -> bool {
-    resolve_task_cartoon_role_rule(cand).is_worker_slot_candidate
-}
-
-fn match_next_ranked(
-    _first: &TaskSnapshot,
-    _cand: &TaskSnapshot,
-    _parents: &std::collections::BTreeMap<&str, Option<&str>>,
-) -> bool {
-    true
-}
-
-// @table:decisions object=UiV2CompactCardCompanion kind=compact_card_companion module=borderless_stream_chip
-const COMPACT_CARD_COMPANION_RULE_TABLE: &[CompactCardCompanionRule] = &[
-    CompactCardCompanionRule {
-        kind: CompactCompanionKind::DirectChildOfFirst,
-        matches: match_direct_child_of_first,
-    },
-    CompactCardCompanionRule {
-        kind: CompactCompanionKind::DescendantOfFirst,
-        matches: match_descendant_of_first,
-    },
-    CompactCardCompanionRule {
-        kind: CompactCompanionKind::ParentOfFirst,
-        matches: match_parent_of_first,
-    },
-    CompactCardCompanionRule {
-        kind: CompactCompanionKind::DistinctWorkerSlot,
-        matches: match_distinct_worker_slot,
-    },
-    CompactCardCompanionRule {
-        kind: CompactCompanionKind::NextRanked,
-        matches: match_next_ranked,
-    },
-];
-
 fn build_parent_map<'a>(
     tasks: &[&'a TaskSnapshot],
 ) -> std::collections::BTreeMap<&'a str, Option<&'a str>> {
-    let mut map = std::collections::BTreeMap::new();
-    for t in tasks {
-        map.insert(t.task_id.as_str(), t.parent_task_id.as_deref());
-    }
-    map
+    tasks
+        .iter()
+        .copied()
+        .map(|t| (t.task_id.as_str(), t.parent_task_id.as_deref()))
+        .collect()
 }
 
-fn pick_companion_for_first<'a>(
-    first: &'a TaskSnapshot,
-    rest: &[&'a TaskSnapshot],
-    parent_map: &std::collections::BTreeMap<&str, Option<&str>>,
-) -> Option<(&'a TaskSnapshot, CompactCompanionKind)> {
-    let refs: Vec<&CompactCardCompanionRule> = COMPACT_CARD_COMPANION_RULE_TABLE.iter().collect();
-    let matched = appsdk_table_engine::decide(
-        &refs,
-        appsdk_table_engine::Mode::Ordered,
-        |r| rest.iter().any(|cand| (r.matches)(first, cand, parent_map)),
-        |r| {
-            let picked = rest
-                .iter()
-                .copied()
-                .find(|cand| (r.matches)(first, cand, parent_map))
-                .ok_or("NO_COMPANION_CANDIDATE")?;
-            Ok((picked, r.kind))
+fn build_children_map<'a>(
+    tasks: &[&'a TaskSnapshot],
+    id_set: &std::collections::BTreeSet<&'a str>,
+) -> std::collections::BTreeMap<&'a str, Vec<&'a TaskSnapshot>> {
+    tasks.iter().copied().fold(
+        std::collections::BTreeMap::<&'a str, Vec<&'a TaskSnapshot>>::new(),
+        |mut map, t| {
+            let valid_parent = t
+                .parent_task_id
+                .as_deref()
+                .filter(|pid| *pid != t.task_id.as_str() && id_set.contains(pid));
+            mux::mux_opt_lazy(
+                valid_parent,
+                |pid| {
+                    map.entry(pid).or_default().push(t);
+                },
+                || {},
+            );
+            map
         },
     )
-    .ok()?;
-    matched.into_iter().next()
+}
+
+fn collect_tree_order<'a>(
+    node: &'a TaskSnapshot,
+    children_map: &std::collections::BTreeMap<&'a str, Vec<&'a TaskSnapshot>>,
+    visited: &mut std::collections::BTreeSet<&'a str>,
+    out: &mut Vec<&'a TaskSnapshot>,
+) {
+    let inserted = visited.insert(node.task_id.as_str());
+    mux::mux2_lazy(
+        inserted,
+        (visited, out),
+        |(visited, out)| {
+            out.push(node);
+            mux::mux_opt_lazy(
+                children_map.get(node.task_id.as_str()),
+                |kids| {
+                    kids.iter().copied().for_each(|kid| {
+                        collect_tree_order(kid, children_map, visited, out);
+                    });
+                },
+                || {},
+            );
+        },
+        |_| {},
+    );
 }
 
 fn select_compact_live_task_cards_nonempty<'a>(
@@ -1240,29 +1190,38 @@ fn select_compact_live_task_cards_nonempty<'a>(
         };
         rank(a).cmp(&rank(b))
     });
-    mux::mux2_lazy(
-        sorted.len() == 1,
-        sorted,
-        |sorted| (sorted, 0),
-        |sorted| {
-            let parent_map = build_parent_map(&sorted);
-            let first = sorted[0];
-            let rest = &sorted[1..];
-            let overflow = sorted.len().saturating_sub(2);
-            mux::mux_opt_lazy(
-                pick_companion_for_first(first, rest, &parent_map),
-                |(second, kind)| {
-                    let pair = mux::mux2_owned(
-                        kind == CompactCompanionKind::ParentOfFirst,
-                        vec![second, first],
-                        vec![first, second],
-                    );
-                    (pair, overflow)
-                },
-                || (vec![first], overflow),
-            )
-        },
-    )
+    let id_set: std::collections::BTreeSet<&'a str> =
+        sorted.iter().map(|t| t.task_id.as_str()).collect();
+    let children_map = build_children_map(&sorted, &id_set);
+    let roots: Vec<&'a TaskSnapshot> = sorted
+        .iter()
+        .copied()
+        .filter(|t| {
+            t.parent_task_id
+                .as_deref()
+                .is_none_or(|pid| pid == t.task_id.as_str() || !id_set.contains(pid))
+        })
+        .collect();
+    let ordered_roots = mux::mux2_lazy(
+        roots.is_empty(),
+        roots,
+        |_| vec![sorted[0]],
+        |r| r,
+    );
+    let mut visited = std::collections::BTreeSet::new();
+    let mut ordered = Vec::with_capacity(sorted.len());
+    ordered_roots.iter().copied().for_each(|r| {
+        collect_tree_order(r, &children_map, &mut visited, &mut ordered);
+    });
+    sorted.iter().copied().for_each(|t| {
+        collect_tree_order(t, &children_map, &mut visited, &mut ordered);
+    });
+    let picked: Vec<&'a TaskSnapshot> = ordered
+        .into_iter()
+        .take(COMPACT_CARD_MAX_VISIBLE)
+        .collect();
+    let overflow = sorted.len().saturating_sub(picked.len());
+    (picked, overflow)
 }
 
 pub(crate) fn select_compact_live_task_cards<'a>(
@@ -1402,6 +1361,90 @@ fn render_single_compact_card_button(
     (html, visual.edge_cls)
 }
 
+fn render_compact_task_node_html<'a>(
+    task: &'a TaskSnapshot,
+    depth: u8,
+    parent_task_id: Option<&'a str>,
+    is_last_branch: bool,
+    children_map: &std::collections::BTreeMap<&'a str, Vec<&'a TaskSnapshot>>,
+    all_tasks: &[&'a TaskSnapshot],
+    parent_map: &std::collections::BTreeMap<&'a str, Option<&'a str>>,
+    runtime_map: &std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
+    tele_map: &std::collections::BTreeMap<String, TaskLiveTelemetry>,
+    detail_map: &std::collections::BTreeMap<String, TaskDetailView>,
+    append_overflow: usize,
+) -> String {
+    let empty_kids: Vec<&'a TaskSnapshot> = Vec::new();
+    let kids: &[&'a TaskSnapshot] = children_map
+        .get(task.task_id.as_str())
+        .map(Vec::as_slice)
+        .unwrap_or(empty_kids.as_slice());
+    let has_visible_children = !kids.is_empty() || append_overflow > 0;
+    let is_child = depth > 0;
+    let node_rule = resolve_compact_card_tree_node(is_child, has_visible_children, is_last_branch);
+    let (dispatched_total, dispatched_running) =
+        compute_live_descendant_counts(task.task_id.as_str(), all_tasks, parent_map, runtime_map);
+    let (btn_html, edge_cls) = render_single_compact_card_button(
+        task,
+        depth,
+        parent_task_id,
+        dispatched_total,
+        dispatched_running,
+        runtime_map,
+        tele_map,
+        detail_map,
+    );
+    let children_html = mux::mux2_lazy(
+        has_visible_children,
+        (),
+        |_| {
+            let next_depth = depth.saturating_add(1).min(COMPACT_CARD_MAX_TREE_DEPTH);
+            let mut inner = String::from(r#"<div class="v2-task-tree-children">"#);
+            let last_idx = kids.len().saturating_sub(1);
+            kids.iter().copied().enumerate().for_each(|(idx, kid)| {
+                let kid_is_last = append_overflow == 0 && idx == last_idx;
+                inner.push_str(&render_compact_task_node_html(
+                    kid,
+                    next_depth,
+                    Some(task.task_id.as_str()),
+                    kid_is_last,
+                    children_map,
+                    all_tasks,
+                    parent_map,
+                    runtime_map,
+                    tele_map,
+                    detail_map,
+                    0,
+                ));
+            });
+            inner.push_str(&mux::mux2_lazy(
+                append_overflow > 0,
+                append_overflow,
+                |overflow| {
+                    format!(
+                        r#"<div class="v2-task-tree-branch v2-task-tree-more is-last edge-wait"><button type="button" class="text-link-mini" data-goto-panel="board">+ {overflow} 个进行中任务 · 查看全部 ›</button></div>"#
+                    )
+                },
+                |_| String::new(),
+            ));
+            inner.push_str("</div>");
+            inner
+        },
+        |_| String::new(),
+    );
+    mux::mux2_lazy(
+        is_child,
+        (),
+        |_| {
+            format!(
+                r#"<div class="{} {edge_cls}">{btn_html}{children_html}</div>"#,
+                node_rule.node_cls
+            )
+        },
+        |_| format!(r#"<div class="{}">{btn_html}{children_html}</div>"#, node_rule.node_cls),
+    )
+}
+
 fn render_compact_task_cards_html(
     tasks: &[&TaskSnapshot],
     runtime_map: &std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
@@ -1415,127 +1458,59 @@ fn render_compact_task_cards_html(
         |_| String::new(),
         |_| {
             let parent_map = build_parent_map(tasks);
-            let first = picked[0];
-            let second_opt = picked.get(1).copied();
-            let second_is_child = second_opt.is_some_and(|s| {
-                is_task_descendant_of(s.task_id.as_str(), first.task_id.as_str(), &parent_map)
-            });
-            let (first_total, first_running) = compute_live_descendant_counts(
-                first.task_id.as_str(),
-                tasks,
-                &parent_map,
-                runtime_map,
-            );
+            let picked_ids: std::collections::BTreeSet<&str> =
+                picked.iter().map(|t| t.task_id.as_str()).collect();
+            let visible_children = build_children_map(&picked, &picked_ids);
+            let rendered_roots: Vec<&TaskSnapshot> = picked
+                .iter()
+                .copied()
+                .filter(|t| {
+                    t.parent_task_id
+                        .as_deref()
+                        .is_none_or(|pid| pid == t.task_id.as_str() || !picked_ids.contains(pid))
+                })
+                .collect();
+            let first_root_id = rendered_roots[0].task_id.as_str();
             let overflow_under_first = overflow > 0
                 && tasks.iter().any(|t| {
-                    t.task_id != first.task_id
-                        && second_opt.is_none_or(|s| t.task_id != s.task_id)
-                        && is_task_descendant_of(
-                            t.task_id.as_str(),
-                            first.task_id.as_str(),
-                            &parent_map,
-                        )
+                    !picked_ids.contains(t.task_id.as_str())
+                        && is_task_descendant_of(t.task_id.as_str(), first_root_id, &parent_map)
                 });
-            let has_visible_children = second_is_child || overflow_under_first;
-            let root_node = resolve_compact_card_tree_node(false, has_visible_children, false);
-
-            let (first_btn, _) = render_single_compact_card_button(
-                first,
-                root_node.depth,
-                None,
-                first_total,
-                first_running,
-                runtime_map,
-                tele_map,
-                detail_map,
-            );
 
             let mut out = String::from(
                 r#"<div class="v2-task-mini-grid v2-task-mini-tree" data-live-task-cards="1">"#,
             );
-            out.push_str(&format!(r#"<div class="{}">{first_btn}"#, root_node.node_cls));
-
-            out.push_str(&mux::mux2_lazy(
-                has_visible_children,
-                (),
-                |_| {
-                    let mut children = String::from(r#"<div class="v2-task-tree-children">"#);
-                    children.push_str(&mux::mux_opt_lazy(
-                        second_opt.filter(|_| second_is_child),
-                        |second| {
-                            let (sec_total, sec_running) = compute_live_descendant_counts(
-                                second.task_id.as_str(),
-                                tasks,
-                                &parent_map,
-                                runtime_map,
-                            );
-                            let child_node =
-                                resolve_compact_card_tree_node(true, false, !overflow_under_first);
-                            let (sec_btn, sec_edge) = render_single_compact_card_button(
-                                second,
-                                child_node.depth,
-                                Some(first.task_id.as_str()),
-                                sec_total,
-                                sec_running,
-                                runtime_map,
-                                tele_map,
-                                detail_map,
-                            );
-                            format!(
-                                r#"<div class="{} {sec_edge}">{sec_btn}</div>"#,
-                                child_node.node_cls
-                            )
-                        },
-                        String::new,
-                    ));
-                    children.push_str(&mux::mux2_lazy(
-                        overflow_under_first,
-                        overflow,
-                        |overflow| {
-                            format!(
-                                r#"<div class="v2-task-tree-branch v2-task-tree-more is-last edge-wait"><button type="button" class="text-link-mini" data-goto-panel="board">+ {overflow} 个进行中任务 · 查看全部 ›</button></div>"#
-                            )
-                        },
-                        |_| String::new(),
-                    ));
-                    children.push_str("</div>");
-                    children
-                },
-                |_| String::new(),
-            ));
-            out.push_str(&mux::mux_opt_lazy(
-                second_opt.filter(|_| !second_is_child),
-                |second| {
-                    let (sec_total, sec_running) = compute_live_descendant_counts(
-                        second.task_id.as_str(),
-                        tasks,
-                        &parent_map,
-                        runtime_map,
-                    );
-                    let sec_root_node = resolve_compact_card_tree_node(false, false, false);
-                    let (sec_btn, _) = render_single_compact_card_button(
-                        second,
-                        sec_root_node.depth,
-                        None,
-                        sec_total,
-                        sec_running,
-                        runtime_map,
-                        tele_map,
-                        detail_map,
-                    );
-                    format!(
-                        r#"<div class="{}">{sec_btn}</div>"#,
-                        sec_root_node.node_cls
-                    )
-                },
-                String::new,
-            ));
+            rendered_roots.iter().copied().for_each(|root| {
+                let root_overflow = mux::mux2(
+                    overflow_under_first && root.task_id.as_str() == first_root_id,
+                    overflow,
+                    0,
+                );
+                out.push_str(&render_compact_task_node_html(
+                    root,
+                    0,
+                    None,
+                    false,
+                    &visible_children,
+                    tasks,
+                    &parent_map,
+                    runtime_map,
+                    tele_map,
+                    detail_map,
+                    root_overflow,
+                ));
+            });
             out.push_str("</div>");
-            out.push_str(&mux::mux2_lazy(overflow > 0 && !overflow_under_first, overflow, |overflow| {
+            out.push_str(&mux::mux2_lazy(
+                overflow > 0 && !overflow_under_first,
+                overflow,
+                |overflow| {
                     format!(
                         r#"<div class="v2-task-mini-more"><button type="button" class="text-link-mini" data-goto-panel="board">+ {overflow} 个进行中任务 · 查看全部 ›</button></div>"#
                     )
-                }, |_| String::new()));
+                },
+                |_| String::new(),
+            ));
             out
         },
     )

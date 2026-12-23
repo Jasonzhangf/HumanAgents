@@ -262,16 +262,17 @@ fn session_bottom_zone_renders_two_compact_cartoon_cards_with_scrolling_ticker_a
     assert!(c3.contains("v2-task-tree-branch"), "Tree must render connector branch");
     assert_eq!(
         c3.matches("v2-task-mini-card").count(),
-        2,
-        "Bottom zone must cap inline task cards at exactly 2 cards"
+        3,
+        "Bottom zone must render all 3 active tasks (Lead + Worker + Reviewer) in registry tree"
     );
     assert!(c3.contains(r#"data-drill-task="rn-lead-1""#), "Must include clickable Lead card");
     assert!(c3.contains(r#"data-drill-task="rn-worker-1""#), "Must include clickable Worker card");
+    assert!(c3.contains(r#"data-drill-task="rn-rev-1""#), "Must include clickable Reviewer card");
     assert!(c3.contains(r#"data-tree-depth="0""#), "Lead card must be rendered at depth 0");
     assert!(c3.contains(r#"data-tree-depth="1""#), "Worker card must be rendered at depth 1");
     assert!(
         c3.contains(r#"data-parent-task-id="rn-lead-1""#),
-        "Worker card must record parent task id"
+        "Child cards must record parent task id"
     );
     assert!(
         c3.contains(r#"data-dispatched-children="2""#)
@@ -285,7 +286,7 @@ fn session_bottom_zone_renders_two_compact_cartoon_cards_with_scrolling_ticker_a
     assert!(c3.contains("v2-task-ticker") && c3.contains("v2-task-ticker-track"), "Cards must render single-line scrolling ticker");
     assert!(c3.contains("正在汇总香港与深圳节点探针结果"), "Lead card ticker must show live progress");
     assert!(c3.contains("执行远端健康检查命令并解析返回值"), "Worker card ticker must show live progress");
-    assert!(c3.contains("+ 1 个进行中任务"), "3rd active task must collapse into compact overflow indicator");
+    assert!(!c3.contains("个进行中任务"), "3 active tasks must NOT be prematurely truncated");
     assert!(!c3.contains("v2-live-turn-box"), "Bulky v2-live-turn-box must NOT appear inline in session stream");
     assert!(!c3.contains("stream_live_strip"), "Bulky expanded live-strip tree must NOT appear inline in session stream");
 
@@ -301,6 +302,170 @@ fn session_bottom_zone_renders_two_compact_cartoon_cards_with_scrolling_ticker_a
     assert!(drill.contains(r#"data-drill-view="1""#), "Clicking card must open drill detail view");
     assert!(drill.contains("v2-live-turn-box"), "Full live telemetry box must render inside drill view");
     assert!(drill.contains("9.2K tok") && drill.contains("gpt-5.4"), "Drill view must render full live telemetry");
+}
+
+#[test]
+fn session_bottom_zone_renders_all_concurrent_subagents_in_registry_tree() {
+    let boot = call(json!({
+        "cmd": "boot",
+        "viewport_width_px": 392,
+        "live_sync": true
+    }));
+    assert_eq!(boot["ok"], true);
+
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "workspaces",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "globalProjects": [
+                    { "id": "global", "name": "全局总控", "agents": [{ "key": "global:ceo", "role": "ceo", "name": "CEO" }] }
+                ],
+                "workspaces": [
+                    {
+                        "id": "ws-rc",
+                        "name": "routecodex",
+                        "machineId": "local",
+                        "cwd": "/srv/routecodex",
+                        "projects": [
+                            {
+                                "id": "proj-rc",
+                                "name": "routecodex",
+                                "cwd": "/srv/routecodex",
+                                "agents": [
+                                    { "key": "proj-rc:explicit", "role": "explicit", "name": "交互 Agent" },
+                                    { "key": "proj-rc:implicit", "role": "implicit", "name": "后台编排" }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            }).to_string()
+        }
+    }));
+
+    let mut tasks = vec![json!({
+        "taskId": "rn-lead-1",
+        "title": "全面审计芯片化与表驱动收益",
+        "status": "waiting",
+        "runtimeStatus": "idle",
+        "projectId": "proj-rc",
+        "agentKey": "proj-rc:implicit",
+        "updatedAt": "2026-12-23T03:00:00Z"
+    })];
+    for i in 1..=7 {
+        tasks.push(json!({
+            "taskId": format!("rn-w{i}"),
+            "parentTaskId": "rn-lead-1",
+            "subagentRole": "worker",
+            "title": format!("W{i}: 并发子审计"),
+            "status": "running",
+            "runtimeStatus": "busy",
+            "projectId": "proj-rc",
+            "agentKey": "proj-rc:implicit",
+            "updatedAt": format!("2026-12-23T03:0{i}:00Z")
+        }));
+    }
+    tasks.push(json!({
+        "taskId": "rn-rev-1",
+        "parentTaskId": "rn-lead-1",
+        "subagentRole": "reviewer",
+        "title": "独立复核报告",
+        "status": "queued",
+        "runtimeStatus": "idle",
+        "projectId": "proj-rc",
+        "agentKey": "proj-rc:implicit",
+        "updatedAt": "2026-12-23T03:08:00Z"
+    }));
+
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({ "tasksVersion": 99, "tasks": tasks }).to_string()
+        }
+    }));
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_project", "project_id": "proj-rc" }
+    }));
+
+    let c3 = render_surface("c3");
+    assert_eq!(
+        c3.matches("v2-task-mini-card").count(),
+        9,
+        "1 Lead + 7 Workers + 1 Reviewer must ALL render"
+    );
+    assert!(c3.contains(r#"data-drill-task="rn-lead-1""#));
+    assert!(c3.contains(r#"data-dispatched-children="8""#));
+    assert!(c3.contains(r#"data-running-children="7""#));
+    assert!(c3.contains("派发 8 · 运行 7"));
+    for i in 1..=7 {
+        let tid = format!("rn-w{i}");
+        assert!(c3.contains(&format!(r#"data-drill-task="{tid}""#)), "Missing worker {tid}");
+    }
+    assert!(c3.contains(r#"data-drill-task="rn-rev-1""#), "Missing reviewer rn-rev-1");
+    assert_eq!(
+        c3.matches(r#"data-tree-depth="1""#).count(),
+        8,
+        "All 8 subagents must render at tree depth 1"
+    );
+    assert_eq!(
+        c3.matches(r#"data-parent-task-id="rn-lead-1""#).count(),
+        8,
+        "All 8 subagents must reference rn-lead-1 as parent"
+    );
+    assert!(!c3.contains("+ 7 个进行中任务"), "Must not prematurely collapse 7 concurrent subagents");
+
+    // Overflow capping only kicks in strictly above 16 active tasks.
+    let mut many = vec![json!({
+        "taskId": "rn-lead-big",
+        "title": "大并发根任务",
+        "status": "waiting",
+        "runtimeStatus": "idle",
+        "projectId": "proj-rc",
+        "agentKey": "proj-rc:implicit",
+        "updatedAt": "2026-12-23T04:00:00Z"
+    })];
+    for i in 1..=18 {
+        many.push(json!({
+            "taskId": format!("rn-bw{i}"),
+            "parentTaskId": "rn-lead-big",
+            "subagentRole": "worker",
+            "title": format!("BW{i}"),
+            "status": "running",
+            "runtimeStatus": "busy",
+            "projectId": "proj-rc",
+            "agentKey": "proj-rc:implicit",
+            "updatedAt": format!("2026-12-23T04:{i:02}:00Z")
+        }));
+    }
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({ "tasksVersion": 100, "tasks": many }).to_string()
+        }
+    }));
+    let c3_big = render_surface("c3");
+    assert_eq!(
+        c3_big.matches("v2-task-mini-card").count(),
+        16,
+        "Above 16 tasks, compact tree must cap rendered cards at 16"
+    );
+    assert!(
+        c3_big.contains("+ 3 个进行中任务"),
+        "19 total tasks with cap 16 must show + 3 个进行中任务"
+    );
 }
 
 #[test]
