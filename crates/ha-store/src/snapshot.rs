@@ -1883,6 +1883,20 @@ impl JsonlStore {
         Ok(())
     }
 
+    fn fold_archived_task_snapshot_str(
+        task_id: &str,
+        raw: &str,
+    ) -> Option<(TaskSnapshot, Option<String>, Option<(String, String)>)> {
+        let mut acc = TaskSnapshotAcc::new(task_id);
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            when(!trimmed.is_empty(), || {
+                let _ = Self::fold_snapshot_line(&mut acc, trimmed);
+            });
+        }
+        acc.into_output()
+    }
+
     pub fn rebuild_task_snapshot_with_wakeups(
         &self,
         task_id: &str,
@@ -1893,18 +1907,16 @@ impl JsonlStore {
 
         let path = self.journal_path(task_id);
         let file_res = std::fs::File::open(&path);
-        on_some(
-            file_res
-                .as_ref()
-                .err()
-                .filter(|e| e.kind() == std::io::ErrorKind::NotFound),
-            |_| {
-                self.snapshot_cache
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&path);
-            },
-        );
+        let is_not_found = file_res
+            .as_ref()
+            .err()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        when(is_not_found, || {
+            self.snapshot_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&path);
+        });
         on_some(
             file_res
                 .as_ref()
@@ -1918,7 +1930,10 @@ impl JsonlStore {
             },
         );
         let Ok(mut file) = file_res else {
-            return None;
+            return is_not_found
+                .then(|| self.read_archived_task_file_text(&path))
+                .flatten()
+                .and_then(|raw| Self::fold_archived_task_snapshot_str(task_id, &raw));
         };
         let Ok(meta) = file.metadata() else {
             return None;

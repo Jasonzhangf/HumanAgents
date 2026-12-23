@@ -573,6 +573,9 @@ fn sync_local_browser_env_into_web_search_skill(data_root: &std::path::Path) {
 pub use cluster::{ClusterReadGuard, LocalInfraState};
 
 impl KernelRuntime {
+    pub fn store(&self) -> &JsonlStore {
+        &self.store
+    }
     pub fn has_active_tasks(&self) -> bool {
         !self.state.read().unwrap_or_else(|e| e.into_inner()).active.is_empty()
     }

@@ -96,7 +96,28 @@ impl JsonlStore {
         use std::io::BufRead;
         let file = match fs::File::open(file_path) {
             Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(raw) = self.read_archived_task_file_text(file_path) {
+                    let mut pending_err: Option<(usize, serde_json::Error)> = None;
+                    for (idx, raw_line) in raw.lines().enumerate() {
+                        let trimmed = raw_line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Some((err_line, err)) = pending_err.take() {
+                            eprintln!(
+                                "[ha-store] corrupt mid-file archived JSONL line {}:{} skipped: {err}",
+                                file_path.display(),
+                                err_line
+                            );
+                        }
+                        if let Err(err) = f(trimmed) {
+                            pending_err = Some((idx + 1, err));
+                        }
+                    }
+                }
+                return;
+            }
             Err(e) => {
                 eprintln!("[ha-store] replay I/O error reading {}: {e}", file_path.display());
                 return;
@@ -159,30 +180,12 @@ impl JsonlStore {
         self.replay_fold(file_path, Vec::new(), |entries, entry| entries.push(entry))
     }
 
-    /// O(1)-memory tail reader: seeks to the last `max_tail_bytes` of large JSONL files
-    /// so reading a 500MB+ trace file never loads the entire file into RAM.
-    pub fn replay_tail(
-        &self,
-        file_path: &Path,
+    fn collect_tail_entries_from_bytes(
+        bytes: &[u8],
+        skip_first_partial: bool,
         max_entries: usize,
-        max_tail_bytes: u64,
     ) -> Vec<JournalEntry> {
-        use std::io::{Read, Seek, SeekFrom};
-        let Ok(mut file) = fs::File::open(file_path) else {
-            return Vec::new();
-        };
-        let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
-        let skip_first_partial = file_len > max_tail_bytes;
-        if skip_first_partial {
-            if let Err(e) = file.seek(SeekFrom::Start(file_len - max_tail_bytes)) {
-                eprintln!("Warning: failed to seek journal tail: {e}");
-            }
-        }
-        let mut buf = Vec::with_capacity(file_len.min(max_tail_bytes) as usize);
-        if file.read_to_end(&mut buf).is_err() {
-            return Vec::new();
-        }
-        let raw = String::from_utf8_lossy(&buf);
+        let raw = String::from_utf8_lossy(bytes);
         let mut lines = raw.lines();
         if skip_first_partial {
             let _next = lines.next();
@@ -201,6 +204,43 @@ impl JsonlStore {
             }
         }
         ring.into_iter().collect()
+    }
+
+    /// O(1)-memory tail reader: seeks to the last `max_tail_bytes` of large JSONL files
+    /// so reading a 500MB+ trace file never loads the entire file into RAM.
+    pub fn replay_tail(
+        &self,
+        file_path: &Path,
+        max_entries: usize,
+        max_tail_bytes: u64,
+    ) -> Vec<JournalEntry> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = match fs::File::open(file_path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let Some(archived) = self.read_archived_task_file_text(file_path) else {
+                    return Vec::new();
+                };
+                let bytes = archived.as_bytes();
+                let max_len = (bytes.len() as u64).min(max_tail_bytes) as usize;
+                let skip_first = (bytes.len() as u64) > max_tail_bytes;
+                let start = bytes.len().saturating_sub(max_len);
+                return Self::collect_tail_entries_from_bytes(&bytes[start..], skip_first, max_entries);
+            }
+            Err(_) => return Vec::new(),
+        };
+        let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let skip_first_partial = file_len > max_tail_bytes;
+        if skip_first_partial {
+            if let Err(e) = file.seek(SeekFrom::Start(file_len - max_tail_bytes)) {
+                eprintln!("Warning: failed to seek journal tail: {e}");
+            }
+        }
+        let mut buf = Vec::with_capacity(file_len.min(max_tail_bytes) as usize);
+        if file.read_to_end(&mut buf).is_err() {
+            return Vec::new();
+        }
+        Self::collect_tail_entries_from_bytes(&buf, skip_first_partial, max_entries)
     }
 
     fn resolve_last_seq_cold(&self, file_path: &Path) -> u64 {

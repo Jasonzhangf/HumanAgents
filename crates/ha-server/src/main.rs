@@ -515,14 +515,14 @@ async fn run_serve(cfg: KernelRuntimeConfig, ui_root: PathBuf) {
         });
     }
     {
-        let compact_data_root = cfg.data_root.clone();
+        let rt_compact = Arc::clone(&runtime);
         tokio::spawn(async move {
             // Low-peak daily maintenance: first pass after 6h, then every 24h.
             tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
             loop {
-                let root = compact_data_root.clone();
+                let rt_pass = Arc::clone(&rt_compact);
                 let result = tokio::task::spawn_blocking(move || {
-                    ha_runtime::compactor::compact_data_root(&root, 7, None, false)
+                    rt_pass.run_compaction(7, None, false)
                 })
                 .await;
                 match result {

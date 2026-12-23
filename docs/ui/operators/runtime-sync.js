@@ -723,17 +723,42 @@ export function createRuntimeSyncController({
     },
   };
 
-  function syncEventStreamTarget() {
+  function advanceSseCursor(rawSeq) {
+    const num = Number(rawSeq);
+    if (Number.isFinite(num) && num > ledger.sse.lastSeq) {
+      ledger.sse.lastSeq = num;
+    }
+  }
+
+  function syncEventStreamTarget({ forceReconnect = false } = {}) {
     if (typeof EventSource === 'undefined') return;
-    const targetUrl = buildDaemonUrl('/api/events');
-    if (ledger.sse.activeStream && ledger.sse.activeUrl === targetUrl) return;
+    const baseTargetUrl = buildDaemonUrl('/api/events');
+    if (ledger.sse.activeBaseUrl !== baseTargetUrl) {
+      ledger.sse.activeBaseUrl = baseTargetUrl;
+      ledger.sse.lastSeq = 0;
+      ledger.sse.everOpened = false;
+    }
+    if (
+      !forceReconnect
+      && ledger.sse.activeStream
+      && ledger.sse.activeStream.readyState !== 2
+      && ledger.sse.activeBaseUrl === baseTargetUrl
+    ) {
+      return;
+    }
+    if (ledger.sse.reconnectTimer) {
+      clearTimeout(ledger.sse.reconnectTimer);
+      ledger.sse.reconnectTimer = null;
+    }
     if (ledger.sse.activeStream) {
       try { ledger.sse.activeStream.close(); } catch {}
       ledger.sse.activeStream = null;
     }
-    ledger.sse.activeUrl = targetUrl;
-    ledger.sse.everOpened = false;
-    const sse = apiClient.openEventStream('/api/events');
+    const streamPath = ledger.sse.lastSeq > 0
+      ? `/api/events?sinceSeq=${encodeURIComponent(String(ledger.sse.lastSeq))}`
+      : '/api/events';
+    ledger.sse.activeUrl = buildDaemonUrl(streamPath);
+    const sse = apiClient.openEventStream(streamPath);
     ledger.sse.activeStream = sse;
 
     sse.onopen = () => {
@@ -744,6 +769,7 @@ export function createRuntimeSyncController({
       enactIntakePlan(UiSseIntakeChip.evaluateLifecycle({
         signal: 'sse_open',
         wasReconnect,
+        hasIncrementalCursor: ledger.sse.lastSeq > 0,
         hidden: Boolean(document.hidden),
       }));
     };
@@ -751,9 +777,14 @@ export function createRuntimeSyncController({
     sse.addEventListener('snapshot', (ev) => {
       if (ledger.sse.activeStream !== sse) return;
       ledger.sse.lastActivityAt = Date.now();
+      if (ev?.lastEventId) advanceSseCursor(ev.lastEventId);
       let isLagged = false;
       if (ev?.data) {
-        try { isLagged = Boolean(JSON.parse(ev.data)?.lagged); } catch {}
+        try {
+          const snap = JSON.parse(ev.data);
+          advanceSseCursor(snap?.latestSeq ?? snap?.seq);
+          isLagged = Boolean(snap?.resync || snap?.lagged);
+        } catch {}
       }
       enactIntakePlan(UiSseIntakeChip.evaluateLifecycle({
         signal: 'sse_snapshot',
@@ -766,11 +797,17 @@ export function createRuntimeSyncController({
     sse.addEventListener('update', (ev) => {
       if (ledger.sse.activeStream !== sse) return;
       ledger.sse.lastActivityAt = Date.now();
-      if (!document.hidden) setPendingUpdateHint(true);
+      if (ev?.lastEventId) advanceSseCursor(ev.lastEventId);
       if (!ev?.data) return;
       try {
         const parsed = JSON.parse(ev.data);
+        advanceSseCursor(parsed?.seq);
         const kind = String(parsed?.kind || '');
+        if (kind === 'stream.caught_up') {
+          if (Number(parsed?.replayed || 0) === 0) setPendingUpdateHint(false);
+          return;
+        }
+        if (!document.hidden) setPendingUpdateHint(true);
         const data = parsed?.data || parsed || {};
         const deltaAction = resolveSseDeltaAction(kind);
         if (deltaAction) {
@@ -825,6 +862,15 @@ export function createRuntimeSyncController({
     sse.onerror = () => {
       if (ledger.sse.activeStream !== sse) return;
       if (els.livenessBadgeEl) els.livenessBadgeEl.textContent = '重连中';
+      if (sse.readyState === 2) {
+        ledger.sse.activeStream = null;
+        if (!ledger.sse.reconnectTimer) {
+          ledger.sse.reconnectTimer = setTimeout(() => {
+            ledger.sse.reconnectTimer = null;
+            syncEventStreamTarget({ forceReconnect: true });
+          }, 1500);
+        }
+      }
       enactIntakePlan(UiSseIntakeChip.evaluateLifecycle({
         signal: 'sse_error',
         nowMs: Date.now(),

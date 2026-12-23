@@ -23,6 +23,8 @@
     let wasmExports = null;
     let activeSse = null;
     let activeSseUrl = '';
+    let activeSseBaseUrl = '';
+    let lastSseSeq = 0;
     let sseReconnectTimer = 0;
     let streamStickyBottom = true;
     let forcePinBottomNext = false;
@@ -586,28 +588,64 @@
       }
     }
 
+    function advanceV2SseSeq(rawSeq) {
+      const n = Number(rawSeq);
+      if (Number.isFinite(n) && n > lastSseSeq) lastSseSeq = n;
+    }
+
+    function stripSinceSeqParam(rawUrl) {
+      return String(rawUrl || '')
+        .replace(/([?&])sinceSeq=[^&]*&?/g, (_m, sep) => (sep === '?' ? '?' : '&'))
+        .replace(/[?&]+$/, '')
+        .replace('?&', '?');
+    }
+
     function ensureSseConnected(sseUrl) {
       if (!sseUrl || typeof EventSource === 'undefined') return;
+      const cleanBase = stripSinceSeqParam(sseUrl);
       const tok = readStored(DAEMON_TOKEN_KEY);
-      const fullUrl = tok && !sseUrl.includes('token=')
-        ? `${sseUrl}${sseUrl.includes('?') ? '&' : '?'}token=${encodeURIComponent(tok)}`
-        : sseUrl;
-      if (activeSse && activeSse.readyState !== 2 && activeSseUrl === fullUrl) return;
+      const baseUrl = tok && !cleanBase.includes('token=')
+        ? `${cleanBase}${cleanBase.includes('?') ? '&' : '?'}token=${encodeURIComponent(tok)}`
+        : cleanBase;
+      if (activeSseBaseUrl !== baseUrl) {
+        activeSseBaseUrl = baseUrl;
+        lastSseSeq = 0;
+      }
+      if (activeSse && activeSse.readyState !== 2 && activeSseBaseUrl === baseUrl) return;
       if (activeSse) {
         try { activeSse.close(); } catch {}
         activeSse = null;
       }
+      const fullUrl = lastSseSeq > 0
+        ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}sinceSeq=${encodeURIComponent(String(lastSseSeq))}`
+        : baseUrl;
       activeSseUrl = fullUrl;
       try {
         const es = new EventSource(fullUrl);
         activeSse = es;
         const onFrame = (eventName) => (ev) => {
           const seqNum = ev.lastEventId ? Number(ev.lastEventId) : null;
+          if (seqNum !== null) advanceV2SseSeq(seqNum);
+          let parsed = null;
+          if (ev && ev.data) {
+            try { parsed = JSON.parse(ev.data); } catch {}
+          }
+          if (parsed) {
+            advanceV2SseSeq(parsed.latestSeq ?? parsed.seq);
+            if (parsed.kind === 'stream.caught_up') return;
+            if (eventName === 'snapshot' && (parsed.resync || parsed.lagged)) {
+              dispatchAction({ act: 'refresh_live_state' }, true);
+              return;
+            }
+          }
+          const effectiveSeq = Number.isFinite(seqNum)
+            ? seqNum
+            : (Number.isFinite(Number(parsed?.seq)) ? Number(parsed.seq) : null);
           dispatchAction(
             {
               act: 'ingest_sse_event',
               event_name: eventName,
-              ...(Number.isFinite(seqNum) ? { seq: seqNum } : {}),
+              ...(effectiveSeq !== null ? { seq: effectiveSeq } : {}),
               data_json: String(ev.data || '{}'),
             },
             true,
@@ -622,8 +660,9 @@
             if (!sseReconnectTimer) {
               sseReconnectTimer = setTimeout(() => {
                 sseReconnectTimer = 0;
-                if (activeSseUrl) ensureSseConnected(activeSseUrl);
-                dispatchAction({ act: 'refresh_live_state' }, true);
+                const hadCursor = lastSseSeq > 0;
+                if (activeSseBaseUrl) ensureSseConnected(activeSseBaseUrl);
+                if (!hadCursor) dispatchAction({ act: 'refresh_live_state' }, true);
               }, 1500);
             }
           }
@@ -633,10 +672,15 @@
 
     function handleForegroundResync() {
       if (document.visibilityState === 'hidden') return;
-      if (activeSseUrl && (!activeSse || activeSse.readyState === 2)) {
-        ensureSseConnected(activeSseUrl);
+      const hadCursor = lastSseSeq > 0;
+      if (activeSseBaseUrl && (!activeSse || activeSse.readyState === 2)) {
+        ensureSseConnected(activeSseBaseUrl);
+        if (!hadCursor && wasmExports) {
+          dispatchAction({ act: 'refresh_live_state' }, true);
+        }
+        return;
       }
-      if (wasmExports) {
+      if (!hadCursor && wasmExports) {
         dispatchAction({ act: 'refresh_live_state' }, true);
       }
     }

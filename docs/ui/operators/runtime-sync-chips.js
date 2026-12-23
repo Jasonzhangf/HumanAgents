@@ -520,7 +520,10 @@ export function createSyncCircuitLedger(nowMs = Date.now()) {
     sse: {
       activeStream: null,
       activeUrl: '',
+      activeBaseUrl: '',
       everOpened: false,
+      lastSeq: 0,
+      reconnectTimer: null,
       lastActivityAt: nowMs,
       lastAuthProbeAt: 0,
     },
@@ -805,6 +808,12 @@ function evaluateSseLifecycleIntake(hotInput = {}, coldOverride = null) {
 
   if (signal === 'sse_open') {
     if (!hotInput.wasReconnect || hotInput.hidden) return EMPTY_INTAKE_PLAN;
+    if (hotInput.hasIncrementalCursor) {
+      return {
+        ...EMPTY_INTAKE_PLAN,
+        matchedRule: 'sse_incremental_resume',
+      };
+    }
     const spec = lifecycleTable.sse_reconnect_open;
     return {
       ...EMPTY_INTAKE_PLAN,

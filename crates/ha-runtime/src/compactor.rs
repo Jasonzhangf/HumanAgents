@@ -857,3 +857,33 @@ pub fn compact_data_root(
     }
     Ok(report)
 }
+
+impl crate::KernelRuntime {
+    /// Runs `compact_data_root` and synchronizes live `JsonlStore` sequence/metadata caches plus
+    /// runtime incremental fold caches (`tickets.jsonl`, `bugs.jsonl`, `stats/usage.jsonl`, and
+    /// `.pack.jsonl.idx` archive index) so subsequent appends never reuse pre-folding sequence numbers.
+    pub fn run_compaction(
+        &self,
+        days: u64,
+        offload_dir: Option<&Path>,
+        dry_run: bool,
+    ) -> Result<CompactionReport, String> {
+        let root = &self.config.data_root;
+        let report = compact_data_root(root, days, offload_dir, dry_run)?;
+        if !dry_run {
+            self.store
+                .invalidate_path_caches(&crate::tickets::tickets_ledger_path(root));
+            self.store
+                .invalidate_path_caches(&crate::bugs::bugs_ledger_path(root));
+            self.store.invalidate_path_caches(&self.usage_ledger_path());
+            self.store.invalidate_archive_index();
+            self.tickets_cache.clear();
+            self.bugs_cache.clear();
+            *self
+                .usage_ledger_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = crate::stats::UsageLedgerIncrementalCache::default();
+        }
+        Ok(report)
+    }
+}

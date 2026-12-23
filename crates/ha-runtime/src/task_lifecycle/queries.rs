@@ -436,15 +436,23 @@ impl KernelRuntime {
     }
 
     pub fn get_task(&self, task_id: &str) -> Option<ProjectedTask> {
-        let snap = self.read_state().tasks.get(task_id).cloned()?;
-        Some(self.project_task_owned(snap.as_ref().clone()))
+        let snap = self
+            .read_state()
+            .tasks
+            .get(task_id)
+            .map(|s| s.as_ref().clone())
+            .or_else(|| self.store.rebuild_task_snapshot(task_id))?;
+        Some(self.project_task_owned(snap))
     }
 
     /// Full on-demand task projection for single-task detail endpoints (`GET /api/tasks/{id}`).
-    /// For terminal/archived tasks whose in-memory snapshot was slimmed, rebuilds the complete
-    /// `TaskSnapshot` (full checkpoints, detail, and output) directly from `journal.jsonl`.
+    /// For terminal/archived tasks whose in-memory snapshot was slimmed (or packed into cold
+    /// monthly `.pack.jsonl` archives), rebuilds the complete `TaskSnapshot` directly from `ha-store`.
     pub fn get_task_full(&self, task_id: &str) -> Option<ProjectedTask> {
-        let cached = self.read_state().tasks.get(task_id).cloned()?;
+        let Some(cached) = self.read_state().tasks.get(task_id).cloned() else {
+            let cold = self.store.rebuild_task_snapshot(task_id)?;
+            return Some(self.project_task_owned(cold));
+        };
         let is_cold = cached.archived
             || cached.stage == Some(TaskStage::Closed)
             || cached.status.is_terminal();

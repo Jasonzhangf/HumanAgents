@@ -1,6 +1,7 @@
 //! Owns append-only JSONL journals, checkpoint indexes, and task snapshot reconstruction.
 //! JsonlStore is the entry point for the journal, checkpoint, and snapshot modules.
 //! Persists ha-types data; runtime orchestration stays with callers and journals remain authoritative.
+mod archive_pack;
 mod checkpoint;
 mod document;
 mod journal;
@@ -66,6 +67,7 @@ pub struct JsonlStore {
     seq_cache: Mutex<HashMap<PathBuf, u64>>,
     pub(crate) snapshot_cache: Mutex<HashMap<PathBuf, snapshot::CachedTaskSnapshotAcc>>,
     file_meta_cache: Mutex<HashMap<PathBuf, FileMeta>>,
+    pub(crate) archive_index_cache: Mutex<Option<archive_pack::ArchivePackIndex>>,
 }
 
 impl JsonlStore {
@@ -80,6 +82,7 @@ impl JsonlStore {
             seq_cache: Mutex::new(HashMap::new()),
             snapshot_cache: Mutex::new(HashMap::new()),
             file_meta_cache: Mutex::new(HashMap::new()),
+            archive_index_cache: Mutex::new(None),
         }
     }
 

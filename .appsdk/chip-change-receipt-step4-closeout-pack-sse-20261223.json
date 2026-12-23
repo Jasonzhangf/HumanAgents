@@ -1,0 +1,75 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/remove-artificial-request-budgets-20261223",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1223-STEP4-CLOSEOUT-PACK-FALLBACK-AND-CLIENT-SSE",
+  "root_cause_layer": "circuit_wiring",
+  "covered_files": [
+    "appsdk/chip-change-receipt-step4-closeout-pack-sse-20261223.json",
+    "crates/ha-runtime/src/compactor.rs",
+    "crates/ha-runtime/src/lib.rs",
+    "crates/ha-runtime/src/task_lifecycle/queries.rs",
+    "crates/ha-runtime/tests/step4_closeout_pack_fallback_whitebox.rs",
+    "crates/ha-server/src/main.rs",
+    "crates/ha-store/src/archive_pack.rs",
+    "crates/ha-store/src/journal.rs",
+    "crates/ha-store/src/lib.rs",
+    "crates/ha-store/src/snapshot.rs",
+    "docs/ui/operators/runtime-sync-chips.js",
+    "docs/ui/operators/runtime-sync.js",
+    "docs/ui/v2/index.html",
+    "tests/release/step4-client-sse-incremental.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "RUSTUP_HOME=/Users/fanzhang/.rustup CARGO_HOME=/Users/fanzhang/.cargo /Users/fanzhang/.cargo/bin/cargo test --offline -p ha-runtime --test step4_closeout_pack_fallback_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": " rt.store();\n   |                    ^^^^^-- help: remove the arguments\n   |                    |\n   |                    field, not a method\n\nerror[E0599]: no method named `run_compaction` found for struct `Arc<Arc<ha_runtime::KernelRuntime>>` in the current scope\n   --> crates/ha-runtime/tests/step4_closeout_pack_fallback_whitebox.rs:106:21\n    |\n106 |     let report = rt.run_compaction(7, None, false).expect(\"compaction succeeds\");\n    |                     ^^^^^^^^^^^^^^ method not found in `Arc<Arc<ha_runtime::KernelRuntime>>`\n\nerror[E0599]: no method named `store` found for struct `Arc<Arc<ha_runtime::KernelRuntime>>` in the current scope\n   --> crates/ha-runtime/tests/step4_closeout_pack_fallback_whitebox.rs:143:23\n    |\n143 |     let appended = rt.store().append(&tickets_path, \"ticket.created\", t3).unwrap();\n    |                       ^^^^^-- help: remove the arguments\n    |                       |\n    |                       field, not a method\n\nSome errors have detailed explanations: E0599, E0603.\nFor more information about an error, try `rustc --explain E0599`.\nerror: could not compile `ha-runtime` (test \"step4_closeout_pack_fallback_whitebox\") due to 6 previous errors\n",
+    "ran_at": "2026-12-23T12:45:19Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/step4-client-sse-incremental.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "# Subtest: V1 and V2 frontends consume incremental SSE streams via sinceSeq cursor without redundant full-world resyncs\nnot ok 1 - V1 and V2 frontends consume incremental SSE streams via sinceSeq cursor without redundant full-world resyncs\n  ---\n  duration_ms: 1.097375\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/remove-artificial-request-budgets-20261223/tests/release/step4-client-sse-incremental.test.mjs:10:1'\n  failureType: 'testCodeFailure'\n  error: 'V1 runtime-sync.js must pass sinceSeq cursor when re-opening /api/events EventSource'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/remove-artificial-request-budgets-20261223/tests/release/step4-client-sse-incremental.test.mjs:15:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 77.164833\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T12:45:19Z"
+  },
+  "whitebox_green": {
+    "cmd": "RUSTUP_HOME=/Users/fanzhang/.rustup CARGO_HOME=/Users/fanzhang/.cargo /Users/fanzhang/.cargo/bin/cargo test --offline -p ha-runtime --test step4_closeout_pack_fallback_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest archived_packed_tasks_remain_transparently_readable_and_live_ledger_seq_stays_monotonic ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s\n\n",
+    "stderr_tail": "warning: associated function `is_provider_circuit_open_in_state` is never used\n   --> crates/ha-runtime/src/provider_health.rs:390:19\n    |\n116 | impl KernelRuntime {\n    | ------------------ associated function in this implementation\n...\n390 |     pub(crate) fn is_provider_circuit_open_in_state(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: methods `record_task_input` and `wake_task_with_input_with_source` are never used\n   --> crates/ha-runtime/src/task_lifecycle/transitions.rs:225:19\n    |\n 32 | impl KernelRuntime {\n    | ------------------ methods in this implementation\n...\n225 |     pub(crate) fn record_task_input(\n    |                   ^^^^^^^^^^^^^^^^^\n...\n367 |     pub(crate) fn wake_task_with_input_with_source(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 2 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.28s\n     Running tests/step4_closeout_pack_fallback_whitebox.rs (target/debug/deps/step4_closeout_pack_fallback_whitebox-251d78f735621e7a)\n",
+    "ran_at": "2026-12-23T13:03:21Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/step4-client-sse-incremental.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: V1 and V2 frontends consume incremental SSE streams via sinceSeq cursor without redundant full-world resyncs\nok 1 - V1 and V2 frontends consume incremental SSE streams via sinceSeq cursor without redundant full-world resyncs\n  ---\n  duration_ms: 2.043083\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 83.40525\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T13:03:21Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 650,
+    "circuits": 143,
+    "chips": 309,
+    "registered_chips": 149,
+    "circuit_pure_files": 156,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 233,
+    "sealed_refs": 8,
+    "indexed_files": 279,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T13:03:24Z",
+  "bug_bound_at": "2026-12-23T12:45:19Z",
+  "verified_at": "2026-12-23T13:03:24Z"
+}
