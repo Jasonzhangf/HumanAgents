@@ -931,3 +931,177 @@ fn v2_left_rail_refreshes_state_snapshot_on_task_sse_and_reconciles_subagents_pr
         "state_snapshot active-slice reconciliation must NOT wipe terminal history task rc-hist-1"
     );
 }
+
+#[test]
+fn closed_and_terminal_failed_tasks_route_to_history_and_never_flood_live_session_or_rail() {
+    use ha_types::task_projection_core::{
+        classify_task_timeline_bucket, is_task_currently_active, task_has_attention_flag,
+        TaskTimelineBucket,
+    };
+    use ha_types::TaskSnapshot;
+
+    let mk = |id: &str, status: &str, stage: Option<&str>| -> TaskSnapshot {
+        let mut v = json!({
+            "taskId": id,
+            "title": id,
+            "directive": "test",
+            "projectId": "proj-rc",
+            "agentKey": "proj-rc:implicit",
+            "ownerEpoch": 1,
+            "status": status,
+            "createdAt": "2026-12-21T00:00:00Z",
+            "updatedAt": "2026-12-21T08:04:43Z"
+        });
+        if let Some(st) = stage {
+            v["stage"] = json!(st);
+        }
+        serde_json::from_value(v).expect("valid TaskSnapshot")
+    };
+
+    let closed_failed = mk("rc-cf", "failed", Some("closed"));
+    assert_eq!(classify_task_timeline_bucket(&closed_failed), TaskTimelineBucket::History);
+    assert!(!is_task_currently_active(&closed_failed));
+    assert!(!task_has_attention_flag(&closed_failed));
+
+    let terminal_failed = mk("rc-tf", "failed", None);
+    assert_eq!(classify_task_timeline_bucket(&terminal_failed), TaskTimelineBucket::History);
+    assert!(!is_task_currently_active(&terminal_failed));
+    assert!(!task_has_attention_flag(&terminal_failed));
+
+    let active_blocked = mk("rc-ab", "blocked", Some("executing"));
+    assert_eq!(classify_task_timeline_bucket(&active_blocked), TaskTimelineBucket::Attention);
+    assert!(is_task_currently_active(&active_blocked));
+
+    let closed_blocked = mk("rc-cb", "blocked", Some("closed"));
+    assert_eq!(classify_task_timeline_bucket(&closed_blocked), TaskTimelineBucket::History);
+    assert!(!is_task_currently_active(&closed_blocked));
+
+    let rfr = mk("rc-rfr", "ready_for_review", Some("ready_for_review"));
+    assert_eq!(classify_task_timeline_bucket(&rfr), TaskTimelineBucket::Attention);
+    assert!(is_task_currently_active(&rfr));
+
+    let boot = call(json!({
+        "cmd": "boot",
+        "viewport_width_px": 392,
+        "live_sync": true
+    }));
+    assert_eq!(boot["ok"], true);
+
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "workspaces",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({
+                "globalProjects": [
+                    { "id": "global", "name": "全局总控", "agents": [{ "key": "global:ceo", "role": "ceo", "name": "CEO" }] }
+                ],
+                "workspaces": [{
+                    "id": "ws-rc",
+                    "name": "routecodex",
+                    "machineId": "local",
+                    "cwd": "/srv/routecodex",
+                    "projects": [{
+                        "id": "proj-rc",
+                        "name": "routecodex",
+                        "cwd": "/srv/routecodex",
+                        "agents": [
+                            { "key": "proj-rc:explicit", "role": "explicit", "name": "交互 Agent" },
+                            { "key": "proj-rc:implicit", "role": "implicit", "name": "后台编排" }
+                        ]
+                    }]
+                }]
+            }).to_string()
+        }
+    }));
+
+    let mut tasks = Vec::new();
+    for i in 1..=5 {
+        tasks.push(json!({
+            "taskId": format!("rc-dead-{i}"),
+            "title": format!("历史已关闭失败任务 {i}"),
+            "status": "failed",
+            "stage": "closed",
+            "runtimeStatus": "offline",
+            "projectId": "proj-rc",
+            "agentKey": "proj-rc:implicit",
+            "updatedAt": "2026-12-21T08:04:43Z"
+        }));
+    }
+    tasks.push(json!({
+        "taskId": "rc-lead-live",
+        "title": "活跃主任务",
+        "status": "waiting",
+        "stage": "executing",
+        "runtimeStatus": "idle",
+        "projectId": "proj-rc",
+        "agentKey": "proj-rc:implicit",
+        "updatedAt": "2026-12-23T09:16:54Z"
+    }));
+    tasks.push(json!({
+        "taskId": "rc-worker-live",
+        "parentTaskId": "rc-lead-live",
+        "subagentRole": "worker",
+        "title": "活跃子任务",
+        "status": "running",
+        "stage": "executing",
+        "runtimeStatus": "busy",
+        "projectId": "proj-rc",
+        "agentKey": "proj-rc:implicit",
+        "updatedAt": "2026-12-23T09:44:35Z"
+    }));
+
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "runtime_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": json!({ "tasksVersion": 200, "tasks": tasks }).to_string()
+        }
+    }));
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_project", "project_id": "proj-rc" }
+    }));
+
+    let c3 = render_surface("c3");
+    assert_eq!(
+        c3.matches("v2-task-mini-card").count(),
+        2,
+        "c3 live dock must render ONLY the 2 real active tasks, not historical closed failed tasks"
+    );
+    assert!(c3.contains(r#"data-drill-task="rc-lead-live""#));
+    assert!(c3.contains(r#"data-drill-task="rc-worker-live""#));
+    for i in 1..=5 {
+        let tid = format!("rc-dead-{i}");
+        assert!(!c3.contains(&tid), "closed failed task {tid} must NOT appear in c3 live dock");
+    }
+
+    let c2 = render_surface("c2");
+    assert!(c2.contains("rc-lead-live"));
+    assert!(c2.contains("rc-worker-live"));
+    for i in 1..=5 {
+        let tid = format!("rc-dead-{i}");
+        assert!(!c2.contains(&tid), "closed failed task {tid} must NOT appear in c2 left rail");
+    }
+    let rc_idx = c2.find("proj-rc").expect("routecodex in c2");
+    let rc_slice = &c2[rc_idx..rc_idx.saturating_add(450).min(c2.len())];
+    assert!(
+        !rc_slice.contains("待确认"),
+        "routecodex header must NOT show false 待确认 alert from closed failed tasks: {rc_slice}"
+    );
+
+    call(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "open_panel", "panel_tab": "history" }
+    }));
+    let c6 = render_surface("c6");
+    assert!(
+        c6.contains("历史已关闭失败任务 1"),
+        "closed failed tasks must remain visible inside History panel c6"
+    );
+}

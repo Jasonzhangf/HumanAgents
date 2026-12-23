@@ -291,31 +291,83 @@ impl TaskTimelineBucket {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskTimelineBucketRule {
+    pub is_archived: Option<bool>,
+    pub is_closed_or_terminal: Option<bool>,
+    pub has_attention: Option<bool>,
+    pub is_live: Option<bool>,
+    pub bucket: TaskTimelineBucket,
+}
+
+// @table:decisions object=TaskTimelineBucket module=ha-types
+pub const TASK_TIMELINE_BUCKET_TABLE: &[TaskTimelineBucketRule] = &[
+    TaskTimelineBucketRule {
+        is_archived: Some(true),
+        is_closed_or_terminal: None,
+        has_attention: None,
+        is_live: None,
+        bucket: TaskTimelineBucket::Archived,
+    },
+    TaskTimelineBucketRule {
+        is_archived: Some(false),
+        is_closed_or_terminal: Some(true),
+        has_attention: None,
+        is_live: None,
+        bucket: TaskTimelineBucket::History,
+    },
+    TaskTimelineBucketRule {
+        is_archived: Some(false),
+        is_closed_or_terminal: Some(false),
+        has_attention: Some(true),
+        is_live: None,
+        bucket: TaskTimelineBucket::Attention,
+    },
+    TaskTimelineBucketRule {
+        is_archived: Some(false),
+        is_closed_or_terminal: Some(false),
+        has_attention: Some(false),
+        is_live: Some(true),
+        bucket: TaskTimelineBucket::Active,
+    },
+    TaskTimelineBucketRule {
+        is_archived: Some(false),
+        is_closed_or_terminal: Some(false),
+        has_attention: Some(false),
+        is_live: Some(false),
+        bucket: TaskTimelineBucket::History,
+    },
+];
+
 pub fn task_has_attention_flag(snap: &TaskSnapshot) -> bool {
-    snap.pending_approval.is_some()
-        || snap.pending_ask.is_some()
-        || (snap.status == TaskStatus::Waiting && snap.waiting_question.is_some())
-        || matches!(
-            snap.status,
-            TaskStatus::ReadyForReview | TaskStatus::Blocked | TaskStatus::Failed
-        )
+    let flags = task_lifecycle_flags(snap.status);
+    let closed_or_terminal =
+        snap.archived || snap.stage == Some(TaskStage::Closed) || flags.is_terminal;
+    !closed_or_terminal
+        && (snap.pending_approval.is_some()
+            || snap.pending_ask.is_some()
+            || (snap.status == TaskStatus::Waiting && snap.waiting_question.is_some())
+            || matches!(
+                snap.status,
+                TaskStatus::ReadyForReview | TaskStatus::Blocked
+            ))
 }
 
 pub fn classify_task_timeline_bucket(snap: &TaskSnapshot) -> TaskTimelineBucket {
-    let active = mux::mux2(
-        snap.archived,
-        TaskTimelineBucket::Archived,
-        mux::mux2(
-            task_has_attention_flag(snap),
-            TaskTimelineBucket::Attention,
-            mux::mux2(
-                task_lifecycle_flags(snap.status).is_live,
-                TaskTimelineBucket::Active,
-                TaskTimelineBucket::History,
-            ),
-        ),
-    );
-    active
+    let flags = task_lifecycle_flags(snap.status);
+    let is_closed_or_terminal = snap.stage == Some(TaskStage::Closed) || flags.is_terminal;
+    let has_attention = task_has_attention_flag(snap);
+    appsdk_table_engine::find_rule(TASK_TIMELINE_BUCKET_TABLE, |r| {
+        r.is_archived.is_none_or(|v| v == snap.archived)
+            && r.is_closed_or_terminal
+                .is_none_or(|v| v == is_closed_or_terminal)
+            && r.has_attention.is_none_or(|v| v == has_attention)
+            && r.is_live.is_none_or(|v| v == flags.is_live)
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.bucket)
+    .unwrap_or(TaskTimelineBucket::History)
 }
 
 pub fn is_task_currently_active(snap: &TaskSnapshot) -> bool {

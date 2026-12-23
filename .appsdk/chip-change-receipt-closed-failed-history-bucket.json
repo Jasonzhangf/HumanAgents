@@ -1,0 +1,71 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/closed-failed-history-bucket-20261223",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1223-CLOSED-FAILED-HISTORY-BUCKET",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "appsdk/chip-change-receipt-closed-failed-history-bucket.json",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ha_ui.wasm",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/index.html",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ui-version.json",
+    "crates/ha-types/src/task_projection_core.rs",
+    "crates/ha-ui/src/live_sync/hydrate.rs",
+    "crates/ha-ui/tests/session_refresh_and_compact_cards_whitebox.rs",
+    "docs/ui/v2/ha_ui.wasm",
+    "docs/ui/v2/ui-version.json",
+    "tests/release/multi-client-wasm-sync.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-failed-bucket cargo test --offline -p ha-ui --test session_refresh_and_compact_cards_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "ed_tasks_route_to_history_and_never_flood_live_session_or_rail ... FAILED\ntest v2_composer_renders_mutually_exclusive_queue_steer_button_and_lazy_tail_window ... ok\ntest session_refresh_preserves_optimistic_turn_and_queues_chat_on_intake_and_task_sse ... ok\ntest session_bottom_zone_renders_two_compact_cartoon_cards_with_scrolling_ticker_and_drill ... ok\ntest v2_left_rail_refreshes_state_snapshot_on_task_sse_and_reconciles_subagents_preserving_history ... ok\ntest session_bottom_zone_renders_all_concurrent_subagents_in_registry_tree ... ok\n\nfailures:\n\n---- closed_and_terminal_failed_tasks_route_to_history_and_never_flood_live_session_or_rail stdout ----\n\nthread 'closed_and_terminal_failed_tasks_route_to_history_and_never_flood_live_session_or_rail' (80136752) panicked at crates/ha-ui/tests/session_refresh_and_compact_cards_whitebox.rs:962:5:\nassertion `left == right` failed\n  left: Attention\n right: History\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    closed_and_terminal_failed_tasks_route_to_history_and_never_flood_live_session_or_rail\n\ntest result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n\n",
+    "stderr_tail": "ric_ops.rs:983:10\n    |\n983 |     when((resource == \"browser\" && op == \"takeover\"), || {\n    |          ^                                         ^\n    |\nhelp: remove these parentheses\n    |\n983 -     when((resource == \"browser\" && op == \"takeover\"), || {\n983 +     when(resource == \"browser\" && op == \"takeover\", || {\n    |\n\nwarning: unnecessary parentheses around function argument\n   --> crates/ha-ui/src/live_sync/generic_ops.rs:990:10\n    |\n990 |     when((resource == \"browser\" && op == \"frame\"), || {\n    |          ^                                      ^\n    |\nhelp: remove these parentheses\n    |\n990 -     when((resource == \"browser\" && op == \"frame\"), || {\n990 +     when(resource == \"browser\" && op == \"frame\", || {\n    |\n\nwarning: `ha-ui` (lib) generated 61 warnings (run `cargo fix --lib -p ha-ui` to apply 61 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.86s\n     Running tests/session_refresh_and_compact_cards_whitebox.rs (/Volumes/extension/tmp/humanagent/target-failed-bucket/debug/deps/session_refresh_and_compact_cards_whitebox-d735df570c20554a)\nerror: test failed, to rerun pass `-p ha-ui --test session_refresh_and_compact_cards_whitebox`\n",
+    "ran_at": "2026-12-23T09:48:48Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/multi-client-wasm-sync.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "scroll guard, auto-follow, lazy load, and compact card CSS without blue tokens\n  ---\n  duration_ms: 0.96125\n  type: 'test'\n  ...\n# Subtest: shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instead of active Session dock or Left Rail\nnot ok 11 - shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instead of active Session dock or Left Rail\n  ---\n  duration_ms: 1.969292\n  type: 'test'\n  location: '/Volumes/extension/worktrees/humanagent/closed-failed-history-bucket-20261223/tests/release/multi-client-wasm-sync.test.mjs:896:1'\n  failureType: 'testCodeFailure'\n  error: 'c3 live dock must NOT display closed failed task rc-old-fail-1'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  actual: false\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/closed-failed-history-bucket-20261223/tests/release/multi-client-wasm-sync.test.mjs:967:10)\n    async Test.run (node:internal/test_runner/test:1054:7)\n    async Test.processPendingSubtests (node:internal/test_runner/test:744:7)\n  ...\n1..11\n# tests 11\n# suites 0\n# pass 9\n# fail 2\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4569.226791\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T09:48:52Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target-failed-bucket cargo test --offline -p ha-ui --test session_refresh_and_compact_cards_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 7 tests\ntest v2_compact_card_and_composer_tables_form_complete_disjoint_partitions ... ok\ntest v2_composer_renders_mutually_exclusive_queue_steer_button_and_lazy_tail_window ... ok\ntest session_refresh_preserves_optimistic_turn_and_queues_chat_on_intake_and_task_sse ... ok\ntest session_bottom_zone_renders_two_compact_cartoon_cards_with_scrolling_ticker_and_drill ... ok\ntest closed_and_terminal_failed_tasks_route_to_history_and_never_flood_live_session_or_rail ... ok\ntest v2_left_rail_refreshes_state_snapshot_on_task_sse_and_reconciles_subagents_preserving_history ... ok\ntest session_bottom_zone_renders_all_concurrent_subagents_in_registry_tree ... ok\n\ntest result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+    "stderr_tail": "warning: unnecessary parentheses around function argument\n   --> crates/ha-ui/src/live_sync/generic_ops.rs:983:10\n    |\n983 |     when((resource == \"browser\" && op == \"takeover\"), || {\n    |          ^                                         ^\n    |\nhelp: remove these parentheses\n    |\n983 -     when((resource == \"browser\" && op == \"takeover\"), || {\n983 +     when(resource == \"browser\" && op == \"takeover\", || {\n    |\n\nwarning: unnecessary parentheses around function argument\n   --> crates/ha-ui/src/live_sync/generic_ops.rs:990:10\n    |\n990 |     when((resource == \"browser\" && op == \"frame\"), || {\n    |          ^                                      ^\n    |\nhelp: remove these parentheses\n    |\n990 -     when((resource == \"browser\" && op == \"frame\"), || {\n990 +     when(resource == \"browser\" && op == \"frame\", || {\n    |\n\nwarning: `ha-ui` (lib) generated 61 warnings (run `cargo fix --lib -p ha-ui` to apply 61 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s\n     Running tests/session_refresh_and_compact_cards_whitebox.rs (/Volumes/extension/tmp/humanagent/target-failed-bucket/debug/deps/session_refresh_and_compact_cards_whitebox-d735df570c20554a)\n",
+    "ran_at": "2026-12-23T09:51:32Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/multi-client-wasm-sync.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "design contracts across all 5 surfaces (BUG-UI-V2-HIERARCHY-01)\n  ---\n  duration_ms: 5.446208\n  type: 'test'\n  ...\n# Subtest: shipped docs/ui/v2/ha_ui.wasm renders 运行中 strictly on genuinely working runtimes (not category headers or waiting/idle tasks)\nok 9 - shipped docs/ui/v2/ha_ui.wasm renders 运行中 strictly on genuinely working runtimes (not category headers or waiting/idle tasks)\n  ---\n  duration_ms: 3.141875\n  type: 'test'\n  ...\n# Subtest: docs/ui/v2 host shell enforces non-starving throttle, programmatic scroll guard, auto-follow, lazy load, and compact card CSS without blue tokens\nok 10 - docs/ui/v2 host shell enforces non-starving throttle, programmatic scroll guard, auto-follow, lazy load, and compact card CSS without blue tokens\n  ---\n  duration_ms: 0.876542\n  type: 'test'\n  ...\n# Subtest: shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instead of active Session dock or Left Rail\nok 11 - shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instead of active Session dock or Left Rail\n  ---\n  duration_ms: 2.029542\n  type: 'test'\n  ...\n1..11\n# tests 11\n# suites 0\n# pass 11\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4581.546291\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T09:51:37Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 647,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 225,
+    "sealed_refs": 8,
+    "indexed_files": 285,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T09:51:40Z",
+  "bug_bound_at": "2026-12-23T09:48:53Z",
+  "verified_at": "2026-12-23T09:51:40Z"
+}

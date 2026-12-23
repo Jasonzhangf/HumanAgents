@@ -892,3 +892,85 @@ test('docs/ui/v2 host shell enforces non-starving throttle, programmatic scroll 
     assert.ok(!lower.includes(forbidden), `docs/ui/v2/styles.css must not contain blue token ${forbidden}`);
   }
 });
+
+test('shipped docs/ui/v2/ha_ui.wasm routes closed failed tasks to History instead of active Session dock or Left Rail', async () => {
+  const wasmBytes = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'ha_ui.wasm'));
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const ex = instance.exports;
+
+  callWasmJson(ex, { cmd: 'boot', viewport_width_px: 392, live_sync: true });
+  callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'workspaces',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        globalProjects: [{ id: 'global', name: '全局总控', agents: [{ key: 'global:ceo', role: 'ceo', name: 'CEO' }] }],
+        workspaces: [{
+          id: 'ws-rc',
+          name: 'routecodex',
+          machineId: 'local',
+          cwd: '/srv/routecodex',
+          projects: [{
+            id: 'proj-rc',
+            name: 'routecodex',
+            cwd: '/srv/routecodex',
+            agents: [
+              { key: 'proj-rc:explicit', role: 'explicit', name: '交互 Agent' },
+              { key: 'proj-rc:implicit', role: 'implicit', name: '后台编排' },
+            ],
+          }],
+        }],
+      }),
+    },
+  });
+  callWasmJson(ex, {
+    cmd: 'dispatch_action',
+    action: {
+      act: 'ingest_http_response',
+      tag: 'runtime_status',
+      status_code: 200,
+      content_type: 'application/json',
+      body: JSON.stringify({
+        tasksVersion: 201,
+        tasks: [
+          {
+            taskId: 'rc-old-fail-1',
+            title: '历史失败任务 PR883',
+            status: 'failed',
+            stage: 'closed',
+            runtimeStatus: 'offline',
+            projectId: 'proj-rc',
+            agentKey: 'proj-rc:implicit',
+            updatedAt: '2026-12-21T08:04:43Z',
+          },
+          {
+            taskId: 'rc-live-1',
+            title: '当前活跃运行任务',
+            status: 'running',
+            stage: 'executing',
+            runtimeStatus: 'busy',
+            projectId: 'proj-rc',
+            agentKey: 'proj-rc:implicit',
+            updatedAt: '2026-12-23T09:44:35Z',
+          },
+        ],
+      }),
+    },
+  });
+  callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'select_project', project_id: 'proj-rc' } });
+
+  const c3 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c3' }).payload.html;
+  assert.ok(c3.includes('rc-live-1'), 'c3 must display active task rc-live-1');
+  assert.ok(!c3.includes('rc-old-fail-1'), 'c3 live dock must NOT display closed failed task rc-old-fail-1');
+
+  const c2 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
+  assert.ok(c2.includes('rc-live-1'), 'c2 must display active task rc-live-1');
+  assert.ok(!c2.includes('rc-old-fail-1'), 'c2 left rail must NOT display closed failed task rc-old-fail-1');
+
+  callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'open_panel', panel_tab: 'history' } });
+  const c6 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c6' }).payload.html;
+  assert.ok(c6.includes('历史失败任务 PR883'), 'History panel c6 must retain closed failed task');
+});
