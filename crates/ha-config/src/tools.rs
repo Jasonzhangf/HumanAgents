@@ -102,6 +102,12 @@ fn is_authorized_model_row(row: &OpContractRow, mask: RoleSurfaceMask, is_active
         && (is_active_ceo_node || !row.requires_active_ceo_node)
 }
 
+fn is_authorized_help_row(row: &OpContractRow, mask: RoleSurfaceMask, is_active_ceo_node: bool) -> bool {
+    !row.description.starts_with("Compat:")
+        && row.roles.contains(mask)
+        && (is_active_ceo_node || !row.requires_active_ceo_node)
+}
+
 /// Static Layer-1 index of authorized Layer-2 cold tools grouped by `TOOL_GROUP_TABLE`.
 /// Appended to `tool.help`'s description once per role so `tools[]` stays byte-0 static.
 pub fn build_cold_tool_index_for_mask(mask: RoleSurfaceMask, is_active_ceo_node: bool) -> String {
@@ -159,7 +165,7 @@ pub fn render_tool_help_json(
 ) -> Value {
     let authorized: Vec<&OpContractRow> = OPERATION_CONTRACT_TABLE
         .iter()
-        .filter(|r| is_authorized_model_row(r, mask, is_active_ceo_node))
+        .filter(|r| is_authorized_help_row(r, mask, is_active_ceo_node))
         .collect();
 
     if !names.is_empty() {

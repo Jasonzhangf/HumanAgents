@@ -20,6 +20,8 @@ const WORKSPACE_MUTATING_FILE_TOOLS: &[&str] = &[
     "file.write",
     "edit_file",
     "file.edit",
+    "fs.multi_edit",
+    "fs.regex_replace",
     "apply_patch",
 ];
 
@@ -255,12 +257,12 @@ pub fn resolve_turn_tool_policy(input: &TurnToolPolicyInput<'_>) -> TurnToolPoli
     }
 }
 
-/// Unwraps a Layer-2 `tool.call(name, arguments)` invocation into the target `ToolCall`
-/// BEFORE role budget, authorization, and sandbox gates run. Rejects malformed envelopes,
-/// empty targets, recursive `tool.call`, and non-object `arguments`.
+/// Unwraps a Layer-2 `tool.call(name, arguments)` envelope AND lowers any high-density
+/// action-muxed operator (`fs.op`, `swarm.op`, `task.op`, etc.) into its canonical target `ToolCall`
+/// BEFORE role budget, authorization, and sandbox gates run.
 pub fn unwrap_meta_tool_call(call: &ToolCall) -> Result<ToolCall, ToolResult> {
     let Some(()) = (call.name == "tool.call").then_some(()) else {
-        return Ok(call.clone());
+        return crate::tool_ops::vdag_op::lower_high_density_tool_call(call);
     };
     let target = call
         .arguments
@@ -289,11 +291,12 @@ pub fn unwrap_meta_tool_call(call: &ToolCall) -> Result<ToolCall, ToolResult> {
         .and_then(serde_json::Value::as_object)
         .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default();
-    Ok(ToolCall {
+    let unwrapped = ToolCall {
         call_id: call.call_id.clone(),
         name: target.to_string(),
         arguments,
-    })
+    };
+    crate::tool_ops::vdag_op::lower_high_density_tool_call(&unwrapped)
 }
 
 /// Pure runtime tool-call authorization executed BEFORE parallel/sequential batch planning.
@@ -344,13 +347,18 @@ pub fn authorize_turn_tool_calls(
                 (|_| true, Action::Allow),
             ];
             let contract = lookup_op_contract(&call.name);
-            let target = call
-                .arguments
-                .get("path")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .unwrap_or("");
+            let write_paths = crate::tool_ops::vdag_op::collect_mutating_file_paths(call);
+            let target = write_paths.first().copied().unwrap_or("");
             let file_writer = WORKSPACE_MUTATING_FILE_TOOLS.contains(&call.name.as_str());
+            let in_scope = !write_paths.is_empty()
+                && write_paths
+                    .iter()
+                    .all(|tp| write_scope.iter().any(|p| p == tp));
+            let high_risk_target = write_paths
+                .iter()
+                .copied()
+                .find(|tp| crate::review_op::path_is_high_risk_review_surface(tp));
+            let target = high_risk_target.unwrap_or(target);
             let facts = Facts {
                 design: policy.is_design_agent,
                 writer: contract.is_some_and(|row| {
@@ -358,15 +366,14 @@ pub fn authorize_turn_tool_calls(
                         && row.exec_class == ha_config::OpExecClass::Mutating
                         && row.roles.contains(RoleSurfaceMask::DESIGN_AUTHOR)
                 }),
-                in_scope: write_scope.iter().any(|p| p == target),
+                in_scope,
                 listed: policy.allowed_names.contains(&call.name.as_str()),
                 excluded: policy.denied_names.contains(&call.name.as_str()),
                 requires_ceo: contract.is_some_and(|r| r.requires_active_ceo_node),
                 allow_ask_user: policy.allow_ask_user,
                 forbid_high_risk_writes: policy.forbid_high_risk_writes,
                 file_writer,
-                touches_high_risk: file_writer
-                    && crate::review_op::path_is_high_risk_review_surface(target),
+                touches_high_risk: file_writer && high_risk_target.is_some(),
             };
             let action = appsdk_table_engine::decide(
                 &(AUTH).iter().collect::<Vec<_>>(),
@@ -512,7 +519,12 @@ mod tests {
             project_has_inflight_execution: false,
         });
         assert_eq!(design_ro.profile, ToolPolicyProfile::DesignReadOnly);
-        assert!(design_ro.tools.iter().any(|t| t.name == "read_file"));
+        let design_ro_fs = design_ro
+            .tools
+            .iter()
+            .find(|t| t.name == "fs.op")
+            .expect("fs.op exposed to DesignReadOnly");
+        assert!(design_ro_fs.parameters["properties"].get("content").is_none());
         assert!(!design_ro.tools.iter().any(|t| t.name == "write_file"));
         let decisions = authorize_turn_tool_calls(
             &[ToolCall {
@@ -535,6 +547,12 @@ mod tests {
             project_has_inflight_execution: false,
         });
         assert_eq!(design_author.profile, ToolPolicyProfile::DesignAuthor);
+        let design_author_fs = design_author
+            .tools
+            .iter()
+            .find(|t| t.name == "fs.op")
+            .expect("fs.op exposed to DesignAuthor");
+        assert!(design_author_fs.parameters["properties"].get("content").is_some());
         let auth_ok = authorize_turn_tool_calls(
             &[
                 ToolCall {
@@ -554,9 +572,9 @@ mod tests {
         assert!(matches!(auth_ok[0].1, TurnToolAuthDecision::Allowed(_)));
         assert!(matches!(auth_ok[1].1, TurnToolAuthDecision::Denied(_)));
 
-        // Idle Interaction Agent (`Explicit`, `project_has_inflight_execution == false`) gets hot
-        // L1 tools directly, while cold tools remain authorized via `allowed_names` / `tool.call`
-        // and indexed inside `tool.help`.
+        // Idle Interaction Agent (`Explicit`, `project_has_inflight_execution == false`) gets the
+        // converged 13 high-density L1 tools directly, while granular legacy tools remain
+        // authorized via `allowed_names` / `tool.call` and discoverable via `edge.op(action="tool_help")`.
         let explicit_idle = resolve_turn_tool_policy(&TurnToolPolicyInput {
             role: ConsoleAgentRole::Explicit,
             subagent_role: None,
@@ -565,38 +583,43 @@ mod tests {
             is_active_ceo_node: true,
             project_has_inflight_execution: false,
         });
+        assert_eq!(explicit_idle.tools.len(), 13);
         for hot in [
-            "tool.help",
-            "tool.call",
-            "swarm.spawn",
-            "swarm.send",
-            "swarm.list",
-            "swarm.read",
-            "write_file",
-            "edit_file",
+            "fs.op",
+            "code.op",
+            "exec.op",
+            "swarm.op",
+            "task.op",
+            "user.op",
+            "escalate.op",
+            "checkpoint.op",
+            "ledger.op",
+            "schedule.op",
+            "edge.op",
+            "turn.end",
+            "vdag.exec",
         ] {
             assert!(
                 explicit_idle.tools.iter().any(|t| t.name == hot),
                 "Idle Interaction Agent L1 schema must expose `{hot}`"
             );
         }
-        let explicit_help = explicit_idle
-            .tools
-            .iter()
-            .find(|t| t.name == "tool.help")
-            .expect("tool.help present in L1");
-        for cold in ["comm.inbox", "inbox.list", "bug.search"] {
+        for cold in [
+            "tool.help",
+            "tool.call",
+            "comm.inbox",
+            "inbox.list",
+            "bug.search",
+            "write_file",
+            "edit_file",
+        ] {
             assert!(
                 !explicit_idle.tools.iter().any(|t| t.name == cold),
-                "Cold tool `{cold}` must stay out of Explicit L1 schema"
+                "Granular tool `{cold}` must stay out of converged Explicit L1 schema"
             );
             assert!(
                 explicit_idle.allowed_names.contains(&cold),
-                "Cold tool `{cold}` must remain authorized for Explicit via tool.call"
-            );
-            assert!(
-                explicit_help.description.contains(cold),
-                "Cold tool `{cold}` must appear in tool.help static cold index"
+                "Granular tool `{cold}` must remain authorized for Explicit runtime dispatch"
             );
         }
         let idle_write_decisions = authorize_turn_tool_calls(
@@ -626,7 +649,7 @@ mod tests {
 
         // Busy Interaction Agent (`project_has_inflight_execution == true`) keeps a static LLM
         // `tools` schema matching `explicit_idle` to preserve byte-0 KV cache, while physically
-        // blocking `write_file`/`edit_file` in runtime tool authorization (`Action::BusyRouterDenyWrite`).
+        // blocking workspace file writes in runtime tool authorization (`Action::BusyRouterDenyWrite`).
         let explicit_busy = resolve_turn_tool_policy(&TurnToolPolicyInput {
             role: ConsoleAgentRole::Explicit,
             subagent_role: None,
@@ -636,8 +659,6 @@ mod tests {
             project_has_inflight_execution: true,
         });
         assert_eq!(explicit_busy.tools, explicit_idle.tools);
-        assert!(explicit_busy.tools.iter().any(|t| t.name == "write_file"));
-        assert!(explicit_busy.tools.iter().any(|t| t.name == "edit_file"));
         let busy_write_dec = authorize_turn_tool_calls(
             &[ToolCall {
                 call_id: "busy-edit".into(),
@@ -677,16 +698,19 @@ mod tests {
             is_active_ceo_node: false,
             project_has_inflight_execution: false,
         });
-        assert!(!remote_explicit.tools.iter().any(|t| t.name == "ask.user"));
-        let remote_dec = authorize_turn_tool_calls(
-            &[ToolCall {
-                call_id: "u1".into(),
-                name: "ask.user".into(),
-                arguments: args("question", "hi"),
-            }],
-            &remote_explicit,
-            &[],
-        );
+        let lowered_remote_ask = unwrap_meta_tool_call(&ToolCall {
+            call_id: "u1".into(),
+            name: "user.op".into(),
+            arguments: [
+                ("action".into(), json!("ask")),
+                ("question".into(), json!("hi")),
+                ("options".into(), json!(["ok"])),
+            ]
+            .into_iter()
+            .collect(),
+        })
+        .expect("user.op(action=ask) lowers to ask.user");
+        let remote_dec = authorize_turn_tool_calls(&[lowered_remote_ask], &remote_explicit, &[]);
         assert!(matches!(remote_dec[0].1, TurnToolAuthDecision::Denied(_)));
 
         let reviewer = resolve_turn_tool_policy(&TurnToolPolicyInput {
@@ -698,14 +722,12 @@ mod tests {
             project_has_inflight_execution: false,
         });
         assert_eq!(reviewer.profile, ToolPolicyProfile::ReviewerSubagent);
-        assert!(!reviewer.tools.iter().any(|t| t.name == "ask.user"));
-        assert!(!reviewer
-            .tools
-            .iter()
-            .any(|t| t.name == "permission.request"));
+        assert!(!reviewer.tools.iter().any(|t| t.name == "user.op"));
+        let rev_fs = reviewer.tools.iter().find(|t| t.name == "fs.op").unwrap();
+        assert!(rev_fs.parameters["properties"].get("content").is_none());
 
-        // Per-role tool & param isolation: Implicit gets write_file/edit_file for L0 solo direct
-        // execution even when project_has_inflight_execution == true, while never seeing user.reply / task.close.
+        // Per-role tool & param isolation: Implicit gets write fields on `fs.op` for L0 solo direct
+        // execution even when project_has_inflight_execution == true, while never seeing `user.op` or `userReply`.
         let implicit_busy = resolve_turn_tool_policy(&TurnToolPolicyInput {
             role: ConsoleAgentRole::Implicit,
             subagent_role: None,
@@ -715,11 +737,12 @@ mod tests {
             project_has_inflight_execution: true,
         });
         let implicit_tools = &implicit_busy.tools;
-        assert!(implicit_tools.iter().any(|t| t.name == "write_file"));
-        assert!(implicit_tools.iter().any(|t| t.name == "edit_file"));
-        assert!(!implicit_tools
-            .iter()
-            .any(|t| t.name == "user.reply" || t.name == "task.close"));
+        let implicit_fs = implicit_tools.iter().find(|t| t.name == "fs.op").unwrap();
+        assert!(implicit_fs.parameters["properties"].get("content").is_some());
+        assert!(implicit_fs.parameters["properties"].get("edits").is_some());
+        assert!(!implicit_tools.iter().any(|t| t.name == "user.op"));
+        let implicit_task_op = implicit_tools.iter().find(|t| t.name == "task.op").unwrap();
+        assert!(implicit_task_op.parameters["properties"].get("userReply").is_none());
         let implicit_turn_end = implicit_tools
             .iter()
             .find(|t| t.name == "turn.end")
@@ -742,17 +765,20 @@ mod tests {
         assert!(reviewer_te_props.contains_key("verdict"));
         assert!(reviewer_te_props.contains_key("reportPath"));
         assert!(!reviewer_te_props.contains_key("userSummary"));
+        let reviewer_task_op = reviewer.tools.iter().find(|t| t.name == "task.op").unwrap();
+        assert!(reviewer_task_op.parameters["properties"].get("content").is_some());
+        assert!(reviewer_task_op.parameters["properties"].get("userReply").is_none());
 
-        // Global CEO remains strictly read-only coordinator (no write_file / edit_file)
+        // Global CEO remains strictly read-only coordinator (no write fields on fs.op)
         let ceo_tools = resolve_role_tool_definitions(ConsoleAgentRole::Ceo, None);
-        assert!(!ceo_tools
-            .iter()
-            .any(|t| t.name == "write_file" || t.name == "edit_file"));
+        let ceo_fs = ceo_tools.iter().find(|t| t.name == "fs.op").unwrap();
+        assert!(ceo_fs.parameters["properties"].get("content").is_none());
+        assert!(ceo_fs.parameters["properties"].get("edits").is_none());
 
         for mgr_role in [ConsoleAgentRole::Explicit, ConsoleAgentRole::Ceo] {
             let mgr_tools = resolve_role_tool_definitions(mgr_role, None);
-            assert!(mgr_tools.iter().any(|t| t.name == "user.reply"));
-            let tc = mgr_tools.iter().find(|t| t.name == "task.close").unwrap();
+            assert!(mgr_tools.iter().any(|t| t.name == "user.op"));
+            let tc = mgr_tools.iter().find(|t| t.name == "task.op").unwrap();
             assert!(tc.parameters["properties"].get("userReply").is_some());
             let te = mgr_tools.iter().find(|t| t.name == "turn.end").unwrap();
             assert!(te.parameters["properties"].get("userSummary").is_some());
@@ -896,16 +922,18 @@ mod tests {
             if tokens > row.max_l1_tokens || tokens > 2_000 {
                 over_budget.push(format!("{}: {}/{}", row.name, tokens, row.max_l1_tokens));
             }
-            assert!(policy.tools.iter().any(|t| t.name == "tool.help"));
-            assert!(policy.tools.iter().any(|t| t.name == "tool.call"));
-            if row.mask == RoleSurfaceMask::SUB_WORKER || row.mask == RoleSurfaceMask::IMPLICIT {
-                for req_tool in ["read_image", "code.search", "code.query"] {
-                    assert!(
-                        policy.tools.iter().any(|t| t.name == req_tool),
-                        "role `{}` must expose `{req_tool}` in Layer-1 hot tools",
-                        row.name
-                    );
-                }
+            assert!(
+                policy.tools.len() <= 13,
+                "role `{}` must expose at most 13 high-density tools, got {}",
+                row.name,
+                policy.tools.len()
+            );
+            for universal in ["fs.op", "code.op", "task.op", "edge.op", "turn.end", "vdag.exec"] {
+                assert!(
+                    policy.tools.iter().any(|t| t.name == universal),
+                    "role `{}` must expose `{universal}` in converged L1 surface",
+                    row.name
+                );
             }
         }
         assert!(
@@ -914,7 +942,7 @@ mod tests {
             over_budget
         );
 
-        // Verify meta-tool unwrapping and error gates.
+        // Verify legacy meta-tool unwrapping AND high-density mux lowering share identical busy-write gates.
         let mut ok_args = BTreeMap::new();
         ok_args.insert("name".into(), json!("edit_file"));
         ok_args.insert("arguments".into(), json!({ "path": "docs/ui/app.js" }));
@@ -930,6 +958,23 @@ mod tests {
             Some(&json!("docs/ui/app.js"))
         );
 
+        let lowered_fs = unwrap_meta_tool_call(&ToolCall {
+            call_id: "hd1".into(),
+            name: "fs.op".into(),
+            arguments: [
+                ("action".into(), json!("multi_edit")),
+                ("path".into(), json!("docs/ui/app.js")),
+                (
+                    "edits".into(),
+                    json!([{ "oldText": "a", "newText": "b" }]),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        })
+        .expect("valid fs.op(multi_edit) lowers");
+        assert_eq!(lowered_fs.name, "fs.multi_edit");
+
         let explicit_busy = resolve_turn_tool_policy(&TurnToolPolicyInput {
             role: ConsoleAgentRole::Explicit,
             subagent_role: None,
@@ -938,8 +983,9 @@ mod tests {
             is_active_ceo_node: true,
             project_has_inflight_execution: true,
         });
-        let busy_dec = authorize_turn_tool_calls(&[unwrapped], &explicit_busy, &[]);
+        let busy_dec = authorize_turn_tool_calls(&[unwrapped, lowered_fs], &explicit_busy, &[]);
         assert!(matches!(busy_dec[0].1, TurnToolAuthDecision::Denied(_)));
+        assert!(matches!(busy_dec[1].1, TurnToolAuthDecision::Denied(_)));
 
         assert!(unwrap_meta_tool_call(&ToolCall {
             call_id: "m2".into(),

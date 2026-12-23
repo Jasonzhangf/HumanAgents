@@ -1485,12 +1485,12 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
     assert_ne!(k_w1, k_w2, "parallel Workers must get isolated prompt_cache_key");
     for role in [ha_types::ConsoleAgentRole::Explicit, ha_types::ConsoleAgentRole::Ceo, ha_types::ConsoleAgentRole::Implicit] {
         let defs = ha_operators::tool_ops::core_tool_definitions_for_role(role);
-        let tc = defs.iter().find(|d| d.name == "swarm.spawn").expect("unified swarm.spawn def");
+        let tc = defs.iter().find(|d| d.name == "swarm.op").expect("unified swarm.op def");
         let props = tc.parameters["properties"].as_object().unwrap();
         for unified_prop in ["role", "subagentRole", "dependsOn", "writeScope", "workspaceCwd"] {
             assert!(
                 props.contains_key(unified_prop),
-                "{role:?} unified swarm.spawn schema must expose {unified_prop}"
+                "{role:?} unified swarm.op schema must expose {unified_prop}"
             );
         }
     }

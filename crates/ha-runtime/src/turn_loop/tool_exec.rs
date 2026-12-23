@@ -54,18 +54,11 @@ pub(crate) const MAX_PERSISTED_FILE_CHANGES: usize = 64;
 const MAX_PERSISTED_FILE_CHANGES_WITH_DIFF: usize = 16;
 const MAX_PERSISTED_FILE_CHANGE_DIFF_CHARS: usize = 4_000;
 
-fn role_budget_write_path(call: &ha_types::ToolCall) -> Option<&str> {
-    if !matches!(
-        call.name.as_str(),
-        "write_file" | "edit_file" | "file.write" | "file.edit"
-    ) {
-        return None;
-    }
-    call.arguments
-        .get("path")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
+fn role_budget_write_paths(call: &ha_types::ToolCall) -> Vec<String> {
+    ha_operators::tool_ops::vdag_op::collect_mutating_file_paths(call)
+        .into_iter()
+        .map(ToString::to_string)
+        .collect()
 }
 
 /// Plan deterministic denials for an already-admitted tool batch against the active role budget.
@@ -77,29 +70,56 @@ fn plan_role_budget_denials(
     calls: &[ha_types::ToolCall],
 ) -> (usize, Vec<(usize, String)>) {
     let existing_paths: Vec<String> = existing_changes.iter().map(|c| c.path.clone()).collect();
-    let call_write_paths: Vec<Option<String>> = calls
-        .iter()
-        .map(|c| role_budget_write_path(c).map(ToString::to_string))
-        .collect();
+    let all_call_paths: Vec<Vec<String>> = calls.iter().map(role_budget_write_paths).collect();
+    let call_write_paths: Vec<Option<String>> =
+        all_call_paths.iter().map(|ps| ps.first().cloned()).collect();
     use pipeline_runtime::ontology::CompositeChip;
+    let enforcement_hard = rule.enforcement == ha_config::RoleBudgetEnforcement::Hard;
     let policy = ha_operators::shared_chips::S5ToolBatchPolicyTable {
-        enforcement_hard: rule.enforcement == ha_config::RoleBudgetEnforcement::Hard,
+        enforcement_hard,
         max_tool_calls: rule.max_tool_calls,
         max_changed_files: rule.max_changed_files,
         max_changes: usize::MAX,
         with_diff: 0,
         max_diff_chars: 0,
     };
-    let out = ha_operators::shared_chips::s5_tool_batch_budget_and_file_change_chip()
+    let mut out = ha_operators::shared_chips::s5_tool_batch_budget_and_file_change_chip()
         .run(
             &policy,
             ha_operators::shared_chips::S5ToolBatchBudgetRequest {
                 used_calls,
-                existing_paths,
+                existing_paths: existing_paths.clone(),
                 call_write_paths,
             },
         )
         .expect("S5ToolBatchBudgetAndFileChangeChip is infallible for valid inputs");
+    if enforcement_hard && rule.max_changed_files != usize::MAX {
+        let mut denied_set: std::collections::BTreeSet<usize> =
+            out.denials.iter().map(|(idx, _)| *idx).collect();
+        let mut seen: std::collections::BTreeSet<String> = existing_paths.into_iter().collect();
+        for (idx, paths) in all_call_paths.into_iter().enumerate() {
+            if denied_set.contains(&idx) || paths.is_empty() {
+                continue;
+            }
+            let projected_total = seen.len()
+                + paths
+                    .iter()
+                    .filter(|p| !seen.contains(p.as_str()))
+                    .count();
+            if projected_total > rule.max_changed_files {
+                denied_set.insert(idx);
+                out.denials.push((
+                    idx,
+                    format!(
+                        "role turn budget exceeded: max_changed_files={}",
+                        rule.max_changed_files
+                    ),
+                ));
+            } else {
+                seen.extend(paths);
+            }
+        }
+    }
     (out.consumed_calls, out.denials)
 }
 
@@ -599,6 +619,32 @@ impl KernelRuntime {
                         results_by_idx.insert(idx, (res, t0.elapsed().as_millis()));
                         continue;
                     }
+                    if ha_operators::tool_ops::is_fs_native_batch_tool(&call.name) {
+                        let tid_owned = task_id.to_string();
+                        let akey_owned = snap.agent_key.clone();
+                        let ws_owned = ws_root.to_path_buf();
+                        let logs_owned = if save_success_logs {
+                            Some(self.config.logs_root.clone())
+                        } else {
+                            None
+                        };
+                        let sb_owned = effective_sandbox.clone();
+                        set.spawn(async move {
+                            let t0 = std::time::Instant::now();
+                            let ctx = ToolContext {
+                                task_id: &tid_owned,
+                                agent_key: akey_owned.as_deref(),
+                                workspace_root: &ws_owned,
+                                logs_root: logs_owned.as_deref(),
+                                sandbox: &sb_owned,
+                                is_runtime_data_root,
+                            };
+                            let res =
+                                ha_operators::tool_ops::execute_fs_native_batch_tool(&ctx, &call);
+                            (idx, res, t0.elapsed().as_millis())
+                        });
+                        continue;
+                    }
                     let admitted = match plan_tool_sandbox_execution_with_canonical_repo(
                         ws_root,
                         ws_canon_str.clone(),
@@ -804,6 +850,42 @@ impl KernelRuntime {
                         transient_image_notes.push(note);
                     }
                     res
+                } else if call.name == "vdag.exec" {
+                    used_kernel_tool = true;
+                    let vdag_out = self
+                        .execute_vdag_call(
+                            task_id,
+                            snap,
+                            holder,
+                            role,
+                            ws_root,
+                            tool_policy,
+                            &effective_sandbox,
+                            call,
+                            &state.turn_file_changes,
+                            abort_rx,
+                        )
+                        .await;
+                    if vdag_out.turn_ended {
+                        turn_ended = true;
+                    }
+                    for (img, note) in vdag_out.transient_images {
+                        transient_images.push(img);
+                        transient_image_notes.push(note);
+                    }
+                    state.turn_tool_calls_used = state
+                        .turn_tool_calls_used
+                        .saturating_add(vdag_out.steps_consumed.saturating_sub(1));
+                    self.record_tool_telemetry_if_observed(
+                        "vdag.exec",
+                        "builtin",
+                        Some(task_id),
+                        Some(role_label),
+                        vdag_out.result.ok,
+                        t0.elapsed().as_millis() as u64,
+                        (!vdag_out.result.ok).then_some(vdag_out.result.output.as_str()),
+                    );
+                    vdag_out.result
                 } else if let Some(kernel_tr) = self
                     .handle_kernel_tool(task_id, snap, holder, call, &state.turn_file_changes)
                     .await
@@ -826,6 +908,8 @@ impl KernelRuntime {
                         turn_ended = true;
                     }
                     kernel_tr
+                } else if ha_operators::tool_ops::is_fs_native_batch_tool(&call.name) {
+                    ha_operators::tool_ops::execute_fs_native_batch_tool(&tctx, call)
                 } else {
                     match plan_tool_sandbox_execution_with_canonical_repo(
                         ws_root,
@@ -1283,7 +1367,7 @@ fn admit_tool_exec_gate(
     )
 }
 
-fn plan_tool_sandbox_execution_with_canonical_repo(
+pub(crate) fn plan_tool_sandbox_execution_with_canonical_repo(
     ws_root: &std::path::Path,
     canonical_ws_repo: String,
     sandbox: &ha_types::SandboxConfig,

@@ -27,6 +27,7 @@ pub(crate) mod context;
 mod finalize;
 mod stream;
 pub(crate) mod tool_exec;
+pub(crate) mod vdag_exec;
 
 pub use context::AgentDebugContextProjection;
 pub(crate) use context::task_input_spec;

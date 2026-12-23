@@ -294,6 +294,14 @@ impl OpContractRow {
     }
 
     pub const fn with_hot(mut self, hot_roles: RoleSurfaceMask) -> Self {
+        if self.expose_to_model {
+            self.hot_roles = hot_roles;
+        }
+        self
+    }
+
+    pub const fn expose(mut self, hot_roles: RoleSurfaceMask) -> Self {
+        self.expose_to_model = true;
         self.hot_roles = hot_roles;
         self
     }
@@ -346,7 +354,7 @@ const fn ws_ro(
     row_full(
         name,
         &[],
-        true,
+        false,
         false,
         OpBackend::WorkspaceToolOp,
         OpExecClass::PureReadonly,
@@ -367,7 +375,7 @@ const fn ws_mut(
     row_full(
         name,
         &[],
-        true,
+        false,
         false,
         OpBackend::WorkspaceToolOp,
         OpExecClass::Mutating,
@@ -388,7 +396,7 @@ const fn kr_ro(
     row_full(
         name,
         &[],
-        true,
+        false,
         false,
         OpBackend::KernelRuntime,
         OpExecClass::ReadQuery,
@@ -410,7 +418,7 @@ const fn kr_ro_alias(
     row_full(
         name,
         aliases,
-        true,
+        false,
         false,
         OpBackend::KernelRuntime,
         OpExecClass::ReadQuery,
@@ -452,7 +460,7 @@ const fn kr_mut(
     row_full(
         name,
         &[],
-        true,
+        false,
         false,
         OpBackend::KernelRuntime,
         OpExecClass::Mutating,
@@ -474,7 +482,7 @@ const fn kr_mut_alias(
     row_full(
         name,
         aliases,
-        true,
+        false,
         false,
         OpBackend::KernelRuntime,
         OpExecClass::Mutating,
@@ -517,7 +525,7 @@ const fn kr_exit(
     row_full(
         name,
         &[],
-        true,
+        false,
         false,
         OpBackend::KernelRuntime,
         OpExecClass::Mutating,
@@ -539,7 +547,7 @@ const fn kr_exit_ceo(
     row_full(
         name,
         &[],
-        true,
+        false,
         true,
         OpBackend::KernelRuntime,
         OpExecClass::Mutating,
@@ -1280,8 +1288,183 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
     kr_exit("turn.end", EndTurnAlways, R::ALL, perm("all_agents", "turn_end_authority_conservation", "crates/ha-operators/src/fsm/object_coupling_table.rs:1"),
         "End turn.",
         &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt_for("verdict", StrEnum(&["ok", "rejected"]), "Reviewer verdict.", R::SUB_REVIEWER), opt_for("reportPath", Str, "Report path.", R::SUB_REVIEWER), opt("title", Str, ""), req("summary", Str, ""), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt_for("userSummary", Str, "", R::USER_FACING), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), opt("waitSinceBoardSeq", Int, ""), opt("wakeOn", StrEnum(&["mentions", "any"]), "")])
-        .with_group(G::Core).with_hot(R::ALL)
+        .with_group(G::Core).expose(R::ALL)
         .with_l2("Commit a 3-layer checkpoint and yield once execution responsibility has a valid destination (in-flight delegation/command/timer wait, handed off, returned to creator, or explicit userSummary for staged standby). Root Explicit/CEO/TechMaster sessions with NO in-flight async work are forbidden from calling turn.end without userSummary—call ask.user for human choices or task.close with userReply to close."),
+
+    // 11. Native In-Process Workspace Batch Primitives (3 internal canonical targets of `fs.op`)
+    ws_ro("fs.read_batch", R::ALL, perm("all_agents", "sandbox_read", SRC),
+        "Read multiple workspace text files in one zero-subprocess batch.",
+        &[req("paths", StrArray, ""), opt("startLine", Int, ""), opt("endLine", Int, ""), opt("purpose", Str, PURPOSE_DESC)])
+        .with_group(G::Workspace),
+    ws_mut("fs.multi_edit", R::WORKSPACE_WRITERS, perm("exec_agents", "sandbox_write_scope", SRC),
+        "Apply exact text replacements atomically across one or more workspace files.",
+        &[opt("path", Str, ""), req("edits", ObjArray(&[opt("path", Str, ""), req("oldText", Str, ""), req("newText", Str, "")]), ""), opt("purpose", Str, PURPOSE_DESC)])
+        .with_group(G::Workspace),
+    ws_mut("fs.regex_replace", R::WORKSPACE_WRITERS, perm("exec_agents", "sandbox_write_scope", SRC),
+        "Run in-process Rust regex replacement across one or more workspace files without shell/python.",
+        &[opt("path", Str, ""), opt("paths", StrArray, ""), req("pattern", Str, ""), req("replacement", Str, ""), opt("purpose", Str, PURPOSE_DESC)])
+        .with_group(G::Workspace),
+
+    // 12. Converged Layer-1 Model-Exposed High-Density Operators (11 mux ops + `turn.end` + `vdag.exec` = 13 total)
+    ws_ro("fs.op", R::ALL, perm("all_agents", "sandbox_read", SRC),
+        "File & batch op.",
+        &[
+            req("action", StrEnum(&["read", "read_batch", "read_image", "write", "edit", "multi_edit", "regex_replace"]), ""),
+            opt("path", Str, ""),
+            opt("paths", StrArray, ""),
+            opt("startLine", Int, ""),
+            opt("endLine", Int, ""),
+            opt_for("content", Str, "", R::WORKSPACE_WRITERS),
+            opt_for("oldText", Str, "", R::WORKSPACE_WRITERS),
+            opt_for("newText", Str, "", R::WORKSPACE_WRITERS),
+            opt_for("edits", ObjArray(&[opt("path", Str, ""), req("oldText", Str, ""), req("newText", Str, "")]), "", R::WORKSPACE_WRITERS),
+            opt_for("pattern", Str, "", R::WORKSPACE_WRITERS),
+            opt_for("replacement", Str, "", R::WORKSPACE_WRITERS),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Workspace).expose(R::ALL),
+    ws_ro("code.op", R::ALL, perm("all_agents", "readonly_code_intel", SRC),
+        "Code AST & search.",
+        &[
+            req("action", StrEnum(&["query", "search", "symbols", "calls", "value_flow"]), ""),
+            opt("query", Str, ""),
+            opt("symbol", Str, ""),
+            opt("scope", Str, ""),
+            opt("file", Str, ""),
+            opt("limit", Num, ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Code).expose(R::ALL),
+    kr_mut("exec.op", R::ALL_NON_DESIGN.without(R::MEMORY), perm("all_agents", "sandbox_and_safety_guard", SRC),
+        "Shell & async job.",
+        &[
+            req("action", StrEnum(&["run", "remote_run", "status", "cancel", "set_timeout", "machines"]), ""),
+            opt("command", Str, ""),
+            opt("device", Str, ""),
+            opt("jobId", Str, ""),
+            opt("timeoutSecs", Int, ""),
+            opt("managed", Bool, ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Workspace).expose(R::ALL_NON_DESIGN.without(R::MEMORY)),
+    kr_mut("swarm.op", R::ALL_NON_DESIGN, perm("all_agents", "explicit_coalesce_only", SRC),
+        "Swarm & board.",
+        &[
+            req("action", StrEnum(&["spawn", "send", "list", "read", "post", "board", "model", "rewire", "stop"]), ""),
+            opt("title", Str, ""),
+            opt("directive", Str, ""),
+            opt("role", StrEnum(SWARM_ROLES), ""),
+            opt("subagentRole", StrEnum(SWARM_ROLES), ""),
+            opt_for("taskKind", StrEnum(TASK_KINDS), "", R::MGR_PATROL),
+            opt("taskId", Str, ""),
+            opt("message", Str, ""),
+            opt("text", Str, ""),
+            opt("deliveryMode", StrEnum(DELIVERY_MODES), ""),
+            opt("dependsOn", StrArray, ""),
+            opt("writeScope", StrArray, ""),
+            opt("workspaceCwd", Str, ""),
+            opt_for("shards", ObjArray(SWARM_SHARD_PARAMS), "", R::IMPLICIT.or(R::TECH_MASTER)),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Swarm).expose(R::ALL_NON_DESIGN),
+    kr_mut("task.op", R::ALL, perm("all_agents", "live_task_only", SRC),
+        "Task, plan, review & close.",
+        &[
+            req("action", StrEnum(&["set_title", "plan", "accept", "reject", "write_review", "close"]), ""),
+            opt("taskId", Str, ""),
+            opt("title", Str, ""),
+            opt("summary", Str, ""),
+            opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""),
+            opt_for("userReply", Str, "", R::USER_FACING),
+            opt_for("content", Str, "", R::SUB_REVIEWER),
+            opt("steps", ObjArray(PLAN_STEP_PARAMS), ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Task).expose(R::ALL),
+    kr_mut("user.op", R::USER_FACING.or(R::AUDITOR), perm("explicit", "same_channel_reply", SRC),
+        "User UI, present & ask.",
+        &[
+            req("action", StrEnum(&["reply", "present", "ask", "habits_read", "habits_save"]), ""),
+            opt("message", Str, ""),
+            opt("title", Str, ""),
+            opt("question", Str, ""),
+            opt("options", StrArray, ""),
+            opt("mode", StrEnum(&["approval_blocker", "spec_confirm"]), ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Approval).expose(R::USER_FACING.or(R::AUDITOR)),
+    kr_mut("escalate.op", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
+        "Escalation, approval & inbox.",
+        &[
+            req("action", StrEnum(&["ask_agent", "request_permission", "approve", "reject", "escalate", "inbox", "comm_inbox"]), ""),
+            opt("taskId", Str, ""),
+            opt("question", Str, ""),
+            opt("options", StrArray, ""),
+            opt("reason", Str, ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Approval).expose(R::ALL_NON_DESIGN.without(R::AUDITOR).without(R::SUB_AUDITOR)),
+    kr_mut("checkpoint.op", R::ALL_NON_DESIGN, perm("all_agents", "scoped_read", SRC),
+        "Checkpoint spine.",
+        &[
+            req("action", StrEnum(&["save", "load", "read", "tree", "search", "edit", "prune"]), ""),
+            opt("checkpointId", Str, ""),
+            opt("title", Str, ""),
+            opt("conclusion", Str, ""),
+            opt("reason", Str, ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Checkpoint).expose(R::ALL_NON_DESIGN.without(R::MEMORY)),
+    kr_mut("ledger.op", R::ALL_NON_DESIGN, perm("all_agents", "readonly_query", SRC),
+        "Bug, ticket & memory ledger.",
+        &[
+            req("action", StrEnum(&["bug_search", "bug_create", "bug_reopen", "bug_update", "ticket_create", "ticket_update", "ticket_resolve", "ticket_reject", "memory_commit", "memory_propose"]), ""),
+            opt("bugId", Str, ""),
+            opt("ticketId", Str, ""),
+            opt("kind", Str, ""),
+            opt("title", Str, ""),
+            opt("summary", Str, ""),
+            opt("query", Str, ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::BugTicket).expose(R::ORCH.or(R::MEMORY).or(R::AUDITOR).or(R::SUB_AUDITOR).or(R::SUB_REVIEWER)),
+    kr_mut("schedule.op", R::ORCH, perm("all_agents", "bounded_timer", SRC),
+        "Timers & patrol.",
+        &[
+            req("action", StrEnum(&["timer", "patrol_status", "patrol_subscribe", "patrol_unsubscribe", "patrol_create", "patrol_list", "patrol_update", "patrol_silence", "patrol_delete", "patrol_trigger"]), ""),
+            opt("subAction", StrEnum(&["schedule", "list", "cancel"]), ""),
+            opt("scheduleKind", StrEnum(&["once", "interval", "daily"]), ""),
+            opt("delaySecs", Int, ""),
+            opt("jobId", Str, ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Patrol).expose(R::ORCH),
+    kr_mut("edge.op", R::ALL, perm("all_agents", "readonly_query", SRC),
+        "Edge, MCP, CUA & tool_help.",
+        &[
+            req("action", StrEnum(&["tool_help", "browser_nodes", "browser_op", "browser_takeover", "file_deliver", "file_hub", "file_sync", "image_generate", "cua_op", "cua_batch", "cua_reset", "mcp_servers", "mcp_tools", "mcp_call", "mcp_resources", "mcp_read", "qq_send", "workspace_create", "policy_manage", "node_upgrade", "vault_request", "evo_inspect", "evo_stage", "evo_transition", "evo_retrospective", "override_manage", "override_telemetry"]), ""),
+            opt("group", Str, ""),
+            opt("names", StrArray, ""),
+            opt("op", Str, ""),
+            opt("server", Str, ""),
+            opt("tool", Str, ""),
+            opt("params", AnyObj, ""),
+        ])
+        .with_group(G::Edge).expose(R::ALL),
+    kr_mut("vdag.exec", R::ALL, perm("all_agents", "turn_end_authority_conservation", SRC),
+        "Single-turn tool micro-DAG (`$id.field` / `{{id.field}}`).",
+        &[
+            req("nodes", ObjArray(&[
+                req("id", Str, ""),
+                req("tool", Str, ""),
+                opt("args", AnyObj, ""),
+                opt("dependsOn", StrArray, ""),
+                opt("when", Str, ""),
+                opt("continueOnError", Bool, ""),
+            ]), ""),
+            opt("failFast", Bool, ""),
+        ])
+        .with_group(G::Core).expose(R::ALL),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

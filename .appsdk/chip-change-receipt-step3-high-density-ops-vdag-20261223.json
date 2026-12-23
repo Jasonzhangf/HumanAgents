@@ -1,0 +1,82 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/step3-high-density-ops-vdag-20261223",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1223-CONVERGE-12-HIGH-DENSITY-OPS-AND-VDAG",
+  "root_cause_layer": "circuit_wiring",
+  "covered_files": [
+    "crates/ha-config/prompts/items/core_identity.md",
+    "crates/ha-config/src/lib.rs",
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-config/src/route_permission_table.rs",
+    "crates/ha-config/src/tool_display_table.rs",
+    "crates/ha-config/src/tools.rs",
+    "crates/ha-operators/src/fsm/error_catalog.rs",
+    "crates/ha-operators/src/fsm/turn_tool_policy_op.rs",
+    "crates/ha-operators/src/tool_ops/fs_batch.rs",
+    "crates/ha-operators/src/tool_ops/mod.rs",
+    "crates/ha-operators/src/tool_ops/registry.rs",
+    "crates/ha-operators/src/tool_ops/vdag_op.rs",
+    "crates/ha-runtime/src/dispatch/mod.rs",
+    "crates/ha-runtime/src/turn_loop/mod.rs",
+    "crates/ha-runtime/src/turn_loop/tool_exec.rs",
+    "crates/ha-runtime/src/turn_loop/vdag_exec.rs",
+    "crates/ha-runtime/tests/ontology_gates.rs",
+    "crates/ha-runtime/tests/steer_cancel_and_techmaster_fanout_blackbox.rs",
+    "crates/ha-runtime/tests/step3_high_density_vdag_whitebox.rs",
+    "tests/fixtures/ui-schema.json",
+    "tests/release/step3-high-density-ops-vdag.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "false",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T11:25:38Z"
+  },
+  "blackbox_repro": {
+    "cmd": "false",
+    "exit_code": 1,
+    "stdout_tail": "",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T11:25:38Z"
+  },
+  "whitebox_green": {
+    "cmd": "cargo test --offline -p ha-runtime --test step3_high_density_vdag_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest step3_model_surface_converges_to_12_high_density_ops_plus_vdag_with_legacy_compat ... ok\ntest step3_native_fs_batch_and_single_turn_vdag_dataflow_and_reviewer_exit ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.15s\n     Running tests/step3_high_density_vdag_whitebox.rs (target/debug/deps/step3_high_density_vdag_whitebox-f44cab59afd97d10)\n",
+    "ran_at": "2026-12-23T11:25:38Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/step3-high-density-ops-vdag.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: model-exposed tool surface converges to 12 high-density operators + vdag.exec while preserving legacy compatibility\nok 1 - model-exposed tool surface converges to 12 high-density operators + vdag.exec while preserving legacy compatibility\n  ---\n  duration_ms: 3.182458\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 80.480791\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T11:25:39Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 650,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 233,
+    "sealed_refs": 8,
+    "indexed_files": 286,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T11:25:42Z",
+  "bug_bound_at": "2026-12-23T11:25:38Z",
+  "verified_at": "2026-12-23T11:25:42Z"
+}
