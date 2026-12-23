@@ -437,7 +437,7 @@ impl KernelRuntime {
             .clear();
     }
 
-    pub(crate) fn load_cached_workspace_instructions_scan(
+    pub fn load_cached_workspace_instructions_scan(
         &self,
         workspace_cwd: Option<&str>,
     ) -> ha_operators::context_op::RawWorkspaceInstructionsScan {
@@ -672,9 +672,55 @@ impl KernelRuntime {
             None
         };
 
+        let effective_cwd = snap
+            .workspace_cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let raw_skills_scan = self.load_cached_workspace_instructions_scan(effective_cwd);
+        let read_triggered_skills_block =
+            |texts: &[&str], skip: &[&str]| -> Option<String> {
+                let matched = ha_operators::context_op::extract_user_triggered_skills(
+                    &raw_skills_scan.all_skills,
+                    texts,
+                );
+                let mut loaded: Vec<(&ha_operators::context_op::SkillSummaryItem, String)> =
+                    Vec::new();
+                for skill in matched {
+                    if skip.iter().any(|n| n.eq_ignore_ascii_case(&skill.name)) {
+                        continue;
+                    }
+                    let Ok(raw_body) = std::fs::read_to_string(&skill.path) else {
+                        continue;
+                    };
+                    let body = if raw_body.chars().count() > 16_384 {
+                        raw_body.chars().take(16_384).collect::<String>()
+                    } else {
+                        raw_body
+                    };
+                    loaded.push((skill, body));
+                }
+                let refs: Vec<(&ha_operators::context_op::SkillSummaryItem, &str)> =
+                    loaded.iter().map(|(s, b)| (*s, b.as_str())).collect();
+                ha_operators::context_op::format_user_triggered_skills_block(&refs)
+            };
+        let directive_triggered_names: Vec<String> = ha_operators::context_op::extract_user_triggered_skills(
+            &raw_skills_scan.all_skills,
+            &[snap.directive.as_str()],
+        )
+        .into_iter()
+        .map(|s| s.name.clone())
+        .collect();
+        let directive_skills_header: Option<String> = if !snap.directive.contains("<user-triggered-skills>") {
+            read_triggered_skills_block(&[snap.directive.as_str()], &[])
+        } else {
+            None
+        };
+
         let staged_snap_owned = if !snap.images.is_empty()
             || subagent_boot_briefing.is_some()
             || default_mcp_header.is_some()
+            || directive_skills_header.is_some()
         {
             let mut next = snap.clone();
             if !snap.images.is_empty() {
@@ -699,6 +745,12 @@ impl KernelRuntime {
                     next.directive.push_str("\n\n");
                 }
                 next.directive.push_str(&mcp_hdr);
+            }
+            if let Some(skills_hdr) = directive_skills_header {
+                if !next.directive.is_empty() {
+                    next.directive.push_str("\n\n");
+                }
+                next.directive.push_str(&skills_hdr);
             }
             Some(next)
         } else {
@@ -811,11 +863,37 @@ impl KernelRuntime {
             initial_images.extend(hydrated);
         }
 
+        let human_input_texts: Vec<String> = journal_entries
+            .iter()
+            .filter(|e| {
+                e.kind == "task.input"
+                    && e.data
+                        .get("isHumanOrigin")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+            })
+            .filter_map(|e| e.data.get("text").and_then(Value::as_str).map(ToString::to_string))
+            .collect();
+        let human_input_refs: Vec<&str> = human_input_texts.iter().map(String::as_str).collect();
+        let skip_refs: Vec<&str> = directive_triggered_names.iter().map(String::as_str).collect();
+        let input_skills_block = if human_input_refs.is_empty() {
+            None
+        } else {
+            read_triggered_skills_block(&human_input_refs, &skip_refs)
+        };
+
         let initial_prompt = if !initial_images.is_empty() {
+            let mut text = "[用户随消息附带的图片附件（标准多模态编码直传，仅本次请求附带一次，后续轮次以路径占位保留；如需再次查看可调用 read_image）]".to_string();
+            if let Some(block) = input_skills_block {
+                text.push_str("\n\n");
+                text.push_str(&block);
+            }
             Some(ha_operators::context_op::layers::TransientPrompt::Images {
-                text: "[用户随消息附带的图片附件（标准多模态编码直传，仅本次请求附带一次，后续轮次以路径占位保留；如需再次查看可调用 read_image）]".to_string(),
+                text,
                 images: initial_images,
             })
+        } else if let Some(block) = input_skills_block {
+            Some(ha_operators::context_op::layers::TransientPrompt::UserTriggeredSkills(block))
         } else {
             None
         };
@@ -1653,6 +1731,85 @@ mod image_staging_tests {
                 eprintln!("[ha-runtime][turn_loop] remove test dir {} failed: {err}", root.display());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn assemble_turn_context_injects_user_triggered_skills_only_when_triggered() {
+        let root = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("test-user-skill-ctx-{}", uuid::Uuid::new_v4().simple()));
+        let data_root = root.join("data");
+        let ws_root = root.join("ws");
+        let manual_dir = ws_root.join(".agents").join("skills").join("manual-check");
+        std::fs::create_dir_all(&manual_dir).unwrap();
+        std::fs::write(
+            manual_dir.join("SKILL.md"),
+            "---\nname: manual-check\ndescription: Manual check skill\ndisable-model-invocation: true\nuser-invocable: true\n---\n\n# Manual Check\nMANUAL_SKILL_SENTINEL_XYZ\n",
+        )
+        .unwrap();
+
+        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
+            data_root: Some(data_root),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = crate::KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace_with_machine("CtxWS", ws_root.to_str().unwrap(), None, None);
+        let pid = ws.projects[0].id.clone();
+        let explicit_key = ha_types::default_explicit_agent_for_project(&pid);
+
+        let ordinary = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Ordinary".into(),
+                    directive: "你好，帮我看一下状态".into(),
+                    project_id: Some(pid.clone()),
+                    creator_id: Some("user".into()),
+                    agent_key: Some(explicit_key.clone()),
+                    initial_owner: Some(explicit_key.clone()),
+                    workspace_cwd: Some(ws_root.display().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let (ord_msgs, _, ord_prompt) = rt
+            .assemble_turn_context(&ordinary.task_id, &ordinary, &explicit_key, ConsoleAgentRole::Explicit)
+            .unwrap();
+        assert!(
+            ord_msgs.iter().all(|m| !m.content.contains("MANUAL_SKILL_SENTINEL_XYZ") && !m.content.contains("manual-check")),
+            "ordinary turn must not contain untriggered manual-only skill"
+        );
+        assert!(ord_prompt.is_none());
+
+        let triggered = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "Triggered".into(),
+                    directive: "/manual-check 帮我查一下".into(),
+                    project_id: Some(pid),
+                    creator_id: Some("user".into()),
+                    agent_key: Some(explicit_key.clone()),
+                    initial_owner: Some(explicit_key.clone()),
+                    workspace_cwd: Some(ws_root.display().to_string()),
+                    ..Default::default()
+                },
+                false,
+                crate::CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let (trig_msgs, _, _) = rt
+            .assemble_turn_context(&triggered.task_id, &triggered, &explicit_key, ConsoleAgentRole::Explicit)
+            .unwrap();
+        assert!(
+            trig_msgs.iter().any(|m| m.content.contains("<user-triggered-skills>") && m.content.contains("MANUAL_SKILL_SENTINEL_XYZ")),
+            "triggered turn must inject <user-triggered-skills> body"
+        );
+
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

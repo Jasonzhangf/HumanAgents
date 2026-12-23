@@ -582,6 +582,7 @@ pub fn ingest_http_response(
     when(tag == "providers_config", || hydrate_providers_config(store, &val));
     when(tag == "mcp_servers", || hydrate_mcp_servers(store, &val));
     when(tag == "mcp_candidates", || hydrate_mcp_candidates(store, &val));
+    when(tag == "skills", || hydrate_skills(store, &val));
     when(tag.starts_with("mcp_op:"), || {
         on_some(
             val.get("toolCount")

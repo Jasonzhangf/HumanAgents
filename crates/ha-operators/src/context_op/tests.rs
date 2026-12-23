@@ -731,6 +731,8 @@
                 description: "filler".into(),
                 path: format!("/tmp/filler-{i:02}/SKILL.md"),
                 tokens: 5,
+                disable_model_invocation: false,
+                user_invocable: true,
             });
         }
         for name in ["internal-tools", "web-search", "qqbot-channel"] {
@@ -740,6 +742,8 @@
                 description: format!("{name} skill"),
                 path: format!("/tmp/{name}/SKILL.md"),
                 tokens: 5,
+                disable_model_invocation: false,
+                user_invocable: true,
             });
         }
         let scan = RawWorkspaceInstructionsScan {
@@ -783,49 +787,56 @@
             SkillScopeKind::Global,
             SkillScopeKind::Other,
         ] {
-            for has_routed in [false, true] {
-                for in_routed in [false, true] {
-                    for filter_global in [false, true] {
-                        let decision = evaluate_skill_scope_admission(
-                            SKILL_SCOPE_ADMISSION_TABLE,
-                            SkillScopeAdmissionFacts {
-                                scope_kind,
-                                has_routed_skills: has_routed,
-                                in_routed_skills: in_routed,
-                                filter_global_skills_by_routed: filter_global,
-                            },
-                        )
-                        .expect("unique match required for every boolean combination");
-                        let expected = match (scope_kind, has_routed, in_routed, filter_global) {
-                            (SkillScopeKind::Workspace, _, true, _)
-                            | (SkillScopeKind::Other, _, true, _) => {
-                                SkillAdmissionDecision::AdmitRoutedPriority
-                            }
-                            (SkillScopeKind::Workspace, _, false, _)
-                            | (SkillScopeKind::Other, _, false, _) => {
-                                SkillAdmissionDecision::AdmitStandard
-                            }
-                            (SkillScopeKind::Humanagent, true, true, _) => {
-                                SkillAdmissionDecision::AdmitRoutedPriority
-                            }
-                            (SkillScopeKind::Humanagent, true, false, _) => {
+            for disable_model_invocation in [false, true] {
+                for has_routed in [false, true] {
+                    for in_routed in [false, true] {
+                        for filter_global in [false, true] {
+                            let decision = evaluate_skill_scope_admission(
+                                SKILL_SCOPE_ADMISSION_TABLE,
+                                SkillScopeAdmissionFacts {
+                                    scope_kind,
+                                    disable_model_invocation,
+                                    has_routed_skills: has_routed,
+                                    in_routed_skills: in_routed,
+                                    filter_global_skills_by_routed: filter_global,
+                                },
+                            )
+                            .expect("unique match required for every boolean combination");
+                            let expected = if disable_model_invocation {
                                 SkillAdmissionDecision::Drop
-                            }
-                            (SkillScopeKind::Humanagent, false, _, _) => {
-                                SkillAdmissionDecision::AdmitStandard
-                            }
-                            (SkillScopeKind::Global, true, true, _) => {
-                                SkillAdmissionDecision::AdmitRoutedPriority
-                            }
-                            (SkillScopeKind::Global, true, false, true) => {
-                                SkillAdmissionDecision::Drop
-                            }
-                            (SkillScopeKind::Global, true, false, false)
-                            | (SkillScopeKind::Global, false, _, _) => {
-                                SkillAdmissionDecision::AdmitStandard
-                            }
-                        };
-                        assert_eq!(decision, expected);
+                            } else {
+                                match (scope_kind, has_routed, in_routed, filter_global) {
+                                    (SkillScopeKind::Workspace, _, true, _)
+                                    | (SkillScopeKind::Other, _, true, _) => {
+                                        SkillAdmissionDecision::AdmitRoutedPriority
+                                    }
+                                    (SkillScopeKind::Workspace, _, false, _)
+                                    | (SkillScopeKind::Other, _, false, _) => {
+                                        SkillAdmissionDecision::AdmitStandard
+                                    }
+                                    (SkillScopeKind::Humanagent, true, true, _) => {
+                                        SkillAdmissionDecision::AdmitRoutedPriority
+                                    }
+                                    (SkillScopeKind::Humanagent, true, false, _) => {
+                                        SkillAdmissionDecision::Drop
+                                    }
+                                    (SkillScopeKind::Humanagent, false, _, _) => {
+                                        SkillAdmissionDecision::AdmitStandard
+                                    }
+                                    (SkillScopeKind::Global, true, true, _) => {
+                                        SkillAdmissionDecision::AdmitRoutedPriority
+                                    }
+                                    (SkillScopeKind::Global, true, false, true) => {
+                                        SkillAdmissionDecision::Drop
+                                    }
+                                    (SkillScopeKind::Global, true, false, false)
+                                    | (SkillScopeKind::Global, false, _, _) => {
+                                        SkillAdmissionDecision::AdmitStandard
+                                    }
+                                }
+                            };
+                            assert_eq!(decision, expected);
+                        }
                     }
                 }
             }
@@ -1020,4 +1031,65 @@
         );
         let leaf_msg = build_turn_telemetry_tail_message(&leaf_snap);
         assert!(leaf_msg.content.contains("signal=soft_progress_check_l1"));
+    }
+
+    #[test]
+    fn skill_frontmatter_disable_model_invocation_excludes_from_static_prompt() {
+        let base = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+            .join(format!("skill-invoc-wb-{}", uuid::Uuid::new_v4().simple()));
+        let skill_dir = base.join(".agents").join("skills").join("manual-only-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: manual-only-skill\ndescription: Manual only skill\ndisable-model-invocation: true\nuser-invocable: true\n---\n\n# Manual Only\nRun only when user types /manual-only-skill.\n",
+        )
+        .unwrap();
+
+        let raw = scan_workspace_instructions_from_disk(Some(&base.display().to_string()));
+        let prompt = assemble_static_system_prompt_from_scan(
+            "explicit",
+            "Explicit Header",
+            &raw,
+            None,
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(
+            !prompt.contains("manual-only-skill"),
+            "skill with disable-model-invocation: true must not be injected into static prompt:\n{prompt}"
+        );
+
+        let inv_false = parse_skill_frontmatter_metadata(
+            "---\nname: s1\ndescription: d1\nallow-implicit-invocation: false\n---\n",
+        );
+        assert!(inv_false.disable_model_invocation);
+        assert!(inv_false.user_invocable);
+
+        let trig_only = parse_skill_frontmatter_metadata(
+            "---\nname: s2\ndescription: d2\nuser-triggered-only: true\nuser-invocable: false\n---\n",
+        );
+        assert!(trig_only.disable_model_invocation);
+        assert!(!trig_only.user_invocable);
+
+        let triggered = extract_user_triggered_skills(
+            &raw.all_skills,
+            &[
+                "看 /Volumes/extension/code/humanagent 这个路径",
+                "请用 /manual-only-skill 帮我检查一下",
+                "也可以用 $manual-only-skill，再试试 /compact",
+            ],
+        );
+        assert_eq!(triggered.len(), 1);
+        assert_eq!(triggered[0].name, "manual-only-skill");
+
+        let non_invocable = vec![SkillSummaryItem {
+            name: "hidden-bg".into(),
+            scope: "workspace".into(),
+            description: "bg".into(),
+            path: "/tmp/hidden-bg/SKILL.md".into(),
+            tokens: 4,
+            disable_model_invocation: true,
+            user_invocable: false,
+        }];
+        assert!(extract_user_triggered_skills(&non_invocable, &["/hidden-bg"]).is_empty());
     }

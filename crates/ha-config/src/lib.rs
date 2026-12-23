@@ -61,7 +61,15 @@ mod tests {
     #[test]
     fn builtin_skills_have_valid_frontmatter_and_no_legacy_gp_mvp() {
         let entries = builtin_skill_entries();
-        assert_eq!(entries.len(), 16);
+        assert_eq!(entries.len(), 18);
+        assert!(
+            entries.iter().any(|(name, _)| *name == "in-your-own-words"),
+            "builtin skills must bundle `in-your-own-words`"
+        );
+        assert!(
+            entries.iter().any(|(name, _)| *name == "grill-me"),
+            "builtin skills must bundle `grill-me`"
+        );
         assert!(
             entries.iter().any(|(name, _)| *name == "cua"),
             "builtin skills must bundle `cua`"

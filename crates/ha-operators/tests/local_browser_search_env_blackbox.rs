@@ -54,6 +54,8 @@ fn static_system_prompt_omits_browser_env_and_web_search_skill_carries_it() {
             description: "local browser web search".into(),
             path: "/Users/demo/.humanagent/skills/web-search/SKILL.md".into(),
             tokens: 8,
+            disable_model_invocation: false,
+            user_invocable: true,
         }],
         local_browser_caps: LocalBrowserCapabilities {
             nn_browser_bin: Some("/Users/demo/.local/bin/nn-browser".into()),

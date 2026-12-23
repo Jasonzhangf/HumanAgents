@@ -278,6 +278,12 @@ pub fn queue_mcp_hydration(store: &mut UiV2AppStore) {
     );
 }
 
+pub fn queue_skills_hydration(store: &mut UiV2AppStore) {
+    let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
+    let qs = active_workspace_cwd_query(store);
+    push_get_effect(store, "skills", &format!("api/skills{qs}"));
+}
+
 pub fn on_composer_inject_opened(store: &mut UiV2AppStore) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     queue_mcp_hydration(store);
@@ -541,6 +547,7 @@ pub fn queue_full_hydration(store: &mut UiV2AppStore) {
     push_get_effect(store, "daemon_permissions", "daemon/permissions");
     push_get_effect(store, "qqbot_status", "qqbot/status");
     queue_mcp_hydration(store);
+    queue_skills_hydration(store);
     let ak = store.active_agent_key.clone();
     queue_session_hydration(store, &ak);
 }
@@ -571,6 +578,7 @@ pub fn on_project_selected(store: &mut UiV2AppStore, project_id: &str, explicit_
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     queue_session_hydration(store, explicit_agent_key);
     queue_mcp_hydration(store);
+    queue_skills_hydration(store);
     let enc_pid = urlencode_component(project_id);
     push_get_effect(
         store,

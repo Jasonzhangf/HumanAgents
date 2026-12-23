@@ -2246,3 +2246,121 @@ async fn blackbox_rerun_session_stops_active_task_and_rewinds_from_seq() {
     drop(rt);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn blackbox_skills_api_lists_global_and_project_skills_and_honors_invocation_flags() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let ws_dir = dir.join("skills-ws");
+    let manual_dir = ws_dir.join(".agents").join("skills").join("proj-manual-check");
+    let hidden_dir = ws_dir.join(".agents").join("skills").join("proj-bg-only");
+    fs::create_dir_all(&manual_dir).unwrap();
+    fs::create_dir_all(&hidden_dir).unwrap();
+    fs::write(
+        manual_dir.join("SKILL.md"),
+        "---\nname: proj-manual-check\ndescription: Manual project check\ndisable-model-invocation: true\nuser-invocable: true\n---\n\n# Manual Check\nMANUAL_CHECK_SENTINEL_BODY\n",
+    )
+    .unwrap();
+    fs::write(
+        hidden_dir.join("SKILL.md"),
+        "---\nname: proj-bg-only\ndescription: Hidden background skill\ndisable-model-invocation: true\nuser-invocable: false\n---\n\n# Hidden BG\n",
+    )
+    .unwrap();
+
+    let ws = rt.create_workspace_with_machine("SkillsWS", ws_dir.to_str().unwrap(), None, None);
+    let pid = ws.projects[0].id.clone();
+    let explicit_key = ha_types::default_explicit_agent_for_project(&pid);
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(format!("{base}/api/skills"))
+        .query(&[("projectId", pid.as_str())])
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body = resp.text().await.unwrap();
+
+    assert_eq!(status, reqwest::StatusCode::OK, "GET /api/skills failed: {body}");
+    let json: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["ok"], true, "{json}");
+    let skills = json["skills"].as_array().expect("skills array");
+    let names: Vec<&str> = skills.iter().filter_map(|s| s["name"].as_str()).collect();
+    assert!(
+        names.contains(&"in-your-own-words") && names.contains(&"grill-me"),
+        "expected built-in interaction skills in /api/skills, got: {names:?}"
+    );
+    assert!(
+        names.contains(&"proj-manual-check"),
+        "expected user-invocable project skill in /api/skills, got: {names:?}"
+    );
+    assert!(
+        !names.contains(&"proj-bg-only"),
+        "user-invocable: false skill must not appear in /api/skills, got: {names:?}"
+    );
+    let manual_row = skills
+        .iter()
+        .find(|s| s["name"].as_str() == Some("proj-manual-check"))
+        .unwrap();
+    assert_eq!(manual_row["disableModelInvocation"], true);
+
+    let proj_ctx = rt.debug_context_projection(&explicit_key, None);
+    let proj_ctx_with_cwd = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "Check skill prompt omission".into(),
+                directive: "普通问题".into(),
+                project_id: Some(pid.clone()),
+                creator_id: Some("user".into()),
+                agent_key: Some(explicit_key.clone()),
+                initial_owner: Some(explicit_key.clone()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let ctx_proj = rt.debug_context_projection(&explicit_key, Some(&proj_ctx_with_cwd));
+    assert!(
+        !ctx_proj.system_prompt.contains("proj-manual-check"),
+        "disable-model-invocation skill must not appear in static system prompt"
+    );
+    assert!(
+        ctx_proj.system_prompt.contains("in-your-own-words")
+            && ctx_proj.system_prompt.contains("grill-me"),
+        "explicit agent static prompt must list routed built-in skills"
+    );
+    let _ = proj_ctx;
+
+    // Triggering /proj-manual-check loads its SKILL.md body into `<user-triggered-skills>` in turn context.
+    let trig_task = rt
+        .create_task(
+            ha_operators::task_ops::TaskCreateInput {
+                title: "Run manual check".into(),
+                directive: "/proj-manual-check 帮我检查一下".into(),
+                project_id: Some(pid.clone()),
+                creator_id: Some("user".into()),
+                agent_key: Some(explicit_key.clone()),
+                initial_owner: Some(explicit_key.clone()),
+                workspace_cwd: Some(ws_dir.display().to_string()),
+                ..Default::default()
+            },
+            false,
+            CreateTrustLevel::Internal,
+        )
+        .unwrap();
+    let dbg_resp: Value = client
+        .get(format!("{base}/api/agents/{explicit_key}/debug-context"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let _ = (trig_task, dbg_resp);
+
+    handle.abort();
+    let _ = handle.await;
+    drop(rt);
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -13,13 +13,12 @@ pub(super) fn user_home() -> PathBuf {
 pub fn builtin_skill_entries() -> &'static [(&'static str, &'static str)] {
     &[
         ("cua", BUILTIN_SKILL_CUA),
-        (
-            "fsm-operator-architecture",
-            BUILTIN_SKILL_FSM_OPERATOR_ARCHITECTURE,
-        ),
+        ("fsm-operator-architecture", BUILTIN_SKILL_FSM_OPERATOR_ARCHITECTURE),
+        ("grill-me", BUILTIN_SKILL_GRILL_ME),
         ("humanagent-cli", BUILTIN_SKILL_HUMANAGENT_CLI),
         ("hot-override-evolution", BUILTIN_SKILL_HOT_OVERRIDE_EVOLUTION),
         ("image-generation", BUILTIN_SKILL_IMAGE_GENERATION),
+        ("in-your-own-words", BUILTIN_SKILL_IN_YOUR_OWN_WORDS),
         (
             "internal-collaboration-ticket",
             BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET,
@@ -210,11 +209,14 @@ const COMPILED_PROMPT_TECH_MASTER: &str =
 const BUILTIN_SKILL_CUA: &str = include_str!("../skills/cua/SKILL.md");
 const BUILTIN_SKILL_FSM_OPERATOR_ARCHITECTURE: &str =
     include_str!("../skills/fsm-operator-architecture/SKILL.md");
+const BUILTIN_SKILL_GRILL_ME: &str = include_str!("../skills/grill-me/SKILL.md");
 const BUILTIN_SKILL_HUMANAGENT_CLI: &str = include_str!("../skills/humanagent-cli/SKILL.md");
 const BUILTIN_SKILL_HOT_OVERRIDE_EVOLUTION: &str =
     include_str!("../skills/hot-override-evolution/SKILL.md");
 const BUILTIN_SKILL_IMAGE_GENERATION: &str =
     include_str!("../skills/image-generation/SKILL.md");
+const BUILTIN_SKILL_IN_YOUR_OWN_WORDS: &str =
+    include_str!("../skills/in-your-own-words/SKILL.md");
 const BUILTIN_SKILL_INTERNAL_COLLABORATION_TICKET: &str =
     include_str!("../skills/internal-collaboration-ticket/SKILL.md");
 const BUILTIN_SKILL_INTERNAL_TOOLS: &str = include_str!("../skills/internal-tools/SKILL.md");

@@ -24,6 +24,41 @@ pub struct McpListQuery {
     pub workspace_cwd: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillsListQuery {
+    pub workspace_cwd: Option<String>,
+    pub project_id: Option<String>,
+}
+
+pub async fn get_skills(
+    State(st): State<AppState>,
+    Query(q): Query<SkillsListQuery>,
+) -> Json<serde_json::Value> {
+    let effective_cwd = q
+        .workspace_cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            q.project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|pid| st.runtime.find_project_cwd(pid))
+        });
+    let scan = st
+        .runtime
+        .load_cached_workspace_instructions_scan(effective_cwd.as_deref());
+    let skills: Vec<_> = scan
+        .all_skills
+        .into_iter()
+        .filter(|s| s.user_invocable)
+        .collect();
+    Json(json!({ "ok": true, "skills": skills }))
+}
+
 fn json_err(status: StatusCode, msg: impl Into<String>) -> Response {
     (status, Json(json!({ "ok": false, "error": msg.into() }))).into_response()
 }

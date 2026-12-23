@@ -216,7 +216,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_explicit_ceo",
             "role_ceo",
         ],
-        routed_skills: &["internal-collaboration-ticket", "internal-tools", "multi-machine-ota", "patrol-sentinel-scripts", "web-search", "image-generation", "zterm-file-delivery"],
+        routed_skills: &["in-your-own-words", "grill-me", "internal-collaboration-ticket", "internal-tools", "multi-machine-ota", "patrol-sentinel-scripts", "web-search", "image-generation", "zterm-file-delivery"],
     },
     PromptRoleSpec {
         role_id: "explicit",
@@ -240,7 +240,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
             "problem_explicit_ceo",
             "role_explicit",
         ],
-        routed_skills: &["internal-collaboration-ticket", "internal-tools", "multi-machine-ota", "patrol-sentinel-scripts", "web-search", "image-generation", "zterm-file-delivery"],
+        routed_skills: &["in-your-own-words", "grill-me", "internal-collaboration-ticket", "internal-tools", "multi-machine-ota", "patrol-sentinel-scripts", "web-search", "image-generation", "zterm-file-delivery"],
     },
     PromptRoleSpec {
         role_id: "implicit",

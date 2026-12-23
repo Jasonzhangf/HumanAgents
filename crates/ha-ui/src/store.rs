@@ -90,6 +90,15 @@ pub struct ConversationTurnEntry {
     pub pending_ask: Option<AskUserCard>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SlashSkillRow {
+    pub name: String,
+    pub scope: String,
+    pub description: String,
+    pub disable_model_invocation: bool,
+    pub user_invocable: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetTaskRef {
     pub mode: String,
@@ -833,6 +842,7 @@ pub struct UiV2AppStore {
     pub mcp_servers: Vec<McpServerRow>,
     pub mcp_candidates: Vec<McpCandidateRow>,
     pub selected_mcp_servers: Vec<String>,
+    pub slash_skills: Vec<SlashSkillRow>,
     pub ceo_turns: Vec<ConversationTurnEntry>,
     pub project_turns: BTreeMap<String, Vec<ConversationTurnEntry>>,
     pub session_turns: BTreeMap<String, Vec<ConversationTurnEntry>>,
@@ -965,6 +975,7 @@ impl UiV2AppStore {
             mcp_servers: Vec::new(),
             mcp_candidates: Vec::new(),
             selected_mcp_servers: Vec::new(),
+            slash_skills: Vec::new(),
             ceo_turns: Vec::new(),
             project_turns: BTreeMap::new(),
             session_turns: BTreeMap::new(),
@@ -1356,6 +1367,7 @@ impl UiV2AppStore {
             mcp_servers: Vec::new(),
             mcp_candidates: Vec::new(),
             selected_mcp_servers: Vec::new(),
+            slash_skills: Vec::new(),
             ceo_turns,
             project_turns,
             session_turns,
@@ -2616,7 +2628,14 @@ impl UiV2AppStore {
                 live_sync::on_turbo_toggled(self);
             }
             UiV2Action::ComposerInput { text } => {
-                self.slash_menu_open = text.trim_start().starts_with('/');
+                let trimmed = text.trim_start();
+                let open = trimmed.starts_with('/')
+                    && !trimmed.chars().any(char::is_whitespace)
+                    && !trimmed[1..].contains('/');
+                self.slash_menu_open = open;
+                if open && self.slash_skills.is_empty() {
+                    live_sync::queue_skills_hydration(self);
+                }
                 self.composer_draft = text;
             }
             UiV2Action::ExecuteSlash { command } => {
@@ -2661,6 +2680,15 @@ impl UiV2AppStore {
                         self.selected_mcp_servers.clear();
                         self.target_task_ref = None;
                         self.pending_images.clear();
+                    }
+                    other if other.starts_with('/') && other.len() > 1 && !other[1..].contains('/') => {
+                        let filled = format!("{other} ");
+                        self.composer_draft = filled.clone();
+                        patches.push(DomPatch::SetInputValue {
+                            selector: "#ha-composer-input".to_string(),
+                            value: filled,
+                        });
+                        return Ok(patches);
                     }
                     other => return Err(format!("未知 Slash 指令 `{other}`")),
                 }
@@ -3407,5 +3435,41 @@ mod tests {
             })
             .unwrap();
         assert_eq!(store.provider_model.context_used_tokens, 14_200);
+    }
+
+    #[test]
+    fn slash_command_hydrates_skills_filters_and_prefills_composer() {
+        let mut store = UiV2AppStore::demo(1280);
+        let body = r#"{"ok":true,"skills":[
+            {"name":"grill-me","scope":"humanagent","description":"逐轮追问","disableModelInvocation":false,"userInvocable":true},
+            {"name":"proj-check","scope":"workspace","description":"项目自检","disableModelInvocation":true,"userInvocable":true},
+            {"name":"hidden-bg","scope":"global","description":"隐藏技能","disableModelInvocation":true,"userInvocable":false}
+        ]}"#;
+        live_sync::ingest_http_response(&mut store, "skills", 200, "application/json", body);
+        assert_eq!(store.slash_skills.len(), 2);
+
+        store
+            .apply_action(UiV2Action::ComposerInput {
+                text: "/grill".into(),
+            })
+            .unwrap();
+        assert!(store.slash_menu_open);
+        let html = crate::chips::composer_inject_chip::render_composer_dock_chip(&store).unwrap();
+        assert!(html.contains("/grill-me"), "slash popup must list /grill-me");
+        assert!(!html.contains("/proj-check"), "query /grill must filter out /proj-check");
+        assert!(!html.contains("/hidden-bg"), "non-invocable skill must be hidden");
+
+        let patches = store
+            .apply_action(UiV2Action::ExecuteSlash {
+                command: "/grill-me".into(),
+            })
+            .unwrap();
+        assert_eq!(store.composer_draft, "/grill-me ");
+        assert!(!store.slash_menu_open);
+        assert!(patches.iter().any(|p| matches!(
+            p,
+            DomPatch::SetInputValue { selector, value }
+            if selector == "#ha-composer-input" && value == "/grill-me "
+        )));
     }
 }

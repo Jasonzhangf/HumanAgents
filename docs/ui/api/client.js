@@ -561,6 +561,7 @@ const API_REST_METHOD_TABLE = [
   }), (err) => ({ ok: false, error: err?.message || 'failed', count: 0, total: 0, hasMore: false, bugs: [] })],
   ['sendChat', 'POST', '/api/chat', (payload) => payload],
   ['listMcpServers', 'GET', '/api/mcp/servers', (workspaceCwd = '') => (workspaceCwd ? { workspaceCwd } : {}), () => ({ ok: false, servers: [] })],
+  ['listSkills', 'GET', '/api/skills', (params = {}) => params, () => ({ ok: false, skills: [] })],
   ['upsertMcpServer', 'PUT', (name) => `/api/mcp/servers/${encodeURIComponent(name)}`, (_name, cfg) => cfg],
   ['deleteMcpServer', 'DELETE', (name) => `/api/mcp/servers/${encodeURIComponent(name)}`],
   ['probeMcpServer', 'POST', (name, workspaceCwd = '') => `/api/mcp/servers/${encodeURIComponent(name)}/probe${workspaceCwd ? `?workspaceCwd=${encodeURIComponent(workspaceCwd)}` : ''}`, null],

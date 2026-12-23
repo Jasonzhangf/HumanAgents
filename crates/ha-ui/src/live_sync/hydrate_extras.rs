@@ -61,6 +61,37 @@ pub(crate) fn hydrate_mcp_servers(store: &mut UiV2AppStore, val: &Value) {
     store.mcp_servers = rows;
 }
 
+pub(crate) fn hydrate_skills(store: &mut UiV2AppStore, val: &Value) {
+    let Some(arr) = val
+        .get("skills")
+        .and_then(Value::as_array)
+        .or_else(|| val.as_array())
+    else {
+        return;
+    };
+    let rows: Vec<crate::store::SlashSkillRow> = arr
+        .iter()
+        .filter_map(|s| {
+            let name = str_or(s, "name", "id")?.trim();
+            let user_invocable = s
+                .get("userInvocable")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            (user_invocable && !name.is_empty()).then(|| crate::store::SlashSkillRow {
+                name: name.to_string(),
+                scope: str_or(s, "scope", "source").unwrap_or("global").to_string(),
+                description: str_or(s, "description", "summary").unwrap_or("").to_string(),
+                disable_model_invocation: s
+                    .get("disableModelInvocation")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                user_invocable,
+            })
+        })
+        .collect();
+    store.slash_skills = rows;
+}
+
 pub(crate) fn hydrate_mcp_candidates(store: &mut UiV2AppStore, val: &Value) {
     let Some(arr) = val
         .get("candidates")

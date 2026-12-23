@@ -7,7 +7,11 @@ pub struct AgentsMdItem {
     pub tokens: usize,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+fn default_user_invocable() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillSummaryItem {
     pub name: String,
@@ -15,6 +19,10 @@ pub struct SkillSummaryItem {
     pub description: String,
     pub path: String,
     pub tokens: usize,
+    #[serde(default)]
+    pub disable_model_invocation: bool,
+    #[serde(default = "default_user_invocable")]
+    pub user_invocable: bool,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]

@@ -407,6 +407,9 @@
           const nxtPopup = nxtDock.querySelector('.slash-popup');
           if (!curPopup && nxtPopup) curDock.insertBefore(nxtPopup, curDock.firstChild);
           else if (curPopup && !nxtPopup) curPopup.remove();
+          else if (curPopup && nxtPopup && curPopup.innerHTML !== nxtPopup.innerHTML) {
+            curPopup.innerHTML = nxtPopup.innerHTML;
+          }
         }
       }
 
@@ -1172,7 +1175,12 @@
         blurDrawerInputOnUserCommit();
         return void dispatchAction({ act: 'select_host', host_id: ds.pickHost });
       }
-      if (ds.slashCmd) return void dispatchAction({ act: 'execute_slash', command: ds.slashCmd });
+      if (ds.slashCmd) {
+        dispatchAction({ act: 'execute_slash', command: ds.slashCmd });
+        const inputEl = document.getElementById('ha-composer-input');
+        if (inputEl) inputEl.focus();
+        return;
+      }
       if (ds.taskAct && ds.tid) {
         blurDrawerInputOnUserCommit();
         return void dispatchAction({ act: 'task_op', task_id: ds.tid, op: ds.taskAct });

@@ -24,7 +24,7 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         inject_local_browser_env: false,
         agents_md_max_chars: 0,
         filter_global_skills_by_routed: true,
-        max_skills: 8,
+        max_skills: 10,
         inject_mcp_catalog: false,
         max_mcp_servers: 0,
     },
@@ -35,7 +35,7 @@ pub const ROLE_WORKSPACE_INSTRUCTION_POLICY_TABLE: &[RoleWorkspaceInstructionPol
         inject_local_browser_env: false,
         agents_md_max_chars: 0,
         filter_global_skills_by_routed: true,
-        max_skills: 8,
+        max_skills: 10,
         inject_mcp_catalog: false,
         max_mcp_servers: 0,
     },
@@ -286,20 +286,18 @@ pub fn scan_workspace_instructions_from_disk_with_options(
                     if !seen_skills.insert(name.clone()) {
                         continue;
                     }
-                    let desc = raw
-                        .lines()
-                        .find_map(|l| l.trim().strip_prefix("description:"))
-                        .map(|s| s.trim().trim_matches('"').trim_matches('\''))
-                        .unwrap_or("");
-                    if !desc.is_empty() {
-                        let line_len = name.chars().count() + desc.chars().count() + 4;
+                    let meta = parse_skill_frontmatter_metadata(&raw);
+                    if !meta.description.is_empty() {
+                        let line_len = name.chars().count() + meta.description.chars().count() + 4;
                         let tokens = (line_len / 4).max(1);
                         all_skills.push(SkillSummaryItem {
                             name,
                             scope: scope_label.to_string(),
-                            description: desc.to_string(),
+                            description: meta.description,
                             path: skill_md.display().to_string(),
                             tokens,
+                            disable_model_invocation: meta.disable_model_invocation,
+                            user_invocable: meta.user_invocable,
                         });
                     }
                 }
@@ -406,6 +404,7 @@ pub(crate) fn select_role_workspace_breakdown_only(
             skill_admission_rows,
             SkillScopeAdmissionFacts {
                 scope_kind: classify_skill_scope_kind(skill.scope.as_str())?,
+                disable_model_invocation: skill.disable_model_invocation,
                 has_routed_skills,
                 in_routed_skills,
                 filter_global_skills_by_routed: policy.filter_global_skills_by_routed,

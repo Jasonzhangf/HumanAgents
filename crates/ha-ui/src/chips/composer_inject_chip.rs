@@ -16,7 +16,7 @@ use crate::ops::{
     escape_html, ui_l0_dom_projection, ui_l0_view_guard, PrimaryScene, UiL0DomProjection,
     UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
-use crate::store::{QueuedPromptEntry, TargetTaskRef, UiV2AppStore};
+use crate::store::{QueuedPromptEntry, SlashSkillRow, TargetTaskRef, UiV2AppStore};
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
@@ -132,6 +132,7 @@ pub struct ComposerDockViewModel<'a> {
     pub queued_prompts: &'a [String],
     pub queued_items: &'a [QueuedPromptEntry],
     pub selected_mcp_servers: &'a [String],
+    pub slash_skills: &'a [SlashSkillRow],
     pub target_ref: Option<&'a TargetTaskRef>,
     pub context_pct: u64,
     pub busy_input_mode: &'a str,
@@ -197,6 +198,7 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
         queued_prompts: &store.queued_prompts,
         queued_items: &store.queued_prompt_items,
         selected_mcp_servers: &store.selected_mcp_servers,
+        slash_skills: &store.slash_skills,
         target_ref: store.target_task_ref.as_ref(),
         context_pct,
         busy_input_mode: &store.busy_input_mode,
@@ -291,16 +293,54 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
     let mut out = String::with_capacity(3800);
     out.push_str(r#"<footer class="ha-composer-zone" aria-label="指令输入与四角底栏">"#);
 
-    let slash_popup_html = mux::mux2(
+    let skill_scope_label = |scope: &str| {
+        mux::priority_mux(
+            [
+                (scope == "workspace" || scope == "project_override", "项目"),
+                (scope == "humanagent" || scope == "hot_override", "内置"),
+            ],
+            "全局",
+        )
+    };
+    let slash_query = vm
+        .draft
+        .trim_start()
+        .strip_prefix('/')
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let dynamic_skills_html: String = vm
+        .slash_skills
+        .iter()
+        .filter(|s| {
+            s.user_invocable
+                && (slash_query.is_empty()
+                    || s.name.to_ascii_lowercase().contains(&slash_query))
+        })
+        .map(|s| {
+            let cmd = format!("/{}", s.name);
+            let badge = skill_scope_label(&s.scope);
+            format!(
+                r#"<button type="button" class="group-item" data-slash-cmd="{}"><strong>{}</strong><span style="font-size:11.5px;color:#a0a0a0;">[{}] {}</span></button>"#,
+                escape_html(&cmd),
+                escape_html(&cmd),
+                badge,
+                escape_html(&s.description),
+            )
+        })
+        .collect();
+    let slash_builtins_html = mux::mux2(
         vm.is_ceo_agent,
-        r#"<div class="slash-popup group-box" style="margin-bottom:8px;"><button type="button" class="group-item" data-slash-cmd="/side"><strong>/side</strong><span style="font-size:11.5px;color:#a0a0a0;">开启 CEO 子规划会话（主会话不受影响）</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">重置当前 CEO 会话上下文</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空当前会话排队队列、已选 MCP、附图与引用锚点</span></button></div>"#,
+        r#"<button type="button" class="group-item" data-slash-cmd="/side"><strong>/side</strong><span style="font-size:11.5px;color:#a0a0a0;">开启 CEO 子规划会话（主会话不受影响）</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">重置当前 CEO 会话上下文</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空当前会话排队队列、已选 MCP、附图与引用锚点</span></button>"#,
         mux::mux2(
             vm.is_multi_session_agent,
-            r#"<div class="slash-popup group-box" style="margin-bottom:8px;"><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">开启新会话（旧会话保留在列表中）</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空当前会话排队队列、已选 MCP、附图与引用锚点</span></button></div>"#,
-            r#"<div class="slash-popup group-box" style="margin-bottom:8px;"><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">开启全新主会话轮次</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空排队队列、已选 MCP、附图与引用锚点</span></button></div>"#,
+            r#"<button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">开启新会话（旧会话保留在列表中）</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空当前会话排队队列、已选 MCP、附图与引用锚点</span></button>"#,
+            r#"<button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">开启全新主会话轮次</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空排队队列、已选 MCP、附图与引用锚点</span></button>"#,
         ),
     );
-    out.push_str(mux::mux2(vm.slash_menu_open, slash_popup_html, ""));
+    let slash_popup_html = format!(
+        r#"<div class="slash-popup group-box" style="margin-bottom:8px;max-height:240px;overflow-y:auto;">{slash_builtins_html}{dynamic_skills_html}</div>"#
+    );
+    out.push_str(mux::mux2(vm.slash_menu_open, slash_popup_html.as_str(), ""));
 
     out.push_str(&render_selected_mcp_pills_bar(vm.selected_mcp_servers));
 

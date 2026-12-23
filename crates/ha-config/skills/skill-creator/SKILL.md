@@ -16,10 +16,15 @@ Use this skill when a reusable multi-step capability, domain playbook, or operat
 
 ```text
 <skills-root>/<skill-name>/
-├── SKILL.md          # Required: YAML frontmatter (name, description) + concise instructions
+├── SKILL.md          # Required: YAML frontmatter (name, description, optional invocation flags) + concise instructions
 ├── references/       # Optional: detailed specs loaded on demand
 └── scripts/          # Optional: deterministic helper scripts
 ```
+
+## Optional Frontmatter Invocation Flags
+
+- `disable-model-invocation: true|false` (default `false`; aliases: `user-triggered-only`, inverse `allow-implicit-invocation`): When `true`, the skill is never injected into the model's static system prompt and only loads on demand when the user triggers `/<name>` or `$<name>`.
+- `user-invocable: true|false` (default `true`): Controls whether the skill appears in the UI `/` slash-command menu and can be triggered by the user directly.
 
 ## Authoring Rules
 

@@ -4638,6 +4638,8 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
   display: flex;
   flex-direction: column;
   gap: 3px;
+  max-height: 280px;
+  overflow-y: auto;
 }
 .composer-slash-item {
   display: flex;

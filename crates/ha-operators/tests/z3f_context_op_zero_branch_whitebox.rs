@@ -61,6 +61,8 @@ fn sample_scan() -> RawWorkspaceInstructionsScan {
                 description: "Global skill".into(),
                 path: "/skills/global".into(),
                 tokens: 12,
+                disable_model_invocation: false,
+                user_invocable: true,
             },
             SkillSummaryItem {
                 name: "workspace-skill".into(),
@@ -68,6 +70,8 @@ fn sample_scan() -> RawWorkspaceInstructionsScan {
                 description: "Workspace skill".into(),
                 path: "/skills/workspace".into(),
                 tokens: 8,
+                disable_model_invocation: false,
+                user_invocable: true,
             },
         ],
         local_browser_caps: LocalBrowserCapabilities {

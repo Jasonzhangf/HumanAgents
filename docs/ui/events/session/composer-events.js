@@ -35,8 +35,40 @@ import {
   openComposerMcpPicker,
 } from '../../components/composer-mcp-picker.js';
 
+const SKILL_SCOPE_LABELS = {
+  project_override: '项目',
+  workspace: '项目',
+  hot_override: '内置',
+  humanagent: '内置',
+  global: '全局',
+};
+
+let cachedSkillsKey = '';
+let cachedSkillItems = [];
+let pendingSkillsKey = '';
+
+function resolveCurrentSkillScope() {
+  const sel = findCurrentSelection();
+  const projectId = String(state.projectId || sel?.project?.id || '').trim();
+  const workspaceCwd = String(
+    sel?.project?.primaryPath || sel?.project?.cwd || sel?.workspace?.path || '',
+  ).trim();
+  return { projectId, workspaceCwd, key: `${projectId}::${workspaceCwd}` };
+}
+
 function getSlashCommandsForCurrentAgent() {
-  return resolveSlashCommandsForAgent(state.agentKey);
+  const builtins = resolveSlashCommandsForAgent(state.agentKey);
+  const builtinNames = new Set(builtins.map((b) => b.cmd.toLowerCase()));
+  const dynamicSkills = cachedSkillItems
+    .filter((s) => s && s.name && s.userInvocable !== false)
+    .map((s) => ({
+      cmd: `/${s.name}`,
+      desc: `[${SKILL_SCOPE_LABELS[s.scope] || '技能'}] ${s.description || ''}`.trim(),
+      acceptsArgs: true,
+      isSkill: true,
+    }))
+    .filter((s) => !builtinNames.has(s.cmd.toLowerCase()));
+  return [...builtins, ...dynamicSkills];
 }
 
 export function createComposerEvents(ctx) {
@@ -45,6 +77,27 @@ export function createComposerEvents(ctx) {
   const slashMenuEl = document.getElementById('composer-slash-menu');
   let slashMatches = [];
   let slashActiveIndex = 0;
+
+  async function ensureSkillsLoaded() {
+    const scope = resolveCurrentSkillScope();
+    if (cachedSkillsKey === scope.key || pendingSkillsKey === scope.key) return;
+    pendingSkillsKey = scope.key;
+    try {
+      const params = {};
+      if (scope.workspaceCwd) params.workspaceCwd = scope.workspaceCwd;
+      if (scope.projectId) params.projectId = scope.projectId;
+      const res = await apiClient.listSkills(params);
+      if (resolveCurrentSkillScope().key !== scope.key) return;
+      if (res?.ok && Array.isArray(res.skills)) {
+        cachedSkillsKey = scope.key;
+        cachedSkillItems = res.skills;
+        const raw = String(chatInput?.value || '').trimStart();
+        if (raw.startsWith('/') && !/\s/.test(raw)) renderSlashMenu();
+      }
+    } finally {
+      if (pendingSkillsKey === scope.key) pendingSkillsKey = '';
+    }
+  }
 
   function hideSlashMenu() {
     slashMatches = [];
@@ -62,8 +115,14 @@ export function createComposerEvents(ctx) {
       hideSlashMenu();
       return;
     }
+    void ensureSkillsLoaded();
     const q = raw.toLowerCase();
-    slashMatches = getSlashCommandsForCurrentAgent().filter((item) => item.cmd.startsWith(q));
+    const all = getSlashCommandsForCurrentAgent();
+    const prefix = all.filter((item) => item.cmd.toLowerCase().startsWith(q));
+    const substr = q.length > 1
+      ? all.filter((item) => !item.cmd.toLowerCase().startsWith(q) && item.cmd.toLowerCase().includes(q))
+      : [];
+    slashMatches = [...prefix, ...substr];
     if (slashMatches.length === 0) {
       hideSlashMenu();
       return;
