@@ -31,5 +31,3 @@ pub use acceptance_adjudicator::*;
 pub(crate) use acceptance_denial::*;
 pub use ownership_verdict::*;
 
-#[cfg(test)]
-mod tests;

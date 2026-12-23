@@ -19,7 +19,7 @@ fn is_readonly_caller(ctx: &KernelToolCtx<'_>) -> bool {
     let role = ConsoleAgentRole::from_agent_key(ctx.holder);
     let (profile, _) = resolve_tool_surface(
         role,
-        ctx.snap.subagent_role,
+        ctx.snap.policy_subagent_role(),
         ctx.snap.is_design_member(),
         !ctx.snap.write_scope.is_empty(),
     );
@@ -35,7 +35,7 @@ fn caller_mcp_policy(ctx: &KernelToolCtx<'_>) -> McpRoleAccessPolicy {
     let role = ConsoleAgentRole::from_agent_key(ctx.holder);
     resolve_mcp_role_access_policy(
         role,
-        ctx.snap.subagent_role,
+        ctx.snap.policy_subagent_role(),
         ctx.snap.is_design_member(),
         !ctx.snap.write_scope.is_empty(),
     )

@@ -855,6 +855,7 @@ pub struct IntakeSettlementRequestBody {
     pub chosen_provider: Option<String>,
     pub chosen_model: Option<String>,
     pub delivery_event_id: Option<String>,
+    pub interactive_mode: Option<ha_types::InteractiveMode>,
     pub parsed: IntakeParseResult,
 }
 
@@ -1022,7 +1023,7 @@ fn dispatch_intake_action(
                     let project_id = decision_route_project_id(&req.parsed.decision)
                         .cloned()
                         .unwrap_or_default();
-                    let (target_explicit, forwarded_user_chat, system_ack_chat, task_input) =
+                    let (target_explicit, forwarded_user_chat, system_ack_chat, mut task_input) =
                         plan_cross_project_explicit_dispatch(
                             eff_agent_key,
                             &project_id,
@@ -1033,6 +1034,7 @@ fn dispatch_intake_action(
                             req.chosen_model,
                         )
                         .map_err(|e| e.to_string())?;
+                    task_input.interactive_mode = req.interactive_mode;
                     Ok(IntakeSettlementAction::RouteProject {
                         target_project_id: project_id,
                         target_explicit_agent: target_explicit,
@@ -1059,6 +1061,7 @@ fn dispatch_intake_action(
                                 provider_id: req.chosen_provider,
                                 model_override: req.chosen_model,
                                 images: req.images,
+                                interactive_mode: req.interactive_mode,
                                 ..Default::default()
                             };
                             Ok(IntakeSettlementAction::RelayAskUser {
@@ -1087,6 +1090,7 @@ fn dispatch_intake_action(
                                         model_override: req.chosen_model,
                                         images: req.images,
                                         delivery_event_id: req.delivery_event_id,
+                                        interactive_mode: req.interactive_mode,
                                         ..Default::default()
                                     };
                                     Ok(IntakeSettlementAction::DispatchLocal { task_input })
@@ -1460,211 +1464,3 @@ pub fn build_intake_context_reference_pure(
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ha_types::{default_explicit_agent_for_project, TaskStage, TaskStatus};
-
-    fn sample_task(task_id: &str, project_id: &str, agent_key: &str, status: TaskStatus) -> TaskSnapshot {
-        serde_json::from_value(json!({
-            "taskId": task_id,
-            "title": format!("Task {task_id}"),
-            "directive": "run",
-            "projectId": project_id,
-            "creatorId": "user",
-            "agentKey": agent_key,
-            "currentOwner": agent_key,
-            "ownerEpoch": 1,
-            "status": status,
-            "stage": TaskStage::Executing,
-            "createdAt": "2026-12-15T00:00:00Z",
-            "updatedAt": "2026-12-15T00:05:00Z"
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn inspect_and_wiring_for_s6_slash_and_settlement_chips() {
-        let settle_insp = s6_intake_settlement().inspect();
-        assert_eq!(settle_insp.graph.id, "S6IntakeSettlement");
-        assert_eq!(
-            settle_insp
-                .execution
-                .iter()
-                .map(|s| s.chip.as_str())
-                .collect::<Vec<_>>(),
-            ["AuthorizeIntakeSettlement", "BuildIntakeSettlementPlan"]
-        );
-        pipeline_runtime::graph_topology(&settle_insp.graph).unwrap();
-    }
-
-    #[test]
-    fn s6_session_slash_plan_covers_busy_noop_compact_clear_and_new() {
-        let exp = default_explicit_agent_for_project("proj-s6");
-        let entry = JournalEntry {
-            seq: 1,
-            ts: "2026-12-15T00:00:00Z".into(),
-            kind: "chat.message".into(),
-            data: BTreeMap::from([
-                ("role".into(), json!("user")),
-                ("content".into(), json!("请审计状态机")),
-            ]),
-        };
-
-        // 1. Busy /compact fails closed
-        let busy_ctx = SessionSlashContext {
-            chat_history: std::slice::from_ref(&entry),
-            all_tasks: &[],
-            shared_main_tasks: &[],
-            agent_is_busy: true,
-        };
-        let err = plan_session_slash(
-                &busy_ctx,
-                SessionSlashPlanRequest {
-                    agent_key: exp.clone(),
-                    kind: ChatSlashCommandKind::Compact,
-                    args: String::new(),
-                    candidate_session_id: "sess-1".into(),
-                },
-            )
-            .unwrap_err();
-        assert!(err.contains("/compact"), "{err}");
-
-        // 2. Idle /compact builds summary & shared main task fold plans
-        let shared = vec![("task-main-1".to_string(), Some("ckpt-9".to_string()))];
-        let idle_ctx = SessionSlashContext {
-            chat_history: std::slice::from_ref(&entry),
-            all_tasks: &[],
-            shared_main_tasks: &shared,
-            agent_is_busy: false,
-        };
-        let compacted = plan_session_slash(
-                &idle_ctx,
-                SessionSlashPlanRequest {
-                    agent_key: exp.clone(),
-                    kind: ChatSlashCommandKind::Compact,
-                    args: "聚焦本体收敛".into(),
-                    candidate_session_id: "sess-1".into(),
-                },
-            )
-            .unwrap();
-        assert_eq!(compacted.0.response_json["decision"]["compactedCount"], 1);
-        match &compacted.0.mutation {
-            SessionSlashMutationKind::Compact {
-                shared_task_writes, ..
-            } => {
-                assert_eq!(shared_task_writes.len(), 1);
-                assert_eq!(shared_task_writes[0].task_id, "task-main-1");
-            }
-            other => panic!("expected Compact, got {other:?}"),
-        }
-
-        // 3. /new builds session boundary entry with title
-        let new_plan = plan_session_slash(
-                &idle_ctx,
-                SessionSlashPlanRequest {
-                    agent_key: exp,
-                    kind: ChatSlashCommandKind::New,
-                    args: "Wave2 推进".into(),
-                    candidate_session_id: "sess-abcd1234".into(),
-                },
-            )
-            .unwrap();
-        assert_eq!(new_plan.0.response_json["decision"]["sessionId"], "sess-abcd1234");
-        assert_eq!(new_plan.0.response_json["decision"]["sessionTitle"], "Wave2 推进");
-    }
-
-    #[test]
-    fn s6_intake_settlement_authorizes_and_plans_dispatch_route_project_and_repair() {
-        let ceo = chat_agent(DEFAULT_CEO_AGENT_KEY).unwrap();
-        let exp = chat_agent(&default_explicit_agent_for_project("proj-a")).unwrap();
-        let imp_key = default_implicit_agent_for_project("proj-a");
-
-        let mut tasks = HashMap::new();
-        tasks.insert(
-            "t-imp".into(),
-            Arc::new(sample_task("t-imp", "proj-a", &imp_key, TaskStatus::Running)),
-        );
-        let mut cwds = HashMap::new();
-        cwds.insert("proj-a".into(), "/tmp/proj-a".into());
-
-        // Repair trigger detects unsteerable :implicit target on RouteTask
-        let bad_parse = IntakeParseResult {
-            decision: ExplicitIntakeDecision::RouteTask {
-                task_id: "t-imp".into(),
-                action: "steer".into(),
-                directive: "hijack".into(),
-            },
-            session_title: None,
-        };
-        assert!(evaluate_intake_repair_need(Some(&exp), &bad_parse, &tasks).is_some());
-
-        // CEO cross-project route_project lands on target `<proj>:explicit`
-        let ctx = IntakeSettlementContext {
-            tasks: &tasks,
-            project_cwds: &cwds,
-            is_active_ceo_node: true,
-            is_fake_provider: false,
-        };
-        let route_proj = s6_intake_settlement()
-            .run(
-                &ctx,
-                IntakeSettlementRequest(Box::new(IntakeSettlementRequestBody {
-                    agent: ceo,
-                    session_id: None,
-                    user_text: "修复 proj-a 缓存".into(),
-                    images: Vec::new(),
-                    chosen_provider: Some("prov-1".into()),
-                    chosen_model: None,
-                    delivery_event_id: Some("ev-99".into()),
-                    parsed: IntakeParseResult {
-                        decision: ExplicitIntakeDecision::RouteProject {
-                            project_id: "proj-a".into(),
-                            directive: "修复 proj-a 缓存".into(),
-                            reason: None,
-                        },
-                        session_title: Some("缓存修复".into()),
-                    },
-                })),
-            )
-            .unwrap();
-        assert!(route_proj.0.evict_unrelated_checkpoints);
-        assert!(route_proj.0.rename_own_project_to.is_none());
-        match &route_proj.0.action {
-            IntakeSettlementAction::RouteProject {
-                target_project_id,
-                target_explicit_agent,
-                task_input,
-                ..
-            } => {
-                assert_eq!(target_project_id, "proj-a");
-                assert_eq!(target_explicit_agent, &exp.canonical);
-                assert_eq!(task_input.workspace_cwd.as_deref(), Some("/tmp/proj-a"));
-            }
-            other => panic!("expected RouteProject, got {other:?}"),
-        }
-
-        // Project Explicit CANNOT emit route_project (fails closed in AuthorizeIntakeSettlement)
-        let forbidden = s6_intake_settlement().run(
-            &ctx,
-            IntakeSettlementRequest(Box::new(IntakeSettlementRequestBody {
-                agent: exp,
-                session_id: None,
-                user_text: "跨项目越权".into(),
-                images: Vec::new(),
-                chosen_provider: None,
-                chosen_model: None,
-                delivery_event_id: None,
-                parsed: IntakeParseResult {
-                    decision: ExplicitIntakeDecision::RouteProject {
-                        project_id: "proj-a".into(),
-                        directive: "x".into(),
-                        reason: None,
-                    },
-                    session_title: None,
-                },
-            })),
-        );
-        assert!(forbidden.is_err());
-    }
-}

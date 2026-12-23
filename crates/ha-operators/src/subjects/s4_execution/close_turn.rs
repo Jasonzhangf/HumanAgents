@@ -343,7 +343,7 @@ fn validate_task_close_mode(
             ))
         })?;
 
-    let holder_policy = lookup_role_policy_for_key(req.holder, None, false);
+    let holder_policy = lookup_role_policy_for_key(req.holder, target.policy_subagent_role(), false);
     let scope = holder_policy.close_authority_scope;
     let project_admin_allowed = logic::and(
         logic::not(project_id_from_agent_key(req.holder).is_empty()),
@@ -1059,7 +1059,7 @@ fn adjudicate_turn_end_mode(
     )?;
     let is_design_agent = target.is_design_member();
     let holder_turn_policy =
-        lookup_role_policy_for_key(&v.holder, target.subagent_role, is_design_agent);
+        lookup_role_policy_for_key(&v.holder, target.policy_subagent_role(), is_design_agent);
     let effect = map_turn_end_effect(TurnEndEffect::resolve(
         v.should_rollback,
         v.has_inflight_delegations,
@@ -1363,7 +1363,7 @@ fn plan_turn_end_side_effects(
 ) -> Result<AdmittedCloseTurn, KernelError> {
     let holder_turn_policy = lookup_role_policy_for_key(
         &a.holder,
-        target.subagent_role,
+        target.policy_subagent_role(),
         target.is_design_member(),
     );
     let hybrid_handoff = evaluate_turn_end_hybrid_handoff(target, &a)?;

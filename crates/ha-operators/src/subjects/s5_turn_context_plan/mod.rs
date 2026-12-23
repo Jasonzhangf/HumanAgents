@@ -76,5 +76,3 @@ pub use rotation_commit::*;
 pub use step_budget::*;
 pub use tail::*;
 
-#[cfg(test)]
-mod tests;

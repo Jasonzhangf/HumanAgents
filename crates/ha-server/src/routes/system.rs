@@ -147,7 +147,6 @@ fn export_role_visibility_schema_json() -> Value {
         ("memory", ConsoleAgentRole::Memory),
         ("patrol", ConsoleAgentRole::Patrol),
         ("auditor", ConsoleAgentRole::Auditor),
-        ("tech_master", ConsoleAgentRole::TechMaster),
     ];
     let mut map = serde_json::Map::new();
     for (name, role) in roles {

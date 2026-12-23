@@ -218,32 +218,6 @@ impl KernelRuntime {
         );
     }
 
-    /// Single canonical table-driven entry point for appending `"task.input"` to a task journal.
-    /// Classifies `source` via `TASK_INPUT_SOURCE_TABLE`, stamps `"source"` / `"isHumanOrigin"`,
-    /// and mirrors human-origin inputs into `chat.message` when not already recorded so every
-    /// platform/client displays the exact same user input.
-    pub(crate) fn record_task_input(
-        &self,
-        task_id: &str,
-        text: &str,
-        source: &str,
-        raw_user_text: Option<&str>,
-        images: &[ImageAttachment],
-        use_directive_field: bool,
-    ) -> Result<ha_types::JournalEntry, KernelError> {
-        match self.record_task_input_with_event_id(
-            task_id,
-            text,
-            source,
-            raw_user_text,
-            images,
-            use_directive_field,
-            None,
-        )? {
-            Some(entry) => Ok(entry),
-            None => Err(KernelError::Invalid("duplicate deliveryEventId".into())),
-        }
-    }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_task_input_with_delivery_id(
@@ -364,23 +338,6 @@ impl KernelRuntime {
     }
 
 
-    pub(crate) fn wake_task_with_input_with_source(
-        self: &Arc<Self>,
-        task_id: &str,
-        input_text: &str,
-        reopen_reason: &str,
-        progress_note: Option<&str>,
-        source: &str,
-    ) -> Result<bool, KernelError> {
-        self.wake_task_with_correlated_input(
-            task_id,
-            input_text,
-            reopen_reason,
-            progress_note,
-            source,
-            None,
-        )
-    }
 
     pub(crate) fn has_persisted_task_input_event(&self, task_id: &str, ev_id: &str) -> bool {
         self.store

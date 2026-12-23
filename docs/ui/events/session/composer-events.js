@@ -4,7 +4,7 @@
  */
 
 import { apiClient } from '../../api/client.js';
-import { state, findCurrentSelection } from '../../state/store.js';
+import { state, findCurrentSelection, isTechMasterModeEnabled, setTechMasterModeEnabled } from '../../state/store.js';
 import { resolveSlashCommandsForAgent } from '../../operators/session-role-policy-chips.js';
 import { esc } from '../../operators/task-tree.js';
 import { bindActionTable } from '../../operators/dom-action-table.js';
@@ -730,6 +730,7 @@ export function createComposerEvents(ctx) {
       selectedTaskId: state.selectedTaskId || null,
       composerTargetRef: state.composerTargetRef,
       selectedMcpServers: getSelectedMcpServers(),
+      techMasterMode: Boolean(agent?.key) && isTechMasterModeEnabled(agent.key),
     });
     if (plan.action === 'ignore') return;
 
@@ -905,6 +906,12 @@ export function createComposerEvents(ctx) {
   chatForm?.addEventListener('submit', (e) => {
     e.preventDefault();
     void submitComposer('submit');
+  });
+
+  document.getElementById('tech-master-mode-checkbox')?.addEventListener('change', (e) => {
+    const { agent } = findCurrentSelection();
+    if (!agent?.key) return;
+    setTechMasterModeEnabled(agent.key, Boolean(e.target?.checked));
   });
 
   let inboundPollActive = false;

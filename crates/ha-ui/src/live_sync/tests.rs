@@ -30,6 +30,7 @@
             None,
             &[("image/png".to_string(), "YWJj".to_string())],
             "steer",
+            None,
         );
         assert_eq!(store.pending_http_effects.len(), 1);
         assert!(store.pending_http_effects[0]
@@ -143,4 +144,50 @@
         assert_eq!(store.projects[1].name, "exam 子");
         assert_eq!(store.projects[2].name, "routecodex");
         assert_eq!(store.projects[3].name, "fallback-name");
+    }
+
+    #[test]
+    fn tech_master_mode_submission_sets_agent_mode_only_for_interactive_agents() {
+        let mut store = UiV2AppStore::demo(1360);
+        let boot = parse_client_bootstrap_value(&json!({
+            "protocolVersion": 1,
+            "platform": "ios",
+            "mode": "remote-ui-only",
+            "activeEndpoint": "100.88.14.22:10086",
+            "capabilities": { "remoteUiOnly": true }
+        }));
+        enable_live_sync_and_queue_hydration(&mut store, None, None, Some(boot));
+        store.pending_http_effects.clear();
+        store.active_agent_key = "global:ceo".to_string();
+        store
+            .apply_action(crate::store::UiV2Action::SubmitPrompt {
+                text: "排查架构".into(),
+                mode: None,
+                agent_mode: Some("tech_master".into()),
+            })
+            .unwrap();
+        assert_eq!(store.pending_http_effects.len(), 1);
+        let body = store.pending_http_effects[0]
+            .request
+            .body_json
+            .as_deref()
+            .unwrap();
+        assert!(body.contains("\"agentMode\":\"tech_master\""), "{body}");
+
+        store.pending_http_effects.clear();
+        store.active_agent_key = "p1:implicit".to_string();
+        store
+            .apply_action(crate::store::UiV2Action::SubmitPrompt {
+                text: "普通执行".into(),
+                mode: None,
+                agent_mode: Some("tech_master".into()),
+            })
+            .unwrap();
+        assert_eq!(store.pending_http_effects.len(), 1);
+        let body = store.pending_http_effects[0]
+            .request
+            .body_json
+            .as_deref()
+            .unwrap();
+        assert!(!body.contains("agentMode"), "{body}");
     }

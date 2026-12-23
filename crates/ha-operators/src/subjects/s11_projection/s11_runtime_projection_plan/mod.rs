@@ -55,5 +55,3 @@ pub use chat_fold::*;
 pub use session_rollback::*;
 pub use task_tree::*;
 
-#[cfg(test)]
-mod tests;

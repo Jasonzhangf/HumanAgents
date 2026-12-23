@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 fn require_tech_master_caller(ctx: &KernelToolCtx<'_>) -> Result<(), String> {
     let role = ConsoleAgentRole::from_agent_key(ctx.holder);
-    if !is_tech_master_role(role, ctx.snap.subagent_role) {
+    if !is_tech_master_role(role, ctx.snap.policy_subagent_role()) {
         return Err(err_text(
             AgentErrorCode::RoleToolNotAllowed,
             "tech_master.evolution_* tools are strictly isolated to TechMaster roles",

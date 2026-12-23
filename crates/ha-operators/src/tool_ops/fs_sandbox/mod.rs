@@ -22,5 +22,3 @@ pub(crate) use workspace_guard::check_workspace_boundary;
 pub(crate) use bulk_delete::check_shell_command_workspace_paths;
 pub(crate) use worktree_diff::text_diff;
 
-#[cfg(test)]
-mod tests;

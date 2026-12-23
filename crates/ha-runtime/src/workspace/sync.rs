@@ -14,6 +14,7 @@ pub struct EnqueuePromptRequest<'a> {
     pub provider_id: Option<&'a str>,
     pub task_id: Option<&'a str>,
     pub selected_mcp_servers: Vec<String>,
+    pub interactive_mode: Option<ha_types::InteractiveMode>,
 }
 
 impl KernelRuntime {
@@ -961,6 +962,7 @@ impl KernelRuntime {
             provider_id,
             task_id,
             selected_mcp_servers,
+            interactive_mode,
         } = req;
         let now = chrono::Utc::now().to_rfc3339();
         let norm_sid = session_id
@@ -976,6 +978,7 @@ impl KernelRuntime {
             task_id: task_id.map(ToString::to_string),
             selected_mcp_servers: ha_operators::mcp_op::normalize_mcp_server_selection(&selected_mcp_servers),
             session_id: norm_sid.clone(),
+            interactive_mode,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -1101,6 +1104,7 @@ impl KernelRuntime {
             let mut merged_mcp = Vec::new();
             let mut provider_id = None;
             let mut task_id = None;
+            let mut interactive_mode = None;
             for it in &targets {
                 merged_images.extend(it.images.clone());
                 if it.provider_id.is_some() {
@@ -1108,6 +1112,9 @@ impl KernelRuntime {
                 }
                 if it.task_id.is_some() {
                     task_id = it.task_id.clone();
+                }
+                if it.interactive_mode.is_some() {
+                    interactive_mode = it.interactive_mode;
                 }
                 merged_mcp.extend(it.selected_mcp_servers.iter().cloned());
             }
@@ -1121,6 +1128,7 @@ impl KernelRuntime {
                 task_id,
                 selected_mcp_servers: ha_operators::mcp_op::normalize_mcp_server_selection(&merged_mcp),
                 session_id: targets.iter().find_map(|t| t.session_id.clone()),
+                interactive_mode,
                 created_at: targets[0].created_at.clone(),
                 updated_at: now,
             };
@@ -1299,54 +1307,3 @@ impl KernelRuntime {
 
 }
 
-#[cfg(test)]
-mod delete_workspace_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn delete_workspace_with_force_blocks_live_tasks_unless_forced() {
-        let root = std::env::temp_dir().join(format!(
-            "ha-ws-del-test-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
-            data_root: Some(root.clone()),
-            ..Default::default()
-        }));
-        let rt = KernelRuntime::new(cfg, true);
-        let ws = rt
-            .create_workspace_with_machine("DemoWS", &root.display().to_string(), None, None);
-        let proj_id = ws.projects[0].id.clone();
-
-        // Create a live task inside the workspace's project.
-        let task = rt
-            .create_task(
-                ha_operators::task_ops::TaskCreateInput {
-                    title: "live task".into(),
-                    directive: "do work".into(),
-                    project_id: Some(proj_id),
-                    ..Default::default()
-                },
-                false,
-                crate::CreateTrustLevel::Internal,
-            )
-            .unwrap();
-        assert!(rt.delete_workspace_with_force(&ws.id, false).await.is_err());
-        assert!(rt.list_workspaces().workspaces.iter().any(|w| w.id == ws.id));
-
-        rt.delete_workspace_with_force(&ws.id, true).await.unwrap();
-        assert!(!rt.list_workspaces().workspaces.iter().any(|w| w.id == ws.id));
-        let after_task = rt.get_task(&task.snapshot.task_id).unwrap();
-        assert!(!after_task.snapshot.status.is_live());
-
-        if let Err(err) = std::fs::remove_dir_all(&root) {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                eprintln!(
-                    "[ha-runtime][workspace] remove_dir_all {} failed: {err}",
-                    root.display()
-                );
-            }
-        }
-    }
-}

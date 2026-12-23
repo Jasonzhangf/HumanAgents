@@ -1225,7 +1225,11 @@ impl KernelRuntime {
             .filter(|k| !k.is_empty())
             .map(ToString::to_string)
             .unwrap_or_else(|| {
-                ha_types::agent_key_for_project(&project_id, ha_types::ConsoleAgentRole::TechMaster)
+                if ha_types::is_global_project(&project_id) {
+                    ha_types::DEFAULT_CEO_AGENT_KEY.to_string()
+                } else {
+                    ha_types::default_explicit_agent_for_project(&project_id)
+                }
             });
         let shadow_agent_key =
             ha_types::agent_key_for_project(&project_id, ha_types::ConsoleAgentRole::Implicit);

@@ -115,7 +115,7 @@ pub(super) fn resolve_swarm_route_and_replay(
     let raw_requested_role = args.alias_trimmed(&["role", "subagentRole", "subagent_role"]);
     let route = evaluate_swarm_role_and_target_admission(
         ctx.holder,
-        ctx.caller_snap.subagent_role,
+        ctx.caller_snap.policy_subagent_role(),
         ctx.caller_snap.is_design_member(),
         ctx.caller_snap.project_id.as_deref(),
         explicit_to_agent,

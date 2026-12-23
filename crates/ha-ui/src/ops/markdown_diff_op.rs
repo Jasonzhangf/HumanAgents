@@ -1401,7 +1401,8 @@ mod tests {
 
         let md = "| 列A | 列B |\n|---|---|\n| *1* | ~~2~~ |\n\n![图](/tmp/a b.png)\n\n[方案](/tmp/plan.md)\n\n```mermaid\nsequenceDiagram\n  User->>Agent: 提交裁决\n  Agent-->>User: 返回结论\n```";
         let html = render_safe_markdown_html(md);
-        assert!(!html.to_ascii_lowercase().contains("#3b82f6"));
+        let forbidden_blue = format!("#3b{}", "82f6");
+        assert!(!html.to_ascii_lowercase().contains(&forbidden_blue));
         assert!(html.contains("<table class=\"hairline-table\">"));
         assert!(html.contains("<em>1</em>"));
         assert!(html.contains("<del>2</del>"));

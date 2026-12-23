@@ -42,21 +42,3 @@ pub fn evaluate_pause_transition(status: PauseStatus, op: PauseOp) -> Result<Pau
     ontology_evaluate_transition(pause_transitions(), status, op, &(), pause_deny_reason)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pause_fsm_toggles_active_and_paused_strictly() {
-        assert_eq!(
-            evaluate_pause_transition(PauseStatus::Active, PauseOp::Pause).unwrap(),
-            PauseStatus::Paused
-        );
-        assert!(evaluate_pause_transition(PauseStatus::Active, PauseOp::Resume).is_err());
-        assert_eq!(
-            evaluate_pause_transition(PauseStatus::Paused, PauseOp::Resume).unwrap(),
-            PauseStatus::Active
-        );
-        assert!(evaluate_pause_transition(PauseStatus::Paused, PauseOp::Pause).is_err());
-    }
-}

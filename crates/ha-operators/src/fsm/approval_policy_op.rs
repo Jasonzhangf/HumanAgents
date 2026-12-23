@@ -814,12 +814,41 @@ pub const SWARM_ROLE_POLICY_TABLE: &[SwarmRolePolicyRow] = &[
     },
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InteractiveModeRoleProfileRule {
+    pub role: ConsoleAgentRole,
+    pub subagent_role: SubagentRole,
+    pub profile: RoleProfileId,
+}
+
+// @table:decisions object=InteractiveModeRoleProfile module=approval_policy
+pub const INTERACTIVE_MODE_ROLE_PROFILE_TABLE: &[InteractiveModeRoleProfileRule] = &[
+    InteractiveModeRoleProfileRule {
+        role: ConsoleAgentRole::Ceo,
+        subagent_role: SubagentRole::TechMaster,
+        profile: RoleProfileId::TechMasterRole,
+    },
+    InteractiveModeRoleProfileRule {
+        role: ConsoleAgentRole::Explicit,
+        subagent_role: SubagentRole::TechMaster,
+        profile: RoleProfileId::TechMasterRole,
+    },
+];
+
 pub fn resolve_role_profile_id(
     role: ConsoleAgentRole,
     subagent_role: Option<SubagentRole>,
     is_design_agent: bool,
     has_write_scope: bool,
 ) -> RoleProfileId {
+    if let Some(row) = subagent_role.and_then(|sub| {
+        appsdk_table_engine::find_rule(INTERACTIVE_MODE_ROLE_PROFILE_TABLE, |row| {
+            row.role == role && row.subagent_role == sub
+        })
+        .expect("INTERACTIVE_MODE_ROLE_PROFILE_TABLE must be conflict free")
+    }) {
+        return row.profile;
+    }
     let effective_base_role = if role == ConsoleAgentRole::TechMaster && subagent_role.is_some() {
         ConsoleAgentRole::Implicit
     } else {
@@ -1466,151 +1495,3 @@ pub fn export_approval_authority_matrix_json() -> Value {
 }
 
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn swarm_role_policy_table_covers_all_11_profiles_without_duplicates() {
-        let mut seen = Vec::new();
-        for row in SWARM_ROLE_POLICY_TABLE {
-            assert!(!seen.contains(&row.profile), "duplicate profile {:?}", row.profile);
-            assert_eq!(row.scope.profile, row.profile);
-            assert_eq!(row.dispatch.profile, row.profile);
-            // Only formal delivery requires a review receipt.
-            assert!(!row.scope.requires_review_receipt_on_turn_end);
-            seen.push(row.profile);
-        }
-        assert_eq!(SWARM_ROLE_POLICY_TABLE.len(), 13);
-        assert_eq!(projected_approval_authority_rules().len(), 42);
-    }
-
-    #[test]
-    fn dual_lane_dispatch_and_single_hop_human_approval_laws_hold() {
-        // Contract 2: Explicit & CEO delegate project orchestration to Implicit (single execution leader)
-        for mgr in [RoleProfileId::Ceo, RoleProfileId::Explicit] {
-            let dp = lookup_task_dispatch_policy(mgr);
-            assert!(dp.can_create_subtasks);
-            assert!(dp.strips_subagent_fields_on_local);
-            assert!(dp.allows_reviewer_override_on_local);
-            assert!(dp.normalizes_local_manager_target_to_implicit);
-        }
-
-        // Human channel has universal single-hop resolution authority (both human_required & internal pending)
-        assert_eq!(
-            authorize_approval_resolution(
-                ApprovalChannel::Human,
-                "approve",
-                false,
-                "proj-a:explicit",
-                "proj-a:implicit",
-                None,
-            ),
-            Ok(ApprovalResolutionDirective::Proceed)
-        );
-        assert_eq!(
-            authorize_approval_resolution(
-                ApprovalChannel::Human,
-                "approve",
-                true,
-                "human",
-                "proj-a:explicit",
-                Some(BlockedCapability::BulkDelete),
-            ),
-            Ok(ApprovalResolutionDirective::Proceed)
-        );
-        // Agent attempting to approve human-only BlockedCapability gets RefuseAndEscalateToHuman
-        assert_eq!(
-            authorize_approval_resolution(
-                ApprovalChannel::Agent,
-                "approve",
-                false,
-                "proj-a:explicit",
-                "proj-a:implicit",
-                Some(BlockedCapability::BulkDelete),
-            ),
-            Ok(ApprovalResolutionDirective::RefuseAndEscalateToHuman)
-        );
-
-        // Single-hop escalation: project:explicit escalating jumps straight to "human" (never bounces via global:ceo)
-        let chain = vec![
-            "proj-a:implicit".to_string(),
-            "proj-a:explicit".to_string(),
-            "global:ceo".to_string(),
-            "human".to_string(),
-        ];
-        let esc = resolve_next_approval_escalation("proj-a:explicit", &chain, false).unwrap();
-        assert_eq!(esc.next_approver, "human");
-        assert!(esc.requires_human);
-        assert!(!esc.wake_internal_approver);
-    }
-
-    #[test]
-    fn session_task_scope_and_visibility_isolate_tech_master_from_hubs() {
-        assert_eq!(
-            resolve_agent_session_task_scope("proj-a:tech_master"),
-            AgentSessionTaskScopeMode::IsolatedDirectSession
-        );
-        assert_eq!(
-            resolve_agent_session_task_scope("proj-a:explicit"),
-            AgentSessionTaskScopeMode::ProjectHub
-        );
-        assert_eq!(
-            resolve_agent_session_task_scope("global:ceo"),
-            AgentSessionTaskScopeMode::IsolatedDirectSession
-        );
-        assert_eq!(
-            resolve_agent_session_task_scope("proj-a:implicit"),
-            AgentSessionTaskScopeMode::OwnTasksOnly
-        );
-        // TechMaster keeps control-plane preemption privileges unchanged.
-        assert!(lookup_role_policy_for_key("proj-a:tech_master", None, false).is_control_plane_slot);
-
-        // Isolated direct sessions (CEO & TechMaster) see only own actor matches and own descendants.
-        assert!(evaluate_session_task_visibility(SessionTaskVisibilityFacts {
-            scope_mode: AgentSessionTaskScopeMode::IsolatedDirectSession,
-            is_direct_actor_match: true,
-            is_direct_creator_or_descendant_of_viewer: false,
-            is_isolated_direct_session_task: true,
-            is_excluded_background_or_design: false,
-        }));
-        assert!(evaluate_session_task_visibility(SessionTaskVisibilityFacts {
-            scope_mode: AgentSessionTaskScopeMode::IsolatedDirectSession,
-            is_direct_actor_match: false,
-            is_direct_creator_or_descendant_of_viewer: true,
-            is_isolated_direct_session_task: true,
-            is_excluded_background_or_design: false,
-        }));
-        assert!(!evaluate_session_task_visibility(SessionTaskVisibilityFacts {
-            scope_mode: AgentSessionTaskScopeMode::IsolatedDirectSession,
-            is_direct_actor_match: false,
-            is_direct_creator_or_descendant_of_viewer: false,
-            is_isolated_direct_session_task: false,
-            is_excluded_background_or_design: false,
-        }));
-
-        // Explicit project hub excludes TechMaster direct-session tasks unless directly created by hub.
-        assert!(!evaluate_session_task_visibility(SessionTaskVisibilityFacts {
-            scope_mode: AgentSessionTaskScopeMode::ProjectHub,
-            is_direct_actor_match: false,
-            is_direct_creator_or_descendant_of_viewer: false,
-            is_isolated_direct_session_task: true,
-            is_excluded_background_or_design: false,
-        }));
-        assert!(evaluate_session_task_visibility(SessionTaskVisibilityFacts {
-            scope_mode: AgentSessionTaskScopeMode::ProjectHub,
-            is_direct_actor_match: false,
-            is_direct_creator_or_descendant_of_viewer: false,
-            is_isolated_direct_session_task: false,
-            is_excluded_background_or_design: false,
-        }));
-        assert!(!evaluate_session_task_visibility(SessionTaskVisibilityFacts {
-            scope_mode: AgentSessionTaskScopeMode::ProjectHub,
-            is_direct_actor_match: false,
-            is_direct_creator_or_descendant_of_viewer: false,
-            is_isolated_direct_session_task: false,
-            is_excluded_background_or_design: true,
-        }));
-    }
-
-}

@@ -666,7 +666,7 @@ impl KernelRuntime {
                 if let Some(target_key) = snap.agent_key.as_deref() {
                     if ha_operators::fsm::lookup_role_policy_for_key(
                         target_key,
-                        snap.subagent_role,
+                        snap.policy_subagent_role(),
                         snap.is_design_member(),
                     )
                     .profile

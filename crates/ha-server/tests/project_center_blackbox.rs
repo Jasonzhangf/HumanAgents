@@ -1813,7 +1813,7 @@ async fn global_ceo_project_center_aggregates_projects_with_source_attribution_a
     assert_eq!(beta_group["activeTaskCount"], 1);
     let beta_item = &beta_group["activeTasks"].as_array().unwrap()[0];
     assert_eq!(beta_item["taskId"], beta_running.task_id);
-    assert_eq!(beta_item["sourceActorLabel"], "BetaService · 隐式 Agent");
+    assert_eq!(beta_item["sourceActorLabel"], "BetaService · 后台编排");
 
     let completed = tiered["completed"].as_array().unwrap();
     let alpha_deliv = completed

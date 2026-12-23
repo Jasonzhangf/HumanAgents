@@ -73,7 +73,7 @@ impl KernelRuntime {
                 t.runtime_status == AgentRuntimeStatus::Busy
                     && !ha_operators::fsm::lookup_role_policy_for_key(
                         ha_operators::fsm::effective_runtime_slot(&t.snapshot),
-                        t.snapshot.subagent_role,
+                        t.snapshot.policy_subagent_role(),
                         t.snapshot.is_design_member(),
                     )
                     .is_control_plane_slot

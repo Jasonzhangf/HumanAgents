@@ -48,7 +48,7 @@ pub fn classify_task_agent_and_role(
 ) -> (&'static str, &'static str) {
     classify_usage_role(
         ConsoleAgentRole::from_agent_key(holder),
-        snap.subagent_role,
+        snap.policy_subagent_role(),
         snap.parent_task_id.is_some(),
     )
 }

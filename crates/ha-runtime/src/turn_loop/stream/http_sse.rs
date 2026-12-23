@@ -290,12 +290,12 @@ impl KernelRuntime {
                                     pending_rotation = None;
                                     req.messages.extend(layout.resume_message().cloned());
                                     req.messages.extend(reminder);
+                                    let policy_subagent_role = snap.policy_subagent_role();
                                     let role_class = ha_operators::context_op::TelemetryRoleClass::from_role(
                                         role,
-                                        snap.subagent_role,
+                                        policy_subagent_role,
                                     );
-                                    let role_label = snap
-                                        .subagent_role
+                                    let role_label = policy_subagent_role
                                         .map(|r| match r {
                                             ha_types::SubagentRole::Worker => "worker",
                                             ha_types::SubagentRole::Reviewer => "reviewer",

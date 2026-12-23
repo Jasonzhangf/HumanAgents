@@ -341,7 +341,7 @@ impl KernelRuntime {
 
         let is_ceo_emergency_pool = ha_operators::fsm::lookup_role_policy_for_key(
             holder,
-            snap.subagent_role,
+            snap.policy_subagent_role(),
             snap.is_design_member(),
         )
         .can_manage_global_workspace;
@@ -474,13 +474,14 @@ impl KernelRuntime {
         // Stateless read-only subagents (Planner / Reviewer / Auditor) share a project+role
         // `prompt_cache_key` so sequential & concurrent plans/reviews warm and hit the same
         // upstream sticky KV-cache prefix; stateful execution tasks isolate by `task_id`.
-        let profile = ha_config::prompt_profile(role, snap.subagent_role);
-        let task_cache_scope = (!(snap.subagent_role.is_some() && profile.shared_subagent_cache))
+        let policy_subagent_role = snap.policy_subagent_role();
+        let profile = ha_config::prompt_profile(role, policy_subagent_role);
+        let task_cache_scope = (!(policy_subagent_role.is_some() && profile.shared_subagent_cache))
             .then_some(task_id);
         let cache_key = Some(ha_operators::context_op::build_prompt_cache_key(
             snap.project_id.as_deref(),
             role,
-            snap.subagent_role,
+            policy_subagent_role,
             "turn",
             task_cache_scope,
         ));

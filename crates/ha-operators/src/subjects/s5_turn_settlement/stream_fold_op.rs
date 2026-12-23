@@ -634,23 +634,6 @@ pub const DELEGATED_TURN_RETURN_RECOVERY_TABLE: &[DelegatedTurnReturnRecoveryRul
     },
 ];
 
-pub fn evaluate_delegated_turn_return_recovery(
-    facts: DelegatedTurnReturnRecoveryFacts,
-) -> DelegatedTurnReturnRecoveryAction {
-    let within_repair_budget = facts.prior_self_repair_count < MAX_DELEGATED_SELF_REPAIR_ATTEMPTS;
-    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
-    let matched = appsdk_table_engine::decide(
-        DELEGATED_TURN_RETURN_RECOVERY_TABLE,
-        appsdk_table_engine::Mode::Ordered,
-        |r| m(r.is_contract_error, facts.is_contract_error) && m(r.within_repair_budget, within_repair_budget),
-        |r| Ok(r.action),
-    )
-    .expect("complete delegated turn return recovery table");
-    matched
-        .into_iter()
-        .next()
-        .expect("catch-all rule in DELEGATED_TURN_RETURN_RECOVERY_TABLE")
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DelegatedContractErrorMarkerRow {
@@ -664,12 +647,6 @@ pub const DELEGATED_CONTRACT_ERROR_MARKER_TABLE: &[DelegatedContractErrorMarkerR
     DelegatedContractErrorMarkerRow { marker: "缺少执行权接收方" },
 ];
 
-pub fn is_delegated_contract_error(err: &str) -> bool {
-    appsdk_table_engine::decide(&(DELEGATED_CONTRACT_ERROR_MARKER_TABLE).iter().collect::<Vec<_>>(), appsdk_table_engine::Mode::Ordered, |__r| { let marker = __r.marker; {
-        err.contains(marker)
-    } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
-    .is_some()
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DelegatedRepairPromptRule {
@@ -695,125 +672,4 @@ pub const DELEGATED_REPAIR_PROMPT_TABLE: &[DelegatedRepairPromptRule] = &[
     },
 ];
 
-pub fn build_delegated_repair_prompt(
-    subagent_role: Option<SubagentRole>,
-    next_attempt: u32,
-    err: &str,
-) -> String {
-    let is_reviewer = subagent_role == Some(SubagentRole::Reviewer);
-    let rule = appsdk_table_engine::find_rule(DELEGATED_REPAIR_PROMPT_TABLE, |r| {
-        r.is_reviewer == is_reviewer
-    })
-    .expect("DELEGATED_REPAIR_PROMPT_TABLE must be mutually exclusive")
-    .expect("DELEGATED_REPAIR_PROMPT_TABLE must cover all booleans");
-    let next_attempt_text = next_attempt.to_string();
-    let max_attempts_text = MAX_DELEGATED_SELF_REPAIR_ATTEMPTS.to_string();
-    parse_gate::render_template(rule.template, &[
-            ("next_attempt", &next_attempt_text),
-            ("max_attempts", &max_attempts_text),
-            ("err", err),
-        ],
-    )
-    .expect("static delegated repair prompt placeholders are unique")
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn delegated_contract_error_marker_rows_match_contract_failures() {
-        assert!(is_delegated_contract_error("prefix HA-ERR-INPUT-002 suffix"));
-        assert!(is_delegated_contract_error("独立 Review 契约拒绝：missing verdict"));
-        assert!(is_delegated_contract_error("缺少执行权接收方"));
-        assert!(!is_delegated_contract_error("provider timeout"));
-    }
-
-    #[test]
-    fn explicit_delegated_review_verdict_parser_is_fail_closed() {
-        assert_eq!(
-            parse_explicit_delegated_review_verdict("没有声明头文件。\n结论：通过。"),
-            None
-        );
-        assert_eq!(
-            parse_explicit_delegated_review_verdict("HA_REVIEW_VERDICT: maybe\n# Report with enough length"),
-            None
-        );
-        assert_eq!(
-            parse_explicit_delegated_review_verdict("HA_REVIEW_VERDICT: ok\ntoo short"),
-            None
-        );
-        let parsed = parse_explicit_delegated_review_verdict(
-            "\n`HA_REVIEW_VERDICT: ok`\n# 独立只读审查\n所有 Gate 1/2 检查已逐行核验通过。",
-        )
-        .expect("valid ok header with body must parse");
-        assert_eq!(parsed.0, "ok");
-        assert!(parsed.1.contains("所有 Gate 1/2 检查已逐行核验通过"));
-
-        let rejected = parse_explicit_delegated_review_verdict(
-            "HA_REVIEW_VERDICT: rejected\n# 驳回\ncrates/ha-runtime/src/lib.rs:10 存在阻断缺陷。",
-        )
-        .expect("valid rejected header with body must parse");
-        assert_eq!(rejected.0, "rejected");
-    }
-
-    #[test]
-    fn delegated_turn_return_recovery_table_enforces_bounded_self_repair() {
-        assert_eq!(
-            evaluate_delegated_turn_return_recovery(DelegatedTurnReturnRecoveryFacts {
-                is_contract_error: true,
-                prior_self_repair_count: 0,
-            }),
-            DelegatedTurnReturnRecoveryAction::FailExplicitly
-        );
-        assert_eq!(
-            evaluate_delegated_turn_return_recovery(DelegatedTurnReturnRecoveryFacts {
-                is_contract_error: true,
-                prior_self_repair_count: MAX_DELEGATED_SELF_REPAIR_ATTEMPTS - 1,
-            }),
-            DelegatedTurnReturnRecoveryAction::FailExplicitly
-        );
-        assert_eq!(
-            evaluate_delegated_turn_return_recovery(DelegatedTurnReturnRecoveryFacts {
-                is_contract_error: true,
-                prior_self_repair_count: MAX_DELEGATED_SELF_REPAIR_ATTEMPTS,
-            }),
-            DelegatedTurnReturnRecoveryAction::FailExplicitly
-        );
-        assert_eq!(
-            evaluate_delegated_turn_return_recovery(DelegatedTurnReturnRecoveryFacts {
-                is_contract_error: false,
-                prior_self_repair_count: 0,
-            }),
-            DelegatedTurnReturnRecoveryAction::FailExplicitly
-        );
-    }
-
-    #[test]
-    fn agy_permission_and_prompt_tables_cover_all_combinations() {
-        for ro in [false, true] {
-            for turbo in [false, true] {
-                let m = |opt: Option<bool>, actual: bool| opt.map_or(true, |v| v == actual);
-                assert!(AGY_PERMISSION_FLAG_TABLE
-                    .iter()
-                    .any(|r| m(r.is_readonly_role, ro) && m(r.is_turbo, turbo)));
-            }
-        }
-        for native in [false, true] {
-            for sr in [
-                None,
-                Some(SubagentRole::Reviewer),
-                Some(SubagentRole::Auditor),
-                Some(SubagentRole::Worker),
-            ] {
-                for ro in [false, true] {
-                    assert!(AGY_PROMPT_TEMPLATE_TABLE.iter().any(|r| {
-                        r.is_native_mode.map_or(true, |v| v == native)
-                            && r.subagent_role.map_or(true, |v| v == sr)
-                            && r.is_readonly_role.map_or(true, |v| v == ro)
-                    }));
-                }
-            }
-        }
-    }
-}

@@ -5,7 +5,7 @@ use ha_config::canonical_provider_id;
 use ha_operators::fsm::ErrorKind;
 use ha_operators::provider_health_op::{
     effective_circuit_state, evaluate_pool_health_tier, evaluate_role_health_tier,
-    is_provider_routable, record_probe_failure, record_probe_success,
+    record_probe_failure, record_probe_success,
     resolve_ordered_fallback_chain, rolling_10m_latency_stats, try_is_provider_routable,
     ProviderHealthState, ProviderPoolHealthTier,
 };
@@ -387,17 +387,6 @@ impl KernelRuntime {
         entry.failover_count = entry.failover_count.saturating_add(1);
     }
 
-    pub(crate) fn is_provider_circuit_open_in_state(
-        st: &crate::RuntimeState,
-        provider_id: &str,
-    ) -> bool {
-        let canon = canonical_provider_id(provider_id);
-        let now = now_epoch_ms();
-        st.provider_health
-            .get(canon)
-            .map(|h| !is_provider_routable(h, now))
-            .unwrap_or(false)
-    }
     /// Global provider pool health tier (`Healthy` / `Degraded` / `Outage`).
     /// Always `Healthy` when no real providers are probed (e.g., `fake` test mode with empty health map).
     pub fn provider_pool_health_tier(&self) -> ProviderPoolHealthTier {

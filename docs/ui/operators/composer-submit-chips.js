@@ -158,6 +158,7 @@ export const COMPOSER_SUBMIT_ROUTE_TABLE = [
       pendingText: ctx.outgoingInput || `（已附 ${ctx.effectiveImages.length} 张图片）`,
       payload: {
         agentKey: ctx.agentKey,
+        ...(ctx.agentMode ? { agentMode: ctx.agentMode } : {}),
         seq: ctx.rerunSeq,
         input: ctx.outgoingInput,
         ...(ctx.providerId ? { providerId: ctx.providerId } : {}),
@@ -179,6 +180,7 @@ export const COMPOSER_SUBMIT_ROUTE_TABLE = [
         input: ctx.outgoingInput,
         ...(ctx.imagesToSend.length > 0 ? { images: ctx.imagesToSend } : {}),
         agentKey: ctx.agentKey,
+        ...(ctx.agentMode ? { agentMode: ctx.agentMode } : {}),
         mode: 'steer',
         ...(ctx.steerTaskId ? { taskId: ctx.steerTaskId } : {}),
         ...(ctx.providerId ? { providerId: ctx.providerId } : {}),
@@ -200,6 +202,7 @@ export const COMPOSER_SUBMIT_ROUTE_TABLE = [
         input: ctx.outgoingInput,
         ...(ctx.imagesToSend.length > 0 ? { images: ctx.imagesToSend } : {}),
         agentKey: ctx.agentKey,
+        ...(ctx.agentMode ? { agentMode: ctx.agentMode } : {}),
         mode: 'queue',
         ...(ctx.steerTaskId ? { taskId: ctx.steerTaskId } : {}),
         ...(ctx.providerId ? { providerId: ctx.providerId } : {}),
@@ -241,6 +244,7 @@ export const COMPOSER_SUBMIT_ROUTE_TABLE = [
         input: ctx.outgoingInput,
         ...(ctx.imagesToSend.length > 0 ? { images: ctx.imagesToSend } : {}),
         agentKey: ctx.agentKey,
+        ...(ctx.agentMode ? { agentMode: ctx.agentMode } : {}),
         mode: ctx.submitMode,
         ...(ctx.focusedLiveTaskId ? { taskId: ctx.focusedLiveTaskId } : {}),
         ...(ctx.providerId ? { providerId: ctx.providerId } : {}),
@@ -313,6 +317,7 @@ export function planComposerSubmit({
   selectedTaskId = null,
   composerTargetRef = null,
   selectedMcpServers = [],
+  techMasterMode = false,
 } = {}) {
   const normalizedTrigger = COMPOSER_TRIGGER_TABLE[trigger] || COMPOSER_TRIGGER_TABLE.submit;
   const trimmedInput = String(rawInput || '').trim();
@@ -358,6 +363,7 @@ export function planComposerSubmit({
     steerTaskId,
     agentKey: agent?.key || '',
     selectedMcpServers: normalizedMcpServers,
+    agentMode: techMasterMode && ['ceo', 'explicit'].includes(String(agent?.role || '')) ? 'tech_master' : '',
   };
 
   const matched = COMPOSER_SUBMIT_ROUTE_TABLE.filter((row) => row.when(ctx));

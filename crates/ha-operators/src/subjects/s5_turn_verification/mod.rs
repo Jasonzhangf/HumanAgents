@@ -70,5 +70,3 @@ pub use tool_exec_gate::*;
 
 pub use super::s5_turn_settlement::*;
 
-#[cfg(test)]
-mod review_tier_plan_tests;

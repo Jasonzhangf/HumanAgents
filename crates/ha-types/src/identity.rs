@@ -50,6 +50,8 @@ pub struct QueuedPromptItem {
     pub selected_mcp_servers: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interactive_mode: Option<crate::InteractiveMode>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -784,6 +786,15 @@ impl ConsoleAgentRole {
 
     pub fn as_str(self) -> &'static str {
         lookup_agent_role_identity(self).canonical_segment
+    }
+
+    /// Retired standalone role: TechMaster is now an interactive-agent mode, not an Agent.
+    pub fn is_retired_standalone(self) -> bool {
+        matches!(self, Self::TechMaster)
+    }
+
+    pub fn is_retired_standalone_agent_key(agent_key: &str) -> bool {
+        Self::try_from_agent_key(agent_key).is_some_and(Self::is_retired_standalone)
     }
 }
 

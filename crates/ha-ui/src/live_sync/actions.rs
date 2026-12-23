@@ -8,6 +8,7 @@ pub fn on_prompt_submitted(
     target_ref: Option<&TargetTaskRef>,
     images: &[(String, String)],
     submit_mode: &str,
+    interactive_mode: Option<&str>,
 ) {
     let Some(()) = (!(!store.live_sync_enabled)).then_some(()) else { return; };
     let steer_target = images
@@ -38,6 +39,7 @@ pub fn on_prompt_submitted(
     let mut body = String::with_capacity(prompt_body.len() + 224);
     body.push_str("{\"agentKey\":");
     body.push_str(&q(&ak));
+    on_some(interactive_mode, |im| { body.push_str(",\"agentMode\":"); body.push_str(&q(im)); });
     when(!store.active_session_id.trim().is_empty(), || { body.push_str(",\"sessionId\":");
         body.push_str(&q(store.active_session_id.trim())); });
     on_some(target_ref, |tref| { body.push_str(",\"taskId\":");

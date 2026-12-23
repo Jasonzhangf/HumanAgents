@@ -395,7 +395,7 @@ pub(super) fn op_task_handoff(ctx: &KernelToolCtx<'_>) -> Result<String, String>
     };
     if target_role == ha_types::ConsoleAgentRole::Ceo
         && !ha_types::is_global_project(caller_proj)
-        && (ctx.snap.subagent_role.is_some()
+        && (ctx.snap.policy_subagent_role().is_some()
             || !ha_operators::fsm::lookup_scope_visibility(caller_role).can_submit_to_ceo)
     {
         let explicit_key = if !caller_proj.is_empty() {
@@ -476,7 +476,7 @@ pub(super) fn op_task_resume(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
         err_text(AgentErrorCode::ResourceNotFound, &format!("unknown task: {tid}"))
     })?;
     let previous_status = existing.snapshot.status;
-    let is_manager = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, None, false)
+    let is_manager = ha_operators::fsm::lookup_role_policy_for_key(ctx.holder, ctx.snap.policy_subagent_role(), false)
         .can_force_reopen_or_resume;
     if is_manager {
         if let Some(ref target_proj) = existing.snapshot.project_id {
@@ -547,7 +547,7 @@ pub(super) fn op_task_set_title(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
         if !ha_operators::fsm::lookup_role_policy_for_key(
             ctx.holder,
-            ctx.snap.subagent_role,
+            ctx.snap.policy_subagent_role(),
             ctx.snap.is_design_member(),
         )
         .can_emit_user_chat
@@ -648,6 +648,7 @@ pub(super) fn op_plan_update(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
 
 fn is_midflight_manager_for_task(
     caller_holder: &str,
+    caller_subagent_role: Option<ha_types::SubagentRole>,
     caller_task_id: &str,
     target: &ha_types::TaskSnapshot,
 ) -> bool {
@@ -656,7 +657,7 @@ fn is_midflight_manager_for_task(
     if is_owner_link {
         return true;
     }
-    let caller_can_force = ha_operators::fsm::lookup_role_policy_for_key(caller_holder, None, false)
+    let caller_can_force = ha_operators::fsm::lookup_role_policy_for_key(caller_holder, caller_subagent_role, false)
         .can_force_reopen_or_resume;
     if !caller_can_force {
         return false;
@@ -739,7 +740,7 @@ pub(super) fn op_swarm_rewire(ctx: &KernelToolCtx<'_>) -> Result<String, String>
     let reason = ctx.args.trimmed("reason").filter(|s| !s.is_empty());
     let mutates_directive_or_title = new_directive.is_some() || new_title.is_some();
 
-    let is_manager = is_midflight_manager_for_task(ctx.holder, ctx.task_id, &target_snap);
+    let is_manager = is_midflight_manager_for_task(ctx.holder, ctx.snap.policy_subagent_role(), ctx.task_id, &target_snap);
     let is_running = target_snap.status == ha_types::TaskStatus::Running
         || ctx.rt.read_state().active.contains(&target_tid);
     let action = evaluate_swarm_rewire_admission(SwarmRewireAdmissionFacts {
@@ -875,7 +876,7 @@ pub(super) fn op_swarm_stop(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             .snapshot;
         ha_operators::fsm::validate_swarm_send_task_scope(ctx.holder, &target_snap)?;
 
-        let is_manager = is_midflight_manager_for_task(ctx.holder, ctx.task_id, &target_snap);
+        let is_manager = is_midflight_manager_for_task(ctx.holder, ctx.snap.policy_subagent_role(), ctx.task_id, &target_snap);
         let action = evaluate_swarm_stop_admission(SwarmStopAdmissionFacts {
             is_self_task: target_tid == ctx.task_id,
             is_manager,
@@ -938,7 +939,7 @@ pub(super) fn op_swarm_stop(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         .as_deref()
                         .map(ha_types::canonical_project_id)
                         == target_proj;
-                    if !same_proj || !is_midflight_manager_for_task(ctx.holder, ctx.task_id, snap) {
+                    if !same_proj || !is_midflight_manager_for_task(ctx.holder, ctx.snap.policy_subagent_role(), ctx.task_id, snap) {
                         continue;
                     }
                     if snap.depends_on.iter().any(|d| stopped_set.contains(d)) {

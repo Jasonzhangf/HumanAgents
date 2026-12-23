@@ -229,6 +229,7 @@ pub(crate) struct PreparedChatIntake {
     pub(crate) chosen_model: Option<String>,
     pub(crate) delivery_event_id: Option<String>,
     pub(crate) selected_mcp_servers: Vec<String>,
+    pub(crate) interactive_mode: Option<ha_types::InteractiveMode>,
     pub(crate) action: PreparedIntakeAction,
     pub(crate) guard: Option<ActiveIntakeGuard>,
 }
@@ -242,6 +243,7 @@ pub struct ChatReceiveRequest<'a> {
     pub provider_id: Option<&'a str>,
     pub model_override: Option<&'a str>,
     pub mode: Option<&'a str>,
+    pub interactive_mode: Option<ha_types::InteractiveMode>,
     pub delivery_event_id: Option<&'a str>,
     pub selected_mcp_servers: Vec<String>,
 }
@@ -255,6 +257,7 @@ pub(crate) struct PrepareChatIntakeRequest<'a> {
     pub provider_id: Option<&'a str>,
     pub model_override: Option<&'a str>,
     pub mode: Option<&'a str>,
+    pub interactive_mode: Option<ha_types::InteractiveMode>,
     pub delivery_event_id: Option<&'a str>,
     pub cutoff: Option<(u64, &'a str)>,
 }
@@ -675,6 +678,7 @@ impl KernelRuntime {
                     Some("steer"),
                     Some(&ev_id),
                     item.selected_mcp_servers,
+                    item.interactive_mode,
                 )
                 .await?
             }
@@ -787,6 +791,7 @@ impl KernelRuntime {
                     Some("flush"),
                     Some(&ev_id),
                     front.selected_mcp_servers.clone(),
+                    front.interactive_mode,
                 )
                 .await;
             match delivered {
@@ -904,6 +909,7 @@ impl KernelRuntime {
             mode,
             delivery_event_id,
             Vec::new(),
+            None,
         )
         .await
     }
@@ -919,6 +925,7 @@ impl KernelRuntime {
         mode: Option<&str>,
         delivery_event_id: Option<&str>,
         selected_mcp_servers: Vec<String>,
+        interactive_mode: Option<ha_types::InteractiveMode>,
     ) -> Result<Value, KernelError> {
         self.receive_chat_with_session(ChatReceiveRequest {
             text,
@@ -929,6 +936,7 @@ impl KernelRuntime {
             provider_id,
             model_override: None,
             mode,
+            interactive_mode,
             delivery_event_id,
             selected_mcp_servers,
         })
@@ -949,6 +957,7 @@ impl KernelRuntime {
                 provider_id: req.provider_id,
                 model_override: req.model_override,
                 mode: req.mode,
+                interactive_mode: req.interactive_mode,
                 delivery_event_id: req.delivery_event_id,
                 cutoff: None,
             })
@@ -1210,6 +1219,7 @@ impl KernelRuntime {
             provider_id,
             model_override,
             mode,
+            interactive_mode,
             delivery_event_id,
             cutoff,
         } = req;
@@ -1246,6 +1256,7 @@ impl KernelRuntime {
                     chosen_model,
                     delivery_event_id: normalized_delivery_id,
                     selected_mcp_servers: Vec::new(),
+                    interactive_mode,
                     action: PreparedIntakeAction::Deduped(cached.clone()),
                     guard: None,
                 });
@@ -1272,7 +1283,13 @@ impl KernelRuntime {
             normalized_delivery_id.as_deref(),
             cutoff.is_some(),
             cutoff.is_none(),
+            interactive_mode,
         )?;
+        if interactive_mode.is_some_and(|im| !im.supports_agent_role(admitted.agent.role)) {
+            return Err(KernelError::Invalid(
+                "agentMode=tech_master 仅支持交互 Agent（global:ceo / <project>:explicit）".into(),
+            ));
+        }
 
         if let ha_types::ChatIntakeDispatchKind::SlashCommand { kind, args, .. } = admitted.dispatch
         {
@@ -1285,6 +1302,7 @@ impl KernelRuntime {
                 chosen_model,
                 delivery_event_id: admitted.delivery_event_id,
                 selected_mcp_servers: Vec::new(),
+                interactive_mode,
                 action: PreparedIntakeAction::SlashCommand { kind, args },
                 guard: None,
             });
@@ -1317,6 +1335,7 @@ impl KernelRuntime {
                 chosen_model,
                 delivery_event_id: normalized_delivery_id,
                 selected_mcp_servers: Vec::new(),
+                interactive_mode,
                 action: PreparedIntakeAction::Enqueue {
                     task_id: task_id.map(ToString::to_string),
                 },
@@ -1337,6 +1356,7 @@ impl KernelRuntime {
                     chosen_model,
                     delivery_event_id: normalized_delivery_id,
                     selected_mcp_servers: Vec::new(),
+                    interactive_mode,
                     action: PreparedIntakeAction::ResumeWaiting {
                         waiting_tid: waiting_task_id,
                     },
@@ -1354,6 +1374,7 @@ impl KernelRuntime {
                     chosen_model,
                     delivery_event_id: normalized_delivery_id,
                     selected_mcp_servers: Vec::new(),
+                    interactive_mode,
                     action: PreparedIntakeAction::Enqueue { task_id },
                     guard: Some(guard),
                 });
@@ -1447,6 +1468,7 @@ impl KernelRuntime {
                 chosen_provider: chosen_provider.clone(),
                 chosen_model: chosen_model.clone(),
                 delivery_event_id: normalized_delivery_id.clone(),
+                interactive_mode,
                 parsed,
             })),
         ) {
@@ -1466,6 +1488,7 @@ impl KernelRuntime {
             chosen_model,
             delivery_event_id: normalized_delivery_id,
             selected_mcp_servers: Vec::new(),
+            interactive_mode,
             action: PreparedIntakeAction::Settlement(settlement),
             guard: Some(guard),
         })
@@ -1484,6 +1507,7 @@ impl KernelRuntime {
             chosen_model: _chosen_model,
             delivery_event_id,
             selected_mcp_servers,
+            interactive_mode,
             action,
             mut guard,
         } = prepared;
@@ -1552,7 +1576,7 @@ impl KernelRuntime {
                         s.workspace_cwd.as_deref(),
                         &selected_mcp_servers,
                         ha_types::ConsoleAgentRole::from_agent_key(holder),
-                        s.subagent_role,
+                        s.policy_subagent_role(),
                         s.is_design_member(),
                         !s.write_scope.is_empty(),
                     )
@@ -1601,6 +1625,7 @@ impl KernelRuntime {
                     provider_id: chosen_provider.as_deref(),
                     task_id: task_id.as_deref(),
                     selected_mcp_servers,
+                    interactive_mode,
                 }) {
                     Ok(item) => {
                         let mut res = json!({
@@ -1694,7 +1719,10 @@ impl KernelRuntime {
                                 task_input.workspace_cwd.as_deref(),
                                 &selected_mcp_servers,
                                 ha_types::ConsoleAgentRole::from_agent_key(target_ak),
-                                task_input.subagent_role,
+                                ha_types::policy_subagent_role_for(
+                                    task_input.interactive_mode,
+                                    task_input.subagent_role,
+                                ),
                                 false,
                                 !task_input.write_scope.is_empty(),
                             ) {
@@ -1743,7 +1771,10 @@ impl KernelRuntime {
                                 task_input.workspace_cwd.as_deref(),
                                 &selected_mcp_servers,
                                 ha_types::ConsoleAgentRole::from_agent_key(target_ak),
-                                task_input.subagent_role,
+                                ha_types::policy_subagent_role_for(
+                                    task_input.interactive_mode,
+                                    task_input.subagent_role,
+                                ),
                                 false,
                                 !task_input.write_scope.is_empty(),
                             ) {
@@ -1835,7 +1866,10 @@ impl KernelRuntime {
                                 task_input.workspace_cwd.as_deref(),
                                 &selected_mcp_servers,
                                 ha_types::ConsoleAgentRole::from_agent_key(target_ak),
-                                task_input.subagent_role,
+                                ha_types::policy_subagent_role_for(
+                                    task_input.interactive_mode,
+                                    task_input.subagent_role,
+                                ),
                                 false,
                                 !task_input.write_scope.is_empty(),
                             ) {
@@ -1884,7 +1918,7 @@ impl KernelRuntime {
                                 s.workspace_cwd.as_deref(),
                                 &selected_mcp_servers,
                                 ha_types::ConsoleAgentRole::from_agent_key(holder),
-                                s.subagent_role,
+                                s.policy_subagent_role(),
                                 s.is_design_member(),
                                 !s.write_scope.is_empty(),
                             )
@@ -1939,7 +1973,7 @@ impl KernelRuntime {
                                 s.workspace_cwd.as_deref(),
                                 &selected_mcp_servers,
                                 ha_types::ConsoleAgentRole::from_agent_key(holder),
-                                s.subagent_role,
+                                s.policy_subagent_role(),
                                 s.is_design_member(),
                                 !s.write_scope.is_empty(),
                             )
@@ -2490,6 +2524,7 @@ impl KernelRuntime {
         delivery_event_id: Option<&str>,
         is_replay_cutoff: bool,
         allow_slash_commands: bool,
+        interactive_mode: Option<ha_types::InteractiveMode>,
     ) -> Result<ha_types::AdmittedChatIntakeRoute, ha_types::KernelError> {
         use pipeline_runtime::ontology::CompositeChip;
 
@@ -2547,6 +2582,7 @@ impl KernelRuntime {
             agent_live_tasks,
             is_fake_provider: self.config.provider_mode == "fake",
             mode: effective_mode,
+            interactive_mode,
             is_replay_cutoff,
             disable_slash_commands: !allow_slash_commands,
         };

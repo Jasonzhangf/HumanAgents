@@ -111,9 +111,6 @@ impl KernelRuntime {
         }))
     }
 
-    pub fn detect_stalled_active_tasks(self: &Arc<Self>, stall_threshold_secs: u64) -> Vec<String> {
-        self.detect_stalled_active_tasks_at(stall_threshold_secs, chrono::Utc::now())
-    }
 
     /// Deterministic real-progress stall detector powered by `S7ActiveStallSweepPlan`.
     pub fn detect_stalled_active_tasks_at(

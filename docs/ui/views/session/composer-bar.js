@@ -4,7 +4,7 @@
  */
 
 import { apiClient } from '../../api/client.js';
-import { state, findCurrentSelection } from '../../state/store.js';
+import { state, findCurrentSelection, isTechMasterModeEnabled } from '../../state/store.js';
 import { esc } from '../../operators/task-tree.js';
 import { deferIfEditing } from '../../operators/render-guard.js';
 import { getProviderKindSpec } from '../../operators/provider-kind-table.js';
@@ -234,6 +234,22 @@ export async function refreshComposerQuotaPill(providerId, force = false) {
     pill.style.color = '#fbbf24';
     pill.classList.remove('hidden');
   }
+}
+
+export function syncTechMasterModeToggle(agent = null) {
+  if (typeof document === 'undefined') return;
+  const wrap = document.getElementById('composer-tech-master-toggle');
+  const checkbox = document.getElementById('tech-master-mode-checkbox');
+  if (!wrap || !checkbox) return;
+  const cur = agent || findCurrentSelection()?.agent;
+  const role = String(cur?.role || '');
+  const allowed = Boolean(cur?.key) && (role === 'ceo' || role === 'explicit');
+  wrap.classList.toggle('hidden', !allowed);
+  if (!allowed) {
+    checkbox.checked = false;
+    return;
+  }
+  checkbox.checked = isTechMasterModeEnabled(cur.key);
 }
 
 export function syncProviderSelector(rtStatusRes = null) {

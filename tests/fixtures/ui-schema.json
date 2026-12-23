@@ -2680,6 +2680,13 @@
           "exposeToModel": false,
           "params": {
             "properties": {
+              "grantWriteScope": {
+                "description": "Optional additional file/directory paths to append to the target task's writeScope upon approval.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "note": {
                 "description": "Note.",
                 "type": "string"
@@ -15004,12 +15011,6 @@
       "canRouteCrossProject": true,
       "canSeeForeignProjects": true,
       "crossProjectCoordPolicy": "unrestricted"
-    },
-    "tech_master": {
-      "canQueryForeignProjectScope": false,
-      "canRouteCrossProject": false,
-      "canSeeForeignProjects": false,
-      "crossProjectCoordPolicy": "forbidden"
     }
   },
   "schemaVersion": 1,

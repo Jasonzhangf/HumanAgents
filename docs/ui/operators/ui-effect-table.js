@@ -60,7 +60,7 @@ export const UI_EFFECT_TABLE = {
     post: 'refresh_all',
     swallowError: false,
     run: async (p) => {
-      const res = await apiClient.rerunSession(p.agentKey, p.seq, p.input, p.providerId || '', p.images || []);
+      const res = await apiClient.rerunSession(p.agentKey, p.seq, p.input, p.providerId || '', p.images || [], p.agentMode || '');
       apiClient.invalidateChatCache(p.agentKey);
       return res;
     },

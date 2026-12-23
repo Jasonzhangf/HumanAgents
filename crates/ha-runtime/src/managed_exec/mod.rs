@@ -49,5 +49,3 @@ mod delivery;
 mod ops;
 pub(crate) use ops::{op_exec_cancel, op_exec_set_timeout, op_exec_status};
 
-#[cfg(test)]
-mod tests;

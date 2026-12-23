@@ -38,6 +38,7 @@ import {
   syncProviderSelector,
   syncSplitShellVisibility,
 } from './views/session-view.js';
+import { syncTechMasterModeToggle } from './views/session/composer-bar.js';
 import { registerDomEvents } from './dom-events.js';
 import { installMobileSelectSheet } from './components/mobile-select-sheet.js';
 import { syncStartupGateModal } from './components/startup-gate-modal.js';
@@ -229,6 +230,7 @@ function renderView() {
   els.debugPaneEl?.classList.toggle('collapsed', Boolean(state.debugCollapsed));
   if (els.debugToggleBtn) els.debugToggleBtn.textContent = state.debug ? 'Debug：开' : '打开 Debug';
   syncProviderSelector();
+  syncTechMasterModeToggle(agent);
   if (shell?.showAgentSession) {
     renderSessionFilterStrip(document.getElementById('session-filter-strip'));
     renderChat(agent, { chatFeedEl: els.chatFeedEl, activeTasksEl: els.activeTasksEl });

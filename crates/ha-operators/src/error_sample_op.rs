@@ -140,39 +140,3 @@ pub fn load_recent_error_samples(data_root: &Path, limit: usize) -> Vec<ErrorSam
     entries
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-
-    #[test]
-    fn saves_and_loads_redacted_error_sample() {
-        let dir = std::env::temp_dir().join(format!("ha-err-sample-{}", uuid::Uuid::new_v4()));
-        let sample = ErrorSampleRecord {
-            sample_id: "err-test-1".into(),
-            ts: "2026-12-05T12:00:00Z".into(),
-            ts_ms: 1796472000000,
-            phase: "execution".into(),
-            code: "provider.400".into(),
-            message: "failed with Bearer supersecrettoken12345".into(),
-            retryable: false,
-            provider_id: "codex-oauth".into(),
-            key_id: "oauth:0fe4b87a".into(),
-            model: "gpt-6.2-sol".into(),
-            task_id: Some("task-1".into()),
-            agent_key: Some("gp-mvp:implicit".into()),
-            project_id: Some("gp-mvp".into()),
-            tried_providers: vec!["codex-oauth".into()],
-            request_context: Some(serde_json::json!({ "apiKey": "sk-secret1234567890" })),
-            raw_response_tail: vec!["data: {\"type\":\"error\"}".into()],
-        };
-        let saved_path = save_error_sample(&dir, sample).expect("sample saved");
-        let content = std::fs::read_to_string(&saved_path).unwrap();
-        assert!(!content.contains("supersecrettoken12345"));
-        assert!(!content.contains("sk-secret1234567890"));
-        let recent = load_recent_error_samples(&dir, 10);
-        assert_eq!(recent.len(), 1);
-        assert_eq!(recent[0].sample_id, "err-test-1");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}

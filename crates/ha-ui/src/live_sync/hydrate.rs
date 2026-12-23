@@ -195,6 +195,8 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
         .unwrap_or(TaskStatus::Queued);
     let subagent_role =
         str_or(v, "subagentRole", "subagent_role").and_then(parse_subagent_role_str);
+    let interactive_mode = str_or(v, "interactiveMode", "interactive_mode")
+        .and_then(ha_types::InteractiveMode::parse_loose);
     let owner_epoch = v
         .get("ownerEpoch")
         .or_else(|| v.get("owner_epoch"))
@@ -286,6 +288,7 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
         closed_at: str_or(v, "closedAt", "closed_at").map(str::to_string),
         requires_creator_close: false,
         subagent_role,
+        interactive_mode,
         task_kind: None,
         task_category: TaskCategory::Standard,
         dispatch_purpose: None,

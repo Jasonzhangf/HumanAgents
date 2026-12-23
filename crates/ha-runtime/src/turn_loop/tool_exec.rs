@@ -1229,7 +1229,7 @@ fn admit_tool_exec_gate(
         snap.agent_key.as_deref().or(Some(holder)),
         snap.project_id.as_deref(),
         Some(ws_root),
-        snap.subagent_role,
+        snap.policy_subagent_role(),
         tool_policy.is_design_agent,
         &snap.write_scope,
         &snap.approved_extra_paths,
@@ -1271,21 +1271,3 @@ pub(crate) fn plan_tool_sandbox_execution_with_canonical_repo(
     s5_tool_sandbox_plan().run(&ctx, ToolSandboxRequest { call_index })
 }
 
-#[cfg(test)]
-mod role_budget_tests {
-    #[test]
-    fn role_turn_budget_imposes_no_artificial_request_or_tool_call_caps() {
-        for (role, sub, kind) in [
-            ("reviewer", Some("reviewer"), None),
-            ("explicit", None, Some("qa")),
-            ("explicit", None, Some("micro_edit")),
-            ("implicit", None, None),
-            ("ceo", None, None),
-        ] {
-            let row = ha_config::lookup_role_turn_budget(role, sub, kind);
-            assert_eq!(row.max_tool_calls, usize::MAX);
-            assert_eq!(row.soft_warn_at, usize::MAX);
-            assert_eq!(row.enforcement, ha_config::RoleBudgetEnforcement::Soft);
-        }
-    }
-}

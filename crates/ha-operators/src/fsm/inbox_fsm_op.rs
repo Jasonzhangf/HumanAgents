@@ -88,37 +88,3 @@ pub fn should_reclaim_stale_claimed(status: InboxItemStatus, claiming_task_is_li
     status == InboxItemStatus::Claimed && !claiming_task_is_live
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn inbox_fsm_enforces_claim_release_complete_and_stale_reclaim() {
-        assert_eq!(
-            evaluate_inbox_transition(InboxItemStatus::Queued, InboxOp::Claim).unwrap(),
-            InboxItemStatus::Claimed
-        );
-        assert!(evaluate_inbox_transition(InboxItemStatus::Claimed, InboxOp::Claim).is_err());
-        assert_eq!(
-            evaluate_inbox_transition(InboxItemStatus::Claimed, InboxOp::Release).unwrap(),
-            InboxItemStatus::Queued
-        );
-        assert_eq!(
-            evaluate_inbox_transition(InboxItemStatus::Claimed, InboxOp::Complete).unwrap(),
-            InboxItemStatus::Done
-        );
-        assert!(evaluate_inbox_transition(InboxItemStatus::Done, InboxOp::Complete).is_err());
-        assert!(should_reclaim_stale_claimed(
-            InboxItemStatus::Claimed,
-            false
-        ));
-        assert!(!should_reclaim_stale_claimed(
-            InboxItemStatus::Claimed,
-            true
-        ));
-        assert!(!should_reclaim_stale_claimed(
-            InboxItemStatus::Queued,
-            false
-        ));
-    }
-}

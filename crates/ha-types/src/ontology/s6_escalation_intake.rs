@@ -169,6 +169,7 @@ pub struct ChatIntakeContext {
     pub agent_live_tasks: Vec<TaskSnapshot>,
     pub is_fake_provider: bool,
     pub mode: Option<String>,
+    pub interactive_mode: Option<crate::InteractiveMode>,
     pub is_replay_cutoff: bool,
     pub disable_slash_commands: bool,
 }

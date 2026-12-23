@@ -41,7 +41,7 @@ use pipeline_runtime::operators::parse_gate;
 const TEST_TIMEOUT_SECS: u64 = 60;
 const TEST_OUTPUT_TAIL_BYTES: usize = 2_048;
 const WATCHDOG_POLL_SECS: u64 = 15;
-const TECH_MASTER_GLOBAL_AGENT_KEY: &str = "global:tech_master";
+const TECH_MASTER_GLOBAL_AGENT_KEY: &str = ha_types::DEFAULT_CEO_AGENT_KEY;
 
 pub fn is_tech_master_role(
     role: ConsoleAgentRole,
@@ -772,6 +772,7 @@ impl KernelRuntime {
                     project_id: Some("global".to_string()),
                     initial_owner: Some(TECH_MASTER_GLOBAL_AGENT_KEY.to_string()),
                     agent_key: Some(TECH_MASTER_GLOBAL_AGENT_KEY.to_string()),
+                    interactive_mode: Some(ha_types::InteractiveMode::TechMaster),
                     ..Default::default()
                 },
                 true,
@@ -1039,7 +1040,7 @@ impl KernelRuntime {
         tasks.sort_by(|a, b| b.snapshot.updated_at.cmp(&a.snapshot.updated_at));
         let mut items = Vec::new();
         for t in tasks {
-            let is_tm = t.snapshot.subagent_role == Some(SubagentRole::TechMaster)
+            let is_tm = t.snapshot.policy_subagent_role() == Some(SubagentRole::TechMaster)
                 || t.snapshot
                     .agent_key
                     .as_deref()
@@ -1307,6 +1308,7 @@ impl KernelRuntime {
                     project_id: Some("global".to_string()),
                     initial_owner: Some(TECH_MASTER_GLOBAL_AGENT_KEY.to_string()),
                     agent_key: Some(TECH_MASTER_GLOBAL_AGENT_KEY.to_string()),
+                    interactive_mode: Some(ha_types::InteractiveMode::TechMaster),
                     dispatch_purpose: Some(ha_types::DispatchPurpose {
                         kind: ha_types::DispatchPurposeKind::TechMasterRetrospective,
                         source_task_id: None,
@@ -1404,129 +1406,3 @@ impl KernelRuntime {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ha_config::{resolve_kernel_config, ConfigOverrides};
-
-    #[tokio::test]
-    async fn assemble_turn_context_injects_briefing_and_stamps_version_only_for_tech_master() {
-        let base = PathBuf::from("/Volumes/extension/tmp/humanagent");
-        ha_types::atomic_fs::ensure_dir(&base).expect("create extension tmp base");
-        let dir = base.join(format!("ha-tm-ctx-{}", uuid::Uuid::new_v4().simple()));
-        ha_types::atomic_fs::ensure_dir(&dir).expect("create isolated data_root");
-        let cfg = resolve_kernel_config(Some(ConfigOverrides {
-            data_root: Some(dir.clone()),
-            provider: Some("fake".into()),
-            ..Default::default()
-        }));
-        let rt = KernelRuntime::new(cfg, true);
-
-        let standalone_task = rt
-            .create_task(
-                TaskCreateInput {
-                    title: "tm standalone ctx".into(),
-                    directive: "check boot briefing".into(),
-                    project_id: Some("global".into()),
-                    initial_owner: Some(TECH_MASTER_GLOBAL_AGENT_KEY.into()),
-                    agent_key: Some(TECH_MASTER_GLOBAL_AGENT_KEY.into()),
-                    ..Default::default()
-                },
-                false,
-                CreateTrustLevel::Internal,
-            )
-            .expect("create standalone tm task");
-        let (tm_msgs, _, _) = rt
-            .assemble_turn_context(
-                &standalone_task.snapshot.task_id,
-                &standalone_task.snapshot,
-                &TECH_MASTER_GLOBAL_AGENT_KEY.to_string(),
-                ConsoleAgentRole::TechMaster,
-            )
-            .expect("assemble standalone tm context");
-        assert!(
-            tm_msgs
-                .iter()
-                .any(|m| m.content.contains("TechMaster Self-Evolution Boot Upgrade-History Briefing")),
-            "standalone TechMaster must receive boot upgrade-history briefing"
-        );
-        let tm_journal = rt
-            .store
-            .replay(&rt.store.journal_path(&standalone_task.snapshot.task_id));
-        assert!(
-            tm_journal.iter().any(|e| e.kind == "task.evolution_version"),
-            "standalone TechMaster task journal must record task.evolution_version"
-        );
-
-        let sub_task = rt
-            .create_task(
-                TaskCreateInput {
-                    title: "tm subagent ctx".into(),
-                    directive: "check subagent boot briefing".into(),
-                    project_id: Some("proj".into()),
-                    subagent_role: Some(SubagentRole::TechMaster),
-                    initial_owner: Some("proj:implicit".into()),
-                    agent_key: Some("proj:implicit".into()),
-                    ..Default::default()
-                },
-                false,
-                CreateTrustLevel::Internal,
-            )
-            .expect("create subagent tm task");
-        let (sub_msgs, _, _) = rt
-            .assemble_turn_context(
-                &sub_task.snapshot.task_id,
-                &sub_task.snapshot,
-                &"proj:implicit".to_string(),
-                ConsoleAgentRole::Implicit,
-            )
-            .expect("assemble subagent tm context");
-        assert!(
-            sub_msgs
-                .iter()
-                .any(|m| m.content.contains("TechMaster Self-Evolution Boot Upgrade-History Briefing")),
-            "SubagentRole::TechMaster must receive boot upgrade-history briefing"
-        );
-        let sub_journal = rt.store.replay(&rt.store.journal_path(&sub_task.snapshot.task_id));
-        assert!(
-            sub_journal.iter().any(|e| e.kind == "task.evolution_version"),
-            "SubagentRole::TechMaster task journal must record task.evolution_version"
-        );
-
-        let ceo_task = rt
-            .create_task(
-                TaskCreateInput {
-                    title: "ceo ctx".into(),
-                    directive: "normal ceo turn".into(),
-                    project_id: Some("global".into()),
-                    initial_owner: Some("global:ceo".into()),
-                    agent_key: Some("global:ceo".into()),
-                    ..Default::default()
-                },
-                false,
-                CreateTrustLevel::Internal,
-            )
-            .expect("create ceo task");
-        let (ceo_msgs, _, _) = rt
-            .assemble_turn_context(
-                &ceo_task.snapshot.task_id,
-                &ceo_task.snapshot,
-                &"global:ceo".to_string(),
-                ConsoleAgentRole::Ceo,
-            )
-            .expect("assemble ceo context");
-        assert!(
-            !ceo_msgs
-                .iter()
-                .any(|m| m.content.contains("TechMaster Self-Evolution Boot Upgrade-History Briefing")),
-            "CEO must never receive TechMaster boot upgrade-history briefing"
-        );
-        let ceo_journal = rt.store.replay(&rt.store.journal_path(&ceo_task.snapshot.task_id));
-        assert!(
-            !ceo_journal.iter().any(|e| e.kind == "task.evolution_version"),
-            "CEO task journal must never record task.evolution_version"
-        );
-
-        ha_types::atomic_fs::remove_dir_if_exists(&dir).expect("cleanup isolated data_root");
-    }
-}

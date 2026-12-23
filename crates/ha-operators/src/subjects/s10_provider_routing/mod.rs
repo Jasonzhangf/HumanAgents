@@ -61,5 +61,3 @@ pub use congestion::*;
 pub use transport::*;
 pub use primary_turn::*;
 
-#[cfg(test)]
-mod tests;

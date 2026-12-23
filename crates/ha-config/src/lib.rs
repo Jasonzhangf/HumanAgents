@@ -990,7 +990,7 @@ model = "claude-sonnet-4-6"
         }
         assert!(
             tm.contains("ALWAYS call `task.close(taskId=\"\", ...)`")
-                && tm.contains("NEVER pass `<projectId>:tech_master` as `taskId`"),
+                && tm.contains("NEVER pass your own agent key (e.g. `<projectId>:explicit` or `global:ceo`) as `taskId`"),
             "tech_master prompt must enforce taskId=\"\" self-close contract"
         );
     }

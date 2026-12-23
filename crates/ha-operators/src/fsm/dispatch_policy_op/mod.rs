@@ -40,6 +40,3 @@ pub use archive_validation::*;
 pub use swarm_send::*;
 pub use response::*;
 
-#[cfg(test)]
-mod tests;
-

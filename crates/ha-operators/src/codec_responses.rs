@@ -272,8 +272,3 @@ fn raw_responses_event_is_first_response(event: &Value) -> bool {
     }
 }
 
-#[cfg(test)]
-mod tool_name_codec_tests {
-
-
-}

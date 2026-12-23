@@ -242,7 +242,7 @@ fn validate_write_scope_if_present(
             );
             validate_write_scope_authority(
                 eff_holder,
-                inp.subagent_role,
+                ha_types::policy_subagent_role_for(inp.interactive_mode, inp.subagent_role),
                 is_design,
                 &inp.write_scope,
             )
@@ -409,6 +409,7 @@ fn control_plane_reuse_route(
             && !t.is_memory_background()
             && !t.is_system_wakeup_or_diagnostic()
             && t.agent_key.as_deref() == Some(target_key)
+            && cmp::eq(t.interactive_mode, inp.interactive_mode)
             && ha_types::normalize_session_id(t.session_id.as_deref()) == target_sid
             && target_proj
                 .map(|p| t.project_id.as_deref() == Some(p))
@@ -576,7 +577,11 @@ fn auto_dispatch_reuse_route(
                 raw_target_key.to_string(),
             );
             let target_key = canonical_target_owned.as_str();
-            let target_policy = lookup_role_policy_for_key(target_key, inp.subagent_role, false);
+            let target_policy = lookup_role_policy_for_key(
+                target_key,
+                ha_types::policy_subagent_role_for(inp.interactive_mode, inp.subagent_role),
+                false,
+            );
             let _dispatch_policy = lookup_task_dispatch_policy(target_policy.profile);
 
             let target_proj = inp.project_id.as_deref().or_else(|| {
@@ -586,7 +591,7 @@ fn auto_dispatch_reuse_route(
 
             let is_control_plane = crate::shared_chips::shared_actor_role_identity(
                 target_key,
-                inp.subagent_role,
+                ha_types::policy_subagent_role_for(inp.interactive_mode, inp.subagent_role),
                 false,
             )
             .is_control_plane;
@@ -647,6 +652,7 @@ fn replay_route(
                 .filter(|t| {
                     !t.archived
                         && t.subagent_role == inp.subagent_role
+                        && cmp::eq(t.interactive_mode, inp.interactive_mode)
                         && t.parent_task_id == inp.parent_task_id
                         && target_key
                             .map(|k| t.agent_key.as_deref() == Some(k))

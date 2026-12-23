@@ -357,11 +357,12 @@ const API_OP_METHOD_TABLE = [
   ['removeAgentPath', 'agent', idArg, 'remove_path', (_k, path) => ({ path })],
   ['setAgentPaused', 'agent', idArg, 'pause', (_k, paused) => ({ paused: Boolean(paused) })],
   ['setAgentRuntime', 'agent', idArg, 'runtime', (_k, live) => ({ live })],
-  ['rerunSession', 'agent', idArg, 'session_rerun', (_k, seq, input, providerId = '', images = []) => ({
+  ['rerunSession', 'agent', idArg, 'session_rerun', (_k, seq, input, providerId = '', images = [], agentMode = '') => ({
     seq,
     input,
     ...(providerId ? { providerId } : {}),
     ...(Array.isArray(images) && images.length > 0 ? { images } : {}),
+    ...(agentMode ? { agentMode } : {}),
   })],
   ['removeSessionSeq', 'agent', idArg, 'session_remove', (_k, seq) => ({ seq })],
   ['forkSessionSeq', 'agent', idArg, 'session_fork', (_k, seq) => ({ seq })],

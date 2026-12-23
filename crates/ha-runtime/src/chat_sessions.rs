@@ -3,7 +3,7 @@
 //! Policy is driven exclusively by `ha_types::CHAT_SESSION_ROLE_POLICY_TABLE`:
 //! - `global:ceo`: unique main session (`"main"`) + optional sub-sessions (`isSubSession=true`).
 //!   Omitting `sessionId` ALWAYS resolves back to `"main"`. Main cannot be archived/deleted.
-//! - `<project>:explicit` & `<project>:tech_master`: full multi-session support with independent
+//! - `<project>:explicit`: full multi-session support with independent
 //!   chat journals, queued prompts, and concurrent execution slots. Omitting `sessionId` resolves
 //!   to the last active non-archived session (or `"main"`).
 
@@ -347,6 +347,7 @@ impl KernelRuntime {
                 .sessions
                 .values()
                 .filter(|r| pid_filter.is_none_or(|p| r.project_id == p))
+                .filter(|r| !ha_types::ConsoleAgentRole::is_retired_standalone_agent_key(&r.agent_key))
                 .map(|r| r.agent_key.clone())
                 .collect();
             if pid_filter.is_none_or(ha_types::is_global_project) {
@@ -356,16 +357,12 @@ impl KernelRuntime {
             list.sort();
             list
         };
-        // Ensure registered project explicit/tech_master roles are represented when scoped to a project.
+        // Ensure the registered project interactive agent is represented when scoped to a project.
         if let Some(pid) = pid_filter {
             if !ha_types::is_global_project(pid) {
                 let exp = format!("{pid}:explicit");
-                let tm = format!("{pid}:tech_master");
                 if !agent_keys.contains(&exp) {
                     agent_keys.push(exp);
-                }
-                if !agent_keys.contains(&tm) {
-                    agent_keys.push(tm);
                 }
             }
         }

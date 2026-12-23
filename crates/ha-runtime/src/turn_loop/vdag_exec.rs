@@ -122,7 +122,7 @@ impl KernelRuntime {
             ctx.snap.agent_key.as_deref().or(Some(ctx.holder)),
             ctx.snap.project_id.as_deref(),
             Some(&ws_root),
-            ctx.snap.subagent_role,
+            ctx.snap.policy_subagent_role(),
             is_design_agent,
             &ctx.snap.write_scope,
             &ctx.snap.approved_extra_paths,

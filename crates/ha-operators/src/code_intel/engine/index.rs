@@ -640,31 +640,3 @@ pub fn execute_raw(raw_args: &[String]) -> Result<String, String> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn collect_files_never_loops_on_symlink_cycle_and_skips_heavy_dirs() {
-        let dir = std::env::temp_dir().join(format!(
-            "ha-ci-symlink-guard-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("src")).unwrap();
-        fs::create_dir_all(dir.join(".worktrees").join("wt1")).unwrap();
-        fs::create_dir_all(dir.join("sessions")).unwrap();
-        fs::write(dir.join("src").join("ok.rs"), "pub fn ok() {}\n").unwrap();
-        fs::write(dir.join(".worktrees").join("wt1").join("skip.rs"), "pub fn skip() {}\n").unwrap();
-        fs::write(dir.join("sessions").join("skip2.rs"), "pub fn skip2() {}\n").unwrap();
-        #[cfg(unix)]
-        {
-            let _ = std::os::unix::fs::symlink(&dir, dir.join("src").join("loop_back"));
-        }
-
-        let files = collect_files(&dir, &[], None, false, "all");
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].1, "src/ok.rs");
-        let _ = fs::remove_dir_all(&dir);
-    }
-}

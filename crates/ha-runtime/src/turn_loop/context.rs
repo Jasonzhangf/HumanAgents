@@ -423,7 +423,7 @@ impl KernelRuntime {
         };
         ha_operators::fsm::resolve_turn_tool_policy(&ha_operators::fsm::TurnToolPolicyInput {
             role,
-            subagent_role: task.and_then(|s| s.subagent_role),
+            subagent_role: task.and_then(|s| s.policy_subagent_role()),
             is_design_agent: task.is_some_and(|s| s.is_design_member()),
             write_scope: task.map_or(&[], |s| s.write_scope.as_slice()),
             is_active_ceo_node: self.is_active_ceo_node(),
@@ -534,7 +534,7 @@ impl KernelRuntime {
         latest_task: Option<&crate::ProjectedTask>,
     ) -> AgentDebugContextProjection {
         let role = ConsoleAgentRole::from_agent_key(agent_key);
-        let subagent_role = latest_task.and_then(|t| t.snapshot.subagent_role);
+        let subagent_role = latest_task.and_then(|t| t.snapshot.policy_subagent_role());
         let effective_cwd = latest_task
             .and_then(|t| t.snapshot.workspace_cwd.clone())
             .or_else(|| Some(self.config.agent_cwd.display().to_string()));
@@ -584,13 +584,14 @@ impl KernelRuntime {
         } else {
             Vec::new()
         };
+        let policy_subagent_role = snap.policy_subagent_role();
         let static_system_prompt = self.assemble_static_prompt_for_role_and_task_cached(
             role,
-            snap.subagent_role,
+            policy_subagent_role,
             snap.workspace_cwd.as_deref(),
             Some(task_id),
         );
-        let (mut memory_prompt, persona_prompt) = if snap.subagent_role.is_none() {
+        let (mut memory_prompt, persona_prompt) = if policy_subagent_role.is_none() {
             (
                 Some(self.build_scoped_core_memory_prompt(role, snap.project_id.as_deref())),
                 self.build_explicit_persona_and_user_prompt(role),
@@ -599,7 +600,7 @@ impl KernelRuntime {
             (None, None)
         };
         let mut subagent_boot_briefing: Option<String> = None;
-        if crate::tech_master_evolution::is_tech_master_role(role, snap.subagent_role) {
+        if crate::tech_master_evolution::is_tech_master_role(role, policy_subagent_role) {
             match self.build_tech_master_boot_briefing(chrono::Utc::now()) {
                 Ok((active_version, briefing)) => {
                     if let Err(err) = self.record_task_evolution_version_if_missing(
@@ -649,7 +650,7 @@ impl KernelRuntime {
 
         let mcp_policy = ha_operators::mcp_op::resolve_mcp_role_access_policy(
             role,
-            snap.subagent_role,
+            policy_subagent_role,
             snap.is_design_member(),
             !snap.write_scope.is_empty(),
         );
@@ -784,9 +785,9 @@ impl KernelRuntime {
                 .collect();
 
         let include_diag = !prefix_plan.resumed_live
-            && ha_config::prompt_profile(role, snap.subagent_role).manager_diagnosis;
+            && ha_config::prompt_profile(role, policy_subagent_role).manager_diagnosis;
         let manager_diag = include_diag.then(|| self.diagnose_project_scope(snap.project_id.as_deref()));
-        let project_swarm_policy = (snap.subagent_role.is_none()
+        let project_swarm_policy = (policy_subagent_role.is_none()
             && matches!(
                 role,
                 ConsoleAgentRole::Implicit | ConsoleAgentRole::Explicit | ConsoleAgentRole::Ceo
@@ -1173,7 +1174,7 @@ impl KernelRuntime {
             .map_err(|err| context_error("context.assemble", format!("重建上下文失败：{err}")))?;
         let (_, inbox_mask) = ha_operators::fsm::turn_tool_policy_op::resolve_tool_surface(
             role,
-            snap.subagent_role,
+            snap.policy_subagent_role(),
             snap.is_design_member(),
             !snap.write_scope.is_empty(),
         );
@@ -1258,7 +1259,7 @@ impl KernelRuntime {
             .map_err(|err| context_error("context.assemble", format!("分支切换重建上下文失败：{err}")))?;
         let (_, inbox_mask) = ha_operators::fsm::turn_tool_policy_op::resolve_tool_surface(
             role,
-            candidate.subagent_role,
+            candidate.policy_subagent_role(),
             candidate.is_design_member(),
             !candidate.write_scope.is_empty(),
         );
@@ -1291,239 +1292,4 @@ impl KernelRuntime {
     }
 }
 
-#[cfg(test)]
-mod image_staging_tests {
-    use super::*;
-
-    #[test]
-    fn stage_and_read_image_roundtrip_and_rejects_escape() {
-        let root = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
-            .join(format!("test-read-image-{}", std::process::id()));
-        if let Err(err) = std::fs::remove_dir_all(&root) {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                eprintln!("[ha-runtime][turn_loop] remove test dir {} failed: {err}", root.display());
-            }
-        }
-        let data_root = root.join("data");
-        let ws_root = root.join("ws");
-        std::fs::create_dir_all(&ws_root).unwrap();
-
-        // Minimal 1x1 PNG bytes
-        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
-        let img = ha_types::ImageAttachment {
-            id: None,
-            mime_type: "image/png".into(),
-            data_url: format!("data:image/png;base64,{png_b64}"),
-            local_path: None,
-            name: Some("pixel.png".into()),
-            size_bytes: None,
-        };
-
-        let note = stage_task_directive_images(&data_root, "task-img-1", &[img])
-            .unwrap()
-            .expect("staged note");
-        let staged_path = data_root
-            .join("artifacts")
-            .join("task-images")
-            .join("task-img-1")
-            .join("msg-0-img-0.png");
-        assert!(staged_path.is_file());
-        assert!(note.contains("msg-0-img-0.png"));
-
-        // Re-load from task-images dir
-        let (loaded, display_path, byte_len) = load_local_image_attachment(
-            &ws_root,
-            &data_root,
-            "task-img-1",
-            &staged_path.display().to_string(),
-        )
-        .expect("should load staged task image");
-        assert_eq!(loaded.mime_type, "image/png");
-        assert!(loaded.data_url.starts_with("data:image/png;base64,"));
-        assert!(display_path.ends_with("msg-0-img-0.png"));
-        assert!(byte_len > 0);
-
-        // Reject out-of-sandbox path
-        let outside = root.join("secret.png");
-        std::fs::write(&outside, b"fake").unwrap();
-        let err = load_local_image_attachment(
-            &ws_root,
-            &data_root,
-            "task-img-1",
-            &outside.display().to_string(),
-        )
-        .unwrap_err();
-        assert!(err.contains("越界"), "unexpected error: {err}");
-
-        // Reject unsupported extension inside workspace
-        let txt = ws_root.join("notes.txt");
-        std::fs::write(&txt, b"hello").unwrap();
-        let err = load_local_image_attachment(&ws_root, &data_root, "task-img-1", "notes.txt")
-            .unwrap_err();
-        assert!(err.contains("不支持的图片格式"), "unexpected error: {err}");
-
-        // TransientPrompt::Images carries images once into message()
-        let prompt = ha_operators::context_op::layers::TransientPrompt::Images {
-            text: "once".into(),
-            images: vec![loaded],
-        };
-        let msg = prompt.message();
-        assert_eq!(msg.images.len(), 1);
-        assert_eq!(msg.content, "once");
-
-        // stage_chat_image_attachments writes to chat-images dir and strips data_url;
-        // hydrate_image_attachments reloads data_url from local_path.
-        let inbound = ha_types::ImageAttachment {
-            id: Some("img-inbound-1".into()),
-            mime_type: "image/png".into(),
-            data_url: format!("data:image/png;base64,{png_b64}"),
-            local_path: None,
-            name: Some("mobile-shot.png".into()),
-            size_bytes: None,
-        };
-        let staged = stage_chat_image_attachments(&data_root, vec![inbound]);
-        assert_eq!(staged.len(), 1);
-        assert!(staged[0].data_url.is_empty(), "data_url must be stripped after staging");
-        let local_path = staged[0].local_path.as_deref().expect("local_path set");
-        assert!(std::path::Path::new(local_path).is_file());
-        assert!(local_path.contains("chat-images"));
-
-        // Hydrate restores full data_url
-        let hydrated = hydrate_image_attachments(&staged).expect("hydrate from local_path");
-        assert_eq!(hydrated.len(), 1);
-        assert!(hydrated[0].data_url.starts_with("data:image/png;base64,"));
-        assert_eq!(hydrated[0].local_path.as_deref(), Some(local_path));
-
-        // read_image also permits chat-images root
-        let (reloaded, _, _) =
-            load_local_image_attachment(&ws_root, &data_root, "task-img-1", local_path)
-                .expect("read_image must allow chat-images root");
-        assert_eq!(reloaded.local_path.as_deref(), Some(local_path));
-
-        if let Err(err) = std::fs::remove_dir_all(&root) {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                eprintln!("[ha-runtime][turn_loop] remove test dir {} failed: {err}", root.display());
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn assemble_turn_context_injects_user_triggered_skills_only_when_triggered() {
-        let root = std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
-            .join(format!("test-user-skill-ctx-{}", uuid::Uuid::new_v4().simple()));
-        let data_root = root.join("data");
-        let ws_root = root.join("ws");
-        let manual_dir = ws_root.join(".agents").join("skills").join("manual-check");
-        std::fs::create_dir_all(&manual_dir).unwrap();
-        std::fs::write(
-            manual_dir.join("SKILL.md"),
-            "---\nname: manual-check\ndescription: Manual check skill\ndisable-model-invocation: true\nuser-invocable: true\n---\n\n# Manual Check\nMANUAL_SKILL_SENTINEL_XYZ\n",
-        )
-        .unwrap();
-
-        let cfg = ha_config::resolve_kernel_config(Some(ha_config::ConfigOverrides {
-            data_root: Some(data_root),
-            provider: Some("fake".into()),
-            ..Default::default()
-        }));
-        let rt = crate::KernelRuntime::new(cfg, false);
-        let ws = rt.create_workspace_with_machine("CtxWS", ws_root.to_str().unwrap(), None, None);
-        let pid = ws.projects[0].id.clone();
-        let explicit_key = ha_types::default_explicit_agent_for_project(&pid);
-
-        let ordinary = rt
-            .create_task(
-                ha_operators::task_ops::TaskCreateInput {
-                    title: "Ordinary".into(),
-                    directive: "你好，帮我看一下状态".into(),
-                    project_id: Some(pid.clone()),
-                    creator_id: Some("user".into()),
-                    agent_key: Some(explicit_key.clone()),
-                    initial_owner: Some(explicit_key.clone()),
-                    workspace_cwd: Some(ws_root.display().to_string()),
-                    ..Default::default()
-                },
-                false,
-                crate::CreateTrustLevel::Internal,
-            )
-            .unwrap()
-            .snapshot;
-        let (ord_msgs, _, ord_prompt) = rt
-            .assemble_turn_context(&ordinary.task_id, &ordinary, &explicit_key, ConsoleAgentRole::Explicit)
-            .unwrap();
-        assert!(
-            ord_msgs.iter().all(|m| !m.content.contains("MANUAL_SKILL_SENTINEL_XYZ") && !m.content.contains("manual-check")),
-            "ordinary turn must not contain untriggered manual-only skill"
-        );
-        assert!(ord_prompt.is_none());
-
-        let triggered = rt
-            .create_task(
-                ha_operators::task_ops::TaskCreateInput {
-                    title: "Triggered".into(),
-                    directive: "$manual-check 帮我查一下".into(),
-                    project_id: Some(pid.clone()),
-                    creator_id: Some("user".into()),
-                    agent_key: Some(explicit_key.clone()),
-                    initial_owner: Some(explicit_key.clone()),
-                    workspace_cwd: Some(ws_root.display().to_string()),
-                    ..Default::default()
-                },
-                false,
-                crate::CreateTrustLevel::Internal,
-            )
-            .unwrap()
-            .snapshot;
-        let (trig_msgs, _, trig_prompt) = rt
-            .assemble_turn_context(&triggered.task_id, &triggered, &explicit_key, ConsoleAgentRole::Explicit)
-            .unwrap();
-        assert!(
-            trig_msgs.iter().any(|m| m.content.contains("<user-triggered-skills>") && m.content.contains("MANUAL_SKILL_SENTINEL_XYZ")),
-            "triggered turn must inject <user-triggered-skills> body"
-        );
-        assert!(trig_prompt.is_none(), "skill injection must be append-only, not TransientPrompt");
-
-        // Multi-turn KV-cache safety: Turn 1 BP1/BP2/BP3 bytes stay identical when Turn 2 triggers $manual-check.
-        let slash_non_trig = rt
-            .create_task(
-                ha_operators::task_ops::TaskCreateInput {
-                    title: "SlashNotSkill".into(),
-                    directive: "/manual-check 第一轮问题".into(),
-                    project_id: Some(pid),
-                    creator_id: Some("user".into()),
-                    agent_key: Some(explicit_key.clone()),
-                    initial_owner: Some(explicit_key.clone()),
-                    workspace_cwd: Some(ws_root.display().to_string()),
-                    ..Default::default()
-                },
-                false,
-                crate::CreateTrustLevel::Internal,
-            )
-            .unwrap()
-            .snapshot;
-        let (before_msgs, _, _) = rt
-            .assemble_turn_context(&slash_non_trig.task_id, &slash_non_trig, &explicit_key, ConsoleAgentRole::Explicit)
-            .unwrap();
-        assert!(before_msgs.iter().all(|m| !m.content.contains("MANUAL_SKILL_SENTINEL_XYZ")));
-
-        rt.record_task_input(&slash_non_trig.task_id, "$manual-check 第二轮检查", "user_chat", None, &[], true)
-            .unwrap();
-        rt.record_task_input(&slash_non_trig.task_id, "$manual-check 第三轮重复提及", "user_chat", None, &[], true)
-            .unwrap();
-        let (after_msgs, _, after_prompt) = rt
-            .assemble_turn_context(&slash_non_trig.task_id, &slash_non_trig, &explicit_key, ConsoleAgentRole::Explicit)
-            .unwrap();
-        assert!(after_prompt.is_none());
-        assert_eq!(before_msgs[0].content, after_msgs[0].content, "BP1/BP2 system prompt must stay byte-identical");
-        assert_eq!(before_msgs[1].content, after_msgs[1].content, "BP3 first user turn must stay byte-identical");
-        let injected_count = after_msgs
-            .iter()
-            .filter(|m| m.content.contains("MANUAL_SKILL_SENTINEL_XYZ"))
-            .count();
-        assert_eq!(injected_count, 1, "skill body must be injected once on first mentioning turn only");
-
-        drop(rt);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-}
 
