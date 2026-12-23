@@ -1,0 +1,66 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch39-skill-telemetry-table-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-SKILL-TELEMETRY-TABLE-BATCH39",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "appsdk/chip-change-receipt-batch39-skill-telemetry-table-20261222.json",
+    "crates/ha-operators/src/tool_action_tables.rs",
+    "crates/ha-operators/tests/batch39_skill_telemetry_table_whitebox.rs",
+    "crates/ha-runtime/src/hot_override.rs",
+    "tests/release/batch39-skill-telemetry-table.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch39_skill_telemetry_table_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/batch39-skill-telemetry-table-20261222/crates/ha-operators)\nerror[E0432]: unresolved import `ha_operators::tool_action_tables::extract_skill_telemetry_slugs`\n --> crates/ha-operators/tests/batch39_skill_telemetry_table_whitebox.rs:1:5\n  |\n1 | use ha_operators::tool_action_tables::extract_skill_telemetry_slugs;\n  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^-----------------------------\n  |                                       |\n  |                                       no `extract_skill_telemetry_slugs` in `tool_action_tables`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"batch39_skill_telemetry_table_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-23T05:31:37Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/batch39-skill-telemetry-table.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "nfirm\", action: TechMasterEvolutionTransitionAction::Confirm },\n        TechMasterEvolutionTransitionActionRule { wire_action: \"rollback\", action: TechMasterEvolutionTransitionAction::Rollback },\n    ];\n    \n    pub fn resolve_tech_master_evolution_transition_action(\n        raw: &str,\n    ) -> Result<&'static TechMasterEvolutionTransitionActionRule, String> {\n        find_rule(TECH_MASTER_EVOLUTION_TRANSITION_ACTION_TABLE, |row| {\n            row.wire_action() == raw\n        })\n        .expect(\"TECH_MASTER_EVOLUTION_TRANSITION_ACTION_TABLE wire actions must be unique\")\n        .ok_or_else(|| format!(\"unsupported action `{raw}`\"))\n    }\n    \n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/batch39-skill-telemetry-table-20261222/tests/release/batch39-skill-telemetry-table.test.mjs:11:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 77.484458\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T05:31:37Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch39_skill_telemetry_table_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest skill_telemetry_tool_table_routes_read_and_command_extractors ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/batch39-skill-telemetry-table-20261222/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.71s\n     Running tests/batch39_skill_telemetry_table_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch39_skill_telemetry_table_whitebox-2becdc6b63a6131f)\n",
+    "ran_at": "2026-12-23T05:36:10Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/batch39-skill-telemetry-table.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 39: skill telemetry tool routing is table-driven\nok 1 - batch 39: skill telemetry tool routing is table-driven\n  ---\n  duration_ms: 0.868458\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 74.631\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T05:36:10Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 647,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 283,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T05:36:13Z",
+  "bug_bound_at": "2026-12-23T05:31:37Z",
+  "verified_at": "2026-12-23T05:36:13Z"
+}
