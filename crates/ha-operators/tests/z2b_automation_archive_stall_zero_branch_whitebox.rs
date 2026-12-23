@@ -2,6 +2,7 @@
 //! - `S2BugAutoDispatchPlan` & `S2AuditTaskPlan` (`s2_bug_automation.rs`)
 //! - `S4TaskCloseSettlementPlan` & `S2StorageRetentionSweepPlan` (`s4_archive_dag_settlement.rs`)
 //! - `S7ActiveStallSweepPlan` & `S7ZombieAndSwarmDeadlockPlan` (`s7_stall_deadlock_plan.rs`)
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use ha_operators::provider_health_op::ProviderPoolHealthTier;
@@ -280,7 +281,7 @@ fn z2b_s4_archive_dag_settlement_preserves_plan_merge_blob_priority_and_quota_mo
         }
     ));
 
-    let tasks = HashMap::from([("t-arch".into(), snap)]);
+    let tasks = HashMap::from([("t-arch".into(), Arc::new(snap))]);
     let ret_out = s2_storage_retention_sweep_plan()
         .run(
             &StorageRetentionContext {
@@ -356,7 +357,7 @@ fn z2b_s7_stall_deadlock_plan_preserves_fold_report_and_both_watchdog_circuits()
         .contains("共合并 2 项"));
 
     let running_task = make_task("t-run", "proj-z2b:implicit", TaskStatus::Running, "2026-12-21T12:00:00Z");
-    let tasks = HashMap::from([("t-run".into(), running_task)]);
+    let tasks = HashMap::from([("t-run".into(), Arc::new(running_task))]);
     let active = HashSet::from(["t-run".to_string()]);
     let timers = HashSet::new();
     let pre = select_running_stall_pre_candidates(&tasks, &active, &timers);

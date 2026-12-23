@@ -2,6 +2,7 @@
 //! The watchdog loop enforces deterministic deadlines; `stall_detect` is explicit read-only diagnostics.
 //! Applies recovery through runtime lifecycle services; pure scope diagnosis stays
 //! in `ha-operators`, separate from model turn execution.
+use std::sync::Arc;
 use super::*;
 
 mod deadline_guard;
@@ -85,10 +86,10 @@ impl KernelRuntime {
             .effective_worker_queue_cap
             .saturating_sub(project_worker_busy);
         let available_slots = global_free.min(project_free);
-        let scoped: HashMap<String, TaskSnapshot> = tasks
+        let scoped: HashMap<String, Arc<TaskSnapshot>> = tasks
             .into_iter()
             .filter(|t| !t.snapshot.is_system_diagnostic())
-            .map(|t| (t.snapshot.task_id.clone(), t.snapshot))
+            .map(|t| (t.snapshot.task_id.clone(), Arc::new(t.snapshot)))
             .collect();
         ha_operators::dag_sched_op::diagnose_manager_scope(
             &scoped,

@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use ha_operators::context_op::{
     assemble_static_system_prompt_for_role_id, build_checkpoints_reference_message,
 };
@@ -341,8 +342,8 @@ fn gate_dag_rejects_missing_dep_and_cycle() {
             CreateTrustLevel::Internal,
         )
         .unwrap();
-    tasks.insert(t1.snapshot.task_id.clone(), t1.snapshot.clone());
-    tasks.insert(t2.snapshot.task_id.clone(), t2.snapshot.clone());
+    tasks.insert(t1.snapshot.task_id.clone(), Arc::new(t1.snapshot.clone()));
+    tasks.insert(t2.snapshot.task_id.clone(), Arc::new(t2.snapshot.clone()));
     let cycle = ha_operators::dag_sched_op::validate_task_wait_graph_admission(
         &t1.snapshot.task_id,
         None,
@@ -430,7 +431,7 @@ fn gate_dag_dependency_readiness_and_failure_propagation() {
     t_blocked_down.status = ha_types::TaskStatus::Queued;
 
     for s in [t_run, t_conflict.clone(), t_bottleneck.clone(), t_down, t_failed_up, t_blocked_down.clone()] {
-        map.insert(s.task_id.clone(), s);
+        map.insert(s.task_id.clone(), Arc::new(s));
     }
 
     let summary = ha_operators::dag_sched_op::summarize_dag_state(&map, &active);

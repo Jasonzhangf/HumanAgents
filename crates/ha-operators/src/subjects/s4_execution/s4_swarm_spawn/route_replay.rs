@@ -1,10 +1,11 @@
+use std::sync::Arc;
 // @chip:circuit-pure
 use super::*;
 use pipeline_runtime::operators::{logic, mux};
 
 /// Read-only context supplied to `S4SwarmTaskSpawn`.
 pub struct SwarmSpawnContext<'a> {
-    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub tasks: &'a HashMap<String, Arc<TaskSnapshot>>,
     pub caller_snap: &'a TaskSnapshot,
     pub caller_task_id: &'a str,
     pub holder: &'a str,

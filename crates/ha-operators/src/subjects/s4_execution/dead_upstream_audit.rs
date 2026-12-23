@@ -1,3 +1,4 @@
+use std::sync::Arc;
 // @chip:circuit-pure
 use super::*;
 use pipeline_runtime::operators::{cmp, logic, mux};
@@ -40,7 +41,7 @@ fn resolve_dead_upstream_audit_scope(
         .collect();
 
     let mut scanned_count = 0usize;
-    let mut matched: Vec<(&TaskSnapshot, Vec<String>, Option<String>, Option<String>)> = tasks
+    let mut matched: Vec<(&Arc<TaskSnapshot>, Vec<String>, Option<String>, Option<String>)> = tasks
         .values()
         .filter(|t| {
             !t.archived

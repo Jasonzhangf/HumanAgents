@@ -590,7 +590,7 @@ impl KernelRuntime {
         }
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
             let mut st = self.write_state();
-            st.tasks.insert(task_id.to_string(), rebuilt);
+            st.tasks.insert(task_id.to_string(), Arc::new(rebuilt));
             st.pending_requeue.insert(task_id.to_string());
         }
     }

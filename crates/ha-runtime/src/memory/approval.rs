@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 use crate::CreateTrustLevel;
 use ha_operators::memory_lifecycle_op::{
@@ -334,6 +335,7 @@ impl KernelRuntime {
                                 && t.parent_task_id.is_none()
                                 && t.memory_scanned_at.is_none()
                         })
+                        .map(|v| v.as_ref())
                         .collect();
                     closed_tasks.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
                     let source_ids: Vec<String> = closed_tasks
@@ -419,7 +421,7 @@ impl KernelRuntime {
                 continue;
             }
             if let Some(rebuilt) = self.store.rebuild_task_snapshot(src_id) {
-                self.write_state().tasks.insert(src_id.clone(), rebuilt);
+                self.write_state().tasks.insert(src_id.clone(), Arc::new(rebuilt));
             }
         }
 

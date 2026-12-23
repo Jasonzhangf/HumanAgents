@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use ha_operators::fsm::{
     evaluate_task_transition, evaluate_ticket_transition, TaskOp, TaskOpContext,
 };
@@ -128,8 +129,8 @@ fn cross_crate_lifecycle_scope_and_ancestry_kernels_match_shared_chips() {
         TaskStatus::Succeeded,
         Some(TaskStage::Closed),
     );
-    map.insert("root".into(), r);
-    map.insert("child".into(), c.clone());
+    map.insert("root".into(), Arc::new(r));
+    map.insert("child".into(), Arc::new(c.clone()));
     assert_eq!(task_ancestry_root(&map, "child", 16), "root");
     assert_eq!(task_ancestry_root_ref(&map, &c, 16).task_id, "root");
     assert_eq!(

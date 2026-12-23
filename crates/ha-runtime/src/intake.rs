@@ -1070,7 +1070,7 @@ impl KernelRuntime {
             let disp = ha_operators::subjects::s6_escalation_intake::evaluate_chat_preemption_for_session_iter(
                 agent_key,
                 Some(&eff_sid),
-                st.active.iter().filter_map(|aid| st.tasks.get(aid)),
+                st.active.iter().filter_map(|aid| st.tasks.get(aid).map(|v| v.as_ref())),
             );
             disp == ha_types::ChatPreemptionDisposition::SerializeWait
                 || Self::has_live_active_intake_for_session_in_state(&st, agent_key, &eff_sid)
@@ -1427,7 +1427,7 @@ impl KernelRuntime {
             if let Some(t) = self.read_state().tasks.get(task_id).cloned() {
                 tasks_map.insert(task_id.clone(), t);
             } else if let Some(t) = self.get_task(task_id) {
-                tasks_map.insert(task_id.clone(), t.snapshot);
+                tasks_map.insert(task_id.clone(), Arc::new(t.snapshot));
             }
         }
         let project_cwds = self.collect_project_cwds_map();
@@ -2387,7 +2387,7 @@ impl KernelRuntime {
                 if let Some(t) = self.read_state().tasks.get(task_id).cloned() {
                     tasks_for_repair.insert(task_id.clone(), t);
                 } else if let Some(t) = self.get_task(task_id) {
-                    tasks_for_repair.insert(task_id.clone(), t.snapshot);
+                    tasks_for_repair.insert(task_id.clone(), Arc::new(t.snapshot));
                 }
             }
             evaluate_intake_repair_need(chat_agent_ok.as_ref(), &parsed, &tasks_for_repair)
@@ -2473,7 +2473,7 @@ impl KernelRuntime {
         let st = self.read_state();
         ha_operators::subjects::s6_escalation_intake::evaluate_chat_preemption_for_agent_iter(
             agent_key,
-            st.active.iter().filter_map(|aid| st.tasks.get(aid)),
+            st.active.iter().filter_map(|aid| st.tasks.get(aid).map(|v| v.as_ref())),
         )
     }
 
@@ -2510,7 +2510,7 @@ impl KernelRuntime {
             let active = st
                 .active
                 .iter()
-                .filter_map(|aid| st.tasks.get(aid).cloned())
+                .filter_map(|aid| st.tasks.get(aid).map(|v| v.as_ref().clone()))
                 .collect();
             let tm_owner = target_task
                 .as_ref()

@@ -1,6 +1,7 @@
 //! Host profile detection, playground directory management, runtime counters,
 //! task error backoff, journal tail readers, and HTTP kernel-tool bridge helpers.
 
+use std::sync::Arc;
 use super::*;
 
 /// Shared suffix truncation for bounded stdout/stderr tails.

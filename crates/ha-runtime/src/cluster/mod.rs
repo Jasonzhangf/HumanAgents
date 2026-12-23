@@ -16,7 +16,6 @@ use ha_types::KernelError;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 
@@ -59,7 +58,7 @@ impl KernelRuntime {
 
     pub fn task_and_cluster_snapshot(&self) -> (Vec<ha_types::TaskSnapshot>, ha_operators::cluster_op::ClusterState) {
         let st = self.state.read().unwrap_or_else(|e| e.into_inner());
-        (st.tasks.values().cloned().collect(), st.cluster.clone())
+        (st.tasks.values().map(|v| v.as_ref().clone()).collect(), st.cluster.clone())
     }
 
     pub fn publish_local_infra_state(&self) -> LocalInfraState {

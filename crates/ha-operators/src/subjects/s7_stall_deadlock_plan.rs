@@ -11,6 +11,7 @@
 //! 2. `S7ZombieAndSwarmDeadlockPlan`:
 //!    `FoldBlockedZombieCoordPlans -> FoldNonBlockedZombieRecoveryPlans -> FoldSwarmRootDeadlockPlans`
 
+use std::sync::Arc;
 use crate::escalation_op::normalize_manager_approver;
 use crate::fsm::task_fsm_op::task_waits_for_approval;
 use crate::fsm::{
@@ -281,7 +282,7 @@ pub struct RunningStallPreCandidate {
 
 /// Pure pre-filter over `tasks` + `active` + timer task IDs before replaying per-task journals.
 pub fn select_running_stall_pre_candidates<'a>(
-    tasks: &'a HashMap<String, TaskSnapshot>,
+    tasks: &'a HashMap<String, Arc<TaskSnapshot>>,
     active: &HashSet<String>,
     timer_task_ids: &HashSet<&'a str>,
 ) -> Vec<RunningStallPreCandidate> {
@@ -519,7 +520,7 @@ pub fn plan_explicit_hub_lifecycle_wake(
     hub_agent: &str,
     project_id: Option<&str>,
     notice: &str,
-    tasks: &HashMap<String, TaskSnapshot>,
+    tasks: &HashMap<String, Arc<TaskSnapshot>>,
     active: &HashSet<String>,
     queue: &[String],
     hub_paused: bool,
@@ -624,7 +625,7 @@ pub fn format_coalesced_hub_notices(notices: Vec<String>) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 pub struct ZombieDeadlockContext<'a> {
-    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub tasks: &'a HashMap<String, Arc<TaskSnapshot>>,
     pub active: &'a HashSet<String>,
     pub queue: &'a [String],
     pub patrol_woken_parents: &'a HashMap<String, String>,
@@ -1116,6 +1117,7 @@ fn fold_blocked_zombie_coord_plans(
                         logic::not(is_task_or_parent_paused(t, c)),
                     ])
                 })
+                .map(|t| t.as_ref())
                 .collect();
             blocked_candidates.sort_by(|a, b| a.task_id.cmp(&b.task_id));
 
@@ -1296,6 +1298,7 @@ fn fold_non_blocked_zombie_recovery_plans(
                         logic::not(is_task_or_parent_paused(t, c)),
                     ])
                 })
+                .map(|t| t.as_ref())
                 .collect();
             candidates.sort_by(|a, b| a.task_id.cmp(&b.task_id));
 
@@ -1481,6 +1484,7 @@ fn fold_swarm_root_deadlock_plans(
                 .tasks
                 .values()
                 .filter(|t| logic::and(logic::not(t.archived), cmp::ne(t.stage, Some(TaskStage::Closed))))
+                .map(|t| t.as_ref())
                 .collect();
 
             let mut root_leaders: Vec<&TaskSnapshot> = open_tasks
@@ -1704,9 +1708,9 @@ mod tests {
         );
         child_done.parent_task_id = Some("t-swarm-root".into());
 
-        let tasks: HashMap<String, TaskSnapshot> = [blocked, root_waiting, child_done]
+        let tasks: HashMap<String, Arc<TaskSnapshot>> = [blocked, root_waiting, child_done]
             .into_iter()
-            .map(|t| (t.task_id.clone(), t))
+            .map(|t| (t.task_id.clone(), Arc::new(t)))
             .collect();
         let active = HashSet::new();
         let queue = Vec::new();
@@ -1815,9 +1819,9 @@ mod tests {
                 "child in {live_status:?} must be treated as live and must not wake root leader"
             );
 
-            let tasks: HashMap<String, TaskSnapshot> = [root_waiting, child_live]
+            let tasks: HashMap<String, Arc<TaskSnapshot>> = [root_waiting, child_live]
                 .into_iter()
-                .map(|t| (t.task_id.clone(), t))
+                .map(|t| (t.task_id.clone(), Arc::new(t)))
                 .collect();
             let queue = Vec::new();
             let empty_set = HashSet::new();
@@ -1938,7 +1942,7 @@ mod tests {
         ] {
             let mut main = mk_task("t-main", "proj-x", &exp, status, "2026-12-20T09:00:00Z");
             main.stage = stage;
-            let tasks = HashMap::from([(main.task_id.clone(), main)]);
+            let tasks = HashMap::from([(main.task_id.clone(), Arc::new(main))]);
             let plan = plan_explicit_hub_lifecycle_wake(
                 &exp,
                 Some("proj-x"),
@@ -1981,7 +1985,7 @@ mod tests {
             "2026-12-20T09:00:00Z",
         );
         child.parent_task_id = Some("t-paused-parent".into());
-        let tasks = HashMap::from([(child.task_id.clone(), child)]);
+        let tasks = HashMap::from([(child.task_id.clone(), Arc::new(child))]);
         let active = HashSet::new();
         let queue = Vec::new();
         let woken = HashMap::new();

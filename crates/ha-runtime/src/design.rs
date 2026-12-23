@@ -5,6 +5,7 @@
 //! Maintains one living shared Markdown document (`~/.humanagent/designs/<design_id>/design.md`),
 //! per-round unified diffs (`revisions/v{k}.diff`), and a human-readable countersignature changelog.
 
+use std::sync::Arc;
 use super::*;
 use ha_operators::design_op::{
     build_author_prompts, build_reviewer_prompts, normalize_round_budget,
@@ -931,7 +932,7 @@ impl KernelRuntime {
 
         created.approved_extra_paths = extra_paths;
         let task_id = created.task_id.clone();
-        self.write_state().tasks.insert(task_id.clone(), created);
+        self.write_state().tasks.insert(task_id.clone(), Arc::new(created));
 
         // Immediately record active_task_id on DesignSession so clicking the member opens standard Trace UI live!
         if let Ok(mut live) = self.get_design_session(&session.design_id) {
@@ -979,7 +980,7 @@ impl KernelRuntime {
             .tasks
             .get(&task_id)
             .cloned()
-            .or_else(|| self.store.rebuild_task_snapshot(&task_id));
+            .or_else(|| self.store.rebuild_task_snapshot(&task_id).map(Arc::new));
 
         let entries = self.store.replay(&self.store.journal_path(&task_id));
         let failed = snap

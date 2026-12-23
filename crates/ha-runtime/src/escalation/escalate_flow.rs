@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 pub(crate) use ha_operators::escalation_op::normalize_manager_approver;
 
@@ -125,7 +126,7 @@ impl KernelRuntime {
     /// Pure in-state variant of `try_resolve_origin_initiator` that walks `parent_ticket_id`
     /// and `parent_task_id` without acquiring `self.state` or reloading `tickets.jsonl`.
     pub(crate) fn try_resolve_origin_initiator_in_state(
-        tasks: &std::collections::HashMap<String, TaskSnapshot>,
+        tasks: &std::collections::HashMap<String, Arc<TaskSnapshot>>,
         tickets_by_id: &std::collections::HashMap<&str, &ha_types::TicketRecord>,
         snap: &TaskSnapshot,
     ) -> Result<String, KernelError> {
@@ -348,7 +349,7 @@ impl KernelRuntime {
             }
         }
         if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-            self.write_state().tasks.insert(task_id.to_string(), rebuilt);
+            self.write_state().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
         }
 
         let opts_suffix = if !admitted.normalized_options.is_empty() {

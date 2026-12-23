@@ -7,6 +7,7 @@
 //!    and DOES escalate timed-out non-global Explicit `requires_human=true` human waits to CEO.
 //! 6. `authorize_approval_resolution` allows CEO approval ONLY when `current_approver == global:ceo`
 //!    and `blocked_capability.is_none()`.
+use std::sync::Arc;
 
 use ha_operators::escalation_op::{
     build_escalation_chain_for_origin, resolve_escalation_approver_decision,
@@ -282,7 +283,7 @@ fn human_wait_ceo_timeouts_default_to_five_minutes_and_s7_emits_two_stages() {
         blocked_capability: None,
         created_at: created_at.into(),
     });
-    let tasks = HashMap::from([(snap.task_id.clone(), snap.clone())]);
+    let tasks = HashMap::from([(snap.task_id.clone(), Arc::new(snap.clone()))]);
     let empty_set = HashSet::new();
     let resolve_hub = |_: &TaskSnapshot| exp.clone();
 

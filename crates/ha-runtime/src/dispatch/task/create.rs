@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::{err_outcome, err_text, ok_payload, BoxToolFuture, DispatchArgsExt, KernelToolCtx};
 use crate::{CreateTrustLevel, ProjectedTask};
 use ha_operators::fsm::AgentErrorCode;
@@ -115,9 +116,9 @@ pub(super) fn op_task_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
 async fn execute_single_swarm_spawn(ctx: KernelToolCtx<'_>) -> Result<SwarmSpawnPayload, String> {
     let candidate_new_tid = format!("task-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let admitted_plan = {
-        let tasks_snap: std::collections::HashMap<String, ha_types::TaskSnapshot> = {
+        let tasks_snap: std::collections::HashMap<String, Arc<ha_types::TaskSnapshot>> = {
             let st = ctx.rt.read_state();
-            let mut map: std::collections::HashMap<String, ha_types::TaskSnapshot> = st
+            let mut map: std::collections::HashMap<String, Arc<ha_types::TaskSnapshot>> = st
                 .tasks
                 .iter()
                 .filter(|(_, t)| !t.archived)

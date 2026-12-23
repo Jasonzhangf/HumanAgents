@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 use pipeline_runtime::operators::parse_gate;
 
@@ -19,7 +20,7 @@ pub struct ActiveWaitGraphEdge<'a> {
 /// In particular, `Succeeded` without `Accepted`/`Verified` is NEVER dropped prematurely by
 /// `status.is_terminal()`.
 pub fn collect_active_wait_graph_edges<'a>(
-    existing: &'a HashMap<String, TaskSnapshot>,
+    existing: &'a HashMap<String, Arc<TaskSnapshot>>,
 ) -> Result<Vec<ActiveWaitGraphEdge<'a>>, String> {
     let mut edges = Vec::new();
     for (id, snap) in existing {
@@ -79,7 +80,7 @@ pub fn validate_task_wait_graph_admission(
     new_task_id: &str,
     parent_task_id: Option<&str>,
     depends_on: &[String],
-    existing: &HashMap<String, TaskSnapshot>,
+    existing: &HashMap<String, Arc<TaskSnapshot>>,
 ) -> Result<(), String> {
     let tid = new_task_id.trim();
     for dep in depends_on {
@@ -167,7 +168,7 @@ pub fn validate_task_wait_graph_admission(
 pub fn validate_dependency_edges_for_dispatch(
     depends_on: &[String],
     dependency_requirements: &std::collections::BTreeMap<String, ha_types::DependencyRequirement>,
-    existing: &HashMap<String, TaskSnapshot>,
+    existing: &HashMap<String, Arc<TaskSnapshot>>,
 ) -> Result<(), String> {
     for dep_id in depends_on {
         let req = dependency_requirements
@@ -175,7 +176,7 @@ pub fn validate_dependency_edges_for_dispatch(
             .copied()
             .unwrap_or_default();
         let dep_opt = existing.get(dep_id);
-        let plan = evaluate_dependency_wait_edge_in_scope(dep_opt, req, existing)?;
+        let plan = evaluate_dependency_wait_edge_in_scope(dep_opt.map(|v| v.as_ref()), req, existing)?;
         let status_desc = dep_opt
             .map(|d| format!("{:?} / stage={:?} / archived={}", d.status, d.stage, d.archived))
             .unwrap_or_else(|| "missing".to_string());
@@ -202,7 +203,7 @@ pub fn plan_swarm_rewire_depends_on(
     remove_deps: &[String],
     req_updates: Option<&std::collections::BTreeMap<String, ha_types::DependencyRequirement>>,
     target_task_id: &str,
-    tasks: &HashMap<String, TaskSnapshot>,
+    tasks: &HashMap<String, Arc<TaskSnapshot>>,
 ) -> Result<(Vec<String>, std::collections::BTreeMap<String, ha_types::DependencyRequirement>), String> {
     let mut next_deps: Vec<String> = Vec::new();
     let seed = replace_deps.unwrap_or(current_deps);

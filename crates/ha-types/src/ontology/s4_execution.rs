@@ -3,6 +3,7 @@
 //! Covers Task create admission, wakeup routing, and mutation planning without
 //! ceremony DTO wrappers.
 
+use std::sync::Arc;
 use super::{non_empty, DeadUpstreamAuditProjection, ProjectScopeId};
 use crate::{DispatchPurpose, TaskKind, TaskSnapshot, TaskStatus};
 use std::collections::{HashMap, HashSet};
@@ -115,7 +116,7 @@ pub struct AdmittedTaskMutation {
 
 /// Cold read-only runtime state and prompt template injected into `S4_DEAD_UPSTREAM_AUDIT_DISPATCH` via `&Context`.
 pub struct DeadUpstreamAuditDispatchContext<'a> {
-    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub tasks: &'a HashMap<String, Arc<TaskSnapshot>>,
     pub active_ids: &'a HashSet<String>,
     pub audit_prompt_template: &'static str,
 }
@@ -158,7 +159,7 @@ pub enum AdmittedDeadUpstreamAuditDispatch {
 
 /// Cold read-only runtime state and prompt template injected into `S4_DEAD_UPSTREAM_CLEANUP_HANDOFF` via `&Context`.
 pub struct DeadUpstreamCleanupHandoffContext<'a> {
-    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub tasks: &'a HashMap<String, Arc<TaskSnapshot>>,
     pub cleanup_prompt_template: &'static str,
 }
 

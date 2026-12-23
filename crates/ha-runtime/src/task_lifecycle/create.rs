@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 
 /// 任务创建入站信任级别（`BUG-0025`）。
@@ -74,7 +75,7 @@ impl KernelRuntime {
             if let Some(actual_on_disk) = self.store.rebuild_task_snapshot(task_id) {
                 self.write_state()
                     .tasks
-                    .insert(task_id.to_string(), actual_on_disk);
+                    .insert(task_id.to_string(), Arc::new(actual_on_disk));
             }
             return Err(io_err.to_string());
         }
@@ -87,7 +88,7 @@ impl KernelRuntime {
             if let Some(actual_on_disk) = self.store.rebuild_task_snapshot(task_id) {
                 self.write_state()
                     .tasks
-                    .insert(task_id.to_string(), actual_on_disk);
+                    .insert(task_id.to_string(), Arc::new(actual_on_disk));
             }
             return Err(io_err.to_string());
         }
@@ -98,7 +99,7 @@ impl KernelRuntime {
             .ok_or_else(|| format!("无法从磁盘重建失败收口任务快照：{task_id}"))?;
         self.write_state()
             .tasks
-            .insert(task_id.to_string(), rebuilt.clone());
+            .insert(task_id.to_string(), Arc::new(rebuilt.clone()));
         self.broadcast_update(
             "task.updated",
             json!({ "taskId": task_id, "closed": true, "outcome": "failed" }),
@@ -176,7 +177,7 @@ impl KernelRuntime {
                         };
                     }
                     if let Some(rebuilt) = self.store.rebuild_task_snapshot(task_id) {
-                        st.tasks.insert(task_id.to_string(), rebuilt);
+                        st.tasks.insert(task_id.to_string(), Arc::new(rebuilt));
                     }
                     st.queue.push_back(task_id.to_string());
                     true
@@ -342,7 +343,7 @@ impl KernelRuntime {
                 if latest.consumed_delivery_ids.iter().any(|x| x == eid) {
                     self.write_state()
                         .tasks
-                        .insert(req.task_id.to_string(), latest);
+                        .insert(req.task_id.to_string(), Arc::new(latest));
                     let task = self
                         .get_task(req.task_id)
                         .ok_or_else(|| KernelError::UnknownTask(req.task_id.to_string()))?;
@@ -393,7 +394,7 @@ impl KernelRuntime {
                         );
                         self.write_state()
                             .tasks
-                            .insert(req.task_id.to_string(), snap_after_input);
+                            .insert(req.task_id.to_string(), Arc::new(snap_after_input));
                         if is_enqueue_mode && post_action.needs_reopen() {
                             was_reopened = true;
                             let mut reopen_data = BTreeMap::new();
@@ -419,7 +420,7 @@ impl KernelRuntime {
                     if latest.consumed_delivery_ids.iter().any(|x| x == eid) {
                         self.write_state()
                             .tasks
-                            .insert(req.task_id.to_string(), latest);
+                            .insert(req.task_id.to_string(), Arc::new(latest));
                         let task = self
                             .get_task(req.task_id)
                             .ok_or_else(|| KernelError::UnknownTask(req.task_id.to_string()))?;
@@ -502,7 +503,7 @@ impl KernelRuntime {
                 evaluate_session_delivery_wake_for_snapshot(&rebuilt, false, is_shared_main);
             self.write_state()
                 .tasks
-                .insert(req.task_id.to_string(), rebuilt);
+                .insert(req.task_id.to_string(), Arc::new(rebuilt));
         }
 
         let woke = match req.wake_mode {
@@ -657,7 +658,7 @@ impl KernelRuntime {
                         }
                     }
                     let snap = task_create_op(&self.store, input)?;
-                    st.tasks.insert(snap.task_id.clone(), snap.clone());
+                    st.tasks.insert(snap.task_id.clone(), Arc::new(snap.clone()));
                     snap
                 };
 

@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 use super::capture::*;
 
@@ -127,7 +128,7 @@ use super::capture::*;
             )
             .expect("append task.started");
         if let Some(rebuilt) = rt.store.rebuild_task_snapshot(&tid) {
-            rt.write_state().tasks.insert(tid.clone(), rebuilt);
+            rt.write_state().tasks.insert(tid.clone(), Arc::new(rebuilt));
         }
         (data_tmp, ws_tmp, rt, tid, explicit_key, agent_key)
     }

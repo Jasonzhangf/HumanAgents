@@ -1,5 +1,6 @@
 //! Whitebox red-to-green tests for multi-session role policy and slash command planning.
 //! Bug: BUG-2026-1221-MULTI-SESSION-AND-CEO-SUBSESSIONS
+use std::sync::Arc;
 
 use ha_operators::intake_op::{parse_session_slash_command, SessionSlashCommandKind};
 use ha_operators::subjects::s6_intake_settlement::{
@@ -191,7 +192,7 @@ fn s4_task_create_admission_isolates_control_plane_reuse_by_session_id() {
     .unwrap();
     let mut main_task = main_task;
     main_task.stage = Some(TaskStage::Executing);
-    tasks.insert("task-main".into(), main_task);
+    tasks.insert("task-main".into(), Arc::new(main_task));
 
     // Different session_id must NOT reuse task-main
     let req_other = TaskCreateAdmissionRequest {

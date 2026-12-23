@@ -3,6 +3,7 @@
 //! 2. `turn.end` conclusion_body MUST prioritize explicit user-facing `userSummary` over internal `compressed.result`.
 //! 3. `task.close` passed the caller's own `agentKey` as `taskId` MUST return an actionable error.
 //! 4. `s5_cascade_close_children_plan` MUST include detached completed children for top-level `TechMaster`.
+use std::sync::Arc;
 
 use ha_operators::subjects::s11_runtime_projection_plan::plan_task_conclusion_chat_append;
 use ha_operators::subjects::s4_execution::s4_task_close_turn;
@@ -328,8 +329,8 @@ fn cascade_close_plan_includes_detached_completed_children_for_tech_master() {
     detached_done.delivery_outcome = Some(DeliveryOutcome::VerifiedDelivered);
 
     let tasks = HashMap::from([
-        ("t-tm".to_string(), root),
-        ("t-shadow-done".to_string(), detached_done),
+        ("t-tm".to_string(), Arc::new(root)),
+        ("t-shadow-done".to_string(), Arc::new(detached_done)),
     ]);
     let active = HashSet::new();
     let queue = VecDeque::new();

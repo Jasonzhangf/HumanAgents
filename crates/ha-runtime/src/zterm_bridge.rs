@@ -903,16 +903,20 @@ impl KernelRuntime {
             let mut consecutive_errs = 0u8;
             loop {
                 let recv = tokio::time::timeout_at(deadline, rx.recv()).await;
-                let Ok(Ok(ev_val)) = recv else {
+                let Ok(Ok(frame)) = recv else {
                     break;
                 };
                 let (event_name, data_str) = if is_acp {
+                    let ev_val: Value = match serde_json::from_slice(&frame.json_bytes) {
+                        Ok(v) => v,
+                        Err(_) => continue,
+                    };
                     let Some(notif) = project_runtime_event_to_acp_notification(&ev_val, session_filter.as_deref()) else {
                         continue;
                     };
                     ("acp".to_string(), notif.to_string())
                 } else {
-                    ("update".to_string(), ev_val.to_string())
+                    ("update".to_string(), String::from_utf8_lossy(&frame.json_bytes).into_owned())
                 };
                 let msg = ZTermSseTunnelEvent {
                     stream_id: stream_id.clone(),

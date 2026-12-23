@@ -1,3 +1,4 @@
+use std::sync::Arc;
 // @chip:circuit-pure
 use super::*;
 use pipeline_runtime::operators::cmp;
@@ -7,7 +8,7 @@ pub const DEAD_UPSTREAM_CLEANUP_MARKER_PREFIX: &str = "dead-upstream-cleanup:";
 /// Shared dead-upstream & dependency-edge evaluator delegated to `S11UpstreamDepReadinessPlan`.
 pub fn evaluate_task_upstream_deps_shared(
     s: &ha_types::TaskSnapshot,
-    snaps_by_id: &std::collections::HashMap<String, ha_types::TaskSnapshot>,
+    snaps_by_id: &std::collections::HashMap<String, Arc<ha_types::TaskSnapshot>>,
     has_live_non_reviewer_child: bool,
     boot_check: bool,
 ) -> EvaluatedTaskUpstreamDeps {

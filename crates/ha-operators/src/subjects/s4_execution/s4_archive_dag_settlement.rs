@@ -11,6 +11,7 @@
 //! 2. `S2StorageRetentionSweepPlan`:
 //!    `SelectTier1AutoArchiveCandidates -> AdjudicateTier2QuotaAndAlertPlan -> RankTier2HeavyBlobCandidates`
 
+use std::sync::Arc;
 use crate::fsm::{
     evaluate_plan_step_transition, reconcile_plan_step_on_task_terminal, PlanStepOp,
 };
@@ -691,7 +692,7 @@ pub fn s4_task_close_settlement_plan<'a>(
 // ---------------------------------------------------------------------------
 
 pub struct StorageRetentionContext<'a> {
-    pub tasks: &'a HashMap<String, TaskSnapshot>,
+    pub tasks: &'a HashMap<String, Arc<TaskSnapshot>>,
     pub max_sessions_mb: u64,
     pub has_backup_dir: bool,
     pub headless: bool,
@@ -759,7 +760,7 @@ struct RetentionStage2Carry {
 }
 
 pub fn plan_tier1_auto_archive_candidates(
-    tasks: &HashMap<String, TaskSnapshot>,
+    tasks: &HashMap<String, Arc<TaskSnapshot>>,
     now_epoch_secs: i64,
     auto_archive_after_days: u64,
     policy: &StorageRetentionPolicyTable,
@@ -1194,7 +1195,7 @@ fn classify_session_retention_class(snap: &TaskSnapshot) -> SessionRetentionClas
 }
 
 fn ancestors_and_self_closed_with_depth(
-    tasks: &HashMap<String, TaskSnapshot>,
+    tasks: &HashMap<String, Arc<TaskSnapshot>>,
     snap: &TaskSnapshot,
 ) -> (bool, usize) {
     crate::shared_chips::task_ancestry_walker_chip()
@@ -1215,7 +1216,7 @@ fn ancestors_and_self_closed_with_depth(
 /// Plans hierarchical 1-day (subagent/system transient) and 7-day (memory-scanned global/root)
 /// session TTL purges in leaf-to-parent bottom-up order, plus shared-main stale tail pruning.
 pub fn plan_session_ttl_purge_candidates(
-    tasks: &HashMap<String, TaskSnapshot>,
+    tasks: &HashMap<String, Arc<TaskSnapshot>>,
     now_epoch_secs: i64,
     subagent_retention_days: u64,
     global_retention_days: u64,
@@ -1417,9 +1418,9 @@ mod tests {
         let t_old = mk_task("t-old", &exp, TaskStatus::Succeeded, old_ts);
         let t_12h = mk_task("t-12h", &exp, TaskStatus::Succeeded, twelve_hours_ago);
         let t_live = mk_task("t-live", &exp, TaskStatus::Running, old_ts);
-        let tasks: HashMap<String, TaskSnapshot> = [t_old, t_12h, t_live]
+        let tasks: HashMap<String, Arc<TaskSnapshot>> = [t_old, t_12h, t_live]
             .into_iter()
-            .map(|t| (t.task_id.clone(), t))
+            .map(|t| (t.task_id.clone(), Arc::new(t)))
             .collect();
 
         let cap = 20 * 1024 * 1024;
@@ -1571,14 +1572,14 @@ mod tests {
         system_transient.closed_at = Some("2026-12-16T00:00:00Z".into());
 
         let tasks = HashMap::from([
-            ("t-main".into(), shared_main),
-            ("t-open-parent".into(), open_parent),
-            ("t-child-blocked-parent".into(), child_under_open_parent),
-            ("t-root-scanned".into(), closed_root_scanned),
-            ("t-root-unscanned".into(), closed_root_unscanned),
-            ("t-child-ready".into(), child_under_closed_root),
-            ("t-grandchild-ready".into(), grandchild_under_closed_root),
-            ("t-sys-audit".into(), system_transient),
+            ("t-main".into(), Arc::new(shared_main)),
+            ("t-open-parent".into(), Arc::new(open_parent)),
+            ("t-child-blocked-parent".into(), Arc::new(child_under_open_parent)),
+            ("t-root-scanned".into(), Arc::new(closed_root_scanned)),
+            ("t-root-unscanned".into(), Arc::new(closed_root_unscanned)),
+            ("t-child-ready".into(), Arc::new(child_under_closed_root)),
+            ("t-grandchild-ready".into(), Arc::new(grandchild_under_closed_root)),
+            ("t-sys-audit".into(), Arc::new(system_transient)),
         ]);
 
         let plan = plan_session_ttl_purge_candidates(&tasks, now_secs, 1, 7, false);

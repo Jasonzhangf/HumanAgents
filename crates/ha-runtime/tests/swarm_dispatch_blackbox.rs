@@ -716,9 +716,9 @@ async fn sample_05_and_07_parallel_workers_keep_write_scope_advisory_and_handoff
     // All workers with satisfied explicit dependencies remain runnable.
     let mut task_map = std::collections::HashMap::new();
     for t in rt.list_tasks(Some(&proj_id)) {
-        task_map.insert(t.snapshot.task_id.clone(), t.snapshot);
+        task_map.insert(t.snapshot.task_id.clone(), Arc::new(t.snapshot));
     }
-    task_map.get_mut(&w1).unwrap().status = TaskStatus::Running;
+    Arc::make_mut(task_map.get_mut(&w1).unwrap()).status = TaskStatus::Running;
     let active_set: HashSet<String> = [w1.clone()].into_iter().collect();
     let dag_while_w1_running = summarize_dag_state(&task_map, &active_set);
     assert!(
@@ -781,7 +781,7 @@ async fn sample_05_and_07_parallel_workers_keep_write_scope_advisory_and_handoff
     assert!(read_res.ok);
     assert!(read_res.output.contains("已完成 crates/mod_a 无锁重构并通过单测"));
 
-    task_map.insert(w1.clone(), w1_after);
+    task_map.insert(w1.clone(), Arc::new(w1_after));
     let dag_after_release = summarize_dag_state(&task_map, &HashSet::new());
     assert!(
         dag_after_release.ready_ids.contains(&w3_conflict),

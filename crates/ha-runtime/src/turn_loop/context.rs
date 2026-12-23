@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 use ha_operators::context_op::budget::Budget;
 use ha_operators::fsm::object_coupling_table::{SWARM_BOARD_INPUT, SWARM_DIRECTED_INPUT};
@@ -1223,7 +1224,7 @@ impl KernelRuntime {
             .store
             .rebuild_task_snapshot(task_id)
             .ok_or_else(|| context_error("context.snapshot", format!("找不到任务快照：{task_id}")))?;
-        self.write_state().tasks.insert(task_id.to_string(), fresh_snap.clone());
+        self.write_state().tasks.insert(task_id.to_string(), Arc::new(fresh_snap.clone()));
         budget.require_final(after)?;
         self.persist_fold_receipt(
             task_id,

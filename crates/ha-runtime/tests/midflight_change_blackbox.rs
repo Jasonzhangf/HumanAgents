@@ -30,10 +30,10 @@ fn args(value: Value) -> BTreeMap<String, Value> {
 }
 
 fn dag_summary(rt: &KernelRuntime) -> ha_operators::dag_sched_op::DagSummary {
-    let map: HashMap<String, ha_types::TaskSnapshot> = rt
+    let map: HashMap<String, Arc<ha_types::TaskSnapshot>> = rt
         .list_tasks(None)
         .into_iter()
-        .map(|t| (t.snapshot.task_id.clone(), t.snapshot))
+        .map(|t| (t.snapshot.task_id.clone(), Arc::new(t.snapshot)))
         .collect();
     summarize_dag_state(&map, &HashSet::new())
 }

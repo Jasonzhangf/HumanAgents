@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::{err_outcome, err_text, ok_payload, ok_text, BoxToolFuture, DispatchArgsExt, KernelToolCtx};
 use crate::CreateTrustLevel;
 use ha_operators::fsm::AgentErrorCode;
@@ -215,7 +216,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         ctx.rt
                             .write_state()
                             .tasks
-                            .insert(target_tid.to_string(), rebuilt);
+                            .insert(target_tid.to_string(), Arc::new(rebuilt));
                     }
                     if !deferred {
                         ctx.rt
@@ -245,7 +246,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         ctx.rt
                             .write_state()
                             .tasks
-                            .insert(target_tid.to_string(), rebuilt);
+                            .insert(target_tid.to_string(), Arc::new(rebuilt));
                     }
                     if existing.snapshot.status == ha_types::TaskStatus::Created {
                         ctx.rt
@@ -330,7 +331,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                         ctx.rt
                             .write_state()
                             .tasks
-                            .insert(target_tid.to_string(), rebuilt);
+                            .insert(target_tid.to_string(), Arc::new(rebuilt));
                     }
                     return ok_payload(json!({
                         "sent": true,
@@ -627,7 +628,7 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                                 ctx.rt
                                     .write_state()
                                     .tasks
-                                    .insert(existing_tid.clone(), rebuilt);
+                                    .insert(existing_tid.clone(), Arc::new(rebuilt));
                             }
                             if matches!(
                                 existing_status,

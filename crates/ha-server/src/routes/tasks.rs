@@ -8,31 +8,136 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use super::api::compact_projected_task;
-use axum::response::sse::{Event, KeepAlive, Sse};
-use futures_util::stream::Stream;
+use axum::body::Body;
+use bytes::Bytes;
+use futures_util::stream::{self};
+use futures_util::StreamExt as FuturesStreamExt;
 use ha_operators::projection_op::{compact_checkpoint, compact_debug_request, truncate_chars, truncate_json_strings};
 use ha_types::{ImageAttachment, KernelError};
 use std::convert::Infallible;
+use std::sync::Arc;
 use tokio_stream::wrappers::BroadcastStream;
-use tokio_stream::StreamExt;
+
+#[derive(Deserialize, Default)]
+pub struct SseEventsQuery {
+    #[serde(rename = "sinceSeq")]
+    since_seq: Option<u64>,
+}
+
+fn sse_data_chunks(event: &str, id: Option<u64>, data: Bytes) -> Vec<Bytes> {
+    let mut prefix = String::with_capacity(40);
+    prefix.push_str("event: ");
+    prefix.push_str(event);
+    prefix.push('\n');
+    if let Some(id) = id {
+        prefix.push_str("id: ");
+        prefix.push_str(&id.to_string());
+        prefix.push('\n');
+    }
+    prefix.push_str("data: ");
+    vec![Bytes::from(prefix), data, Bytes::from_static(b"\n\n")]
+}
+
+fn resolve_since_seq(q: &SseEventsQuery, headers: &HeaderMap) -> Option<u64> {
+    q.since_seq.or_else(|| {
+        headers
+            .get("last-event-id")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+    })
+}
 
 pub async fn sse_events(
     State(st): State<AppState>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    headers: HeaderMap,
+    Query(q): Query<SseEventsQuery>,
+) -> Response {
     let tasks_version = st.runtime.tasks_version();
-    let rx = st.runtime.subscribe_events();
-    let initial = tokio_stream::once(Ok(Event::default()
-        .event("snapshot")
-        .data(json!({ "tasksVersion": tasks_version }).to_string())));
-    let updates = BroadcastStream::new(rx).filter_map(|msg| match msg {
-        Ok(val) => Some(Ok(Event::default().event("update").data(val.to_string()))),
-        Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(skipped)) => Some(Ok(
-            Event::default()
-                .event("snapshot")
-                .data(json!({ "lagged": skipped }).to_string()),
-        )),
+    let since = resolve_since_seq(&q, &headers);
+    let resume = st.runtime.resume_sse_frames(since);
+    let mut head_chunks: Vec<Bytes> = Vec::new();
+    if let Some(gap) = resume.gap {
+        let snap = json!({
+            "tasksVersion": tasks_version,
+            "lagged": gap.latest_seq.saturating_sub(gap.requested_since),
+            "latestSeq": gap.latest_seq,
+            "resync": true,
+        });
+        head_chunks.extend(sse_data_chunks(
+            "snapshot",
+            None,
+            Bytes::from(snap.to_string()),
+        ));
+    } else {
+        if since.is_none() {
+            let snap = json!({ "tasksVersion": tasks_version, "seq": resume.latest_seq });
+            head_chunks.extend(sse_data_chunks(
+                "snapshot",
+                None,
+                Bytes::from(snap.to_string()),
+            ));
+        }
+        for frame in &resume.replay {
+            head_chunks.extend(sse_data_chunks(
+                "update",
+                Some(frame.seq),
+                frame.json_bytes.clone(),
+            ));
+        }
+        if since.is_some() {
+            let caught_up = json!({
+                "kind": "stream.caught_up",
+                "seq": resume.latest_seq,
+                "replayed": resume.replay.len(),
+            });
+            head_chunks.extend(sse_data_chunks(
+                "update",
+                Some(resume.latest_seq),
+                Bytes::from(caught_up.to_string()),
+            ));
+        }
+    }
+    let last_seq = Arc::new(std::sync::atomic::AtomicU64::new(resume.latest_seq));
+    let head = stream::iter(head_chunks.into_iter().map(Ok::<Bytes, Infallible>));
+    let live = BroadcastStream::new(resume.rx).filter_map(move |msg| {
+        let last_seq = Arc::clone(&last_seq);
+        async move {
+            match msg {
+                Ok(frame)
+                    if frame.seq
+                        <= last_seq
+                            .fetch_max(frame.seq, std::sync::atomic::Ordering::SeqCst) =>
+                {
+                    None
+                }
+                Ok(frame) => {
+                    let _ = last_seq.fetch_max(frame.seq, std::sync::atomic::Ordering::SeqCst);
+                    Some(stream::iter(
+                        sse_data_chunks("update", Some(frame.seq), frame.json_bytes)
+                            .into_iter()
+                            .map(Ok),
+                    ))
+                }
+                Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(skipped)) => {
+                    let snap = json!({ "lagged": skipped });
+                    Some(stream::iter(
+                        sse_data_chunks("snapshot", None, Bytes::from(snap.to_string()))
+                            .into_iter()
+                            .map(Ok),
+                    ))
+                }
+            }
+        }
     });
-    Sse::new(initial.chain(updates)).keep_alive(KeepAlive::default())
+    let chunks = head.chain(live.flatten());
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header(header::CONNECTION, "keep-alive")
+        .header("x-accel-buffering", "no")
+        .body(Body::from_stream(chunks))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 #[derive(Deserialize, Default)]
@@ -112,25 +217,46 @@ pub async fn list_tasks(
     let pid = q.project_id;
     let status_group = q.status_group;
     let limit = q.limit;
-    let (tasks, total, has_more): (Vec<Value>, usize, bool) = tokio::task::spawn_blocking(move || {
-        let (sliced, total, has_more) =
-            rt.list_tasks_sliced(pid.as_deref(), status_group.as_deref(), offset, limit);
-        let compact = sliced.into_iter().map(compact_projected_task).collect();
-        (compact, total, has_more)
-    })
-    .await
-    .unwrap_or_default();
-    json_with_etag(
-        json!({
-            "tasks": tasks,
-            "total": total,
-            "offset": offset,
-            "limit": limit,
-            "hasMore": has_more,
-            "tasksVersion": tasks_version,
-        }),
-        &etag,
-    )
+    let (task_chunks, total, has_more): (Vec<bytes::Bytes>, usize, bool) =
+        tokio::task::spawn_blocking(move || {
+            let (sliced, total, has_more) =
+                rt.list_tasks_sliced(pid.as_deref(), status_group.as_deref(), offset, limit);
+            let compact = sliced
+                .into_iter()
+                .map(|t| rt.compact_task_projection_json_bytes(t))
+                .collect();
+            (compact, total, has_more)
+        })
+        .await
+        .unwrap_or_default();
+    let limit_json = match limit {
+        Some(v) => v.to_string(),
+        None => "null".to_string(),
+    };
+    let mut body = Vec::with_capacity(
+        96 + task_chunks.iter().map(|c| c.len() + 1).sum::<usize>(),
+    );
+    body.extend_from_slice(format!(
+        "{{\"tasks\":[",
+    ).as_bytes());
+    for (idx, chunk) in task_chunks.iter().enumerate() {
+        if idx > 0 {
+            body.push(b',');
+        }
+        body.extend_from_slice(chunk);
+    }
+    body.extend_from_slice(
+        format!(
+            "],\"total\":{total},\"offset\":{offset},\"limit\":{limit_json},\"hasMore\":{has_more},\"tasksVersion\":{tasks_version}}}"
+        )
+        .as_bytes(),
+    );
+    let resp = axum::response::Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(body))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    with_etag_headers(resp, &etag)
 }
 
 #[derive(Deserialize)]

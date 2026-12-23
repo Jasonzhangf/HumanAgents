@@ -1,3 +1,4 @@
+use std::sync::Arc;
     use super::*;
 
     const ALL_TASK_STATUSES: [TaskStatus; 9] = [
@@ -799,9 +800,9 @@
         let closed_parent = make_snap("p-closed", TaskStatus::Succeeded, Some(TaskStage::Closed));
         failed_child.parent_task_id = Some("p-closed".into());
         let closed_tree = HashMap::from([
-            ("up-dead".into(), upstream_dead.clone()),
-            ("p-closed".into(), closed_parent),
-            ("down-fail".into(), failed_child.clone()),
+            ("up-dead".into(), Arc::new(upstream_dead.clone())),
+            ("p-closed".into(), Arc::new(closed_parent)),
+            ("down-fail".into(), Arc::new(failed_child.clone())),
         ]);
         let eval_closed =
             evaluate_task_upstream_deps_shared(&failed_child, &closed_tree, false, false);
@@ -815,9 +816,9 @@
         yielded_parent.delivery_outcome = Some(DeliveryOutcome::HandedOff);
         failed_child.parent_task_id = Some("p-yielded".into());
         let yielded_tree = HashMap::from([
-            ("up-dead".into(), upstream_dead),
-            ("p-yielded".into(), yielded_parent),
-            ("down-fail".into(), failed_child.clone()),
+            ("up-dead".into(), Arc::new(upstream_dead)),
+            ("p-yielded".into(), Arc::new(yielded_parent)),
+            ("down-fail".into(), Arc::new(failed_child.clone())),
         ]);
         let eval_yielded =
             evaluate_task_upstream_deps_shared(&failed_child, &yielded_tree, false, false);

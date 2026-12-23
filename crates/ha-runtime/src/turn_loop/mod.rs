@@ -129,7 +129,7 @@ impl KernelRuntime {
 
         match journal_result {
             Ok(Some((holder, started))) => {
-                st.tasks.insert(id.into(), started.clone());
+                st.tasks.insert(id.into(), Arc::new(started.clone()));
                 if live {
                     st.recent_turn_starts.insert(id.into(), history);
                 }
@@ -152,7 +152,7 @@ impl KernelRuntime {
                     let mut st = self.write_state();
                     let failed_snap = match fail_res {
                         Ok((_, failed)) => {
-                            st.tasks.insert(id.into(), failed.clone());
+                            st.tasks.insert(id.into(), Arc::new(failed.clone()));
                             st.recent_turn_starts.remove(id);
                             failed
                         }
@@ -172,7 +172,7 @@ impl KernelRuntime {
                     );
                     self.dispatch_table_driven_outcome_notification(&failed_snap);
                 } else if let Some(latest) = self.store.rebuild_task_snapshot(id) {
-                    st.tasks.insert(id.into(), latest);
+                    st.tasks.insert(id.into(), Arc::new(latest));
                     if live && has_new_input {
                         st.recent_turn_starts.insert(id.into(), history);
                     }

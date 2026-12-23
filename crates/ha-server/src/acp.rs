@@ -338,25 +338,77 @@ pub async fn post_acp_rpc(
     Json(dispatch_acp_request(&st.runtime, st.auth.as_ref(), st.ui_root.is_none(), req).await)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct AcpEventsQuery {
     #[serde(rename = "sessionId")]
     session_id: Option<String>,
+    #[serde(rename = "sinceSeq")]
+    since_seq: Option<u64>,
+}
+
+fn acp_frame_notification(frame: &ha_types::SseFrame, filter: Option<&str>) -> Option<Value> {
+    let value: Value = serde_json::from_slice(&frame.json_bytes).ok()?;
+    project_runtime_event_to_acp_notification(&value, filter)
 }
 
 /// Streams runtime events projected as standard ACP JSON-RPC 2.0 notifications over SSE.
 pub async fn get_acp_events(
     State(st): State<AppState>,
+    headers: axum::http::HeaderMap,
     Query(q): Query<AcpEventsQuery>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let rx = st.runtime.subscribe_events();
-    let filter = q.session_id;
-    let stream = BroadcastStream::new(rx).filter_map(move |msg| match msg {
-        Ok(val) => project_runtime_event_to_acp_notification(&val, filter.as_deref())
-            .map(|notif| Ok(Event::default().event("acp").data(notif.to_string()))),
-        Err(_) => None,
+    let since = q.since_seq.or_else(|| {
+        headers
+            .get("last-event-id")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
     });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    let resume = st.runtime.resume_sse_frames(since);
+    let filter = q.session_id;
+    let mut initial: Vec<Result<Event, Infallible>> = Vec::new();
+    for frame in &resume.replay {
+        if let Some(notif) = acp_frame_notification(frame, filter.as_deref()) {
+            initial.push(Ok(Event::default()
+                .event("acp")
+                .id(frame.seq.to_string())
+                .data(notif.to_string())));
+        }
+    }
+    if since.is_some() && resume.gap.is_none() {
+        let caught_up = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "stream/caught_up",
+            "params": { "seq": resume.latest_seq, "replayed": resume.replay.len() },
+        });
+        initial.push(Ok(Event::default()
+            .event("acp")
+            .id(resume.latest_seq.to_string())
+            .data(caught_up.to_string())));
+    }
+    let last_seq = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(resume.latest_seq));
+    let initial_stream = tokio_stream::iter(initial);
+    let live = BroadcastStream::new(resume.rx).filter_map(move |msg| {
+        let last_seq = std::sync::Arc::clone(&last_seq);
+        match msg {
+            Ok(frame)
+                if frame.seq
+                    <= last_seq.fetch_max(frame.seq, std::sync::atomic::Ordering::SeqCst) =>
+            {
+                None
+            }
+            Ok(frame) => {
+                let _ = last_seq.fetch_max(frame.seq, std::sync::atomic::Ordering::SeqCst);
+                acp_frame_notification(&frame, filter.as_deref()).map(|notif| {
+                    Ok(Event::default()
+                        .event("acp")
+                        .id(frame.seq.to_string())
+                        .data(notif.to_string()))
+                })
+            }
+            Err(_) => None,
+        }
+    });
+    Sse::new(initial_stream.chain(live)).keep_alive(KeepAlive::default())
 }
 
 /// Runs ACP JSON-RPC 2.0 over stdin/stdout for local IDE / CLI integration (`humanagent-rs acp`).

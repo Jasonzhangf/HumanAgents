@@ -38,16 +38,92 @@ pub(super) fn current_uid() -> String {
         .unwrap_or_else(|| "501".to_string())
 }
 
-pub(super) fn probe_health(port: u16) -> Option<Value> {
-    let url = format!("http://127.0.0.1:{port}/api/health");
-    let out = Command::new("curl")
-        .args(["-sS", "--max-time", "2", &url])
-        .output()
-        .ok()?;
-    if !out.status.success() {
+/// In-process HTTP/1.1 GET on loopback; avoids spawning an external `curl` subprocess
+/// for daemon health probes and identity detection.
+fn loopback_http_get_json(port: u16, path: &str, connect_timeout: std::time::Duration, total_timeout: std::time::Duration) -> Option<Value> {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+    use std::time::Instant;
+    let addr: SocketAddr = ("127.0.0.1", port).to_socket_addrs().ok()?.next()?;
+    let mut stream = TcpStream::connect_timeout(&addr, connect_timeout).ok()?;
+    let _ = stream.set_read_timeout(Some(total_timeout));
+    let _ = stream.set_write_timeout(Some(total_timeout));
+    let started = Instant::now();
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nAccept: application/json\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).ok()?;
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        if started.elapsed() >= total_timeout {
+            break;
+        }
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => raw.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => break,
+            Err(_) => return None,
+        }
+    }
+    let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = String::from_utf8_lossy(&raw[..header_end]);
+    let mut status_line = head.lines().next()?.split_whitespace();
+    let _http = status_line.next()?;
+    let status = status_line.next()?;
+    if status != "200" {
         return None;
     }
-    serde_json::from_slice::<Value>(&out.stdout).ok()
+    let body_raw = &raw[header_end + 4..];
+    let mut is_chunked = false;
+    let mut content_length: Option<usize> = None;
+    for line in head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            if key == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
+                is_chunked = true;
+            } else if key == "content-length" {
+                content_length = val.parse::<usize>().ok();
+            }
+        }
+    }
+    let body: Vec<u8> = if is_chunked {
+        let mut out = Vec::new();
+        let mut pos = 0usize;
+        loop {
+            let line_end = match body_raw[pos..].windows(2).position(|w| w == b"\r\n") {
+                Some(off) => pos + off,
+                None => break,
+            };
+            let size_str = String::from_utf8_lossy(&body_raw[pos..line_end]);
+            let size = usize::from_str_radix(size_str.trim().split(';').next().unwrap_or("0"), 16).ok()?;
+            pos = line_end + 2;
+            if size == 0 {
+                break;
+            }
+            if pos + size > body_raw.len() {
+                break;
+            }
+            out.extend_from_slice(&body_raw[pos..pos + size]);
+            pos += size + 2;
+        }
+        out
+    } else if let Some(len) = content_length {
+        body_raw[..len.min(body_raw.len())].to_vec()
+    } else {
+        body_raw.to_vec()
+    };
+    serde_json::from_slice::<Value>(&body).ok()
+}
+
+pub(super) fn probe_health(port: u16) -> Option<Value> {
+    loopback_http_get_json(
+        port,
+        "/api/health",
+        std::time::Duration::from_secs(2),
+        std::time::Duration::from_secs(2),
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -783,24 +859,12 @@ fn detect_hostname() -> String {
 }
 
 fn detect_zterm_identity() -> (Option<String>, Option<String>) {
-    let out = Command::new("curl")
-        .args([
-            "-sS",
-            "--connect-timeout",
-            "0.2",
-            "--max-time",
-            "0.5",
-            "http://127.0.0.1:3333/api/v1/status",
-        ])
-        .output()
-        .ok();
-    let Some(o) = out else {
-        return (None, None);
-    };
-    if !o.status.success() {
-        return (None, None);
-    }
-    let Ok(v) = serde_json::from_slice::<Value>(&o.stdout) else {
+    let Some(v) = loopback_http_get_json(
+        3333,
+        "/api/v1/status",
+        std::time::Duration::from_millis(200),
+        std::time::Duration::from_millis(500),
+    ) else {
         return (None, None);
     };
     let dev = v

@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 use pipeline_runtime::operators::parse_gate;
 

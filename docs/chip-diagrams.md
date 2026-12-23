@@ -779,7 +779,7 @@ flowchart LR
         CIRC_S4TaskCloseTurn_AdjudicateCloseTurnConservation -->|"adjudicated_close_turn_conservation"| CIRC_S4TaskCloseTurn_PlanCloseTurnSideEffects
         CIRC_S4TaskCloseTurn_PlanCloseTurnSideEffects -->|"admitted_close_turn"| CIRC_S4TaskCloseTurn_OUT_admitted_close_turn
     end
-    subgraph CIRC_S4TaskCreateAdmission["S4TaskCreateAdmission (cold: HashMap<String, TaskSnapshot>)"]
+    subgraph CIRC_S4TaskCreateAdmission["S4TaskCreateAdmission (cold: HashMap<String, Arc<TaskSnapshot>>)"]
         CIRC_S4TaskCreateAdmission_IN_task_create_request(["task_create_request"])
         CIRC_S4TaskCreateAdmission_ValidateInboundTrust["ValidateInboundTrust [Pure]"]
         CIRC_S4TaskCreateAdmission_NormalizeTaskIdentityAndLineage["NormalizeTaskIdentityAndLineage [Pure]"]

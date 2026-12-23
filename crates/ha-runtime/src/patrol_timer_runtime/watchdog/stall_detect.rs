@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 use ha_operators::subjects::s7_stall_deadlock_plan::{
     finalize_stall_progress_fold, fold_stall_progress_entry, plan_stall_inspection_report,

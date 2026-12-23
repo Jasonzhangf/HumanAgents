@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use ha_operators::context_op::layers::Layer;
 use ha_operators::intake_op::{parse_intake_result, parse_route_task_action, ExplicitIntakeDecision, RouteTaskActionMode};
 use ha_operators::subjects::s5_turn_context_plan::{
@@ -119,7 +120,7 @@ fn intake_parses_and_settles_amend_separately_from_steer() {
     let exp = default_explicit_agent_for_project("proj-a");
     let task = sample_task("task-1", "proj-a", &exp, TaskStatus::Running);
     let mut tasks = HashMap::new();
-    tasks.insert("task-1".to_string(), task);
+    tasks.insert("task-1".to_string(), Arc::new(task));
     let mut project_cwds = HashMap::new();
     project_cwds.insert("proj-a".to_string(), "/Volumes/extension/code/proj-a".to_string());
 

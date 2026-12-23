@@ -181,7 +181,7 @@ impl KernelRuntime {
             .tasks
             .values()
             .filter(|t| !t.archived && (t.task_id == root_task_id || self.is_task_under_root(&st.tasks, t, root_task_id)))
-            .cloned()
+            .map(|v| v.as_ref().clone())
             .collect();
         members.sort_by(|a, b| {
             let a_root = a.task_id == root_task_id;
@@ -196,7 +196,7 @@ impl KernelRuntime {
 
     fn is_task_under_root(
         &self,
-        tasks: &std::collections::HashMap<String, TaskSnapshot>,
+        tasks: &std::collections::HashMap<String, Arc<TaskSnapshot>>,
         task: &TaskSnapshot,
         root_task_id: &str,
     ) -> bool {
@@ -344,6 +344,7 @@ impl KernelRuntime {
             let mut st = self.write_state();
             for (tid, seq) in cursor_updates {
                 if let Some(snap) = st.tasks.get_mut(&tid) {
+                    let snap = Arc::make_mut(snap);
                     snap.last_board_seq = Some(snap.last_board_seq.map_or(seq, |prev| prev.max(seq)));
                 }
             }
@@ -401,6 +402,7 @@ impl KernelRuntime {
         if self.append_task_board_cursor_journal(task_id, board_seq)? {
             let mut st = self.write_state();
             if let Some(snap) = st.tasks.get_mut(task_id) {
+                let snap = Arc::make_mut(snap);
                 snap.last_board_seq =
                     Some(snap.last_board_seq.map_or(board_seq, |prev| prev.max(board_seq)));
             }
@@ -626,7 +628,7 @@ impl KernelRuntime {
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))?;
         self.write_state()
             .tasks
-            .insert(task_id.to_string(), rebuilt.clone());
+            .insert(task_id.to_string(), Arc::new(rebuilt.clone()));
         self.bump_tasks_version();
         self.broadcast_update(
             "task.model_switched",
@@ -704,6 +706,7 @@ impl KernelRuntime {
                             .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
                     ) == canon
             })
+            .map(|v| v.as_ref())
             .collect();
         if roots.is_empty() {
             roots = st
@@ -718,6 +721,7 @@ impl KernelRuntime {
                                 .unwrap_or(ha_types::DEFAULT_GLOBAL_PROJECT_ID),
                         ) == canon
                 })
+                .map(|v| v.as_ref())
                 .collect();
         }
         roots.sort_by(|a, b| {

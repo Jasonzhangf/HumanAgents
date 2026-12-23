@@ -14,6 +14,7 @@
 //! 3. `S11GraphCriticalPathPlan`:
 //!    `TopologicalOrderCycleSafeGraph -> RelaxLongestWeightedCriticalPath`
 
+use std::sync::Arc;
 use crate::dag_sched_op::{
     evaluate_dependency_wait_edge_in_scope, resolve_dependency_recovery_owner, DependencyReadiness,
     DependencyWaitReason,
@@ -156,7 +157,7 @@ pub struct EvaluatedTaskUpstreamDeps {
 
 pub struct UpstreamDepReadinessContext<'a> {
     pub task: &'a TaskSnapshot,
-    pub snaps_by_id: &'a HashMap<String, TaskSnapshot>,
+    pub snaps_by_id: &'a HashMap<String, Arc<TaskSnapshot>>,
 }
 
 /// Compact hot request (`<= 64` bytes) for `s11_upstream_dep_readiness_plan`.
@@ -187,7 +188,7 @@ fn evaluate_upstream_dependency_edges(
             .copied()
             .unwrap_or_default();
         let dep_snap = ctx.snaps_by_id.get(dep_id);
-        let evaluated = evaluate_dependency_wait_edge_in_scope(dep_snap, dep_req, ctx.snaps_by_id);
+        let evaluated = evaluate_dependency_wait_edge_in_scope(dep_snap.map(|v| v.as_ref()), dep_req, ctx.snaps_by_id);
         let is_ok = evaluated.is_ok();
         let edge = mux::mux2_lazy(
             is_ok,
@@ -242,7 +243,7 @@ fn synthesize_dead_producer_recovery(
             (),
             |_| {
                 let dep_snap = ctx.snaps_by_id.get(&dep_id);
-                let Ok((_, owner)) = resolve_dependency_recovery_owner(dep_snap, ctx.task) else {
+                let Ok((_, owner)) = resolve_dependency_recovery_owner(dep_snap.map(|v| v.as_ref()), ctx.task) else {
                     return;
                 };
                 recovery_owner = Some(owner);
@@ -328,7 +329,7 @@ pub fn summarize_dead_upstream_task_text(
 }
 
 pub fn find_cleanup_task_for_dead_audit<'a>(
-    tasks: &'a HashMap<String, TaskSnapshot>,
+    tasks: &'a HashMap<String, Arc<TaskSnapshot>>,
     audit_task_id: &str,
 ) -> Option<&'a TaskSnapshot> {
     let cleanup_event_id = format_dead_upstream_cleanup_event_id(audit_task_id);
@@ -342,6 +343,7 @@ pub fn find_cleanup_task_for_dead_audit<'a>(
                 }) || t.consumed_delivery_ids.iter().any(|x| x == &cleanup_event_id))
         })
         .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+        .map(|v| v.as_ref())
 }
 
 pub fn project_dead_upstream_audit_entry_with_policy(

@@ -95,7 +95,7 @@ pub(crate) fn append_queue_plan(
 }
 
 pub(crate) fn publish_queued(st: &mut RuntimeState, id: &str, queued: TaskSnapshot) {
-    st.tasks.insert(id.into(), queued);
+    st.tasks.insert(id.into(), Arc::new(queued));
     if !st.queue.iter().any(|queued_id| queued_id == id) {
         st.queue.push_back(id.into());
     }
@@ -538,7 +538,7 @@ impl KernelRuntime {
                                 .unwrap_or_default();
                             let dep_opt = st.tasks.get(dep_id);
                             let plan = ha_operators::dag_sched_op::evaluate_dependency_wait_edge_in_scope(
-                                dep_opt,
+                                dep_opt.map(|v| v.as_ref()),
                                 req,
                                 &st.tasks,
                             );
@@ -558,7 +558,7 @@ impl KernelRuntime {
                                         if recovery_owner.is_none() {
                                             if let Ok((_, owner_key)) =
                                                 ha_operators::dag_sched_op::resolve_dependency_recovery_owner(
-                                                    dep_opt,
+                                                    dep_opt.map(|v| v.as_ref()),
                                                     snap,
                                                 )
                                             {
@@ -791,7 +791,7 @@ impl KernelRuntime {
                     st.pending_requeue.remove(&blocked_tid);
                     if let Some(rebuilt) = self.store.rebuild_task_snapshot(&blocked_tid) {
                         rebuilt_failed = Some(rebuilt.clone());
-                        st.tasks.insert(blocked_tid.clone(), rebuilt);
+                        st.tasks.insert(blocked_tid.clone(), Arc::new(rebuilt));
                     }
                 }
                 self.broadcast_update(
@@ -968,7 +968,7 @@ impl KernelRuntime {
                     .tasks
                     .get(pid)
                     .cloned()
-                    .or_else(|| self.store.rebuild_task_snapshot(pid))
+                    .or_else(|| self.store.rebuild_task_snapshot(pid).map(Arc::new))
             })
             .flatten()
             .is_some_and(|parent| {
@@ -1205,6 +1205,7 @@ mod tests {
             st.pending_coalesced_wakes
                 .insert(parent.task_id.clone(), tokio::spawn(async {}).abort_handle());
             if let Some(c) = st.tasks.get_mut(&child.task_id) {
+                let c = Arc::make_mut(c);
                 c.stage = Some(TaskStage::Closed);
                 c.status = TaskStatus::Succeeded;
             }
