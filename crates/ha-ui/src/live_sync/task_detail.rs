@@ -532,6 +532,23 @@ pub(crate) fn is_internal_noise_message(text: &str) -> bool {
     NOISE_PREFIXES.iter().any(|p| trimmed.starts_with(p))
 }
 
+fn parse_message_images(data: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    on_some(data.get("images").and_then(Value::as_array), |arr| {
+        for item in arr {
+            on_some(
+                item.as_str()
+                    .or_else(|| str_or(item, "path", "url"))
+                    .or_else(|| str_or(item, "dataUrl", "src"))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+                |p| out.push(p.to_string()),
+            );
+        }
+    });
+    out
+}
+
 pub(crate) fn hydrate_chat_history(
     store: &mut UiV2AppStore,
     agent_key: &str,
@@ -595,11 +612,16 @@ pub(crate) fn hydrate_chat_history(
             },
             String::new,
         );
-        let is_user_msg = role == "user" && !content.is_empty();
+        let msg_images = parse_message_images(data);
+        let is_user_msg = role == "user" && (!content.is_empty() || !msg_images.is_empty());
         let is_assistant_msg = role == "assistant" || (role == "system" && audience == "human");
         when(is_user_msg, || {
+            let tid = format!("live-seq-{seq}");
+            when(!msg_images.is_empty(), || {
+                store.turn_user_images.insert(tid.clone(), msg_images.clone());
+            });
             turns.push(ConversationTurnEntry {
-                turn_id: format!("live-seq-{seq}"),
+                turn_id: tid,
                 seq: (seq > 0).then_some(seq),
                 user_prompt: content.to_string(),
                 timestamp_label: ts_label.clone(),
@@ -610,7 +632,16 @@ pub(crate) fn hydrate_chat_history(
             });
         });
         when(is_assistant_msg, || {
-            let deliverables = parse_entry_presentations(data);
+            let mut deliverables = parse_entry_presentations(data);
+            for img_path in &msg_images {
+                let candidate = PresentItem::Image {
+                    path_or_url: img_path.clone(),
+                    caption: None,
+                };
+                when(!deliverables.contains(&candidate), || {
+                    deliverables.push(candidate.clone());
+                });
+            }
             let Some(()) = (!(content.is_empty() && deliverables.is_empty()))
                 .then_some(())
             else {
@@ -694,11 +725,11 @@ pub(crate) fn hydrate_chat_history(
         let target_pid = mux2_lazy(agent_key == store.ceo_agent_key || agent_key == "global:ceo", || { "global" }, || { ha_types::project_id_from_agent_key(agent_key) });
         for (tid, title, status, waiting_q, ask_opts) in hydrated_snaps {
             let Some(()) = (status == TaskStatus::Waiting).then_some(()) else { continue; };
-            let belongs_to_session = store
-                .sse_store
-                .get_task(&tid)
-                .is_some_and(|s| store.task_belongs_to_session_lane(s, agent_key, target_pid));
-            let Some(()) = belongs_to_session.then_some(()) else { continue; };
+            let belongs_and_human = store.sse_store.get_task(&tid).is_some_and(|s| {
+                crate::ops::is_human_decision_required(s)
+                    && store.task_belongs_to_session_lane(s, agent_key, target_pid)
+            });
+            let Some(()) = belongs_and_human.then_some(()) else { continue; };
             on_some(waiting_q, |q_text| {
                 let card = AskUserCard {
                     question: q_text,

@@ -44,7 +44,12 @@ pub fn clear_demo_seeds_for_live_mode(store: &mut UiV2AppStore) {
     store.queued_prompts.clear();
     store.queued_prompt_items.clear();
     store.approval_items.clear();
+    store.approval_audit_advice.clear();
+    store.approval_extra_meta.clear();
+    store.approval_multi_selected.clear();
     store.approval_selection.clear();
+    store.turn_user_images.clear();
+    store.active_center_tab = "session".to_string();
     store.checkpoints.clear();
     store.context_layers.clear();
     store.bugs.clear();

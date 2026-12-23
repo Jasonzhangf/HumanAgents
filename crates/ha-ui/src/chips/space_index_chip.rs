@@ -17,10 +17,10 @@ use crate::micro_chips::{
     render_live_task_tree_html_with_runtime,
 };
 use crate::ops::{
-    build_task_tree_nodes, classify_task_timeline_bucket, escape_html, is_role_always_visible,
-    is_task_currently_active, resolve_role_display_label, resolve_role_display_row,
-    resolve_space_project_header_state, resolve_space_role_header_state, ui_l0_dom_projection,
-    ui_l0_view_guard, PrimaryScene, TaskTimelineBucket, UiL0DomProjection, UiL0ViewGuard,
+    build_task_tree_nodes, escape_html, is_role_always_visible, is_task_currently_active,
+    resolve_role_display_label, resolve_role_display_row, resolve_space_project_header_state,
+    resolve_space_role_header_state, ui_l0_dom_projection, ui_l0_view_guard,
+    ui_task_needs_human_attention, PrimaryScene, UiL0DomProjection, UiL0ViewGuard,
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use crate::store::{AgentSessionEntry, UiV2AppStore};
@@ -82,7 +82,7 @@ pub struct SpaceIndexViewModel {
     pub extra_global_agents: Vec<SpaceRoleTreeNodeVm>,
     pub projects: Vec<SpaceProjectTreeNodeVm>,
     pub live_hydrating: bool,
-    pub v1_switch_href: String,
+    pub total_approvals_count: usize,
     pub memory_pending_count: usize,
     pub online_hosts_count: usize,
 }
@@ -111,7 +111,7 @@ fn role_sort_rank(role: &str) -> u8 {
 fn role_has_alert(tasks: &[&TaskSnapshot]) -> bool {
     tasks
         .iter()
-        .any(|task| classify_task_timeline_bucket(task) == TaskTimelineBucket::Attention)
+        .any(|task| ui_task_needs_human_attention(task))
 }
 
 fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, String> {
@@ -364,7 +364,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         extra_global_agents,
         projects,
         live_hydrating: store.live_hydrating,
-        v1_switch_href: store.v1_switch_href(),
+        total_approvals_count: store.total_projected_approval_count(),
         memory_pending_count: store.memory_candidates.len(),
         online_hosts_count: store.hosts.iter().filter(|h| h.online).count().max(1),
     })
@@ -458,7 +458,7 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         r#"<aside class="ha-space-index space-rail" aria-label="空间与跨机项目索引"><div class="rail-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 12px 10px;border-bottom:1px solid var(--hairline);">{conn_pill}<button type="button" class="brake-btn" data-ui-act="toggle-global-pause">{brake_pill}</button></div><div class="rail-scroll">"#
     ));
 
-    out.push_str(r#"<div class="rail-section-label"><span>全局总控</span></div>"#);
+    out.push_str(r#"<div class="rail-section-label"><span>GLOBAL</span><span>全局总控</span></div>"#);
     let ceo_head_cls = mux::mux2(vm.is_ceo_active, " is-active", "");
     out.push_str(&format!(
         r#"<div class="rail-proj-wrap"><div class="rail-proj-head{ceo_head_cls}"><button type="button" class="rail-proj-left" data-select-session="{}"><span class="dot {}"></span><span class="rail-proj-title">CEO 全局总控</span></button><span class="node-state{}">{}</span></div><div class="tree-children">"#,
@@ -471,12 +471,19 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
     for ag in &vm.extra_global_agents {
         emit_role_branch_html(&mut out, ag);
     }
-    out.push_str(
-        r#"<div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="history"><span>全局任务历史</span><span>›</span></button></div></div></div>"#,
+    let ap_badge = mux::mux2_lazy(
+        vm.total_approvals_count > 0,
+        vm.total_approvals_count,
+        |n| format!(r#"<span class="node-state is-alert">{n} 待审</span>"#),
+        |_| "<span>›</span>".to_string(),
     );
+    out.push_str(&format!(
+        r#"<div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-open-drawer="approvals"><span>审批收件箱</span>{ap_badge}</button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="overview"><span>全局 Dashboard</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="stats"><span>监控与用量</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="nodes"><span>远程节点监控 ({})</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="history"><span>全局任务历史</span><span>›</span></button></div></div></div>"#,
+        vm.online_hosts_count
+    ));
 
     out.push_str(
-        r#"<div class="rail-section-label"><span>项目空间</span><span>按状态排序</span></div>"#,
+        r#"<div class="rail-section-label"><span>WORKSPACES</span><button type="button" class="rail-add-ws-btn" data-goto-panel="inbox">+ Workspace</button></div>"#,
     );
     out.push_str(&mux::mux2_lazy(
         vm.projects.is_empty(),
@@ -485,7 +492,7 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
             render_empty_group_notice(mux::mux2(
                 live_hydrating,
                 "正在同步守护进程真实工作区与项目...",
-                "当前暂无已注册项目 · 点击下方「工作区」添加",
+                "当前暂无已注册项目 · 点击上方「+ Workspace」添加",
             ))
         },
         |(projects, _)| {
@@ -547,16 +554,12 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         |n| format!("记忆 ({n})"),
         |_| "记忆".to_string(),
     );
-    let stats_hint = format!("算力 · {}", vm.online_hosts_count);
-    let v1_href = escape_html(&vm.v1_switch_href);
     out.push_str(&format!(
-        r#"<div class="rail-foot"><button type="button" class="foot-mini" data-goto-panel="memory"><span>{}</span></button><button type="button" class="foot-mini" data-goto-panel="stats" title="{}"><span>算力</span></button><button type="button" class="foot-mini" data-goto-panel="patrol"><span>巡检</span></button><button type="button" class="foot-mini" data-goto-panel="inbox"><span>工作区</span></button></div><div class="space-idx-foot" style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 10px 10px;border-top:1px solid var(--hairline);"><button type="button" class="mini-pill-action" data-goto-panel="inbox" style="flex:1;">{}<span>+ Workspace</span></button><a href="{v1_href}" class="mini-pill-action" data-switch-ui-v1="1" style="text-decoration:none;" title="切回 V1 生产界面">V1 ↗</a><button type="button" class="mini-pill-action" data-route="nav.settings.client" aria-label="系统配置">{}</button></div></aside>"#,
+        r#"<div class="space-foot"><button type="button" class="foot-mini" data-goto-panel="memory"><span>{}</span></button><button type="button" class="foot-mini" data-goto-panel="patrol"><span>巡检</span></button><button type="button" class="foot-mini" data-route="nav.settings.client" aria-label="系统配置">{}<span>设置</span></button></div></aside>"#,
         escape_html(&mem_hint),
-        escape_html(&stats_hint),
-        render_icon_svg(IconId::ActFolder, 14, DotSemantic::None),
         render_icon_svg(
             IconId::SysGear,
-            15,
+            13,
             mux::mux2(vm.is_ceo_home, DotSemantic::None, DotSemantic::Normal)
         ),
     ));

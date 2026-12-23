@@ -1,13 +1,13 @@
 //! Tier-0 Operator `O09 drawer_sheet_op`: Adaptive Three-Tier Responsive Projection.
 //!
 //! Single declarative responsive projection driving:
-//! - Mobile / Narrow Window (`< 880px`): Pure `#000000` borderless 1-column canvas + Four-Corner
-//!   origin entrypoints + half/full bottom sheet drawer;
+//! - Mobile / Narrow Window (`< 880px`): Pure `#000000` borderless 1-column canvas + top bar
+//!   + half/full bottom sheet drawer on demand;
 //! - Medium Desktop (`880px .. 1319px`): Docked left `C2 SpaceIndex` (`256px`) + full-width center
-//!   conversation stream (`minmax(480px, 1fr)`) + floating right overlay drawer (`right_drawer_overlay_open`)
-//!   so sidebars never crush the center conversation stream;
-//! - Widescreen Desktop (`>= 1320px`): Docked 3-column (`264px` left + `minmax(480px, 1fr)` center +
-//!   `416px` right inspector/settings, collapsible to 2-column on close).
+//!   stage (`Session` or direct project/global view) + floating right overlay drawer on demand;
+//! - Widescreen Desktop (`>= 1320px`): Clean 2-column default (`264px` left + full center stage),
+//!   expanding to 3-column (`416px` right focused drawer) only when an inspector/picker/settings
+//!   drawer is explicitly opened.
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +28,9 @@ pub enum DrawerKind {
     #[default]
     BentoHub,
     ComposerInject,
+    ModelPicker,
+    McpPicker,
+    AllowedPaths,
     CeoPulseApprovals,
     ContextLayers,
     MediaPreview,
@@ -62,6 +65,7 @@ pub struct ShellProjection {
 pub struct DrawerSheetState {
     pub viewport_width_px: u32,
     pub left_sheet_open: bool,
+    pub left_sidebar_collapsed: bool,
     pub drawer_open: bool,
     pub drawer_fullscreen: bool,
     pub drawer_kind: DrawerKind,
@@ -72,11 +76,11 @@ pub struct DrawerSheetState {
 
 impl DrawerSheetState {
     pub fn new(viewport_width_px: u32) -> Self {
-        let auto_open_right = viewport_width_px >= DESKTOP_THREE_COL_BREAKPOINT_PX;
         Self {
             viewport_width_px,
             left_sheet_open: false,
-            drawer_open: auto_open_right,
+            left_sidebar_collapsed: false,
+            drawer_open: false,
             drawer_fullscreen: false,
             drawer_kind: if viewport_width_px >= DESKTOP_DOCK_BREAKPOINT_PX {
                 DrawerKind::ProjectOrGlobalPanel
@@ -102,9 +106,14 @@ impl DrawerSheetState {
     }
 
     pub fn toggle_left_space_sheet(&mut self) {
-        self.left_sheet_open = !self.left_sheet_open;
-        if self.left_sheet_open && self.viewport_width_px < DESKTOP_DOCK_BREAKPOINT_PX {
-            self.drawer_open = false;
+        if self.viewport_width_px >= DESKTOP_DOCK_BREAKPOINT_PX {
+            self.left_sidebar_collapsed = !self.left_sidebar_collapsed;
+            self.left_sheet_open = false;
+        } else {
+            self.left_sheet_open = !self.left_sheet_open;
+            if self.left_sheet_open {
+                self.drawer_open = false;
+            }
         }
     }
 
@@ -119,8 +128,8 @@ impl DrawerSheetState {
         if self.viewport_width_px >= DESKTOP_THREE_COL_BREAKPOINT_PX {
             ShellProjection {
                 form_factor: ShellFormFactor::DesktopDockedSplit,
-                show_top_left_trigger: false,
-                left_space_docked: true,
+                show_top_left_trigger: self.left_sidebar_collapsed,
+                left_space_docked: !self.left_sidebar_collapsed,
                 left_sheet_overlay_open: false,
                 right_drawer_docked: self.drawer_open,
                 right_drawer_overlay_open: false,
@@ -130,8 +139,8 @@ impl DrawerSheetState {
         } else if self.viewport_width_px >= DESKTOP_DOCK_BREAKPOINT_PX {
             ShellProjection {
                 form_factor: ShellFormFactor::DesktopDockedSplit,
-                show_top_left_trigger: false,
-                left_space_docked: true,
+                show_top_left_trigger: self.left_sidebar_collapsed,
+                left_space_docked: !self.left_sidebar_collapsed,
                 left_sheet_overlay_open: false,
                 right_drawer_docked: false,
                 right_drawer_overlay_open: self.drawer_open,
@@ -159,6 +168,11 @@ mod tests {
 
     #[test]
     fn projects_mobile_medium_desktop_overlay_and_widescreen_docked_columns() {
+        let desktop_boot = DrawerSheetState::new(1440);
+        assert!(!desktop_boot.drawer_open);
+        assert!(!desktop_boot.project().right_drawer_docked);
+        assert!(desktop_boot.project().left_space_docked);
+
         let mut mobile = DrawerSheetState::new(392);
         assert_eq!(mobile.project().form_factor, ShellFormFactor::MobileFourCorner);
         assert!(!mobile.project().bottom_drawer_sheet_open);
@@ -179,7 +193,7 @@ mod tests {
         assert!(!med.right_drawer_docked);
         assert!(med.right_drawer_overlay_open);
 
-        // Widescreen desktop (1440px): both left space and right drawer dock cleanly
+        // Widescreen desktop (1440px): both left space and right drawer dock cleanly when opened
         mobile.viewport_width_px = 1440;
         let dp = mobile.project();
         assert_eq!(dp.form_factor, ShellFormFactor::DesktopDockedSplit);

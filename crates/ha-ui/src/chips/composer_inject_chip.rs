@@ -122,7 +122,6 @@ pub struct ComposerDockViewModel<'a> {
     pub active_session_label: String,
     pub drill_owner_session: Option<&'a str>,
     pub drill_owner_label: Option<String>,
-    pub active_scope_label: String,
     pub draft: &'a str,
     pub slash_menu_open: bool,
     pub skill_menu_open: bool,
@@ -137,20 +136,16 @@ pub struct ComposerDockViewModel<'a> {
     pub target_ref: Option<&'a TargetTaskRef>,
     pub context_pct: u64,
     pub busy_input_mode: &'a str,
+    pub active_provider: &'a str,
+    pub active_model: &'a str,
+    pub project_override_enabled: bool,
+    pub has_project_scope: bool,
+    pub turbo_enabled: bool,
+    pub allowed_paths_count: usize,
 }
 
 fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>, String> {
     let active_session_label = store.session_display_label(&store.active_agent_key);
-    let active_scope_label = mux::priority_mux_owned(
-        [
-            (store.scene == PrimaryScene::CeoOriginHome, format!("主页 · {active_session_label}")),
-            (
-                store.scene == PrimaryScene::ProjectExplicitSession,
-                active_session_label.clone(),
-            ),
-        ],
-        "任务详情只读视图".to_string(),
-    );
     let drill_owner_session = mux::mux2_lazy(
         store.scene == PrimaryScene::ImplicitReadonlyDrill,
         store,
@@ -184,12 +179,13 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
             (u64::from(store.provider_model.context_used_tokens) * 100 / u64::from(limit)).min(100)
         },
     );
+    let has_project_scope =
+        store.resolve_active_provider_scope() == crate::store::UiV2ProviderScope::Project;
     Ok(ComposerDockViewModel {
         scene: store.scene,
         active_session_label,
         drill_owner_session,
         drill_owner_label,
-        active_scope_label,
         draft: &store.composer_draft,
         slash_menu_open: store.slash_menu_open,
         skill_menu_open: store.skill_menu_open,
@@ -204,6 +200,12 @@ fn project_composer_vm(store: &UiV2AppStore) -> Result<ComposerDockViewModel<'_>
         target_ref: store.target_task_ref.as_ref(),
         context_pct,
         busy_input_mode: &store.busy_input_mode,
+        active_provider: &store.provider_model.active_provider,
+        active_model: &store.provider_model.active_model,
+        project_override_enabled: store.provider_model.project_override_enabled,
+        has_project_scope,
+        turbo_enabled: store.provider_model.turbo_enabled,
+        allowed_paths_count: store.allowed_paths.len(),
     })
 }
 
@@ -266,20 +268,10 @@ fn emit_composer_input_bar(vm: &ComposerDockViewModel<'_>) -> String {
         DotSemantic::Normal,
         DotSemantic::None,
     );
-    let inject_title = mux::mux2_owned(
-        vm.selected_mcp_servers.is_empty(),
-        format!("多模态图片、按需 MCP 与模型上下文 ({}%)", vm.context_pct),
-        format!(
-            "多模态图片、MCP ({} 项已选) 与模型上下文 ({}%)",
-            vm.selected_mcp_servers.len(),
-            vm.context_pct
-        ),
-    );
     let alt = lookup_v2_busy_secondary_action(vm.busy_input_mode);
     let send_title = alt.send_title;
     format!(
-        r#"<div class="composer-pill-bar" style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:24px;background:#161616;border:1px solid rgba(255,255,255,0.11);"><button type="button" class="corner-circle-btn" data-route="nav.composer_inject" title="{}" aria-label="展开多模态、按需 MCP 与模型注入">＋</button><input type="text" id="ha-composer-input" class="composer-text-input" value="{}" placeholder="{}" autocomplete="off" style="flex:1;min-width:0;background:transparent;border:none;color:#ffffff;font-size:14px;outline:none;" /><button type="button" class="corner-circle-btn" data-ui-act="toggle-voice" aria-label="语音输入">{}</button><button type="button" class="composer-alt-mode-btn" data-ui-act="{}" title="{}" aria-label="{}">{}</button><button type="button" class="corner-circle-btn is-send" data-ui-act="submit-prompt" title="{}" style="background:#ffffff;color:#000000;font-weight:700;" aria-label="发送">↑</button></div>"#,
-        escape_html(&inject_title),
+        r#"<div class="composer-pill-bar" style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:24px;background:#161616;border:1px solid rgba(255,255,255,0.11);"><button type="button" class="corner-circle-btn" data-bridge-pick="pick_photo" title="添加图片或粘贴截图" aria-label="添加图片">＋</button><input type="text" id="ha-composer-input" class="composer-text-input" value="{}" placeholder="{}" autocomplete="off" style="flex:1;min-width:0;background:transparent;border:none;color:#ffffff;font-size:14px;outline:none;" /><button type="button" class="corner-circle-btn" data-bridge-pick="toggle_voice" data-ui-act="toggle-voice" aria-label="语音输入">{}</button><button type="button" class="composer-alt-mode-btn" data-ui-act="{}" title="{}" aria-label="{}">{}</button><button type="button" id="ha-composer-send" class="corner-circle-btn is-send" data-ui-act="submit-prompt" title="{}" style="background:#ffffff;color:#000000;font-weight:700;" aria-label="发送">↑</button></div>"#,
         escape_html(vm.draft),
         escape_html(&placeholder),
         render_icon_svg(IconId::VoiceWave, 16, voice_dot),
@@ -291,9 +283,57 @@ fn emit_composer_input_bar(vm: &ComposerDockViewModel<'_>) -> String {
     )
 }
 
+fn emit_composer_quick_toolbar(vm: &ComposerDockViewModel<'_>) -> String {
+    let img_lbl = mux::mux2_lazy(
+        vm.pending_image_count > 0,
+        vm.pending_image_count,
+        |n| format!("+图片 ({n})"),
+        |_| "+图片".to_string(),
+    );
+    let path_lbl = mux::mux2_lazy(
+        vm.allowed_paths_count > 0,
+        vm.allowed_paths_count,
+        |n| format!("目录 ({n})"),
+        |_| "目录".to_string(),
+    );
+    let model_lbl = format!("{} · {}", vm.active_provider, vm.active_model);
+    let mcp_lbl = mux::mux2_lazy(
+        vm.selected_mcp_servers.is_empty(),
+        vm.selected_mcp_servers.len(),
+        |_| "MCP".to_string(),
+        |n| format!("MCP · {n}"),
+    );
+    let mcp_cls = mux::mux2(vm.selected_mcp_servers.is_empty(), "", " is-active");
+    let proj_ov_btn = mux::mux2_lazy(
+        vm.has_project_scope,
+        vm.project_override_enabled,
+        |enabled| {
+            let cls = mux::mux2(enabled, " is-active", "");
+            let lbl = mux::mux2(enabled, "项目路由", "全局路由");
+            format!(
+                r#"<button type="button" class="v2-quick-pill{cls}" data-ui-act="toggle-project-override" title="切换当前项目独立模型路由 / 跟随全局默认">{lbl}</button>"#
+            )
+        },
+        |_| String::new(),
+    );
+    let turbo_cls = mux::mux2(vm.turbo_enabled, " is-active", "");
+    let turbo_lbl = mux::mux2(vm.turbo_enabled, "Turbo · 免审", "Turbo");
+    let is_queue = vm.busy_input_mode == "queue";
+    let next_busy = mux::mux2(is_queue, "steer", "queue");
+    let busy_lbl = mux::mux2(is_queue, "忙碌: Queue", "忙碌: Steer");
+    format!(
+        r#"<div class="v2-composer-quick-bar" aria-label="输入快捷工具栏"><button type="button" class="v2-quick-pill" data-bridge-pick="pick_photo" title="上传或粘贴截图">{}</button><button type="button" class="v2-quick-pill" data-ui-act="open-paths-modal" title="管理免审批授权目录">{}</button><button type="button" class="v2-quick-pill" data-open-drawer="model_picker" title="切换 Provider 与模型">{}</button>{proj_ov_btn}<button type="button" class="v2-quick-pill{mcp_cls}" data-open-drawer="mcp_picker" title="按需启用本轮 MCP 工具">{}</button><button type="button" class="v2-quick-pill" data-open-drawer="context" title="查看上下文窗口预算与 /compact">Ctx {}%</button><button type="button" class="v2-quick-pill{turbo_cls}" data-ui-act="toggle-turbo" title="切换 Turbo 免审批沙箱模式">{turbo_lbl}</button><button type="button" class="v2-quick-pill" data-bop="runtime:global:set_busy_input_mode" data-bop-arg1="{next_busy}" title="切换 Agent 忙碌时默认排队 (Queue) 或热转向 (Steer)">{busy_lbl}</button></div>"#,
+        escape_html(&img_lbl),
+        escape_html(&path_lbl),
+        escape_html(&model_lbl),
+        escape_html(&mcp_lbl),
+        vm.context_pct,
+    )
+}
+
 fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, String> {
-    let mut out = String::with_capacity(3800);
-    out.push_str(r#"<footer class="ha-composer-zone" aria-label="指令输入与四角底栏">"#);
+    let mut out = String::with_capacity(4200);
+    out.push_str(r#"<footer id="ha-composer-dock" class="ha-composer-zone" aria-label="指令输入与快捷控制栏">"#);
 
     let skill_scope_label = |scope: &str| {
         mux::priority_mux(
@@ -418,27 +458,13 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
         String::new,
     ));
 
-    out.push_str(&mux::mux2_owned(
+    out.push_str(&mux::mux2_lazy(
         vm.scene == PrimaryScene::ImplicitReadonlyDrill,
-        emit_composer_drill_lock(&vm),
-        emit_composer_input_bar(&vm),
+        &vm,
+        emit_composer_drill_lock,
+        |vm| format!("{}{}", emit_composer_input_bar(vm), emit_composer_quick_toolbar(vm)),
     ));
-
-    let home_active = mux::mux2(vm.scene == PrimaryScene::CeoOriginHome, " is-active", "");
-    out.push_str(&format!(
-        r#"<nav class="bottom-origin-dock" aria-label="底部三键空间导航" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding:2px 4px;"><button type="button" class="origin-dock-btn{home_active}" data-route="nav.home_ceo" title="回到默认主页 CEO">{}<span>CEO 主页</span></button><button type="button" class="scope-whisper-pill" data-route="nav.left_spaces" title="切换项目或会话"><span>{}</span></button><button type="button" class="origin-dock-btn" data-route="nav.bento_hub" title="打开工作台百宝箱">{}<span>面板</span></button></nav></footer>"#,
-        render_icon_svg(
-            IconId::CeoHome,
-            16,
-            mux::mux2(
-                vm.scene == PrimaryScene::CeoOriginHome,
-                DotSemantic::Normal,
-                DotSemantic::None,
-            )
-        ),
-        escape_html(&vm.active_scope_label),
-        render_icon_svg(IconId::BentoGrid, 16, DotSemantic::None)
-    ));
+    out.push_str("</footer>");
 
     Ok(out)
 }
@@ -583,6 +609,56 @@ fn emit_composer_inject_drawer_html(store: &UiV2AppStore) -> String {
     out
 }
 
+pub fn render_model_picker_drawer_chip(store: &UiV2AppStore) -> String {
+    let mut out = String::with_capacity(2400);
+    out.push_str(&render_sec_label("Provider · 模型路由选择", "Model"));
+    out.push_str(&render_provider_model_picker_with_pool(
+        &store.provider_model,
+        &store.provider_pool,
+        &store.provider_ui_picker_provider,
+        false,
+        true,
+    ));
+    out
+}
+
+pub fn render_mcp_picker_drawer_chip(store: &UiV2AppStore) -> String {
+    render_mcp_picker_chip(
+        &store.mcp_servers,
+        &store.mcp_candidates,
+        &store.selected_mcp_servers,
+        false,
+    )
+}
+
+pub fn render_allowed_paths_drawer_chip(store: &UiV2AppStore) -> String {
+    let mut out = String::with_capacity(1800);
+    out.push_str(&render_sec_label("免审批授权目录 (Allowed Paths)", "Sandbox"));
+    let primary = mux::mux2(
+        store.agent_primary_path.trim().is_empty(),
+        "默认当前项目工作区根目录",
+        store.agent_primary_path.as_str(),
+    );
+    let mut rows = vec![PlanarGroupRow::static_kv(
+        "主工作目录",
+        primary.to_string(),
+        DotSemantic::Normal,
+    )];
+    for p in &store.allowed_paths {
+        rows.push(PlanarGroupRow::interactive(
+            Some((IconId::ActFolder, DotSemantic::Normal)),
+            p.clone(),
+            Some("免审批读写已授权".to_string()),
+            "移除",
+            "data-bop",
+            format!("allowed_path:{}:remove", p),
+        ));
+    }
+    out.push_str(&render_planar_group_box(&rows));
+    out.push_str(r#"<div class="v2-ask-custom-row" style="margin-top:10px;"><input type="text" id="ha-allowed-path-input" class="v2-ask-custom-input" placeholder="输入需授权的绝对目录路径，例如 /Volumes/extension/docs …" autocomplete="off" /><button type="button" class="v2-ask-custom-send" data-ui-act="submit-allowed-path">添加授权</button></div>"#);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,7 +676,9 @@ mod tests {
         assert!(dock.contains("/compact"));
         assert!(dock.contains("合并 Steer (1)"));
         assert!(dock.contains("立即插队"));
-        assert!(dock.contains("CEO 主页"));
+        assert!(!dock.contains("class=\"bottom-origin-dock\""));
+        assert!(dock.contains("data-open-drawer=\"model_picker\""));
+        assert!(dock.contains("id=\"ha-composer-send\""));
 
         let drawer = render_composer_inject_drawer_chip(&store);
         assert!(drawer.contains("相册与截图直传"));

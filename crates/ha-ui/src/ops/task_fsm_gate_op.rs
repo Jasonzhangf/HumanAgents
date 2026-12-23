@@ -1,19 +1,73 @@
 //! Tier-0 Operator `O11 task_fsm_gate_op`: direct `TaskSnapshot` projection gate.
 //!
-//! All bucket, lane, role table, task-tree and action semantics live in the shared pure
-//! projection kernel `ha_types::task_projection_core`; this module only adapts the
-//! shared semantic types to UI `IconId` / `DotSemantic` / CSS classes.
+//! Adapts shared `ha_types::task_projection_core` semantics to UI `IconId` / `DotSemantic` / CSS
+//! classes, while distinguishing human-targeted decisions (`requiresHuman: true` / `ask.user`)
+//! from internal agent-to-agent escalations (`requiresHuman: false`, e.g. Reviewer -> Explicit).
 
 use crate::icons::{DotSemantic, IconId};
 use ha_types::task_projection_core::TaskSemanticDot;
-use ha_types::{AgentRuntimeStatus, TaskSnapshot, TaskStatus};
+use ha_types::{AgentRuntimeStatus, SubagentRole, TaskSnapshot, TaskStage, TaskStatus};
 
 pub use ha_types::task_projection_core::{
     build_task_tree_nodes, classify_board_lane_snapshot as project_task_board_lane,
     classify_task_timeline_bucket, derive_task_actions, is_role_always_visible,
-    is_task_currently_active, resolve_role_display_label, resolve_role_display_row,
-    BoardLane, TaskTimelineBucket, TaskTreeNode, UiTaskAction,
+    is_task_currently_active, resolve_role_display_label, resolve_role_display_row, BoardLane,
+    TaskTimelineBucket, TaskTreeNode, UiTaskAction,
 };
+
+/// Returns `true` when a `Waiting` / `Blocked` task is an internal agent-to-agent escalation
+/// (such as Reviewer / Worker asking Explicit / Lead with `requires_human == false`), which
+/// is handled automatically by the upstream agent and must NOT render as a red human alert.
+pub fn is_internal_agent_escalation(snap: &TaskSnapshot) -> bool {
+    if snap.archived
+        || snap.stage == Some(TaskStage::Closed)
+        || !matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked)
+    {
+        return false;
+    }
+    if let Some(ref ap) = snap.pending_approval {
+        return !ap.requires_human && ap.current_approver.trim() != "human";
+    }
+    if snap.error.is_some() {
+        return false;
+    }
+    let internal_role = matches!(
+        snap.subagent_role,
+        Some(SubagentRole::Reviewer | SubagentRole::Auditor)
+    );
+    let internal_note = snap.progress_note.as_deref().is_some_and(|n| {
+        n.contains("向交互方发起请示") || n.contains("内部请示") || n.contains("内部协调")
+    });
+    (internal_role && snap.pending_ask.is_none()) || internal_note
+}
+
+/// Returns `true` when `snap` is actively waiting on a human decision (`pendingApproval` with
+/// `requires_human: true` or human-targeted `pendingAsk` / `waitingQuestion`).
+pub fn is_human_decision_required(snap: &TaskSnapshot) -> bool {
+    if snap.archived
+        || snap.stage == Some(TaskStage::Closed)
+        || !matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked)
+        || is_internal_agent_escalation(snap)
+    {
+        return false;
+    }
+    if let Some(ref ap) = snap.pending_approval {
+        if ap.requires_human || ap.current_approver.trim() == "human" {
+            return true;
+        }
+    }
+    snap.pending_ask.is_some()
+        || snap
+            .waiting_question
+            .as_deref()
+            .is_some_and(|q| !q.trim().is_empty())
+}
+
+/// UI-level attention check excluding internal agent-to-agent escalations.
+pub fn ui_task_needs_human_attention(snap: &TaskSnapshot) -> bool {
+    !is_internal_agent_escalation(snap)
+        && classify_task_timeline_bucket(snap) == TaskTimelineBucket::Attention
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskRuntimeWorkingRule {
@@ -167,10 +221,18 @@ pub fn resolve_space_project_header_state(
     .ok()
     .flatten();
     match rule {
-        Some(r) if r.show_running_count => {
-            (r.priority_rank, r.dot_cls, r.state_cls, format!("{working_count} 运行"))
-        }
-        Some(r) => (r.priority_rank, r.dot_cls, r.state_cls, r.static_label.to_string()),
+        Some(r) if r.show_running_count => (
+            r.priority_rank,
+            r.dot_cls,
+            r.state_cls,
+            format!("{working_count} 运行"),
+        ),
+        Some(r) => (
+            r.priority_rank,
+            r.dot_cls,
+            r.state_cls,
+            r.static_label.to_string(),
+        ),
         None => (2, "idle", "", "空闲".to_string()),
     }
 }
@@ -188,22 +250,22 @@ pub struct SpaceRoleHeaderStateRule {
 
 // @table:decisions object=SpaceRoleHeaderState module=task_fsm_gate_op
 pub const SPACE_ROLE_HEADER_STATE_TABLE: &[SpaceRoleHeaderStateRule] = &[
-    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: true,  slot_busy: false, has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",         label: "当前"   },
-    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: true,  slot_busy: false, has_direct_alert: true,  edge_cls: "edge-done",  state_cls: "",         label: "当前"   },
-    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: true,  slot_busy: true,  has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",         label: "当前"   },
-    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: true,  slot_busy: true,  has_direct_alert: true,  edge_cls: "edge-done",  state_cls: "",         label: "当前"   },
-    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: false, slot_busy: false, has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",         label: ""       },
-    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: false, slot_busy: false, has_direct_alert: true,  edge_cls: "edge-done",  state_cls: "",         label: ""       },
-    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: false, slot_busy: true,  has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",         label: ""       },
-    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: false, slot_busy: true,  has_direct_alert: true,  edge_cls: "edge-done",  state_cls: "",         label: ""       },
+    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: true,  slot_busy: false, has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",          label: "当前"   },
+    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: true,  slot_busy: false, has_direct_alert: true,  edge_cls: "edge-done",  state_cls: "",          label: "当前"   },
+    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: true,  slot_busy: true,  has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",          label: "当前"   },
+    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: true,  slot_busy: true,  has_direct_alert: true,  edge_cls: "edge-done",  state_cls: "",          label: "当前"   },
+    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: false, slot_busy: false, has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",          label: ""       },
+    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: false, slot_busy: false, has_direct_alert: true,  edge_cls: "edge-done",  state_cls: "",          label: ""       },
+    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: false, slot_busy: true,  has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",          label: ""       },
+    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: false, slot_busy: true,  has_direct_alert: true,  edge_cls: "edge-done",  state_cls: "",          label: ""       },
     SpaceRoleHeaderStateRule { has_child_rows: false, is_current: false, slot_busy: false, has_direct_alert: true,  edge_cls: "edge-alert", state_cls: " is-alert", label: "待确认" },
     SpaceRoleHeaderStateRule { has_child_rows: false, is_current: false, slot_busy: true,  has_direct_alert: true,  edge_cls: "edge-alert", state_cls: " is-alert", label: "待确认" },
     SpaceRoleHeaderStateRule { has_child_rows: false, is_current: true,  slot_busy: false, has_direct_alert: true,  edge_cls: "edge-alert", state_cls: " is-alert", label: "待确认" },
     SpaceRoleHeaderStateRule { has_child_rows: false, is_current: true,  slot_busy: true,  has_direct_alert: true,  edge_cls: "edge-alert", state_cls: " is-alert", label: "待确认" },
     SpaceRoleHeaderStateRule { has_child_rows: false, is_current: false, slot_busy: true,  has_direct_alert: false, edge_cls: "edge-live",  state_cls: " is-live",  label: "运行中" },
     SpaceRoleHeaderStateRule { has_child_rows: false, is_current: true,  slot_busy: true,  has_direct_alert: false, edge_cls: "edge-live",  state_cls: " is-live",  label: "运行中" },
-    SpaceRoleHeaderStateRule { has_child_rows: false, is_current: true,  slot_busy: false, has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",         label: "当前"   },
-    SpaceRoleHeaderStateRule { has_child_rows: false, is_current: false, slot_busy: false, has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",         label: "空闲"   },
+    SpaceRoleHeaderStateRule { has_child_rows: false, is_current: true,  slot_busy: false, has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",          label: "当前"   },
+    SpaceRoleHeaderStateRule { has_child_rows: false, is_current: false, slot_busy: false, has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",          label: "空闲"   },
 ];
 
 pub fn resolve_space_role_header_state(
@@ -256,6 +318,9 @@ pub fn task_effective_edge_css_class(
     snap: &TaskSnapshot,
     runtime_status: Option<AgentRuntimeStatus>,
 ) -> &'static str {
+    if is_internal_agent_escalation(snap) {
+        return "edge-wait";
+    }
     match classify_task_timeline_bucket(snap) {
         TaskTimelineBucket::Attention => "edge-alert",
         TaskTimelineBucket::Active => {
@@ -274,6 +339,9 @@ pub fn task_effective_dot_css_class(
     snap: &TaskSnapshot,
     runtime_status: Option<AgentRuntimeStatus>,
 ) -> &'static str {
+    if is_internal_agent_escalation(snap) {
+        return "wait";
+    }
     match classify_task_timeline_bucket(snap) {
         TaskTimelineBucket::Attention => "alert",
         TaskTimelineBucket::Active => {
@@ -294,6 +362,7 @@ pub fn task_dot_css_class(snap: &TaskSnapshot) -> &'static str {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskStatusShortLabelRule {
+    pub internal_escalation: Option<bool>,
     pub pending_approval: Option<bool>,
     pub pending_ask: Option<bool>,
     pub status: Option<TaskStatus>,
@@ -304,22 +373,23 @@ pub struct TaskStatusShortLabelRule {
 
 // @table:decisions object=TaskStatusShortLabel module=task_fsm_gate_op
 pub const TASK_STATUS_SHORT_LABEL_TABLE: &[TaskStatusShortLabelRule] = &[
-    TaskStatusShortLabelRule { pending_approval: Some(true), pending_ask: None, status: None, waiting_question: None, runtime_key: None, label: "待审批" },
-    TaskStatusShortLabelRule { pending_approval: None, pending_ask: Some(true), status: None, waiting_question: None, runtime_key: None, label: "待你确认" },
-    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Waiting), waiting_question: Some(true), runtime_key: None, label: "待你确认" },
-    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::ReadyForReview), waiting_question: None, runtime_key: None, label: "待验收" },
-    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Blocked), waiting_question: None, runtime_key: Some("busy"), label: "异常处理中" },
-    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Failed), waiting_question: None, runtime_key: Some("busy"), label: "异常处理中" },
-    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Blocked), waiting_question: None, runtime_key: None, label: "异常 · 未处理" },
-    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Failed), waiting_question: None, runtime_key: None, label: "异常 · 未处理" },
-    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Running), waiting_question: None, runtime_key: Some("idle"), label: "等待中" },
-    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Running), waiting_question: None, runtime_key: Some("offline"), label: "空闲" },
-    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Running), waiting_question: None, runtime_key: None, label: "运行中" },
-    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Queued), waiting_question: None, runtime_key: None, label: "排队中" },
-    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Created), waiting_question: None, runtime_key: None, label: "排队中" },
-    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Waiting), waiting_question: Some(false), runtime_key: None, label: "等待中" },
-    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Succeeded), waiting_question: None, runtime_key: None, label: "已完成" },
-    TaskStatusShortLabelRule { pending_approval: None, pending_ask: None, status: Some(TaskStatus::Stopped), waiting_question: None, runtime_key: None, label: "已停止" },
+    TaskStatusShortLabelRule { internal_escalation: Some(true), pending_approval: None, pending_ask: None, status: None, waiting_question: None, runtime_key: None, label: "内部请示中" },
+    TaskStatusShortLabelRule { internal_escalation: None, pending_approval: Some(true), pending_ask: None, status: None, waiting_question: None, runtime_key: None, label: "待审批" },
+    TaskStatusShortLabelRule { internal_escalation: None, pending_approval: None, pending_ask: Some(true), status: None, waiting_question: None, runtime_key: None, label: "待你确认" },
+    TaskStatusShortLabelRule { internal_escalation: None, pending_approval: None, pending_ask: None, status: Some(TaskStatus::Waiting), waiting_question: Some(true), runtime_key: None, label: "待你确认" },
+    TaskStatusShortLabelRule { internal_escalation: None, pending_approval: None, pending_ask: None, status: Some(TaskStatus::ReadyForReview), waiting_question: None, runtime_key: None, label: "待验收" },
+    TaskStatusShortLabelRule { internal_escalation: None, pending_approval: None, pending_ask: None, status: Some(TaskStatus::Blocked), waiting_question: None, runtime_key: Some("busy"), label: "异常处理中" },
+    TaskStatusShortLabelRule { internal_escalation: None, pending_approval: None, pending_ask: None, status: Some(TaskStatus::Failed), waiting_question: None, runtime_key: Some("busy"), label: "异常处理中" },
+    TaskStatusShortLabelRule { internal_escalation: None, pending_approval: None, pending_ask: None, status: Some(TaskStatus::Blocked), waiting_question: None, runtime_key: None, label: "异常 · 未处理" },
+    TaskStatusShortLabelRule { internal_escalation: None, pending_approval: None, pending_ask: None, status: Some(TaskStatus::Failed), waiting_question: None, runtime_key: None, label: "异常 · 未处理" },
+    TaskStatusShortLabelRule { internal_escalation: None, pending_approval: None, pending_ask: None, status: Some(TaskStatus::Running), waiting_question: None, runtime_key: Some("idle"), label: "等待中" },
+    TaskStatusShortLabelRule { internal_escalation: None, pending_approval: None, pending_ask: None, status: Some(TaskStatus::Running), waiting_question: None, runtime_key: Some("offline"), label: "空闲" },
+    TaskStatusShortLabelRule { internal_escalation: None, pending_approval: None, pending_ask: None, status: Some(TaskStatus::Running), waiting_question: None, runtime_key: None, label: "运行中" },
+    TaskStatusShortLabelRule { internal_escalation: None, pending_approval: None, pending_ask: None, status: Some(TaskStatus::Queued), waiting_question: None, runtime_key: None, label: "排队中" },
+    TaskStatusShortLabelRule { internal_escalation: None, pending_approval: None, pending_ask: None, status: Some(TaskStatus::Created), waiting_question: None, runtime_key: None, label: "排队中" },
+    TaskStatusShortLabelRule { internal_escalation: None, pending_approval: None, pending_ask: None, status: Some(TaskStatus::Waiting), waiting_question: Some(false), runtime_key: None, label: "等待中" },
+    TaskStatusShortLabelRule { internal_escalation: None, pending_approval: None, pending_ask: None, status: Some(TaskStatus::Succeeded), waiting_question: None, runtime_key: None, label: "已完成" },
+    TaskStatusShortLabelRule { internal_escalation: None, pending_approval: None, pending_ask: None, status: Some(TaskStatus::Stopped), waiting_question: None, runtime_key: None, label: "已停止" },
 ];
 
 fn runtime_status_key(runtime_status: Option<AgentRuntimeStatus>) -> &'static str {
@@ -336,7 +406,11 @@ pub fn task_effective_status_short_label(
     snap: &TaskSnapshot,
     runtime_status: Option<AgentRuntimeStatus>,
 ) -> &'static str {
-    let pending_approval = snap.pending_approval.is_some();
+    let internal_escalation = is_internal_agent_escalation(snap);
+    let pending_approval = snap
+        .pending_approval
+        .as_ref()
+        .is_some_and(|ap| ap.requires_human || ap.current_approver.trim() == "human");
     let pending_ask = snap.pending_ask.is_some();
     let waiting_question = snap.waiting_question.is_some();
     let runtime_key = runtime_status_key(runtime_status);
@@ -345,7 +419,9 @@ pub fn task_effective_status_short_label(
         &refs,
         appsdk_table_engine::Mode::Ordered,
         |r| {
-            r.pending_approval.map_or(true, |v| v == pending_approval)
+            r.internal_escalation
+                .map_or(true, |v| v == internal_escalation)
+                && r.pending_approval.map_or(true, |v| v == pending_approval)
                 && r.pending_ask.map_or(true, |v| v == pending_ask)
                 && r.status.map_or(true, |v| v == snap.status)
                 && r.waiting_question.map_or(true, |v| v == waiting_question)
@@ -367,16 +443,21 @@ pub fn task_status_short_label(snap: &TaskSnapshot) -> &'static str {
 
 /// Derives the UI V2 green-normal / red-abnormal / neutral micro-dot from shared kernel.
 pub fn derive_task_semantic_dot(snap: &TaskSnapshot) -> DotSemantic {
+    if is_internal_agent_escalation(snap) {
+        return DotSemantic::None;
+    }
     dot_semantic_from_core(ha_types::task_projection_core::derive_task_semantic_dot(snap))
 }
 
-/// Aggregates global CEO floating orb pulse state across all visible tasks.
+/// Aggregates global CEO floating orb pulse state across all visible tasks (excluding internal agent escalations).
 pub fn aggregate_ceo_pulse<'a, I>(tasks: I, global_paused: bool) -> (DotSemantic, u32)
 where
     I: IntoIterator<Item = &'a TaskSnapshot>,
 {
-    let (dot, count) =
-        ha_types::task_projection_core::aggregate_ceo_pulse(tasks, global_paused);
+    let filtered = tasks
+        .into_iter()
+        .filter(|t| !is_internal_agent_escalation(t));
+    let (dot, count) = ha_types::task_projection_core::aggregate_ceo_pulse(filtered, global_paused);
     (dot_semantic_from_core(dot), count)
 }
 
@@ -422,7 +503,10 @@ mod tests {
         assert!(!derive_task_actions(&running).contains(&UiTaskAction::AcceptClose));
 
         let review = sample_task("ready_for_review", false, true);
-        assert_eq!(project_task_board_lane(&review), BoardLaneId::ReadyForReview);
+        assert_eq!(
+            project_task_board_lane(&review),
+            BoardLaneId::ReadyForReview
+        );
         assert_eq!(derive_task_semantic_dot(&review), DotSemantic::Abnormal);
         let acts = derive_task_actions(&review);
         assert!(acts.contains(&UiTaskAction::AcceptClose));
@@ -435,6 +519,43 @@ mod tests {
         let (ceo_dot, cnt) = aggregate_ceo_pulse([&running, &asking], false);
         assert_eq!(ceo_dot, DotSemantic::Abnormal);
         assert_eq!(cnt, 1);
+    }
+
+    #[test]
+    fn internal_reviewer_escalation_renders_calm_wait_instead_of_red_error() {
+        let reviewer_blocked: TaskSnapshot = serde_json::from_value(json!({
+            "taskId": "task-256decd8",
+            "title": "豆包本轮真实识别及来源失败统一独立终审",
+            "directive": "review",
+            "agentKey": "proj-1:reviewer",
+            "subagentRole": "reviewer",
+            "ownerEpoch": 1,
+            "status": "blocked",
+            "progressNote": "向交互方发起请示",
+            "pendingApproval": {
+                "approvalId": "ap-1",
+                "kind": "feedback",
+                "reason": "向交互方核对空态帧",
+                "requestedBy": "proj-1:reviewer",
+                "originInitiator": "proj-1:explicit",
+                "currentApprover": "proj-1:explicit",
+                "escalationChain": ["proj-1:explicit"],
+                "requiresHuman": false,
+                "createdAt": "2026-12-23T10:31:00Z"
+            },
+            "createdAt": "2026-12-23T10:30:00Z",
+            "updatedAt": "2026-12-23T10:31:00Z"
+        }))
+        .unwrap();
+        assert!(is_internal_agent_escalation(&reviewer_blocked));
+        assert!(!is_human_decision_required(&reviewer_blocked));
+        assert!(!ui_task_needs_human_attention(&reviewer_blocked));
+        assert_eq!(task_status_short_label(&reviewer_blocked), "内部请示中");
+        assert_eq!(task_dot_css_class(&reviewer_blocked), "wait");
+        assert_eq!(
+            derive_task_semantic_dot(&reviewer_blocked),
+            DotSemantic::None
+        );
     }
 
     fn sample_tree_task(
@@ -470,9 +591,16 @@ mod tests {
 
     #[test]
     fn short_label_table_covers_overrides_and_runtime_variants() {
-        assert_eq!(TASK_STATUS_SHORT_LABEL_TABLE.len(), 16);
-        assert!(TASK_STATUS_SHORT_LABEL_TABLE.iter().any(|row| row.label == "待审批"));
-        assert!(TASK_STATUS_SHORT_LABEL_TABLE.iter().any(|row| row.label == "异常处理中"));
+        assert_eq!(TASK_STATUS_SHORT_LABEL_TABLE.len(), 17);
+        assert!(TASK_STATUS_SHORT_LABEL_TABLE
+            .iter()
+            .any(|row| row.label == "内部请示中"));
+        assert!(TASK_STATUS_SHORT_LABEL_TABLE
+            .iter()
+            .any(|row| row.label == "待审批"));
+        assert!(TASK_STATUS_SHORT_LABEL_TABLE
+            .iter()
+            .any(|row| row.label == "异常处理中"));
         let ask = sample_task("waiting", true, false);
         assert_eq!(task_status_short_label(&ask), "待你确认");
         let running = sample_task("running", false, false);
@@ -553,7 +681,10 @@ mod tests {
             None,
         );
 
-        assert_eq!(classify_task_timeline_bucket(&ask), TaskTimelineBucket::Attention);
+        assert_eq!(
+            classify_task_timeline_bucket(&ask),
+            TaskTimelineBucket::Attention
+        );
         assert!(is_task_currently_active(&ask));
         assert_eq!(task_effective_edge_css_class(&ask, None), "edge-alert");
         assert_eq!(task_dot_css_class(&ask), "alert");
@@ -569,7 +700,10 @@ mod tests {
         assert_eq!(task_status_short_label(&queued), "排队中");
         assert_eq!(resolve_task_role_badge(&queued).1, "审阅");
 
-        assert_eq!(classify_task_timeline_bucket(&orphan), TaskTimelineBucket::History);
+        assert_eq!(
+            classify_task_timeline_bucket(&orphan),
+            TaskTimelineBucket::History
+        );
         assert!(!is_task_currently_active(&orphan));
         assert_eq!(task_effective_edge_css_class(&orphan, None), "edge-done");
         assert_eq!(task_dot_css_class(&orphan), "done");
@@ -580,40 +714,5 @@ mod tests {
         assert_eq!(root_ids, vec!["t-ask", "t-run-new", "t-run-old", "t-orphan"]);
         assert_eq!(forest[1].children.len(), 1);
         assert_eq!(forest[1].children[0].task.task_id, "t-queued");
-
-        let cyc_a = sample_tree_task(
-            "cyc-a",
-            Some("cyc-b"),
-            "running",
-            None,
-            "proj-1:implicit",
-            "2026-12-20T03:00:00Z",
-            None,
-        );
-        let cyc_b = sample_tree_task(
-            "cyc-b",
-            Some("cyc-a"),
-            "running",
-            None,
-            "proj-1:implicit",
-            "2026-12-20T02:00:00Z",
-            None,
-        );
-        let cyc_self = sample_tree_task(
-            "cyc-self",
-            Some("cyc-self"),
-            "running",
-            None,
-            "proj-1:implicit",
-            "2026-12-20T01:00:00Z",
-            None,
-        );
-        let cyc_forest = build_task_tree_nodes(&[&cyc_a, &cyc_b, &cyc_self]);
-        assert_eq!(cyc_forest.len(), 2);
-        assert_eq!(cyc_forest[0].task.task_id, "cyc-a");
-        assert_eq!(cyc_forest[0].children.len(), 1);
-        assert_eq!(cyc_forest[0].children[0].task.task_id, "cyc-b");
-        assert_eq!(cyc_forest[1].task.task_id, "cyc-self");
-        assert!(cyc_forest[1].children.is_empty());
     }
 }

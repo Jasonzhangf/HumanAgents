@@ -44,11 +44,140 @@ pub(crate) fn parse_task_status_str(raw: &str) -> TaskStatus {
 
 pub(crate) fn parse_subagent_role_str(raw: &str) -> Option<SubagentRole> {
     let key = raw.trim().to_ascii_lowercase();
-    let keys = ["worker", "reviewer", "auditor"];
-    let values = [SubagentRole::Worker, SubagentRole::Reviewer, SubagentRole::Auditor];
+    let keys = ["worker", "planner", "reviewer", "auditor", "tech_master", "techmaster"];
+    let values = [
+        SubagentRole::Worker,
+        SubagentRole::Worker,
+        SubagentRole::Reviewer,
+        SubagentRole::Auditor,
+        SubagentRole::TechMaster,
+        SubagentRole::TechMaster,
+    ];
     keys.iter()
         .position(|k| *k == key.as_str())
         .and_then(|i| values.get(i).copied())
+}
+
+pub(crate) fn parse_task_stage_str(raw: &str) -> Option<ha_types::TaskStage> {
+    let key = raw.trim().to_ascii_lowercase();
+    let keys = [
+        "dispatching",
+        "executing",
+        "in_progress",
+        "waiting_user",
+        "waitinguser",
+        "blocked_escalated",
+        "blockedescalated",
+        "ready_for_review",
+        "readyforreview",
+        "closed",
+    ];
+    let values = [
+        ha_types::TaskStage::Dispatching,
+        ha_types::TaskStage::Executing,
+        ha_types::TaskStage::Executing,
+        ha_types::TaskStage::WaitingUser,
+        ha_types::TaskStage::WaitingUser,
+        ha_types::TaskStage::BlockedEscalated,
+        ha_types::TaskStage::BlockedEscalated,
+        ha_types::TaskStage::ReadyForReview,
+        ha_types::TaskStage::ReadyForReview,
+        ha_types::TaskStage::Closed,
+    ];
+    keys.iter()
+        .position(|k| *k == key.as_str())
+        .and_then(|i| values.get(i).copied())
+}
+
+pub(crate) fn parse_pending_ask_value(v: &Value) -> Option<ha_types::PendingAsk> {
+    let pa = v.get("pendingAsk").or_else(|| v.get("pending_ask"))?;
+    let question = str_or(pa, "question", "title")?.to_string();
+    let asked_by = str_or(pa, "askedBy", "asked_by").map(str::to_string);
+    let multi_select = pa
+        .get("multiSelect")
+        .or_else(|| pa.get("multi_select"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let options = pa
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|opt| {
+                    opt.as_str()
+                        .or_else(|| str_or(opt, "label", "value"))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| ha_types::AskOption {
+                            label: s.to_string(),
+                        })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(ha_types::PendingAsk {
+        question,
+        options,
+        asked_by,
+        multi_select,
+    })
+}
+
+pub(crate) fn parse_pending_approval_value(v: &Value) -> Option<ha_types::PendingApproval> {
+    let ap = v
+        .get("pendingApproval")
+        .or_else(|| v.get("pending_approval"))?;
+    let approval_id = str_or(ap, "approvalId", "approval_id")
+        .unwrap_or("ap")
+        .to_string();
+    let kind_raw = str_or(ap, "kind", "approvalKind")
+        .unwrap_or("permission")
+        .to_ascii_lowercase();
+    let kind = mux2_lazy(
+        kind_raw == "feedback",
+        || ha_types::ApprovalKind::Feedback,
+        || ha_types::ApprovalKind::Permission,
+    );
+    let reason = str_or(ap, "reason", "title").unwrap_or("").to_string();
+    let requested_by = str_or(ap, "requestedBy", "requested_by")
+        .unwrap_or("")
+        .to_string();
+    let origin_initiator = str_or(ap, "originInitiator", "origin_initiator")
+        .unwrap_or(&requested_by)
+        .to_string();
+    let current_approver = str_or(ap, "currentApprover", "current_approver")
+        .unwrap_or("")
+        .to_string();
+    let escalation_chain = ap
+        .get("escalationChain")
+        .or_else(|| ap.get("escalation_chain"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let requires_human = ap
+        .get("requiresHuman")
+        .or_else(|| ap.get("requires_human"))
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| current_approver == "human");
+    let created_at = str_or(ap, "createdAt", "created_at")
+        .unwrap_or("")
+        .to_string();
+    Some(ha_types::PendingApproval {
+        approval_id,
+        kind,
+        reason,
+        requested_by,
+        origin_initiator,
+        current_approver,
+        escalation_chain,
+        requires_human,
+        blocked_capability: None,
+        created_at,
+    })
 }
 
 pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot> {
@@ -143,13 +272,13 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
         requires_manager_acceptance,
         accounted_delivery_sources: Vec::new(),
         consumed_delivery_ids: Vec::new(),
-        creator_id: None,
-        manager_id: None,
-        leader_agent_key: None,
+        creator_id: str_or(v, "creatorId", "creator_id").map(str::to_string),
+        manager_id: str_or(v, "managerId", "manager_id").map(str::to_string),
+        leader_agent_key: str_or(v, "leaderAgentKey", "leader_agent_key").map(str::to_string),
         current_owner: str_or(v, "currentOwner", "current_owner").map(str::to_string),
         proxy_agent: None,
         owner_epoch,
-        stage: None,
+        stage: str_or(v, "stage", "stage").and_then(parse_task_stage_str),
         resume_checkpoint_id: None,
         participants: Vec::new(),
         progress_note: str_or(v, "progressNote", "progress_note").map(str::to_string),
@@ -191,11 +320,17 @@ pub(crate) fn project_task_snapshot_value(outer: &Value) -> Option<TaskSnapshot>
         parent_branch_epoch: None,
         memory_scanned_at: None,
         memory_audit_source_task_ids: Vec::new(),
-        error: None,
+        error: v.get("error").and_then(|ev| {
+            str_or(ev, "message", "code").map(|msg| ha_types::TaskErrorInfo {
+                code: str_or(ev, "code", "code").unwrap_or("ERR").to_string(),
+                message: msg.to_string(),
+                retryable: ev.get("retryable").and_then(Value::as_bool).unwrap_or(false),
+            })
+        }),
         waiting_question,
         executor_notice: None,
-        pending_ask: None,
-        pending_approval: None,
+        pending_ask: parse_pending_ask_value(v),
+        pending_approval: parse_pending_approval_value(v),
         archived,
         plan_steps: Vec::new(),
         review_receipts,
@@ -413,6 +548,7 @@ pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
         .cloned()
         .collect();
     let task_rt = store.task_runtime_status.clone();
+    let all_approvals = store.synthesized_and_inbox_approvals();
     for proj in &mut store.projects {
         let mut running = 0u32;
         let mut alert_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -427,11 +563,11 @@ pub(crate) fn recompute_project_task_counts(store: &mut UiV2AppStore) {
                 task_rt.get(&t.task_id).copied(),
             ), || { running = running.saturating_add(1); });
             when(
-                crate::ops::classify_task_timeline_bucket(t) == crate::ops::TaskTimelineBucket::Attention,
+                crate::ops::ui_task_needs_human_attention(t),
                 || { alert_ids.insert(t.task_id.clone()); },
             );
         }
-        for ap in &store.approval_items {
+        for ap in &all_approvals {
             when(ap.project_id == proj.id
                 || (!proj.name.is_empty()
                     && (ap.project_name == proj.name || ap.project_id == proj.name)), || { alert_ids.insert(ap.id.clone()); });
@@ -657,6 +793,101 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
             }
         });
     }
+
+    on_some(val.get("projects").and_then(Value::as_array), |top_projs| {
+        for p in top_projs {
+            let id = p.get("id").and_then(Value::as_str).unwrap_or("").trim();
+            let already = id.is_empty() || next_projects.iter().any(|existing| existing.id == id);
+            let Some(()) = (!already).then_some(()) else { continue; };
+            let ws_id_ref = str_or(p, "workspaceId", "workspace_id").unwrap_or("");
+            let matched_ws = next_workspaces.iter().find(|w| w.id == ws_id_ref);
+            let ws_group_name = matched_ws
+                .map(|w| w.name.clone())
+                .unwrap_or_else(|| "默认工作区".to_string());
+            let fallback_cwd = matched_ws.map(|w| w.cwd.as_str()).unwrap_or("");
+            let raw_proj_name = p
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let clean_proj_name = raw_proj_name
+                .strip_suffix("项目")
+                .map(str::trim)
+                .unwrap_or(raw_proj_name);
+            let cwd = p
+                .get("cwd")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(fallback_cwd)
+                .to_string();
+            let cwd_basename = cwd
+                .rsplit(|c| c == '/' || c == '\\')
+                .find(|seg| !seg.is_empty())
+                .unwrap_or("");
+            let name = mux2_lazy(
+                !clean_proj_name.is_empty(),
+                || clean_proj_name.to_string(),
+                || {
+                    mux2_lazy(
+                        !cwd_basename.is_empty(),
+                        || cwd_basename.to_string(),
+                        || id.to_string(),
+                    )
+                },
+            );
+            let paused = p.get("paused").and_then(Value::as_bool).unwrap_or(false);
+            let high_concurrency = p
+                .get("highConcurrency")
+                .or_else(|| p.get("high_concurrency"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let max_concurrency = p
+                .get("maxConcurrency")
+                .or_else(|| p.get("max_concurrency"))
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(4);
+            let berserk_mode = p
+                .get("berserkMode")
+                .or_else(|| p.get("berserk_mode"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut agents = parse_agent_entries(id, p.get("agents"));
+            let explicit_agent_key = agents
+                .iter()
+                .find(|a| a.role == "explicit")
+                .map(|a| a.key.clone())
+                .unwrap_or_else(|| format!("{id}:explicit"));
+            when(agents.is_empty(), || {
+                agents.push(AgentSessionEntry {
+                    key: explicit_agent_key.clone(),
+                    role: "explicit".to_string(),
+                    name: "交互主 Agent".to_string(),
+                    project_id: id.to_string(),
+                });
+            });
+            let host_id = str_or(p, "machineId", "machineName")
+                .unwrap_or("local")
+                .to_string();
+            let is_local = host_id == "local" || host_id == store.conn.connected_host_id;
+            next_projects.push(WorkspaceProjectEntry {
+                id: id.to_string(),
+                name,
+                workspace_group: ws_group_name,
+                host_id,
+                cwd,
+                pinned: is_local,
+                paused,
+                high_concurrency,
+                max_concurrency,
+                berserk_mode,
+                running_count: 0,
+                alert_count: 0,
+                explicit_agent_key,
+                agents,
+            });
+        }
+    });
 
     store.workspaces = next_workspaces;
     store.projects = next_projects;
@@ -1090,125 +1321,182 @@ pub(crate) fn hydrate_patrol_jobs(store: &mut UiV2AppStore, val: &Value) {
     when(val.get("events").is_some(), || { super::hydrate_extras::hydrate_patrol_events(store, val); });
 }
 
+fn ingest_single_approval_item(
+    store: &mut UiV2AppStore,
+    items: &mut Vec<ApprovalInboxItem>,
+    it: &Value,
+    default_ticket_id: &str,
+    default_proj_id: &str,
+    default_proj_name: &str,
+    default_issued_by: &str,
+    default_origin: &str,
+) {
+    let task_id = str_or(it, "taskId", "task_id").unwrap_or("");
+    let is_internal_only = it.get("requiresHuman").and_then(Value::as_bool) == Some(false)
+        && str_or(it, "currentApprover", "current_approver").is_some_and(|ca| ca != "human");
+    let skip = task_id.is_empty()
+        || is_internal_only
+        || items.iter().any(|existing| existing.id == task_id);
+    when(!skip, || {
+        let ticket_id = str_or(it, "ticketKey", "ticketId")
+            .unwrap_or(default_ticket_id)
+            .to_string();
+        let proj_id = str_or(it, "projectId", "project_id")
+            .unwrap_or(default_proj_id)
+            .to_string();
+        let proj_name = str_or(it, "projectName", "project_name")
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                mux2_lazy(
+                    !default_proj_name.is_empty() && default_proj_name != default_proj_id,
+                    || default_proj_name.to_string(),
+                    || store.project_display_name(Some(&proj_id), str_or(it, "agentKey", "requestedBy")),
+                )
+            });
+        let issued_by = str_or(it, "issuedBy", "requestedBy")
+            .or_else(|| str_or(it, "agentKey", "agent_key"))
+            .unwrap_or(default_issued_by)
+            .to_string();
+        let origin_initiator = str_or(it, "originInitiator", "origin_initiator")
+            .unwrap_or_else(|| mux2_lazy(!default_origin.is_empty(), || default_origin, || issued_by.as_str()))
+            .to_string();
+        let is_ceo_initiated = ha_types::is_global_project(&proj_id);
+        let raw_kind = str_or(it, "kind", "approvalKind").unwrap_or("");
+        let kind_lbl = str_or(it, "kindLabel", "kind_label").unwrap_or_else(|| {
+            mux2_lazy(
+                raw_kind.eq_ignore_ascii_case("permission"),
+                || "权限审批",
+                || "待审批",
+            )
+        });
+        let reason = str_or(it, "reason", "question")
+            .or_else(|| str_or(it, "title", "directive"))
+            .unwrap_or(task_id)
+            .to_string();
+        let title = str_or(it, "title", "directive")
+            .map(str::to_string)
+            .unwrap_or_else(|| reason.clone());
+        let options: Vec<String> = it
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| {
+                        v.as_str()
+                            .or_else(|| str_or(v, "label", "value"))
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let hint = str_or(it, "requestedByLabel", "requested_by_label")
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                mux2_lazy(
+                    !issued_by.is_empty(),
+                    || store.session_display_label(&issued_by),
+                    || "待人工裁决".to_string(),
+                )
+            });
+        let multi_select = it
+            .get("multiSelect")
+            .or_else(|| it.get("multi_select"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let workspace_cwd = str_or(it, "workspaceCwd", "workspace_cwd")
+            .unwrap_or("")
+            .to_string();
+        store.approval_extra_meta.insert(
+            task_id.to_string(),
+            crate::store::ApprovalExtraMeta {
+                multi_select,
+                workspace_cwd,
+            },
+        );
+        on_some(
+            it.get("auditAdvice").or_else(|| it.get("audit_advice")),
+            |adv| {
+                let status = str_or(adv, "status", "state").unwrap_or("done").to_string();
+                let verdict = str_or(adv, "verdict", "decision").unwrap_or("").to_string();
+                let advice = str_or(adv, "advice", "summary")
+                    .or_else(|| str_or(adv, "reason", "message"))
+                    .unwrap_or("")
+                    .to_string();
+                when(!advice.is_empty() || status == "running", || {
+                    store.approval_audit_advice.insert(
+                        task_id.to_string(),
+                        crate::store::ApprovalAuditAdvice {
+                            status,
+                            verdict,
+                            advice,
+                        },
+                    );
+                });
+            },
+        );
+        items.push(ApprovalInboxItem {
+            id: task_id.to_string(),
+            ticket_id,
+            project_id: proj_id,
+            project_name: proj_name,
+            issued_by,
+            origin_initiator,
+            is_ceo_initiated,
+            kind_tag: format!("[{kind_lbl}]"),
+            title,
+            reason,
+            options,
+            reviewer_hint: hint,
+        });
+    });
+}
+
 pub(crate) fn hydrate_approvals_inbox(store: &mut UiV2AppStore, val: &Value) {
     let mut items = Vec::new();
     on_some(val.get("tickets").and_then(Value::as_array), |tickets| {
         for tkt in tickets {
-            let ticket_id = tkt
-                .get("ticketKey")
-                .and_then(Value::as_str)
-                .unwrap_or("TKT")
-                .to_string();
-            let tkt_proj_id = tkt
-                .get("projectId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("global");
-            let tkt_proj_name = tkt
-                .get("projectName")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(tkt_proj_id);
-            let tkt_issued_by = tkt
-                .get("issuedBy")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            let tkt_origin = tkt
-                .get("originInitiator")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
+            let ticket_id = str_or(tkt, "ticketKey", "ticketId").unwrap_or("TKT");
+            let tkt_proj_id = str_or(tkt, "projectId", "project_id").unwrap_or("global");
+            let tkt_proj_name = str_or(tkt, "projectName", "project_name").unwrap_or(tkt_proj_id);
+            let tkt_issued_by = str_or(tkt, "issuedBy", "requestedBy").unwrap_or("");
+            let tkt_origin = str_or(tkt, "originInitiator", "origin_initiator").unwrap_or("");
             on_some(tkt.get("items").and_then(Value::as_array), |sub_items| {
                 for it in sub_items {
-                    let task_id = it.get("taskId").and_then(Value::as_str).unwrap_or("").trim();
-                    let Some(()) = (!task_id.is_empty()).then_some(()) else { continue; };
-                    let proj_id = it
-                        .get("projectId")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(tkt_proj_id)
-                        .to_string();
-                    let proj_name = it
-                        .get("projectName")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(tkt_proj_name)
-                        .to_string();
-                    let issued_by = it
-                        .get("issuedBy")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(tkt_issued_by)
-                        .to_string();
-                    let origin_initiator = it
-                        .get("originInitiator")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(tkt_origin)
-                        .to_string();
-                    let is_ceo_initiated = ha_types::is_global_project(&proj_id);
-                    let kind_lbl = it
-                        .get("kindLabel")
-                        .and_then(Value::as_str)
-                        .unwrap_or("待审批");
-                    let reason = it
-                        .get("reason")
-                        .or_else(|| it.get("title"))
-                        .and_then(Value::as_str)
-                        .unwrap_or(task_id)
-                        .to_string();
-                    let title = it
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .unwrap_or_else(|| reason.clone());
-                    let options: Vec<String> = it
-                        .get("options")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|v| {
-                                    v.as_str()
-                                        .or_else(|| v.get("label").and_then(Value::as_str))
-                                        .map(str::trim)
-                                        .filter(|s| !s.is_empty())
-                                        .map(str::to_string)
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let hint = it
-                        .get("requestedByLabel")
-                        .and_then(Value::as_str)
-                        .unwrap_or("待人工裁决")
-                        .to_string();
-                    items.push(ApprovalInboxItem {
-                        id: task_id.to_string(),
-                        ticket_id: ticket_id.clone(),
-                        project_id: proj_id,
-                        project_name: proj_name,
-                        issued_by,
-                        origin_initiator,
-                        is_ceo_initiated,
-                        kind_tag: format!("[{kind_lbl}]"),
-                        title,
-                        reason,
-                        options,
-                        reviewer_hint: hint,
-                    });
+                    ingest_single_approval_item(
+                        store,
+                        &mut items,
+                        it,
+                        ticket_id,
+                        tkt_proj_id,
+                        tkt_proj_name,
+                        tkt_issued_by,
+                        tkt_origin,
+                    );
                 }
             });
         }
     });
+    on_some(
+        val.get("items")
+            .and_then(Value::as_array)
+            .or_else(|| val.as_array()),
+        |flat_items| {
+            for it in flat_items {
+                ingest_single_approval_item(
+                    store,
+                    &mut items,
+                    it,
+                    "LIVE",
+                    "global",
+                    "",
+                    "",
+                    "",
+                );
+            }
+        },
+    );
     let prev_ids: std::collections::HashSet<String> =
         store.approval_items.iter().map(|it| it.id.clone()).collect();
     let prev_selected: std::collections::HashSet<String> =

@@ -4,13 +4,13 @@
   "compatibleApiRange": ">=1.0.0 <2.0.0",
   "bundleAssets": {
     "index.html": {
-      "bytes": 63778
+      "bytes": 75683
     },
     "styles.css": {
-      "bytes": 54733
+      "bytes": 61221
     },
     "ha_ui.wasm": {
-      "bytes": 1346579
+      "bytes": 1047232
     }
   }
 }

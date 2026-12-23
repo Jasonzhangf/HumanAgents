@@ -15,9 +15,9 @@ use crate::chips::{
 use crate::icons::{lookup_icon_by_key, lookup_icon_glyph, render_icon_svg, DotSemantic, IconId};
 use crate::live_sync::{enable_live_sync_and_queue_hydration, parse_client_bootstrap_value};
 use crate::ops::{
-    classify_endpoint_profile, normalize_daemon_endpoint, BridgeCommand, ConnProfileKind, DomPatch,
-    DrawerKind, HostHttpEffect, HttpMethod, PrimaryScene, SettingsLayer, ShellFormFactor,
-    ShellProjection,
+    classify_endpoint_profile, normalize_daemon_endpoint, render_safe_markdown_html, BridgeCommand,
+    ConnProfileKind, DomPatch, DrawerKind, HostHttpEffect, HttpMethod, PrimaryScene, SettingsLayer,
+    ShellFormFactor, ShellProjection,
 };
 use crate::store::{UiV2Action, UiV2AppStore};
 use serde_json::Value;
@@ -106,6 +106,9 @@ fn drawer_kind_wire(k: DrawerKind) -> &'static str {
     match k {
         DrawerKind::BentoHub => "bento_hub",
         DrawerKind::ComposerInject => "composer_inject",
+        DrawerKind::ModelPicker => "model_picker",
+        DrawerKind::McpPicker => "mcp_picker",
+        DrawerKind::AllowedPaths => "allowed_paths",
         DrawerKind::CeoPulseApprovals => "ceo_pulse_approvals",
         DrawerKind::ContextLayers => "context_layers",
         DrawerKind::MediaPreview => "media_preview",
@@ -585,6 +588,21 @@ pub fn dispatch_ui_command_json(input_json: &str) -> String {
                         }
                     }
                     Err(err) => err_response(&rt.store, err),
+                }
+            }
+            "render_markdown" => {
+                let md = val.get("markdown").and_then(Value::as_str).unwrap_or("");
+                let html = render_safe_markdown_html(md);
+                let proj = rt.store.drawer.project();
+                WasmUiResponse {
+                    ok: true,
+                    scene: rt.store.scene,
+                    form_factor: form_factor_name(proj),
+                    payload: WasmUiPayload {
+                        html: Some(html),
+                        ..WasmUiPayload::default()
+                    },
+                    error: None,
                 }
             }
             "normalize_endpoint" => {

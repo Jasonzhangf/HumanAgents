@@ -2,8 +2,8 @@
 //!
 //! Provides the shared `L0` UI atomic primitives (`ui_l0_view_guard`, `ui_l0_dom_projection`) with
 //! compile-time `<= 64B` hot-port size lock and typed cold policy table (`UiV2ChipPolicyTable`),
-//! wired into all 10 `L1` Shared Micro-Chips (`MC01`..`MC10`) and 7 `L2` Composite Surface Circuits
-//! (`C1`..`C7`), plus the authoritative `UI_V2_ROUTE_TABLE` evaluated via `appsdk_table_engine`.
+//! wired into all `L1` Shared Micro-Chips and 7 `L2` Composite Surface Circuits (`C1`..`C7`),
+//! plus the authoritative `UI_V2_ROUTE_TABLE` evaluated via `appsdk_table_engine`.
 
 use crate::ops::drawer_sheet_op::{DrawerKind, SettingsLayer};
 use serde::{Deserialize, Serialize};
@@ -89,7 +89,7 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
     UiRouteRow {
         action_key: "nav.left_spaces",
         target: RouteTarget::LeftSpaceIndex,
-        description: "左上角（=）唤起跨机项目切换与全局急停层",
+        description: "折叠或展开左侧项目与工作空间导航栏",
     },
     UiRouteRow {
         action_key: "nav.project_explicit",
@@ -107,7 +107,39 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
             kind: DrawerKind::CeoPulseApprovals,
             panel_tab: "",
         },
-        description: "右上角 CEO 状态胶囊拉出批量审批收件箱与三层存档树",
+        description: "拉出审批收件箱与上下文检查点抽屉",
+    },
+    UiRouteRow {
+        action_key: "nav.drawer.context",
+        target: RouteTarget::Drawer {
+            kind: DrawerKind::ContextLayers,
+            panel_tab: "",
+        },
+        description: "拉出上下文分层占用与三层存档树抽屉",
+    },
+    UiRouteRow {
+        action_key: "nav.drawer.model_picker",
+        target: RouteTarget::Drawer {
+            kind: DrawerKind::ModelPicker,
+            panel_tab: "",
+        },
+        description: "拉出当前会话 Provider 与模型路由选择器",
+    },
+    UiRouteRow {
+        action_key: "nav.drawer.mcp_picker",
+        target: RouteTarget::Drawer {
+            kind: DrawerKind::McpPicker,
+            panel_tab: "",
+        },
+        description: "拉出本次命令按需 MCP 插件选择器",
+    },
+    UiRouteRow {
+        action_key: "nav.drawer.paths",
+        target: RouteTarget::Drawer {
+            kind: DrawerKind::AllowedPaths,
+            panel_tab: "",
+        },
+        description: "拉出当前会话与项目预授权目录管理",
     },
     UiRouteRow {
         action_key: "nav.composer_inject",
@@ -115,7 +147,7 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
             kind: DrawerKind::ComposerInject,
             panel_tab: "",
         },
-        description: "左下角（+）拉出图片直传、授权目录、Provider->Model 与上下文环",
+        description: "拉出多模态附件、授权目录与模型上下文抽屉",
     },
     UiRouteRow {
         action_key: "nav.bento_hub",
@@ -123,7 +155,7 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
             kind: DrawerKind::BentoHub,
             panel_tab: "",
         },
-        description: "右下角四圆点拉出当前空间百宝箱（CEO 全局面板或项目 10 面板）",
+        description: "拉出更多视图导航面板",
     },
     UiRouteRow {
         action_key: "nav.panel.board",
@@ -131,7 +163,7 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
             kind: DrawerKind::ProjectOrGlobalPanel,
             panel_tab: "board",
         },
-        description: "下方抽屉打开项目 Board 五泳道看板",
+        description: "打开项目 Board 五泳道看板",
     },
     UiRouteRow {
         action_key: "nav.panel.graph",
@@ -139,7 +171,7 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
             kind: DrawerKind::ProjectOrGlobalPanel,
             panel_tab: "graph",
         },
-        description: "下方抽屉打开项目 Graph 拓扑与调用链",
+        description: "打开项目 Graph 拓扑与调用链",
     },
     UiRouteRow {
         action_key: "nav.panel.design",
@@ -147,7 +179,7 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
             kind: DrawerKind::ProjectOrGlobalPanel,
             panel_tab: "design",
         },
-        description: "下方抽屉打开项目 Design 多模型协同设计",
+        description: "打开项目 Design 多模型协同设计",
     },
     UiRouteRow {
         action_key: "nav.panel.bugs",
@@ -155,7 +187,7 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
             kind: DrawerKind::ProjectOrGlobalPanel,
             panel_tab: "bugs",
         },
-        description: "下方抽屉打开 Bugs 自动审计与空闲派发账本",
+        description: "打开 Bugs 自动审计与空闲派发账本",
     },
     UiRouteRow {
         action_key: "nav.panel.tickets",
@@ -163,7 +195,7 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
             kind: DrawerKind::ProjectOrGlobalPanel,
             panel_tab: "tickets",
         },
-        description: "下方抽屉打开 Tickets 协作工单与 ReviewReceipt 留痕",
+        description: "打开 Tickets 协作工单与 ReviewReceipt 留痕",
     },
     UiRouteRow {
         action_key: "nav.panel.history",
@@ -171,17 +203,17 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
             kind: DrawerKind::ProjectOrGlobalPanel,
             panel_tab: "history",
         },
-        description: "下方抽屉打开项目任务历史与完成留痕",
+        description: "打开项目任务历史与完成留痕",
     },
     UiRouteRow {
         action_key: "nav.settings.client",
         target: RouteTarget::Settings(SettingsLayer::ClientConnectionAndAccount),
-        description: "右上角 ⚙ 打开第 1 层：App 端连接地址（Tailscale/局域网 IP/Token）与登录账号",
+        description: "打开第 1 层：App 端连接地址与登录账号",
     },
     UiRouteRow {
         action_key: "nav.settings.server",
         target: RouteTarget::Settings(SettingsLayer::RemoteServerAndProviders),
-        description: "右上角 ⚙ 打开第 2 层：远端服务器 Provider 池、QQ Bot、权限与无感 OTA",
+        description: "打开第 2 层：远端服务器 Provider 池、QQ Bot、权限与无感 OTA",
     },
 ];
 
@@ -218,7 +250,10 @@ mod tests {
         assert!(ui_l0_view_guard(&UI_V2_CHIP_POLICY_TABLE, TrimReq("   ")).is_err());
 
         let r_home = resolve_ui_v2_route("nav.home_ceo").unwrap();
-        assert_eq!(r_home.target, RouteTarget::Scene(PrimaryScene::CeoOriginHome));
+        assert_eq!(
+            r_home.target,
+            RouteTarget::Scene(PrimaryScene::CeoOriginHome)
+        );
         let r_client = resolve_ui_v2_route("nav.settings.client").unwrap();
         assert_eq!(
             r_client.target,

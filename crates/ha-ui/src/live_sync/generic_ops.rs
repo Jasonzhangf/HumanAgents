@@ -1,10 +1,20 @@
 // @chip:circuit-pure
 use super::*;
-use ha_types::circuit_ops::{when, on_some, on_ok, mux2_lazy, mux_opt_lazy, value_into_object};
+use ha_types::circuit_ops::{mux2_lazy, mux_opt_lazy, on_ok, on_some, value_into_object, when};
 
 pub(crate) fn normalize_ticket_kind(raw: &str) -> &'static str {
     let key = raw.trim().to_ascii_lowercase();
-    let kinds = ["simple", "fast", "search", "discussion", "bug", "debug", "feature", "dev", "work"];
+    let kinds = [
+        "simple",
+        "fast",
+        "search",
+        "discussion",
+        "bug",
+        "debug",
+        "feature",
+        "dev",
+        "work",
+    ];
     kinds
         .iter()
         .find(|k| **k == key.as_str())
@@ -22,15 +32,23 @@ fn notify_push_op(
     extra: &str,
 ) {
     store.remote_flags.status_notice = Some(notice.into());
-    when(store.live_sync_enabled, || { push_op_json(store, tag, resource, target_id, op, extra); });
+    when(store.live_sync_enabled, || {
+        push_op_json(store, tag, resource, target_id, op, extra);
+    });
 }
 
 fn active_or_global_pid(store: &UiV2AppStore) -> String {
-    mux2_lazy(store.active_project_id.is_empty(), || { "global".to_string() }, || { store.active_project_id.clone() })
+    mux2_lazy(
+        store.active_project_id.is_empty(),
+        || "global".to_string(),
+        || store.active_project_id.clone(),
+    )
 }
 
 fn resolve_provider_kind(store: &UiV2AppStore, pid: &str, raw_kind: &str) -> String {
-    let Some(()) = (!(!raw_kind.trim().is_empty())).then_some(()) else { return raw_kind.trim().to_string(); };
+    let Some(()) = raw_kind.trim().is_empty().then_some(()) else {
+        return raw_kind.trim().to_string();
+    };
     store
         .provider_pool
         .iter()
@@ -43,13 +61,19 @@ fn resolve_provider_kind(store: &UiV2AppStore, pid: &str, raw_kind: &str) -> Str
 pub(crate) fn serialize_role_routing_map(map: &BTreeMap<String, RoleRoutingSlot>) -> String {
     let mut out = String::from("{");
     for (idx, (role, slot)) in map.iter().enumerate() {
-        when(idx > 0, || { out.push(','); });
+        when(idx > 0, || {
+            out.push(',');
+        });
         out.push_str(&q(role));
         out.push_str(":{");
         let mut sep = false;
         let mut push_kv = |k: &str, v: &str| {
-            let Some(()) = (!(v.trim().is_empty())).then_some(()) else { return; };
-            when(sep, || { out.push(','); });
+            let Some(()) = (!v.trim().is_empty()).then_some(()) else {
+                return;
+            };
+            when(sep, || {
+                out.push(',');
+            });
             sep = true;
             out.push_str(&q(k));
             out.push(':');
@@ -75,14 +99,16 @@ fn serialize_mcp_server_config(srv: &McpServerRow) -> String {
     let mut body = format!(
         "{{\"transport\":{},\"enabled\":{},\"args\":{args_json}",
         q(&srv.transport),
-        mux2_lazy(srv.enabled, || { "true" }, || { "false" })
+        mux2_lazy(srv.enabled, || "true", || "false")
     );
     for (k, v) in [
         ("command", srv.command.trim()),
         ("url", srv.url.trim()),
         ("description", srv.description.trim()),
     ] {
-        when(!v.is_empty(), || { body.push_str(&format!(",\"{k}\":{}", q(v))); });
+        when(!v.is_empty(), || {
+            body.push_str(&format!(",\"{k}\":{}", q(v)));
+        });
     }
     body.push('}');
     body
@@ -98,164 +124,411 @@ pub fn on_generic_backend_op(
     arg2: &str,
     arg3: &str,
 ) {
-    when((resource == "client" && op == "status_notice"), || {
-let msg = arg1.trim();
-            when(!msg.is_empty(), || { store.remote_flags.status_notice = Some(msg.to_string()); });
+    when(resource == "client" && op == "status_notice", || {
+        let msg = arg1.trim();
+        when(!msg.is_empty(), || {
+            store.remote_flags.status_notice = Some(msg.to_string());
+        });
     });
-    when((resource == "task" && op == "approve"), || {
-let tid = target_id.trim();
-            when(!tid.is_empty(), || { let decision = mux2_lazy(arg2.trim() == "reject", || { "reject" }, || { "approve" });
-                let note = arg1.trim();
-                let extra = mux2_lazy(note.is_empty(), || { format!("\"decision\":{},\"actor\":\"human\"", q(decision)) }, || { format!(
+    when(resource == "task" && op == "approve", || {
+        let tid = target_id.trim();
+        when(!tid.is_empty(), || {
+            let decision = mux2_lazy(arg2.trim() == "reject", || "reject", || "approve");
+            let note = arg1.trim();
+            let extra = mux2_lazy(
+                note.is_empty(),
+                || format!("\"decision\":{},\"actor\":\"human\"", q(decision)),
+                || {
+                    format!(
                         "\"decision\":{},\"actor\":\"human\",\"note\":{}",
                         q(decision),
                         q(note)
-                    ) });
-                when(store.live_sync_enabled, || { push_op_json(
+                    )
+                },
+            );
+            when(store.live_sync_enabled, || {
+                push_op_json(
+                    store,
+                    &format!("op:task.approve:{tid}"),
+                    "task",
+                    tid,
+                    "approve",
+                    &extra,
+                );
+            });
+            store.approval_items.retain(|it| it.id != tid);
+            store.approval_selection.remove(tid);
+            store.approval_audit_advice.remove(tid);
+            store.approval_multi_selected.remove(tid);
+            let next_st = mux2_lazy(
+                decision == "reject",
+                || TaskStatus::Failed,
+                || TaskStatus::Running,
+            );
+            let _cleared = store
+                .sse_store
+                .clear_task_pending_decision_in_place(tid, Some(next_st));
+            let action_lbl = mux2_lazy(decision == "reject", || "驳回", || "批准");
+            let note_suffix = mux2_lazy(
+                note.is_empty(),
+                String::new,
+                || format!("（{note}）"),
+            );
+            store.remote_flags.status_notice =
+                Some(format!("已{action_lbl}任务 `{tid}`{note_suffix}"));
+        });
+    });
+    when(resource == "task" && op == "approval_audit", || {
+        let tid = target_id.trim();
+        when(!tid.is_empty(), || {
+            store.approval_audit_advice.insert(
+                tid.to_string(),
+                crate::store::ApprovalAuditAdvice {
+                    status: "pending".to_string(),
+                    verdict: String::new(),
+                    advice: "独立 Reviewer 正在核查上下文与风险边界...".to_string(),
+                },
+            );
+            notify_push_op(
+                store,
+                format!("已请求独立 Reviewer 审计任务 `{tid}`..."),
+                &format!("op:task.approval_audit:{tid}"),
+                "task",
+                tid,
+                "approval_audit",
+                "",
+            );
+        });
+    });
+    when(resource == "task" && op == "toggle_ask_multi", || {
+        let tid = target_id.trim();
+        let opt = arg1.trim();
+        when(!tid.is_empty() && !opt.is_empty(), || {
+            let list = store
+                .approval_multi_selected
+                .entry(tid.to_string())
+                .or_default();
+            let exists = list.iter().any(|x| x == opt);
+            when(exists, || {
+                list.retain(|x| x != opt);
+            });
+            when(!exists, || {
+                list.push(opt.to_string());
+            });
+        });
+    });
+    when(resource == "task" && op == "submit_ask_multi", || {
+        let tid = target_id.trim();
+        when(!tid.is_empty(), || {
+            let mut chosen = store
+                .approval_multi_selected
+                .remove(tid)
+                .unwrap_or_default();
+            let custom = arg1.trim();
+            when(!custom.is_empty(), || {
+                chosen.push(custom.to_string());
+            });
+            let note = chosen.join("；");
+            when(!note.is_empty(), || {
+                let extra = format!(
+                    "\"decision\":\"approve\",\"actor\":\"human\",\"note\":{}",
+                    q(&note)
+                );
+                when(store.live_sync_enabled, || {
+                    push_op_json(
                         store,
                         &format!("op:task.approve:{tid}"),
                         "task",
                         tid,
                         "approve",
                         &extra,
-                    ); });
+                    );
+                });
                 store.approval_items.retain(|it| it.id != tid);
                 store.approval_selection.remove(tid);
-                let action_lbl = mux2_lazy(decision == "reject", || { "驳回" }, || { "批准" });
-                let note_suffix = mux2_lazy(note.is_empty(), || { String::new() }, || { format!("（{note}）") });
+                store.approval_audit_advice.remove(tid);
+                let _cleared = store
+                    .sse_store
+                    .clear_task_pending_decision_in_place(tid, Some(TaskStatus::Running));
                 store.remote_flags.status_notice =
-                    Some(format!("已{action_lbl}任务 `{tid}`{note_suffix}")); });
-    });
-    when((resource == "mcp" && op == "toggle_select"), || {
-let name = target_id.trim();
-            when(!name.is_empty(), || {
-                let is_sel = store.selected_mcp_servers.iter().any(|s| s == name);
-                when(is_sel, || {
-                    store.selected_mcp_servers.retain(|s| s != name);
-                    store.remote_flags.status_notice =
-                        Some(format!("已取消本轮挂载 MCP `{name}`"));
-                });
-                when(!is_sel, || {
-                    store.selected_mcp_servers.push(name.to_string());
-                    store.selected_mcp_servers.sort();
-                    store.selected_mcp_servers.dedup();
-                    store.remote_flags.status_notice =
-                        Some(format!("已按需勾选 MCP `{name}`（随下一轮指令启用）"));
-                });
+                    Some(format!("已提交多选裁决 `{tid}`（{note}）"));
             });
+        });
     });
-    when((resource == "mcp" && op == "probe"), || {
-let name = target_id.trim();
-            when(!name.is_empty(), || { store.remote_flags.status_notice = Some(format!("正在连接并探活 MCP 服务 `{name}`..."));
-                when(store.live_sync_enabled, || { let (qs, enc) = (active_workspace_cwd_query(store), urlencode_component(name));
-                    push_post_raw(store, &format!("mcp_op:probe:{name}"), &format!("api/mcp/servers/{enc}/probe{qs}"), "mcp.probe", "{}".to_string()); }); });
+    when(resource == "fs" && op == "open", || {
+        let p = arg1.trim();
+        when(!p.is_empty(), || {
+            notify_push_op(
+                store,
+                format!("正在使用系统默认应用打开 `{p}`..."),
+                "op:fs.open",
+                "fs",
+                "local",
+                "open",
+                &format!("\"path\":{}", q(p)),
+            );
+        });
     });
-    when((resource == "mcp" && op == "import"), || {
-let name = target_id.trim();
-            let src = mux2_lazy(arg1.trim().is_empty(), || { "claude" }, || { arg1.trim() });
-            when(!name.is_empty(), || { store.remote_flags.status_notice = Some(format!("正在从 `{src}` 导入 MCP 服务 `{name}`..."));
-                let live = store.live_sync_enabled;
-                when(live, || {
-                    let mut body = format!("{{\"sourceKind\":{},\"name\":{}", q(src), q(name));
-                    on_some(active_workspace_cwd(store), |cwd| {
-                        body.push_str(&format!(",\"workspaceCwd\":{}", q(cwd)));
+    when(resource == "zterm" && op == "deliver", || {
+        let p = arg1.trim();
+        when(!p.is_empty(), || {
+            notify_push_op(
+                store,
+                format!("正在推送文件 `{p}` 至移动端..."),
+                "op:zterm.deliver",
+                "zterm",
+                "local",
+                "deliver",
+                &format!("\"path\":{}", q(p)),
+            );
+        });
+    });
+    when(resource == "mcp" && op == "toggle_select", || {
+        let name = target_id.trim();
+        when(!name.is_empty(), || {
+            let is_sel = store.selected_mcp_servers.iter().any(|s| s == name);
+            when(is_sel, || {
+                store.selected_mcp_servers.retain(|s| s != name);
+                store.remote_flags.status_notice = Some(format!("已取消本轮挂载 MCP `{name}`"));
+            });
+            when(!is_sel, || {
+                store.selected_mcp_servers.push(name.to_string());
+                store.selected_mcp_servers.sort();
+                store.selected_mcp_servers.dedup();
+                store.remote_flags.status_notice =
+                    Some(format!("已按需勾选 MCP `{name}`（随下一轮指令启用）"));
+            });
+        });
+    });
+    when(resource == "mcp" && op == "probe", || {
+        let name = target_id.trim();
+        when(!name.is_empty(), || {
+            store.remote_flags.status_notice =
+                Some(format!("正在连接并探活 MCP 服务 `{name}`..."));
+            when(store.live_sync_enabled, || {
+                let (qs, enc) = (active_workspace_cwd_query(store), urlencode_component(name));
+                push_post_raw(
+                    store,
+                    &format!("mcp_op:probe:{name}"),
+                    &format!("api/mcp/servers/{enc}/probe{qs}"),
+                    "mcp.probe",
+                    "{}".to_string(),
+                );
+            });
+        });
+    });
+    when(resource == "mcp" && op == "import", || {
+        let name = target_id.trim();
+        let src = mux2_lazy(arg1.trim().is_empty(), || "claude", || arg1.trim());
+        when(!name.is_empty(), || {
+            store.remote_flags.status_notice =
+                Some(format!("正在从 `{src}` 导入 MCP 服务 `{name}`..."));
+            let live = store.live_sync_enabled;
+            when(live, || {
+                let mut body = format!("{{\"sourceKind\":{},\"name\":{}", q(src), q(name));
+                on_some(active_workspace_cwd(store), |cwd| {
+                    body.push_str(&format!(",\"workspaceCwd\":{}", q(cwd)));
+                });
+                body.push('}');
+                push_post_raw(
+                    store,
+                    &format!("mcp_op:import:{name}"),
+                    "api/mcp/import",
+                    "mcp.import",
+                    body,
+                );
+            });
+            when(!live, || {
+                for c in &mut store.mcp_candidates {
+                    when(c.name == name && c.source_kind == src, || {
+                        c.already_configured = true;
                     });
-                    body.push('}');
-                    push_post_raw(
-                        store,
-                        &format!("mcp_op:import:{name}"),
-                        "api/mcp/import",
-                        "mcp.import",
-                        body,
-                    );
-                });
-                when(!live, || {
-                    for c in &mut store.mcp_candidates {
-                        when(c.name == name && c.source_kind == src, || {
-                            c.already_configured = true;
-                        });
-                    }
-                });
+                }
             });
+        });
     });
-    when((resource == "mcp" && op == "upsert"), || {
-let name = target_id.trim();
-            let transport = mux2_lazy(arg1.trim() == "streamable_http", || { "streamable_http" }, || { "stdio" });
-            let cmd_or_url = arg2.trim();
-            let args: Vec<String> = arg3.split_whitespace().filter(|s| !s.is_empty()).map(str::to_string).collect();
-            when(!name.is_empty() && !cmd_or_url.is_empty(), || { let row = McpServerRow {
-                    name: name.to_string(),
-                    enabled: true,
-                    transport: transport.to_string(),
-                    command: mux2_lazy(transport == "stdio", || { cmd_or_url.to_string() }, || { String::new() }),
-                    args,
-                    url: mux2_lazy(transport == "streamable_http", || { cmd_or_url.to_string() }, || { String::new() }),
-                    description: String::new(),
-                    connected: false,
-                    cached_tool_count: 0,
-                    last_error: None,
-                };
-                let body = serialize_mcp_server_config(&row);
-                let has_existing = store.mcp_servers.iter().any(|s| s.name == name);
-                let mut row_opt = Some(row);
-                when(has_existing, || {
-                    on_some(
-                        store.mcp_servers.iter_mut().find(|s| s.name == name),
-                        |existing| {
-                            on_some(row_opt.take(), |r| *existing = r);
-                        },
-                    );
-                });
-                when(!has_existing, || {
-                    on_some(row_opt.take(), |r| store.mcp_servers.push(r));
-                });
-                store.remote_flags.status_notice = Some(format!("已保存 MCP 服务 `{name}` ({transport})"));
-                when(store.live_sync_enabled, || { let enc = urlencode_component(name);
-                    push_put_raw(store, &format!("mcp_op:put:{name}"), &format!("api/mcp/servers/{enc}"), "mcp.put", body); }); });
+    when(resource == "mcp" && op == "upsert", || {
+        let name = target_id.trim();
+        let transport = mux2_lazy(
+            arg1.trim() == "streamable_http",
+            || "streamable_http",
+            || "stdio",
+        );
+        let cmd_or_url = arg2.trim();
+        let args: Vec<String> = arg3
+            .split_whitespace()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        when(!name.is_empty() && !cmd_or_url.is_empty(), || {
+            let row = McpServerRow {
+                name: name.to_string(),
+                enabled: true,
+                transport: transport.to_string(),
+                command: mux2_lazy(
+                    transport == "stdio",
+                    || cmd_or_url.to_string(),
+                    String::new,
+                ),
+                args,
+                url: mux2_lazy(
+                    transport == "streamable_http",
+                    || cmd_or_url.to_string(),
+                    String::new,
+                ),
+                description: String::new(),
+                connected: false,
+                cached_tool_count: 0,
+                last_error: None,
+            };
+            let body = serialize_mcp_server_config(&row);
+            let has_existing = store.mcp_servers.iter().any(|s| s.name == name);
+            let mut row_opt = Some(row);
+            when(has_existing, || {
+                on_some(
+                    store.mcp_servers.iter_mut().find(|s| s.name == name),
+                    |existing| {
+                        on_some(row_opt.take(), |r| *existing = r);
+                    },
+                );
+            });
+            when(!has_existing, || {
+                on_some(row_opt.take(), |r| store.mcp_servers.push(r));
+            });
+            store.remote_flags.status_notice =
+                Some(format!("已保存 MCP 服务 `{name}` ({transport})"));
+            when(store.live_sync_enabled, || {
+                let enc = urlencode_component(name);
+                push_put_raw(
+                    store,
+                    &format!("mcp_op:put:{name}"),
+                    &format!("api/mcp/servers/{enc}"),
+                    "mcp.put",
+                    body,
+                );
+            });
+        });
     });
-    when((resource == "mcp" && op == "set_enabled"), || {
-let name = target_id.trim();
-            let en = arg1 == "true" || arg1 == "1";
-            let mut body_opt = None;
-            on_some(store.mcp_servers.iter_mut().find(|s| s.name == name), |srv| { srv.enabled = en;
-                body_opt = Some(serialize_mcp_server_config(srv)); });
-            when(!en, || { store.selected_mcp_servers.retain(|s| s != name); });
-            store.remote_flags.status_notice = Some(format!("MCP 服务 `{name}` 已{}", mux2_lazy(en, || { "启用" }, || { "停用" })));
-            when(!name.is_empty() && store.live_sync_enabled, || { let enc = urlencode_component(name);
-                let body = body_opt.unwrap_or_else(|| format!("{{\"enabled\":{}}}", mux2_lazy(en, || { "true" }, || { "false" })));
-                push_put_raw(store, &format!("mcp_op:put:{name}"), &format!("api/mcp/servers/{enc}"), "mcp.put", body); });
-    });
-    when((resource == "mcp" && op == "delete"), || {
-let name = target_id.trim();
-            store.mcp_servers.retain(|s| s.name != name);
+    when(resource == "mcp" && op == "set_enabled", || {
+        let name = target_id.trim();
+        let en = arg1 == "true" || arg1 == "1";
+        let mut body_opt = None;
+        on_some(
+            store.mcp_servers.iter_mut().find(|s| s.name == name),
+            |srv| {
+                srv.enabled = en;
+                body_opt = Some(serialize_mcp_server_config(srv));
+            },
+        );
+        when(!en, || {
             store.selected_mcp_servers.retain(|s| s != name);
-            store.remote_flags.status_notice = Some(format!("已删除 MCP 服务 `{name}`"));
-            when(!name.is_empty() && store.live_sync_enabled, || { let enc = urlencode_component(name);
-                push_delete_raw(store, &format!("mcp_op:del:{name}"), &format!("api/mcp/servers/{enc}"), "mcp.delete"); });
+        });
+        store.remote_flags.status_notice = Some(format!(
+            "MCP 服务 `{name}` 已{}",
+            mux2_lazy(en, || "启用", || "停用")
+        ));
+        when(!name.is_empty() && store.live_sync_enabled, || {
+            let enc = urlencode_component(name);
+            let body = body_opt.unwrap_or_else(|| {
+                format!(
+                    "{{\"enabled\":{}}}",
+                    mux2_lazy(en, || "true", || "false")
+                )
+            });
+            push_put_raw(
+                store,
+                &format!("mcp_op:put:{name}"),
+                &format!("api/mcp/servers/{enc}"),
+                "mcp.put",
+                body,
+            );
+        });
     });
-    when((resource == "runtime" && op == "resolve_startup_gate"), || {
-let allow = arg1 == "true" || arg1 == "1";
-            store.startup_gate_reason = None;
-            let msg = mux2_lazy(allow, || { "已放行启动推理门禁，恢复自动推理" }, || { "已确认保持暂停空闲模式" });
-            notify_push_op(store, msg, "op:runtime.resolve_startup_gate", "runtime", "global", "resolve_startup_gate", &format!("\"allowInference\":{}", mux2_lazy(allow, || { "true" }, || { "false" })));
+    when(resource == "mcp" && op == "delete", || {
+        let name = target_id.trim();
+        store.mcp_servers.retain(|s| s.name != name);
+        store.selected_mcp_servers.retain(|s| s != name);
+        store.remote_flags.status_notice = Some(format!("已删除 MCP 服务 `{name}`"));
+        when(!name.is_empty() && store.live_sync_enabled, || {
+            let enc = urlencode_component(name);
+            push_delete_raw(
+                store,
+                &format!("mcp_op:del:{name}"),
+                &format!("api/mcp/servers/{enc}"),
+                "mcp.delete",
+            );
+        });
     });
-    when((resource == "intake" && op == "stop"), || {
-let rid = target_id.trim();
-            when(!rid.is_empty(), || { store.active_intakes.retain(|i| i.request_id != rid);
-                store.pending_submission = None;
-                notify_push_op(store, "已发送停止接入指令", &format!("op:intake.stop:{rid}"), "intake", rid, "stop", &format!("\"requestId\":{}", q(rid))); });
+    when(resource == "runtime" && op == "resolve_startup_gate", || {
+        let allow = arg1 == "true" || arg1 == "1";
+        store.startup_gate_reason = None;
+        let msg = mux2_lazy(
+            allow,
+            || "已放行启动推理门禁，恢复自动推理",
+            || "已确认保持暂停空闲模式",
+        );
+        notify_push_op(
+            store,
+            msg,
+            "op:runtime.resolve_startup_gate",
+            "runtime",
+            "global",
+            "resolve_startup_gate",
+            &format!(
+                "\"allowInference\":{}",
+                mux2_lazy(allow, || "true", || "false")
+            ),
+        );
     });
-    when((resource == "runtime" && op == "stop_agent"), || {
-let ak = mux2_lazy(target_id.is_empty(), || { store.active_agent_key.clone() }, || { target_id.to_string() });
-            notify_push_op(store, format!("已发送停止指令给会话 `{ak}`"), &format!("op:runtime.stop_agent:{ak}"), "runtime", &ak, "stop_agent", &format!("\"agentKey\":{},\"reason\":\"ui-v2-stop\"", q(&ak)));
+    when(resource == "intake" && op == "stop", || {
+        let rid = target_id.trim();
+        when(!rid.is_empty(), || {
+            store.active_intakes.retain(|i| i.request_id != rid);
+            store.pending_submission = None;
+            notify_push_op(
+                store,
+                "已发送停止接入指令",
+                &format!("op:intake.stop:{rid}"),
+                "intake",
+                rid,
+                "stop",
+                &format!("\"requestId\":{}", q(rid)),
+            );
+        });
     });
-    when((resource == "runtime" && op == "set_busy_input_mode"), || {
-let mode = mux2_lazy(arg1 == "steer", || { "steer" }, || { "queue" });
-            store.busy_input_mode = mode.to_string();
-            notify_push_op(store, format!("忙碌输入策略已切换为 `{mode}`"), "op:runtime.set_busy_input_mode", "runtime", "global", "set_busy_input_mode", &format!("\"mode\":{}", q(mode)));
+    when(resource == "runtime" && op == "stop_agent", || {
+        let ak = mux2_lazy(
+            target_id.is_empty(),
+            || store.active_agent_key.clone(),
+            || target_id.to_string(),
+        );
+        notify_push_op(
+            store,
+            format!("已发送停止指令给会话 `{ak}`"),
+            &format!("op:runtime.stop_agent:{ak}"),
+            "runtime",
+            &ak,
+            "stop_agent",
+            &format!("\"agentKey\":{},\"reason\":\"ui-v2-stop\"", q(&ak)),
+        );
     });
-    when((resource == "chat_queue" && op == "steer" || resource == "chat_queue" && op == "delete" || resource == "chat_queue" && op == "edit"), || {
-let item_id = target_id.trim();
+    when(resource == "runtime" && op == "set_busy_input_mode", || {
+        let mode = mux2_lazy(arg1 == "steer", || "steer", || "queue");
+        store.busy_input_mode = mode.to_string();
+        notify_push_op(
+            store,
+            format!("忙碌输入策略已切换为 `{mode}`"),
+            "op:runtime.set_busy_input_mode",
+            "runtime",
+            "global",
+            "set_busy_input_mode",
+            &format!("\"mode\":{}", q(mode)),
+        );
+    });
+    when(
+        resource == "chat_queue" && matches!(op, "steer" | "delete" | "edit"),
+        || {
+            let item_id = target_id.trim();
             when(!item_id.is_empty(), || {
                 let mut notice = String::new();
                 when(op == "edit", || {
@@ -274,258 +547,600 @@ let item_id = target_id.trim();
                         || format!("已移除排队指令 `{item_id}`"),
                     );
                 });
-                store.queued_prompts = store.queued_prompt_items.iter().map(|x| x.text.clone()).collect();
-                let extra = mux2_lazy(op == "edit", || { format!("\"text\":{}", q(arg1.trim())) }, || { String::new() });
-                notify_push_op(store, notice, &format!("op:chat_queue.{op}"), "chat_queue", item_id, op, &extra); });
+                store.queued_prompts = store
+                    .queued_prompt_items
+                    .iter()
+                    .map(|x| x.text.clone())
+                    .collect();
+                let extra = mux2_lazy(
+                    op == "edit",
+                    || format!("\"text\":{}", q(arg1.trim())),
+                    String::new,
+                );
+                notify_push_op(
+                    store,
+                    notice,
+                    &format!("op:chat_queue.{op}"),
+                    "chat_queue",
+                    item_id,
+                    op,
+                    &extra,
+                );
+            });
+        },
+    );
+    when(resource == "agent" && op == "session_fork", || {
+        on_ok(arg1.parse::<u64>(), |seq| {
+            let ak = store.active_agent_key.clone();
+            notify_push_op(
+                store,
+                format!("已从序号 #{seq} 创建分叉会话分支"),
+                &format!("op:agent.session_fork:{ak}"),
+                "agent",
+                &ak,
+                "session_fork",
+                &format!("\"seq\":{seq}"),
+            );
+        });
     });
-    when((resource == "agent" && op == "session_fork"), || {
-on_ok(arg1.parse::<u64>(), |seq| { let ak = store.active_agent_key.clone();
-                notify_push_op(store, format!("已从序号 #{seq} 创建分叉会话分支"), &format!("op:agent.session_fork:{ak}"), "agent", &ak, "session_fork", &format!("\"seq\":{seq}")); });
+    when(resource == "agent" && op == "session_remove", || {
+        on_ok(arg1.trim().parse::<u64>(), |seq| {
+            let ak = mux2_lazy(
+                target_id.trim().is_empty(),
+                || store.active_agent_key.clone(),
+                || target_id.trim().to_string(),
+            );
+            let slot_key =
+                ha_types::effective_session_slot_key(&ak, Some(&store.active_session_id));
+            on_some(store.session_turns.get_mut(&slot_key), |turns| {
+                turns.retain(|t| t.seq != Some(seq));
+            });
+            when(ha_types::is_main_session_id(&store.active_session_id), || {
+                store.ceo_turns.retain(|t| t.seq != Some(seq));
+                for turns in store.project_turns.values_mut() {
+                    turns.retain(|t| t.seq != Some(seq));
+                }
+            });
+            let sid_json = format!(
+                "\"seq\":{seq},\"sessionId\":{}",
+                q(&store.active_session_id)
+            );
+            notify_push_op(
+                store,
+                format!("已移除会话 `{ak}` 序号 #{seq} 轮次"),
+                &format!("op:agent.session_remove:{ak}"),
+                "agent",
+                &ak,
+                "session_remove",
+                &sid_json,
+            );
+        });
     });
-    when((resource == "agent" && op == "session_remove"), || {
-on_ok(arg1.trim().parse::<u64>(), |seq| { let ak = mux2_lazy(target_id.trim().is_empty(), || { store.active_agent_key.clone() }, || { target_id.trim().to_string() });
-                let slot_key = ha_types::effective_session_slot_key(&ak, Some(&store.active_session_id));
-                on_some(store.session_turns.get_mut(&slot_key), |turns| { turns.retain(|t| t.seq != Some(seq)); });
-                when(ha_types::is_main_session_id(&store.active_session_id), || { store.ceo_turns.retain(|t| t.seq != Some(seq));
-                    for turns in store.project_turns.values_mut() {
-                        turns.retain(|t| t.seq != Some(seq));
-                    } });
-                let sid_json = format!("\"seq\":{seq},\"sessionId\":{}", q(&store.active_session_id));
-                notify_push_op(store, format!("已移除会话 `{ak}` 序号 #{seq} 轮次"), &format!("op:agent.session_remove:{ak}"), "agent", &ak, "session_remove", &sid_json); });
+    when(resource == "agent" && op == "remove_path", || {
+        let clean = arg1.trim();
+        when(!clean.is_empty(), || {
+            store.allowed_paths.retain(|p| p != clean);
+            let ak = store.active_agent_key.clone();
+            notify_push_op(
+                store,
+                format!("已移除免审批目录 `{clean}`"),
+                "op:agent.remove_path",
+                "agent",
+                &ak,
+                "remove_path",
+                &format!("\"path\":{}", q(clean)),
+            );
+        });
     });
-    when((resource == "agent" && op == "remove_path"), || {
-let clean = arg1.trim();
-            when(!clean.is_empty(), || { store.allowed_paths.retain(|p| p != clean);
-                let ak = store.active_agent_key.clone();
-                notify_push_op(store, format!("已移除免审批目录 `{clean}`"), "op:agent.remove_path", "agent", &ak, "remove_path", &format!("\"path\":{}", q(clean))); });
+    when(resource == "agent" && op == "pause", || {
+        let paused = arg1 == "true" || arg1 == "1";
+        notify_push_op(
+            store,
+            format!(
+                "已{} Agent `{target_id}`",
+                mux2_lazy(paused, || "暂停", || "恢复")
+            ),
+            &format!("op:agent.pause:{target_id}"),
+            "agent",
+            target_id,
+            "pause",
+            &format!(
+                "\"paused\":{}",
+                mux2_lazy(paused, || "true", || "false")
+            ),
+        );
     });
-    when((resource == "agent" && op == "pause"), || {
-let paused = arg1 == "true" || arg1 == "1";
-            notify_push_op(store, format!("已{} Agent `{target_id}`", mux2_lazy(paused, || { "暂停" }, || { "恢复" })), &format!("op:agent.pause:{target_id}"), "agent", target_id, "pause", &format!("\"paused\":{}", mux2_lazy(paused, || { "true" }, || { "false" })));
+    when(resource == "agent" && op == "comm", || {
+        let (to_ak, body) = (arg1.trim(), arg2.trim());
+        when(!to_ak.is_empty() && !body.is_empty(), || {
+            let from_ak = store.active_agent_key.clone();
+            let subj = mux2_lazy(
+                arg3.trim().is_empty(),
+                || "UI V2 跨会话协同指令",
+                || arg3.trim(),
+            );
+            notify_push_op(
+                store,
+                format!("已向 `{to_ak}` 发送跨 Agent 协同消息"),
+                "op:agent.comm",
+                "agent",
+                &from_ak,
+                "comm",
+                &format!(
+                    "\"toAgentKey\":{},\"subject\":{},\"body\":{}",
+                    q(to_ak),
+                    q(subj),
+                    q(body)
+                ),
+            );
+        });
     });
-    when((resource == "agent" && op == "comm"), || {
-let (to_ak, body) = (arg1.trim(), arg2.trim());
-            when(!to_ak.is_empty() && !body.is_empty(), || { let from_ak = store.active_agent_key.clone();
-                let subj = mux2_lazy(arg3.trim().is_empty(), || { "UI V2 跨会话协同指令" }, || { arg3.trim() });
-                notify_push_op(store, format!("已向 `{to_ak}` 发送跨 Agent 协同消息"), "op:agent.comm", "agent", &from_ak, "comm", &format!("\"toAgentKey\":{},\"subject\":{},\"body\":{}", q(to_ak), q(subj), q(body))); });
-    });
-    when((resource == "agent" && op == "add_ticket"), || {
-let (title, kind) = (arg1.trim(), normalize_ticket_kind(arg2));
-            when(!title.is_empty(), || { let ak = mux2_lazy(store.active_agent_key.starts_with("global:") && !store.active_project_id.is_empty() && store.active_project_id != "global", || { store.active_project().map(|p| p.explicit_agent_key.clone()).unwrap_or_else(|| format!("{}:explicit", store.active_project_id)) }, || { store.active_agent_key.clone() });
-                let live = store.live_sync_enabled;
-                when(live, || {
-                    notify_push_op(
-                        store,
-                        format!("正在向守护进程提交 `{kind}` 工单：{title}..."),
-                        "op:agent.add_ticket",
-                        "agent",
-                        &ak,
-                        "add_ticket",
-                        &format!(
-                            "\"title\":{},\"ticket\":{},\"kind\":{}",
-                            q(title),
-                            q(title),
-                            q(kind)
-                        ),
-                    );
-                });
-                when(!live, || {
-                    store.tickets.insert(0, TicketLedgerRow {
+    when(resource == "agent" && op == "add_ticket", || {
+        let (title, kind) = (arg1.trim(), normalize_ticket_kind(arg2));
+        when(!title.is_empty(), || {
+            let ak = mux2_lazy(
+                store.active_agent_key.starts_with("global:")
+                    && !store.active_project_id.is_empty()
+                    && store.active_project_id != "global",
+                || {
+                    store
+                        .active_project()
+                        .map(|p| p.explicit_agent_key.clone())
+                        .unwrap_or_else(|| format!("{}:explicit", store.active_project_id))
+                },
+                || store.active_agent_key.clone(),
+            );
+            let live = store.live_sync_enabled;
+            when(live, || {
+                notify_push_op(
+                    store,
+                    format!("正在向守护进程提交 `{kind}` 工单：{title}..."),
+                    "op:agent.add_ticket",
+                    "agent",
+                    &ak,
+                    "add_ticket",
+                    &format!(
+                        "\"title\":{},\"ticket\":{},\"kind\":{}",
+                        q(title),
+                        q(title),
+                        q(kind)
+                    ),
+                );
+            });
+            when(!live, || {
+                store.tickets.insert(
+                    0,
+                    TicketLedgerRow {
                         ticket_id: "NEW".to_string(),
                         title: title.to_string(),
                         status: "open".to_string(),
                         owner_agent_key: Some(ak.clone()),
                         task_id: None,
                         summary: format!("{kind} · 新建结构化工单"),
-                    });
-                    store.remote_flags.status_notice =
-                        Some(format!("已在本地创建工单 `{title}`"));
-                });
+                    },
+                );
+                store.remote_flags.status_notice =
+                    Some(format!("已在本地创建工单 `{title}`"));
             });
+        });
     });
-    when((resource == "ticket" && op == "resolve"), || {
-let note = mux2_lazy(arg1.trim().is_empty(), || { "UI V2 确认完结" }, || { arg1.trim() });
-            for t in &mut store.tickets {
-                when(t.ticket_id == target_id, || { t.status = "resolved".to_string(); });
-            }
-            notify_push_op(store, format!("工单 `{target_id}` 已完结"), &format!("op:ticket.resolve:{target_id}"), "ticket", target_id, "resolve", &format!("\"resolution\":{}", q(note)));
+    when(resource == "ticket" && op == "resolve", || {
+        let note = mux2_lazy(arg1.trim().is_empty(), || "UI V2 确认完结", || arg1.trim());
+        for t in &mut store.tickets {
+            when(t.ticket_id == target_id, || {
+                t.status = "resolved".to_string();
+            });
+        }
+        notify_push_op(
+            store,
+            format!("工单 `{target_id}` 已完结"),
+            &format!("op:ticket.resolve:{target_id}"),
+            "ticket",
+            target_id,
+            "resolve",
+            &format!("\"resolution\":{}", q(note)),
+        );
     });
-    when((resource == "ticket" && op == "audit"), || {
-notify_push_op(store, format!("已对工单 `{target_id}` 发起独立审计"), &format!("op:ticket.audit:{target_id}"), "ticket", target_id, "audit", "");
+    when(resource == "ticket" && op == "audit", || {
+        notify_push_op(
+            store,
+            format!("已对工单 `{target_id}` 发起独立审计"),
+            &format!("op:ticket.audit:{target_id}"),
+            "ticket",
+            target_id,
+            "audit",
+            "",
+        );
     });
-    when((resource == "workspace" && op == "create_project"), || {
-let ws_id = mux2_lazy(target_id.is_empty(), || { store.workspaces.first().map(|w| w.id.clone()).unwrap_or_else(|| "global".to_string()) }, || { target_id.to_string() });
-            let proj_name = arg1.trim();
-            notify_push_op(store, format!("正在工作区 `{ws_id}` 下新建项目 `{proj_name}`..."), "op:workspace.create_project", "workspace", &ws_id, "create_project", &format!("\"name\":{}", q(proj_name)));
+    when(resource == "workspace" && op == "create_project", || {
+        let ws_id = mux2_lazy(
+            target_id.is_empty(),
+            || {
+                store
+                    .workspaces
+                    .first()
+                    .map(|w| w.id.clone())
+                    .unwrap_or_else(|| "global".to_string())
+            },
+            || target_id.to_string(),
+        );
+        let proj_name = arg1.trim();
+        notify_push_op(
+            store,
+            format!("正在工作区 `{ws_id}` 下新建项目 `{proj_name}`..."),
+            "op:workspace.create_project",
+            "workspace",
+            &ws_id,
+            "create_project",
+            &format!("\"name\":{}", q(proj_name)),
+        );
     });
-    when((resource == "workspace" && op == "delete"), || {
-store.workspaces.retain(|w| w.id != target_id);
-            let extra = mux2_lazy(arg1 == "force", || { "\"force\":true" }, || { "" });
-            notify_push_op(store, format!("已从列表移除工作区 `{target_id}`（不删磁盘文件）"), "op:workspace.delete", "workspace", target_id, "delete", extra);
+    when(resource == "workspace" && op == "delete", || {
+        store.workspaces.retain(|w| w.id != target_id);
+        let extra = mux2_lazy(arg1 == "force", || "\"force\":true", || "");
+        notify_push_op(
+            store,
+            format!("已从列表移除工作区 `{target_id}`（不删磁盘文件）"),
+            "op:workspace.delete",
+            "workspace",
+            target_id,
+            "delete",
+            extra,
+        );
     });
-    when((resource == "project" && op == "pause"), || {
-let paused = arg1 == "true" || arg1 == "1";
-            on_some(store.projects.iter_mut().find(|p| p.id == target_id), |p| { p.paused = paused; });
-            notify_push_op(store, format!("项目 `{target_id}` 已{}", mux2_lazy(paused, || { "暂停调度" }, || { "恢复调度" })), "op:project.pause", "project", target_id, "pause", &format!("\"paused\":{}", mux2_lazy(paused, || { "true" }, || { "false" })));
+    when(resource == "project" && op == "pause", || {
+        let paused = arg1 == "true" || arg1 == "1";
+        on_some(
+            store.projects.iter_mut().find(|p| p.id == target_id),
+            |p| {
+                p.paused = paused;
+            },
+        );
+        notify_push_op(
+            store,
+            format!(
+                "项目 `{target_id}` 已{}",
+                mux2_lazy(paused, || "暂停调度", || "恢复调度")
+            ),
+            "op:project.pause",
+            "project",
+            target_id,
+            "pause",
+            &format!(
+                "\"paused\":{}",
+                mux2_lazy(paused, || "true", || "false")
+            ),
+        );
     });
-    when((resource == "project" && op == "update"), || {
-let high_c = arg1 == "true" || arg1 == "1";
-            let max_c = arg2.trim().parse::<u32>().unwrap_or(4).clamp(1, 32);
-            let berserk = arg3 == "true" || arg3 == "1";
-            on_some(store.projects.iter_mut().find(|p| p.id == target_id), |p| { p.high_concurrency = high_c;
+    when(resource == "project" && op == "update", || {
+        let high_c = arg1 == "true" || arg1 == "1";
+        let max_c = arg2.trim().parse::<u32>().unwrap_or(4).clamp(1, 32);
+        let berserk = arg3 == "true" || arg3 == "1";
+        on_some(
+            store.projects.iter_mut().find(|p| p.id == target_id),
+            |p| {
+                p.high_concurrency = high_c;
                 p.max_concurrency = max_c;
-                p.berserk_mode = berserk; });
-            let notice = format!(
-                "已更新项目 `{target_id}` 并发配置：Swarm {} · 上限 {max_c} · 狂暴模式 {}",
-                mux2_lazy(high_c, || { "开启" }, || { "关闭" }),
-                mux2_lazy(berserk, || { "开启" }, || { "关闭" })
-            );
-            let extra = format!(
-                "\"highConcurrency\":{},\"maxConcurrency\":{max_c},\"berserkMode\":{}",
-                mux2_lazy(high_c, || { "true" }, || { "false" }),
-                mux2_lazy(berserk, || { "true" }, || { "false" })
-            );
-            notify_push_op(store, notice, "op:project.update", "project", target_id, "update", &extra);
+                p.berserk_mode = berserk;
+            },
+        );
+        let notice = format!(
+            "已更新项目 `{target_id}` 并发配置：Swarm {} · 上限 {max_c} · 狂暴模式 {}",
+            mux2_lazy(high_c, || "开启", || "关闭"),
+            mux2_lazy(berserk, || "开启", || "关闭")
+        );
+        let extra = format!(
+            "\"highConcurrency\":{},\"maxConcurrency\":{max_c},\"berserkMode\":{}",
+            mux2_lazy(high_c, || "true", || "false"),
+            mux2_lazy(berserk, || "true", || "false")
+        );
+        notify_push_op(
+            store,
+            notice,
+            "op:project.update",
+            "project",
+            target_id,
+            "update",
+            &extra,
+        );
     });
-    when((resource == "project" && op == "delete"), || {
-store.projects.retain(|p| p.id != target_id);
-            notify_push_op(store, format!("已从工作区移除项目 `{target_id}`"), "op:project.delete", "project", target_id, "delete", "");
+    when(resource == "project" && op == "delete", || {
+        store.projects.retain(|p| p.id != target_id);
+        notify_push_op(
+            store,
+            format!("已从工作区移除项目 `{target_id}`"),
+            "op:project.delete",
+            "project",
+            target_id,
+            "delete",
+            "",
+        );
     });
-    when((resource == "bug" && op == "create"), || {
-let sev = mux2_lazy(arg1.trim().is_empty(), || { "P1" }, || { arg1.trim() });
-            let title = arg2.trim();
-            let kind = mux2_lazy(arg3.trim().is_empty(), || { "bug" }, || { arg3.trim() });
-            when(!title.is_empty(), || { let pid = active_or_global_pid(store);
-                let live = store.live_sync_enabled;
-                when(live, || {
-                    notify_push_op(
-                        store,
-                        format!("正在登记新 {kind} ({sev})：{title}..."),
-                        "op:bug.create",
-                        "bug",
-                        "new",
-                        "create",
-                        &format!(
-                            "\"projectId\":{},\"severity\":{},\"kind\":{},\"title\":{}",
-                            q(&pid),
-                            q(sev),
-                            q(kind),
-                            q(title)
-                        ),
-                    );
-                });
-                when(!live, || {
-                    store.bugs.insert(0, BugLedgerItem {
+    when(resource == "bug" && op == "create", || {
+        let sev = mux2_lazy(arg1.trim().is_empty(), || "P1", || arg1.trim());
+        let title = arg2.trim();
+        let kind = mux2_lazy(arg3.trim().is_empty(), || "bug", || arg3.trim());
+        when(!title.is_empty(), || {
+            let pid = active_or_global_pid(store);
+            let live = store.live_sync_enabled;
+            when(live, || {
+                notify_push_op(
+                    store,
+                    format!("正在登记新 {kind} ({sev})：{title}..."),
+                    "op:bug.create",
+                    "bug",
+                    "new",
+                    "create",
+                    &format!(
+                        "\"projectId\":{},\"severity\":{},\"kind\":{},\"title\":{}",
+                        q(&pid),
+                        q(sev),
+                        q(kind),
+                        q(title)
+                    ),
+                );
+            });
+            when(!live, || {
+                store.bugs.insert(
+                    0,
+                    BugLedgerItem {
                         id: "NEW".to_string(),
                         severity: sev.to_ascii_uppercase(),
                         title: title.to_string(),
                         source_note: format!("{kind} · open"),
                         dispatched: false,
+                    },
+                );
+                store.remote_flags.status_notice =
+                    Some(format!("已登记新 {kind} ({sev})：{title}"));
+            });
+        });
+    });
+    when(resource == "daemon" && op == "permission_activate", || {
+        let perm_id = mux2_lazy(
+            target_id.trim().is_empty(),
+            || arg1.trim(),
+            || target_id.trim(),
+        );
+        when(!perm_id.is_empty(), || {
+            notify_push_op(
+                store,
+                format!("正在请求系统权限 `{perm_id}` 授权引导..."),
+                &format!("op:daemon.permission_activate:{perm_id}"),
+                "daemon",
+                perm_id,
+                "permission_activate",
+                &format!("\"id\":{}", q(perm_id)),
+            );
+        });
+    });
+    when(resource == "daemon" && op == "restart", || {
+        let tid = mux2_lazy(target_id.trim().is_empty(), || "local", || target_id.trim());
+        notify_push_op(
+            store,
+            "正在向守护进程发起无损冻结并自重启...",
+            "op:daemon.restart",
+            "daemon",
+            tid,
+            "restart",
+            "",
+        );
+    });
+    when(resource == "bug" && op == "reopen", || {
+        for b in &mut store.bugs {
+            when(b.id == target_id, || {
+                b.dispatched = false;
+            });
+        }
+        notify_push_op(
+            store,
+            format!("已重新打开缺陷 `{target_id}`"),
+            "op:bug.reopen",
+            "bug",
+            target_id,
+            "reopen",
+            "\"reason\":\"reopened from UI V2\"",
+        );
+    });
+    when(resource == "patrol" && op == "trigger", || {
+        notify_push_op(
+            store,
+            format!("已立即触发巡检任务 `{target_id}`"),
+            "op:patrol.trigger",
+            "patrol",
+            target_id,
+            "trigger",
+            "",
+        );
+    });
+    when(resource == "memory" && op == "reconcile_run", || {
+        let pid = active_or_global_pid(store);
+        notify_push_op(
+            store,
+            "已触发全局长期记忆对账与冲突归并任务",
+            "op:memory.reconcile_run",
+            "memory",
+            &pid,
+            "reconcile_run",
+            &format!("\"projectId\":{}", q(&pid)),
+        );
+    });
+    when(resource == "design" && op == "create", || {
+        let (title, goal) = (arg1.trim(), arg2.trim());
+        when(!goal.is_empty(), || {
+            let pid = active_or_global_pid(store);
+            store.remote_flags.status_notice =
+                Some("正在创建并启动多模型协同设计会话...".to_string());
+            when(store.live_sync_enabled, || {
+                let mut parts_json = String::from("[");
+                for idx in 0..3usize {
+                    when(idx > 0, || {
+                        parts_json.push(',');
                     });
-                    store.remote_flags.status_notice =
-                        Some(format!("已登记新 {kind} ({sev})：{title}"));
-                });
+                    let (prov_id, model_id) = mux2_lazy(
+                        !store.provider_pool.is_empty(),
+                        || {
+                            let p = &store.provider_pool[idx % store.provider_pool.len()];
+                            let m = p
+                                .models
+                                .get(idx / store.provider_pool.len())
+                                .or_else(|| p.models.first())
+                                .map(String::as_str)
+                                .unwrap_or(store.provider_model.active_model.as_str());
+                            (p.id.as_str(), m)
+                        },
+                        || {
+                            (
+                                store.provider_model.active_provider.as_str(),
+                                store.provider_model.active_model.as_str(),
+                            )
+                        },
+                    );
+                    parts_json.push_str(&format!(
+                        "{{\"id\":\"agent-{}\",\"name\":\"成员 {}\",\"providerId\":{},\"model\":{}}}",
+                        idx + 1,
+                        idx + 1,
+                        q(prov_id),
+                        q(model_id)
+                    ));
+                }
+                parts_json.push(']');
+                let title_field = mux2_lazy(
+                    title.is_empty(),
+                    || "null".to_string(),
+                    || q(title),
+                );
+                push_op_json(
+                    store,
+                    "op:design.create",
+                    "design",
+                    "new",
+                    "create",
+                    &format!(
+                        "\"projectId\":{},\"title\":{title_field},\"goal\":{},\"roundBudget\":6,\"autoStart\":true,\"participants\":{parts_json}",
+                        q(&pid),
+                        q(goal)
+                    ),
+                );
             });
+        });
     });
-    when((resource == "daemon" && op == "permission_activate"), || {
-let perm_id = mux2_lazy(target_id.trim().is_empty(), || { arg1.trim() }, || { target_id.trim() });
-            when(!perm_id.is_empty(), || { notify_push_op(store, format!("正在请求系统权限 `{perm_id}` 授权引导..."), &format!("op:daemon.permission_activate:{perm_id}"), "daemon", perm_id, "permission_activate", &format!("\"id\":{}", q(perm_id))); });
+    when(
+        resource == "design" && matches!(op, "continue" | "interject"),
+        || {
+            let text = arg1.trim();
+            let (real_op, extra) = mux2_lazy(
+                op == "interject" && !text.is_empty(),
+                || ("interject", format!("\"content\":{}", q(text))),
+                || {
+                    (
+                        "continue",
+                        format!("\"extraRounds\":3,\"guidance\":{}", q(text)),
+                    )
+                },
+            );
+            notify_push_op(
+                store,
+                format!("已向设计群聊 `{target_id}` 注入指导并推进"),
+                &format!("op:design.{real_op}"),
+                "design",
+                target_id,
+                real_op,
+                &extra,
+            );
+        },
+    );
+    when(
+        resource == "design" && matches!(op, "stop" | "finalize" | "delete"),
+        || {
+            notify_push_op(
+                store,
+                format!("已对设计会话 `{target_id}` 执行 `{op}`"),
+                &format!("op:design.{op}"),
+                "design",
+                target_id,
+                op,
+                "",
+            );
+        },
+    );
+    when(resource == "design" && op == "deliver_bug", || {
+        let kind = mux2_lazy(arg1.is_empty(), || "feature", || arg1);
+        notify_push_op(
+            store,
+            format!("已将定稿设计 `{target_id}` 转化为 `{kind}` 需求单"),
+            "op:design.deliver_bug",
+            "design",
+            target_id,
+            "deliver_bug",
+            &format!("\"kind\":{}", q(kind)),
+        );
     });
-    when((resource == "daemon" && op == "restart"), || {
-let tid = mux2_lazy(target_id.trim().is_empty(), || { "local" }, || { target_id.trim() });
-            notify_push_op(store, "正在向守护进程发起无损冻结并自重启...", "op:daemon.restart", "daemon", tid, "restart", "");
+    when(resource == "provider_ui" && op == "set_tab", || {
+        store.provider_ui_tab = mux2_lazy(
+            target_id == "pool",
+            || "pool".to_string(),
+            || "routing".to_string(),
+        );
+        store.provider_ui_open_cell = None;
     });
-    when((resource == "bug" && op == "reopen"), || {
-for b in &mut store.bugs {
-                when(b.id == target_id, || { b.dispatched = false; });
-            }
-            notify_push_op(store, format!("已重新打开缺陷 `{target_id}`"), "op:bug.reopen", "bug", target_id, "reopen", "\"reason\":\"reopened from UI V2\"");
+    when(resource == "provider_ui" && op == "set_scope", || {
+        let next = target_id.trim();
+        store.provider_ui_scope = mux2_lazy(
+            next.is_empty(),
+            || "global".to_string(),
+            || next.to_string(),
+        );
+        store.provider_ui_open_cell = None;
     });
-    when((resource == "patrol" && op == "trigger"), || {
-notify_push_op(store, format!("已立即触发巡检任务 `{target_id}`"), "op:patrol.trigger", "patrol", target_id, "trigger", "");
+    when(
+        resource == "provider_ui" && op == "toggle_more_roles",
+        || {
+            store.provider_ui_show_more_roles = !store.provider_ui_show_more_roles;
+        },
+    );
+    when(resource == "provider_ui" && op == "toggle_advanced", || {
+        store.provider_ui_show_advanced = !store.provider_ui_show_advanced;
     });
-    when((resource == "memory" && op == "reconcile_run"), || {
-let pid = active_or_global_pid(store);
-            notify_push_op(store, "已触发全局长期记忆对账与冲突归并任务", "op:memory.reconcile_run", "memory", &pid, "reconcile_run", &format!("\"projectId\":{}", q(&pid)));
-    });
-    when((resource == "design" && op == "create"), || {
-let (title, goal) = (arg1.trim(), arg2.trim());
-            when(!goal.is_empty(), || { let pid = active_or_global_pid(store);
-                store.remote_flags.status_notice = Some("正在创建并启动多模型协同设计会话...".to_string());
-                when(store.live_sync_enabled, || { let mut parts_json = String::from("[");
-                    for idx in 0..3usize {
-                        when(idx > 0, || { parts_json.push(','); });
-                        let (prov_id, model_id) = mux2_lazy(!store.provider_pool.is_empty(), || { let p = &store.provider_pool[idx % store.provider_pool.len()];
-                            let m = p.models.get(idx / store.provider_pool.len()).or_else(|| p.models.first()).map(String::as_str).unwrap_or(store.provider_model.active_model.as_str());
-                            (p.id.as_str(), m) }, || { (store.provider_model.active_provider.as_str(), store.provider_model.active_model.as_str()) });
-                        parts_json.push_str(&format!("{{\"id\":\"agent-{}\",\"name\":\"成员 {}\",\"providerId\":{},\"model\":{}}}", idx + 1, idx + 1, q(prov_id), q(model_id)));
-                    }
-                    parts_json.push(']');
-                    let title_field = mux2_lazy(title.is_empty(), || { "null".to_string() }, || { q(title) });
-                    push_op_json(store, "op:design.create", "design", "new", "create", &format!("\"projectId\":{},\"title\":{title_field},\"goal\":{},\"roundBudget\":6,\"autoStart\":true,\"participants\":{parts_json}", q(&pid), q(goal))); }); });
-    });
-    when((resource == "design" && op == "continue" || resource == "design" && op == "interject"), || {
-let text = arg1.trim();
-            let (real_op, extra) = mux2_lazy(op == "interject" && !text.is_empty(), || { ("interject", format!("\"content\":{}", q(text))) }, || { ("continue", format!("\"extraRounds\":3,\"guidance\":{}", q(text))) });
-            notify_push_op(store, format!("已向设计群聊 `{target_id}` 注入指导并推进"), &format!("op:design.{real_op}"), "design", target_id, real_op, &extra);
-    });
-    when((resource == "design" && op == "stop" || resource == "design" && op == "finalize" || resource == "design" && op == "delete"), || {
-notify_push_op(store, format!("已对设计会话 `{target_id}` 执行 `{op}`"), &format!("op:design.{op}"), "design", target_id, op, "");
-    });
-    when((resource == "design" && op == "deliver_bug"), || {
-let kind = mux2_lazy(arg1.is_empty(), || { "feature" }, || { arg1 });
-            notify_push_op(store, format!("已将定稿设计 `{target_id}` 转化为 `{kind}` 需求单"), "op:design.deliver_bug", "design", target_id, "deliver_bug", &format!("\"kind\":{}", q(kind)));
-    });
-    when((resource == "provider_ui" && op == "set_tab"), || {
-store.provider_ui_tab = mux2_lazy(target_id == "pool", || { "pool".to_string() }, || { "routing".to_string() });
+    when(resource == "provider_ui" && op == "open_cell", || {
+        let kind = target_id.trim().to_string();
+        let key = arg1.trim().to_string();
+        let same = store
+            .provider_ui_open_cell
+            .as_ref()
+            .is_some_and(|(k, v)| *k == kind && *v == key);
+        when(same, || {
             store.provider_ui_open_cell = None;
-    });
-    when((resource == "provider_ui" && op == "set_scope"), || {
-let next = target_id.trim();
-            store.provider_ui_scope = mux2_lazy(next.is_empty(), || { "global".to_string() }, || { next.to_string() });
-            store.provider_ui_open_cell = None;
-    });
-    when((resource == "provider_ui" && op == "toggle_more_roles"), || {
-store.provider_ui_show_more_roles = !store.provider_ui_show_more_roles;
-    });
-    when((resource == "provider_ui" && op == "toggle_advanced"), || {
-store.provider_ui_show_advanced = !store.provider_ui_show_advanced;
-    });
-    when((resource == "provider_ui" && op == "open_cell"), || {
-let kind = target_id.trim().to_string();
-            let key = arg1.trim().to_string();
-            let same = store
-                .provider_ui_open_cell
-                .as_ref()
-                .is_some_and(|(k, v)| *k == kind && *v == key);
-            when(same, || {
-                store.provider_ui_open_cell = None;
+        });
+        when(!same, || {
+            store.provider_ui_open_cell = Some((kind, key));
+            let init_prov = arg2.trim();
+            let has_init = !init_prov.is_empty();
+            when(has_init, || {
+                store.provider_ui_picker_provider = init_prov.to_string();
             });
-            when(!same, || {
-                store.provider_ui_open_cell = Some((kind, key));
-                let init_prov = arg2.trim();
-                let has_init = !init_prov.is_empty();
-                when(has_init, || {
-                    store.provider_ui_picker_provider = init_prov.to_string();
-                });
-                let need_default = !has_init && store.provider_ui_picker_provider.is_empty();
-                when(need_default, || {
-                    store.provider_ui_picker_provider = store
-                        .provider_pool
-                        .iter()
-                        .find(|p| p.enabled)
-                        .map(|p| p.id.clone())
-                        .unwrap_or_default();
-                });
-                store.provider_ui_show_advanced = false; });
+            let need_default = !has_init && store.provider_ui_picker_provider.is_empty();
+            when(need_default, || {
+                store.provider_ui_picker_provider = store
+                    .provider_pool
+                    .iter()
+                    .find(|p| p.enabled)
+                    .map(|p| p.id.clone())
+                    .unwrap_or_default();
+            });
+            store.provider_ui_show_advanced = false;
+        });
     });
-    when((resource == "provider_ui" && op == "close_cell"), || {
-store.provider_ui_open_cell = None;
+    when(resource == "provider_ui" && op == "close_cell", || {
+        store.provider_ui_open_cell = None;
     });
-    when((resource == "provider_ui" && op == "select_picker_provider"), || {
-store.provider_ui_picker_provider = target_id.trim().to_string();
-    });
-    when((resource == "provider" && op == "set_session_model"), || {
+    when(
+        resource == "provider_ui" && op == "select_picker_provider",
+        || {
+            store.provider_ui_picker_provider = target_id.trim().to_string();
+        },
+    );
+    when(resource == "provider" && op == "set_session_model", || {
         let pid = target_id.trim();
         let model = arg1.trim();
         let pid_empty = pid.is_empty();
@@ -559,7 +1174,9 @@ store.provider_ui_picker_provider = target_id.trim().to_string();
                 );
             });
         });
-        let Some(()) = (!pid_empty).then_some(()) else { return; };
+        let Some(()) = (!pid_empty).then_some(()) else {
+            return;
+        };
         let effective_model = mux2_lazy(
             !model.is_empty(),
             || model.to_string(),
@@ -606,14 +1223,18 @@ store.provider_ui_picker_provider = target_id.trim().to_string();
             "已切换至 {pid}{}",
             mux2_lazy(
                 effective_model.is_empty(),
-                || String::new(),
+                String::new,
                 || format!(" / {effective_model}"),
             )
         ));
         on_session_provider_changed(store, pid, &effective_model);
     });
-    when((resource == "provider" && op == "set_scoped_route"), || {
-        let scope = mux2_lazy(target_id.trim().is_empty(), || "global", || target_id.trim());
+    when(resource == "provider" && op == "set_scoped_route", || {
+        let scope = mux2_lazy(
+            target_id.trim().is_empty(),
+            || "global",
+            || target_id.trim(),
+        );
         let role = arg1.trim();
         let field_kind = arg2.trim();
         let val = arg3.trim();
@@ -645,7 +1266,7 @@ store.provider_ui_picker_provider = target_id.trim().to_string();
                     let fb_m = parts.next().unwrap_or("").trim();
                     slot.failover_strategy = mux2_lazy(
                         fb_p.is_empty(),
-                        || String::new(),
+                        String::new,
                         || "on_failure".to_string(),
                     );
                     slot.fallback_provider = fb_p.to_string();
@@ -683,7 +1304,7 @@ store.provider_ui_picker_provider = target_id.trim().to_string();
                     let fb_m = parts.next().unwrap_or("").trim();
                     ov.default_failover_strategy = mux2_lazy(
                         fb_p.is_empty(),
-                        || String::new(),
+                        String::new,
                         || "on_failure".to_string(),
                     );
                     ov.default_fallback_provider = fb_p.to_string();
@@ -702,8 +1323,12 @@ store.provider_ui_picker_provider = target_id.trim().to_string();
                 q(&ov.default_fallback_model),
                 q(&ov.default_failover_strategy),
             );
-            when(!ov.default_provider.is_empty(), || { s.push_str(&format!(",\"defaultProvider\":{}", q(&ov.default_provider))); });
-            when(!ov.default_model.is_empty(), || { s.push_str(&format!(",\"defaultModel\":{}", q(&ov.default_model))); });
+            when(!ov.default_provider.is_empty(), || {
+                s.push_str(&format!(",\"defaultProvider\":{}", q(&ov.default_provider)));
+            });
+            when(!ov.default_model.is_empty(), || {
+                s.push_str(&format!(",\"defaultModel\":{}", q(&ov.default_model)));
+            });
             extra = s;
         });
         when(is_ceo_scope, || {
@@ -715,8 +1340,15 @@ store.provider_ui_picker_provider = target_id.trim().to_string();
                 q(&store.default_fallback_provider),
                 q(&store.default_fallback_model),
             );
-            when(!store.default_provider_id.is_empty(), || { s.push_str(&format!(",\"defaultProvider\":{}", q(&store.default_provider_id))); });
-            when(!store.default_model_id.is_empty(), || { s.push_str(&format!(",\"defaultModel\":{}", q(&store.default_model_id))); });
+            when(!store.default_provider_id.is_empty(), || {
+                s.push_str(&format!(
+                    ",\"defaultProvider\":{}",
+                    q(&store.default_provider_id)
+                ));
+            });
+            when(!store.default_model_id.is_empty(), || {
+                s.push_str(&format!(",\"defaultModel\":{}", q(&store.default_model_id)));
+            });
             extra = s;
         });
         when(!is_project_scope && !is_ceo_scope, || {
@@ -733,7 +1365,8 @@ store.provider_ui_picker_provider = target_id.trim().to_string();
                 });
                 when(val != "disabled" && val != "none" && !val.is_empty(), || {
                     let mut parts = val.splitn(2, '|');
-                    store.default_fallback_provider = parts.next().unwrap_or("").trim().to_string();
+                    store.default_fallback_provider =
+                        parts.next().unwrap_or("").trim().to_string();
                     store.default_fallback_model = parts.next().unwrap_or("").trim().to_string();
                 });
             });
@@ -747,8 +1380,15 @@ store.provider_ui_picker_provider = target_id.trim().to_string();
                 q(&store.default_fallback_provider),
                 q(&store.default_fallback_model),
             );
-            when(!store.default_provider_id.is_empty(), || { s.push_str(&format!(",\"defaultProvider\":{}", q(&store.default_provider_id))); });
-            when(!store.default_model_id.is_empty(), || { s.push_str(&format!(",\"defaultModel\":{}", q(&store.default_model_id))); });
+            when(!store.default_provider_id.is_empty(), || {
+                s.push_str(&format!(
+                    ",\"defaultProvider\":{}",
+                    q(&store.default_provider_id)
+                ));
+            });
+            when(!store.default_model_id.is_empty(), || {
+                s.push_str(&format!(",\"defaultModel\":{}", q(&store.default_model_id)));
+            });
             extra = s;
         });
         store.provider_ui_open_cell = None;
@@ -763,7 +1403,7 @@ store.provider_ui_picker_provider = target_id.trim().to_string();
             &extra,
         );
     });
-    when((resource == "provider" && op == "set_defaults"), || {
+    when(resource == "provider" && op == "set_defaults", || {
         let (pid, model) = (target_id.trim(), arg1.trim());
         store.default_provider_id = pid.to_string();
         let found = store.provider_pool.iter().find(|x| x.id == pid).cloned();
@@ -793,7 +1433,7 @@ store.provider_ui_picker_provider = target_id.trim().to_string();
             || {
                 mux2_lazy(
                     store.provider_model.active_model == "加载中...",
-                    || String::new(),
+                    String::new,
                     || store.provider_model.active_model.clone(),
                 )
             },
@@ -805,7 +1445,7 @@ store.provider_ui_picker_provider = target_id.trim().to_string();
         ));
         on_provider_defaults_changed(store, pid, &eff_m);
     });
-    when((resource == "provider" && op == "upsert"), || {
+    when(resource == "provider" && op == "upsert", || {
         on_some(
             serde_json::from_str::<Value>(arg1.trim())
                 .ok()
@@ -829,7 +1469,9 @@ store.provider_ui_picker_provider = target_id.trim().to_string();
                     });
                     let mut extra = String::with_capacity(256);
                     for (idx, (k, v)) in map.iter().enumerate() {
-                        when(idx > 0, || { extra.push(','); });
+                        when(idx > 0, || {
+                            extra.push(',');
+                        });
                         extra.push_str(&q(k));
                         extra.push(':');
                         write_json_value_no_float(v, &mut extra);
@@ -847,27 +1489,77 @@ store.provider_ui_picker_provider = target_id.trim().to_string();
             },
         );
     });
-    when((resource == "provider" && op == "delete"), || {
-let pid = target_id.trim();
-            when(!pid.is_empty(), || { store.provider_pool.retain(|p| p.id != pid);
-                notify_push_op(store, format!("已从 Provider 池移除 `{pid}`"), "op:provider.delete", "provider", pid, "delete", &format!("\"id\":{}", q(pid))); });
+    when(resource == "provider" && op == "delete", || {
+        let pid = target_id.trim();
+        when(!pid.is_empty(), || {
+            store.provider_pool.retain(|p| p.id != pid);
+            notify_push_op(
+                store,
+                format!("已从 Provider 池移除 `{pid}`"),
+                "op:provider.delete",
+                "provider",
+                pid,
+                "delete",
+                &format!("\"id\":{}", q(pid)),
+            );
+        });
     });
-    when((resource == "provider" && op == "discover_models"), || {
-let pid = target_id.trim();
-            when(!pid.is_empty(), || { let kind = resolve_provider_kind(store, pid, arg1);
-                notify_push_op(store, format!("正在拉取并保存 `{pid}` 的模型列表..."), "op:provider.discover_models", "provider", "pool", "discover_models", &format!("\"id\":{},\"kind\":{},\"persist\":true", q(pid), q(&kind))); });
+    when(resource == "provider" && op == "discover_models", || {
+        let pid = target_id.trim();
+        when(!pid.is_empty(), || {
+            let kind = resolve_provider_kind(store, pid, arg1);
+            notify_push_op(
+                store,
+                format!("正在拉取并保存 `{pid}` 的模型列表..."),
+                "op:provider.discover_models",
+                "provider",
+                "pool",
+                "discover_models",
+                &format!("\"id\":{},\"kind\":{},\"persist\":true", q(pid), q(&kind)),
+            );
+        });
     });
-    when((resource == "provider" && op == "probe"), || {
-let pid = target_id.trim();
-            when(!pid.is_empty(), || { let kind = resolve_provider_kind(store, pid, arg1);
-                let model_extra = mux2_lazy(!arg2.trim().is_empty(), || { format!(",\"model\":{}", q(arg2.trim())) }, || { String::new() });
-                notify_push_op(store, format!("正在对 Provider `{pid}` 执行单点探针校验..."), "op:provider.probe", "provider", "pool", "probe", &format!("\"id\":{},\"kind\":{}{model_extra}", q(pid), q(&kind))); });
+    when(resource == "provider" && op == "probe", || {
+        let pid = target_id.trim();
+        when(!pid.is_empty(), || {
+            let kind = resolve_provider_kind(store, pid, arg1);
+            let model_extra = mux2_lazy(
+                !arg2.trim().is_empty(),
+                || format!(",\"model\":{}", q(arg2.trim())),
+                String::new,
+            );
+            notify_push_op(
+                store,
+                format!("正在对 Provider `{pid}` 执行单点探针校验..."),
+                "op:provider.probe",
+                "provider",
+                "pool",
+                "probe",
+                &format!("\"id\":{},\"kind\":{}{model_extra}", q(pid), q(&kind)),
+            );
+        });
     });
-    when((resource == "provider" && op == "oauth_start" || resource == "provider" && op == "oauth_import_local" || resource == "provider" && op == "oauth_disconnect"), || {
-let pid = mux2_lazy(target_id.trim().is_empty(), || { "codex-main" }, || { target_id.trim() });
-            notify_push_op(store, format!("正在对 `{pid}` 执行 `{op}`..."), &format!("op:provider.{op}"), "provider", pid, op, &format!("\"providerId\":{}", q(pid)));
-    });
-    when((resource == "provider" && op == "set_role_route"), || {
+    when(
+        resource == "provider"
+            && matches!(op, "oauth_start" | "oauth_import_local" | "oauth_disconnect"),
+        || {
+            let pid = mux2_lazy(
+                target_id.trim().is_empty(),
+                || "codex-main",
+                || target_id.trim(),
+            );
+            notify_push_op(
+                store,
+                format!("正在对 `{pid}` 执行 `{op}`..."),
+                &format!("op:provider.{op}"),
+                "provider",
+                pid,
+                op,
+                &format!("\"providerId\":{}", q(pid)),
+            );
+        },
+    );
+    when(resource == "provider" && op == "set_role_route", || {
         let (role, prov, model) = (target_id.trim(), arg1.trim(), arg2.trim());
         let failover = mux2_lazy(arg3.trim() == "disabled", || "disabled", || "on_failure");
         when(!role.is_empty() && !prov.is_empty(), || {
@@ -890,22 +1582,41 @@ let pid = mux2_lazy(target_id.trim().is_empty(), || { "codex-main" }, || { targe
                     .project_provider_overrides
                     .entry(store.active_project_id.clone())
                     .or_default();
-                entry.subagent_defaults.insert(role.to_string(), slot_for_proj);
+                entry
+                    .subagent_defaults
+                    .insert(role.to_string(), slot_for_proj);
                 let sub_json = serialize_role_routing_map(&entry.subagent_defaults);
                 let mut s = format!(
                     "\"subagentDefaults\":{sub_json},\"projectId\":{}",
                     q(&store.active_project_id)
                 );
-                when(!entry.default_provider.is_empty(), || { s.push_str(&format!(",\"defaultProvider\":{}", q(&entry.default_provider))); });
-                when(!entry.default_model.is_empty(), || { s.push_str(&format!(",\"defaultModel\":{}", q(&entry.default_model))); });
+                when(!entry.default_provider.is_empty(), || {
+                    s.push_str(&format!(
+                        ",\"defaultProvider\":{}",
+                        q(&entry.default_provider)
+                    ));
+                });
+                when(!entry.default_model.is_empty(), || {
+                    s.push_str(&format!(",\"defaultModel\":{}", q(&entry.default_model)));
+                });
                 extra = s;
             });
             when(!is_proj_override, || {
                 store.role_routing.insert(role.to_string(), slot_for_global);
                 let sub_json = serialize_role_routing_map(&store.role_routing);
                 let mut s = format!("\"subagentDefaults\":{sub_json}");
-                when(!store.default_provider_id.is_empty(), || { s.push_str(&format!(",\"defaultProvider\":{}", q(&store.default_provider_id))); });
-                when(!store.default_model_id.is_empty(), || { s.push_str(&format!(",\"defaultModel\":{}", q(&store.default_model_id))); });
+                when(!store.default_provider_id.is_empty(), || {
+                    s.push_str(&format!(
+                        ",\"defaultProvider\":{}",
+                        q(&store.default_provider_id)
+                    ));
+                });
+                when(!store.default_model_id.is_empty(), || {
+                    s.push_str(&format!(
+                        ",\"defaultModel\":{}",
+                        q(&store.default_model_id)
+                    ));
+                });
                 extra = s;
             });
             let notice = format!(
@@ -924,13 +1635,25 @@ let pid = mux2_lazy(target_id.trim().is_empty(), || { "codex-main" }, || { targe
             );
         });
     });
-    when((resource == "provider" && op == "clear_project_override"), || {
-let pid = mux2_lazy(target_id.trim().is_empty(), || { store.active_project_id.clone() }, || { target_id.trim().to_string() });
+    when(
+        resource == "provider" && op == "clear_project_override",
+        || {
+            let pid = mux2_lazy(
+                target_id.trim().is_empty(),
+                || store.active_project_id.clone(),
+                || target_id.trim().to_string(),
+            );
             store.project_provider_overrides.remove(&pid);
             store.sync_active_provider_model_from_scope();
-            store.remote_flags.status_notice = Some(format!("已清除项目 `{pid}` 的独立模型覆盖，恢复跟随全局路由"));
-            when(!pid.is_empty() && store.live_sync_enabled, || { let prefix = format!("{pid}:");
-                let ak = mux2_lazy(store.active_agent_key.starts_with(&prefix), || { store.active_agent_key.clone() }, || { format!("{pid}:explicit") });
+            store.remote_flags.status_notice =
+                Some(format!("已清除项目 `{pid}` 的独立模型覆盖，恢复跟随全局路由"));
+            when(!pid.is_empty() && store.live_sync_enabled, || {
+                let prefix = format!("{pid}:");
+                let ak = mux2_lazy(
+                    store.active_agent_key.starts_with(&prefix),
+                    || store.active_agent_key.clone(),
+                    || format!("{pid}:explicit"),
+                );
                 push_op_json(
                     store,
                     "op:provider.set_defaults",
@@ -942,60 +1665,161 @@ let pid = mux2_lazy(target_id.trim().is_empty(), || { store.active_project_id.cl
                         q(&pid),
                         q(&ak)
                     ),
-                ); });
+                );
+            });
+        },
+    );
+    when(resource == "provider" && op == "health_probe", || {
+        notify_push_op(
+            store,
+            "已向守护进程发起全部 Provider 实时探活...",
+            "op:provider.health_probe",
+            "provider",
+            "all",
+            "health_probe",
+            "",
+        );
     });
-    when((resource == "provider" && op == "health_probe"), || {
-notify_push_op(store, "已向守护进程发起全部 Provider 实时探活...", "op:provider.health_probe", "provider", "all", "health_probe", "");
+    when(resource == "qqbot" && op == "pair_code", || {
+        notify_push_op(
+            store,
+            "正在生成 QQ Bot 一次性绑定配对码...",
+            "op:qqbot.pair_code",
+            "qqbot",
+            "global",
+            "pair_code",
+            "",
+        );
     });
-    when((resource == "qqbot" && op == "pair_code"), || {
-notify_push_op(store, "正在生成 QQ Bot 一次性绑定配对码...", "op:qqbot.pair_code", "qqbot", "global", "pair_code", "");
+    when(resource == "vault" && op == "save", || {
+        let (dk, user, pw) = (target_id.trim(), arg1.trim(), arg2);
+        let kind = mux2_lazy(arg3.is_empty(), || "login", || arg3);
+        when(!dk.is_empty() && !pw.is_empty(), || {
+            let mut extra = format!("\"label\":{}", q(dk));
+            when(!user.is_empty(), || {
+                extra.push_str(&format!(",\"username\":{}", q(user)));
+            });
+            when(kind == "sudo" || kind == "login", || {
+                extra.push_str(&format!(",\"sudoPassword\":{}", q(pw)));
+            });
+            when(kind == "ssh" || kind == "login", || {
+                extra.push_str(&format!(",\"sshPassword\":{}", q(pw)));
+            });
+            notify_push_op(
+                store,
+                format!("已加密保存 `{dk}` 凭证至本机 0600 密码保险箱"),
+                "op:vault.save",
+                "vault",
+                dk,
+                "save",
+                &extra,
+            );
+        });
     });
-    when((resource == "vault" && op == "save"), || {
-let (dk, user, pw) = (target_id.trim(), arg1.trim(), arg2);
-            let kind = mux2_lazy(arg3.is_empty(), || { "login" }, || { arg3 });
-            when(!dk.is_empty() && !pw.is_empty(), || { let mut extra = format!("\"label\":{}", q(dk));
-                when(!user.is_empty(), || { extra.push_str(&format!(",\"username\":{}", q(user))); });
-                when(kind == "sudo" || kind == "login", || { extra.push_str(&format!(",\"sudoPassword\":{}", q(pw))); });
-                when(kind == "ssh" || kind == "login", || { extra.push_str(&format!(",\"sshPassword\":{}", q(pw))); });
-                notify_push_op(store, format!("已加密保存 `{dk}` 凭证至本机 0600 密码保险箱"), "op:vault.save", "vault", dk, "save", &extra); });
+    when(resource == "vault" && op == "delete", || {
+        store.vault_entries.retain(|v| v.device_key != target_id);
+        notify_push_op(
+            store,
+            format!("已从本机保险箱删除 `{target_id}` 凭证"),
+            "op:vault.delete",
+            "vault",
+            target_id,
+            "delete",
+            "",
+        );
     });
-    when((resource == "vault" && op == "delete"), || {
-store.vault_entries.retain(|v| v.device_key != target_id);
-            notify_push_op(store, format!("已从本机保险箱删除 `{target_id}` 凭证"), "op:vault.delete", "vault", target_id, "delete", "");
+    when(resource == "browser" && op == "open", || {
+        let raw_url = arg1.trim();
+        let target_url = mux2_lazy(raw_url.is_empty(), || "about:blank", || raw_url);
+        let sid = mux2_lazy(
+            store.browser_state.session_id.is_empty(),
+            || "ui-v2-live".to_string(),
+            || store.browser_state.session_id.clone(),
+        );
+        store.browser_state.session_id = sid.clone();
+        store.browser_state.url = target_url.to_string();
+        store.remote_flags.status_notice =
+            Some(format!("正在浏览器视口会话 `{sid}` 打开 `{target_url}`..."));
+        when(store.live_sync_enabled, || {
+            let body = format!(
+                "{{\"device\":{},\"requestId\":\"ui-v2-open\",\"sessionId\":{},\"op\":\"open\",\"url\":{}}}",
+                q(&store.browser_state.device),
+                q(&sid),
+                q(target_url)
+            );
+            push_post_raw(store, "browser_op", "api/browser/op", "browser.open", body);
+        });
     });
-    when((resource == "browser" && op == "open"), || {
-let raw_url = arg1.trim();
-            let target_url = mux2_lazy(raw_url.is_empty(), || { "about:blank" }, || { raw_url });
-            let sid = mux2_lazy(store.browser_state.session_id.is_empty(), || { "ui-v2-live".to_string() }, || { store.browser_state.session_id.clone() });
-            store.browser_state.session_id = sid.clone();
-            store.browser_state.url = target_url.to_string();
-            store.remote_flags.status_notice = Some(format!("正在浏览器视口会话 `{sid}` 打开 `{target_url}`..."));
-            when(store.live_sync_enabled, || { let body = format!("{{\"device\":{},\"requestId\":\"ui-v2-open\",\"sessionId\":{},\"op\":\"open\",\"url\":{}}}", q(&store.browser_state.device), q(&sid), q(target_url));
-                push_post_raw(store, "browser_op", "api/browser/op", "browser.open", body); });
+    when(resource == "browser" && op == "close", || {
+        let sid = store.browser_state.session_id.clone();
+        when(!sid.is_empty() && store.live_sync_enabled, || {
+            let body = format!(
+                "{{\"device\":{},\"requestId\":\"ui-v2-close\",\"sessionId\":{},\"op\":\"close\"}}",
+                q(&store.browser_state.device),
+                q(&sid)
+            );
+            push_post_raw(store, "browser_op", "api/browser/op", "browser.close", body);
+        });
+        store.browser_state.session_id.clear();
+        store.browser_state.frame_data_url = None;
     });
-    when((resource == "browser" && op == "close"), || {
-let sid = store.browser_state.session_id.clone();
-            when(!sid.is_empty() && store.live_sync_enabled, || { let body = format!("{{\"device\":{},\"requestId\":\"ui-v2-close\",\"sessionId\":{},\"op\":\"close\"}}", q(&store.browser_state.device), q(&sid));
-                push_post_raw(store, "browser_op", "api/browser/op", "browser.close", body); });
-            store.browser_state.session_id.clear();
-            store.browser_state.frame_data_url = None;
+    when(resource == "browser" && op == "takeover", || {
+        let is_human = store.browser_state.control_mode == "human_control";
+        let action = mux2_lazy(is_human, || "release_to_agent", || "request_takeover");
+        store.browser_state.control_mode = mux2_lazy(
+            is_human,
+            || "agent_active".to_string(),
+            || "human_control".to_string(),
+        );
+        when(
+            !store.browser_state.session_id.is_empty() && store.live_sync_enabled,
+            || {
+                let body = format!(
+                    "{{\"device\":{},\"action\":{},\"sessionId\":{},\"streamTargetId\":\"\",\"leaseRevision\":{}}}",
+                    q(&store.browser_state.device),
+                    q(action),
+                    q(&store.browser_state.session_id),
+                    store.browser_state.lease_revision
+                );
+                push_post_raw(
+                    store,
+                    "browser_takeover",
+                    "api/browser/takeover-intent",
+                    "browser.takeover",
+                    body,
+                );
+            },
+        );
     });
-    when((resource == "browser" && op == "takeover"), || {
-let is_human = store.browser_state.control_mode == "human_control";
-            let action = mux2_lazy(is_human, || { "release_to_agent" }, || { "request_takeover" });
-            store.browser_state.control_mode = mux2_lazy(is_human, || { "agent_active".to_string() }, || { "human_control".to_string() });
-            when(!store.browser_state.session_id.is_empty() && store.live_sync_enabled, || { let body = format!("{{\"device\":{},\"action\":{},\"sessionId\":{},\"streamTargetId\":\"\",\"leaseRevision\":{}}}", q(&store.browser_state.device), q(action), q(&store.browser_state.session_id), store.browser_state.lease_revision);
-                push_post_raw(store, "browser_takeover", "api/browser/takeover-intent", "browser.takeover", body); });
+    when(resource == "browser" && op == "frame", || {
+        when(store.live_sync_enabled, || {
+            push_get_effect(store, "browser_nodes", "api/browser/nodes");
+            queue_browser_frame_refresh(store);
+        });
     });
-    when((resource == "browser" && op == "frame"), || {
-when(store.live_sync_enabled, || { push_get_effect(store, "browser_nodes", "api/browser/nodes");
-                queue_browser_frame_refresh(store); });
-    });
-    when(((resource == "browser" && op == "click")) && (store.browser_state.control_mode == "human_control"
+    when(
+        resource == "browser"
+            && op == "click"
+            && store.browser_state.control_mode == "human_control"
             && !store.browser_state.session_id.is_empty()
-            && store.live_sync_enabled), || {
-let (x, y) = (arg1.parse::<u32>().unwrap_or(0), arg2.parse::<u32>().unwrap_or(0));
-            let body = format!("{{\"device\":{},\"sessionId\":{},\"event\":{{\"kind\":\"click\",\"x\":{x},\"y\":{y},\"button\":\"left\",\"clickCount\":1}}}}", q(&store.browser_state.device), q(&store.browser_state.session_id));
-            push_post_raw(store, "browser_input", "api/browser/input", "browser.input", body);
-    });
+            && store.live_sync_enabled,
+        || {
+            let (x, y) = (
+                arg1.parse::<u32>().unwrap_or(0),
+                arg2.parse::<u32>().unwrap_or(0),
+            );
+            let body = format!(
+                "{{\"device\":{},\"sessionId\":{},\"event\":{{\"kind\":\"click\",\"x\":{x},\"y\":{y},\"button\":\"left\",\"clickCount\":1}}}}",
+                q(&store.browser_state.device),
+                q(&store.browser_state.session_id)
+            );
+            push_post_raw(
+                store,
+                "browser_input",
+                "api/browser/input",
+                "browser.input",
+                body,
+            );
+        },
+    );
 }

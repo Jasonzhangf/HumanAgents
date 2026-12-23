@@ -206,7 +206,7 @@ pub fn on_task_op_dispatched(store: &mut UiV2AppStore, task_id: &str, op: &str) 
     let stop = op == "stop";
     let simple = matches!(
         op,
-        "resume" | "reopen" | "archive" | "unarchive" | "remove" | "audit"
+        "resume" | "reopen" | "archive" | "unarchive" | "remove" | "audit" | "approval_audit"
     );
     let inspect_stall = op == "inspect_stall";
     let approve_or_reject = matches!(op, "approve" | "reject");
@@ -844,6 +844,7 @@ pub fn ingest_sse_event(
     on_some(parsed, |val| {
         let mut inline_task_id: Option<String> = None;
         let mut inline_task_status: Option<TaskStatus> = None;
+        let mut inline_needs_human_decision = false;
         on_some(
             val.get("task")
                 .or_else(|| val.get("data").and_then(|d| d.get("task"))),
@@ -857,6 +858,7 @@ pub fn ingest_sse_event(
                 on_some(project_task_snapshot_value(task_val), |snap| {
                     inline_task_id = Some(snap.task_id.clone());
                     inline_task_status = Some(snap.status);
+                    inline_needs_human_decision = crate::ops::is_human_decision_required(&snap);
                     store.live_tasks_hydrated = true;
                     let _merged = store.sse_store.upsert_task_snapshot(None, snap);
                     recompute_project_task_counts(store);
@@ -1188,9 +1190,14 @@ pub fn ingest_sse_event(
                     );
                 },
             );
-            when(kind.contains("approval"), || {
-                push_get_effect(store, "approvals", "api/approvals/inbox");
-            });
+            when(
+                kind.contains("approval")
+                    || inline_needs_human_decision
+                    || matches!(kind, "task.waiting" | "task.blocked" | "task.escalation"),
+                || {
+                    push_get_effect(store, "approvals", "api/approvals/inbox");
+                },
+            );
             on_some(store.active_drill_task_id.clone(), |drilled_tid| {
                 when(ev_tid.is_none() || ev_tid == Some(drilled_tid.as_str()), || {
                     on_task_drilled(store, &drilled_tid);

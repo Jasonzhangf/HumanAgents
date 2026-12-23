@@ -11,9 +11,10 @@
 //! - Widescreen Desktop (`>= 1320px`): Docked 3-column (`Left C2` + `Center C3/C4` + `Right C5/C6/C7`).
 
 use crate::chips::{
-    render_borderless_stream_chip, render_ceo_pulse_ckpt_chip, render_composer_dock_chip,
-    render_composer_inject_drawer_chip, render_dual_layer_settings_chip,
-    render_project_global_panels_chip, render_space_index_chip,
+    render_allowed_paths_drawer_chip, render_borderless_stream_chip, render_ceo_pulse_ckpt_chip,
+    render_composer_dock_chip, render_composer_inject_drawer_chip,
+    render_dual_layer_settings_chip, render_mcp_picker_drawer_chip,
+    render_model_picker_drawer_chip, render_project_global_panels_chip, render_space_index_chip,
 };
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::render_status_dot;
@@ -47,21 +48,22 @@ fn drawer_kind_title(kind: DrawerKind, scene: PrimaryScene) -> &'static str {
     mux::priority_mux_lazy(
         (kind, scene),
         [
-            (kind == DrawerKind::BentoHub, |_| "工作台百宝箱"),
+            (kind == DrawerKind::BentoHub, |_| "工作台面板"),
             (kind == DrawerKind::ComposerInject, |_| "多模态注入与模型预算"),
-            (
-                kind == DrawerKind::CeoPulseApprovals || kind == DrawerKind::ContextLayers,
-                |(_, scene)| {
-                    mux::mux2(
-                        scene == PrimaryScene::ProjectExplicitSession,
-                        "当前项目待审批",
-                        "CEO 待审批",
-                    )
-                },
-            ),
+            (kind == DrawerKind::ModelPicker, |_| "Provider 与模型路由选择"),
+            (kind == DrawerKind::McpPicker, |_| "按需 MCP 工具选择"),
+            (kind == DrawerKind::AllowedPaths, |_| "免审批工作目录管理"),
+            (kind == DrawerKind::ContextLayers, |_| "上下文窗口预算与压缩"),
+            (kind == DrawerKind::CeoPulseApprovals, |(_, scene)| {
+                mux::mux2(
+                    scene == PrimaryScene::ProjectExplicitSession,
+                    "当前项目待审批",
+                    "CEO 待审批",
+                )
+            }),
             (kind == DrawerKind::MediaPreview, |_| "图像原片预览"),
             (kind == DrawerKind::HtmlPreview, |_| "HTML 沙箱预览"),
-            (kind == DrawerKind::MarkdownPreview, |_| "Markdown 文档在线预览"),
+            (kind == DrawerKind::MarkdownPreview, |_| "文档在线阅读"),
             (kind == DrawerKind::ChangesDiff, |_| "文件变更集 Diff"),
             (kind == DrawerKind::ProjectOrGlobalPanel, |_| "项目与全局面板"),
         ],
@@ -84,6 +86,15 @@ fn render_drawer_body(store: &UiV2AppStore, kind: DrawerKind) -> Result<String, 
             (kind == DrawerKind::ComposerInject, |(_, store)| {
                 Ok(render_composer_inject_drawer_chip(store))
             }),
+            (kind == DrawerKind::ModelPicker, |(_, store)| {
+                Ok(render_model_picker_drawer_chip(store))
+            }),
+            (kind == DrawerKind::McpPicker, |(_, store)| {
+                Ok(render_mcp_picker_drawer_chip(store))
+            }),
+            (kind == DrawerKind::AllowedPaths, |(_, store)| {
+                Ok(render_allowed_paths_drawer_chip(store))
+            }),
             (
                 kind == DrawerKind::CeoPulseApprovals || kind == DrawerKind::ContextLayers,
                 |(_, store)| render_ceo_pulse_ckpt_chip(store),
@@ -94,6 +105,49 @@ fn render_drawer_body(store: &UiV2AppStore, kind: DrawerKind) -> Result<String, 
         ],
         |(_, store)| render_project_global_panels_chip(store),
     )
+}
+
+fn render_top_view_tabs_bar(active_tab: &str) -> String {
+    const GROUPS: &[&[(&str, &str)]] = &[
+        &[("session", "Session")],
+        &[
+            ("overview", "Overview"),
+            ("board", "Board"),
+            ("members", "Members"),
+            ("graph", "Graph"),
+        ],
+        &[
+            ("design", "Design"),
+            ("bugs", "Bugs"),
+            ("tickets", "Tickets"),
+            ("patrol", "Patrol"),
+            ("browser", "Browser"),
+        ],
+        &[
+            ("history", "History"),
+            ("memory", "Memory"),
+            ("stats", "Stats"),
+            ("inbox", "Workspaces"),
+        ],
+    ];
+    let mut bar = String::from(r#"<nav class="v2-top-view-tabs" aria-label="主舞台视图切换">"#);
+    for (g_idx, group) in GROUPS.iter().enumerate() {
+        bar.push_str(mux::mux2(
+            g_idx > 0,
+            r#"<span class="v2-top-tab-sep" aria-hidden="true"></span>"#,
+            "",
+        ));
+        for (key, label) in *group {
+            let is_act = active_tab == *key;
+            let cls = mux::mux2(is_act, "v2-top-tab is-active", "v2-top-tab");
+            bar.push_str(&format!(
+                r#"<button type="button" class="{cls}" data-goto-panel="{key}" aria-current="{}">{label}</button>"#,
+                mux::mux2(is_act, "page", "false"),
+            ));
+        }
+    }
+    bar.push_str("</nav>");
+    bar
 }
 
 fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots, String> {
@@ -117,7 +171,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         |store| {
             let active_lbl = store.session_display_label(&store.active_agent_key);
             format!(
-                r#"<div style="display:inline-flex;align-items:center;gap:10px;min-width:0;"><div class="desktop-crumb" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);min-width:0;"><span>空间</span><span>/</span><strong style="color:#ffffff;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{}</strong></div><button type="button" class="chip-btn" data-route="nav.bento_hub" title="打开工作台面板">面板</button></div>"#,
+                r#"<div style="display:inline-flex;align-items:center;gap:10px;min-width:0;"><button type="button" class="chip-btn" data-route="nav.home_ceo" title="回到 CEO 全局总控">CEO 总控</button><div class="desktop-crumb" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);min-width:0;"><span>/</span><strong style="color:#ffffff;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{}</strong></div></div>"#,
                 escape_html(&active_lbl)
             )
         },
@@ -150,8 +204,9 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
     );
 
     let v1_href = escape_html(&store.v1_switch_href());
+    let view_tabs_html = render_top_view_tabs_bar(&store.active_center_tab);
     let top_chrome_html = format!(
-        r#"<header class="ha-four-corner-top" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;"><div class="tl-slot" style="min-width:0;">{left_trigger}</div><div class="tr-capsule" style="display:inline-flex;align-items:center;gap:2px;padding:4px 6px;border-radius:999px;background:#161616;border:1px solid rgba(255,255,255,0.11);flex-shrink:0;"><a href="{v1_href}" class="tr-seg-btn" data-switch-ui-v1="1" title="动态切回 V1 生产主界面（保留当前项目与会话）" style="text-decoration:none;font-size:11.5px;font-weight:650;color:#d8d8d8;padding:0 8px;">切回 V1</a><button type="button" class="tr-seg-btn" data-ui-act="refresh-live" title="立即同步后端最新状态" aria-label="刷新状态">{}</button><button type="button" class="tr-seg-btn" data-ui-act="toggle-voice" title="语音直通" aria-label="语音直通">{}</button><button type="button" class="tr-seg-btn" id="btn-tr-ceo" data-route="nav.ceo_pulse" style="display:inline-flex;align-items:center;gap:5px;padding:4px 9px;color:#ffffff;font-size:12.5px;font-weight:650;">{}<span>{}</span></button><button type="button" class="tr-seg-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 & 远端服务器）" aria-label="全局系统配置">{}</button></div></header>"#,
+        r#"<header class="ha-top-bar-stack"><div class="ha-four-corner-top" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px 6px;"><div class="tl-slot" style="min-width:0;">{left_trigger}</div><div class="tr-capsule" style="display:inline-flex;align-items:center;gap:2px;padding:4px 6px;border-radius:999px;background:#161616;border:1px solid rgba(255,255,255,0.11);flex-shrink:0;"><a href="{v1_href}" class="tr-seg-btn" data-switch-ui-v1="1" title="动态切回 V1 生产主界面（保留当前项目与会话）" style="text-decoration:none;font-size:11.5px;font-weight:650;color:#d8d8d8;padding:0 8px;">切回 V1</a><button type="button" class="tr-seg-btn" data-ui-act="refresh-live" title="立即同步后端最新状态" aria-label="刷新状态">{}</button><button type="button" class="tr-seg-btn" data-ui-act="toggle-voice" title="语音直通" aria-label="语音直通">{}</button><button type="button" class="tr-seg-btn" id="btn-tr-ceo" data-route="nav.ceo_pulse" style="display:inline-flex;align-items:center;gap:5px;padding:4px 9px;color:#ffffff;font-size:12.5px;font-weight:650;">{}<span>{}</span></button><button type="button" class="tr-seg-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 & 远端服务器）" aria-label="全局系统配置">{}</button></div></div>{view_tabs_html}</header>"#,
         render_icon_svg(IconId::ActRerun, 15, DotSemantic::None),
         render_icon_svg(IconId::VoiceWave, 16, voice_dot),
         render_status_dot(ceo_dot),
@@ -160,8 +215,28 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
     );
 
     let left_space_html = render_space_index_chip(store)?;
-    let center_stream_html = render_borderless_stream_chip(store)?;
-    let bottom_composer_html = render_composer_dock_chip(store)?;
+    let show_center_panel =
+        store.active_center_tab != "session" && store.scene != PrimaryScene::ImplicitReadonlyDrill;
+    let (center_stream_html, bottom_composer_html) = mux::mux2_lazy(
+        show_center_panel,
+        store,
+        |store| -> Result<(String, String), String> {
+            let panel_html = render_project_global_panels_chip(store)?;
+            let tab_esc = escape_html(&store.active_center_tab);
+            Ok((
+                format!(
+                    r#"<main class="ha-stream-canvas ha-center-panel-stage" id="ha-stream-scroll" data-center-stage-tab="{tab_esc}"><div class="stream-inner-wrap ha-panel-stage-inner" style="max-width:1040px;margin:0 auto;">{panel_html}</div></main>"#
+                ),
+                String::new(),
+            ))
+        },
+        |store| -> Result<(String, String), String> {
+            Ok((
+                render_borderless_stream_chip(store)?,
+                render_composer_dock_chip(store)?,
+            ))
+        },
+    )?;
 
     let drawer_visible =
         proj.right_drawer_docked || proj.right_drawer_overlay_open || proj.bottom_drawer_sheet_open;

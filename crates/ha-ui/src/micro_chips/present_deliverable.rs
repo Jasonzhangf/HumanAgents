@@ -10,14 +10,15 @@
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::status_semantic::render_status_dot;
 use crate::ops::{
-    build_raw_media_url, display_basename, escape_html, parse_unified_diff,
+    build_raw_media_url, display_basename, escape_html, is_direct_media_src, parse_unified_diff,
     render_safe_markdown_html, ui_l0_dom_projection, ui_l0_view_guard, DiffLineKind,
     UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
-use pipeline_runtime::operators::mux;
-use serde_json::Value;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::mux;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PresentDeliverableKind {
@@ -148,7 +149,6 @@ pub fn ui_v2_present_deliverable_chip<'a>(
         ],
     )
 }
-use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -197,24 +197,15 @@ pub enum PresentItem {
     },
 }
 
-fn is_direct_media_src(raw: &str) -> bool {
-    let t = raw.trim().to_ascii_lowercase();
-    let data_image = t.starts_with("data:image/");
-    let http = t
-        .split_once("://")
-        .is_some_and(|(scheme, rest)| !rest.is_empty() && (scheme == "http" || scheme == "https"));
-    data_image || http
-}
-
 /// Renders a batch of `PresentItem` entries: groups adjacent `Image` items into a 2-column
 /// native borderless photo gallery (`.photo-grid-2`), file/diff links into `.deliverable-links`,
 /// and tables/markdown/mermaid inline.
 pub fn render_present_deck_html(daemon_base_url: &str, items: &[PresentItem]) -> String {
     let spec = PresentDeliverableSpec::deck(daemon_base_url, items);
-    let rendered = ui_v2_present_deliverable_chip()
+    let out = ui_v2_present_deliverable_chip()
         .run(&UI_V2_CHIP_POLICY_TABLE, PresentDeliverableReq(&spec))
         .unwrap_or_default();
-    rendered
+    out
 }
 
 struct PresentBuckets {
@@ -288,50 +279,63 @@ fn present_image_item((value, buckets): (&Value, &mut PresentBuckets)) {
 
 fn present_markdown_file_item((value, buckets): (&Value, &mut PresentBuckets)) {
     let path = json_string(value, "path");
-    let name = json_opt_string(value, "label").unwrap_or_else(|| display_basename(&path).to_string());
-    push_present_link(
-        buckets,
-        IconId::DelivMd,
-        "data-open-md",
-        &path,
-        &name,
-        "MD 页内展开",
-    );
+    let name =
+        json_opt_string(value, "label").unwrap_or_else(|| display_basename(&path).to_string());
+    let path_esc = escape_html(&path);
+    let name_esc = escape_html(&name);
+    buckets.deep_links.push(format!(
+        r#"<li>{}<button type="button" class="dotted-btn" data-open-md="{path_esc}" data-open-doc-path="{path_esc}">{name_esc}</button><button type="button" class="deliv-mini-btn" data-inline-md-toggle="{path_esc}">页内展开 ▾</button><button type="button" class="deliv-mini-btn" data-system-open-path="{path_esc}">系统打开</button></li>"#,
+        render_icon_svg(IconId::DelivMd, 16, DotSemantic::None),
+    ));
+    buckets.blocks.push(format!(
+        r#"<div class="ha-inline-md-body md-prose" data-inline-md-box="{path_esc}" hidden></div>"#
+    ));
 }
 
 fn present_html_file_item((value, buckets): (&Value, &mut PresentBuckets)) {
     let path = json_string(value, "path");
-    let name = json_opt_string(value, "label").unwrap_or_else(|| display_basename(&path).to_string());
-    push_present_link(
-        buckets,
-        IconId::ToolBrowser,
-        "data-open-html",
-        &path,
-        &name,
-        "HTML 沙箱 / 浏览器打开",
-    );
+    let name =
+        json_opt_string(value, "label").unwrap_or_else(|| display_basename(&path).to_string());
+    let raw_url = build_raw_media_url("", &path);
+    let path_esc = escape_html(&path);
+    let name_esc = escape_html(&name);
+    let url_esc = escape_html(&raw_url);
+    buckets.deep_links.push(format!(
+        r#"<li data-html-deliverable="{path_esc}">{}<button type="button" class="dotted-btn" data-open-html="{path_esc}">{name_esc}</button><button type="button" class="deliv-mini-btn" data-html-file-toggle="{path_esc}" data-html-raw-url="{url_esc}">页内渲染 ▾</button><a class="deliv-mini-btn" href="{url_esc}" data-open-html-ext="{url_esc}" target="_blank" rel="noopener">新窗口打开 ↗</a></li>"#,
+        render_icon_svg(IconId::ToolBrowser, 16, DotSemantic::None),
+    ));
+    buckets.blocks.push(format!(
+        r#"<div class="ha-inline-html-body" data-inline-html-box="{path_esc}" hidden></div>"#
+    ));
 }
 
 fn present_html_item((value, buckets): (&Value, &mut PresentBuckets)) {
     let name = json_opt_string(value, "title").unwrap_or_else(|| "内联交互预览".to_string());
+    let snippet = json_string(value, "html_snippet");
+    let fenced = format!("```html\n{snippet}\n```");
     buckets.deep_links.push(format!(
         r#"<li>{}<button type="button" class="dotted-btn" data-open-inline-html="1">{}</button><span class="kind-micro-tag">HTML 预览</span></li>"#,
         render_icon_svg(IconId::ToolBrowser, 16, DotSemantic::None),
         escape_html(&name)
     ));
+    mux::mux2_lazy(
+        snippet.trim().is_empty(),
+        &mut buckets.blocks,
+        |_| (),
+        |blocks| blocks.push(render_safe_markdown_html(&fenced)),
+    );
 }
 
 fn present_file_item((value, buckets): (&Value, &mut PresentBuckets)) {
     let path = json_string(value, "path");
-    let name = json_opt_string(value, "label").unwrap_or_else(|| display_basename(&path).to_string());
-    push_present_link(
-        buckets,
-        IconId::ActFolder,
-        "data-open-raw-file",
-        &path,
-        &name,
-        "跨端下载",
-    );
+    let name =
+        json_opt_string(value, "label").unwrap_or_else(|| display_basename(&path).to_string());
+    let path_esc = escape_html(&path);
+    let name_esc = escape_html(&name);
+    buckets.deep_links.push(format!(
+        r#"<li>{}<button type="button" class="dotted-btn" data-open-raw-file="{path_esc}">{name_esc}</button><button type="button" class="deliv-mini-btn" data-system-open-path="{path_esc}">系统打开</button><button type="button" class="deliv-mini-btn" data-mobile-push-path="{path_esc}">发到手机</button></li>"#,
+        render_icon_svg(IconId::ActFolder, 16, DotSemantic::None),
+    ));
 }
 
 fn present_link_item((value, buckets): (&Value, &mut PresentBuckets)) {
@@ -463,12 +467,11 @@ fn emit_present_deck_html_non_empty(daemon_base_url: &str, items: &[PresentItem]
                 let tag_text = cap
                     .as_deref()
                     .unwrap_or_else(|| display_basename(src_raw));
+                let raw_esc = escape_html(src_raw);
+                let res_esc = escape_html(&resolved_src);
+                let tag_esc = escape_html(tag_text);
                 html.push_str(&format!(
-                    r#"<div class="photo-tile" data-open-media="{}"><img src="{}" alt="{}" /><span class="photo-tile-tag">{}</span></div>"#,
-                    escape_html(src_raw),
-                    escape_html(&resolved_src),
-                    escape_html(tag_text),
-                    escape_html(tag_text)
+                    r#"<div class="photo-tile" data-open-media="{raw_esc}" data-lightbox-src="{res_esc}" data-lightbox-title="{tag_esc}" data-lightbox-raw="{raw_esc}"><img src="{res_esc}" alt="{tag_esc}" loading="lazy" /><span class="photo-tile-tag">{tag_esc}</span></div>"#,
                 ));
             }
             html.push_str("</div>");
@@ -507,10 +510,10 @@ pub fn render_hairline_table(
     status_col_idx: Option<usize>,
 ) -> String {
     let spec = PresentDeliverableSpec::hairline_table(caption, headers, rows, status_col_idx);
-    let rendered = ui_v2_present_deliverable_chip()
+    let out = ui_v2_present_deliverable_chip()
         .run(&UI_V2_CHIP_POLICY_TABLE, PresentDeliverableReq(&spec))
         .unwrap_or_default();
-    rendered
+    out
 }
 
 fn emit_hairline_table(
@@ -558,10 +561,10 @@ fn emit_hairline_table(
 /// Renders a file Unified Diff card with green (`+`) and red (`-`) `5px` semantic micro-dots.
 pub fn render_unified_diff_card(file_path: &str, stats_label: &str, diff_text: &str) -> String {
     let spec = PresentDeliverableSpec::unified_diff(file_path, stats_label, diff_text);
-    let rendered = ui_v2_present_deliverable_chip()
+    let out = ui_v2_present_deliverable_chip()
         .run(&UI_V2_CHIP_POLICY_TABLE, PresentDeliverableReq(&spec))
         .unwrap_or_default();
-    rendered
+    out
 }
 
 fn emit_unified_diff_card(file_path: &str, stats_label: &str, diff_text: &str) -> String {
@@ -637,7 +640,8 @@ mod tests {
         assert!(html.contains("19 个文件变更集 Diff"));
         assert!(html.contains("20 passed"));
 
-        let diff_card = render_unified_diff_card("crates/ha-ui/src/lib.rs", "+2 / -1", "-old\n+new");
+        let diff_card =
+            render_unified_diff_card("crates/ha-ui/src/lib.rs", "+2 / -1", "-old\n+new");
         assert!(diff_card.contains("status-dot is-prob"));
         assert!(diff_card.contains("status-dot is-ok"));
     }

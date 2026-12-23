@@ -78,6 +78,27 @@ impl SseDeltaStore {
         true
     }
 
+    /// Clears pending human approval / ask / waiting question fields in-place once resolved by user action.
+    pub fn clear_task_pending_decision_in_place(
+        &mut self,
+        task_id: &str,
+        next_status: Option<ha_types::TaskStatus>,
+    ) -> bool {
+        let Some(task) = self.tasks.get_mut(task_id) else {
+            return false;
+        };
+        self.last_applied_seq = self.last_applied_seq.saturating_add(1);
+        task.owner_epoch = task.owner_epoch.saturating_add(1);
+        task.turn_count = task.turn_count.saturating_add(1);
+        task.pending_approval = None;
+        task.pending_ask = None;
+        task.waiting_question = None;
+        if let Some(st) = next_status {
+            task.status = st;
+        }
+        true
+    }
+
     /// Replaces the entire task table from an authoritative backend snapshot.
     pub fn replace_all_tasks<I>(&mut self, seq: Option<u64>, snapshots: I)
     where

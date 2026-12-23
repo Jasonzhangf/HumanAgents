@@ -128,6 +128,19 @@ pub struct ApprovalInboxItem {
     pub reviewer_hint: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApprovalAuditAdvice {
+    pub status: String,
+    pub verdict: String,
+    pub advice: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApprovalExtraMeta {
+    pub multi_select: bool,
+    pub workspace_cwd: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointNodeEntry {
     pub ckpt_id: String,
@@ -652,6 +665,11 @@ impl UiV2Action {
                     "media_preview" => DrawerKind::MediaPreview,
                     "html_preview" => DrawerKind::HtmlPreview,
                     "markdown_preview" => DrawerKind::MarkdownPreview,
+                    "model_picker" => DrawerKind::ModelPicker,
+                    "mcp_picker" => DrawerKind::McpPicker,
+                    "context" | "context_layers" => DrawerKind::ContextLayers,
+                    "paths_modal" | "allowed_paths" => DrawerKind::AllowedPaths,
+                    "approvals" | "ceo_pulse_approvals" => DrawerKind::CeoPulseApprovals,
                     _ => DrawerKind::ChangesDiff,
                 };
                 Ok(Self::OpenPreview {
@@ -800,6 +818,7 @@ impl UiV2Action {
 pub struct UiV2AppStore {
     pub scene: PrimaryScene,
     pub drawer: DrawerSheetState,
+    pub active_center_tab: String,
     pub ceo_agent_key: String,
     pub active_project_id: String,
     pub active_agent_key: String,
@@ -873,7 +892,11 @@ pub struct UiV2AppStore {
     pub slash_menu_open: bool,
     pub skill_menu_open: bool,
     pub voice_listening: bool,
+    pub turn_user_images: BTreeMap<String, Vec<String>>,
     pub approval_items: Vec<ApprovalInboxItem>,
+    pub approval_audit_advice: BTreeMap<String, ApprovalAuditAdvice>,
+    pub approval_extra_meta: BTreeMap<String, ApprovalExtraMeta>,
+    pub approval_multi_selected: BTreeMap<String, Vec<String>>,
     pub checkpoints: Vec<CheckpointNodeEntry>,
     pub context_layers: Vec<(String, String)>,
     pub bugs: Vec<BugLedgerItem>,
@@ -934,6 +957,7 @@ impl UiV2AppStore {
         Self {
             scene: PrimaryScene::CeoOriginHome,
             drawer: DrawerSheetState::new(viewport_width_px),
+            active_center_tab: "session".to_string(),
             ceo_agent_key: "global:ceo".to_string(),
             active_project_id: String::new(),
             active_agent_key: "global:ceo".to_string(),
@@ -1007,7 +1031,11 @@ impl UiV2AppStore {
             slash_menu_open: false,
             skill_menu_open: false,
             voice_listening: false,
+            turn_user_images: BTreeMap::new(),
             approval_items: Vec::new(),
+            approval_audit_advice: BTreeMap::new(),
+            approval_extra_meta: BTreeMap::new(),
+            approval_multi_selected: BTreeMap::new(),
             checkpoints: Vec::new(),
             context_layers: Vec::new(),
             bugs: Vec::new(),
@@ -1327,6 +1355,7 @@ impl UiV2AppStore {
         Self {
             scene: PrimaryScene::CeoOriginHome,
             drawer: DrawerSheetState::new(viewport_width_px),
+            active_center_tab: "session".to_string(),
             ceo_agent_key: "global:ceo".to_string(),
             active_project_id: "humanagent".to_string(),
             active_agent_key: "global:ceo".to_string(),
@@ -1403,7 +1432,11 @@ impl UiV2AppStore {
             slash_menu_open: false,
             skill_menu_open: false,
             voice_listening: false,
+            turn_user_images: BTreeMap::new(),
             approval_items,
+            approval_audit_advice: BTreeMap::new(),
+            approval_extra_meta: BTreeMap::new(),
+            approval_multi_selected: BTreeMap::new(),
             checkpoints,
             context_layers: Vec::new(),
             bugs,
@@ -1956,32 +1989,176 @@ impl UiV2AppStore {
         false
     }
 
-    pub fn approvals_for_project(&self, project_id: &str) -> Vec<&ApprovalInboxItem> {
-        self.approval_items
-            .iter()
+    pub fn synthesize_approval_from_task(&self, snap: &TaskSnapshot) -> Option<ApprovalInboxItem> {
+        if !crate::ops::is_human_decision_required(snap) {
+            return None;
+        }
+        let project_id = snap
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                ha_types::actor_project_attribution(
+                    [snap.agent_key.as_deref(), snap.current_owner.as_deref()],
+                    ha_types::is_global_project,
+                )
+                .map(str::to_string)
+            })
+            .unwrap_or_else(|| "global".to_string());
+        let project_name = self.project_display_name(Some(&project_id), snap.agent_key.as_deref());
+        let ticket_id = snap
+            .ticket_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "LIVE".to_string());
+        let ask_options: Vec<String> = snap
+            .pending_ask
+            .as_ref()
+            .map(|pa| {
+                pa.options
+                    .iter()
+                    .map(|o| o.label.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if let Some(ref ap) = snap
+            .pending_approval
+            .as_ref()
+            .filter(|a| a.requires_human || a.current_approver.trim() == "human")
+        {
+            let kind_tag = if ap.kind == ha_types::ApprovalKind::Permission {
+                "[权限审批]".to_string()
+            } else {
+                "[请示裁决]".to_string()
+            };
+            let reason = if !ap.reason.trim().is_empty() {
+                ap.reason.clone()
+            } else {
+                snap.waiting_question
+                    .clone()
+                    .unwrap_or_else(|| snap.title.clone())
+            };
+            let issued_by = if !ap.requested_by.trim().is_empty() {
+                ap.requested_by.clone()
+            } else {
+                snap.agent_key.clone().unwrap_or_default()
+            };
+            let origin_initiator = if !ap.origin_initiator.trim().is_empty() {
+                ap.origin_initiator.clone()
+            } else {
+                issued_by.clone()
+            };
+            let reviewer_hint = self.session_display_label(&issued_by);
+            return Some(ApprovalInboxItem {
+                id: snap.task_id.clone(),
+                ticket_id,
+                project_id: project_id.clone(),
+                project_name,
+                issued_by,
+                origin_initiator,
+                is_ceo_initiated: ha_types::is_global_project(&project_id),
+                kind_tag,
+                title: snap.title.clone(),
+                reason,
+                options: ask_options,
+                reviewer_hint,
+            });
+        }
+
+        let reason = snap
+            .pending_ask
+            .as_ref()
+            .map(|pa| pa.question.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| snap.waiting_question.clone())
+            .unwrap_or_else(|| snap.title.clone());
+        let issued_by = snap
+            .pending_ask
+            .as_ref()
+            .and_then(|pa| pa.asked_by.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| snap.agent_key.clone())
+            .unwrap_or_default();
+        let origin_initiator = snap
+            .creator_id
+            .clone()
+            .filter(|s| !s.trim().is_empty() && !s.starts_with("task-"))
+            .unwrap_or_else(|| issued_by.clone());
+        let reviewer_hint = self.session_display_label(&issued_by);
+        Some(ApprovalInboxItem {
+            id: snap.task_id.clone(),
+            ticket_id,
+            project_id: project_id.clone(),
+            project_name,
+            issued_by,
+            origin_initiator,
+            is_ceo_initiated: ha_types::is_global_project(&project_id),
+            kind_tag: "[请示确认]".to_string(),
+            title: snap.title.clone(),
+            reason,
+            options: ask_options,
+            reviewer_hint,
+        })
+    }
+
+    pub fn synthesized_and_inbox_approvals(&self) -> Vec<ApprovalInboxItem> {
+        let mut out: Vec<ApprovalInboxItem> = self.approval_items.clone();
+        for item in &mut out {
+            if item.options.is_empty() {
+                if let Some(pa) = self
+                    .sse_store
+                    .get_task(&item.id)
+                    .and_then(|t| t.pending_ask.as_ref())
+                {
+                    item.options = pa
+                        .options
+                        .iter()
+                        .map(|o| o.label.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
+            }
+        }
+        for snap in self.sse_store.tasks().values() {
+            if !out.iter().any(|it| it.id == snap.task_id) {
+                if let Some(synth) = self.synthesize_approval_from_task(snap) {
+                    out.push(synth);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn approvals_for_project(&self, project_id: &str) -> Vec<ApprovalInboxItem> {
+        self.synthesized_and_inbox_approvals()
+            .into_iter()
             .filter(|it| self.is_approval_for_project(it, project_id))
             .collect()
     }
 
-    pub fn ceo_scoped_approvals(&self) -> Vec<&ApprovalInboxItem> {
-        self.approval_items
-            .iter()
+    pub fn ceo_scoped_approvals(&self) -> Vec<ApprovalInboxItem> {
+        self.synthesized_and_inbox_approvals()
+            .into_iter()
             .filter(|it| ha_types::is_global_project(&it.project_id))
             .collect()
     }
 
-    pub fn non_ceo_project_approvals(&self) -> Vec<&ApprovalInboxItem> {
-        self.approval_items
-            .iter()
+    pub fn non_ceo_project_approvals(&self) -> Vec<ApprovalInboxItem> {
+        self.synthesized_and_inbox_approvals()
+            .into_iter()
             .filter(|it| !ha_types::is_global_project(&it.project_id))
             .collect()
     }
 
     pub fn total_projected_approval_count(&self) -> usize {
-        self.approval_items.len()
+        self.synthesized_and_inbox_approvals().len()
     }
 
-    pub fn active_scene_approvals(&self) -> Vec<&ApprovalInboxItem> {
+    pub fn active_scene_approvals(&self) -> Vec<ApprovalInboxItem> {
         match self.scene {
             PrimaryScene::ProjectExplicitSession => {
                 let ak = self.active_agent_key.as_str();
@@ -2101,6 +2278,7 @@ impl UiV2AppStore {
                 match row.target {
                     RouteTarget::Scene(sc) => {
                         self.scene = sc;
+                        self.active_center_tab = "session".to_string();
                         if sc != PrimaryScene::ImplicitReadonlyDrill {
                             self.active_drill_task_id = None;
                         }
@@ -2140,11 +2318,22 @@ impl UiV2AppStore {
                         self.drawer.toggle_left_space_sheet();
                     }
                     RouteTarget::Drawer { kind, panel_tab } => {
+                        if kind == DrawerKind::ProjectOrGlobalPanel && !panel_tab.is_empty() {
+                            return self.apply_action(UiV2Action::OpenPanel {
+                                panel_tab: panel_tab.to_string(),
+                            });
+                        }
                         if !panel_tab.is_empty() {
                             self.drawer.active_panel_tab = panel_tab.to_string();
                             live_sync::on_panel_opened(self, panel_tab);
                         }
-                        if kind == DrawerKind::ComposerInject {
+                        if matches!(
+                            kind,
+                            DrawerKind::ComposerInject
+                                | DrawerKind::ModelPicker
+                                | DrawerKind::McpPicker
+                                | DrawerKind::AllowedPaths
+                        ) {
                             live_sync::on_composer_inject_opened(self);
                         }
                         self.drawer.open_drawer(kind, false);
@@ -2184,6 +2373,7 @@ impl UiV2AppStore {
                 self.active_agent_key = explicit_ak.clone();
                 self.active_session_id = self.default_session_id_for_agent(&explicit_ak);
                 self.scene = PrimaryScene::ProjectExplicitSession;
+                self.active_center_tab = "session".to_string();
                 self.active_drill_task_id = None;
                 self.selected_turn_id = None;
                 self.editing_turn_id = None;
@@ -2209,6 +2399,7 @@ impl UiV2AppStore {
                 }
                 self.active_agent_key = clean_ak.to_string();
                 self.active_session_id = self.default_session_id_for_agent(clean_ak);
+                self.active_center_tab = "session".to_string();
                 self.active_drill_task_id = None;
                 self.selected_turn_id = None;
                 self.editing_turn_id = None;
@@ -2251,6 +2442,7 @@ impl UiV2AppStore {
                     self.active_session_by_agent
                         .insert(clean_ak.clone(), sid.clone());
                 }
+                self.active_center_tab = "session".to_string();
                 self.active_drill_task_id = None;
                 self.selected_turn_id = None;
                 self.editing_turn_id = None;
@@ -2305,16 +2497,33 @@ impl UiV2AppStore {
                 self.session_filter_query = query;
             }
             UiV2Action::OpenPanel { panel_tab } => {
-                self.drawer.active_panel_tab = panel_tab.clone();
-                self.drawer
-                    .open_drawer(DrawerKind::ProjectOrGlobalPanel, false);
-                live_sync::on_panel_opened(self, &panel_tab);
+                let key = panel_tab.trim().to_ascii_lowercase();
+                let norm = match key.as_str() {
+                    "" | "session" | "chat" => "session".to_string(),
+                    "dashboard" | "global_dashboard" => "overview".to_string(),
+                    "usage" | "remote_monitor" | "nodes" => "stats".to_string(),
+                    other => other.to_string(),
+                };
+                if norm == "session" {
+                    self.active_center_tab = "session".to_string();
+                    self.drawer.drawer_open = false;
+                } else if norm == "approvals" {
+                    self.drawer.open_drawer(DrawerKind::CeoPulseApprovals, false);
+                    live_sync::on_panel_opened(self, "inbox");
+                } else {
+                    self.drawer.active_panel_tab = norm.clone();
+                    self.drawer.drawer_kind = DrawerKind::ProjectOrGlobalPanel;
+                    self.active_center_tab = norm.clone();
+                    self.drawer.drawer_open = false;
+                    live_sync::on_panel_opened(self, &norm);
+                }
             }
             UiV2Action::DrillTask { task_id } => {
                 let clean_tid = task_id.trim().to_string();
                 if clean_tid.is_empty() {
                     return Err("task_id 不能为空".to_string());
                 }
+                self.active_center_tab = "session".to_string();
                 self.active_drill_task_id = Some(clean_tid.clone());
                 self.scene = PrimaryScene::ImplicitReadonlyDrill;
                 live_sync::on_task_drilled(self, &clean_tid);
@@ -2323,6 +2532,7 @@ impl UiV2AppStore {
                 }
             }
             UiV2Action::ExitDrill => {
+                self.active_center_tab = "session".to_string();
                 self.active_drill_task_id = None;
                 if self.active_agent_key == self.ceo_agent_key {
                     self.scene = PrimaryScene::CeoOriginHome;
@@ -2390,7 +2600,7 @@ impl UiV2AppStore {
                     let allowed_ids: std::collections::BTreeSet<String> = self
                         .active_scene_approvals()
                         .into_iter()
-                        .map(|it| it.id.clone())
+                        .map(|it| it.id)
                         .collect();
                     let picked: Vec<String> = self
                         .approval_selection
@@ -2400,8 +2610,18 @@ impl UiV2AppStore {
                         .collect();
                     live_sync::on_triage_submitted(self, "approvals", &picked, approve);
                     self.approval_items.retain(|it| !picked.contains(&it.id));
+                    let next_st = if approve {
+                        Some(TaskStatus::Running)
+                    } else {
+                        Some(TaskStatus::Failed)
+                    };
                     for id in &picked {
                         self.approval_selection.remove(id);
+                        self.approval_audit_advice.remove(id);
+                        self.approval_multi_selected.remove(id);
+                        let _cleared = self
+                            .sse_store
+                            .clear_task_pending_decision_in_place(id, next_st);
                     }
                     self.remote_flags.status_notice = Some(format!(
                         "已一次性{} {} 项审批",
@@ -3055,11 +3275,19 @@ impl UiV2AppStore {
                     "stop" => Some(TaskStatus::Stopped),
                     "resume" | "reopen" | "approve" => Some(TaskStatus::Running),
                     "reject" => Some(TaskStatus::Failed),
-                    "audit" | "inspect_stall" | "remove" => None,
+                    "audit" | "approval_audit" | "inspect_stall" | "remove" => None,
                     _ => return Err(format!("未知任务动作 `{op}`")),
                 };
                 live_sync::on_task_op_dispatched(self, &task_id, &op);
-                if let Some(st) = next_status {
+                if matches!(op.as_str(), "approve" | "reject") {
+                    self.approval_items.retain(|it| it.id != task_id);
+                    self.approval_selection.remove(&task_id);
+                    self.approval_audit_advice.remove(&task_id);
+                    self.approval_multi_selected.remove(&task_id);
+                    let _cleared = self
+                        .sse_store
+                        .clear_task_pending_decision_in_place(&task_id, next_status);
+                } else if let Some(st) = next_status {
                     let _updated = self.sse_store.set_task_status_in_place(&task_id, st);
                 }
             }

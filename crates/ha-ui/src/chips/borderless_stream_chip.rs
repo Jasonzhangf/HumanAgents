@@ -15,13 +15,13 @@ use crate::micro_chips::{
     ChipBtn, DiscoveredHostNode, PlanarGroupRow,
 };
 use crate::ops::{
-    classify_task_timeline_bucket, escape_html, is_role_always_visible,
-    is_task_currently_active, is_task_runtime_actively_working, render_safe_markdown_html,
+    escape_html, extract_doc_paths, is_role_always_visible, is_task_currently_active,
+    is_task_runtime_actively_working, render_inline_image_card_html, render_safe_markdown_html,
     resolve_role_display_label, task_dot_css_class, task_effective_dot_css_class,
     task_effective_status_short_label, task_status_short_label, ui_l0_dom_projection,
-    ui_l0_view_guard, ClientConnectionState, FoldSet, PrimaryScene, RemoteAuthIssueKind,
-    TaskTimelineBucket, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
-    UI_V2_CHIP_POLICY_TABLE,
+    ui_l0_view_guard, ui_task_needs_human_attention, ClientConnectionState, FoldSet,
+    PrimaryScene, RemoteAuthIssueKind, SseDeltaStore, UiL0DomProjection, UiL0ViewGuard,
+    UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
@@ -76,7 +76,12 @@ pub struct StreamCanvasViewModel<'a> {
     pub drill_project_id: Option<String>,
     pub drill_project_name: String,
     pub live_hydrating: bool,
-    pub scene_approvals: Vec<&'a ApprovalInboxItem>,
+    pub scene_approvals: Vec<ApprovalInboxItem>,
+    pub turn_user_images: &'a std::collections::BTreeMap<String, Vec<String>>,
+    pub approval_audit_advice: &'a std::collections::BTreeMap<String, crate::store::ApprovalAuditAdvice>,
+    pub approval_extra_meta: &'a std::collections::BTreeMap<String, crate::store::ApprovalExtraMeta>,
+    pub approval_multi_selected: &'a std::collections::BTreeMap<String, Vec<String>>,
+    pub sse_store: &'a SseDeltaStore,
     pub show_scroll_jump_pill: bool,
     pub unread_below_count: u32,
     pub session_active_intakes: Vec<&'a ActiveIntakeEntry>,
@@ -191,7 +196,7 @@ fn project_project_scene<'a>(
         .filter_map(|ag| {
             let has_attn = proj_all_active.iter().any(|t| {
                 t.agent_key.as_deref() == Some(ag.key.as_str())
-                    && classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention
+                    && ui_task_needs_human_attention(t)
             });
             let has_any_active = proj_all_active
                 .iter()
@@ -397,6 +402,11 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         drill_project_name,
         live_hydrating: store.live_hydrating,
         scene_approvals,
+        turn_user_images: &store.turn_user_images,
+        approval_audit_advice: &store.approval_audit_advice,
+        approval_extra_meta: &store.approval_extra_meta,
+        approval_multi_selected: &store.approval_multi_selected,
+        sse_store: &store.sse_store,
         show_scroll_jump_pill: store.scroll_anchor.reading_locked,
         unread_below_count: store.scroll_anchor.unread_below_count,
         session_active_intakes,
@@ -406,6 +416,22 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
         task_live_telemetry: &store.task_live_telemetry,
         task_details: &store.task_details,
     })
+}
+
+fn render_markdown_with_base(md: &str, daemon_base_url: &str) -> String {
+    let html = render_safe_markdown_html(md);
+    let base = daemon_base_url.trim().trim_end_matches('/');
+    mux::mux2_lazy(
+        base.is_empty(),
+        (html, base),
+        |(html, _)| html,
+        |(html, base)| {
+            html.replace(
+                "/api/query/fs/raw?path=",
+                &format!("{base}/api/query/fs/raw?path="),
+            )
+        },
+    )
 }
 
 fn render_ask_user_card(turn_id: &str, ask: &AskUserCard) -> String {
@@ -1173,7 +1199,7 @@ fn select_compact_live_task_cards_nonempty<'a>(
     let rank_parent_map = build_parent_map(&sorted);
     sorted.sort_by(|a, b| {
         let rank = |t: &'a TaskSnapshot| {
-            let is_attn = classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention;
+            let is_attn = ui_task_needs_human_attention(t);
             let rt = runtime_map.get(&t.task_id).copied();
             let dot_cls = task_effective_dot_css_class(t, rt);
             let (_, live_desc) =
@@ -1304,7 +1330,7 @@ fn render_single_compact_card_button(
     tele_map: &std::collections::BTreeMap<String, TaskLiveTelemetry>,
     detail_map: &std::collections::BTreeMap<String, TaskDetailView>,
 ) -> (String, &'static str) {
-    let is_attn = classify_task_timeline_bucket(task) == TaskTimelineBucket::Attention;
+    let is_attn = ui_task_needs_human_attention(task);
     let rt = runtime_map.get(&task.task_id).copied();
     let dot_cls = task_effective_dot_css_class(task, rt);
     let base_status_lbl = task_effective_status_short_label(task, rt);
@@ -2101,8 +2127,24 @@ fn render_turn_block(
         |_| {
             let copy_user_svg = render_icon_svg(IconId::ActCopy, 15, DotSemantic::None);
             let more_svg = render_icon_svg(IconId::ActMore, 15, DotSemantic::None);
+            let user_imgs_html = mux::mux_opt_lazy(
+                vm.turn_user_images.get(&turn.turn_id),
+                |imgs| {
+                    let mut buf = String::from(r#"<div class="user-turn-images-row">"#);
+                    for p in imgs {
+                        buf.push_str(&render_inline_image_card_html(
+                            vm.daemon_base_url,
+                            p,
+                            Some("用户附图"),
+                        ));
+                    }
+                    buf.push_str("</div>");
+                    buf
+                },
+                String::new,
+            );
             format!(
-                r#"<div class="user-bubble-row"><div class="user-bubble" data-select-turn="{tid}">{}</div><div class="v2-msg-action-bar is-user{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn" data-copy-user-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_user_svg}</button>{fork_icon_btn}{edit_icon_btn}<div class="v2-msg-more-wrap"><button type="button" class="v2-msg-icon-btn{more_active_cls}" data-more-turn="{tid}" data-tooltip="更多" aria-label="更多">{more_svg}</button>{more_menu_html}</div></div></div>"#,
+                r#"<div class="user-bubble-row">{user_imgs_html}<div class="user-bubble" data-select-turn="{tid}">{}</div><div class="v2-msg-action-bar is-user{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn" data-copy-user-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_user_svg}</button>{fork_icon_btn}{edit_icon_btn}<div class="v2-msg-more-wrap"><button type="button" class="v2-msg-icon-btn{more_active_cls}" data-more-turn="{tid}" data-tooltip="更多" aria-label="更多">{more_svg}</button>{more_menu_html}</div></div></div>"#,
                 escape_html(&turn.user_prompt),
             )
         },
@@ -2120,7 +2162,7 @@ fn render_turn_block(
         |_| {
             format!(
                 r#"<div class="ai-borderless-prose md-prose" style="margin-top:10px;color:#eaeaea;font-size:14px;line-height:1.65;">{}</div><div class="v2-msg-action-bar is-assistant{vis_cls}"><button type="button" class="v2-msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{}</button>{fork_icon_btn}</div>"#,
-                render_safe_markdown_html(&turn.assistant_markdown),
+                render_markdown_with_base(&turn.assistant_markdown, vm.daemon_base_url),
                 render_icon_svg(IconId::ActCopy, 15, DotSemantic::None),
             )
         },
@@ -2176,40 +2218,136 @@ fn render_scene_approvals(vm: &StreamCanvasViewModel<'_>) -> String {
                     ap.title.as_str(),
                     ap.reason.as_str(),
                 );
-                let reason_esc = escape_html(reason_text);
                 let reason_block = mux::mux2_lazy(
-                    reason_text.trim() == ap.title.trim(),
+                    reason_text.trim().is_empty(),
                     (),
                     |_| String::new(),
                     |_| {
                         format!(
-                            r#"<div style="font-size:12.5px;color:#d6d6d6;line-height:1.55;white-space:pre-wrap;margin-top:6px;">{reason_esc}</div>"#
+                            r#"<div class="v2-approval-reason md-prose" style="font-size:12.5px;color:#d6d6d6;line-height:1.58;margin-top:6px;">{}</div>"#,
+                            render_markdown_with_base(reason_text, vm.daemon_base_url)
                         )
                     },
                 );
+                let doc_paths = extract_doc_paths(reason_text);
+                let docs_row = mux::mux2_lazy(
+                    doc_paths.is_empty(),
+                    &doc_paths,
+                    |_| String::new(),
+                    |paths| {
+                        let mut buf = String::from(
+                            r#"<div class="v2-approval-docs-row" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:7px;">"#,
+                        );
+                        for p in paths {
+                            let p_esc = escape_html(p);
+                            buf.push_str(&format!(
+                                r#"<button type="button" class="doc-path-chip" data-open-doc-path="{p_esc}" title="点击预览待审关联文档">📄 <code>{p_esc}</code></button>"#
+                            ));
+                        }
+                        buf.push_str("</div>");
+                        buf
+                    },
+                );
+                let is_multi = vm
+                    .approval_extra_meta
+                    .get(&ap.id)
+                    .is_some_and(|m| m.multi_select)
+                    || vm
+                        .sse_store
+                        .get_task(&ap.id)
+                        .and_then(|t| t.pending_ask.as_ref())
+                        .is_some_and(|pa| pa.multi_select);
+                let selected_multi = vm.approval_multi_selected.get(&ap.id);
                 let mut opts_html = String::new();
                 for opt in &ap.options {
                     let opt_esc = escape_html(opt);
-                    opts_html.push_str(&format!(
-                        r#"<button type="button" class="mini-pill-action" data-bop="task:{tid_esc}:approve" data-bop-arg1="{opt_esc}" style="background:#222222;color:#ffffff;border:1px solid rgba(255,255,255,0.16);">{opt_esc}</button>"#
-                    ));
+                    let item_btn = mux::mux2_lazy(
+                        is_multi,
+                        selected_multi,
+                        |sel_list| {
+                            let is_sel = sel_list.is_some_and(|v| v.iter().any(|x| x == opt));
+                            let sel_cls = mux::mux2(is_sel, " is-selected", "");
+                            let mark = mux::mux2(is_sel, "☑", "☐");
+                            format!(
+                                r#"<button type="button" class="mini-pill-action v2-multi-opt{sel_cls}" data-bop="task:{tid_esc}:toggle_ask_multi" data-bop-arg1="{opt_esc}" aria-pressed="{is_sel}">{mark} {opt_esc}</button>"#
+                            )
+                        },
+                        |_| {
+                            format!(
+                                r#"<button type="button" class="mini-pill-action" data-bop="task:{tid_esc}:approve" data-bop-arg1="{opt_esc}" style="background:#222222;color:#ffffff;border:1px solid rgba(255,255,255,0.16);">{opt_esc}</button>"#
+                            )
+                        },
+                    );
+                    opts_html.push_str(&item_btn);
                 }
+                let multi_submit_btn = mux::mux2_lazy(
+                    is_multi && !ap.options.is_empty(),
+                    selected_multi,
+                    |sel_list| {
+                        let cnt = sel_list.map_or(0, Vec::len);
+                        format!(
+                            r#"<button type="button" class="mini-pill-action is-primary" data-bop="task:{tid_esc}:submit_ask_multi" style="background:#ffffff;color:#000000;font-weight:650;">提交所选 ({cnt})</button>"#
+                        )
+                    },
+                    |_| String::new(),
+                );
                 let opts_row = mux::mux2_lazy(
                     opts_html.is_empty(),
                     (),
                     |_| String::new(),
                     |_| {
                         format!(
-                            r#"<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">{opts_html}</div>"#
+                            r#"<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">{opts_html}{multi_submit_btn}</div>"#
                         )
                     },
+                );
+                let audit_box = mux::mux_opt_lazy(
+                    vm.approval_audit_advice.get(&ap.id),
+                    |adv| {
+                        let is_running = adv.status == "running";
+                        let badge_dot = mux::mux2(
+                            adv.verdict.eq_ignore_ascii_case("reject"),
+                            DotSemantic::Abnormal,
+                            DotSemantic::Normal,
+                        );
+                        let head_lbl = mux::mux2(
+                            is_running,
+                            "独立审计建议 · 正在核验…",
+                            "独立审计建议",
+                        );
+                        let body_html = mux::mux2_lazy(
+                            adv.advice.trim().is_empty(),
+                            &adv.advice,
+                            |_| "独立 Reviewer 正在核查上下文与风险边界…".to_string(),
+                            |txt| render_markdown_with_base(txt, vm.daemon_base_url),
+                        );
+                        let apply_reject_btn = mux::mux2_lazy(
+                            !is_running && !adv.advice.trim().is_empty(),
+                            &adv.advice,
+                            |txt| {
+                                let txt_esc = escape_html(txt);
+                                format!(
+                                    r#"<button type="button" class="deliv-mini-btn" data-bop="task:{tid_esc}:reject" data-bop-arg1="{txt_esc}">填入建议并驳回</button>"#
+                                )
+                            },
+                            |_| String::new(),
+                        );
+                        format!(
+                            r#"<div class="v2-approval-audit-box" style="margin-top:8px;padding:9px 11px;border-radius:10px;background:#18181b;border:1px solid rgba(255,255,255,0.12);"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">{}<span>{apply_reject_btn}</span></div><div class="md-prose" style="font-size:12px;color:#e4e4e7;line-height:1.55;">{body_html}</div></div>"#,
+                            render_dot_label(badge_dot, head_lbl, true)
+                        )
+                    },
+                    String::new,
                 );
                 let approve_btn =
                     render_chip_btn(&ChipBtn::task_act("批准放行", "approve", &ap.id, true));
                 let reject_btn =
                     render_chip_btn(&ChipBtn::task_act("驳回", "reject", &ap.id, false));
+                let audit_btn = format!(
+                    r#"<button type="button" class="chip-btn" data-bop="task:{tid_esc}:approval_audit" title="召唤独立 Reviewer 审计此项申请"><span>独立审计</span></button>"#
+                );
                 out.push_str(&format!(
-                    r#"<article class="group-box" data-inline-approval-task="{tid_esc}" style="padding:12px 14px;border:1px solid rgba(255,255,255,0.14);background:#121212;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:#a0a0a0;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="status-micro-dot is-abnormal"></span><span style="color:#ffffff;font-weight:600;">{tag_esc}</span><span>{hint_esc}</span></span><span>{ticket_esc}</span></div><div style="font-size:13.5px;color:#ffffff;font-weight:600;margin-top:6px;">{title_esc}</div>{reason_block}{opts_row}<div class="v2-ask-custom-row"><input type="text" class="v2-ask-custom-input" data-approval-custom-input="{tid_esc}" placeholder="或输入自定义回复 / 指示…" autocomplete="off" /><button type="button" class="v2-ask-custom-send" data-approval-custom-submit="{tid_esc}">发送</button></div><div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;">{approve_btn}{reject_btn}<button type="button" class="text-link-mini" data-drill-task="{tid_esc}">查看任务详情 ›</button></div></article>"#
+                    r#"<article class="group-box" data-inline-approval-task="{tid_esc}" style="padding:12px 14px;border:1px solid rgba(255,255,255,0.14);background:#121212;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:#a0a0a0;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="status-micro-dot is-abnormal"></span><span style="color:#ffffff;font-weight:600;">{tag_esc}</span><span>{hint_esc}</span></span><span>{ticket_esc}</span></div><div style="font-size:13.5px;color:#ffffff;font-weight:600;margin-top:6px;">{title_esc}</div>{reason_block}{docs_row}{audit_box}{opts_row}<div class="v2-ask-custom-row"><input type="text" class="v2-ask-custom-input" data-approval-custom-input="{tid_esc}" placeholder="或输入自定义回复 / 指示…" autocomplete="off" /><button type="button" class="v2-ask-custom-send" data-approval-custom-submit="{tid_esc}">发送</button></div><div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;">{approve_btn}{reject_btn}{audit_btn}<button type="button" class="text-link-mini" data-drill-task="{tid_esc}">查看任务详情 ›</button></div></article>"#
                 ));
             }
             out.push_str("</section>");

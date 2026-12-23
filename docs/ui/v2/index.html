@@ -11,6 +11,7 @@
 <body>
   <input type="file" id="ha-image-file-input" accept="image/*" multiple hidden />
   <div id="ha-ui-v2-root" aria-live="polite"></div>
+  <div id="ha-v2-lightbox" class="ha-v2-lightbox" hidden role="dialog" aria-modal="true" aria-label="图片原图预览"><div class="ha-v2-lightbox-bar"><span id="ha-v2-lightbox-title" class="ha-v2-lightbox-title">图片预览</span><div class="ha-v2-lightbox-actions"><a id="ha-v2-lightbox-dl" class="deliv-mini-btn" href="#" download target="_blank" rel="noopener">下载</a><button type="button" id="ha-v2-lightbox-sys" class="deliv-mini-btn">系统打开</button><button type="button" id="ha-v2-lightbox-mob" class="deliv-mini-btn">发到手机</button><button type="button" id="ha-v2-lightbox-close" class="deliv-mini-btn is-primary">关闭 ×</button></div></div><div id="ha-v2-lightbox-stage" class="ha-v2-lightbox-stage"><img id="ha-v2-lightbox-img" src="" alt="预览原图" /></div></div>
   <script type="module">
     const DAEMON_URL_KEY = 'ha.daemonBaseUrl';
     const DAEMON_TOKEN_KEY = 'ha.daemonToken';
@@ -286,7 +287,7 @@
       if (!existingShell) {
         rootEl.innerHTML = shellHtml;
         const initLeft = document.getElementById('ha-left-space-slot');
-        const initTop = document.querySelector('#ha-center-stage .ha-four-corner-top');
+        const initTop = document.querySelector('#ha-center-stage .ha-top-bar-stack, #ha-center-stage .ha-four-corner-top');
         const initStream = document.getElementById('ha-stream-scroll');
         const initDrawer = document.getElementById('ha-active-drawer');
         const initHead = initDrawer ? initDrawer.querySelector('.drawer-grabber-head') : null;
@@ -361,11 +362,12 @@
       const curStage = document.getElementById('ha-center-stage');
       const nxtStage = nextShell.querySelector('#ha-center-stage');
       if (curStage && nxtStage) {
-        const curTop = curStage.querySelector('.ha-four-corner-top');
-        const nxtTop = nxtStage.querySelector('.ha-four-corner-top');
+        const curTop = curStage.querySelector('.ha-top-bar-stack, .ha-four-corner-top');
+        const nxtTop = nxtStage.querySelector('.ha-top-bar-stack, .ha-four-corner-top');
         if (curTop && nxtTop) {
           const nextTopHtml = nxtTop.innerHTML;
           if (nextTopHtml !== scrollState.lastHtml.topHtml) {
+            curTop.className = nxtTop.className;
             curTop.innerHTML = nextTopHtml;
             scrollState.lastHtml.topHtml = nextTopHtml;
           }
@@ -374,6 +376,10 @@
         const curStream = curStage.querySelector('#ha-stream-scroll');
         const nxtStream = nxtStage.querySelector('#ha-stream-scroll');
         if (curStream && nxtStream) {
+          curStream.className = nxtStream.className;
+          const nextTabAttr = nxtStream.getAttribute('data-center-stage-tab');
+          if (nextTabAttr) curStream.setAttribute('data-center-stage-tab', nextTabAttr);
+          else curStream.removeAttribute('data-center-stage-tab');
           const nextStreamHtml = nxtStream.innerHTML;
           if (nextStreamHtml !== scrollState.lastHtml.streamHtml) {
             if (!isUserAction && (isContainerActivelyScrolling('stream') || isEditingStreamInput(activeEl))) {
@@ -399,7 +405,11 @@
 
         const curDock = curStage.querySelector('.ha-composer-zone');
         const nxtDock = nxtStage.querySelector('.ha-composer-zone');
-        if (curDock && nxtDock && activeId !== 'ha-composer-input') {
+        if (curDock && !nxtDock) {
+          curDock.remove();
+        } else if (!curDock && nxtDock) {
+          curStage.appendChild(nxtDock.cloneNode(true));
+        } else if (curDock && nxtDock && activeId !== 'ha-composer-input') {
           const nextDockHtml = nxtDock.innerHTML;
           if (curDock.innerHTML !== nextDockHtml) {
             curDock.innerHTML = nextDockHtml;
@@ -951,8 +961,31 @@
         return;
       }
 
+      const lbHit = ev.target.closest('[data-lightbox-src]');
+      if (lbHit) {
+        const box = document.getElementById('ha-v2-lightbox');
+        const img = document.getElementById('ha-v2-lightbox-img');
+        const ttl = document.getElementById('ha-v2-lightbox-title');
+        const dl = document.getElementById('ha-v2-lightbox-dl');
+        const sysBtn = document.getElementById('ha-v2-lightbox-sys');
+        const mobBtn = document.getElementById('ha-v2-lightbox-mob');
+        if (box && img) {
+          const src = lbHit.getAttribute('data-lightbox-src') || '';
+          const raw = lbHit.getAttribute('data-lightbox-raw') || '';
+          const title = lbHit.getAttribute('data-lightbox-title') || '图片预览';
+          img.src = src;
+          img.classList.remove('is-zoomed');
+          if (ttl) ttl.textContent = title;
+          if (dl) { dl.href = src; dl.setAttribute('download', title); }
+          if (sysBtn) { sysBtn.dataset.rawPath = raw; sysBtn.hidden = !raw || /^https?:|^data:|^blob:/i.test(raw); }
+          if (mobBtn) { mobBtn.dataset.rawPath = raw; mobBtn.hidden = !raw || /^https?:|^data:|^blob:/i.test(raw); }
+          box.hidden = false;
+        }
+        return;
+      }
+
       const btn = ev.target.closest(
-        'button, [data-open-media], [data-ui-act], [data-bop], [data-bop-form], [data-bop-busy], [data-bop-proj-pause], input[data-triage-chk], .live-del-row[data-task-card]',
+        'button, [data-open-drawer], [data-open-doc-path], [data-inline-md-toggle], [data-html-file-toggle], [data-toggle-html-snippet-mode], [data-open-html-snippet-tab], [data-copy-code], [data-system-open-path], [data-mobile-push-path], [data-open-media], [data-ui-act], [data-bop], [data-bop-form], [data-bop-busy], [data-bop-proj-pause], input[data-triage-chk], .live-del-row[data-task-card]',
       );
       if (!btn) return;
       const ds = btn.dataset;
@@ -1263,6 +1296,130 @@
         blurDrawerInputOnUserCommit();
         return void dispatchAction({ act: 'open_preview', kind: 'markdown_preview', target: ds.openMd });
       }
+      if (ds.openDrawer) {
+        blurDrawerInputOnUserCommit();
+        const routeMap = {
+          model_picker: 'nav.drawer.model_picker',
+          mcp_picker: 'nav.drawer.mcp_picker',
+          context: 'nav.drawer.context',
+          paths_modal: 'nav.drawer.paths',
+          allowed_paths: 'nav.drawer.paths',
+          approvals: 'nav.ceo_pulse',
+        };
+        if (routeMap[ds.openDrawer]) {
+          return void dispatchAction({ act: 'route', action_key: routeMap[ds.openDrawer] });
+        }
+        return void dispatchAction({ act: 'open_preview', kind: ds.openDrawer, target: '' });
+      }
+      if (ds.openDocPath) {
+        blurDrawerInputOnUserCommit();
+        const p = ds.openDocPath;
+        if (/\.pdf($|\?|#)/i.test(p)) {
+          const base = readStored(DAEMON_URL_KEY).replace(/\/+$/, '');
+          return void openExternalOrRawUrl(`${base}/api/query/fs/raw?path=${encodeURIComponent(p)}`);
+        }
+        if (/\.html?($|\?|#)/i.test(p)) {
+          return void dispatchAction({ act: 'open_preview', kind: 'html_preview', target: p });
+        }
+        return void dispatchAction({ act: 'open_preview', kind: 'markdown_preview', target: p });
+      }
+      if (ds.inlineMdToggle) {
+        const mdPath = ds.inlineMdToggle;
+        const card = btn.closest('[data-md-deliverable]');
+        const bodyEl = card ? card.querySelector('.ha-inline-md-body') : null;
+        if (!bodyEl) return;
+        if (!bodyEl.hidden) {
+          bodyEl.hidden = true;
+          btn.setAttribute('aria-expanded', 'false');
+          btn.textContent = '页内展开 ▾';
+          return;
+        }
+        bodyEl.hidden = false;
+        btn.setAttribute('aria-expanded', 'true');
+        btn.textContent = '收起文档 ▴';
+        if (!bodyEl.dataset.loaded) {
+          bodyEl.innerHTML = '<div style="color:#a0a0a0;font-size:12px;">正在读取文档内容…</div>';
+          const base = readStored(DAEMON_URL_KEY).replace(/\/+$/, '');
+          const tok = readStored(DAEMON_TOKEN_KEY);
+          const headers = tok ? { Authorization: `Bearer ${tok}` } : {};
+          fetch(`${base}/api/query/fs/read?path=${encodeURIComponent(mdPath)}`, { headers })
+            .then((r) => r.json())
+            .then((j) => {
+              const rawMd = String(j && j.content ? j.content : (j && j.error ? `读取失败：${j.error}` : ''));
+              const rendered = callWasm({ cmd: 'render_markdown', markdown: rawMd, daemon_base_url: base });
+              bodyEl.innerHTML = (rendered && rendered.ok && rendered.payload && rendered.payload.html)
+                ? rendered.payload.html
+                : `<pre class="ha-code-fence">${rawMd.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]))}</pre>`;
+              bodyEl.dataset.loaded = '1';
+            })
+            .catch((e) => {
+              bodyEl.innerHTML = `<div style="color:#ef4444;font-size:12px;">读取失败：${String(e)}</div>`;
+            });
+        }
+        return;
+      }
+      if (ds.htmlFileToggle) {
+        const card = btn.closest('[data-html-deliverable]');
+        const bodyEl = card ? card.querySelector('.ha-inline-html-body') : null;
+        if (!bodyEl) return;
+        if (!bodyEl.hidden) {
+          bodyEl.hidden = true;
+          btn.setAttribute('aria-expanded', 'false');
+          btn.textContent = '页内渲染 ▾';
+          return;
+        }
+        const rawUrl = ds.htmlRawUrl || `/api/query/fs/raw?path=${encodeURIComponent(ds.htmlFileToggle)}`;
+        bodyEl.hidden = false;
+        btn.setAttribute('aria-expanded', 'true');
+        btn.textContent = '收起预览 ▴';
+        if (!bodyEl.dataset.loaded) {
+          const frame = document.createElement('iframe');
+          frame.className = 'ha-html-sandbox-frame';
+          frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+          frame.src = rawUrl;
+          bodyEl.innerHTML = '';
+          bodyEl.appendChild(frame);
+          bodyEl.dataset.loaded = '1';
+        }
+        return;
+      }
+      if (ds.toggleHtmlSnippetMode) {
+        const card = btn.closest('[data-html-inline-card]');
+        const prev = card ? card.querySelector('.ha-html-snippet-preview') : null;
+        const src = card ? card.querySelector('.ha-html-snippet-source') : null;
+        if (prev && src) {
+          const showSrc = !prev.hidden;
+          prev.hidden = showSrc;
+          src.hidden = !showSrc;
+        }
+        return;
+      }
+      if (ds.openHtmlSnippetTab) {
+        const card = btn.closest('[data-html-inline-card]');
+        const codeEl = card ? card.querySelector('.ha-html-snippet-source code') : null;
+        if (codeEl) {
+          const blob = new Blob([codeEl.textContent || ''], { type: 'text/html;charset=utf-8' });
+          window.open(URL.createObjectURL(blob), '_blank', 'noopener');
+        }
+        return;
+      }
+      if (ds.copyCode) {
+        const wrap = btn.closest('.ha-code-block-wrap, [data-html-inline-card]');
+        const codeEl = wrap ? wrap.querySelector('pre code') : null;
+        if (codeEl && navigator.clipboard && navigator.clipboard.writeText) {
+          void navigator.clipboard.writeText(codeEl.textContent || '');
+          const oldTxt = btn.textContent;
+          btn.textContent = '已复制';
+          setTimeout(() => { btn.textContent = oldTxt; }, 1100);
+        }
+        return;
+      }
+      if (ds.systemOpenPath) {
+        return void dispatchAction({ act: 'backend_op', resource: 'fs', target_id: 'local', op: 'open', arg1: ds.systemOpenPath, arg2: '', arg3: '' });
+      }
+      if (ds.mobilePushPath) {
+        return void dispatchAction({ act: 'backend_op', resource: 'zterm', target_id: 'local', op: 'deliver', arg1: ds.mobilePushPath, arg2: '', arg3: '' });
+      }
       if (ds.openDiff) {
         blurDrawerInputOnUserCommit();
         return void dispatchAction({ act: 'open_preview', kind: 'changes_diff', target: 'latest' });
@@ -1336,6 +1493,10 @@
         return;
       }
       if (ds.bridgePick) {
+        if (ds.bridgePick === 'toggle_voice') {
+          blurDrawerInputOnUserCommit();
+          return void toggleRealVoiceInput();
+        }
         if (ds.bridgePick === 'pick_photo') {
           if (!postNativeBridge({ action: 'pickMedia', kind: 'pick_photo' })) {
             imgInputEl?.click();
@@ -1388,12 +1549,17 @@
           blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'create_workspace', name, cwd });
         }
-        if (ds.uiAct === 'add-allowed-path') {
-          const pathVal = valOf('input-allowed-path');
+        if (ds.uiAct === 'add-allowed-path' || ds.uiAct === 'submit-allowed-path') {
+          const pathVal = valOf('input-allowed-path') || valOf('ha-allowed-path-input');
           if (!pathVal) return;
           clearEl('input-allowed-path');
+          clearEl('ha-allowed-path-input');
           blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'add_allowed_path', path: pathVal });
+        }
+        if (ds.uiAct === 'open-paths-modal') {
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'route', action_key: 'nav.drawer.paths' });
         }
         if (ds.uiAct === 'toggle-voice') {
           blurDrawerInputOnUserCommit();
@@ -1415,6 +1581,7 @@
           'cycle-provider': { act: 'cycle_provider' },
           'cycle-model': { act: 'cycle_model' },
           'toggle-proj-override': { act: 'toggle_project_override' },
+          'toggle-project-override': { act: 'toggle_project_override' },
           'toggle-turbo': { act: 'toggle_turbo' },
           'clear-target-ref': { act: 'clear_target_task_ref' },
           'merge-steer-queue': { act: 'merge_steer_queue' },
@@ -1517,8 +1684,28 @@
       }
     });
 
+    document.getElementById('ha-v2-lightbox')?.addEventListener('click', (ev) => {
+      const lb = document.getElementById('ha-v2-lightbox');
+      if (!lb) return;
+      if (ev.target.id === 'ha-v2-lightbox-close' || ev.target.id === 'ha-v2-lightbox-stage') {
+        lb.hidden = true;
+      } else if (ev.target.id === 'ha-v2-lightbox-img') {
+        ev.target.classList.toggle('is-zoomed');
+      } else if (ev.target.id === 'ha-v2-lightbox-sys' && ev.target.dataset.rawPath) {
+        dispatchAction({ act: 'backend_op', resource: 'fs', target_id: 'local', op: 'open', arg1: ev.target.dataset.rawPath, arg2: '', arg3: '' });
+      } else if (ev.target.id === 'ha-v2-lightbox-mob' && ev.target.dataset.rawPath) {
+        dispatchAction({ act: 'backend_op', resource: 'zterm', target_id: 'local', op: 'deliver', arg1: ev.target.dataset.rawPath, arg2: '', arg3: '' });
+      }
+    });
+
     window.addEventListener('keydown', (ev) => {
       if (ev.key !== 'Escape' || ev.isComposing) return;
+      const lb = document.getElementById('ha-v2-lightbox');
+      if (lb && !lb.hasAttribute('hidden')) {
+        ev.preventDefault();
+        lb.hidden = true;
+        return;
+      }
       const activeEl = document.activeElement;
       const tag = activeEl && activeEl.tagName ? String(activeEl.tagName).toUpperCase() : '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
