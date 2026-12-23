@@ -680,25 +680,7 @@ pub fn validate_tech_master_evolution_candidate(
     Ok(())
 }
 
-struct EvolutionStatusLabelRule {
-    status: EvolutionStatus,
-    label: &'static str,
-}
-
-// @table:decisions object=EvolutionStatusLabelRule module=tech_master_evolution_fsm_op
-const EVOLUTION_STATUS_LABEL_TABLE: &[EvolutionStatusLabelRule] = &[
-    EvolutionStatusLabelRule { status: EvolutionStatus::Base, label: "base" },
-    EvolutionStatusLabelRule { status: EvolutionStatus::Confirmed, label: "confirmed" },
-    EvolutionStatusLabelRule { status: EvolutionStatus::Verifying, label: "verifying" },
-    EvolutionStatusLabelRule { status: EvolutionStatus::RolledBack, label: "rolled_back" },
-];
-
-pub fn evolution_status_label(status: EvolutionStatus) -> &'static str {
-    appsdk_table_engine::find_rule(EVOLUTION_STATUS_LABEL_TABLE, |rule| rule.status == status)
-        .expect("EVOLUTION_STATUS_LABEL_TABLE statuses must be unique")
-        .expect("EVOLUTION_STATUS_LABEL_TABLE covers every evolution status")
-        .label
-}
+pub use crate::runtime_policy_tables::evolution_status_label;
 
 pub fn format_tech_master_prompt_overlay_section(
     active_version: &str,

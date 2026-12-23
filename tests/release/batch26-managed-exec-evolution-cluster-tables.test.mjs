@@ -8,25 +8,37 @@ import { fileURLToPath } from "node:url";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 test("batch 26: managed exec status and kind labels are table-driven", () => {
+  const common = readFileSync(
+    path.join(repoRoot, "crates/ha-operators/src/runtime_policy_tables.rs"),
+    "utf8",
+  );
+  assert.match(common, /@table:decisions object=ManagedExecStatusLabelRule/);
+  assert.match(common, /@table:decisions object=ManagedExecKindLabelRule/);
+  assert.match(common, /pub fn managed_exec_status_zh\(/);
+  assert.match(common, /pub fn managed_exec_kind_label\(/);
+
   const managedExec = readFileSync(
     path.join(repoRoot, "crates/ha-operators/src/fsm/managed_exec_fsm_op.rs"),
     "utf8",
   );
-  assert.match(managedExec, /@table:decisions object=ManagedExecStatusLabelRule/);
-  assert.match(managedExec, /@table:decisions object=ManagedExecKindLabelRule/);
-  assert.match(managedExec, /pub fn managed_exec_status_zh\(/);
-  assert.match(managedExec, /pub fn managed_exec_kind_label\(/);
+  assert.match(managedExec, /pub use crate::runtime_policy_tables::\{managed_exec_kind_label, managed_exec_status_zh\};/);
   assert.doesNotMatch(managedExec, /ManagedExecStatus::Running => "运行中"/);
   assert.doesNotMatch(managedExec, /ManagedExecKind::LocalShell => "local_shell"\.to_string\(\)/);
 });
 
 test("batch 26: tech master evolution status labels are table-driven", () => {
+  const common = readFileSync(
+    path.join(repoRoot, "crates/ha-operators/src/runtime_policy_tables.rs"),
+    "utf8",
+  );
+  assert.match(common, /@table:decisions object=EvolutionStatusLabelRule/);
+  assert.match(common, /pub fn evolution_status_label\(/);
+
   const evolution = readFileSync(
     path.join(repoRoot, "crates/ha-operators/src/fsm/tech_master_evolution_fsm_op.rs"),
     "utf8",
   );
-  assert.match(evolution, /@table:decisions object=EvolutionStatusLabelRule/);
-  assert.match(evolution, /pub fn evolution_status_label\(/);
+  assert.match(evolution, /pub use crate::runtime_policy_tables::evolution_status_label;/);
   assert.match(evolution, /evolution_status_label\(status\)/);
   assert.match(evolution, /evolution_status_label\(state\.status\)/);
   assert.doesNotMatch(evolution, /EvolutionStatus::Base => "base"/);
