@@ -18,8 +18,8 @@ fn source(rel: &str) -> String {
 #[test]
 fn z2y_target_files_declare_circuit_pure_headers() {
     for rel in [
-        "src/review_op/gate.rs",
-        "src/review_op/ownership_verdict.rs",
+        "src/subjects/s5_turn_verification/review_op/gate.rs",
+        "src/subjects/s5_turn_verification/review_op/ownership_verdict.rs",
         "src/fsm/memory_reconcile_fsm_op.rs",
         "src/fsm/plan_step_fsm_op.rs",
     ] {

@@ -9,7 +9,7 @@ const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const TARGETS = [
   'crates/ha-operators/src/fsm/design_fsm_op.rs',
   'crates/ha-operators/src/fsm/turn_tool_policy_op.rs',
-  'crates/ha-operators/src/review_op/circuit_breaker.rs',
+  'crates/ha-operators/src/subjects/s5_turn_verification/review_op/circuit_breaker.rs',
   'crates/ha-operators/src/subjects/s11_project_center/project_center_op/requirements_goal.rs',
 ];
 

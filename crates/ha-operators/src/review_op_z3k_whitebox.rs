@@ -1,6 +1,6 @@
 //! Whitebox behavioral and zero-branch regression tests for Z3K review_op refactor.
 
-use super::*;
+use crate::subjects::s5_turn_verification::review_op::*;
 use ha_types::{
     CloseTurnDelegatedChildrenFact, CloseTurnReportFileFact, DeliveryOutcome,
     ReviewAcceptanceFailureKind,
@@ -37,7 +37,7 @@ fn count_if_match_tokens(src: &str) -> usize {
 fn z3k_review_op_targets_declare_circuit_pure_and_zero_branch() {
     for rel in Z3K_TARGETS {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/review_op")
+            .join("src/subjects/s5_turn_verification/review_op")
             .join(rel);
         let src = std::fs::read_to_string(&path).map_err(|e| format!("read {rel}: {e}")).unwrap();
         assert!(

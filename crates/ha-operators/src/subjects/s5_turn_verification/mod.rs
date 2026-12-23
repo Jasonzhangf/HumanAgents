@@ -14,6 +14,10 @@
 //! `plan_tool_batch_execution`, `TurnOp` / `TURN_TRANSITIONS`, and
 //! `adjudicate_engineering_delivery_acceptance`. Pure operators perform zero IO.
 
+pub mod review_op;
+pub mod s5_terminal_review_plan;
+
+
 use crate::fsm::object_coupling_table::SWARM_BOARD_INPUT;
 use crate::fsm::turn_fsm_op::{
     evaluate_empty_response_retry, is_turn_op_enabled, TurnLoopState, TurnOp, TurnStepCounters,

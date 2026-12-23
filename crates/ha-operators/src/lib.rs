@@ -41,10 +41,12 @@ pub mod provider_health_op;
 pub mod provider_routing_op;
 pub mod qqbot_op;
 pub mod retry_op;
-pub mod review_op;
 pub mod stats_op;
 pub mod stream_fold_op;
 pub mod subjects;
+pub use crate::subjects::s5_turn_verification::review_op;
+#[cfg(test)]
+mod review_op_z3k_whitebox;
 pub use crate::subjects::s6_escalation_intake::{escalation_op, intake_op, user_reply_op};
 pub use crate::subjects::s5_turn_context_plan::checkpoint_tree_op;
 pub use crate::subjects::s11_project_center::project_center_op;

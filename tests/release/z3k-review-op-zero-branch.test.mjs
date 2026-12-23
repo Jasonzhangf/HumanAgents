@@ -8,12 +8,12 @@ import path from 'node:path';
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 
 const Z3K_TARGETS = [
-  'crates/ha-operators/src/review_op/acceptance_adjudicator.rs',
-  'crates/ha-operators/src/review_op/acceptance_denial.rs',
-  'crates/ha-operators/src/review_op/acceptance_facts.rs',
-  'crates/ha-operators/src/review_op/acceptance_rules.rs',
-  'crates/ha-operators/src/review_op/acceptance_types.rs',
-  'crates/ha-operators/src/review_op/review_tier.rs',
+  'crates/ha-operators/src/subjects/s5_turn_verification/review_op/acceptance_adjudicator.rs',
+  'crates/ha-operators/src/subjects/s5_turn_verification/review_op/acceptance_denial.rs',
+  'crates/ha-operators/src/subjects/s5_turn_verification/review_op/acceptance_facts.rs',
+  'crates/ha-operators/src/subjects/s5_turn_verification/review_op/acceptance_rules.rs',
+  'crates/ha-operators/src/subjects/s5_turn_verification/review_op/acceptance_types.rs',
+  'crates/ha-operators/src/subjects/s5_turn_verification/review_op/review_tier.rs',
 ];
 
 test('Z3K: review_op acceptance circuits are @chip:circuit-pure zero-branch', () => {

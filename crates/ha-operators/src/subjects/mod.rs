@@ -63,7 +63,6 @@ pub mod s4_execution;
 pub mod s4_swarm_spawn;
 pub mod s5_close_turn_execution_plan;
 pub mod s5_stream_step_adjudicator;
-pub mod s5_terminal_review_plan;
 pub mod s5_tool_sandbox;
 pub mod s5_turn_context_plan;
 pub mod s5_turn_settlement;
@@ -316,3 +315,4 @@ const _: () = {
     assert!(core::mem::size_of::<s8_knowledge_design::DesignAdmissionRequest>() <= 64, "DesignAdmissionRequest exceeds 64B hot-port ceiling");
 };
 pub use s6_escalation_intake::s6_intake_settlement;
+pub use s5_turn_verification::s5_terminal_review_plan;
