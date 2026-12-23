@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch40-mcp-content-block-table-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-MCP-CONTENT-BLOCK-TABLE-BATCH40",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "appsdk/chip-change-receipt-batch40-mcp-content-block-table-20261222.json",
+    "crates/ha-operators/src/mcp_op.rs",
+    "crates/ha-operators/tests/batch40_mcp_content_block_table_whitebox.rs",
+    "tests/release/batch40-mcp-content-block-table.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch40_mcp_content_block_table_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/batch40-mcp-content-block-table-20261222/crates/ha-operators)\nerror[E0432]: unresolved imports `ha_operators::mcp_op::format_mcp_content_block`, `ha_operators::mcp_op::MCP_CONTENT_BLOCK_TABLE`\n --> crates/ha-operators/tests/batch40_mcp_content_block_table_whitebox.rs:1:28\n  |\n1 | use ha_operators::mcp_op::{format_mcp_content_block, MCP_CONTENT_BLOCK_TABLE};\n  |                            ^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^ no `MCP_CONTENT_BLOCK_TABLE` in `mcp_op`\n  |                            |\n  |                            no `format_mcp_content_block` in `mcp_op`\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-operators` (test \"batch40_mcp_content_block_table_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-23T05:40:28Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/batch40-mcp-content-block-table.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "mote\".into()),\n                },\n                McpServerCatalogEntry {\n                    name: \"alpha\".into(),\n                    transport: McpTransportKind::Stdio,\n                    scope: McpServerScope::HumanAgent,\n                    description: None,\n                },\n            ])\n            .unwrap();\n            assert!(hdr.starts_with(\"<enabled-mcp-servers>\"));\n            assert!(hdr.ends_with(\"</enabled-mcp-servers>\"));\n            let pos_a = hdr.find(\"- alpha (stdio)\").unwrap();\n            let pos_z = hdr.find(\"- zeta (streamable_http): Remote\").unwrap();\n            assert!(pos_a < pos_z);\n        }\n    }\n    \n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/batch40-mcp-content-block-table-20261222/tests/release/batch40-mcp-content-block-table.test.mjs:11:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 75.906792\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T05:40:28Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch40_mcp_content_block_table_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest mcp_content_block_table_formats_known_types_and_generic_fallback ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.12s\n     Running tests/batch40_mcp_content_block_table_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch40_mcp_content_block_table_whitebox-db1493a539609ea9)\n",
+    "ran_at": "2026-12-23T05:41:09Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/batch40-mcp-content-block-table.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 40: MCP content block formatting routes through table\nok 1 - batch 40: MCP content block formatting routes through table\n  ---\n  duration_ms: 0.842917\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 74.276917\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T05:41:09Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 647,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 283,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T05:41:12Z",
+  "bug_bound_at": "2026-12-23T05:40:28Z",
+  "verified_at": "2026-12-23T05:41:12Z"
+}
