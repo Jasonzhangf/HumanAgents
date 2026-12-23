@@ -1017,6 +1017,104 @@ pub fn is_approval_visible_to_agent(facts: ApprovalVisibilityFacts) -> bool {
     .expect("APPROVAL_AGENT_VISIBILITY_TABLE must include a terminal rule")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingApprovalCandidateRule {
+    pub is_blocked: Option<bool>,
+    pub is_waiting: Option<bool>,
+    pub is_waiting_user_stage: Option<bool>,
+    pub has_pending_approval: Option<bool>,
+    pub has_pending_ask: Option<bool>,
+    pub has_waiting_question: Option<bool>,
+    pub eligible: bool,
+}
+
+// @table:decisions object=PendingApprovalCandidate module=escalation
+pub const PENDING_APPROVAL_CANDIDATE_TABLE: &[PendingApprovalCandidateRule] = &[
+    PendingApprovalCandidateRule {
+        is_blocked: Some(true),
+        is_waiting: None,
+        is_waiting_user_stage: None,
+        has_pending_approval: None,
+        has_pending_ask: None,
+        has_waiting_question: None,
+        eligible: true,
+    },
+    PendingApprovalCandidateRule {
+        is_blocked: Some(false),
+        is_waiting: Some(true),
+        is_waiting_user_stage: Some(true),
+        has_pending_approval: None,
+        has_pending_ask: None,
+        has_waiting_question: None,
+        eligible: true,
+    },
+    PendingApprovalCandidateRule {
+        is_blocked: Some(false),
+        is_waiting: Some(true),
+        is_waiting_user_stage: Some(false),
+        has_pending_approval: Some(true),
+        has_pending_ask: None,
+        has_waiting_question: None,
+        eligible: true,
+    },
+    PendingApprovalCandidateRule {
+        is_blocked: Some(false),
+        is_waiting: Some(true),
+        is_waiting_user_stage: Some(false),
+        has_pending_approval: Some(false),
+        has_pending_ask: Some(true),
+        has_waiting_question: None,
+        eligible: true,
+    },
+    PendingApprovalCandidateRule {
+        is_blocked: Some(false),
+        is_waiting: Some(true),
+        is_waiting_user_stage: Some(false),
+        has_pending_approval: Some(false),
+        has_pending_ask: Some(false),
+        has_waiting_question: Some(true),
+        eligible: true,
+    },
+    PendingApprovalCandidateRule {
+        is_blocked: None,
+        is_waiting: None,
+        is_waiting_user_stage: None,
+        has_pending_approval: None,
+        has_pending_ask: None,
+        has_waiting_question: None,
+        eligible: false,
+    },
+];
+
+pub fn is_pending_approval_candidate(
+    is_blocked: bool,
+    is_waiting: bool,
+    is_waiting_user_stage: bool,
+    has_pending_approval: bool,
+    has_pending_ask: bool,
+    has_waiting_question: bool,
+) -> bool {
+    let m = |opt: Option<bool>, actual: bool| opt.is_none_or(|v| v == actual);
+    appsdk_table_engine::decide(
+        &PENDING_APPROVAL_CANDIDATE_TABLE.iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| {
+            let r = *__r;
+            m(r.is_blocked, is_blocked)
+                && m(r.is_waiting, is_waiting)
+                && m(r.is_waiting_user_stage, is_waiting_user_stage)
+                && m(r.has_pending_approval, has_pending_approval)
+                && m(r.has_pending_ask, has_pending_ask)
+                && m(r.has_waiting_question, has_waiting_question)
+        },
+        |__r| Ok(*__r),
+    )
+    .ok()
+    .and_then(|v| v.into_iter().next())
+    .map(|r| r.eligible)
+    .expect("PENDING_APPROVAL_CANDIDATE_TABLE must include a terminal rule")
+}
+
 // ---------------------------------------------------------------------------
 // 3. Declarative Escalation Approver Routing & Triage Hint Tables
 // ---------------------------------------------------------------------------

@@ -476,31 +476,34 @@ fn v2_compact_card_and_composer_tables_form_complete_disjoint_partitions() {
         }
     }
 
-    // 2. COMPACT_CARD_STATUS_VISUAL_TABLE covers all 8 (is_attention, is_alert_dot, is_live_dot) triples.
+    // 2. COMPACT_CARD_STATUS_VISUAL_TABLE covers all 16 (is_attention, is_alert_dot, is_live_dot, is_actively_handling) tuples.
     for is_attn in [false, true] {
         for is_alert in [false, true] {
             for is_live in [false, true] {
-                let matched_count = COMPACT_CARD_STATUS_VISUAL_TABLE
-                    .iter()
-                    .filter(|r| {
-                        r.is_attention.is_none_or(|v| v == is_attn)
-                            && r.is_alert_dot.is_none_or(|v| v == is_alert)
-                            && r.is_live_dot.is_none_or(|v| v == is_live)
-                    })
-                    .count();
-                assert_eq!(
-                    matched_count, 1,
-                    "COMPACT_CARD_STATUS_VISUAL_TABLE must match exactly 1 row for attn={is_attn} alert={is_alert} live={is_live}"
-                );
+                for is_handling in [false, true] {
+                    let matched_count = COMPACT_CARD_STATUS_VISUAL_TABLE
+                        .iter()
+                        .filter(|r| {
+                            r.is_attention.is_none_or(|v| v == is_attn)
+                                && r.is_alert_dot.is_none_or(|v| v == is_alert)
+                                && r.is_live_dot.is_none_or(|v| v == is_live)
+                                && r.is_actively_handling.is_none_or(|v| v == is_handling)
+                        })
+                        .count();
+                    assert_eq!(
+                        matched_count, 1,
+                        "COMPACT_CARD_STATUS_VISUAL_TABLE must match exactly 1 row for attn={is_attn} alert={is_alert} live={is_live} handling={is_handling}"
+                    );
+                }
             }
         }
     }
-    assert_eq!(resolve_compact_card_status_visual(true, "idle").priority_tier, 0);
-    assert_eq!(resolve_compact_card_status_visual(false, "alert").priority_tier, 0);
-    assert_eq!(resolve_compact_card_status_visual(false, "live").priority_tier, 1);
-    assert_eq!(resolve_compact_card_status_visual(false, "idle").priority_tier, 2);
-    assert!(resolve_compact_card_status_visual(false, "live").always_scroll);
-    assert!(!resolve_compact_card_status_visual(false, "idle").always_scroll);
+    assert_eq!(resolve_compact_card_status_visual(true, "idle", false).priority_tier, 0);
+    assert_eq!(resolve_compact_card_status_visual(false, "alert", false).priority_tier, 0);
+    assert_eq!(resolve_compact_card_status_visual(false, "live", false).priority_tier, 1);
+    assert_eq!(resolve_compact_card_status_visual(false, "idle", false).priority_tier, 2);
+    assert!(resolve_compact_card_status_visual(false, "live", false).always_scroll);
+    assert!(!resolve_compact_card_status_visual(false, "idle", false).always_scroll);
 
     // 3. Scroll class table covers both booleans.
     assert_eq!(COMPACT_CARD_SCROLL_CLASS_TABLE.len(), 2);

@@ -49,7 +49,10 @@ function isLiveDelegatedCandidate(t) {
   if (t.stage === 'closed') return false;
   if (isDesignMemberTask(t) || isMemoryBackgroundTask(t)) return false;
   if (isTaskTerminal(t)) return false;
-  return isTaskActiveRun(t) || isTaskRunningBackgroundWork(t) || isTaskReadyForReview(t) || isTaskBlocked(t);
+  return isTaskActiveRun(t) || isTaskRunningBackgroundWork(t) || isTaskReadyForReview(t) || isTaskBlocked(t)
+    || Number(t.treeLiveDescendantCount || 0) > 0
+    || String(t.treeEffectiveStatus || '').toLowerCase() === 'running'
+    || Boolean(t.error?.message);
 }
 
 function isMechanicalProgressText(raw) {
@@ -148,7 +151,10 @@ function resolveFallbackMilestone(task) {
   const hasProblem = isTaskFailed(task) || isTaskBlocked(task)
     || Boolean(task.stallDiagnosis?.suspected)
     || Boolean(task.error?.message)
-    || Boolean(task.pendingApproval?.reason);
+    || Boolean(task.pendingApproval?.reason)
+    || Boolean(task.pendingAsk?.question)
+    || Boolean(task.waitingQuestion)
+    || task.stage === 'waiting_user';
   const ckptSum = normalizeText(
     task.checkpoint?.summary
     || task.checkpoint?.compressed?.result
@@ -627,14 +633,24 @@ export const COMPACT_TASK_CARTOON_ROLE_RULE_TABLE = [
 // @table:ui object=CompactTaskCardStatus kind=compact_task_status_visual module=live_delegated_feed
 export const COMPACT_TASK_CARD_STATUS_TABLE = [
   {
-    id: 'problem',
+    id: 'problem_active',
+    priority: 0,
+    stateMod: ' is-alert is-live',
+    dotHtml: '<span class="pulse-dot is-alert-pulse"></span>',
+    statusLabel: '异常处理中',
+    edgeClass: 'edge-alert',
+    alwaysScroll: true,
+    when: ({ isProblem, isBusy }) => Boolean(isProblem) && Boolean(isBusy),
+  },
+  {
+    id: 'problem_stalled',
     priority: 0,
     stateMod: ' is-alert',
     dotHtml: '<span class="step-dot fail"></span>',
-    statusLabel: '异常',
+    statusLabel: '异常 · 未处理',
     edgeClass: 'edge-alert',
     alwaysScroll: false,
-    when: ({ isProblem }) => Boolean(isProblem),
+    when: ({ isProblem, isBusy }) => Boolean(isProblem) && !isBusy,
   },
   {
     id: 'live',
@@ -816,7 +832,10 @@ function resolveCompactTaskCartoonRole(task) {
 function resolveCompactTaskStatusVisual(task) {
   const m = resolveFallbackMilestone(task);
   const isProblem = m?.kind === 'problem';
-  const isBusy = isTaskRuntimeBusy(task) || isTaskRunningBackgroundWork(task);
+  const isBusy = isTaskRuntimeBusy(task)
+    || isTaskRunningBackgroundWork(task)
+    || Number(task?.treeLiveDescendantCount || 0) > 0
+    || String(task?.treeEffectiveStatus || '').toLowerCase() === 'running';
   return evalSingleMatchTable(
     'COMPACT_TASK_CARD_STATUS_TABLE',
     COMPACT_TASK_CARD_STATUS_TABLE,
@@ -850,7 +869,8 @@ function computeCompactDescendantCounts(parentId, candidates, parentMap) {
     if (t.taskId === parentId) continue;
     if (isCompactTaskDescendant(t.taskId, parentId, parentMap)) {
       total += 1;
-      if (resolveCompactTaskStatusVisual(t).id === 'live') {
+      const sid = resolveCompactTaskStatusVisual(t).id;
+      if (sid === 'live' || sid === 'problem_active') {
         running += 1;
       }
     }

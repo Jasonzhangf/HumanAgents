@@ -39,6 +39,9 @@ pub use micro_chips::{
     ui_v2_action_bar_card_chip, ui_v2_section_fold_chip, ActionBarCardReq, ChipBtn,
     EntityCardSpec, InlineSubmitRowSpec, SectionFoldReq,
 };
+pub use ops::task_fsm_gate_op::{
+    task_effective_status_short_label, TASK_STATUS_SHORT_LABEL_TABLE,
+};
 pub use ops::typed_chip_pipe_op::{
     resolve_ui_v2_route, PrimaryScene, RouteTarget, UiRouteRow, UiV2ChipPolicyTable,
     UI_V2_CHIP_POLICY_TABLE, UI_V2_ROUTE_TABLE,

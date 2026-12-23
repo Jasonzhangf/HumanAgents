@@ -112,6 +112,8 @@ fn live_tool_step_and_milestone_contracts_preserved() {
             SubagentMilestonePlanRequest {
                 has_live_reviewer: false,
                 waiting_on_timer: false,
+                has_live_descendants: false,
+                runtime_busy: false,
                 summary_max_chars: 240,
             },
         )

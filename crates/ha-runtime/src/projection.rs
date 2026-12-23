@@ -593,6 +593,8 @@ impl KernelRuntime {
                         ha_operators::subjects::s11_session_live_projection::SubagentMilestonePlanRequest {
                             has_live_reviewer,
                             waiting_on_timer: waiting_on_timer || waiting_on_managed_exec,
+                            has_live_descendants: tree_live_descendant_count > 0,
+                            runtime_busy: runtime_status == ha_types::AgentRuntimeStatus::Busy,
                             summary_max_chars: 260,
                         },
                     )

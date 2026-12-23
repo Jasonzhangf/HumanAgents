@@ -16,11 +16,12 @@ use crate::micro_chips::{
 };
 use crate::ops::{
     classify_task_timeline_bucket, escape_html, is_role_always_visible,
-    is_task_currently_active, render_safe_markdown_html, resolve_role_display_label,
-    task_dot_css_class, task_effective_dot_css_class, task_effective_status_short_label,
-    task_status_short_label, ui_l0_dom_projection, ui_l0_view_guard,
-    ClientConnectionState, FoldSet, PrimaryScene, RemoteAuthIssueKind, TaskTimelineBucket,
-    UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
+    is_task_currently_active, is_task_runtime_actively_working, render_safe_markdown_html,
+    resolve_role_display_label, task_dot_css_class, task_effective_dot_css_class,
+    task_effective_status_short_label, task_status_short_label, ui_l0_dom_projection,
+    ui_l0_view_guard, ClientConnectionState, FoldSet, PrimaryScene, RemoteAuthIssueKind,
+    TaskTimelineBucket, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
+    UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
@@ -726,11 +727,14 @@ pub struct CompactCardStatusVisualRule {
     pub is_attention: Option<bool>,
     pub is_alert_dot: Option<bool>,
     pub is_live_dot: Option<bool>,
+    pub is_actively_handling: Option<bool>,
     pub state_mod: &'static str,
     pub dot_sem: DotSemantic,
     pub edge_cls: &'static str,
     pub always_scroll: bool,
     pub priority_tier: u8,
+    pub dot_cls_override: Option<&'static str>,
+    pub status_label_override: Option<&'static str>,
 }
 
 // @table:decisions object=UiV2CompactCardStatus kind=compact_card_visual module=borderless_stream_chip
@@ -739,47 +743,99 @@ pub const COMPACT_CARD_STATUS_VISUAL_TABLE: &[CompactCardStatusVisualRule] = &[
         is_attention: Some(true),
         is_alert_dot: None,
         is_live_dot: None,
+        is_actively_handling: Some(true),
+        state_mod: " is-alert is-live",
+        dot_sem: DotSemantic::Abnormal,
+        edge_cls: "edge-alert",
+        always_scroll: true,
+        priority_tier: 0,
+        dot_cls_override: Some("alert is-pulsing"),
+        status_label_override: Some("异常处理中"),
+    },
+    CompactCardStatusVisualRule {
+        is_attention: Some(true),
+        is_alert_dot: None,
+        is_live_dot: None,
+        is_actively_handling: Some(false),
         state_mod: " is-alert",
         dot_sem: DotSemantic::Abnormal,
         edge_cls: "edge-alert",
         always_scroll: false,
         priority_tier: 0,
+        dot_cls_override: None,
+        status_label_override: None,
     },
     CompactCardStatusVisualRule {
         is_attention: Some(false),
         is_alert_dot: Some(true),
         is_live_dot: None,
+        is_actively_handling: Some(true),
+        state_mod: " is-alert is-live",
+        dot_sem: DotSemantic::Abnormal,
+        edge_cls: "edge-alert",
+        always_scroll: true,
+        priority_tier: 0,
+        dot_cls_override: Some("alert is-pulsing"),
+        status_label_override: Some("异常处理中"),
+    },
+    CompactCardStatusVisualRule {
+        is_attention: Some(false),
+        is_alert_dot: Some(true),
+        is_live_dot: None,
+        is_actively_handling: Some(false),
         state_mod: " is-alert",
         dot_sem: DotSemantic::Abnormal,
         edge_cls: "edge-alert",
         always_scroll: false,
         priority_tier: 0,
+        dot_cls_override: None,
+        status_label_override: None,
     },
     CompactCardStatusVisualRule {
         is_attention: Some(false),
         is_alert_dot: Some(false),
         is_live_dot: Some(true),
+        is_actively_handling: None,
         state_mod: " is-live",
         dot_sem: DotSemantic::Normal,
         edge_cls: "edge-live",
         always_scroll: true,
         priority_tier: 1,
+        dot_cls_override: Some("live"),
+        status_label_override: None,
     },
     CompactCardStatusVisualRule {
         is_attention: Some(false),
         is_alert_dot: Some(false),
         is_live_dot: Some(false),
+        is_actively_handling: Some(true),
+        state_mod: " is-live",
+        dot_sem: DotSemantic::Normal,
+        edge_cls: "edge-live",
+        always_scroll: true,
+        priority_tier: 1,
+        dot_cls_override: Some("live"),
+        status_label_override: Some("运行中"),
+    },
+    CompactCardStatusVisualRule {
+        is_attention: Some(false),
+        is_alert_dot: Some(false),
+        is_live_dot: Some(false),
+        is_actively_handling: Some(false),
         state_mod: "",
         dot_sem: DotSemantic::None,
         edge_cls: "edge-wait",
         always_scroll: false,
         priority_tier: 2,
+        dot_cls_override: None,
+        status_label_override: None,
     },
 ];
 
 pub fn resolve_compact_card_status_visual(
     is_attention: bool,
     dot_cls: &str,
+    is_actively_handling: bool,
 ) -> &'static CompactCardStatusVisualRule {
     let is_alert_dot = dot_cls == "alert";
     let is_live_dot = dot_cls == "live";
@@ -787,10 +843,12 @@ pub fn resolve_compact_card_status_visual(
         r.is_attention.is_none_or(|v| v == is_attention)
             && r.is_alert_dot.is_none_or(|v| v == is_alert_dot)
             && r.is_live_dot.is_none_or(|v| v == is_live_dot)
+            && r.is_actively_handling
+                .is_none_or(|v| v == is_actively_handling)
     })
     .ok()
     .flatten()
-    .unwrap_or(&COMPACT_CARD_STATUS_VISUAL_TABLE[3])
+    .unwrap_or(&COMPACT_CARD_STATUS_VISUAL_TABLE[6])
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1162,12 +1220,16 @@ fn select_compact_live_task_cards_nonempty<'a>(
     runtime_map: &std::collections::BTreeMap<String, ha_types::AgentRuntimeStatus>,
 ) -> (Vec<&'a TaskSnapshot>, usize) {
     let mut sorted: Vec<&'a TaskSnapshot> = tasks.to_vec();
+    let rank_parent_map = build_parent_map(&sorted);
     sorted.sort_by(|a, b| {
         let rank = |t: &'a TaskSnapshot| {
             let is_attn = classify_task_timeline_bucket(t) == TaskTimelineBucket::Attention;
             let rt = runtime_map.get(&t.task_id).copied();
             let dot_cls = task_effective_dot_css_class(t, rt);
-            let status_rule = resolve_compact_card_status_visual(is_attn, dot_cls);
+            let (_, live_desc) =
+                compute_live_descendant_counts(&t.task_id, tasks, &rank_parent_map, runtime_map);
+            let is_handling = is_task_runtime_actively_working(t, rt) || live_desc > 0;
+            let status_rule = resolve_compact_card_status_visual(is_attn, dot_cls, is_handling);
             let role_rule = resolve_task_cartoon_role_rule(t);
             (
                 status_rule.priority_tier,
@@ -1286,8 +1348,11 @@ fn render_single_compact_card_button(
     let is_attn = classify_task_timeline_bucket(task) == TaskTimelineBucket::Attention;
     let rt = runtime_map.get(&task.task_id).copied();
     let dot_cls = task_effective_dot_css_class(task, rt);
-    let status_lbl = task_effective_status_short_label(task, rt);
-    let visual = resolve_compact_card_status_visual(is_attn, dot_cls);
+    let base_status_lbl = task_effective_status_short_label(task, rt);
+    let is_handling = is_task_runtime_actively_working(task, rt) || dispatched_running > 0;
+    let visual = resolve_compact_card_status_visual(is_attn, dot_cls, is_handling);
+    let rendered_dot_cls = visual.dot_cls_override.unwrap_or(dot_cls);
+    let status_lbl = visual.status_label_override.unwrap_or(base_status_lbl);
     let role_rule = resolve_task_cartoon_role_rule(task);
     let icon_key = lookup_icon_glyph(role_rule.icon).key;
     let tele = tele_map.get(&task.task_id);
@@ -1324,7 +1389,7 @@ fn render_single_compact_card_button(
         },
     );
     let html = format!(
-        r#"<button type="button" class="v2-task-mini-card {}{}" data-drill-task="{tid}" data-tree-depth="{tree_depth}"{parent_attr}{child_attrs}><span class="v2-task-avatar {}" data-role-icon="{icon_key}" aria-hidden="true">{}</span><span class="v2-task-mini-body"><span class="v2-task-mini-top"><span class="v2-task-role-chip {}">{}</span><span class="v2-task-mini-title">{title}</span>{child_badge_html}<span class="v2-task-mini-status{}"><span class="dot {dot_cls}"></span><span>{}</span></span></span><span class="v2-task-ticker{scroll_cls}"><span class="v2-task-ticker-track">{prog_esc}</span></span></span></button>"#,
+        r#"<button type="button" class="v2-task-mini-card {}{}" data-drill-task="{tid}" data-tree-depth="{tree_depth}"{parent_attr}{child_attrs}><span class="v2-task-avatar {}" data-role-icon="{icon_key}" aria-hidden="true">{}</span><span class="v2-task-mini-body"><span class="v2-task-mini-top"><span class="v2-task-role-chip {}">{}</span><span class="v2-task-mini-title">{title}</span>{child_badge_html}<span class="v2-task-mini-status{}"><span class="dot {rendered_dot_cls}"></span><span>{}</span></span></span><span class="v2-task-ticker{scroll_cls}"><span class="v2-task-ticker-track">{prog_esc}</span></span></span></button>"#,
         role_rule.css_mod,
         visual.state_mod,
         role_rule.css_mod,

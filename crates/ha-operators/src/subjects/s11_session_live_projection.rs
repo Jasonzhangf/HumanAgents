@@ -16,7 +16,7 @@
 //!    Unifies Static / Stable / Dynamic zone membership, parent child-outcome progress labels, and
 //!    conclusion-deduplicated settled prose updates.
 
-use crate::shared_chips::{shared_actor_role_identity, shared_task_lifecycle_flags};
+use crate::shared_chips::shared_actor_role_identity;
 use appsdk_chip_compiler::compile_chips;
 use ha_types::{
     CallChainStallDiagnosis, DeliveryOutcome, LiveToolPhase, LiveToolStep, MilestoneKind,
@@ -24,7 +24,7 @@ use ha_types::{
     TaskSnapshot, TaskStage, TaskStatus, ToolCall, ToolSemantic,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use pipeline_runtime::operators::{cmp, mux};
+use pipeline_runtime::operators::{cmp, logic, mux};
 use serde_json::Value;
 
 // ---------------------------------------------------------------------------
@@ -567,6 +567,7 @@ pub fn advance_task_live_tool_step(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubagentMilestoneRuleRow {
     pub problem_bucket: Option<bool>,
+    pub is_actively_handling: Option<bool>,
     pub delivery_outcome: Option<DeliveryOutcome>,
     pub status: Option<TaskStatus>,
     pub stage: Option<TaskStage>,
@@ -579,6 +580,7 @@ pub struct SubagentMilestoneRuleRow {
 
 const fn milestone_row(
     problem_bucket: Option<bool>,
+    is_actively_handling: Option<bool>,
     delivery_outcome: Option<DeliveryOutcome>,
     status: Option<TaskStatus>,
     stage: Option<TaskStage>,
@@ -590,6 +592,7 @@ const fn milestone_row(
 ) -> SubagentMilestoneRuleRow {
     SubagentMilestoneRuleRow {
         problem_bucket,
+        is_actively_handling,
         delivery_outcome,
         status,
         stage,
@@ -606,6 +609,19 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     // 1. Problem / Blocked / Failed / Stalled / Rejected (highest priority = 0)
     milestone_row(
         Some(true),
+        Some(true),
+        None,
+        None,
+        None,
+        None,
+        MilestoneKind::Problem,
+        0,
+        "异常处理中",
+        Some("正在推理或由子任务处置中"),
+    ),
+    milestone_row(
+        Some(true),
+        Some(false),
         Some(DeliveryOutcome::Rejected),
         None,
         None,
@@ -617,6 +633,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     ),
     milestone_row(
         Some(true),
+        Some(false),
         None,
         Some(TaskStatus::Failed),
         None,
@@ -628,6 +645,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     ),
     milestone_row(
         Some(true),
+        Some(false),
         None,
         Some(TaskStatus::Blocked),
         None,
@@ -639,6 +657,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     ),
     milestone_row(
         Some(true),
+        Some(false),
         None,
         Some(TaskStatus::Waiting),
         None,
@@ -654,6 +673,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
         None,
         None,
         None,
+        None,
         MilestoneKind::Problem,
         0,
         "疑似停滞或异常",
@@ -662,6 +682,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     // 2. Handoff / Pending Review (priority = 2)
     milestone_row(
         Some(false),
+        None,
         None,
         None,
         Some(TaskStage::ReadyForReview),
@@ -674,6 +695,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     milestone_row(
         Some(false),
         None,
+        None,
         Some(TaskStatus::ReadyForReview),
         None,
         None,
@@ -684,6 +706,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     ),
     milestone_row(
         Some(false),
+        None,
         Some(DeliveryOutcome::ExecutedPendingReview),
         None,
         None,
@@ -695,6 +718,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     ),
     milestone_row(
         Some(false),
+        None,
         Some(DeliveryOutcome::ExecutedPendingReview),
         None,
         None,
@@ -706,6 +730,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     ),
     milestone_row(
         Some(false),
+        None,
         Some(DeliveryOutcome::HandedOff),
         None,
         None,
@@ -715,9 +740,34 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
         "已交接推进",
         Some("已移交下一处理方"),
     ),
-    // 3. Active Running / Queued (priority = 1)
+    // 3. Active Running / Queued / Executing-Wait (priority = 1 / 2)
     milestone_row(
         Some(false),
+        Some(true),
+        None,
+        Some(TaskStatus::Waiting),
+        None,
+        None,
+        MilestoneKind::Active,
+        1,
+        "子任务推进中",
+        Some("子任务正在后台执行"),
+    ),
+    milestone_row(
+        Some(false),
+        Some(false),
+        None,
+        Some(TaskStatus::Waiting),
+        None,
+        None,
+        MilestoneKind::Handoff,
+        2,
+        "等待内部交付",
+        Some("等待下游或协作者回传"),
+    ),
+    milestone_row(
+        Some(false),
+        None,
         None,
         Some(TaskStatus::Running),
         None,
@@ -730,6 +780,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     milestone_row(
         Some(false),
         None,
+        None,
         Some(TaskStatus::Running),
         None,
         Some(false),
@@ -740,6 +791,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     ),
     milestone_row(
         Some(false),
+        None,
         None,
         Some(TaskStatus::Queued),
         None,
@@ -752,6 +804,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     milestone_row(
         Some(false),
         None,
+        None,
         Some(TaskStatus::Created),
         None,
         None,
@@ -763,6 +816,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     // 4. Completed / Closed / Stopped (priority = 3)
     milestone_row(
         Some(false),
+        None,
         Some(DeliveryOutcome::VerifiedDelivered),
         None,
         None,
@@ -774,6 +828,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     ),
     milestone_row(
         Some(false),
+        None,
         Some(DeliveryOutcome::InvestigatedOnly),
         None,
         None,
@@ -785,6 +840,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     ),
     milestone_row(
         Some(false),
+        None,
         Some(DeliveryOutcome::PlanProposed),
         None,
         None,
@@ -797,6 +853,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     milestone_row(
         Some(false),
         None,
+        None,
         Some(TaskStatus::Succeeded),
         None,
         None,
@@ -808,6 +865,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     milestone_row(
         Some(false),
         None,
+        None,
         Some(TaskStatus::Stopped),
         None,
         None,
@@ -818,6 +876,7 @@ pub const SUBAGENT_MILESTONE_VISIBILITY_TABLE: &[SubagentMilestoneRuleRow] = &[
     ),
     milestone_row(
         Some(false),
+        None,
         None,
         None,
         None,
@@ -840,6 +899,8 @@ pub struct SubagentMilestonePlanContext<'a> {
 pub struct SubagentMilestonePlanRequest {
     pub has_live_reviewer: bool,
     pub waiting_on_timer: bool,
+    pub has_live_descendants: bool,
+    pub runtime_busy: bool,
     pub summary_max_chars: usize,
 }
 
@@ -876,55 +937,127 @@ fn resolve_subagent_milestone_state(
     ctx: &SubagentMilestonePlanContext<'_>,
     req: SubagentMilestonePlanRequest,
 ) -> Result<ResolvedMilestoneState, String> {
-    let lifecycle_flags = shared_task_lifecycle_flags(ctx.snap.status);
-    let is_problem = ctx.snap.delivery_outcome == Some(DeliveryOutcome::Rejected)
-        || (lifecycle_flags.is_failed_or_cancelled && ctx.snap.status == TaskStatus::Failed)
-        || lifecycle_flags.is_waiting_or_paused
-        || ctx.stall_diagnosis.is_some_and(|d| d.suspected)
-        || ctx.snap.pending_approval.is_some()
-        || ctx.snap.error.is_some();
+    let is_problem = logic::or(
+        logic::or(
+            logic::or(
+                cmp::eq(ctx.snap.delivery_outcome, Some(DeliveryOutcome::Rejected)),
+                cmp::eq(ctx.snap.status, TaskStatus::Failed),
+            ),
+            logic::or(
+                cmp::eq(ctx.snap.status, TaskStatus::Blocked),
+                ctx.stall_diagnosis.is_some_and(|d| d.suspected),
+            ),
+        ),
+        logic::or(
+            logic::or(
+                ctx.snap.pending_approval.is_some(),
+                ctx.snap.pending_ask.is_some(),
+            ),
+            logic::or(
+                ctx.snap.waiting_question.is_some(),
+                logic::or(
+                    cmp::eq(ctx.snap.stage, Some(TaskStage::WaitingUser)),
+                    ctx.snap.error.is_some(),
+                ),
+            ),
+        ),
+    );
+    let is_actively_handling = logic::or(req.runtime_busy, req.has_live_descendants);
+    let is_waiting_exec = cmp::eq(ctx.snap.status, TaskStatus::Waiting);
 
     let problem_row = appsdk_table_engine::find_rule(SUBAGENT_MILESTONE_VISIBILITY_TABLE, |r| {
-        r.problem_bucket == Some(true)
-            && r.delivery_outcome
-                .is_none_or(|d| Some(d) == ctx.snap.delivery_outcome)
-            && r.status.is_none_or(|s| s == ctx.snap.status)
-            && !(r.delivery_outcome.is_none() && r.status.is_none())
+        logic::and(
+            cmp::eq(r.problem_bucket, Some(true)),
+            logic::and(
+                r.is_actively_handling
+                    .is_none_or(|a| cmp::eq(a, is_actively_handling)),
+                logic::and(
+                    r.delivery_outcome
+                        .is_none_or(|d| cmp::eq(Some(d), ctx.snap.delivery_outcome)),
+                    logic::and(
+                        r.status.is_none_or(|s| cmp::eq(s, ctx.snap.status)),
+                        logic::not(logic::and(
+                            logic::and(
+                                r.is_actively_handling.is_none(),
+                                r.delivery_outcome.is_none(),
+                            ),
+                            r.status.is_none(),
+                        )),
+                    ),
+                ),
+            ),
+        )
     })
     .unwrap_or(None)
     .or_else(|| {
         appsdk_table_engine::find_rule(SUBAGENT_MILESTONE_VISIBILITY_TABLE, |r| {
-            r.problem_bucket == Some(true) && r.delivery_outcome.is_none() && r.status.is_none()
+            logic::and(
+                cmp::eq(r.problem_bucket, Some(true)),
+                logic::and(
+                    r.is_actively_handling.is_none(),
+                    logic::and(r.delivery_outcome.is_none(), r.status.is_none()),
+                ),
+            )
         })
         .expect("problem fallback rule must be unique")
     });
     let non_problem_row = appsdk_table_engine::find_rule(SUBAGENT_MILESTONE_VISIBILITY_TABLE, |r| {
-        r.problem_bucket == Some(false)
-            && (r.delivery_outcome.is_some() || r.stage.is_some())
-            && r.delivery_outcome
-                .is_none_or(|d| Some(d) == ctx.snap.delivery_outcome)
-            && r.stage.is_none_or(|st| Some(st) == ctx.snap.stage)
-            && r.has_live_reviewer.is_none_or(|rev| rev == req.has_live_reviewer)
+        logic::and(
+            cmp::eq(r.problem_bucket, Some(false)),
+            logic::and(
+                logic::and(
+                    logic::not(is_waiting_exec),
+                    logic::or(r.delivery_outcome.is_some(), r.stage.is_some()),
+                ),
+                logic::and(
+                    r.is_actively_handling
+                        .is_none_or(|a| cmp::eq(a, is_actively_handling)),
+                    logic::and(
+                        r.delivery_outcome
+                            .is_none_or(|d| cmp::eq(Some(d), ctx.snap.delivery_outcome)),
+                        logic::and(
+                            r.stage.is_none_or(|st| cmp::eq(Some(st), ctx.snap.stage)),
+                            r.has_live_reviewer
+                                .is_none_or(|rev| cmp::eq(rev, req.has_live_reviewer)),
+                        ),
+                    ),
+                ),
+            ),
+        )
     })
     .unwrap_or(None)
     .or_else(|| {
         appsdk_table_engine::find_rule(SUBAGENT_MILESTONE_VISIBILITY_TABLE, |r| {
-            r.problem_bucket == Some(false)
-                && r.delivery_outcome.is_none()
-                && r.stage.is_none()
-                && r.status.is_some()
-                && r.status == Some(ctx.snap.status)
-                && r.has_live_reviewer.is_none_or(|rev| rev == req.has_live_reviewer)
+            logic::and(
+                cmp::eq(r.problem_bucket, Some(false)),
+                logic::and(
+                    logic::and(r.delivery_outcome.is_none(), r.stage.is_none()),
+                    logic::and(
+                        logic::and(
+                            r.status.is_some(),
+                            cmp::eq(r.status, Some(ctx.snap.status)),
+                        ),
+                        logic::and(
+                            r.is_actively_handling
+                                .is_none_or(|a| cmp::eq(a, is_actively_handling)),
+                            r.has_live_reviewer
+                                .is_none_or(|rev| cmp::eq(rev, req.has_live_reviewer)),
+                        ),
+                    ),
+                ),
+            )
         })
         .unwrap_or(None)
     })
     .or_else(|| {
         appsdk_table_engine::find_rule(SUBAGENT_MILESTONE_VISIBILITY_TABLE, |r| {
-            r.problem_bucket == Some(false)
-                && r.delivery_outcome.is_none()
-                && r.status.is_none()
-                && r.stage.is_none()
-                && r.has_live_reviewer.is_none()
+            logic::and(
+                cmp::eq(r.problem_bucket, Some(false)),
+                logic::and(
+                    logic::and(r.delivery_outcome.is_none(), r.status.is_none()),
+                    logic::and(r.stage.is_none(), r.has_live_reviewer.is_none()),
+                ),
+            )
         })
         .expect("completed fallback rule must be unique")
     });
@@ -1287,6 +1420,8 @@ mod tests {
                 SubagentMilestonePlanRequest {
                     has_live_reviewer: false,
                     waiting_on_timer: false,
+                    has_live_descendants: false,
+                    runtime_busy: false,
                     summary_max_chars: 240,
                 },
             )

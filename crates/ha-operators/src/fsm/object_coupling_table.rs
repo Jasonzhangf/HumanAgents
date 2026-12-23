@@ -820,10 +820,32 @@ pub const TASK_OUTCOME_NOTIFICATION_TABLE: &[TaskOutcomeNotifyRule] = &[
     },
     TaskOutcomeNotifyRule {
         is_user_facing_role: Some(false), is_delegated_child: Some(false),
-        is_background_internal: Some(false), status_bucket: None,
+        is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Failed),
+        requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
+        action: TaskOutcomeNotifyAction::WakeParentToReport,
+        rationale: "非委派后台任务执行失败必须升级通知项目交互 Agent（:explicit）处理并向用户交代",
+    },
+    TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(false), is_delegated_child: Some(false),
+        is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Blocked),
+        requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
+        action: TaskOutcomeNotifyAction::WakeParentToReport,
+        rationale: "非委派后台任务受阻必须升级通知项目交互 Agent（:explicit）处理并向用户交代",
+    },
+    TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(false), is_delegated_child: Some(false),
+        is_background_internal: Some(false),
+        status_bucket: Some(TaskOutcomeStatusBucket::SucceededOrClosed),
         requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
         action: TaskOutcomeNotifyAction::None,
-        rationale: "无显式发起方的后台任务不直接唤醒用户会话",
+        rationale: "无显式发起方的后台任务正常完成不直接唤醒用户会话",
+    },
+    TaskOutcomeNotifyRule {
+        is_user_facing_role: Some(false), is_delegated_child: Some(false),
+        is_background_internal: Some(false), status_bucket: Some(TaskOutcomeStatusBucket::Stopped),
+        requires_manager_acceptance: None, is_reviewer: None, has_automatic_successor: None,
+        action: TaskOutcomeNotifyAction::None,
+        rationale: "无显式发起方的后台任务手动停止不直接唤醒用户会话",
     },
     TaskOutcomeNotifyRule {
         is_user_facing_role: Some(true), is_delegated_child: Some(false),
@@ -872,6 +894,107 @@ pub fn evaluate_task_outcome_notification_table(
         } }, |__r| Ok(*__r)).ok().and_then(|__v| __v.into_iter().next())
         .map(|r| r.action)
         .unwrap_or(TaskOutcomeNotifyAction::None)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutcomeDeliveryJournalKindRule {
+    pub bucket: TaskOutcomeStatusBucket,
+    pub journal_kind: Option<&'static str>,
+}
+
+// @table:decisions object=OutcomeDeliveryJournalKind module=cross_object_lifecycle
+pub const OUTCOME_DELIVERY_JOURNAL_KIND_TABLE: &[OutcomeDeliveryJournalKindRule] = &[
+    OutcomeDeliveryJournalKindRule {
+        bucket: TaskOutcomeStatusBucket::Failed,
+        journal_kind: Some("task.failed"),
+    },
+    OutcomeDeliveryJournalKindRule {
+        bucket: TaskOutcomeStatusBucket::Blocked,
+        journal_kind: Some("task.blocked"),
+    },
+    OutcomeDeliveryJournalKindRule {
+        bucket: TaskOutcomeStatusBucket::Stopped,
+        journal_kind: Some("task.stopped"),
+    },
+    OutcomeDeliveryJournalKindRule {
+        bucket: TaskOutcomeStatusBucket::SucceededOrClosed,
+        journal_kind: None,
+    },
+    OutcomeDeliveryJournalKindRule {
+        bucket: TaskOutcomeStatusBucket::Live,
+        journal_kind: None,
+    },
+];
+
+pub fn resolve_outcome_delivery_journal_kind(
+    bucket: TaskOutcomeStatusBucket,
+) -> Option<&'static str> {
+    appsdk_table_engine::find_rule(OUTCOME_DELIVERY_JOURNAL_KIND_TABLE, |r| {
+        r.bucket == bucket
+    })
+    .ok()
+    .flatten()
+    .and_then(|r| r.journal_kind)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnomalyEscalationFallback {
+    UseCreator,
+    EscalateProjectExplicit,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnomalyEscalationFallbackRule {
+    pub has_valid_creator: Option<bool>,
+    pub is_anomaly_bucket: Option<bool>,
+    pub holder_is_target_explicit: Option<bool>,
+    pub fallback: AnomalyEscalationFallback,
+}
+
+// @table:decisions object=AnomalyEscalationFallback module=cross_object_lifecycle
+pub const ANOMALY_ESCALATION_FALLBACK_TABLE: &[AnomalyEscalationFallbackRule] = &[
+    AnomalyEscalationFallbackRule {
+        has_valid_creator: Some(true),
+        is_anomaly_bucket: None,
+        holder_is_target_explicit: None,
+        fallback: AnomalyEscalationFallback::UseCreator,
+    },
+    AnomalyEscalationFallbackRule {
+        has_valid_creator: Some(false),
+        is_anomaly_bucket: Some(true),
+        holder_is_target_explicit: Some(false),
+        fallback: AnomalyEscalationFallback::EscalateProjectExplicit,
+    },
+    AnomalyEscalationFallbackRule {
+        has_valid_creator: None,
+        is_anomaly_bucket: None,
+        holder_is_target_explicit: None,
+        fallback: AnomalyEscalationFallback::None,
+    },
+];
+
+pub fn resolve_anomaly_escalation_fallback(
+    has_valid_creator: bool,
+    is_anomaly_bucket: bool,
+    holder_is_target_explicit: bool,
+) -> AnomalyEscalationFallback {
+    appsdk_table_engine::decide(
+        &ANOMALY_ESCALATION_FALLBACK_TABLE.iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| {
+            let r = *__r;
+            matches_opt(r.has_valid_creator, has_valid_creator)
+                && matches_opt(r.is_anomaly_bucket, is_anomaly_bucket)
+                && matches_opt(r.holder_is_target_explicit, holder_is_target_explicit)
+        },
+        |__r| Ok(*__r),
+    )
+    .ok()
+    .and_then(|v| v.into_iter().next())
+    .map(|r| r.fallback)
+    .unwrap_or(AnomalyEscalationFallback::None)
 }
 
 /// Exports the full Cross-Object Lifecycle Coupling Table + Mermaid ER diagram for live API audit.
@@ -1224,6 +1347,12 @@ mod tests {
                                         }
                                     } else if is_user_facing_role {
                                         TaskOutcomeNotifyAction::ReportDirectlyToUser
+                                    } else if matches!(
+                                        status_bucket,
+                                        TaskOutcomeStatusBucket::Failed
+                                            | TaskOutcomeStatusBucket::Blocked
+                                    ) {
+                                        TaskOutcomeNotifyAction::WakeParentToReport
                                     } else {
                                         TaskOutcomeNotifyAction::None
                                     };
