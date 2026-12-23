@@ -221,18 +221,37 @@ pub enum IntakeFailure {
     InvalidMode,
 }
 
+struct IntakeFailureMessageRule {
+    reason: IntakeFailure,
+    message: &'static str,
+}
+
+// @table:decisions object=IntakeFailureMessageRule module=intake_op
+const INTAKE_FAILURE_MESSAGE_TABLE: &[IntakeFailureMessageRule] = &[
+    IntakeFailureMessageRule { reason: IntakeFailure::Endpoint, message: "无法连接模型，请检查模型配置。" },
+    IntakeFailureMessageRule { reason: IntakeFailure::Upstream, message: "模型请求失败，请稍后重试。" },
+    IntakeFailureMessageRule {
+        reason: IntakeFailure::InvalidDecision,
+        message: "模型未返回有效的处理决定，请重试。",
+    },
+    IntakeFailureMessageRule { reason: IntakeFailure::Forbidden, message: "当前对话无法处理该目标或操作。" },
+    IntakeFailureMessageRule {
+        reason: IntakeFailure::InvalidAgent,
+        message: "角色入口红线：请向全局协调员或项目显式助手发送消息。",
+    },
+    IntakeFailureMessageRule { reason: IntakeFailure::InvalidMode, message: "不支持该消息发送方式。" },
+];
+
+pub fn intake_failure_message(reason: IntakeFailure) -> &'static str {
+    appsdk_table_engine::find_rule(INTAKE_FAILURE_MESSAGE_TABLE, |rule| rule.reason == reason)
+        .expect("INTAKE_FAILURE_MESSAGE_TABLE reasons must be unique")
+        .expect("INTAKE_FAILURE_MESSAGE_TABLE covers every intake failure")
+        .message
+}
+
 impl From<IntakeFailure> for KernelError {
     fn from(reason: IntakeFailure) -> Self {
-        use IntakeFailure::*;
-        let message = match reason {
-            Endpoint => "无法连接模型，请检查模型配置。",
-            Upstream => "模型请求失败，请稍后重试。",
-            InvalidDecision => "模型未返回有效的处理决定，请重试。",
-            Forbidden => "当前对话无法处理该目标或操作。",
-            InvalidAgent => "角色入口红线：请向全局协调员或项目显式助手发送消息。",
-            InvalidMode => "不支持该消息发送方式。",
-        };
-        Self::Invalid(message.into())
+        Self::Invalid(intake_failure_message(reason).into())
     }
 }
 
