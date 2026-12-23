@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch37-repair-prompt-table-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-REPAIR-PROMPT-TABLE-BATCH37",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "appsdk/chip-change-receipt-batch37-repair-prompt-table-20261222.json",
+    "crates/ha-operators/src/stream_fold_op.rs",
+    "crates/ha-operators/tests/batch37_repair_prompt_table_whitebox.rs",
+    "tests/release/batch37-repair-prompt-table.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch37_repair_prompt_table_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/batch37-repair-prompt-table-20261222/crates/ha-operators)\nerror[E0609]: no field `template` on type `&DelegatedRepairPromptRule`\n  --> crates/ha-operators/tests/batch37_repair_prompt_table_whitebox.rs:11:24\n   |\n11 |         .all(|row| row.template.contains(\"契约补交续推\")));\n   |                        ^^^^^^^^ unknown field\n   |\n   = note: available fields are: `is_reviewer`, `kind`\n\nFor more information about this error, try `rustc --explain E0609`.\nerror: could not compile `ha-operators` (test \"batch37_repair_prompt_table_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-23T05:15:38Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/batch37-repair-prompt-table.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "n [\n                    None,\n                    Some(SubagentRole::Reviewer),\n                    Some(SubagentRole::Auditor),\n                    Some(SubagentRole::Worker),\n                ] {\n                    for ro in [false, true] {\n                        assert!(AGY_PROMPT_TEMPLATE_TABLE.iter().any(|r| {\n                            r.is_native_mode.map_or(true, |v| v == native)\n                                && r.subagent_role.map_or(true, |v| v == sr)\n                                && r.is_readonly_role.map_or(true, |v| v == ro)\n                        }));\n                    }\n                }\n            }\n        }\n    }\n    \n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/batch37-repair-prompt-table-20261222/tests/release/batch37-repair-prompt-table.test.mjs:12:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 77.787375\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T05:15:38Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch37_repair_prompt_table_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 1 test\ntest delegated_repair_prompt_templates_live_in_table_rows ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/batch37-repair-prompt-table-20261222/crates/ha-operators)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.89s\n     Running tests/batch37_repair_prompt_table_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch37_repair_prompt_table_whitebox-f4a1cd4a5fdda15e)\n",
+    "ran_at": "2026-12-23T05:18:52Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/batch37-repair-prompt-table.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 37: delegated repair prompt templates are table rows\nok 1 - batch 37: delegated repair prompt templates are table rows\n  ---\n  duration_ms: 0.816\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 78.803958\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T05:18:52Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 647,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 283,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T05:18:54Z",
+  "bug_bound_at": "2026-12-23T05:15:39Z",
+  "verified_at": "2026-12-23T05:18:54Z"
+}
