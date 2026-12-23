@@ -504,21 +504,6 @@ pub const DEAD_NODE_DISPOSITION_TABLE: &[DeadNodeDispositionRule] = &[
     },
 ];
 
-pub fn evaluate_dead_node_disposition(
-    facts: DeadNodeDispositionFacts,
-) -> Result<DeadNodeDispositionAction, String> {
-    let row = appsdk_table_engine::find_rule(DEAD_NODE_DISPOSITION_TABLE, |r| {
-        opt_eq(r.is_dead_node, facts.is_dead_node)
-            && opt_eq(r.has_live_parent, facts.has_live_parent)
-            && opt_eq(
-                r.dispatcher_already_notified,
-                facts.dispatcher_already_notified,
-            )
-    })
-    .map_err(|code| format!("DEAD_NODE_DISPOSITION_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("DEAD_NODE_DISPOSITION_TABLE missing rule for {:?}", facts))?;
-    Ok(row.action)
-}
 
 /// Grace period (seconds) before an orphan terminal root task without live children or
 /// downstream dependents is automatically closed to prevent stale alert accumulation.
@@ -704,27 +689,3 @@ pub const ORPHAN_TERMINAL_CLEANUP_TABLE: &[OrphanTerminalCleanupRule] = &[
     },
 ];
 
-pub fn evaluate_orphan_terminal_cleanup(
-    facts: OrphanTerminalCleanupFacts,
-) -> Result<OrphanTerminalCleanupAction, String> {
-    let row = appsdk_table_engine::find_rule(ORPHAN_TERMINAL_CLEANUP_TABLE, |r| {
-        opt_eq(r.is_unclosed_failed_or_stopped, facts.is_unclosed_failed_or_stopped)
-            && opt_eq(
-                r.is_unclosed_ready_for_review_child,
-                facts.is_unclosed_ready_for_review_child,
-            )
-            && opt_eq(r.has_parent_id, facts.has_parent_id)
-            && opt_eq(r.has_live_parent, facts.has_live_parent)
-            && opt_eq(
-                r.has_live_downstream_dependent,
-                facts.has_live_downstream_dependent,
-            )
-            && opt_eq(r.has_live_children, facts.has_live_children)
-            && opt_eq(r.is_stale_past_grace, facts.is_stale_past_grace)
-            && opt_eq(r.has_pending_human_gate, facts.has_pending_human_gate)
-            && opt_eq(r.is_shared_main_session, facts.is_shared_main_session)
-    })
-    .map_err(|code| format!("ORPHAN_TERMINAL_CLEANUP_TABLE conflict: {code}"))?
-    .ok_or_else(|| format!("ORPHAN_TERMINAL_CLEANUP_TABLE missing rule for {:?}", facts))?;
-    Ok(row.action)
-}

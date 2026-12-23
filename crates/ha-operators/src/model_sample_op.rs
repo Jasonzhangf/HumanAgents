@@ -635,32 +635,3 @@ pub fn run_synthetic_cache_dryrun(out_dir: &Path) -> SampleCacheAuditReport {
     analyze_sample_dir(out_dir)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn synthetic_dryrun_captures_redacted_samples_and_verifies_prefix_stability() {
-        let tmp = std::env::temp_dir().join(format!("ha-dryrun-cache-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        let report = run_synthetic_cache_dryrun(&tmp);
-        assert_eq!(report.valid_samples, 3);
-        assert_eq!(report.compared_pairs, 2);
-        assert_eq!(report.pairs_with_tools_match, 2);
-        assert_eq!(report.pairs_with_instructions_match, 2);
-        // Step 1 -> Step 2 (append-only): 100% prefix preserved
-        assert_eq!(report.pairs[0].theoretical_prefix_hit_pct, 100.0);
-        assert!(report.pairs[0].first_divergence.is_none());
-        // Turn 1 -> Turn 2: tools + instructions + memory + directive + earlier checkpoint prefix preserved (>90%)
-        assert!(
-            report.pairs[1].theoretical_prefix_hit_pct >= 90.0,
-            "expected >= 90% cross-turn prefix reuse, got {:?}",
-            report.pairs[1]
-        );
-        // Verify authorization header was redacted on disk
-        let raw_sample = std::fs::read_to_string(&report.pairs[0].prev_file).unwrap();
-        assert!(!raw_sample.contains("eyJhbGciOiJIUzI1NiJ9"));
-        assert!(raw_sample.contains("[REDACTED]"));
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-}

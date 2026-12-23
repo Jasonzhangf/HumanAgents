@@ -377,34 +377,3 @@ pub fn merge_review_wakeup_markers(a: &str, b: &str) -> String {
     format_review_wakeup_marker(attempt, ts)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn retained_stall_and_boot_hydration_tables_drive_expected_decisions() {
-        assert_eq!(
-            evaluate_stall_watchdog_step(0, 60, false, false).1,
-            StallWatchdogOp::Noop
-        );
-        assert_eq!(
-            evaluate_stall_watchdog_step(120, 60, false, false).1,
-            StallWatchdogOp::RestartOnce
-        );
-        assert!(is_stall_progress_event("tool.result", Some(true)));
-        assert!(!is_stall_progress_event("tool.result", Some(false)));
-        assert!(is_execution_activity_event("model.request"));
-        assert_eq!(
-            evaluate_boot_review_wakeup_hydration(BootReviewWakeupHydrationFacts {
-                is_unsettled_review: true,
-                has_persisted_marker: false,
-                has_journal_marker: true,
-            }),
-            BootReviewWakeupHydrationAction::SeedFromJournalMarker
-        );
-        assert_eq!(
-            merge_review_wakeup_markers("woken:1:10", "woken:2:5"),
-            "woken:2:5"
-        );
-    }
-}

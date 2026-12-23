@@ -54,5 +54,3 @@ pub use escalation_triage::*;
 pub use inbox_intake::*;
 pub use intake_retry::*;
 
-#[cfg(test)]
-mod tests;

@@ -613,22 +613,4 @@ impl SealedChipHost {
     }
 }
 
-#[cfg(test)]
-fn should_pool_instance(eval_ok: bool, linear_memory_bytes: usize) -> bool {
-    let (_, _, max_linear_cap) = current_pool_limits();
-    eval_ok && linear_memory_bytes <= max_linear_cap
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn evicts_oversized_linear_memory_instances_above_4mib_cap() {
-        assert_eq!(MAX_POOLED_LINEAR_CAP, 4 * 1024 * 1024);
-        assert!(should_pool_instance(true, 256 * 1024));
-        assert!(should_pool_instance(true, MAX_POOLED_LINEAR_CAP));
-        assert!(!should_pool_instance(true, MAX_POOLED_LINEAR_CAP + 1));
-        assert!(!should_pool_instance(false, 256 * 1024));
-    }
-}

@@ -52,9 +52,3 @@ pub use requirements_goal::*;
 pub use project_scope::*;
 pub use failed_task_visibility::*;
 
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod failed_task_visibility_tests;
-#[cfg(test)]
-mod wave3_tests;

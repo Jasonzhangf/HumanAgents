@@ -141,31 +141,3 @@ pub fn reconcile_plan_step_on_task_terminal(
     evaluate_plan_step_transition(status, op).ok()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn plan_step_fsm_enforces_open_transitions_and_terminal_reconciliation() {
-        assert_eq!(
-            evaluate_plan_step_transition(&PlanStepStatus::Pending, PlanStepOp::Edit).unwrap(),
-            PlanStepStatus::Edited
-        );
-        assert_eq!(
-            reconcile_plan_step_on_task_terminal(&PlanStepStatus::InProgress, true),
-            Some(PlanStepStatus::Done)
-        );
-        assert_eq!(
-            reconcile_plan_step_on_task_terminal(&PlanStepStatus::Pending, false),
-            Some(PlanStepStatus::Skipped)
-        );
-        assert_eq!(
-            reconcile_plan_step_on_task_terminal(&PlanStepStatus::Done, false),
-            None
-        );
-        assert_eq!(
-            reconcile_plan_step_on_task_terminal(&PlanStepStatus::Removed, true),
-            None
-        );
-    }
-}

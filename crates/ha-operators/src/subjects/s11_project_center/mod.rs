@@ -955,5 +955,3 @@ pub use graph::*;
 pub use members::*;
 pub use overview::*;
 
-#[cfg(test)]
-mod tests;

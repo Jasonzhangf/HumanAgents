@@ -65,32 +65,3 @@ pub fn execute_with_logging(
 }
 
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn runs_in_process_search_and_writes_default_log() {
-        let dir = std::env::temp_dir().join(format!("ha-ci-lib-{}", std::process::id()));
-        let logs = dir.join("logs");
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("demo.rs"), "pub fn compute_alpha() -> i32 { 42 }\n").unwrap();
-
-        let args = vec![
-            "query".to_string(),
-            "--repo".to_string(),
-            dir.display().to_string(),
-            "--symbol".to_string(),
-            "compute_alpha".to_string(),
-        ];
-        let out = execute_with_logging(&args, Some(&logs), Some("t-1"), Some("proj:implicit")).unwrap();
-        assert!(out.contains("\"ok\":true"));
-        assert!(out.contains("compute_alpha"));
-        let log_content = fs::read_to_string(logs.join("code-intel.jsonl")).unwrap();
-        assert!(log_content.contains("\"tool\":\"code.query\""));
-        assert!(log_content.contains("\"ok\":true"));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-}

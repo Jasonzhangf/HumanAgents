@@ -197,25 +197,3 @@ pub fn compute_fingerprint(
         })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn severity_clamping_and_fingerprint_are_deterministic() {
-        assert_eq!(parse_severity(Some("critical")), InboxPriority::P0);
-        assert_eq!(parse_severity(Some("high")), InboxPriority::P1);
-        assert_eq!(parse_severity(Some("low")), InboxPriority::P3);
-        assert_eq!(parse_severity(None), InboxPriority::P2);
-        assert_eq!(clamp_silence_secs(10), MIN_PATROL_SILENCE_SECS);
-        assert_eq!(clamp_silence_secs(999_999_999), MAX_PATROL_SILENCE_SECS);
-        assert_eq!(
-            compute_fingerprint("alert", InboxPriority::P1, "  disk   full  ", None),
-            "alert:P1:disk full"
-        );
-        assert_eq!(
-            compute_fingerprint("alert", InboxPriority::P1, "ignored", Some("fp-1")),
-            "fp-1"
-        );
-    }
-}

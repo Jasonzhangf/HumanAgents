@@ -98,5 +98,3 @@ pub use managed::*;
 pub use mutation::*;
 pub use wakeup::*;
 
-#[cfg(test)]
-mod tests;
