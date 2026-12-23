@@ -1,0 +1,67 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/inject-global-agents-md-20261223",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1223-INJECT-GLOBAL-AGENTS-MD",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "appsdk/chip-change-receipt-inject-global-agents-md-20261223.json",
+    "crates/ha-config/skills/hot-override-evolution/SKILL.md",
+    "crates/ha-operators/src/context_op_workspace_instructions.rs",
+    "crates/ha-operators/src/subjects/s5_turn_context_plan/context_op/static_prompt.rs",
+    "crates/ha-operators/tests/global_agents_md_injection_whitebox.rs",
+    "crates/ha-runtime/tests/global_agents_md_injection_blackbox.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/inject-global-agents-md-target cargo test --offline -p ha-operators --test global_agents_md_injection_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "marker ... FAILED\ntest every_role_injects_global_agents_md_and_project_orchestrators_inject_project_agents_md ... FAILED\n\nfailures:\n\n---- global_agents_md_stays_in_shared_bp1_prefix_before_precedence_split_marker stdout ----\n\nthread 'global_agents_md_stays_in_shared_bp1_prefix_before_precedence_split_marker' (84694222) panicked at crates/ha-operators/tests/global_agents_md_injection_whitebox.rs:81:5:\nassertion failed: prompt_b.contains(\"## Global AGENTS.md\\nGLOBAL_RULE_MARKER\")\n\n---- every_role_injects_global_agents_md_and_project_orchestrators_inject_project_agents_md stdout ----\n\nthread 'every_role_injects_global_agents_md_and_project_orchestrators_inject_project_agents_md' (84694221) panicked at crates/ha-operators/tests/global_agents_md_injection_whitebox.rs:34:9:\nrole \"ceo\" must inject Global AGENTS.md with non-zero budget\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    every_role_injects_global_agents_md_and_project_orchestrators_inject_project_agents_md\n    global_agents_md_stays_in_shared_bp1_prefix_before_precedence_split_marker\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "k.git?rev=5fbcede8f4499fc5942e17e3045a2f1a61b88032#5fbcede8)\n   Compiling zerovec v0.11.9\n   Compiling zerotrie v0.2.5\n   Compiling tokio-rustls v0.26.6\n   Compiling hyper-rustls v0.27.10\n   Compiling wasmprinter v0.258.3\n   Compiling ha-store v0.1.0 (/Volumes/extension/playground/humanagent/inject-global-agents-md-20261223/crates/ha-store)\n   Compiling wasmtime-environ v49.0.7\n   Compiling tinystr v0.8.5\n   Compiling potential_utf v0.1.6\n   Compiling icu_collections v2.4.0\n   Compiling icu_locale_core v2.4.0\n   Compiling icu_provider v2.4.0\n   Compiling icu_normalizer v2.4.0\n   Compiling icu_properties v2.4.0\n   Compiling idna_adapter v1.2.2\n   Compiling idna v1.1.0\n   Compiling url v2.5.9\n   Compiling tower-http v0.6.11\n   Compiling reqwest v0.12.28\n   Compiling cranelift-native v0.136.7\n   Compiling cranelift-frontend v0.136.7\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 57.67s\n     Running tests/global_agents_md_injection_whitebox.rs (/Volumes/extension/tmp/humanagent/inject-global-agents-md-target/debug/deps/global_agents_md_injection_whitebox-d2ca747bff3836fc)\nerror: test failed, to rerun pass `-p ha-operators --test global_agents_md_injection_whitebox`\n",
+    "ran_at": "2026-12-23T14:52:11Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/inject-global-agents-md-target cargo test --offline -p ha-runtime --test global_agents_md_injection_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "-------------- methods in this implementation\n...\n225 |     pub(crate) fn record_task_input(\n    |                   ^^^^^^^^^^^^^^^^^\n...\n367 |     pub(crate) fn wake_task_with_input_with_source(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 2 warnings\nerror[E0432]: unresolved imports `ha_config::ChatMessage`, `ha_config::LlmRequest`, `ha_config::MessageRole`, `ha_config::ProviderConfig`, `ha_config::ToolDefinition`\n --> crates/ha-runtime/tests/global_agents_md_injection_blackbox.rs:8:17\n  |\n8 | ...::{ChatMessage, LlmRequest, MessageRole, ProviderConfig, ToolDefinition};\n  |       ^^^^^^^^^^^  ^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^ no `ToolDefinition` in the root\n  |       |            |           |            |\n  |       |            |           |            no `ProviderConfig` in the root\n  |       |            |           no `MessageRole` in the root\n  |       |            no `LlmRequest` in the root\n  |       no `ChatMessage` in the root\n\nFor more information about this error, try `rustc --explain E0432`.\nerror: could not compile `ha-runtime` (test \"global_agents_md_injection_blackbox\") due to 1 previous error\n",
+    "ran_at": "2026-12-23T14:52:42Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/inject-global-agents-md-target cargo test --offline -p ha-operators --test global_agents_md_injection_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest global_agents_md_stays_in_shared_bp1_prefix_before_precedence_split_marker ... ok\ntest every_role_injects_global_agents_md_and_project_orchestrators_inject_project_agents_md ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/playground/humanagent/inject-global-agents-md-20261223/crates/ha-operators)\n   Compiling ha-config v0.1.0 (/Volumes/extension/playground/humanagent/inject-global-agents-md-20261223/crates/ha-config)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.85s\n     Running tests/global_agents_md_injection_whitebox.rs (/Volumes/extension/tmp/humanagent/inject-global-agents-md-target/debug/deps/global_agents_md_injection_whitebox-d2ca747bff3836fc)\n",
+    "ran_at": "2026-12-23T14:55:08Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/inject-global-agents-md-target cargo test --offline -p ha-runtime --test global_agents_md_injection_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest host_global_agents_md_loads_for_orchestrators_and_workers ... ok\ntest anthropic_wire_bp1_shares_global_agents_md_across_projects ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s\n\n",
+    "stderr_tail": "ng: associated function `is_provider_circuit_open_in_state` is never used\n   --> crates/ha-runtime/src/provider_health.rs:390:19\n    |\n116 | impl KernelRuntime {\n    | ------------------ associated function in this implementation\n...\n390 |     pub(crate) fn is_provider_circuit_open_in_state(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: methods `record_task_input` and `wake_task_with_input_with_source` are never used\n   --> crates/ha-runtime/src/task_lifecycle/transitions.rs:225:19\n    |\n 32 | impl KernelRuntime {\n    | ------------------ methods in this implementation\n...\n225 |     pub(crate) fn record_task_input(\n    |                   ^^^^^^^^^^^^^^^^^\n...\n367 |     pub(crate) fn wake_task_with_input_with_source(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 2 warnings\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.58s\n     Running tests/global_agents_md_injection_blackbox.rs (/Volumes/extension/tmp/humanagent/inject-global-agents-md-target/debug/deps/global_agents_md_injection_blackbox-a957b7242f753bed)\n",
+    "ran_at": "2026-12-23T14:55:19Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 635,
+    "circuits": 141,
+    "chips": 304,
+    "registered_chips": 147,
+    "circuit_pure_files": 155,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 299,
+    "permissions": 233,
+    "sealed_refs": 8,
+    "indexed_files": 278,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T14:55:23Z",
+  "bug_bound_at": "2026-12-23T14:52:42Z",
+  "verified_at": "2026-12-23T14:55:23Z"
+}
