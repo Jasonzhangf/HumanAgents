@@ -468,6 +468,12 @@ impl KernelRuntime {
         self.notify_dag_reevaluation(task_id, "task_closed");
         self.dispatch_table_driven_outcome_notification(&closed_for_notify);
         self.ensure_ready_for_review_continuation(&closed_for_notify);
+        if let Err(err) = self.wake_dependency_dependents(task_id) {
+            eprintln!("[task_archive] wake_dependency_dependents failed for {task_id}: {err}");
+        }
+        if let Some(pid) = closed_for_notify.parent_task_id.as_deref() {
+            self.flush_parent_coalesced_wake_if_last_child(pid);
+        }
         self.drain_queue();
         self.get_task(task_id)
             .ok_or_else(|| KernelError::UnknownTask(task_id.to_string()))

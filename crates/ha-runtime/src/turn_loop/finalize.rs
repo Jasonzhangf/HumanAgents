@@ -214,6 +214,22 @@ impl KernelRuntime {
             if snap.status == ha_types::TaskStatus::ReadyForReview {
                 self.ensure_ready_for_review_continuation(&snap);
             }
+            if ended_dead
+                || matches!(
+                    snap.status,
+                    ha_types::TaskStatus::Succeeded | ha_types::TaskStatus::ReadyForReview
+                )
+            {
+                if let Err(err) = self.wake_dependency_dependents(&snap.task_id) {
+                    eprintln!(
+                        "[finalize] wake_dependency_dependents failed task={}: {err}",
+                        snap.task_id
+                    );
+                }
+                if let Some(pid) = snap.parent_task_id.as_deref() {
+                    self.flush_parent_coalesced_wake_if_last_child(pid);
+                }
+            }
         }
         self.broadcast_update("task.updated", json!({ "taskId": task_id }));
     }
@@ -532,20 +548,19 @@ impl KernelRuntime {
                     .expect("S5DelegatedOutcomeNoticePlan is pure");
                 let mut woken = false;
                 let mut parent_has_delivery = false;
+                let mut parent_cannot_wake = parent_id.is_none();
                 if let Some(pid) = parent_id {
-                    let progress = ha_operators::subjects::s11_session_live_projection::build_parent_child_outcome_progress_note(
-                        &snap.title,
-                        status_label,
-                        detail,
-                        current_receipt
-                            .as_ref()
-                            .map(|_| "独立审查结论已交回")
-                            .or_else(|| {
-                                (bucket == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed)
-                                    .then_some("结果已交回验收")
-                            }),
-                    );
-                    parent_has_delivery = self
+                    let parent_snap = self.get_task(pid).map(|t| t.snapshot);
+                    parent_cannot_wake = parent_snap.as_ref().is_none_or(|p| {
+                        p.archived
+                            || p.stage == Some(ha_types::TaskStage::Closed)
+                            || p.status.is_terminal()
+                    });
+                    parent_has_delivery = parent_snap.as_ref().is_some_and(|p| {
+                        p.consumed_delivery_ids
+                            .iter()
+                            .any(|id| id == &delivery_event_id)
+                    }) || self
                         .store
                         .replay(&self.store.journal_path(pid))
                         .iter()
@@ -554,29 +569,90 @@ impl KernelRuntime {
                                 && event.data.get("deliveryEventId").and_then(Value::as_str)
                                     == Some(delivery_event_id.as_str())
                         });
-                    match self.wake_task_with_correlated_input(
-                        pid,
-                        &notice,
-                        "delegated_task_outcome",
-                        Some(&progress),
-                        "task_outcome",
-                        Some(&delivery_event_id),
-                    ) {
-                        Ok(delivered) => woken = delivered,
-                        Err(error) => eprintln!(
-                            "ERROR: failed to return task outcome {} to parent {} (delivery {}): {error}",
-                            snap.task_id, pid, delivery_event_id
-                        ),
+                    if !parent_cannot_wake {
+                        let progress = ha_operators::subjects::s11_session_live_projection::build_parent_child_outcome_progress_note(
+                            &snap.title,
+                            status_label,
+                            detail,
+                            current_receipt
+                                .as_ref()
+                                .map(|_| "独立审查结论已交回")
+                                .or_else(|| {
+                                    (bucket == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed)
+                                        .then_some("结果已交回验收")
+                                }),
+                        );
+                        match self.wake_task_with_correlated_input(
+                            pid,
+                            &notice,
+                            "delegated_task_outcome",
+                            Some(&progress),
+                            "task_outcome",
+                            Some(&delivery_event_id),
+                        ) {
+                            Ok(delivered) => woken = delivered,
+                            Err(error) => eprintln!(
+                                "ERROR: failed to return task outcome {} to parent {} (delivery {}): {error}",
+                                snap.task_id, pid, delivery_event_id
+                            ),
+                        }
+                        parent_has_delivery |= self
+                            .store
+                            .replay(&self.store.journal_path(pid))
+                            .iter()
+                            .any(|event| {
+                                event.kind == "task.input"
+                                    && event.data.get("deliveryEventId").and_then(Value::as_str)
+                                        == Some(delivery_event_id.as_str())
+                            });
                     }
-                    parent_has_delivery |= self
-                        .store
-                        .replay(&self.store.journal_path(pid))
-                        .iter()
-                        .any(|event| {
-                            event.kind == "task.input"
-                                && event.data.get("deliveryEventId").and_then(Value::as_str)
-                                    == Some(delivery_event_id.as_str())
-                        });
+                    // Parent already consumed this delivery while closed: close child synchronously.
+                    if parent_cannot_wake && parent_has_delivery {
+                        let close_outcome = if bucket
+                            == ha_operators::fsm::TaskOutcomeStatusBucket::SucceededOrClosed
+                        {
+                            "succeeded"
+                        } else {
+                            "failed"
+                        };
+                        let close_delivery = if close_outcome == "succeeded" {
+                            ha_types::DeliveryOutcome::HandedOff
+                        } else {
+                            ha_types::DeliveryOutcome::Rejected
+                        };
+                        let summary = format!(
+                            "父任务 {pid} 已消费交付 {delivery_event_id}，子任务同步关闭。"
+                        );
+                        match ha_operators::task_ops::task_close_with_delivery_op(
+                            &self.store,
+                            &snap.task_id,
+                            "admin",
+                            &[],
+                            close_outcome,
+                            Some(&summary),
+                            Some(close_delivery),
+                        ) {
+                            Ok(closed) => {
+                                self.cache_task_snapshot(&snap.task_id, closed.clone());
+                                self.broadcast_update(
+                                    "task.updated",
+                                    json!({
+                                        "taskId": snap.task_id,
+                                        "status": serde_json::to_value(closed.status).unwrap_or(Value::Null),
+                                        "stage": closed.stage.and_then(|s| serde_json::to_value(s).ok()),
+                                        "closedAfterParentConsumedDelivery": delivery_event_id,
+                                    }),
+                                );
+                                let _ = self.wake_dependency_dependents(&snap.task_id);
+                                self.flush_parent_coalesced_wake_if_last_child(pid);
+                                woken = true;
+                            }
+                            Err(error) => eprintln!(
+                                "ERROR: failed to close child {} after parent {} consumed delivery {}: {error}",
+                                snap.task_id, pid, delivery_event_id
+                            ),
+                        }
+                    }
                 }
                 if !woken && !parent_has_delivery {
                     let valid_creator = snap
@@ -604,6 +680,7 @@ impl KernelRuntime {
                     );
                     let fallback = ha_operators::fsm::resolve_anomaly_escalation_fallback(
                         valid_creator.is_some(),
+                        parent_cannot_wake,
                         is_anomaly_bucket,
                         holder == target_explicit,
                     );

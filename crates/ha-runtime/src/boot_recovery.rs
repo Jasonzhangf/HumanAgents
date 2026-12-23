@@ -269,7 +269,9 @@ impl KernelRuntime {
                 && !snap.archived
                 && snap.stage != Some(TaskStage::Closed)
                 && !snap.status.is_terminal()
-                && (Self::is_shared_main_session_task(&snap) || snap.status == TaskStatus::Queued)
+                && (Self::is_shared_main_session_task(&snap)
+                    || snap.status == TaskStatus::Queued
+                    || (snap.status == TaskStatus::Waiting && snap.pending_approval.is_none()))
                 && self.has_unfinished_inbound_turn(&tid);
             Some(LoadedBootTask {
                 tid,

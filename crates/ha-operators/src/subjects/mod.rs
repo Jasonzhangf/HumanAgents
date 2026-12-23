@@ -74,7 +74,6 @@ pub mod s7_boot_recovery_plan;
 pub mod s7_patrol_telemetry;
 pub mod s7_stall_deadlock_plan;
 pub mod s7_usage_telemetry_plan;
-pub mod s7_watchdog_repair_plan;
 pub mod s8_design_lifecycle;
 pub mod s8_knowledge_design;
 pub mod s8_memory_approval_plan;
@@ -189,7 +188,6 @@ pub const REGISTERED_CHIPS_TABLE: &[RegisteredChipEntry] = &[
     compiled_chip("s7_active_stall_sweep_plan", "s7_stall_deadlock_plan"),
     compiled_chip("s7_zombie_and_swarm_deadlock_plan", "s7_stall_deadlock_plan"),
     compiled_chip("s7_usage_telemetry_aggregation", "s7_usage_telemetry_plan"),
-    compiled_chip("s7_watchdog_anomaly_repair_plan", "s7_watchdog_repair_plan"),
     compiled_chip("s7_boot_recovery_plan", "s7_boot_recovery_plan"),
     // s8: design lifecycle, knowledge & memory approval (6)
     compiled_chip("s8_design_deliverable_plan", "s8_design_lifecycle"),
@@ -265,7 +263,6 @@ const _: () = {
     assert!(core::mem::size_of::<s5_close_turn_execution_plan::TurnEndJournalMutationRequest>() <= 64, "TurnEndJournalMutationRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s5_close_turn_execution_plan::TurnEndPostCommitRequest>() <= 64, "TurnEndPostCommitRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s5_close_turn_execution_plan::DelegatedOutcomeNoticeRequest>() <= 64, "DelegatedOutcomeNoticeRequest exceeds 64B hot-port ceiling");
-    assert!(core::mem::size_of::<s7_watchdog_repair_plan::WatchdogRepairPlanRequest>() <= 64, "WatchdogRepairPlanRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s7_stall_deadlock_plan::ActiveStallSweepRequest>() <= 64, "ActiveStallSweepRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s7_stall_deadlock_plan::ZombieDeadlockPlanRequest>() <= 64, "ZombieDeadlockPlanRequest exceeds 64B hot-port ceiling");
     assert!(core::mem::size_of::<s7_usage_telemetry_plan::UsageTelemetryPlanRequest>() <= 64, "UsageTelemetryPlanRequest exceeds 64B hot-port ceiling");

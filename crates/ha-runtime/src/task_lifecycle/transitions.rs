@@ -859,6 +859,18 @@ impl KernelRuntime {
             .await?;
         if reason != "steered" {
             self.notify_dag_reevaluation(task_id, "task_stopped");
+            for stopped_id in &to_stop {
+                if let Err(err) = self.wake_dependency_dependents(stopped_id) {
+                    eprintln!(
+                        "[stop_task] wake_dependency_dependents failed for {stopped_id}: {err}"
+                    );
+                }
+                if let Some(snap) = self.get_task(stopped_id).map(|t| t.snapshot) {
+                    if let Some(pid) = snap.parent_task_id.as_deref() {
+                        self.flush_parent_coalesced_wake_if_last_child(pid);
+                    }
+                }
+            }
             self.drain_queue();
         }
         self.get_task(task_id)

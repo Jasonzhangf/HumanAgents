@@ -21,10 +21,66 @@ impl KernelRuntime {
         self.enforce_active_turn_hard_timeouts_at(now, &mut acted);
         self.enforce_ready_for_review_timeouts_at(now, &mut acted);
         self.enforce_human_wait_timeouts_at(now, &mut acted);
+        self.enforce_unresolved_wait_timeouts_at(now, &mut acted);
         if !acted.is_empty() {
             self.persist_watchdog_woken_state();
         }
         acted
+    }
+
+    /// Read-only diagnostic for explicit patrol reports. Unlike the legacy
+    /// `inspect_task_anomalies` sweep, this never wakes, closes, re-enqueues,
+    /// or mutates any task or ledger.
+    pub fn diagnose_task_anomalies_readonly(&self) -> Value {
+        let st = self.read_state();
+        let mut live = 0usize;
+        let mut inactive_running = Vec::new();
+        let mut ready_for_review = Vec::new();
+        let mut waiting = Vec::new();
+        for t in st.tasks.values() {
+            if t.archived || t.stage == Some(TaskStage::Closed) || t.status.is_terminal() {
+                continue;
+            }
+            live += 1;
+            let is_active = st.active.contains(&t.task_id);
+            let is_queued = st.queue.iter().any(|id| id == &t.task_id);
+            if t.status == TaskStatus::Running && !is_active && !is_queued {
+                inactive_running.push(json!({
+                    "taskId": t.task_id,
+                    "updatedAt": t.updated_at,
+                }));
+            }
+            if t.status == TaskStatus::ReadyForReview {
+                ready_for_review.push(json!({
+                    "taskId": t.task_id,
+                    "updatedAt": t.updated_at,
+                    "owner": t.current_owner,
+                }));
+            }
+            if matches!(t.status, TaskStatus::Waiting | TaskStatus::Blocked) {
+                waiting.push(json!({
+                    "taskId": t.task_id,
+                    "status": t.status,
+                    "stage": t.stage,
+                    "requiresHuman": t.pending_approval.as_ref().is_some_and(|a| a.requires_human),
+                    "updatedAt": t.updated_at,
+                }));
+            }
+        }
+        json!({
+            "readonly": true,
+            "activeCount": st.active.len(),
+            "liveCount": live,
+            "inactiveRunning": inactive_running,
+            "readyForReview": ready_for_review,
+            "waiting": waiting,
+            "deadlineGuard": {
+                "turnHardTimeoutSecs": ha_config::env_tuning_table::env_tuning_u64_or_default("HA_TURN_HARD_TIMEOUT_SECS"),
+                "readyForReviewTimeoutSecs": ha_config::env_tuning_table::env_tuning_u64_or_default("HA_READY_FOR_REVIEW_TIMEOUT_SECS"),
+                "humanWaitFirstTimeoutSecs": ha_config::env_tuning_table::env_tuning_u64_or_default("HA_HUMAN_WAIT_CEO_TIMEOUT_SECS"),
+                "humanWaitSecondTimeoutSecs": ha_config::env_tuning_table::env_tuning_u64_or_default("HA_HUMAN_WAIT_CEO_SECOND_TIMEOUT_SECS"),
+            }
+        })
     }
 
     fn enforce_active_turn_hard_timeouts_at(
@@ -115,6 +171,10 @@ impl KernelRuntime {
                     );
                     self.dispatch_table_driven_outcome_notification(&failed);
                     self.notify_dag_reevaluation(&tid, "task_hard_timeout");
+                    let _ = self.wake_dependency_dependents(&tid);
+                    if let Some(pid) = failed.parent_task_id.as_deref() {
+                        self.flush_parent_coalesced_wake_if_last_child(pid);
+                    }
                     acted.push(tid);
                 }
                 Err(err) => {
@@ -234,6 +294,10 @@ impl KernelRuntime {
                     );
                     self.dispatch_table_driven_outcome_notification(&closed);
                     self.notify_dag_reevaluation(&tid, "review_acceptance_timeout");
+                    let _ = self.wake_dependency_dependents(&tid);
+                    if let Some(pid) = closed.parent_task_id.as_deref() {
+                        self.flush_parent_coalesced_wake_if_last_child(pid);
+                    }
                     acted.push(tid);
                 }
                 Err(err) => {
@@ -243,6 +307,158 @@ impl KernelRuntime {
                     self.write_state()
                         .patrol_woken_parents
                         .remove(&marker);
+                }
+            }
+        }
+    }
+
+    fn enforce_unresolved_wait_timeouts_at(
+        self: &Arc<Self>,
+        now: chrono::DateTime<chrono::Utc>,
+        acted: &mut Vec<String>,
+    ) {
+        let limit = ha_config::env_tuning_table::env_tuning_u64_or_default(
+            "HA_TURN_HARD_TIMEOUT_SECS",
+        );
+        let candidates: Vec<(TaskSnapshot, DeadlineGuardAction, i64)> = {
+            let st = self.read_state();
+            let mut out = Vec::new();
+            for snap in st.tasks.values() {
+                if snap.archived
+                    || snap.is_design_member()
+                    || snap.stage == Some(TaskStage::Closed)
+                    || !matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked)
+                    || Self::is_task_inference_paused_in_state(&st, snap)
+                {
+                    continue;
+                }
+                let approval_opt = snap.pending_approval.as_ref();
+                let human_approval = approval_opt.is_some_and(|a| a.requires_human);
+                let waiting_user =
+                    snap.stage == Some(TaskStage::WaitingUser) || snap.pending_ask.is_some();
+                if human_approval || waiting_user {
+                    continue;
+                }
+                if !Self::collect_live_descendant_ids_in_state(&st, &snap.task_id).is_empty() {
+                    continue;
+                }
+                let has_running_exec = st.managed_exec_jobs.values().any(|job| {
+                    job.task_id == snap.task_id && job.status == ha_types::ManagedExecStatus::Running
+                });
+                if has_running_exec {
+                    continue;
+                }
+                let anchor_raw = approval_opt
+                    .map(|a| a.created_at.as_str())
+                    .unwrap_or(snap.updated_at.as_str());
+                let Ok(anchor) = chrono::DateTime::parse_from_rfc3339(anchor_raw) else {
+                    continue;
+                };
+                let elapsed = now
+                    .signed_duration_since(anchor.with_timezone(&chrono::Utc))
+                    .num_seconds()
+                    .max(0) as u64;
+                let kind = if approval_opt.is_some() {
+                    DeadlineGuardKind::InternalApprovalWait
+                } else {
+                    DeadlineGuardKind::OrphanedWait
+                };
+                let action = evaluate_deadline_guard(DeadlineGuardFacts {
+                    kind,
+                    threshold_reached: elapsed >= limit,
+                    escalation_stage: 0,
+                });
+                if matches!(
+                    action,
+                    DeadlineGuardAction::FailInternalApprovalTimeout
+                        | DeadlineGuardAction::FailOrphanedWaitTimeout
+                ) {
+                    out.push((snap.clone(), action, elapsed as i64));
+                }
+            }
+            out
+        };
+        for (snap, action, elapsed) in candidates {
+            let tid = snap.task_id.clone();
+            let (summary, reason) = match action {
+                DeadlineGuardAction::FailInternalApprovalTimeout => (
+                    format!(
+                        "内部审批等待超过 {limit} 秒仍未裁决（实际 {elapsed} 秒），已确定性失败并交还父任务/发起者处理；不会后台循环唤醒审批人。"
+                    ),
+                    "internal_approval_timeout",
+                ),
+                _ => (
+                    format!(
+                        "任务处于等待/阻塞状态超过 {limit} 秒且不存在可等待的审批、提问、子任务或后台命令（实际 {elapsed} 秒），已确定性失败收口。"
+                    ),
+                    "orphaned_wait_timeout",
+                ),
+            };
+            if let Err(err) = commit_checkpoint(
+                &self.store,
+                &tid,
+                CommitCheckpointInput {
+                    outcome: "failed".into(),
+                    summary: summary.clone(),
+                    turn_count: snap.turn_count,
+                    compressed: Some(ha_types::CompressedCheckpoint {
+                        summary: summary.clone(),
+                        purpose: Some(snap.title.clone()),
+                        process: Some("等待超时确定性失败收口".into()),
+                        result: Some(summary.clone()),
+                        key_facts: Vec::new(),
+                        artifacts: Vec::new(),
+                        file_changes: Vec::new(),
+                    }),
+                    recovery_state: None,
+                },
+            ) {
+                eprintln!(
+                    "[ha-runtime][deadline] failed to persist wait timeout checkpoint for {tid}: {err}"
+                );
+                continue;
+            }
+            match ha_operators::task_ops::task_close_with_delivery_op(
+                &self.store,
+                &tid,
+                "admin",
+                &[],
+                "failed",
+                Some(&summary),
+                Some(ha_types::DeliveryOutcome::Rejected),
+            ) {
+                Ok(closed) => {
+                    {
+                        let mut st = self.write_state();
+                        st.tasks.insert(tid.clone(), closed.clone());
+                        st.queue.retain(|id| id != &tid);
+                        st.pending_requeue.remove(&tid);
+                        Self::cancel_coalesced_notification_wake_in_state(&mut st, &tid);
+                        st.active.remove(&tid);
+                        st.active_started_at.remove(&tid);
+                        st.abort_txs.remove(&tid);
+                    }
+                    self.broadcast_update(
+                        "task.updated",
+                        json!({
+                            "taskId": tid,
+                            "status": "failed",
+                            "stage": "closed",
+                            "deadlineTimeoutReason": reason,
+                        }),
+                    );
+                    self.dispatch_table_driven_outcome_notification(&closed);
+                    self.notify_dag_reevaluation(&tid, reason);
+                    let _ = self.wake_dependency_dependents(&tid);
+                    if let Some(pid) = closed.parent_task_id.as_deref() {
+                        self.flush_parent_coalesced_wake_if_last_child(pid);
+                    }
+                    acted.push(tid);
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[ha-runtime][deadline] failed to close timed-out waiting task {tid}: {err}"
+                    );
                 }
             }
         }
@@ -457,6 +673,13 @@ impl KernelRuntime {
                     snap.title, c.idle_secs, c.question
                 )
             };
+            let inbox_dedupe_key = if stage_enum
+                == HumanTimeoutEscalationStage::SecondTimeoutAutonomousDecision
+            {
+                format!("human-wait-ceo-second:{tid}:{}", c.approval_id)
+            } else {
+                format!("human-wait-ceo-first:{tid}:{}", c.approval_id)
+            };
             if let Err(err) = self.enqueue_inbox_item(crate::inbox::InboxEnqueueInput {
                 target_agent_key: ha_types::DEFAULT_CEO_AGENT_KEY.to_string(),
                 project_id: Some(ha_types::DEFAULT_GLOBAL_PROJECT_ID.to_string()),
@@ -465,7 +688,7 @@ impl KernelRuntime {
                 title: format!("{inbox_prefix} [{}]：{}", proj_id, snap.title),
                 summary: c.question.chars().take(240).collect(),
                 source: explicit_agent,
-                dedupe_key: Some(c.marker.clone()),
+                dedupe_key: Some(inbox_dedupe_key),
                 ref_task_id: Some(tid.clone()),
                 ref_ticket_id: snap.ticket_id.clone(),
             }) {

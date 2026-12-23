@@ -535,6 +535,10 @@ impl KernelRuntime {
                 self.notify_dag_reevaluation(task_id, "approval_rejected");
                 self.dispatch_table_driven_outcome_notification(&closed_for_notify);
                 self.ensure_ready_for_review_continuation(&closed_for_notify);
+                let _ = self.wake_dependency_dependents(task_id);
+                if let Some(pid) = closed_for_notify.parent_task_id.as_deref() {
+                    self.flush_parent_coalesced_wake_if_last_child(pid);
+                }
                 self.drain_queue();
                 ApprovalOutcome::Rejected
             }
@@ -589,6 +593,10 @@ impl KernelRuntime {
                         json!({ "taskId": task_id, "decision": "approved" }),
                     );
                     self.notify_dag_reevaluation(task_id, "approval_approved");
+                    let _ = self.wake_dependency_dependents(task_id);
+                    if let Some(pid) = closed.parent_task_id.as_deref() {
+                        self.flush_parent_coalesced_wake_if_last_child(pid);
+                    }
                     self.drain_queue();
                 } else {
                     if let Some(rebuilt) = rebuilt {

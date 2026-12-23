@@ -13,6 +13,8 @@ pub enum DeadlineGuardKind {
     ActiveTurn,
     HumanWait,
     ReadyForReview,
+    InternalApprovalWait,
+    OrphanedWait,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +25,8 @@ pub enum DeadlineGuardAction {
     EscalateHumanWaitFirst,
     EscalateHumanWaitSecond,
     FailReadyForReviewTimeout,
+    FailInternalApprovalTimeout,
+    FailOrphanedWaitTimeout,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +105,34 @@ pub const DEADLINE_GUARD_TABLE: &[DeadlineGuardRule] = &[
         action: DeadlineGuardAction::FailReadyForReviewTimeout,
         rationale: "待验收超时确定性失败收敛，绝不伪造成功",
     },
+    DeadlineGuardRule {
+        kind: Some(DeadlineGuardKind::InternalApprovalWait),
+        threshold_reached: Some(false),
+        escalation_stage: None,
+        action: DeadlineGuardAction::KeepWaiting,
+        rationale: "内部审批等待未达硬超时阈值",
+    },
+    DeadlineGuardRule {
+        kind: Some(DeadlineGuardKind::InternalApprovalWait),
+        threshold_reached: Some(true),
+        escalation_stage: None,
+        action: DeadlineGuardAction::FailInternalApprovalTimeout,
+        rationale: "内部审批等待超时，确定性失败并由父任务/发起者接手，不后台重发唤醒",
+    },
+    DeadlineGuardRule {
+        kind: Some(DeadlineGuardKind::OrphanedWait),
+        threshold_reached: Some(false),
+        escalation_stage: None,
+        action: DeadlineGuardAction::KeepWaiting,
+        rationale: "无阻塞对象的等待未达硬超时阈值",
+    },
+    DeadlineGuardRule {
+        kind: Some(DeadlineGuardKind::OrphanedWait),
+        threshold_reached: Some(true),
+        escalation_stage: None,
+        action: DeadlineGuardAction::FailOrphanedWaitTimeout,
+        rationale: "无审批/提问/子任务/后台命令可等待的孤儿等待超时，确定性失败收口",
+    },
 ];
 
 fn matches<T: PartialEq>(expected: Option<T>, actual: T) -> bool {
@@ -170,6 +202,22 @@ mod tests {
                 escalation_stage: 0,
             }),
             DeadlineGuardAction::FailReadyForReviewTimeout
+        );
+        assert_eq!(
+            evaluate_deadline_guard(DeadlineGuardFacts {
+                kind: DeadlineGuardKind::InternalApprovalWait,
+                threshold_reached: true,
+                escalation_stage: 0,
+            }),
+            DeadlineGuardAction::FailInternalApprovalTimeout
+        );
+        assert_eq!(
+            evaluate_deadline_guard(DeadlineGuardFacts {
+                kind: DeadlineGuardKind::OrphanedWait,
+                threshold_reached: true,
+                escalation_stage: 0,
+            }),
+            DeadlineGuardAction::FailOrphanedWaitTimeout
         );
     }
 }

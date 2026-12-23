@@ -435,8 +435,36 @@ pub(super) fn op_task_handoff(ctx: &KernelToolCtx<'_>) -> Result<String, String>
             ctx.rt.enqueue(tid).map_err(|e| e.to_string())?;
         }
     } else if stage == TaskStage::ReadyForReview {
-        ctx.rt.dispatch_table_driven_outcome_notification(&s);
-        ctx.rt.ensure_ready_for_review_continuation(&s);
+        let delivery_event_id = format!("handoff_ready_for_review:{}:{}", s.task_id, s.owner_epoch);
+        let notice = format!(
+            "[待验收任务] 任务「{}」（`{}`）已移交至等待验收，请验收或继续处理。",
+            s.title, s.task_id
+        );
+        let delivered = ctx.rt.wake_idle_ticket_holder_for_delivery(
+            to,
+            s.project_id.as_deref(),
+            "task_handoff_ready_for_review",
+            &notice,
+            Some(&delivery_event_id),
+        );
+        if !delivered {
+            eprintln!(
+                "ERROR: no active delivery route for ready_for_review handoff {} to {} (delivery {})",
+                s.task_id, to, delivery_event_id
+            );
+        }
+        if !delivered {
+            ctx.rt.ensure_ready_for_review_continuation(&s);
+        }
+        if let Err(err) = ctx.rt.wake_dependency_dependents(&s.task_id) {
+            eprintln!(
+                "ERROR: wake_dependency_dependents failed for ready_for_review handoff {}: {err}",
+                s.task_id
+            );
+        }
+        if let Some(pid) = s.parent_task_id.as_deref() {
+            ctx.rt.flush_parent_coalesced_wake_if_last_child(pid);
+        }
     }
     ok_payload(s)
 }

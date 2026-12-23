@@ -276,65 +276,6 @@ async fn implicit_task_with_ceo_ticket_returns_to_project_explicit_not_ceo() {
     );
 }
 
-#[tokio::test]
-async fn non_global_rfr_attempt_two_does_not_escalate_to_ceo() {
-    let (rt, dir, _guard) = make_rt("rfr-no-ceo");
-    let store = JsonlStore::new(&dir);
-    let child = task_create_op(
-        &store,
-        TaskCreateInput {
-            title: "local rfr".into(),
-            directive: "check fix".into(),
-            project_id: Some("proj-c".into()),
-            creator_id: Some("proj-c:explicit".into()),
-            initial_owner: Some("proj-c:implicit".into()),
-            agent_key: Some("proj-c:implicit".into()),
-            ..Default::default()
-        },
-    )
-    .expect("create child");
-    store
-        .append(
-            &store.journal_path(&child.task_id),
-            "task.handoff",
-            BTreeMap::from([
-                ("fromOwner".into(), json!("proj-c:implicit")),
-                ("toOwner".into(), json!("proj-c:explicit")),
-                ("ownerEpoch".into(), json!(2)),
-                ("stage".into(), json!("ready_for_review")),
-                ("reason".into(), json!("execution_completed_return_to_creator")),
-            ]),
-        )
-        .expect("handoff to explicit");
-
-    let sig = format!("review:{}:2", child.task_id);
-    let old_ts = Utc::now().timestamp() - 600;
-    std::fs::write(
-        dir.join("watchdog-woken-state.json"),
-        serde_json::to_string_pretty(&json!({
-            sig: format_review_wakeup_marker(2, old_ts)
-        }))
-        .unwrap(),
-    )
-    .expect("seed watchdog-woken-state.json");
-
-    drop(rt);
-    let cfg = resolve_kernel_config(Some(ConfigOverrides {
-        data_root: Some(dir.clone()),
-        provider: Some("fake".into()),
-        ..Default::default()
-    }));
-    let rt2 = KernelRuntime::new(cfg, true);
-    let _report = rt2.inspect_task_anomalies();
-    let events = store.replay(&store.journal_path(&child.task_id));
-    if let Some(wakeup) = events.iter().rev().find(|e| e.kind == "task.review_wakeup") {
-        assert_ne!(
-            wakeup.data.get("owner").and_then(|v| v.as_str()),
-            Some(DEFAULT_CEO_AGENT_KEY),
-            "single-project ReadyForReview must NEVER escalate to global:ceo"
-        );
-    }
-}
 
 #[tokio::test]
 async fn explicit_ask_user_timeout_submits_to_ceo_for_adjudication() {
@@ -372,7 +313,7 @@ async fn explicit_ask_user_timeout_submits_to_ceo_for_adjudication() {
     .expect("escalate ask.user");
 
     let before_now = Utc::now() + chrono::Duration::seconds(60);
-    rt.detect_zombie_lifecycle_tasks_at(60, before_now);
+    rt.enforce_deterministic_deadlines_at(before_now);
     let snap_before = rt.get_task(&exp_task.task_id).unwrap().snapshot;
     assert_eq!(
         snap_before
@@ -385,7 +326,7 @@ async fn explicit_ask_user_timeout_submits_to_ceo_for_adjudication() {
 
     // Stage 1 fires after 5 minutes (300s default, NOT 15 minutes).
     let stage1_now = Utc::now() + chrono::Duration::seconds(310);
-    rt.detect_zombie_lifecycle_tasks_at(60, stage1_now);
+    rt.enforce_deterministic_deadlines_at(stage1_now);
     let snap_after = rt.get_task(&exp_task.task_id).unwrap().snapshot;
     let apr_id = snap_after
         .pending_approval
@@ -404,7 +345,7 @@ async fn explicit_ask_user_timeout_submits_to_ceo_for_adjudication() {
     // Repeated sweep before second 5m timeout must be deduplicated (no duplicate journal event).
     let store = JsonlStore::new(&dir);
     let events_after_first = store.replay(&store.journal_path(&exp_task.task_id)).len();
-    rt.detect_zombie_lifecycle_tasks_at(60, stage1_now + chrono::Duration::seconds(60));
+    rt.enforce_deterministic_deadlines_at(stage1_now + chrono::Duration::seconds(60));
     let events_after_second = store.replay(&store.journal_path(&exp_task.task_id)).len();
     assert_eq!(
         events_after_second, events_after_first,
@@ -413,7 +354,7 @@ async fn explicit_ask_user_timeout_submits_to_ceo_for_adjudication() {
 
     // Stage 2 fires 5 minutes after Stage 1 and enqueues the Stage 2 CEO inbox item.
     let stage2_now = stage1_now + chrono::Duration::seconds(310);
-    rt.detect_zombie_lifecycle_tasks_at(60, stage2_now);
+    rt.enforce_deterministic_deadlines_at(stage2_now);
     let stage2_inbox_key = format!("human-wait-ceo-second:{}:{apr_id}", exp_task.task_id);
     let ceo_inbox = rt.list_inbox_items(Some(DEFAULT_CEO_AGENT_KEY), None, true);
     assert!(
@@ -427,7 +368,7 @@ async fn explicit_ask_user_timeout_submits_to_ceo_for_adjudication() {
         .iter()
         .filter(|it| it.dedupe_key.as_deref() == Some(stage2_inbox_key.as_str()))
         .count();
-    rt.detect_zombie_lifecycle_tasks_at(60, stage2_now + chrono::Duration::seconds(60));
+    rt.enforce_deterministic_deadlines_at(stage2_now + chrono::Duration::seconds(60));
     let ceo_inbox_after = rt.list_inbox_items(Some(DEFAULT_CEO_AGENT_KEY), None, true);
     let stage2_count_after = ceo_inbox_after
         .iter()
@@ -476,8 +417,8 @@ async fn explicit_ask_user_timeout_submits_to_ceo_for_adjudication() {
         Some(ha_types::BlockedCapability::BulkDelete),
     )
     .expect("escalate bulk delete");
-    rt.detect_zombie_lifecycle_tasks_at(60, stage1_now);
-    rt.detect_zombie_lifecycle_tasks_at(60, stage2_now);
+    rt.enforce_deterministic_deadlines_at(stage1_now);
+    rt.enforce_deterministic_deadlines_at(stage2_now);
     let cap_after = rt.get_task(&cap_task.task_id).unwrap().snapshot;
     assert_eq!(
         cap_after

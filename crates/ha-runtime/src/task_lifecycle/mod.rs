@@ -254,6 +254,63 @@ impl KernelRuntime {
         }
     }
 
+    /// Tail-child flush: when the last live child settles or enters ReadyForReview,
+    /// flush the parent's pending 60s notification coalesce window immediately.
+    pub(crate) fn flush_parent_coalesced_wake_if_last_child(
+        self: &Arc<Self>,
+        parent_task_id: &str,
+    ) {
+        let should_flush = {
+            let st = self.read_state();
+            st.pending_coalesced_wakes.contains_key(parent_task_id)
+                && !st.tasks.values().any(|child| {
+                    !child.archived
+                        && child.parent_task_id.as_deref() == Some(parent_task_id)
+                        && !matches!(
+                            child.stage,
+                            Some(TaskStage::Closed | TaskStage::ReadyForReview)
+                        )
+                        && !child.status.is_terminal()
+                })
+        };
+        if !should_flush {
+            return;
+        }
+        let enqueued = {
+            let mut st = self.write_state();
+            Self::cancel_coalesced_notification_wake_in_state(&mut st, parent_task_id);
+            let usable = st.tasks.get(parent_task_id).is_some_and(|p| {
+                !p.archived && p.stage != Some(TaskStage::Closed) && !p.status.is_terminal()
+            });
+            if !usable
+                || st.active.contains(parent_task_id)
+                || st.queue.iter().any(|q| q == parent_task_id)
+            {
+                false
+            } else {
+                st.last_notification_wake_at
+                    .insert(parent_task_id.to_string(), Instant::now());
+                st.pending_requeue.insert(parent_task_id.to_string());
+                match commit_queue_transition(self, &mut st, parent_task_id) {
+                    Ok(queued) => {
+                        if !queued {
+                            st.pending_requeue.remove(parent_task_id);
+                        }
+                        queued
+                    }
+                    Err(err) => {
+                        st.pending_requeue.remove(parent_task_id);
+                        self.report_admission_error(parent_task_id, StartFailure::Requeue, &err);
+                        false
+                    }
+                }
+            }
+        };
+        if enqueued {
+            self.drain_queue();
+        }
+    }
+
     pub(crate) fn schedule_coalesced_notification_wake(
         self: &Arc<Self>,
         task_id: &str,
@@ -1092,6 +1149,83 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn step2a_tail_child_settles_flushes_pending_coalesced_parent_wake() {
+        let dir = std::env::temp_dir().join(format!(
+            "ha-step2a-coalesce-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let rt = KernelRuntime::new(cfg, false);
+        let ws = rt.create_workspace_with_machine("CoalesceWs", dir.to_str().unwrap(), None, None);
+        let proj_id = ws.projects[0].id.clone();
+        let imp = ha_types::default_implicit_agent_for_project(&proj_id);
+        let parent = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "coalesce-parent".into(),
+                    directive: "wait children".into(),
+                    project_id: Some(proj_id.clone()),
+                    agent_key: Some(imp.clone()),
+                    initial_owner: Some(imp.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        let child = rt
+            .create_task(
+                ha_operators::task_ops::TaskCreateInput {
+                    title: "coalesce-child".into(),
+                    directive: "finish".into(),
+                    project_id: Some(proj_id.clone()),
+                    parent_task_id: Some(parent.task_id.clone()),
+                    agent_key: Some(imp.clone()),
+                    initial_owner: Some(imp.clone()),
+                    ..Default::default()
+                },
+                false,
+                CreateTrustLevel::Internal,
+            )
+            .unwrap()
+            .snapshot;
+        {
+            let mut st = rt.write_state();
+            st.queue.clear();
+            st.active.clear();
+            st.pending_coalesced_wakes
+                .insert(parent.task_id.clone(), tokio::spawn(async {}).abort_handle());
+            if let Some(c) = st.tasks.get_mut(&child.task_id) {
+                c.stage = Some(TaskStage::Closed);
+                c.status = TaskStatus::Succeeded;
+            }
+        }
+        rt.flush_parent_coalesced_wake_if_last_child(&parent.task_id);
+        let st = rt.read_state();
+        assert!(
+            !st.pending_coalesced_wakes.contains_key(&parent.task_id),
+            "tail child must cancel the pending 60s coalesce timer"
+        );
+        let parent_now = st.tasks.get(&parent.task_id).cloned().unwrap();
+        assert!(
+            st.queue.iter().any(|q| q == &parent.task_id)
+                || st.active.contains(&parent.task_id)
+                || parent_now.status.is_terminal()
+                || parent_now.turn_count > 0,
+            "tail child must immediately enqueue parent instead of waiting for 60s timer"
+        );
+        drop(st);
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

@@ -96,7 +96,7 @@ pub(super) fn op_patrol_status(ctx: &KernelToolCtx<'_>) -> Result<String, String
         "patrolInboxAddress": ha_types::DEFAULT_GLOBAL_PATROL_AGENT_KEY,
         "patrolReceiveUrl": format!("/api/patrol/{own_pid}/receive"),
         "subscriptions": ctx.rt.list_patrol_subscriptions(),
-        "anomalyReport": ctx.rt.inspect_task_anomalies(),
+        "anomalyReport": ctx.rt.diagnose_task_anomalies_readonly(),
         "silences": ctx.rt.list_patrol_silences(),
         "eventPoolCount": ctx.rt.list_patrol_event_pool(None).len(),
     }))

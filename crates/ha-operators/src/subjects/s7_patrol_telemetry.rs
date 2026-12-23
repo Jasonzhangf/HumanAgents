@@ -807,7 +807,6 @@ mod tests {
     }
 }
 
-pub use super::s7_watchdog_repair_plan::*;
 
 // ---------------------------------------------------------------------------
 // Patrol job planning helpers (runner normalization, check-state delta, event routing)

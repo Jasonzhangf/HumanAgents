@@ -52,6 +52,7 @@ fn z2v_skill_scope_and_error_catalog_behaviors_preserved() {
             has_routed_skills: true,
             in_routed_skills: false,
             filter_global_skills_by_routed: false,
+            disable_model_invocation: false,
         },
     )
     .unwrap();

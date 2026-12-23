@@ -236,23 +236,27 @@ fn non_delegated_implicit_failures_and_blocks_escalate_to_explicit() {
     );
 
     assert_eq!(
-        resolve_anomaly_escalation_fallback(true, true, false),
+        resolve_anomaly_escalation_fallback(true, false, true, false),
         AnomalyEscalationFallback::UseCreator
     );
     assert_eq!(
-        resolve_anomaly_escalation_fallback(true, false, false),
+        resolve_anomaly_escalation_fallback(true, false, false, false),
         AnomalyEscalationFallback::UseCreator
     );
     assert_eq!(
-        resolve_anomaly_escalation_fallback(false, true, false),
+        resolve_anomaly_escalation_fallback(false, true, false, true),
         AnomalyEscalationFallback::EscalateProjectExplicit
     );
     assert_eq!(
-        resolve_anomaly_escalation_fallback(false, true, true),
+        resolve_anomaly_escalation_fallback(false, false, true, false),
+        AnomalyEscalationFallback::EscalateProjectExplicit
+    );
+    assert_eq!(
+        resolve_anomaly_escalation_fallback(false, false, true, true),
         AnomalyEscalationFallback::None
     );
     assert_eq!(
-        resolve_anomaly_escalation_fallback(false, false, false),
+        resolve_anomaly_escalation_fallback(false, false, false, false),
         AnomalyEscalationFallback::None
     );
 }
