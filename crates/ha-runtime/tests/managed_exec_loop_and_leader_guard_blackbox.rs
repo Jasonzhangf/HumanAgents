@@ -347,8 +347,8 @@ async fn turn_end_rejects_unread_managed_exec_feedback_and_parent_close_with_liv
         .await
         .expect("dispatch turn.end");
     assert!(
-        !end_res.ok,
-        "turn.end must be rejected when unread managed_exec result arrived mid-step: {}",
+        end_res.ok,
+        "turn.end must not deadlock when unread managed_exec result arrived mid-step: {}",
         end_res.output
     );
 
@@ -390,5 +390,84 @@ async fn turn_end_rejects_unread_managed_exec_feedback_and_parent_close_with_liv
         end_after_read.ok,
         "turn.end must succeed after managed_exec result is presented via noticeSeq: {}",
         end_after_read.output
+    );
+}
+
+#[tokio::test]
+async fn managed_exec_unread_does_not_deadlock_turn_end_and_task_close_accepts_minimal_completed() {
+    let (_data, ws1, _ws2, rt, p1, _p2) = setup_two_project_runtime("minimalclose");
+    let root_id = create_task_in_project(&rt, &p1, &ws1.path, "Root", None, None);
+    let worker_id = create_task_in_project(
+        &rt,
+        &p1,
+        &ws1.path,
+        "Worker",
+        Some(root_id.clone()),
+        Some(SubagentRole::Worker),
+    );
+    let jpath = rt.store.journal_path(&worker_id);
+    rt.store
+        .append(
+            &jpath,
+            "task.input",
+            BTreeMap::from([
+                ("text".into(), json!("[托管命令完成回投 exec-99] done")),
+                ("source".into(), json!("managed_exec")),
+                ("isHumanOrigin".into(), json!(false)),
+            ]),
+        )
+        .expect("append unread managed_exec input");
+
+    let worker_snap = rt.get_task(&worker_id).unwrap().snapshot;
+    let worker_holder = worker_snap.agent_key.clone().unwrap();
+    let end_res = rt
+        .handle_kernel_tool(
+            &worker_id,
+            &worker_snap,
+            &worker_holder,
+            &mk_call(
+                "te-no-deadlock",
+                "turn.end",
+                BTreeMap::from([
+                    ("outcome".into(), json!("succeeded")),
+                    ("deliveryOutcome".into(), json!("executed_pending_review")),
+                    ("summary".into(), json!("交回后由下一轮自动消费托管回投")),
+                ]),
+            ),
+            &[],
+        )
+        .await
+        .expect("dispatch turn.end");
+    assert!(
+        end_res.ok,
+        "turn.end must never deadlock on unread managed_exec input: {}",
+        end_res.output
+    );
+
+    let root_snap = rt.get_task(&root_id).unwrap().snapshot;
+    let root_holder = root_snap.agent_key.clone().unwrap();
+    let close_res = rt
+        .handle_kernel_tool(
+            &root_id,
+            &root_snap,
+            &root_holder,
+            &mk_call(
+                "tc-minimal-completed",
+                "task.close",
+                BTreeMap::from([
+                    ("taskId".into(), json!("")),
+                    ("outcome".into(), json!("completed")),
+                    ("summary".into(), json!("done")),
+                    ("userReply".into(), json!("done")),
+                ]),
+            ),
+            &[],
+        )
+        .await
+        .expect("dispatch task.close");
+    assert!(
+        close_res.ok,
+        "task.close must accept outcome='completed' without stopReason/nextStep: {}",
+        close_res.output
     );
 }

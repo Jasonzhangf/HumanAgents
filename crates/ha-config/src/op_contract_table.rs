@@ -903,9 +903,9 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         .with_l2("Example: policy.manage(action=\"add_allowed_path\", scope=\"project\", projectId=\"proj-x\", path=\"/extra/dir\")."),
     kr_exit("task.close", EndTurnWhenSelfTask, R::MGR.or(R::AUDITOR).or(R::TECH_MASTER).or(R::DESIGN_BOTH), perm("explicit", "no_live_subtasks", "crates/ha-operators/src/fsm/task_fsm_op.rs:297"),
         "Close task.",
-        &[opt("taskId", Str, ""), opt("outcome", Str, ""), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), req("summary", Str, ""), opt_for("stopReason", StrEnum(&["completed", "blocked", "failed", "cancelled"]), "", R::USER_FACING), opt_for("nextStep", Str, "", R::USER_FACING), opt_for("userReply", Str, "", R::USER_FACING)])
+        &[opt("taskId", Str, ""), opt("outcome", StrEnum(&["succeeded", "stopped", "failed"]), ""), req("summary", Str, ""), opt_for("userReply", Str, "", R::USER_FACING)])
         .with_group(G::Task).with_hot(R::MGR.or(R::AUDITOR).or(R::TECH_MASTER).or(R::DESIGN_BOTH))
-        .with_l2("Closing your own root Explicit/CEO/TechMaster task (taskId=\"\") commits the terminal checkpoint, publishes the single user-visible Summary card (userReply), cascade-closes delivered children, and ends the turn immediately. Root closes ALWAYS require userReply, stopReason (completed|blocked|failed|cancelled), and nextStep across succeeded/stopped/failed—never close silently or pair succeeded with executed_pending_review/handed_off/rejected. If waiting on a human choice, call ask.user instead. Internal roles close without userReply/stopReason/nextStep."),
+        .with_l2("Closing your own root Explicit/CEO/TechMaster task (taskId=\"\") commits the terminal checkpoint, publishes the single user-visible Summary card (userReply), cascade-closes delivered children, and ends the turn immediately. Root closes require userReply. Synonymous outcomes (completed/done/ok/cancelled/blocked) are normalized automatically. If waiting on a human choice, call ask.user instead."),
 
     // 5. Escalation & Single-Hop Approval (7)
     kr_mut_alias("user.reply", &["user.update"], R::USER_FACING, perm("explicit", "same_channel_reply", SRC),
@@ -1281,7 +1281,7 @@ pub const OPERATION_CONTRACT_TABLE: &[OpContractRow] = &[
         "End turn.",
         &[req("outcome", StrEnum(&["succeeded", "failed", "stopped"]), ""), opt_for("verdict", StrEnum(&["ok", "rejected"]), "Reviewer verdict.", R::SUB_REVIEWER), opt_for("reportPath", Str, "Report path.", R::SUB_REVIEWER), opt("title", Str, ""), req("summary", Str, ""), opt("detail", Str, ""), opt("purpose", Str, ""), opt("process", Str, ""), opt("result", Str, ""), opt_for("userSummary", Str, "", R::USER_FACING), opt("deliveryOutcome", StrEnum(DELIVERY_OUTCOMES), ""), opt("waitSinceBoardSeq", Int, ""), opt("wakeOn", StrEnum(&["mentions", "any"]), "")])
         .with_group(G::Core).with_hot(R::ALL)
-        .with_l2("Commit a 3-layer checkpoint and yield once execution responsibility has a valid destination (in-flight delegation/command/timer wait, handed off, returned to creator, or explicit userSummary for staged standby). Root Explicit/CEO/TechMaster sessions with NO in-flight async work are forbidden from calling turn.end without userSummary—call ask.user for human choices or task.close with userReply+stopReason+nextStep to close."),
+        .with_l2("Commit a 3-layer checkpoint and yield once execution responsibility has a valid destination (in-flight delegation/command/timer wait, handed off, returned to creator, or explicit userSummary for staged standby). Root Explicit/CEO/TechMaster sessions with NO in-flight async work are forbidden from calling turn.end without userSummary—call ask.user for human choices or task.close with userReply to close."),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -892,11 +892,12 @@ pub(super) fn op_swarm_stop(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     &format!("当前角色无权停止任务 `{target_tid}`。"),
                 ));
             }
-            SwarmStopAdmissionAction::RejectTerminal => {
-                return Err(err_text(
-                    AgentErrorCode::TaskTerminalMutationForbidden,
-                    &format!("任务 `{target_tid}` 已归档、关闭或处于终态，无需再次停止。"),
-                ));
+            SwarmStopAdmissionAction::IdempotentTerminal => {
+                return ok_payload(json!({
+                    "ok": true,
+                    "taskId": target_tid,
+                    "alreadyTerminal": true,
+                }));
             }
         }
 

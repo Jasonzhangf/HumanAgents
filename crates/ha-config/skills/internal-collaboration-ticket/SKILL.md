@@ -9,7 +9,7 @@ description: HumanAgent 业务档案（Bug/Feature）、跨项目协作 Ticket�
 
 | 阶段 | 角色 | 核心动作 | 内核门禁约束 |
 | --- | --- | --- | --- |
-| 1. 需求分流与确认 | `CEO` / `Explicit` | 普通问答直答并 `task.close`；需求清晰直接建档派发；仅存在真实歧义或高风险取舍时调用 `ask.user(mode="spec_confirm", ...)` | 工程派发校验 `bugIds`；`spec_confirm` 仅用于真正需用户拍板的情况 |
+| 1. 需求分流与确认 | `CEO` / `Explicit` | 普通问答直答并 `task.close`；需求清晰直接派发；仅存在真实歧义或高风险取舍时调用 `ask.user(mode="spec_confirm", ...)` | `bugIds` 为可选追踪项（无需前置 `bug.search` / `bug.create`）；`spec_confirm` 仅用于真正需用户拍板的情况 |
 | 2. 同项目 vs 跨项目 | `CEO` / `Explicit` | 同项目用 `swarm.spawn` 移交 `<projectId>:implicit`（不建同项目 Ticket）并 `turn.end`；跨项目委托用 `ticket.create(projectId="<other>", ...)` 发给对方 `:explicit` | 跨项目禁止直连 `:implicit`；在途委派未收口时不发提前结案卡 |
 | 3. 单轨执行 | `Implicit` -> `Worker` | `L0`（`<=3` 非高危文件）Implicit 单兵直办；`L1`/`L2` 按 `writeScope` 并发派发 `Worker`，完成后统一回流 Leader（`WakeLeader`） | 变更幂等计入 `deliveryVersion`；遇两次连续失败即停并上报 |
 | 4. 结项单次审查 | `Implicit` -> `Reviewer` | `L0` 豁免；`L1`/`L2` 在全部切片通过验证后派发最多 1 次只读 Reviewer，`review.write_report` 写 `.md` 后 `turn.end(verdict, reportPath)` | 禁止中间切片审查与自审自签 |

@@ -1465,6 +1465,34 @@ mod tests {
     }
 
     #[test]
+    fn managed_exec_uses_live_delivery_and_close_contract_allows_minimal_close() {
+        let managed_exec = classify_task_input_source(Some("managed_exec"), false, false).unwrap();
+        assert!(
+            managed_exec.live_delivery,
+            "managed_exec must deliver live mid-turn to avoid turn.end Catch-22 deadlock"
+        );
+        assert_eq!(
+            evaluate_user_facing_close_contract(UserFacingCloseContractFacts {
+                is_user_facing_top_level: true,
+                outcome: CloseOutcomeKind::Succeeded,
+                stop_reason: None,
+                has_next_step: false,
+            }),
+            UserFacingCloseContractVerdict::Allow {
+                ui_outcome: "succeeded",
+            }
+        );
+        assert_eq!(
+            evaluate_user_facing_task_close_delivery(UserFacingTaskCloseDeliveryFacts {
+                is_user_facing_top_level: false,
+                outcome_is_succeeded: true,
+                has_user_reply: true,
+            }),
+            UserFacingTaskCloseDeliveryVerdict::Allow
+        );
+    }
+
+    #[test]
     fn ticket_parent_inheritance_table_clears_terminal_or_foreign_parent() {
         assert_eq!(
             evaluate_ticket_parent_inheritance(TicketParentInheritFacts {
@@ -1764,7 +1792,7 @@ pub const TASK_INPUT_SOURCE_TABLE: &[TaskInputSourceSpec] = &[
     },
     TaskInputSourceSpec {
         source: "managed_exec",
-        live_delivery: false,
+        live_delivery: true,
         is_human_origin: false,
         mirror_to_chat: false,
         coalesce_notification: false,
@@ -2140,7 +2168,6 @@ pub struct UserFacingTaskCloseDeliveryFacts {
 pub enum UserFacingTaskCloseDeliveryVerdict {
     Allow,
     RejectMissingUserReply,
-    RejectUserReplyOnNonUserFacingTask,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -2172,16 +2199,9 @@ pub const USER_FACING_TASK_CLOSE_DELIVERY_TABLE: &[UserFacingTaskCloseDeliveryRu
     UserFacingTaskCloseDeliveryRule {
         is_user_facing_top_level: Some(false),
         outcome_is_succeeded: None,
-        has_user_reply: Some(false),
+        has_user_reply: None,
         verdict: UserFacingTaskCloseDeliveryVerdict::Allow,
-        rationale: "内部子任务、委派收口或跨项目内部 Ticket 回传无需 userReply",
-    },
-    UserFacingTaskCloseDeliveryRule {
-        is_user_facing_top_level: Some(false),
-        outcome_is_succeeded: None,
-        has_user_reply: Some(true),
-        verdict: UserFacingTaskCloseDeliveryVerdict::RejectUserReplyOnNonUserFacingTask,
-        rationale: "禁止向非用户顶层任务传入 userReply，避免面向用户的交付正文被写入内部 checkpoint 而用户不可见",
+        rationale: "内部子任务关闭放行（若误传 userReply 则忽略，避免多余校验浪费轮次）",
     },
 ];
 
@@ -2235,193 +2255,53 @@ pub struct UserFacingCloseContractFacts {
 #[serde(rename_all = "snake_case")]
 pub enum UserFacingCloseContractVerdict {
     Allow { ui_outcome: &'static str },
-    RejectMissingStopReason,
-    RejectMissingNextStep,
-    RejectStopReasonOutcomeMismatch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserFacingCloseContractRule {
-    pub is_user_facing_top_level: Option<bool>,
-    pub outcome: Option<CloseOutcomeKind>,
-    pub stop_reason_present: Option<bool>,
-    pub stop_reason: Option<CloseStopReason>,
-    pub has_next_step: Option<bool>,
+    pub outcome: CloseOutcomeKind,
+    pub stop_reason_is_blocked: Option<bool>,
     pub verdict: UserFacingCloseContractVerdict,
     pub rationale: &'static str,
 }
 
 /// @table:decisions module=cross_object_lifecycle object=UserFacingCloseContract
 pub const USER_FACING_CLOSE_CONTRACT_TABLE: &[UserFacingCloseContractRule] = &[
-    // Non-user-facing tasks: no stopReason/nextStep requirement.
     UserFacingCloseContractRule {
-        is_user_facing_top_level: Some(false),
-        outcome: Some(CloseOutcomeKind::Succeeded),
-        stop_reason_present: None,
-        stop_reason: None,
-        has_next_step: None,
+        outcome: CloseOutcomeKind::Succeeded,
+        stop_reason_is_blocked: None,
         verdict: UserFacingCloseContractVerdict::Allow { ui_outcome: "succeeded" },
-        rationale: "内部任务成功关闭保留 succeeded",
+        rationale: "成功关闭不强制 stopReason/nextStep",
     },
     UserFacingCloseContractRule {
-        is_user_facing_top_level: Some(false),
-        outcome: Some(CloseOutcomeKind::Stopped),
-        stop_reason_present: None,
-        stop_reason: None,
-        has_next_step: None,
-        verdict: UserFacingCloseContractVerdict::Allow { ui_outcome: "stopped" },
-        rationale: "内部任务停止关闭保留 stopped",
-    },
-    UserFacingCloseContractRule {
-        is_user_facing_top_level: Some(false),
-        outcome: Some(CloseOutcomeKind::Failed),
-        stop_reason_present: None,
-        stop_reason: None,
-        has_next_step: None,
-        verdict: UserFacingCloseContractVerdict::Allow { ui_outcome: "failed" },
-        rationale: "内部任务失败关闭保留 failed",
-    },
-    // Top-level user-facing tasks: missing stopReason or nextStep rejected before matching pairs.
-    UserFacingCloseContractRule {
-        is_user_facing_top_level: Some(true),
-        outcome: None,
-        stop_reason_present: Some(false),
-        stop_reason: None,
-        has_next_step: None,
-        verdict: UserFacingCloseContractVerdict::RejectMissingStopReason,
-        rationale: "顶层任务关闭必须显式说明 stopReason",
-    },
-    UserFacingCloseContractRule {
-        is_user_facing_top_level: Some(true),
-        outcome: None,
-        stop_reason_present: Some(true),
-        stop_reason: None,
-        has_next_step: Some(false),
-        verdict: UserFacingCloseContractVerdict::RejectMissingNextStep,
-        rationale: "顶层任务关闭必须显式说明 nextStep",
-    },
-    // Valid (outcome, stopReason) pairs when top-level + stopReason present + nextStep present.
-    UserFacingCloseContractRule {
-        is_user_facing_top_level: Some(true),
-        outcome: Some(CloseOutcomeKind::Succeeded),
-        stop_reason_present: Some(true),
-        stop_reason: Some(CloseStopReason::Completed),
-        has_next_step: Some(true),
-        verdict: UserFacingCloseContractVerdict::Allow { ui_outcome: "succeeded" },
-        rationale: "顶层任务已完成并验证",
-    },
-    UserFacingCloseContractRule {
-        is_user_facing_top_level: Some(true),
-        outcome: Some(CloseOutcomeKind::Stopped),
-        stop_reason_present: Some(true),
-        stop_reason: Some(CloseStopReason::Blocked),
-        has_next_step: Some(true),
+        outcome: CloseOutcomeKind::Stopped,
+        stop_reason_is_blocked: Some(true),
         verdict: UserFacingCloseContractVerdict::Allow { ui_outcome: "blocked" },
-        rationale: "顶层任务受阻停止，UI 渲染 blocked 卡片",
+        rationale: "受阻停止映射为 blocked 卡片",
     },
     UserFacingCloseContractRule {
-        is_user_facing_top_level: Some(true),
-        outcome: Some(CloseOutcomeKind::Stopped),
-        stop_reason_present: Some(true),
-        stop_reason: Some(CloseStopReason::Cancelled),
-        has_next_step: Some(true),
+        outcome: CloseOutcomeKind::Stopped,
+        stop_reason_is_blocked: Some(false),
         verdict: UserFacingCloseContractVerdict::Allow { ui_outcome: "stopped" },
-        rationale: "顶层任务取消停止，UI 渲染 stopped 卡片",
+        rationale: "普通停止不强制 stopReason/nextStep",
     },
     UserFacingCloseContractRule {
-        is_user_facing_top_level: Some(true),
-        outcome: Some(CloseOutcomeKind::Failed),
-        stop_reason_present: Some(true),
-        stop_reason: Some(CloseStopReason::Failed),
-        has_next_step: Some(true),
+        outcome: CloseOutcomeKind::Failed,
+        stop_reason_is_blocked: None,
         verdict: UserFacingCloseContractVerdict::Allow { ui_outcome: "failed" },
-        rationale: "顶层任务失败结束，UI 渲染 failed 卡片",
-    },
-    UserFacingCloseContractRule {
-        is_user_facing_top_level: Some(true),
-        outcome: Some(CloseOutcomeKind::Failed),
-        stop_reason_present: Some(true),
-        stop_reason: Some(CloseStopReason::Blocked),
-        has_next_step: Some(true),
-        verdict: UserFacingCloseContractVerdict::Allow { ui_outcome: "blocked" },
-        rationale: "顶层任务因受阻失败结束，UI 渲染 blocked 卡片",
-    },
-    // Exhaustive mismatched (outcome, stopReason) pairs for top-level tasks.
-    UserFacingCloseContractRule {
-        is_user_facing_top_level: Some(true),
-        outcome: Some(CloseOutcomeKind::Succeeded),
-        stop_reason_present: Some(true),
-        stop_reason: Some(CloseStopReason::Blocked),
-        has_next_step: Some(true),
-        verdict: UserFacingCloseContractVerdict::RejectStopReasonOutcomeMismatch,
-        rationale: "succeeded 不可搭配 blocked",
-    },
-    UserFacingCloseContractRule {
-        is_user_facing_top_level: Some(true),
-        outcome: Some(CloseOutcomeKind::Succeeded),
-        stop_reason_present: Some(true),
-        stop_reason: Some(CloseStopReason::Failed),
-        has_next_step: Some(true),
-        verdict: UserFacingCloseContractVerdict::RejectStopReasonOutcomeMismatch,
-        rationale: "succeeded 不可搭配 failed",
-    },
-    UserFacingCloseContractRule {
-        is_user_facing_top_level: Some(true),
-        outcome: Some(CloseOutcomeKind::Succeeded),
-        stop_reason_present: Some(true),
-        stop_reason: Some(CloseStopReason::Cancelled),
-        has_next_step: Some(true),
-        verdict: UserFacingCloseContractVerdict::RejectStopReasonOutcomeMismatch,
-        rationale: "succeeded 不可搭配 cancelled",
-    },
-    UserFacingCloseContractRule {
-        is_user_facing_top_level: Some(true),
-        outcome: Some(CloseOutcomeKind::Stopped),
-        stop_reason_present: Some(true),
-        stop_reason: Some(CloseStopReason::Completed),
-        has_next_step: Some(true),
-        verdict: UserFacingCloseContractVerdict::RejectStopReasonOutcomeMismatch,
-        rationale: "stopped 不可搭配 completed",
-    },
-    UserFacingCloseContractRule {
-        is_user_facing_top_level: Some(true),
-        outcome: Some(CloseOutcomeKind::Stopped),
-        stop_reason_present: Some(true),
-        stop_reason: Some(CloseStopReason::Failed),
-        has_next_step: Some(true),
-        verdict: UserFacingCloseContractVerdict::RejectStopReasonOutcomeMismatch,
-        rationale: "stopped 不可搭配 failed",
-    },
-    UserFacingCloseContractRule {
-        is_user_facing_top_level: Some(true),
-        outcome: Some(CloseOutcomeKind::Failed),
-        stop_reason_present: Some(true),
-        stop_reason: Some(CloseStopReason::Completed),
-        has_next_step: Some(true),
-        verdict: UserFacingCloseContractVerdict::RejectStopReasonOutcomeMismatch,
-        rationale: "failed 不可搭配 completed",
-    },
-    UserFacingCloseContractRule {
-        is_user_facing_top_level: Some(true),
-        outcome: Some(CloseOutcomeKind::Failed),
-        stop_reason_present: Some(true),
-        stop_reason: Some(CloseStopReason::Cancelled),
-        has_next_step: Some(true),
-        verdict: UserFacingCloseContractVerdict::RejectStopReasonOutcomeMismatch,
-        rationale: "failed 不可搭配 cancelled",
+        rationale: "失败关闭不强制 stopReason/nextStep",
     },
 ];
 
 pub fn evaluate_user_facing_close_contract(
     facts: UserFacingCloseContractFacts,
 ) -> UserFacingCloseContractVerdict {
+    let is_blocked = facts.is_user_facing_top_level
+        && facts.stop_reason == Some(CloseStopReason::Blocked);
     appsdk_table_engine::find_rule(USER_FACING_CLOSE_CONTRACT_TABLE, |r| {
-        matches_opt(r.is_user_facing_top_level, facts.is_user_facing_top_level)
-            && r.outcome.is_none_or(|o| o == facts.outcome)
-            && matches_opt(r.stop_reason_present, facts.stop_reason.is_some())
-            && r.stop_reason.is_none_or(|sr| facts.stop_reason == Some(sr))
-            && matches_opt(r.has_next_step, facts.has_next_step)
+        r.outcome == facts.outcome
+            && matches_opt(r.stop_reason_is_blocked, is_blocked)
     })
     .expect("unique table rule")
     .expect("USER_FACING_CLOSE_CONTRACT_TABLE is complete and disjoint")
@@ -3046,8 +2926,6 @@ mod task_conclusion_dedupe_and_commit_table_tests {
                     );
                     let expected = if is_user_facing_top_level && !has_user_reply {
                         UserFacingTaskCloseDeliveryVerdict::RejectMissingUserReply
-                    } else if !is_user_facing_top_level && has_user_reply {
-                        UserFacingTaskCloseDeliveryVerdict::RejectUserReplyOnNonUserFacingTask
                     } else {
                         UserFacingTaskCloseDeliveryVerdict::Allow
                     };
@@ -3084,40 +2962,16 @@ mod task_conclusion_dedupe_and_commit_table_tests {
                                 has_next_step,
                             },
                         );
-                        let expected = if !is_user_facing_top_level {
+                        let expected = if is_user_facing_top_level
+                            && outcome == CloseOutcomeKind::Stopped
+                            && stop_reason == Some(CloseStopReason::Blocked)
+                        {
+                            UserFacingCloseContractVerdict::Allow {
+                                ui_outcome: "blocked",
+                            }
+                        } else {
                             UserFacingCloseContractVerdict::Allow {
                                 ui_outcome: outcome.as_str(),
-                            }
-                        } else if stop_reason.is_none() {
-                            UserFacingCloseContractVerdict::RejectMissingStopReason
-                        } else if !has_next_step {
-                            UserFacingCloseContractVerdict::RejectMissingNextStep
-                        } else {
-                            match (outcome, stop_reason.unwrap()) {
-                                (CloseOutcomeKind::Succeeded, CloseStopReason::Completed) => {
-                                    UserFacingCloseContractVerdict::Allow {
-                                        ui_outcome: "succeeded",
-                                    }
-                                }
-                                (CloseOutcomeKind::Stopped, CloseStopReason::Blocked)
-                                | (CloseOutcomeKind::Failed, CloseStopReason::Blocked) => {
-                                    UserFacingCloseContractVerdict::Allow {
-                                        ui_outcome: "blocked",
-                                    }
-                                }
-                                (CloseOutcomeKind::Stopped, CloseStopReason::Cancelled) => {
-                                    UserFacingCloseContractVerdict::Allow {
-                                        ui_outcome: "stopped",
-                                    }
-                                }
-                                (CloseOutcomeKind::Failed, CloseStopReason::Failed) => {
-                                    UserFacingCloseContractVerdict::Allow {
-                                        ui_outcome: "failed",
-                                    }
-                                }
-                                _ => {
-                                    UserFacingCloseContractVerdict::RejectStopReasonOutcomeMismatch
-                                }
                             }
                         };
                         assert_eq!(

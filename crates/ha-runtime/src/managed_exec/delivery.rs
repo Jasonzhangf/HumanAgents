@@ -31,7 +31,6 @@ impl KernelRuntime {
             job.error = error;
             job.file_changes_recorded = file_changes_recorded;
             job.delivered = false;
-            st.managed_exec_last_poll_sig.remove(&tid);
             Some(tid)
         };
         let Some(task_id) = task_id_opt else {

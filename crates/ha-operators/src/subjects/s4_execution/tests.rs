@@ -404,49 +404,35 @@ use super::*;
             "top-level task.close without userReply must fail with HA-ERR-INPUT-001: {missing_reply_err}"
         );
 
-        // 2a. Missing stopReason, missing nextStep, and mismatched (outcome, stopReason) are rejected
-        let missing_stop_reason = s4_task_close_turn()
+        // 2a. Missing stopReason, missing nextStep, and legacy stopReason are accepted without pedantic rejections
+        let minimal_close = s4_task_close_turn()
             .run(
                 &base_close_ctx(own_top.clone()),
                 CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
                     raw_stop_reason: None,
-                    ..base_close_body("t-top")
-                }),
-            )
-            .unwrap()
-            .unwrap_err();
-        assert!(
-            missing_stop_reason.to_string().contains("HA-ERR-INPUT-001"),
-            "{missing_stop_reason}"
-        );
-        let missing_next_step = s4_task_close_turn()
-            .run(
-                &base_close_ctx(own_top.clone()),
-                CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
                     raw_next_step: None,
                     ..base_close_body("t-top")
                 }),
             )
             .unwrap()
-            .unwrap_err();
-        assert!(
-            missing_next_step.to_string().contains("HA-ERR-INPUT-001"),
-            "{missing_next_step}"
-        );
-        let mismatch_err = s4_task_close_turn()
+            .unwrap();
+        assert_eq!(minimal_close.outcome, "succeeded");
+        assert_eq!(minimal_close.ui_conclusion_outcome, "succeeded");
+
+        let alias_completed = s4_task_close_turn()
             .run(
                 &base_close_ctx(own_top.clone()),
                 CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
-                    raw_stop_reason: Some("blocked"),
+                    outcome: "completed",
+                    raw_stop_reason: None,
+                    raw_next_step: None,
                     ..base_close_body("t-top")
                 }),
             )
             .unwrap()
-            .unwrap_err();
-        assert!(
-            mismatch_err.to_string().contains("HA-ERR-INPUT-002"),
-            "{mismatch_err}"
-        );
+            .unwrap();
+        assert_eq!(alias_completed.outcome, "succeeded");
+        assert_eq!(alias_completed.ui_conclusion_outcome, "succeeded");
 
         // Valid blocked close emits ui_conclusion_outcome == "blocked"
         let blocked_close = s4_task_close_turn()
@@ -464,11 +450,11 @@ use super::*;
         assert_eq!(blocked_close.ui_conclusion_outcome, "blocked");
         assert_eq!(blocked_close.stop_reason, Some(ha_types::CloseStopReason::Blocked));
 
-        // 2b. Passing userReply on a delegated child / non-user-facing task is rejected cleanly
+        // 2b. Passing userReply on a delegated child / non-user-facing task is silently ignored
         let mut child_task = snap("t-child", TaskStatus::ReadyForReview, Some(TaskStage::ReadyForReview));
         child_task.creator_id = Some("p1:explicit".into());
         child_task.agent_key = Some("p1:implicit".into());
-        let child_with_reply_err = s4_task_close_turn()
+        let child_with_reply = s4_task_close_turn()
             .run(
                 &base_close_ctx(child_task.clone()),
                 CloseTurnRequest::new(ha_types::CloseTurnRequestBody {
@@ -477,10 +463,11 @@ use super::*;
                 }),
             )
             .unwrap()
-            .unwrap_err();
+            .unwrap();
+        assert_eq!(child_with_reply.effect, ha_types::CloseTurnEffectKind::Close);
         assert!(
-            child_with_reply_err.to_string().contains("HA-ERR-INPUT-002"),
-            "child task.close with userReply must fail explicitly: {child_with_reply_err}"
+            !child_with_reply.explicit_user_summary_provided,
+            "userReply on non-user-facing child task must be ignored"
         );
         let child_without_reply = s4_task_close_turn()
             .run(

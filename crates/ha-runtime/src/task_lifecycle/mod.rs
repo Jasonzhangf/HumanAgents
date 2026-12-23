@@ -1690,26 +1690,14 @@ pub fn admit_turn_end_via_chip(
         (None, None)
     };
 
-    let tid_journal_entries = rt.store.replay(&rt.store.journal_path(tid));
-    let unread_managed_exec =
-        ha_operators::fsm::has_unread_managed_exec_input(&tid_journal_entries);
     let has_pending_exec = rt.has_pending_managed_exec(tid);
     let exec_turn_end_gate = ha_operators::fsm::evaluate_turn_end_managed_exec_gate(
         ha_operators::fsm::TurnEndManagedExecGateFacts {
             outcome_is_succeeded: outcome == "succeeded",
             has_pending_managed_exec: has_pending_exec,
-            has_unread_managed_exec_input: unread_managed_exec,
         },
     )
     .map_err(KernelError::Invalid)?;
-    if exec_turn_end_gate == ha_operators::fsm::TurnEndManagedExecGateAction::RejectUnreadResult {
-        return Err(KernelError::Invalid(
-            ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::InvalidInput,
-                "后台托管命令刚投递了结果或超时反馈，模型尚未读取；禁止在本步直接 turn.end，请继续下一步读取刚到达的托管命令结果后再决定收口。",
-            ),
-        ));
-    }
 
     let explicit_non_handoff_delivery = raw_delivery_outcome
         .map(str::trim)

@@ -398,7 +398,7 @@ pub enum SwarmStopAdmissionAction {
     Allow,
     RejectSelfStop,
     RejectUnauthorized,
-    RejectTerminal,
+    IdempotentTerminal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -427,7 +427,7 @@ pub const SWARM_STOP_ADMISSION_TABLE: &[SwarmStopAdmissionRule] = &[
         is_self_task: Some(false),
         is_manager: Some(true),
         is_archived_or_closed_or_terminal: Some(true),
-        action: SwarmStopAdmissionAction::RejectTerminal,
+        action: SwarmStopAdmissionAction::IdempotentTerminal,
     },
     SwarmStopAdmissionRule {
         is_self_task: Some(false),

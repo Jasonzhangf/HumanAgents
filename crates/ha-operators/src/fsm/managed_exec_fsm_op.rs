@@ -96,7 +96,6 @@ pub struct ExecStatusPollFacts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecStatusPollAction {
     AllowSnapshot,
-    RejectIdleSpinPoll,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,19 +108,9 @@ struct ExecStatusPollRule {
 // @table:decisions object=ManagedExecJob module=managed-exec-poll-guard
 const EXEC_STATUS_POLL_TABLE: &[ExecStatusPollRule] = &[
     ExecStatusPollRule {
-        has_running_target: Some(false),
+        has_running_target: None,
         repeated_same_turn_running_sig: None,
         action: ExecStatusPollAction::AllowSnapshot,
-    },
-    ExecStatusPollRule {
-        has_running_target: Some(true),
-        repeated_same_turn_running_sig: Some(false),
-        action: ExecStatusPollAction::AllowSnapshot,
-    },
-    ExecStatusPollRule {
-        has_running_target: Some(true),
-        repeated_same_turn_running_sig: Some(true),
-        action: ExecStatusPollAction::RejectIdleSpinPoll,
     },
 ];
 
@@ -598,21 +587,18 @@ pub fn evaluate_exec_job_access(facts: ExecJobAccessFacts) -> Result<ExecJobAcce
 pub struct TurnEndManagedExecGateFacts {
     pub outcome_is_succeeded: bool,
     pub has_pending_managed_exec: bool,
-    pub has_unread_managed_exec_input: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnEndManagedExecGateAction {
     AllowNormal,
     ForceWaitForRunningJob,
-    RejectUnreadResult,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TurnEndManagedExecGateRule {
     outcome_is_succeeded: Option<bool>,
     has_pending_managed_exec: Option<bool>,
-    has_unread_managed_exec_input: Option<bool>,
     action: TurnEndManagedExecGateAction,
 }
 
@@ -621,25 +607,16 @@ const TURN_END_MANAGED_EXEC_GATE_TABLE: &[TurnEndManagedExecGateRule] = &[
     TurnEndManagedExecGateRule {
         outcome_is_succeeded: Some(false),
         has_pending_managed_exec: None,
-        has_unread_managed_exec_input: None,
         action: TurnEndManagedExecGateAction::AllowNormal,
     },
     TurnEndManagedExecGateRule {
         outcome_is_succeeded: Some(true),
-        has_pending_managed_exec: None,
-        has_unread_managed_exec_input: Some(true),
-        action: TurnEndManagedExecGateAction::RejectUnreadResult,
-    },
-    TurnEndManagedExecGateRule {
-        outcome_is_succeeded: Some(true),
         has_pending_managed_exec: Some(true),
-        has_unread_managed_exec_input: Some(false),
         action: TurnEndManagedExecGateAction::ForceWaitForRunningJob,
     },
     TurnEndManagedExecGateRule {
         outcome_is_succeeded: Some(true),
         has_pending_managed_exec: Some(false),
-        has_unread_managed_exec_input: Some(false),
         action: TurnEndManagedExecGateAction::AllowNormal,
     },
 ];
@@ -651,24 +628,10 @@ pub fn evaluate_turn_end_managed_exec_gate(
     appsdk_table_engine::find_rule(TURN_END_MANAGED_EXEC_GATE_TABLE, |r| {
         m(r.outcome_is_succeeded, facts.outcome_is_succeeded)
             && m(r.has_pending_managed_exec, facts.has_pending_managed_exec)
-            && m(
-                r.has_unread_managed_exec_input,
-                facts.has_unread_managed_exec_input,
-            )
     })
     .map_err(|e| e.to_string())?
     .map(|r| r.action)
     .ok_or_else(|| format!("TURN_END_MANAGED_EXEC_GATE_TABLE missing rule for {facts:?}"))
-}
-
-pub fn has_unread_managed_exec_input(entries: &[ha_types::JournalEntry]) -> bool {
-    let presented_seq =
-        ha_types::committed_input_seq(entries).max(ha_types::committed_notice_seq(entries));
-    entries.iter().any(|e| {
-        e.seq > presented_seq
-            && e.kind == "task.input"
-            && e.data.get("source").and_then(serde_json::Value::as_str) == Some("managed_exec")
-    })
 }
 
 pub fn parse_managed_exec_wake_policy(
@@ -816,11 +779,7 @@ mod tests {
                 };
                 let act = evaluate_exec_status_poll(facts)
                     .unwrap_or_else(|e| panic!("{facts:?} failed: {e}"));
-                if has_running_target && repeated_same_turn_running_sig {
-                    assert_eq!(act, ExecStatusPollAction::RejectIdleSpinPoll);
-                } else {
-                    assert_eq!(act, ExecStatusPollAction::AllowSnapshot);
-                }
+                assert_eq!(act, ExecStatusPollAction::AllowSnapshot);
             }
         }
     }
@@ -992,67 +951,20 @@ mod tests {
 
         for succ in [false, true] {
             for pending in [false, true] {
-                for unread in [false, true] {
-                    let act = evaluate_turn_end_managed_exec_gate(TurnEndManagedExecGateFacts {
-                        outcome_is_succeeded: succ,
-                        has_pending_managed_exec: pending,
-                        has_unread_managed_exec_input: unread,
-                    })
-                    .expect("turn end gate table exhaustive");
-                    let expected = if !succ {
-                        TurnEndManagedExecGateAction::AllowNormal
-                    } else if unread {
-                        TurnEndManagedExecGateAction::RejectUnreadResult
-                    } else if pending {
-                        TurnEndManagedExecGateAction::ForceWaitForRunningJob
-                    } else {
-                        TurnEndManagedExecGateAction::AllowNormal
-                    };
-                    assert_eq!(act, expected);
-                }
+                let act = evaluate_turn_end_managed_exec_gate(TurnEndManagedExecGateFacts {
+                    outcome_is_succeeded: succ,
+                    has_pending_managed_exec: pending,
+                })
+                .expect("turn end gate table exhaustive");
+                let expected = if !succ {
+                    TurnEndManagedExecGateAction::AllowNormal
+                } else if pending {
+                    TurnEndManagedExecGateAction::ForceWaitForRunningJob
+                } else {
+                    TurnEndManagedExecGateAction::AllowNormal
+                };
+                assert_eq!(act, expected);
             }
         }
-    }
-
-    #[test]
-    fn has_unread_managed_exec_input_clears_when_notice_seq_advances_past_managed_exec() {
-        let entries_unread = vec![
-            ha_types::JournalEntry {
-                seq: 10,
-                ts: "2026-12-23T00:00:00Z".into(),
-                kind: "task.input".into(),
-                data: std::collections::BTreeMap::from([
-                    ("source".into(), serde_json::json!("managed_exec")),
-                    ("text".into(), serde_json::json!("exec finished")),
-                ]),
-            },
-            ha_types::JournalEntry {
-                seq: 11,
-                ts: "2026-12-23T00:00:01Z".into(),
-                kind: ha_types::INBOX_PRESENTED.into(),
-                data: std::collections::BTreeMap::from([
-                    ("taskInputSeq".into(), serde_json::json!(0)),
-                    ("noticeSeq".into(), serde_json::json!(9)),
-                ]),
-            },
-        ];
-        assert!(has_unread_managed_exec_input(&entries_unread));
-
-        let entries_read_via_notice = vec![
-            entries_unread[0].clone(),
-            ha_types::JournalEntry {
-                seq: 12,
-                ts: "2026-12-23T00:00:02Z".into(),
-                kind: ha_types::INBOX_PRESENTED.into(),
-                data: std::collections::BTreeMap::from([
-                    ("taskInputSeq".into(), serde_json::json!(0)),
-                    ("noticeSeq".into(), serde_json::json!(10)),
-                ]),
-            },
-        ];
-        assert!(
-            !has_unread_managed_exec_input(&entries_read_via_notice),
-            "managed_exec input delivered via noticeSeq=10 must no longer block turn.end"
-        );
     }
 }

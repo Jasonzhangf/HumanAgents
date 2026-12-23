@@ -318,7 +318,7 @@ fn compile_and_verify_op_contract_lists(out_dir: &Path) {
         );
     }
     let task_close_row = seen.get("task.close").expect("task.close tool exists");
-    for user_facing_param in ["userReply", "stopReason", "nextStep"] {
+    for user_facing_param in ["userReply"] {
         let param = task_close_row
             .params
             .iter()

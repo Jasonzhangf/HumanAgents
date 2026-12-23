@@ -111,38 +111,11 @@ pub(crate) fn op_exec_status(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
     let has_running_target = visible_jobs
         .iter()
         .any(|j| j.status == ManagedExecStatus::Running);
-    let sig = format!(
-        "turn={}:target={}:jobs={}",
-        ctx.snap.turn_count,
-        job_id_opt.unwrap_or(scope),
-        visible_jobs
-            .iter()
-            .map(|j| format!("{}:{:?}", j.job_id, j.status))
-            .collect::<Vec<_>>()
-            .join(",")
-    );
-    let repeated_same_turn = {
-        let st = ctx.rt.read_state();
-        st.managed_exec_last_poll_sig
-            .get(ctx.task_id)
-            .is_some_and(|prev| prev == &sig)
-    };
-    let poll_action = evaluate_exec_status_poll(ExecStatusPollFacts {
+    let _poll_action = evaluate_exec_status_poll(ExecStatusPollFacts {
         has_running_target,
-        repeated_same_turn_running_sig: repeated_same_turn,
+        repeated_same_turn_running_sig: false,
     })
     .map_err(|e| ha_operators::fsm::format_agent_error(AgentErrorCode::OperationFailed, &e))?;
-
-    if poll_action == ExecStatusPollAction::RejectIdleSpinPoll {
-        return Err(ha_operators::fsm::format_agent_error(
-            AgentErrorCode::OperationFailed,
-            "后台托管命令仍在运行中且状态未发生变化，内核已挂载终结中断自动唤醒；禁止在同一轮重复调用 exec.status 空转轮询，请立即调用 turn.end(outcome=\"succeeded\") 休眠等待结果投递唤醒。",
-        ));
-    }
-    ctx.rt
-        .write_state()
-        .managed_exec_last_poll_sig
-        .insert(ctx.task_id.to_string(), sig);
 
     let now = chrono::Utc::now();
     if job_id_opt.is_some() {
@@ -219,8 +192,7 @@ pub(crate) fn op_exec_cancel(ctx: &KernelToolCtx<'_>) -> Result<String, String> 
     })?;
     let reason = ctx.args.str_or("reason", "caller cancelled via exec.cancel");
     let abort_tx = {
-        let mut st = ctx.rt.write_state();
-        st.managed_exec_last_poll_sig.remove(ctx.task_id);
+        let st = ctx.rt.write_state();
         let Some(job) = st.managed_exec_jobs.get(jid) else {
             return Err(ha_operators::fsm::format_agent_error(
                 AgentErrorCode::InvalidInput,

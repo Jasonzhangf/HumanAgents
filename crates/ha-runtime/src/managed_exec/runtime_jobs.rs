@@ -87,7 +87,6 @@ impl KernelRuntime {
         task_id: &str,
         reason: &str,
     ) -> (Vec<watch::Sender<bool>>, bool) {
-        st.managed_exec_last_poll_sig.remove(task_id);
         if let Some(handle) = st.managed_exec_coalesce_timers.remove(task_id) {
             handle.abort();
         }
@@ -190,7 +189,6 @@ impl KernelRuntime {
     ) {
         {
             let mut st = self.write_state();
-            st.managed_exec_last_poll_sig.remove(&rec.task_id);
             st.managed_exec_jobs
                 .insert(rec.job_id.clone(), rec.clone());
             st.managed_exec_abort_txs

@@ -547,7 +547,7 @@ use super::*;
                     } else if !is_manager {
                         assert_eq!(act, SwarmStopAdmissionAction::RejectUnauthorized);
                     } else if is_archived_or_closed_or_terminal {
-                        assert_eq!(act, SwarmStopAdmissionAction::RejectTerminal);
+                        assert_eq!(act, SwarmStopAdmissionAction::IdempotentTerminal);
                     } else {
                         assert_eq!(act, SwarmStopAdmissionAction::Allow);
                     }

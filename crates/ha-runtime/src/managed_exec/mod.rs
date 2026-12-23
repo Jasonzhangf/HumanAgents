@@ -17,7 +17,7 @@ use ha_operators::fsm::{
     evaluate_exec_job_access, evaluate_exec_status_poll, evaluate_exec_wait_mode,
     evaluate_managed_exec_delivery, evaluate_managed_exec_transition,
     format_managed_exec_batch_notice, managed_exec_status_zh, validate_managed_exec_timeout_update,
-    AgentErrorCode, ExecJobAccessAction, ExecJobAccessFacts, ExecStatusPollAction,
+    AgentErrorCode, ExecJobAccessAction, ExecJobAccessFacts,
     ExecStatusPollFacts, ExecWaitMode, ExecWaitModeFacts, ManagedExecDeliveryAction,
     ManagedExecDeliveryFacts, DEFAULT_MANAGED_EXEC_COALESCE_WINDOW_MS,
     DEFAULT_MANAGED_EXEC_TIMEOUT_SECS, MAX_MANAGED_EXEC_TIMEOUT_SECS,

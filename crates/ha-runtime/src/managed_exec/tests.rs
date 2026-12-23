@@ -277,8 +277,8 @@ use super::capture::*;
             .await
             .unwrap();
         assert!(
-            !poll2.ok && poll2.output.contains("禁止在同一轮重复调用 exec.status 空转轮询"),
-            "2nd redundant exec.status in same turn while Running must be blocked: {}",
+            poll2.ok,
+            "2nd exec.status in same turn must return snapshot instead of hard-erroring: {}",
             poll2.output
         );
 

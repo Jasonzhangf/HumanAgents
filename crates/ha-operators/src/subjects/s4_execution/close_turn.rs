@@ -52,6 +52,32 @@ struct CloseContractUiRow {
     err_msg: &'static str,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TaskCloseOutcomeAliasRule {
+    raw: &'static str,
+    canonical: &'static str,
+    default_stop_reason: Option<ha_types::CloseStopReason>,
+}
+
+// @table:decisions module=s4_execution object=TaskCloseOutcomeAlias
+const TASK_CLOSE_OUTCOME_ALIAS_TABLE: &[TaskCloseOutcomeAliasRule] = &[
+    TaskCloseOutcomeAliasRule { raw: "succeeded", canonical: "succeeded", default_stop_reason: None },
+    TaskCloseOutcomeAliasRule { raw: "success", canonical: "succeeded", default_stop_reason: None },
+    TaskCloseOutcomeAliasRule { raw: "completed", canonical: "succeeded", default_stop_reason: None },
+    TaskCloseOutcomeAliasRule { raw: "complete", canonical: "succeeded", default_stop_reason: None },
+    TaskCloseOutcomeAliasRule { raw: "done", canonical: "succeeded", default_stop_reason: None },
+    TaskCloseOutcomeAliasRule { raw: "ok", canonical: "succeeded", default_stop_reason: None },
+    TaskCloseOutcomeAliasRule { raw: "stopped", canonical: "stopped", default_stop_reason: None },
+    TaskCloseOutcomeAliasRule { raw: "stop", canonical: "stopped", default_stop_reason: None },
+    TaskCloseOutcomeAliasRule { raw: "cancelled", canonical: "stopped", default_stop_reason: None },
+    TaskCloseOutcomeAliasRule { raw: "canceled", canonical: "stopped", default_stop_reason: None },
+    TaskCloseOutcomeAliasRule { raw: "aborted", canonical: "stopped", default_stop_reason: None },
+    TaskCloseOutcomeAliasRule { raw: "blocked", canonical: "stopped", default_stop_reason: Some(ha_types::CloseStopReason::Blocked) },
+    TaskCloseOutcomeAliasRule { raw: "failed", canonical: "failed", default_stop_reason: None },
+    TaskCloseOutcomeAliasRule { raw: "fail", canonical: "failed", default_stop_reason: None },
+    TaskCloseOutcomeAliasRule { raw: "error", canonical: "failed", default_stop_reason: None },
+];
+
 // @table:decisions module=s4_execution object=CloseTurnUserFacingContractUi
 const USER_FACING_CLOSE_CONTRACT_UI_TABLE: &[CloseContractUiRow] = &[
     CloseContractUiRow {
@@ -85,24 +111,6 @@ const USER_FACING_CLOSE_CONTRACT_UI_TABLE: &[CloseContractUiRow] = &[
         ui_outcome: Some("failed"),
         err_code: AgentErrorCode::InvalidInput,
         err_msg: "",
-    },
-    CloseContractUiRow {
-        verdict: UserFacingCloseContractVerdict::RejectMissingStopReason,
-        ui_outcome: None,
-        err_code: AgentErrorCode::MissingRequiredSummary,
-        err_msg: "顶层任务关闭必须显式传入 `stopReason`（`completed` | `blocked` | `failed` | `cancelled`），说明停止原因是任务完成、受阻还是失败。若需人类拍板/二选一，请改用 `ask.user`。",
-    },
-    CloseContractUiRow {
-        verdict: UserFacingCloseContractVerdict::RejectMissingNextStep,
-        ui_outcome: None,
-        err_code: AgentErrorCode::MissingRequiredSummary,
-        err_msg: "顶层任务关闭必须显式传入非空 `nextStep`，说明下一步行动（如「无需后续动作」或「等待用户确认方案后继续」）。",
-    },
-    CloseContractUiRow {
-        verdict: UserFacingCloseContractVerdict::RejectStopReasonOutcomeMismatch,
-        ui_outcome: None,
-        err_code: AgentErrorCode::InvalidInput,
-        err_msg: "`outcome` 与 `stopReason` 语义冲突：仅 `outcome=\"succeeded\"` 可配 `stopReason=\"completed\"`；若受阻止损请传 `outcome=\"stopped\"` + `stopReason=\"blocked\"`；若需人类二选一请改用 `ask.user`。",
     },
 ];
 
@@ -301,6 +309,18 @@ fn validate_task_close_mode(
     outcome: String,
     req: &CloseTurnRequest<'_>,
 ) -> Result<ValidatedCloseTurnOwnership, KernelError> {
+    let outcome_lower = outcome.trim().to_ascii_lowercase();
+    let alias_row = appsdk_table_engine::find_rule(TASK_CLOSE_OUTCOME_ALIAS_TABLE, |row| {
+        cmp::eq(row.raw, outcome_lower.as_str())
+    })
+    .map_err(|code| {
+        KernelError::Invalid(format!("TASK_CLOSE_OUTCOME_ALIAS_TABLE error: {code}"))
+    })?;
+    let outcome = alias_row
+        .map(|row| row.canonical.to_string())
+        .unwrap_or(outcome);
+    let alias_default_stop_reason = alias_row.and_then(|row| row.default_stop_reason);
+
     let found_outcome = appsdk_table_engine::find_rule(TASK_OUTCOME_CLASSIFICATION_TABLE, |row| {
         cmp::eq(row.outcome, outcome.as_str())
     })
@@ -355,12 +375,13 @@ fn validate_task_close_mode(
     })?;
 
     let parsed_delivery_outcome = parse_close_turn_delivery_outcome(req.raw_delivery_outcome)?;
-    let parsed_stop_reason = parse_close_stop_reason(req.raw_stop_reason)?;
+    let parsed_stop_reason =
+        parse_close_stop_reason(req.raw_stop_reason)?.or(alias_default_stop_reason);
     let next_step =
         parse_gate::first_non_empty(&[req.raw_next_step]).map(ToString::to_string);
     let effective_delivery_outcome = mux::mux2(
         cmp::eq(outcome.as_str(), "succeeded"),
-        parsed_delivery_outcome.or(target.delivery_outcome),
+        parsed_delivery_outcome,
         Some(DeliveryOutcome::Rejected),
     );
     let trimmed_reply = parse_gate::first_non_empty(&[req.user_reply]);
@@ -856,22 +877,15 @@ fn adjudicate_task_close_mode(
             "显式 Agent / CEO 关闭顶层任务（无论 succeeded / stopped / failed）都必须提供完整 userReply，说明做了什么、为什么停止/受阻以及下一步动作；严禁仅传内部 summary 静默关闭。",
         ))
     })?;
-    mux::require(
-        cmp::ne(
-            delivery_verdict,
-            UserFacingTaskCloseDeliveryVerdict::RejectUserReplyOnNonUserFacingTask,
+
+    let v = ValidatedCloseTurnOwnership {
+        user_reply: mux::mux2_owned(is_user_facing_top_level, v.user_reply, None),
+        explicit_user_summary_provided: logic::and(
+            is_user_facing_top_level,
+            v.explicit_user_summary_provided,
         ),
-        "NON_USER_FACING_USER_REPLY",
-    )
-    .map_err(|_| {
-        KernelError::Invalid(format_agent_error(
-            AgentErrorCode::InvalidInput,
-            &format!(
-                "禁止向非用户顶层任务（{}）传递 userReply，避免面向用户的交付正文被写入内部 checkpoint 而用户不可见；如需向用户交付并结束本轮，请直接调用 task.close(taskId=\"\", outcome=\"succeeded\", stopReason=\"completed\", nextStep=\"...\", summary=\"...\", userReply=\"...\") 一次性关闭显式/CEO 主会话（系统会自动级联关闭已交付子任务）；如仅需关闭内部子任务，请不要传 userReply。",
-                target.task_id
-            ),
-        ))
-    })?;
+        ..v
+    };
 
     let contract_verdict = evaluate_user_facing_close_contract(UserFacingCloseContractFacts {
         is_user_facing_top_level,
