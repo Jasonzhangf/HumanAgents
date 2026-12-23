@@ -68,7 +68,9 @@ applyButtonStyle();
 // Backend `/api/system/ui-schema` is the ONLY status/route table source. Until it lands the UI
 // renders an explicit loading state (`resolveStatusMeta` -> `loading`) and no task data is
 // fetched, so no terminal/approval state is ever fabricated from a local default.
-const uiSchemaReady = apiClient.getUiSchema().then((schema) => {
+let uiSchemaSettled = false;
+const uiSchemaLoadPromise = apiClient.getUiSchema().then((schema) => {
+  uiSchemaSettled = true;
   if (!schema?.ok) {
     state.uiSchemaLoadError = 'ui-schema 未返回 ok，状态表未加载';
     return false;
@@ -78,10 +80,35 @@ const uiSchemaReady = apiClient.getUiSchema().then((schema) => {
   if (Array.isArray(schema.projectCenterTabs)) state.projectCenterTabs = schema.projectCenterTabs;
   if (schema.memberBusinessStatuses) state.memberBusinessStatuses = schema.memberBusinessStatuses;
   if (schema.memberRuntimeStatuses) state.memberRuntimeStatuses = schema.memberRuntimeStatuses;
+  state.uiSchemaLoadError = null;
+  if (window.__HA_APP_READY__) {
+    try {
+      appRenderer.schedule(['sidebar', 'main', 'panel'], { immediate: true });
+      if (typeof runtimeSync?.refreshAll === 'function') void runtimeSync.refreshAll();
+    } catch (err) {
+      console.warn('[boot] late ui-schema render failed', err);
+    }
+  }
   return true;
 }).catch((err) => {
+  uiSchemaSettled = true;
   state.uiSchemaLoadError = `ui-schema 加载失败：${String(err?.message || err)}`;
   return false;
+});
+const uiSchemaReady = Promise.race([
+  uiSchemaLoadPromise,
+  new Promise((resolve) => setTimeout(() => {
+    if (!uiSchemaSettled) {
+      state.uiSchemaLoadError = '连接后端超时：加载 ui-schema 超过 4 秒。请检查当前节点/网络，或切换 V2 预览/刷新。';
+    }
+    resolve(false);
+  }, 4000)),
+]).then((ok) => {
+  if (!ok && state.uiSchemaLoadError) {
+    window.__HA_APP_BOOT_ERROR__ = state.uiSchemaLoadError;
+    window.__HA_SHOW_BOOT_BANNER__?.(state.uiSchemaLoadError);
+  }
+  return ok;
 });
 installMobileSelectSheet();
 initOtaUpdater({ buttonEl: document.getElementById('ota-restart-update-btn') });
@@ -368,4 +395,13 @@ ceoFab = initCeoFloatingBall({
   onJumpToCeoSession: focusGlobalCeoSession,
 });
 
-uiSchemaReady.then(() => runtimeSync.start());
+uiSchemaReady.then(() => {
+  try {
+    runtimeSync.start();
+    window.__HA_APP_READY__ = true;
+  } catch (err) {
+    window.__HA_APP_BOOT_ERROR__ = `前端初始化失败：${String(err?.message || err)}`;
+    window.__HA_SHOW_BOOT_BANNER__?.(window.__HA_APP_BOOT_ERROR__);
+    throw err;
+  }
+});

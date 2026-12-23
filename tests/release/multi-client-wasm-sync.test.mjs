@@ -436,7 +436,10 @@ test('Wave 6A parity & mutual V1<->V2 context switch: MCP opt-in picker, Provide
   const v1RuntimeSync = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'operators', 'runtime-sync.js'), 'utf8');
   const v2IndexHtml = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'index.html'), 'utf8');
 
-  assert.match(v1IndexHtml, /data-switch-ui-v2/, 'V1 toolbar must provide V2 preview switch button');
+  const v1UiVersion = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'ui-version.json'), 'utf8')).uiVersion;
+  assert.match(v1IndexHtml, /<a\b[^>]*href="\/v2\/"[^>]*data-switch-ui-v2/, 'V1 toolbar V2 preview switch must be a real /v2/ anchor so it works before JS boot');
+  assert.ok(v1IndexHtml.includes(`/app.js?v=${v1UiVersion}`), 'V1 entry script cache-busting version must match ui-version.json');
+  assert.match(v1IndexHtml, /__HA_APP_READY__/, 'V1 boot guard must wait for runtime start readiness and show a visible failure banner');
   assert.match(v1SettingsEvents, /data-switch-ui-v2/, 'V1 settings-events must navigate to /v2/?project=...&agent=...');
   assert.match(v1RuntimeSync, /params\.get\(['"]project['"]\)/, 'V1 runtime-sync must honor ?project= / ?agent= handoff query params');
   assert.match(v2IndexHtml, /params\.get\(['"]project['"]\)/, 'V2 index.html must honor ?project= / ?agent= handoff query params');

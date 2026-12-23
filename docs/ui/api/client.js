@@ -241,11 +241,20 @@ export function createNodeClient(baseUrl = null, token = null) {
   const req = async (url, options = {}) => {
     const resolvedUrl = buildDaemonUrl(url, baseUrl);
     const tok = token !== null ? String(token || '').trim() : getDaemonToken();
-    const { persistentRead = false, otaProbe = false, ...fetchOptions } = options;
+    const { persistentRead = false, otaProbe = false, timeoutMs: explicitTimeoutMs = 0, ...fetchOptions } = options;
     const method = String(fetchOptions.method || 'GET').toUpperCase();
     const navSignal = (!persistentRead && (method === 'GET' || method === 'HEAD') && !fetchOptions.signal)
       ? getNavigationReadSignal()
       : undefined;
+    const timeoutMs = Number(explicitTimeoutMs) > 0
+      ? Number(explicitTimeoutMs)
+      : ((method === 'GET' || method === 'HEAD') && !fetchOptions.signal && !navSignal ? 12000 : 0);
+    let timeoutController = null;
+    let timeoutTimer = null;
+    if (timeoutMs > 0 && !fetchOptions.signal) {
+      timeoutController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      if (timeoutController) timeoutTimer = setTimeout(() => timeoutController.abort(), timeoutMs);
+    }
     const headers = { ...(fetchOptions.headers || {}) };
     if (typeof fetchOptions.body === 'string' && !headers['content-type'] && !headers['Content-Type']) {
       headers['content-type'] = 'application/json';
@@ -258,12 +267,15 @@ export function createNodeClient(baseUrl = null, token = null) {
       res = await fetch(resolvedUrl, {
         ...fetchOptions,
         ...(navSignal ? { signal: navSignal } : {}),
+        ...(timeoutController ? { signal: timeoutController.signal } : {}),
         headers,
       });
     } catch (err) {
       // A dropped connection during an OTA restart is expected, not a login prompt.
       if (!otaProbe && !isAbortError(err)) reportRemoteAuthFailure({ error: err, url: resolvedUrl });
       throw err;
+    } finally {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
     }
     return parseGuardedApiResponse(res, resolvedUrl, baseUrl === null);
   };
@@ -509,7 +521,7 @@ const API_REST_METHOD_TABLE = [
   ['getAnchorWorkspaces', 'GET', '/api/workspaces', null, NO_FALLBACK, { anchor: true, fetchOpts: { persistentRead: true } }],
   ['getAnchorSnapshot', 'GET', '/api/state/snapshot', ({ sinceVersion } = {}) => ({ sinceVersion }), NO_FALLBACK, { anchor: true }],
   ['getDaemonUpdateStatus', 'GET', '/api/daemon/update/status', null, null, { ota: true, fetchOpts: { persistentRead: true, cache: 'no-store' } }],
-  ['getUiSchema', 'GET', '/api/system/ui-schema', null, null, { fetchOpts: { persistentRead: true } }],
+  ['getUiSchema', 'GET', '/api/system/ui-schema', null, null, { timeoutMs: 5000, fetchOpts: { persistentRead: true, timeoutMs: 5000 } }],
   ['getRuntimeStatus', 'GET', '/api/runtime/status?includeTasks=false'],
   ['getProviders', 'GET', '/api/providers', null, () => ({ pool: [], subagentDefaults: {} }), { fetchOpts: { persistentRead: true } }],
   ['getUsageStats', 'GET', '/api/stats/usage', (params = {}) => params],

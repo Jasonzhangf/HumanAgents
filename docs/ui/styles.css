@@ -4782,6 +4782,7 @@ body.is-col-resizing { cursor: col-resize !important; user-select: none !importa
 
 /* === Clear Visual Separation: Interactive Controls vs. Content Prose === */
 .subtle-btn, #open-context-btn {
+  text-decoration: none;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
   font-size: 11.5px;
   font-weight: 500;
