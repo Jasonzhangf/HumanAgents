@@ -318,10 +318,10 @@ fn read_target(state_dir: &Path) -> Option<QqTarget> {
     if target_id.is_empty() {
         return None;
     }
-    let scope = match v.get("scope").and_then(|s| s.as_str()) {
-        Some("group") => "group".to_string(),
-        _ => "c2c".to_string(),
-    };
+    let scope = ha_operators::qqbot_op::normalize_qq_target_scope(
+        v.get("scope").and_then(|s| s.as_str()),
+    )
+    .to_string();
     Some(QqTarget {
         scope,
         sender_id: v

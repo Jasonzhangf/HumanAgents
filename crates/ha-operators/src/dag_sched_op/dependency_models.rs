@@ -333,3 +333,50 @@ pub const DEPENDENCY_RECOVERY_OWNER_TABLE: &[DependencyRecoveryOwnerRule] = &[
         owner_kind: DependencyRecoveryOwnerKind::TaskOwner,
     },
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DependencyRequirementAliasRule {
+    pub alias: &'static str,
+    pub requirement: ha_types::DependencyRequirement,
+}
+
+// @table:decisions object=DependencyRequirementAlias module=dag_sched_op
+pub const DEPENDENCY_REQUIREMENT_ALIAS_TABLE: &[DependencyRequirementAliasRule] = &[
+    DependencyRequirementAliasRule {
+        alias: "submitted",
+        requirement: ha_types::DependencyRequirement::Submitted,
+    },
+    DependencyRequirementAliasRule {
+        alias: "accepted",
+        requirement: ha_types::DependencyRequirement::Accepted,
+    },
+    DependencyRequirementAliasRule {
+        alias: "verified",
+        requirement: ha_types::DependencyRequirement::Verified,
+    },
+    DependencyRequirementAliasRule {
+        alias: "legacysuccess",
+        requirement: ha_types::DependencyRequirement::LegacySuccess,
+    },
+    DependencyRequirementAliasRule {
+        alias: "legacy_success",
+        requirement: ha_types::DependencyRequirement::LegacySuccess,
+    },
+    DependencyRequirementAliasRule {
+        alias: "succeeded",
+        requirement: ha_types::DependencyRequirement::LegacySuccess,
+    },
+    DependencyRequirementAliasRule {
+        alias: "completed",
+        requirement: ha_types::DependencyRequirement::LegacySuccess,
+    },
+];
+
+pub fn parse_dependency_requirement(raw: &str) -> Option<ha_types::DependencyRequirement> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    appsdk_table_engine::find_rule(DEPENDENCY_REQUIREMENT_ALIAS_TABLE, |rule| {
+        rule.alias == normalized
+    })
+    .expect("DEPENDENCY_REQUIREMENT_ALIAS_TABLE aliases must be unique")
+    .map(|rule| rule.requirement)
+}

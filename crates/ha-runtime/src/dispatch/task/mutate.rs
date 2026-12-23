@@ -685,19 +685,12 @@ fn parse_dependency_requirements_map(
         let s = val
             .as_str()
             .ok_or_else(|| format!("dependencyRequirements.{dep_id} 必须是字符串"))?;
-        let req = match s.trim().to_ascii_lowercase().as_str() {
-            "submitted" => ha_types::DependencyRequirement::Submitted,
-            "accepted" => ha_types::DependencyRequirement::Accepted,
-            "verified" => ha_types::DependencyRequirement::Verified,
-            "legacysuccess" | "legacy_success" | "succeeded" | "completed" => {
-                ha_types::DependencyRequirement::LegacySuccess
-            }
-            other => {
-                return Err(format!(
-                    "dependencyRequirements.{dep_id} 非法值 `{other}`，仅允许 submitted/accepted/verified/legacySuccess"
-                ));
-            }
-        };
+        let normalized = s.trim().to_ascii_lowercase();
+        let req = ha_operators::dag_sched_op::parse_dependency_requirement(&normalized).ok_or_else(|| {
+            format!(
+                "dependencyRequirements.{dep_id} 非法值 `{normalized}`，仅允许 submitted/accepted/verified/legacySuccess"
+            )
+        })?;
         parsed.insert(dep_id.trim().to_string(), req);
     }
     Ok(Some(parsed))
