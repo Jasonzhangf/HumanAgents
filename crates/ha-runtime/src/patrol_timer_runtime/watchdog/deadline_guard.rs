@@ -212,8 +212,28 @@ impl KernelRuntime {
                         .ok()?
                         .with_timezone(&chrono::Utc);
                     let elapsed = now.signed_duration_since(updated).num_seconds().max(0) as u64;
+                    let parent_is_busy = t.parent_task_id.as_deref().is_some_and(|pid| {
+                        st.tasks.get(pid).is_some_and(|parent| {
+                            !parent.archived
+                                && parent.stage != Some(TaskStage::Closed)
+                                && (matches!(
+                                    parent.status,
+                                    TaskStatus::Running
+                                        | TaskStatus::Queued
+                                        | TaskStatus::Blocked
+                                        | TaskStatus::Waiting
+                                ) || parent.stage == Some(TaskStage::WaitingUser)
+                                    || st.active.contains(pid)
+                                    || st.queue.iter().any(|id| id == pid))
+                        })
+                    });
+                    let kind = if parent_is_busy {
+                        DeadlineGuardKind::ReadyForReviewParentBusy
+                    } else {
+                        DeadlineGuardKind::ReadyForReview
+                    };
                     let action = evaluate_deadline_guard(DeadlineGuardFacts {
-                        kind: DeadlineGuardKind::ReadyForReview,
+                        kind,
                         threshold_reached: elapsed >= limit,
                         escalation_stage: 0,
                     });
@@ -359,7 +379,12 @@ impl KernelRuntime {
                     .signed_duration_since(anchor.with_timezone(&chrono::Utc))
                     .num_seconds()
                     .max(0) as u64;
-                let kind = if approval_opt.is_some() {
+                let is_user_root_internal_approval = approval_opt.is_some()
+                    && snap.parent_task_id.is_none()
+                    && snap.creator_id.as_deref() == Some("user");
+                let kind = if is_user_root_internal_approval {
+                    DeadlineGuardKind::RootInternalApprovalWait
+                } else if approval_opt.is_some() {
                     DeadlineGuardKind::InternalApprovalWait
                 } else {
                     DeadlineGuardKind::OrphanedWait
@@ -372,6 +397,7 @@ impl KernelRuntime {
                 if matches!(
                     action,
                     DeadlineGuardAction::FailInternalApprovalTimeout
+                        | DeadlineGuardAction::EscalateInternalApprovalToHuman
                         | DeadlineGuardAction::FailOrphanedWaitTimeout
                 ) {
                     out.push((snap.as_ref().clone(), action, elapsed as i64));
@@ -381,6 +407,73 @@ impl KernelRuntime {
         };
         for (snap, action, elapsed) in candidates {
             let tid = snap.task_id.clone();
+            if action == DeadlineGuardAction::EscalateInternalApprovalToHuman {
+                let Some(mut ap) = snap.pending_approval.clone() else {
+                    continue;
+                };
+                const ESCALATION_PREFIX: &str = "[内部协调超时转人工] ";
+                if !ap.reason.starts_with(ESCALATION_PREFIX) {
+                    ap.reason = format!("{ESCALATION_PREFIX}{}", ap.reason);
+                }
+                ap.requires_human = true;
+                ap.current_approver = "human".to_string();
+                let mut m = BTreeMap::new();
+                m.insert("reason".into(), Value::String(ap.reason.clone()));
+                m.insert("question".into(), Value::String(ap.reason.clone()));
+                m.insert("proxyAgent".into(), Value::String("human".into()));
+                m.insert(
+                    "askedBy".into(),
+                    Value::String(ap.requested_by.clone()),
+                );
+                if let Some(pa) = snap.pending_ask.as_ref() {
+                    if !pa.options.is_empty() {
+                        let opt_vals: Vec<Value> = pa
+                            .options
+                            .iter()
+                            .map(|o| json!({ "label": o.label }))
+                            .collect();
+                        m.insert("options".into(), Value::Array(opt_vals));
+                    }
+                }
+                if let Ok(v) = serde_json::to_value(&ap) {
+                    m.insert("approval".into(), v);
+                }
+                if let Err(err) = self
+                    .store
+                    .append(&self.store.journal_path(&tid), "task.blocked", m)
+                {
+                    eprintln!(
+                        "[ha-runtime][deadline] failed to escalate timed-out root internal approval {tid}: {err}"
+                    );
+                    continue;
+                }
+                if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
+                    self.write_state().tasks.insert(tid.clone(), Arc::new(rebuilt));
+                }
+                let notice = format!(
+                    "任务「{}」（{tid}）的内部协调等待超过 {limit} 秒（实际 {elapsed} 秒）仍未收到回复，已自动转为人类审批，未将根任务判失败。原请示：{}",
+                    snap.title, ap.reason
+                );
+                self.append_chat(
+                    "assistant",
+                    &notice,
+                    snap.agent_key.as_deref(),
+                    Some(&tid),
+                    &[],
+                );
+                self.broadcast_update(
+                    "task.escalation",
+                    json!({
+                        "taskId": tid,
+                        "currentApprover": "human",
+                        "requiresHuman": true,
+                        "internalApprovalTimeoutEscalated": true,
+                        "approvalId": ap.approval_id,
+                    }),
+                );
+                acted.push(tid);
+                continue;
+            }
             let (summary, reason) = match action {
                 DeadlineGuardAction::FailInternalApprovalTimeout => (
                     format!(

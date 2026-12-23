@@ -31,21 +31,35 @@ impl KernelRuntime {
         note: Option<&str>,
         channel: ApprovalChannel,
     ) -> Result<ApprovalResolution, KernelError> {
-        self.resolve_task_approval_with_images(task_id, decision, actor, note, Vec::new(), channel)
-            .await
+        self.resolve_task_approval_decision_with_scope(
+            task_id,
+            decision,
+            actor,
+            note,
+            Vec::new(),
+            channel,
+        )
+        .await
     }
 
-    pub(crate) async fn resolve_task_approval_with_images(
+    pub async fn resolve_task_approval_decision_with_scope(
         self: &Arc<Self>,
         task_id: &str,
         decision: &str,
         actor: &str,
         note: Option<&str>,
-        images: Vec<ImageAttachment>,
+        grant_write_scope: Vec<String>,
         channel: ApprovalChannel,
     ) -> Result<ApprovalResolution, KernelError> {
         self.resolve_task_approval_with_images_and_delivery_id(
-            task_id, decision, actor, note, images, channel, None,
+            task_id,
+            decision,
+            actor,
+            note,
+            Vec::new(),
+            channel,
+            None,
+            grant_write_scope,
         )
         .await
     }
@@ -168,6 +182,7 @@ impl KernelRuntime {
         images: Vec<ImageAttachment>,
         channel: ApprovalChannel,
         delivery_event_id: Option<&str>,
+        grant_write_scope: Vec<String>,
     ) -> Result<ApprovalResolution, KernelError> {
         struct EscalateChainEffect {
             snap: TaskSnapshot,
@@ -195,6 +210,7 @@ impl KernelRuntime {
             approve_note: String,
             human_raw_note: Option<String>,
             granted_outside_path: Option<String>,
+            updated_write_scope: Option<Vec<String>>,
             auto_completed_closed: Option<TaskSnapshot>,
         }
         enum JournalCommitEffect {
@@ -251,6 +267,7 @@ impl KernelRuntime {
                         channel,
                         delivery_event_id: delivery_event_id.map(ToString::to_string),
                         is_fake_provider: self.config.provider_mode == "fake",
+                        grant_write_scope,
                     })),
                 )
                 .map_err(KernelError::Invalid)?;
@@ -361,6 +378,7 @@ impl KernelRuntime {
                     approve_source,
                     human_raw_note,
                     granted_outside_path,
+                    updated_write_scope,
                     resolved_event_data,
                     auto_complete_fake_summary,
                     executor_handoff,
@@ -377,6 +395,14 @@ impl KernelRuntime {
                         delivery_event_id,
                     )?;
                     journal.append(&journal_path, "task.approval_resolved", resolved_event_data)?;
+                    if let Some(ref merged_scope) = updated_write_scope {
+                        let scope_fields = BTreeMap::from([
+                            ("writeScope".into(), json!(merged_scope)),
+                            ("updatedBy".into(), json!(actor_label)),
+                            ("writeScopeGrantedByApproval".into(), json!(true)),
+                        ]);
+                        journal.append(&journal_path, "task.updated", scope_fields)?;
+                    }
 
                     if let Some(summary) = auto_complete_fake_summary {
                         commit_checkpoint(
@@ -414,6 +440,7 @@ impl KernelRuntime {
                                 approve_note,
                                 human_raw_note,
                                 granted_outside_path,
+                                updated_write_scope,
                                 auto_completed_closed: Some(closed),
                             },
                         )))
@@ -433,6 +460,7 @@ impl KernelRuntime {
                                 approve_note,
                                 human_raw_note,
                                 granted_outside_path,
+                                updated_write_scope,
                                 auto_completed_closed: None,
                             },
                         )))
@@ -470,6 +498,7 @@ impl KernelRuntime {
                 } else if wake_internal_approver {
                     self.wake_manager_for_approval_triage(
                         &snap,
+                        &next_approval.approval_id,
                         &next_approval.current_approver,
                         &actor_label,
                         &reason,
@@ -559,6 +588,7 @@ impl KernelRuntime {
                     approve_note,
                     human_raw_note,
                     granted_outside_path,
+                    updated_write_scope,
                     auto_completed_closed,
                 } = *eff;
                 if let (Some(pid), Some(gp)) =
@@ -589,10 +619,11 @@ impl KernelRuntime {
                         .insert(task_id.to_string(), Arc::new(closed.clone()));
                     self.dispatch_table_driven_outcome_notification(&closed);
                     self.ensure_ready_for_review_continuation(&closed);
-                    self.broadcast_update(
-                        "task.updated",
-                        json!({ "taskId": task_id, "decision": "approved" }),
-                    );
+                    let mut payload = json!({ "taskId": task_id, "decision": "approved" });
+                    if let Some(ref merged_scope) = updated_write_scope {
+                        payload["writeScope"] = json!(merged_scope);
+                    }
+                    self.broadcast_update("task.updated", payload);
                     self.notify_dag_reevaluation(task_id, "approval_approved");
                     let _ = self.wake_dependency_dependents(task_id);
                     if let Some(pid) = closed.parent_task_id.as_deref() {
@@ -604,10 +635,11 @@ impl KernelRuntime {
                         self.write_state().tasks.insert(task_id.to_string(), Arc::new(rebuilt));
                     }
                     self.enqueue(task_id)?;
-                    self.broadcast_update(
-                        "task.updated",
-                        json!({ "taskId": task_id, "decision": "approved" }),
-                    );
+                    let mut payload = json!({ "taskId": task_id, "decision": "approved" });
+                    if let Some(ref merged_scope) = updated_write_scope {
+                        payload["writeScope"] = json!(merged_scope);
+                    }
+                    self.broadcast_update("task.updated", payload);
                 }
                 ApprovalOutcome::Approved
             }

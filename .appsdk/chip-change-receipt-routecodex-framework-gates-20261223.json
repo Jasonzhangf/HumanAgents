@@ -1,0 +1,74 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/fix-routecodex-gates-20261223",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1223-ROUTECODEX-FRAMEWORK-GATES",
+  "root_cause_layer": "fsm_transition",
+  "covered_files": [
+    "appsdk/chip-change-receipt-routecodex-framework-gates-20261223.json",
+    "crates/ha-config/src/op_contract_table.rs",
+    "crates/ha-operators/src/fsm/deadline_guard_op.rs",
+    "crates/ha-operators/src/fsm/turn_tool_policy_op.rs",
+    "crates/ha-operators/src/subjects/s6_escalation_intake/approval_resolution.rs",
+    "crates/ha-operators/tests/routecodex_framework_gates_whitebox.rs",
+    "crates/ha-runtime/src/dispatch/escalation_comm.rs",
+    "crates/ha-runtime/src/escalation/approval.rs",
+    "crates/ha-runtime/src/escalation/escalate_flow.rs",
+    "crates/ha-runtime/src/intake.rs",
+    "crates/ha-runtime/src/patrol_timer_runtime/watchdog/deadline_guard.rs",
+    "crates/ha-runtime/tests/routecodex_framework_gates_blackbox.rs",
+    "crates/ha-store/src/snapshot.rs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/fix-routecodex-gates-target cargo test --offline -p ha-operators --test routecodex_framework_gates_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": " scope\n   --> crates/ha-operators/tests/routecodex_framework_gates_whitebox.rs:150:38\n    |\n150 |             kind: DeadlineGuardKind::RootInternalApprovalWait,\n    |                                      ^^^^^^^^^^^^^^^^^^^^^^^^ variant, associated function, or constant not found in `DeadlineGuardKind`\n    |\nhelp: there is a variant with a similar name\n    |\n150 -             kind: DeadlineGuardKind::RootInternalApprovalWait,\n150 +             kind: DeadlineGuardKind::InternalApprovalWait,\n    |\n\nerror[E0599]: no variant, associated function, or constant named `EscalateInternalApprovalToHuman` found for enum `DeadlineGuardAction` in the current scope\n   --> crates/ha-operators/tests/routecodex_framework_gates_whitebox.rs:154:30\n    |\n154 |         DeadlineGuardAction::EscalateInternalApprovalToHuman\n    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ variant, associated function, or constant not found in `DeadlineGuardAction`\n\nSome errors have detailed explanations: E0026, E0277, E0560, E0599.\nFor more information about an error, try `rustc --explain E0026`.\nerror: could not compile `ha-operators` (test \"routecodex_framework_gates_whitebox\") due to 9 previous errors\n",
+    "ran_at": "2026-12-23T13:35:15Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/fix-routecodex-gates-target cargo test --offline -p ha-runtime --test routecodex_framework_gates_blackbox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "d)]`) on by default\n\nwarning: methods `record_task_input` and `wake_task_with_input_with_source` are never used\n   --> crates/ha-runtime/src/task_lifecycle/transitions.rs:225:19\n    |\n 32 | impl KernelRuntime {\n    | ------------------ methods in this implementation\n...\n225 |     pub(crate) fn record_task_input(\n    |                   ^^^^^^^^^^^^^^^^^\n...\n367 |     pub(crate) fn wake_task_with_input_with_source(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 2 warnings\nerror[E0624]: method `write_state` is private\n   --> crates/ha-runtime/tests/routecodex_framework_gates_blackbox.rs:196:25\n    |\n196 |         let mut st = rt.write_state();\n    |                         ^^^^^^^^^^^ private method\n    |\n   ::: crates/ha-runtime/src/lib.rs:532:5\n    |\n532 |     pub(crate) fn write_state(&self) -> std::sync::RwLockWriteGuard<'_, RuntimeState> {\n    |     --------------------------------------------------------------------------------- private method defined here\n\nFor more information about this error, try `rustc --explain E0624`.\nerror: could not compile `ha-runtime` (test \"routecodex_framework_gates_blackbox\") due to 1 previous error\n",
+    "ran_at": "2026-12-23T13:35:48Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/fix-routecodex-gates-target cargo test --offline -p ha-operators --test routecodex_framework_gates_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest deadline_guard_protects_rfr_with_busy_parent_and_escalates_root_internal_approval ... ok\ntest unknown_prefixed_tool_returns_input_error_with_suggestion_not_perm_denied ... ok\ntest approval_resolution_merges_grant_write_scope_and_rejects_readonly_roles ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s\n     Running tests/routecodex_framework_gates_whitebox.rs (/Volumes/extension/tmp/humanagent/fix-routecodex-gates-target/debug/deps/routecodex_framework_gates_whitebox-3f6e2b22c2f625d3)\n",
+    "ran_at": "2026-12-23T13:46:52Z"
+  },
+  "blackbox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/fix-routecodex-gates-target cargo test --offline -p ha-runtime --test routecodex_framework_gates_blackbox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 3 tests\ntest root_ask_agent_delivers_to_busy_ceo_and_escalates_to_human_on_timeout ... ok\ntest approval_approve_grant_write_scope_persists_and_survives_rebuild ... ok\ntest ready_for_review_child_waits_while_parent_is_blocked_then_times_out_after_parent_closes ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s\n\n",
+    "stderr_tail": "h.rs:390:19\n    |\n116 | impl KernelRuntime {\n    | ------------------ associated function in this implementation\n...\n390 |     pub(crate) fn is_provider_circuit_open_in_state(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: methods `record_task_input` and `wake_task_with_input_with_source` are never used\n   --> crates/ha-runtime/src/task_lifecycle/transitions.rs:225:19\n    |\n 32 | impl KernelRuntime {\n    | ------------------ methods in this implementation\n...\n225 |     pub(crate) fn record_task_input(\n    |                   ^^^^^^^^^^^^^^^^^\n...\n367 |     pub(crate) fn wake_task_with_input_with_source(\n    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nwarning: `ha-runtime` (lib) generated 2 warnings\n   Compiling ha-runtime v0.1.0 (/Volumes/extension/worktrees/humanagent/fix-routecodex-gates-20261223/crates/ha-runtime)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.82s\n     Running tests/routecodex_framework_gates_blackbox.rs (/Volumes/extension/tmp/humanagent/fix-routecodex-gates-target/debug/deps/routecodex_framework_gates_blackbox-6240bf21f0cf50b9)\n",
+    "ran_at": "2026-12-23T13:46:56Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 650,
+    "circuits": 143,
+    "chips": 309,
+    "registered_chips": 149,
+    "circuit_pure_files": 156,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 233,
+    "sealed_refs": 8,
+    "indexed_files": 279,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T13:47:00Z",
+  "bug_bound_at": "2026-12-23T13:35:48Z",
+  "verified_at": "2026-12-23T13:47:00Z"
+}

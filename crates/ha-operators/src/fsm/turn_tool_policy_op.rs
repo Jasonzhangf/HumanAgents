@@ -299,6 +299,29 @@ pub fn unwrap_meta_tool_call(call: &ToolCall) -> Result<ToolCall, ToolResult> {
     crate::tool_ops::vdag_op::lower_high_density_tool_call(&unwrapped)
 }
 
+fn suggest_allowed_tool_for_unknown<'a>(
+    raw_name: &str,
+    allowed_names: &[&'a str],
+) -> Option<&'a str> {
+    let stripped = raw_name
+        .split_once('.')
+        .map(|(_, rest)| rest)
+        .filter(|rest| !rest.is_empty());
+    let normalized_full = raw_name.replace('_', ".");
+    let normalized_stripped = stripped.map(|s| s.replace('_', "."));
+    let candidates: Vec<&str> = [
+        stripped,
+        Some(normalized_full.as_str()),
+        normalized_stripped.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    candidates
+        .into_iter()
+        .find_map(|cand| allowed_names.iter().copied().find(|allowed| *allowed == cand))
+}
+
 /// Pure runtime tool-call authorization executed BEFORE parallel/sequential batch planning.
 pub fn authorize_turn_tool_calls(
     tool_calls: &[ToolCall],
@@ -314,6 +337,7 @@ pub fn authorize_turn_tool_calls(
                 design: bool,
                 writer: bool,
                 in_scope: bool,
+                known_tool: bool,
                 listed: bool,
                 excluded: bool,
                 requires_ceo: bool,
@@ -325,6 +349,7 @@ pub fn authorize_turn_tool_calls(
             #[derive(Clone, Copy, PartialEq, Eq)]
             enum Action {
                 Scope,
+                UnknownTool,
                 BusyRouterDenyWrite,
                 HighRiskSurface,
                 Role,
@@ -332,6 +357,7 @@ pub fn authorize_turn_tool_calls(
             }
             const AUTH: &[(fn(&Facts) -> bool, Action)] = &[
                 (|f| f.design && f.writer && !f.in_scope, Action::Scope),
+                (|f| !f.known_tool, Action::UnknownTool),
                 (
                     |f| f.forbid_high_risk_writes && f.excluded && f.file_writer,
                     Action::BusyRouterDenyWrite,
@@ -359,6 +385,7 @@ pub fn authorize_turn_tool_calls(
                 .copied()
                 .find(|tp| crate::review_op::path_is_high_risk_review_surface(tp));
             let target = high_risk_target.unwrap_or(target);
+            let listed = policy.allowed_names.contains(&call.name.as_str());
             let facts = Facts {
                 design: policy.is_design_agent,
                 writer: contract.is_some_and(|row| {
@@ -367,7 +394,8 @@ pub fn authorize_turn_tool_calls(
                         && row.roles.contains(RoleSurfaceMask::DESIGN_AUTHOR)
                 }),
                 in_scope,
-                listed: policy.allowed_names.contains(&call.name.as_str()),
+                known_tool: contract.is_some() || listed,
+                listed,
                 excluded: policy.denied_names.contains(&call.name.as_str()),
                 requires_ceo: contract.is_some_and(|r| r.requires_active_ceo_node),
                 allow_ask_user: policy.allow_ask_user,
@@ -402,6 +430,25 @@ pub fn authorize_turn_tool_calls(
                                 call.name, write_scope
                             ),
                         )
+                    })
+                })
+                .or_else(|| {
+                    (action == Action::UnknownTool).then(|| {
+                        let msg = suggest_allowed_tool_for_unknown(&call.name, &policy.allowed_names)
+                            .map(|suggested| {
+                                format!(
+                                    "未找到工具 `{}`（请勿拼接分组前缀；当前角色已开放 `{}`，请直接调用 `{}`）",
+                                    call.name, suggested, suggested
+                                )
+                            })
+                            .unwrap_or_else(|| {
+                                format!(
+                                    "未找到工具 `{}`（该工具名不存在，并非角色权限拒绝）；请用 `tool.help` 核对工具名；当前可用工具示例：{:?}",
+                                    call.name,
+                                    &policy.allowed_names[..policy.allowed_names.len().min(16)]
+                                )
+                            });
+                        format_agent_error(AgentErrorCode::InvalidInput, &msg)
                     })
                 })
                 .or_else(|| {
