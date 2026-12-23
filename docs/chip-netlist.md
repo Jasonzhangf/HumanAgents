@@ -1,6 +1,6 @@
 # Schematic Circuit Netlist
 
-- Repo: `/Volumes/extension/worktrees/humanagent/step2-watchdog-ablation-20261223`  |  Circuits: 143  |  Chips: 309  |  Objects: 32  |  Transitions: 302  |  Permissions: 225  |  Sealed refs: 8  |  Topology errors: 0
+- Repo: .
 
 ## Circuit Schematic Table
 
