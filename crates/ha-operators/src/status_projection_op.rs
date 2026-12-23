@@ -26,6 +26,43 @@ pub struct RegistryStatusSummary {
 /// executing an active inference turn (`actively_reasoning_count > 0`). Delegating a task
 /// or holding open tickets/waiting tasks NEVER makes an agent `Busy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ImplicitSubagentSlotRule {
+    is_auditor: Option<bool>,
+    is_reviewer: Option<bool>,
+    excluded_from_implicit_slot: bool,
+}
+
+// @table:decisions object=ImplicitSubagentSlot module=status-projection
+const IMPLICIT_SUBAGENT_SLOT_TABLE: &[ImplicitSubagentSlotRule] = &[
+    ImplicitSubagentSlotRule {
+        is_auditor: Some(true),
+        is_reviewer: None,
+        excluded_from_implicit_slot: true,
+    },
+    ImplicitSubagentSlotRule {
+        is_auditor: Some(false),
+        is_reviewer: Some(true),
+        excluded_from_implicit_slot: false,
+    },
+    ImplicitSubagentSlotRule {
+        is_auditor: Some(false),
+        is_reviewer: Some(false),
+        excluded_from_implicit_slot: false,
+    },
+];
+
+fn is_excluded_from_implicit_slot(is_auditor: bool, is_reviewer: bool) -> bool {
+    appsdk_table_engine::find_rule(IMPLICIT_SUBAGENT_SLOT_TABLE, |r| {
+        r.is_auditor.is_none_or(|v| v == is_auditor)
+            && r.is_reviewer.is_none_or(|v| v == is_reviewer)
+    })
+    .ok()
+    .flatten()
+    .map(|r| r.excluded_from_implicit_slot)
+    .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentRuntimeStatusRule {
     pub agent_live: bool,
     pub has_active_inference: bool,
@@ -654,13 +691,14 @@ pub fn project_authoritative_status_snapshot_with_active(
         let task_role =
             shared_actor_role_identity(&agent_key, t.subagent_role, t.is_design_member());
         let is_explicit_or_ceo = agent_role.is_explicit || agent_role.is_ceo;
-        let is_independent_audit = task_role.is_reviewer || task_role.is_auditor;
+        let excluded_from_implicit =
+            is_excluded_from_implicit_slot(task_role.is_auditor, task_role.is_reviewer);
         let is_actively_reasoning = active_task_ids.contains(&t.task_id);
         let delegated_explicit_not_reasoning = is_explicit_or_ceo
             && parents_with_open_child.contains(t.task_id.as_str())
             && !is_actively_reasoning;
 
-        let counts_as_live = if agent_role.is_implicit && is_independent_audit
+        let counts_as_live = if agent_role.is_implicit && excluded_from_implicit
         {
             false
         } else {
@@ -712,7 +750,7 @@ pub fn project_authoritative_status_snapshot_with_active(
         }
 
         let is_non_terminal_implicit_runtime = agent_role.is_implicit
-            && !is_independent_audit
+            && !excluded_from_implicit
             && !t.status.is_terminal();
         if is_non_terminal_implicit_runtime {
             let a = agent_map.entry(agent_key.clone()).or_default();
@@ -1750,6 +1788,58 @@ mod tests {
         assert_eq!(imp.waiting_count, 0);
         assert_eq!(imp.runtime_status, "busy");
         assert_eq!(snap.global.live_count, 1);
+    }
+
+    #[test]
+    fn implicit_reviewer_subagent_is_included_in_active_and_live_counts_while_auditor_stays_separate() {
+        let mk = |id: &str, role: Option<&str>, status: &str, parent: Option<&str>| -> TaskSnapshot {
+            let mut val = serde_json::json!({
+                "taskId": id,
+                "title": id,
+                "directive": "test",
+                "projectId": "demo",
+                "agentKey": "demo:implicit",
+                "ownerEpoch": 1,
+                "status": status,
+                "createdAt": "2026-12-23T03:00:00Z",
+                "updatedAt": "2026-12-23T03:01:00Z"
+            });
+            if let Some(r) = role {
+                val["subagentRole"] = serde_json::json!(r);
+            }
+            if let Some(p) = parent {
+                val["parentTaskId"] = serde_json::json!(p);
+            }
+            serde_json::from_value(val).unwrap()
+        };
+        let lead = mk("t-lead", None, "waiting", None);
+        let rev_run = mk("t-rev-run", Some("reviewer"), "running", Some("t-lead"));
+        let rev_blk = mk("t-rev-blk", Some("reviewer"), "blocked", Some("t-lead"));
+        let aud_run = mk("t-aud-run", Some("auditor"), "running", Some("t-lead"));
+        let snap = project_authoritative_status_snapshot_with_active(
+            &[lead, rev_run, rev_blk, aud_run],
+            &HashSet::from(["demo".into()]),
+            &HashSet::from(["demo:implicit".into()]),
+            &HashSet::from(["t-rev-run".into(), "t-aud-run".into()]),
+            1,
+        );
+        let imp = &snap.agents["demo:implicit"];
+        assert!(
+            imp.active_task_ids.contains(&"t-rev-run".to_string()),
+            "running reviewer subagent must appear in :implicit active_task_ids, got {:?}",
+            imp.active_task_ids
+        );
+        assert!(
+            imp.active_task_ids.contains(&"t-rev-blk".to_string()),
+            "blocked reviewer subagent must appear in :implicit active_task_ids, got {:?}",
+            imp.active_task_ids
+        );
+        assert!(
+            !imp.active_task_ids.contains(&"t-aud-run".to_string()) || imp.live_count == 1,
+            "auditor subagent must stay excluded from :implicit live count (expected live_count=1, got {})",
+            imp.live_count
+        );
+        assert_eq!(imp.live_count, 1, "only running reviewer should count as live on :implicit (auditor excluded)");
     }
 
     #[test]

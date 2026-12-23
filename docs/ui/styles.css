@@ -248,6 +248,12 @@ body {
 .agent-row-wrap > .agent-row { flex: 1; min-width: 0; }
 .implicit-rt-row-wrap { display: flex; align-items: center; gap: 4px; width: 100%; }
 .implicit-rt-row-wrap > .implicit-rt-row { flex: 1; min-width: 0; }
+.implicit-rt-row-wrap.is-subagent {
+  position: relative;
+  padding-left: 12px;
+  border-left: 1px solid rgba(255, 255, 255, 0.14);
+  margin-left: 6px;
+}
 .rt-stop-btn {
   flex-shrink: 0;
   padding: 2px 6px;
@@ -11038,6 +11044,11 @@ details.live-zone[open] .live-zone-fold-hint {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  max-height: 248px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+  scrollbar-width: thin;
 }
 .v1-task-tree-node {
   display: flex;

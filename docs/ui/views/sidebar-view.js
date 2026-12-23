@@ -184,7 +184,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
           const isAuditor = isAuditorRole(a);
           const isTechMaster = isTechMasterRole(a);
           const agentStatus = selectAgentStatus(snap, a);
-          const isIndependentAuditRole = (rt) => rt?.subagentRole === 'auditor' || rt?.subagentRole === 'reviewer';
+          const isExcludedAuditorRole = (rt) => rt?.subagentRole === 'auditor';
           const projAuditorTasks = isAuditor
             ? (snap.projectTasks.get(p.id) || [])
                 .filter((t) => {
@@ -212,7 +212,7 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
           const liveAuditorTasks = projAuditorTasks.filter((t) => isTaskLive(t));
           const liveTechMasterTasks = projTechMasterTasks.filter((t) => isTaskLive(t));
           const liveAgentTasks = isImplicit
-            ? agentStatus.activeTasks.filter((rt) => !isIndependentAuditRole(rt))
+            ? agentStatus.activeTasks.filter((rt) => !isExcludedAuditorRole(rt))
             : (isAuditor ? liveAuditorTasks : agentStatus.activeTasks);
           const liveRtCount = (isImplicit || isAuditor) ? liveAgentTasks.length : agentStatus.liveCount;
           const alwaysVisible = isUserFacingAgent(a);
@@ -228,9 +228,40 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
           // without local role-specific busy overrides.
           const rtStatus = agentStatus.runtimeStatus;
           const statusLabel = agentStatus.shortLabel;
+          // Implicit Orchestrator orders live tasks in parent->child tree order (cycle-guarded).
+          const orderedImplicitTasks = (() => {
+            if (!isImplicit || liveAgentTasks.length === 0) return liveAgentTasks;
+            const byId = new Map(liveAgentTasks.map((t) => [t.taskId, t]));
+            const kidsMap = new Map();
+            for (const t of liveAgentTasks) {
+              const pid = t.parentTaskId && t.parentTaskId !== t.taskId && byId.has(t.parentTaskId) ? t.parentTaskId : '';
+              if (!pid) continue;
+              if (!kidsMap.has(pid)) kidsMap.set(pid, []);
+              kidsMap.get(pid).push(t);
+            }
+            const visited = new Set();
+            const out = [];
+            const visit = (t, parentId = '') => {
+              if (!t || visited.has(t.taskId)) return;
+              visited.add(t.taskId);
+              out.push({ task: t, parentId });
+              for (const k of kidsMap.get(t.taskId) || []) {
+                visit(k, t.taskId);
+              }
+            };
+            for (const t of liveAgentTasks) {
+              if (!t.parentTaskId || t.parentTaskId === t.taskId || !byId.has(t.parentTaskId)) {
+                visit(t, '');
+              }
+            }
+            for (const t of liveAgentTasks) {
+              visit(t, '');
+            }
+            return out;
+          })();
           // Implicit Orchestrator and Project Auditor render concurrent runtime / audit branches under their row.
-          const nestedRts = (isImplicit && liveAgentTasks.length > 0)
-            ? `<div class="implicit-rt-list">${liveAgentTasks.map((rt) => {
+          const nestedRts = (isImplicit && orderedImplicitTasks.length > 0)
+            ? `<div class="implicit-rt-list">${orderedImplicitTasks.map(({ task: rt, parentId }) => {
                 const rtAct = state.viewMode === 'agent' && state.agentKey === a.key && state.selectedTaskId === rt.taskId;
                 const isRunning = isTaskRunning(rt);
                 const isWaiting = isTaskWaitingOrBlocked(rt);
@@ -246,7 +277,9 @@ export function renderProjectCard(scopeType, p, statusSnap, wsMeta = null) {
                 const jumpApprovalBtn = reviewOwnerWait
                   ? `<button type="button" class="subtle-btn" data-select-agent="${esc(reviewOwnerWait.ownerKey)}" data-proj-id="${esc(reviewOwnerWait.ownerProjId)}" data-scope-type="${esc(reviewOwnerWait.ownerScopeType)}" title="前往 ${esc(reviewOwnerWait.ownerLabel)} 处理审批 ${esc(reviewOwnerWait.approvalId)}" style="font-size:10px;padding:1px 5px;flex-shrink:0;">去审批 ›</button>`
                   : '';
-                return `<div class="implicit-rt-row-wrap">
+                const subCls = parentId ? ' is-subagent' : '';
+                const parentAttr = parentId ? ` data-parent-task-id="${esc(parentId)}"` : '';
+                return `<div class="implicit-rt-row-wrap${subCls}"${parentAttr}>
                   <button type="button" class="implicit-rt-row ${rtAct ? 'active' : ''}" data-jump-implicit-runtime="${esc(rt.taskId)}" data-agent-key="${esc(a.key)}" data-proj-id="${esc(p.id)}" data-scope-type="${scopeType}" title="${esc(rt.title)} — ${esc(briefRaw)}">
                     <div class="implicit-rt-main">
                       <span class="${dotCls}"></span>
