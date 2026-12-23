@@ -3,14 +3,16 @@
 
 use appsdk_table_engine::find_rule;
 use ha_types::{
-    AgentNode, AgentRuntimeStatus, ConsoleAgentRole, MessageRole, PatrolScheduleKind, SubagentRole,
+    AgentNode, AgentRuntimeStatus, ConsoleAgentRole, ManagedExecKind, ManagedExecStatus, MessageRole,
+    PatrolScheduleKind, SubagentRole,
 };
 use crate::cluster_op::ClusterNodeRole;
 use crate::browser_bridge_op::{
     BrowserControlMode, BrowserTakeoverIntentAction, GateAction, RemoteWindowInputGateMode,
 };
 use crate::fsm::{
-    AgentSessionTaskScopeMode, ClusterRoleState, CrossMachineTicketOp, HotOverrideKind,
+    AgentSessionTaskScopeMode, ClusterRoleState, CrossMachineTicketOp, EvolutionStatus,
+    HotOverrideKind,
 };
 use crate::subjects::s9_edge_channels::{BrowserControlPlanMode, BrowserTakeoverPlanAction};
 use crate::subjects::s7_stall_deadlock_plan::HumanTimeoutEscalationStage;
@@ -1074,4 +1076,73 @@ pub fn browser_control_plan_mode_for_mode(mode: BrowserControlMode) -> BrowserCo
         .expect("BROWSER_CONTROL_PLAN_MODE_TABLE modes must be unique")
         .expect("BROWSER_CONTROL_PLAN_MODE_TABLE covers every browser control mode")
         .plan_mode
+}
+
+struct ManagedExecStatusLabelRule {
+    status: ManagedExecStatus,
+    label: &'static str,
+}
+
+// @table:decisions object=ManagedExecStatusLabelRule module=managed_exec_fsm_op
+const MANAGED_EXEC_STATUS_LABEL_TABLE: &[ManagedExecStatusLabelRule] = &[
+    ManagedExecStatusLabelRule { status: ManagedExecStatus::Running, label: "运行中" },
+    ManagedExecStatusLabelRule { status: ManagedExecStatus::Succeeded, label: "成功" },
+    ManagedExecStatusLabelRule { status: ManagedExecStatus::Failed, label: "失败" },
+    ManagedExecStatusLabelRule { status: ManagedExecStatus::TimedOut, label: "超时" },
+    ManagedExecStatusLabelRule { status: ManagedExecStatus::Cancelled, label: "已取消" },
+    ManagedExecStatusLabelRule {
+        status: ManagedExecStatus::InterruptedByRestart,
+        label: "因服务重启中断",
+    },
+];
+
+pub fn managed_exec_status_zh(status: ManagedExecStatus) -> &'static str {
+    appsdk_table_engine::find_rule(MANAGED_EXEC_STATUS_LABEL_TABLE, |rule| rule.status == status)
+        .expect("MANAGED_EXEC_STATUS_LABEL_TABLE statuses must be unique")
+        .expect("MANAGED_EXEC_STATUS_LABEL_TABLE covers every managed exec status")
+        .label
+}
+
+struct ManagedExecKindLabelRule {
+    kind: ManagedExecKind,
+    template: &'static str,
+}
+
+// @table:decisions object=ManagedExecKindLabelRule module=managed_exec_fsm_op
+const MANAGED_EXEC_KIND_LABEL_TABLE: &[ManagedExecKindLabelRule] = &[
+    ManagedExecKindLabelRule { kind: ManagedExecKind::LocalShell, template: "local_shell" },
+    ManagedExecKindLabelRule {
+        kind: ManagedExecKind::RemoteExec,
+        template: "remote_exec({device})",
+    },
+];
+
+pub fn managed_exec_kind_label(kind: ManagedExecKind, device: Option<&str>) -> String {
+    let template = appsdk_table_engine::find_rule(MANAGED_EXEC_KIND_LABEL_TABLE, |rule| {
+        rule.kind == kind
+    })
+    .expect("MANAGED_EXEC_KIND_LABEL_TABLE kinds must be unique")
+    .expect("MANAGED_EXEC_KIND_LABEL_TABLE covers every managed exec kind")
+    .template;
+    template.replace("{device}", device.unwrap_or("unknown"))
+}
+
+struct EvolutionStatusLabelRule {
+    status: EvolutionStatus,
+    label: &'static str,
+}
+
+// @table:decisions object=EvolutionStatusLabelRule module=tech_master_evolution_fsm_op
+const EVOLUTION_STATUS_LABEL_TABLE: &[EvolutionStatusLabelRule] = &[
+    EvolutionStatusLabelRule { status: EvolutionStatus::Base, label: "base" },
+    EvolutionStatusLabelRule { status: EvolutionStatus::Confirmed, label: "confirmed" },
+    EvolutionStatusLabelRule { status: EvolutionStatus::Verifying, label: "verifying" },
+    EvolutionStatusLabelRule { status: EvolutionStatus::RolledBack, label: "rolled_back" },
+];
+
+pub fn evolution_status_label(status: EvolutionStatus) -> &'static str {
+    appsdk_table_engine::find_rule(EVOLUTION_STATUS_LABEL_TABLE, |rule| rule.status == status)
+        .expect("EVOLUTION_STATUS_LABEL_TABLE statuses must be unique")
+        .expect("EVOLUTION_STATUS_LABEL_TABLE covers every evolution status")
+        .label
 }

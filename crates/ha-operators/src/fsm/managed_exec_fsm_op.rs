@@ -5,7 +5,9 @@
 //! state transitions (`MANAGED_EXEC_TRANSITION_TABLE`), 30-second batch-coalescing & interrupt
 //! task-wake routing (`MANAGED_EXEC_DELIVERY_TABLE`), and deterministic `deliveryEventId` formatting.
 
-use ha_types::{ManagedExecJobRecord, ManagedExecKind, ManagedExecStatus, ManagedExecWakePolicy};
+use ha_types::{ManagedExecJobRecord, ManagedExecStatus, ManagedExecWakePolicy};
+#[cfg(test)]
+use ha_types::ManagedExecKind;
 use pipeline_runtime::operators::parse_gate;
 
 pub const DEFAULT_EXEC_SYNC_GRACE_MS: u64 = 5_000;
@@ -681,54 +683,7 @@ pub fn parse_managed_exec_wake_policy(
     }
 }
 
-struct ManagedExecStatusLabelRule {
-    status: ManagedExecStatus,
-    label: &'static str,
-}
-
-// @table:decisions object=ManagedExecStatusLabelRule module=managed_exec_fsm_op
-const MANAGED_EXEC_STATUS_LABEL_TABLE: &[ManagedExecStatusLabelRule] = &[
-    ManagedExecStatusLabelRule { status: ManagedExecStatus::Running, label: "运行中" },
-    ManagedExecStatusLabelRule { status: ManagedExecStatus::Succeeded, label: "成功" },
-    ManagedExecStatusLabelRule { status: ManagedExecStatus::Failed, label: "失败" },
-    ManagedExecStatusLabelRule { status: ManagedExecStatus::TimedOut, label: "超时" },
-    ManagedExecStatusLabelRule { status: ManagedExecStatus::Cancelled, label: "已取消" },
-    ManagedExecStatusLabelRule {
-        status: ManagedExecStatus::InterruptedByRestart,
-        label: "因服务重启中断",
-    },
-];
-
-pub fn managed_exec_status_zh(status: ManagedExecStatus) -> &'static str {
-    appsdk_table_engine::find_rule(MANAGED_EXEC_STATUS_LABEL_TABLE, |rule| rule.status == status)
-        .expect("MANAGED_EXEC_STATUS_LABEL_TABLE statuses must be unique")
-        .expect("MANAGED_EXEC_STATUS_LABEL_TABLE covers every managed exec status")
-        .label
-}
-
-struct ManagedExecKindLabelRule {
-    kind: ManagedExecKind,
-    template: &'static str,
-}
-
-// @table:decisions object=ManagedExecKindLabelRule module=managed_exec_fsm_op
-const MANAGED_EXEC_KIND_LABEL_TABLE: &[ManagedExecKindLabelRule] = &[
-    ManagedExecKindLabelRule { kind: ManagedExecKind::LocalShell, template: "local_shell" },
-    ManagedExecKindLabelRule {
-        kind: ManagedExecKind::RemoteExec,
-        template: "remote_exec({device})",
-    },
-];
-
-pub fn managed_exec_kind_label(kind: ManagedExecKind, device: Option<&str>) -> String {
-    let template = appsdk_table_engine::find_rule(MANAGED_EXEC_KIND_LABEL_TABLE, |rule| {
-        rule.kind == kind
-    })
-    .expect("MANAGED_EXEC_KIND_LABEL_TABLE kinds must be unique")
-    .expect("MANAGED_EXEC_KIND_LABEL_TABLE covers every managed exec kind")
-    .template;
-    template.replace("{device}", device.unwrap_or("unknown"))
-}
+pub use crate::runtime_policy_tables::{managed_exec_kind_label, managed_exec_status_zh};
 
 fn clip_preview_chars(raw: &str, max_chars: usize) -> String {
     let trimmed = raw.trim();
