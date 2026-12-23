@@ -1,15 +1,24 @@
 use super::{err_outcome, ok_payload, ok_text, DispatchArgsExt, KernelToolCtx};
 use ha_operators::fsm::AgentErrorCode;
+use ha_operators::tool_action_tables::{
+    is_recurring_schedule_kind, resolve_timer_schedule_action, TimerScheduleAction,
+};
 use serde_json::json;
 
 pub(super) fn op_timer_schedule(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
-    let action = ctx
-        .args
-        .trimmed("action")
-        .unwrap_or("schedule")
-        .to_ascii_lowercase();
-    match action.as_str() {
-        "list" => {
+    let route = resolve_timer_schedule_action(ctx.args.trimmed("action"))?;
+    let required_arg = if route.required_arg_aliases.is_empty() {
+        None
+    } else {
+        Some(ctx.args.opt_str_any(route.required_arg_aliases).ok_or_else(|| {
+            route
+                .missing_arg_error
+                .expect("action rows with required args must declare missing_arg_error")
+                .to_string()
+        })?)
+    };
+    match route.action {
+        TimerScheduleAction::List => {
             let pid = ctx
                 .args
                 .trimmed("projectId")
@@ -17,24 +26,14 @@ pub(super) fn op_timer_schedule(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
             let timers = ctx.rt.list_pending_timers(pid, None);
             ok_payload(json!({ "ok": true, "timers": timers }))
         }
-        "cancel" => {
-            let timer_id = ctx
-                .args
-                .opt_str_any(&["timerId", "timer_id", "id"])
-                .ok_or_else(|| "取消定时任务需要提供 `timerId`".to_string())?;
+        TimerScheduleAction::Cancel => {
+            let timer_id = required_arg.expect("cancel action table row declares required timerId aliases");
             let removed = ctx.rt.cancel_timer_by_id(timer_id);
             ok_payload(json!({ "ok": removed, "timerId": timer_id }))
         }
-        "schedule" => {
-            let schedule_kind = ctx
-                .args
-                .trimmed("scheduleKind")
-                .map(|s| s.to_ascii_lowercase());
+        TimerScheduleAction::Schedule => {
             let is_recurring = ctx.args.bool_or("recurring", false)
-                || matches!(
-                    schedule_kind.as_deref(),
-                    Some("interval" | "daily" | "cron" | "fixed_time")
-                );
+                || is_recurring_schedule_kind(ctx.args.trimmed("scheduleKind"));
             if is_recurring {
                 let schedule =
                     crate::patrol_jobs::parse_schedule_from_json(&ctx.args.to_value())?;
@@ -88,9 +87,6 @@ pub(super) fn op_timer_schedule(ctx: &KernelToolCtx<'_>) -> Result<String, Strin
                     .schedule_timer(ctx.holder, target_tid, delay_secs, reason),
             )
         }
-        other => Err(format!(
-            "不支持的 timer.schedule action `{other}`（支持 `schedule` | `list` | `cancel`）"
-        )),
     }
 }
 
