@@ -157,21 +157,80 @@ pub fn ensure_macos_app_bundle(src_bin: &Path) -> Result<PathBuf, String> {
         std::fs::rename(&tmp_bin, &dest_bin)
             .map_err(|e| format!("failed to place bundled binary: {e}"))?;
     }
-    let req = format!("-r=designated => identifier \"{LAUNCHD_LABEL}\"");
-    if let Err(err) = Command::new("codesign")
-        .args([
-            "--force",
-            "--sign",
-            "-",
-            "--identifier",
-            LAUNCHD_LABEL,
-            &req,
-            &app_dir.display().to_string(),
-        ])
-        .output()
-    {
-        eprintln!("[ha-server][daemon] codesign {} failed: {err}", app_dir.display());
+    let explicit_identity = std::env::var("HUMANAGENT_MAC_SIGN_IDENTITY")
+        .or_else(|_| std::env::var("APPLE_SIGN_IDENTITY"))
+        .ok();
+    let keychain_path = std::env::var("HUMANAGENT_MAC_KEYCHAIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home_dir().join("Library/Keychains/login.keychain-db"));
+    let keychain_exists = keychain_path.is_file();
+
+    let mut sec_cmd = Command::new("/usr/bin/security");
+    sec_cmd.args(["find-identity", "-v", "-p", "codesigning"]);
+    if keychain_exists {
+        sec_cmd.arg(&keychain_path);
     }
+    let find_stdout = sec_cmd
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+
+    let sign_identity = ha_operators::daemon_permission_op::resolve_macos_signing_identity(
+        explicit_identity.as_deref(),
+        &find_stdout,
+    )?;
+
+    let app_dir_str = app_dir.display().to_string();
+    let keychain_str = keychain_path.display().to_string();
+    let mut sign_cmd = Command::new("/usr/bin/codesign");
+    sign_cmd.args([
+        "--force",
+        "--deep",
+        "--sign",
+        &sign_identity,
+        "--options",
+        "runtime",
+        "--timestamp=none",
+        "--identifier",
+        LAUNCHD_LABEL,
+    ]);
+    if keychain_exists {
+        sign_cmd.args(["--keychain", &keychain_str]);
+    }
+    sign_cmd.arg(&app_dir_str);
+    let sign_out = sign_cmd
+        .output()
+        .map_err(|e| format!("failed to run codesign for {}: {e}", app_dir.display()))?;
+    if !sign_out.status.success() {
+        return Err(format!(
+            "codesign {} with identity `{sign_identity}` failed: {}",
+            app_dir.display(),
+            String::from_utf8_lossy(&sign_out.stderr).trim()
+        ));
+    }
+
+    let verify_out = Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict", "--deep", &app_dir_str])
+        .output()
+        .map_err(|e| format!("failed to verify codesign for {}: {e}", app_dir.display()))?;
+    if !verify_out.status.success() {
+        return Err(format!(
+            "codesign --verify failed for {}: {}",
+            app_dir.display(),
+            String::from_utf8_lossy(&verify_out.stderr).trim()
+        ));
+    }
+
+    let dv_out = Command::new("/usr/bin/codesign")
+        .args(["-dv", "--verbose=2", &app_dir_str])
+        .output()
+        .map_err(|e| format!("failed to inspect codesign for {}: {e}", app_dir.display()))?;
+    let dv_combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&dv_out.stdout),
+        String::from_utf8_lossy(&dv_out.stderr)
+    );
+    ha_operators::daemon_permission_op::validate_macos_codesign_verify_output(&dv_combined)?;
     Ok(dest_bin)
 }
 

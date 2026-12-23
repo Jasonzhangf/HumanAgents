@@ -288,3 +288,177 @@ const DAEMON_AUTO_PERMISSION_DIR_TABLE: &[DaemonAutoPermissionDirSpec] = &[
 pub fn daemon_auto_permission_dirs() -> &'static [DaemonAutoPermissionDirSpec] {
     DAEMON_AUTO_PERMISSION_DIR_TABLE
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MacosForbiddenSigningIdentityRule {
+    pub raw: &'static str,
+}
+
+// @table:decisions object=MacosSigningExplicitInput module=daemon_permission_op
+const MACOS_FORBIDDEN_SIGNING_IDENTITIES_TABLE: &[MacosForbiddenSigningIdentityRule] = &[
+    MacosForbiddenSigningIdentityRule { raw: "-" },
+    MacosForbiddenSigningIdentityRule { raw: "adhoc" },
+    MacosForbiddenSigningIdentityRule { raw: "ad-hoc" },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MacosSigningIdentityTierRule {
+    pub prefix: &'static str,
+    pub priority: u8,
+}
+
+// @table:decisions object=MacosSigningIdentityPriority module=daemon_permission_op
+const MACOS_SIGNING_IDENTITY_PRIORITY_TABLE: &[MacosSigningIdentityTierRule] = &[
+    MacosSigningIdentityTierRule {
+        prefix: "Developer ID Application:",
+        priority: 1,
+    },
+    MacosSigningIdentityTierRule {
+        prefix: "Apple Development:",
+        priority: 2,
+    },
+    MacosSigningIdentityTierRule {
+        prefix: "Mac Developer:",
+        priority: 3,
+    },
+    MacosSigningIdentityTierRule {
+        prefix: "Apple Distribution:",
+        priority: 4,
+    },
+    MacosSigningIdentityTierRule {
+        prefix: "",
+        priority: 9,
+    },
+];
+
+fn is_forbidden_signing_identity(candidate: &str) -> bool {
+    let lower = candidate.trim().to_ascii_lowercase();
+    appsdk_table_engine::find_rule(MACOS_FORBIDDEN_SIGNING_IDENTITIES_TABLE, |row| {
+        row.raw == lower
+    })
+    .expect("MACOS_FORBIDDEN_SIGNING_IDENTITIES_TABLE rules must be disjoint")
+    .is_some()
+}
+
+fn score_signing_identity_label(label: &str) -> u8 {
+    let specific = appsdk_table_engine::find_rule(MACOS_SIGNING_IDENTITY_PRIORITY_TABLE, |row| {
+        !row.prefix.is_empty() && label.starts_with(row.prefix)
+    })
+    .expect("MACOS_SIGNING_IDENTITY_PRIORITY_TABLE rules must be disjoint");
+    if let Some(row) = specific {
+        return row.priority;
+    }
+    appsdk_table_engine::find_rule(MACOS_SIGNING_IDENTITY_PRIORITY_TABLE, |row| {
+        row.prefix.is_empty()
+    })
+    .expect("MACOS_SIGNING_IDENTITY_PRIORITY_TABLE fallback must be unique")
+    .map(|row| row.priority)
+    .unwrap_or(9)
+}
+
+fn parse_security_identity_line(line: &str) -> Option<(&str, &str)> {
+    let trimmed = line.trim();
+    if trimmed.contains("CSSMERR_") || trimmed.contains("REVOKED") {
+        return None;
+    }
+    let after_idx = trimmed.split_once(')')?.1.trim();
+    let (sha1, rest) = after_idx.split_once(' ')?;
+    if sha1.len() != 40 || !sha1.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let q_start = rest.find('"')?;
+    let q_end = rest[q_start + 1..].find('"')?;
+    let label = rest[q_start + 1..q_start + 1 + q_end].trim();
+    if label.is_empty() {
+        return None;
+    }
+    Some((sha1, label))
+}
+
+/// Resolves a valid, non-ad-hoc macOS codesigning identity.
+/// Rejects `-` / `adhoc` / `ad-hoc` explicitly and never falls back to ad-hoc.
+pub fn resolve_macos_signing_identity(
+    explicit: Option<&str>,
+    security_find_identity_stdout: &str,
+) -> Result<String, String> {
+    if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        if is_forbidden_signing_identity(raw) {
+            return Err(
+                "严禁使用 ad-hoc（'-'）签名安装 HumanAgent，请使用有效的 Apple Development / Developer ID 证书。"
+                    .to_string(),
+            );
+        }
+        return Ok(raw.to_string());
+    }
+
+    let mut best: Option<(u8, String)> = None;
+    for line in security_find_identity_stdout.lines() {
+        let Some((sha1, label)) = parse_security_identity_line(line) else {
+            continue;
+        };
+        let priority = score_signing_identity_label(label);
+        if best.as_ref().is_none_or(|(best_p, _)| priority < *best_p) {
+            best = Some((priority, sha1.to_ascii_uppercase()));
+        }
+    }
+
+    best.map(|(_, sha1)| sha1).ok_or_else(|| {
+        "未在 macOS 钥匙串中找到可用的非 ad-hoc 代码签名证书（请安装并解锁 Apple Development 或 Developer ID Application 证书，或设置 HUMANAGENT_MAC_SIGN_IDENTITY）。"
+            .to_string()
+    })
+}
+
+/// Verifies `codesign -dv --verbose=2` output is NOT ad-hoc signed.
+pub fn validate_macos_codesign_verify_output(codesign_dv_output: &str) -> Result<(), String> {
+    let lower = codesign_dv_output.to_ascii_lowercase();
+    if lower.contains("signature=adhoc") {
+        return Err(
+            "校验失败：签名结果为 ad-hoc（Signature=adhoc），HumanAgent 严禁 ad-hoc 安装。".to_string(),
+        );
+    }
+    if !lower.contains("authority=") {
+        return Err(
+            "校验失败：codesign -dv 输出缺少 Authority= 证书链，拒绝接受非证书签名。".to_string(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signing_identity_policy_rejects_adhoc_and_ranks_apple_certs() {
+        for bad in ["-", "adhoc", "ad-hoc", "ADHOC", " Ad-Hoc "] {
+            let err = resolve_macos_signing_identity(Some(bad), "").unwrap_err();
+            assert!(err.contains("ad-hoc"), "expected ad-hoc rejection for {bad}: {err}");
+        }
+
+        let sample = r#"
+  1) 68A9727C718D0F91D0F1AB3BF580A9C98333CF21 "ZTerm Local Code Signing"
+  2) 46132DEF70D4C4C52D3E1D983FD58EA1943402F6 "Apple Development: 2094423@qq.com (KP5U6FRSFY)"
+     2 valid identities found
+"#;
+        assert_eq!(
+            resolve_macos_signing_identity(None, sample).unwrap(),
+            "46132DEF70D4C4C52D3E1D983FD58EA1943402F6"
+        );
+
+        let with_dev_id = format!(
+            "{sample}\n  3) 1111111111111111111111111111111111111111 \"Developer ID Application: Example Corp (ABCDE12345)\""
+        );
+        assert_eq!(
+            resolve_macos_signing_identity(None, &with_dev_id).unwrap(),
+            "1111111111111111111111111111111111111111"
+        );
+
+        assert!(resolve_macos_signing_identity(None, "0 valid identities found").is_err());
+        assert!(validate_macos_codesign_verify_output("Signature=adhoc\nTeamIdentifier=not set").is_err());
+        assert!(validate_macos_codesign_verify_output(
+            "Authority=Apple Development: 2094423@qq.com (KP5U6FRSFY)\nTeamIdentifier=7UH9F8D28A"
+        )
+        .is_ok());
+        assert!(validate_macos_codesign_verify_output("Identifier=ai.humanagent.daemon").is_err());
+    }
+}

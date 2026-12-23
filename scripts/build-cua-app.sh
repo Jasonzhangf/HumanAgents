@@ -2,8 +2,10 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-IDENTITY="46132DEF70D4C4C52D3E1D983FD58EA1943402F6"
-KEYCHAIN="/Users/fanzhang/Library/Keychains/login.keychain-db"
+# shellcheck source=lib/macos-codesign.sh
+. "$REPO_ROOT/scripts/lib/macos-codesign.sh"
+IDENTITY="${HUMANAGENT_MAC_SIGN_IDENTITY:-}"
+KEYCHAIN="$(ha_default_macos_keychain)"
 INSTALL_ROOT="${HA_CUA_HOME:-$HOME/.humanagent/cua}/app"
 TARGET_DIR="${CARGO_TARGET_DIR:-/Volumes/extension/tmp/humanagent/ha-cua-release-target}"
 
@@ -31,6 +33,8 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+IDENTITY="$(ha_resolve_macos_sign_identity "$IDENTITY" "$KEYCHAIN")"
 
 mkdir -p "$TARGET_DIR" "$INSTALL_ROOT"
 MACOSX_DEPLOYMENT_TARGET=14.0 CARGO_TARGET_DIR="$TARGET_DIR" cargo build --release --manifest-path "$REPO_ROOT/Cargo.toml" -p ha-cua --bin ha-cua
@@ -77,13 +81,7 @@ cat > "$STAGE_DIR/$APP_NAME/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-CODESIGN_ARGS=(--force --sign "$IDENTITY" --options runtime --timestamp=none)
-if [[ "$IDENTITY" != "-" && -n "$KEYCHAIN" ]]; then
-  CODESIGN_ARGS+=(--keychain "$KEYCHAIN")
-fi
-
-/usr/bin/codesign "${CODESIGN_ARGS[@]}" "$STAGE_DIR/$APP_NAME"
-/usr/bin/codesign --verify --strict --deep --verbose=2 "$STAGE_DIR/$APP_NAME"
+ha_codesign_macos_app "$STAGE_DIR/$APP_NAME" "ai.humanagent.cua" "$IDENTITY" "$KEYCHAIN"
 
 if [[ -d "$FINAL_APP" ]]; then
   rm -rf "$FINAL_APP"

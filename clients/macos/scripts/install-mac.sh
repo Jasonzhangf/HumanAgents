@@ -3,19 +3,24 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MAC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd -P)"
 INSTALL_DIR="${HUMANAGENT_MAC_INSTALL_DIR:-/Applications}"
 UPDATES_DIR="${HA_UPDATES_DIR:-$HOME/.humanagent/updates}"
 MAC_VERSION="${HUMANAGENT_MAC_VERSION:-0.2.3}"
 MAC_BUILD="${HUMANAGENT_MAC_BUILD:-3}"
 APP_BUNDLE="$INSTALL_DIR/HumanAgent.app"
-SIGN_ID="${HUMANAGENT_MAC_SIGN_IDENTITY:--}"
 BUNDLE_ID="ai.humanagent.mac"
+
+# shellcheck source=../../../scripts/lib/macos-codesign.sh
+. "$REPO_ROOT/scripts/lib/macos-codesign.sh"
+KEYCHAIN="$(ha_default_macos_keychain)"
+SIGN_ID="$(ha_resolve_macos_sign_identity "${HUMANAGENT_MAC_SIGN_IDENTITY:-}" "$KEYCHAIN")"
 
 # Staging lives on the extension volume only; see scripts/lib/tmp-root.sh for
 # the single owner of temporary-directory placement. A missing or unusable root
 # is a hard error (exit 78), never a relocation to a system temp directory.
 # shellcheck source=../../../scripts/lib/tmp-root.sh
-. "$(cd "$SCRIPT_DIR/../../.." && pwd -P)/scripts/lib/tmp-root.sh"
+. "$REPO_ROOT/scripts/lib/tmp-root.sh"
 
 cd "$MAC_DIR"
 swift build -c release
@@ -64,12 +69,11 @@ cat > "$STAGE_APP/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-codesign --force --deep --sign "$SIGN_ID" --identifier "$BUNDLE_ID" "$STAGE_APP"
-codesign --verify --deep --strict "$STAGE_APP"
+ha_codesign_macos_app "$STAGE_APP" "$BUNDLE_ID" "$SIGN_ID" "$KEYCHAIN"
 
 rm -rf "$APP_BUNDLE"
 mv "$STAGE_APP" "$APP_BUNDLE"
-codesign --verify --deep --strict "$APP_BUNDLE"
+/usr/bin/codesign --verify --deep --strict "$APP_BUNDLE"
 mkdir -p "$UPDATES_DIR"
 MAC_ZIP="$UPDATES_DIR/HumanAgent-macOS-${MAC_VERSION}.zip"
 rm -f "$MAC_ZIP"
