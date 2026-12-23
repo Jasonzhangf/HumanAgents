@@ -1,0 +1,69 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/playground/humanagent/v2-clean-tags-session-conn-workspaces-20261223",
+  "phase": "verified_green",
+  "bug_id": "BUG-2026-1223-UI-V2-CLEAN-TABS-SESSION-CONN-WORKSPACES",
+  "root_cause_layer": "chip_operator",
+  "covered_files": [
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ha_ui.wasm",
+    "clients/ios/Sources/HumanAgentIOSApp/Resources/OfflineUI/ui-version.json",
+    "crates/ha-ui/src/chips/app_shell_chip.rs",
+    "crates/ha-ui/src/chips/borderless_stream_chip.rs",
+    "crates/ha-ui/src/chips/project_global_panels_chip.rs",
+    "crates/ha-ui/tests/v1_parity_layout_decision_media_whitebox.rs",
+    "docs/ui/v2/ha_ui.wasm",
+    "docs/ui/v2/ui-version.json"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test --offline -p ha-ui --test v1_parity_layout_decision_media_whitebox whitebox_v2_",
+    "exit_code": 101,
+    "stdout_tail": "t-pill\">0</span></span></div><div class=\"group-box\" style=\"padding:10px 14px;font-size:12px;color:var(--text-2);\">当前泳道无任务</div><div class=\"settings-sec-label\"><span>执行中</span><span><span class=\"count-pill\">0</span></span></div><div class=\"group-box\" style=\"padding:10px 14px;font-size:12px;color:var(--text-2);\">当前泳道无任务</div><div class=\"settings-sec-label\"><span>等待 / 阻塞</span><span><span class=\"count-pill\">0</span></span></div><div class=\"group-box\" style=\"padding:10px 14px;font-size:12px;color:var(--text-2);\">当前泳道无任务</div><button type=\"button\" class=\"fold-trigger\" data-toggle-fold=\"board_lane:completed\" aria-expanded=\"false\"><span>▸ 已完成（0）</span><span>展开</span></button><button type=\"button\" class=\"fold-trigger\" data-toggle-fold=\"board_lane:archived\" aria-expanded=\"false\"><span>▸ 已归档（0）</span><span>展开</span></button></div></div></main></div><section class=\"ha-adaptive-drawer is-closed\" id=\"ha-active-drawer\" hidden></section></div>\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    whitebox_v2_removes_duplicate_panel_tabs_and_session_conn_info\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-ui v0.1.0 (/Volumes/extension/playground/humanagent/v2-clean-tags-session-conn-workspaces-20261223/crates/ha-ui)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.79s\n     Running tests/v1_parity_layout_decision_media_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/v1_parity_layout_decision_media_whitebox-8be9a3684eab9773)\nerror: test failed, to rerun pass `-p ha-ui --test v1_parity_layout_decision_media_whitebox`\n",
+    "ran_at": "2026-12-23T16:24:12Z"
+  },
+  "blackbox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test --offline -p ha-ui --test v1_parity_layout_decision_media_whitebox blackbox_v2_",
+    "exit_code": 101,
+    "stdout_tail": "><div class=\"settings-sec-label\"><span>注册新工作空间 (Workspace)</span><span>POST /api/op/workspace/new</span></div><div class=\"group-box\"><div class=\"mono-field-row\"><div style=\"font-size:11.5px;color:var(--text-2);\">工作区名称（可选，留空自动取目录名）</div><input type=\"text\" id=\"input-ws-name\" class=\"mono-input\" placeholder=\"例如：my-service\" autocomplete=\"off\" /></div><div class=\"mono-field-row\"><div style=\"font-size:11.5px;color:var(--text-2);\">本地代码目录绝对路径 (cwd)</div><div style=\"display:flex;gap:6px;margin-top:6px;\"><input type=\"text\" id=\"input-ws-cwd\" class=\"mono-input\" style=\"margin-top:0;flex:1;\" placeholder=\"/Volumes/extension/code/my-service\" autocomplete=\"off\" /><button type=\"button\" class=\"mini-pill-action\" data-ui-act=\"create-workspace\" style=\"background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;\">+ 注册工作区</button></div></div></div></div></div></main></div><section class=\"ha-adaptive-drawer is-closed\" id=\"ha-active-drawer\" hidden></section></div>\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    blackbox_v2_local_project_hides_workspace_category\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s\n     Running tests/v1_parity_layout_decision_media_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/v1_parity_layout_decision_media_whitebox-8be9a3684eab9773)\nerror: test failed, to rerun pass `-p ha-ui --test v1_parity_layout_decision_media_whitebox`\n",
+    "ran_at": "2026-12-23T16:24:12Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test --offline -p ha-ui --lib --tests",
+    "exit_code": 0,
+    "stdout_tail": "elve_project_and_global_panels_without_blue ... ok\ntest chips::ceo_pulse_ckpt_chip::tests::non_ceo_project_approval_stays_in_project_and_never_turns_ceo_badge_red ... ok\ntest chips::app_shell_chip::tests::projects_mobile_medium_overlay_and_widescreen_docked_split_with_v1_switcher_and_zero_blue ... ok\ntest wasm_abi::tests::dispatches_boot_full_shell_actions_surfaces_live_effects_and_icons_via_json_abi ... ok\n\ntest result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n\nrunning 5 tests\ntest blackbox_v2_local_project_hides_workspace_category ... ok\ntest whitebox_v2_removes_duplicate_panel_tabs_and_session_conn_info ... ok\ntest whitebox_v1_image_document_gfm_and_monochrome_mermaid_rendering ... ok\ntest blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons ... ok\ntest whitebox_human_decision_renders_inline_while_internal_reviewer_escalation_stays_calm ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n\nrunning 1 test\ntest blackbox_ui_public_entry_and_shared_core_types_are_available ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "   Compiling ha-ui v0.1.0 (/Volumes/extension/playground/humanagent/v2-clean-tags-session-conn-workspaces-20261223/crates/ha-ui)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.23s\n     Running unittests src/lib.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/ha_ui-be594df000d43236)\n     Running tests/v1_parity_layout_decision_media_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/v1_parity_layout_decision_media_whitebox-8be9a3684eab9773)\n     Running tests/wave7b_shared_projection_blackbox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/wave7b_shared_projection_blackbox-0cea47b0d2cf60c2)\n",
+    "ran_at": "2026-12-23T16:24:24Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/multi-client-wasm-sync.test.mjs tests/ui/composer-submit-chips-blackbox.mjs",
+    "exit_code": 0,
+    "stdout_tail": "normal queue/steer, rerun images, slash commands, and empty rejection\nok 14 - composer-submit-chips: submit trigger handles normal queue/steer, rerun images, slash commands, and empty rejection\n  ---\n  duration_ms: 0.61025\n  type: 'test'\n  ...\n# Subtest: V1 immediate chronological user display does not suppress pending bubble via active intake and invalidates chat cache on send\nok 15 - V1 immediate chronological user display does not suppress pending bubble via active intake and invalidates chat cache on send\n  ---\n  duration_ms: 3.202\n  type: 'test'\n  ...\n# Subtest: composer-submit-chips: trigger and error prefix tables drive composer events with zero ternaries\nok 16 - composer-submit-chips: trigger and error prefix tables drive composer events with zero ternaries\n  ---\n  duration_ms: 0.1295\n  type: 'test'\n  ...\n# Subtest: composer-submit-chips: techMasterMode publishes agentMode only for ceo/explicit interactive agents\nok 17 - composer-submit-chips: techMasterMode publishes agentMode only for ceo/explicit interactive agents\n  ---\n  duration_ms: 0.159625\n  type: 'test'\n  ...\n1..17\n# tests 17\n# suites 0\n# pass 17\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4215.86075\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T16:24:28Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 621,
+    "circuits": 141,
+    "chips": 304,
+    "registered_chips": 147,
+    "circuit_pure_files": 155,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 299,
+    "permissions": 233,
+    "sealed_refs": 8,
+    "indexed_files": 279,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T16:24:31Z",
+  "bug_bound_at": "2026-12-23T16:24:18Z",
+  "verified_at": "2026-12-23T16:24:31Z"
+}

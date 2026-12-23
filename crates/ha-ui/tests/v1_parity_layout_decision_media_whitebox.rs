@@ -459,3 +459,112 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
         "returning to Session tab must restore session stream and composer dock"
     );
 }
+
+fn setup_local_project_scope() {
+    let boot = dispatch(json!({
+        "cmd": "boot",
+        "viewport_width_px": 1440,
+        "live_sync": true
+    }));
+    assert_eq!(boot["ok"], true);
+
+    let snapshot = json!({
+        "workspaces": [
+            { "id": "ws-alpha", "name": "核心底座", "cwd": "/Volumes/extension/code/humanagent" }
+        ],
+        "projects": [
+            {
+                "id": "proj-alpha",
+                "name": "novelmobile",
+                "workspaceId": "ws-alpha",
+                "cwd": "/Volumes/extension/code/humanagent",
+                "agents": [
+                    { "key": "proj-alpha:explicit", "role": "explicit", "name": "交互 Agent" }
+                ]
+            }
+        ]
+    });
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "state_snapshot",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": snapshot.to_string()
+        }
+    }));
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "select_project", "project_id": "proj-alpha" }
+    }));
+}
+
+#[test]
+fn whitebox_v2_removes_duplicate_panel_tabs_and_session_conn_info() {
+    setup_local_project_scope();
+
+    // 1. Board center stage must no longer render the duplicated sub-tab pill strip.
+    let board = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "open_panel", "panel_tab": "board" },
+        "include_shell_html": true
+    }));
+    assert_eq!(board["ok"], true);
+    let board_shell = board["payload"]["shellHtml"].as_str().unwrap_or("");
+    assert!(
+        !board_shell.contains("class=\"pill-tabs\""),
+        "center-stage Board panel must not duplicate top view tabs with pill tab strip: {board_shell}"
+    );
+    assert!(
+        !board_shell.contains("Board 五泳道") && !board_shell.contains("Graph 拓扑"),
+        "duplicated panel label strip must be gone from Board center stage: {board_shell}"
+    );
+
+    // 2. Session stream must not render remote connection / daemon endpoint details on auth failure.
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "chat",
+            "status_code": 401,
+            "content_type": "application/json",
+            "body": "{\"error\":\"unauthorized\"}"
+        }
+    }));
+    let session_html = render_surface_html("c1");
+    for forbidden in [
+        "连接线路与守护进程地址",
+        "ha.daemonBaseUrl",
+        "auth-self-heal-inline",
+        "Tailscale",
+    ] {
+        assert!(
+            !session_html.contains(forbidden),
+            "session stream must not expose connection/daemon endpoint info `{forbidden}`: {session_html}"
+        );
+    }
+}
+
+#[test]
+fn blackbox_v2_local_project_hides_workspace_category() {
+    setup_local_project_scope();
+
+    let inbox = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "open_panel", "panel_tab": "inbox" },
+        "include_shell_html": true
+    }));
+    assert_eq!(inbox["ok"], true);
+    let inbox_shell = inbox["payload"]["shellHtml"].as_str().unwrap_or("");
+    assert!(
+        !inbox_shell.contains(">Workspaces<") && inbox_shell.contains(">Inbox<"),
+        "local project top tabs must label inbox scope as Inbox, never Workspaces: {inbox_shell}"
+    );
+    assert!(
+        !inbox_shell.contains("注册新工作空间")
+            && !inbox_shell.contains("已注册工作空间管理")
+            && !inbox_shell.contains("POST /api/op/workspace/new"),
+        "local project Inbox must hide workspace registration/management sections: {inbox_shell}"
+    );
+}

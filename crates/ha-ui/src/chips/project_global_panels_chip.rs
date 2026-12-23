@@ -26,7 +26,7 @@ use crate::micro_chips::{
     render_dot_label, render_empty_group_notice, render_empty_lane_notice,
     render_entity_action_card, render_fold_trigger, render_hairline_table,
     render_history_footer_link, render_history_task_tree_item_html,
-    render_inline_input_submit_row, render_live_task_tree_html_with_runtime, render_pill_tab_strip,
+    render_inline_input_submit_row, render_live_task_tree_html_with_runtime,
     render_planar_group_box, render_sec_label, render_sec_label_raw, render_sec_label_spaced,
     render_task_action_card, render_tool_trace_fold, render_unified_diff_card, BatchTriageConfig,
     BentoTileSpec, ChipBtn, EntityCardSpec, InlineSubmitRowSpec, PlanarGroupRow, TabOption,
@@ -1492,49 +1492,58 @@ fn render_inbox_panel(store: &UiV2AppStore) -> String {
     ));
 
     out.push_str(&mux::mux2_lazy(
-        store.workspaces.is_empty(),
-        (),
-        |_| String::new(),
-        |_| {
-            let mut ws_out = render_sec_label("已注册工作空间管理（新建子项目 / 移除列表）", "Workspaces");
-            for ws in &store.workspaces {
-                let wid = escape_html(&ws.id);
-                let (in_id, form_op) = (format!("input-proj-name-{}", ws.id), format!("project-create:{}", ws.id));
-                let del_btn = format!(r#"<button type="button" class="text-link-mini" data-bop="workspace:{wid}:delete">移除工作区 ×</button>"#);
-                let proj_row = render_inline_input_submit_row(&InlineSubmitRowSpec {
-                    input_id: &in_id,
-                    value: "",
-                    placeholder: "在此工作区下新建项目（可留空自动命名）",
-                    submit_label: "+ 新建项目",
-                    submit_attr: "data-bop-form",
-                    submit_val: &form_op,
-                    chip_submit: true,
-                });
-                ws_out.push_str(&render_entity_action_card(&EntityCardSpec {
-                    title: &ws.name,
-                    right_html: &del_btn,
-                    subtitle: Some(&ws.cwd),
-                    mono_subtitle: true,
-                    extra_html: &proj_row,
-                    btns: &[],
-                }));
-            }
-            ws_out
-        },
-    ));
+        is_global_panel_scope(store),
+        store,
+        |store| {
+            let mut admin = String::new();
+            admin.push_str(&mux::mux2_lazy(
+                store.workspaces.is_empty(),
+                (),
+                |_| String::new(),
+                |_| {
+                    let mut ws_out = render_sec_label("已注册工作空间管理（新建子项目 / 移除列表）", "Workspaces");
+                    for ws in &store.workspaces {
+                        let wid = escape_html(&ws.id);
+                        let (in_id, form_op) = (format!("input-proj-name-{}", ws.id), format!("project-create:{}", ws.id));
+                        let del_btn = format!(r#"<button type="button" class="text-link-mini" data-bop="workspace:{wid}:delete">移除工作区 ×</button>"#);
+                        let proj_row = render_inline_input_submit_row(&InlineSubmitRowSpec {
+                            input_id: &in_id,
+                            value: "",
+                            placeholder: "在此工作区下新建项目（可留空自动命名）",
+                            submit_label: "+ 新建项目",
+                            submit_attr: "data-bop-form",
+                            submit_val: &form_op,
+                            chip_submit: true,
+                        });
+                        ws_out.push_str(&render_entity_action_card(&EntityCardSpec {
+                            title: &ws.name,
+                            right_html: &del_btn,
+                            subtitle: Some(&ws.cwd),
+                            mono_subtitle: true,
+                            extra_html: &proj_row,
+                            btns: &[],
+                        }));
+                    }
+                    ws_out
+                },
+            ));
 
-    out.push_str(&render_sec_label("注册新工作空间 (Workspace)", "POST /api/op/workspace/new"));
-    out.push_str(&format!(
-        r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">工作区名称（可选，留空自动取目录名）</div><input type="text" id="input-ws-name" class="mono-input" placeholder="例如：my-service" autocomplete="off" /></div><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">本地代码目录绝对路径 (cwd)</div>{}</div></div>"#,
-        render_inline_input_submit_row(&InlineSubmitRowSpec {
-            input_id: "input-ws-cwd",
-            value: "",
-            placeholder: "/Volumes/extension/code/my-service",
-            submit_label: "+ 注册工作区",
-            submit_attr: "data-ui-act",
-            submit_val: "create-workspace",
-            chip_submit: false,
-        })
+            admin.push_str(&render_sec_label("注册新工作空间 (Workspace)", "POST /api/op/workspace/new"));
+            admin.push_str(&format!(
+                r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">工作区名称（可选，留空自动取目录名）</div><input type="text" id="input-ws-name" class="mono-input" placeholder="例如：my-service" autocomplete="off" /></div><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">本地代码目录绝对路径 (cwd)</div>{}</div></div>"#,
+                render_inline_input_submit_row(&InlineSubmitRowSpec {
+                    input_id: "input-ws-cwd",
+                    value: "",
+                    placeholder: "/Volumes/extension/code/my-service",
+                    submit_label: "+ 注册工作区",
+                    submit_attr: "data-ui-act",
+                    submit_val: "create-workspace",
+                    chip_submit: false,
+                })
+            ));
+            admin
+        },
+        |_| String::new(),
     ));
     out
 }
@@ -1857,7 +1866,6 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
         "board",
     );
     let mut out = String::with_capacity(6800);
-    out.push_str(&render_pill_tab_strip("data-goto-panel", ALL_PANEL_TABS, active_tab));
     out.push_str(r#"<div class="panel-tab-body" style="margin-top:12px;">"#);
 
     let scoped_tasks = scoped_tasks_for_panel(store);

@@ -9,18 +9,18 @@
 use crate::icons::{lookup_icon_glyph, render_icon_svg, resolve_task_cartoon_role_rule, DotSemantic, IconId};
 use crate::micro_chips::{
     render_chip_btn, render_chip_btn_strip, render_dot_label, render_empty_group_notice,
-    render_endpoint_account_chip, render_execution_chain_svg,
+    render_execution_chain_svg,
     render_history_footer_link, render_planar_group_box,
     render_present_deck_html, render_sec_label, render_sec_label_raw, render_tool_trace_fold,
-    ChipBtn, DiscoveredHostNode, PlanarGroupRow,
+    ChipBtn, PlanarGroupRow,
 };
 use crate::ops::{
     escape_html, extract_doc_paths, is_role_always_visible, is_task_currently_active,
     is_task_runtime_actively_working, render_inline_image_card_html, render_safe_markdown_html,
     resolve_role_display_label, task_dot_css_class, task_effective_dot_css_class,
     task_effective_status_short_label, task_status_short_label, ui_l0_dom_projection,
-    ui_l0_view_guard, ui_task_needs_human_attention, ClientConnectionState, FoldSet,
-    PrimaryScene, RemoteAuthIssueKind, SseDeltaStore, UiL0DomProjection, UiL0ViewGuard,
+    ui_l0_view_guard, ui_task_needs_human_attention, FoldSet,
+    PrimaryScene, SseDeltaStore, UiL0DomProjection, UiL0ViewGuard,
     UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
@@ -42,9 +42,6 @@ pub struct RoleTabView {
 pub struct StreamCanvasViewModel<'a> {
     pub scene: PrimaryScene,
     pub daemon_base_url: &'a str,
-    pub conn: &'a ClientConnectionState,
-    pub hosts: &'a [DiscoveredHostNode],
-    pub auth_issue: Option<RemoteAuthIssueKind>,
     pub active_agent_key: &'a str,
     pub active_session_id: &'a str,
     pub session_strip_visible: bool,
@@ -367,9 +364,6 @@ fn project_stream_vm(store: &UiV2AppStore) -> Result<StreamCanvasViewModel<'_>, 
     Ok(StreamCanvasViewModel {
         scene: store.scene,
         daemon_base_url: &store.conn.active_url,
-        conn: &store.conn,
-        hosts: &store.hosts,
-        auth_issue: store.auth_issue,
         active_agent_key: &store.active_agent_key,
         active_session_id: &store.active_session_id,
         session_strip_visible,
@@ -2465,13 +2459,6 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
         },
         |_| String::new(),
     ));
-
-    out.push_str(&mux::mux2_lazy(vm.auth_issue.is_some(), (), |_| {
-            format!(
-                r#"<section class="auth-self-heal-inline" style="margin-bottom:14px;">{}</section>"#,
-                render_endpoint_account_chip(vm.conn, vm.hosts, vm.auth_issue)
-            )
-        }, |_| String::new()));
 
     out.push_str(&mux::mux_opt_lazy(
         vm.startup_gate_reason,

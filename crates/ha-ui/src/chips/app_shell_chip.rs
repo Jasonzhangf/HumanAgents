@@ -127,7 +127,7 @@ fn render_top_view_tabs_bar(active_tab: &str) -> String {
             ("history", "History"),
             ("memory", "Memory"),
             ("stats", "Stats"),
-            ("inbox", "Workspaces"),
+            ("inbox", "Inbox"),
         ],
     ];
     let mut bar = String::from(r#"<nav class="v2-top-view-tabs" aria-label="主舞台视图切换">"#);
