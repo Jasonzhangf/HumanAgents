@@ -290,11 +290,8 @@ pub(super) fn op_vault_request_credential(ctx: &KernelToolCtx<'_>) -> Result<Str
                         .and_then(|e| e.to_str())
                         .unwrap_or("png")
                         .to_ascii_lowercase();
-                    let mime = match ext.as_str() {
-                        "jpg" | "jpeg" => "image/jpeg",
-                        "webp" => "image/webp",
-                        _ => "image/png",
-                    };
+                    let mime = ha_operators::media_op::image_mime_for_ext(&ext)
+                        .unwrap_or("image/png");
                     let b64 = ha_operators::vault_op::encode_base64(&bytes);
                     screenshot_data_url = Some(format!("data:{mime};base64,{b64}"));
                 }

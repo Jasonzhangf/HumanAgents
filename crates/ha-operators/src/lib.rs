@@ -29,6 +29,7 @@ pub mod image_gen_op;
 pub mod inbox_op;
 pub mod intake_op;
 pub mod mcp_op;
+pub mod media_op;
 pub mod shared_chips;
 pub mod memory_lifecycle_op;
 pub mod model_sample_op;

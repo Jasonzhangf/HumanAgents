@@ -335,18 +335,12 @@ pub(crate) fn load_local_image_attachment(
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
-    let mime_type = match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        _ => {
-            return Err(format!(
-                "不支持的图片格式 '.{ext}'（支持 png/jpg/jpeg/webp/gif）：{}",
-                canonical.display()
-            ));
-        }
-    };
+    let mime_type = ha_operators::media_op::image_mime_for_ext(&ext).ok_or_else(|| {
+        format!(
+            "不支持的图片格式 '.{ext}'（支持 png/jpg/jpeg/webp/gif）：{}",
+            canonical.display()
+        )
+    })?;
     let bytes = std::fs::read(&canonical)
         .map_err(|err| format!("读取图片文件失败 {}: {err}", canonical.display()))?;
     let byte_len = bytes.len();
