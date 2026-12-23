@@ -1034,8 +1034,34 @@ button[data-set-button-style][aria-pressed="true"] {
   overflow-y: hidden;
 }
 .composer textarea::placeholder { color: #7c8598; }
-.composer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
-.composer-toolbar-left, .composer-toolbar-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  width: 100%;
+  min-width: 0;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.composer-toolbar-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.composer-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  margin-left: auto;
+  max-width: 100%;
+  min-width: 0;
+}
 .composer-icon-btn {
   display: inline-flex;
   align-items: center;
@@ -1072,14 +1098,15 @@ button[data-set-button-style][aria-pressed="true"] {
 .composer-ctx-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
+  gap: 5px;
+  padding: 3px 8px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.08);
   font-size: 11.5px;
   color: #b4bdce;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 .ctx-ring-bg { stroke: rgba(255, 255, 255, 0.14); }
 .ctx-ring-fg { stroke: #c7cedc; transition: stroke-dashoffset 0.2s ease, stroke 0.2s ease; }
@@ -1098,6 +1125,7 @@ button[data-set-button-style][aria-pressed="true"] {
   height: 30px;
   padding: 0;
   border-radius: 999px;
+  flex-shrink: 0;
 }
 
 .overview-wrap { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
@@ -9744,13 +9772,16 @@ details.live-step-item.is-running > .live-step-row .live-step-icon { color: #e4e
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 280px;
+  flex: 0 1 190px;
+  min-width: 72px;
+  max-width: 220px;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .composer-provider-picker-btn #composer-provider-picker-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
