@@ -19,7 +19,7 @@ test("batch 41: AppSDK v0.1.0041 engine/lut operators are wired and local lookup
 
   const qqbot = read("crates/ha-operators/src/qqbot_op.rs");
   assert.match(qqbot, /lut::lookup_value\(/);
-  const stats = read("crates/ha-operators/src/stats_op.rs");
+  const stats = read("crates/ha-operators/src/subjects/s7_telemetry/stats_op.rs");
   assert.match(stats, /lut::lookup_value\(/);
   const memory = read("crates/ha-operators/src/subjects/s8_knowledge_design/memory_lifecycle_op.rs");
   assert.match(memory, /lut::lookup_value\(/);

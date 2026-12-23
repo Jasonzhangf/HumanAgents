@@ -16,7 +16,7 @@ const SOURCE_ASSERTIONS = [
   ['crates/ha-operators/src/fsm/turn_fsm_op.rs', 'pub fn error_decision(', false],
   ['crates/ha-operators/src/fsm/turn_fsm_op.rs', 'pub fn error_plan(', true],
   ['crates/ha-operators/src/mcp_op.rs', 'pub fn render_static_mcp_catalog_lines(', false],
-  ['crates/ha-operators/src/stats_op.rs', 'pub fn aggregate_usage_stats_with_known_patterns(', false],
+  ['crates/ha-operators/src/subjects/s7_telemetry/stats_op.rs', 'pub fn aggregate_usage_stats_with_known_patterns(', false],
   ['crates/ha-operators/src/subjects/s4_execution/s4_swarm_spawn/policy.rs', 'pub fn expand_swarm_spawn_shards(', false],
   ['crates/ha-operators/src/subjects/s4_execution/s4_swarm_spawn/policy.rs', 'pub fn expand_swarm_spawn_shards_with_policy(', true],
   ['crates/ha-operators/src/tool_ops/mod.rs', 'pub async fn run_tool_operator(', false],

@@ -4,7 +4,7 @@
 //! pure, zero-IO, zero-wall-clock `#[appsdk_chip_compiler::compile_chips(typed)]`
 //! `CompositeChip` circuit and cold policy table separating usage bucket aggregation,
 //! 14-day baseline cache anomaly detection, and root-cause drop attribution from
-//! `crates/ha-operators/src/stats_op.rs`.
+//! `crates/ha-operators/src/subjects/s7_telemetry/stats_op.rs`.
 //!
 //! Compiled `Effect::Pure` circuit:
 //! - `S7UsageTelemetryAggregation`:
