@@ -11,11 +11,9 @@ impl KernelRuntime {
         let (Some(rt), Some(target_id)) = (zt, stream_target_id) else {
             return None;
         };
-        let mode = match action {
-            GateAction::None => return None,
-            GateAction::LockObserveOnly => RemoteWindowInputGateMode::ObserveOnly,
-            GateAction::UnlockOpen => RemoteWindowInputGateMode::Open,
-        };
+        let mode = ha_operators::runtime_policy_tables::remote_window_input_gate_mode_for_action(
+            action,
+        )?;
         match zterm_set_remote_window_input_gate(
             &self.client,
             rt,
@@ -288,26 +286,18 @@ impl KernelRuntime {
                 rec.stream_target_id = Some(intent.stream_target_id.clone());
             }
             use ha_operators::subjects::s9_edge_channels::{
-                s9_browser_takeover_plan, BrowserControlPlanMode, BrowserTakeoverPlanAction,
+                s9_browser_takeover_plan, BrowserTakeoverPlanAction,
                 BrowserTakeoverPlanRequest, DEFAULT_S9_BROWSER_TAKEOVER_POLICY_TABLE,
             };
             use pipeline_runtime::ontology::CompositeChip;
-            let plan_action = match intent.action {
-                BrowserTakeoverIntentAction::RequestTakeover => {
-                    BrowserTakeoverPlanAction::RequestTakeover
-                }
-                BrowserTakeoverIntentAction::ReleaseToAgent => {
-                    BrowserTakeoverPlanAction::ReleaseToAgent
-                }
-                BrowserTakeoverIntentAction::Cancel => BrowserTakeoverPlanAction::Cancel,
-            };
-            let current_mode = match rec.arbitrator.control_mode {
-                ha_operators::browser_bridge_op::BrowserControlMode::AgentActive => BrowserControlPlanMode::AgentActive,
-                ha_operators::browser_bridge_op::BrowserControlMode::HumanControl => BrowserControlPlanMode::HumanControl,
-                ha_operators::browser_bridge_op::BrowserControlMode::TakeoverPending => {
-                    BrowserControlPlanMode::TakeoverPending
-                }
-            };
+            let plan_action =
+                ha_operators::runtime_policy_tables::browser_takeover_plan_action_for_intent(
+                    intent.action,
+                );
+            let current_mode =
+                ha_operators::runtime_policy_tables::browser_control_plan_mode_for_mode(
+                    rec.arbitrator.control_mode,
+                );
             let takeover_plan = s9_browser_takeover_plan()
                 .run(
                     &DEFAULT_S9_BROWSER_TAKEOVER_POLICY_TABLE,
