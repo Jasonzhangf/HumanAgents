@@ -2508,7 +2508,8 @@ impl UiV2AppStore {
                 let norm = match key.as_str() {
                     "" | "session" | "chat" => "session".to_string(),
                     "dashboard" | "global_dashboard" => "overview".to_string(),
-                    "usage" | "remote_monitor" | "nodes" => "stats".to_string(),
+                    "usage" => "stats".to_string(),
+                    "remote_monitor" | "nodes" => "nodes".to_string(),
                     other => other.to_string(),
                 };
                 if norm == "session" {

@@ -184,6 +184,29 @@ button {
   white-space: nowrap;
 }
 
+.tr-capsule {
+  max-width: calc(100vw - 64px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tr-capsule::-webkit-scrollbar {
+  display: none;
+}
+
+.ota-restart-pill {
+  background: #ffffff;
+  color: #000000;
+  border: 1px solid #ffffff;
+  padding: 0 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.ota-restart-pill:hover {
+  background: #eaeaea;
+  color: #000000;
+}
+
 /* Borderless Conversation Stream (C3) */
 .ha-borderless-stream,
 .ha-stream-canvas {

@@ -99,6 +99,14 @@ const ALL_PANEL_TABS: &[TabOption<'static>] = &[
         key: "stats",
         label: "Stats 算力",
     },
+    TabOption {
+        key: "nodes",
+        label: "Nodes 节点",
+    },
+    TabOption {
+        key: "workspaces",
+        label: "Workspaces 管理",
+    },
 ];
 
 pub struct PanelsDrawerInput<'a> {
@@ -494,16 +502,32 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
                 },
                 BentoTileSpec {
                     key: "stats".into(),
-                    title: "跨机算力与用量统计".into(),
-                    subtitle: format!("{} 台主机在线 · Token 明细", store.hosts.len().max(1)),
+                    title: "监控与用量".into(),
+                    subtitle: "Token 统计 · Provider 探活".into(),
                     icon: IconId::PanelStats,
                     dot: DotSemantic::Normal,
                     action_hint: Some("监控 ›".into()),
                 },
                 BentoTileSpec {
+                    key: "nodes".into(),
+                    title: "远程节点监控".into(),
+                    subtitle: format!("{} 台主机在线 · CPU/内存 · 低功耗", store.hosts.len().max(1)),
+                    icon: IconId::PanelStats,
+                    dot: DotSemantic::Normal,
+                    action_hint: Some("查看 ›".into()),
+                },
+                BentoTileSpec {
+                    key: "workspaces".into(),
+                    title: "工作空间管理".into(),
+                    subtitle: "注册工作区 · 新建子项目 · 移除".into(),
+                    icon: IconId::SpaceMenu,
+                    dot: DotSemantic::None,
+                    action_hint: Some("管理 ›".into()),
+                },
+                BentoTileSpec {
                     key: "inbox".into(),
-                    title: "跨机通讯与目录".into(),
-                    subtitle: "跨 Agent 消息 · 工作区 CRUD".into(),
+                    title: "Access 寻址与目录".into(),
+                    subtitle: "跨 Agent 消息 · 免审批目录白名单".into(),
                     icon: IconId::PanelInbox,
                     dot: DotSemantic::None,
                     action_hint: Some("管理 ›".into()),
@@ -612,9 +636,17 @@ fn render_bento_hub(store: &UiV2AppStore) -> String {
             action_hint: Some("接管 ›".into()),
         },
         BentoTileSpec {
+            key: "memory".into(),
+            title: "Memory 记忆中心".into(),
+            subtitle: format!("{} 条候选待审 · 长期记忆", store.memory_candidates.len()),
+            icon: IconId::PanelMemory,
+            dot: DotSemantic::Normal,
+            action_hint: Some("审批 ›".into()),
+        },
+        BentoTileSpec {
             key: "inbox".into(),
-            title: "Inbox 寻址与工作区".into(),
-            subtitle: "跨 Agent 通讯 · 目录白名单".into(),
+            title: "Access 寻址与目录".into(),
+            subtitle: "跨 Agent 通讯 · 免审批目录白名单".into(),
             icon: IconId::PanelInbox,
             dot: DotSemantic::None,
             action_hint: Some("管理 ›".into()),
@@ -1491,59 +1523,55 @@ fn render_inbox_panel(store: &UiV2AppStore) -> String {
         })
     ));
 
-    out.push_str(&mux::mux2_lazy(
-        is_global_panel_scope(store),
-        store,
-        |store| {
-            let mut admin = String::new();
-            admin.push_str(&mux::mux2_lazy(
-                store.workspaces.is_empty(),
-                (),
-                |_| String::new(),
-                |_| {
-                    let mut ws_out = render_sec_label("已注册工作空间管理（新建子项目 / 移除列表）", "Workspaces");
-                    for ws in &store.workspaces {
-                        let wid = escape_html(&ws.id);
-                        let (in_id, form_op) = (format!("input-proj-name-{}", ws.id), format!("project-create:{}", ws.id));
-                        let del_btn = format!(r#"<button type="button" class="text-link-mini" data-bop="workspace:{wid}:delete">移除工作区 ×</button>"#);
-                        let proj_row = render_inline_input_submit_row(&InlineSubmitRowSpec {
-                            input_id: &in_id,
-                            value: "",
-                            placeholder: "在此工作区下新建项目（可留空自动命名）",
-                            submit_label: "+ 新建项目",
-                            submit_attr: "data-bop-form",
-                            submit_val: &form_op,
-                            chip_submit: true,
-                        });
-                        ws_out.push_str(&render_entity_action_card(&EntityCardSpec {
-                            title: &ws.name,
-                            right_html: &del_btn,
-                            subtitle: Some(&ws.cwd),
-                            mono_subtitle: true,
-                            extra_html: &proj_row,
-                            btns: &[],
-                        }));
-                    }
-                    ws_out
-                },
-            ));
+    out
+}
 
-            admin.push_str(&render_sec_label("注册新工作空间 (Workspace)", "POST /api/op/workspace/new"));
-            admin.push_str(&format!(
-                r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">工作区名称（可选，留空自动取目录名）</div><input type="text" id="input-ws-name" class="mono-input" placeholder="例如：my-service" autocomplete="off" /></div><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">本地代码目录绝对路径 (cwd)</div>{}</div></div>"#,
-                render_inline_input_submit_row(&InlineSubmitRowSpec {
-                    input_id: "input-ws-cwd",
-                    value: "",
-                    placeholder: "/Volumes/extension/code/my-service",
-                    submit_label: "+ 注册工作区",
-                    submit_attr: "data-ui-act",
-                    submit_val: "create-workspace",
-                    chip_submit: false,
-                })
-            ));
-            admin
-        },
+fn render_workspaces_panel(store: &UiV2AppStore) -> String {
+    let mut out = String::new();
+    out.push_str(&mux::mux2_lazy(
+        store.workspaces.is_empty(),
+        (),
         |_| String::new(),
+        |_| {
+            let mut ws_out = render_sec_label("已注册工作空间管理（新建子项目 / 移除列表）", "Workspaces");
+            for ws in &store.workspaces {
+                let wid = escape_html(&ws.id);
+                let (in_id, form_op) = (format!("input-proj-name-{}", ws.id), format!("project-create:{}", ws.id));
+                let del_btn = format!(r#"<button type="button" class="text-link-mini" data-bop="workspace:{wid}:delete">移除工作区 ×</button>"#);
+                let proj_row = render_inline_input_submit_row(&InlineSubmitRowSpec {
+                    input_id: &in_id,
+                    value: "",
+                    placeholder: "在此工作区下新建项目（可留空自动命名）",
+                    submit_label: "+ 新建项目",
+                    submit_attr: "data-bop-form",
+                    submit_val: &form_op,
+                    chip_submit: true,
+                });
+                ws_out.push_str(&render_entity_action_card(&EntityCardSpec {
+                    title: &ws.name,
+                    right_html: &del_btn,
+                    subtitle: Some(&ws.cwd),
+                    mono_subtitle: true,
+                    extra_html: &proj_row,
+                    btns: &[],
+                }));
+            }
+            ws_out
+        },
+    ));
+
+    out.push_str(&render_sec_label("注册新工作空间 (Workspace)", "POST /api/op/workspace/new"));
+    out.push_str(&format!(
+        r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">工作区名称（可选，留空自动取目录名）</div><input type="text" id="input-ws-name" class="mono-input" placeholder="例如：my-service" autocomplete="off" /></div><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">本地代码目录绝对路径 (cwd)</div>{}</div></div>"#,
+        render_inline_input_submit_row(&InlineSubmitRowSpec {
+            input_id: "input-ws-cwd",
+            value: "",
+            placeholder: "/Volumes/extension/code/my-service",
+            submit_label: "+ 注册工作区",
+            submit_attr: "data-ui-act",
+            submit_val: "create-workspace",
+            chip_submit: false,
+        })
     ));
     out
 }
@@ -1659,7 +1687,19 @@ fn render_stats_panel(store: &UiV2AppStore) -> String {
         },
         String::new,
     );
+    let provider_rows = vec![PlanarGroupRow::interactive(
+        Some((IconId::SysProvider, DotSemantic::Normal)),
+        "立即执行全部 Provider 实时探活",
+        Some("校验各模型通道可用性与熔断恢复".into()),
+        "探活 ›",
+        "data-bop",
+        "provider:all:health_probe",
+    )];
+    out.push_str(&render_planar_group_box(&provider_rows));
+    out
+}
 
+fn render_nodes_panel(store: &UiV2AppStore) -> String {
     let rows_data: Vec<Vec<String>> = mux::mux2_lazy(
         !store.node_metrics.is_empty(),
         (),
@@ -1706,9 +1746,9 @@ fn render_stats_panel(store: &UiV2AppStore) -> String {
             )
         },
     );
-
-    let table = render_hairline_table(
-        Some("跨机节点算力与低功耗实时监控"),
+    let mut out = render_sec_label("远程节点监控 · CPU / 内存 / 在线状态", "Nodes");
+    out.push_str(&render_hairline_table(
+        Some("跨机节点算力与实时状态"),
         &[
             "主机节点".into(),
             "角色".into(),
@@ -1717,38 +1757,27 @@ fn render_stats_panel(store: &UiV2AppStore) -> String {
         ],
         &rows_data,
         Some(3),
-    );
-    out.push_str(&table);
-    let pwr_rows = vec![
-        PlanarGroupRow {
-            leading_icon: Some((IconId::PanelStats, DotSemantic::Normal)),
-            title: "低功耗静默节流模式（保留心跳 · 暂停后台巡检）".into(),
-            subtitle: Some("适合笔记本电池供电或夜间待机".into()),
-            trailing_text: Some(
-                mux::mux2(
-                    store.remote_flags.low_power_mode,
-                    "已开启 · 关闭",
-                    "未开启 · 开启",
-                )
-                .into(),
-            ),
-            trailing_dot: mux::mux2(
+    ));
+    let pwr_rows = vec![PlanarGroupRow {
+        leading_icon: Some((IconId::PanelStats, DotSemantic::Normal)),
+        title: "低功耗静默节流模式（保留心跳 · 暂停后台巡检）".into(),
+        subtitle: Some("适合笔记本电池供电或夜间待机".into()),
+        trailing_text: Some(
+            mux::mux2(
                 store.remote_flags.low_power_mode,
-                DotSemantic::Normal,
-                DotSemantic::None,
-            ),
-            action_attr: Some(("data-remote-flag".into(), "low_power".into())),
-            highlighted: false,
-        },
-        PlanarGroupRow::interactive(
-            Some((IconId::SysProvider, DotSemantic::Normal)),
-            "立即执行全部 Provider 实时探活",
-            Some("校验各模型通道可用性与熔断恢复".into()),
-            "探活 ›",
-            "data-bop",
-            "provider:all:health_probe",
+                "已开启 · 关闭",
+                "未开启 · 开启",
+            )
+            .into(),
         ),
-    ];
+        trailing_dot: mux::mux2(
+            store.remote_flags.low_power_mode,
+            DotSemantic::Normal,
+            DotSemantic::None,
+        ),
+        action_attr: Some(("data-remote-flag".into(), "low_power".into())),
+        highlighted: false,
+    }];
     out.push_str(&render_planar_group_box(&pwr_rows));
     out
 }
@@ -1855,6 +1884,12 @@ fn render_memory_panel_input(input: PanelInput<'_>) -> String {
 fn render_stats_panel_input(input: PanelInput<'_>) -> String {
     render_stats_panel(input.0)
 }
+fn render_nodes_panel_input(input: PanelInput<'_>) -> String {
+    render_nodes_panel(input.0)
+}
+fn render_workspaces_panel_input(input: PanelInput<'_>) -> String {
+    render_workspaces_panel(input.0)
+}
 fn render_unknown_panel_input(_input: PanelInput<'_>) -> String {
     String::new()
 }
@@ -1885,6 +1920,8 @@ fn render_tabbed_panel(store: &UiV2AppStore, raw_tab: &str) -> String {
             (active_tab == "inbox", render_inbox_panel_input),
             (active_tab == "memory", render_memory_panel_input),
             (active_tab == "stats", render_stats_panel_input),
+            (active_tab == "nodes", render_nodes_panel_input),
+            (active_tab == "workspaces", render_workspaces_panel_input),
         ],
         render_unknown_panel_input,
     );
@@ -1947,7 +1984,7 @@ mod tests {
     use crate::store::UiV2Action;
 
     #[test]
-    fn renders_bento_hub_and_all_twelve_project_and_global_panels_without_blue() {
+    fn renders_bento_hub_and_all_project_and_global_panels_without_blue() {
         let mut store = UiV2AppStore::new(392);
         store.drawer.drawer_kind = DrawerKind::BentoHub;
         let bento = render_project_global_panels_chip(&store).unwrap();
@@ -1957,7 +1994,7 @@ mod tests {
 
         for tab in [
             "board", "history", "graph", "design", "overview", "bugs", "tickets", "members",
-            "patrol", "browser", "inbox", "memory", "stats",
+            "patrol", "browser", "inbox", "memory", "stats", "nodes", "workspaces",
         ] {
             store
                 .apply_action(UiV2Action::OpenPanel {

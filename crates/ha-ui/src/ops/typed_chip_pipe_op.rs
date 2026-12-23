@@ -206,6 +206,78 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
         description: "打开项目任务历史与完成留痕",
     },
     UiRouteRow {
+        action_key: "nav.panel.overview",
+        target: RouteTarget::Drawer {
+            kind: DrawerKind::ProjectOrGlobalPanel,
+            panel_tab: "overview",
+        },
+        description: "打开项目或全局总览",
+    },
+    UiRouteRow {
+        action_key: "nav.panel.members",
+        target: RouteTarget::Drawer {
+            kind: DrawerKind::ProjectOrGlobalPanel,
+            panel_tab: "members",
+        },
+        description: "打开 Members 项目成员与会话入口",
+    },
+    UiRouteRow {
+        action_key: "nav.panel.patrol",
+        target: RouteTarget::Drawer {
+            kind: DrawerKind::ProjectOrGlobalPanel,
+            panel_tab: "patrol",
+        },
+        description: "打开 Patrol 巡检任务与事件流",
+    },
+    UiRouteRow {
+        action_key: "nav.panel.browser",
+        target: RouteTarget::Drawer {
+            kind: DrawerKind::ProjectOrGlobalPanel,
+            panel_tab: "browser",
+        },
+        description: "打开 Browser 实时画面与人工接管",
+    },
+    UiRouteRow {
+        action_key: "nav.panel.memory",
+        target: RouteTarget::Drawer {
+            kind: DrawerKind::ProjectOrGlobalPanel,
+            panel_tab: "memory",
+        },
+        description: "打开 Memory 记忆候选审核与长期记忆列表",
+    },
+    UiRouteRow {
+        action_key: "nav.panel.stats",
+        target: RouteTarget::Drawer {
+            kind: DrawerKind::ProjectOrGlobalPanel,
+            panel_tab: "stats",
+        },
+        description: "打开监控与用量统计（Token 与 Provider 探活）",
+    },
+    UiRouteRow {
+        action_key: "nav.panel.nodes",
+        target: RouteTarget::Drawer {
+            kind: DrawerKind::ProjectOrGlobalPanel,
+            panel_tab: "nodes",
+        },
+        description: "打开远程节点监控与低功耗控制",
+    },
+    UiRouteRow {
+        action_key: "nav.panel.inbox",
+        target: RouteTarget::Drawer {
+            kind: DrawerKind::ProjectOrGlobalPanel,
+            panel_tab: "inbox",
+        },
+        description: "打开 Access 寻址与免审批目录白名单",
+    },
+    UiRouteRow {
+        action_key: "nav.panel.workspaces",
+        target: RouteTarget::Drawer {
+            kind: DrawerKind::ProjectOrGlobalPanel,
+            panel_tab: "workspaces",
+        },
+        description: "打开工作空间管理与注册入口",
+    },
+    UiRouteRow {
         action_key: "nav.settings.client",
         target: RouteTarget::Settings(SettingsLayer::ClientConnectionAndAccount),
         description: "打开第 1 层：App 端连接地址与登录账号",
@@ -265,6 +337,22 @@ mod tests {
             RouteTarget::Drawer {
                 kind: DrawerKind::ProjectOrGlobalPanel,
                 panel_tab: "history",
+            }
+        );
+        let r_nodes = resolve_ui_v2_route("nav.panel.nodes").unwrap();
+        assert_eq!(
+            r_nodes.target,
+            RouteTarget::Drawer {
+                kind: DrawerKind::ProjectOrGlobalPanel,
+                panel_tab: "nodes",
+            }
+        );
+        let r_ws = resolve_ui_v2_route("nav.panel.workspaces").unwrap();
+        assert_eq!(
+            r_ws.target,
+            RouteTarget::Drawer {
+                kind: DrawerKind::ProjectOrGlobalPanel,
+                panel_tab: "workspaces",
             }
         );
     }

@@ -470,16 +470,19 @@ fn setup_local_project_scope() {
 
     let snapshot = json!({
         "workspaces": [
-            { "id": "ws-alpha", "name": "核心底座", "cwd": "/Volumes/extension/code/humanagent" }
-        ],
-        "projects": [
             {
-                "id": "proj-alpha",
-                "name": "novelmobile",
-                "workspaceId": "ws-alpha",
+                "id": "ws-alpha",
+                "name": "核心底座",
                 "cwd": "/Volumes/extension/code/humanagent",
-                "agents": [
-                    { "key": "proj-alpha:explicit", "role": "explicit", "name": "交互 Agent" }
+                "projects": [
+                    {
+                        "id": "proj-alpha",
+                        "name": "novelmobile",
+                        "cwd": "/Volumes/extension/code/humanagent",
+                        "agents": [
+                            { "key": "proj-alpha:explicit", "role": "explicit", "name": "交互 Agent" }
+                        ]
+                    }
                 ]
             }
         ]
@@ -488,7 +491,7 @@ fn setup_local_project_scope() {
         "cmd": "dispatch_action",
         "action": {
             "act": "ingest_http_response",
-            "tag": "state_snapshot",
+            "tag": "workspaces",
             "status_code": 200,
             "content_type": "application/json",
             "body": snapshot.to_string()
@@ -558,13 +561,97 @@ fn blackbox_v2_local_project_hides_workspace_category() {
     assert_eq!(inbox["ok"], true);
     let inbox_shell = inbox["payload"]["shellHtml"].as_str().unwrap_or("");
     assert!(
-        !inbox_shell.contains(">Workspaces<") && inbox_shell.contains(">Inbox<"),
-        "local project top tabs must label inbox scope as Inbox, never Workspaces: {inbox_shell}"
+        !inbox_shell.contains(">Workspaces<") && inbox_shell.contains(">Access<"),
+        "local project top tabs must label inbox scope as Access, never Workspaces: {inbox_shell}"
     );
     assert!(
         !inbox_shell.contains("注册新工作空间")
             && !inbox_shell.contains("已注册工作空间管理")
             && !inbox_shell.contains("POST /api/op/workspace/new"),
-        "local project Inbox must hide workspace registration/management sections: {inbox_shell}"
+        "local project Access panel must hide workspace registration/management sections: {inbox_shell}"
+    );
+    assert!(
+        inbox_shell.contains(r#"data-goto-panel="workspaces">+ Workspace"#),
+        "+ Workspace must route to the dedicated global workspace management panel: {inbox_shell}"
+    );
+    assert!(
+        inbox_shell.contains(r#"data-goto-panel="memory"><span>记忆中心</span>"#),
+        "project tree must expose per-project Memory Center entry aligned with V1: {inbox_shell}"
+    );
+
+    // Explicit + Workspace entry still opens global workspace management even from a local project.
+    let workspaces = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "open_panel", "panel_tab": "workspaces" },
+        "include_shell_html": true
+    }));
+    assert_eq!(workspaces["ok"], true);
+    let ws_html = workspaces["payload"]["shellHtml"].as_str().unwrap_or("");
+    assert!(
+        ws_html.contains("注册新工作空间") && ws_html.contains("已注册工作空间管理"),
+        "explicit + Workspace admin entry must render global workspace management: {ws_html}"
+    );
+
+    // Remote node monitor is a first-class Nodes panel, not mixed into Usage Stats.
+    let nodes = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "open_panel", "panel_tab": "nodes" },
+        "include_shell_html": true
+    }));
+    assert_eq!(nodes["ok"], true);
+    let nodes_html = nodes["payload"]["shellHtml"].as_str().unwrap_or("");
+    assert!(
+        nodes_html.contains("远程节点监控") && nodes_html.contains("低功耗静默节流模式"),
+        "sidebar remote monitor entry must open dedicated Nodes panel: {nodes_html}"
+    );
+    assert!(
+        !nodes_html.contains("今日 Token 用量与缓存统计"),
+        "Nodes panel must not duplicate Usage Stats content: {nodes_html}"
+    );
+    let stats = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "open_panel", "panel_tab": "stats" },
+        "include_shell_html": true
+    }));
+    let stats_html = stats["payload"]["shellHtml"].as_str().unwrap_or("");
+    assert!(
+        stats_html.contains("立即执行全部 Provider 实时探活")
+            && !stats_html.contains("跨机节点算力")
+            && !stats_html.contains("低功耗静默节流模式"),
+        "Stats panel must keep usage/provider probe without merging node monitor: {stats_html}"
+    );
+}
+
+#[test]
+fn blackbox_v2_top_bar_exposes_ota_restart_button_when_staged() {
+    let boot = dispatch(json!({
+        "cmd": "boot",
+        "viewport_width_px": 392,
+        "live_sync": true
+    }));
+    assert_eq!(boot["ok"], true);
+    dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": {
+            "act": "ingest_http_response",
+            "tag": "ota_status",
+            "status_code": 200,
+            "content_type": "application/json",
+            "body": "{\"currentVersion\":\"0.1.0-running\",\"pendingUpdateReady\":true,\"pendingRelease\":{\"version\":\"0.1.0-staged\",\"releaseId\":\"rel-staged\"}}"
+        }
+    }));
+    let rendered = dispatch(json!({
+        "cmd": "dispatch_action",
+        "action": { "act": "open_panel", "panel_tab": "session" },
+        "include_shell_html": true
+    }));
+    assert_eq!(rendered["ok"], true);
+    let shell = rendered["payload"]["shellHtml"].as_str().unwrap_or("");
+    assert!(
+        shell.contains(r#"id="ha-ota-restart-btn""#)
+            && shell.contains(r#"data-remote-flag="apply_ota""#)
+            && shell.contains("重启更新 →")
+            && shell.contains("0.1.0-staged"),
+        "top bar must expose OTA restart button with staged version when pending update is ready: {shell}"
     );
 }

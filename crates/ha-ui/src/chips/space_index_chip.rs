@@ -483,7 +483,7 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
     ));
 
     out.push_str(
-        r#"<div class="rail-section-label"><span>WORKSPACES</span><button type="button" class="rail-add-ws-btn" data-goto-panel="inbox">+ Workspace</button></div>"#,
+        r#"<div class="rail-section-label"><span>WORKSPACES</span><button type="button" class="rail-add-ws-btn" data-goto-panel="workspaces">+ Workspace</button></div>"#,
     );
     out.push_str(&mux::mux2_lazy(
         vm.projects.is_empty(),
@@ -535,7 +535,7 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
                             proj.orphan_task_tree_html.clone(),
                         ));
                         children.push_str(
-                            r#"<div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="history"><span>任务历史</span><span>›</span></button></div></div>"#,
+                            r#"<div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="history"><span>任务历史</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="memory"><span>记忆中心</span><span>›</span></button></div></div>"#,
                         );
                         children
                     },

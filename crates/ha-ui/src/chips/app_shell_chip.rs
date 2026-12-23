@@ -127,7 +127,8 @@ fn render_top_view_tabs_bar(active_tab: &str) -> String {
             ("history", "History"),
             ("memory", "Memory"),
             ("stats", "Stats"),
-            ("inbox", "Inbox"),
+            ("nodes", "Nodes"),
+            ("inbox", "Access"),
         ],
     ];
     let mut bar = String::from(r#"<nav class="v2-top-view-tabs" aria-label="主舞台视图切换">"#);
@@ -204,9 +205,19 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
     );
 
     let v1_href = escape_html(&store.v1_switch_href());
+    let ota_btn = mux::mux_opt_lazy(
+        store.remote_flags.ota_staged_version.as_deref(),
+        |ver| {
+            format!(
+                r#"<button type="button" class="tr-seg-btn ota-restart-pill" id="ha-ota-restart-btn" data-remote-flag="apply_ota" title="新版本 {} 已下载就绪，点击在合适时机重启更新">重启更新 →</button>"#,
+                escape_html(ver),
+            )
+        },
+        String::new,
+    );
     let view_tabs_html = render_top_view_tabs_bar(&store.active_center_tab);
     let top_chrome_html = format!(
-        r#"<header class="ha-top-bar-stack"><div class="ha-four-corner-top" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px 6px;"><div class="tl-slot" style="min-width:0;">{left_trigger}</div><div class="tr-capsule" style="display:inline-flex;align-items:center;gap:2px;padding:4px 6px;border-radius:999px;background:#161616;border:1px solid rgba(255,255,255,0.11);flex-shrink:0;"><a href="{v1_href}" class="tr-seg-btn" data-switch-ui-v1="1" title="动态切回 V1 生产主界面（保留当前项目与会话）" style="text-decoration:none;font-size:11.5px;font-weight:650;color:#d8d8d8;padding:0 8px;">切回 V1</a><button type="button" class="tr-seg-btn" data-ui-act="refresh-live" title="立即同步后端最新状态" aria-label="刷新状态">{}</button><button type="button" class="tr-seg-btn" data-ui-act="toggle-voice" title="语音直通" aria-label="语音直通">{}</button><button type="button" class="tr-seg-btn" id="btn-tr-ceo" data-route="nav.ceo_pulse" style="display:inline-flex;align-items:center;gap:5px;padding:4px 9px;color:#ffffff;font-size:12.5px;font-weight:650;">{}<span>{}</span></button><button type="button" class="tr-seg-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 & 远端服务器）" aria-label="全局系统配置">{}</button></div></div>{view_tabs_html}</header>"#,
+        r#"<header class="ha-top-bar-stack"><div class="ha-four-corner-top" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px 6px;"><div class="tl-slot" style="min-width:0;">{left_trigger}</div><div class="tr-capsule" style="display:inline-flex;align-items:center;gap:2px;padding:4px 6px;border-radius:999px;background:#161616;border:1px solid rgba(255,255,255,0.11);flex-shrink:0;">{ota_btn}<a href="{v1_href}" class="tr-seg-btn" data-switch-ui-v1="1" title="动态切回 V1 生产主界面（保留当前项目与会话）" style="text-decoration:none;font-size:11.5px;font-weight:650;color:#d8d8d8;padding:0 8px;">切回 V1</a><button type="button" class="tr-seg-btn" data-ui-act="refresh-live" title="立即同步后端最新状态" aria-label="刷新状态">{}</button><button type="button" class="tr-seg-btn" data-ui-act="toggle-voice" title="语音直通" aria-label="语音直通">{}</button><button type="button" class="tr-seg-btn" id="btn-tr-ceo" data-route="nav.ceo_pulse" style="display:inline-flex;align-items:center;gap:5px;padding:4px 9px;color:#ffffff;font-size:12.5px;font-weight:650;">{}<span>{}</span></button><button type="button" class="tr-seg-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 & 远端服务器）" aria-label="全局系统配置">{}</button></div></div>{view_tabs_html}</header>"#,
         render_icon_svg(IconId::ActRerun, 15, DotSemantic::None),
         render_icon_svg(IconId::VoiceWave, 16, voice_dot),
         render_status_dot(ceo_dot),
