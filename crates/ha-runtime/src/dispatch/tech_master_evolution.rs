@@ -4,6 +4,11 @@ use super::{err_text, ok_payload, DispatchArgsExt, KernelToolCtx};
 use crate::tech_master_evolution::{is_tech_master_role, TechMasterStageInput};
 use chrono::Utc;
 use ha_operators::fsm::AgentErrorCode;
+use ha_operators::tool_action_tables::{
+    resolve_tech_master_evolution_inspect_action,
+    resolve_tech_master_evolution_transition_action, TechMasterEvolutionInspectAction,
+    TechMasterEvolutionTransitionAction,
+};
 use ha_types::ConsoleAgentRole;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -48,23 +53,25 @@ fn opt_str_map(ctx: &KernelToolCtx<'_>, key: &str) -> Result<Option<BTreeMap<Str
 pub(crate) fn op_tech_master_evolution_inspect(ctx: &KernelToolCtx<'_>) -> Result<String, String> {
     require_tech_master_caller(ctx)?;
     let action = ctx.args.req_str_with("action", "missing required `action`")?;
+    let route = resolve_tech_master_evolution_inspect_action(action)
+        .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e))?;
     let limit = ctx.args.opt_usize("limit").unwrap_or(50);
-    match action {
-        "status" => {
+    match route.action {
+        TechMasterEvolutionInspectAction::Status => {
             let out = ctx
                 .rt
                 .tech_master_evolution_status_json(Utc::now())
                 .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
             ok_payload(out)
         }
-        "history" => {
+        TechMasterEvolutionInspectAction::History => {
             let out = ctx
                 .rt
                 .tech_master_evolution_history_json(limit)
                 .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
             ok_payload(out)
         }
-        "diff" => {
+        TechMasterEvolutionInspectAction::Diff => {
             let from_ver = ctx.args.opt_trimmed("fromVersion").unwrap_or("base");
             let to_ver = ctx
                 .args
@@ -82,7 +89,7 @@ pub(crate) fn op_tech_master_evolution_inspect(ctx: &KernelToolCtx<'_>) -> Resul
                 .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
             ok_payload(out)
         }
-        "traces" => {
+        TechMasterEvolutionInspectAction::Traces => {
             let version = ctx.args.opt_trimmed("version");
             let only_failures = ctx
                 .args
@@ -96,17 +103,13 @@ pub(crate) fn op_tech_master_evolution_inspect(ctx: &KernelToolCtx<'_>) -> Resul
                 .inspect_tech_master_evolution_traces(version, only_failures, since_hours, limit);
             ok_payload(out)
         }
-        "retrospectives" => {
+        TechMasterEvolutionInspectAction::Retrospectives => {
             let out = ctx
                 .rt
                 .list_tech_master_retrospectives(limit)
                 .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
             ok_payload(out)
         }
-        other => Err(err_text(
-            AgentErrorCode::InvalidInput,
-            &format!("unsupported action `{other}`"),
-        )),
     }
 }
 
@@ -144,8 +147,10 @@ pub(crate) fn op_tech_master_evolution_transition(
 ) -> Result<String, String> {
     require_tech_master_caller(ctx)?;
     let action = ctx.args.req_str_with("action", "missing required `action`")?;
-    match action {
-        "promote" => {
+    let route = resolve_tech_master_evolution_transition_action(action)
+        .map_err(|e| err_text(AgentErrorCode::InvalidInput, &e))?;
+    match route.action {
+        TechMasterEvolutionTransitionAction::Promote => {
             let version = ctx
                 .args
                 .req_str_with("version", "action='promote' requires `version`")?;
@@ -155,7 +160,7 @@ pub(crate) fn op_tech_master_evolution_transition(
                 .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
             ok_payload(out)
         }
-        "confirm" => {
+        TechMasterEvolutionTransitionAction::Confirm => {
             let version = ctx.args.opt_trimmed("version");
             let summary = ctx.args.opt_trimmed("summary");
             let evidence = ctx
@@ -167,7 +172,7 @@ pub(crate) fn op_tech_master_evolution_transition(
                 .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
             ok_payload(out)
         }
-        "rollback" => {
+        TechMasterEvolutionTransitionAction::Rollback => {
             let target_version = ctx.args.opt_trimmed("targetVersion");
             let reason = ctx
                 .args
@@ -185,10 +190,6 @@ pub(crate) fn op_tech_master_evolution_transition(
                 .map_err(|e| err_text(AgentErrorCode::OperationFailed, &e))?;
             ok_payload(out)
         }
-        other => Err(err_text(
-            AgentErrorCode::InvalidInput,
-            &format!("unsupported action `{other}`"),
-        )),
     }
 }
 
