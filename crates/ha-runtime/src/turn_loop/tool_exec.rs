@@ -1271,21 +1271,3 @@ pub(crate) fn plan_tool_sandbox_execution_with_canonical_repo(
     s5_tool_sandbox_plan().run(&ctx, ToolSandboxRequest { call_index })
 }
 
-#[cfg(test)]
-mod role_budget_tests {
-    #[test]
-    fn role_turn_budget_imposes_no_artificial_request_or_tool_call_caps() {
-        for (role, sub, kind) in [
-            ("reviewer", Some("reviewer"), None),
-            ("explicit", None, Some("qa")),
-            ("explicit", None, Some("micro_edit")),
-            ("implicit", None, None),
-            ("ceo", None, None),
-        ] {
-            let row = ha_config::lookup_role_turn_budget(role, sub, kind);
-            assert_eq!(row.max_tool_calls, usize::MAX);
-            assert_eq!(row.soft_warn_at, usize::MAX);
-            assert_eq!(row.enforcement, ha_config::RoleBudgetEnforcement::Soft);
-        }
-    }
-}

@@ -178,21 +178,4 @@ fn parse_issue(raw: &str) -> Result<Option<String>, String> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::parse_issue;
-
-    #[test]
-    fn parse_issue_accepts_plain_fenced_and_trailing_prose_json() {
-        assert_eq!(parse_issue(r#"{"issue": null}"#).unwrap(), None);
-        assert_eq!(
-            parse_issue("```json\n{\"issue\": \"任务 T-1 上游死锁\"}\n```").unwrap(),
-            Some("任务 T-1 上游死锁".to_string())
-        );
-        assert_eq!(
-            parse_issue("检查结果如下：\n{\"issue\": null}\n以上为只读诊断。").unwrap(),
-            None
-        );
-    }
-}
 

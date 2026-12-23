@@ -58,17 +58,6 @@ impl KernelRuntime {
         })
     }
 
-    pub fn list_managed_exec_jobs(&self, task_id: Option<&str>) -> Vec<ManagedExecJobRecord> {
-        let mut jobs: Vec<ManagedExecJobRecord> = self
-            .read_state()
-            .managed_exec_jobs
-            .values()
-            .filter(|j| task_id.is_none_or(|tid| j.task_id == tid))
-            .cloned()
-            .collect();
-        jobs.sort_by(|a, b| a.started_at.cmp(&b.started_at));
-        jobs
-    }
 
     pub(crate) fn pending_managed_exec_task_counts_in_state(
         st: &RuntimeState,
