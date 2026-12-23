@@ -8,7 +8,7 @@ import path from 'node:path';
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const TARGETS = [
   'crates/ha-operators/src/subjects/s10_provider_routing/select.rs',
-  'crates/ha-operators/src/subjects/s11_graph_semantic_plan.rs',
+  'crates/ha-operators/src/subjects/s11_project_center/s11_graph_semantic_plan.rs',
   'crates/ha-operators/src/subjects/s11_projection.rs',
 ];
 

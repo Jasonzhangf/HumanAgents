@@ -79,11 +79,11 @@ pub mod s8_knowledge_design;
 pub mod s8_memory_approval_plan;
 pub mod s9_edge_channels;
 pub mod s10_provider_routing;
-pub mod s11_graph_semantic_plan;
 pub mod s11_project_center;
 pub mod s11_projection;
 pub mod s11_runtime_projection_plan;
 pub mod s11_session_live_projection;
+pub use s11_project_center::s11_graph_semantic_plan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChipKind {

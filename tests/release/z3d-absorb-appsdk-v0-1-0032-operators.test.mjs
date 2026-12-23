@@ -10,7 +10,7 @@ const APPSDK_REV = '5fbcede8f4499fc5942e17e3045a2f1a61b88032';
 const TOUCHED_CHIP_FILES = [
   'crates/ha-operators/src/fsm/table_engine.rs',
   'crates/ha-operators/src/shared_chips.rs',
-  'crates/ha-operators/src/subjects/s11_graph_semantic_plan.rs',
+  'crates/ha-operators/src/subjects/s11_project_center/s11_graph_semantic_plan.rs',
   'crates/ha-operators/src/subjects/s7_usage_telemetry_plan.rs',
   'crates/ha-operators/src/checkpoint_tree_op.rs',
   'crates/ha-operators/src/fsm/connection_route_fsm_op.rs',

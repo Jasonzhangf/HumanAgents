@@ -10,7 +10,7 @@ const TARGETS = [
   'crates/ha-operators/src/codec_openai_chat.rs',
   'crates/ha-operators/src/inbox_op.rs',
   'crates/ha-operators/src/patrol_pool_op.rs',
-  'crates/ha-operators/src/project_center_op/urgent_guidance.rs',
+  'crates/ha-operators/src/subjects/s11_project_center/project_center_op/urgent_guidance.rs',
 ];
 
 test('Z2Z: openai chat codec, inbox, patrol pool and urgent guidance pass @chip:circuit-pure --enforce-zero-branch', () => {

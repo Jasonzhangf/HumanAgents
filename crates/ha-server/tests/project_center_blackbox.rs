@@ -158,7 +158,7 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
                 initial_owner: Some(implicit.clone()),
                 subagent_role: Some(SubagentRole::Worker),
                 task_kind: Some(TaskKind::Work),
-                write_scope: vec!["crates/ha-operators/src/project_center_op.rs".into()],
+                write_scope: vec!["crates/ha-operators/src/subjects/s11_project_center/project_center_op.rs".into()],
                 ..Default::default()
             },
             false,
@@ -712,7 +712,7 @@ async fn project_center_api_projects_overview_board_members_graph_and_strict_nee
         "all active + historical worker tasks under {implicit} must deduplicate into 1 member entry, got {implicit_workers:?}"
     );
     assert_eq!(implicit_workers[0]["taskId"], worker_pending_review.task_id);
-    assert_eq!(implicit_workers[0]["scope"], json!(["crates/ha-operators/src/project_center_op.rs"]));
+    assert_eq!(implicit_workers[0]["scope"], json!(["crates/ha-operators/src/subjects/s11_project_center/project_center_op.rs"]));
     assert_eq!(implicit_workers[0]["businessStatus"], "pending_review");
     assert_eq!(implicit_workers[0]["runtimeStatus"], "released");
 
