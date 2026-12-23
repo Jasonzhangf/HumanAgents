@@ -559,18 +559,10 @@ impl KernelRuntime {
             let Some(mut snap) = snap_opt else {
                 continue;
             };
-            let (stage_label, inbox_prefix, wake_source) = match esc.stage {
-                ha_operators::subjects::s7_stall_deadlock_plan::HumanTimeoutEscalationStage::PrincipleCheckOrNotifyUser => (
-                    "first_principle_check",
-                    "交互超时核对用户原则",
-                    "human_wait_timeout_ceo",
-                ),
-                ha_operators::subjects::s7_stall_deadlock_plan::HumanTimeoutEscalationStage::SecondTimeoutAutonomousDecision => (
-                    "second_autonomous_decision",
-                    "交互二次超时自行抉择",
-                    "human_wait_second_timeout_ceo",
-                ),
-            };
+            let stage_rule =
+                ha_operators::runtime_policy_tables::human_timeout_escalation_stage_rule(esc.stage);
+            let (stage_label, inbox_prefix, wake_source) =
+                (stage_rule.stage_label, stage_rule.inbox_prefix, stage_rule.wake_source);
             if !esc.has_blocked_capability {
                 if let Some(mut ap) = snap.pending_approval.clone() {
                     if ap.current_approver != ha_types::DEFAULT_CEO_AGENT_KEY {

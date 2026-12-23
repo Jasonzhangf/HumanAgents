@@ -19,11 +19,34 @@ pub fn project_bug_slug(project_id: &str) -> String {
     }
 }
 
+struct BugKindPolicyRule {
+    kind: BugKind,
+    id_prefix: &'static str,
+    display_label: &'static str,
+}
+
+// @table:decisions object=BugKindPolicyRule module=bug_op
+const BUG_KIND_POLICY_TABLE: &[BugKindPolicyRule] = &[
+    BugKindPolicyRule { kind: BugKind::Bug, id_prefix: "BUG", display_label: "Bug" },
+    BugKindPolicyRule { kind: BugKind::Feature, id_prefix: "FEAT", display_label: "Feature" },
+];
+
+fn bug_kind_policy(kind: &BugKind) -> &'static BugKindPolicyRule {
+    appsdk_table_engine::find_rule(BUG_KIND_POLICY_TABLE, |rule| &rule.kind == kind)
+        .expect("BUG_KIND_POLICY_TABLE kinds must be unique")
+        .expect("BUG_KIND_POLICY_TABLE covers every bug kind")
+}
+
+pub fn bug_kind_prefix(kind: &BugKind) -> &'static str {
+    bug_kind_policy(kind).id_prefix
+}
+
+pub fn bug_kind_label(kind: &BugKind) -> &'static str {
+    bug_kind_policy(kind).display_label
+}
+
 pub fn next_bug_id(existing: &[BugRecord], project_id: &str, kind: &BugKind) -> String {
-    let prefix_kind = match kind {
-        BugKind::Bug => "BUG",
-        BugKind::Feature => "FEAT",
-    };
+    let prefix_kind = bug_kind_prefix(kind);
     let slug = project_bug_slug(project_id);
     let prefix = format!("{prefix_kind}-{slug}-");
     let mut max_seq: usize = 0;
@@ -241,10 +264,7 @@ pub fn search_bugs_scored(all: Vec<BugRecord>, query: &str) -> Vec<BugRecord> {
 pub fn format_bugs_context(bugs: &[BugRecord]) -> String {
     let mut sections = Vec::new();
     for b in bugs {
-        let kind_label = match b.kind {
-            BugKind::Bug => "Bug",
-            BugKind::Feature => "Feature",
-        };
+        let kind_label = bug_kind_label(&b.kind);
         let mut lines = vec![format!(
             "- [{} | {} | {:?}{}] {}",
             b.bug_id,

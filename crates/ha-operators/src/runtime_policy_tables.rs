@@ -5,6 +5,7 @@ use appsdk_table_engine::find_rule;
 use ha_types::{AgentNode, AgentRuntimeStatus, ConsoleAgentRole, PatrolScheduleKind, SubagentRole};
 use crate::cluster_op::ClusterNodeRole;
 use crate::fsm::{AgentSessionTaskScopeMode, ClusterRoleState, CrossMachineTicketOp};
+use crate::subjects::s7_stall_deadlock_plan::HumanTimeoutEscalationStage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClusterLeaseTickAction {
@@ -817,4 +818,36 @@ pub fn parse_cluster_ticket_report_op(raw: &str) -> Option<CrossMachineTicketOp>
     })
     .expect("CLUSTER_TICKET_REPORT_STATUS_TABLE aliases must be unique")
     .map(|rule| rule.op)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HumanTimeoutEscalationStageRule {
+    pub stage: HumanTimeoutEscalationStage,
+    pub stage_label: &'static str,
+    pub inbox_prefix: &'static str,
+    pub wake_source: &'static str,
+}
+
+// @table:decisions object=HumanTimeoutEscalationStageRule module=runtime_policy_tables
+const HUMAN_TIMEOUT_ESCALATION_STAGE_TABLE: &[HumanTimeoutEscalationStageRule] = &[
+    HumanTimeoutEscalationStageRule {
+        stage: HumanTimeoutEscalationStage::PrincipleCheckOrNotifyUser,
+        stage_label: "first_principle_check",
+        inbox_prefix: "交互超时核对用户原则",
+        wake_source: "human_wait_timeout_ceo",
+    },
+    HumanTimeoutEscalationStageRule {
+        stage: HumanTimeoutEscalationStage::SecondTimeoutAutonomousDecision,
+        stage_label: "second_autonomous_decision",
+        inbox_prefix: "交互二次超时自行抉择",
+        wake_source: "human_wait_second_timeout_ceo",
+    },
+];
+
+pub fn human_timeout_escalation_stage_rule(
+    stage: HumanTimeoutEscalationStage,
+) -> &'static HumanTimeoutEscalationStageRule {
+    find_rule(HUMAN_TIMEOUT_ESCALATION_STAGE_TABLE, |rule| rule.stage == stage)
+        .expect("HUMAN_TIMEOUT_ESCALATION_STAGE_TABLE stages must be unique")
+        .expect("HUMAN_TIMEOUT_ESCALATION_STAGE_TABLE covers every escalation stage")
 }
