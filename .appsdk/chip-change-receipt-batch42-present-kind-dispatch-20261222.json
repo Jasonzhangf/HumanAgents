@@ -1,0 +1,65 @@
+{
+  "schema": "appsdk-chip-change-receipt/v1",
+  "repo_root": "/Volumes/extension/worktrees/humanagent/batch42-present-kind-dispatch-20261222",
+  "phase": "verified_green",
+  "bug_id": "BUG-20261222-PRESENT-KIND-DISPATCH-BATCH42",
+  "root_cause_layer": "cold_table",
+  "covered_files": [
+    "appsdk/chip-change-receipt-batch42-present-kind-dispatch-20261222.json",
+    "crates/ha-operators/src/user_reply_op.rs",
+    "crates/ha-operators/tests/batch42_present_kind_dispatch_whitebox.rs",
+    "tests/release/batch42-present-kind-dispatch-table.test.mjs"
+  ],
+  "whitebox_repro": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch42_present_kind_dispatch_whitebox",
+    "exit_code": 101,
+    "stdout_tail": "",
+    "stderr_tail": "   Compiling ha-operators v0.1.0 (/Volumes/extension/worktrees/humanagent/batch42-present-kind-dispatch-20261222/crates/ha-operators)\nerror[E0603]: function `format_presented_item_fallback` is private\n   --> crates/ha-operators/tests/batch42_present_kind_dispatch_whitebox.rs:2:5\n    |\n  2 |     format_presented_item_fallback, normalize_present_batch, present_kind_requires_existing_file,\n    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ private function\n    |\nnote: the function `format_presented_item_fallback` is defined here\n   --> crates/ha-operators/src/user_reply_op.rs:356:1\n    |\n356 | fn format_presented_item_fallback(item: &PresentedItem) -> String {\n    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nFor more information about this error, try `rustc --explain E0603`.\nerror: could not compile `ha-operators` (test \"batch42_present_kind_dispatch_whitebox\") due to 1 previous error\n",
+    "ran_at": "2026-12-23T06:11:42Z"
+  },
+  "blackbox_repro": {
+    "cmd": "node --test tests/release/batch42-present-kind-dispatch-table.test.mjs",
+    "exit_code": 1,
+    "stdout_tail": "     ..Default::default()\n                }],\n            )\n            .unwrap_err();\n            assert!(err.contains(\"不支持的呈现类型\"), \"unexpected error: {err}\");\n            assert!(err.contains(\"html_file\"));\n    \n            let loop_err = normalize_present_batch(\n                None,\n                None,\n                &[RawPresentItemInput {\n                    kind: Some(\"link\".into()),\n                    url: Some(\"http://127.0.0.1:8088/a.html\".into()),\n                    ..Default::default()\n                }],\n            )\n            .unwrap_err();\n            assert!(loop_err.contains(\"禁止使用本机回环地址\"));\n        }\n    }\n    \n  operator: 'match'\n  stack: |-\n    TestContext.<anonymous> (file:///Volumes/extension/worktrees/humanagent/batch42-present-kind-dispatch-20261222/tests/release/batch42-present-kind-dispatch-table.test.mjs:11:10)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 78.594875\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T06:11:43Z"
+  },
+  "whitebox_green": {
+    "cmd": "CARGO_TARGET_DIR=/Volumes/extension/tmp/humanagent/target cargo test -p ha-operators --test batch42_present_kind_dispatch_whitebox",
+    "exit_code": 0,
+    "stdout_tail": "\nrunning 2 tests\ntest present_kind_requires_existing_file_and_normalize_remain_stable ... ok\ntest present_kind_fallback_dispatch_covers_all_canonical_kinds_and_unknown ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+    "stderr_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s\n     Running tests/batch42_present_kind_dispatch_whitebox.rs (/Volumes/extension/tmp/humanagent/target/debug/deps/batch42_present_kind_dispatch_whitebox-67508c1790af6391)\n",
+    "ran_at": "2026-12-23T06:12:42Z"
+  },
+  "blackbox_green": {
+    "cmd": "node --test tests/release/batch42-present-kind-dispatch-table.test.mjs",
+    "exit_code": 0,
+    "stdout_tail": "TAP version 13\n# Subtest: batch 42: user_reply presentation kind normalization and fallback route through tables\nok 1 - batch 42: user_reply presentation kind normalization and fallback route through tables\n  ---\n  duration_ms: 0.836584\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 75.513042\n",
+    "stderr_tail": "",
+    "ran_at": "2026-12-23T06:12:42Z"
+  },
+  "netlist_summary": {
+    "files_scanned": 647,
+    "circuits": 144,
+    "chips": 313,
+    "registered_chips": 150,
+    "circuit_pure_files": 161,
+    "objects": 32,
+    "relations": 21,
+    "transitions": 302,
+    "permissions": 224,
+    "sealed_refs": 8,
+    "indexed_files": 284,
+    "reused_step_fns": 3,
+    "single_chip_circuits": 0,
+    "empty_cold_circuits": 0,
+    "topology_errors": 0,
+    "registry_errors": 0,
+    "reuse_errors": 0,
+    "zero_branch_errors": 0,
+    "spec_warnings": 0
+  },
+  "updated_at": "2026-12-23T06:12:45Z",
+  "bug_bound_at": "2026-12-23T06:11:43Z",
+  "verified_at": "2026-12-23T06:12:45Z"
+}

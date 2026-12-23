@@ -3,7 +3,7 @@
 //! and structured normalization for both `user.present` (alias `present`) and `user.reply`.
 
 use serde::{Deserialize, Serialize};
-use pipeline_runtime::operators::parse_gate;
+use pipeline_runtime::operators::{lut, parse_gate};
 
 /// Canonical presentation kinds supported natively by the HumanAgent session UI.
 pub const SUPPORTED_PRESENT_KINDS: &[&str] = &[
@@ -20,77 +20,110 @@ pub const SUPPORTED_PRESENT_KINDS: &[&str] = &[
 
 #[derive(Debug, Clone, Copy)]
 struct PresentKindRule {
-    kind: &'static str,
     aliases: &'static [&'static str],
     requires_existing_file: bool,
+    normalize: fn(&mut PresentNormalizeInputs<'_>, &mut PresentedItem) -> Result<(), String>,
+    format_fallback: fn(&PresentedItem) -> String,
 }
 
-const PRESENT_KIND_TABLE: &[PresentKindRule] = &[
-    PresentKindRule {
-        kind: "html_file",
-        aliases: &["html_file", "htmlfile", "htmlpath", "html-file"],
-        requires_existing_file: true,
-    },
-    PresentKindRule {
-        kind: "html",
-        aliases: &["html", "html_inline", "inline_html", "html-inline"],
-        requires_existing_file: false,
-    },
-    PresentKindRule {
-        kind: "markdown_file",
-        aliases: &["markdown_file", "md_file", "markdownpath", "md-file", "markdown-file"],
-        requires_existing_file: true,
-    },
-    PresentKindRule {
-        kind: "markdown",
-        aliases: &["markdown", "md", "text"],
-        requires_existing_file: false,
-    },
-    PresentKindRule {
-        kind: "image",
-        aliases: &["image", "img"],
-        requires_existing_file: true,
-    },
-    PresentKindRule {
-        kind: "table",
-        aliases: &["table", "grid"],
-        requires_existing_file: false,
-    },
-    PresentKindRule {
-        kind: "mermaid",
-        aliases: &["mermaid", "diagram"],
-        requires_existing_file: false,
-    },
-    PresentKindRule {
-        kind: "file",
-        aliases: &["file", "artifact"],
-        requires_existing_file: true,
-    },
-    PresentKindRule {
-        kind: "link",
-        aliases: &["link", "url"],
-        requires_existing_file: false,
-    },
+// @table:protocols object=PresentKindRule module=user_reply_op dir=spec
+const PRESENT_KIND_TABLE: &[(&str, PresentKindRule)] = &[
+    (
+        "html_file",
+        PresentKindRule {
+            aliases: &["html_file", "htmlfile", "htmlpath", "html-file"],
+            requires_existing_file: true,
+            normalize: normalize_file_item,
+            format_fallback: format_fallback_file,
+        },
+    ),
+    (
+        "html",
+        PresentKindRule {
+            aliases: &["html", "html_inline", "inline_html", "html-inline"],
+            requires_existing_file: false,
+            normalize: normalize_html_item,
+            format_fallback: format_fallback_html,
+        },
+    ),
+    (
+        "markdown_file",
+        PresentKindRule {
+            aliases: &["markdown_file", "md_file", "markdownpath", "md-file", "markdown-file"],
+            requires_existing_file: true,
+            normalize: normalize_file_item,
+            format_fallback: format_fallback_file,
+        },
+    ),
+    (
+        "markdown",
+        PresentKindRule {
+            aliases: &["markdown", "md", "text"],
+            requires_existing_file: false,
+            normalize: normalize_markdown_item,
+            format_fallback: format_fallback_markdown,
+        },
+    ),
+    (
+        "image",
+        PresentKindRule {
+            aliases: &["image", "img"],
+            requires_existing_file: true,
+            normalize: normalize_image_item,
+            format_fallback: format_fallback_image,
+        },
+    ),
+    (
+        "table",
+        PresentKindRule {
+            aliases: &["table", "grid"],
+            requires_existing_file: false,
+            normalize: normalize_table_item,
+            format_fallback: format_fallback_table,
+        },
+    ),
+    (
+        "mermaid",
+        PresentKindRule {
+            aliases: &["mermaid", "diagram"],
+            requires_existing_file: false,
+            normalize: normalize_mermaid_item,
+            format_fallback: format_fallback_mermaid,
+        },
+    ),
+    (
+        "file",
+        PresentKindRule {
+            aliases: &["file", "artifact"],
+            requires_existing_file: true,
+            normalize: normalize_file_item,
+            format_fallback: format_fallback_file,
+        },
+    ),
+    (
+        "link",
+        PresentKindRule {
+            aliases: &["link", "url"],
+            requires_existing_file: false,
+            normalize: normalize_link_item,
+            format_fallback: format_fallback_link,
+        },
+    ),
 ];
 
-#[derive(Debug, Clone, Copy)]
-struct PresentExtKindRule {
-    ext: &'static str,
-    kind: &'static str,
-}
-
-const PRESENT_EXT_KIND_TABLE: &[PresentExtKindRule] = &[
-    PresentExtKindRule { ext: "html", kind: "html_file" },
-    PresentExtKindRule { ext: "htm", kind: "html_file" },
-    PresentExtKindRule { ext: "md", kind: "markdown_file" },
-    PresentExtKindRule { ext: "markdown", kind: "markdown_file" },
-    PresentExtKindRule { ext: "png", kind: "image" },
-    PresentExtKindRule { ext: "jpg", kind: "image" },
-    PresentExtKindRule { ext: "jpeg", kind: "image" },
-    PresentExtKindRule { ext: "webp", kind: "image" },
-    PresentExtKindRule { ext: "gif", kind: "image" },
-    PresentExtKindRule { ext: "svg", kind: "image" },
-    PresentExtKindRule { ext: "avif", kind: "image" },
+// @table:protocols object=PresentExtKindRule module=user_reply_op dir=in
+const PRESENT_EXT_KIND_TABLE: &[(&str, &str)] = &[
+    ("html", "html_file"),
+    ("htm", "html_file"),
+    ("md", "markdown_file"),
+    ("markdown", "markdown_file"),
+    ("png", "image"),
+    ("jpg", "image"),
+    ("jpeg", "image"),
+    ("webp", "image"),
+    ("gif", "image"),
+    ("svg", "image"),
+    ("avif", "image"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,9 +282,9 @@ fn validate_remote_http_url(url: &str) -> Result<String, String> {
 }
 
 pub fn present_kind_requires_existing_file(kind: &str) -> bool {
-    appsdk_table_engine::find_rule(PRESENT_KIND_TABLE, |r| r.kind == kind)
+    lut::lookup_value(PRESENT_KIND_TABLE, &kind)
         .expect("PRESENT_KIND_TABLE is mutually exclusive")
-        .is_some_and(|r| r.requires_existing_file)
+        .is_some_and(|rule| rule.requires_existing_file)
 }
 
 /// Resolves a canonical presentation `kind` from `PRESENT_KIND_TABLE` or infers it from
@@ -267,12 +300,12 @@ pub fn resolve_present_kind(
 ) -> Result<&'static str, String> {
     if let Some(k) = non_empty_trimmed(raw_kind) {
         let lower = k.to_ascii_lowercase();
-        let matched = appsdk_table_engine::find_rule(PRESENT_KIND_TABLE, |r| {
-            r.aliases.contains(&lower.as_str())
+        let matched = appsdk_table_engine::find_rule(PRESENT_KIND_TABLE, |(_, rule)| {
+            rule.aliases.contains(&lower.as_str())
         })
         .expect("PRESENT_KIND_TABLE aliases are mutually exclusive");
-        if let Some(rule) = matched {
-            return Ok(rule.kind);
+        if let Some(&(kind, _)) = matched {
+            return Ok(kind);
         }
         return Err(format!(
             "不支持的呈现类型 '{k}'。支持的类型：{}",
@@ -281,11 +314,9 @@ pub fn resolve_present_kind(
     }
     if let Some(p) = non_empty_trimmed(path_hint) {
         let ext = file_ext_lower(p);
-        let matched = appsdk_table_engine::find_rule(PRESENT_EXT_KIND_TABLE, |r| {
-            r.ext == ext.as_str()
-        })
-        .expect("PRESENT_EXT_KIND_TABLE extensions are mutually exclusive");
-        return Ok(matched.map_or("file", |r| r.kind));
+        let matched = lut::lookup_value(PRESENT_EXT_KIND_TABLE, &ext.as_str())
+            .expect("PRESENT_EXT_KIND_TABLE extensions are mutually exclusive");
+        return Ok(matched.unwrap_or("file"));
     }
     if has_html {
         return Ok("html");
@@ -353,40 +384,158 @@ fn format_file_link_line(path: &str, explicit_label: Option<&str>) -> String {
     format!("[{safe_label}]({clean_path})")
 }
 
-fn format_presented_item_fallback(item: &PresentedItem) -> String {
-    let label = item
-        .title
-        .as_deref()
-        .or(item.label.as_deref());
-    match item.kind.as_str() {
-        "html_file" | "markdown_file" | "file" => {
-            format_file_link_line(item.path.as_deref().unwrap_or(""), label)
-        }
-        "image" => {
-            let target = item.path.as_deref().or(item.url.as_deref()).unwrap_or("");
-            let img_label = non_empty_trimmed(label)
-                .unwrap_or_else(|| file_basename(target))
-                .replace(['[', ']'], "");
-            format!("![{img_label}]({target})")
-        }
-        "html" => wrap_fenced_block("html", item.html.as_deref().unwrap_or("")),
-        "markdown" => item.content.clone().unwrap_or_default(),
-        "mermaid" => wrap_fenced_block("mermaid", item.code.as_deref().unwrap_or("")),
-        "table" => {
-            let spec = UserReplyTableSpec {
-                caption: item.caption.clone(),
-                headers: item.headers.clone().unwrap_or_default(),
-                rows: item.rows.clone().unwrap_or_default(),
-            };
-            format_gfm_table(&spec).unwrap_or_default()
-        }
-        "link" => {
-            let url = item.url.as_deref().unwrap_or("");
-            let text = non_empty_trimmed(label).unwrap_or("预览链接");
-            format!("[{text}]({url})")
-        }
-        _ => String::new(),
+struct PresentNormalizeInputs<'a> {
+    path: Option<String>,
+    html: Option<String>,
+    content: Option<String>,
+    code: Option<String>,
+    url: Option<String>,
+    table: Option<&'a UserReplyTableSpec>,
+}
+
+fn normalize_file_item(
+    inputs: &mut PresentNormalizeInputs<'_>,
+    out: &mut PresentedItem,
+) -> Result<(), String> {
+    let path = inputs
+        .path
+        .take()
+        .ok_or_else(|| format!("呈现类型 '{}' 必须提供 path 字段。", out.kind))?;
+    out.path = Some(path);
+    Ok(())
+}
+
+fn normalize_html_item(
+    inputs: &mut PresentNormalizeInputs<'_>,
+    out: &mut PresentedItem,
+) -> Result<(), String> {
+    let html = inputs
+        .html
+        .take()
+        .or_else(|| inputs.content.take())
+        .ok_or_else(|| format!("呈现类型 '{}' 必须提供 html 字段。", out.kind))?;
+    out.html = Some(html);
+    Ok(())
+}
+
+fn normalize_markdown_item(
+    inputs: &mut PresentNormalizeInputs<'_>,
+    out: &mut PresentedItem,
+) -> Result<(), String> {
+    let content = inputs
+        .content
+        .take()
+        .ok_or_else(|| format!("呈现类型 '{}' 必须提供 content 字段。", out.kind))?;
+    out.content = Some(content);
+    Ok(())
+}
+
+fn normalize_mermaid_item(
+    inputs: &mut PresentNormalizeInputs<'_>,
+    out: &mut PresentedItem,
+) -> Result<(), String> {
+    let code = inputs
+        .code
+        .take()
+        .or_else(|| inputs.content.take())
+        .ok_or_else(|| format!("呈现类型 '{}' 必须提供 code 字段。", out.kind))?;
+    out.code = Some(code);
+    Ok(())
+}
+
+fn normalize_image_item(
+    inputs: &mut PresentNormalizeInputs<'_>,
+    out: &mut PresentedItem,
+) -> Result<(), String> {
+    if let Some(path) = inputs.path.take() {
+        out.path = Some(path);
+    } else if let Some(url) = inputs.url.take() {
+        out.url = Some(validate_remote_http_url(&url)?);
+    } else {
+        return Err(format!(
+            "呈现类型 '{}' 必须提供 path 或可达 url 字段。",
+            out.kind
+        ));
     }
+    Ok(())
+}
+
+fn normalize_table_item(
+    inputs: &mut PresentNormalizeInputs<'_>,
+    out: &mut PresentedItem,
+) -> Result<(), String> {
+    let spec = inputs.table.ok_or_else(|| {
+        format!("呈现类型 '{}' 必须提供 headers 与 rows。", out.kind)
+    })?;
+    if spec.headers.is_empty() || spec.headers.iter().all(|h| h.trim().is_empty()) {
+        return Err("user.reply 的 table.headers 不能为空。".to_string());
+    }
+    if out.caption.is_none() {
+        out.caption = non_empty_trimmed(spec.caption.as_deref()).map(ToString::to_string);
+    }
+    out.headers = Some(spec.headers.clone());
+    out.rows = Some(spec.rows.clone());
+    Ok(())
+}
+
+fn normalize_link_item(
+    inputs: &mut PresentNormalizeInputs<'_>,
+    out: &mut PresentedItem,
+) -> Result<(), String> {
+    let url = inputs
+        .url
+        .take()
+        .ok_or_else(|| format!("呈现类型 '{}' 必须提供 url 字段。", out.kind))?;
+    out.url = Some(validate_remote_http_url(&url)?);
+    Ok(())
+}
+
+fn format_fallback_file(item: &PresentedItem) -> String {
+    let label = item.title.as_deref().or(item.label.as_deref());
+    format_file_link_line(item.path.as_deref().unwrap_or(""), label)
+}
+
+fn format_fallback_image(item: &PresentedItem) -> String {
+    let label = item.title.as_deref().or(item.label.as_deref());
+    let target = item.path.as_deref().or(item.url.as_deref()).unwrap_or("");
+    let img_label = non_empty_trimmed(label)
+        .unwrap_or_else(|| file_basename(target))
+        .replace(['[', ']'], "");
+    format!("![{img_label}]({target})")
+}
+
+fn format_fallback_html(item: &PresentedItem) -> String {
+    wrap_fenced_block("html", item.html.as_deref().unwrap_or(""))
+}
+
+fn format_fallback_markdown(item: &PresentedItem) -> String {
+    item.content.clone().unwrap_or_default()
+}
+
+fn format_fallback_mermaid(item: &PresentedItem) -> String {
+    wrap_fenced_block("mermaid", item.code.as_deref().unwrap_or(""))
+}
+
+fn format_fallback_table(item: &PresentedItem) -> String {
+    let spec = UserReplyTableSpec {
+        caption: item.caption.clone(),
+        headers: item.headers.clone().unwrap_or_default(),
+        rows: item.rows.clone().unwrap_or_default(),
+    };
+    format_gfm_table(&spec).unwrap_or_default()
+}
+
+fn format_fallback_link(item: &PresentedItem) -> String {
+    let label = item.title.as_deref().or(item.label.as_deref());
+    let url = item.url.as_deref().unwrap_or("");
+    let text = non_empty_trimmed(label).unwrap_or("预览链接");
+    format!("[{text}]({url})")
+}
+
+pub fn format_presented_item_fallback(item: &PresentedItem) -> String {
+    lut::lookup_value(PRESENT_KIND_TABLE, &item.kind.as_str())
+        .expect("PRESENT_KIND_TABLE kinds must be unique")
+        .map_or_else(String::new, |rule| (rule.format_fallback)(item))
 }
 
 fn normalize_single_item(raw: &RawPresentItemInput) -> Result<PresentedItem, String> {
@@ -425,59 +574,18 @@ fn normalize_single_item(raw: &RawPresentItemInput) -> Result<PresentedItem, Str
         rows: None,
     };
 
-    match kind {
-        "html_file" | "markdown_file" | "file" => {
-            let p = path_opt
-                .ok_or_else(|| format!("呈现类型 '{kind}' 必须提供 path 字段。"))?;
-            out.path = Some(p);
-        }
-        "html" => {
-            let h = html_opt
-                .or(content_opt)
-                .ok_or_else(|| "呈现类型 'html' 必须提供 html 字段。".to_string())?;
-            out.html = Some(h);
-        }
-        "markdown" => {
-            let c = content_opt
-                .ok_or_else(|| "呈现类型 'markdown' 必须提供 content 字段。".to_string())?;
-            out.content = Some(c);
-        }
-        "mermaid" => {
-            let m = code_opt
-                .or(content_opt)
-                .ok_or_else(|| "呈现类型 'mermaid' 必须提供 code 字段。".to_string())?;
-            out.code = Some(m);
-        }
-        "image" => {
-            if let Some(p) = path_opt {
-                out.path = Some(p);
-            } else if let Some(u) = url_opt {
-                out.url = Some(validate_remote_http_url(&u)?);
-            } else {
-                return Err("呈现类型 'image' 必须提供 path 或可达 url 字段。".to_string());
-            }
-        }
-        "table" => {
-            let spec = raw
-                .table
-                .as_ref()
-                .ok_or_else(|| "呈现类型 'table' 必须提供 headers 与 rows。".to_string())?;
-            if spec.headers.is_empty() || spec.headers.iter().all(|h| h.trim().is_empty()) {
-                return Err("user.reply 的 table.headers 不能为空。".to_string());
-            }
-            if out.caption.is_none() {
-                out.caption = non_empty_trimmed(spec.caption.as_deref()).map(ToString::to_string);
-            }
-            out.headers = Some(spec.headers.clone());
-            out.rows = Some(spec.rows.clone());
-        }
-        "link" => {
-            let u = url_opt
-                .ok_or_else(|| "呈现类型 'link' 必须提供 url 字段。".to_string())?;
-            out.url = Some(validate_remote_http_url(&u)?);
-        }
-        _ => unreachable!("resolve_present_kind returns only canonical kinds"),
-    }
+    let mut inputs = PresentNormalizeInputs {
+        path: path_opt,
+        html: html_opt,
+        content: content_opt,
+        code: code_opt,
+        url: url_opt,
+        table: raw.table.as_ref(),
+    };
+    let rule = lut::lookup_value(PRESENT_KIND_TABLE, &kind)
+        .expect("PRESENT_KIND_TABLE kinds must be unique")
+        .expect("resolve_present_kind returns only canonical kinds");
+    (rule.normalize)(&mut inputs, &mut out)?;
 
     Ok(out)
 }
