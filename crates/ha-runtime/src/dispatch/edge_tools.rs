@@ -323,33 +323,44 @@ pub(super) fn op_vault_request_credential(ctx: &KernelToolCtx<'_>) -> Result<Str
 
 pub(super) fn op_file_deliver(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
     Box::pin(async move {
-        let action = ctx
-            .args
-            .trimmed("action")
-            .unwrap_or("send")
-            .to_ascii_lowercase();
-        match action.as_str() {
-            "list" => ok_payload(ctx.rt.zterm_list_deliveries_state().await),
-            "status" => {
-                let id = ctx
-                    .args
-                    .alias_trimmed(&["attachmentId", "attachment_id", "id"])
+        let route = ha_operators::tool_action_tables::resolve_file_deliver_action(
+            ctx.args.trimmed("action"),
+        )
+        .map_err(|msg| {
+            ha_operators::fsm::format_agent_error(
+                ha_operators::fsm::AgentErrorCode::InvalidInput,
+                &msg,
+            )
+        })?;
+        let required_arg = if route.required_arg_aliases.is_empty() {
+            None
+        } else {
+            Some(
+                ctx.args
+                    .opt_str_any(route.required_arg_aliases)
                     .ok_or_else(|| {
                         ha_operators::fsm::format_agent_error(
                             ha_operators::fsm::AgentErrorCode::InvalidInput,
-                            "file.deliver action='status' requires `attachmentId`",
+                            route
+                                .missing_arg_error
+                                .expect("action rows with required args must declare missing_arg_error"),
                         )
-                    })?;
+                    })?,
+            )
+        };
+        match route.action {
+            ha_operators::tool_action_tables::FileDeliverAction::List => {
+                ok_payload(ctx.rt.zterm_list_deliveries_state().await)
+            }
+            ha_operators::tool_action_tables::FileDeliverAction::Status => {
+                let id = required_arg
+                    .expect("status action table row declares required attachmentId aliases");
                 let val = ctx.rt.zterm_delivery_status(id).await?;
                 ok_payload(val)
             }
-            "send" | "" => {
-                let raw_path = ctx.args.trimmed("path").ok_or_else(|| {
-                    ha_operators::fsm::format_agent_error(
-                        ha_operators::fsm::AgentErrorCode::InvalidInput,
-                        "file.deliver action='send' requires `path`",
-                    )
-                })?;
+            ha_operators::tool_action_tables::FileDeliverAction::Send => {
+                let raw_path = required_arg
+                    .expect("send action table row declares required path alias");
                 let hint_cwd = ctx.snap.workspace_cwd.as_deref();
                 let resolved = ctx
                     .rt
@@ -374,10 +385,6 @@ pub(super) fn op_file_deliver(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
                     .await?;
                 ok_payload(receipt)
             }
-            other => Err(ha_operators::fsm::format_agent_error(
-                ha_operators::fsm::AgentErrorCode::InvalidInput,
-                &format!("不支持的 file.deliver action: `{other}`（可选 send|list|status）"),
-            )),
         }
     })
 }

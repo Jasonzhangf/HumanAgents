@@ -51,6 +51,7 @@ pub mod stream_fold_op;
 pub mod subjects;
 pub mod system_metrics_op;
 pub mod task_ops;
+pub mod tool_action_tables;
 pub mod tool_ops;
 pub mod user_reply_op;
 pub mod vault_op;
