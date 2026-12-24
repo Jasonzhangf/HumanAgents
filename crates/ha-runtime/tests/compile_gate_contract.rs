@@ -92,6 +92,12 @@ fn build_scripts_exist_with_rerun_directives_and_gate_codes() {
     assert!(srv_build.contains("COMPILE_GATE_VIOLATION [G4]"));
     assert!(srv_build.contains("COMPILE_GATE_VIOLATION [G5]"));
     assert!(srv_build.contains("COMPILE_GATE_VIOLATION [G6]"));
+
+    let ui_build = fs::read_to_string(crates_dir.join("ha-ui/build.rs"))
+        .expect("ha-ui/build.rs must exist");
+    assert!(ui_build.contains("cargo:rerun-if-changed=src"));
+    assert!(ui_build.contains("COMPILE_GATE_VIOLATION [G1]"));
+    assert!(ui_build.contains("COMPILE_GATE_VIOLATION [G2]"));
 }
 
 #[test]
@@ -559,4 +565,64 @@ pub fn bad() {
         "pub fn wake() { let req = S4TimerWakeRequest { is_task_bound: true, target_task_active: false, ..Default::default() }; let _i = Self::refresh_agent_idle_since_in_state(&mut st, ak, None); }\n",
     );
     runtime_build::check_crate_dir(&tmp_pos.path).expect("compliant G8 code must pass");
+}
+
+#[test]
+fn ui_gate_rejects_g2_handwritten_sidebar_role_taxonomy_and_post_pdp_status_override() {
+    let tmp_neg = TempCrateDir::new("ui_g2_neg");
+    tmp_neg.write_file(
+        "src/chips/space_index_chip.rs",
+        r#"
+pub fn bad(role_part: &str, status_text: &str, state_cls: &str, proj: &Proj) {
+    let _a = "role-kind-interactive";
+    let _b = "role-kind-orchestrator";
+    let _c = "role-kind-worker";
+    let _d = role_part == "ceo";
+    let _e = role_part == "explicit";
+    let _f = role_part == "implicit";
+    let _g = status_text == "空闲";
+    let _h = status_text != "空闲";
+    let _i = status_text.contains("待确认");
+    let _j = status_text.contains("待审批");
+    let _k = status_text.contains("待回答");
+    let _l = state_cls.contains("is-alert");
+    let _m = matches!(proj.state_text.as_str(), "待确认");
+}
+"#,
+    );
+    let err = ui_build::check_crate_dir(&tmp_neg.path).expect_err("G2 must reject all violations");
+    let joined = err.join("\n");
+    for needle in [
+        "COMPILE_GATE_VIOLATION [G2]",
+        "\"role-kind-interactive\"",
+        "\"role-kind-orchestrator\"",
+        "\"role-kind-worker\"",
+        "== \"ceo\"",
+        "== \"explicit\"",
+        "== \"implicit\"",
+        "== \"空闲\"",
+        "!= \"空闲\"",
+        ".contains(\"待确认\")",
+        ".contains(\"待审批\")",
+        ".contains(\"待回答\")",
+        ".contains(\"is-alert\")",
+        "matches!(proj.state_text",
+    ] {
+        assert!(joined.contains(needle), "missing G2 needle {needle}:\n{joined}");
+    }
+    assert_eq!(err.len(), 13, "expected 13 G2 violations, got:\n{joined}");
+
+    let tmp_pos = TempCrateDir::new("ui_g2_pos");
+    tmp_pos.write_file(
+        "src/chips/space_index_chip.rs",
+        r#"
+pub fn good(ag_role: &str, ag_key: &str) {
+    let _label = resolve_role_sidebar_label(ag_role);
+    let _cls = resolve_role_taxonomy_css_class(ag_key);
+    let _proj = resolve_space_project_header_state(false, false, 0, 0);
+    let _role = resolve_space_role_header_state(false, false, false);
+}
+"#,
+    );
+    ui_build::check_crate_dir(&tmp_pos.path).expect("PDP-delegated space_index_chip must pass");
 }

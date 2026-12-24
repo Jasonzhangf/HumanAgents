@@ -847,7 +847,11 @@ test('shipped docs/ui/v2/ha_ui.wasm renders 运行中 only on genuinely working 
   const runningCount = (c2.match(/运行中/g) || []).length;
   assert.equal(runningCount, 2, `Expected only the busy implicit role header and working Worker row to show 运行中, got ${runningCount}`);
   assert.ok((c2.match(/等待中/g) || []).length >= 2, 'waiting tasks must be labeled 等待中');
-  assert.ok(c2.includes('空闲'), 'idle roles must be labeled 空闲');
+  assert.ok(
+    c2.includes('data-select-session="proj-48522357:tech_master"><span class="role-label-wrap"><span class="dot idle" aria-hidden="true"></span><span class="role-label-text">技术大师</span></span></button>'),
+    'idle role header must render quiet idle dot without a node-state badge',
+  );
+  assert.ok(!c2.includes('>空闲<'), 'idle roles must not emit redundant 空闲 badge text');
 });
 
 test('docs/ui/v2 host shell enforces non-starving throttle, programmatic scroll guard, auto-follow, lazy load, and compact card CSS without blue tokens', () => {

@@ -387,16 +387,21 @@ pub struct AgentRoleDisplayRow {
     pub role_key: &'static str,
     pub display_label: &'static str,
     pub short_badge: &'static str,
+    pub sidebar_label: &'static str,
+    pub taxonomy_css_class: &'static str,
     pub always_visible_in_tree: bool,
     pub sort_rank: u8,
     pub icon_key: &'static str,
 }
 
+// @table:protocols object=AgentRoleDisplay module=ha-types
 pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
     AgentRoleDisplayRow {
         role_key: "ceo",
         display_label: "CEO 全局总控",
         short_badge: "CEO",
+        sidebar_label: "CEO 全局总控",
+        taxonomy_css_class: "role-kind-interactive",
         always_visible_in_tree: true,
         sort_rank: 0,
         icon_key: "ceo_home",
@@ -405,6 +410,8 @@ pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
         role_key: "explicit",
         display_label: "交互 Agent",
         short_badge: "交互",
+        sidebar_label: "交互",
+        taxonomy_css_class: "role-kind-interactive",
         always_visible_in_tree: true,
         sort_rank: 1,
         icon_key: "tool_subagent",
@@ -413,6 +420,8 @@ pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
         role_key: "tech_master",
         display_label: "技术大师",
         short_badge: "技术大师",
+        sidebar_label: "技术大师",
+        taxonomy_css_class: "role-kind-worker",
         always_visible_in_tree: true,
         sort_rank: 2,
         icon_key: "tool_bash",
@@ -421,6 +430,8 @@ pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
         role_key: "implicit",
         display_label: "后台编排",
         short_badge: "后台编排",
+        sidebar_label: "后台编排",
+        taxonomy_css_class: "role-kind-orchestrator",
         always_visible_in_tree: false,
         sort_rank: 3,
         icon_key: "tool_subagent",
@@ -429,6 +440,8 @@ pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
         role_key: "worker",
         display_label: "执行 Worker",
         short_badge: "Worker",
+        sidebar_label: "Worker",
+        taxonomy_css_class: "role-kind-worker",
         always_visible_in_tree: false,
         sort_rank: 4,
         icon_key: "tool_bash",
@@ -437,6 +450,8 @@ pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
         role_key: "reviewer",
         display_label: "独立 Reviewer",
         short_badge: "审阅",
+        sidebar_label: "审阅",
+        taxonomy_css_class: "role-kind-worker",
         always_visible_in_tree: false,
         sort_rank: 5,
         icon_key: "tool_audit",
@@ -445,6 +460,8 @@ pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
         role_key: "auditor",
         display_label: "深度审计",
         short_badge: "审计",
+        sidebar_label: "审计",
+        taxonomy_css_class: "role-kind-worker",
         always_visible_in_tree: false,
         sort_rank: 6,
         icon_key: "tool_audit",
@@ -453,6 +470,8 @@ pub const AGENT_ROLE_DISPLAY_TABLE: &[AgentRoleDisplayRow] = &[
         role_key: "design",
         display_label: "协同设计",
         short_badge: "设计",
+        sidebar_label: "设计",
+        taxonomy_css_class: "role-kind-worker",
         always_visible_in_tree: false,
         sort_rank: 7,
         icon_key: "panel_design",
@@ -482,6 +501,18 @@ pub fn resolve_role_display_label(raw_role_or_key: &str) -> &'static str {
     resolve_role_display_row(raw_role_or_key)
         .map(|r| r.display_label)
         .unwrap_or("协作成员")
+}
+
+pub fn resolve_role_sidebar_label(raw_role_or_key: &str) -> &'static str {
+    resolve_role_display_row(raw_role_or_key)
+        .map(|r| r.sidebar_label)
+        .unwrap_or("协作成员")
+}
+
+pub fn resolve_role_taxonomy_css_class(raw_role_or_key: &str) -> &'static str {
+    resolve_role_display_row(raw_role_or_key)
+        .map(|r| r.taxonomy_css_class)
+        .unwrap_or("role-kind-worker")
 }
 
 pub fn is_role_always_visible(role: &str) -> bool {
