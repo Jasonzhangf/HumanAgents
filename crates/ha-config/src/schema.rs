@@ -178,13 +178,7 @@ pub struct ImageGenerationConfig {
 
 impl Default for ImageGenerationConfig {
     fn default() -> Self {
-        Self {
-            output_dir: None,
-            auto_deliver_to_mobile: true,
-            default_size: None,
-            default_quality: None,
-            provider_protocols: BTreeMap::new(),
-        }
+        Self { output_dir: None, auto_deliver_to_mobile: true, default_size: None, default_quality: None, provider_protocols: BTreeMap::new(), }
     }
 }
 

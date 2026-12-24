@@ -1239,16 +1239,7 @@ async fn resolve_fallback_task_endpoint_via_chip(
     let ctx = build_routing_context(rt, project_id, task_role_key);
     let admitted = s10_provider_select().run(
         &ctx,
-        ProviderSelectRequest {
-            mode: ProviderSelectMode::TaskTurn,
-            is_subagent: false,
-            provider_id: Some(provider_id),
-            model_override: model_override.as_deref(),
-            agent_key: None,
-            allow_default_fallback: false,
-            require_enabled: true,
-            require_auth_and_circuit: false,
-        },
+        ProviderSelectRequest { mode: ProviderSelectMode::TaskTurn, is_subagent: false, provider_id: Some(provider_id), model_override: model_override.as_deref(), agent_key: None, allow_default_fallback: false, require_enabled: true, require_auth_and_circuit: false, },
     )?;
     materialize_admitted_endpoint(rt, &admitted).await
 }

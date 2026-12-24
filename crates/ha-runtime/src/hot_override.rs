@@ -1485,12 +1485,7 @@ impl KernelRuntime {
             kind,
             id,
             since_ms,
-            TelemetryThresholds {
-                min_samples: DEFAULT_WATCH_MIN_SAMPLES,
-                target_success_rate_pct: DEFAULT_WATCH_TARGET_SUCCESS_RATE_PCT,
-                circuit_broken: entry.is_some_and(|e| e.status == HotOverrideStatus::CircuitBroken),
-                max_failure_samples: 10,
-            },
+            TelemetryThresholds { min_samples: DEFAULT_WATCH_MIN_SAMPLES, target_success_rate_pct: DEFAULT_WATCH_TARGET_SUCCESS_RATE_PCT, circuit_broken: entry.is_some_and(|e| e.status == HotOverrideStatus::CircuitBroken), max_failure_samples: 10, },
         );
         Ok(json!({
             "ok": true,
@@ -1574,12 +1569,7 @@ impl KernelRuntime {
                     k,
                     target_id,
                     since_ms,
-                    TelemetryThresholds {
-                        min_samples: min_s,
-                        target_success_rate_pct: target_pct,
-                        circuit_broken: cb,
-                        max_failure_samples: limit.clamp(1, 50),
-                    },
+                    TelemetryThresholds { min_samples: min_s, target_success_rate_pct: target_pct, circuit_broken: cb, max_failure_samples: limit.clamp(1, 50), },
                 );
                 Ok(json!({ "ok": true, "summary": summary }))
             }
@@ -1607,12 +1597,7 @@ impl KernelRuntime {
                         wt.kind,
                         &wt.id,
                         since_ms,
-                        TelemetryThresholds {
-                            min_samples: wt.min_samples,
-                            target_success_rate_pct: wt.target_success_rate_pct,
-                            circuit_broken: cb,
-                            max_failure_samples: 10,
-                        },
+                        TelemetryThresholds { min_samples: wt.min_samples, target_success_rate_pct: wt.target_success_rate_pct, circuit_broken: cb, max_failure_samples: 10, },
                     );
                     verdicts.push(TargetAuditVerdict {
                         kind: wt.kind,

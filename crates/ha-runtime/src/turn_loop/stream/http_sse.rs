@@ -91,12 +91,7 @@ impl KernelRuntime {
                 let entry_route = route_stream_step(
                     task_id,
                     turn,
-                    StreamStepStage::Entry {
-                        is_agy_backend: agy_marker.is_some(),
-                        agy_prepared: agy_request.is_some(),
-                        is_pi_backend: pi_marker.is_some(),
-                        pi_prepared: pi_request.is_some(),
-                    },
+                    StreamStepStage::Entry { is_agy_backend: agy_marker.is_some(), agy_prepared: agy_request.is_some(), is_pi_backend: pi_marker.is_some(), pi_prepared: pi_request.is_some(), },
                     *abort_rx.borrow(),
                 )?;
 
@@ -415,11 +410,7 @@ impl KernelRuntime {
                 let post_route = route_stream_step(
                     task_id,
                     turn,
-                    StreamStepStage::PostStep {
-                        step_ended: step_flow.is_break(),
-                        has_tool_calls: saw_tool_calls,
-                        rotated_checkpoint: rotated_this_step,
-                    },
+                    StreamStepStage::PostStep { step_ended: step_flow.is_break(), has_tool_calls: saw_tool_calls, rotated_checkpoint: rotated_this_step, },
                     *abort_rx.borrow(),
                 )?;
                 if !post_route.continue_loop {

@@ -46,29 +46,7 @@ pub struct CompactionReport {
 
 impl Default for CompactionReport {
     fn default() -> Self {
-        Self {
-            data_root: String::new(),
-            days: 7,
-            dry_run: false,
-            archive_root: String::new(),
-            tickets_before_lines: 0,
-            tickets_after_lines: 0,
-            tickets_archived_lines: 0,
-            bugs_before_lines: 0,
-            bugs_after_lines: 0,
-            bugs_archived_lines: 0,
-            usage_before_lines: 0,
-            usage_after_lines: 0,
-            usage_archived_lines: 0,
-            tasks_packed: 0,
-            task_files_packed: 0,
-            task_bytes_packed: 0,
-            evidence_files_packed: 0,
-            evidence_bytes_packed: 0,
-            backups_moved: 0,
-            debug_bytes_reclaimed: 0,
-            bytes_saved_estimate: 0,
-        }
+        Self { data_root: String::new(), days: 7, dry_run: false, archive_root: String::new(), tickets_before_lines: 0, tickets_after_lines: 0, tickets_archived_lines: 0, bugs_before_lines: 0, bugs_after_lines: 0, bugs_archived_lines: 0, usage_before_lines: 0, usage_after_lines: 0, usage_archived_lines: 0, tasks_packed: 0, task_files_packed: 0, task_bytes_packed: 0, evidence_files_packed: 0, evidence_bytes_packed: 0, backups_moved: 0, debug_bytes_reclaimed: 0, bytes_saved_estimate: 0, }
     }
 }
 

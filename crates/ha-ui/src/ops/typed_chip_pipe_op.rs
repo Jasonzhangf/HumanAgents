@@ -81,26 +81,10 @@ pub struct UiRouteRow {
 
 /// Single authoritative UI V2 spatial navigation table.
 pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
-    UiRouteRow {
-        action_key: "nav.home_ceo",
-        target: RouteTarget::Scene(PrimaryScene::CeoOriginHome),
-        description: "回到默认主页 CEO 全局总控会话",
-    },
-    UiRouteRow {
-        action_key: "nav.left_spaces",
-        target: RouteTarget::LeftSpaceIndex,
-        description: "折叠或展开左侧项目与工作空间导航栏",
-    },
-    UiRouteRow {
-        action_key: "nav.project_explicit",
-        target: RouteTarget::Scene(PrimaryScene::ProjectExplicitSession),
-        description: "切入选中项目的交互 Agent 主会话",
-    },
-    UiRouteRow {
-        action_key: "nav.implicit_drill",
-        target: RouteTarget::Scene(PrimaryScene::ImplicitReadonlyDrill),
-        description: "下钻查看隐式 / Auditor 只读工具轨迹",
-    },
+    UiRouteRow { action_key: "nav.home_ceo", target: RouteTarget::Scene(PrimaryScene::CeoOriginHome), description: "回到默认主页 CEO 全局总控会话", },
+    UiRouteRow { action_key: "nav.left_spaces", target: RouteTarget::LeftSpaceIndex, description: "折叠或展开左侧项目与工作空间导航栏", },
+    UiRouteRow { action_key: "nav.project_explicit", target: RouteTarget::Scene(PrimaryScene::ProjectExplicitSession), description: "切入选中项目的交互 Agent 主会话", },
+    UiRouteRow { action_key: "nav.implicit_drill", target: RouteTarget::Scene(PrimaryScene::ImplicitReadonlyDrill), description: "下钻查看隐式 / Auditor 只读工具轨迹", },
     UiRouteRow {
         action_key: "nav.ceo_pulse",
         target: RouteTarget::Drawer {
@@ -277,16 +261,8 @@ pub const UI_V2_ROUTE_TABLE: &[UiRouteRow] = &[
         },
         description: "打开工作空间管理与注册入口",
     },
-    UiRouteRow {
-        action_key: "nav.settings.client",
-        target: RouteTarget::Settings(SettingsLayer::ClientConnectionAndAccount),
-        description: "打开第 1 层：App 端连接地址与登录账号",
-    },
-    UiRouteRow {
-        action_key: "nav.settings.server",
-        target: RouteTarget::Settings(SettingsLayer::RemoteServerAndProviders),
-        description: "打开第 2 层：远端服务器 Provider 池、QQ Bot、权限与无感 OTA",
-    },
+    UiRouteRow { action_key: "nav.settings.client", target: RouteTarget::Settings(SettingsLayer::ClientConnectionAndAccount), description: "打开第 1 层：App 端连接地址与登录账号", },
+    UiRouteRow { action_key: "nav.settings.server", target: RouteTarget::Settings(SettingsLayer::RemoteServerAndProviders), description: "打开第 2 层：远端服务器 Provider 池、QQ Bot、权限与无感 OTA", },
 ];
 
 /// Resolves an action key from `UI_V2_ROUTE_TABLE` via `appsdk_table_engine`.

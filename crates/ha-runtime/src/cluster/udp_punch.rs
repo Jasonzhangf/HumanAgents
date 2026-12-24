@@ -251,14 +251,7 @@ impl Default for UdpPunchManager {
 
 impl UdpPunchManager {
     pub fn new() -> Self {
-        Self {
-            socket: tokio::sync::OnceCell::new(),
-            state: Mutex::new(UdpPunchState::default()),
-            rng: SystemRandom::new(),
-            keepalive_seq: AtomicU64::new(1),
-            recv_started: std::sync::atomic::AtomicBool::new(false),
-            runtime_weak: tokio::sync::OnceCell::new(),
-        }
+        Self { socket: tokio::sync::OnceCell::new(), state: Mutex::new(UdpPunchState::default()), rng: SystemRandom::new(), keepalive_seq: AtomicU64::new(1), recv_started: std::sync::atomic::AtomicBool::new(false), runtime_weak: tokio::sync::OnceCell::new(), }
     }
 
     pub fn bind_runtime(&self, rt: &Arc<KernelRuntime>) {

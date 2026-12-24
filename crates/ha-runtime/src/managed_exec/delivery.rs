@@ -59,11 +59,7 @@ impl KernelRuntime {
         enum DeliveryCommitPlan {
             None,
             Dropped,
-            Queued {
-                batch_ids: Vec<String>,
-                event_id: String,
-                should_drain: bool,
-            },
+            Queued { batch_ids: Vec<String>, event_id: String, should_drain: bool, },
             AppendedOnly {
                 batch_ids: Vec<String>,
                 event_id: String,

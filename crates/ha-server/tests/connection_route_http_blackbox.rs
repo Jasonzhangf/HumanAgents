@@ -16,7 +16,9 @@ async fn spawn_mock_peer(label: &'static str) -> (String, tokio::task::JoinHandl
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        if let Err(err) = axum::serve(listener, app).await {
+            eprintln!("mock peer stopped: {err}");
+        }
     });
     (format!("http://{addr}"), handle)
 }
@@ -43,7 +45,9 @@ async fn spawn_test_server() -> (String, Arc<KernelRuntime>, PathBuf, tokio::tas
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        if let Err(err) = axum::serve(listener, app).await {
+            eprintln!("mock peer stopped: {err}");
+        }
     });
     (format!("http://{addr}"), rt, dir, handle)
 }
@@ -186,7 +190,9 @@ async fn connection_route_http_api_and_proxy_transport_headers() {
     lan_srv.abort();
     ts_srv.abort();
     srv.abort();
-    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(err) = std::fs::remove_dir_all(&dir) {
+        eprintln!("test cleanup skipped: {err}");
+    }
 }
 
 
@@ -249,7 +255,9 @@ async fn connection_route_auto_falls_back_when_preferred_route_is_dead() {
 
     lan_srv.abort();
     srv.abort();
-    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(err) = std::fs::remove_dir_all(&dir) {
+        eprintln!("test cleanup skipped: {err}");
+    }
 }
 
 
@@ -276,7 +284,9 @@ async fn sse_proxy_keeps_downstream_connection_alive_across_upstream_reconnect()
     let peer_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let peer_addr = peer_listener.local_addr().unwrap();
     let peer_srv = tokio::spawn(async move {
-        let _ = axum::serve(peer_listener, app).await;
+        if let Err(err) = axum::serve(peer_listener, app).await {
+            eprintln!("mock peer stopped: {err}");
+        }
     });
     let peer_url = format!("http://{peer_addr}");
 
@@ -332,5 +342,7 @@ async fn sse_proxy_keeps_downstream_connection_alive_across_upstream_reconnect()
     drop(stream);
     peer_srv.abort();
     srv.abort();
-    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(err) = std::fs::remove_dir_all(&dir) {
+        eprintln!("test cleanup skipped: {err}");
+    }
 }

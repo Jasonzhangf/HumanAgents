@@ -59,18 +59,7 @@ pub(crate) fn load_initial_cluster_state(data_root: &Path) -> ClusterState {
                 pending_outbox: Vec::new(),
             };
     }
-    ClusterState {
-        local_node_id: "local-node".to_string(),
-        account_id: None,
-        role: ClusterNodeRole::ActiveCeo,
-        lease_epoch: 1,
-        active_ceo_node_id: Some("local-node".to_string()),
-        last_ceo_heartbeat_ms: now,
-        sync_version: 1,
-        peers: BTreeMap::new(),
-        remote_tickets: BTreeMap::new(),
-        pending_outbox: Vec::new(),
-    }
+    ClusterState { local_node_id: "local-node".to_string(), account_id: None, role: ClusterNodeRole::ActiveCeo, lease_epoch: 1, active_ceo_node_id: Some("local-node".to_string()), last_ceo_heartbeat_ms: now, sync_version: 1, peers: BTreeMap::new(), remote_tickets: BTreeMap::new(), pending_outbox: Vec::new(), }
 }
 
 impl KernelRuntime {

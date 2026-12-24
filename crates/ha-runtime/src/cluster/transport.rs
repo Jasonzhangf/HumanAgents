@@ -319,14 +319,7 @@ impl KernelRuntime {
         plan_node_routes(node_id, &policy, &discovered, &health, now_epoch_ms())
             .unwrap_or_else(|err| {
                 eprintln!("[connection_route] plan error for {node_id}: {err}");
-                NodeRoutePlan {
-                    node_id: node_id.to_string(),
-                    effective_mode: policy.default_mode,
-                    pinned_transport: policy.manual_transport,
-                    allow_fallback: policy.allow_manual_fallback,
-                    selected: None,
-                    ordered_candidates: Vec::new(),
-                }
+                NodeRoutePlan { node_id: node_id.to_string(), effective_mode: policy.default_mode, pinned_transport: policy.manual_transport, allow_fallback: policy.allow_manual_fallback, selected: None, ordered_candidates: Vec::new(), }
             })
     }
 

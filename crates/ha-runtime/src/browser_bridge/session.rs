@@ -211,11 +211,7 @@ impl KernelRuntime {
         let op_plan = s9_browser_op_plan()
             .run(
                 &DEFAULT_S9_BROWSER_OP_POLICY_TABLE,
-                BrowserOpPlanRequest {
-                    cdp_port: req.cdp_port,
-                    ego_browser_available: ego_browser_available(),
-                    session_exists: true,
-                },
+                BrowserOpPlanRequest { cdp_port: req.cdp_port, ego_browser_available: ego_browser_available(), session_exists: true, },
             )
             .expect("S9_BROWSER_OP_PLAN must plan valid browser requests");
         let valid_cdp_port = op_plan.normalized_cdp_port;
@@ -251,11 +247,7 @@ impl KernelRuntime {
                 rec.backend = s9_browser_op_plan()
                     .run(
                         &DEFAULT_S9_BROWSER_OP_POLICY_TABLE,
-                        BrowserOpPlanRequest {
-                            cdp_port: None,
-                            ego_browser_available: ego_browser_available(),
-                            session_exists: true,
-                        },
+                        BrowserOpPlanRequest { cdp_port: None, ego_browser_available: ego_browser_available(), session_exists: true, },
                     )
                     .expect("S9_BROWSER_OP_PLAN must plan normalized browser sessions")
                     .backend

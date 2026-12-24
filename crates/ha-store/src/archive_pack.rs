@@ -116,11 +116,7 @@ fn scan_archive_root(archive_root: &Path, entries: &mut HashMap<(String, String)
                 let norm_rel = parsed.path.replace('\\', "/");
                 entries.insert(
                     (task_id, norm_rel),
-                    ArchivePackSlice {
-                        pack_path: month_dir.join(&parsed.pack),
-                        offset: parsed.offset,
-                        length: parsed.length,
-                    },
+                    ArchivePackSlice { pack_path: month_dir.join(&parsed.pack), offset: parsed.offset, length: parsed.length, },
                 );
             }
         }

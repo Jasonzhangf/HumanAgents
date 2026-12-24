@@ -97,23 +97,7 @@ pub struct McpServerConfig {
 
 impl Default for McpServerConfig {
     fn default() -> Self {
-        Self {
-            transport: None,
-            command: None,
-            args: Vec::new(),
-            cwd: None,
-            env: BTreeMap::new(),
-            env_vars: Vec::new(),
-            url: None,
-            headers: BTreeMap::new(),
-            enabled: true,
-            disabled: None,
-            description: None,
-            startup_timeout_secs: None,
-            tool_timeout_secs: None,
-            readonly_tools: Vec::new(),
-            disabled_tools: Vec::new(),
-        }
+        Self { transport: None, command: None, args: Vec::new(), cwd: None, env: BTreeMap::new(), env_vars: Vec::new(), url: None, headers: BTreeMap::new(), enabled: true, disabled: None, description: None, startup_timeout_secs: None, tool_timeout_secs: None, readonly_tools: Vec::new(), disabled_tools: Vec::new(), }
     }
 }
 

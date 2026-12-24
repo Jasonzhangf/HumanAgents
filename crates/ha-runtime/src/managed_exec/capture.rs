@@ -32,13 +32,7 @@ pub(crate) struct InlineCaptureState {
 
 impl InlineCaptureState {
     pub(crate) fn new() -> Self {
-        Self {
-            stdout: Vec::new(),
-            stdout_discarded: 0,
-            stderr: Vec::new(),
-            stderr_discarded: 0,
-            combined_log_seed: Vec::new(),
-        }
+        Self { stdout: Vec::new(), stdout_discarded: 0, stderr: Vec::new(), stderr_discarded: 0, combined_log_seed: Vec::new(), }
     }
 
     pub(crate) fn push_bounded(dst: &mut Vec<u8>, discarded: &mut usize, bytes: &[u8], limit: usize) {

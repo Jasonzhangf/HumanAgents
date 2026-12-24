@@ -126,38 +126,11 @@ impl DrawerSheetState {
     /// Evaluates the 3-tier responsive shell projection from current viewport width and open state.
     pub const fn project(&self) -> ShellProjection {
         if self.viewport_width_px >= DESKTOP_THREE_COL_BREAKPOINT_PX {
-            ShellProjection {
-                form_factor: ShellFormFactor::DesktopDockedSplit,
-                show_top_left_trigger: self.left_sidebar_collapsed,
-                left_space_docked: !self.left_sidebar_collapsed,
-                left_sheet_overlay_open: false,
-                right_drawer_docked: self.drawer_open,
-                right_drawer_overlay_open: false,
-                bottom_drawer_sheet_open: false,
-                bottom_drawer_fullscreen: false,
-            }
+            ShellProjection { form_factor: ShellFormFactor::DesktopDockedSplit, show_top_left_trigger: self.left_sidebar_collapsed, left_space_docked: !self.left_sidebar_collapsed, left_sheet_overlay_open: false, right_drawer_docked: self.drawer_open, right_drawer_overlay_open: false, bottom_drawer_sheet_open: false, bottom_drawer_fullscreen: false, }
         } else if self.viewport_width_px >= DESKTOP_DOCK_BREAKPOINT_PX {
-            ShellProjection {
-                form_factor: ShellFormFactor::DesktopDockedSplit,
-                show_top_left_trigger: self.left_sidebar_collapsed,
-                left_space_docked: !self.left_sidebar_collapsed,
-                left_sheet_overlay_open: false,
-                right_drawer_docked: false,
-                right_drawer_overlay_open: self.drawer_open,
-                bottom_drawer_sheet_open: false,
-                bottom_drawer_fullscreen: false,
-            }
+            ShellProjection { form_factor: ShellFormFactor::DesktopDockedSplit, show_top_left_trigger: self.left_sidebar_collapsed, left_space_docked: !self.left_sidebar_collapsed, left_sheet_overlay_open: false, right_drawer_docked: false, right_drawer_overlay_open: self.drawer_open, bottom_drawer_sheet_open: false, bottom_drawer_fullscreen: false, }
         } else {
-            ShellProjection {
-                form_factor: ShellFormFactor::MobileFourCorner,
-                show_top_left_trigger: true,
-                left_space_docked: false,
-                left_sheet_overlay_open: self.left_sheet_open,
-                right_drawer_docked: false,
-                right_drawer_overlay_open: false,
-                bottom_drawer_sheet_open: self.drawer_open,
-                bottom_drawer_fullscreen: self.drawer_open && self.drawer_fullscreen,
-            }
+            ShellProjection { form_factor: ShellFormFactor::MobileFourCorner, show_top_left_trigger: true, left_space_docked: false, left_sheet_overlay_open: self.left_sheet_open, right_drawer_docked: false, right_drawer_overlay_open: false, bottom_drawer_sheet_open: self.drawer_open, bottom_drawer_fullscreen: self.drawer_open && self.drawer_fullscreen, }
         }
     }
 }

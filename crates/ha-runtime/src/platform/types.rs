@@ -17,14 +17,7 @@ pub struct ShellRequest {
 
 impl ShellRequest {
     pub fn new(command: impl Into<String>) -> Self {
-        Self {
-            command: command.into(),
-            cwd: None,
-            env: HashMap::new(),
-            timeout: None,
-            force_utf8: true,
-            kill_on_drop: false,
-        }
+        Self { command: command.into(), cwd: None, env: HashMap::new(), timeout: None, force_utf8: true, kill_on_drop: false, }
     }
 }
 

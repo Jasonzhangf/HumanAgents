@@ -144,16 +144,7 @@ pub struct ClientConnectionState {
 
 impl Default for ClientConnectionState {
     fn default() -> Self {
-        Self {
-            active_url: default_local_endpoint(),
-            profile: ConnProfileKind::Localhost,
-            bearer_token: String::new(),
-            token_masked: true,
-            account_handle: String::new(),
-            connected_host_id: "local".to_string(),
-            last_probe_ok: None,
-            last_probe_latency_ms: None,
-        }
+        Self { active_url: default_local_endpoint(), profile: ConnProfileKind::Localhost, bearer_token: String::new(), token_masked: true, account_handle: String::new(), connected_host_id: "local".to_string(), last_probe_ok: None, last_probe_latency_ms: None, }
     }
 }
 

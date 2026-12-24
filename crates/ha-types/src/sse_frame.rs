@@ -113,11 +113,7 @@ pub struct SseReplayRing {
 
 impl SseReplayRing {
     pub fn new(cap: usize) -> Self {
-        Self {
-            cap: cap.max(1),
-            next_seq: 0,
-            frames: VecDeque::new(),
-        }
+        Self { cap: cap.max(1), next_seq: 0, frames: VecDeque::new(), }
     }
 
     pub fn latest_seq(&self) -> u64 {
