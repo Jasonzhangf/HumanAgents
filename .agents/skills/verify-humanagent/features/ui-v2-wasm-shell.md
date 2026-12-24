@@ -7,6 +7,8 @@ The V2 WebUI is a single-page Rust/WASM shell served from `docs/ui/v2/` (`index.
 - `v2-shell-entry` serves `/v2/` and redirects `/` to `/v2/` without any V1 JavaScript bundle.
 - `v2-wasm-assets` serves `ha_ui.wasm` (valid wasm binary), `styles.css`, and `ui-version.json` with a compatible API range.
 - `v2-chat-conclusion-chrome` renders plain assistant progress replies as `article.is-plain-assistant` without conclusion banner/footer, and renders only `isTaskConclusion=true` chat records as `msg-task-conclusion` cards mapped by `taskOutcome` (`succeeded` / `failed` / `blocked` / `stopped`).
+- `v2-hitl-approval-inline` surfaces a Waiting task's pending ask as an inline approval card (`article[data-inline-approval-task]`) in the chat stream; submitting a custom reply (`data-approval-custom-input` / `data-approval-custom-submit`) posts `op=approve` with the reply as `note` and resumes the same task.
+- `v2-workspace-manage` creates a workspace with name + working directory (`#input-ws-name`, `#input-ws-cwd`, `[data-ui-act="create-workspace"]`) and renames it (`#input-ws-update-name-<id>`, `[data-bop-form="workspace-update:<id>"]`).
 
 ## How to get to it (user POV)
 
@@ -22,7 +24,7 @@ Preconditions:
 - `doctor --run-dir <run_dir>` exits `0`.
 
 - **Drive HTTP projection proof.** `verify-humanagent.sh drive --run-dir <run_dir> --evidence-dir <ev_dir>` captures `ui_index.html`, `ui_ha_ui.wasm`, `ui_version.json` and the `/` → `/v2/` redirect code in `manifest.json` (`rootRedirectV2`, `v2IndexHttp`, `v2WasmMagic`, `v2UiVersion`, `sseProbe`).
-- **Drive real browser proof.** Run `pnpm run e2e:ui:v2` (alias `pnpm run e2e:mia:rust`). It launches its own isolated server through `verify-humanagent.sh launch`, opens `/v2/` in Playwright Chromium, submits `#ha-composer-input`, waits for the fake-provider task to succeed, then verifies the succeeded conclusion card and a route-injected history containing a plain progress reply plus a `stopped` conclusion record.
+- **Drive real browser proof.** Run `pnpm run e2e:ui:v2` (alias `pnpm run e2e:mia:rust`). It launches its own isolated server through `verify-humanagent.sh launch`, opens `/v2/` in Playwright Chromium, submits `#ha-composer-input`, waits for the fake-provider task to succeed, then verifies the succeeded conclusion card and a route-injected history containing a plain progress reply plus a `stopped` conclusion record. It then drives the HITL flow end-to-end (submit `[ask] 请向我确认输出格式` → task parks in `waiting` → inline approval card shows the question and `发送/批准放行/驳回` actions → custom reply `JSON 格式` posted from the card → same task `succeeded` with `审批通过后已完成任务：JSON 格式` and inbox drained) and the workspace flow (create `verify-ws-*` with a real on-disk cwd via the Workspaces panel, then rename it and verify `/api/workspaces` + UI text).
 - **Verify bundle sync.** Run `pnpm run test:ui:design` (`tests/release/multi-client-wasm-sync.test.mjs`) to confirm `docs/ui/v2/ha_ui.wasm` matches the iOS `OfflineUI` copy and the WASM ABI dispatch path.
 
 ## Gotchas

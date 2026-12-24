@@ -28,8 +28,8 @@
 | G4 | P1 | CI 受影响规则漏掉实证链路：`ha-ui`/`docs/ui` 改动不跑 wasm 同步与浏览器实证，verify-humanagent 改动不跑 self-proof | `run-ci.mjs --files crates/ha-ui/... --dry-run` 原计划无 `test:ui:design`/`e2e:ui:v2` | 已补齐 |
 | G5 | P1 | `release-gate.sh` 不含任何实证验收 | 脚本 1/5–5/5 步骤 | 已补齐（6/6） |
 | G6 | P1 | feature 文档与 V2 现状及实际驱动项不一致；`task-and-approval-lifecycle` 把契约测试当成实证步骤 | 文档仍写 `docs/ui/*.js`、`test:ui:syntax` | 已补齐（含新增 `ui-v2-wasm-shell.md`） |
-| G7 | P2 | HITL `ask.user -> waiting -> reply` 浏览器实证、审批/任务操作完整流程实证尚未迁移到 V2 | 旧 V1 e2e 曾覆盖 `[ask]` 流程，V2 尚未迁移 | 未补齐，列为后续 |
-| G8 | P2 | 遗留 `tests/e2e/mia-mvp-5-gates.mjs`、`workspace-activity.mjs`、`workspace-runtime.mjs` 仍留在仓库但已不再被 CI 选中 | `run-ci.mjs` 已改为 `tests/e2e -> uiV2E2E` | 未删除，列为后续清理 |
+| G7 | P2 | HITL `ask.user -> waiting -> reply` 浏览器实证、审批/任务操作完整流程实证尚未迁移到 V2 | 旧 V1 e2e 曾覆盖 `[ask]` 流程，V2 尚未迁移 | 已补齐（`tests/e2e/v2-ui-empirical.mjs` 增加 HITL 等待/内联审批卡自定义回复、Workspace 新建/重命名） |
+| G8 | P2 | 遗留 `tests/e2e/mia-mvp-5-gates.mjs`、`workspace-activity.mjs`、`workspace-runtime.mjs` 仍留在仓库但已不再被 CI 选中 | `run-ci.mjs` 已改为 `tests/e2e -> uiV2E2E` | 已删除（三者仅互相引用，均绑定已消融的 V1 DOM） |
 
 ## 三、已补齐内容
 
@@ -49,8 +49,19 @@
 5. **文档对齐**（G6）
    - 更新 `SKILL.md`（Drive/Evidence/Helpers）、`README.md`（验证章节）、`AGENTS.md`（实证验收命令）、四份 feature 文档，并新增 `.agents/skills/verify-humanagent/features/ui-v2-wasm-shell.md` 与 `features/README.md` 索引项。
 
-## 四、后续待补（P2）
+## 四、P2 补齐记录
 
-- 将 V1 时代 `[ask]` HITL 等待/回复、审批收件箱、Workspace 新增/重命名等用户在浏览器里的完整流程迁移为 V2 `/v2/` 的 Playwright 实证。
-- 清理或归档已不再被引用的 `tests/e2e/mia-mvp-5-gates.mjs`、`workspace-activity.mjs`、`workspace-runtime.mjs`。
-- 视需要把 `verify:self-proof` 与 `e2e:ui:v2` 纳入 `appsdk/project.json` 的 `blackbox_test_command`。
+6. **V2 浏览器实证补齐 HITL 与 Workspace 流程**（G7）
+   - `tests/e2e/v2-ui-empirical.mjs` 在原有 6 项检查后追加两段真实用户路径：
+     - **HITL `[ask]`**：在 `#ha-composer-input` 提交 `[ask] 请向我确认输出格式` → 轮询 `/api/tasks` 断言同一主任务进入 `waiting`（`turnCount=2`、`waitingQuestion` 含问题文案）且 `/api/approvals/inbox` 有 1 项待裁决 → 断言 `article[data-inline-approval-task]` 显示问题与 `发送/批准放行/驳回` → 在自定义输入框填 `JSON 格式` 点发送 → 断言同一任务回到 `succeeded`、聊天流出现 `审批通过后已完成任务：JSON 格式`、审批卡消失、`/api/chat/history` 存在 `isTaskConclusion=true, taskOutcome=succeeded` 记录、收件箱清零。
+     - **Workspace 新建/重命名**：点击侧栏 `+ Workspace` → 填 `#input-ws-name` 与真实存在的临时 cwd（位于 `HA_TMP_ROOT`，非 data root）→ 点 `[data-ui-act="create-workspace"]` → 轮询 `/api/workspaces` 断言新 workspace 名称与 cwd 落库 → 在 `#input-ws-update-name-<id>` 改名并点 `[data-bop-form="workspace-update:<id>"]` → 断言 `/api/workspaces` 与页面文本均更新为改名后名称。
+   - 实测 8 项检查全部通过（`hitlTaskId`/`workspaceId` 写入 evidence `manifest.json`）。
+7. **清理失效 V1 e2e**（G8）
+   - 删除 `tests/e2e/mia-mvp-5-gates.mjs`、`tests/e2e/workspace-activity.mjs`、`tests/e2e/workspace-runtime.mjs`（仅互相引用、依赖已消融 V1 选择器，未被任何脚本/CI 选中）。
+8. **`blackbox_test_command` 评估结论（未追加）**
+   - 未把 `verify:self-proof` / `e2e:ui:v2` 加入 `.appsdk/project.json` 的 `blackbox_test_command`：该字段由 `appsdk verify .` 静态治理门禁执行，需要纯确定性、无外部运行时依赖；`verify:self-proof` 需构建并启动守护进程，`e2e:ui:v2` 还依赖全局 Playwright/Chromium，若执行环境缺浏览器会使治理门禁误红。实证链路已由 `verify:empirical`、CI 受影响规则（`uiV2E2E`/`verifySelfProof`）与 `scripts/release-gate.sh` 第 6 步强制覆盖。
+
+9. **基线治理门禁回归修复（PR #149 带入）**
+   - `crates/ha-types/src/task_projection_core.rs` 的 `classify_task_attention` 用前置 `if` 早退，违反 `@chip:circuit-pure` 零手写分支规则（`chip-netlist-strict` 报 `HANDWRITTEN_BRANCH_IN_CHIP`）；改为无分支布尔门 + `then_some` 收敛。
+   - PR #149 重建 `docs/ui/v2/ha_ui.wasm` 与 `ui-version.json` 时未同步 iOS `OfflineUI` 副本，`multi-client-wasm-sync` 报 drifted；已按 docs/ui/v2 同步。
+   - 修复后 `pnpm run test:gates` 38/38 通过、`cargo test -p ha-types --lib` 5/5、`cargo test -p ha-ui --lib` 51/51 通过。

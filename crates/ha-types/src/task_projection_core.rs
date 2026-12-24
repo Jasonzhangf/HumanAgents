@@ -1022,12 +1022,9 @@ pub const TASK_ATTENTION_CLASS_TABLE: &[TaskAttentionRule] = &[
 /// Classifies whether a waiting/blocked snapshot is idle, an internal agent-to-agent
 /// escalation (calm wait), or actively waiting on a human decision.
 pub fn classify_task_attention(snap: &TaskSnapshot) -> TaskAttentionClass {
-    if snap.archived
-        || snap.stage == Some(TaskStage::Closed)
-        || !matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked)
-    {
-        return TaskAttentionClass::None;
-    }
+    let active = !snap.archived
+        && snap.stage != Some(TaskStage::Closed)
+        && matches!(snap.status, TaskStatus::Waiting | TaskStatus::Blocked);
     let has_pending_approval = snap.pending_approval.is_some();
     let pending_approval_requires_human = snap
         .pending_approval
@@ -1043,7 +1040,7 @@ pub fn classify_task_attention(snap: &TaskSnapshot) -> TaskAttentionClass {
         .waiting_question
         .as_deref()
         .is_some_and(|q| !q.trim().is_empty());
-    appsdk_table_engine::decide(
+    let decided = appsdk_table_engine::decide(
         &(TASK_ATTENTION_CLASS_TABLE).iter().collect::<Vec<_>>(),
         appsdk_table_engine::Mode::Ordered,
         |__r| {
@@ -1064,7 +1061,8 @@ pub fn classify_task_attention(snap: &TaskSnapshot) -> TaskAttentionClass {
     .ok()
     .and_then(|__v| __v.into_iter().next())
     .expect("TASK_ATTENTION_CLASS_TABLE must have a fallback rule")
-    .class
+    .class;
+    active.then_some(decided).unwrap_or(TaskAttentionClass::None)
 }
 
 pub fn is_internal_agent_escalation(snap: &TaskSnapshot) -> bool {
