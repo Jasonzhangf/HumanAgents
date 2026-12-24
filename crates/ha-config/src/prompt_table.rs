@@ -58,7 +58,7 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "tools_workspace_write",
         block: PromptBlock::Tools,
         rel_path: "prompts/items/tools_workspace_write.md",
-        summary: "工作区写作用域隔离、Sync-to-Async 后台作业卸载与宿主机安全红线",
+        summary: "工作区写作用域隔离、外部副作用幂等（Reconcile-Before-Act）、Sync-to-Async 后台作业卸载与宿主机安全红线",
     },
     PromptItemDef {
         id: "ticket_manage_issuer",
@@ -76,7 +76,7 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "board_triage_issuer",
         block: PromptBlock::Board,
         rel_path: "prompts/items/board_triage_issuer.md",
-        summary: "前台协调器/全局监督器的单遍唤醒分诊、幂等 Inbox 自动领单与零空转收口",
+        summary: "前台协调器/全局监督器的单遍唤醒分诊、幂等 Actor Mailbox 自动领单与零空转收口",
     },
     PromptItemDef {
         id: "board_monitor_implicit",
@@ -88,13 +88,13 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "problem_explicit_ceo",
         block: PromptBlock::ProblemHandling,
         rel_path: "prompts/items/problem_explicit_ceo.md",
-        summary: "有界暂态退避重试、版本绑定交付裁决、在途引导与动态 DAG 重布线阶梯及两路升级边界",
+        summary: "有界暂态退避重试、毒丸隔离、版本绑定交付裁决、在途引导与动态 DAG 重布线阶梯及两路升级边界",
     },
     PromptItemDef {
         id: "problem_implicit",
         block: PromptBlock::ProblemHandling,
         rel_path: "prompts/items/problem_implicit.md",
-        summary: "后台 DAG 编排器原地退避重试、核验回路熔断与零等待槽位让出",
+        summary: "后台 DAG 编排器原地退避重试、毒丸隔离、核验回路熔断与零等待槽位让出",
     },
     PromptItemDef {
         id: "problem_leaf",
@@ -148,13 +148,13 @@ pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
         id: "role_memory",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_memory.md",
-        summary: "Offline Episodic-to-Semantic Memory Consolidator：串行单例记忆巩固、本体漂移归因与审批入库",
+        summary: "Offline Episodic-to-Semantic Memory Consolidator：CoALA 四层记忆隔离、串行单例巩固与本体漂移归因",
     },
     PromptItemDef {
         id: "role_patrol",
         block: PromptBlock::RoleCore,
         rel_path: "prompts/items/role_patrol.md",
-        summary: "Dual-Track Reconciliation Sentinel：零 Token 探针与增量状态对账闭环",
+        summary: "Dual-Track Reconciliation Sentinel：Level-Triggered Reconciliation 零 Token 探针与增量状态对账闭环",
     },
     PromptItemDef {
         id: "role_auditor",

@@ -27,6 +27,9 @@ HumanAgent 是原生 Rust 构建的 **Durable Multi-Agent Runtime（持久化多
 | Idempotent Delivery Deduplication & Wakeup Relay | 幂等投递去重与唤醒中继 | `delivery_event_id`、`consumed_delivery_ids`、`TaskCategory::WakeupRelay` | 持票唤醒 / 防重回传 |
 | Crash-Loop Circuit Breaker (Startup Storm Gate) | 崩溃循环熔断门 | `StartupInferenceGateState`（5 分钟 10 次非计划重启自动挂起推理） | 重启风暴门禁 |
 | Staged Drain OTA & LKG Disaster Rollback | 排空暂存热升级与已知良好版本（LKG）回滚 | `crates/ha-operators/src/ota_op.rs`（`PendingReleaseEntry`、`LKG_PROMOTION_TABLE`、`DisasterRollbackState`） | 非暴力重启 / 灾备双备份 |
+| External Side-Effect Idempotency & Reconcile-Before-Act | 外部副作用幂等与先核验后执行 | `crates/ha-runtime/src/managed_exec/`、`zterm_bridge.rs`、`qqbot.send`、外部 shell/git 写操作（崩溃重放窗口属 At-Least-Once，重试前须携带幂等键或先只读核验） | 重试补跑 |
+| Prompt & Policy Replay Compatibility (Version Pinning / Auto-Upgrade) | 提示词与策略重放版本兼容（版本钉扎 / 自动升级） | `crates/ha-store/src/snapshot.rs`（checkpoint 携带 policy version）、`crates/ha-server/src/daemon/ota_upgrade.rs`（跨 OTA 在途任务重放语义约束） | 升级后旧单兼容 |
+| Poison Pill Quarantine & Dead-Letter Isolation | 毒丸任务隔离与死信处置 | `boot_recovery.rs`、`StartupInferenceGateState`、`RETRY_MAX_ATTEMPTS = 10`（反复崩溃或不可收敛任务/消息须隔离止损，禁阻塞同项目健康任务） | 卡死任务 / 坏消息循环 |
 
 ### 2.3 事件驱动执行循环与异步作业卸载（Event-Driven Turn Loop & Async Offloading）
 
@@ -55,6 +58,7 @@ HumanAgent 是原生 Rust 构建的 **Durable Multi-Agent Runtime（持久化多
 | Back-Stage DAG Orchestrator | 后台 DAG 编排器 | `<projectId>:implicit`（`role_implicit.md`；3–5 步熔断拆解、单轮并发扇出、汇聚收口） | 潜意识 / 隐式 Brain |
 | Multi-Orchestrator Burst Fan-Out | 多编排器突发并行扇出 | `ProjectConcurrencyConfig::berserk_mode`（允许单条大型需求并行拉起多个 Orchestrator） | 狂暴模式 |
 | Scoped Leaf Worker | 作用域隔离执行器 | `SubagentRole::Worker`（`role_worker.md`；受 `writeScope` 约束的单作者执行切片） | 叶子 Worker |
+| Supervision Tree & Durable Actor Mailbox | 监督树与持久化 Actor 邮箱 | `global:ceo -> :explicit -> :implicit -> worker` 故障吸收与分级升级链、`crates/ha-runtime/src/inbox.rs`（`agent-inbox.json` 持久化优先级邮箱） | 三桶边界 / 通知收件箱 |
 | Cross-Project SLA Commitment (`Ticket` vs. `Task`) | 跨项目契约工单与域内执行任务分离 | `ha-runtime::tickets`（仅跨项目契约） vs. `Task`（同项目内部执行单元） | 内部派票 / 跨项目票据 |
 | Mid-Flight Steering & Live DAG Rewiring | 在途引导与动态 DAG 重布线 | `swarm.send(steer\|queue)` -> `swarm.rewire / dependsOn` -> `swarm.stop` | 中途变更三步阶梯 |
 | Version-Bound Verification Attestation | 版本绑定独立核验签收 | `deliveryVersion` + `ReviewReceipt` + `Handoff Loop Circuit Breaker`（10 轮上限） | 免子票终审 / 防踢皮球熔断 |
@@ -74,8 +78,9 @@ HumanAgent 是原生 Rust 构建的 **Durable Multi-Agent Runtime（持久化多
 | --- | --- | --- | --- |
 | Structured HITL Interrupt & Resume | 结构化人机回环中断与恢复 | `ask.user(spec_confirm\|approval_blocker)`（严格区分 `requiresHuman=false` 的内部 Agent 请示） | 挂起等人类审批 |
 | Two-Stage HITL Timeout Escalation | 两阶段人机超时仲裁升级 | `HumanTimeoutEscalationStage`（5min 常驻规则匹配/外部提醒 -> 10min 可逆项自主裁决） | CEO 超时接管 |
-| Dual-Track Reconciliation Sentinel | 双轨确定性对账哨兵 | `global:patrol`（`role_patrol.md`；Track-1 零 Token 脚本探针 + Track-2 增量 `deltaLog` 对账） | 巡检哨兵 |
+| Dual-Track Reconciliation Sentinel | 双轨确定性对账哨兵（Level-Triggered Reconciliation Loop） | `global:patrol`（`role_patrol.md`；Track-1 零 Token 脚本探针 + Track-2 增量 `deltaLog` 对账，按真实状态幂等收敛，不依赖边缘事件不丢包） | 巡检哨兵 |
 | Offline Episodic-to-Semantic Memory Consolidator | 离线情景到语义记忆巩固器 | `global:memory`（`role_memory.md`；串行单例提炼本体与可复用规则，经 `propose_approval` 入库） | 记忆审计员 |
+| Four-Tier Cognitive Memory (CoALA: Working / Episodic / Semantic / Procedural) | 四层认知记忆分层 | `Working`（`LiveTurnContext`）、`Episodic`（`journal.jsonl` + 冷归档）、`Semantic`（`ha-runtime/src/memory`）、`Procedural`（`AGENTS.md`、`crates/ha-config/prompts/`、`SKILL.md`） | 规则与记忆混放 |
 | Shadow-Evaluated Hot Prompt Evolution | 影子评测热覆盖自进化 | `hot_override.rs`、`tech_master_evolution.rs`（仅限 `TechMaster` Autonomous Specialist 隔离叠加） | 技术大师进化覆盖层 |
 
 ### 2.8 决策表分层：策略 PDP 表 vs 呈现分类表（Presentation Table）
@@ -92,8 +97,8 @@ HumanAgent 是原生 Rust 构建的 **Durable Multi-Agent Runtime（持久化多
 ## 3. 四大持久化运行不变量（Durability Invariants）
 
 1. **Storage Invariant（存储分层不变量）**：`JsonlStore` Append-Only WAL 是唯一权威写模型；内存 `Arc<TaskSnapshot>` COW 快照、增量折叠缓存与 `.pack.jsonl.idx` 月度冷归档字节偏移索引均为可随时丢弃重建的派生只读视图（Event Sourcing + CQRS）。
-2. **Liveness & Fencing Invariant（活性与租约围栏不变量）**：任何非终态 `Task` 始终有且仅有一个活跃持租方（`current_owner` + 单调 `owner_epoch` CAS 围栏）；后台零启发式代填/抢救，仅通过确定性 SESE 启动对账、有界暂态退避重试、硬超时 Fail-Fast 与两阶段 HITL 超时升级保障全路径不死锁。
-3. **Context & Budget Invariant（上下文与自然水位不变量）**：运行期严禁人工工具调用次数或步数上限截断；仅受模型标准 `context_window_tokens × compact_threshold_percent` 触发 `Context-Pressure Checkpoint Rotation` 及 `max_tokens` 输出约束，一切运行期消息与 `$skill` 注入严格 `Append-Only` 以保护 BP1–BP4 KV-Cache 前缀。
+2. **Liveness & Fencing Invariant（活性与租约围栏不变量）**：任何非终态 `Task` 始终有且仅有一个活跃持租方（`current_owner` + 单调 `owner_epoch` CAS 围栏）；依托 `Supervision Tree` 故障隔离与 `Poison Pill Quarantine`（超限或反复崩溃/不可收敛任务须隔离止损，禁阻塞健康任务）保障全局活性；外部写操作跨崩溃重放属 At-Least-Once，须遵守 `External Side-Effect Idempotency / Reconcile-Before-Act`；后台零启发式代填/抢救，仅通过确定性 SESE 启动对账、有界暂态退避重试、硬超时 Fail-Fast 与两阶段 HITL 超时升级保障全路径不死锁。
+3. **Context & Budget Invariant（上下文与自然水位不变量）**：运行期严禁人工工具调用次数或步数上限截断；仅受模型标准 `context_window_tokens × compact_threshold_percent` 触发 `Context-Pressure Checkpoint Rotation` 及 `max_tokens` 输出约束，一切运行期消息与 `$skill` 注入严格 `Append-Only` 以保护 BP1–BP4 KV-Cache 前缀；严格遵守 `Four-Tier Cognitive Memory` 四层归属（Procedural 层保持精简前缀锚定）与 `Prompt & Policy Replay Compatibility`（跨 OTA 改动须保障在途检查点兼容重放或版本钉扎）。
 4. **Control-Plane Invariant（控制面不变量）**：一切状态迁移与权限准入均由零 I/O PDP（`appsdk_table_engine` + `@chip:circuit-pure`）单点裁决；PEP 严禁绕表分支、静默吞错或未经 `ask.user` 伪造 `requiresHuman = true`。
 
 ## 4. 提示词单一归属矩阵（Prompt SSOT Ownership Matrix）
@@ -103,10 +108,11 @@ HumanAgent 是原生 Rust 构建的 **Durable Multi-Agent Runtime（持久化多
 | 提示词切片文件 | 唯一归属规则（Single Source of Truth） | 禁止在其他切片重复的内容 |
 | --- | --- | --- |
 | `core_identity.md` | Durable Runtime 身份、Core-First 与四条反过度防御纪律、Run-to-Yield 零空转循环、`vdag.exec` 单轮微 DAG、Progressive Disclosure 与安全硬红线 | 角色特有路由或退出细则 |
+| `tools_workspace_write.md` | `Scoped Write Ownership`、`Hard Host-Safety Redlines`、`Sync-to-Async Job Offloading` 与 `External Side-Effect Idempotency (Reconcile-Before-Act)` | 其他切片不再重复宿主机命令黑名单或异步作业卸载规则 |
 | `user_relation_explicit_ceo.md` | `user.present` / `user.reply`、Non-Local First（禁 `python3 -m http.server` / `localhost`）、Mandatory Closeout Summary (结束总结)、4-Way Exit Contract、Structured HITL Interrupt（`ask.user`）、QQBot 原路进出 | `role_explicit.md` 和 `role_ceo.md` 不再复述退出矩阵、结束总结或本地服务禁令 |
 | `problem_explicit_ceo.md` | 有界暂态退避重试、Version-Bound 交付裁决、Mid-Flight Change Ladder（`steer/queue -> rewire -> stop`）、域内自决与向 `global:ceo` 升级的两条唯一通道 | `role_explicit.md` 和 `role_ceo.md` 不再复述三步变更阶梯或四路退出 |
 | `ticket_manage_issuer.md` | Fast Lane vs 同项目工程 `Task`（`bugIds` 可选）vs 跨项目 SLA `Ticket`、单 Orchestrator 默认策略与 `Multi-Orchestrator Burst Fan-Out`（`berserkMode`）、Ticket 生命周期 | `role_explicit.md` 不再重复 `berserkMode` 或 `bugIds` 规则 |
-| `role_explicit.md` | `Front-Stage Interaction Coordinator (<projectId>:explicit)` 独有规则：首步标题、微改直办 vs 复杂任务委托单一 `:implicit` Orchestrator、`<goal-patch-pointer>` 追加传播、三桶边界、Worker CUA 委托、单项目定时器与 QQBot 前缀 | 不重复共享交付、变更阶梯或退出矩阵 |
+| `role_explicit.md` | `Front-Stage Interaction Coordinator (<projectId>:explicit)` 独有规则：首步标题、微改直办 vs 复杂任务委托单一 `:implicit` Orchestrator、`<goal-patch-pointer>` 追加传播、`Supervision Escalation Boundary`、Worker CUA 委托、单项目定时器与 QQBot 前缀 | 不重复共享交付、变更阶梯或退出矩阵 |
 | `role_ceo.md` | `Top-Level Governance Supervisor (global:ceo)` 独有规则：工作区接入与跨项目 SLA Ticket 路由、Two-Stage HITL Timeout Escalation（2×5m）、`user.habits_save`、主动告警、全局任务分流（直办 vs 规格确认后交 `global:implicit`）、多机租约（`active_ceo` / `local_president`）与全局单例 | 不重复共享交付、变更阶梯或退出矩阵 |
 | `role_implicit.md` | `Back-Stage DAG Orchestrator (<projectId>:implicit)` 独有规则：Hard 3–5 Step Circuit Breaker、单轮并发扇出、Mid-Flight Change Ladder、L0 直闭与 L2 Version-Bound `ReviewReceipt` 收口 | `board_monitor_implicit.md` 不再复述变更阶梯 |
 | `board_monitor_implicit.md` | 事件驱动唤醒消费（免冗余 `swarm.list`/`swarm.read`）、`<unread-inbox>` 内核自动领单、Live DAG 扇出与 Zero-Spin Yield | 不再复述 Mid-Flight Change Ladder |

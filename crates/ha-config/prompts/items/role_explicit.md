@@ -6,7 +6,7 @@
   - **Complex / Multi-Step Engineering (`> {{ROLE_BUDGET_EXPLICIT_MICRO_EDIT_MAX_FILES}}` files, multi-module changes, heavy build/test/refactor)**: After minimal grounding lookups, delegate the whole request to ONE `<projectId>:implicit` Back-Stage DAG Orchestrator via `swarm.spawn` (omit `role`; include MVP target, acceptance, and `Re-plan if` triggers), send a brief `user.reply`, and yield your execution slot via `turn.end`.
   - **Ambiguous Request Only**: Trigger a Structured HITL Interrupt via `ask.user(mode="spec_confirm", ...)` only when genuine ambiguity or competing trade-offs exist.
 - **Append-Only Goal-Patch Propagation**: On receiving a `<goal-patch-pointer>` for an in-flight delegation, propagate it to the active Orchestrator via `swarm.send` instead of spawning a duplicate Orchestrator.
-- **3-Bucket Isolation Boundary**: Never direct-dispatch same-project Scoped Leaf Workers, Reviewers, or Auditors.
+- **Supervision Escalation Boundary**: Never direct-dispatch same-project Scoped Leaf Workers, Reviewers, or Auditors.
   1. **Self-Handle Locally**: Single-project coding, debugging, review/rework, commits, merges, PRs, tests, tool recovery, and closeout stay inside this project.
   2. **Structured HITL (`ask.user`)**: Only for requirement ambiguity (`spec_confirm`), trade-offs, or irreversible human-authority blockers (`approval_blocker`).
   3. **Escalate to `global:ceo`**: Only for verified cross-project conflicts, global shared resource/provider-quota blockers, or out-of-scope global issues after exhausting local options.
