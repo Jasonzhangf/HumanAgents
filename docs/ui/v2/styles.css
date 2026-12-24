@@ -3256,3 +3256,339 @@ button.group-item:hover {
   transform: scale(1.5);
   cursor: zoom-out;
 }
+
+
+/* === V1 1:1 Rust Replica Compatibility Layer === */
+.ha-ui-v2-shell.v1-replica {
+  display: flex !important;
+  flex-direction: row !important;
+  background: var(--bg, #0b0b0c);
+  color: var(--text, #f2f2f3);
+}
+.ha-ui-v2-shell.v1-replica > .sidebar {
+  flex: 0 0 264px;
+  width: 264px;
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow-y: auto;
+  position: relative;
+  padding: 12px 10px;
+  background: var(--surface, #141416);
+  border-right: 1px solid var(--divider, #26262a);
+  box-sizing: border-box;
+}
+.ha-ui-v2-shell.v1-replica > .sidebar.collapsed {
+  display: none !important;
+  flex: 0 0 0 !important;
+  width: 0 !important;
+  padding: 0 !important;
+}
+.ha-ui-v2-shell.v1-replica > .sidebar.is-sheet-open {
+  position: fixed !important;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  z-index: 56;
+  width: min(310px, 86vw) !important;
+  flex: none !important;
+  transform: translateX(0) !important;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, .55);
+}
+.ha-ui-v2-shell.v1-replica > .main-col {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg, #0b0b0c);
+}
+.ha-ui-v2-shell.v1-replica .stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ha-ui-v2-shell.v1-replica .center-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ha-ui-v2-shell.v1-replica .workspace-split {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+.ha-ui-v2-shell.v1-replica .session-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+}
+.ha-ui-v2-shell.v1-replica .session-scroll-host {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ha-ui-v2-shell.v1-replica .session-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 18px 22px 28px;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+.ha-ui-v2-shell.v1-replica .chat-feed {
+  max-width: 920px;
+  margin: 0 auto;
+  gap: 10px;
+}
+.ha-ui-v2-shell.v1-replica .stream-turn-block {
+  margin: 0 0 10px !important;
+  max-width: none !important;
+  box-sizing: border-box;
+}
+.ha-ui-v2-shell.v1-replica .stream-turn-block.msg {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--surface, #141416);
+}
+.ha-ui-v2-shell.v1-replica .msg.msg-task-conclusion {
+  border-left: 3px solid rgba(34, 197, 94, .72);
+  background: linear-gradient(180deg, rgba(22, 163, 74, .08), rgba(15, 23, 42, .25));
+}
+.ha-ui-v2-shell.v1-replica .msg-meta-row {
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, .55);
+  border: 1px solid rgba(148, 163, 184, .2);
+}
+.ha-ui-v2-shell.v1-replica .msg-agent-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--surface-2, #1c1c1f);
+  border: 1px solid var(--divider, #26262a);
+  font-size: 11px;
+  color: var(--text, #f2f2f3);
+}
+.ha-ui-v2-shell.v1-replica .msg-meta-sub {
+  font-size: 11px;
+  color: var(--muted, #8a8a90);
+}
+.ha-ui-v2-shell.v1-replica .active-tasks {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 0 0 8px;
+}
+.ha-ui-v2-shell.v1-replica .ha-composer-zone {
+  padding: 8px 16px calc(10px + env(safe-area-inset-bottom, 0px));
+  background: var(--bg, #0b0b0c);
+  border-top: 1px solid var(--divider, #26262a);
+  flex: 0 0 auto;
+}
+.ha-ui-v2-shell.v1-replica .ha-composer-zone > * {
+  max-width: 860px;
+  margin-left: auto;
+  margin-right: auto;
+}
+.ha-ui-v2-shell.v1-replica .toolbar-nav-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.ha-ui-v2-shell.v1-replica .pc-tabs-row {
+  overflow-x: auto !important;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  min-width: 0;
+}
+.ha-ui-v2-shell.v1-replica .pc-tabs-row::-webkit-scrollbar { display: none; }
+.ha-ui-v2-shell.v1-replica .pc-primary-tabs,
+.ha-ui-v2-shell.v1-replica .pc-secondary-tabs {
+  flex-shrink: 0;
+}
+.ha-ui-v2-shell.v1-replica .toolbar-wrap {
+  background: var(--surface, #141416);
+  border-bottom: 1px solid var(--divider, #26262a);
+  flex: 0 0 auto;
+}
+.ha-ui-v2-shell.v1-replica .sidebar .rail-head,
+.ha-ui-v2-shell.v1-replica .sidebar .section-head {
+  color: var(--muted, #8a8a90);
+}
+.ha-ui-v2-shell.v1-replica .ha-adaptive-drawer {
+  flex: 0 0 380px;
+}
+.ha-ui-v2-shell.v1-replica .ha-adaptive-drawer.is-closed {
+  display: none;
+}
+.ha-ui-v2-shell.v1-replica .ha-adaptive-drawer.is-right-overlay {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(420px, 92vw);
+  z-index: 56;
+  background: var(--surface, #141416);
+  border-left: 1px solid var(--divider, #26262a);
+  box-shadow: -12px 0 32px rgba(0, 0, 0, .5);
+}
+.ha-ui-v2-shell.v1-replica .ha-overlay-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, .5);
+  z-index: 48;
+}
+/* End V1 replica layer */
+
+@media (max-width: 720px) {
+  .ha-ui-v2-shell.v1-replica .toolbar-wrap > .toolbar-row:first-child {
+    flex-wrap: wrap !important;
+    row-gap: 5px;
+  }
+  .ha-ui-v2-shell.v1-replica #header-right-actions {
+    flex-wrap: wrap;
+    gap: 4px;
+    max-width: 100%;
+  }
+  .ha-ui-v2-shell.v1-replica #header-right-actions .subtle-btn,
+  .ha-ui-v2-shell.v1-replica #header-right-actions .ota-restart-pill {
+    font-size: 11px;
+    padding: 3px 6px;
+  }
+  .ha-ui-v2-shell.v1-replica .session-scroll {
+    padding: 12px 12px 22px;
+  }
+  .ha-ui-v2-shell.v1-replica .ha-composer-zone {
+    padding: 6px 8px calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+  .ha-ui-v2-shell.v1-replica .composer-toolbar {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .ha-ui-v2-shell.v1-replica .composer-toolbar-left {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .ha-ui-v2-shell.v1-replica .composer-toolbar-right {
+    margin-left: auto;
+  }
+}
+
+@media (max-width: 720px) {
+  .ha-ui-v2-shell.v1-replica .msg.user,
+  .ha-ui-v2-shell.v1-replica .msg.assistant {
+    max-width: 100% !important;
+  }
+}
+.ha-ui-v2-shell.v1-replica #ha-scroll-jump-pill {
+  left: auto !important;
+  transform: none !important;
+  width: max-content !important;
+  max-width: calc(100% - 24px);
+  align-self: center;
+  margin: 8px auto 12px;
+  white-space: nowrap;
+}
+/* Sidebar compact V1 row safeguards */
+.ha-ui-v2-shell.v1-replica .agent-row {
+  display: flex !important;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.ha-ui-v2-shell.v1-replica .agent-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ha-ui-v2-shell.v1-replica .agent-row > .node-state {
+  flex: 0 0 auto;
+  max-width: 56%;
+}
+.ha-ui-v2-shell.v1-replica .proj-children.tree-children {
+  margin-left: 4px;
+  padding-left: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ha-ui-v2-shell.v1-replica .tree-branch.agent-row-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 2px 0;
+}
+.ha-ui-v2-shell.v1-replica .sidebar-session-list {
+  margin-left: 8px;
+  padding-left: 8px;
+  border-left: 1px solid var(--divider, #26262a);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ha-ui-v2-shell.v1-replica .sidebar-session-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 5px;
+}
+.ha-ui-v2-shell.v1-replica .sidebar-session-row .v2-sess-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ha-ui-v2-shell.v1-replica .sidebar-session-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.ha-ui-v2-shell.v1-replica .rail-approval-entry .history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--divider, #26262a);
+  border-radius: 8px;
+  margin-top: 0;
+  text-align: left;
+}
+@media (max-width: 759px) {
+  .ha-ui-v2-shell.v1-replica .sidebar .rail-head {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .ha-ui-v2-shell.v1-replica .sidebar .section-head {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+}

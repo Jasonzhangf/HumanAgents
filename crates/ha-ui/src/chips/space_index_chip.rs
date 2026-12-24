@@ -387,7 +387,7 @@ fn emit_chat_sessions_sublist_html(
     sessions: &[SpaceChatSessionItemVm],
     create_kind: &str,
 ) {
-    out.push_str(r#"<div class="v2-sess-list">"#);
+    out.push_str(r#"<div class="sidebar-session-list v2-sess-list">"#);
     for s in sessions {
         let act_cls = mux::mux2(s.is_active, " is-active", "");
         let dot_cls = mux::mux2(s.has_live_task, "live", "idle");
@@ -404,7 +404,7 @@ fn emit_chat_sessions_sublist_html(
             |_| String::new(),
         );
         out.push_str(&format!(
-            r#"<div class="v2-sess-row"><button type="button" class="v2-sess-btn{act_cls}" data-select-chat-session="{}" data-chat-agent-key="{}"><span class="dot {dot_cls}"></span><span class="v2-sess-title">{}</span></button>{arch}</div>"#,
+            r#"<div class="sidebar-session-row-wrap v2-sess-row"><button type="button" class="sidebar-session-row v2-sess-btn{act_cls}" data-select-chat-session="{}" data-chat-agent-key="{}"><span class="dot {dot_cls}"></span><span class="v2-sess-title">{}</span></button>{arch}</div>"#,
             escape_html(&s.session_id),
             escape_html(&s.agent_key),
             escape_html(&s.title),
@@ -412,7 +412,7 @@ fn emit_chat_sessions_sublist_html(
     }
     let create_label = mux::mux2(create_kind == "sub", "+ 子会话", "+ 新会话");
     out.push_str(&format!(
-        r#"<button type="button" class="v2-sess-create" data-create-chat-session="{}" data-create-session-kind="{create_kind}">{create_label}</button></div>"#,
+        r#"<button type="button" class="sidebar-session-create v2-sess-create" data-create-chat-session="{}" data-create-session-kind="{create_kind}">{create_label}</button></div>"#,
         escape_html(agent_key),
     ));
 }
@@ -432,7 +432,7 @@ fn emit_role_branch_html(out: &mut String, role: &SpaceRoleTreeNodeVm) {
         },
     );
     out.push_str(&format!(
-        r#"<div class="tree-branch {}"><button type="button" class="rail-role-btn{active_cls}" data-select-session="{}"><span>{}</span>{state_html}</button>"#,
+        r#"<div class="agent-row-wrap tree-branch {}"><button type="button" class="agent-row rail-role-btn{active_cls}" data-select-session="{}"><span>{}</span>{state_html}</button>"#,
         role.edge_cls,
         escape_html(&role.key),
         escape_html(&role.label),
@@ -466,7 +466,7 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
 
     let mut out = String::with_capacity(4800);
     out.push_str(&format!(
-        r#"<aside class="ha-space-index space-rail" aria-label="空间与跨机项目索引"><div class="rail-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 12px 10px;border-bottom:1px solid var(--hairline);">{conn_pill}<button type="button" class="brake-btn" data-ui-act="toggle-global-pause">{brake_pill}</button></div><div class="rail-scroll">"#
+        r#"<aside class="ha-space-index space-rail" aria-label="空间与跨机项目索引"><div class="section-head rail-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">{conn_pill}<button type="button" class="brake-btn" data-ui-act="toggle-global-pause">{brake_pill}</button></div><div class="sidebar-scroll rail-scroll">"#
     ));
 
     let ap_badge = mux::mux2_lazy(
@@ -476,11 +476,11 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         |_| "<span>›</span>".to_string(),
     );
     out.push_str(&format!(
-        r#"<div class="rail-approval-entry" style="padding:2px 12px 6px;"><button type="button" class="rail-role-btn is-link" data-open-drawer="approvals"><span>审批收件箱</span>{ap_badge}</button></div>"#
+        r#"<div class="rail-approval-entry" style="padding:2px 6px 6px;"><button type="button" class="history-row rail-role-btn is-link" data-open-drawer="approvals"><span>审批收件箱</span>{ap_badge}</button></div>"#
     ));
 
     out.push_str(
-        r#"<div class="rail-section-label"><span>WORKSPACES</span><button type="button" class="rail-add-ws-btn" data-goto-panel="workspaces">+ Workspace</button></div>"#,
+        r#"<div class="section-head rail-section-label"><span>WORKSPACES</span><button type="button" class="subtle-btn rail-add-ws-btn" data-goto-panel="workspaces">+ Workspace</button></div>"#,
     );
     let online_hosts_count = vm.online_hosts_count;
     let on_global_project = vm.projects.iter().any(|p| p.is_global && p.is_selected);
@@ -515,7 +515,7 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
                     },
                 );
                 projects_html.push_str(&format!(
-                    r#"<div class="rail-proj-wrap"><div class="rail-proj-head{head_cls}"><span class="rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="rail-proj-left" data-select-project="{esc_id}"><span class="dot {}"></span><span class="rail-proj-title">{esc_name}</span></button></span>{proj_state_html}</div>"#,
+                    r#"<div class="proj-node rail-proj-wrap{head_cls}"><div class="proj-row rail-proj-head"><span class="proj-row-title rail-proj-left"><button type="button" class="caret-btn" data-toggle-fold="{}" aria-expanded="{}" aria-label="展开或收起 {esc_name}">{caret}</button><button type="button" class="proj-row-left rail-proj-left" data-select-project="{esc_id}"><span class="dot {}"></span><span class="proj-row-name rail-proj-title">{esc_name}</span></button></span>{proj_state_html}</div>"#,
                     escape_html(&fold_key),
                     proj.is_expanded,
                     proj.dot_cls
@@ -524,7 +524,7 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
                     proj.is_expanded,
                     proj,
                     |proj| {
-                        let mut children = String::from(r#"<div class="tree-children">"#);
+                        let mut children = String::from(r#"<div class="proj-children tree-children">"#);
                         for role in &proj.roles {
                             emit_role_branch_html(&mut children, role);
                         }
@@ -536,9 +536,9 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
                         let project_links = mux::mux2_owned(
                             proj.is_global,
                             format!(
-                                r#"<div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="overview"><span>全局 Dashboard</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="stats"><span>监控与用量</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="nodes"><span>远程节点监控 ({online_hosts_count})</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="history"><span>全局任务历史</span><span>›</span></button></div></div>"#
+                                r#"<div class="agent-row-wrap sidebar-link-row tree-branch edge-done"><button type="button" class="agent-row rail-role-btn is-link" data-goto-panel="overview"><span>全局 Dashboard</span><span>›</span></button></div><div class="agent-row-wrap sidebar-link-row tree-branch edge-done"><button type="button" class="agent-row rail-role-btn is-link" data-goto-panel="stats"><span>监控与用量</span><span>›</span></button></div><div class="agent-row-wrap sidebar-link-row tree-branch edge-done"><button type="button" class="agent-row rail-role-btn is-link" data-goto-panel="nodes"><span>远程节点监控 ({online_hosts_count})</span><span>›</span></button></div><div class="agent-row-wrap sidebar-link-row tree-branch edge-done"><button type="button" class="agent-row rail-role-btn is-link" data-goto-panel="history"><span>全局任务历史</span><span>›</span></button></div></div>"#
                             ),
-                            r#"<div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="history"><span>任务历史</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="memory"><span>记忆中心</span><span>›</span></button></div></div>"#.to_string()
+                            r#"<div class="agent-row-wrap sidebar-link-row tree-branch edge-done"><button type="button" class="agent-row rail-role-btn is-link" data-goto-panel="history"><span>任务历史</span><span>›</span></button></div><div class="agent-row-wrap sidebar-link-row tree-branch edge-done"><button type="button" class="agent-row rail-role-btn is-link" data-goto-panel="memory"><span>记忆中心</span><span>›</span></button></div></div>"#.to_string()
                         );
                         children.push_str(&project_links);
                         children

@@ -251,38 +251,6 @@ fn emit_composer_drill_lock(vm: &ComposerDockViewModel<'_>) -> String {
     )
 }
 
-fn emit_composer_input_bar(vm: &ComposerDockViewModel<'_>) -> String {
-    let placeholder = mux::mux2_owned(
-        vm.scene == PrimaryScene::CeoOriginHome,
-        format!(
-            "向 {} 下达跨项目指令、粘贴截图，/ 内置命令，$ 调用 Skill...",
-            vm.active_session_label
-        ),
-        format!(
-            "向 {} 发送需求、粘贴截图或 / 斜杠命令...",
-            vm.active_session_label
-        ),
-    );
-    let voice_dot = mux::mux2(
-        vm.voice_listening,
-        DotSemantic::Normal,
-        DotSemantic::None,
-    );
-    let alt = lookup_v2_busy_secondary_action(vm.busy_input_mode);
-    let send_title = alt.send_title;
-    format!(
-        r#"<div class="composer-pill-bar" style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:24px;background:#161616;border:1px solid rgba(255,255,255,0.11);"><button type="button" class="corner-circle-btn" data-bridge-pick="pick_photo" title="添加图片或粘贴截图" aria-label="添加图片">＋</button><input type="text" id="ha-composer-input" class="composer-text-input" value="{}" placeholder="{}" autocomplete="off" style="flex:1;min-width:0;background:transparent;border:none;color:#ffffff;font-size:14px;outline:none;" /><button type="button" class="corner-circle-btn" data-bridge-pick="toggle_voice" data-ui-act="toggle-voice" aria-label="语音输入">{}</button><button type="button" class="composer-alt-mode-btn" data-ui-act="{}" title="{}" aria-label="{}">{}</button><button type="button" id="ha-composer-send" class="corner-circle-btn is-send" data-ui-act="submit-prompt" title="{}" style="background:#ffffff;color:#000000;font-weight:700;" aria-label="发送">↑</button></div>"#,
-        escape_html(vm.draft),
-        escape_html(&placeholder),
-        render_icon_svg(IconId::VoiceWave, 16, voice_dot),
-        alt.act,
-        escape_html(alt.title),
-        escape_html(alt.title),
-        alt.label,
-        escape_html(send_title),
-    )
-}
-
 fn emit_composer_quick_toolbar(vm: &ComposerDockViewModel<'_>) -> String {
     let img_lbl = mux::mux2_lazy(
         vm.pending_image_count > 0,
@@ -303,31 +271,64 @@ fn emit_composer_quick_toolbar(vm: &ComposerDockViewModel<'_>) -> String {
         |_| "MCP".to_string(),
         |n| format!("MCP · {n}"),
     );
-    let mcp_cls = mux::mux2(vm.selected_mcp_servers.is_empty(), "", " is-active");
+    let mcp_cls = mux::mux2(vm.selected_mcp_servers.is_empty(), "", " active");
     let proj_ov_btn = mux::mux2_lazy(
         vm.has_project_scope,
         vm.project_override_enabled,
         |enabled| {
-            let cls = mux::mux2(enabled, " is-active", "");
+            let cls = mux::mux2(enabled, " active", "");
             let lbl = mux::mux2(enabled, "项目路由", "全局路由");
             format!(
-                r#"<button type="button" class="v2-quick-pill{cls}" data-ui-act="toggle-project-override" title="切换当前项目独立模型路由 / 跟随全局默认">{lbl}</button>"#
+                r#"<button type="button" class="composer-ctx-pill composer-select{cls}" data-ui-act="toggle-project-override" title="切换当前项目独立模型路由 / 跟随全局默认">{lbl}</button>"#
             )
         },
         |_| String::new(),
     );
-    let turbo_cls = mux::mux2(vm.turbo_enabled, " is-active", "");
-    let turbo_lbl = mux::mux2(vm.turbo_enabled, "Turbo · 免审", "Turbo");
+    let turbo_cls = mux::mux2(vm.turbo_enabled, " active", "");
+    let turbo_lbl = mux::mux2(vm.turbo_enabled, "Turbo", "Turbo");
     let is_queue = vm.busy_input_mode == "queue";
     let next_busy = mux::mux2(is_queue, "steer", "queue");
     let busy_lbl = mux::mux2(is_queue, "忙碌: Queue", "忙碌: Steer");
+    let img_label = escape_html(&img_lbl);
+    let path_label = escape_html(&path_lbl);
+    let model_label = escape_html(&model_lbl);
+    let mcp_label = escape_html(&mcp_lbl);
+    let context_pct = vm.context_pct;
     format!(
-        r#"<div class="v2-composer-quick-bar" aria-label="输入快捷工具栏"><button type="button" class="v2-quick-pill" data-bridge-pick="pick_photo" title="上传或粘贴截图">{}</button><button type="button" class="v2-quick-pill" data-ui-act="open-paths-modal" title="管理免审批授权目录">{}</button><button type="button" class="v2-quick-pill" data-open-drawer="model_picker" title="切换 Provider 与模型">{}</button>{proj_ov_btn}<button type="button" class="v2-quick-pill{mcp_cls}" data-open-drawer="mcp_picker" title="按需启用本轮 MCP 工具">{}</button><button type="button" class="v2-quick-pill" data-open-drawer="context" title="查看上下文窗口预算与 /compact">Ctx {}%</button><button type="button" class="v2-quick-pill{turbo_cls}" data-ui-act="toggle-turbo" title="切换 Turbo 免审批沙箱模式">{turbo_lbl}</button><button type="button" class="v2-quick-pill" data-bop="runtime:global:set_busy_input_mode" data-bop-arg1="{next_busy}" title="切换 Agent 忙碌时默认排队 (Queue) 或热转向 (Steer)">{busy_lbl}</button></div>"#,
-        escape_html(&img_lbl),
-        escape_html(&path_lbl),
-        escape_html(&model_lbl),
-        escape_html(&mcp_lbl),
-        vm.context_pct,
+        r#"<button type="button" class="composer-icon-btn" data-bridge-pick="pick_photo" title="上传或粘贴截图" aria-label="添加图片">＋</button><button type="button" class="composer-ctx-pill" data-ui-act="open-paths-modal" title="管理免审批授权目录">{path_label}</button><button type="button" class="composer-select composer-provider-picker-btn" data-open-drawer="model_picker" title="切换 Provider 与模型">{model_label}</button>{proj_ov_btn}<button type="button" class="composer-mcp-picker-btn{mcp_cls}" data-open-drawer="mcp_picker" title="按需启用本轮 MCP 工具">{mcp_label}</button><button type="button" class="composer-ctx-pill" data-open-drawer="context" title="查看上下文窗口预算与 /compact">Ctx {context_pct}%</button><button type="button" class="turbo-pill{turbo_cls}" data-ui-act="toggle-turbo" title="切换 Turbo 免审批沙箱模式">{turbo_lbl}</button><button type="button" class="composer-ctx-pill" data-bop="runtime:global:set_busy_input_mode" data-bop-arg1="{next_busy}" title="切换 Agent 忙碌时默认排队 (Queue) 或热转向 (Steer)">{busy_lbl}</button><span hidden data-composer-img-label="{img_label}"></span>"#,
+    )
+}
+
+fn emit_composer_input_bar(vm: &ComposerDockViewModel<'_>) -> String {
+    let placeholder = mux::mux2_owned(
+        vm.scene == PrimaryScene::CeoOriginHome,
+        format!(
+            "向 {} 下达跨项目指令、粘贴截图，/ 内置命令，$ 调用 Skill...",
+            vm.active_session_label
+        ),
+        format!(
+            "向 {} 发送需求、粘贴截图或 / 斜杠命令...",
+            vm.active_session_label
+        ),
+    );
+    let voice_dot = mux::mux2(
+        vm.voice_listening,
+        DotSemantic::Normal,
+        DotSemantic::None,
+    );
+    let alt = lookup_v2_busy_secondary_action(vm.busy_input_mode);
+    let send_title = alt.send_title;
+    let quick_buttons = emit_composer_quick_toolbar(vm);
+    format!(
+        r#"<form class="composer" id="ha-composer-form" aria-label="指令输入栏"><textarea id="ha-composer-input" rows="2" placeholder="{}" aria-label="输入消息">{}</textarea><div class="composer-toolbar"><div class="composer-toolbar-left composer-pill-bar">{quick_buttons}<button type="button" class="subtle-btn composer-alt-mode-btn" data-ui-act="{}" title="{}" aria-label="{}">{}</button></div><div class="composer-toolbar-right"><button type="button" class="composer-icon-btn" data-bridge-pick="toggle_voice" data-ui-act="toggle-voice" title="语音输入" aria-label="语音输入">{}</button><button type="button" id="ha-composer-send" class="send-btn composer-send-btn" data-ui-act="submit-prompt" title="{}" aria-label="发送"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5"/></svg></button></div></div></form>"#,
+        escape_html(&placeholder),
+        escape_html(vm.draft),
+        alt.act,
+        escape_html(alt.title),
+        escape_html(alt.title),
+        alt.label,
+        render_icon_svg(IconId::VoiceWave, 15, voice_dot),
+        escape_html(send_title),
     )
 }
 
@@ -462,7 +463,7 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
         vm.scene == PrimaryScene::ImplicitReadonlyDrill,
         &vm,
         emit_composer_drill_lock,
-        |vm| format!("{}{}", emit_composer_input_bar(vm), emit_composer_quick_toolbar(vm)),
+        |vm| emit_composer_input_bar(vm),
     ));
     out.push_str("</footer>");
 

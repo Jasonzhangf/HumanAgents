@@ -7,6 +7,7 @@
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
   <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="../styles.css" />
 </head>
 <body>
   <input type="file" id="ha-image-file-input" accept="image/*" multiple hidden />
@@ -430,7 +431,25 @@
 
       const curDrawer = document.getElementById('ha-active-drawer');
       const nxtDrawer = nextShell.querySelector('#ha-active-drawer');
-      if (curDrawer && nxtDrawer && !skipDrawerSwap) {
+      if (!curDrawer && nxtDrawer && curStage && !skipDrawerSwap) {
+        const inserted = nxtDrawer.cloneNode(true);
+        const mountHost = document.getElementById('workspace-split') || curStage;
+        mountHost.appendChild(inserted);
+        const nextHead = inserted.querySelector('.drawer-grabber-head');
+        const nextBody = inserted.querySelector('.drawer-scroll-body');
+        scrollState.lastHtml.drawerClass = inserted.className;
+        scrollState.lastHtml.drawerHidden = inserted.hasAttribute('hidden');
+        scrollState.lastHtml.drawerHeadHtml = nextHead ? nextHead.innerHTML : '';
+        scrollState.lastHtml.drawerBodyHtml = nextBody ? nextBody.innerHTML : '';
+        scrollState.lastHtml.drawerFullHtml = inserted.innerHTML;
+      } else if (curDrawer && !nxtDrawer && !skipDrawerSwap) {
+        curDrawer.remove();
+        scrollState.lastHtml.drawerClass = '';
+        scrollState.lastHtml.drawerHidden = true;
+        scrollState.lastHtml.drawerHeadHtml = '';
+        scrollState.lastHtml.drawerBodyHtml = '';
+        scrollState.lastHtml.drawerFullHtml = '';
+      } else if (curDrawer && nxtDrawer && !skipDrawerSwap) {
         const nextDrawerClass = nxtDrawer.className;
         const nextDrawerHidden = nxtDrawer.hasAttribute('hidden');
         const nextDrawerFullHtml = nxtDrawer.innerHTML;

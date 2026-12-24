@@ -102,42 +102,41 @@ fn render_drawer_body(store: &UiV2AppStore, kind: DrawerKind) -> Result<String, 
 }
 
 fn render_top_view_tabs_bar(active_tab: &str) -> String {
-    const GROUPS: &[&[(&str, &str)]] = &[
-        &[("session", "Session")],
-        &[
-            ("overview", "Overview"),
-            ("board", "Board"),
-            ("graph", "Graph"),
-        ],
-        &[
-            ("design", "Design"),
-            ("bugs", "Bugs"),
-        ],
-        &[
-            ("history", "History"),
-            ("memory", "Memory"),
-            ("stats", "Stats"),
-            ("nodes", "Nodes"),
-            ("inbox", "Access"),
-        ],
+    const PRIMARY: &[(&str, &str)] = &[
+        ("overview", "Overview"),
+        ("board", "Board"),
+        ("graph", "Graph"),
     ];
-    let mut bar = String::from(r#"<nav class="v2-top-view-tabs" aria-label="主舞台视图切换">"#);
-    for (g_idx, group) in GROUPS.iter().enumerate() {
-        bar.push_str(mux::mux2(
-            g_idx > 0,
-            r#"<span class="v2-top-tab-sep" aria-hidden="true"></span>"#,
-            "",
+    const SECONDARY: &[(&str, &str)] = &[
+        ("design", "Design"),
+        ("bugs", "Bugs"),
+        ("history", "History"),
+        ("memory", "Memory"),
+        ("stats", "Stats"),
+        ("nodes", "Nodes"),
+        ("inbox", "Access"),
+    ];
+    let session_cls = mux::mux2(active_tab == "session", "tool-tab session-nav-tab active", "tool-tab session-nav-tab");
+    let mut bar = format!(
+        r#"<nav class="group toolbar-nav-group" aria-label="主舞台视图切换"><button type="button" class="{session_cls}" data-goto-panel="session" role="tab" aria-pressed="{}">Session</button><div class="pc-tabs-row" role="tablist" aria-label="项目视图"><div class="pc-primary-tabs">"#,
+        mux::mux2(active_tab == "session", "true", "false")
+    );
+    for (key, label) in PRIMARY {
+        let is_act = active_tab == *key;
+        let cls = mux::mux2(is_act, "tool-tab active", "tool-tab");
+        bar.push_str(&format!(
+            r#"<button type="button" class="{cls}" data-goto-panel="{key}" role="tab" aria-selected="{is_act}">{label}</button>"#
         ));
-        for (key, label) in *group {
-            let is_act = active_tab == *key;
-            let cls = mux::mux2(is_act, "v2-top-tab is-active", "v2-top-tab");
-            bar.push_str(&format!(
-                r#"<button type="button" class="{cls}" data-goto-panel="{key}" aria-current="{}">{label}</button>"#,
-                mux::mux2(is_act, "page", "false"),
-            ));
-        }
     }
-    bar.push_str("</nav>");
+    bar.push_str(r#"</div><span class="pc-tabs-divider" aria-hidden="true"></span><div class="pc-secondary-tabs">"#);
+    for (key, label) in SECONDARY {
+        let is_act = active_tab == *key;
+        let cls = mux::mux2(is_act, "tool-tab active", "tool-tab");
+        bar.push_str(&format!(
+            r#"<button type="button" class="{cls}" data-goto-panel="{key}" role="tab" aria-selected="{is_act}">{label}</button>"#
+        ));
+    }
+    bar.push_str("</div></div></nav>");
     bar
 }
 
@@ -145,7 +144,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
     let store = plan.store;
     let proj = plan.projection;
 
-    let left_trigger = mux::mux2_lazy(
+    let _left_trigger = mux::mux2_lazy(
         proj.show_top_left_trigger,
         store,
         |store| {
@@ -175,7 +174,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         total_pending_cnt,
         |n| {
             format!(
-                r#"<button type="button" class="tr-seg-btn" id="btn-tr-approvals" data-route="nav.ceo_pulse" title="查看全部待审批事项" style="display:inline-flex;align-items:center;gap:5px;padding:4px 9px;color:#ffffff;font-size:12.5px;font-weight:650;">{}<span>待审批 · {n}</span></button>"#,
+                r#"<button type="button" class="subtle-btn" id="btn-tr-approvals" data-route="nav.ceo_pulse" title="查看全部待审批事项" style="display:inline-flex;align-items:center;gap:5px;">{}<span>待审批 · {n}</span></button>"#,
                 render_status_dot(DotSemantic::Abnormal)
             )
         },
@@ -186,7 +185,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         DotSemantic::Normal,
         DotSemantic::None,
     );
-    let gear_dot = mux::mux2(
+    let _gear_dot = mux::mux2(
         store.auth_issue.is_some() || store.conn.last_probe_ok == Some(false),
         DotSemantic::Abnormal,
         DotSemantic::None,
@@ -197,7 +196,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         store.remote_flags.ota_staged_version.as_deref(),
         |ver| {
             format!(
-                r#"<button type="button" class="tr-seg-btn ota-restart-pill" id="ha-ota-restart-btn" data-remote-flag="apply_ota" title="新版本 {} 已下载就绪，点击在合适时机重启更新">重启更新 →</button>"#,
+                r#"<button type="button" class="ota-restart-pill" id="ha-ota-restart-btn" data-remote-flag="apply_ota" title="新版本 {} 已下载就绪，点击在合适时机重启更新">重启更新 →</button>"#,
                 escape_html(ver),
             )
         },
@@ -206,11 +205,30 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
     let active_identity_esc = escape_html(&active_identity);
     let active_identity_title = active_identity_esc.clone();
     let view_tabs_html = render_top_view_tabs_bar(&store.active_center_tab);
+    let status_dot_cls = mux::mux2(
+        store.conn.status_dot() == DotSemantic::Normal,
+        "dot",
+        "dot alert",
+    );
+    let status_text = mux::mux2(
+        store.conn.status_dot() == DotSemantic::Normal,
+        "在线",
+        "连接中",
+    );
+    let mobile_space_btn = mux::mux2_lazy(
+        proj.show_top_left_trigger,
+        (),
+        |_| {
+            format!(
+                r#"<button type="button" class="subtle-btn sidebar-toggle-btn" id="btn-tl-spaces" data-route="nav.left_spaces" aria-label="切换项目与工作空间">{}</button>"#,
+                render_icon_svg(IconId::SpaceMenu, 15, store.conn.status_dot())
+            )
+        },
+        |_| String::new(),
+    );
     let top_chrome_html = format!(
-        r#"<header class="ha-top-bar-stack"><div class="ha-four-corner-top" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px 6px;"><div class="tl-slot" style="min-width:0;">{left_trigger}</div><div class="tr-capsule" style="display:inline-flex;align-items:center;gap:2px;padding:4px 6px;border-radius:999px;background:#161616;border:1px solid rgba(255,255,255,0.11);flex-shrink:0;">{ota_btn}<a href="{v1_href}" class="tr-seg-btn" data-switch-ui-v1="1" title="动态切回 V1 生产主界面（保留当前项目与会话）" style="text-decoration:none;font-size:11.5px;font-weight:650;color:#d8d8d8;padding:0 8px;">切回 V1</a><button type="button" class="tr-seg-btn" data-ui-act="refresh-live" title="立即同步后端最新状态" aria-label="刷新状态">{}</button><button type="button" class="tr-seg-btn" data-ui-act="toggle-voice" title="语音直通" aria-label="语音直通">{}</button>{approval_btn}<span class="tr-seg-btn" id="btn-tr-session-identity" title="{active_identity_title}" style="display:inline-flex;align-items:center;padding:4px 9px;color:#ffffff;font-size:12.5px;font-weight:650;max-width:190px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{active_identity_esc}</span><button type="button" class="tr-seg-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 & 远端服务器）" aria-label="全局系统配置">{}</button></div></div>{view_tabs_html}</header>"#,
-        render_icon_svg(IconId::ActRerun, 15, DotSemantic::None),
-        render_icon_svg(IconId::VoiceWave, 16, voice_dot),
-        render_icon_svg(IconId::SysGear, 17, gear_dot),
+        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row"><div class="group">{mobile_space_btn}<strong id="header-title">{active_identity_esc}</strong></div><div class="status-line" id="header-status"><span class="{status_dot_cls}"></span><span id="liveness-badge">{status_text}</span></div><div class="group" id="header-right-actions">{ota_btn}<button type="button" class="subtle-btn" data-ui-act="refresh-live" title="立即同步后端最新状态">↻ 刷新</button><button type="button" class="subtle-btn" data-ui-act="toggle-voice" title="语音直通" aria-label="语音直通">{}</button>{approval_btn}<span class="subtle-btn" id="btn-tr-session-identity" title="{active_identity_title}" style="max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{active_identity_esc}</span><a class="subtle-btn" href="{v1_href}" data-switch-ui-v1="1" title="动态切回 V1 生产主界面（保留当前项目与会话）" style="text-decoration:none;">切回 V1</a><button type="button" class="subtle-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 & 远端服务器）" aria-label="全局系统配置">⚙ 系统设置</button></div></div><div class="toolbar-row" id="toolbar-row-2">{view_tabs_html}<div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div></div></header>"#,
+        render_icon_svg(IconId::VoiceWave, 15, voice_dot),
     );
 
     let left_space_html = render_space_index_chip(store)?;
@@ -269,30 +287,20 @@ fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
         ),
     );
 
-    let left_cls = mux::mux2(
-        proj.left_space_docked,
-        "ha-left-column is-docked",
-        mux::mux2(
-            proj.left_sheet_overlay_open,
-            "ha-left-column is-sheet-open",
-            "ha-left-column is-hidden",
-        ),
-    );
-
     let drawer_open =
         proj.right_drawer_docked || proj.right_drawer_overlay_open || proj.bottom_drawer_sheet_open;
     let drawer_cls = mux::priority_mux_lazy(
         proj,
         [
-            (proj.right_drawer_docked, |_| "ha-adaptive-drawer is-right-docked"),
-            (proj.right_drawer_overlay_open, |_| "ha-adaptive-drawer is-right-overlay"),
+            (proj.right_drawer_docked, |_| "debug-pane ha-adaptive-drawer is-right-docked"),
+            (proj.right_drawer_overlay_open, |_| "debug-pane ha-adaptive-drawer is-right-overlay"),
             (
                 proj.bottom_drawer_fullscreen,
-                |_| "ha-adaptive-drawer is-bottom-open is-fullscreen",
+                |_| "debug-pane ha-adaptive-drawer is-bottom-open is-fullscreen",
             ),
-            (proj.bottom_drawer_sheet_open, |_| "ha-adaptive-drawer is-bottom-open"),
+            (proj.bottom_drawer_sheet_open, |_| "debug-pane ha-adaptive-drawer is-bottom-open"),
         ],
-        |_| "ha-adaptive-drawer is-closed",
+        |_| "debug-pane ha-adaptive-drawer is-closed",
     );
 
     let needs_backdrop = proj.left_sheet_overlay_open
@@ -300,8 +308,8 @@ fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
         || proj.bottom_drawer_sheet_open;
     let backdrop_html = mux::mux2(
         needs_backdrop,
-        r#"<div class="ha-overlay-backdrop" data-ui-act="close-overlays" aria-hidden="true"></div>"#,
-        r#"<div class="ha-overlay-backdrop" data-ui-act="close-overlays" hidden aria-hidden="true"></div>"#,
+        r#"<div class="sidebar-backdrop ha-overlay-backdrop" data-ui-act="close-overlays" aria-hidden="true"></div>"#,
+        r#"<div class="sidebar-backdrop ha-overlay-backdrop" data-ui-act="close-overlays" hidden aria-hidden="true"></div>"#,
     );
 
     let drawer_section = mux::mux2_lazy(
@@ -314,23 +322,42 @@ fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
                 |full| {
                     let lbl = mux::mux2(full, "半屏", "全屏");
                     format!(
-                        r#"<button type="button" class="text-link-mini" data-ui-act="toggle-drawer-full">{lbl}</button>"#
+                        r#"<button type="button" class="subtle-btn" data-ui-act="toggle-drawer-full">{lbl}</button>"#
                     )
                 },
                 |_| String::new(),
             );
             format!(
-                r#"<section class="{drawer_cls}" id="ha-active-drawer" aria-label="{}"><div class="drawer-grabber-head" style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid rgba(255,255,255,0.08);"><strong style="font-size:13.5px;color:#ffffff;">{}</strong><div style="display:flex;align-items:center;gap:10px;">{size_btn}<button type="button" class="text-link-mini" data-ui-act="close-overlays">关闭 ×</button></div></div><div class="drawer-scroll-body" style="padding:12px 14px;">{}</div></section>"#,
+                r#"<aside class="{drawer_cls}" id="ha-active-drawer" aria-label="{}"><div class="drawer-grabber-head debug-pane-head"><span>{}</span><span class="group">{size_btn}<button type="button" class="subtle-btn" data-ui-act="close-overlays">关闭</button></span></div><div class="drawer-scroll-body">{}</div></aside>"#,
                 escape_html(slots.active_drawer_title),
                 escape_html(slots.active_drawer_title),
-                slots.active_drawer_body_html
+                slots.active_drawer_body_html,
             )
         },
-        |_| format!(r#"<section class="{drawer_cls}" id="ha-active-drawer" hidden></section>"#),
+        |_| String::new(),
     );
 
+    let left_open_cls = mux::mux2(
+        proj.left_space_docked || proj.left_sheet_overlay_open,
+        "",
+        " collapsed",
+    );
+    let left_compat_cls = mux::mux2(
+        proj.left_space_docked,
+        " ha-left-column is-docked",
+        mux::mux2(
+            proj.left_sheet_overlay_open,
+            " ha-left-column is-sheet-open",
+            " ha-left-column is-sheet-open",
+        ),
+    );
+    let stage_class = mux::mux2(
+        proj.form_factor == ShellFormFactor::MobileFourCorner,
+        "stage",
+        "stage",
+    );
     Ok(format!(
-        r#"<div class="ha-ui-v2-shell {mode_cls}" style="background:#000000;color:#ffffff;">{backdrop_html}<div class="{left_cls}" id="ha-left-space-slot">{}</div><div class="ha-center-stage" id="ha-center-stage">{}{}{}</div>{drawer_section}</div>"#,
+        r#"<div class="ha-ui-v2-shell v1-replica {mode_cls}" style="background:var(--bg);color:var(--text);">{backdrop_html}<aside class="sidebar{left_compat_cls}{left_open_cls}" id="ha-left-space-slot" aria-label="项目与工作区导航">{}</aside><div class="sidebar-resizer" aria-hidden="true"></div><div class="main-col" id="ha-center-stage">{}<main class="{stage_class}"><section class="center-shell"><div class="workspace-split" id="workspace-split"><div class="session-wrap" id="agent-session">{}{}</div>{drawer_section}</div></section></main></div></div>"#,
         slots.left_space_html,
         slots.top_chrome_html,
         slots.center_stream_html,
@@ -412,7 +439,7 @@ mod tests {
         let m_html = render_app_shell_chip(&mobile).unwrap();
         assert!(m_html.contains("is-mobile-four-corner"));
         assert!(
-            m_html.contains(r#"class="ha-overlay-backdrop" data-ui-act="close-overlays" hidden"#),
+            m_html.contains(r#"class="sidebar-backdrop ha-overlay-backdrop" data-ui-act="close-overlays" hidden"#),
             "closed shell backdrop must still carry data-ui-act=\"close-overlays\" so DOM patch sync never drops tap-outside exit"
         );
         assert!(m_html.contains("id=\"btn-tl-spaces\""));
@@ -465,7 +492,7 @@ mod tests {
             .unwrap();
         assert!(mobile.drawer.left_sheet_open);
         let sheet_html = render_app_shell_chip(&mobile).unwrap();
-        assert!(sheet_html.contains(r#"class="ha-overlay-backdrop" data-ui-act="close-overlays" aria-hidden="true""#));
+        assert!(sheet_html.contains(r#"class="sidebar-backdrop ha-overlay-backdrop" data-ui-act="close-overlays" aria-hidden="true""#));
         mobile.apply_action(UiV2Action::CloseOverlays).unwrap();
         assert!(!mobile.drawer.left_sheet_open);
         assert!(!mobile.drawer.drawer_open);

@@ -2088,7 +2088,7 @@ fn render_turn_block(
         turn.seq,
         |seq| {
             format!(
-                r#"<button type="button" class="v2-msg-icon-btn" data-bop="agent:{ak_esc}:session_fork" data-bop-arg1="{seq}" data-tooltip="分叉" aria-label="分叉">{}</button>"#,
+                r#"<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-bop="agent:{ak_esc}:session_fork" data-bop-arg1="{seq}" data-tooltip="分叉" aria-label="分叉">{}</button>"#,
                 render_icon_svg(IconId::ActFork, 15, DotSemantic::None),
             )
         },
@@ -2099,7 +2099,7 @@ fn render_turn_block(
         (),
         |_| {
             format!(
-                r#"<button type="button" class="v2-msg-icon-btn" data-edit-turn="{tid}" data-tooltip="修改" aria-label="修改">{}</button>"#,
+                r#"<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-edit-turn="{tid}" data-tooltip="修改" aria-label="修改">{}</button>"#,
                 render_icon_svg(IconId::ActEdit, 15, DotSemantic::None),
             )
         },
@@ -2173,49 +2173,79 @@ fn render_turn_block(
                         || format!(r#"<div class="md-prose">{}</div>"#, escape_html(user_prompt_text)),
                     );
                     format!(
-                        r#"<div class="user-bubble-row">{user_imgs_html}<div class="{bubble_cls}" data-select-turn="{tid}">{body_html}</div><div class="v2-msg-action-bar is-user{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn" data-copy-user-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_user_svg}</button>{fork_icon_btn}{edit_icon_btn}<div class="v2-msg-more-wrap"><button type="button" class="v2-msg-icon-btn{more_active_cls}" data-more-turn="{tid}" data-tooltip="更多" aria-label="更多">{more_svg}</button>{more_menu_html}</div></div></div>"#
+                        r#"<div class="user-bubble-row">{user_imgs_html}<div class="{bubble_cls}" data-select-turn="{tid}">{body_html}</div><div class="v2-msg-action-bar msg-action-bar is-user{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-copy-user-turn="{tid}" data-tooltip="复制" aria-label="复制">{copy_user_svg}</button>{fork_icon_btn}{edit_icon_btn}<div class="v2-msg-more-wrap"><button type="button" class="v2-msg-icon-btn msg-icon-btn{more_active_cls}" data-more-turn="{tid}" data-tooltip="更多" aria-label="更多">{more_svg}</button>{more_menu_html}</div></div></div>"#
                     )
                 },
             )
         },
     );
-    let article_cls = mux::mux2(!has_user_prompt, " is-assistant-only", ui_rule.block_cls);
-    let mut out = format!(
-        r#"<article class="stream-turn-block{article_cls}" data-turn-id="{tid}">{user_zone}"#,
-    );
-    let fold_key = format!("trace:{}", turn.turn_id);
-    out.push_str(&render_tool_trace_fold(&fold_key, vm.folds, &turn.tool_traces));
-    let assistant_margin = mux::mux2(has_user_prompt, "margin-top:10px;", "margin-top:0;");
-    out.push_str(&mux::mux2_lazy(
-        turn.assistant_markdown.trim().is_empty(),
-        (),
-        |_| String::new(),
-        |_| {
-            format!(
-                r#"<div class="ai-borderless-prose md-prose" style="{assistant_margin}color:#eaeaea;font-size:14px;line-height:1.65;">{}</div><div class="v2-msg-action-bar is-assistant{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{}</button>{fork_icon_btn}</div>"#,
-                render_markdown_with_base(&turn.assistant_markdown, vm.daemon_base_url),
-                render_icon_svg(IconId::ActCopy, 15, DotSemantic::None),
-            )
-        },
-    ));
-    out.push_str(&mux::mux2_lazy(
-        turn.deliverables.is_empty(),
-        (),
-        |_| String::new(),
-        |_| {
-            format!(
-                r#"<div class="turn-deliverable-zone" style="margin-top:10px;">{}</div>"#,
-                render_present_deck_html(vm.daemon_base_url, &turn.deliverables)
-            )
-        },
-    ));
-    out.push_str(&mux::mux_opt_lazy(
-        turn.pending_ask.as_ref(),
-        |ask| render_ask_user_card(&turn.turn_id, ask),
-        String::new,
-    ));
-    out.push_str("</article>");
-    out
+    let has_assistant = !turn.assistant_markdown.trim().is_empty();
+    let has_traces = !turn.tool_traces.is_empty();
+    let has_deliverables = !turn.deliverables.is_empty();
+    let has_pending = turn.pending_ask.is_some();
+    let mut rendered = String::new();
+    let pending_on_user = has_user_prompt && !has_assistant && !has_deliverables && !has_traces;
+    if has_user_prompt {
+        let user_cls = mux::mux2(
+            incoming.is_some(),
+            "stream-turn-block msg user is-user-clean msg-side-right from-agent-msg",
+            "stream-turn-block msg user is-user-clean msg-side-right",
+        );
+        rendered.push_str(&format!(
+            r#"<article class="{user_cls}{}" data-turn-id="{tid}">{user_zone}"#,
+            ui_rule.block_cls,
+        ));
+        if pending_on_user {
+            rendered.push_str(&mux::mux_opt_lazy(
+                turn.pending_ask.as_ref(),
+                |ask| render_ask_user_card(&turn.turn_id, ask),
+                String::new,
+            ));
+        }
+        rendered.push_str("</article>");
+    }
+    if has_assistant || has_traces || has_deliverables || (has_pending && !pending_on_user) {
+        rendered.push_str(&format!(
+            r#"<article class="stream-turn-block msg assistant msg-side-left{}" data-turn-id="{tid}">"#,
+            ui_rule.block_cls,
+        ));
+        let fold_key = format!("trace:{}", turn.turn_id);
+        rendered.push_str(&render_tool_trace_fold(&fold_key, vm.folds, &turn.tool_traces));
+        rendered.push_str(&mux::mux2_lazy(
+            turn.assistant_markdown.trim().is_empty(),
+            (),
+            |_| String::new(),
+            |_| {
+                let agent_lbl = escape_html(&vm.header_title);
+                let ts_lbl = escape_html(&turn.timestamp_label);
+                format!(
+                    r#"<div class="task-conclusion-banner msg-meta-row"><div class="task-conclusion-banner-left"><span class="msg-agent-badge">{agent_lbl}</span><span class="task-conclusion-stamp">✓ 任务已完成</span><span class="msg-meta-sub">任务结论{ts_lbl}</span></div></div><div class="md-body">{}</div><div class="v2-msg-action-bar msg-action-bar is-assistant{vis_cls}">{time_html}<button type="button" class="v2-msg-icon-btn msg-icon-btn" data-copy-turn="{tid}" data-tooltip="复制" aria-label="复制">{}</button>{fork_icon_btn}</div>"#,
+                    render_markdown_with_base(&turn.assistant_markdown, vm.daemon_base_url),
+                    render_icon_svg(IconId::ActCopy, 15, DotSemantic::None),
+                )
+            },
+        ));
+        rendered.push_str(&mux::mux2_lazy(
+            turn.deliverables.is_empty(),
+            (),
+            |_| String::new(),
+            |_| {
+                format!(
+                    r#"<div class="turn-deliverable-zone" style="margin-top:10px;">{}</div>"#,
+                    render_present_deck_html(vm.daemon_base_url, &turn.deliverables)
+                )
+            },
+        ));
+        if has_pending && !pending_on_user {
+            rendered.push_str(&mux::mux_opt_lazy(
+                turn.pending_ask.as_ref(),
+                |ask| render_ask_user_card(&turn.turn_id, ask),
+                String::new,
+            ));
+        }
+        rendered.push_str("</article>");
+    }
+    rendered
 }
 
 fn render_scene_approvals(vm: &StreamCanvasViewModel<'_>) -> String {
@@ -2309,7 +2339,6 @@ fn render_chat_body(vm: &StreamCanvasViewModel<'_>) -> String {
             escape_html(&qp.text)
         ));
     }
-    out.push_str(&render_bottom_live_run_zone(vm));
     out.push_str(&mux::mux2_lazy(vm.scene == PrimaryScene::ProjectExplicitSession && vm.project_history_count > 0, (), |_| {
             render_history_footer_link(&format!(
                 "已完成任务已收拢（{} 项）",
@@ -2321,7 +2350,7 @@ fn render_chat_body(vm: &StreamCanvasViewModel<'_>) -> String {
 
 fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
     let mut out = String::with_capacity(8600);
-    out.push_str(r#"<main class="ha-stream-canvas" id="ha-stream-scroll"><div class="stream-inner-wrap" style="max-width:820px;margin:0 auto;">"#);
+    out.push_str(r#"<div class="session-scroll-host"><div class="session-scroll" id="ha-stream-scroll"><div class="chat-feed" id="chat-feed">"#);
     out.push_str(&render_scene_head(&vm));
 
     out.push_str(&mux::mux2_lazy(
@@ -2429,8 +2458,10 @@ fn emit_stream_html(vm: StreamCanvasViewModel<'_>) -> Result<String, String> {
         "scroll-jump-pill",
     );
     let unread_suffix = mux::mux2_lazy(vm.unread_below_count > 0, vm.unread_below_count, |n| format!(" ({n} 条新进展)"), |_| String::new());
+    out.push_str(r#"</div><div class="active-tasks" id="active-tasks">"#);
+    out.push_str(&render_bottom_live_run_zone(&vm));
     out.push_str(&format!(
-        r#"<button type="button" id="ha-scroll-jump-pill" class="{jump_cls}" data-ui-act="jump-bottom">↓ 回到底部{}</button></div></main>"#,
+        r#"</div><button type="button" id="ha-scroll-jump-pill" class="{jump_cls}" data-ui-act="jump-bottom">↓ 回到底部{}</button></div></div>"#,
         escape_html(&unread_suffix)
     ));
     Ok(out)
