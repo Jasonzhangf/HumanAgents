@@ -770,6 +770,22 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
                     .or_else(|| p.get("berserk_mode"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let auto_dispatch_bugs_enabled = p
+                    .get("autoDispatchBugsEnabled")
+                    .or_else(|| p.get("auto_dispatch_bugs_enabled"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let auto_dispatch_idle_threshold = p
+                    .get("autoDispatchIdleThreshold")
+                    .or_else(|| p.get("auto_dispatch_idle_threshold"))
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .unwrap_or(10);
+                let auto_dispatch_cooldown_secs = p
+                    .get("autoDispatchCooldownSecs")
+                    .or_else(|| p.get("auto_dispatch_cooldown_secs"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(300);
                 let mut agents = parse_agent_entries(id, p.get("agents"));
                 let explicit_agent_key = agents
                     .iter()
@@ -796,6 +812,9 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
                     high_concurrency,
                     max_concurrency,
                     berserk_mode,
+                    auto_dispatch_bugs_enabled,
+                    auto_dispatch_idle_threshold,
+                    auto_dispatch_cooldown_secs,
                     running_count: 0,
                     alert_count: 0,
                     explicit_agent_key,
@@ -869,6 +888,22 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
                 .or_else(|| p.get("berserk_mode"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let auto_dispatch_bugs_enabled = p
+                .get("autoDispatchBugsEnabled")
+                .or_else(|| p.get("auto_dispatch_bugs_enabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let auto_dispatch_idle_threshold = p
+                .get("autoDispatchIdleThreshold")
+                .or_else(|| p.get("auto_dispatch_idle_threshold"))
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(10);
+            let auto_dispatch_cooldown_secs = p
+                .get("autoDispatchCooldownSecs")
+                .or_else(|| p.get("auto_dispatch_cooldown_secs"))
+                .and_then(Value::as_u64)
+                .unwrap_or(300);
             let mut agents = parse_agent_entries(id, p.get("agents"));
             let explicit_agent_key = agents
                 .iter()
@@ -900,6 +935,9 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
                 high_concurrency,
                 max_concurrency,
                 berserk_mode,
+                auto_dispatch_bugs_enabled,
+                auto_dispatch_idle_threshold,
+                auto_dispatch_cooldown_secs,
                 running_count: 0,
                 alert_count: 0,
                 explicit_agent_key,
