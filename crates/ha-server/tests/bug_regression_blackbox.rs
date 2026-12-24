@@ -411,6 +411,143 @@ async fn blackbox_bug_cli_http_lifecycle_create_list_close_reopen() {
 }
 
 #[tokio::test]
+async fn blackbox_bug_cli_external_report_dispatch_show_lifecycle() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let workspace = rt.create_workspace_with_machine("External Planner", &dir.display().to_string(), None, None);
+    let project = &workspace.projects[0].id;
+    rt.pause_project(project).await;
+
+    let tmp_root = if std::path::Path::new("/Volumes/extension").is_dir() {
+        std::path::PathBuf::from("/Volumes/extension/tmp/humanagent")
+    } else {
+        std::env::temp_dir()
+    };
+    fs::create_dir_all(&tmp_root).expect("create temp root dir");
+    let analysis_file = tmp_root.join(format!("ha-ext-bug-plan-{}.md", uuid::Uuid::new_v4().simple()));
+    fs::write(&analysis_file, "# Root Cause Analysis\n- Reproduce via CLI\n").unwrap();
+    let canonical_analysis = fs::canonicalize(&analysis_file).unwrap();
+
+    // 1. One-shot external report + attach analysis doc + feedback contract + dispatch to explicit agent.
+    let create_dispatch_args = vec![
+        "bug".to_string(),
+        "report".to_string(),
+        "--project".to_string(),
+        project.clone(),
+        "--title".to_string(),
+        "External planner issue".to_string(),
+        "--description".to_string(),
+        "Observed drift in planner analysis".to_string(),
+        "--file".to_string(),
+        analysis_file.display().to_string(),
+        "--feedback".to_string(),
+        "Return root cause, fix commit, and blackbox verification result".to_string(),
+        "--severity".to_string(),
+        "p1".to_string(),
+        "--source".to_string(),
+        "external-agent".to_string(),
+        "--dispatch".to_string(),
+        "--url".to_string(),
+        base.clone(),
+        "--json".to_string(),
+    ];
+    ha_server::cli_client::run_cli_subcommand("bug", &create_dispatch_args)
+        .await
+        .expect("CLI bug report --dispatch must create and dispatch to explicit agent");
+
+    let bugs = rt.list_bugs(Some(project), None, true);
+    assert_eq!(bugs.len(), 1);
+    let bug1 = &bugs[0];
+    assert_eq!(bug1.status, ha_types::BugStatus::InProgress);
+    assert!(bug1.evidence.iter().any(|e| e == &canonical_analysis.display().to_string()));
+    assert!(bug1.description.contains("[分析文档]"));
+    assert!(bug1.description.contains("[执行完成反馈要求]"));
+    assert!(bug1.description.contains("Return root cause, fix commit, and blackbox verification result"));
+
+    let tasks_after_first = rt.list_tasks(Some(project));
+    assert_eq!(tasks_after_first.len(), 1);
+    assert_eq!(
+        tasks_after_first[0].snapshot.agent_key.as_deref(),
+        Some(format!("{project}:explicit").as_str())
+    );
+    assert!(tasks_after_first[0].snapshot.ticket_id.is_none());
+    assert_eq!(tasks_after_first[0].snapshot.bug_ids, vec![bug1.bug_id.clone()]);
+
+    // 2. `bug show` succeeds for existing bug and fails closed for missing bug.
+    let show_ok_args = vec![
+        "bug".to_string(),
+        "show".to_string(),
+        bug1.bug_id.clone(),
+        "--url".to_string(),
+        base.clone(),
+        "--json".to_string(),
+    ];
+    ha_server::cli_client::run_cli_subcommand("bug", &show_ok_args)
+        .await
+        .expect("CLI bug show must return existing bug");
+
+    let show_missing_args = vec![
+        "bug".to_string(),
+        "show".to_string(),
+        "BUG-does-not-exist-cli".to_string(),
+        "--url".to_string(),
+        base.clone(),
+        "--json".to_string(),
+    ];
+    assert!(
+        ha_server::cli_client::run_cli_subcommand("bug", &show_missing_args)
+            .await
+            .is_err(),
+        "CLI bug show must fail closed when bug is missing"
+    );
+
+    // 3. Two-step flow: `bug create` without `--dispatch` does NOT auto-dispatch;
+    //    `bug dispatch` dispatches idempotently.
+    let create_only_args = vec![
+        "bug".to_string(),
+        "create".to_string(),
+        "-p".to_string(),
+        project.clone(),
+        "--title".to_string(),
+        "Two-step planner issue".to_string(),
+        "--url".to_string(),
+        base.clone(),
+        "--json".to_string(),
+    ];
+    ha_server::cli_client::run_cli_subcommand("bug", &create_only_args)
+        .await
+        .expect("CLI bug create without --dispatch must succeed");
+    assert_eq!(rt.list_tasks(Some(project)).len(), 1, "create without --dispatch must not create a task");
+
+    let bugs_now = rt.list_bugs(Some(project), None, true);
+    let bug2 = bugs_now.iter().find(|b| b.bug_id != bug1.bug_id).expect("second bug exists");
+    let dispatch_args = vec![
+        "bug".to_string(),
+        "dispatch".to_string(),
+        bug2.bug_id.clone(),
+        "--actor".to_string(),
+        "external-planner".to_string(),
+        "--url".to_string(),
+        base.clone(),
+        "--json".to_string(),
+    ];
+    ha_server::cli_client::run_cli_subcommand("bug", &dispatch_args)
+        .await
+        .expect("CLI bug dispatch must enqueue explicit intake task");
+    ha_server::cli_client::run_cli_subcommand("bug", &dispatch_args)
+        .await
+        .expect("repeated CLI bug dispatch must remain idempotent");
+
+    assert_eq!(rt.get_bug(&bug2.bug_id).unwrap().status, ha_types::BugStatus::InProgress);
+    assert_eq!(rt.list_tasks(Some(project)).len(), 2, "idempotent dispatch must not duplicate tasks");
+
+    if analysis_file.exists() {
+        fs::remove_file(&analysis_file).expect("cleanup temp analysis file");
+    }
+    handle.abort();
+    fs::remove_dir_all(&dir).expect("cleanup temp test dir");
+}
+
+#[tokio::test]
 async fn blackbox_bug_update_cannot_orphan_active_work() {
     let (base, rt, dir, handle) = spawn_test_server().await;
     let client = reqwest::Client::new();
