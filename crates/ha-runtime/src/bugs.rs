@@ -511,8 +511,9 @@ impl KernelRuntime {
         ha_operators::bug_op::format_bugs_context(&matched)
     }
 
-    /// Dispatch 1..N bugs from the Bug Center to their owning project's Explicit Agent.
-    /// Persists a dedicated Task per archive; external Tickets are only reused, never synthesized.
+    /// Dispatch Bugs from the Bug Center to their owning project's Explicit Agent.
+    /// Single dispatch creates one intake Task; batch dispatch creates ONE batch intake Task
+    /// per project carrying all selected bugIds. External Tickets are only reused, never synthesized.
     fn normalize_unique_bug_ids(bug_ids: &[String]) -> Result<Vec<String>, KernelError> {
         let mut unique_ids: Vec<String> = Vec::new();
         for raw in bug_ids {
@@ -565,6 +566,11 @@ impl KernelRuntime {
             ));
         }
         let unique_ids = Self::normalize_unique_bug_ids(bug_ids)?;
+        if !to_implicit && unique_ids.len() > 1 {
+            return crate::bugs::dispatch_bugs_batch_to_explicit(
+                self, &unique_ids, actor, force,
+            );
+        }
         let mut dispatched = Vec::new();
         let mut errors = Vec::new();
         for bid in unique_ids {
@@ -1198,7 +1204,7 @@ mod s2_archive_bridge {
         BugTransitionRequest, DEFAULT_S2_BUG_CREATE_POLICY_TABLE, DEFAULT_S2_BUG_POLICY_TABLE,
     };
     use ha_operators::task_ops::TaskCreateInput;
-    use ha_types::{default_explicit_agent_for_project, TaskExecutionRef, TaskStage, TaskStatus};
+    use ha_types::{default_explicit_agent_for_project, TaskExecutionRef, TaskKind, TaskStage, TaskStatus};
     use std::collections::HashSet;
     use std::sync::Arc;
 
@@ -1733,6 +1739,314 @@ pub fn dispatch_bug_via_chip_with_mode(
     })
 }
 
+/// Batch dispatch: ALL ticketless Bugs belonging to one project become ONE Explicit
+/// intake Task carrying every selected bugId. The project interaction Agent then
+/// splits/delegates to Implicit leaders via task.create; it never receives N
+/// separate Explicit intake Tasks for one batch click.
+pub fn dispatch_bugs_batch_to_explicit(
+    rt: &Arc<KernelRuntime>,
+    bug_ids: &[String],
+    actor: &str,
+    force: bool,
+) -> Result<Value, KernelError> {
+    rt.with_bug_dispatch_lock(|| -> Result<Value, KernelError> {
+        let mut issues: Vec<Value> = Vec::new();
+        let mut by_project: BTreeMap<String, Vec<BugRecord>> = BTreeMap::new();
+        for bid in bug_ids {
+            match rt.get_bug(bid) {
+                Some(bug) => by_project.entry(bug.project_id.clone()).or_default().push(bug),
+                None => issues.push(json!({"bugId": bid, "error": format!("未找到 Bug：{bid}")})),
+            }
+        }
+
+        let mut dispatched: Vec<Value> = Vec::new();
+        let mut errors: Vec<Value> = Vec::new();
+        let mut batches: Vec<Value> = Vec::new();
+
+        for (project_id, project_bugs) in by_project {
+            let explicit = default_explicit_agent_for_project(&project_id);
+            let project_ref = ProjectScopeId::parse(&project_id).map_err(KernelError::Invalid)?;
+            let mut valid: Vec<(BugRecord, BugArchiveRef, TaskKind, String)> = Vec::new();
+            for bug in project_bugs {
+                if rt.find_active_ticket_for_bug(&bug.project_id, &bug.bug_id).is_some() {
+                    errors.push(json!({
+                        "bugId": bug.bug_id,
+                        "error": "该 Bug 已关联活动 Ticket；请单独派发以便任务绑定工单合同"
+                    }));
+                    continue;
+                }
+                let admitted_plan = s2_bug_dispatch().run(
+                    &DEFAULT_S2_BUG_POLICY_TABLE,
+                    BugDispatchRequest {
+                        existing: &bug,
+                        to_implicit: false,
+                        has_active_ticket: false,
+                        has_existing_open_task: false,
+                    },
+                );
+                match admitted_plan {
+                    Ok((admitted, plan)) => {
+                        valid.push((
+                            bug,
+                            admitted.bug,
+                            plan.task_kind,
+                            plan.canonical_kind.to_string(),
+                        ));
+                    }
+                    Err(reason) => errors.push(json!({"bugId": bug.bug_id, "error": reason})),
+                }
+            }
+            if valid.is_empty() {
+                continue;
+            }
+
+            let existing_tasks = rt.list_tasks(Some(&project_id));
+            let mut reused_groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            let mut new_indices: Vec<usize> = Vec::new();
+            if force {
+                new_indices.extend(0..valid.len());
+            } else {
+                for (idx, (bug, _, _, _)) in valid.iter().enumerate() {
+                    let existing = existing_tasks.iter().find(|t| {
+                        let s = &t.snapshot;
+                        !s.archived
+                            && s.stage != Some(TaskStage::Closed)
+                            && s.task_category.is_standard()
+                            && s.subagent_role.is_none()
+                            && s.agent_key.as_deref() == Some(explicit.as_str())
+                            && s.bug_ids.iter().any(|id| id.eq_ignore_ascii_case(&bug.bug_id))
+                    });
+                    match existing {
+                        Some(t) if matches!(
+                            t.snapshot.status,
+                            TaskStatus::Created | TaskStatus::Queued | TaskStatus::Running
+                        ) => {
+                            reused_groups
+                                .entry(t.snapshot.task_id.clone())
+                                .or_default()
+                                .push(idx);
+                        }
+                        Some(t) => {
+                            errors.push(json!({
+                                "bugId": bug.bug_id,
+                                "error": format!(
+                                    "Bug {} 已有任务 {} 处于 {:?}，复用不会重新触发执行；如需重新投递请使用「强制再派发」",
+                                    bug.bug_id, t.snapshot.task_id, t.snapshot.status
+                                )
+                            }));
+                        }
+                        None => new_indices.push(idx),
+                    }
+                }
+            }
+
+            // Reuse active Explicit tasks (each selected bug already belongs to it).
+            for (task_id, indices) in reused_groups {
+                for &idx in &indices {
+                    let (bug, bug_ref, _, _) = &valid[idx];
+                    if is_bug_op_enabled(bug.status, BugOp::StartProgress) {
+                        update_bug_via_chip_ref(
+                            rt,
+                            bug_ref,
+                            Some(BugStatus::InProgress),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            false,
+                            None,
+                            actor,
+                        )?;
+                    }
+                }
+                let task = rt.get_task(task_id.as_str()).ok_or_else(|| {
+                    KernelError::UnknownTask(task_id.clone())
+                })?;
+                match task.snapshot.status {
+                    TaskStatus::Created => {
+                        rt.enqueue_created_task_verified(task_id.as_str(), &explicit)?;
+                    }
+                    TaskStatus::Queued => {
+                        let queued = {
+                            let st = rt.read_state();
+                            st.queue.iter().any(|id| id == &task_id)
+                        };
+                        if !queued {
+                            let mut st = rt.write_state();
+                            if !st.active.contains(&task_id) && st.tasks.contains_key(&task_id) {
+                                st.queue.push_back(task_id.clone());
+                            }
+                        }
+                        rt.drain_queue();
+                    }
+                    _ => {}
+                }
+                let after = rt
+                    .get_task(task_id.as_str())
+                    .map(|p| p.snapshot)
+                    .unwrap_or_else(|| task.snapshot.clone());
+                let delivery_state = match after.status {
+                    TaskStatus::Running => "running",
+                    TaskStatus::Queued => "queued",
+                    TaskStatus::Created => "created_waiting_resume",
+                    _ => "accepted",
+                };
+                let group_ids: Vec<String> = indices
+                    .iter()
+                    .map(|&idx| valid[idx].0.bug_id.clone())
+                    .collect();
+                for &idx in &indices {
+                    let bug = &valid[idx].0;
+                    dispatched.push(json!({
+                        "bugId": bug.bug_id,
+                        "taskId": after.task_id,
+                        "ticketId": Value::Null,
+                        "projectId": project_ref.as_str(),
+                        "explicitAgent": explicit,
+                        "agentKey": after.agent_key,
+                        "reused": true,
+                        "forced": force,
+                        "batch": true,
+                        "batchSize": group_ids.len(),
+                        "deliveryState": delivery_state,
+                        "taskStatus": after.status,
+                    }));
+                }
+                batches.push(json!({
+                    "taskId": after.task_id,
+                    "projectId": project_ref.as_str(),
+                    "bugIds": group_ids,
+                    "reused": true,
+                    "forced": force,
+                    "deliveryState": delivery_state,
+                    "taskStatus": after.status,
+                }));
+            }
+
+            // All remaining ticketless Bugs become ONE Explicit batch intake task.
+            if !new_indices.is_empty() {
+                let n = new_indices.len();
+                let ids: Vec<String> = new_indices
+                    .iter()
+                    .map(|&idx| valid[idx].0.bug_id.clone())
+                    .collect();
+                let refs: Vec<BugArchiveRef> = new_indices
+                    .iter()
+                    .map(|&idx| valid[idx].1.clone())
+                    .collect();
+                let first = &valid[new_indices[0]];
+                let bug_list = ids.join("、");
+                let context = rt.format_bugs_context_for_refs(&refs);
+                let directive = format!(
+                    "来自 Bug 中心的批量处理请求（{actor}）：请作为项目交互 Agent 一次性接单本批次 {n} 个 Bug：{bug_list}。请使用 task.create 把每个 Bug 交给独立隐式 Agent（子任务保留各自 taskKind 与 bugIds；若适合也可合并子批次），等待各 Leader 交付并真实验收后，正式关闭本批次任务并更新所有 Bug 业务档案。"
+                );
+                let task = rt.create_task(
+                    TaskCreateInput {
+                        title: format!("[Bug 批量派发] {n} 个 Bug"),
+                        directive: format!("{directive}\n\n{context}"),
+                        project_id: Some(project_ref.to_string()),
+                        ticket_id: None,
+                        bug_ids: ids.clone(),
+                        canonical_dispatch_kind: Some(first.3.clone()),
+                        creator_id: Some(actor.to_string()),
+                        initial_owner: Some(explicit.clone()),
+                        agent_key: Some(explicit.clone()),
+                        workspace_cwd: rt.find_project_cwd(project_ref.as_str()),
+                        task_kind: Some(first.2),
+                        ..Default::default()
+                    },
+                    false,
+                    CreateTrustLevel::Internal,
+                )?;
+                let task_id = task.snapshot.task_id.clone();
+                for &idx in &new_indices {
+                    let (bug, bug_ref, _, _) = &valid[idx];
+                    if is_bug_op_enabled(bug.status, BugOp::StartProgress) {
+                        update_bug_via_chip_ref(
+                            rt,
+                            bug_ref,
+                            Some(BugStatus::InProgress),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            false,
+                            None,
+                            actor,
+                        )?;
+                    }
+                }
+                if task.snapshot.status == TaskStatus::Created {
+                    rt.enqueue_created_task_verified(task_id.as_str(), &explicit)?;
+                } else if task.snapshot.status == TaskStatus::Queued {
+                    let queued = {
+                        let st = rt.read_state();
+                        st.queue.iter().any(|id| id == &task_id)
+                    };
+                    if !queued {
+                        let mut st = rt.write_state();
+                        if !st.active.contains(&task_id) && st.tasks.contains_key(&task_id) {
+                            st.queue.push_back(task_id.clone());
+                        }
+                    }
+                    rt.drain_queue();
+                }
+                let after = rt
+                    .get_task(task_id.as_str())
+                    .map(|p| p.snapshot)
+                    .unwrap_or_else(|| task.snapshot.clone());
+                let delivery_state = match after.status {
+                    TaskStatus::Running => "running",
+                    TaskStatus::Queued => "queued",
+                    TaskStatus::Created => "created_waiting_resume",
+                    _ => "accepted",
+                };
+                for &idx in &new_indices {
+                    let bug = &valid[idx].0;
+                    dispatched.push(json!({
+                        "bugId": bug.bug_id,
+                        "taskId": after.task_id,
+                        "ticketId": Value::Null,
+                        "projectId": project_ref.as_str(),
+                        "explicitAgent": explicit,
+                        "agentKey": after.agent_key,
+                        "reused": false,
+                        "forced": force,
+                        "batch": true,
+                        "batchSize": n,
+                        "deliveryState": delivery_state,
+                        "taskStatus": after.status,
+                    }));
+                }
+                batches.push(json!({
+                    "taskId": after.task_id,
+                    "projectId": project_ref.as_str(),
+                    "bugIds": ids,
+                    "reused": false,
+                    "forced": force,
+                    "deliveryState": delivery_state,
+                    "taskStatus": after.status,
+                }));
+            }
+        }
+
+        errors.extend(issues);
+        Ok(json!({
+            "ok": errors.is_empty(),
+            "dispatchedCount": dispatched.len(),
+            "errorCount": errors.len(),
+            "dispatched": dispatched,
+            "errors": errors,
+            "taskCount": batches.len(),
+            "batches": batches,
+        }))
+    })
 }
-pub use s2_archive_bridge::{create_bug_via_chip, dispatch_bug_via_chip, dispatch_bug_via_chip_with_mode, update_bug_via_chip};
+
+}
+pub use s2_archive_bridge::{create_bug_via_chip, dispatch_bug_via_chip, dispatch_bug_via_chip_with_mode, dispatch_bugs_batch_to_explicit, update_bug_via_chip};
 pub(crate) use s2_archive_bridge::update_bug_via_chip_ref;

@@ -2541,3 +2541,50 @@ fn blackbox_dollar_skill_role_routing_and_builtin_flags() {
         "multi-machine-ota must require explicit user $ activation"
     );
 }
+
+#[tokio::test]
+async fn blackbox_bug_batch_dispatch_creates_one_explicit_batch_task_per_project() {
+    let (base, rt, dir, handle) = spawn_test_server().await;
+    let workspace = rt.create_workspace_with_machine("Batch Bug Center", &dir.display().to_string(), None, None);
+    let project = &workspace.projects[0].id;
+    rt.pause_project(project).await;
+    let client = reqwest::Client::new();
+    let mut ids = Vec::new();
+    for i in 0..3 {
+        let created: Value = client.post(format!("{base}/api/op/bug/new"))
+            .json(&json!({"op": "create", "projectId": project, "kind": "bug", "title": format!("Batch bug {i}"), "description": "Batch dispatch together"}))
+            .send().await.unwrap().json().await.unwrap();
+        ids.push(created["bug"]["bugId"].as_str().unwrap().to_string());
+    }
+    let batch: Value = client.post(format!("{base}/api/op/bug/batch"))
+        .json(&json!({"op": "dispatch_batch", "bugIds": ids})).send().await.unwrap().json().await.unwrap();
+    assert_eq!(batch["ok"], true, "{batch}");
+    assert_eq!(batch["dispatchedCount"], 3);
+    assert_eq!(batch["taskCount"], 1, "one batch click must create one Explicit intake task: {batch}");
+    let tasks = rt.list_tasks(Some(project));
+    assert_eq!(tasks.len(), 1, "batch dispatch must not create one Explicit intake task per Bug");
+    let explicit_task = &tasks[0].snapshot;
+    assert_eq!(explicit_task.bug_ids.len(), 3);
+    assert_eq!(explicit_task.agent_key.as_deref(), Some(format!("{project}:explicit").as_str()));
+    let shared_task_id = explicit_task.task_id.clone();
+    for receipt in batch["dispatched"].as_array().unwrap() {
+        assert_eq!(receipt["taskId"], shared_task_id);
+        assert_eq!(receipt["reused"], false);
+    }
+
+    let forced: Value = client.post(format!("{base}/api/op/bug/batch"))
+        .json(&json!({"op": "dispatch_batch", "bugIds": ids, "force": true}))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(forced["ok"], true, "{forced}");
+    assert_eq!(forced["taskCount"], 1);
+    let tasks = rt.list_tasks(Some(project));
+    assert_eq!(tasks.len(), 2, "force re-dispatch must create one new batch task");
+    let forced_task = tasks.iter().find(|t| t.snapshot.task_id != shared_task_id).unwrap();
+    assert_eq!(forced_task.snapshot.bug_ids.len(), 3);
+    assert!(forced["dispatched"].as_array().unwrap().iter().all(|r| r["forced"] == true));
+
+    handle.abort();
+    handle.await.expect_err("server aborted");
+    drop(rt);
+    fs::remove_dir_all(dir).unwrap();
+}
