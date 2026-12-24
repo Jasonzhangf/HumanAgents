@@ -98,6 +98,21 @@ try {
   await page.waitForSelector('#ha-composer-input', { timeout: 15000 });
   assert.equal(wasmResponses.at(-1), 200, 'browser must load /v2/ha_ui.wasm with HTTP 200');
 
+  // Redesign contract: semantic-token themes, global freshness pill, theme toggle.
+  const freshness = page.locator('#ha-global-freshness');
+  await freshness.waitFor({ state: 'visible', timeout: 10000 });
+  assert.ok(['live', 'degraded'].includes(await freshness.getAttribute('data-freshness')), 'global freshness pill must expose live/degraded state');
+  const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  await page.click('#btn-theme-toggle');
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light', 'theme toggle must switch to light');
+  const lightBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  assert.notEqual(lightBg, darkBg, 'light theme must change computed background from token table');
+  assert.equal(lightBg.replace(/\s+/g, ''), 'rgb(245,245,242)', 'light theme background must match semantic table');
+  await page.screenshot({ path: join(evidenceDir, 'v2_ui_light.png'), fullPage: false });
+  await page.click('#btn-theme-toggle');
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark', 'theme toggle must switch back to dark');
+  assert.equal((await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).replace(/\s+/g, ''), 'rgb(13,15,17)', 'dark theme background must match semantic table');
+
   // Real user path: submit a chat message through the WASM composer and wait for the fake-provider turn.
   const smokeText = `verify-humanagent v2 smoke check ${Date.now()}`;
   await page.fill('#ha-composer-input', smokeText);
@@ -195,6 +210,12 @@ try {
   const inboxWaiting = await (await fetch(`${baseUrl}/api/approvals/inbox`, { signal: AbortSignal.timeout(5000) })).json();
   assert.ok(inboxWaiting.totalItems >= 1, `approvals inbox must list the waiting ask item: ${JSON.stringify(inboxWaiting)}`);
 
+  const l2Bar = page.locator('#ha-l2-question-bar');
+  await l2Bar.waitFor({ state: 'visible', timeout: 10000 });
+  assert.match((await l2Bar.innerText()).replace(/\s+/g, ' '), /请确认输出格式/, 'L2 persistent question bar must surface the pending question');
+  const pendingJump = page.locator('.ha-space-index [data-open-drawer="approvals"].ws-pending-badge, .ha-space-index [data-open-drawer="approvals"].ws-confirm-badge, .ha-space-index .role-approval-jump').first();
+  await pendingJump.waitFor({ state: 'visible', timeout: 10000 });
+
   const approvalCard = page.locator(`article[data-inline-approval-task="${mainTaskId}"]`);
   await approvalCard.waitFor({ state: 'visible', timeout: 15000 });
   const cardText = await approvalCard.innerText();
@@ -204,8 +225,8 @@ try {
     assert.ok(cardFlat.includes(action), `inline approval card must expose the "${action}" action: ${cardFlat.slice(0, 160)}`);
   }
 
-  // The approvals inbox drawer (sidebar entry) must surface the same pending ask item and close cleanly.
-  await page.locator('[data-open-drawer="approvals"]').first().click();
+  // Clicking the sidebar pending-confirm badge (not just the inbox row) must surface the same pending ask item.
+  await pendingJump.click();
   const drawer = page.locator('#ha-active-drawer');
   await drawer.waitFor({ state: 'visible', timeout: 10000 });
   const drawerText = (await drawer.innerText()).replace(/\s+/g, ' ');
@@ -249,6 +270,10 @@ try {
   );
   const inboxAfterApprove = await (await fetch(`${baseUrl}/api/approvals/inbox`, { signal: AbortSignal.timeout(5000) })).json();
   assert.equal(inboxAfterApprove.totalItems, 0, 'approvals inbox must drain after the ask is answered');
+  await page.waitForFunction(() => {
+    const el = document.getElementById('ha-l2-question-bar');
+    return !el || el.offsetParent === null;
+  }, null, { timeout: 15000 });
 
   // HITL reject proof through the V2 browser UI: clicking 驳回 on the inline approval card fails the task
   // and renders the failed conclusion card with the rejection reason.
@@ -290,6 +315,14 @@ try {
   );
   const inboxAfterReject = await (await fetch(`${baseUrl}/api/approvals/inbox`, { signal: AbortSignal.timeout(5000) })).json();
   assert.equal(inboxAfterReject.totalItems, 0, 'approvals inbox must drain after the ask is rejected');
+  await page.waitForFunction(() => {
+    const badges = [...document.querySelectorAll('.ha-space-index .ws-state-badge, .ha-space-index .ws-pending-badge, .ha-space-index .role-approval-jump')];
+    return badges.every((el) => !/待确认|待审批/.test(el.textContent || '') || el.tagName === 'BUTTON');
+  }, null, { timeout: 15000 });
+  const staleWaitingLabels = await page.evaluate(() => [...document.querySelectorAll('.ha-space-index .ws-state-badge, .ha-space-index .ws-pending-badge, .ha-space-index .role-approval-jump')]
+    .filter((el) => /待确认|待审批/.test(el.textContent || '') && el.tagName !== 'BUTTON')
+    .map((el) => el.outerHTML));
+  assert.deepEqual(staleWaitingLabels, [], 'no non-clickable 待确认/待审批 label may remain after approvals drain');
 
   // Workspace proof through the V2 browser UI: create a workspace with a real on-disk cwd and rename it.
   const wsDir = join(TMP_ROOT, `v2e2e-ws-${stamp}`);
@@ -353,6 +386,30 @@ try {
     assert.match(panelText, marker, `panel "${panel}" did not render its expected content: ${panelText.slice(0, 160)}`);
   }
 
+  // Debug mode is behind explicit settings toggle and reveals raw developer details only when enabled.
+  await page.click('#btn-tr-settings');
+  const debugToggle = page.locator('#ha-debug-toggle');
+  await debugToggle.waitFor({ state: 'visible', timeout: 10000 });
+  await debugToggle.click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.debug), 'on', 'debug toggle must enable debug mode');
+  await page.waitForFunction(() => {
+    const el = document.getElementById('ha-debug-strip');
+    return !!el && getComputedStyle(el).display !== 'none';
+  }, null, { timeout: 10000 });
+  await debugToggle.click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.debug), 'off', 'debug toggle must disable debug mode');
+  await page.locator('#ha-active-drawer [data-ui-act="close-overlays"]').first().click();
+
+  // Narrow-screen contract: shell, freshness and theme toggle remain available.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.ha-ui-v2-shell', { timeout: 15000 });
+  await page.waitForSelector('#ha-global-freshness', { state: 'visible', timeout: 10000 });
+  await page.screenshot({ path: join(evidenceDir, 'v2_ui_mobile.png'), fullPage: false });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.ha-ui-v2-shell', { timeout: 15000 });
+
   assert.deepEqual(pageErrors, [], `page errors during V2 UI drive: ${pageErrors.join(' | ')}`);
 
   await page.screenshot({ path: join(evidenceDir, 'v2_ui_screenshot.png'), fullPage: false });
@@ -379,10 +436,16 @@ try {
         approvalInboxDrawerShowsPendingAsk: true,
         workspaceCreateAndRename: true,
         sidebarPanelNavigation: true,
+        semanticLightDarkThemeToggle: true,
+        globalFreshnessPill: true,
+        l2PersistentQuestionBar: true,
+        sidebarPendingBadgeOpensApprovalDrawer: true,
+        debugModeSettingsToggle: true,
+        narrowScreenShell: true,
       },
       hitlTaskId: mainTaskId,
       workspaceId: createdWs.id,
-      artifacts: ['manifest.json', 'v2_ui_screenshot.png'],
+      artifacts: ['manifest.json', 'v2_ui_screenshot.png', 'v2_ui_light.png', 'v2_ui_mobile.png'],
     }, null, 2),
   );
 

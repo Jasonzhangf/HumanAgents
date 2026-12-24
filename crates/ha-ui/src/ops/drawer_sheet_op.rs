@@ -1,7 +1,7 @@
 //! Tier-0 Operator `O09 drawer_sheet_op`: Adaptive Three-Tier Responsive Projection.
 //!
 //! Single declarative responsive projection driving:
-//! - Mobile / Narrow Window (`< 720px`): Pure `#000000` borderless 1-column canvas + top bar
+//! - Mobile / Narrow Window (`< 720px`): Pure `var(--bg)` borderless 1-column canvas + top bar
 //!   + half/full bottom sheet drawer on demand;
 //! - Medium Desktop (`720px .. 1319px`): Docked left `C2 SpaceIndex` (`256px`) + full-width center
 //!   stage (`Session` or direct project/global view) + floating right overlay drawer on demand;

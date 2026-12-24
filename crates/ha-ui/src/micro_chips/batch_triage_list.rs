@@ -126,7 +126,7 @@ fn emit_batch_triage_list(
         (cfg, selection, items, dom),
         |(cfg, _, _, _dom)| {
             format!(
-                r#"<div class="group-box" style="padding:13px;color:#d6d6d6;font-size:13px;">{}</div>"#,
+                r#"<div class="group-box" style="padding:13px;color:var(--text);font-size:13px;">{}</div>"#,
                 render_dot_label(DotSemantic::Normal, cfg.empty_ok_message, true)
             )
         },
@@ -153,7 +153,7 @@ fn emit_batch_triage_list_rows(
         .secondary_reject_label
         .map(|rej| {
             format!(
-                r#"<button type="button" class="mini-pill-action" data-triage-reject="{dom}" style="height:34px;color:#a0a0a0;">{}</button>"#,
+                r#"<button type="button" class="mini-pill-action" data-triage-reject="{dom}" style="height:34px;color:var(--text-muted);">{}</button>"#,
                 escape_html(rej)
             )
         })
@@ -162,13 +162,13 @@ fn emit_batch_triage_list_rows(
         .force_submit_label
         .map(|lbl| {
             format!(
-                r#"<button type="button" class="mini-pill-action" data-triage-force="{dom}" style="height:34px;color:#ffffff;border-color:rgba(255,255,255,0.26);">{}</button>"#,
+                r#"<button type="button" class="mini-pill-action" data-triage-force="{dom}" style="height:34px;color:var(--text);border-color:color-mix(in srgb, var(--text) 26%, transparent);">{}</button>"#,
                 escape_html(lbl)
             )
         })
         .unwrap_or_default();
     let submit_controls = format!(
-        r#"<div style="padding:10px 14px;display:flex;gap:8px;flex-wrap:wrap;"><button type="button" class="mini-pill-action" data-triage-submit="{dom}" style="flex:1;min-width:180px;background:#ffffff;color:#000000;height:34px;font-weight:650;">{}</button>{force_btn}{reject_btn}</div>"#,
+        r#"<div style="padding:10px 14px;display:flex;gap:8px;flex-wrap:wrap;"><button type="button" class="mini-pill-action" data-triage-submit="{dom}" style="flex:1;min-width:180px;background:var(--text);color:var(--bg);height:34px;font-weight:650;">{}</button>{force_btn}{reject_btn}</div>"#,
         escape_html(cfg.primary_submit_label)
     );
     out.push_str(&mux::mux2_owned(
@@ -185,7 +185,7 @@ fn emit_batch_triage_list_rows(
             .filter(|s| !s.trim().is_empty())
             .map(|s| {
                 format!(
-                    r#"<div style="font-size:11.5px;color:#a0a0a0;margin-top:3px;">{}</div>"#,
+                    r#"<div style="font-size:11.5px;color:var(--text-muted);margin-top:3px;">{}</div>"#,
                     render_dot_label(DotSemantic::Normal, s, false)
                 )
             })

@@ -247,7 +247,7 @@ fn drill_jump_btn(ak: Option<&str>, lbl: Option<&str>) -> String {
 fn emit_composer_drill_lock(vm: &ComposerDockViewModel<'_>) -> String {
     let jump_btn = drill_jump_btn(vm.drill_owner_session, vm.drill_owner_label.as_deref());
     format!(
-        r#"<div class="readonly-composer-lock" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:16px;background:#141414;color:#b8b8b8;font-size:12.5px;"><span>当前为任务详情与审计轨迹视图</span>{jump_btn}</div>"#
+        r#"<div class="readonly-composer-lock" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:16px;background:var(--surface);color:var(--text);font-size:12.5px;"><span>当前为任务详情与审计轨迹视图</span>{jump_btn}</div>"#
     )
 }
 
@@ -365,7 +365,7 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
             let cmd = format!("${}", s.name);
             let badge = skill_scope_label(&s.scope);
             format!(
-                r#"<button type="button" class="group-item" data-slash-cmd="{}"><strong>{}</strong><span style="font-size:11.5px;color:#a0a0a0;">[{}] {}</span></button>"#,
+                r#"<button type="button" class="group-item" data-slash-cmd="{}"><strong>{}</strong><span style="font-size:11.5px;color:var(--text-muted);">[{}] {}</span></button>"#,
                 escape_html(&cmd),
                 escape_html(&cmd),
                 badge,
@@ -375,11 +375,11 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
         .collect();
     let slash_builtins_html = mux::mux2(
         vm.is_ceo_agent,
-        r#"<button type="button" class="group-item" data-slash-cmd="/side"><strong>/side</strong><span style="font-size:11.5px;color:#a0a0a0;">开启 CEO 子规划会话（主会话不受影响）</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">重置当前 CEO 会话上下文</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空当前会话排队队列、已选 MCP、附图与引用锚点</span></button>"#,
+        r#"<button type="button" class="group-item" data-slash-cmd="/side"><strong>/side</strong><span style="font-size:11.5px;color:var(--text-muted);">开启 CEO 子规划会话（主会话不受影响）</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:var(--text-muted);">重置当前 CEO 会话上下文</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:var(--text-muted);">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:var(--text-muted);">清空当前会话排队队列、已选 MCP、附图与引用锚点</span></button>"#,
         mux::mux2(
             vm.is_multi_session_agent,
-            r#"<button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">开启新会话（旧会话保留在列表中）</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空当前会话排队队列、已选 MCP、附图与引用锚点</span></button>"#,
-            r#"<button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:#a0a0a0;">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:#a0a0a0;">开启全新主会话轮次</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:#a0a0a0;">清空排队队列、已选 MCP、附图与引用锚点</span></button>"#,
+            r#"<button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:var(--text-muted);">开启新会话（旧会话保留在列表中）</span></button><button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:var(--text-muted);">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:var(--text-muted);">清空当前会话排队队列、已选 MCP、附图与引用锚点</span></button>"#,
+            r#"<button type="button" class="group-item" data-slash-cmd="/compact"><strong>/compact</strong><span style="font-size:11.5px;color:var(--text-muted);">无损压缩历史轮次至 L3 Checkpoint</span></button><button type="button" class="group-item" data-slash-cmd="/new"><strong>/new</strong><span style="font-size:11.5px;color:var(--text-muted);">开启全新主会话轮次</span></button><button type="button" class="group-item" data-slash-cmd="/clear"><strong>/clear</strong><span style="font-size:11.5px;color:var(--text-muted);">清空排队队列、已选 MCP、附图与引用锚点</span></button>"#,
         ),
     );
     let slash_popup_html = format!(
@@ -401,7 +401,7 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
         vm.pending_image_count,
         |n| {
             format!(
-                r#"<div class="target-ref-pill" style="display:flex;align-items:center;justify-content:space-between;padding:6px 11px;margin-bottom:7px;border-radius:10px;background:#1c1c1c;font-size:12px;color:#ffffff;"><span>{}</span><button type="button" class="text-link-mini" data-ui-act="clear-images">移除附图 ×</button></div>"#,
+                r#"<div class="target-ref-pill" style="display:flex;align-items:center;justify-content:space-between;padding:6px 11px;margin-bottom:7px;border-radius:10px;background:var(--surface);font-size:12px;color:var(--text);"><span>{}</span><button type="button" class="text-link-mini" data-ui-act="clear-images">移除附图 ×</button></div>"#,
                 render_dot_label(
                     DotSemantic::Normal,
                     &format!("已附 {n} 张图片/截图（随下一条指令直传）"),
@@ -440,7 +440,7 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
                 true,
             )));
             format!(
-                r#"<div class="queued-steer-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;margin-bottom:8px;border-radius:12px;background:#161616;border:1px solid rgba(255,255,255,0.09);font-size:12px;"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{} · 「{}」</span><div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">{bar_btns}</div></div>"#,
+                r#"<div class="queued-steer-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;margin-bottom:8px;border-radius:12px;background:var(--surface);border:1px solid color-mix(in srgb, var(--text) 9%, transparent);font-size:12px;"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{} · 「{}」</span><div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">{bar_btns}</div></div>"#,
                 render_dot_label(DotSemantic::Normal, "排队待发", true),
                 escape_html(&vm.queued_prompts[0]),
             )
@@ -452,7 +452,7 @@ fn emit_composer_dock_html(vm: ComposerDockViewModel<'_>) -> Result<String, Stri
         |tref| {
             let mode_lbl = mux::mux2(tref.mode == "ask", "定向询问", "定向指示");
             format!(
-                r#"<div class="target-ref-pill" style="display:flex;align-items:center;justify-content:space-between;padding:6px 11px;margin-bottom:7px;border-radius:10px;background:#1c1c1c;font-size:12px;color:#ffffff;"><span><strong>[{mode_lbl}]</strong> {}</span><button type="button" class="text-link-mini" data-ui-act="clear-target-ref">取消 ×</button></div>"#,
+                r#"<div class="target-ref-pill" style="display:flex;align-items:center;justify-content:space-between;padding:6px 11px;margin-bottom:7px;border-radius:10px;background:var(--surface);font-size:12px;color:var(--text);"><span><strong>[{mode_lbl}]</strong> {}</span><button type="button" class="text-link-mini" data-ui-act="clear-target-ref">取消 ×</button></div>"#,
                 escape_html(&tref.title)
             )
         },

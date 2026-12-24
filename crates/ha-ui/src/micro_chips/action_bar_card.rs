@@ -156,7 +156,7 @@ fn push_btn_html(out: &mut String, btn: &ChipBtn<'_>) {
     let cls = mux::mux2(btn.danger, "chip-btn is-danger", "chip-btn");
     let st = mux::mux2(
         btn.primary,
-        r#" style="background:#ffffff;color:#000000;font-weight:650;""#,
+        r#" style="background:var(--text);color:var(--bg);font-weight:650;""#,
         "",
     );
     out.push_str(&format!(r#"<button type="button" class="{cls}"{st} {}="{}""#, escape_html(btn.attr1.0), escape_html(btn.attr1.1)));
@@ -216,7 +216,7 @@ fn emit_action_btn_strip_req(req: ActionBarCardReq<'_>) -> String {
 
 fn render_entity_card_spec(spec: &EntityCardSpec<'_>) -> String {
     let mut o = format!(
-        r#"<div class="group-box" style="padding:11px 14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><strong style="color:#ffffff;font-size:13px;">{}</strong>{}</div>"#,
+        r#"<div class="group-box" style="padding:11px 14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><strong style="color:var(--text);font-size:13px;">{}</strong>{}</div>"#,
         escape_html(spec.title),
         spec.right_html
     );
@@ -263,7 +263,7 @@ fn emit_action_inline_req(req: ActionBarCardReq<'_>) -> String {
             );
             let cls = mux::mux2(spec.chip_submit, "chip-btn", "mini-pill-action");
             format!(
-                r#"<div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="{}" class="mono-input" style="margin-top:0;flex:1;"{val_attr} placeholder="{}" autocomplete="off" /><button type="button" class="{cls}" {}="{}" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">{}</button></div>"#,
+                r#"<div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="{}" class="mono-input" style="margin-top:0;flex:1;"{val_attr} placeholder="{}" autocomplete="off" /><button type="button" class="{cls}" {}="{}" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">{}</button></div>"#,
                 escape_html(spec.input_id),
                 escape_html(spec.placeholder),
                 escape_html(spec.submit_attr),

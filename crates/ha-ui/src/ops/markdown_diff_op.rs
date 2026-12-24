@@ -392,7 +392,7 @@ pub fn render_approval_detail_card_html(view: &ApprovalCardView<'_>) -> String {
         |_| String::new(),
         |_| {
             format!(
-                r#"<div class="v2-approval-reason md-prose" style="font-size:12.5px;color:#d6d6d6;line-height:1.58;margin-top:6px;">{}</div>"#,
+                r#"<div class="v2-approval-reason md-prose" style="font-size:12.5px;color:var(--text);line-height:1.58;margin-top:6px;">{}</div>"#,
                 render_markdown_with_base_for_approval(reason_text, view.daemon_base_url)
             )
         },
@@ -432,7 +432,7 @@ pub fn render_approval_detail_card_html(view: &ApprovalCardView<'_>) -> String {
             },
             |_| {
                 format!(
-                    r#"<button type="button" class="mini-pill-action" data-bop="task:{tid_esc}:approve" data-bop-arg1="{opt_esc}" style="background:#222222;color:#ffffff;border:1px solid rgba(255,255,255,0.16);">{opt_esc}</button>"#
+                    r#"<button type="button" class="mini-pill-action" data-bop="task:{tid_esc}:approve" data-bop-arg1="{opt_esc}" style="background:var(--surface-raised);color:var(--text);border:1px solid color-mix(in srgb, var(--text) 16%, transparent);">{opt_esc}</button>"#
                 )
             },
         );
@@ -443,7 +443,7 @@ pub fn render_approval_detail_card_html(view: &ApprovalCardView<'_>) -> String {
         view.selected.len(),
         |cnt| {
             format!(
-                r#"<button type="button" class="mini-pill-action is-primary" data-bop="task:{tid_esc}:submit_ask_multi" style="background:#ffffff;color:#000000;font-weight:650;">提交所选 ({cnt})</button>"#
+                r#"<button type="button" class="mini-pill-action is-primary" data-bop="task:{tid_esc}:submit_ask_multi" style="background:var(--text);color:var(--bg);font-weight:650;">提交所选 ({cnt})</button>"#
             )
         },
         |_| String::new(),
@@ -488,12 +488,12 @@ pub fn render_approval_detail_card_html(view: &ApprovalCardView<'_>) -> String {
             |_| String::new(),
         );
         format!(
-            r#"<div class="v2-approval-audit-box" style="margin-top:8px;padding:9px 11px;border-radius:10px;background:#18181b;border:1px solid rgba(255,255,255,0.12);"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">{}<span>{apply_reject_btn}</span></div><div class="md-prose" style="font-size:12px;color:#e4e4e7;line-height:1.55;">{body_html}</div></div>"#,
+            r#"<div class="v2-approval-audit-box" style="margin-top:8px;padding:9px 11px;border-radius:10px;background:var(--text);border:1px solid color-mix(in srgb, var(--text) 12%, transparent);"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">{}<span>{apply_reject_btn}</span></div><div class="md-prose" style="font-size:12px;color:var(--text);line-height:1.55;">{body_html}</div></div>"#,
             render_approval_dot_label(badge_dot, head_lbl)
         )
     }, String::new);
     format!(
-        r#"<article class="group-box" data-inline-approval-task="{tid_esc}" style="padding:12px 14px;border:1px solid rgba(255,255,255,0.14);background:#121212;"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:#a0a0a0;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="status-micro-dot is-abnormal"></span><span style="color:#ffffff;font-weight:600;">{tag_esc}</span><span>{hint_esc}</span></span><span>{project_html}<span>{ticket_esc}</span></span></div><div style="font-size:13.5px;color:#ffffff;font-weight:600;margin-top:6px;">{title_esc}</div>{reason_block}{docs_row}{audit_box}{opts_row}<div class="v2-ask-custom-row"><input type="text" class="v2-ask-custom-input" data-approval-custom-input="{tid_esc}" placeholder="或输入自定义回复 / 指示…" autocomplete="off" /><button type="button" class="v2-ask-custom-send" data-approval-custom-submit="{tid_esc}">发送</button></div><div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;"><button type="button" class="chip-btn" style="background:#ffffff;color:#000000;font-weight:650;" data-task-act="approve" data-tid="{tid_esc}">批准放行</button><button type="button" class="chip-btn" data-task-act="reject" data-tid="{tid_esc}">驳回</button><button type="button" class="chip-btn" data-bop="task:{tid_esc}:approval_audit" title="召唤独立 Reviewer 审计此项申请"><span>独立审计</span></button><button type="button" class="text-link-mini" data-drill-task="{tid_esc}">查看任务详情 ›</button></div></article>"#
+        r#"<article class="group-box" data-inline-approval-task="{tid_esc}" style="padding:12px 14px;border:1px solid color-mix(in srgb, var(--text) 14%, transparent);background:var(--surface);"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--text-muted);"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="status-micro-dot is-abnormal"></span><span style="color:var(--text);font-weight:600;">{tag_esc}</span><span>{hint_esc}</span></span><span>{project_html}<span>{ticket_esc}</span></span></div><div style="font-size:13.5px;color:var(--text);font-weight:600;margin-top:6px;">{title_esc}</div>{reason_block}{docs_row}{audit_box}{opts_row}<div class="v2-ask-custom-row"><input type="text" class="v2-ask-custom-input" data-approval-custom-input="{tid_esc}" placeholder="或输入自定义回复 / 指示…" autocomplete="off" /><button type="button" class="v2-ask-custom-send" data-approval-custom-submit="{tid_esc}">发送</button></div><div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px;"><button type="button" class="chip-btn" style="background:var(--text);color:var(--bg);font-weight:650;" data-task-act="approve" data-tid="{tid_esc}">批准放行</button><button type="button" class="chip-btn" data-task-act="reject" data-tid="{tid_esc}">驳回</button><button type="button" class="chip-btn" data-bop="task:{tid_esc}:approval_audit" title="召唤独立 Reviewer 审计此项申请"><span>独立审计</span></button><button type="button" class="text-link-mini" data-drill-task="{tid_esc}">查看任务详情 ›</button></div></article>"#
     )
 }
 
@@ -1271,14 +1271,14 @@ fn render_sequence_diagram_svg(lines: &[&str]) -> String {
     let height = 96 + messages.len().max(1) * row_h;
 
     let mut svg = format!(
-        r##"<svg class="ha-mermaid-svg" viewBox="0 0 {width} {height}" width="100%" role="img" aria-label="Mermaid 时序图"><defs><marker id="ha-m-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#d4d4d8"/></marker></defs>"##
+        r##"<svg class="ha-mermaid-svg" viewBox="0 0 {width} {height}" width="100%" role="img" aria-label="Mermaid 时序图"><defs><marker id="ha-m-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text)"/></marker></defs>"##
     );
 
     for (idx, p) in participants.iter().enumerate() {
         let cx = pad_x + idx * col_w + col_w / 2;
         let box_x = cx.saturating_sub(68);
         svg.push_str(&format!(
-            r##"<line x1="{cx}" y1="50" x2="{cx}" y2="{}" stroke="#3f3f46" stroke-width="1.2" stroke-dasharray="4 4"/><rect x="{box_x}" y="14" width="136" height="34" rx="8" fill="#141416" stroke="#52525b" stroke-width="1.2"/><text x="{cx}" y="35" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="600">{}</text>"##,
+            r##"<line x1="{cx}" y1="50" x2="{cx}" y2="{}" stroke="var(--text)" stroke-width="1.2" stroke-dasharray="4 4"/><rect x="{box_x}" y="14" width="136" height="34" rx="8" fill="var(--surface)" stroke="var(--text)" stroke-width="1.2"/><text x="{cx}" y="35" text-anchor="middle" fill="var(--text)" font-size="12" font-weight="600">{}</text>"##,
             height - 20,
             escape_html(&truncate_chars(&p.label, 16))
         ));
@@ -1300,19 +1300,19 @@ fn render_sequence_diagram_svg(lines: &[&str]) -> String {
         };
         if x1 == x2 {
             svg.push_str(&format!(
-                r##"<path d="M {x1} {y} H {} V {} H {x2}" fill="none" stroke="#d4d4d8" stroke-width="1.3"{dash_attr} marker-end="url(#ha-m-arrow)"/>"##,
+                r##"<path d="M {x1} {y} H {} V {} H {x2}" fill="none" stroke="var(--text)" stroke-width="1.3"{dash_attr} marker-end="url(#ha-m-arrow)"/>"##,
                 x1 + 42,
                 y + 18
             ));
         } else {
             svg.push_str(&format!(
-                r##"<line x1="{x1}" y1="{y}" x2="{x2}" y2="{y}" stroke="#d4d4d8" stroke-width="1.3"{dash_attr} marker-end="url(#ha-m-arrow)"/>"##
+                r##"<line x1="{x1}" y1="{y}" x2="{x2}" y2="{y}" stroke="var(--text)" stroke-width="1.3"{dash_attr} marker-end="url(#ha-m-arrow)"/>"##
             ));
         }
         if !m.label.is_empty() {
             let mid_x = (x1 + x2) / 2;
             svg.push_str(&format!(
-                r##"<text x="{mid_x}" y="{}" text-anchor="middle" fill="#d4d4d8" font-size="11">{}</text>"##,
+                r##"<text x="{mid_x}" y="{}" text-anchor="middle" fill="var(--text)" font-size="11">{}</text>"##,
                 y.saturating_sub(6),
                 escape_html(&truncate_chars(&m.label, 28))
             ));
@@ -1425,7 +1425,7 @@ fn render_flowchart_svg(lines: &[&str], horizontal: bool) -> String {
     }
 
     let mut svg = format!(
-        r##"<svg class="ha-mermaid-svg" viewBox="0 0 {width} {height}" width="100%" role="img" aria-label="Mermaid 流程图"><defs><marker id="ha-m-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a1a1aa"/></marker></defs>"##
+        r##"<svg class="ha-mermaid-svg" viewBox="0 0 {width} {height}" width="100%" role="img" aria-label="Mermaid 流程图"><defs><marker id="ha-m-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-muted)"/></marker></defs>"##
     );
 
     for e in &edges {
@@ -1450,11 +1450,11 @@ fn render_flowchart_svg(lines: &[&str], horizontal: bool) -> String {
         let mid_x = (x1 + x2) / 2;
         let mid_y = (y1 + y2) / 2;
         svg.push_str(&format!(
-            r##"<path d="M {x1} {y1} L {x2} {y2}" fill="none" stroke="#a1a1aa" stroke-width="1.35"{dash} marker-end="url(#ha-m-arrow)"/>"##
+            r##"<path d="M {x1} {y1} L {x2} {y2}" fill="none" stroke="var(--text-muted)" stroke-width="1.35"{dash} marker-end="url(#ha-m-arrow)"/>"##
         ));
         if !e.label.is_empty() {
             svg.push_str(&format!(
-                r##"<rect x="{}" y="{}" width="84" height="18" rx="4" fill="#09090b" stroke="#27272a"/><text x="{mid_x}" y="{}" text-anchor="middle" fill="#d4d4d8" font-size="10.5">{}</text>"##,
+                r##"<rect x="{}" y="{}" width="84" height="18" rx="4" fill="var(--bg)" stroke="var(--text)"/><text x="{mid_x}" y="{}" text-anchor="middle" fill="var(--text)" font-size="10.5">{}</text>"##,
                 mid_x.saturating_sub(42),
                 mid_y.saturating_sub(10),
                 mid_y + 3,
@@ -1468,7 +1468,7 @@ fn render_flowchart_svg(lines: &[&str], horizontal: bool) -> String {
         let cx = x + box_w / 2;
         let cy = y + box_h / 2 + 4;
         svg.push_str(&format!(
-            r##"<rect x="{x}" y="{y}" width="{box_w}" height="{box_h}" rx="9" fill="#141416" stroke="#52525b" stroke-width="1.25"/><text x="{cx}" y="{cy}" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="550">{}</text>"##,
+            r##"<rect x="{x}" y="{y}" width="{box_w}" height="{box_h}" rx="9" fill="var(--surface)" stroke="var(--text)" stroke-width="1.25"/><text x="{cx}" y="{cy}" text-anchor="middle" fill="var(--text)" font-size="12" font-weight="550">{}</text>"##,
             escape_html(&truncate_chars(&n.label, 18))
         ));
     }
@@ -1493,7 +1493,7 @@ fn render_fallback_steps_svg(lines: &[&str]) -> String {
     for (i, line) in items.iter().enumerate() {
         let y = 12 + i * 34;
         svg.push_str(&format!(
-            r##"<rect x="16" y="{y}" width="428" height="26" rx="6" fill="#141416" stroke="#3f3f46"/><text x="28" y="{}" fill="#e4e4e7" font-size="11.5">{}</text>"##,
+            r##"<rect x="16" y="{y}" width="428" height="26" rx="6" fill="var(--surface)" stroke="var(--text)"/><text x="28" y="{}" fill="var(--text)" font-size="11.5">{}</text>"##,
             y + 17,
             escape_html(&truncate_chars(line, 48))
         ));

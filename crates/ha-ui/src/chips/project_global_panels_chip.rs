@@ -878,10 +878,10 @@ fn render_graph_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> S
                             for t in mobile_tasks.iter() {
                                 let dot_fill = mux::priority_mux(
                                     [
-                                        (ui_task_needs_human_attention(t), "#ef4444"),
-                                        (is_task_currently_active(t), "#22c55e"),
+                                        (ui_task_needs_human_attention(t), "var(--status-danger)"),
+                                        (is_task_currently_active(t), "var(--status-success)"),
                                     ],
-                                    "#7a7a7a",
+                                    "var(--text-muted)",
                                 );
                                 let role = t
                                     .agent_key
@@ -895,7 +895,7 @@ fn render_graph_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> S
                                     .map(|pid| format!("子任务 ← {}", pid.chars().take(8).collect::<String>()))
                                     .unwrap_or_else(|| "根任务".to_string());
                                 list.push_str(&format!(
-                                    r##"<button type="button" data-drill-task="{}" style="display:flex;width:100%;min-width:0;box-sizing:border-box;align-items:flex-start;gap:8px;text-align:left;padding:10px 12px;border-radius:10px;background:#181818;border:1px solid #3a3a3a;color:#ffffff;"><span style="width:8px;height:8px;border-radius:50%;background:{dot_fill};flex-shrink:0;margin-top:5px;"></span><span style="display:flex;flex-direction:column;gap:3px;min-width:0;flex:1;"><span style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{}</span><span style="font-size:10.5px;color:#9e9e9e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{role} · {status} · {parent_hint}</span></span><span style="font-size:10px;color:#9e9e9e;flex-shrink:0;">详情 ›</span></button>"##,
+                                    r##"<button type="button" data-drill-task="{}" style="display:flex;width:100%;min-width:0;box-sizing:border-box;align-items:flex-start;gap:8px;text-align:left;padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--text);color:var(--text);"><span style="width:8px;height:8px;border-radius:50%;background:{dot_fill};flex-shrink:0;margin-top:5px;"></span><span style="display:flex;flex-direction:column;gap:3px;min-width:0;flex:1;"><span style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{}</span><span style="font-size:10.5px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{role} · {status} · {parent_hint}</span></span><span style="font-size:10px;color:var(--text-muted);flex-shrink:0;">详情 ›</span></button>"##,
                                     escape_html(&t.task_id),
                                     escape_html(t.title.trim()),
                                 ));
@@ -945,7 +945,7 @@ fn render_graph_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> S
                                     let y2 = cy + node_h / 2;
                                     let mid = (x1 + x2) / 2;
                                     edges.push_str(&format!(
-                                        r##"<path d="M {x1} {y1} C {mid} {y1}, {mid} {y2}, {x2} {y2}" stroke="#7a7a7a" stroke-width="1.3" fill="none"/>"##
+                                        r##"<path d="M {x1} {y1} C {mid} {y1}, {mid} {y2}, {x2} {y2}" stroke="var(--text-muted)" stroke-width="1.3" fill="none"/>"##
                                     ));
                                 });
 
@@ -956,12 +956,12 @@ fn render_graph_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> S
                                 };
                                 let dot_fill = mux::priority_mux(
                                     [
-                                        (ui_task_needs_human_attention(t), "#ef4444"),
-                                        (is_task_currently_active(t), "#22c55e"),
+                                        (ui_task_needs_human_attention(t), "var(--status-danger)"),
+                                        (is_task_currently_active(t), "var(--status-success)"),
                                     ],
-                                    "#7a7a7a",
+                                    "var(--text-muted)",
                                 );
-                                let stroke = mux::mux2(ui_task_needs_human_attention(t), "#ef4444", "#565656");
+                                let stroke = mux::mux2(ui_task_needs_human_attention(t), "var(--status-danger)", "var(--text)");
                                 let role = t
                                     .agent_key
                                     .as_deref()
@@ -973,7 +973,7 @@ fn render_graph_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> S
                                 let ellipsis = mux::mux2(raw_title.chars().count() > 16, "…", "");
                                 let meta = format!("{role} · {status}");
                                 nodes.push_str(&format!(
-                                    r##"<g data-drill-task="{}" style="cursor:pointer;"><rect x="{x}" y="{y}" width="{node_w}" height="{node_h}" rx="10" fill="#181818" stroke="{stroke}" stroke-width="1.2"/><circle cx="{}" cy="{}" r="3.5" fill="{dot_fill}"/><text x="{}" y="{}" fill="#ffffff" font-size="10.5" font-weight="600">{}{}</text><text x="{}" y="{}" fill="#9e9e9e" font-size="9">{}</text></g>"##,
+                                    r##"<g data-drill-task="{}" style="cursor:pointer;"><rect x="{x}" y="{y}" width="{node_w}" height="{node_h}" rx="10" fill="var(--surface)" stroke="{stroke}" stroke-width="1.2"/><circle cx="{}" cy="{}" r="3.5" fill="{dot_fill}"/><text x="{}" y="{}" fill="var(--text)" font-size="10.5" font-weight="600">{}{}</text><text x="{}" y="{}" fill="var(--text-muted)" font-size="9">{}</text></g>"##,
                                     escape_html(&t.task_id),
                                     x + 12,
                                     y + 16,
@@ -1115,7 +1115,7 @@ fn render_swarm_card(proj: &crate::store::WorkspaceProjectEntry) -> String {
     for n in [2u32, 4, 6, 8] {
         let st = mux::mux2(
             cur_max == n,
-            "background:#ffffff;color:#000000;font-weight:650;",
+            "background:var(--text);color:var(--bg);font-weight:650;",
             "",
         );
         preset_btns.push_str(&format!(
@@ -1124,12 +1124,12 @@ fn render_swarm_card(proj: &crate::store::WorkspaceProjectEntry) -> String {
     }
     let high_style = mux::mux2(
         proj.high_concurrency,
-        "background:#ffffff;color:#000000;font-weight:650;",
+        "background:var(--text);color:var(--bg);font-weight:650;",
         "",
     );
     let berserk_style = mux::mux2(
         proj.berserk_mode,
-        "background:#ffffff;color:#000000;font-weight:650;",
+        "background:var(--text);color:var(--bg);font-weight:650;",
         "",
     );
     format!(
@@ -1315,7 +1315,7 @@ fn render_bug_auto_dispatch_box(store: &UiV2AppStore) -> String {
 fn render_bugs_panel(store: &UiV2AppStore) -> String {
     let mut out = render_bug_auto_dispatch_box(store);
     out.push_str(
-        r#"<div class="settings-sec-label"><span>快速登记新缺陷 / 需求 (Bug & Feature Ledger)</span><span>Create</span></div><div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-bug-sev" class="mono-input" style="margin-top:0;width:82px;"><option value="P0">P0</option><option value="P1" selected>P1</option><option value="P2">P2</option><option value="P3">P3</option></select><select id="input-bug-kind" class="mono-input" style="margin-top:0;width:98px;"><option value="bug" selected>Bug</option><option value="feature">Feature</option></select><input type="text" id="input-bug-title" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入缺陷或需求标题..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="bug-create" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 登记</button></div></div></div>"#,
+        r#"<div class="settings-sec-label"><span>快速登记新缺陷 / 需求 (Bug & Feature Ledger)</span><span>Create</span></div><div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-bug-sev" class="mono-input" style="margin-top:0;width:82px;"><option value="P0">P0</option><option value="P1" selected>P1</option><option value="P2">P2</option><option value="P3">P3</option></select><select id="input-bug-kind" class="mono-input" style="margin-top:0;width:98px;"><option value="bug" selected>Bug</option><option value="feature">Feature</option></select><input type="text" id="input-bug-title" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入缺陷或需求标题..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="bug-create" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">+ 登记</button></div></div></div>"#,
     );
     let rows: Vec<TriageItemRow> = store
         .bugs
@@ -1372,7 +1372,7 @@ fn render_bugs_panel(store: &UiV2AppStore) -> String {
 fn render_tickets_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -> String {
     let mut out = render_sec_label("新建结构化工单 (Ticket)", "Create");
     out.push_str(
-        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-ticket-kind" class="mono-input" style="margin-top:0;width:108px;"><option value="feature" selected>Feature</option><option value="bug">Bug</option><option value="dev">Dev</option><option value="work">Work</option><option value="debug">Debug</option><option value="discussion">Discussion</option><option value="search">Search</option></select><input type="text" id="input-ticket-title" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入工单目标与验收条件..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="ticket-create" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">+ 新建工单</button></div></div></div>"#,
+        r#"<div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-ticket-kind" class="mono-input" style="margin-top:0;width:108px;"><option value="feature" selected>Feature</option><option value="bug">Bug</option><option value="dev">Dev</option><option value="work">Work</option><option value="debug">Debug</option><option value="discussion">Discussion</option><option value="search">Search</option></select><input type="text" id="input-ticket-title" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入工单目标与验收条件..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="ticket-create" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">+ 新建工单</button></div></div></div>"#,
     );
     out.push_str(&mux::mux2_lazy(
         store.tickets.is_empty(),
@@ -1612,7 +1612,7 @@ fn render_browser_panel(store: &UiV2AppStore) -> String {
     );
     let takeover_lbl = mux::mux2(is_human, "完成并交还 Agent", "请求人工接管");
     let mut out = format!(
-        r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;"><span style="font-weight:600;color:#ffffff;">nn-browser 视口接管 ({})</span>{}</div><div style="display:flex;gap:6px;margin-bottom:10px;"><input type="text" id="input-browser-url" class="mono-input" style="margin-top:0;flex:1;" value="{}" placeholder="输入网址打开或导航..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="browser-open" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">打开 / 导航</button></div>"#,
+        r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;"><span style="font-weight:600;color:var(--text);">nn-browser 视口接管 ({})</span>{}</div><div style="display:flex;gap:6px;margin-bottom:10px;"><input type="text" id="input-browser-url" class="mono-input" style="margin-top:0;flex:1;" value="{}" placeholder="输入网址打开或导航..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="browser-open" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">打开 / 导航</button></div>"#,
         escape_html(&bs.device),
         render_dot_label(
             mux::mux2(is_human, DotSemantic::Abnormal, DotSemantic::Normal),
@@ -1625,7 +1625,7 @@ fn render_browser_panel(store: &UiV2AppStore) -> String {
         bs.frame_data_url.as_ref(),
         |data_url| {
             format!(
-                r#"<div style="border-radius:10px;overflow:hidden;border:1px solid var(--line-1);background:#000000;"><img id="ha-v2-browser-img" src="{}" alt="浏览器实时视口" data-br-w="{}" data-br-h="{}" data-br-human="{}" style="display:block;width:100%;cursor:{};" /></div>"#,
+                r#"<div style="border-radius:10px;overflow:hidden;border:1px solid var(--line-1);background:var(--bg);"><img id="ha-v2-browser-img" src="{}" alt="浏览器实时视口" data-br-w="{}" data-br-h="{}" data-br-human="{}" style="display:block;width:100%;cursor:{};" /></div>"#,
                 escape_html(data_url),
                 bs.width,
                 bs.height,
@@ -1634,11 +1634,11 @@ fn render_browser_panel(store: &UiV2AppStore) -> String {
             )
         },
         || {
-            r#"<div style="padding:20px;border-radius:10px;background:#0d0d0d;border:1px solid rgba(255,255,255,0.08);font-size:12.5px;color:#a0a0a0;text-align:center;">当前暂无活动浏览器视口画面 · 输入网址点击「打开 / 导航」或点击下方「刷新画面」同步现有 Agent 会话</div>"#.to_string()
+            r#"<div style="padding:20px;border-radius:10px;background:var(--bg);border:1px solid color-mix(in srgb, var(--text) 8%, transparent);font-size:12.5px;color:var(--text-muted);text-align:center;">当前暂无活动浏览器视口画面 · 输入网址点击「打开 / 导航」或点击下方「刷新画面」同步现有 Agent 会话</div>"#.to_string()
         },
     ));
     out.push_str(&format!(
-        r#"<div style="margin-top:10px;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;"><button type="button" class="chip-btn" data-bop="browser:local:frame">{}<span>刷新画面</span></button><button type="button" class="chip-btn" data-bop="browser:local:takeover" style="background:#ffffff;color:#000000;font-weight:650;">{takeover_lbl}</button><button type="button" class="chip-btn" data-bop="browser:local:close">关闭会话</button></div></div>"#,
+        r#"<div style="margin-top:10px;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;"><button type="button" class="chip-btn" data-bop="browser:local:frame">{}<span>刷新画面</span></button><button type="button" class="chip-btn" data-bop="browser:local:takeover" style="background:var(--text);color:var(--bg);font-weight:650;">{takeover_lbl}</button><button type="button" class="chip-btn" data-bop="browser:local:close">关闭会话</button></div></div>"#,
         render_icon_svg(IconId::PanelBrowser, 13, DotSemantic::None)
     ));
     out
@@ -1673,7 +1673,7 @@ fn render_inbox_panel(store: &UiV2AppStore) -> String {
     let mut out = render_sec_label("跨 Agent 寻址直达与消息投递 (agent.comm)", "Addressing");
     out.push_str(&render_planar_group_box(&addr_rows));
     out.push_str(&format!(
-        r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">跨 Agent 定向协同投递（从 `{}` 发送至目标会话键）</div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-comm-to" class="mono-input" style="margin-top:0;width:150px;" value="{}" placeholder="目标如 global:auditor" autocomplete="off" /><input type="text" id="input-comm-body" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入协同消息内容..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="agent-comm" style="background:#ffffff;color:#000000;font-weight:650;flex-shrink:0;">投递 ›</button></div></div></div>"#,
+        r#"<div class="group-box"><div class="mono-field-row"><div style="font-size:11.5px;color:var(--text-2);">跨 Agent 定向协同投递（从 `{}` 发送至目标会话键）</div><div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="input-comm-to" class="mono-input" style="margin-top:0;width:150px;" value="{}" placeholder="目标如 global:auditor" autocomplete="off" /><input type="text" id="input-comm-body" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入协同消息内容..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="agent-comm" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">投递 ›</button></div></div></div>"#,
         escape_html(&store.active_agent_key),
         escape_html(&proj_exp)
     ));
@@ -1691,7 +1691,7 @@ fn render_inbox_panel(store: &UiV2AppStore) -> String {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("默认受工作区目录沙箱保护");
             format!(
-                r#"<div class="group-item is-static"><span style="font-family:var(--font-mono);font-size:12px;color:#d6d6d6;">{}</span></div>"#,
+                r#"<div class="group-item is-static"><span style="font-family:var(--font-mono);font-size:12px;color:var(--text);">{}</span></div>"#,
                 escape_html(fallback_p)
             )
         },
@@ -1700,7 +1700,7 @@ fn render_inbox_panel(store: &UiV2AppStore) -> String {
             for p in &store.allowed_paths {
                 let p_esc = escape_html(p);
                 paths.push_str(&format!(
-                    r#"<div class="group-item is-static"><span style="font-family:var(--font-mono);font-size:12px;color:#ffffff;word-break:break-all;">{p_esc}</span><button type="button" class="text-link-mini" data-bop="agent:local:remove_path" data-bop-arg1="{p_esc}">移除 ×</button></div>"#
+                    r#"<div class="group-item is-static"><span style="font-family:var(--font-mono);font-size:12px;color:var(--text);word-break:break-all;">{p_esc}</span><button type="button" class="text-link-mini" data-bop="agent:local:remove_path" data-bop-arg1="{p_esc}">移除 ×</button></div>"#
                 ));
             }
             paths
@@ -2013,7 +2013,7 @@ fn render_media_preview(store: &UiV2AppStore) -> String {
     );
     let raw_url = build_raw_media_url(&store.conn.active_url, target);
     format!(
-        r#"<div class="group-box" style="padding:14px;"><div style="font-size:12.5px;color:#d6d6d6;margin-bottom:8px;">原图直览 ({})</div><img src="{}" alt="预览图像" style="width:100%;border-radius:10px;background:#0a0a0a;" /></div>"#,
+        r#"<div class="group-box" style="padding:14px;"><div style="font-size:12.5px;color:var(--text);margin-bottom:8px;">原图直览 ({})</div><img src="{}" alt="预览图像" style="width:100%;border-radius:10px;background:var(--bg);" /></div>"#,
         escape_html(target),
         escape_html(&raw_url)
     )
@@ -2027,7 +2027,7 @@ fn render_html_preview(store: &UiV2AppStore) -> String {
     );
     let raw_url = build_raw_media_url(&store.conn.active_url, target);
     format!(
-        r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><strong style="color:#ffffff;">HTML 隔离沙箱预览</strong><button type="button" class="chip-btn" data-open-ext-url="{}">新标签页打开 ↗</button></div><div style="font-size:12px;color:#a0a0a0;margin-bottom:10px;">资源：<code>{}</code></div><iframe sandbox="allow-scripts" src="{}" title="HTML 预览" style="width:100%;height:420px;border:1px solid var(--line-1);border-radius:10px;background:#ffffff;"></iframe></div>"#,
+        r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><strong style="color:var(--text);">HTML 隔离沙箱预览</strong><button type="button" class="chip-btn" data-open-ext-url="{}">新标签页打开 ↗</button></div><div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">资源：<code>{}</code></div><iframe sandbox="allow-scripts" src="{}" title="HTML 预览" style="width:100%;height:420px;border:1px solid var(--line-1);border-radius:10px;background:var(--text);"></iframe></div>"#,
         escape_html(&raw_url),
         escape_html(target),
         escape_html(&raw_url)
@@ -2041,7 +2041,7 @@ fn render_markdown_preview(store: &UiV2AppStore) -> String {
         store.markdown_preview_title.as_str(),
     );
     format!(
-        r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><strong style="color:#ffffff;">{}</strong><button type="button" class="chip-btn" data-open-raw-file="{}">下载原文件 ↓</button></div><div class="md-prose" style="color:#eaeaea;font-size:13.5px;line-height:1.68;">{}</div></div>"#,
+        r#"<div class="group-box" style="padding:14px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><strong style="color:var(--text);">{}</strong><button type="button" class="chip-btn" data-open-raw-file="{}">下载原文件 ↓</button></div><div class="md-prose" style="color:var(--text);font-size:13.5px;line-height:1.68;">{}</div></div>"#,
         escape_html(title),
         escape_html(&store.preview_target),
         render_safe_markdown_html(&store.markdown_preview_content)

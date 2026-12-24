@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { computeWasmUiBundleReport, syncBundleToDirectory } from '../../scripts/sync-client-wasm-ui.mjs';
+import { loadTable, tokenKeys, validateTable, renderStyles, checkStyles, BASE_PATH, OUTPUT_PATH } from '../../scripts/generate-ui-semantic-css.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 
@@ -42,28 +43,68 @@ function callWasmJson(exportsObj, cmdObj) {
   }
 }
 
-test('zero blue hex tokens across docs/ui/v2, crates/ha-ui, and all 4 native client shells (macOS, iOS, Android, HarmonyOS)', () => {
-  const scanRoots = [
-    path.join(ROOT, 'docs', 'ui', 'v2'),
-    path.join(ROOT, 'crates', 'ha-ui', 'src'),
-    path.join(ROOT, 'clients', 'macos', 'Sources'),
-    path.join(ROOT, 'clients', 'ios', 'Sources'),
-    path.join(ROOT, 'clients', 'android', 'app', 'src', 'main'),
-    path.join(ROOT, 'clients', 'harmony', 'entry', 'src', 'main'),
-  ];
-  const exts = ['.html', '.css', '.rs', '.swift', '.kt', '.xml', '.ets', '.ts', '.json'];
-  const violations = [];
+test('UI semantic token table is the single color owner across docs/ui/v2 and crates/ha-ui', () => {
+  const table = loadTable();
+  validateTable(table);
+  assert.equal(checkStyles(table), true, 'docs/ui/v2/styles.css must match generator output from ui-semantic-table.json');
 
-  for (const dir of scanRoots) {
-    for (const file of walkSourceFiles(dir, exts)) {
-      const text = fs.readFileSync(file, 'utf8');
-      const m = text.match(FORBIDDEN_BLUE_HEX_RE);
-      if (m) {
-        violations.push(`${path.relative(ROOT, file)} -> ${m[0]}`);
+  const expectedRole = ['bg', 'surface', 'surface-raised', 'edge', 'edge-strong', 'text', 'text-muted', 'accent', 'overlay', 'focus', 'status-success', 'status-warning', 'status-danger', 'status-info', 'status-waiting', 'status-neutral'];
+  const expectedCode = ['code-keyword', 'code-string', 'code-comment', 'code-number', 'code-type', 'code-punctuation'];
+  assert.deepEqual(table.roleTokens, expectedRole);
+  assert.deepEqual(table.codeSyntaxTokens, expectedCode);
+  assert.deepEqual(Object.keys(table.themes).sort(), ['dark', 'light']);
+  for (const theme of ['dark', 'light']) {
+    assert.deepEqual(Object.keys(table.themes[theme]).sort(), [...expectedRole, ...expectedCode].sort(), theme + ' must define exactly the role + code-syntax tokens');
+  }
+  assert.ok(Object.keys(table.stateColors).length >= 8, 'state -> color owner table must cover core states');
+  for (const [state, token] of Object.entries(table.stateColors)) {
+    assert.ok(expectedRole.includes(token), `state ${state} must map to a role token`);
+  }
+
+  const baseCss = fs.readFileSync(BASE_PATH, 'utf8');
+  const rawColorRe = /#[0-9a-fA-F]{3,8}\b|rgba?\(/g;
+  assert.equal((baseCss.match(rawColorRe) || []).length, 0, 'non-generated base CSS must have zero literal colors');
+  const rustViolations = [];
+  for (const file of walkSourceFiles(path.join(ROOT, 'crates', 'ha-ui', 'src'), ['.rs'])) {
+    const text = fs.readFileSync(file, 'utf8');
+    const m = text.match(rawColorRe);
+    if (m) rustViolations.push(`${path.relative(ROOT, file)} -> ${m.slice(0, 3).join(',')}`);
+  }
+  assert.deepEqual(rustViolations, [], 'ha-ui Rust sources must not hardcode literal colors');
+  const generated = fs.readFileSync(OUTPUT_PATH, 'utf8');
+  const tokenBlock = generated.slice(0, generated.indexOf('/* @generated:ui-semantic-tokens:end */'));
+  const outside = generated.replace(/\/\* @generated:ui-semantic-tokens[\s\S]*?\/\* @generated:ui-semantic-tokens:end \*\//, '');
+  assert.equal((outside.match(rawColorRe) || []).length, 0, 'styles.css outside generated token block must have zero literal colors');
+  assert.ok(tokenBlock.includes(':root,html[data-theme="dark"]'), 'dark theme tokens must be generated');
+  assert.ok(tokenBlock.includes('html[data-theme="light"]'), 'light theme tokens must be generated');
+  for (const [state, token] of Object.entries(table.stateColors)) {
+    assert.ok(tokenBlock.includes(`[data-state="${state}"]{--state-color:var(--${token})`), `generated CSS must bind ${state} -> ${token}`);
+  }
+  for (const state of ['hover', 'focus-visible', 'active', 'selected', '[aria-selected="true"]', 'disabled', 'is-loading', 'is-error']) {
+    assert.ok(generated.includes(state), `interaction 8-state contract missing ${state}`);
+  }
+  assert.ok(baseCss.includes('@media (prefers-reduced-motion: reduce)'), 'reduced motion contract must exist');
+  assert.ok(generated.includes('.tok-keyword') && generated.includes('var(--code-keyword)'), 'code syntax tokens must be generated');
+
+  // WCAG AA contrast for role + code-syntax text tokens on all three surfaces.
+  const lum = (hex) => {
+    let h = hex.replace('#', '');
+    if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+    const n = parseInt(h, 16);
+    const c = [n >> 16 & 255, n >> 8 & 255, n & 255].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  };
+  const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const crossSurface = ['text', 'text-muted', 'accent', 'status-success', 'status-warning', 'status-danger', 'status-info', 'status-waiting', 'status-neutral', 'code-keyword', 'code-string', 'code-comment', 'code-number', 'code-type', 'code-punctuation'];
+  for (const theme of ['dark', 'light']) {
+    const p = table.themes[theme];
+    for (const key of crossSurface) {
+      for (const surface of ['bg', 'surface', 'surface-raised']) {
+        const ratio = contrast(p[key], p[surface]);
+        assert.ok(ratio >= 4.5, `${theme} ${key} on ${surface} contrast ${ratio.toFixed(2)} < 4.5`);
       }
     }
   }
-  assert.deepEqual(violations, [], `Monochrome UI V2 forbids blue tokens across /v2/ & 4 native clients: ${violations.join(', ')}`);
 });
 
 test('V1 handwritten UI is ablated and only the V2 WASM bundle remains under docs/ui', () => {

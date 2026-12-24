@@ -105,7 +105,7 @@ fn emit_bento_grid_non_empty(attr_name: &str, tiles: &[BentoTileSpec]) -> String
             .action_hint
             .as_deref()
             .filter(|h| !h.is_empty())
-            .map(|h| format!(r#"<span style="font-size:11px;color:#7a7a7a;">{}</span>"#, escape_html(h)))
+            .map(|h| format!(r#"<span style="font-size:11px;color:var(--text-muted);">{}</span>"#, escape_html(h)))
             .unwrap_or_default();
         out.push_str(&format!(
             r#"<button type="button" class="bento-tile" {attr}="{}"><div><div class="bento-t1">{}</div><div class="bento-t2">{}</div></div><div style="width:100%;display:flex;align-items:center;justify-content:space-between;margin-top:6px;"><span class="bento-icon-badge">{icon_svg}</span>{hint_html}</div></button>"#,
@@ -145,7 +145,7 @@ mod tests {
         let html = render_bento_grid("data-goto-panel", &tiles);
         assert!(html.contains(r#"data-goto-panel="board""#));
         assert!(html.contains(r#"data-icon="p_board""#));
-        assert!(html.contains("#22c55e"));
-        assert!(html.contains("#ef4444"));
+        assert!(html.contains("var(--status-success)"));
+        assert!(html.contains("var(--status-danger)"));
     }
 }

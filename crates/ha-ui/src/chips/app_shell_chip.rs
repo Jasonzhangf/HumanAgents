@@ -4,7 +4,7 @@
 // @chip:circuit-pure
 //!
 //! Single pure-Rust root shell chip mounted at `/v2/` unifying:
-//! - Mobile / Narrow Window (`< 720px`): Pure `#000000` borderless 1-column canvas + Four-Corner
+//! - Mobile / Narrow Window (`< 720px`): Pure `var(--bg)` borderless 1-column canvas + Four-Corner
 //!   floating capsules + damped bottom half/full sheet drawer;
 //! - Medium Desktop (`720px .. 1319px`): Docked left `C2 SpaceIndex` + full-width center `C3/C4`
 //!   conversation stream + floating right overlay drawer (`is-right-overlay`, zero center squeeze);
@@ -19,9 +19,9 @@ use crate::chips::{
 use crate::icons::{render_icon_svg, DotSemantic, IconId};
 use crate::micro_chips::render_status_dot;
 use crate::ops::{
-    escape_html, ui_l0_dom_projection, ui_l0_view_guard, DrawerKind, PrimaryScene,
-    ShellFormFactor, ShellProjection, UiL0DomProjection, UiL0ViewGuard, UiV2ChipPolicyTable,
-    UI_V2_CHIP_POLICY_TABLE,
+    escape_html, lookup_remote_auth_issue_meta, ui_l0_dom_projection, ui_l0_view_guard, DrawerKind,
+    PrimaryScene, ShellFormFactor, ShellProjection, UiL0DomProjection, UiL0ViewGuard,
+    UiV2ChipPolicyTable, UI_V2_CHIP_POLICY_TABLE,
 };
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::operators::mux;
@@ -42,6 +42,7 @@ pub struct AssembledShellSlots {
     pub bottom_composer_html: String,
     pub active_drawer_title: &'static str,
     pub active_drawer_body_html: String,
+    pub danger_modal_html: String,
 }
 
 fn drawer_kind_title(kind: DrawerKind, scene: PrimaryScene) -> &'static str {
@@ -157,7 +158,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         |store| {
             let active_lbl = store.session_display_label(&store.active_agent_key);
             format!(
-                r#"<div class="desktop-crumb" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);min-width:0;"><strong style="color:#ffffff;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{}</strong></div>"#,
+                r#"<div class="desktop-crumb" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);min-width:0;"><strong style="color:var(--text);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{}</strong></div>"#,
                 escape_html(&active_lbl)
             )
         },
@@ -180,7 +181,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         total_pending_cnt,
         |n| {
             format!(
-                r#"<button type="button" class="subtle-btn" id="btn-tr-approvals" data-route="nav.ceo_pulse" title="查看全部待审批事项" style="display:inline-flex;align-items:center;gap:5px;"><span class="status-dot is-prob" aria-hidden="true"></span><span>待审批 · {n}</span></button>"#
+                r#"<button type="button" class="subtle-btn ha-l1-approval" id="btn-tr-approvals" data-route="nav.ceo_pulse" title="查看全部待审批事项" style="display:inline-flex;align-items:center;gap:5px;"><span class="status-dot is-prob" aria-hidden="true"></span><span>待审批 · {n}</span></button>"#
             )
         },
         |_| String::new(),
@@ -224,8 +225,62 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         },
         |_| String::new(),
     );
+    let freshness_degraded = store.conn.status_dot() != DotSemantic::Normal
+        || store.conn.last_probe_ok == Some(false);
+    let fresh_attr = mux::mux2(freshness_degraded, "degraded", "live");
+    let fresh_label = mux::mux2(freshness_degraded, "部分降级", "全部正常");
+    let fresh_html = format!(
+        r#"<span class="ha-global-freshness" id="ha-global-freshness" data-freshness="{fresh_attr}" title="全局数据新鲜度"><span class="fresh-dot" aria-hidden="true"></span><span>{fresh_label}</span></span>"#
+    );
+    let workspace_focus_html = if store.scene == PrimaryScene::ProjectExplicitSession {
+        let name = store.project_display_name(Some(&store.active_project_id), None);
+        format!(
+            r#"<span class="ha-workspace-focus" id="ha-workspace-focus" data-workspace-id="{}">{}</span>"#,
+            escape_html(&store.active_project_id),
+            escape_html(&name)
+        )
+    } else {
+        String::new()
+    };
+    let pending_items = store.synthesized_and_inbox_approvals();
+    let l2_bar_html = pending_items
+        .iter()
+        .find(|it| it.kind_tag.contains("确认"))
+        .map(|item| {
+            format!(
+                r#"<div class="ha-l2-question-bar" id="ha-l2-question-bar" role="status" data-question-task="{}"><div class="ha-l2-main"><span class="ha-l2-dot" aria-hidden="true"></span><span class="ha-l2-project">{}</span><span class="ha-l2-text">{}</span></div><button type="button" class="ha-l2-action" data-open-drawer="approvals">查看</button></div>"#,
+                escape_html(&item.id),
+                escape_html(&item.project_name),
+                escape_html(&item.reason),
+            )
+        })
+        .unwrap_or_default();
+    let debug_info = format!(
+        "scene={:?} active_agent={} active_project={} tab={} approvals={} tasks={}",
+        store.scene,
+        store.active_agent_key,
+        store.active_project_id,
+        store.active_center_tab,
+        pending_items.len(),
+        store.sse_store.tasks().len(),
+    );
+    let debug_strip_html = format!(
+        r#"<div class="ha-debug-strip" id="ha-debug-strip" data-debug-strip="1" data-debug-info="{}"></div>"#,
+        escape_html(&debug_info),
+    );
+    let danger_modal_html = store
+        .auth_issue
+        .map(|kind| {
+            let meta = lookup_remote_auth_issue_meta(kind);
+            format!(
+                r#"<div class="ha-danger-modal" id="ha-l3-danger-modal" role="alertdialog" aria-modal="true" aria-labelledby="ha-l3-danger-title"><div class="ha-danger-card"><div class="ha-danger-title" id="ha-l3-danger-title">{}</div><div class="ha-danger-body">{}</div><div class="ha-danger-actions"><button type="button" class="subtle-btn" data-ui-act="dismiss-danger">忽略</button></div></div></div>"#,
+                escape_html(meta.title),
+                escape_html(meta.guidance),
+            )
+        })
+        .unwrap_or_default();
     let top_chrome_html = format!(
-        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row"><div class="group">{mobile_space_btn}<strong id="header-title"><span id="btn-tr-session-identity">{header_title_esc}</span></strong></div><div class="status-line" id="header-status"><span class="{status_dot_cls}"></span>{status_line_html}</div><div class="group" id="header-right-actions">{ota_btn}<button type="button" class="subtle-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">⚙ 系统设置</button></div></div><div class="toolbar-row" id="toolbar-row-2">{view_tabs_html}<div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div></div></header>"#,
+        r#"<header class="toolbar-wrap ha-top-bar-stack" aria-label="主工具栏"><div class="toolbar-row"><div class="group">{mobile_space_btn}{workspace_focus_html}<strong id="header-title"><span id="btn-tr-session-identity">{header_title_esc}</span></strong></div><div class="status-line" id="header-status">{fresh_html}<span class="{status_dot_cls}"></span>{status_line_html}</div><div class="group" id="header-right-actions">{ota_btn}<button type="button" class="subtle-btn" id="btn-theme-toggle" data-ui-act="toggle-theme" title="切换深浅主题" aria-label="切换深浅主题">◐ 主题</button><button type="button" class="subtle-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 &amp; 远端服务器）" aria-label="全局系统配置">⚙ 系统设置</button></div></div><div class="toolbar-row" id="toolbar-row-2">{view_tabs_html}<div class="task-pill-bar" id="task-pill-bar" aria-label="任务入口"></div></div>{l2_bar_html}{debug_strip_html}</header>"#,
     );
 
     let left_space_html = render_space_index_chip(store)?;
@@ -269,6 +324,7 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         bottom_composer_html,
         active_drawer_title: plan.drawer_title,
         active_drawer_body_html,
+        danger_modal_html,
     })
 }
 
@@ -354,7 +410,8 @@ fn step_emit_shell_html(slots: AssembledShellSlots) -> Result<String, String> {
         "stage",
     );
     Ok(format!(
-        r#"<div class="ha-ui-v2-shell v1-replica {mode_cls}" style="background:var(--bg);color:var(--text);">{backdrop_html}<aside class="sidebar{left_compat_cls}{left_open_cls}" id="ha-left-space-slot" aria-label="项目与工作区导航">{}</aside><div class="sidebar-resizer" data-sidebar-resizer="1" role="separator" aria-orientation="vertical" aria-label="调整左侧栏宽度" title="拖拽调整宽度，双击重置"></div><div class="main-col" id="ha-center-stage">{}<main class="{stage_class}"><section class="center-shell"><div class="workspace-split" id="workspace-split"><div class="session-wrap" id="agent-session">{}{}</div>{drawer_section}</div></section></main></div></div>"#,
+        r#"<div class="ha-ui-v2-shell v1-replica {mode_cls}" style="background:var(--bg);color:var(--text);">{backdrop_html}{}<aside class="sidebar{left_compat_cls}{left_open_cls}" id="ha-left-space-slot" aria-label="项目与工作区导航">{}</aside><div class="sidebar-resizer" data-sidebar-resizer="1" role="separator" aria-orientation="vertical" aria-label="调整左侧栏宽度" title="拖拽调整宽度，双击重置"></div><div class="main-col" id="ha-center-stage">{}<main class="{stage_class}"><section class="center-shell"><div class="workspace-split" id="workspace-split"><div class="session-wrap" id="agent-session">{}{}</div>{drawer_section}</div></section></main></div></div>"#,
+        slots.danger_modal_html,
         slots.left_space_html,
         slots.top_chrome_html,
         slots.center_stream_html,

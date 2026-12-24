@@ -760,6 +760,6 @@ mod tests {
         );
         let ic_v: Value = serde_json::from_str(&ic).unwrap();
         assert_eq!(ic_v["payload"]["label"], "命令执行");
-        assert!(ic_v["payload"]["svg"].as_str().unwrap().contains("#22c55e"));
+        assert!(ic_v["payload"]["svg"].as_str().unwrap().contains("var(--status-success)"));
     }
 }

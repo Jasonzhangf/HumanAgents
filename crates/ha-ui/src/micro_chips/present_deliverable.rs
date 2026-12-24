@@ -370,7 +370,7 @@ fn present_markdown_item((value, buckets): (&Value, &mut PresentBuckets)) {
         .filter(|t| !t.trim().is_empty())
         .map(|t| {
             format!(
-                r#"<div class="inline-md-head"><strong style="color:#ffffff;">{}</strong></div>"#,
+                r#"<div class="inline-md-head"><strong style="color:var(--text);">{}</strong></div>"#,
                 escape_html(&t)
             )
         })
@@ -578,14 +578,14 @@ fn emit_unified_diff_card(file_path: &str, stats_label: &str, diff_text: &str) -
             |line| {
                 let color = mux::mux2(
                     line.kind == DiffLineKind::Added,
-                    "#ffffff",
+                    "var(--text)",
                     mux::mux2(
                         line.kind == DiffLineKind::Removed,
-                        "#8a8a8a",
+                        "var(--text-muted)",
                         mux::mux2(
                             line.kind == DiffLineKind::HunkHeader,
-                            "#737373",
-                            "#cfcfcf",
+                            "var(--text)",
+                            "var(--text)",
                         ),
                     ),
                 );
@@ -602,7 +602,7 @@ fn emit_unified_diff_card(file_path: &str, stats_label: &str, diff_text: &str) -
         ));
     }
     format!(
-        r#"<div class="group-box"><div class="group-item is-static"><strong>{}</strong><span style="color:#a0a0a0;font-size:12px;">{}</span></div><div style="padding:10px 14px;font-family:var(--mono);font-size:11.5px;line-height:1.6;background:#0c0c0c;">{body}</div></div>"#,
+        r#"<div class="group-box"><div class="group-item is-static"><strong>{}</strong><span style="color:var(--text-muted);font-size:12px;">{}</span></div><div style="padding:10px 14px;font-family:var(--mono);font-size:11.5px;line-height:1.6;background:var(--bg);">{body}</div></div>"#,
         escape_html(file_path),
         escape_html(stats_label)
     )
