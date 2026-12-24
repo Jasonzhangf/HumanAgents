@@ -221,6 +221,104 @@ pub fn resolve_space_role_header_state(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveJournalStepAction {
+    Keep,
+    SetTransientError,
+    ClearTransientError,
+    RecordTerminalFailure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveJournalTransientStepRule {
+    pub kind: &'static str,
+    pub action: LiveJournalStepAction,
+    pub status_step_status: &'static str,
+    pub fallback_note: &'static str,
+}
+
+// @table:decisions object=LiveJournalTransientStep module=task_fsm_gate_op
+pub const LIVE_JOURNAL_TRANSIENT_STEP_TABLE: &[LiveJournalTransientStepRule] = &[
+    LiveJournalTransientStepRule { kind: "task.retry",                action: LiveJournalStepAction::SetTransientError,     status_step_status: "transient_error", fallback_note: "正在退避重试" },
+    LiveJournalTransientStepRule { kind: "task.empty_response_retry", action: LiveJournalStepAction::SetTransientError,     status_step_status: "transient_error", fallback_note: "空响应自动重试" },
+    LiveJournalTransientStepRule { kind: "task.failed",               action: LiveJournalStepAction::RecordTerminalFailure, status_step_status: "fail",            fallback_note: "执行失败" },
+    LiveJournalTransientStepRule { kind: "task.waiting",              action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "等待外部回复" },
+    LiveJournalTransientStepRule { kind: "turn.started",              action: LiveJournalStepAction::ClearTransientError,   status_step_status: "ok",              fallback_note: "开始新一轮推理" },
+    LiveJournalTransientStepRule { kind: "tool.call",                 action: LiveJournalStepAction::ClearTransientError,   status_step_status: "",                fallback_note: "" },
+    LiveJournalTransientStepRule { kind: "tool.result",               action: LiveJournalStepAction::ClearTransientError,   status_step_status: "",                fallback_note: "" },
+    LiveJournalTransientStepRule { kind: "model.text",                action: LiveJournalStepAction::ClearTransientError,   status_step_status: "",                fallback_note: "" },
+    LiveJournalTransientStepRule { kind: "model.reasoning",           action: LiveJournalStepAction::ClearTransientError,   status_step_status: "",                fallback_note: "" },
+    LiveJournalTransientStepRule { kind: "checkpoint",                action: LiveJournalStepAction::ClearTransientError,   status_step_status: "",                fallback_note: "" },
+    LiveJournalTransientStepRule { kind: "task.handoff",              action: LiveJournalStepAction::ClearTransientError,   status_step_status: "",                fallback_note: "" },
+    LiveJournalTransientStepRule { kind: "task.succeeded",            action: LiveJournalStepAction::ClearTransientError,   status_step_status: "",                fallback_note: "" },
+    LiveJournalTransientStepRule { kind: "task.completed",            action: LiveJournalStepAction::ClearTransientError,   status_step_status: "",                fallback_note: "" },
+];
+
+pub fn resolve_live_journal_transient_step(
+    kind: &str,
+) -> Option<&'static LiveJournalTransientStepRule> {
+    appsdk_table_engine::find_rule(LIVE_JOURNAL_TRANSIENT_STEP_TABLE, |r| r.kind == kind)
+        .expect("LIVE_JOURNAL_TRANSIENT_STEP_TABLE must not contain duplicate kinds")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskStatusTransientEligibleRule {
+    pub status: &'static str,
+    pub eligible: bool,
+}
+
+// @table:decisions object=TaskStatusTransientErrorEligible module=task_fsm_gate_op
+pub const TASK_STATUS_TRANSIENT_ERROR_ELIGIBLE_TABLE: &[TaskStatusTransientEligibleRule] = &[
+    TaskStatusTransientEligibleRule { status: "running", eligible: true },
+    TaskStatusTransientEligibleRule { status: "queued",  eligible: true },
+    TaskStatusTransientEligibleRule { status: "created", eligible: true },
+];
+
+pub fn task_status_allows_transient_error(status_label: &str) -> bool {
+    appsdk_table_engine::find_rule(TASK_STATUS_TRANSIENT_ERROR_ELIGIBLE_TABLE, |r| {
+        r.status == status_label
+    })
+    .expect("TASK_STATUS_TRANSIENT_ERROR_ELIGIBLE_TABLE must not contain duplicate statuses")
+    .is_some_and(|r| r.eligible)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveStreamHeadVisualRule {
+    pub has_transient_error: bool,
+    pub is_abnormal: bool,
+    pub is_running: bool,
+    pub icon_kind: &'static str,
+    pub icon_spinning: bool,
+    pub head_cls: &'static str,
+    pub title_cls: &'static str,
+}
+
+// @table:decisions object=LiveStreamHeadVisual module=task_fsm_gate_op
+pub const LIVE_STREAM_HEAD_VISUAL_TABLE: &[LiveStreamHeadVisualRule] = &[
+    LiveStreamHeadVisualRule { has_transient_error: true,  is_abnormal: false, is_running: false, icon_kind: "error",   icon_spinning: false, head_cls: "v2-live-stream-head is-error", title_cls: "v2-live-stream-title is-error" },
+    LiveStreamHeadVisualRule { has_transient_error: true,  is_abnormal: false, is_running: true,  icon_kind: "error",   icon_spinning: false, head_cls: "v2-live-stream-head is-error", title_cls: "v2-live-stream-title is-error" },
+    LiveStreamHeadVisualRule { has_transient_error: true,  is_abnormal: true,  is_running: false, icon_kind: "error",   icon_spinning: false, head_cls: "v2-live-stream-head is-error", title_cls: "v2-live-stream-title is-error" },
+    LiveStreamHeadVisualRule { has_transient_error: true,  is_abnormal: true,  is_running: true,  icon_kind: "error",   icon_spinning: false, head_cls: "v2-live-stream-head is-error", title_cls: "v2-live-stream-title is-error" },
+    LiveStreamHeadVisualRule { has_transient_error: false, is_abnormal: true,  is_running: false, icon_kind: "error",   icon_spinning: false, head_cls: "v2-live-stream-head is-error", title_cls: "v2-live-stream-title is-error" },
+    LiveStreamHeadVisualRule { has_transient_error: false, is_abnormal: true,  is_running: true,  icon_kind: "error",   icon_spinning: false, head_cls: "v2-live-stream-head is-error", title_cls: "v2-live-stream-title is-error" },
+    LiveStreamHeadVisualRule { has_transient_error: false, is_abnormal: false, is_running: true,  icon_kind: "spinner", icon_spinning: true,  head_cls: "v2-live-stream-head",          title_cls: "v2-live-stream-title is-shimmer" },
+    LiveStreamHeadVisualRule { has_transient_error: false, is_abnormal: false, is_running: false, icon_kind: "check",   icon_spinning: false, head_cls: "v2-live-stream-head",          title_cls: "v2-live-stream-title" },
+];
+
+pub fn resolve_live_stream_head_visual(
+    has_transient_error: bool,
+    is_abnormal: bool,
+    is_running: bool,
+) -> &'static LiveStreamHeadVisualRule {
+    appsdk_table_engine::find_rule(LIVE_STREAM_HEAD_VISUAL_TABLE, |r| {
+        r.has_transient_error == has_transient_error
+            && r.is_abnormal == is_abnormal
+            && r.is_running == is_running
+    })
+    .expect("LIVE_STREAM_HEAD_VISUAL_TABLE must not contain conflicting rules")
+    .expect("LIVE_STREAM_HEAD_VISUAL_TABLE covers all 8 combinations")
+}
+
 /// Backwards-compatible UI name for the shared `BoardLane` enum.
 pub type BoardLaneId = BoardLane;
 
@@ -851,5 +949,50 @@ mod tests {
         assert_eq!(root_ids, vec!["t-ask", "t-run-new", "t-run-old", "t-orphan"]);
         assert_eq!(forest[1].children.len(), 1);
         assert_eq!(forest[1].children[0].task.task_id, "t-queued");
+    }
+
+    #[test]
+    fn live_journal_transient_step_and_head_visual_tables_are_exhaustive() {
+        assert_eq!(LIVE_JOURNAL_TRANSIENT_STEP_TABLE.len(), 13);
+        for row in LIVE_JOURNAL_TRANSIENT_STEP_TABLE {
+            assert_eq!(resolve_live_journal_transient_step(row.kind), Some(row));
+        }
+        assert_eq!(resolve_live_journal_transient_step("task.unknown_event"), None);
+        assert!(task_status_allows_transient_error("running"));
+        assert!(task_status_allows_transient_error("queued"));
+        assert!(task_status_allows_transient_error("created"));
+        assert!(!task_status_allows_transient_error("ready_for_review"));
+        assert!(!task_status_allows_transient_error("waiting"));
+        assert!(!task_status_allows_transient_error("succeeded"));
+        assert!(!task_status_allows_transient_error("failed"));
+
+        assert_eq!(LIVE_STREAM_HEAD_VISUAL_TABLE.len(), 8);
+        for has_transient_error in [false, true] {
+            for is_abnormal in [false, true] {
+                for is_running in [false, true] {
+                    let got = resolve_live_stream_head_visual(
+                        has_transient_error,
+                        is_abnormal,
+                        is_running,
+                    );
+                    if has_transient_error || is_abnormal {
+                        assert_eq!(got.icon_kind, "error");
+                        assert!(!got.icon_spinning);
+                        assert_eq!(got.head_cls, "v2-live-stream-head is-error");
+                        assert_eq!(got.title_cls, "v2-live-stream-title is-error");
+                    } else if is_running {
+                        assert_eq!(got.icon_kind, "spinner");
+                        assert!(got.icon_spinning);
+                        assert_eq!(got.head_cls, "v2-live-stream-head");
+                        assert_eq!(got.title_cls, "v2-live-stream-title is-shimmer");
+                    } else {
+                        assert_eq!(got.icon_kind, "check");
+                        assert!(!got.icon_spinning);
+                        assert_eq!(got.head_cls, "v2-live-stream-head");
+                        assert_eq!(got.title_cls, "v2-live-stream-title");
+                    }
+                }
+            }
+        }
     }
 }

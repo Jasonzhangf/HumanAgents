@@ -151,6 +151,21 @@ pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
                 }
             }
         }
+        if rel == "live_sync/task_detail.rs" {
+            let utf8_prod = strip_comments_and_cfg_test_utf8(&content);
+            for (idx, line) in utf8_prod.lines().enumerate() {
+                for pat in ["\"task.retry\"", "\"task.empty_response_retry\""] {
+                    if line.contains(pat) {
+                        violations.push(format!(
+                            "COMPILE_GATE_VIOLATION [G3]: src/{}:{}: handwritten retry step policy '{}' is forbidden; consume LIVE_JOURNAL_TRANSIENT_STEP_TABLE via task_fsm_gate_op.",
+                            rel,
+                            idx + 1,
+                            pat
+                        ));
+                    }
+                }
+            }
+        }
     }
     if violations.is_empty() {
         Ok(())

@@ -17,7 +17,7 @@ use crate::micro_chips::{
 use crate::ops::{
     escape_html, is_role_always_visible, is_task_currently_active,
     is_task_runtime_actively_working, render_inline_image_card_html, render_safe_markdown_html,
-    resolve_role_display_label, task_dot_css_class, task_effective_dot_css_class,
+    resolve_role_display_label, resolve_live_stream_head_visual, task_dot_css_class, task_effective_dot_css_class,
     task_effective_status_short_label, task_status_short_label, ui_l0_dom_projection,
     ui_l0_view_guard, ui_task_needs_human_attention, FoldSet,
     PrimaryScene, SseDeltaStore, UiL0DomProjection, UiL0ViewGuard,
@@ -564,14 +564,20 @@ fn render_live_step_svg(icon_kind: &str, spinning: bool) -> String {
 
 fn render_live_turn_step_html(step: &crate::store::LiveJournalStep) -> String {
     let is_running = step.status == "running";
+    let is_transient_error = step.status == "transient_error";
+    let is_fail = step.status == "fail" || is_transient_error;
     let icon_kind = mux::mux2(
-        is_running,
-        "spinner",
-        mux::mux2(step.icon_kind == "status", "tool", step.icon_kind.as_str()),
+        is_transient_error,
+        "error",
+        mux::mux2(
+            is_running,
+            "spinner",
+            mux::mux2(step.icon_kind == "status", "tool", step.icon_kind.as_str()),
+        ),
     );
     let glyph = render_live_step_svg(icon_kind, is_running);
     let st_cls = mux::mux2(
-        step.status == "fail",
+        is_fail,
         " is-fail",
         mux::mux2(is_running, " is-running", ""),
     );
@@ -791,8 +797,14 @@ fn render_live_stream_block_html(
     let steps: &[crate::store::LiveJournalStep] = detail
         .map(|d| d.live_steps.as_slice())
         .unwrap_or(&[]);
+    let transient_err_step = steps.iter().rev().find(|s| s.status == "transient_error");
+    let has_transient_error = transient_err_step.is_some()
+        && task.status.is_live()
+        && task.status != ha_types::TaskStatus::ReadyForReview;
     let running_step = steps.iter().rev().find(|s| s.status == "running");
-    let headline = running_step
+    let headline = transient_err_step
+        .filter(|_| has_transient_error)
+        .or(running_step)
         .map(|s| s.title.as_str())
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
@@ -882,24 +894,10 @@ fn render_live_stream_block_html(
             )
         },
     );
-    let head_icon = mux::mux2_lazy(
-        is_running,
-        (),
-        |_| render_live_step_svg("spinner", true),
-        |_| {
-            mux::mux2_lazy(
-                is_abnormal,
-                (),
-                |_| render_live_step_svg("error", false),
-                |_| render_live_step_svg("check", false),
-            )
-        },
-    );
-    let title_cls = mux::mux2(
-        is_running,
-        "v2-live-stream-title is-shimmer",
-        "v2-live-stream-title",
-    );
+    let head_visual = resolve_live_stream_head_visual(has_transient_error, is_abnormal, is_running);
+    let head_icon = render_live_step_svg(head_visual.icon_kind, head_visual.icon_spinning);
+    let head_cls = head_visual.head_cls;
+    let title_cls = head_visual.title_cls;
     let chevron = mux::mux2(is_open, "▾", "›");
     let body_html = mux::mux2_lazy(is_open, steps, |steps| {
         let mut body = String::from(r#"<div class="v2-live-stream-body">"#);
@@ -933,7 +931,7 @@ fn render_live_stream_block_html(
         body
     }, |_| String::new());
     format!(
-        r#"<div class="v2-live-stream" data-live-stream-task="{tid}"><div class="v2-live-stream-elapsed-row">{elapsed_html}<span class="v2-live-stream-meta">{meta_html}</span></div><button type="button" class="v2-live-stream-head" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{title_cls}">{}</span><span class="v2-live-stream-chevron" aria-hidden="true">{chevron}</span></button>{body_html}</div>"#,
+        r#"<div class="v2-live-stream" data-live-stream-task="{tid}"><div class="v2-live-stream-elapsed-row">{elapsed_html}<span class="v2-live-stream-meta">{meta_html}</span></div><button type="button" class="{head_cls}" data-toggle-fold="{}" aria-expanded="{is_open}"><span class="v2-live-stream-icon">{head_icon}</span><span class="{title_cls}">{}</span><span class="v2-live-stream-chevron" aria-hidden="true">{chevron}</span></button>{body_html}</div>"#,
         escape_html(&fold_key),
         escape_html(headline)
     )
