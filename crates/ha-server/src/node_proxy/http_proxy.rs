@@ -464,3 +464,84 @@ pub async fn get_ui_bundle(State(st): State<AppState>) -> Response {
     }))
     .into_response()
 }
+
+/// Extracts `scheme://host[:port]` from an absolute download URL for sibling release endpoints.
+pub(super) fn origin_base_from_url(raw: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(raw.trim()).ok()?;
+    let host = parsed.host_str()?;
+    let mut base = format!("{}://{}", parsed.scheme(), host);
+    if let Some(port) = parsed.port() {
+        base.push(':');
+        base.push_str(&port.to_string());
+    }
+    Some(base)
+}
+
+/// Downloads the upstream V2 static UI bundle (HTML/CSS/WASM + manifest) into `dest_dir/v2`.
+/// Returns `Ok(false)` when the upstream node is headless or has no V2 UI to deliver.
+pub(super) async fn fetch_remote_ui_bundle_to(
+    base_url: &str,
+    dest_dir: &std::path::Path,
+) -> Result<bool, String> {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("empty UI bundle base url".to_string());
+    }
+    let client = proxy_http_client();
+    let manifest_url = format!("{base}/v2/ui-version.json");
+    let manifest_resp = client
+        .get(&manifest_url)
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| format!("fetch {manifest_url} failed: {e}"))?;
+    if manifest_resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(false);
+    }
+    if !manifest_resp.status().is_success() {
+        return Err(format!("fetch {manifest_url} returned HTTP {}", manifest_resp.status()));
+    }
+    let manifest_text = manifest_resp
+        .text()
+        .await
+        .map_err(|e| format!("read {manifest_url} failed: {e}"))?;
+    let manifest: Value = serde_json::from_str(&manifest_text)
+        .map_err(|e| format!("invalid ui-version.json from {manifest_url}: {e}"))?;
+    let build_id = manifest
+        .get("buildId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("ui-version.json from {manifest_url} missing buildId"))?
+        .to_string();
+    let v2_dir = dest_dir.join("v2");
+    std::fs::create_dir_all(&v2_dir)
+        .map_err(|e| format!("create_dir_all {} failed: {e}", v2_dir.display()))?;
+    std::fs::write(v2_dir.join("ui-version.json"), manifest_text.as_bytes())
+        .map_err(|e| format!("write ui-version.json failed: {e}"))?;
+    for rel in ["index.html", "styles.css", "ha_ui.wasm"] {
+        let url = format!("{base}/v2/{rel}?v={build_id}");
+        let resp = client
+            .get(&url)
+            .timeout(std::time::Duration::from_secs(60))
+            .send()
+            .await
+            .map_err(|e| format!("fetch {url} failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("fetch {url} returned HTTP {}", resp.status()));
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("read {url} failed: {e}"))?;
+        if rel == "ha_ui.wasm" && bytes.len() < 50_000 {
+            return Err(format!("ui bundle wasm unexpectedly small: {} bytes", bytes.len()));
+        }
+        if rel == "index.html" && !bytes.windows(5).any(|w| w == b"<html") {
+            return Err("ui bundle index.html is malformed".to_string());
+        }
+        std::fs::write(v2_dir.join(rel), &bytes)
+            .map_err(|e| format!("write v2/{rel} failed: {e}"))?;
+    }
+    Ok(true)
+}

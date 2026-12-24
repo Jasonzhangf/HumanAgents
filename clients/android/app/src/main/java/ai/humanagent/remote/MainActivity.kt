@@ -410,6 +410,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderOfflinePage(endpoint: String, desc: String) {
         val candidates = EndpointStore.loadCandidates(this)
+        val targetJs = "\"" + endpoint.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
         val candHtml = if (candidates.size > 1) {
             "<p style=\"color:#a3a3a3;font-size:12px;\">已自动探测候选地址（${candidates.joinToString("、")}）均暂不可达。</p>"
         } else {
@@ -420,11 +421,25 @@ class MainActivity : AppCompatActivity() {
             <h3 style="margin:0 0 10px;">无法连接远端节点</h3>
             <p style="color:#a3a3a3;font-size:14px;word-break:break-all;">${endpoint}<br/>$desc</p>
             $candHtml
-            <p style="color:#a3a3a3;font-size:13px;">请确认宿主机 humanagent-rs 已启动且局域网 / Tailscale 可达。</p>
+            <p style="color:#a3a3a3;font-size:13px;">请确认宿主机 humanagent-rs 已启动且局域网 / Tailscale 可达；连接恢复后会自动回到新版界面。</p>
             <div style="display:flex;gap:10px;margin-top:16px;">
               <button onclick="HumanAgentAndroid.openEndpointPicker()" style="padding:8px 14px;border-radius:8px;border:1px solid #2e2e2e;background:#ffffff;color:#000000;font-weight:600;font-size:13px;">切换节点</button>
-              <button onclick="location.reload()" style="padding:8px 14px;border-radius:8px;border:1px solid #2e2e2e;background:#181818;color:#ffffff;font-size:13px;">重新连接</button>
+              <button onclick="window.__haRetryRemote && window.__haRetryRemote()" style="padding:8px 14px;border-radius:8px;border:1px solid #2e2e2e;background:#181818;color:#ffffff;font-size:13px;">重新连接</button>
             </div>
+            <script>
+              const haTarget = $targetJs;
+              window.__haRetryRemote = () => window.location.replace(haTarget);
+              async function haAutoReconnect() {
+                try {
+                  const probeUrl = haTarget.replace(/\/+$/, '') + '/api/meta';
+                  await fetch(probeUrl, { mode: 'no-cors', cache: 'no-store' });
+                  window.__haRetryRemote();
+                  return;
+                } catch (e) {}
+                setTimeout(haAutoReconnect, 3000);
+              }
+              setTimeout(haAutoReconnect, 3000);
+            </script>
             </body></html>
         """.trimIndent()
         webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)

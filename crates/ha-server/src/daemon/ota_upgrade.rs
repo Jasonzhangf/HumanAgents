@@ -613,6 +613,71 @@ pub fn stage_pending_release(
     Ok(entry)
 }
 
+/// Atomically rotates the active UI root from a validated local bundle directory.
+pub fn sync_ui_root_from_dir(ui_root: &Path, src_ui: &Path) -> Result<bool, String> {
+    let v2_ui = src_ui.join("v2/index.html").is_file();
+    let legacy_ui = src_ui.join("index.html").is_file();
+    if !v2_ui && !legacy_ui {
+        return Err(format!(
+            "UI bundle {} is missing index.html",
+            src_ui.display()
+        ));
+    }
+    if v2_ui {
+        let wasm = src_ui.join("v2/ha_ui.wasm");
+        let wasm_len = std::fs::metadata(&wasm).map(|m| m.len()).unwrap_or(0);
+        if wasm_len < 50_000 {
+            return Err(format!(
+                "UI bundle {} has an invalid or missing v2/ha_ui.wasm ({wasm_len} bytes)",
+                src_ui.display()
+            ));
+        }
+    }
+    let tmp_ui = ui_root.with_extension(format!("ota-new.{}", std::process::id()));
+    if let Err(err) = std::fs::remove_dir_all(&tmp_ui) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("[ha-server][daemon] remove_dir_all {} failed: {err}", tmp_ui.display());
+        }
+    }
+    ha_types::atomic_fs::copy_dir_recursive(src_ui, &tmp_ui, true, true)
+        .map(|_| ())
+        .map_err(|e| {
+            format!(
+                "failed to copy dir {} -> {}: {e}",
+                src_ui.display(),
+                tmp_ui.display()
+            )
+        })?;
+    let old_ui = ui_root.with_extension(format!("ota-old.{}", std::process::id()));
+    if let Err(err) = std::fs::remove_dir_all(&old_ui) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("[ha-server][daemon] remove_dir_all {} failed: {err}", old_ui.display());
+        }
+    }
+    if ui_root.exists() {
+        std::fs::rename(ui_root, &old_ui)
+            .map_err(|e| format!("failed to rotate existing ui dir: {e}"))?;
+    }
+    if let Err(e) = std::fs::rename(&tmp_ui, ui_root) {
+        if old_ui.exists() {
+            if let Err(restore_err) = std::fs::rename(&old_ui, ui_root) {
+                eprintln!(
+                    "[ha-server][daemon] restore {} -> {} failed: {restore_err}",
+                    old_ui.display(),
+                    ui_root.display()
+                );
+            }
+        }
+        return Err(format!("failed to activate new ui dir: {e}"));
+    }
+    if let Err(err) = std::fs::remove_dir_all(&old_ui) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("[ha-server][daemon] remove_dir_all {} failed: {err}", old_ui.display());
+        }
+    }
+    Ok(true)
+}
+
 /// Applies the staged `pending_release` (binary + macOS App Bundle codesign + staged UI sync),
 /// clears `pending_release`, and leaves the caller to trigger daemon self-restart.
 pub fn apply_pending_release(
@@ -656,49 +721,7 @@ pub fn apply_pending_release(
     if let Some(ref staged_ui) = pending.ui_dir {
         let src_ui = Path::new(staged_ui);
         if src_ui.is_dir() {
-            let tmp_ui = ui_root.with_extension(format!("ota-new.{}", std::process::id()));
-            if let Err(err) = std::fs::remove_dir_all(&tmp_ui) {
-                if err.kind() != std::io::ErrorKind::NotFound {
-                    eprintln!("[ha-server][daemon] remove_dir_all {} failed: {err}", tmp_ui.display());
-                }
-            }
-            ha_types::atomic_fs::copy_dir_recursive(src_ui, &tmp_ui, true, true)
-                .map(|_| ())
-                .map_err(|e| {
-                    format!(
-                        "failed to copy dir {} -> {}: {e}",
-                        src_ui.display(),
-                        tmp_ui.display()
-                    )
-                })?;
-            let old_ui = ui_root.with_extension(format!("ota-old.{}", std::process::id()));
-            if let Err(err) = std::fs::remove_dir_all(&old_ui) {
-                if err.kind() != std::io::ErrorKind::NotFound {
-                    eprintln!("[ha-server][daemon] remove_dir_all {} failed: {err}", old_ui.display());
-                }
-            }
-            if ui_root.exists() {
-                std::fs::rename(ui_root, &old_ui)
-                    .map_err(|e| format!("failed to rotate existing ui dir: {e}"))?;
-            }
-            if let Err(e) = std::fs::rename(&tmp_ui, ui_root) {
-                if old_ui.exists() {
-                    if let Err(restore_err) = std::fs::rename(&old_ui, ui_root) {
-                        eprintln!(
-                            "[ha-server][daemon] restore {} -> {} failed: {restore_err}",
-                            old_ui.display(),
-                            ui_root.display()
-                        );
-                    }
-                }
-                return Err(format!("failed to activate new ui dir: {e}"));
-            }
-            if let Err(err) = std::fs::remove_dir_all(&old_ui) {
-                if err.kind() != std::io::ErrorKind::NotFound {
-                    eprintln!("[ha-server][daemon] remove_dir_all {} failed: {err}", old_ui.display());
-                }
-            }
-            ui_synced = true;
+            ui_synced = sync_ui_root_from_dir(ui_root, src_ui)?;
         }
     }
 

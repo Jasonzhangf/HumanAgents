@@ -1408,4 +1408,122 @@ mod tests {
             "session/permission_response with required `taskId` must pass contract validation"
         );
     }
+    #[tokio::test]
+    async fn ota_pull_stages_matching_ui_bundle_and_ui_sync_validates_v2_wasm() {
+        let up_dir = std::env::temp_dir().join(format!(
+            "ha-server-ota-pull-up-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let low_dir = std::env::temp_dir().join(format!(
+            "ha-server-ota-pull-low-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let repo_ui = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root")
+            .join("docs/ui");
+
+        let up_cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(up_dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let up_rt = KernelRuntime::new(up_cfg, false);
+        let up_app = build_router_with_options(up_rt, Some(repo_ui), Arc::new(auth::AllowAllPolicy));
+        let up_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_listener.local_addr().unwrap();
+        let up_handle = spawn_test_server(up_listener, up_app);
+
+        let low_cfg = resolve_kernel_config(Some(ConfigOverrides {
+            data_root: Some(low_dir.clone()),
+            provider: Some("fake".into()),
+            ..Default::default()
+        }));
+        let low_rt = KernelRuntime::new(low_cfg, false);
+        let low_app = build_router_with_options(
+            low_rt,
+            Some(low_dir.join("ui")),
+            Arc::new(auth::AllowAllPolicy),
+        );
+        let low_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let low_addr = low_listener.local_addr().unwrap();
+        let low_handle = spawn_test_server(low_listener, low_app);
+
+        let client = reqwest::Client::new();
+        let up_base = format!("http://{up_addr}");
+        let low_base = format!("http://{low_addr}");
+        let os = std::env::consts::OS;
+        let arch = std::env::consts::ARCH;
+
+        let put: Value = client
+            .put(format!(
+                "{up_base}/api/daemon/releases/artifacts/{os}/{arch}?version=0.1.88&notes=ui-refresh"
+            ))
+            .body(vec![b'x'; 4096])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(put["ok"], true, "{put}");
+
+        let pulled: Value = client
+            .post(format!("{low_base}/api/daemon/update/pull"))
+            .json(&json!({
+                "downloadUrl": format!("{up_base}/api/daemon/releases/download/{os}/{arch}"),
+                "version": "0.1.88",
+                "restart": false,
+                "force": false,
+                "autoPermissions": false
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(pulled["ok"], true, "{pulled}");
+        let pending_ui = pulled["pendingRelease"]["uiDir"]
+            .as_str()
+            .expect("pulled pending release must carry a staged UI bundle")
+            .to_string();
+        let pending_ui_path = PathBuf::from(&pending_ui);
+        let wasm_len = fs::metadata(pending_ui_path.join("v2/ha_ui.wasm"))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        assert!(wasm_len >= 50_000, "pulled UI bundle must include v2/ha_ui.wasm");
+        let manifest: Value = serde_json::from_str(
+            &fs::read_to_string(pending_ui_path.join("v2/ui-version.json")).unwrap(),
+        )
+        .unwrap();
+        let build_id = manifest["buildId"].as_str().unwrap_or("");
+        assert!(!build_id.is_empty());
+        let index_html = fs::read_to_string(pending_ui_path.join("v2/index.html")).unwrap();
+        assert!(
+            index_html.contains(&format!("name=\"ha-ui-build-id\" content=\"{build_id}\"")),
+            "pulled UI index must carry the same build identity as ui-version.json"
+        );
+
+        let broken_ui = low_dir.join("broken-ui");
+        fs::create_dir_all(broken_ui.join("v2")).unwrap();
+        fs::write(broken_ui.join("v2/index.html"), "<html>broken</html>").unwrap();
+        assert!(
+            crate::daemon::sync_ui_root_from_dir(&low_dir.join("ui-broken"), &broken_ui).is_err(),
+            "UI activation must reject a v2 bundle missing ha_ui.wasm"
+        );
+        let synced_root = low_dir.join("ui-synced");
+        assert_eq!(
+            crate::daemon::sync_ui_root_from_dir(&synced_root, &pending_ui_path).unwrap(),
+            true
+        );
+        assert!(synced_root.join("v2/ha_ui.wasm").is_file());
+
+        up_handle.abort();
+        low_handle.abort();
+        cleanup_test_dir(&up_dir);
+        cleanup_test_dir(&low_dir);
+    }
+
 }

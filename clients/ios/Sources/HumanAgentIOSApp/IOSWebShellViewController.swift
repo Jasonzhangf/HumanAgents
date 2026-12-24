@@ -13,9 +13,9 @@ import UserNotifications
 public final class IOSWebShellViewController: UIViewController, WKScriptMessageHandler, WKNavigationDelegate {
     private var webView: WKWebView!
     private var activeEndpoint: String = IOSEndpointNormalizer.loadActive()
-
+    private var remoteRetryToken = 0
+    private var showingOfflineFallback = false
     public override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
-
     public override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
@@ -44,7 +44,6 @@ public final class IOSWebShellViewController: UIViewController, WKScriptMessageH
         self.webView = wv
         loadActiveOrOfflineBundle()
     }
-
     private func injectBootstrap(into ucc: WKUserContentController) {
         ucc.removeAllUserScripts()
         let js = IOSBootstrapBuilder.bootstrapScriptSource(
@@ -53,8 +52,9 @@ public final class IOSWebShellViewController: UIViewController, WKScriptMessageH
         )
         ucc.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: false))
     }
-
     public func loadActiveOrOfflineBundle() {
+        remoteRetryToken += 1
+        showingOfflineFallback = false
         if !activeEndpoint.isEmpty, let remoteUrl = URL(string: activeEndpoint) {
             webView.load(URLRequest(url: remoteUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
             return
@@ -63,14 +63,22 @@ public final class IOSWebShellViewController: UIViewController, WKScriptMessageH
             webView.loadFileURL(offlineIndex, allowingReadAccessTo: offlineIndex.deletingLastPathComponent())
         }
     }
-
     public func switchEndpoint(_ raw: String) {
         guard let norm = IOSEndpointNormalizer.saveActive(raw) else { return }
         activeEndpoint = norm
         injectBootstrap(into: webView.configuration.userContentController)
         loadActiveOrOfflineBundle()
     }
-
+    private func scheduleRemoteRetry() {
+        guard !activeEndpoint.isEmpty else { return }
+        remoteRetryToken += 1
+        let token = remoteRetryToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            guard let self, token == self.remoteRetryToken, !self.activeEndpoint.isEmpty,
+                  let url = URL(string: self.activeEndpoint) else { return }
+            self.webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10))
+        }
+    }
     public func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "humanagent",
               let raw = message.body as? String,
@@ -92,15 +100,19 @@ public final class IOSWebShellViewController: UIViewController, WKScriptMessageH
             break
         }
     }
-
-    public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if let offlineIndex = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "OfflineUI") {
-            webView.loadFileURL(offlineIndex, allowingReadAccessTo: offlineIndex.deletingLastPathComponent())
-        } else {
-            presentEndpointAlert()
-        }
+    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if webView.url?.isFileURL == true { return }
+        remoteRetryToken += 1
+        showingOfflineFallback = false
     }
-
+    public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if activeEndpoint.isEmpty { presentEndpointAlert(); return }
+        if !showingOfflineFallback, let offlineIndex = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "OfflineUI") {
+            showingOfflineFallback = true
+            webView.loadFileURL(offlineIndex, allowingReadAccessTo: offlineIndex.deletingLastPathComponent())
+        }
+        scheduleRemoteRetry()
+    }
     private func presentEndpointAlert() {
         let alert = UIAlertController(title: "连接 HumanAgent 节点", message: "输入 Tailscale 或局域网节点地址", preferredStyle: .alert)
         alert.addTextField { tf in
