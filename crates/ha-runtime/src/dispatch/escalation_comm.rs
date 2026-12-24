@@ -139,6 +139,7 @@ pub(super) fn op_swarm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             let action = ha_operators::fsm::evaluate_swarm_send_task_admission(
                 ctx.holder,
                 ctx.task_id,
+                ctx.snap.policy_subagent_role().is_some(),
                 &existing.snapshot,
                 delivery_mode.as_deref(),
                 !msg.trim().is_empty(),
@@ -404,29 +405,15 @@ pub(super) fn op_comm_send(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let auto_fix = ctx.args.bool_or("autoFix", false);
         let wake = ctx.args.bool_or("wake", ctx.call.name == "swarm.send");
         let target_role = ha_types::ConsoleAgentRole::from_agent_key(to);
-        if target_role == ha_types::ConsoleAgentRole::Ceo
-            && !ha_types::is_global_project(caller_proj)
-            && (ctx.snap.policy_subagent_role().is_some()
-                || !ha_operators::fsm::lookup_scope_visibility(caller_role).can_submit_to_ceo)
-        {
-            let explicit_key = if !caller_proj.is_empty() {
-                ha_types::default_explicit_agent_for_project(caller_proj)
-            } else {
-                "本项目显式 Agent".to_string()
-            };
-            return err_outcome(
-                AgentErrorCode::CrossProjectAccessDenied,
-                &format!(
-                    "CEO 升级边界红线：内部子 Agent / 隐式 Agent（{}）禁止跨过本项目显式 Agent（{explicit_key}）直接向 global:ceo 发消息。",
-                    ctx.holder
-                ),
-            );
-        }
-        let route_rule = ha_operators::fsm::evaluate_comm_send_route_with_caller(
-            is_cross_proj,
-            caller_role,
-            target_role,
-            auto_fix,
+        let route_rule = ha_operators::fsm::evaluate_comm_send_route(
+            ha_operators::fsm::CommSendRouteFacts {
+                is_cross_project: is_cross_proj,
+                caller_role,
+                target_role,
+                auto_fix,
+                caller_is_subagent: ctx.snap.policy_subagent_role().is_some(),
+                caller_project_is_global: ha_types::is_global_project(caller_proj),
+            },
         );
         if route_rule.disposition
             == ha_operators::fsm::CommSendTargetDisposition::DenyNonExplicitToCeo

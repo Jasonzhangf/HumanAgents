@@ -659,3 +659,77 @@ pub fn parse_patrol_script_output(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PatrolScopeAdmissionDecision {
+    Allow,
+    DenyCrossProjectTimer,
+    DenyGlobalPatrolSingleton,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PatrolScopeAdmissionRule {
+    pub can_manage_global_workspace: Option<bool>,
+    pub requested_non_caller_project: Option<bool>,
+    pub decision: PatrolScopeAdmissionDecision,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PatrolScopeAdmissionFacts {
+    pub can_manage_global_workspace: bool,
+    /// `Some(bool)` for timer.schedule (recurring) where a `projectId` argument may be present;
+    /// `None` for global singleton patrol operations that ignore caller project scope.
+    pub requested_non_caller_project: Option<bool>,
+}
+
+/// @table:decisions module=patrol_op object=PatrolScopeAdmission
+pub const PATROL_SCOPE_ADMISSION_TABLE: &[PatrolScopeAdmissionRule] = &[
+    PatrolScopeAdmissionRule {
+        can_manage_global_workspace: Some(true),
+        requested_non_caller_project: None,
+        decision: PatrolScopeAdmissionDecision::Allow,
+    },
+    PatrolScopeAdmissionRule {
+        can_manage_global_workspace: Some(false),
+        requested_non_caller_project: Some(true),
+        decision: PatrolScopeAdmissionDecision::DenyCrossProjectTimer,
+    },
+    PatrolScopeAdmissionRule {
+        can_manage_global_workspace: Some(false),
+        requested_non_caller_project: Some(false),
+        decision: PatrolScopeAdmissionDecision::Allow,
+    },
+    PatrolScopeAdmissionRule {
+        can_manage_global_workspace: Some(false),
+        requested_non_caller_project: None,
+        decision: PatrolScopeAdmissionDecision::DenyGlobalPatrolSingleton,
+    },
+];
+
+pub fn evaluate_patrol_scope_admission(
+    facts: PatrolScopeAdmissionFacts,
+) -> PatrolScopeAdmissionDecision {
+    let PatrolScopeAdmissionFacts {
+        can_manage_global_workspace,
+        requested_non_caller_project,
+    } = facts;
+    appsdk_table_engine::decide(
+        &(PATROL_SCOPE_ADMISSION_TABLE).iter().collect::<Vec<_>>(),
+        appsdk_table_engine::Mode::Ordered,
+        |__r| {
+            let r = *__r;
+            {
+                r.can_manage_global_workspace
+                    .is_none_or(|v| v == can_manage_global_workspace)
+                    && r.requested_non_caller_project
+                        .is_none_or(|v| Some(v) == requested_non_caller_project)
+            }
+        },
+        |__r| Ok(*__r),
+    )
+    .ok()
+    .and_then(|__v| __v.into_iter().next())
+    .expect("PATROL_SCOPE_ADMISSION_TABLE covers every PatrolScopeAdmissionFacts combination")
+    .decision
+}
+

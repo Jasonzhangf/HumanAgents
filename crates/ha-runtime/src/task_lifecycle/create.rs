@@ -638,20 +638,6 @@ impl KernelRuntime {
                     let mut st = self.write_state();
                     if let Some(ref pid) = input.parent_task_id {
                         if let Some(parent) = st.tasks.get(pid) {
-                            if parent.archived
-                                || parent.stage == Some(ha_types::TaskStage::Closed)
-                                || parent.status.is_terminal()
-                            {
-                                return Err(KernelError::Invalid(
-                                    ha_operators::fsm::format_agent_error(
-                                        ha_operators::fsm::AgentErrorCode::TaskTerminalMutationForbidden,
-                                        &format!(
-                                            "父任务 {pid} 已终态/关闭（status={:?}），拒绝派生新子任务",
-                                            parent.status
-                                        ),
-                                    ),
-                                ));
-                            }
                             if input.parent_branch_epoch.is_none() {
                                 input.parent_branch_epoch = Some(parent.branch_epoch);
                             }

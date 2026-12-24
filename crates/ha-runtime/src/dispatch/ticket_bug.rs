@@ -62,11 +62,25 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
         let caller_proj_early = ha_types::project_id_from_agent_key(ctx.holder).to_string();
         let caller_role_early = ha_types::ConsoleAgentRole::from_agent_key(ctx.holder);
         let effective_desc = ctx.args.str_or("description", "").to_string();
-        if !ha_types::is_global_project(&caller_proj_early)
-            && ha_types::is_global_project(&target_proj)
-            && (ctx.snap.policy_subagent_role().is_some()
-                || !ha_operators::fsm::lookup_scope_visibility(caller_role_early)
-                    .can_submit_to_ceo)
+        let caller_is_subagent = ctx.snap.policy_subagent_role().is_some();
+        let caller_project_is_global = ha_types::is_global_project(&caller_proj_early);
+        let target_is_global = ha_types::is_global_project(&target_proj);
+        let ceo_route = ha_operators::fsm::evaluate_comm_send_route(
+            ha_operators::fsm::CommSendRouteFacts {
+                is_cross_project: target_proj != caller_proj_early,
+                caller_role: caller_role_early,
+                target_role: if target_is_global {
+                    ha_types::ConsoleAgentRole::Ceo
+                } else {
+                    ha_types::ConsoleAgentRole::Explicit
+                },
+                auto_fix: false,
+                caller_is_subagent,
+                caller_project_is_global,
+            },
+        );
+        if ceo_route.disposition
+            == ha_operators::fsm::CommSendTargetDisposition::DenyNonExplicitToCeo
         {
             let explicit_key = ha_types::default_explicit_agent_for_project(&caller_proj_early);
             return err_outcome(
@@ -81,9 +95,18 @@ pub(super) fn op_ticket_create(ctx: KernelToolCtx<'_>) -> BoxToolFuture<'_> {
             let target_proj_early = ha_types::project_id_from_agent_key(req_assignee);
             let is_cross_proj =
                 !target_proj_early.is_empty() && target_proj_early != caller_proj_early;
-            if is_cross_proj
-                && !ha_operators::fsm::lookup_role_policy_for_key(req_assignee, None, false)
-                    .external_inbound_allowed
+            let assignee_route = ha_operators::fsm::evaluate_comm_send_route(
+                ha_operators::fsm::CommSendRouteFacts {
+                    is_cross_project: is_cross_proj,
+                    caller_role: caller_role_early,
+                    target_role: ha_types::ConsoleAgentRole::from_agent_key(req_assignee),
+                    auto_fix: false,
+                    caller_is_subagent,
+                    caller_project_is_global,
+                },
+            );
+            if assignee_route.disposition
+                == ha_operators::fsm::CommSendTargetDisposition::DenyCrossProjectImplicit
             {
                 let explicit_key =
                     ha_types::default_explicit_agent_for_project(target_proj_early);

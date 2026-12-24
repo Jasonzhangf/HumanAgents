@@ -644,7 +644,12 @@ impl KernelRuntime {
                                         "closedAfterParentConsumedDelivery": delivery_event_id,
                                     }),
                                 );
-                                let _ = self.wake_dependency_dependents(&snap.task_id);
+                                if let Err(err) = self.wake_dependency_dependents(&snap.task_id) {
+                                    eprintln!(
+                                        "[ha-runtime][wake] wake_dependency_dependents(tid={}) failed: {err}",
+                                        snap.task_id
+                                    );
+                                }
                                 self.flush_parent_coalesced_wake_if_last_child(pid);
                                 woken = true;
                             }
