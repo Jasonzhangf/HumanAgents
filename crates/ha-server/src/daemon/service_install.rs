@@ -550,15 +550,40 @@ pub fn reconcile_auto_permissions(data_root: &Path) -> Value {
 
 pub fn trigger_daemon_self_restart() -> Value {
     if cfg!(target_os = "macos") {
+        // When running as a launchd LaunchAgent (KeepAlive=true), a clean self-exit is the
+        // most reliable restart path: launchd re-launches the already-applied release without
+        // a `launchctl kickstart` child that can race with its own job teardown.
+        let under_launchd = std::env::var("XPC_SERVICE_NAME")
+            .ok()
+            .is_some_and(|v| v.trim() == LAUNCHD_LABEL);
+        if under_launchd {
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                std::process::exit(0);
+            });
+            return json!({
+                "ok": true,
+                "restarting": true,
+                "platform": "macos-launchd-keepalive-exit"
+            });
+        }
         let uid = current_uid();
         let target = format!("gui/{uid}/{LAUNCHD_LABEL}");
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(120));
-            if let Err(err) = Command::new("launchctl")
+            match Command::new("launchctl")
                 .args(["kickstart", "-k", &target])
                 .output()
             {
-                eprintln!("[ha-server][daemon] launchctl kickstart -k {target} failed: {err}");
+                Ok(out) if out.status.success() => {}
+                Ok(out) => eprintln!(
+                    "[ha-server][daemon] launchctl kickstart -k {target} exited {}: {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
+                Err(err) => {
+                    eprintln!("[ha-server][daemon] launchctl kickstart -k {target} failed: {err}")
+                }
             }
         });
         return json!({ "ok": true, "restarting": true, "platform": "macos-launchd" });
