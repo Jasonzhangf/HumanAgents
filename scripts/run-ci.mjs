@@ -231,7 +231,7 @@ export const FILE_RULES = [
   { when: { file: 'Cargo.lock' }, plan: ['rust', 'gates'] },
   ...Object.entries(CRATE_REVERSE_DEPS).map(([name, crates]) => ({
     when: { root: 'crates', module: name },
-    plan: ['gates', ...crates, ...(name === 'ha-ui' ? ['uiDesign', 'uiV2E2E'] : [])],
+    plan: ['gates', ...crates, ...(name === 'ha-ui' ? ['uiDesign', 'uiV2E2E'] : []), ...(['ha-operators', 'ha-runtime', 'ha-server'].includes(name) ? ['verifySelfProof'] : [])],
   })),
   { when: { root: 'crates' }, plan: ['rust', 'gates'] },
   { when: { directory: 'docs/ui' }, plan: ['ui', 'uiBehavior', 'uiDesign', 'uiV2E2E', 'gates'] },

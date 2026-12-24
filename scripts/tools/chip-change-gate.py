@@ -484,6 +484,23 @@ def cmd_check(args: argparse.Namespace) -> int:
         )
         return 2
 
+    receipt_rel = normalize_rel(root, str(args.receipt))
+    if (args.range or args.staged) and receipt_rel not in changed:
+        sys.stderr.write(
+            json.dumps(
+                {
+                    "ok": False,
+                    "error": "RECEIPT_NOT_IN_CHANGE",
+                    "receipt": receipt_rel,
+                    "detail": "the receipt must be added or updated in the same candidate change that touches chip/table files",
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
+        return 2
+
     receipt = load_receipt(Path(args.receipt).resolve())
     if receipt.get("phase") != "verified_green":
         sys.stderr.write(
