@@ -75,173 +75,91 @@ pub fn is_task_runtime_actively_working(
 pub struct SpaceProjectHeaderStateRule {
     pub has_alert: bool,
     pub has_working: bool,
-    pub is_expanded: bool,
+    pub has_waiting: bool,
     pub priority_rank: u8,
     pub dot_cls: &'static str,
     pub state_cls: &'static str,
-    pub show_running_count: bool,
     pub static_label: &'static str,
 }
 
 // @table:decisions object=SpaceProjectHeaderState module=task_fsm_gate_op
 pub const SPACE_PROJECT_HEADER_STATE_TABLE: &[SpaceProjectHeaderStateRule] = &[
-    SpaceProjectHeaderStateRule {
-        has_alert: true,
-        has_working: false,
-        is_expanded: false,
-        priority_rank: 0,
-        dot_cls: "alert",
-        state_cls: " is-alert",
-        show_running_count: false,
-        static_label: "待确认",
-    },
-    SpaceProjectHeaderStateRule {
-        has_alert: true,
-        has_working: false,
-        is_expanded: true,
-        priority_rank: 0,
-        dot_cls: "alert",
-        state_cls: " is-alert",
-        show_running_count: false,
-        static_label: "待确认",
-    },
-    SpaceProjectHeaderStateRule {
-        has_alert: true,
-        has_working: true,
-        is_expanded: false,
-        priority_rank: 0,
-        dot_cls: "alert",
-        state_cls: " is-alert",
-        show_running_count: false,
-        static_label: "待确认",
-    },
-    SpaceProjectHeaderStateRule {
-        has_alert: true,
-        has_working: true,
-        is_expanded: true,
-        priority_rank: 0,
-        dot_cls: "alert",
-        state_cls: " is-alert",
-        show_running_count: false,
-        static_label: "待确认",
-    },
-    SpaceProjectHeaderStateRule {
-        has_alert: false,
-        has_working: true,
-        is_expanded: true,
-        priority_rank: 1,
-        dot_cls: "live",
-        state_cls: "",
-        show_running_count: false,
-        static_label: "",
-    },
-    SpaceProjectHeaderStateRule {
-        has_alert: false,
-        has_working: true,
-        is_expanded: false,
-        priority_rank: 1,
-        dot_cls: "live",
-        state_cls: " is-live",
-        show_running_count: true,
-        static_label: "",
-    },
-    SpaceProjectHeaderStateRule {
-        has_alert: false,
-        has_working: false,
-        is_expanded: false,
-        priority_rank: 2,
-        dot_cls: "idle",
-        state_cls: "",
-        show_running_count: false,
-        static_label: "空闲",
-    },
-    SpaceProjectHeaderStateRule {
-        has_alert: false,
-        has_working: false,
-        is_expanded: true,
-        priority_rank: 2,
-        dot_cls: "idle",
-        state_cls: "",
-        show_running_count: false,
-        static_label: "空闲",
-    },
+    SpaceProjectHeaderStateRule { has_alert: true,  has_working: false, has_waiting: false, priority_rank: 0, dot_cls: "alert", state_cls: " is-alert", static_label: "待确认" },
+    SpaceProjectHeaderStateRule { has_alert: true,  has_working: false, has_waiting: true,  priority_rank: 0, dot_cls: "alert", state_cls: " is-alert", static_label: "待确认" },
+    SpaceProjectHeaderStateRule { has_alert: true,  has_working: true,  has_waiting: false, priority_rank: 0, dot_cls: "alert", state_cls: " is-alert", static_label: "待确认" },
+    SpaceProjectHeaderStateRule { has_alert: true,  has_working: true,  has_waiting: true,  priority_rank: 0, dot_cls: "alert", state_cls: " is-alert", static_label: "待确认" },
+    SpaceProjectHeaderStateRule { has_alert: false, has_working: true,  has_waiting: false, priority_rank: 1, dot_cls: "live",  state_cls: " is-live",  static_label: "运行中" },
+    SpaceProjectHeaderStateRule { has_alert: false, has_working: true,  has_waiting: true,  priority_rank: 1, dot_cls: "live",  state_cls: " is-live",  static_label: "运行中" },
+    SpaceProjectHeaderStateRule { has_alert: false, has_working: false, has_waiting: true,  priority_rank: 2, dot_cls: "wait",  state_cls: " is-wait",  static_label: "等待中" },
+    SpaceProjectHeaderStateRule { has_alert: false, has_working: false, has_waiting: false, priority_rank: 3, dot_cls: "idle",  state_cls: "",           static_label: "空闲" },
 ];
 
 pub fn resolve_space_project_header_state(
     has_alert: bool,
     working_count: usize,
-    is_expanded: bool,
+    waiting_count: usize,
 ) -> (u8, &'static str, &'static str, String) {
     let has_working = working_count > 0;
+    let has_waiting = waiting_count > 0;
     let rule = appsdk_table_engine::find_rule(SPACE_PROJECT_HEADER_STATE_TABLE, |r| {
-        r.has_alert == has_alert && r.has_working == has_working && r.is_expanded == is_expanded
+        r.has_alert == has_alert && r.has_working == has_working && r.has_waiting == has_waiting
     })
     .ok()
     .flatten();
     match rule {
-        Some(r) if r.show_running_count => (
-            r.priority_rank,
-            r.dot_cls,
-            r.state_cls,
-            format!("{working_count} 运行"),
-        ),
-        Some(r) => (
-            r.priority_rank,
-            r.dot_cls,
-            r.state_cls,
-            r.static_label.to_string(),
-        ),
-        None => (2, "idle", "", "空闲".to_string()),
+        Some(r) => {
+            let label = if r.has_alert {
+                r.static_label.to_string()
+            } else if r.has_working {
+                format!("运行 {working_count}")
+            } else if r.has_waiting {
+                format!("等待 {waiting_count}")
+            } else {
+                r.static_label.to_string()
+            };
+            (r.priority_rank, r.dot_cls, r.state_cls, label)
+        }
+        None => (3, "idle", "", "空闲".to_string()),
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpaceRoleHeaderStateRule {
-    pub has_child_rows: bool,
-    pub is_current: bool,
-    pub slot_busy: bool,
     pub has_direct_alert: bool,
+    pub is_working: bool,
+    pub has_waiting: bool,
     pub edge_cls: &'static str,
+    pub dot_cls: &'static str,
     pub state_cls: &'static str,
     pub label: &'static str,
 }
 
 // @table:decisions object=SpaceRoleHeaderState module=task_fsm_gate_op
 pub const SPACE_ROLE_HEADER_STATE_TABLE: &[SpaceRoleHeaderStateRule] = &[
-    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: true,  slot_busy: false, has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",          label: "当前"   },
-    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: true,  slot_busy: false, has_direct_alert: true,  edge_cls: "edge-done",  state_cls: "",          label: "当前"   },
-    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: true,  slot_busy: true,  has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",          label: "当前"   },
-    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: true,  slot_busy: true,  has_direct_alert: true,  edge_cls: "edge-done",  state_cls: "",          label: "当前"   },
-    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: false, slot_busy: false, has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",          label: ""       },
-    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: false, slot_busy: false, has_direct_alert: true,  edge_cls: "edge-done",  state_cls: "",          label: ""       },
-    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: false, slot_busy: true,  has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",          label: ""       },
-    SpaceRoleHeaderStateRule { has_child_rows: true,  is_current: false, slot_busy: true,  has_direct_alert: true,  edge_cls: "edge-done",  state_cls: "",          label: ""       },
-    SpaceRoleHeaderStateRule { has_child_rows: false, is_current: false, slot_busy: false, has_direct_alert: true,  edge_cls: "edge-alert", state_cls: " is-alert", label: "待确认" },
-    SpaceRoleHeaderStateRule { has_child_rows: false, is_current: false, slot_busy: true,  has_direct_alert: true,  edge_cls: "edge-alert", state_cls: " is-alert", label: "待确认" },
-    SpaceRoleHeaderStateRule { has_child_rows: false, is_current: true,  slot_busy: false, has_direct_alert: true,  edge_cls: "edge-alert", state_cls: " is-alert", label: "待确认" },
-    SpaceRoleHeaderStateRule { has_child_rows: false, is_current: true,  slot_busy: true,  has_direct_alert: true,  edge_cls: "edge-alert", state_cls: " is-alert", label: "待确认" },
-    SpaceRoleHeaderStateRule { has_child_rows: false, is_current: false, slot_busy: true,  has_direct_alert: false, edge_cls: "edge-live",  state_cls: " is-live",  label: "运行中" },
-    SpaceRoleHeaderStateRule { has_child_rows: false, is_current: true,  slot_busy: true,  has_direct_alert: false, edge_cls: "edge-live",  state_cls: " is-live",  label: "运行中" },
-    SpaceRoleHeaderStateRule { has_child_rows: false, is_current: true,  slot_busy: false, has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",          label: "当前"   },
-    SpaceRoleHeaderStateRule { has_child_rows: false, is_current: false, slot_busy: false, has_direct_alert: false, edge_cls: "edge-done",  state_cls: "",          label: "空闲"   },
+    SpaceRoleHeaderStateRule { has_direct_alert: true,  is_working: false, has_waiting: false, edge_cls: "edge-alert", dot_cls: "alert", state_cls: " is-alert", label: "待确认" },
+    SpaceRoleHeaderStateRule { has_direct_alert: true,  is_working: false, has_waiting: true,  edge_cls: "edge-alert", dot_cls: "alert", state_cls: " is-alert", label: "待确认" },
+    SpaceRoleHeaderStateRule { has_direct_alert: true,  is_working: true,  has_waiting: false, edge_cls: "edge-alert", dot_cls: "alert", state_cls: " is-alert", label: "待确认" },
+    SpaceRoleHeaderStateRule { has_direct_alert: true,  is_working: true,  has_waiting: true,  edge_cls: "edge-alert", dot_cls: "alert", state_cls: " is-alert", label: "待确认" },
+    SpaceRoleHeaderStateRule { has_direct_alert: false, is_working: true,  has_waiting: false, edge_cls: "edge-live",  dot_cls: "live",  state_cls: " is-live",  label: "运行中" },
+    SpaceRoleHeaderStateRule { has_direct_alert: false, is_working: true,  has_waiting: true,  edge_cls: "edge-live",  dot_cls: "live",  state_cls: " is-live",  label: "运行中" },
+    SpaceRoleHeaderStateRule { has_direct_alert: false, is_working: false, has_waiting: true,  edge_cls: "edge-wait",  dot_cls: "wait",  state_cls: " is-wait",  label: "等待中" },
+    SpaceRoleHeaderStateRule { has_direct_alert: false, is_working: false, has_waiting: false, edge_cls: "edge-done",  dot_cls: "idle",  state_cls: "",           label: "空闲" },
 ];
 
 pub fn resolve_space_role_header_state(
-    has_child_rows: bool,
-    is_current: bool,
-    slot_busy: bool,
     has_direct_alert: bool,
-) -> (&'static str, &'static str, &'static str) {
+    is_working: bool,
+    has_waiting: bool,
+) -> (&'static str, &'static str, &'static str, &'static str) {
     appsdk_table_engine::find_rule(SPACE_ROLE_HEADER_STATE_TABLE, |r| {
-        r.has_child_rows == has_child_rows
-            && r.is_current == is_current
-            && r.slot_busy == slot_busy
-            && r.has_direct_alert == has_direct_alert
+        r.has_direct_alert == has_direct_alert
+            && r.is_working == is_working
+            && r.has_waiting == has_waiting
     })
     .ok()
     .flatten()
-    .map(|r| (r.edge_cls, r.state_cls, r.label))
-    .unwrap_or(("edge-done", "", "空闲"))
+    .map(|r| (r.edge_cls, r.dot_cls, r.state_cls, r.label))
+    .unwrap_or(("edge-done", "idle", "", "空闲"))
 }
 
 /// Backwards-compatible UI name for the shared `BoardLane` enum.
@@ -284,6 +202,8 @@ pub fn task_effective_edge_css_class(
         TaskTimelineBucket::Active => {
             if is_task_runtime_actively_working(snap, runtime_status) {
                 "edge-live"
+            } else if matches!(runtime_status, Some(AgentRuntimeStatus::Offline)) {
+                "edge-done"
             } else {
                 "edge-wait"
             }
@@ -305,6 +225,8 @@ pub fn task_effective_dot_css_class(
         TaskTimelineBucket::Active => {
             if is_task_runtime_actively_working(snap, runtime_status) {
                 "live"
+            } else if matches!(runtime_status, Some(AgentRuntimeStatus::Offline)) {
+                "idle"
             } else {
                 "wait"
             }
@@ -449,6 +371,32 @@ mod tests {
             }]);
         }
         serde_json::from_value(val).unwrap()
+    }
+
+    #[test]
+    fn project_and_role_status_show_running_waiting_idle_distinctly() {
+        let (priority, dot_cls, state_cls, label) = resolve_space_project_header_state(false, 0, 3);
+        assert_eq!((priority, dot_cls, state_cls, label.as_str()), (2, "wait", " is-wait", "等待 3"));
+        let (priority, dot_cls, state_cls, label) = resolve_space_project_header_state(false, 2, 1);
+        assert_eq!((priority, dot_cls, state_cls, label.as_str()), (1, "live", " is-live", "运行 2"));
+        let (priority, dot_cls, state_cls, label) = resolve_space_project_header_state(false, 0, 0);
+        assert_eq!((priority, dot_cls, state_cls, label.as_str()), (3, "idle", "", "空闲"));
+        assert_eq!(
+            resolve_space_role_header_state(false, true, false),
+            ("edge-live", "live", " is-live", "运行中")
+        );
+        assert_eq!(
+            resolve_space_role_header_state(false, false, true),
+            ("edge-wait", "wait", " is-wait", "等待中")
+        );
+        assert_eq!(
+            resolve_space_role_header_state(false, false, false),
+            ("edge-done", "idle", "", "空闲")
+        );
+        let running = sample_task("running", false, false);
+        assert_eq!(task_effective_dot_css_class(&running, Some(AgentRuntimeStatus::Idle)), "wait");
+        assert_eq!(task_effective_dot_css_class(&running, Some(AgentRuntimeStatus::Offline)), "idle");
+        assert_eq!(task_effective_edge_css_class(&running, Some(AgentRuntimeStatus::Offline)), "edge-done");
     }
 
     #[test]

@@ -247,7 +247,11 @@ fn build_live_task_tree_level(
         let state_mod = mux::mux2(
             dot_cls == "live",
             " is-live",
-            mux::mux2(dot_cls == "alert", " is-alert", ""),
+            mux::mux2(
+                dot_cls == "alert",
+                " is-alert",
+                mux::mux2(dot_cls == "wait", " is-wait", ""),
+            ),
         );
         let status_lbl = escape_html(task_effective_status_short_label(snap, rt));
         let ask_q = snap

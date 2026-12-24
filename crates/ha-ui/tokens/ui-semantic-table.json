@@ -84,7 +84,7 @@
     "running": "status-success",
     "succeeded": "status-success",
     "warning": "status-warning",
-    "waiting": "status-waiting",
+    "waiting": "status-warning",
     "approval": "status-waiting",
     "attention": "status-waiting",
     "failed": "status-danger",

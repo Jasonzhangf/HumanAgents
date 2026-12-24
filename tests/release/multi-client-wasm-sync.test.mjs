@@ -761,7 +761,7 @@ test('UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 
   assert.ok(detailC3.includes('router-network') && !stripHtmlTags(detailC3).includes('proj-43ed7fd5'), 'Task Detail must show router-network and hide proj-43ed7fd5 in visible text');
 });
 
-test('shipped docs/ui/v2/ha_ui.wasm renders 运行中 strictly on genuinely working runtimes (not category headers or waiting/idle tasks)', async () => {
+test('shipped docs/ui/v2/ha_ui.wasm renders 运行中 only on genuinely working role headers and tasks while waiting/idle stay distinct', async () => {
   const wasmBytes = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'ha_ui.wasm'));
   const { instance } = await WebAssembly.instantiate(wasmBytes, {});
   const ex = instance.exports;
@@ -845,7 +845,9 @@ test('shipped docs/ui/v2/ha_ui.wasm renders 运行中 strictly on genuinely work
 
   const c2 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c2' }).payload.html;
   const runningCount = (c2.match(/运行中/g) || []).length;
-  assert.equal(runningCount, 1, `Expected only the 1 working Worker row to show 运行中, got ${runningCount}`);
+  assert.equal(runningCount, 2, `Expected only the busy implicit role header and working Worker row to show 运行中, got ${runningCount}`);
+  assert.ok((c2.match(/等待中/g) || []).length >= 2, 'waiting tasks must be labeled 等待中');
+  assert.ok(c2.includes('空闲'), 'idle roles must be labeled 空闲');
 });
 
 test('docs/ui/v2 host shell enforces non-starving throttle, programmatic scroll guard, auto-follow, lazy load, and compact card CSS without blue tokens', () => {
