@@ -2180,7 +2180,7 @@ pub const HTTP_UI_OP_CONTRACT_TABLE: &[HttpUiOpContractRow] = &[
             opt("autoDispatchCooldownSecs", Int, ""),
         ],
     ),
-    http_op("project.delete", "human_ui_only", &[]),
+    http_op("project.delete", "human_ui_only", &[opt("force", Bool, "")]),
     http_op(
         "bug.create",
         "human_ui_only",

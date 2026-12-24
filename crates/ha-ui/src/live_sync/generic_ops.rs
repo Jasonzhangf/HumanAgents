@@ -846,6 +846,7 @@ pub fn on_generic_backend_op(
     });
     when(resource == "project" && op == "delete", || {
         store.projects.retain(|p| p.id != target_id);
+        let extra = mux2_lazy(arg1 == "force", || "\"force\":true", || "");
         notify_push_op(
             store,
             format!("已从工作区移除项目 `{target_id}`"),
@@ -853,7 +854,7 @@ pub fn on_generic_backend_op(
             "project",
             target_id,
             "delete",
-            "",
+            extra,
         );
     });
     when(resource == "bug" && op == "create", || {

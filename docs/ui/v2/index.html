@@ -1254,6 +1254,7 @@
         const p1 = ds.bop.indexOf(':');
         const p2 = ds.bop.lastIndexOf(':');
         if (p1 > 0 && p2 > p1) {
+          if (ds.bopConfirm && !window.confirm(ds.bopConfirm)) return;
           blurDrawerInputOnUserCommit();
           return void dispatchAction({
             act: 'backend_op',
@@ -1268,6 +1269,17 @@
       }
       if (ds.bopForm) {
         const f = ds.bopForm;
+        if (f.startsWith('sidebar-proj-update:')) {
+          const pid = f.slice('sidebar-proj-update:'.length);
+          const menu = btn.closest('.proj-action-menu');
+          const nameEl = menu && menu.querySelector('[data-proj-field="name"]');
+          const cwdEl = menu && menu.querySelector('[data-proj-field="cwd"]');
+          const nextName = nameEl ? nameEl.value.trim() : '';
+          const nextCwd = cwdEl ? cwdEl.value.trim() : '';
+          if (!pid || (!nextName && !nextCwd)) return;
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'update_project', project_id: pid, name: nextName, cwd: nextCwd });
+        }
         if (f === 'bug-create') {
           const title = valOf('input-bug-title');
           if (!title) return;

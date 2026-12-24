@@ -526,15 +526,52 @@ impl KernelRuntime {
     }
 
     pub fn delete_project(&self, proj_id: &str) -> Result<(), KernelError> {
-        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let st = self.state.read().unwrap_or_else(|e| e.into_inner());
         let has_live = st.tasks.values().any(|t| {
             !t.archived && t.status.is_live() && t.project_id.as_deref() == Some(proj_id)
         });
+        drop(st);
         if has_live {
             return Err(KernelError::Invalid(format!(
-                "项目 {proj_id} 下仍有活跃/等待中的任务，请先停止或关闭后再删除"
+                "项目 {proj_id} 下仍有活跃/等待中的任务，请先停止或选择强制删除"
             )));
         }
+        self.delete_project_unchecked(proj_id, false)
+    }
+
+    pub async fn delete_project_with_force(
+        self: &Arc<Self>,
+        proj_id: &str,
+        force: bool,
+    ) -> Result<(), KernelError> {
+        let live_task_ids: Vec<String> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .values()
+                .filter(|t| {
+                    !t.archived && t.status.is_live() && t.project_id.as_deref() == Some(proj_id)
+                })
+                .map(|t| t.task_id.clone())
+                .collect()
+        };
+        if !live_task_ids.is_empty() && !force {
+            return Err(KernelError::Invalid(format!(
+                "项目 {proj_id} 下仍有 {} 个活跃/等待中的任务，请先停止或选择强制删除",
+                live_task_ids.len()
+            )));
+        }
+        if force {
+            for tid in live_task_ids {
+                if let Err(err) = self.stop_task(&tid, "project_deleted").await {
+                    eprintln!("force delete project {proj_id}: stop_task({tid}) failed: {err}");
+                }
+            }
+        }
+        self.delete_project_unchecked(proj_id, force)
+    }
+
+    fn delete_project_unchecked(&self, proj_id: &str, forced: bool) -> Result<(), KernelError> {
+        let mut st = self.state.write().unwrap_or_else(|e| e.into_inner());
         let before_g = st.workspaces.global_projects.len();
         st.workspaces.global_projects.retain(|p| p.id != proj_id);
         let mut removed = st.workspaces.global_projects.len() != before_g;
@@ -554,6 +591,10 @@ impl KernelRuntime {
         let ws_snap = st.workspaces.clone();
         drop(st);
         save_workspaces(&self.config.data_root, &ws_snap);
+        self.broadcast_update(
+            "workspaces.updated",
+            serde_json::json!({ "projectId": proj_id, "deleted": true, "forced": forced }),
+        );
         Ok(())
     }
 

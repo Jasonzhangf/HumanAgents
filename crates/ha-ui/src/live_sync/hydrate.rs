@@ -698,10 +698,16 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .unwrap_or("");
-                let clean_proj_name = raw_proj_name
-                    .strip_suffix("项目")
-                    .map(str::trim)
-                    .unwrap_or(raw_proj_name);
+                let name_locked = p
+                    .get("nameLocked")
+                    .or_else(|| p.get("name_locked"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let clean_proj_name = mux2_lazy(
+                    name_locked,
+                    || raw_proj_name.to_string(),
+                    || raw_proj_name.strip_suffix("项目").map(str::trim).unwrap_or(raw_proj_name).to_string(),
+                );
                 let cwd = p
                     .get("cwd")
                     .and_then(Value::as_str)
@@ -731,7 +737,7 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
                 );
                 let rest_label = mux2_lazy(
                     !clean_proj_name.is_empty(),
-                    || clean_proj_name.to_string(),
+                    || clean_proj_name.clone(),
                     || {
                         mux2_lazy(
                             !ws_name.is_empty(),
@@ -746,7 +752,7 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
                         )
                     },
                 );
-                let name = mux2_lazy(idx == 0, || first_label, || rest_label);
+                let name = mux2_lazy(idx == 0 && !name_locked, || first_label, || rest_label);
                 let paused = p.get("paused").and_then(Value::as_bool).unwrap_or(false);
                 let high_concurrency = p
                     .get("highConcurrency")
@@ -815,10 +821,16 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .unwrap_or("");
-            let clean_proj_name = raw_proj_name
-                .strip_suffix("项目")
-                .map(str::trim)
-                .unwrap_or(raw_proj_name);
+            let name_locked = p
+                .get("nameLocked")
+                .or_else(|| p.get("name_locked"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let clean_proj_name = mux2_lazy(
+                name_locked,
+                || raw_proj_name.to_string(),
+                || raw_proj_name.strip_suffix("项目").map(str::trim).unwrap_or(raw_proj_name).to_string(),
+            );
             let cwd = p
                 .get("cwd")
                 .and_then(Value::as_str)
@@ -831,7 +843,7 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
                 .unwrap_or("");
             let name = mux2_lazy(
                 !clean_proj_name.is_empty(),
-                || clean_proj_name.to_string(),
+                || clean_proj_name.clone(),
                 || {
                     mux2_lazy(
                         !cwd_basename.is_empty(),

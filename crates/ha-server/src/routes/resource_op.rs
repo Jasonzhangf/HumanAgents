@@ -1632,13 +1632,17 @@ fn op_project_update((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
     )
 }
 
-fn op_project_delete((st, id, _body): ResourceOpCall) -> ResourceOpOutcome {
-    sync_ok(
-        st.runtime
-            .delete_project(&id)
-            .map(|()| json!({ "deleted": true, "id": id }))
-            .map_err(err_str),
-    )
+fn op_project_delete((st, id, body): ResourceOpCall) -> ResourceOpOutcome {
+    async_op(async move {
+        let force = body.get("force").and_then(Value::as_bool).unwrap_or(false);
+        let res = st
+            .runtime
+            .delete_project_with_force(&id, force)
+            .await
+            .map(|()| json!({ "deleted": true, "id": id, "forced": force }))
+            .map_err(err_str);
+        super::json_ok_or_bad_request(res)
+    })
 }
 
 fn op_bug_create_http((st, _id, body): ResourceOpCall) -> ResourceOpOutcome {
