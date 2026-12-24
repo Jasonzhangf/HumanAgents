@@ -41,9 +41,12 @@ test('release gate: Rust workspace crates and externalized prompts exist', () =>
   }
 });
 
-test('release gate: UI assets and entrypoint exist without legacy TS build artifacts', () => {
-  for (const rel of ['docs/ui/index.html', 'docs/ui/app.js', 'docs/ui/styles.css', 'docs/ui/api/client.js']) {
+test('release gate: V2 WASM UI assets exist and V1 handwritten UI remains ablated', () => {
+  for (const rel of ['docs/ui/v2/index.html', 'docs/ui/v2/styles.css', 'docs/ui/v2/ha_ui.wasm', 'docs/ui/v2/ui-version.json']) {
     assert.equal(fs.existsSync(path.join(ROOT, rel)), true, `missing UI asset: ${rel}`);
+  }
+  for (const dead of ['docs/ui/index.html', 'docs/ui/app.js', 'docs/ui/api', 'docs/ui/views', 'docs/ui/operators']) {
+    assert.equal(fs.existsSync(path.join(ROOT, dead)), false, `legacy V1 UI artifact must remain ablated: ${dead}`);
   }
   for (const dead of ['tsconfig.json', 'packages/kernel', 'packages/app', 'packages/code-intel', 'scripts/release-build.mjs']) {
     assert.equal(fs.existsSync(path.join(ROOT, dead)), false, `legacy TS artifact must remain ablated: ${dead}`);

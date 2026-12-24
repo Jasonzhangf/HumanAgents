@@ -96,16 +96,10 @@ test('the public CI selector never skips UI tests, table-engine scripts, or UI v
     'scripts/run-ci.mjs', '--dry-run', '--files', file,
   ], { encoding: 'utf8' });
 
-  const designTestOut = runDry('tests/ui/design-navigation-blackbox.mjs');
-  assert.doesNotMatch(designTestOut, /skipping\./);
-  assert.match(designTestOut, /test:ui:syntax/);
-  assert.match(designTestOut, /test:ui:behavior/);
-  assert.match(designTestOut, /test:ui:design/);
-
-  const uiBlackboxOut = runDry('tests/ui/fsm-op-table-blackbox.mjs');
-  assert.doesNotMatch(uiBlackboxOut, /skipping\./);
-  assert.match(uiBlackboxOut, /test:ui:syntax/);
-  assert.match(uiBlackboxOut, /test:ui:behavior/);
+  const uiTestOut = runDry('tests/ui/harmony-client-contract.mjs');
+  assert.doesNotMatch(uiTestOut, /skipping\./);
+  assert.match(uiTestOut, /test:ui:syntax/);
+  assert.match(uiTestOut, /test:ui:behavior/);
 
   const engineAdapterOut = runDry('scripts/table-engine.mjs');
   assert.doesNotMatch(engineAdapterOut, /skipping\./);
@@ -123,18 +117,11 @@ test('the public CI selector never skips UI tests, table-engine scripts, or UI v
   assert.doesNotMatch(chipFreezeGateOut, /skipping\./);
   assert.match(chipFreezeGateOut, /test:gates/);
 
-  const designViewOut = runDry('docs/ui/views/design-view.js');
-  assert.doesNotMatch(designViewOut, /skipping\./);
-  assert.match(designViewOut, /test:gates/);
-  assert.match(designViewOut, /test:ui:syntax/);
-  assert.match(designViewOut, /test:ui:behavior/);
-  assert.match(designViewOut, /test:ui:design/);
-
-  const uiOperatorOut = runDry('docs/ui/operators/op-table.js');
-  assert.doesNotMatch(uiOperatorOut, /skipping\./);
-  assert.match(uiOperatorOut, /test:gates/);
-  assert.match(uiOperatorOut, /test:ui:syntax/);
-  assert.match(uiOperatorOut, /test:ui:behavior/);
+  const uiV2Out = runDry('docs/ui/v2/styles.css');
+  assert.doesNotMatch(uiV2Out, /skipping\./);
+  assert.match(uiV2Out, /test:gates/);
+  assert.match(uiV2Out, /test:ui:syntax/);
+  assert.match(uiV2Out, /test:ui:behavior/);
 
   const appsdkConfigOut = runDry('.appsdk/project.json');
   assert.doesNotMatch(appsdkConfigOut, /skipping\./);
@@ -165,31 +152,31 @@ test('the public CI selector never skips UI tests, table-engine scripts, or UI v
   assert.match(docsOnlyOut, /no affected CI modules detected; skipping\./);
 });
 
-test('changing a UI view rule in FILE_RULES changes the real selector plan', () => {
-  const uiViewRule = FILE_RULES.find((rule) => rule.when.subdir === 'docs/ui/views');
-  assert.ok(uiViewRule, 'FILE_RULES must declare a docs/ui/views rule');
-  const originalPlan = uiViewRule.plan;
+test('changing a UI bundle rule in FILE_RULES changes the real selector plan', () => {
+  const uiRule = FILE_RULES.find((rule) => rule.when.directory === 'docs/ui');
+  assert.ok(uiRule, 'FILE_RULES must declare a docs/ui rule');
+  const originalPlan = uiRule.plan;
   const opts = { projectRoot: process.cwd() };
 
   try {
-    const names = planAffectedCi(['docs/ui/views/design-view.js'], opts).map((step) => step.name);
+    const names = planAffectedCi(['docs/ui/v2/styles.css'], opts).map((step) => step.name);
     assert.equal(names[0], 'quality-gates');
     assert.match(names[1], /^tableAudit:(strict|missing-tool)$/);
     assert.equal(names[2], 'chipDocsDrift');
     assert.equal(names[3], 'chipFreezeGate');
     assert.deepEqual(
       names.slice(4),
-      ['test:gates', 'test:ui:syntax', 'test:ui:behavior', 'test:ui:design'],
+      ['test:gates', 'test:ui:syntax', 'test:ui:behavior'],
     );
-    uiViewRule.plan = ['ui', 'gates'];
-    const narrowed = planAffectedCi(['docs/ui/views/design-view.js'], opts).map((step) => step.name);
+    uiRule.plan = ['ui', 'gates'];
+    const narrowed = planAffectedCi(['docs/ui/v2/styles.css'], opts).map((step) => step.name);
     assert.equal(narrowed[0], 'quality-gates');
     assert.match(narrowed[1], /^tableAudit:(strict|missing-tool)$/);
     assert.equal(narrowed[2], 'chipDocsDrift');
     assert.equal(narrowed[3], 'chipFreezeGate');
     assert.deepEqual(narrowed.slice(4), ['test:gates', 'test:ui:syntax']);
   } finally {
-    uiViewRule.plan = originalPlan;
+    uiRule.plan = originalPlan;
   }
 });
 

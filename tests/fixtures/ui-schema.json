@@ -939,7 +939,7 @@
       "httpUiOps": 122,
       "modelTools": 120,
       "operations": 238,
-      "permissions": 181,
+      "permissions": 179,
       "toolDisplay": 122
     },
     "events": [
@@ -2223,14 +2223,6 @@
       {
         "guard": "static_ui_public",
         "path": "/"
-      },
-      {
-        "guard": "static_ui_public",
-        "path": "/app.js"
-      },
-      {
-        "guard": "static_ui_public",
-        "path": "/styles.css"
       },
       {
         "guard": "static_ui_public",
@@ -13693,20 +13685,6 @@
         "effect": "allow",
         "guard": "static_ui_public",
         "target": "/"
-      },
-      {
-        "actor": "http_client",
-        "channel": "http_gateway",
-        "effect": "allow",
-        "guard": "static_ui_public",
-        "target": "/app.js"
-      },
-      {
-        "actor": "http_client",
-        "channel": "http_gateway",
-        "effect": "allow",
-        "guard": "static_ui_public",
-        "target": "/styles.css"
       },
       {
         "actor": "http_client",
