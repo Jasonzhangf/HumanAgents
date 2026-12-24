@@ -1,11 +1,13 @@
 ---
 name: memory-curation
-description: 记忆审计 Agent 的高价值抽象准入、Ontology 与用户习惯画像复盘、以及通过审批增量进化 Skill 规则的规范。
+description: "Offline Episodic-to-Semantic Memory Consolidator (CoALA Cognitive Architecture) for HumanAgent: high-value abstraction admission, Ontology Drift reporting, user preference review, and approval-gated Skill rule evolution."
 disable-model-invocation: false
 user-invocable: false
 ---
 
 # Memory Curation Skill
+
+> 架构语义：`CoALA Cognitive Architecture` 中的 `Offline Episodic-to-Semantic Memory Consolidator`（离线情景→语义记忆巩固器），负责从执行轨迹与门禁拒绝信号中提炼长期规则并上报 `Ontology Drift`（本体漂移）。
 
 ## 1. 统一目录结构（`~/.humanagent/`）
 - `~/.humanagent/memory/`：`user-preferences.md`、`global-memory.md`、`projects/*.md`、`pending.jsonl`、`stream/`。
@@ -20,7 +22,7 @@ user-invocable: false
 ## 3. 用户拒绝复盘（`[记忆偏好复盘]`）
 当收到 `[记忆偏好复盘]` 任务时，对比被拒绝提案、近期批准提案与用户会话记录，提炼筛选偏好规则并调用 `memory.propose_approval(scope="user_preference", ...)`。
 
-## 4. 通过审批增量进化 Skill 规则
+## 4. 通过审批增量进化 Skill 规则（`Docs-as-Code`）
 1. 从执行日志、门禁拒绝信号（`[派发门禁拒绝]` / `[验收门禁拒绝]`）与 Review 打回原因中，识别各角色常踩的猜测点或流程摩擦。
 2. 抽象为可执行规则（适用角色与阶段 / 明确动作与可选路径 / 消除的问题），调用：
    `memory.propose_approval(scope="erp_skill", targetSkill="<目标 Skill 名>", title="...", content="...")`
