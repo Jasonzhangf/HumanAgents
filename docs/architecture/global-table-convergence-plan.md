@@ -4,7 +4,7 @@
 
 ## 表规则的唯一求值边界
 
-HumanAgent 的唯一表裁决依赖为 AppSDK Table Engine v1。Rust crate 名为 `appsdk-table-engine`，默认导入名为 `appsdk_table_engine`；Cargo 来源为 `https://github.com/Jasonzhangf/routecodex.git`，固定 rev `ae45194cbfd7a55b6878e9078e9730a4e0630902`。非 Rust 消费者使用 `appsdk-table-engine` CLI。旧包名和旧 CLI 不作为兼容路径保留，禁止双轨求值。版本身份以 Cargo 声明为准，不以本机 checkout 推断。
+HumanAgent 的唯一表裁决依赖为 AppSDK Table Engine v1。Rust crate 名为 `appsdk-table-engine`，默认导入名为 `appsdk_table_engine`；Cargo 来源为 `https://github.com/Jasonzhangf/routecodex.git`，固定 rev `c1a255e95c34f57a87df61ed36e4897f766c4b09`。非 Rust 消费者使用 `appsdk-table-engine` CLI。旧包名和旧 CLI 不作为兼容路径保留，禁止双轨求值。版本身份以 Cargo 声明为准，不以本机 checkout 推断。
 
 Rust 消费者直接使用 `decide`、`authorize`、`transition`、`execute`、`find_rule` 与 `TableFsmSpec` 等正式 API。CLI 使用同一库的 `decide_json` 决策合同。消费者提供完整声明、当前事实和纯投影；不得自行预选、复制求值、在引擎外补规则或二次改判。事实采集、错误传播和业务副作用仍由 HumanAgent 的既有 owner 承担。
 

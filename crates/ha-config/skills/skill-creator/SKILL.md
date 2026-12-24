@@ -1,37 +1,51 @@
 ---
 name: skill-creator
-description: Create, structure, validate, and evolve standard SKILL.md skills for reusable workflows, domain playbooks, and tool usage guides.
+description: "Create, rewrite, structure, and validate HumanAgent rules (AGENTS.md) and standard SKILL.md skills with Reframe-First industry terminology (Ubiquitous Language), Progressive Disclosure, Inverted Pyramid layout, SSOT, and Docs-as-Code drift prevention."
 disable-model-invocation: true
 user-invocable: true
 ---
 
 # Skill Creator
 
-Use this skill when a reusable multi-step capability, domain playbook, or operational workflow should be captured as a standard Skill instead of a one-off note.
+Use this skill whenever creating or rewriting a rule (`AGENTS.md`) or a reusable workflow Skill (`SKILL.md`).
 
-## When to Create a Skill vs Update AGENTS.md
+## 1. Reframe-First Terminology Gate
 
-- Update `AGENTS.md` for short, workspace-specific conventions, environment quirks, or single lessons learned.
-- Create or update a Skill under `skills/<skill-name>/SKILL.md` (global: `~/.humanagent/skills/<skill-name>/SKILL.md`, project-local: `<workspace>/.agents/skills/<skill-name>/SKILL.md`) when the procedure has multiple steps, clear trigger conditions, scripts, or reusable templates.
+Before authoring or rewriting any rule or Skill, ground it in real code and workflows (not a summary):
 
-## Standard Directory Layout
+1. Align on `Ubiquitous Language` / `Controlled Vocabulary`: use canonical industry terms instead of ad-hoc phrasing (for example, `Durable Execution`, `PDP / PEP Separation`, `Invalid Action Masking`, `Progressive Disclosure`, `Functional Core, Imperative Shell`).
+2. Pair the exact English term with a concise Chinese gloss on first use when writing in Chinese, while preserving real tool, crate, and CLI names verbatim.
+3. Verify external paper, RFC, or upstream documentation links before citing them; drop any unverified citation.
+4. Anchor opening definitions, YAML `description` triggers, and headings on those verified terms. (Mechanical typo, path, or version fixes are exempt.)
+
+## 2. Routing: `AGENTS.md` vs Skill & SSOT
+
+- `AGENTS.md`: compact, always-loaded invariants, hard boundaries, and routing tables (keep concise to protect KV-cache prefix budget).
+- `SKILL.md` (global: `~/.humanagent/skills/<name>/SKILL.md`; project-local: `<workspace>/.agents/skills/<name>/SKILL.md`): multi-step playbooks, templates, and deterministic `scripts/`.
+- `Single Source of Truth (SSOT)`: search existing skill roots first and update the sole owner instead of duplicating rules.
+- `Architectural Fitness Functions`: graduate recurring rule corrections into executable lints, compile-time gates, type-table checks, or scripts.
+- `Docs-as-Code Drift Prevention`: update the owning Skill in the same change loop whenever rules, workflows, or public CLI/API contracts change.
+
+## 3. Progressive Disclosure & Inverted Pyramid Layout
 
 ```text
 <skills-root>/<skill-name>/
-├── SKILL.md          # Required: YAML frontmatter (name, description, optional invocation flags) + concise instructions
-├── references/       # Optional: detailed specs loaded on demand
-└── scripts/          # Optional: deterministic helper scripts
+├── SKILL.md          # L1: YAML frontmatter (L0) + concise rules & routing table (<= 120 lines)
+├── references/       # L2: deep specs, full catalogs, templates (zero orphan files)
+└── scripts/          # Deterministic, non-interactive helper scripts
 ```
 
-## Optional Frontmatter Invocation Flags
+- `L0` (`description`): 1–2 sentences covering scope, triggers, and canonical terms.
+- `L1` (`SKILL.md`): <= 120 lines, `Inverted Pyramid` order (hard redlines, decision tables, and quick-start commands first).
+- `L2` (`references/`): linked from an explicit routing table in `SKILL.md`; zero orphan files.
 
-- `disable-model-invocation: true|false` (default `false`; aliases: `user-triggered-only`, inverse `allow-implicit-invocation`): When `true`, the skill is never injected into the model's static system prompt and only loads on demand when the user triggers `$<name>` (`/` is reserved for built-in session commands).
-- `user-invocable: true|false` (default `true`): Controls whether the skill appears in the UI `$` skill menu and can be triggered by the user directly.
+## 4. HumanAgent Frontmatter Invocation Flags
 
-## Authoring Rules
+- `disable-model-invocation: true|false` (default `false`): when `true`, the skill is excluded from the static system prompt and loads only when invoked via `$<name>`.
+- `user-invocable: true|false` (default `true`): controls visibility in the UI `$` skill menu.
 
-1. Use lowercase kebab-case for `name` matching the folder name.
-2. Write a crisp `description` (1-2 sentences) stating both what the skill does and when to trigger it.
-3. Follow progressive disclosure: keep `SKILL.md` focused on core workflow and decision rules; move lengthy references into `references/`.
-4. Do not duplicate existing skills; search existing skill roots first and update the single owner when refining a workflow.
-5. Validate before finishing: confirm valid YAML frontmatter (`---`, `name`, `description`), accurate paths/commands, and zero secrets.
+## 5. Pre-Delivery Checklist
+
+- Valid YAML frontmatter (`name` in lowercase `kebab-case` matching folder name, `description`, invocation flags).
+- Verified `Ubiquitous Language` terminology and exact local tool/CLI names.
+- `SKILL.md` <= 120 lines, `Inverted Pyramid` layout, zero orphan `references/` files, valid links, zero secrets.
