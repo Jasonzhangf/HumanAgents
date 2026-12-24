@@ -930,6 +930,9 @@ impl KernelRuntime {
         }
         let rt = Arc::clone(self);
         tokio::spawn(async move {
+            if let Err(err) = rt.connection_routes.udp_punch.ensure_socket().await {
+                eprintln!("[connection_route] udp punch socket bind failed: {err}");
+            }
             let mut tick: u64 = 0;
             loop {
                 let policy = rt.connection_routes.policy_snapshot();
@@ -941,17 +944,11 @@ impl KernelRuntime {
                     continue;
                 }
                 let peer_ids: Vec<String> = rt.read_cluster().peers.keys().cloned().collect();
-                let zt_machines = rt.zterm_list_machines().await;
-                let preferred = policy.default_priority.first().copied();
                 for pid in peer_ids {
-                    // ZTerm-style auto recovery: when serving on a lower-tier fallback,
-                    // periodically re-probe the preferred P2P route so connections upgrade back
-                    // automatically once the direct hole-punch becomes reachable again.
-                    let plan = rt.plan_routes_for_node(&pid, Some(&zt_machines));
-                    let selected = plan.selected.as_ref().map(|s| s.kind);
-                    let probe_udp = policy.udp_punch_enabled
-                        && selected != preferred
-                        && (!low_power || tick % 4 == 0);
+                    // ZTerm-style auto recovery: always probe the preferred UDP P2P tier in
+                    // the background. Unprobed/unknown routes must never be selected ahead of
+                    // an already healthy route, but once a punch succeeds it upgrades in cost order.
+                    let probe_udp = policy.udp_punch_enabled && (!low_power || tick % 4 == 0);
                     drop(rt.probe_node_routes(&pid, probe_udp).await);
                 }
                 tick = tick.wrapping_add(1);

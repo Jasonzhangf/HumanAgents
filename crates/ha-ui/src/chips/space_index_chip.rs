@@ -43,6 +43,7 @@ pub struct SpaceChatSessionItemVm {
 pub struct SpaceRoleTreeNodeVm {
     pub key: String,
     pub label: String,
+    pub taxonomy_cls: &'static str,
     pub is_active: bool,
     pub edge_cls: &'static str,
     pub dot_cls: &'static str,
@@ -100,6 +101,23 @@ fn friendly_role_label(ag: &AgentSessionEntry) -> String {
         || full.clone(),
     );
     mux::mux2_owned(role_key == "ceo", full, canonical)
+}
+
+fn role_taxonomy_css_class(role_key: &str) -> &'static str {
+    let role_part = role_key
+        .rsplit_once(':')
+        .map_or(role_key, |(_, role)| role)
+        .trim()
+        .to_ascii_lowercase();
+    mux::mux2(
+        matches!(role_part.as_str(), "explicit" | "ceo" | "interactive"),
+        "role-kind-interactive",
+        mux::mux2(
+            matches!(role_part.as_str(), "implicit" | "orchestrator"),
+            "role-kind-orchestrator",
+            "role-kind-worker",
+        ),
+    )
 }
 
 fn role_sort_rank(role: &str) -> u8 {
@@ -285,6 +303,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
                 roles.push(SpaceRoleTreeNodeVm {
                     key: ag.key.clone(),
                     label: friendly_role_label(ag),
+                    taxonomy_cls: role_taxonomy_css_class(&ag.key),
                     is_active: is_cur_role,
                     edge_cls,
                     dot_cls: role_dot_cls,
@@ -413,6 +432,7 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
                     SpaceRoleTreeNodeVm {
                         key: ag.key.clone(),
                         label: friendly_role_label(ag),
+                        taxonomy_cls: role_taxonomy_css_class(&ag.key),
                         is_active: is_cur_role,
                         edge_cls,
                         dot_cls: role_dot_cls,
@@ -540,8 +560,9 @@ fn emit_role_branch_html(out: &mut String, role: &SpaceRoleTreeNodeVm) {
         String::new(),
     );
     out.push_str(&format!(
-        r#"<div class="agent-row-wrap tree-branch {}"><div class="agent-row-line"><button type="button" class="agent-row rail-role-btn{active_cls}" data-select-session="{}"><span class="role-label-wrap"><span class="dot {}" aria-hidden="true"></span><span class="role-label-text">{}</span></span>{state_html}</button>{alert_jump_html}</div>"#,
+        r#"<div class="agent-row-wrap tree-branch {} {}"><div class="agent-row-line"><button type="button" class="agent-row rail-role-btn{active_cls}" data-select-session="{}"><span class="role-label-wrap"><span class="dot {}" aria-hidden="true"></span><span class="role-label-text">{}</span></span>{state_html}</button>{alert_jump_html}</div>"#,
         role.edge_cls,
+        role.taxonomy_cls,
         escape_html(&role.key),
         role.dot_cls,
         escape_html(&role.label),
@@ -556,7 +577,11 @@ fn emit_role_branch_html(out: &mut String, role: &SpaceRoleTreeNodeVm) {
         String::new,
     );
     out.push_str(&sublist);
-    out.push_str(&role.nested_task_tree_html);
+    out.push_str(&role.nested_task_tree_html.replacen(
+        r#"<div class="tree-children">"#,
+        r#"<div class="tree-children role-task-tree">"#,
+        1,
+    ));
     out.push_str("</div>");
 }
 

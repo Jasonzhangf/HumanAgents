@@ -1,6 +1,7 @@
 // @chip:circuit-pure
 use super::*;
 use ha_types::circuit_ops::{when, on_some, mux2_lazy, mux_opt_lazy};
+use crate::ops::RemoteAuthIssueKind;
 
 pub fn on_prompt_submitted(
     store: &mut UiV2AppStore,
@@ -585,8 +586,12 @@ pub fn ingest_http_response(
     let issue = classify_http_response_issue(status_code, Some(content_type), body);
     let has_issue = issue.is_some();
     on_some(issue, |issue| {
-        store.auth_issue = Some(issue);
-        store.conn.last_probe_ok = Some(false);
+        // Tactical fetch timeouts/network blips on mobile WebViews must not pin the shell to
+        // "连接中": live transport health is owned by the /api/health probe + SSE lifecycle.
+        when(issue != RemoteAuthIssueKind::RemotePermissionOrNetworkBlocked, || {
+            store.auth_issue = Some(issue);
+            store.conn.last_probe_ok = Some(false);
+        });
     });
     let Some(()) = (!has_issue).then_some(()) else { return; };
     let status_error = status_code >= 400;
@@ -899,6 +904,8 @@ pub fn ingest_sse_event(
     seq: Option<u64>,
     data_json: &str,
 ) {
+    store.conn.last_probe_ok = Some(true);
+    store.auth_issue = None;
     let Some(()) = (!(!store.sse_store.admit_seq(seq))).then_some(()) else { return; };
     let parsed = serde_json::from_str::<Value>(data_json).ok();
     on_some(parsed, |val| {

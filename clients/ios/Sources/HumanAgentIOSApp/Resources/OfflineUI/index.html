@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="ha-ui-build-id" content="65982a6d95d4bee0" />
+  <meta name="ha-ui-build-id" content="da24e277112faa95" />
   <title>HumanAgent V2 · CEO 全局总控 (并行验证)</title>
   <link rel="icon" href="../favicon.png" />
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
@@ -27,6 +27,7 @@
   <script type="module">
     const DAEMON_URL_KEY = 'ha.daemonBaseUrl';
     const DAEMON_TOKEN_KEY = 'ha.daemonToken';
+    const ENDPOINT_CANDIDATES_KEY = 'ha.daemonCandidates';
     const SSE_GET_DEBOUNCE_MS = 220;
     const SSE_CHAT_THROTTLE_MS = 120;
     const rootEl = document.getElementById('ha-ui-v2-root');
@@ -55,6 +56,10 @@
     let activeSseBaseUrl = '';
     let lastSseSeq = 0;
     let sseReconnectTimer = 0;
+    let liveConnectionReported = null;
+    let endpointFailoverInFlight = false;
+    let endpointHealthInFlight = false;
+    let endpointHealthFailures = 0;
     let streamStickyBottom = true;
     let forcePinBottomNext = false;
     let olderChatLoading = false;
@@ -265,6 +270,193 @@
     }
     const saveUrl = writeStored(DAEMON_URL_KEY);
     const saveTok = writeStored(DAEMON_TOKEN_KEY);
+
+    function normalizeBaseUrl(raw) {
+      const s = String(raw || '').trim().replace(/\/+$/, '');
+      if (!s) return '';
+      try {
+        const u = new URL(/^https?:\/\//i.test(s) ? s : `http://${s}`);
+        return `${u.protocol}//${u.host}`;
+      } catch {
+        return '';
+      }
+    }
+
+    function pageEndpointBase() {
+      const proto = String(window.location.protocol || '');
+      if (proto === 'http:' || proto === 'https:') return normalizeBaseUrl(window.location.origin);
+      const stored = normalizeBaseUrl(readStored(DAEMON_URL_KEY));
+      if (stored) return stored;
+      return normalizeBaseUrl(window.__HA_CLIENT_BOOTSTRAP__?.activeEndpoint || '');
+    }
+
+    function readKnownEndpointCandidates() {
+      let saved = [];
+      try { saved = JSON.parse(readStored(ENDPOINT_CANDIDATES_KEY) || '[]'); } catch {}
+      const out = [];
+      const add = (raw) => {
+        const n = normalizeBaseUrl(raw);
+        if (n && !out.includes(n)) out.push(n);
+      };
+      add(pageEndpointBase());
+      add(readStored(DAEMON_URL_KEY));
+      try { add(window.__HA_CLIENT_BOOTSTRAP__?.activeEndpoint || ''); } catch {}
+      for (const ep of Array.isArray(saved) ? saved : []) add(ep);
+      return out;
+    }
+
+    function rememberEndpointCandidates(list) {
+      const current = readKnownEndpointCandidates();
+      const next = [...current];
+      for (const raw of Array.isArray(list) ? list : []) {
+        const n = normalizeBaseUrl(raw);
+        if (n && !next.includes(n)) next.push(n);
+      }
+      const serialized = JSON.stringify(next.slice(0, 12));
+      if (serialized === JSON.stringify(current)) return;
+      try { window.localStorage?.setItem(ENDPOINT_CANDIDATES_KEY, serialized); } catch {}
+    }
+
+    async function refreshKnownEndpointCandidates() {
+      const base = pageEndpointBase();
+      if (!base) return;
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 2200) : 0;
+      try {
+        const res = await fetch(`${base}/api/meta`, {
+          cache: 'no-store',
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (!res.ok) return;
+        const meta = await res.json();
+        rememberEndpointCandidates([...(Array.isArray(meta?.candidateEndpoints) ? meta.candidateEndpoints : []), base]);
+      } catch {}
+      finally { if (timer) clearTimeout(timer); }
+    }
+
+    async function probeEndpointAlive(base, timeoutMs = 1800) {
+      const clean = normalizeBaseUrl(base);
+      if (!clean) return false;
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : 0;
+      try {
+        const res = await fetch(`${clean}/api/health`, {
+          cache: 'no-store',
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        return Boolean(res && res.ok);
+      } catch {
+        return false;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    async function raceEndpointHealth(candidates, timeoutMs = 1800) {
+      const list = [...new Set((Array.isArray(candidates) ? candidates : []).map(normalizeBaseUrl).filter(Boolean))];
+      if (!list.length) return '';
+      return new Promise((resolve) => {
+        let settled = false;
+        let remaining = list.length;
+        const done = (winner) => {
+          if (settled) return;
+          settled = true;
+          resolve(winner);
+        };
+        for (const base of list) {
+          probeEndpointAlive(base, timeoutMs).then((ok) => {
+            if (ok) done(base);
+            else if (--remaining === 0) done('');
+          }).catch(() => {
+            if (--remaining === 0) done('');
+          });
+        }
+        setTimeout(() => done(''), timeoutMs + 250);
+      });
+    }
+
+    function reportLiveConnection(ok) {
+      const next = Boolean(ok);
+      if (liveConnectionReported === next) return;
+      liveConnectionReported = next;
+      if (wasmExports) dispatchAction({ act: 'note_live_connection', ok: next }, true);
+    }
+
+    async function tryAutoFailoverEndpoint() {
+      if (endpointFailoverInFlight) return;
+      const current = pageEndpointBase();
+      if (!current) return;
+      let pool = readKnownEndpointCandidates().filter((u) => u !== current);
+      if (!pool.length) {
+        await refreshKnownEndpointCandidates();
+        pool = readKnownEndpointCandidates().filter((u) => u !== current);
+      }
+      if (!pool.length) return;
+      try {
+        const last = Number(window.localStorage?.getItem('ha.endpointFailoverAt') || 0);
+        if (Date.now() - last < 12000) return;
+      } catch {}
+      endpointFailoverInFlight = true;
+      try {
+        const winner = await raceEndpointHealth(pool, 1800);
+        if (!winner) return;
+        try { window.localStorage?.setItem('ha.endpointFailoverAt', String(Date.now())); } catch {}
+        const target = new URL(window.location.href);
+        const next = new URL(winner);
+        target.protocol = next.protocol;
+        target.host = next.host;
+        target.searchParams.set('daemon', winner);
+        window.location.replace(target.toString());
+      } catch {
+        if (pool[0]) window.location.replace(pool[0]);
+      } finally {
+        endpointFailoverInFlight = false;
+      }
+    }
+
+    async function probeLiveConnectionNow(forceFailover = false) {
+      if (!wasmExports || endpointHealthInFlight) return;
+      endpointHealthInFlight = true;
+      try {
+        const recovered = endpointHealthFailures > 0;
+        const ok = await probeEndpointAlive(pageEndpointBase(), 2600);
+        if (ok) {
+          endpointHealthFailures = 0;
+          reportLiveConnection(true);
+          if (recovered && activeSse && activeSse.readyState !== 1) {
+            try { activeSse.close(); } catch {}
+            activeSse = null;
+          }
+          if (activeSseBaseUrl && (!activeSse || activeSse.readyState === 2)) ensureSseConnected(activeSseBaseUrl);
+        } else {
+          endpointHealthFailures += 1;
+          if (endpointHealthFailures >= 2) reportLiveConnection(false);
+          if (endpointHealthFailures >= 3 || (forceFailover && endpointHealthFailures >= 1)) void tryAutoFailoverEndpoint();
+        }
+      } finally {
+        endpointHealthInFlight = false;
+      }
+    }
+
+    function startLiveConnectionWatchdog() {
+      if (window.__haLiveWatchdogStarted) return;
+      window.__haLiveWatchdogStarted = true;
+      window.setInterval(() => {
+        if (document.visibilityState !== 'hidden') void probeLiveConnectionNow(false);
+      }, 8000);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          void refreshKnownEndpointCandidates();
+          void probeLiveConnectionNow(false);
+        }
+      });
+      window.addEventListener('online', () => {
+        void refreshKnownEndpointCandidates();
+        void probeLiveConnectionNow(true);
+      });
+      void refreshKnownEndpointCandidates();
+      void probeLiveConnectionNow(false);
+    }
 
     function postNativeBridge(cmd) {
       try {
@@ -857,7 +1049,16 @@
       try {
         const es = new EventSource(fullUrl);
         activeSse = es;
+        es.onopen = () => {
+          if (activeSse !== es) return;
+          endpointHealthFailures = 0;
+          reportLiveConnection(true);
+        };
         const onFrame = (eventName) => (ev) => {
+          if (activeSse === es) {
+            endpointHealthFailures = 0;
+            reportLiveConnection(true);
+          }
           const seqNum = ev.lastEventId ? Number(ev.lastEventId) : null;
           if (seqNum !== null) advanceV2SseSeq(seqNum);
           let parsed = null;
@@ -2351,6 +2552,8 @@
       if (!forceDispatch && document.visibilityState === 'hidden') return;
       try {
         const status = await fetchOtaStatusRaw();
+        endpointHealthFailures = 0;
+        reportLiveConnection(true);
         const key = otaStatusPollKey(status);
         if (!forceDispatch && key === lastOtaStatusPollKey) return;
         lastOtaStatusPollKey = key;
@@ -2411,6 +2614,7 @@
       });
       processWasmResponse(bootRes, false);
       startOtaStatusWatcher();
+      startLiveConnectionWatchdog();
       const initAgent = String(params.get('agent') || '').trim();
       const initProj = String(params.get('project') || '').trim();
       if (initAgent) {
