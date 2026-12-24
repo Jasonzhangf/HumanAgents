@@ -42,29 +42,144 @@ pub struct PromptItemDef {
 /// @table:decisions object=Prompt kind=feature_items module=config
 /// Atomic functional prompt items compiled per role; detailed procedures live in skills.
 pub const PROMPT_ITEM_TABLE: &[PromptItemDef] = &[
-    PromptItemDef { id: "core_identity", block: PromptBlock::Core, rel_path: "prompts/items/core_identity.md", summary: "精简系统身份、Project Center 混合看板协作、按需释放 Runtime 与技能路由入口", },
-    PromptItemDef { id: "tools_intel_read", block: PromptBlock::Tools, rel_path: "prompts/items/tools_intel_read.md", summary: "内置只读代码检索优先与 shell 降级边界", },
-    PromptItemDef { id: "tools_workspace_write", block: PromptBlock::Tools, rel_path: "prompts/items/tools_workspace_write.md", summary: "工作区写操作隔离与高危命令红线", },
-    PromptItemDef { id: "ticket_manage_issuer", block: PromptBlock::Ticket, rel_path: "prompts/items/ticket_manage_issuer.md", summary: "显式/CEO 的 Bug-Ticket 建档、派发与验收结案", },
-    PromptItemDef { id: "ticket_execute_implicit", block: PromptBlock::Ticket, rel_path: "prompts/items/ticket_execute_implicit.md", summary: "隐式编排者的 Ticket 承接、执行与交回", },
-    PromptItemDef { id: "board_triage_issuer", block: PromptBlock::Board, rel_path: "prompts/items/board_triage_issuer.md", summary: "显式/CEO 的 Project Center Board 巡检、Priority Inbox 与零轮询单次收口", },
-    PromptItemDef { id: "board_monitor_implicit", block: PromptBlock::Board, rel_path: "prompts/items/board_monitor_implicit.md", summary: "隐式 Leader 的事件唤醒、按 ID 引用看板证据与按需释放 Runtime", },
-    PromptItemDef { id: "problem_explicit_ceo", block: PromptBlock::ProblemHandling, rel_path: "prompts/items/problem_explicit_ceo.md", summary: "显式/CEO 遇障自主裁决、失败重派、禁伪造审批与交接释放 Runtime", },
-    PromptItemDef { id: "problem_implicit", block: PromptBlock::ProblemHandling, rel_path: "prompts/items/problem_implicit.md", summary: "隐式 Leader 遇障重试、10 轮审查熔断接管与零等待释放 Runtime", },
-    PromptItemDef { id: "problem_leaf", block: PromptBlock::ProblemHandling, rel_path: "prompts/items/problem_leaf.md", summary: "叶子角色遇阻停止、如实上报并立即释放 Runtime", },
-    PromptItemDef { id: "user_relation_explicit_ceo", block: PromptBlock::UserRelation, rel_path: "prompts/items/user_relation_explicit_ceo.md", summary: "显式/CEO 与用户关系：直答优先、派前对齐、高危才问、不透传内部标识", },
-    PromptItemDef { id: "user_relation_isolated", block: PromptBlock::UserRelation, rel_path: "prompts/items/user_relation_isolated.md", summary: "非用户面角色与人类严格隔离（禁 ask.user）", },
-    PromptItemDef { id: "user_relation_tech_master", block: PromptBlock::UserRelation, rel_path: "prompts/items/user_relation_tech_master.md", summary: "技术大师直面技术沟通、仅在目标歧义/执行不可信样本前 ask.user、子任务模式回传发起方", },
-    PromptItemDef { id: "problem_tech_master", block: PromptBlock::ProblemHandling, rel_path: "prompts/items/problem_tech_master.md", summary: "技术大师失败即信号、单变量实验、穷尽全部可达技术路线后才报阻塞", },
-    PromptItemDef { id: "role_ceo", block: PromptBlock::RoleCore, rel_path: "prompts/items/role_ceo.md", summary: "全局 CEO 跨项目路由、多机与远程治理", },
-    PromptItemDef { id: "role_explicit", block: PromptBlock::RoleCore, rel_path: "prompts/items/role_explicit.md", summary: "项目显式 Manager：用户接口、单次交接 Implicit、完整交付与通道回复", },
-    PromptItemDef { id: "role_implicit", block: PromptBlock::RoleCore, rel_path: "prompts/items/role_implicit.md", summary: "隐式执行 Leader：增量构图、无冲突自包含派发、同侪直交与版本绑定终审", },
-    PromptItemDef { id: "role_memory", block: PromptBlock::RoleCore, rel_path: "prompts/items/role_memory.md", summary: "记忆审计员高价值抽象准入与审批唯一通道", },
-    PromptItemDef { id: "role_patrol", block: PromptBlock::RoleCore, rel_path: "prompts/items/role_patrol.md", summary: "增量巡检哨兵、4处固定自更新与软规则升级闭环", },
-    PromptItemDef { id: "role_auditor", block: PromptBlock::RoleCore, rel_path: "prompts/items/role_auditor.md", summary: "只读深度审计员四维取证", },
-    PromptItemDef { id: "role_worker", block: PromptBlock::RoleCore, rel_path: "prompts/items/role_worker.md", summary: "叶子 Worker：严格机械执行、直交 Reviewer 与打回直修闭环", },
-    PromptItemDef { id: "role_reviewer", block: PromptBlock::RoleCore, rel_path: "prompts/items/role_reviewer.md", summary: "独立只读 Reviewer：四维唯一性检查、.md 报告与 10 轮熔断直交闭环", },
-    PromptItemDef { id: "role_tech_master", block: PromptBlock::RoleCore, rel_path: "prompts/items/role_tech_master.md", summary: "技术大师（Crack Anything）：纯技术聚焦、证据优先取证与全栈工具链协同", },
+    PromptItemDef {
+        id: "core_identity",
+        block: PromptBlock::Core,
+        rel_path: "prompts/items/core_identity.md",
+        summary: "Durable Runtime 身份、Core-First 反过度防御纪律、Run-to-Yield 零空转循环、单轮微 DAG 与渐进式披露",
+    },
+    PromptItemDef {
+        id: "tools_intel_read",
+        block: PromptBlock::Tools,
+        rel_path: "prompts/items/tools_intel_read.md",
+        summary: "内置结构化代码检索算子优先与 shell 降级边界",
+    },
+    PromptItemDef {
+        id: "tools_workspace_write",
+        block: PromptBlock::Tools,
+        rel_path: "prompts/items/tools_workspace_write.md",
+        summary: "工作区写作用域隔离、Sync-to-Async 后台作业卸载与宿主机安全红线",
+    },
+    PromptItemDef {
+        id: "ticket_manage_issuer",
+        block: PromptBlock::Ticket,
+        rel_path: "prompts/items/ticket_manage_issuer.md",
+        summary: "前台协调器/全局监督器的域内 Task 委托、跨项目 SLA Ticket 契约与多编排器突发扇出策略",
+    },
+    PromptItemDef {
+        id: "ticket_execute_implicit",
+        block: PromptBlock::Ticket,
+        rel_path: "prompts/items/ticket_execute_implicit.md",
+        summary: "后台 DAG 编排器的委托任务与跨项目 SLA Ticket 承接、执行与版本绑定交回",
+    },
+    PromptItemDef {
+        id: "board_triage_issuer",
+        block: PromptBlock::Board,
+        rel_path: "prompts/items/board_triage_issuer.md",
+        summary: "前台协调器/全局监督器的单遍唤醒分诊、幂等 Inbox 自动领单与零空转收口",
+    },
+    PromptItemDef {
+        id: "board_monitor_implicit",
+        block: PromptBlock::Board,
+        rel_path: "prompts/items/board_monitor_implicit.md",
+        summary: "后台 DAG 编排器的事件驱动唤醒消费、动态 DAG 扇出与 Run-to-Yield 让出",
+    },
+    PromptItemDef {
+        id: "problem_explicit_ceo",
+        block: PromptBlock::ProblemHandling,
+        rel_path: "prompts/items/problem_explicit_ceo.md",
+        summary: "有界暂态退避重试、版本绑定交付裁决、在途引导与动态 DAG 重布线阶梯及两路升级边界",
+    },
+    PromptItemDef {
+        id: "problem_implicit",
+        block: PromptBlock::ProblemHandling,
+        rel_path: "prompts/items/problem_implicit.md",
+        summary: "后台 DAG 编排器原地退避重试、核验回路熔断与零等待槽位让出",
+    },
+    PromptItemDef {
+        id: "problem_leaf",
+        block: PromptBlock::ProblemHandling,
+        rel_path: "prompts/items/problem_leaf.md",
+        summary: "作用域叶子角色快速失败上报、禁越级与立即让出执行槽位",
+    },
+    PromptItemDef {
+        id: "user_relation_explicit_ceo",
+        block: PromptBlock::UserRelation,
+        rel_path: "prompts/items/user_relation_explicit_ceo.md",
+        summary: "人机交互交付、结构化 HITL 中断（ask.user）、结束总结契约与四路退出状态机",
+    },
+    PromptItemDef {
+        id: "user_relation_isolated",
+        block: PromptBlock::UserRelation,
+        rel_path: "prompts/items/user_relation_isolated.md",
+        summary: "后台内部角色与人类通道严格物理隔离（Invalid Action Masking）",
+    },
+    PromptItemDef {
+        id: "user_relation_tech_master",
+        block: PromptBlock::UserRelation,
+        rel_path: "prompts/items/user_relation_tech_master.md",
+        summary: "Autonomous Specialist 专家模式直面技术交付、高危样本 HITL 授权门与子代理回传隔离",
+    },
+    PromptItemDef {
+        id: "problem_tech_master",
+        block: PromptBlock::ProblemHandling,
+        rel_path: "prompts/items/problem_tech_master.md",
+        summary: "Autonomous Specialist 失败即诊断信号、单变量对照实验与多路线穷尽纪律",
+    },
+    PromptItemDef {
+        id: "role_ceo",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_ceo.md",
+        summary: "Top-Level Governance Supervisor：跨项目 SLA 路由、两阶段 HITL 超时仲裁与多机租约治理",
+    },
+    PromptItemDef {
+        id: "role_explicit",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_explicit.md",
+        summary: "Front-Stage Interaction Coordinator：单并发人机入口、微改直办与单一后台编排器委托",
+    },
+    PromptItemDef {
+        id: "role_implicit",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_implicit.md",
+        summary: "Back-Stage DAG Orchestrator：3–5 步拆解熔断、单轮并发扇出、在途重布线与版本绑定核验",
+    },
+    PromptItemDef {
+        id: "role_memory",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_memory.md",
+        summary: "Offline Episodic-to-Semantic Memory Consolidator：串行单例记忆巩固、本体漂移归因与审批入库",
+    },
+    PromptItemDef {
+        id: "role_patrol",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_patrol.md",
+        summary: "Dual-Track Reconciliation Sentinel：零 Token 探针与增量状态对账闭环",
+    },
+    PromptItemDef {
+        id: "role_auditor",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_auditor.md",
+        summary: "Independent Read-Only Deep Audit Agent：PDP/PEP 单一真源与四维只读取证",
+    },
+    PromptItemDef {
+        id: "role_worker",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_worker.md",
+        summary: "Scoped Leaf Execution Worker：writeScope 隔离执行、桌面 CUA 调用与单轨回传编排器",
+    },
+    PromptItemDef {
+        id: "role_reviewer",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_reviewer.md",
+        summary: "Independent Read-Only Verification Reviewer：Diff 聚焦核验与版本绑定 ReviewReceipt 签发",
+    },
+    PromptItemDef {
+        id: "role_tech_master",
+        block: PromptBlock::RoleCore,
+        rel_path: "prompts/items/role_tech_master.md",
+        summary: "Autonomous Specialist Mode (TechMaster)：证据分级取证与影子评测热覆盖自进化闭环",
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +199,7 @@ pub struct PromptRoleSpec {
 pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
     PromptRoleSpec {
         role_id: "ceo",
-        title: "Global Control Center CEO",
+        title: "Top-Level Governance Supervisor (CEO)",
         compiled_filename: "ceo.md",
         max_compiled_bytes: 14_200,
         tool_categories: &[
@@ -107,7 +222,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
     },
     PromptRoleSpec {
         role_id: "explicit",
-        title: "Project Interaction Agent",
+        title: "Front-Stage Interaction Coordinator",
         compiled_filename: "explicit.md",
         max_compiled_bytes: 14_200,
         tool_categories: &[
@@ -132,7 +247,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
     },
     PromptRoleSpec {
         role_id: "implicit",
-        title: "Implicit Execution Leader",
+        title: "Back-Stage DAG Orchestrator",
         compiled_filename: "implicit.md",
         max_compiled_bytes: 9_600,
         tool_categories: &[
@@ -155,7 +270,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
     },
     PromptRoleSpec {
         role_id: "memory",
-        title: "Memory Auditor",
+        title: "Offline Episodic-to-Semantic Memory Consolidator",
         compiled_filename: "memory.md",
         max_compiled_bytes: 4_700,
         tool_categories: &[
@@ -174,7 +289,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
     },
     PromptRoleSpec {
         role_id: "patrol",
-        title: "Patrol Sentinel",
+        title: "Dual-Track Reconciliation Sentinel",
         compiled_filename: "patrol.md",
         max_compiled_bytes: 6_000,
         tool_categories: &[
@@ -195,7 +310,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
     },
     PromptRoleSpec {
         role_id: "auditor",
-        title: "Deep Audit Agent",
+        title: "Independent Read-Only Deep Audit Agent",
         compiled_filename: "auditor.md",
         max_compiled_bytes: 4_200,
         tool_categories: &[
@@ -213,7 +328,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
     },
     PromptRoleSpec {
         role_id: "worker",
-        title: "Leaf Execution Worker",
+        title: "Scoped Leaf Execution Worker",
         compiled_filename: "worker.md",
         max_compiled_bytes: 5_900,
         tool_categories: &[
@@ -233,7 +348,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
     },
     PromptRoleSpec {
         role_id: "reviewer",
-        title: "Independent Read-Only Reviewer",
+        title: "Independent Read-Only Verification Reviewer",
         compiled_filename: "reviewer.md",
         max_compiled_bytes: 5_200,
         tool_categories: &[
@@ -252,7 +367,7 @@ pub const PROMPT_ROLE_COMPOSITION_TABLE: &[PromptRoleSpec] = &[
     },
     PromptRoleSpec {
         role_id: "tech_master",
-        title: "Technical Master (Crack Anything)",
+        title: "Autonomous Specialist Mode (TechMaster)",
         compiled_filename: "tech_master.md",
         max_compiled_bytes: 11_200,
         tool_categories: &[
@@ -297,10 +412,26 @@ pub struct StandalonePromptSpec {
 /// @table:decisions object=Prompt kind=standalone_budgets module=config
 /// Declares compile-time byte budgets for standalone task prompts outside role composition.
 pub const STANDALONE_PROMPT_TABLE: &[StandalonePromptSpec] = &[
-    StandalonePromptSpec { id: "boot_graph_check", rel_path: "prompts/boot_graph_check.md", max_bytes: 1_300, },
-    StandalonePromptSpec { id: "dead_upstream_audit", rel_path: "prompts/dead_upstream_audit.md", max_bytes: 1_700, },
-    StandalonePromptSpec { id: "dead_upstream_cleanup", rel_path: "prompts/dead_upstream_cleanup.md", max_bytes: 850, },
-    StandalonePromptSpec { id: "tech_master_periodic_retrospective", rel_path: "prompts/tech_master_periodic_retrospective.md", max_bytes: 1_900, },
+    StandalonePromptSpec {
+        id: "boot_graph_check",
+        rel_path: "prompts/boot_graph_check.md",
+        max_bytes: 1_300,
+    },
+    StandalonePromptSpec {
+        id: "dead_upstream_audit",
+        rel_path: "prompts/dead_upstream_audit.md",
+        max_bytes: 1_700,
+    },
+    StandalonePromptSpec {
+        id: "dead_upstream_cleanup",
+        rel_path: "prompts/dead_upstream_cleanup.md",
+        max_bytes: 850,
+    },
+    StandalonePromptSpec {
+        id: "tech_master_periodic_retrospective",
+        rel_path: "prompts/tech_master_periodic_retrospective.md",
+        max_bytes: 1_900,
+    },
 ];
 
 /// Pure table lookup returning the role-scoped `routed_skills` list declared in
