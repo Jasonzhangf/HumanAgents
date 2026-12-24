@@ -85,7 +85,7 @@ async fn connection_route_http_api_and_proxy_transport_headers() {
 
     let client = reqwest::Client::new();
 
-    // 1. GET /api/query/connection_route/status returns auto mode & LAN selected.
+    // 1. GET /api/query/connection_route/status returns auto mode & new ZTerm-aligned priority.
     let status: Value = client
         .get(format!("{base}/api/query/connection_route/status"))
         .send()
@@ -98,8 +98,11 @@ async fn connection_route_http_api_and_proxy_transport_headers() {
         .unwrap();
     assert_eq!(status["ok"], true);
     assert_eq!(status["policy"]["defaultMode"], "auto");
+    let prio = status["policy"]["defaultPriority"].as_array().unwrap();
+    let prio_wire: Vec<&str> = prio.iter().filter_map(Value::as_str).collect();
+    assert_eq!(prio_wire, vec!["udp_punch", "tailscale", "relay", "lan"]);
 
-    // 2. GET /api/nodes/peer-http/proxy/api/health uses LAN in auto mode.
+    // 2. GET /api/nodes/peer-http/proxy/api/health prefers Tailscale before LAN in auto mode.
     let proxied = client
         .get(format!("{base}/api/nodes/peer-http/proxy/api/health"))
         .send()
@@ -107,7 +110,7 @@ async fn connection_route_http_api_and_proxy_transport_headers() {
         .unwrap()
         .error_for_status()
         .unwrap();
-    assert_eq!(proxied.headers().get("x-ha-proxy-transport").unwrap(), "lan");
+    assert_eq!(proxied.headers().get("x-ha-proxy-transport").unwrap(), "tailscale");
     assert_eq!(proxied.headers().get("x-ha-proxy-route-mode").unwrap(), "auto");
 
     // 3. POST /api/op/connection_route/global pins peer-http manually to tailscale.
@@ -182,6 +185,152 @@ async fn connection_route_http_api_and_proxy_transport_headers() {
 
     lan_srv.abort();
     ts_srv.abort();
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+#[tokio::test]
+async fn connection_route_auto_falls_back_when_preferred_route_is_dead() {
+    let (base, rt, dir, srv) = spawn_test_server().await;
+    let (lan_url, lan_srv) = spawn_mock_peer("lan-fallback").await;
+
+    rt.receive_cluster_envelope(ClusterEnvelope {
+        protocol: CLUSTER_PROTOCOL_VERSION.into(),
+        message_id: "m-http-fallback".into(),
+        idempotency_key: "k-http-fallback".into(),
+        kind: ClusterEnvelopeKind::NodeOnline,
+        from_node_id: "peer-fallback".into(),
+        to_node_id: None,
+        account_id: None,
+        lease_epoch: 1,
+        sync_version: 1,
+        sent_at_ms: 1_100,
+        role: Some(ClusterNodeRole::LocalPresident),
+        os: Some("linux".into()),
+        arch: Some("aarch64".into()),
+        endpoint_url: None,
+        lan_endpoint: Some(lan_url.clone()),
+        // Dead local port: the preferred Tailscale route is blackholed.
+        tailscale_endpoint: Some("http://127.0.0.1:1".into()),
+        udp_candidates: vec![],
+        daemon_version: Some("0.1.0".into()),
+        live_tasks: 0,
+        waiting_tasks: 0,
+        open_tickets: 0,
+        projects: vec![],
+        system_metrics: None,
+        power_mode: None,
+        throttle: None,
+    })
+    .unwrap();
+
+    let client = reqwest::Client::new();
+    let proxied = client
+        .get(format!("{base}/api/nodes/peer-fallback/proxy/api/health"))
+        .send()
+        .await
+        .unwrap();
+    assert!(proxied.status().is_success(), "fallback must keep request available");
+    assert_eq!(proxied.headers().get("x-ha-proxy-transport").unwrap(), "lan");
+    let body: Value = proxied.json().await.unwrap();
+    assert_eq!(body["peer"], "lan-fallback");
+
+    let status: Value = client
+        .get(format!("{base}/api/query/connection_route/status?nodeFilter=peer-fallback"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let selected = status["nodes"][0]["selected"]["kind"].as_str().unwrap_or("");
+    assert_eq!(selected, "lan");
+
+    lan_srv.abort();
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+#[tokio::test]
+async fn sse_proxy_keeps_downstream_connection_alive_across_upstream_reconnect() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (base, rt, dir, srv) = spawn_test_server().await;
+    let conn_count = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&conn_count);
+    let app = Router::new().route(
+        "/api/events",
+        get(move || {
+            let counter = Arc::clone(&counter);
+            async move {
+                let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                let body = format!("event: update\ndata: {{\"n\":{n}}}\n\n");
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    body,
+                )
+            }
+        }),
+    );
+    let peer_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer_addr = peer_listener.local_addr().unwrap();
+    let peer_srv = tokio::spawn(async move {
+        let _ = axum::serve(peer_listener, app).await;
+    });
+    let peer_url = format!("http://{peer_addr}");
+
+    rt.receive_cluster_envelope(ClusterEnvelope {
+        protocol: CLUSTER_PROTOCOL_VERSION.into(),
+        message_id: "m-http-sse".into(),
+        idempotency_key: "k-http-sse".into(),
+        kind: ClusterEnvelopeKind::NodeOnline,
+        from_node_id: "peer-sse".into(),
+        to_node_id: None,
+        account_id: None,
+        lease_epoch: 1,
+        sync_version: 1,
+        sent_at_ms: 1_200,
+        role: Some(ClusterNodeRole::LocalPresident),
+        os: Some("linux".into()),
+        arch: Some("aarch64".into()),
+        endpoint_url: None,
+        lan_endpoint: Some(peer_url),
+        tailscale_endpoint: None,
+        udp_candidates: vec![],
+        daemon_version: Some("0.1.0".into()),
+        live_tasks: 0,
+        waiting_tasks: 0,
+        open_tickets: 0,
+        projects: vec![],
+        system_metrics: None,
+        power_mode: None,
+        throttle: None,
+    })
+    .unwrap();
+
+    let resp = reqwest::Client::new()
+        .get(format!("{base}/api/nodes/peer-sse/proxy/api/events?sinceSeq=0"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers().get("x-ha-proxy-transport").unwrap(), "multipath");
+    let mut stream = resp.bytes_stream();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut seen = String::new();
+    while !(seen.contains("\"n\":1") && seen.contains("\"n\":2")) {
+        let next = tokio::time::timeout_at(deadline, futures_util::StreamExt::next(&mut stream))
+            .await
+            .expect("downstream SSE must remain open across upstream reconnects")
+            .expect("stream item")
+            .expect("chunk");
+        seen.push_str(&String::from_utf8_lossy(&next));
+    }
+    assert!(conn_count.load(Ordering::SeqCst) >= 2);
+
+    drop(stream);
+    peer_srv.abort();
     srv.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }

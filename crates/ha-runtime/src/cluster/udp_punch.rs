@@ -33,7 +33,8 @@ use pipeline_runtime::operators::parse_gate;
 const UDP_WIRE_MAGIC: [u8; 2] = [b'H', b'U'];
 const STUN_PROBE_TIMEOUT_MS: u64 = 500;
 const PUNCH_BURST_INTERVAL_MS: u64 = 150;
-const PUNCH_HANDSHAKE_TIMEOUT_MS: u64 = 3_500;
+const PUNCH_HANDSHAKE_TIMEOUT_MS: u64 = 1_800;
+const SESSION_FRESH_MS: u64 = 45_000;
 const CHUNK_ACK_TIMEOUT_MS: u64 = 250;
 const CHUNK_MAX_RETRIES: usize = 3;
 const HTTP_RESP_TIMEOUT_SECS: u64 = 25;
@@ -311,8 +312,26 @@ impl UdpPunchManager {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let sid = st.active_session_by_peer.get(peer_id)?;
         let sess = st.sessions_by_id.get(sid)?;
+        let fresh = sess
+            .last_rx_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .elapsed()
+            <= Duration::from_millis(SESSION_FRESH_MS);
+        if !fresh {
+            return None;
+        }
         let addr = sess.current_remote()?;
         Some((addr, sess.last_rtt_ms.load(Ordering::Relaxed)))
+    }
+
+    /// Drops a stale/broken active session so the next attempt re-punches instead of
+    /// stalling on a dead NAT mapping while HTTP falls back to Tailscale/Relay.
+    pub fn drop_active_session(&self, peer_id: &str) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(sid) = st.active_session_by_peer.remove(peer_id) {
+            st.sessions_by_id.remove(&sid);
+        }
     }
 
     /// Gathers local LAN/Tailscale socket addresses plus RFC 5389 STUN reflexive candidates.
@@ -837,6 +856,10 @@ impl UdpPunchManager {
             let Ok(msg) = serde_json::from_slice::<UdpPunchControlMsg>(&plaintext) else {
                 continue;
             };
+            *sess
+                .last_rx_at
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Instant::now();
             self.handle_control_msg(sess, from_addr, msg).await;
         }
     }

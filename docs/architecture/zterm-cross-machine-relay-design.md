@@ -2,7 +2,7 @@
 
 ## 1. 背景与核心目标
 
-HumanAgent 需要跨机器（多台 Mac / Linux / Windows 主机）进行 Workspace 编排、跨项目 Ticket 派发与 Agent 通信。ZTerm 项目已经具备成熟的账号中心（Account Center）、设备目录注册中心（Relay Directory）、多路径 NAT 穿透/中继链路（`lan -> rtc-direct -> tailscale -> relay-rtc`）以及 `/app` 可靠消息与文件传输协议。
+HumanAgent 需要跨机器（多台 Mac / Linux / Windows 主机）进行 Workspace 编排、跨项目 Ticket 派发与 Agent 通信。ZTerm 项目已经具备成熟的账号中心（Account Center）、设备目录注册中心（Relay Directory）、多路径 NAT 穿透/中继链路（`rtc-direct/udp-punch -> tailscale -> relay-rtc`，LAN 作本地兜底）以及 `/app` 可靠消息与文件传输协议。
 
 本设计的原则是**零二次开发重复造轮子、单账号一次部署、多应用复用底层链路**：
 1. 将 ZTerm 的 Relay + Account Center + Daemon 抽象为纯粹的底层互联基础设施与通用应用信封通道；
@@ -126,7 +126,7 @@ export interface AppMessageEnvelope {
 | --- | --- | --- |
 | `GET /v1/health` | 探活与版本检查 | 返回 daemon 版本、Relay 连接状态、本机 `deviceId` / `daemonHostId` |
 | `GET /v1/directory?appId=<id>` | 发现同账号下远端机器与目标应用 | 实时返回各机器在线状态与匹配 `appId` 的实例元数据 |
-| `POST /v1/messages/send` | 发送跨机应用消息 | 入参：`{ targetDeviceId, targetDaemonHostId?, envelope }`；daemon 自动选路（`lan -> rtc-direct -> tailscale -> relay-rtc`），同步返回 `{ messageId, status, stage, routeKind }` |
+| `POST /v1/messages/send` | 发送跨机应用消息 | 入参：`{ targetDeviceId, targetDaemonHostId?, envelope }`；daemon 自动选路（`rtc-direct/udp-punch -> tailscale -> relay-rtc`，LAN 作本地兜底），同步返回 `{ messageId, status, stage, routeKind }` |
 | `GET /v1/messages/stream?appId=<id>` | 实时接收发往本应用的入站消息与链路事件（SSE / WS 双支持） | 严格按 `targetAppId === appId` 隔离投递，支持断线重连后补发未 `consumed` 的持久化收件箱消息 |
 | `POST /v1/messages/{messageId}/ack` | 确认已送达（`delivered`） | 幂等 |
 | `POST /v1/messages/{messageId}/consume` | 确认业务已消费（`consumed`） | 幂等，消费后不再重复推送 |

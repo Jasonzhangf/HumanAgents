@@ -1,5 +1,5 @@
 //! Pure Zero-IO Ontology-Bound FSM, Policy Scorer & STUN/UDP Frame Codec for
-//! 4-Tier Multi-Path Connection Routing (`LAN -> Tailscale -> UDP Hole-Punch -> Relay`).
+//! 4-Tier Multi-Path Connection Routing (`UDP P2P Hole-Punch -> Tailscale -> Relay -> LAN`).
 //!
 //! Zero `std::net` or IO calls live here so `ha-operators/build.rs` G7 stays strictly pure.
 
@@ -284,12 +284,13 @@ pub struct NodeRoutePlan {
     pub ordered_candidates: Vec<PlannedRouteEntry>,
 }
 
-/// Default 4-tier route priority order (`LAN -> Tailscale -> UDP Hole-Punch -> Relay`).
+/// Default route priority order (ZTerm-aligned): WebRTC/UDP P2P hole-punch first,
+/// then Tailscale, then ZTerm Relay, with LAN kept as a last-resort local fallback.
 pub const DEFAULT_ROUTE_PRIORITY_TABLE: &[TransportRouteKind] = &[
-    TransportRouteKind::Lan,
-    TransportRouteKind::Tailscale,
     TransportRouteKind::UdpPunch,
+    TransportRouteKind::Tailscale,
     TransportRouteKind::Relay,
+    TransportRouteKind::Lan,
 ];
 
 // @table:transitions object=ConnectionRouteState module=connection_route_fsm_op initial=Unknown

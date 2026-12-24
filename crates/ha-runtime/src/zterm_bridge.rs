@@ -222,7 +222,7 @@ impl KernelRuntime {
                 } else {
                     None
                 };
-                // Prefer LAN first, then Tailscale (matches 4-tier route order: LAN -> Tailscale -> UDP -> Relay)
+                // Legacy endpointUrl fallback; path planning uses UDP P2P -> Tailscale -> Relay -> LAN.
                 let endpoint_url = lan_url.clone().or_else(|| tailscale_url.clone());
                 let remote_projects = if has_humanagent {
                     ha_app
@@ -965,6 +965,24 @@ impl KernelRuntime {
             path: path.to_string(),
             session_id,
             active: true,
+        };
+        let payload = serde_json::to_value(&sub).unwrap_or_else(|_| json!({}));
+        self.send_remote_envelope(target_device_id, ZTERM_SSE_SUB_TOPIC, payload, "best_effort")
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn stop_zterm_sse_tunnel(
+        &self,
+        target_device_id: &str,
+        stream_id: &str,
+    ) -> Result<(), String> {
+        let sub = ZTermSseTunnelSubscribe {
+            stream_id: stream_id.to_string(),
+            path: String::new(),
+            session_id: None,
+            active: false,
         };
         let payload = serde_json::to_value(&sub).unwrap_or_else(|_| json!({}));
         self.send_remote_envelope(target_device_id, ZTERM_SSE_SUB_TOPIC, payload, "best_effort")

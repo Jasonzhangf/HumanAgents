@@ -1,6 +1,6 @@
 //! Multi-path connection route owner (`~/.humanagent/connection-routes.json`).
 //!
-//! Coordinates automated 4-tier routing (`LAN -> Tailscale -> UDP Hole-Punch -> Relay`),
+//! Coordinates automated ZTerm-style routing (`UDP P2P hole-punch -> Tailscale -> Relay -> LAN`),
 //! manual global/per-node overrides, fast direct connect failover, health tracking with
 //! cooldown backoff, and periodic background upgrade probing.
 
@@ -12,7 +12,7 @@ use ha_operators::fsm::{
     normalize_route_priority, plan_node_routes, ConnectionRoutePolicyConfig, NodeRouteOverride,
     NodeRoutePlan, PeerRouteCandidate, RouteHealthOp, RouteHealthRecord, RouteSelectionMode,
     RouteUpgradeDecision, TransportRouteKind, DEFAULT_DIRECT_CONNECT_TIMEOUT_MS,
-    DEFAULT_PROBE_INTERVAL_SECS,
+    DEFAULT_PROBE_INTERVAL_SECS, DEFAULT_ROUTE_PRIORITY_TABLE,
 };
 use ha_operators::zterm_bridge_op::ZTermHttpTunnelRequest;
 use serde_json::{json, Value};
@@ -46,10 +46,20 @@ pub struct ConnectionRouteRuntime {
 impl ConnectionRouteRuntime {
     pub fn load(data_root: &Path) -> Self {
         let policy_path = data_root.join(POLICY_FILENAME);
-        let policy = ha_store::read_json_document::<ConnectionRoutePolicyConfig>(&policy_path)
+        let mut policy = ha_store::read_json_document::<ConnectionRoutePolicyConfig>(&policy_path)
             .ok()
             .flatten()
             .unwrap_or_default();
+        // Migrate the legacy built-in priority order to the new ZTerm-aligned default.
+        let legacy_default = vec![
+            TransportRouteKind::Lan,
+            TransportRouteKind::Tailscale,
+            TransportRouteKind::UdpPunch,
+            TransportRouteKind::Relay,
+        ];
+        if policy.default_priority == legacy_default {
+            policy.default_priority = DEFAULT_ROUTE_PRIORITY_TABLE.to_vec();
+        }
         let timeout_ms = policy
             .direct_connect_timeout_ms
             .clamp(300, 15_000);
@@ -335,8 +345,8 @@ impl KernelRuntime {
         })
     }
 
-    /// Executes an HTTP request against a remote peer following the 4-tier route plan
-    /// (`LAN -> Tailscale -> UDP Hole-Punch -> Relay`) or manual pin policy.
+    /// Executes an HTTP request against a remote peer following the route plan
+    /// (`UDP P2P hole-punch -> Tailscale -> Relay -> LAN fallback`) or manual pin policy.
     #[allow(clippy::too_many_arguments)]
     pub async fn execute_routed_node_http(
         self: &Arc<Self>,
@@ -522,6 +532,7 @@ impl KernelRuntime {
                             });
                         }
                         Err(err) => {
+                            self.connection_routes.udp_punch.drop_active_session(node_id);
                             self.connection_routes.record_health(
                                 node_id,
                                 TransportRouteKind::UdpPunch,
@@ -602,6 +613,7 @@ impl KernelRuntime {
         let timeout = self.connection_routes.direct_connect_timeout();
         let mut results = Vec::new();
         let mut upgraded = false;
+        let mut udp_punch_attempted = false;
 
         for cand in &before_plan.ordered_candidates {
             let cand_rank = policy
@@ -682,9 +694,10 @@ impl KernelRuntime {
                     }
                 }
                 TransportRouteKind::UdpPunch => {
-                    if !include_udp_punch || !policy.udp_punch_enabled {
+                    if !include_udp_punch || !policy.udp_punch_enabled || udp_punch_attempted {
                         continue;
                     }
+                    udp_punch_attempted = true;
                     let static_ov = cand
                         .endpoint
                         .strip_prefix("udp://")
@@ -715,6 +728,16 @@ impl KernelRuntime {
                                 Some(rtt),
                                 None,
                             );
+                            if matches!(
+                                evaluate_route_upgrade_policy(
+                                    before_plan.effective_mode,
+                                    cand_rank < before_rank,
+                                    true,
+                                ),
+                                Ok(RouteUpgradeDecision::Upgrade)
+                            ) {
+                                upgraded = true;
+                            }
                             results.push(json!({
                                 "kind": cand.kind,
                                 "endpoint": cand.endpoint,
@@ -914,6 +937,7 @@ impl KernelRuntime {
         }
         let rt = Arc::clone(self);
         tokio::spawn(async move {
+            let mut tick: u64 = 0;
             loop {
                 let policy = rt.connection_routes.policy_snapshot();
                 let low_power = rt.power_mode_config().enabled;
@@ -924,11 +948,20 @@ impl KernelRuntime {
                     continue;
                 }
                 let peer_ids: Vec<String> = rt.read_cluster().peers.keys().cloned().collect();
+                let zt_machines = rt.zterm_list_machines().await;
+                let preferred = policy.default_priority.first().copied();
                 for pid in peer_ids {
-                    // Background probe checks LAN/Tailscale HTTP health to upgrade back automatically
-                    // without spamming STUN/UDP punch handshakes when idle.
-                    drop(rt.probe_node_routes(&pid, false).await);
+                    // ZTerm-style auto recovery: when serving on a lower-tier fallback,
+                    // periodically re-probe the preferred P2P route so connections upgrade back
+                    // automatically once the direct hole-punch becomes reachable again.
+                    let plan = rt.plan_routes_for_node(&pid, Some(&zt_machines));
+                    let selected = plan.selected.as_ref().map(|s| s.kind);
+                    let probe_udp = policy.udp_punch_enabled
+                        && selected != preferred
+                        && (!low_power || tick % 4 == 0);
+                    drop(rt.probe_node_routes(&pid, probe_udp).await);
                 }
+                tick = tick.wrapping_add(1);
             }
         });
     }

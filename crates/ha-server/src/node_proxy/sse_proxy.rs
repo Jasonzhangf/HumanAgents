@@ -6,15 +6,303 @@ use crate::AppState;
 use axum::body::{to_bytes, Body};
 use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, StatusCode};
-use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use bytes::Bytes;
+use ha_operators::fsm::{RouteHealthOp, TransportRouteKind};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use tokio_stream::wrappers::BroadcastStream;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::StreamExt;
 use pipeline_runtime::operators::parse_gate;
+
+fn sse_keepalive_bytes() -> Bytes {
+    Bytes::from_static(b": keepalive\n\n")
+}
+
+fn encode_sse_event(event: &str, data: &str) -> Bytes {
+    let mut out = String::with_capacity(event.len() + data.len() + 32);
+    out.push_str("event: ");
+    out.push_str(event);
+    out.push('\n');
+    for line in data.split('\n') {
+        out.push_str("data: ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push('\n');
+    Bytes::from(out)
+}
+
+/// Resilient SSE multiplexer (ZTerm-style automatic fallback + recovery):
+/// the downstream client SSE connection stays open across upstream route changes.
+/// Tries direct routes in route-plan order (Tailscale/LAN), then ZTerm Relay tunnel;
+/// marks failed routes unhealthy so subsequent retries immediately prefer healthy fallbacks,
+/// and keeps reconnecting/upgrading in the background until the client disconnects.
+fn spawn_resilient_sse_stream(
+    runtime: Arc<ha_runtime::KernelRuntime>,
+    node_id: String,
+    clean_rest: String,
+    query_raw: Option<String>,
+    hop: u8,
+    stream_id: String,
+    session_id: Option<String>,
+) -> Body {
+    let (tx, rx) = mpsc::channel::<Result<Bytes, Infallible>>(64);
+    tokio::spawn(async move {
+        let mut relay_rx = runtime.subscribe_zterm_sse_tunnel();
+        let mut backoff = Duration::from_millis(500);
+        let mut relay_active = false;
+        let path = format!("/{clean_rest}");
+        loop {
+            if tx.is_closed() {
+                break;
+            }
+            let zt = runtime.zterm_list_machines().await;
+            let plan = runtime.plan_routes_for_node(&node_id, Some(&zt));
+            let mut direct_streamed = false;
+
+            for cand in plan.ordered_candidates.iter().filter(|c| c.eligible) {
+                if !matches!(cand.kind, TransportRouteKind::Lan | TransportRouteKind::Tailscale) {
+                    continue;
+                }
+                if tx.is_closed() {
+                    break;
+                }
+                let mut url = format!(
+                    "{}/{}",
+                    cand.endpoint.trim_end_matches('/'),
+                    clean_rest
+                );
+                if let Some(q) = query_raw.as_deref().filter(|q| !q.is_empty()) {
+                    url.push('?');
+                    url.push_str(q);
+                }
+                let started = Instant::now();
+                let resp = runtime
+                    .connection_routes
+                    .fast_http_client()
+                    .get(&url)
+                    .timeout(Duration::from_secs(3600))
+                    .header("accept", "text/event-stream")
+                    .header("x-ha-proxy-hop", (hop + 1).to_string())
+                    .send()
+                    .await;
+                match resp {
+                    Ok(r) if r.status().is_success() => {
+                        let mut stream = r.bytes_stream();
+                        let mut got_data = false;
+                        loop {
+                            tokio::select! {
+                                _ = tx.closed() => {
+                                    break;
+                                }
+                                item = stream.next() => {
+                                    match item {
+                                        Some(Ok(chunk)) => {
+                                            got_data = true;
+                                            if tx.send(Ok(chunk)).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                        Some(Err(err)) => {
+                                            runtime.connection_routes.record_health(
+                                                &node_id,
+                                                cand.kind,
+                                                RouteHealthOp::RequestFailed,
+                                                None,
+                                                Some(&format!("SSE stream error: {err}")),
+                                            );
+                                            break;
+                                        }
+                                        None => {
+                                            if got_data {
+                                                runtime.connection_routes.record_health(
+                                                    &node_id,
+                                                    cand.kind,
+                                                    RouteHealthOp::RequestSucceeded,
+                                                    Some(started.elapsed().as_millis() as u64),
+                                                    None,
+                                                );
+                                            } else {
+                                                runtime.connection_routes.record_health(
+                                                    &node_id,
+                                                    cand.kind,
+                                                    RouteHealthOp::RequestFailed,
+                                                    None,
+                                                    Some("SSE upstream closed immediately"),
+                                                );
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                                _ = tokio::time::sleep(Duration::from_secs(15)) => {
+                                    if tx.send(Ok(sse_keepalive_bytes())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        direct_streamed = true;
+                        break;
+                    }
+                    Ok(r) => {
+                        runtime.connection_routes.record_health(
+                            &node_id,
+                            cand.kind,
+                            RouteHealthOp::RequestFailed,
+                            None,
+                            Some(&format!("SSE HTTP {}", r.status())),
+                        );
+                    }
+                    Err(err) => {
+                        runtime.connection_routes.record_health(
+                            &node_id,
+                            cand.kind,
+                            RouteHealthOp::RequestFailed,
+                            None,
+                            Some(&format!("SSE connect failed: {err}")),
+                        );
+                    }
+                }
+            }
+
+            if tx.is_closed() {
+                break;
+            }
+            if direct_streamed {
+                backoff = Duration::from_millis(500);
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                continue;
+            }
+
+            // ZTerm Relay envelope tunnel is the always-available fallback.
+            match runtime
+                .start_zterm_sse_tunnel(
+                    &node_id,
+                    &stream_id,
+                    &path,
+                    session_id.clone(),
+                )
+                .await
+            {
+                Ok(()) => {
+                    relay_active = true;
+                    let mut got_event = false;
+                    let mut last_activity = Instant::now();
+                    let mut tick = tokio::time::interval(Duration::from_secs(15));
+                    loop {
+                        tokio::select! {
+                            _ = tx.closed() => {
+                                break;
+                            }
+                            _ = tick.tick() => {
+                                if tx.send(Ok(sse_keepalive_bytes())).await.is_err() {
+                                    break;
+                                }
+                                if last_activity.elapsed() >= Duration::from_secs(30) {
+                                    if let Err(err) = runtime
+                                        .start_zterm_sse_tunnel(
+                                            &node_id,
+                                            &stream_id,
+                                            &path,
+                                            session_id.clone(),
+                                        )
+                                        .await
+                                    {
+                                        runtime.connection_routes.record_health(
+                                            &node_id,
+                                            TransportRouteKind::Relay,
+                                            RouteHealthOp::RequestFailed,
+                                            None,
+                                            Some(&format!("SSE relay resubscribe failed: {err}")),
+                                        );
+                                        break;
+                                    }
+                                    last_activity = Instant::now();
+                                }
+                            }
+                            msg = relay_rx.recv() => {
+                                match msg {
+                                    Ok(ev) if ev.stream_id == stream_id => {
+                                        got_event = true;
+                                        last_activity = Instant::now();
+                                        if tx
+                                            .send(Ok(encode_sse_event(&ev.event, &ev.data)))
+                                            .await
+                                            .is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                    Ok(_) => {}
+                                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                                        if tx
+                                            .send(Ok(encode_sse_event(
+                                                "snapshot",
+                                                &json!({ "lagged": skipped }).to_string(),
+                                            )))
+                                            .await
+                                            .is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if got_event {
+                        runtime.connection_routes.record_health(
+                            &node_id,
+                            TransportRouteKind::Relay,
+                            RouteHealthOp::RequestSucceeded,
+                            None,
+                            None,
+                        );
+                    } else {
+                        runtime.connection_routes.record_health(
+                            &node_id,
+                            TransportRouteKind::Relay,
+                            RouteHealthOp::RequestFailed,
+                            None,
+                            Some("SSE relay stream interrupted"),
+                        );
+                    }
+                }
+                Err(err) => {
+                    runtime.connection_routes.record_health(
+                        &node_id,
+                        TransportRouteKind::Relay,
+                        RouteHealthOp::RequestFailed,
+                        None,
+                        Some(&format!("SSE relay subscribe failed: {err}")),
+                    );
+                }
+            }
+
+            if tx.is_closed() {
+                break;
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(Duration::from_secs(5));
+        }
+        if relay_active {
+            if let Err(err) = runtime.stop_zterm_sse_tunnel(&node_id, &stream_id).await {
+                eprintln!("[ha-server][sse_proxy] stop ZTerm SSE tunnel failed: {err}");
+            }
+        }
+    });
+    Body::from_stream(ReceiverStream::new(rx))
+}
 
 const MAX_PROXY_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PROXY_HOPS: u8 = 2;
@@ -44,61 +332,16 @@ pub async fn proxy_to_node(
 
     let method = req.method().clone();
     let query_raw = req.uri().query().map(ToString::to_string);
-    let query_suffix = query_raw
-        .as_deref()
-        .filter(|q| !q.is_empty())
-        .map(|q| format!("?{q}"))
-        .unwrap_or_default();
     let clean_rest = rest.trim_start_matches('/').to_string();
 
-    // Transparent SSE stream proxy: prefer direct LAN/Tailscale HTTP stream when eligible,
-    // otherwise fall back to ZTerm SSE envelope tunnel.
+    // Transparent resilient SSE proxy: one downstream SSE connection stays alive while
+    // upstream automatically fails over between direct routes and the ZTerm Relay tunnel,
+    // and automatically re-probes/recovers preferred routes in the background.
     if method == axum::http::Method::GET
         && (clean_rest == "api/events" || clean_rest == "acp/events")
     {
         let zt_machines = st.runtime.zterm_list_machines().await;
         let plan = st.runtime.plan_routes_for_node(&node_id, Some(&zt_machines));
-        for cand in plan.ordered_candidates.iter().filter(|c| c.eligible) {
-            if matches!(
-                cand.kind,
-                ha_operators::fsm::TransportRouteKind::Lan
-                    | ha_operators::fsm::TransportRouteKind::Tailscale
-            ) {
-                let upstream_url = format!(
-                    "{}/{clean_rest}{query_suffix}",
-                    cand.endpoint.trim_end_matches('/')
-                );
-                let direct_resp = st
-                    .runtime
-                    .connection_routes
-                    .fast_http_client()
-                    .get(&upstream_url)
-                    .timeout(std::time::Duration::from_secs(3600))
-                    .header("accept", "text/event-stream")
-                    .header("x-ha-proxy-hop", (hop + 1).to_string())
-                    .send()
-                    .await;
-                if let Ok(resp) = direct_resp {
-                    if resp.status().is_success() {
-                        let mut out = Response::builder()
-                            .status(StatusCode::OK)
-                            .header(header::CONTENT_TYPE, "text/event-stream")
-                            .header(header::CACHE_CONTROL, "no-cache")
-                            .body(Body::from_stream(resp.bytes_stream()))
-                            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
-                        out.headers_mut().insert(
-                            HeaderName::from_static("x-ha-proxy-transport"),
-                            HeaderValue::from_static(cand.kind.as_wire_header()),
-                        );
-                        out.headers_mut().insert(
-                            HeaderName::from_static("x-ha-proxy-route-mode"),
-                            HeaderValue::from_static(plan.effective_mode.as_wire_header()),
-                        );
-                        return out;
-                    }
-                }
-            }
-        }
         let session_id = query_raw.as_deref().and_then(|q| {
             q.split('&').find_map(|pair| {
                 let (k, v) = pair.split_once('=')?;
@@ -110,39 +353,30 @@ pub async fn proxy_to_node(
             })
         });
         let stream_id = format!("ztsse-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-        let rx = st.runtime.subscribe_zterm_sse_tunnel();
-        if let Err(err) = st
-            .runtime
-            .start_zterm_sse_tunnel(&node_id, &stream_id, &format!("/{clean_rest}"), session_id)
-            .await
-        {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({
-                    "ok": false,
-                    "error": format!("failed to open ZTerm SSE tunnel to `{node_id}`: {err}"),
-                    "code": "zterm_sse_tunnel_failed",
-                })),
-            )
-                .into_response();
-        }
-        let sid_match = stream_id.clone();
-        let stream = BroadcastStream::new(rx).filter_map(move |msg| match msg {
-            Ok(ev) if ev.stream_id == sid_match => Some(Ok::<Event, Infallible>(
-                Event::default().event(ev.event).data(ev.data),
-            )),
-            Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(skipped)) => {
-                Some(Ok::<Event, Infallible>(
-                    Event::default()
-                        .event("snapshot")
-                        .data(json!({ "lagged": skipped }).to_string()),
-                ))
-            }
-            _ => None,
-        });
-        return Sse::new(stream)
-            .keep_alive(KeepAlive::default())
-            .into_response();
+        let body = spawn_resilient_sse_stream(
+            Arc::clone(&st.runtime),
+            node_id.clone(),
+            clean_rest.clone(),
+            query_raw.clone(),
+            hop,
+            stream_id,
+            session_id,
+        );
+        let mut out = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/event-stream")
+            .header(header::CACHE_CONTROL, "no-cache")
+            .body(body)
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        out.headers_mut().insert(
+            HeaderName::from_static("x-ha-proxy-transport"),
+            HeaderValue::from_static("multipath"),
+        );
+        out.headers_mut().insert(
+            HeaderName::from_static("x-ha-proxy-route-mode"),
+            HeaderValue::from_static(plan.effective_mode.as_wire_header()),
+        );
+        return out;
     }
 
     let req_headers = req.headers().clone();
