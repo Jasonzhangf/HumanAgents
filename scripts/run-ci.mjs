@@ -230,10 +230,11 @@ export const FILE_RULES = [
   { when: { file: 'Cargo.toml' }, plan: ['rust', 'gates'] },
   { when: { file: 'Cargo.lock' }, plan: ['rust', 'gates'] },
   ...Object.entries(CRATE_REVERSE_DEPS).map(([name, crates]) => ({
-    when: { root: 'crates', module: name }, plan: ['gates', ...crates],
+    when: { root: 'crates', module: name },
+    plan: ['gates', ...crates, ...(name === 'ha-ui' ? ['uiDesign', 'uiV2E2E'] : [])],
   })),
   { when: { root: 'crates' }, plan: ['rust', 'gates'] },
-  { when: { directory: 'docs/ui' }, plan: ['ui', 'uiBehavior', 'gates'] },
+  { when: { directory: 'docs/ui' }, plan: ['ui', 'uiBehavior', 'uiDesign', 'uiV2E2E', 'gates'] },
   { when: { file: 'docs/chip-netlist.md' }, plan: ['gates'] },
   { when: { file: 'docs/chip-diagrams.md' }, plan: ['gates'] },
   { when: { directory: 'scripts/tools' }, plan: ['gates', 'tableAudit'] },
@@ -241,7 +242,7 @@ export const FILE_RULES = [
   { when: { directory: 'tests/ui' }, plan: ['ui', 'uiBehavior'] },
   { when: { directory: 'tests/release' }, plan: ['gates'] },
   { when: { root: '.appsdk' }, plan: ['gates', 'appsdkVerify'] },
-  { when: { subdir: '.agents/skills/verify-humanagent' }, plan: ['appsdkVerify'] },
+  { when: { subdir: '.agents/skills/verify-humanagent' }, plan: ['appsdkVerify', 'verifySelfProof'] },
   { when: { file: 'scripts/install-appsdk-cli.py' }, plan: ['gates'] },
   { when: { file: 'scripts/release-gate.sh' }, plan: ['gates'] },
   { when: { file: 'scripts/quality-gates.mjs' }, plan: ['gates'] },
@@ -249,8 +250,8 @@ export const FILE_RULES = [
   { when: { file: 'scripts/lib/tmp-root.sh' }, plan: ['gates'] },
   { when: { directory: 'clients/macos' }, plan: ['macos'] },
   { when: { directory: 'clients/android' }, plan: ['android'] },
-  { when: { file: 'tests/e2e/mia-mvp-5-gates.mjs' }, plan: ['mia'] },
-  { when: { file: 'package.json' }, plan: ['gates', 'ui', 'uiBehavior'] },
+  { when: { directory: 'tests/e2e' }, plan: ['uiV2E2E'] },
+  { when: { file: 'package.json' }, plan: ['gates', 'ui', 'uiBehavior', 'uiV2E2E'] },
   { when: { file: 'scripts/run-ci.mjs' }, plan: ['gates', 'appsdkVerify', 'ui', 'uiBehavior'] },
   { when: { file: 'scripts/table-engine.mjs' }, plan: ['gates'] },
   { when: { file: 'scripts/install-appsdk-table-engine.py' }, plan: ['gates'] },
@@ -262,7 +263,7 @@ export const FILE_RULES = [
   { when: {}, plan: [] },
 ];
 
-const LINUX = ['rust', 'gates', 'tableAudit', 'chipDocsDrift', 'chipFreezeGate', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'mia', 'verifySelfProof'];
+const LINUX = ['rust', 'gates', 'tableAudit', 'chipDocsDrift', 'chipFreezeGate', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'uiV2E2E', 'verifySelfProof'];
 const STEPS = [
   { when: { full: true, platform: 'linux' }, plan: LINUX },
   { when: { full: true, platform: 'macos' }, plan: ['macos'] },
@@ -273,7 +274,7 @@ const STEPS = [
   { when: { full: false, gates: true }, plan: ['quality', 'tableAudit', 'chipDocsDrift', 'chipFreezeGate'] },
   { when: { full: true, platform: 'linux' }, plan: ['quality', 'clippy'] },
   { when: { full: true, platform: 'all' }, plan: ['quality', 'clippy'] },
-  ...['gates', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'macos', 'android', 'mia'].map(plan => ({ when: { full: false, [plan]: true }, plan })),
+  ...['gates', 'appsdkVerify', 'ui', 'uiBehavior', 'uiDesign', 'verifySelfProof', 'uiV2E2E', 'macos', 'android'].map(plan => ({ when: { full: false, [plan]: true }, plan })),
   // An empty plan is a valid result for documentation-only changes.
   { when: { full: false }, plan: [] },
 ];
@@ -299,7 +300,8 @@ function planCi(changedFiles, opts) {
     rust: flags.has('rust'), packages: crates.length > 0,
     gates: flags.has('gates'), appsdkVerify: flags.has('appsdkVerify'), 
     ui: flags.has('ui'), uiBehavior: flags.has('uiBehavior'), uiDesign: flags.has('uiDesign'),
-    macos: flags.has('macos'), android: flags.has('android'), mia: flags.has('mia'),
+    verifySelfProof: flags.has('verifySelfProof'), uiV2E2E: flags.has('uiV2E2E'),
+    macos: flags.has('macos'), android: flags.has('android'),
   };
   const pnpm = name => ({ name, cmd: 'pnpm', args: ['run', name] });
   const operators = {
@@ -315,9 +317,9 @@ function planCi(changedFiles, opts) {
     ui: () => pnpm('test:ui:syntax'),
     uiBehavior: () => pnpm('test:ui:behavior'),
     uiDesign: () => pnpm('test:ui:design'),
+    uiV2E2E: () => pnpm('e2e:ui:v2'),
     macos: () => buildMacosStep(opts.projectRoot, full),
     android: () => buildAndroidStep(opts.projectRoot),
-    mia: () => pnpm('e2e:mia:rust'),
     verifySelfProof: () => pnpm('verify:self-proof'),
     rcc: () => ({ name: 'e2e:real-rcc', cmd: 'node', args: ['tests/e2e/mia-mvp-real-rcc.mjs'] }),
   };
@@ -340,7 +342,7 @@ function runCi() {
     console.log([
       'Usage: node scripts/run-ci.mjs [--full|--release] [--base REF] [--files PATH,...]',
       '       [--platform linux|macos|all] [--with-rcc] [--dry-run]',
-      'Affected plans use changed files; full plans run shared Rust, release, UI, Sealed WASM Chips and Mia gates.',
+      'Affected plans use changed files; full plans run shared Rust, release, UI, Sealed WASM Chips, V2 browser empirical E2E and self-proof gates.',
       'The AppSDK Table Engine selects each CI plan. --dry-run prints the plan without running steps.',
     ].join('\n'));
     process.exit(0);

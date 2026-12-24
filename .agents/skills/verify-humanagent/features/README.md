@@ -39,3 +39,4 @@ Each feature file uses an H1 title, one intro paragraph, and exactly four H2 sec
 - [Task and approval lifecycle](./task-and-approval-lifecycle.md) covers task creation/listing, journal inspection, and HITL interrupt/approval contracts.
 - [Project Center and projection](./project-center-and-projection.md) covers read-only CQRS board/projection views and WebUI rendering.
 - [Daemon health and CLI](./daemon-health-and-cli.md) covers `/api/health`, `humanagent-rs projects`, and isolated lifecycle cleanup.
+- [UI V2 WASM shell](./ui-v2-wasm-shell.md) covers `/v2/` serving, `ha_ui.wasm`/`ui-version.json`, and real-browser chat conclusion chrome gating.

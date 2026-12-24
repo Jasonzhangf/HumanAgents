@@ -143,11 +143,15 @@ pnpm run test:quality
 pnpm run test:chip-docs-drift
 appsdk verify .
 pnpm run test:ui:syntax
-pnpm run e2e:mia:rust
+pnpm run verify:self-proof
+pnpm run e2e:ui:v2
 ```
 
 `pnpm run ci:full` 按顺序执行以上完整链路；`pnpm run ci` 按改动文件选择受影响的
-Rust crate、门禁、UI、平台构建和 E2E，没有受影响模块时会明确跳过。`e2e:mia:rust` 使用独立临时数据目录和
-`serve --provider fake --port 0` 启动真实 Rust 入口，再按 5 条用户路径执行
-Playwright 验收；fake 仅供内部测试，不属于普通用户运行模式。局部开发按受影响
-行为选测，已有有效结果直接复用。
+Rust crate、门禁、UI、平台构建和实证验收，没有受影响模块时会明确跳过。
+`verify:self-proof` 通过 `verify-humanagent.sh` 完成隔离实例的
+Launch -> Doctor -> Drive -> Evidence -> Cleanup。`e2e:ui:v2`（`e2e:mia:rust`
+为兼容别名）使用独立临时数据目录和 `serve --provider fake --port 0` 启动真实
+Rust 入口，打开 `/v2/` WASM 壳层提交聊天并核对真实结案卡与普通进度消息的渲染
+门禁；fake 仅供内部测试，不属于普通用户运行模式。`pnpm run verify:empirical`
+一次跑完 self-proof 与 e2e:ui:v2。局部开发按受影响行为选测，已有有效结果直接复用。
