@@ -7,10 +7,16 @@ use std::path::Path;
 fn main() {
     println!("cargo:rerun-if-changed=src");
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".to_string());
-    check_compile_gates(Path::new(&manifest_dir));
+    if let Err(violations) = check_crate_dir(Path::new(&manifest_dir)) {
+        panic!(
+            "COMPILE_GATE_VIOLATION ha-store: {} violation(s) detected:\n{}",
+            violations.len(),
+            violations.join("\n")
+        );
+    }
 }
 
-fn check_compile_gates(crate_dir: &Path) {
+pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
     let src_dir = crate_dir.join("src");
     let mut files = Vec::new();
     collect_rs_files(&src_dir, &mut files);
@@ -38,11 +44,9 @@ fn check_compile_gates(crate_dir: &Path) {
             }
         }
     }
-    if !violations.is_empty() {
-        panic!(
-            "COMPILE_GATE_VIOLATION ha-store: {} violation(s) detected:\n{}",
-            violations.len(),
-            violations.join("\n")
-        );
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations)
     }
 }
