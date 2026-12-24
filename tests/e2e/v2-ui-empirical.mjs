@@ -12,11 +12,15 @@ const TMP_ROOT =
     ? '/Volumes/extension/tmp/humanagent'
     : join(homedir(), '.cache/humanagent-verify'));
 
+const FORBIDDEN_BLUE_HEX_RE = /#(3b82f6|60a5fa|2563eb|1d4ed8|1e3a8a|1e40af|0f172a|1e293b|334155|0284c7|0ea5e9)\b/i;
+
 function resolveBin() {
   const candidates = [
     process.env.HUMANAGENT_BIN,
     join(ROOT, 'target/debug/humanagent-rs'),
     join(ROOT, 'target/release/humanagent-rs'),
+    '/Volumes/extension/code/humanagent/target/debug/humanagent-rs',
+    '/Volumes/extension/code/humanagent/target/release/humanagent-rs',
   ].filter(Boolean);
   const found = candidates.find((p) => existsSync(p));
   assert.ok(found, `VERIFY_UNREACHABLE: humanagent-rs binary not found; build with 'cargo build --bin humanagent-rs' (tried ${candidates.join(', ')})`);
@@ -28,16 +32,19 @@ function resolvePlaywright() {
     return process.env.PLAYWRIGHT_MODULE_PATH;
   }
   const candidates = [];
-  try {
-    const globalRoot = execFileSync('npm', ['root', '-g'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    candidates.push(join(globalRoot, 'playwright', 'index.mjs'));
-  } catch {
-    // npm may not be available in this shell; fall through to well-known global prefixes.
+  for (const npmCmd of ['npm', '/opt/homebrew/bin/npm', '/usr/local/bin/npm']) {
+    try {
+      const globalRoot = execFileSync(npmCmd, ['root', '-g'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      if (globalRoot) candidates.push(join(globalRoot, 'playwright', 'index.mjs'));
+    } catch {
+      // npm may not be available in this shell; fall through to well-known global prefixes.
+    }
   }
   candidates.push(
     '/opt/homebrew/lib/node_modules/playwright/index.mjs',
     '/usr/local/lib/node_modules/playwright/index.mjs',
     '/usr/lib/node_modules/playwright/index.mjs',
+    '/Users/fanzhang/.local/lib/node_modules/playwright/index.mjs',
   );
   const found = candidates.find((p) => existsSync(p));
   assert.ok(found, `VERIFY_UNREACHABLE: playwright module not found; run 'npm install -g playwright && playwright install chromium' (tried ${candidates.join(', ')})`);
@@ -45,7 +52,11 @@ function resolvePlaywright() {
 }
 
 function runVerify(sub, args) {
-  const res = spawnSync('bash', [SCRIPT, sub, ...args], { encoding: 'utf8', timeout: 60000 });
+  const res = spawnSync('bash', [SCRIPT, sub, ...args], {
+    encoding: 'utf8',
+    timeout: 60000,
+    env: { ...process.env, HA_TMP_ROOT: TMP_ROOT },
+  });
   if (res.status !== 0) {
     throw new Error(`verify-humanagent.sh ${sub} failed (exit ${res.status})\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
   }
@@ -68,7 +79,15 @@ try {
   assert.equal(launched.ok, true, 'launch must succeed');
   const baseUrl = launched.baseUrl;
 
-  // Public UI bundle contract before any browser interaction.
+  // Public UI bundle contract & zero-host-leak check before any browser interaction.
+  const [nodesBoot, wsBoot] = await Promise.all([
+    fetch(`${baseUrl}/api/nodes`, { signal: AbortSignal.timeout(5000) }).then((r) => r.json()),
+    fetch(`${baseUrl}/api/workspaces`, { signal: AbortSignal.timeout(5000) }).then((r) => r.json()),
+  ]);
+  assert.equal(nodesBoot.nodes.length, 1, 'isolated E2E daemon must only discover its own local self node');
+  assert.equal(nodesBoot.nodes[0].isSelf, true);
+  assert.equal(wsBoot.workspaces.length, 0, 'isolated E2E data-root must boot with zero host workspaces');
+
   const rootRes = await fetch(`${baseUrl}/`, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
   assert.ok([301, 302, 303, 307, 308].includes(rootRes.status), `GET / must redirect to /v2/, got HTTP ${rootRes.status}`);
   assert.match(rootRes.headers.get('location') || '', /\/v2\//, 'GET / redirect must target /v2/');
@@ -83,7 +102,9 @@ try {
   assert.match(String(version.uiVersion || ''), /^2\./, `unexpected uiVersion: ${version.uiVersion}`);
   assert.ok(version.compatibleApiRange, 'ui-version.json must declare compatibleApiRange');
 
-  browser = await chromium.launch({ headless: true });
+  browser = process.env.PLAYWRIGHT_CDP_URL
+    ? await chromium.connectOverCDP(process.env.PLAYWRIGHT_CDP_URL)
+    : await chromium.launch({ headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const pageErrors = [];
   const wasmResponses = [];
@@ -134,14 +155,32 @@ try {
   }
   assert.equal(task.status, 'succeeded');
 
-  const liveConclusion = await page.locator('.msg-task-conclusion.is-succeeded').filter({ hasText: `已完成指令：${smokeText}` }).first();
+  const liveConclusion = page.locator('.msg-task-conclusion.is-succeeded').filter({ hasText: `已完成指令：${smokeText}` }).first();
   await liveConclusion.waitFor({ state: 'visible', timeout: 10000 });
   assert.match(await liveConclusion.innerText(), /任务已完成 · 正式结案/, 'real task conclusion must show the succeeded stamp');
   const liveFooter = await liveConclusion.locator('.task-conclusion-footer').innerText();
   assert.equal(liveFooter.trim(), '— ✓ 本轮任务已正式结案 —', 'real task conclusion footer mismatch');
 
   // Regression proof (real browser + shipped WASM): plain progress replies must not render conclusion chrome,
-  // while non-succeeded conclusion records must map to their own outcome copy.
+  // non-succeeded conclusion records map to their own outcome copy, and rich Markdown renders GFM tables,
+  // monochrome Mermaid SVGs, and clickable doc-path chips with zero blue tokens.
+  const richMd = [
+    '## 实证渲染验收表',
+    '',
+    '| 检验项 | 结果 |',
+    '| --- | --- |',
+    '| 内联审批 | **通过** |',
+    '| 单色图表 | *通过* |',
+    '',
+    '参考架构规范：`docs/architecture/terminology-and-prompt-architecture.md`',
+    '',
+    '```mermaid',
+    'flowchart LR',
+    '  A[用户指令] --> B[内联裁决]',
+    '  B --> C[正式结案]',
+    '```',
+  ].join('\n');
+
   await page.route(/\/api\/chat\/history(\?|$)/, async (route) => {
     const response = await route.fetch();
     const json = await response.json();
@@ -169,6 +208,16 @@ try {
           taskOutcome: 'stopped',
         },
       },
+      {
+        seq: 990003,
+        ts: '2026-12-24T07:02:00Z',
+        kind: 'chat.message',
+        data: {
+          role: 'assistant',
+          taskId: 'task-verify-rich-markdown',
+          content: richMd,
+        },
+      },
     );
     await route.fulfill({ response, json });
   });
@@ -185,6 +234,28 @@ try {
   await stoppedArticle.waitFor({ state: 'visible', timeout: 10000 });
   assert.match(await stoppedArticle.innerText(), /任务已停止 · 已结束/, 'stopped conclusion must show its own stamp');
   assert.equal((await stoppedArticle.locator('.task-conclusion-footer').innerText()).trim(), '— ■ 本轮任务已停止 —');
+
+  await page.locator('table.hairline-table').first().waitFor({ state: 'visible', timeout: 10000 });
+  await page.locator('svg.ha-mermaid-svg').first().waitFor({ state: 'visible', timeout: 10000 });
+  await page.locator('button.doc-path-chip[data-open-doc-path="docs/architecture/terminology-and-prompt-architecture.md"]').first().waitFor({ state: 'visible', timeout: 10000 });
+
+  const domHtml = await page.content();
+  assert.equal(FORBIDDEN_BLUE_HEX_RE.test(domHtml), false, 'rendered V2 DOM must remain strictly monochrome with zero blue hex tokens');
+
+  for (const vp of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(vp);
+    const layoutCheck = await page.evaluate(() => {
+      const text = document.body.innerText;
+      return {
+        overflow: document.documentElement.scrollWidth > window.innerWidth + 2,
+        hasInternalLeak: /\b(task\.created|task\.started|checkpoint\.committed|model\.delta|explicit-brain)\b/.test(text),
+      };
+    });
+    assert.equal(layoutCheck.overflow, false, `horizontal overflow detected at ${vp.width}x${vp.height}`);
+    assert.equal(layoutCheck.hasInternalLeak, false, `raw internal event name leaked at ${vp.width}x${vp.height}`);
+  }
+  await page.screenshot({ path: join(evidenceDir, 'v2_ui_mobile_screenshot.png'), fullPage: false });
+  await page.setViewportSize({ width: 1440, height: 900 });
 
   // HITL proof through the V2 browser UI: an `[ask]` turn parks the task in Waiting, renders the inline
   // approval card, and a custom reply submitted from the card resumes and concludes the same task.
@@ -425,12 +496,16 @@ try {
       wasmBytes: wasmBytes.length,
       uiVersion: version.uiVersion,
       checks: {
+        isolatedZeroHostLeak: true,
         rootRedirectToV2: true,
         wasmMagic: true,
         composerSubmitCreatedTask: true,
         realConclusionRender: true,
         plainProgressHasNoConclusionChrome: true,
         stoppedConclusionOutcomeChrome: true,
+        gfmTableMermaidAndDocChipRender: true,
+        monochromeNoBlueTokens: true,
+        desktopAndMobileZeroOverflow: true,
         hitlAskWaitingAndCustomReply: true,
         hitlRejectFailedConclusion: true,
         approvalInboxDrawerShowsPendingAsk: true,
@@ -445,7 +520,7 @@ try {
       },
       hitlTaskId: mainTaskId,
       workspaceId: createdWs.id,
-      artifacts: ['manifest.json', 'v2_ui_screenshot.png', 'v2_ui_light.png', 'v2_ui_mobile.png'],
+      artifacts: ['manifest.json', 'v2_ui_light.png', 'v2_ui_mobile.png', 'v2_ui_mobile_screenshot.png', 'v2_ui_screenshot.png'],
     }, null, 2),
   );
 
@@ -460,6 +535,9 @@ try {
 } finally {
   if (browser) await browser.close().catch(() => {});
   if (launched) {
-    spawnSync('bash', [SCRIPT, 'cleanup', '--run-dir', runDir], { encoding: 'utf8' });
+    spawnSync('bash', [SCRIPT, 'cleanup', '--run-dir', runDir], {
+      encoding: 'utf8',
+      env: { ...process.env, HA_TMP_ROOT: TMP_ROOT },
+    });
   }
 }

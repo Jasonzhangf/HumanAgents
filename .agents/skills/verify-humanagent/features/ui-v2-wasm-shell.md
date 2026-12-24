@@ -1,37 +1,31 @@
 # UI V2 WASM shell
 
-The V2 WebUI is a single-page Rust/WASM shell served from `docs/ui/v2/` (`index.html`, `styles.css`, `ha_ui.wasm`, `ui-version.json`). The Rust daemon serves it at `/v2/` and redirects `/` to `/v2/`; the handwritten V1 JavaScript UI has been ablated.
+The V2 WebUI is a single-page Rust/WASM shell served from `docs/ui/v2/` (`index.html`, `styles.css`, `ha_ui.wasm`, `ui-version.json`). The Rust daemon serves it at `/v2/` and redirects `/` to `/v2/`; the handwritten V1 JavaScript UI has been permanently ablated.
 
 ## Sub-features
 
-- `v2-shell-entry` serves `/v2/` and redirects `/` to `/v2/` without any V1 JavaScript bundle.
-- `v2-wasm-assets` serves `ha_ui.wasm` (valid wasm binary), `styles.css`, and `ui-version.json` with a compatible API range.
-- `v2-chat-conclusion-chrome` renders plain assistant progress replies as `article.is-plain-assistant` without conclusion banner/footer, and renders only `isTaskConclusion=true` chat records as `msg-task-conclusion` cards mapped by `taskOutcome` (`succeeded` / `failed` / `blocked` / `stopped`).
-- `v2-hitl-approval-inline` surfaces a Waiting task's pending ask as an inline approval card (`article[data-inline-approval-task]`) in the chat stream; submitting a custom reply (`data-approval-custom-input` / `data-approval-custom-submit`) posts `op=approve` with the reply as `note` and resumes the same task.
-- `v2-approvals-drawer` opens the approvals inbox drawer from the sidebar entry (`[data-open-drawer="approvals"]`) showing pending decisions, and closes it via the drawer's `close-overlays` button.
-- `v2-sidebar-panels` navigates the sidebar panel entries (`data-goto-panel` history / memory / overview / stats / nodes / workspaces) and renders each panel inside `#ha-stream-scroll[data-center-stage-tab]`.
-- `v2-workspace-manage` creates a workspace with name + working directory (`#input-ws-name`, `#input-ws-cwd`, `[data-ui-act="create-workspace"]`) and renames it (`#input-ws-update-name-<id>`, `[data-bop-form="workspace-update:<id>"]`).
+- `v2-shell-and-wasm-assets` redirects `/` to `/v2/` and serves `index.html`, `styles.css`, `ha_ui.wasm` (`\0asm` binary), and `ui-version.json` (`2.x`).
+- `v2-inline-hitl-and-navigation` renders `#ha-inline-scene-approvals` (`article[data-inline-approval-task]`) and `#ha-active-drawer` (`[data-open-drawer="approvals"]`), supports inline custom reply approval and `[data-task-act="reject"]` rejection, creates/renames workspaces, and navigates all 6 sidebar panels (`history`, `memory`, `overview`, `stats`, `nodes`, `workspaces`).
+- `v2-rich-markdown-and-conclusion-chrome` renders GFM tables (`table.hairline-table`), monochrome Mermaid SVGs (`svg.ha-mermaid-svg`), document chips (`button.doc-path-chip`), plain progress replies (`article.is-plain-assistant`), and outcome-stamped task conclusions (`msg-task-conclusion`) with zero blue tokens and zero horizontal overflow across desktop (`1440x900`) and mobile (`390x844`) viewports.
 
 ## How to get to it (user POV)
 
-- Open `http://127.0.0.1:<port>/` (or `/v2/`) in a browser after starting `humanagent-rs serve`.
-- Submit a message from the composer (`#ha-composer-input`) and watch the chat timeline render from the WASM shell.
-- Fetch `GET /v2/ha_ui.wasm` and `GET /v2/ui-version.json` directly over HTTP.
+- Open `http://127.0.0.1:<port>/` (redirects to `/v2/`) in a browser after starting `humanagent-rs serve`.
+- Submit normal or `[ask]` prompts from `#ha-composer-input`, resolve inline HITL decision cards in `#ha-inline-scene-approvals` or the Approvals Inbox drawer, create/rename workspaces, and switch center-stage panels.
 
 ## Driving it with verify-humanagent.sh
 
 Preconditions:
 
-- Isolated server launched with `verify-humanagent.sh launch --run-dir <run_dir>` (UI root resolves to `<repo>/docs/ui`).
-- `doctor --run-dir <run_dir>` exits `0`.
+- Isolated server launched via `verify-humanagent.sh launch --run-dir <run_dir>` with `--ui-root <repo>/docs/ui`.
+- Global `playwright` with Chromium is installed for browser E2E (`pnpm run e2e:ui:v2`).
 
-- **Drive HTTP projection proof.** `verify-humanagent.sh drive --run-dir <run_dir> --evidence-dir <ev_dir>` captures `ui_index.html`, `ui_ha_ui.wasm`, `ui_version.json` and the `/` → `/v2/` redirect code in `manifest.json` (`rootRedirectV2`, `v2IndexHttp`, `v2WasmMagic`, `v2UiVersion`, `sseProbe`).
-- **Drive real browser proof.** Run `pnpm run e2e:ui:v2` (alias `pnpm run e2e:mia:rust`). It launches its own isolated server through `verify-humanagent.sh launch`, opens `/v2/` in Playwright Chromium, submits `#ha-composer-input`, waits for the fake-provider task to succeed, then verifies the succeeded conclusion card and a route-injected history containing a plain progress reply plus a `stopped` conclusion record. It then drives the HITL flow end-to-end (submit `[ask] 请向我确认输出格式` → task parks in `waiting` → inline approval card shows the question and `发送/批准放行/驳回` actions → custom reply `JSON 格式` posted from the card → same task `succeeded` with `审批通过后已完成任务：JSON 格式` and inbox drained; then a second `[ask]` rejected via the card's `驳回` button → task `failed`, failed conclusion card `审批被 human 明确拒绝` rendered, same task history holds `taskOutcome=failed`, inbox drained) and the workspace flow (create `verify-ws-*` with a real on-disk cwd via the Workspaces panel, then rename it and verify `/api/workspaces` + UI text). While waiting it also asserts the approvals drawer lists the pending ask and closes cleanly, and it finishes by navigating every sidebar panel (history/memory/overview/stats/nodes/workspaces), asserting the stage tab and expected panel content with zero page errors.
-- **Verify bundle sync.** Run `pnpm run test:ui:design` (`tests/release/multi-client-wasm-sync.test.mjs`) to confirm `docs/ui/v2/ha_ui.wasm` matches the iOS `OfflineUI` copy and the WASM ABI dispatch path.
+- **Drive HTTP bundle proof.** `verify-humanagent.sh drive` captures `/` -> `/v2/` redirect metadata, `ui_index.html`, `ui_ha_ui.wasm` (`\0asm` magic + byte count), and `ui_version.json`.
+- **Drive real Chromium WASM proof.** Run `pnpm run e2e:ui:v2`. It launches an isolated daemon via `verify-humanagent.sh launch`, mounts `/v2/ha_ui.wasm` in Chromium, verifies composer submit + conclusion chrome, drives HITL `[ask]` waiting + approvals drawer + custom reply + reject flows, creates/renames a workspace, visits all 6 sidebar panels, and verifies GFM table + monochrome Mermaid SVG + doc chip + zero horizontal overflow across `1440x900` and `390x844`.
+- **Verify shipped WASM C-ABI & multi-client sync.** Run `pnpm run test:ui:behavior` and `pnpm run test:ui:design`.
 
 ## Gotchas
 
-- `pnpm run e2e:ui:v2` reports `VERIFY_UNREACHABLE: playwright module not found` when the global playwright package is absent; install it with `npm install -g playwright && playwright install chromium`.
-- Plain progress messages must never show `任务结论` / `正式结案` chrome; only chat records with `isTaskConclusion: true` carry `taskOutcome`.
-- After changing `crates/ha-ui`, rebuild and sync `docs/ui/v2/ha_ui.wasm` before verifying, or the browser proves the stale bundle instead of your change.
-- Keep evidence directories (`--evidence-dir`) outside `--run-dir` so screenshots and `manifest.json` survive cleanup.
+- `pnpm run e2e:ui:v2` reports `VERIFY_UNREACHABLE: playwright module not found` if Playwright is missing; install with `npm install -g playwright && playwright install chromium`.
+- Plain assistant progress replies must never render `任务结论` / `正式结案` chrome; internal non-human escalations (`requiresHuman: false`) must render calm `内部请示中` status rather than red human alerts.
+- After modifying `crates/ha-ui`, rebuild and sync `docs/ui/v2/ha_ui.wasm` (and client offline bundles) before running `e2e:ui:v2` and `test:ui:behavior`.
