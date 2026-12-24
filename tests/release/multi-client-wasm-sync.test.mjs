@@ -66,9 +66,9 @@ test('zero blue hex tokens across docs/ui/v2, crates/ha-ui, and all 4 native cli
   assert.deepEqual(violations, [], `Monochrome UI V2 forbids blue tokens across /v2/ & 4 native clients: ${violations.join(', ')}`);
 });
 
-test('V1 production UI remains intact at docs/ui while V2 coexists under docs/ui/v2', () => {
-  assert.equal(fs.existsSync(path.join(ROOT, 'docs', 'ui', 'index.html')), true);
-  assert.equal(fs.existsSync(path.join(ROOT, 'docs', 'ui', 'app.js')), true);
+test('V1 handwritten UI is ablated and only the V2 WASM bundle remains under docs/ui', () => {
+  assert.equal(fs.existsSync(path.join(ROOT, 'docs', 'ui', 'index.html')), false);
+  assert.equal(fs.existsSync(path.join(ROOT, 'docs', 'ui', 'app.js')), false);
   assert.equal(fs.existsSync(path.join(ROOT, 'docs', 'ui', 'v2', 'index.html')), true);
   assert.equal(fs.existsSync(path.join(ROOT, 'docs', 'ui', 'v2', 'ha_ui.wasm')), true);
 });
@@ -380,22 +380,9 @@ test('P0 cutover-blocker parity: multi-image dataUrl, defaultProvider, ticket ki
   assert.ok(!diffHtml.includes('mock_only_demo_projection'));
 });
 
-test('Wave 6A parity & mutual V1<->V2 context switch: MCP opt-in picker, Provider 32k/role routing, Swarm concurrency/berserk, chat_queue ops, session_remove, and Web Speech', async () => {
-  const v1IndexHtml = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'index.html'), 'utf8');
-  const v1SettingsEvents = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'events', 'settings-events.js'), 'utf8');
-  const v1RuntimeSync = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'operators', 'runtime-sync.js'), 'utf8');
+test('Wave 6A parity in V2 WASM: MCP opt-in picker, Provider 32k/role routing, Swarm concurrency/berserk, chat_queue ops, session_remove, and Web Speech', async () => {
   const v2IndexHtml = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'v2', 'index.html'), 'utf8');
-
-  const v1UiVersion = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'ui-version.json'), 'utf8')).uiVersion;
-  assert.match(v1IndexHtml, /<a\b[^>]*href="\/v2\/"[^>]*data-switch-ui-v2/, 'V1 toolbar V2 preview switch must be a real /v2/ anchor so it works before JS boot');
-  assert.ok(v1IndexHtml.includes(`/app.js?v=${v1UiVersion}`), 'V1 entry script cache-busting version must match ui-version.json');
-  assert.match(v1IndexHtml, /__HA_APP_READY__/, 'V1 boot guard must wait for runtime start readiness and show a visible failure banner');
-  const v1ClientJs = fs.readFileSync(path.join(ROOT, 'docs', 'ui', 'api', 'client.js'), 'utf8');
-  assert.match(v1ClientJs, /export async function resolveReachableDaemonBase/, 'V1 must probe and drop stale cross-origin daemonBaseUrl on boot');
-  assert.ok(v1ClientJs.indexOf("window.__HA_CLIENT_BOOTSTRAP__?.activeEndpoint") < v1ClientJs.indexOf('const saved = normalizeBaseUrl(window.localStorage?.getItem(DAEMON_URL_STORAGE_KEY))'), 'Native bootstrap activeEndpoint must take precedence over stale localStorage in V1');
   assert.match(v2IndexHtml, /resolveBootDaemonBase/, 'V2 must resolve native bootstrap endpoint and drop stale cross-origin daemonBaseUrl on boot');
-  assert.match(v1SettingsEvents, /data-switch-ui-v2/, 'V1 settings-events must navigate to /v2/?project=...&agent=...');
-  assert.match(v1RuntimeSync, /params\.get\(['"]project['"]\)/, 'V1 runtime-sync must honor ?project= / ?agent= handoff query params');
   assert.match(v2IndexHtml, /params\.get\(['"]project['"]\)/, 'V2 index.html must honor ?project= / ?agent= handoff query params');
   assert.match(v2IndexHtml, /SpeechRecognition|webkitSpeechRecognition/, 'V2 index.html must integrate Web Speech API for voice input');
 
@@ -412,7 +399,7 @@ test('Wave 6A parity & mutual V1<->V2 context switch: MCP opt-in picker, Provide
     include_shell_html: true,
     action: { act: 'select_session', agent_key: 'ha-core:implicit' },
   });
-  assert.match(sel.payload.shellHtml, /href="\/\?project=ha-core&amp;agent=ha-core%3Aimplicit"/);
+  assert.ok(!sel.payload.shellHtml.includes('data-switch-ui-v1'), 'V1 switch must stay removed from V2 shell');
 
   callWasmJson(ex, {
     cmd: 'dispatch_action',
@@ -711,7 +698,7 @@ test('UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 
     assert.ok(!ph.includes('proj-43ed7fd5'), `Composer c4 placeholder must hide proj-43ed7fd5: ${ph}`);
   }
 
-  // 4. History & Board
+  // 4. History & Overview (Board merged into Overview)
   callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'open_panel', panel_tab: 'history' } });
   const histC6 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c6' }).payload.html;
   assert.ok(histC6.includes('hist-item') && histC6.includes('安装 sculta-3d 并落地配套 Skill'), 'History tab must render hist-item completed task');
@@ -720,9 +707,8 @@ test('UI V2 monochrome hierarchy & runtime-line redesign contracts across all 5 
 
   callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'open_panel', panel_tab: 'board' } });
   const boardC6 = callWasmJson(ex, { cmd: 'render_surface', surface: 'c6' }).payload.html;
-  assert.ok(boardC6.includes('修复 omniai 路由 403 抖动'), 'Board tab must show active tasks expanded');
-  assert.ok(boardC6.includes('已完成') && boardC6.includes('data-toggle-fold="board_lane:completed"'), 'Board tab must collapse 已完成 lane');
-  assert.ok(boardC6.includes('已归档') && boardC6.includes('data-toggle-fold="board_lane:archived"'), 'Board tab must collapse 已归档 lane');
+  assert.ok(boardC6.includes('修复 omniai 路由 403 抖动'), 'Merged Overview must show active tasks');
+  assert.ok(!boardC6.includes('data-toggle-fold="board_lane:completed"'), 'Board-only completed lane must not reappear after merging Board into Overview');
 
   // 5. Task Detail
   callWasmJson(ex, { cmd: 'dispatch_action', action: { act: 'drill_task', task_id: 'rn-root-live' } });

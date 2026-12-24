@@ -1071,20 +1071,6 @@ pub const ROUTE_PERMISSION_MATRIX_TABLE: &[RoutePermissionRow] = &[
     RoutePermissionRow {
         actor: "http_client",
         channel: "http_gateway",
-        target: "/app.js",
-        effect: "allow",
-        guard: "static_ui_public",
-    },
-    RoutePermissionRow {
-        actor: "http_client",
-        channel: "http_gateway",
-        target: "/styles.css",
-        effect: "allow",
-        guard: "static_ui_public",
-    },
-    RoutePermissionRow {
-        actor: "http_client",
-        channel: "http_gateway",
         target: "/updates/{file}",
         effect: "allow",
         guard: "static_ui_public",

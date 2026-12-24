@@ -33,7 +33,7 @@ test('Harmony bridge sends the supported picker command as one JSON string', () 
 });
 
 test('Android direct methods work through the same bridge shipped with the UI', async () => {
-  const ui = await import('../../docs/ui/api/bridge.js');
+  const ui = await import('../../clients/shared-bridge/bridge.js');
   assert.equal(ui.postBridgeCommand, bridge.postBridgeCommand);
   const sent = [];
   globalThis.window = { HumanAgentAndroid: {
@@ -281,11 +281,7 @@ test('Harmony global-float.ets uses official floatingBall API (never PiPWindow) 
   assert.match(indexSrc, /__HA_OPEN_CEO_DRAWER__/);
 
   const fabPath = new URL('../../docs/ui/components/ceo-floating-ball.js', import.meta.url);
-  const fabSrc = fs.readFileSync(fabPath, 'utf8');
-  assert.match(fabSrc, /const FAB_SIZE = 44;/);
-  assert.match(fabSrc, /snapLeft/);
-  assert.match(fabSrc, /ha-ceo-fab-file-input/);
-  assert.match(fabSrc, /images:\s*imagesToSend/);
+  assert.equal(fs.existsSync(fabPath), false, 'legacy V1 floating-ball JS component must remain ablated');
 });
 
 test('Harmony Index.ets enforces CacheMode.Online so ArkWeb never serves stale UI bundles across OTA upgrades', () => {

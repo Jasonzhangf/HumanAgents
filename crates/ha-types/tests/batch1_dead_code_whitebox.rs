@@ -12,15 +12,7 @@ const OTA_UPGRADE: &str = include_str!("../../ha-server/src/daemon/ota_upgrade.r
 const HOT_OVERRIDE: &str = include_str!("../../ha-runtime/src/hot_override.rs");
 const STORAGE: &str = include_str!("../../ha-runtime/src/storage.rs");
 const TECH_MASTER_EVOLUTION: &str = include_str!("../../ha-runtime/src/tech_master_evolution.rs");
-const AGENT_IDENTITY_JS: &str = include_str!("../../../docs/ui/operators/agent-identity.js");
-const OP_TABLE_JS: &str = include_str!("../../../docs/ui/operators/op-table.js");
-const PANEL_LIFECYCLE_JS: &str = include_str!("../../../docs/ui/operators/panel-lifecycle.js");
-const INSPECTOR_PANELS_JS: &str = include_str!("../../../docs/ui/views/inspector-panels.js");
-const STATS_VIEW_JS: &str = include_str!("../../../docs/ui/views/stats-view.js");
-const SESSION_STREAM_CHIPS_JS: &str =
-    include_str!("../../../docs/ui/operators/session-stream-chips.js");
-const BRIDGE_JS: &str = include_str!("../../../docs/ui/api/bridge.js");
-const REMOTE_AUTH_GUARD_JS: &str = include_str!("../../../docs/ui/operators/remote-auth-guard.js");
+const BRIDGE_JS: &str = include_str!("../../../clients/shared-bridge/bridge.js");
 
 #[test]
 fn batch1_dead_code_and_duplicate_helpers_are_removed() {
@@ -41,24 +33,9 @@ fn batch1_dead_code_and_duplicate_helpers_are_removed() {
     assert!(!TECH_MASTER_EVOLUTION.contains("fn truncate_tail("));
     assert!(!TECH_MASTER_EVOLUTION.contains("fn format_version_id("));
 
-    for dead_export in [
-        "isAgentIdentityHydrated",
-        "getAgentRoleIdentityMap",
-        "isControlPlaneRole",
-        "isGlobalBgSingletonRole",
-        "isReviewerRole",
-    ] {
-        assert!(!AGENT_IDENTITY_JS.contains(dead_export));
-    }
-    assert!(!OP_TABLE_JS.contains("formatLocaleDateTime"));
-    assert!(!PANEL_LIFECYCLE_JS.contains("createPanelCurrentGuard"));
-    assert!(!INSPECTOR_PANELS_JS.contains("onOpenProject:"));
-    assert!(!INSPECTOR_PANELS_JS.contains("onOpenView:"));
-
-    assert!(!STATS_VIEW_JS.contains("function fmtPct("));
-    assert!(!SESSION_STREAM_CHIPS_JS.contains("function formatCompactTokenCount("));
-    assert!(SESSION_STREAM_CHIPS_JS.contains("formatCompactTokenCount"));
+    assert!(!std::path::Path::new("docs/ui/index.html").exists());
+    assert!(!std::path::Path::new("docs/ui/app.js").exists());
+    assert!(!std::path::Path::new("docs/ui/operators").exists());
+    assert!(!std::path::Path::new("docs/ui/views").exists());
     assert!(BRIDGE_JS.contains("export function isLoopbackHost("));
-    assert!(!REMOTE_AUTH_GUARD_JS.contains("function isLoopbackHost("));
-    assert!(REMOTE_AUTH_GUARD_JS.contains("import { isLoopbackHost }"));
 }

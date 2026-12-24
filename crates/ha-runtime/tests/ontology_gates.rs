@@ -1452,7 +1452,7 @@ async fn gate_explicit_forbids_write_tools_and_subagent_spawn() {
             &[ha_types::ToolCall {
                 call_id: format!("busy-{blocked_write}"),
                 name: blocked_write.into(),
-                arguments: [(String::from("path"), serde_json::json!("docs/ui/app.js"))]
+                arguments: [(String::from("path"), serde_json::json!("docs/ui/v2/index.html"))]
                     .into_iter()
                     .collect(),
             }],

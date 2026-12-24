@@ -137,8 +137,6 @@ pub static HTTP_PROTOCOL_ROUTE_TABLE: &[HttpRouteRow] = &[
     http_route("/api/chat/history", || get(routes::api::get_chat_history)),
     // Static UI bundle
     http_route("/", || get(routes::ui::serve_index)),
-    http_route("/app.js", || get(routes::ui::serve_app_js)),
-    http_route("/styles.css", || get(routes::ui::serve_styles_css)),
     http_route("/updates/{file}", || get(routes::ui::serve_update_artifact)),
 ];
 
@@ -1005,17 +1003,17 @@ mod tests {
         let Json(ws_initial) = routes::api::get_workspaces(State(st.clone())).await;
         assert_eq!(ws_initial["workspaces"].as_array().unwrap().len(), 0);
 
-        // Static UI Bundle & Default Board Shell verification (`GET /`)
-        let index_resp = routes::ui::serve_index(State(st.clone()), HeaderMap::new()).await;
-        assert_eq!(index_resp.status(), StatusCode::OK);
-        let index_html = String::from_utf8(
-            to_bytes(index_resp.into_body(), usize::MAX).await.unwrap().to_vec(),
+        // V1 entry is retired: `/` redirects into the pure-Rust V2 WASM UI while preserving query.
+        let index_resp = routes::ui::serve_index(
+            State(st.clone()),
+            "/?project=global".parse::<axum::http::Uri>().unwrap(),
         )
-        .unwrap();
-        assert!(index_html.contains(r#"data-panel="board""#));
-        assert!(index_html.contains(r#"data-panel="session""#));
-        assert!(index_html.contains(r#"id="agent-tab-panel""#));
-        assert!(index_html.contains(r#"id="agent-session""#));
+        .await;
+        assert_eq!(index_resp.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            index_resp.headers().get(axum::http::header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/v2/?project=global")
+        );
 
         // Gate 1: Chat intake -> [ask] -> Waiting -> Human reply via task.approve -> Succeeded + Single Main Session reuse
         let ceo_key = ha_types::DEFAULT_CEO_AGENT_KEY.to_string();

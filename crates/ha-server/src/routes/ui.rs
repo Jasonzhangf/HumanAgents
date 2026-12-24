@@ -5,9 +5,8 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
-use std::collections::{HashSet, VecDeque};
 use std::fs;
-use std::path::{Component, Path as StdPath, PathBuf};
+use std::path::{Path as StdPath, PathBuf};
 
 /// Backend HTTP/API semantic version exposed to clients and UI bundles.
 pub const BACKEND_API_SEMVER: &str = "1.1.0";
@@ -87,85 +86,17 @@ pub struct UiBundleCheck {
     pub reason: Option<String>,
 }
 
-fn normalize_rel_path(base_dir: &StdPath, rel_spec: &str) -> Option<PathBuf> {
-    let clean_spec = rel_spec.split('?').next().unwrap_or(rel_spec);
-    let joined = base_dir.join(clean_spec);
-    let mut out = PathBuf::new();
-    for comp in joined.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::Normal(p) => out.push(p),
-            Component::ParentDir => {
-                if !out.pop() {
-                    return None;
-                }
-            }
-            Component::RootDir | Component::Prefix(_) => return None,
-        }
-    }
-    Some(out)
-}
-
-fn extract_relative_es_imports(js_source: &str) -> Vec<String> {
-    let mut specs = Vec::new();
-    let bytes = js_source.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let slice = &js_source[i..];
-        let matched = if slice.starts_with("from ")
-            || slice.starts_with("from\t")
-            || slice.starts_with("from\n")
-            || slice.starts_with("from'")
-            || slice.starts_with("from\"")
-        {
-            Some(4usize)
-        } else if slice.starts_with("import ") || slice.starts_with("import(") {
-            Some(6usize)
-        } else {
-            None
-        };
-        if let Some(advance) = matched {
-            let mut j = i + advance;
-            while j < bytes.len()
-                && matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n' | b'(')
-            {
-                j += 1;
-            }
-            if j < bytes.len() && (bytes[j] == b'\'' || bytes[j] == b'"') {
-                let quote = bytes[j];
-                let start = j + 1;
-                let mut end = start;
-                while end < bytes.len() && bytes[end] != quote && bytes[end] != b'\n' {
-                    end += 1;
-                }
-                if end < bytes.len() && bytes[end] == quote {
-                    let spec = &js_source[start..end];
-                    if (spec.starts_with("./") || spec.starts_with("../"))
-                        && (spec.ends_with(".js") || spec.ends_with(".mjs"))
-                    {
-                        specs.push(spec.to_string());
-                    }
-                    i = end + 1;
-                    continue;
-                }
-            }
-        }
-        i += js_source[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
-    }
-    specs
-}
-
-/// Verifies that `ui_root` has bidirectional API version range compatibility with this backend
-/// AND has no missing core files or broken relative ES module imports reachable from `app.js`.
+/// Verifies that `ui_root/v2` has bidirectional API version range compatibility with this backend
+/// and contains the complete Pure-Rust WebAssembly UI V2 bundle.
 pub fn verify_ui_bundle(ui_root: &StdPath) -> UiBundleCheck {
     let mut missing_files = Vec::new();
-    for core in ["index.html", "app.js", "styles.css", "ui-version.json"] {
+    for core in ["v2/index.html", "v2/styles.css", "v2/ha_ui.wasm", "v2/ui-version.json"] {
         if !ui_root.join(core).is_file() {
             missing_files.push(core.to_string());
         }
     }
 
-    let manifest = fs::read_to_string(ui_root.join("ui-version.json"))
+    let manifest = fs::read_to_string(ui_root.join("v2/ui-version.json"))
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
 
@@ -190,35 +121,6 @@ pub fn verify_ui_bundle(ui_root: &StdPath) -> UiBundleCheck {
         .map(|r| semver_satisfies_range(BACKEND_API_SEMVER, r))
         .unwrap_or(false);
     let api_incompatible = !(backend_accepts_ui && ui_accepts_backend);
-
-    // Recursively check relative ES module imports starting from app.js
-    let mut visited: HashSet<PathBuf> = HashSet::new();
-    let mut queue: VecDeque<PathBuf> = VecDeque::new();
-    let entry = PathBuf::from("app.js");
-    if ui_root.join(&entry).is_file() {
-        visited.insert(entry.clone());
-        queue.push_back(entry);
-    }
-    let mut missing_set: HashSet<String> = missing_files.iter().cloned().collect();
-    while let Some(rel_file) = queue.pop_front() {
-        let Ok(content) = fs::read_to_string(ui_root.join(&rel_file)) else {
-            continue;
-        };
-        let parent = rel_file.parent().unwrap_or_else(|| StdPath::new(""));
-        for spec in extract_relative_es_imports(&content) {
-            let Some(target_rel) = normalize_rel_path(parent, &spec) else {
-                continue;
-            };
-            if !ui_root.join(&target_rel).is_file() {
-                let s = target_rel.to_string_lossy().replace('\\', "/");
-                if missing_set.insert(s.clone()) {
-                    missing_files.push(s);
-                }
-            } else if visited.insert(target_rel.clone()) {
-                queue.push_back(target_rel);
-            }
-        }
-    }
 
     let ok = !api_incompatible && missing_files.is_empty();
     let reason = if ok {
@@ -478,7 +380,7 @@ pub async fn serve_index(State(st): State<AppState>, uri: axum::http::Uri) -> Re
     let Some(ref ui_root) = st.ui_root else {
         return Json(build_daemon_meta(&st.runtime, st.auth.as_ref(), true)).into_response();
     };
-    if !ui_root.join("index.html").exists() {
+    if !ui_root.join("v2/index.html").exists() {
         return Json(build_daemon_meta(&st.runtime, st.auth.as_ref(), true)).into_response();
     }
     let target = uri
@@ -487,20 +389,6 @@ pub async fn serve_index(State(st): State<AppState>, uri: axum::http::Uri) -> Re
         .map(|q| format!("/v2/?{q}"))
         .unwrap_or_else(|| "/v2/".to_string());
     axum::response::Redirect::temporary(&target).into_response()
-}
-
-pub async fn serve_app_js(State(st): State<AppState>, headers: HeaderMap) -> Response {
-    let Some(ref ui_root) = st.ui_root else {
-        return (StatusCode::NOT_FOUND, "headless daemon: UI is decoupled").into_response();
-    };
-    st.ui_cache.serve_static_cached(ui_root, "app.js", "application/javascript; charset=utf-8", Some(&headers), true)
-}
-
-pub async fn serve_styles_css(State(st): State<AppState>, headers: HeaderMap) -> Response {
-    let Some(ref ui_root) = st.ui_root else {
-        return (StatusCode::NOT_FOUND, "headless daemon: UI is decoupled").into_response();
-    };
-    st.ui_cache.serve_static_cached(ui_root, "styles.css", "text/css; charset=utf-8", Some(&headers), true)
 }
 
 pub async fn serve_ui_fallback(

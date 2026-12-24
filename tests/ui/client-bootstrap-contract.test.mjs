@@ -10,8 +10,8 @@ import path from 'node:path';
 const WORKTREE_ROOT = process.cwd();
 
 test('cross-client bootstrap protocol v1 contract adherence', () => {
-  // 1. Web bridge script (docs/ui/api/bridge.js)
-  const webBridgePath = path.join(WORKTREE_ROOT, 'docs/ui/api/bridge.js');
+  // 1. Shared bridge entry (clients/shared-bridge/bridge.js)
+  const webBridgePath = path.join(WORKTREE_ROOT, 'clients/shared-bridge/bridge.js');
   const webBridgeContent = fs.readFileSync(webBridgePath, 'utf8');
   assert.match(webBridgeContent, /protocolVersion\s*[:=]\s*1/, 'Web bridge must specify protocolVersion = 1');
   assert.match(webBridgeContent, /__HA_CLIENT_BOOTSTRAP__/, 'Web bridge must reference window.__HA_CLIENT_BOOTSTRAP__');
