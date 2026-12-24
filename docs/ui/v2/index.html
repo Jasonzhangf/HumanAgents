@@ -1304,6 +1304,18 @@
       }
       if (ds.bopForm) {
         const f = ds.bopForm;
+        if (f.startsWith('project-auto-dispatch:')) {
+          const pid = f.slice('project-auto-dispatch:'.length);
+          if (!pid) return;
+          const enEl = document.getElementById(`input-auto-dispatch-enabled-${pid}`);
+          const thEl = document.getElementById(`input-auto-dispatch-threshold-${pid}`);
+          const cdEl = document.getElementById(`input-auto-dispatch-cooldown-${pid}`);
+          const enabled = Boolean(enEl && enEl.checked);
+          const threshold = Math.max(1, Math.min(50, Number(thEl ? thEl.value : 10) || 10));
+          const cooldownMin = Math.max(1, Math.min(60, Number(cdEl ? cdEl.value : 5) || 5));
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'backend_op', resource: 'project', target_id: pid, op: 'auto_dispatch', arg1: enabled ? 'true' : 'false', arg2: String(threshold), arg3: String(cooldownMin * 60) });
+        }
         if (f.startsWith('sidebar-proj-update:')) {
           const pid = f.slice('sidebar-proj-update:'.length);
           const menu = btn.closest('.proj-action-menu');

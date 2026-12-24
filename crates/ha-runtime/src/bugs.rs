@@ -1139,7 +1139,7 @@ impl KernelRuntime {
         }
 
         for disp in plan.0.auto_dispatch_plans {
-            match self.dispatch_bugs_to_implicit(&disp.candidate_bug_ids, "auto-dispatch") {
+            match dispatch_bugs_batch_to_explicit(self, &disp.candidate_bug_ids, "auto-dispatch", false) {
                 Ok(res) => {
                     if res["errorCount"].as_u64().unwrap_or(0) > 0 {
                         dispatch_errors.push(json!({"projectId": disp.project_id, "errors": res["errors"]}));
@@ -1483,6 +1483,18 @@ fn update_bug_with_existing_and_ref(
     rt.append_bug_event_and_broadcast(&admitted.bug, "bug.updated", data, updated_by)
 }
 
+fn append_bug_center_dispatch_chat(
+    rt: &KernelRuntime,
+    agent_key: &str,
+    task_id: &str,
+    directive: &str,
+) {
+    let incoming = format!("[来自 Bug 中心] {}", directive.trim());
+    if !incoming.trim().is_empty() {
+        rt.append_chat("user", &incoming, Some(agent_key), Some(task_id), &[]);
+    }
+}
+
 /// Adjudicates one Bug/Feature dispatch via `S2_BUG_DISPATCH` under `dispatch.lock`
 /// and creates/reuses the owning Task without synthesizing local Tickets.
 pub fn dispatch_bug_via_chip(
@@ -1578,6 +1590,12 @@ pub fn dispatch_bug_via_chip_with_mode(
                     true,
                     CreateTrustLevel::Internal,
                 )?;
+                append_bug_center_dispatch_chat(
+                    rt,
+                    &explicit,
+                    &task.snapshot.task_id,
+                    &task.snapshot.directive,
+                );
                 return Ok(json!({
                     "bugId": bug_ref,
                     "ticketId": tkt_ref,
@@ -1606,16 +1624,23 @@ pub fn dispatch_bug_via_chip_with_mode(
                         format!("{status:?}")
                     )));
                 }
+                append_bug_center_dispatch_chat(
+                    rt,
+                    &explicit,
+                    &task.snapshot.task_id,
+                    &format!("已再次派发 {bug_ref}（复用已有任务）"),
+                );
                 (true, task)
             }
             BugDispatchReuseAction::CreateExplicitIntakeTask => {
                 let directive = format!(
                     "来自 Bug 中心的处理请求（{actor}）：请作为项目交互 Agent 接单 {bug_ref}。用 task.create 将明确 taskKind=\"{kind}\" 与 bugIds=[\"{bug_ref}\"] 交给独立隐式 Agent；保持本接单任务的父子关系，验收后正式关闭任务并更新业务档案。"
                 );
+                let full_directive = format!("{directive}\n\n{bug_context}");
                 let task = rt.create_task(
                     TaskCreateInput {
                         title: format!("[{bug_ref}] {}", bug.title),
-                        directive: format!("{directive}\n\n{bug_context}"),
+                        directive: full_directive.clone(),
                         project_id: Some(project_ref.to_string()),
                         ticket_id: None,
                         bug_ids,
@@ -1630,6 +1655,12 @@ pub fn dispatch_bug_via_chip_with_mode(
                     false,
                     CreateTrustLevel::Internal,
                 )?;
+                append_bug_center_dispatch_chat(
+                    rt,
+                    task.snapshot.agent_key.as_deref().unwrap_or(explicit.as_str()),
+                    &task.snapshot.task_id,
+                    &full_directive,
+                );
                 (false, task)
             }
             BugDispatchReuseAction::CreateImplicitExecutionTask => {
@@ -1892,6 +1923,12 @@ pub fn dispatch_bugs_batch_to_explicit(
                     .iter()
                     .map(|&idx| valid[idx].0.bug_id.clone())
                     .collect();
+                append_bug_center_dispatch_chat(
+                    rt,
+                    &explicit,
+                    &task_id,
+                    &format!("已再次派发本批次 Bug：{}", group_ids.join("、")),
+                );
                 for &idx in &indices {
                     let bug = &valid[idx].0;
                     dispatched.push(json!({
@@ -1937,10 +1974,11 @@ pub fn dispatch_bugs_batch_to_explicit(
                 let directive = format!(
                     "来自 Bug 中心的批量处理请求（{actor}）：请作为项目交互 Agent 一次性接单本批次 {n} 个 Bug：{bug_list}。请使用 task.create 把每个 Bug 交给独立隐式 Agent（子任务保留各自 taskKind 与 bugIds；若适合也可合并子批次），等待各 Leader 交付并真实验收后，正式关闭本批次任务并更新所有 Bug 业务档案。"
                 );
+                let full_directive = format!("{directive}\n\n{context}");
                 let task = rt.create_task(
                     TaskCreateInput {
                         title: format!("[Bug 批量派发] {n} 个 Bug"),
-                        directive: format!("{directive}\n\n{context}"),
+                        directive: full_directive.clone(),
                         project_id: Some(project_ref.to_string()),
                         ticket_id: None,
                         bug_ids: ids.clone(),
@@ -1956,6 +1994,12 @@ pub fn dispatch_bugs_batch_to_explicit(
                     CreateTrustLevel::Internal,
                 )?;
                 let task_id = task.snapshot.task_id.clone();
+                append_bug_center_dispatch_chat(
+                    rt,
+                    task.snapshot.agent_key.as_deref().unwrap_or(explicit.as_str()),
+                    &task_id,
+                    &full_directive,
+                );
                 for &idx in &new_indices {
                     let (bug, bug_ref, _, _) = &valid[idx];
                     if is_bug_op_enabled(bug.status, BugOp::StartProgress) {

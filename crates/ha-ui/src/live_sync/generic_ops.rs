@@ -844,6 +844,44 @@ pub fn on_generic_backend_op(
             &extra,
         );
     });
+    when(resource == "project" && op == "auto_dispatch", || {
+        let enabled = arg1 == "true" || arg1 == "1";
+        let threshold = arg2.trim().parse::<u32>().unwrap_or(10).clamp(1, 50);
+        let cooldown_secs = arg3.trim().parse::<u64>().unwrap_or(300).clamp(60, 3600);
+        on_some(
+            store.projects.iter_mut().find(|p| p.id == target_id),
+            |p| {
+                p.auto_dispatch_bugs_enabled = enabled;
+                p.auto_dispatch_idle_threshold = threshold;
+                p.auto_dispatch_cooldown_secs = cooldown_secs;
+            },
+        );
+        on_some(
+            store.auto_dispatch_status.get_mut(target_id),
+            |st| {
+                st.enabled = enabled;
+                st.configured_threshold = threshold;
+            },
+        );
+        let notice = format!(
+            "已更新项目 `{target_id}` Bug 自动补齐派发：{} · 处理中 < {threshold} · 冷却 {} 分钟",
+            mux2_lazy(enabled, || "开启", || "关闭"),
+            cooldown_secs / 60
+        );
+        let extra = format!(
+            "\"autoDispatchBugsEnabled\":{},\"autoDispatchIdleThreshold\":{threshold},\"autoDispatchCooldownSecs\":{cooldown_secs}",
+            mux2_lazy(enabled, || "true", || "false")
+        );
+        notify_push_op(
+            store,
+            notice,
+            "op:project.update",
+            "project",
+            target_id,
+            "update",
+            &extra,
+        );
+    });
     when(resource == "project" && op == "delete", || {
         store.projects.retain(|p| p.id != target_id);
         let extra = mux2_lazy(arg1 == "force", || "\"force\":true", || "");

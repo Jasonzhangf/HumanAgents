@@ -1286,8 +1286,35 @@ fn render_overview_panel(store: &UiV2AppStore, scoped_tasks: &[&TaskSnapshot]) -
     out
 }
 
+fn render_bug_auto_dispatch_box(store: &UiV2AppStore) -> String {
+    mux::mux_opt_lazy(
+        store.active_project(),
+        |proj| {
+            let pid = escape_html(&proj.id);
+            let status_label = store
+                .auto_dispatch_status
+                .get(&proj.id)
+                .map(|st| st.label.clone())
+                .unwrap_or_else(|| {
+                    format!(
+                        "处理中 --/{} · 等待刷新",
+                        proj.auto_dispatch_idle_threshold
+                    )
+                });
+            let checked = mux::mux2(proj.auto_dispatch_bugs_enabled, " checked", "");
+            let cooldown_min = ((proj.auto_dispatch_cooldown_secs + 59) / 60).max(1);
+            format!(
+                r#"<div class="settings-sec-label"><span>Bug 空闲自动补齐派发</span><span>Auto Dispatch</span></div><div class="group-box"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><label style="display:inline-flex;gap:6px;align-items:center;font-size:12px;"><input type="checkbox" id="input-auto-dispatch-enabled-{pid}"{checked} /> 启用自动派发</label><label style="display:inline-flex;gap:6px;align-items:center;font-size:12px;">处理中任务 &lt; <input type="number" id="input-auto-dispatch-threshold-{pid}" class="mono-input" style="margin-top:0;width:72px;" min="1" max="50" value="{}" /> 时补齐</label><label style="display:inline-flex;gap:6px;align-items:center;font-size:12px;">冷却 <input type="number" id="input-auto-dispatch-cooldown-{pid}" class="mono-input" style="margin-top:0;width:72px;" min="1" max="60" value="{cooldown_min}" /> 分钟</label><button type="button" class="mini-pill-action" data-bop-form="project-auto-dispatch:{pid}">保存自动派发</button></div><div style="font-size:11.5px;color:var(--text-3);margin-top:8px;">{status_label} · 按 P0→P3 顺序自动补齐到项目交互 Agent</div></div>"#,
+                proj.auto_dispatch_idle_threshold,
+            )
+        },
+        String::new,
+    )
+}
+
 fn render_bugs_panel(store: &UiV2AppStore) -> String {
-    let mut out = String::from(
+    let mut out = render_bug_auto_dispatch_box(store);
+    out.push_str(
         r#"<div class="settings-sec-label"><span>快速登记新缺陷 / 需求 (Bug & Feature Ledger)</span><span>Create</span></div><div class="group-box"><div class="mono-field-row"><div style="display:flex;gap:6px;"><select id="input-bug-sev" class="mono-input" style="margin-top:0;width:82px;"><option value="P0">P0</option><option value="P1" selected>P1</option><option value="P2">P2</option><option value="P3">P3</option></select><select id="input-bug-kind" class="mono-input" style="margin-top:0;width:98px;"><option value="bug" selected>Bug</option><option value="feature">Feature</option></select><input type="text" id="input-bug-title" class="mono-input" style="margin-top:0;flex:1;" placeholder="输入缺陷或需求标题..." autocomplete="off" /><button type="button" class="mini-pill-action" data-bop-form="bug-create" style="background:var(--text);color:var(--bg);font-weight:650;flex-shrink:0;">+ 登记</button></div></div></div>"#,
     );
     let rows: Vec<TriageItemRow> = store

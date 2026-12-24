@@ -38,7 +38,13 @@ fn main() {
     println!("cargo:rerun-if-changed=src/env_tuning_table.rs");
     println!("cargo:rerun-if-changed=src/prompt_kernel_table.rs");
 
-    check_compile_gates(&manifest_dir);
+    if let Err(violations) = check_crate_dir(&manifest_dir) {
+        panic!(
+            "COMPILE_GATE_VIOLATION [ha-config]: {} violation(s) detected:\n{}",
+            violations.len(),
+            violations.join("\n")
+        );
+    }
     compile_and_verify_op_contract_lists(&out_dir);
 
     let mut item_map = BTreeMap::new();
@@ -161,7 +167,7 @@ fn main() {
 }
 
 
-fn check_compile_gates(crate_dir: &Path) -> Vec<String> {
+pub fn check_crate_dir(crate_dir: &Path) -> Result<(), Vec<String>> {
     let mut violations = Vec::new();
     let src_dir = crate_dir.join("src");
     let mut files = Vec::new();
@@ -189,14 +195,11 @@ fn check_compile_gates(crate_dir: &Path) -> Vec<String> {
             }
         }
     }
-    if !violations.is_empty() {
-        panic!(
-            "COMPILE_GATE_VIOLATION [ha-config]: {} violation(s) detected:\n{}",
-            violations.len(),
-            violations.join("\n")
-        );
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations)
     }
-    violations
 }
 
 fn render_role_budget_tokens(content: &str) -> String {

@@ -293,6 +293,169 @@ PY
   [[ "$cli_exit" -eq 0 ]] || die "cli projects exited with $cli_exit: $(cat "$abs_ev/cli_projects.stderr")"
   [[ "$cli_status_exit" -eq 0 ]] || die "cli status exited with $cli_status_exit: $(cat "$abs_ev/cli_status.stderr")"
 
+  # --- permission and project boundary empirical checks (PDP/PEP) ---
+  local perm_ws_a_code perm_ws_b_code perm_task_a_code perm_task_b_code
+  local perm_comm_code perm_inbox_code perm_timer_deny_code perm_timer_list_code
+  local perm_timer_allow_code perm_patrol_deny_code perm_patrol_list_code
+  mkdir -p "$abs_run/ws-perm-a" "$abs_run/ws-perm-b"
+  cat > "$abs_ev/perm_workspace_a_req.json" <<EOF
+{"op":"create","name":"Permission Boundary A","cwd":"$abs_run/ws-perm-a"}
+EOF
+  cat > "$abs_ev/perm_workspace_b_req.json" <<EOF
+{"op":"create","name":"Permission Boundary B","cwd":"$abs_run/ws-perm-b"}
+EOF
+  perm_ws_a_code="$(curl -sS -o "$abs_ev/perm_workspace_a.json" -w '%{http_code}' --max-time 10 \
+    -X POST -H 'content-type: application/json' --data @"$abs_ev/perm_workspace_a_req.json" "$base_url/api/op/workspace/new")"
+  perm_ws_b_code="$(curl -sS -o "$abs_ev/perm_workspace_b.json" -w '%{http_code}' --max-time 10 \
+    -X POST -H 'content-type: application/json' --data @"$abs_ev/perm_workspace_b_req.json" "$base_url/api/op/workspace/new")"
+
+  local perm_proj_a perm_proj_b
+  perm_proj_a="$(python3 - "$abs_ev/perm_workspace_a.json" <<'PY'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1], encoding="utf-8"))["workspace"]["projects"][0]["id"])
+except Exception:
+    print("")
+PY
+)"
+  perm_proj_b="$(python3 - "$abs_ev/perm_workspace_b.json" <<'PY'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1], encoding="utf-8"))["workspace"]["projects"][0]["id"])
+except Exception:
+    print("")
+PY
+)"
+
+  python3 - "$abs_ev/perm_task_anchor_req.json" "$perm_proj_a" "${perm_proj_a}:explicit" <<'PY'
+import json, sys
+json.dump({"title":"permission boundary anchor","directive":"[block]","projectId":sys.argv[2],"agentKey":sys.argv[3],"dependsOn":[]}, open(sys.argv[1],"w"))
+PY
+  perm_task_a_code="$(curl -sS -o "$abs_ev/perm_task_anchor.json" -w '%{http_code}' --max-time 10 \
+    -X POST -H 'content-type: application/json' --data @"$abs_ev/perm_task_anchor_req.json" "$base_url/api/tasks")"
+  local perm_anchor_id
+  perm_anchor_id="$(python3 - "$abs_ev/perm_task_anchor.json" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    print(d.get("taskId") or (d.get("task") or {}).get("taskId") or (d.get("snapshot") or {}).get("taskId") or "")
+except Exception:
+    print("")
+PY
+)"
+  python3 - "$abs_ev/perm_task_a_req.json" "$perm_proj_a" "${perm_proj_a}:explicit" "$perm_anchor_id" <<'PY'
+import json, sys
+json.dump({"title":"permission boundary queued task","directive":"idle","projectId":sys.argv[2],"agentKey":sys.argv[3],"dependsOn":[sys.argv[4]]}, open(sys.argv[1],"w"))
+PY
+  perm_task_a_code="$(curl -sS -o "$abs_ev/perm_task_a.json" -w '%{http_code}' --max-time 10 \
+    -X POST -H 'content-type: application/json' --data @"$abs_ev/perm_task_a_req.json" "$base_url/api/tasks")"
+  local perm_task_a
+  perm_task_a="$(python3 - "$abs_ev/perm_task_a.json" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    print(d.get("taskId") or (d.get("task") or {}).get("taskId") or (d.get("snapshot") or {}).get("taskId") or "")
+except Exception:
+    print("")
+PY
+)"
+
+  python3 - "$abs_ev/perm_task_b_anchor_req.json" "$perm_proj_b" "${perm_proj_b}:explicit" <<'PY'
+import json, sys
+json.dump({"title":"permission boundary b anchor","directive":"[block]","projectId":sys.argv[2],"agentKey":sys.argv[3],"dependsOn":[]}, open(sys.argv[1],"w"))
+PY
+  perm_task_b_code="$(curl -sS -o "$abs_ev/perm_task_b_anchor.json" -w '%{http_code}' --max-time 10 \
+    -X POST -H 'content-type: application/json' --data @"$abs_ev/perm_task_b_anchor_req.json" "$base_url/api/tasks")"
+  local perm_b_anchor_id
+  perm_b_anchor_id="$(python3 - "$abs_ev/perm_task_b_anchor.json" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    print(d.get("taskId") or (d.get("task") or {}).get("taskId") or (d.get("snapshot") or {}).get("taskId") or "")
+except Exception:
+    print("")
+PY
+)"
+  python3 - "$abs_ev/perm_task_b_req.json" "$perm_proj_b" "${perm_proj_b}:explicit" "$perm_b_anchor_id" <<'PY'
+import json, sys
+json.dump({"title":"permission boundary queued b","directive":"idle","projectId":sys.argv[2],"agentKey":sys.argv[3],"dependsOn":[sys.argv[4]]}, open(sys.argv[1],"w"))
+PY
+  perm_task_b_code="$(curl -sS -o "$abs_ev/perm_task_b.json" -w '%{http_code}' --max-time 10 \
+    -X POST -H 'content-type: application/json' --data @"$abs_ev/perm_task_b_req.json" "$base_url/api/tasks")"
+  local perm_task_b
+  perm_task_b="$(python3 - "$abs_ev/perm_task_b.json" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    print(d.get("taskId") or (d.get("task") or {}).get("taskId") or (d.get("snapshot") or {}).get("taskId") or "")
+except Exception:
+    print("")
+PY
+)"
+
+  if [[ -n "$perm_task_a" && -n "$perm_task_b" ]]; then
+    python3 - "$abs_ev/perm_comm_deny_req.json" "${perm_proj_b}:implicit" <<'PY'
+import json, sys
+json.dump({"tool":"comm.send","arguments":{"toAgentKey":sys.argv[2],"body":"cross-project implicit"}}, open(sys.argv[1],"w"))
+PY
+    perm_comm_code="$(curl -sS -o "$abs_ev/perm_comm_deny.json" -w '%{http_code}' --max-time 10 \
+      -X POST -H 'content-type: application/json' --data @"$abs_ev/perm_comm_deny_req.json" "$base_url/api/tasks/$perm_task_a/kernel-tool")"
+    python3 - "$abs_ev/perm_inbox_b_req.json" <<'PY'
+import json, sys
+json.dump({"tool":"comm.inbox","arguments":{}}, open(sys.argv[1],"w"))
+PY
+    perm_inbox_code="$(curl -sS -o "$abs_ev/perm_inbox_b.json" -w '%{http_code}' --max-time 10 \
+      -X POST -H 'content-type: application/json' --data @"$abs_ev/perm_inbox_b_req.json" "$base_url/api/tasks/$perm_task_b/kernel-tool")"
+
+    python3 - "$abs_ev/perm_timer_deny_req.json" "$perm_proj_b" <<'PY'
+import json, sys
+json.dump({"tool":"timer.schedule","arguments":{"action":"schedule","recurring":True,"scheduleKind":"interval","intervalMinutes":30,"title":"跨项目周期任务","projectId":sys.argv[2],"reason":"boundary test"}}, open(sys.argv[1],"w"))
+PY
+    perm_timer_deny_code="$(curl -sS -o "$abs_ev/perm_timer_deny.json" -w '%{http_code}' --max-time 10 \
+      -X POST -H 'content-type: application/json' --data @"$abs_ev/perm_timer_deny_req.json" "$base_url/api/tasks/$perm_task_a/kernel-tool")"
+    python3 - "$abs_ev/perm_timer_list_req.json" "$perm_proj_b" <<'PY'
+import json, sys
+json.dump({"tool":"timer.schedule","arguments":{"action":"list","projectId":sys.argv[2]}}, open(sys.argv[1],"w"))
+PY
+    perm_timer_list_code="$(curl -sS -o "$abs_ev/perm_timer_list_b.json" -w '%{http_code}' --max-time 10 \
+      -X POST -H 'content-type: application/json' --data @"$abs_ev/perm_timer_list_req.json" "$base_url/api/tasks/$perm_task_a/kernel-tool")"
+
+    cat > "$abs_ev/perm_timer_allow_req.json" <<'EOF'
+{"tool":"timer.schedule","arguments":{"action":"schedule","recurring":true,"scheduleKind":"interval","intervalMinutes":30,"title":"本项目周期任务","reason":"boundary test"}}
+EOF
+    perm_timer_allow_code="$(curl -sS -o "$abs_ev/perm_timer_allow.json" -w '%{http_code}' --max-time 10 \
+      -X POST -H 'content-type: application/json' --data @"$abs_ev/perm_timer_allow_req.json" "$base_url/api/tasks/$perm_task_a/kernel-tool")"
+
+    python3 - "$abs_ev/perm_patrol_deny_req.json" "$perm_proj_a" <<'PY'
+import json, sys
+json.dump({"tool":"patrol.create","arguments":{"title":"项目巡检","checkPrompt":"check","scheduleKind":"interval","intervalMinutes":60,"targetProjectIds":[sys.argv[2]]}}, open(sys.argv[1],"w"))
+PY
+    perm_patrol_deny_code="$(curl -sS -o "$abs_ev/perm_patrol_deny.json" -w '%{http_code}' --max-time 10 \
+      -X POST -H 'content-type: application/json' --data @"$abs_ev/perm_patrol_deny_req.json" "$base_url/api/tasks/$perm_task_a/kernel-tool")"
+    python3 - "$abs_ev/perm_patrol_list_req.json" <<'PY'
+import json, sys
+json.dump({"tool":"patrol.list","arguments":{}}, open(sys.argv[1],"w"))
+PY
+    perm_patrol_list_code="$(curl -sS -o "$abs_ev/perm_patrol_list.json" -w '%{http_code}' --max-time 10 \
+      -X POST -H 'content-type: application/json' --data @"$abs_ev/perm_patrol_list_req.json" "$base_url/api/tasks/$perm_task_a/kernel-tool")"
+  else
+    perm_comm_code=000; perm_inbox_code=000; perm_timer_deny_code=000; perm_timer_list_code=000
+    perm_timer_allow_code=000; perm_patrol_deny_code=000; perm_patrol_list_code=000
+  fi
+  [[ "$perm_ws_a_code" == "200" ]] || die "permission workspace A returned HTTP $perm_ws_a_code"
+  [[ "$perm_ws_b_code" == "200" ]] || die "permission workspace B returned HTTP $perm_ws_b_code"
+  [[ -n "$perm_proj_a" && -n "$perm_proj_b" ]] || die "permission workspace setup did not expose project ids"
+  [[ "$perm_task_a_code" == "200" || "$perm_task_a_code" == "201" ]] || die "permission task A returned HTTP $perm_task_a_code"
+  [[ "$perm_task_b_code" == "200" || "$perm_task_b_code" == "201" ]] || die "permission task B returned HTTP $perm_task_b_code"
+  [[ -n "$perm_task_a" && -n "$perm_task_b" ]] || die "permission task setup did not expose task ids"
+  [[ "$perm_comm_code" == "200" ]] || die "permission comm.send returned HTTP $perm_comm_code"
+  [[ "$perm_inbox_code" == "200" ]] || die "permission comm.inbox returned HTTP $perm_inbox_code"
+  [[ "$perm_timer_deny_code" == "200" ]] || die "permission timer deny returned HTTP $perm_timer_deny_code"
+  [[ "$perm_timer_list_code" == "200" ]] || die "permission timer list returned HTTP $perm_timer_list_code"
+  [[ "$perm_timer_allow_code" == "200" ]] || die "permission timer allow returned HTTP $perm_timer_allow_code"
+  [[ "$perm_patrol_deny_code" == "200" ]] || die "permission patrol deny returned HTTP $perm_patrol_deny_code"
+  [[ "$perm_patrol_list_code" == "200" ]] || die "permission patrol list returned HTTP $perm_patrol_list_code"
+
   python3 - "$abs_ev" "$base_url" "$health_code" "$ws_code" "$chat_code" "$tasks_code" "$cli_exit" "$cli_status_exit" \
     "$task_id" "$task_detail_code" "$task_journal_code" "$history_code" "$approvals_code" "$board_code" \
     "$snapshot_code" "$root_code" "$root_redirect" "$ui_index_code" "$ui_wasm_code" "$ui_version_code" <<'PY'
@@ -361,6 +524,62 @@ assert version.get("compatibleApiRange"), f"ui-version.json missing compatibleAp
 sse = open(os.path.join(ev, "sse_probe.txt"), encoding="utf-8", errors="replace").read()
 assert "event:" in sse and "data:" in sse, f"/api/events did not emit an SSE frame: {sse[:200]!r}"
 
+def tool_text(body):
+    out = body.get("output", body) if isinstance(body, dict) else body
+    return out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+
+def tool_ok(body):
+    return isinstance(body, dict) and body.get("ok") is True
+
+def tool_messages(body):
+    text = tool_text(body)
+    try:
+        parsed = json.loads(text)
+    except Exception:
+        parsed = None
+    if isinstance(parsed, dict) and isinstance(parsed.get("messages"), list):
+        return parsed["messages"]
+    return []
+
+perm_comm = load("perm_comm_deny.json")
+assert not tool_ok(perm_comm) and "跨项目封装红线" in tool_text(perm_comm), f"cross-project implicit comm was not denied: {perm_comm}"
+perm_inbox = load("perm_inbox_b.json")
+assert tool_ok(perm_inbox) and tool_messages(perm_inbox) == [], f"denied comm leaked into project B inbox: {perm_inbox}"
+
+perm_timer_deny = load("perm_timer_deny.json")
+assert not tool_ok(perm_timer_deny) and "单项目定时任务隔离" in tool_text(perm_timer_deny), f"cross-project timer was not denied: {perm_timer_deny}"
+perm_timer_list = load("perm_timer_list_b.json")
+assert tool_ok(perm_timer_list) and "跨项目周期任务" not in tool_text(perm_timer_list), f"denied timer was persisted: {perm_timer_list}"
+perm_timer_allow = load("perm_timer_allow.json")
+assert tool_ok(perm_timer_allow), f"same-project recurring timer was not allowed: {perm_timer_allow}"
+
+perm_patrol_deny = load("perm_patrol_deny.json")
+assert not tool_ok(perm_patrol_deny) and "全局持久化单例" in tool_text(perm_patrol_deny), f"non-global patrol.create was not denied: {perm_patrol_deny}"
+perm_patrol_list = load("perm_patrol_list.json")
+assert "项目巡检" not in tool_text(perm_patrol_list), f"denied patrol job was persisted: {perm_patrol_list}"
+
+permission_boundary = {
+    "ok": True,
+    "checks": {
+        "workspaceIsolationSetup": True,
+        "crossProjectImplicitCommDenied": True,
+        "deniedCommNoInboxDelivery": True,
+        "crossProjectRecurringTimerDenied": True,
+        "deniedTimerNotPersisted": True,
+        "sameProjectTimerAllowed": True,
+        "nonGlobalPatrolSingletonDenied": True,
+        "deniedPatrolNotPersisted": True,
+    },
+    "denialReasons": {
+        "comm": tool_text(perm_comm)[:300],
+        "timer": tool_text(perm_timer_deny)[:300],
+        "patrol": tool_text(perm_patrol_deny)[:300],
+    },
+}
+
+with open(os.path.join(ev, "permission_boundary.json"), "w", encoding="utf-8") as f:
+    json.dump(permission_boundary, f, indent=2)
+
 manifest = {
     "ok": True,
     "step": "drive",
@@ -374,6 +593,7 @@ manifest = {
         "task-and-approval-lifecycle",
         "project-center-and-projection",
         "ui-v2-wasm-shell",
+        "permission-and-project-boundaries",
     ],
     "featureChecks": {
         "daemon-health-and-cli": {
@@ -397,6 +617,18 @@ manifest = {
         "ui-v2-wasm-shell": {
             "status": "verified",
             "checks": ["rootRedirectV2", "v2IndexHttp", "v2WasmMagic", "v2UiVersion", "sseProbe"],
+        },
+        "permission-and-project-boundaries": {
+            "status": "verified",
+            "checks": [
+                "crossProjectImplicitCommDenied",
+                "deniedCommNoInboxDelivery",
+                "crossProjectRecurringTimerDenied",
+                "deniedTimerNotPersisted",
+                "sameProjectTimerAllowed",
+                "nonGlobalPatrolSingletonDenied",
+                "deniedPatrolNotPersisted",
+            ],
         },
     },
     "checks": {

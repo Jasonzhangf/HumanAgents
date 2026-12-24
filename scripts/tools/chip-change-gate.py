@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -32,6 +33,61 @@ ROOT_CAUSE_LAYERS = (
     "circuit_wiring",
 )
 BUG_ID_RE = re.compile(r"^(?:BUG|bug|Bug)-[A-Za-z0-9._-]+$")
+BUG_LEDGER_SNAPSHOT_SCHEMA = "humanagent-bug-ledger-ids/v1"
+
+
+def parse_bug_ledger_ids(path: Path) -> set[str]:
+    """Collect authoritative bug IDs from a raw bugs.jsonl ledger or a tracked snapshot."""
+    if not path.is_file():
+        raise RuntimeError(f"bug ledger not found: {path}")
+    raw = path.read_text(encoding="utf-8")
+    stripped = raw.lstrip()
+    if stripped.startswith("{"):
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            data = None
+        if isinstance(data, dict) and isinstance(data.get("bug_ids"), list):
+            if data.get("schema") not in (None, BUG_LEDGER_SNAPSHOT_SCHEMA):
+                raise RuntimeError(f"invalid bug ledger snapshot schema: {data.get('schema')}")
+            return {str(item) for item in data["bug_ids"] if item}
+    ids: set[str] = set()
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        data = entry.get("data") if isinstance(entry, dict) else None
+        if isinstance(data, dict):
+            bug_id = data.get("bugId")
+            if bug_id:
+                ids.add(str(bug_id))
+    return ids
+
+
+def resolve_bug_ledger_ids(root: Path, explicit: str | None) -> tuple[Path, set[str]]:
+    candidates: list[tuple[Path, str]] = []
+    if explicit:
+        candidates.append((Path(explicit).expanduser(), "explicit"))
+    env_path = (os.environ.get("CHIP_CHANGE_BUG_LEDGER") or "").strip()
+    if env_path:
+        candidates.append((Path(env_path).expanduser(), "env"))
+    local_ledger = Path.home() / ".humanagent" / "bugs.jsonl"
+    if local_ledger.is_file():
+        candidates.append((local_ledger, "local-ledger"))
+    snapshot = root / ".appsdk" / "bug-ledger-ids.json"
+    if snapshot.is_file():
+        candidates.append((snapshot, "snapshot"))
+    if not candidates:
+        raise RuntimeError(
+            "BUG_LEDGER_UNAVAILABLE: no --bug-ledger, CHIP_CHANGE_BUG_LEDGER, "
+            ".appsdk/bug-ledger-ids.json snapshot, or ~/.humanagent/bugs.jsonl found"
+        )
+    chosen_path, chosen_source = candidates[0]
+    return chosen_path, parse_bug_ledger_ids(chosen_path)
 
 
 def utc_now() -> str:
@@ -203,6 +259,15 @@ def cmd_bind_bug(args: argparse.Namespace) -> int:
 
     if not BUG_ID_RE.match(args.bug_id):
         raise RuntimeError(f"invalid --bug-id '{args.bug_id}' (expected e.g. BUG-0001)")
+    ledger_path, ledger_ids = resolve_bug_ledger_ids(Path(args.root).resolve(), args.bug_ledger)
+    if args.bug_id not in ledger_ids:
+        sys.stderr.write(json.dumps({
+            "ok": False,
+            "error": "BUG_ID_NOT_IN_LEDGER",
+            "bug_id": args.bug_id,
+            "ledger": str(ledger_path),
+        }, indent=2, ensure_ascii=False) + "\n")
+        return 2
     if args.root_cause_layer not in ROOT_CAUSE_LAYERS:
         raise RuntimeError(f"invalid --root-cause-layer '{args.root_cause_layer}'")
 
@@ -536,6 +601,23 @@ def cmd_check(args: argparse.Namespace) -> int:
         )
         return 2
 
+    ledger_path, ledger_ids = resolve_bug_ledger_ids(root, args.bug_ledger)
+    if bug_id not in ledger_ids:
+        sys.stderr.write(
+            json.dumps(
+                {
+                    "ok": False,
+                    "error": "BUG_ID_NOT_IN_LEDGER",
+                    "bug_id": bug_id,
+                    "ledger": str(ledger_path),
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
+        return 2
+
     wb_red = receipt.get("whitebox_repro") or {}
     bb_red = receipt.get("blackbox_repro") or {}
     wb_green = receipt.get("whitebox_green") or {}
@@ -649,6 +731,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_bind.add_argument("--receipt", required=True)
     p_bind.add_argument("--bug-id", required=True)
     p_bind.add_argument("--root-cause-layer", required=True, choices=ROOT_CAUSE_LAYERS)
+    p_bind.add_argument("--bug-ledger")
 
     p_ver = sub.add_parser("verify-fix")
     p_ver.add_argument("--root", default=".")
@@ -669,6 +752,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_chk.add_argument("--commit-msg-file")
     p_chk.add_argument("--commit-msg")
     p_chk.add_argument("--run-live", action="store_true")
+    p_chk.add_argument("--bug-ledger")
     p_chk.add_argument("--require-registry", action="store_true")
     p_chk.add_argument("--enforce-reuse", action="store_true")
     p_chk.add_argument("--enforce-zero-branch", action="store_true")

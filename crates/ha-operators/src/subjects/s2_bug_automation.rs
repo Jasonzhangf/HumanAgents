@@ -6,6 +6,7 @@
 //! Zero IO, zero `RwLock`, zero wall-clock or RNG calls, and zero handwritten `if` / `match`
 //! branches (`@chip:circuit-pure`).
 
+use crate::bug_op::bug_severity_rank;
 use crate::fsm::bug_fsm_op::{
     evaluate_bug_dispatch_gate, is_bug_op_enabled, BugDispatchGateFacts, BugDispatchGatePhase,
     BugOp,
@@ -607,15 +608,19 @@ fn select_auto_dispatch_candidates(
             })
             .collect();
 
-        // Priority 1: Bugs holding an unclosed persistent Ticket; Priority 2: remaining Open/Reopened Bugs.
-        let candidate_bug_ids: Vec<String> = fold::prioritize_and_take(
-            open_bugs,
-            |b| active_ticket_bug_ids.contains(&b.bug_id.to_ascii_lowercase()),
-            slot.slots,
-        )
-        .into_iter()
-        .map(|b| b.bug_id.clone())
-        .collect();
+        // Strict P0 -> P3 priority ranking; within the same severity, Bugs holding an
+        // unclosed persistent Ticket rank first. Stable order preserves ledger recency.
+        let ranked_indices = fold::rank_indices_by(&open_bugs, |b| {
+            (
+                bug_severity_rank(b.severity.as_deref(), &b.title),
+                logic::not(active_ticket_bug_ids.contains(&b.bug_id.to_ascii_lowercase())),
+            )
+        });
+        let candidate_bug_ids: Vec<String> = ranked_indices
+            .into_iter()
+            .take(slot.slots)
+            .map(|idx| open_bugs[idx].bug_id.clone())
+            .collect();
 
         let has_candidates = logic::not(candidate_bug_ids.is_empty());
         mux::mux2_lazy(
