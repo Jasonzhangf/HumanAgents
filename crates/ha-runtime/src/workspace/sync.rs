@@ -85,7 +85,74 @@ impl KernelRuntime {
         let ws_snap = st.workspaces.clone();
         drop(st);
         save_workspaces(&self.config.data_root, &ws_snap);
+        if cwd.is_some() {
+            for p in &updated.projects {
+                if let Err(err) = self.rebind_project_session_task_cwds(&p.id, &p.cwd) {
+                    eprintln!("[workspace] rebind session tasks for {} failed: {err}", p.id);
+                }
+            }
+        }
         Ok(updated)
+    }
+
+    /// Appends a durable `task.workspace_rebound` event to project-scoped session tasks whose
+    /// frozen `workspaceCwd` still points at an old project root after a workspace/project cwd
+    /// update or daemon boot. Dedicated worktree tasks (explicit `workspaceCwd`, no sessionId)
+    /// are intentionally untouched.
+    pub fn rebind_project_session_task_cwds(
+        &self,
+        proj_id: &str,
+        new_cwd: &str,
+    ) -> Result<usize, KernelError> {
+        let clean_pid = proj_id.trim();
+        let clean_cwd = new_cwd.trim();
+        if clean_pid.is_empty() || clean_cwd.is_empty() {
+            return Ok(0);
+        }
+        let candidates: Vec<(String, Option<String>)> = {
+            let st = self.state.read().unwrap_or_else(|e| e.into_inner());
+            st.tasks
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.project_id.as_deref() == Some(clean_pid)
+                        && t.session_id.as_deref().is_some_and(|s| !s.trim().is_empty())
+                        && t.subagent_role.is_none()
+                        && t.parent_task_id.is_none()
+                        && t.workspace_cwd.as_deref() != Some(clean_cwd)
+                })
+                .map(|t| (t.task_id.clone(), t.workspace_cwd.clone()))
+                .collect()
+        };
+        let mut changed = 0usize;
+        for (tid, old_cwd) in candidates {
+            let mut data = std::collections::BTreeMap::new();
+            data.insert("workspaceCwd".into(), serde_json::Value::String(clean_cwd.to_string()));
+            if let Some(old) = old_cwd {
+                data.insert("previousWorkspaceCwd".into(), serde_json::Value::String(old));
+            }
+            data.insert("reason".into(), serde_json::Value::String("project_cwd_updated".into()));
+            self.store
+                .append(&self.store.journal_path(&tid), "task.workspace_rebound", data)?;
+            if let Some(rebuilt) = self.store.rebuild_task_snapshot(&tid) {
+                self.write_state()
+                    .tasks
+                    .insert(tid.clone(), std::sync::Arc::new(rebuilt));
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            self.bump_tasks_version();
+            self.broadcast_update(
+                "task.workspace_rebound",
+                serde_json::json!({
+                    "projectId": clean_pid,
+                    "workspaceCwd": clean_cwd,
+                    "count": changed,
+                }),
+            );
+        }
+        Ok(changed)
     }
 
     pub async fn delete_workspace_with_force(
@@ -271,6 +338,11 @@ impl KernelRuntime {
             );
         }
         self.broadcast_update("workspaces.updated", serde_json::json!({ "projectId": proj_id }));
+        if cwd.is_some() {
+            if let Err(err) = self.rebind_project_session_task_cwds(&updated.id, &updated.cwd) {
+                eprintln!("[workspace] rebind session tasks for {} failed: {err}", updated.id);
+            }
+        }
         Ok(updated)
     }
 
@@ -718,6 +790,11 @@ impl KernelRuntime {
         }
         for p in &registered_allowed_paths {
             push_unique(&mut effective_sandbox.extra_allowed_paths, p);
+        }
+        // Runtime state root is owned exclusively by daemon ops; agent shell/file tools must
+        // never directly rewrite workspaces.json, journals, or policy/state files.
+        if let Some(root) = self.config.data_root.to_str() {
+            push_unique(&mut effective_sandbox.readonly_protected_dirs, root);
         }
         // Auto-grant configured Playground directory so agents never hit permission prompts
         // when creating isolated worktrees, build caches, or temporary scratch files.

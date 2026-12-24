@@ -166,17 +166,24 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         |store| {
             let active_lbl = store.session_display_label(&store.active_agent_key);
             format!(
-                r#"<div style="display:inline-flex;align-items:center;gap:10px;min-width:0;"><button type="button" class="chip-btn" data-route="nav.home_ceo" title="回到 CEO 全局总控">CEO 总控</button><div class="desktop-crumb" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);min-width:0;"><span>/</span><strong style="color:#ffffff;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{}</strong></div></div>"#,
+                r#"<div class="desktop-crumb" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);min-width:0;"><strong style="color:#ffffff;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{}</strong></div>"#,
                 escape_html(&active_lbl)
             )
         },
     );
 
     let total_pending_cnt = store.total_projected_approval_count();
-    let (ceo_dot, ceo_label) = mux::mux2_owned(
+    let active_identity = store.session_display_label(&store.active_agent_key);
+    let approval_btn = mux::mux2_lazy(
         total_pending_cnt > 0,
-        (DotSemantic::Abnormal, format!("待审批 · {total_pending_cnt}")),
-        (store.ceo_pulse_dot(), "CEO".to_string()),
+        total_pending_cnt,
+        |n| {
+            format!(
+                r#"<button type="button" class="tr-seg-btn" id="btn-tr-approvals" data-route="nav.ceo_pulse" title="查看全部待审批事项" style="display:inline-flex;align-items:center;gap:5px;padding:4px 9px;color:#ffffff;font-size:12.5px;font-weight:650;">{}<span>待审批 · {n}</span></button>"#,
+                render_status_dot(DotSemantic::Abnormal)
+            )
+        },
+        |_| String::new(),
     );
     let voice_dot = mux::mux2(
         store.voice_listening,
@@ -200,13 +207,13 @@ fn step_assemble_slots(plan: ShellLayoutPlan<'_>) -> Result<AssembledShellSlots,
         },
         String::new,
     );
+    let active_identity_esc = escape_html(&active_identity);
+    let active_identity_title = active_identity_esc.clone();
     let view_tabs_html = render_top_view_tabs_bar(&store.active_center_tab);
     let top_chrome_html = format!(
-        r#"<header class="ha-top-bar-stack"><div class="ha-four-corner-top" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px 6px;"><div class="tl-slot" style="min-width:0;">{left_trigger}</div><div class="tr-capsule" style="display:inline-flex;align-items:center;gap:2px;padding:4px 6px;border-radius:999px;background:#161616;border:1px solid rgba(255,255,255,0.11);flex-shrink:0;">{ota_btn}<a href="{v1_href}" class="tr-seg-btn" data-switch-ui-v1="1" title="动态切回 V1 生产主界面（保留当前项目与会话）" style="text-decoration:none;font-size:11.5px;font-weight:650;color:#d8d8d8;padding:0 8px;">切回 V1</a><button type="button" class="tr-seg-btn" data-ui-act="refresh-live" title="立即同步后端最新状态" aria-label="刷新状态">{}</button><button type="button" class="tr-seg-btn" data-ui-act="toggle-voice" title="语音直通" aria-label="语音直通">{}</button><button type="button" class="tr-seg-btn" id="btn-tr-ceo" data-route="nav.ceo_pulse" style="display:inline-flex;align-items:center;gap:5px;padding:4px 9px;color:#ffffff;font-size:12.5px;font-weight:650;">{}<span>{}</span></button><button type="button" class="tr-seg-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 & 远端服务器）" aria-label="全局系统配置">{}</button></div></div>{view_tabs_html}</header>"#,
+        r#"<header class="ha-top-bar-stack"><div class="ha-four-corner-top" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px 6px;"><div class="tl-slot" style="min-width:0;">{left_trigger}</div><div class="tr-capsule" style="display:inline-flex;align-items:center;gap:2px;padding:4px 6px;border-radius:999px;background:#161616;border:1px solid rgba(255,255,255,0.11);flex-shrink:0;">{ota_btn}<a href="{v1_href}" class="tr-seg-btn" data-switch-ui-v1="1" title="动态切回 V1 生产主界面（保留当前项目与会话）" style="text-decoration:none;font-size:11.5px;font-weight:650;color:#d8d8d8;padding:0 8px;">切回 V1</a><button type="button" class="tr-seg-btn" data-ui-act="refresh-live" title="立即同步后端最新状态" aria-label="刷新状态">{}</button><button type="button" class="tr-seg-btn" data-ui-act="toggle-voice" title="语音直通" aria-label="语音直通">{}</button>{approval_btn}<span class="tr-seg-btn" id="btn-tr-session-identity" title="{active_identity_title}" style="display:inline-flex;align-items:center;padding:4px 9px;color:#ffffff;font-size:12.5px;font-weight:650;max-width:190px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{active_identity_esc}</span><button type="button" class="tr-seg-btn" id="btn-tr-settings" data-route="nav.settings.client" title="全局系统配置（连接账号 & 远端服务器）" aria-label="全局系统配置">{}</button></div></div>{view_tabs_html}</header>"#,
         render_icon_svg(IconId::ActRerun, 15, DotSemantic::None),
         render_icon_svg(IconId::VoiceWave, 16, voice_dot),
-        render_status_dot(ceo_dot),
-        escape_html(&ceo_label),
         render_icon_svg(IconId::SysGear, 17, gear_dot),
     );
 

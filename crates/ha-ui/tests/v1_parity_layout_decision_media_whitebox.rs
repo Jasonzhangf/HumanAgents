@@ -373,18 +373,27 @@ fn blackbox_v1_aligned_menus_center_stage_tabs_and_composer_quick_buttons() {
 
     let shell = boot["payload"]["shellHtml"].as_str().unwrap_or("");
     assert_monochrome_no_blue_hex(shell);
+    assert!(
+        shell.contains("id=\"btn-tr-session-identity\"")
+            && !shell.contains("id=\"btn-tr-ceo\"")
+            && !shell.contains("data-route=\"nav.home_ceo\""),
+        "top bar must show current session identity instead of a global CEO shortcut: {shell}"
+    );
 
-    // 1. Left Sidebar: GLOBAL + WORKSPACES [+ Workspace], no wasteful double footer.
+    // 1. Left Sidebar: CEO global is a regular project node parallel to WORKSPACES, with no
+    //    separate GLOBAL section label and no wasteful double footer.
     let c2 = render_surface_html("c2");
     assert!(
-        c2.contains("GLOBAL")
+        !c2.contains(">GLOBAL<")
             && c2.contains("WORKSPACES")
             && c2.contains("+ Workspace")
             && c2.contains("审批收件箱")
+            && c2.contains("全局总控")
+            && c2.contains(r#"data-select-session="global:ceo""#)
             && c2.contains("全局 Dashboard")
             && c2.contains("监控与用量")
             && c2.contains("远程节点监控"),
-        "expected V1-aligned GLOBAL and WORKSPACES [+ Workspace] menu in left sidebar: {c2}"
+        "expected flat parallel project menu with CEO as a regular project in left sidebar: {c2}"
     );
     assert!(
         c2.matches("class=\"space-foot").count() <= 1,

@@ -1808,7 +1808,14 @@ pub static TASK_JOURNAL_REDUCER_TABLE: &[TaskJournalReducerRow] = &[
     reducer_row("task.rejected", reduce_manager_rejected),
     reducer_row("review.receipt", reduce_review_receipt),
     reducer_row("task.model_switched", reduce_model_switched),
+    reducer_row("task.workspace_rebound", reduce_workspace_rebound),
 ];
+
+fn reduce_workspace_rebound(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
+    on_some(str_field(&entry.data, "workspaceCwd").filter(|v| !v.trim().is_empty()), |v| {
+        acc.snap.workspace_cwd = Some(v)
+    });
+}
 
 fn reduce_model_switched(acc: &mut TaskSnapshotAcc, entry: &JournalEntry) {
     let d = &entry.data;

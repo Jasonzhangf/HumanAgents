@@ -347,6 +347,38 @@ impl KernelRuntime {
             if item.has_unfinished_turn {
                 shared_main_with_unfinished_turn.insert(item.tid.clone());
             }
+            let is_session_task = item.snap.session_id.as_deref().is_some_and(|s| !s.trim().is_empty())
+                && item.snap.subagent_role.is_none()
+                && item.snap.parent_task_id.is_none();
+            if !item.snap.archived && is_session_task {
+                if let Some(pid) = item.snap.project_id.clone() {
+                    if let Some(current_cwd) = self.find_project_cwd(&pid) {
+                        if item.snap.workspace_cwd.as_deref() != Some(current_cwd.as_str()) {
+                            let mut sm = BTreeMap::new();
+                            sm.insert("workspaceCwd".into(), Value::String(current_cwd.clone()));
+                            if let Some(old) = item.snap.workspace_cwd.clone() {
+                                sm.insert("previousWorkspaceCwd".into(), Value::String(old));
+                            }
+                            sm.insert(
+                                "reason".into(),
+                                Value::String("boot_reconcile_project_cwd".into()),
+                            );
+                            if let Err(err) = self.store.append(
+                                &self.store.journal_path(&item.tid),
+                                "task.workspace_rebound",
+                                sm,
+                            ) {
+                                eprintln!(
+                                    "[ha-runtime][boot] failed to append task.workspace_rebound for {}: {err}",
+                                    item.tid
+                                );
+                            } else {
+                                item.snap.workspace_cwd = Some(current_cwd);
+                            }
+                        }
+                    }
+                }
+            }
             if !skip_recovery {
                 pre_stop_snapshots.push(item.snap.clone());
             }

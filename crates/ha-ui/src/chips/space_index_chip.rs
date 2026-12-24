@@ -64,6 +64,7 @@ pub struct SpaceProjectTreeNodeVm {
     pub priority_rank: u8,
     pub roles: Vec<SpaceRoleTreeNodeVm>,
     pub orphan_task_tree_html: String,
+    pub is_global: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -72,14 +73,6 @@ pub struct SpaceIndexViewModel {
     pub conn_icon: IconId,
     pub conn_dot: DotSemantic,
     pub global_paused: bool,
-    pub is_ceo_home: bool,
-    pub is_ceo_active: bool,
-    pub ceo_agent_key: String,
-    pub ceo_dot_cls: &'static str,
-    pub ceo_state_cls: &'static str,
-    pub ceo_state_text: String,
-    pub ceo_sessions: Vec<SpaceChatSessionItemVm>,
-    pub extra_global_agents: Vec<SpaceRoleTreeNodeVm>,
     pub projects: Vec<SpaceProjectTreeNodeVm>,
     pub live_hydrating: bool,
     pub total_approvals_count: usize,
@@ -125,23 +118,6 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         && store.active_agent_key == store.ceo_agent_key;
     let ceo_dot = store.ceo_pulse_dot();
     let pending_cnt = store.ceo_pending_approval_count();
-    let ceo_dot_cls = mux::mux2(
-        ceo_dot == DotSemantic::Abnormal,
-        "alert",
-        mux::mux2(ceo_dot == DotSemantic::Normal, "live", "idle"),
-    );
-    let ceo_state_cls = mux::mux2(
-        ceo_dot == DotSemantic::Abnormal,
-        " is-alert",
-        mux::mux2(ceo_dot == DotSemantic::Normal && !is_ceo_active, " is-live", ""),
-    );
-    let ceo_state_text = mux::priority_mux_owned(
-        [
-            (is_ceo_active, "当前".to_string()),
-            (pending_cnt > 0, format!("{pending_cnt} 待审")),
-        ],
-        "进入".to_string(),
-    );
 
     let all_active_tasks: Vec<&TaskSnapshot> = store
         .sse_store
@@ -150,56 +126,112 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
         .filter(|t| is_task_currently_active(t))
         .collect();
 
-    let extra_global_agents: Vec<SpaceRoleTreeNodeVm> = store
-        .global_agents
-        .iter()
-        .filter(|ag| ag.key != store.ceo_agent_key)
-        .filter_map(|ag| {
-            let owned: Vec<&TaskSnapshot> = all_active_tasks
-                .iter()
-                .copied()
-                .filter(|t| t.agent_key.as_deref() == Some(ag.key.as_str()))
-                .collect();
-            let is_active = ag.key == store.active_agent_key;
-            let keep = !owned.is_empty() || is_active;
-            keep.then(|| {
-                let has_alert = role_has_alert(&owned);
-                let (edge_cls, state_cls, status_text_static) = resolve_space_role_header_state(
-                    !owned.is_empty(),
-                    is_active,
-                    store.is_agent_slot_busy(&ag.key),
-                    has_alert,
-                );
-                let status_text = status_text_static.to_string();
-                let nested_task_tree_html = mux::mux2_lazy(
-                    owned.is_empty(),
-                    &owned,
-                    |_| String::new(),
-                    |owned| {
-                        let tree = build_task_tree_nodes(owned);
-                        render_live_task_tree_html_with_runtime(
-                            &tree,
-                            true,
-                            &store.task_runtime_status,
-                        )
-                    },
-                );
-                SpaceRoleTreeNodeVm {
-                    key: ag.key.clone(),
-                    label: friendly_role_label(ag),
-                    is_active,
-                    edge_cls,
-                    state_cls,
-                    status_text,
-                    nested_task_tree_html,
-                    chat_sessions: Vec::new(),
-                    create_session_kind: None,
-                }
-            })
+    let ceo_sessions: Vec<SpaceChatSessionItemVm> = store
+        .sessions_for_agent(&store.ceo_agent_key)
+        .into_iter()
+        .take(12)
+        .map(|s| SpaceChatSessionItemVm {
+            is_active: is_ceo_active && s.session_id == store.active_session_id,
+            can_archive: !s.is_main,
+            agent_key: store.ceo_agent_key.clone(),
+            session_id: s.session_id,
+            title: mux::mux2_owned(s.is_main, "主会话".to_string(), s.title),
+            has_live_task: s.has_live_task,
         })
         .collect();
 
-    let mut projects = Vec::with_capacity(store.projects.len());
+    let mut projects: Vec<SpaceProjectTreeNodeVm> = Vec::with_capacity(store.projects.len() + 1);
+
+    // `global` is a regular top-level project node (parallel to every workspace project), not a
+    // special global shortcut. It may be folded, selected, and expanded like any other project.
+    let global_active_tasks: Vec<&TaskSnapshot> = all_active_tasks
+        .iter()
+        .copied()
+        .filter(|t| store.task_belongs_to_project(t, "global"))
+        .collect();
+    let global_working_count = global_active_tasks
+        .iter()
+        .filter(|t| store.is_task_actually_working(t))
+        .count();
+    let global_is_expanded = store
+        .folds
+        .is_open_or("space_proj:global", true);
+    let global_has_alert = ceo_dot == DotSemantic::Abnormal
+        || pending_cnt > 0
+        || role_has_alert(&global_active_tasks);
+    let (global_priority, global_dot_cls, global_state_cls, global_state_text) =
+        resolve_space_project_header_state(global_has_alert, global_working_count, global_is_expanded);
+
+    let mut global_agents: Vec<AgentSessionEntry> = store.global_agents.clone();
+    if !global_agents.iter().any(|a| a.key == store.ceo_agent_key) {
+        global_agents.insert(
+            0,
+            AgentSessionEntry {
+                key: store.ceo_agent_key.clone(),
+                role: "ceo".to_string(),
+                name: String::new(),
+                project_id: "global".to_string(),
+            },
+        );
+    }
+    let mut global_roles: Vec<SpaceRoleTreeNodeVm> = Vec::new();
+    for ag in &global_agents {
+        let is_ceo = ag.key == store.ceo_agent_key;
+        let owned: Vec<&TaskSnapshot> = global_active_tasks
+            .iter()
+            .copied()
+            .filter(|t| t.agent_key.as_deref() == Some(ag.key.as_str()))
+            .collect();
+        let is_cur_role = ag.key == store.active_agent_key;
+        let keep = is_ceo || is_role_always_visible(&ag.role) || !owned.is_empty() || is_cur_role;
+        if !keep {
+            continue;
+        }
+        let role_alert = role_has_alert(&owned);
+        let (edge_cls, role_state_cls, status_text_static) = resolve_space_role_header_state(
+            !owned.is_empty(),
+            is_cur_role,
+            store.is_agent_slot_busy(&ag.key),
+            role_alert,
+        );
+        let nested_task_tree_html = mux::mux2_lazy(
+            owned.is_empty(),
+            &owned,
+            |_| String::new(),
+            |owned| {
+                let tree = build_task_tree_nodes(owned);
+                render_live_task_tree_html_with_runtime(&tree, true, &store.task_runtime_status)
+            },
+        );
+        let chat_sessions = mux::mux2_owned(is_ceo, ceo_sessions.clone(), Vec::new());
+        global_roles.push(SpaceRoleTreeNodeVm {
+            key: ag.key.clone(),
+            label: friendly_role_label(ag),
+            is_active: is_cur_role,
+            edge_cls,
+            state_cls: role_state_cls,
+            status_text: status_text_static.to_string(),
+            nested_task_tree_html,
+            chat_sessions,
+            create_session_kind: is_ceo.then_some("sub"),
+        });
+    }
+    global_roles.sort_by_key(|r| role_sort_rank(&r.key));
+
+    projects.push(SpaceProjectTreeNodeVm {
+        id: "global".to_string(),
+        name: store.project_display_name(Some("global"), None),
+        dot_cls: global_dot_cls,
+        state_cls: global_state_cls,
+        state_text: global_state_text,
+        is_selected: is_ceo_active,
+        is_expanded: global_is_expanded,
+        priority_rank: global_priority,
+        roles: global_roles,
+        orphan_task_tree_html: String::new(),
+        is_global: true,
+    });
+
     for proj in &store.projects {
         let proj_active_tasks: Vec<&TaskSnapshot> = all_active_tasks
             .iter()
@@ -329,39 +361,18 @@ fn project_space_index_vm(store: &UiV2AppStore) -> Result<SpaceIndexViewModel, S
             priority_rank,
             roles,
             orphan_task_tree_html,
+            is_global: false,
         });
     }
 
-    // Stable sort: Attention (0) -> Live (1) -> Idle (2)
+    // Stable sort: Attention (0) -> Live (1) -> Idle (2); `global` stays parallel to projects.
     projects.sort_by_key(|p| p.priority_rank);
-
-    let ceo_sessions: Vec<SpaceChatSessionItemVm> = store
-        .sessions_for_agent(&store.ceo_agent_key)
-        .into_iter()
-        .take(12)
-        .map(|s| SpaceChatSessionItemVm {
-            is_active: is_ceo_active && s.session_id == store.active_session_id,
-            can_archive: !s.is_main,
-            agent_key: store.ceo_agent_key.clone(),
-            session_id: s.session_id,
-            title: mux::mux2_owned(s.is_main, "主会话".to_string(), s.title),
-            has_live_task: s.has_live_task,
-        })
-        .collect();
 
     Ok(SpaceIndexViewModel {
         account_pill_label,
         conn_icon: store.conn.profile.icon(),
         conn_dot: store.conn.status_dot(),
         global_paused: store.remote_flags.global_paused,
-        is_ceo_home: store.scene == PrimaryScene::CeoOriginHome,
-        is_ceo_active,
-        ceo_agent_key: store.ceo_agent_key.clone(),
-        ceo_dot_cls,
-        ceo_state_cls,
-        ceo_state_text,
-        ceo_sessions,
-        extra_global_agents,
         projects,
         live_hydrating: store.live_hydrating,
         total_approvals_count: store.total_projected_approval_count(),
@@ -458,23 +469,6 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         r#"<aside class="ha-space-index space-rail" aria-label="空间与跨机项目索引"><div class="rail-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 12px 10px;border-bottom:1px solid var(--hairline);">{conn_pill}<button type="button" class="brake-btn" data-ui-act="toggle-global-pause">{brake_pill}</button></div><div class="rail-scroll">"#
     ));
 
-    out.push_str(r#"<div class="rail-section-label"><span>GLOBAL</span><span>全局总控</span></div>"#);
-    let ceo_head_cls = mux::mux2(vm.is_ceo_active, " is-active", "");
-    out.push_str(&format!(
-        r#"<div class="rail-proj-wrap"><div class="rail-proj-head{ceo_head_cls}"><button type="button" class="rail-proj-left" data-select-session="{}"><span class="dot {}"></span><span class="rail-proj-title">CEO 全局总控</span></button><span class="node-state{}">{}</span></div><div class="tree-children">"#,
-        escape_html(&vm.ceo_agent_key),
-        vm.ceo_dot_cls,
-        vm.ceo_state_cls,
-        escape_html(&vm.ceo_state_text)
-    ));
-    emit_chat_sessions_sublist_html(&mut out, &vm.ceo_agent_key, &vm.ceo_sessions, "sub");
-    for ag in &vm.extra_global_agents {
-        emit_role_branch_html(&mut out, ag);
-    }
-    out.push_str(&format!(
-        r#"<div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="overview"><span>全局 Dashboard</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="stats"><span>监控与用量</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="nodes"><span>远程节点监控 ({})</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="history"><span>全局任务历史</span><span>›</span></button></div></div></div>"#,
-        vm.online_hosts_count
-    ));
     let ap_badge = mux::mux2_lazy(
         vm.total_approvals_count > 0,
         vm.total_approvals_count,
@@ -488,6 +482,8 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
     out.push_str(
         r#"<div class="rail-section-label"><span>WORKSPACES</span><button type="button" class="rail-add-ws-btn" data-goto-panel="workspaces">+ Workspace</button></div>"#,
     );
+    let online_hosts_count = vm.online_hosts_count;
+    let on_global_project = vm.projects.iter().any(|p| p.is_global && p.is_selected);
     out.push_str(&mux::mux2_lazy(
         vm.projects.is_empty(),
         (&vm.projects, vm.live_hydrating),
@@ -537,9 +533,14 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
                             String::new(),
                             proj.orphan_task_tree_html.clone(),
                         ));
-                        children.push_str(
-                            r#"<div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="history"><span>任务历史</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="memory"><span>记忆中心</span><span>›</span></button></div></div>"#,
+                        let project_links = mux::mux2_owned(
+                            proj.is_global,
+                            format!(
+                                r#"<div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="overview"><span>全局 Dashboard</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="stats"><span>监控与用量</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="nodes"><span>远程节点监控 ({online_hosts_count})</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="history"><span>全局任务历史</span><span>›</span></button></div></div>"#
+                            ),
+                            r#"<div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="history"><span>任务历史</span><span>›</span></button></div><div class="tree-branch edge-done"><button type="button" class="rail-role-btn is-link" data-goto-panel="memory"><span>记忆中心</span><span>›</span></button></div></div>"#.to_string()
                         );
+                        children.push_str(&project_links);
                         children
                     },
                     |_| String::new(),
@@ -563,7 +564,7 @@ fn emit_space_index_html(vm: SpaceIndexViewModel) -> Result<String, String> {
         render_icon_svg(
             IconId::SysGear,
             13,
-            mux::mux2(vm.is_ceo_home, DotSemantic::None, DotSemantic::Normal)
+            mux::mux2(on_global_project, DotSemantic::None, DotSemantic::Normal)
         ),
     ));
     Ok(out)
