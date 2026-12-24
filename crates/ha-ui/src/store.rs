@@ -57,6 +57,8 @@ pub struct WorkspaceEntryRow {
 pub struct WorkspaceProjectEntry {
     pub id: String,
     pub name: String,
+    pub raw_name: String,
+    pub workspace_id: String,
     pub workspace_group: String,
     pub host_id: String,
     pub cwd: String,
@@ -562,6 +564,16 @@ pub enum UiV2Action {
         name: String,
         cwd: String,
     },
+    UpdateWorkspace {
+        ws_id: String,
+        name: String,
+        cwd: String,
+    },
+    UpdateProject {
+        project_id: String,
+        name: String,
+        cwd: String,
+    },
     AddAllowedPath {
         path: String,
     },
@@ -773,6 +785,16 @@ impl UiV2Action {
                 op: str_field("op"),
             }),
             "create_workspace" => Ok(Self::CreateWorkspace {
+                name: str_field("name"),
+                cwd: str_field("cwd"),
+            }),
+            "update_workspace" => Ok(Self::UpdateWorkspace {
+                ws_id: str_field("ws_id"),
+                name: str_field("name"),
+                cwd: str_field("cwd"),
+            }),
+            "update_project" => Ok(Self::UpdateProject {
+                project_id: str_field("project_id"),
                 name: str_field("name"),
                 cwd: str_field("cwd"),
             }),
@@ -1128,6 +1150,8 @@ impl UiV2AppStore {
             WorkspaceProjectEntry {
                 id: "humanagent".to_string(),
                 name: "HumanAgent".to_string(),
+                raw_name: "HumanAgent".to_string(),
+                workspace_id: "ws-core".to_string(),
                 workspace_group: "核心底座".to_string(),
                 host_id: "mac-studio".to_string(),
                 cwd: "/Volumes/extension/code/humanagent".to_string(),
@@ -1163,6 +1187,8 @@ impl UiV2AppStore {
             WorkspaceProjectEntry {
                 id: "routecodex".to_string(),
                 name: "RouteCodex V3".to_string(),
+                raw_name: "RouteCodex V3".to_string(),
+                workspace_id: "ws-core".to_string(),
                 workspace_group: "核心底座".to_string(),
                 host_id: "mac-studio".to_string(),
                 cwd: "/Volumes/extension/code/routecodex".to_string(),
@@ -1184,6 +1210,8 @@ impl UiV2AppStore {
             WorkspaceProjectEntry {
                 id: "zterm".to_string(),
                 name: "ZTerm 跨机终端".to_string(),
+                raw_name: "ZTerm 跨机终端".to_string(),
+                workspace_id: "ws-clients".to_string(),
                 workspace_group: "多端客户端".to_string(),
                 host_id: "win-acer".to_string(),
                 cwd: "/Volumes/extension/code/zterm".to_string(),
@@ -3295,6 +3323,51 @@ impl UiV2AppStore {
                 live_sync::on_workspace_created(self, clean_name, clean_cwd);
                 self.remote_flags.status_notice =
                     Some(format!("正在注册工作区 `{clean_name}` ({clean_cwd})..."));
+            }
+            UiV2Action::UpdateWorkspace { ws_id, name, cwd } => {
+                let id = ws_id.trim();
+                if id.is_empty() {
+                    return Err("工作区 ID 不能为空".to_string());
+                }
+                let clean_name = name.trim();
+                let clean_cwd = cwd.trim();
+                if clean_name.is_empty() && clean_cwd.is_empty() {
+                    return Err("工作区名称和目录不能都为空".to_string());
+                }
+                if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == id) {
+                    if !clean_name.is_empty() {
+                        ws.name = clean_name.to_string();
+                    }
+                    if !clean_cwd.is_empty() {
+                        ws.cwd = clean_cwd.to_string();
+                    }
+                }
+                live_sync::on_workspace_updated(self, id, clean_name, clean_cwd);
+                self.remote_flags.status_notice =
+                    Some(format!("已更新工作区 `{id}`"));
+            }
+            UiV2Action::UpdateProject { project_id, name, cwd } => {
+                let id = project_id.trim();
+                if id.is_empty() {
+                    return Err("项目 ID 不能为空".to_string());
+                }
+                let clean_name = name.trim();
+                let clean_cwd = cwd.trim();
+                if clean_name.is_empty() && clean_cwd.is_empty() {
+                    return Err("项目名称和目录不能都为空".to_string());
+                }
+                if let Some(project) = self.projects.iter_mut().find(|p| p.id == id) {
+                    if !clean_name.is_empty() {
+                        project.name = clean_name.to_string();
+                        project.raw_name = clean_name.to_string();
+                    }
+                    if !clean_cwd.is_empty() {
+                        project.cwd = clean_cwd.to_string();
+                    }
+                }
+                live_sync::on_project_updated(self, id, clean_name, clean_cwd);
+                self.remote_flags.status_notice =
+                    Some(format!("已更新项目 `{id}`"));
             }
             UiV2Action::AddAllowedPath { path } => {
                 let clean = path.trim();

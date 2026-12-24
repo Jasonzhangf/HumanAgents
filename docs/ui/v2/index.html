@@ -1316,6 +1316,22 @@
           blurDrawerInputOnUserCommit();
           return void dispatchAction({ act: 'backend_op', resource: 'workspace', target_id: wid, op: 'create_project', arg1: pname, arg2: '', arg3: '' });
         }
+        if (f.startsWith('workspace-update:')) {
+          const wid = f.slice('workspace-update:'.length);
+          const name = valOf(`input-ws-update-name-${wid}`);
+          const cwd = valOf(`input-ws-update-cwd-${wid}`);
+          if (!wid || (!name && !cwd)) return;
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'update_workspace', ws_id: wid, name, cwd });
+        }
+        if (f.startsWith('project-update:')) {
+          const pid = f.slice('project-update:'.length);
+          const name = valOf(`input-proj-update-name-${pid}`);
+          const cwd = valOf(`input-proj-update-cwd-${pid}`);
+          if (!pid || (!name && !cwd)) return;
+          blurDrawerInputOnUserCommit();
+          return void dispatchAction({ act: 'update_project', project_id: pid, name, cwd });
+        }
         if (f === 'vault-save') {
           const dk = valOf('input-vault-dev');
           const user = valOf('input-vault-user');

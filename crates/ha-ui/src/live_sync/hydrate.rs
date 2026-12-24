@@ -685,7 +685,7 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
             },
         );
         next_workspaces.push(WorkspaceEntryRow {
-            id: ws_id,
+            id: ws_id.clone(),
             name: ws_group_name.clone(),
             cwd: ws_cwd.to_string(),
         });
@@ -780,6 +780,8 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
                 next_projects.push(WorkspaceProjectEntry {
                     id: id.to_string(),
                     name,
+                    raw_name: raw_proj_name.to_string(),
+                    workspace_id: ws_id.clone(),
                     workspace_group: ws_group_name.clone(),
                     host_id: host_id.clone(),
                     cwd,
@@ -876,6 +878,8 @@ pub(crate) fn hydrate_workspaces(store: &mut UiV2AppStore, val: &Value) {
             next_projects.push(WorkspaceProjectEntry {
                 id: id.to_string(),
                 name,
+                raw_name: raw_proj_name.to_string(),
+                workspace_id: matched_ws.map(|w| w.id.clone()).unwrap_or_else(|| ws_id_ref.to_string()),
                 workspace_group: ws_group_name,
                 host_id,
                 cwd,
